@@ -1957,8 +1957,7 @@
   ;; binder dereferenced directly (`normalize-arena-box-referent!`).
   (arena-box-binders (__tl_dyn-array i64))
   (arena-box-places (__tl_dyn-array i64))
-  ;; One body-local core loan per committed authority. Indexed by the typed
-  ;; handle's serial (shared across binder and occurrence tables).
+  ;; Lexical authority loans, keyed by the committed ArenaScope occurrence.
   (arena-loans NormalizeTable))
 
 (define (normalize-charge!
@@ -3510,10 +3509,7 @@
         own.OwnershipLoanKind.Shared
         own.OwnershipLoanOrigin.Direct
         origin))
-    (normalize-table-set!
-      (&mut state.arena-loans)
-      (cast site.serial : i64)
-      (+ loan 1))
+    (normalize-table-set! (&mut state.arena-loans) site.index (+ loan 1))
     (NormalizeInt.Ok loan)))
 
 ;; An `:invalidate` parameter's brand obligation (owner kind 5): a marker
@@ -16344,9 +16340,7 @@
 ;; The lender lane of a body with a lender site, between the walk and the
 ;; ordinary solve. It extends the state's own notes, solves them with the
 ;; shared reassignment split, region graph and closure, then restores the
-;; ordinary notes and work budget whatever happens: no ordinary note,
-;; solution, verdict or diagnostic depends on it, and running out of its
-;; budget leaves its lenders unknown, never a failure.
+;; ordinary notes before turning lexical lender demand into core uses.
 ;; With `shared?` the lane spends the body's one record and work budget, and
 ;; running out of it fails the body closed; otherwise (the test-build gate
 ;; check) its spending is undone and a failure leaves its lenders unknown.
@@ -16409,7 +16403,7 @@
           (NormalizeLenderLane.Err OwnershipNormalizeFailure.Resource)
           (NormalizeLenderLane.Ok OwnershipNormalizedLenders.Exhausted))]
       [(NormalizeLendersResult.Err failure)
-        (if shared?
+        (if (and shared? (> (array-length state.arena-loans.cells) 0))
           (NormalizeLenderLane.Err failure)
           (NormalizeLenderLane.Ok OwnershipNormalizedLenders.Exhausted))])))
 
@@ -16871,31 +16865,9 @@
 (define (normalize-authority-uses!
   [state : (&mut state NormalizeState)]
   [arena : (& arena OwnershipNormalizedArena)]) : NormalizeUnit
-  (let
-    [index : i64 0]
-    (while (< index state.owner-count)
-      (when
-        (= (array-ref state.owner-kinds index) 5)
-        (let
-          [place : i64 (array-ref state.owner-places index)]
-          [binder : i64 (- (normalize-binder-of (& state) place) 1)]
-          [handle : typed.TypedHandle
-            (typed.typed-handle-copy
-              (& (array-ref state.binders binder).handle))]
-          [source : own.OwnershipSource
-            (try (normalize-place-source-copy! state place))]
-          (try
-            (normalize-authority!
-              state
-              (& handle)
-              (array-ref state.owner-markers index)
-              (& source)))
-          unit))
-      (set! index (+ index 1))))
   (when
     (= (array-length state.arena-loans.cells) 0)
     (return (NormalizeUnit.Ok unit)))
-  (normalize-cut! state.body.loans state.loan-count own.OwnershipLoan)
   (let
     [blocks : i64 state.block-count]
     [offsets : (__tl_dyn-array i64) (__tl_make-array i64 (+ blocks 1))]
@@ -16929,15 +16901,20 @@
               (array-ref arena.use-indices use))]
           [id : i64 (normalize-next-loan (& arena.use-rows) row arena.words 0)]
           (while (>= id 0)
-            (let
-              [loan : i64
-                (-
-                  (normalize-table-ref
-                    (& state.arena-loans)
-                    (cast (array-ref arena.lenders id).site.serial : i64))
-                  1)]
-              (when
-                (>= loan 0)
+            (when
+              (= (array-ref arena.lenders id).kind 1)
+              (let
+                [loan : i64
+                  (-
+                    (normalize-table-ref
+                      (& state.arena-loans)
+                      (array-ref arena.lenders id).site.index)
+                    1)]
+                (when
+                  (< loan 0)
+                  (return
+                    (normalize-unit-structural
+                      "ownership normalization: missing lexical authority")))
                 (try (normalize-charge! state 1 1 0))
                 (normalize-reserve! demands count NormalizeAuthorityUse)
                 (set!
@@ -16948,28 +16925,6 @@
             (set!
               id
               (normalize-next-loan (& arena.use-rows) row arena.words (+ id 1)))))
-        (set! use (+ use 1)))
-      ;; Brand markers are initialized on entry. Issue their loans ahead of
-      ;; the first demand; this does not disturb the ordinary parameter-loan
-      ;; table, whose entries correspond to reference referents.
-      (set! use 0)
-      (while (< use (array-length arena.lenders))
-        (let
-          [loan : i64
-            (-
-              (normalize-table-ref
-                (& state.arena-loans)
-                (cast (array-ref arena.lenders use).site.serial : i64))
-              1)]
-          (when
-            (and (>= loan 0) (= (array-ref arena.lenders use).kind 2))
-            (try (normalize-charge! state 1 1 0))
-            (normalize-reserve! demands count NormalizeAuthorityUse)
-            (set!
-              (array-ref demands count)
-              (NormalizeAuthorityUse loan -1 (array-ref heads 0)))
-            (set! count (+ count 1))
-            (set! (array-ref heads 0) count)))
         (set! use (+ use 1)))
       (when (= count 0) (return (NormalizeUnit.Ok unit)))
       (set! block 0)
@@ -16994,16 +16949,11 @@
                     state
                     block
                     (own.OwnershipInstruction
-                      (let
-                        [id : own.OwnershipLoanId
-                          (own.OwnershipLoanId
-                            (typed.typed-body-copy (& state.body.id))
-                            use.loan)]
-                        (if (< use.holder 0)
-                          (own.OwnershipOperation.Borrow id)
-                          (own.OwnershipOperation.MayUseLoan
-                            id
-                            (normalize-place-id (& state) use.holder))))
+                      (own.OwnershipOperation.MayUseLoan
+                        (own.OwnershipLoanId
+                          (typed.typed-body-copy (& state.body.id))
+                          use.loan)
+                        (normalize-place-id (& state) use.holder))
                       (if (< index held)
                         (try
                           (normalize-source-copy!

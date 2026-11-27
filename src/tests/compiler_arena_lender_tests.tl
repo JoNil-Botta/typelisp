@@ -7,6 +7,7 @@
 (import compiler_diagnostic as cdiag)
 (import stdlib.io)
 (import stdlib.string)
+(import stdlib.str_cat_runtime as str_cat)
 (cfg test (import compiler_typecheck_core as tc_core))
 (cfg test (import compiler_ownership_normalize as norm))
 (cfg test (import compiler_typed_occurrence as typed))
@@ -892,7 +893,7 @@
 
 ;; Both fixtures use the same enum representation and generated clone.
 (define (lender-test-kd-source [copy? : bool]) : String
-  (string.append
+  (str_cat.str-cat
     "(import stdlib.arena)
 (import stdlib.clone as clone_gen)
 (import stdlib.string)

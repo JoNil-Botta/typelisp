@@ -7225,6 +7225,11 @@
       (= found code)]
     [_ false]))
 
+;; Both scratch forms consume their operands while the source arena lives.
+;; Their checked clone step constructs the result in the enclosing arena.
+(define (normalize-clone-out-code? [code : i64]) : bool
+  (or (= code 127) (= code 128)))
+
 ;; A tail of a control-flow store receiver (form 150, over the mutable borrow
 ;; of the place it selects, SPEC 5.10): the place is formed here and recorded
 ;; for its store, which borrows it after the stored value
@@ -8043,7 +8048,12 @@
               (match (& node.operation)
                 [(NormalizeOperation.Call _ _ _ indirect? _ _) indirect?]
                 [_ false]))
-            (begin
+            (unless
+              (match (& node.operation)
+                [(NormalizeOperation.Primitive
+                    (typed.TypedPrimitive.Builtin code _))
+                  (normalize-clone-out-code? code)]
+                [_ false])
               (set! index 0)
               (while (< index (array-length operands))
                 (try
@@ -16198,7 +16208,10 @@
             [(NormalizeOperation.Primitive
                 (typed.TypedPrimitive.Builtin code _))
               (bit-or
-                (if (or (= code 150) (= code 151))
+                (if (or
+                  (normalize-clone-out-code? code)
+                  (= code 150)
+                  (= code 151))
                   0
                   1)
                 (bit-or
@@ -16919,7 +16932,13 @@
                 (normalize-reserve! demands count NormalizeAuthorityUse)
                 (set!
                   (array-ref demands count)
-                  (NormalizeAuthorityUse loan holder (array-ref heads point)))
+                  ;; A synthetic referent takes its regions from the
+                  ;; handle through which it is accessed. That handle is
+                  ;; defined again on each iteration of a lexical scope.
+                  (NormalizeAuthorityUse
+                    loan
+                    (normalize-region-root (& state) holder)
+                    (array-ref heads point)))
                 (set! count (+ count 1))
                 (set! (array-ref heads point) count)))
             (set!

@@ -195,22 +195,27 @@
       (set! at (+ at 6)))
     -1))
 
-;; Match the consumed operand of the source operation, including zero rows.
-(define (lender-test-consume-mask?
+;; Lenders demanded by the consumed operands of this source operation, or
+;; -1 if the operation has no logged Consume operand.
+(define (lender-test-consume-mask
   [log : (& log (__tl_dyn-array i64))]
   [body : i64]
-  [line : i64]
-  [mask : i64]) : bool
+  [line : i64]) : i64
   (let
     [at : i64 (lender-test-records log body)]
-    [found : bool false]
+    [mask : i64 -1]
     (while (and (< at (array-length log)) (>= (array-ref log at) 0))
       (when
         (and (= (array-ref log at) line) (= (array-ref log (+ at 5)) 1))
-        (unless (= (array-ref log (+ at 1)) mask) (return false))
-        (set! found true))
+        (set!
+          mask
+          (bit-or
+            (if (< mask 0)
+              0
+              mask)
+            (array-ref log (+ at 1)))))
       (set! at (+ at 6)))
-    found))
+    mask))
 
 ;; The number of body `body`'s uses that demand a lender of `mask` in block 0
 ;; at an index in [`from`, `to`), or in any other block when `other?`.
@@ -1026,18 +1031,81 @@
         (lender-test-log (lender-test-kd-source false))]
       [a : i64 (lender-test-body (& copied) lender-test-scope)]
       [b : i64 (lender-test-body (& moved) lender-test-scope)]
-      (test.assert-true
-        (lender-test-consume-mask? (& copied) a 14 1)
+      (test.assert-i64-eq
+        (lender-test-consume-mask (& copied) a 14)
+        1
         "copy reads the Fail payload from scratch")
-      (test.assert-true
-        (lender-test-consume-mask? (& copied) a 16 1)
+      (test.assert-i64-eq
+        (lender-test-consume-mask (& copied) a 16)
+        1
         "copy reads the Done payload from scratch")
-      (test.assert-true
-        (lender-test-consume-mask? (& copied) a 11 0)
+      (test.assert-i64-eq
+        (lender-test-consume-mask (& copied) a 11)
+        0
         "clone-out reads the joined home value")
-      (test.assert-true
-        (lender-test-consume-mask? (& moved) b 11 1)
+      (test.assert-i64-eq
+        (lender-test-consume-mask (& moved) b 11)
+        1
         "clone-out reads the joined scratch value"))))
+
+;; A deep clone into a lexical arena reads the scratch operand before the
+;; reset. Both resulting strings then depend on the enclosing arena.
+(cfg
+  test
+  (test
+    arena-lender-nested-clone-out
+    (let
+      [log : (__tl_dyn-array i64)
+        (lender-test-log
+          "(import stdlib.arena)
+(import stdlib.string)
+(define (measure [home : arena.Arena] [n : i64]) : i64
+  (with-arena outer
+    (let [first
+      (with-scratch
+        (string.int->string n))]
+      [second
+        (with-escape home
+          (string.int->string n))]
+      (+ (string.string-length first)
+         (string.string-length second)))))
+(define (main) : i64 0)")]
+      [body : i64 (lender-test-body (& log) lender-test-scope)]
+      ;; Scope lenders are minted inside out, in evaluation order.
+      (test.assert-i64-eq
+        (lender-test-consume-mask (& log) body 6)
+        1
+        "with-scratch clone input")
+      (test.assert-i64-eq
+        (lender-test-consume-mask (& log) body 9)
+        2
+        "with-escape clone input")
+      (test.assert-i64-eq
+        (lender-test-mask-at (& log) 11)
+        4
+        "first clone lives in outer")
+      (test.assert-i64-eq
+        (lender-test-mask-at (& log) 12)
+        4
+        "second clone lives in outer"))))
+
+;; Each trip rebinds its own box before reading through it.
+(cfg
+  test
+  (test
+    arena-lender-loop-local-referent
+    (test.assert-true
+      (lender-test-public-accepts?
+        "(define (sum [n : i64]) : i64
+  (let [i : i64 0] [total : i64 0]
+    (while (< i n)
+      (with-arena iteration
+        (let [b (box i)]
+          (set! total (+ total (deref b)))))
+      (set! i (+ i 1)))
+    total))
+(define (main) : i64 0)")
+      "the box read uses this iteration's authority")))
 
 ;; #9612 interim (D-C124): the public checker shortens no invalidated brand to
 ;; a body-local lifetime. Each unsafe R-predicate row is rejected with a

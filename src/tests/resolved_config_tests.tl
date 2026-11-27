@@ -278,8 +278,8 @@
         (string.eq
           (process.command-executable (& linux.crt-linker))
           (cli.compiler-invocation-path "old/cc" (& cwd)))
-        (string.eq (process.command-executable (& linux.assembler)) "")
         (string.eq linux.origins.assembler "in-process Linux assembler")
+        (string.eq windows.origins.assembler "in-process Windows assembler")
         (string.eq linux.origins.crt-linker "TYPELISP_LINUX_CC")
         (string.eq windows.origins.linker "TYPELISP_WINDOWS_LINK")
         (match link

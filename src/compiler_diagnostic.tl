@@ -1,4 +1,5 @@
 ;; compiler_diagnostic.tl - Shared selfhost compiler diagnostic payloads.
+(import user_config_core as user_config)
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.arena)
@@ -1969,7 +1970,14 @@
   [level : CompilerDiagnosticLevel]
   [code : (& CompilerDiagnosticMaybeString)]) : String
   (let
-    [level-text : String (compiler-diagnostic-level-render level)]
+    [level-text : String
+      (user_config.user-config-colour-label
+        (compiler-diagnostic-level-render level)
+        (&
+          (match level
+            [(CompilerDiagnosticError) "[31m"]
+            [(CompilerDiagnosticWarning) "[33m"]
+            [(CompilerDiagnosticNote) "[36m"])))]
     (match (owned_view.compiler-owned-reference-shared-view code)
       [(CompilerDiagnosticSomeString code-text)
         (str_cat.str-cat

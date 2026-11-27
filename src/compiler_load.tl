@@ -4557,6 +4557,12 @@
           (str_cat.str-cat root suffix)
           (str_cat.str-cat root "/" suffix))))))
 
+;; Resolved git checkouts may live under a machine-local cache directory.
+(define (compiler-load-dependency-root [manifest-dir : String] [path : String]) : String
+  (if (compiler-load-absolute-path? (& path))
+    path
+    (compiler-load-join-root-path manifest-dir path)))
+
 (define (compiler-load-string-vec-push-copy [roots : svec.Vec] [root : String]) : svec.Vec
   (let
     [next-roots : svec.Vec roots]
@@ -5121,7 +5127,7 @@
                     (Ok
                       (compiler-load-normalize-path
                         (compiler-load-join-root-path
-                          (compiler-load-join-root-path
+                          (compiler-load-dependency-root
                             (compiler-load-dirname manifest-path)
                             dep-path)
                           (compiler-load-dotted-module-path-uncached (& rest))))))])])]))))
@@ -5199,7 +5205,7 @@
                 (Ok
                   (compiler-load-normalize-path
                     (compiler-load-join-root-path
-                      (compiler-load-join-root-path manifest-dir dep-path)
+                      (compiler-load-dependency-root manifest-dir dep-path)
                       (compiler-load-dotted-module-path-uncached (& rest))))))]))))))
 
 (defenum CompilerLoadImportResolverMode
@@ -15363,6 +15369,8 @@
   (Environment)
   (Invocation))
 
+(clone_gen.gen-clone ResolvedCompilerOrigin)
+
 (import (vector.vector ResolvedCompilerOrigin core) as config_origins)
 
 (defstruct ResolvedCompilerOrigins
@@ -18039,7 +18047,7 @@
                     (Ok
                       (compiler-load-normalize-path
                         (compiler-load-join-root-path
-                          (compiler-load-join-root-path manifest-dir dep-path)
+                          (compiler-load-dependency-root manifest-dir dep-path)
                           norm-rest))))))]))))))
 
 ;: Parent directory of a directory path, or no-path at the top. `dirname`

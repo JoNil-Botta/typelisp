@@ -1,3 +1,4 @@
+(import user_config_core as user_config)
 (import native_tool_config_core as native_tools)
 (import (vector.vector load.ResolvedCompilerOrigin core) as worker_origins)
 (import package_profile_core as pkg_profile)
@@ -2073,9 +2074,11 @@
                   (io.print-error message)
                   1]
                 [(Ok)
-                  (io.print-format
-                    "{}"
-                    (str_cat.str-cat "Built " destination "\n"))
+                  (unless
+                    (user_config.user-config-quiet?)
+                    (io.print-format
+                      "{}"
+                      (str_cat.str-cat "Built " destination "\n")))
                   0])])])]
     (source-tool-clean-temp-files files false)
     (match link-dir
@@ -2472,10 +2475,6 @@
       (set!
         tools.inherited-env
         (process.env-cons name value tools.inherited-env))]
-    [(string.eq role "assembler")
-      (set!
-        tools.assembler
-        (process.command-with-env tools.assembler name value))]
     [(string.eq role "linker")
       (set! tools.linker (process.command-with-env tools.linker name value))]
     [(string.eq role "crt-linker")
@@ -2495,11 +2494,9 @@
     (source-tool-args-append
       (source-tool-args-append
         (source-tool-args-append
-          (source-tool-args-append
-            (source-tool-worker-append-option
-              args
-              "--worker-tools"
-              (process.command-executable (& tools.assembler)))
+          (source-tool-worker-append-option
+            args
+            "--worker-tools"
             (process.command-executable (& tools.linker)))
           (process.command-executable (& tools.crt-linker)))
         (process.command-executable (& tools.archiver)))
@@ -2522,12 +2519,6 @@
   (set!
     args
     (source-tool-worker-append-env args "inherited" (& tools.inherited-env)))
-  (set!
-    args
-    (source-tool-worker-append-env
-      args
-      "assembler"
-      (& (process.command-env (& tools.assembler)))))
   (set!
     args
     (source-tool-worker-append-env

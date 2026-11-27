@@ -35,6 +35,7 @@ COMMANDS='build build
 check check
 clean clean
 compile compile
+config config
 doc doc
 expand expand
 explain explain

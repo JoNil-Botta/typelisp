@@ -109,6 +109,62 @@ each merged cfg or root. The language server uses this resolver for documents
 under its workspace roots, with explicit editor target and cfg options taking
 the same precedence as CLI options.
 
+### Explain build configuration
+
+Run `typelisp config show` from a package directory or any of its
+subdirectories. It explains the settings that `typelisp build` would use.
+Pass `--manifest-path <typelisp.pkg>` to select a package explicitly, or pass
+a source file to explain a standalone source build. Build flags such as
+`--release`, `--target` and `--opt-level` select the same settings as in
+`build`. The command reads the selected manifest and its native link
+declarations. Dependency fetching, source compilation and linking happen
+when you run `build`.
+
+Use `--verbose` to see overridden defaults, profile values superseded by
+CLI flags and duplicate declarations dropped during merging. With
+`--format json`, schema version 1 emits a document with `schema_version`,
+`command`, `context` and an ordered `settings` array. Every record has a
+`key`, a typed `value`, an `origin` layer and a human-readable `reason`.
+List settings repeat their key for each contributed value and have an empty
+array value when no entries are configured. With `--verbose` the document
+also includes a `shadowed` array in the same record format. Stdlib roots are
+shown as the paths the loader uses on this machine. Native tool rows identify
+the selected target default, toolchain discovery or environment override.
+The in-process Linux assembler has a `builtin` origin.
+Both formats replace executable selections, configuration values taken from
+the environment, credential-bearing URLs and raw linker arguments with
+`<redacted>`. Unrelated environment variables are outside the configuration
+input set.
+
+### Machine-local preferences
+
+On Linux, use `$XDG_CONFIG_HOME/typelisp/config.json`. When
+`XDG_CONFIG_HOME` is unset, empty or relative, use
+`$HOME/.config/typelisp/config.json`. On Windows, use
+`%APPDATA%/typelisp/config.json`. The file is optional. A present file must
+be a JSON object with `"version": 1`. The other fields are optional.
+
+```json
+{
+  "version": 1,
+  "jobs": 4,
+  "colour": "always",
+  "verbosity": "quiet",
+  "cache-dir": "cache"
+}
+```
+
+| Key | Values and effect |
+| --- | --- |
+| `jobs` | Positive integer. Caps concurrent package dependency workers when the build uses its parallel scheduler. By default a pass schedules every ready dependency. |
+| `colour` | `never` (default) or `always`. Controls ANSI colour on human source diagnostic severity labels. |
+| `verbosity` | `normal` (default) or `quiet`. Quiet builds suppress artifact status messages and still print errors. |
+| `cache-dir` | Directory for commit-pinned package checkouts. Relative paths resolve from the user file. Each project has its own subdirectory. The default cache is `target/typelisp/cache/packages/v1` within the project. |
+
+Keep target, profiles, cfgs and other code-affecting settings in
+`typelisp.pkg`. The user file accepts only the keys listed above and its
+version field. Explicit build flags retain precedence over project defaults.
+
 GitHub `rev` pins must be full lowercase hexadecimal object IDs (40 digits for
 SHA-1, or 64 for SHA-256). Use `tag` or `branch` for a named ref. Lock commits
 use the same format, and a newly fetched checkout must report the expected
@@ -377,9 +433,10 @@ command. The relative release-file path is bound to the invocation directory.
 | `TYPELISP_REMAP_PATH_PREFIX` | A `FROM=TO` mapping for emitted debug paths when debug information is enabled. |
 | `TYPELISP_LAZY_IMPORTS`, `TYPELISP_LAZY_DOTTED_IMPORTS` | Loader execution policy. `0`, `false`, or `off` disables lazy imports. |
 | `TYPELISP_LINUX_DIRECT_OBJECT`, `TYPELISP_WINDOWS_DIRECT_OBJECT`, `TYPELISP_BACKEND_CODE_MODEL` | Native artifact route or code model. |
-| `TYPELISP_LINUX_CC`, `CC`, `TYPELISP_WINDOWS_CLANG`, `TYPELISP_WINDOWS_LINK`, `TYPELISP_WINDOWS_LIB` | Host tool bindings. Native tools also inherit OS search paths and toolchain environment. |
+| `TYPELISP_LINUX_CC`, `CC`, `TYPELISP_WINDOWS_LINK`, `TYPELISP_WINDOWS_LIB` | Host tool bindings. Native tools also inherit OS search paths and toolchain environment. |
 | `PATH`, `LIB`, `LIBPATH`, `LIBRARY_PATH`, `LD_LIBRARY_PATH`, `COMPILER_PATH`, `GCC_EXEC_PREFIX`, `SDKROOT` | Native tool search and execution inputs recorded in package artifact fingerprints. |
 | `TYPELISP_DOC_OPEN_PROGRAM`, `DISPLAY`, `WAYLAND_DISPLAY`, `SESSIONNAME`, `WT_SESSION` | Documentation viewer and graphical session detection. |
+| `XDG_CONFIG_HOME`, `HOME`, `APPDATA` | Machine-local preference file discovery on the host. |
 | `TMPDIR`, `TEMP`, `TMP` | Machine-local temporary directories. |
 | `TYPELISP_DEPENDENCY_TLCI_VERIFY`, `TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE` | Dependency verification controls in builds that enable that instrumentation. |
 | `TYPELISP_PACKAGE_LOCK_TEST_FAULT`, `TYPELISP_PACKAGE_LOCK_TEST_PAUSE`, `TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE` | Package-lock test controls. |

@@ -22,6 +22,7 @@
 (import compiler_cfg_core as cfg_core)
 (import stdlib.byte_buf)
 (import stdlib.crypto_sha256 as sha256)
+(import user_config_core as user_config)
 (import stdlib.env)
 (import stdlib.io)
 (import stdlib.process)
@@ -539,7 +540,7 @@
             --locked --update-lock --resolved-dep <alias> <path>
             --package-metadata <name> <version> <kind> <entry> <digest>
             --package-link <scope> <field> <value>
-            --worker-tools <assembler> <linker> <cc> <archiver> <direct-object> <cwd> <as-origin> <link-origin> <cc-origin> <ar-origin> <object-origin>
+            --worker-tools <linker> <cc> <archiver> <direct-object> <cwd> <as-origin> <link-origin> <cc-origin> <ar-origin> <object-origin>
             --worker-tool-env <role> <name> <value> --worker-stdlib-env <root>
             --worker-invocation <cwd> <stdlib> <exe> <remap> <temp> <lazy> <unified> <image> <verify> <force-source> <temp-origin> <lazy-origin> <image-origin> <program-origin> <git>
             --worker-lock-controls <fault> <pause> <has-release> <release> --worker-extra-tli <file> --worker-entry-boundary <dir> --worker-manifest-input <path> <kind> <entry> <boundary> <size> --worker-config-origins <directory> <target> <backend> <opt> <debug> <profile> --worker-root-origin <origin> --worker-cfg-origin <origin> --worker-logical-root <root> --graph-cfg <name> --graph-stdlib-root <dir> --graph-debug --worker-sysroot-env <root> "
@@ -760,18 +761,15 @@
               (process.command
                 (cli_option.cli-args-value-at (& args) 3)
                 (process.args-empty))
-              (process.command
-                (cli_option.cli-args-value-at (& args) 4)
-                (process.args-empty))
-              (string.eq (cli_option.cli-args-value-at (& args) 5) "1")
-              (cli_option.cli-args-value-at (& args) 6)
+              (string.eq (cli_option.cli-args-value-at (& args) 4) "1")
+              (cli_option.cli-args-value-at (& args) 5)
               (process.env-empty)
               (native_tools.SourceToolOrigins
+                (cli_option.cli-args-value-at (& args) 6)
                 (cli_option.cli-args-value-at (& args) 7)
                 (cli_option.cli-args-value-at (& args) 8)
                 (cli_option.cli-args-value-at (& args) 9)
-                (cli_option.cli-args-value-at (& args) 10)
-                (cli_option.cli-args-value-at (& args) 11))))
+                (cli_option.cli-args-value-at (& args) 10))))
           (set! has-tools true)]
         [(string.eq args.name "--worker-tool-env")
           (set!
@@ -1073,7 +1071,7 @@
   [manifest-dir : String]
   [dep : load.CompilerPkgDep]) : String
   (load.compiler-load-normalize-path
-    (load.compiler-load-join-root-path manifest-dir dep.path)))
+    (load.compiler-load-dependency-root manifest-dir dep.path)))
 
 (define (build-package-dep-manifest-path
   [manifest-dir : String]
@@ -1442,7 +1440,7 @@
 
 (define (build-absolute-dep-root [manifest-dir : String] [dep-root : String]) : String
   (load.compiler-load-normalize-path
-    (load.compiler-load-join-root-path manifest-dir dep-root)))
+    (load.compiler-load-dependency-root manifest-dir dep-root)))
 
 (define (build-ensure-github-cache-parent
   [manifest-dir : (& manifest-dir str)]
@@ -1493,43 +1491,41 @@
 (define (build-package-cache-manifest-path [entry-path : (& entry-path str)]) : String
   (str_cat.str-cat-scoped entry-path "/typelisp.pkg"))
 
-(define (build-ensure-package-cache-root
-  [manifest-dir : String]
-  [alias : String]) : ResultBuildString
+(define (build-configured-package-cache-root [manifest-dir : (& str)]) : String
   (let
-    [target-dir : String
-      (load.compiler-load-join-root-path (string.copy manifest-dir) "target")]
-    [typelisp-dir : String
-      (load.compiler-load-join-root-path (string.copy target-dir) "typelisp")]
-    [cache-dir : String
-      (load.compiler-load-join-root-path (string.copy typelisp-dir) "cache")]
-    [packages-dir : String
-      (load.compiler-load-join-root-path (string.copy cache-dir) "packages")]
-    [root : String (package_cache_core.package-cache-default-root manifest-dir)]
-    (cond
-      [(not (build-mkdir-ok-owned? (string.copy target-dir)))
-        (Err (build-git-dep-error alias "could not create target directory"))]
-      [(not (build-mkdir-ok-owned? (string.copy typelisp-dir)))
-        (Err
-          (build-git-dep-error
-            alias
-            "could not create target/typelisp directory"))]
-      [(not (build-mkdir-ok-owned? (string.copy cache-dir)))
-        (Err
-          (build-git-dep-error
-            alias
-            "could not create target/typelisp/cache directory"))]
-      [(not (build-mkdir-ok-owned? (string.copy packages-dir)))
-        (Err
-          (build-git-dep-error
-            alias
-            "could not create target/typelisp/cache/packages directory"))]
-      [(not (build-mkdir-ok-owned? (string.copy root)))
-        (Err
-          (build-git-dep-error
-            alias
-            "could not create target/typelisp/cache/packages/v1 directory"))]
-      [else (Ok root)])))
+    [configured : String (user_config.user-config-cache-dir)]
+    (if (string.eq (& configured) "")
+      ""
+      (let
+        [absolute : String
+          (cli_option.compiler-invocation-path
+            manifest-dir
+            (& (fs.current-dir)))]
+        ;; Checkout build artifacts have package-local identities.
+        (match (sha256.digest (byte_buf.str-as-bytes (& absolute)))
+          [(Sha256FinalizeOk digest)
+            (fs.path-join
+              (& (fs.path-join (& configured) (& (sha256.to-hex (& digest)))))
+              (& package_cache_core.package-cache-version))]
+          [_ (io.panic "could not hash package cache namespace")])))))
+
+(define (build-ensure-directory-tree? [path : (& str)]) : bool
+  (if (build-mkdir-ok? path)
+    true
+    (let
+      [parent : String (fs.path-normalize (& (fs.dirname path)))]
+      (and
+        (not (string.eq path (& parent)))
+        (build-ensure-directory-tree? (& parent))
+        (build-mkdir-ok? path)))))
+
+(define (build-ensure-package-cache-root [root : (& str)] [alias : (& str)]) : ResultBuildString
+  (if (build-ensure-directory-tree? root)
+    (Ok (string.copy root))
+    (Err
+      (build-git-dep-error
+        (string.copy alias)
+        "could not create package cache directory"))))
 
 (define (build-package-cache-io-error
   [alias : String]
@@ -1733,10 +1729,17 @@
     [pin-value : String (string.copy (& dep.pin-value))]
     [key : package_cache_core.PackageCacheKey
       (package_cache_core.PackageCacheKey remote pin-value)]
-    [root : String (package_cache_core.package-cache-default-root manifest-dir)]
+    [configured : String (build-configured-package-cache-root (& manifest-dir))]
+    [root : String
+      (if (string.eq (& configured) "")
+        (package_cache_core.package-cache-default-root (& manifest-dir))
+        (string.copy (& configured)))]
     [entry-path : String
       (package_cache_core.package-cache-entry-path root (& key))]
-    [relative-root : String (build-package-cache-relative-root)]
+    [relative-root : String
+      (if (string.eq (& configured) "")
+        (build-package-cache-relative-root)
+        configured)]
     [relative-entry-root : String
       (load.compiler-load-normalize-path
         (package_cache_core.package-cache-entry-path (& relative-root) (& key)))]
@@ -1747,11 +1750,7 @@
         (if (io.file-exists? (build-package-cache-manifest-path (& entry-path)))
           (Ok relative-entry-root)
           (let
-            [_
-              (try
-                (build-ensure-package-cache-root
-                  manifest-dir
-                  (owned_view.compiler-owned-shared-view alias)))]
+            [_ (try (build-ensure-package-cache-root (& root) (& alias)))]
             (build-package-cache-fetch-staged
               alias
               dep
@@ -1762,11 +1761,7 @@
               true)))]
       [(Miss _)
         (let
-          [_
-            (try
-              (build-ensure-package-cache-root
-                manifest-dir
-                (owned_view.compiler-owned-shared-view alias)))]
+          [_ (try (build-ensure-package-cache-root (& root) (& alias)))]
           (build-package-cache-fetch-staged
             alias
             dep
@@ -1777,11 +1772,7 @@
             false))]
       [(PartialOrCorrupt _ _)
         (let
-          [_
-            (try
-              (build-ensure-package-cache-root
-                manifest-dir
-                (owned_view.compiler-owned-shared-view alias)))]
+          [_ (try (build-ensure-package-cache-root (& root) (& alias)))]
           (build-package-cache-fetch-staged
             alias
             dep
@@ -5402,7 +5393,7 @@
   [runtime-dirty : bool]
   [tlci-dirty : bool]
   [announce : bool]) : i64
-  (if announce
+  (if (and announce (not (user_config.user-config-quiet?)))
     (begin
       (io.print-format
         "{}"
@@ -8193,8 +8184,9 @@
   [lock-policy : BuildPackageLockPolicy]
   [workers : BuildPackageGraphWorkerList]
   [index : i64]
-  [count : i64]) : ResultBuildPackageSchedulePass
-  (if (>= index count)
+  [count : i64]
+  [remaining : i64]) : ResultBuildPackageSchedulePass
+  (if (or (>= index count) (= remaining 0))
     (Ok
       (BuildPackageSchedulePass
         scheduled
@@ -8221,7 +8213,8 @@
           lock-policy
           workers
           (+ index 1)
-          count)
+          count
+          remaining)
         (let
           [worker
             (try (build-package-start-worker tools node options lock-policy))]
@@ -8235,7 +8228,8 @@
             lock-policy
             (More worker (box workers))
             (+ index 1)
-            count))))))
+            count
+            (- remaining 1)))))))
 
 (define (build-package-schedule-pass
   [tools : (& native_tools.SourceToolBindings)]
@@ -8255,7 +8249,10 @@
       lock-policy
       (Empty)
       0
-      count)))
+      count
+      (if (> (user_config.user-config-jobs) 0)
+        (user_config.user-config-jobs)
+        -1))))
 
 (define (build-package-all-built?
   [nodes : BuildPackageGraphNodeVec]
@@ -8804,6 +8801,36 @@
 (define (build-link-cli-options) : String
   "--link-lib <name> --link-search <dir> --link-arg <arg>")
 
+(define (build-link-option!
+  [inputs : (&mut build_run_core.SourceToolLinkInputs)]
+  [args : (& cli_option.CliArgs)]) : bool
+  (let
+    [kind : String
+      (cond
+        [(string.eq (& args.name) "--link-lib") "library"]
+        [(string.eq (& args.name) "--link-search") "search-path"]
+        [(string.eq (& args.name) "--link-arg") "arg"]
+        [else (return false)])]
+    [value : String (cli_option.cli-args-value args)]
+    [with-origin : build_run_core.SourceToolLinkInputs
+      (build_run_core.source-tool-link-inputs-add-origin
+        (build_run_core.clone-source-tool-link-inputs inputs)
+        (string.copy (& kind))
+        (string.copy (& value))
+        (string.copy (& args.name)))]
+    (set!
+      (deref inputs)
+      (cond
+        [(string.eq (& kind) "library")
+          (build_run_core.source-tool-link-inputs-add-lib with-origin value)]
+        [(string.eq (& kind) "search-path")
+          (build_run_core.source-tool-link-inputs-add-search-dir
+            with-origin
+            value)]
+        [else
+          (build_run_core.source-tool-link-inputs-add-raw-arg with-origin value)]))
+    true))
+
 ;; Whether the arguments name a source file: the first argument that is neither
 ;; a build option, an option value, nor another flag.
 (define (build-args-have-source? [idx : i64] [count : i64]) : bool
@@ -8857,24 +8884,7 @@
             (begin
               (set! output (cli_option.cli-args-value (& args)))
               (set! has-output true)))]
-        [(string.eq args.name "--link-lib")
-          (set!
-            link-inputs
-            (build_run_core.source-tool-link-inputs-add-lib
-              link-inputs
-              (cli_option.cli-args-value (& args))))]
-        [(string.eq args.name "--link-search")
-          (set!
-            link-inputs
-            (build_run_core.source-tool-link-inputs-add-search-dir
-              link-inputs
-              (cli_option.cli-args-value (& args))))]
-        [(string.eq args.name "--link-arg")
-          (set!
-            link-inputs
-            (build_run_core.source-tool-link-inputs-add-raw-arg
-              link-inputs
-              (cli_option.cli-args-value (& args))))]
+        [(build-link-option! (&mut link-inputs) (& args)) unit]
         [(string.eq args.name "--manifest-path")
           (cli_option.cli-args-fail!
             (&mut args)

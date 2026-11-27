@@ -91,7 +91,6 @@
 (clone_gen.gen-clone SourceToolOrigins)
 
 (defstruct SourceToolBindings
-  (assembler process.ProcessCommand)
   (linker process.ProcessCommand)
   (crt-linker process.ProcessCommand)
   (archiver process.ProcessCommand)
@@ -200,7 +199,6 @@
               (CompilerHostSetting "cc" "target default")))]
         [direct : bool (source-tool-linux-direct-object-enabled?)]
         (SourceToolBindings
-          (process.command "" (process.args-empty))
           (source-tool-captured-command "ld" cwd path)
           (source-tool-captured-command cc.value cwd path)
           (source-tool-captured-command "ar" cwd path)
@@ -217,10 +215,6 @@
               "target default"))))]
     [(Windows)
       (let
-        [clang : CompilerHostSetting
-          (source-tool-environment-setting
-            "TYPELISP_WINDOWS_CLANG"
-            (CompilerHostSetting "clang" "target default"))]
         [link : SourceToolSelection
           (source-tool-windows-binding
             "TYPELISP_WINDOWS_LINK"
@@ -237,7 +231,6 @@
             path)]
         [direct : bool (source-tool-windows-direct-object-enabled?)]
         (SourceToolBindings
-          (source-tool-captured-command clang.value cwd path)
           link.command
           (process.command "" (process.args-empty))
           lib.command
@@ -245,7 +238,7 @@
           (string.copy cwd)
           inherited-env
           (SourceToolOrigins
-            clang.origin
+            "in-process Windows assembler"
             link.origin
             "unused on Windows"
             lib.origin
@@ -262,7 +255,6 @@
 
 (define (empty-bindings) : SourceToolBindings
   (SourceToolBindings
-    (process.command "" (process.args-empty))
     (process.command "" (process.args-empty))
     (process.command "" (process.args-empty))
     (process.command "" (process.args-empty))

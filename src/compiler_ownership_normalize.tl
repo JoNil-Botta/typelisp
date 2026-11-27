@@ -17072,10 +17072,11 @@
 
 ;; Test builds log each lane's lender kinds and, per use, its source line,
 ;; the lenders it demands, its coordinates and its place, for the arena lender
-;; tests: a body is `-1 count kind...`, a use `line mask block index root`
+;; tests: a body is `-1 count kind...`, a use `line mask block index root consumed`
 ;; (lender `i` is mask bit `i`; the use of place root `root` comes before
-;; instruction `index` of `block`), and an Invalidate `line -2-mask block
-;; index root` with the lenders its place holds.
+;; instruction `index` of `block`; `consumed` marks its Consume operand),
+;; and an Invalidate `line -2-mask block
+;; index root 0` with the lenders its place holds.
 ;; Entry 0 is the logged length; a full log drops later lanes.
 (cfg
   test
@@ -17119,7 +17120,21 @@
               (array-ref arena.use-rows (* index arena.words)))
             (normalize-lender-test-push! block)
             (normalize-lender-test-push! at)
-            (normalize-lender-test-push! (array-ref arena.use-places index))))
+            (normalize-lender-test-push! (array-ref arena.use-places index))
+            (normalize-lender-test-push!
+              (if (and
+                (< at (array-ref state.instruction-counts block))
+                (match (&
+                  (array-ref
+                    (array-ref state.body.blocks block).instructions
+                    at).operation)
+                  [(own.OwnershipOperation.Consume place)
+                    (=
+                      (normalize-place-root state place.index)
+                      (array-ref arena.use-places index))]
+                  [_ false]))
+                1
+                0))))
         (set! index (+ index 1)))
       (let
         [block : i64 0]
@@ -17142,7 +17157,8 @@
                 (normalize-lender-test-push! block)
                 (normalize-lender-test-push! index)
                 (normalize-lender-test-push!
-                  (normalize-place-root state place.index))]
+                  (normalize-place-root state place.index))
+                (normalize-lender-test-push! 0)]
               [_ unit])
             (set! index (+ index 1)))
           (set! block (+ block 1)))))))

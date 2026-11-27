@@ -70,7 +70,7 @@
               (>= (array-ref log (+ at 1)) 0)
               (!= (bit-and (array-ref log (+ at 1)) mask) 0))
             (__tl_array-push! lines (array-ref log at)))
-          (set! at (+ at 5)))))
+          (set! at (+ at 6)))))
     bodies))
 
 ;; The number of `kind` lenders minted.
@@ -89,7 +89,7 @@
           (set! index (+ index 1)))
         (set! at (+ at 2 count))
         (while (and (< at (array-length log)) (>= (array-ref log at) 0))
-          (set! at (+ at 5)))))
+          (set! at (+ at 6)))))
     minted))
 
 ;; Whether a use on `line` demands a `kind` lender.
@@ -136,7 +136,7 @@
         (when
           (and (= (array-ref log at) line) (>= (array-ref log (+ at 1)) 0))
           (set! mask (bit-or mask (array-ref log (+ at 1)))))
-        (set! at (+ at 5))))
+        (set! at (+ at 6))))
     mask))
 
 ;; The log offset of the first body with a `kind` lender, or -1.
@@ -152,7 +152,7 @@
           (set! index (+ index 1)))
         (set! at (+ at 2 count))
         (while (and (< at (array-length log)) (>= (array-ref log at) 0))
-          (set! at (+ at 5)))))
+          (set! at (+ at 6)))))
     -1))
 
 ;; The mask of body `body`'s `kind` lenders (lender `i` is bit `i`).
@@ -191,32 +191,25 @@
           (> (array-ref log (+ at 3)) from)
           (!= (bit-and (- -2 (array-ref log (+ at 1))) mask) 0))
         (return (array-ref log (+ at 3))))
-      (set! at (+ at 5)))
+      (set! at (+ at 6)))
     -1))
 
-;; The exact lenders demanded by body `body`'s uses before instruction `index`
-;; of `block`, or -1 when no use is there.
-(define (lender-test-demand-at
+;; Match the consumed operand of the source operation, including zero rows.
+(define (lender-test-consume-mask?
   [log : (& log (__tl_dyn-array i64))]
   [body : i64]
-  [block : i64]
-  [index : i64]) : i64
+  [line : i64]
+  [mask : i64]) : bool
   (let
     [at : i64 (lender-test-records log body)]
-    [mask : i64 -1]
+    [found : bool false]
     (while (and (< at (array-length log)) (>= (array-ref log at) 0))
       (when
-        (and
-          (>= (array-ref log (+ at 1)) 0)
-          (= (array-ref log (+ at 2)) block)
-          (= (array-ref log (+ at 3)) index))
-        (set!
-          mask
-          (if (< mask 0)
-            (array-ref log (+ at 1))
-            (bit-or mask (array-ref log (+ at 1))))))
-      (set! at (+ at 5)))
-    mask))
+        (and (= (array-ref log at) line) (= (array-ref log (+ at 5)) 1))
+        (unless (= (array-ref log (+ at 1)) mask) (return false))
+        (set! found true))
+      (set! at (+ at 6)))
+    found))
 
 ;; The number of body `body`'s uses that demand a lender of `mask` in block 0
 ;; at an index in [`from`, `to`), or in any other block when `other?`.
@@ -241,7 +234,7 @@
               (< (array-ref log (+ at 3)) to))
             other?))
         (set! count (+ count 1)))
-      (set! at (+ at 5)))
+      (set! at (+ at 6)))
     count))
 
 ;; The place root of body `body`'s Invalidate at block-0 index `index`, or -1.
@@ -258,7 +251,7 @@
           (= (array-ref log (+ at 2)) 0)
           (= (array-ref log (+ at 3)) index))
         (return (array-ref log (+ at 4))))
-      (set! at (+ at 5)))
+      (set! at (+ at 6)))
     -1))
 
 ;; The number of body `body`'s uses of place root `place` on `line` that
@@ -282,7 +275,7 @@
           (< (array-ref log (+ at 3)) end)
           (= (array-ref log (+ at 4)) place))
         (set! count (+ count 1)))
-      (set! at (+ at 5)))
+      (set! at (+ at 6)))
     count))
 
 ;; The block-0 index of body `body`'s first use on `line` that demands exactly
@@ -301,7 +294,7 @@
           (= (array-ref log (+ at 1)) mask)
           (= (array-ref log (+ at 2)) 0))
         (return (array-ref log (+ at 3))))
-      (set! at (+ at 5)))
+      (set! at (+ at 6)))
     -1))
 
 ;; Whether typing `src` fails with `want`.
@@ -897,13 +890,10 @@
     [b (in-arena owner (box seed))]
     (take owner (&mut (deref b)))))")
 
-;; kd: a match result whose type holds no lender, defined in each arm from a
-;; value that holds the scratch scope, is used at the scope's exit. The first
-;; keep-filter draft split only places whose own unsplit row held a lender,
-;; so it left this one unsplit and dropped the demand (the definition-value
-;; test keeps it; build_cli_core.tl and four other self-compile bodies).
-(define (lender-test-kd-source) : String
-  "(import stdlib.arena)
+;; Both fixtures use the same enum representation and generated clone.
+(define (lender-test-kd-source [copy? : bool]) : String
+  (string.append
+    "(import stdlib.arena)
 (import stdlib.clone as clone_gen)
 (import stdlib.string)
 (defenum Outcome (Fail String) (Done String))
@@ -912,11 +902,22 @@
   (if (> n 0) (Outcome.Done (string.int->string n)) (Outcome.Fail (string.int->string n))))
 (define (pick [n : i64]) : Outcome
   (let [home : arena.Arena (arena.current)]
-    (with-scratch
-      (match (mk n)
-        [(Outcome.Fail message) (in-arena home (Outcome.Fail (string.copy message)))]
-        [(Outcome.Done text) (in-arena home (Outcome.Done (string.copy text)))]))))
-(define (main) : i64 0)")
+    (let [kept
+      (with-scratch
+        (match (mk n)
+"
+    (if copy?
+      "          [(Outcome.Fail message) (in-arena home (Outcome.Fail
+            (string.copy message)))]
+          [(Outcome.Done text) (in-arena home (Outcome.Done
+            (string.copy text)))]))]
+      (in-arena home (string.int->string n))
+      kept)))
+(define (main) : i64 0)"
+      "          [(Outcome.Fail message) (Outcome.Fail message)]
+          [(Outcome.Done text) (Outcome.Done text)]))]
+      kept)))
+(define (main) : i64 0)")))
 
 ;; A reference parameter's entry loan pairs with no body Assign, so the entry
 ;; makes no use of its referent; the read before the end demands the brand,
@@ -1011,19 +1012,31 @@
         0
         "no demand after the end"))))
 
-;; The match result's use at the scratch scope's exit (block 1, its join's
-;; first instruction) demands exactly the scope.
+;; Each copy reads scratch bytes. The clone-out consumes the joined value
+;; inside the scope: copied bytes belong to home, moved bytes to scratch.
 (cfg
   test
   (test
     arena-lender-definition-value
     (let
-      [log : (__tl_dyn-array i64) (lender-test-log (lender-test-kd-source))]
-      [body : i64 (lender-test-body (& log) lender-test-scope)]
-      (test.assert-i64-eq
-        (lender-test-demand-at (& log) body 1 0)
-        (lender-test-kind-mask (& log) body lender-test-scope)
-        "the scope's exit use"))))
+      [copied : (__tl_dyn-array i64)
+        (lender-test-log (lender-test-kd-source true))]
+      [moved : (__tl_dyn-array i64)
+        (lender-test-log (lender-test-kd-source false))]
+      [a : i64 (lender-test-body (& copied) lender-test-scope)]
+      [b : i64 (lender-test-body (& moved) lender-test-scope)]
+      (test.assert-true
+        (lender-test-consume-mask? (& copied) a 14 1)
+        "copy reads the Fail payload from scratch")
+      (test.assert-true
+        (lender-test-consume-mask? (& copied) a 16 1)
+        "copy reads the Done payload from scratch")
+      (test.assert-true
+        (lender-test-consume-mask? (& copied) a 11 0)
+        "clone-out reads the joined home value")
+      (test.assert-true
+        (lender-test-consume-mask? (& moved) b 11 1)
+        "clone-out reads the joined scratch value"))))
 
 ;; #9612 interim (D-C124): the public checker shortens no invalidated brand to
 ;; a body-local lifetime. Each unsafe R-predicate row is rejected with a

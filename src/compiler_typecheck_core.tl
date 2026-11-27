@@ -11026,18 +11026,14 @@
     [saved : TcTypeEnvScopedRuntimeSave
       (tc-type-env-scoped-runtime-enter-env! env)]
     [result : (TcSelectedResult store lease intern bind)
-      (tc-selected-wrap-arena-scope
-        (tc-scratch-body-region body)
+      (tc-infer-selected-begin
+        ctx
+        (tc-push-region env (tc-scratch-body-region body))
+        body
         typed.TypedSyntax.Generated
-        (ownership.ownership-source-copy (& source))
-        (tc-infer-selected-begin
-          ctx
-          (tc-push-region env (tc-scratch-body-region body))
-          body
-          typed.TypedSyntax.Generated
-          expected
-          source
-          sink))]
+        expected
+        source
+        sink)]
     (tc-type-env-scoped-runtime-restore! saved)
     result))
 
@@ -11061,141 +11057,146 @@
     lease
     intern
     bind)
-  (match (cond
-    [(< scratch-id 0)
-      (TcSelectedResult.Ok
-        ast.AstType.Unit
-        TcSelectedOccurrence.Unrepresented
-        sink)]
-    [(tc-selected-query? (& sink))
-      (tc-selected-unrepresented
-        (tc-expr ctx env (tc-context-expr-get ctx scratch-id))
-        sink)]
-    [(tc-selected-arena-handle-operand? ctx env scratch-id)
-      (match (tc-expr-id ctx env scratch-id)
-        [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
-        [(ResultTcType.Ok scratch-ty)
-          (tc-infer-selected-arena-handle
-            ctx
-            env
-            scratch-id
-            scratch-ty
-            (tc-global-shared-view source)
-            sink)])]
-    [else
-      (tc-infer-selected-operand
-        ctx
-        env
-        scratch-id
-        (tc-global-shared-view source)
-        sink)])
-    [(TcSelectedResult.Err message next) (TcSelectedResult.Err message next)]
-    [(TcSelectedResult.Ok scratch-ty scratch next)
-      (when
-        (and (>= scratch-id 0) (not (tc-arena-type? ctx scratch-ty)))
-        (return
-          (TcSelectedResult.Err
-            (tc-kind-message
-              (ArenaOwnership)
-              "typecheck: with-escape arena must be Arena")
-            next)))
-      (match (tc-infer-selected-scratch-body
-        ctx
-        env
-        body
-        expected
-        (tc-global-shared-view source)
-        next)
-        [(TcSelectedResult.Err message after)
-          (TcSelectedResult.Err message after)]
-        [(TcSelectedResult.Ok body-ty value after)
-          (match (tc-clone-out-type
-            ctx
-            env
-            (if (< scratch-id 0)
-              "with-scratch"
-              "with-escape")
-            (tc-scratch-body-region body)
-            (tc-clone-out-result-name)
-            body-ty
-            step)
-            [(ResultTcType.Err message) (TcSelectedResult.Err message after)]
-            [(ResultTcType.Ok ty)
-              (match value
-                [(TcSelectedOccurrence.Unrepresented)
-                  (tc-selected-unrepresented (ResultTcType.Ok ty) after)]
-                ;; A diverging body (a `return` or `break` out of the form)
-                ;; never reaches the clone-out: the form is its evaluated
-                ;; operands, in order. (The body's checked type may be a
-                ;; contextual coercion of Never; its occurrence's is not.)
-                [(TcSelectedOccurrence.Selected body-child)
-                  (match (tc-selected-sink-never!
-                    after
-                    (typed.TypedOccurrenceId
-                      (typed.typed-handle-copy (& body-child.handle))))
-                    [(TcSelectedNeverCheck.Checked diverges after)
-                      (if diverges
-                        (let
-                          [children : (__tl_dyn-array typed.TypedOccurrenceId)
-                            (tc-selected-no-occurrences)]
-                          (match scratch
-                            [(TcSelectedOccurrence.Selected scratch-child)
-                              (when
-                                (>= scratch-id 0)
-                                (tc-selected-occurrences-push!
-                                  (&mut children)
-                                  scratch-child))]
-                            [(TcSelectedOccurrence.Unrepresented) unit])
-                          (if (and
-                            (>= scratch-id 0)
-                            (= (array-length children) 0))
-                            (tc-selected-unrepresented
-                              (ResultTcType.Ok ty)
-                              after)
-                            (begin
-                              (tc-selected-occurrences-push!
-                                (&mut children)
-                                body-child)
-                              (tc-selected-publish-flow
-                                (ResultTcType.Ok ast.AstType.Never)
-                                syntax
-                                source
-                                typed.TypedOperation.Sequence
-                                children
-                                after))))
-                        (if (< scratch-id 0)
-                          (tc-selected-publish
-                            (ResultTcType.Ok ty)
-                            syntax
-                            source
-                            (typed.TypedOperation.Primitive
-                              (typed.TypedPrimitive.Builtin
-                                (tc-selected-form-code-with-scratch)
-                                1))
-                            (__tl_make-array body-child)
-                            after)
-                          (match scratch
-                            [(TcSelectedOccurrence.Unrepresented)
+  ;; The clone-out consumes the body result while the scratch arena lives.
+  (tc-selected-wrap-arena-scope
+    (tc-scratch-body-region body)
+    typed.TypedSyntax.Generated
+    (ownership.ownership-source-copy (& source))
+    (match (cond
+      [(< scratch-id 0)
+        (TcSelectedResult.Ok
+          ast.AstType.Unit
+          TcSelectedOccurrence.Unrepresented
+          sink)]
+      [(tc-selected-query? (& sink))
+        (tc-selected-unrepresented
+          (tc-expr ctx env (tc-context-expr-get ctx scratch-id))
+          sink)]
+      [(tc-selected-arena-handle-operand? ctx env scratch-id)
+        (match (tc-expr-id ctx env scratch-id)
+          [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
+          [(ResultTcType.Ok scratch-ty)
+            (tc-infer-selected-arena-handle
+              ctx
+              env
+              scratch-id
+              scratch-ty
+              (tc-global-shared-view source)
+              sink)])]
+      [else
+        (tc-infer-selected-operand
+          ctx
+          env
+          scratch-id
+          (tc-global-shared-view source)
+          sink)])
+      [(TcSelectedResult.Err message next) (TcSelectedResult.Err message next)]
+      [(TcSelectedResult.Ok scratch-ty scratch next)
+        (when
+          (and (>= scratch-id 0) (not (tc-arena-type? ctx scratch-ty)))
+          (return
+            (TcSelectedResult.Err
+              (tc-kind-message
+                (ArenaOwnership)
+                "typecheck: with-escape arena must be Arena")
+              next)))
+        (match (tc-infer-selected-scratch-body
+          ctx
+          env
+          body
+          expected
+          (tc-global-shared-view source)
+          next)
+          [(TcSelectedResult.Err message after)
+            (TcSelectedResult.Err message after)]
+          [(TcSelectedResult.Ok body-ty value after)
+            (match (tc-clone-out-type
+              ctx
+              env
+              (if (< scratch-id 0)
+                "with-scratch"
+                "with-escape")
+              (tc-scratch-body-region body)
+              (tc-clone-out-result-name)
+              body-ty
+              step)
+              [(ResultTcType.Err message) (TcSelectedResult.Err message after)]
+              [(ResultTcType.Ok ty)
+                (match value
+                  [(TcSelectedOccurrence.Unrepresented)
+                    (tc-selected-unrepresented (ResultTcType.Ok ty) after)]
+                  ;; A diverging body (a `return` or `break` out of the form)
+                  ;; never reaches the clone-out: the form is its evaluated
+                  ;; operands, in order. (The body's checked type may be a
+                  ;; contextual coercion of Never; its occurrence's is not.)
+                  [(TcSelectedOccurrence.Selected body-child)
+                    (match (tc-selected-sink-never!
+                      after
+                      (typed.TypedOccurrenceId
+                        (typed.typed-handle-copy (& body-child.handle))))
+                      [(TcSelectedNeverCheck.Checked diverges after)
+                        (if diverges
+                          (let
+                            [children : (__tl_dyn-array typed.TypedOccurrenceId)
+                              (tc-selected-no-occurrences)]
+                            (match scratch
+                              [(TcSelectedOccurrence.Selected scratch-child)
+                                (when
+                                  (>= scratch-id 0)
+                                  (tc-selected-occurrences-push!
+                                    (&mut children)
+                                    scratch-child))]
+                              [(TcSelectedOccurrence.Unrepresented) unit])
+                            (if (and
+                              (>= scratch-id 0)
+                              (= (array-length children) 0))
                               (tc-selected-unrepresented
                                 (ResultTcType.Ok ty)
-                                after)]
-                            [(TcSelectedOccurrence.Selected scratch-child)
-                              (let
-                                [children : (__tl_dyn-array
-                                  typed.TypedOccurrenceId)
-                                  (__tl_make-array typed.TypedOccurrenceId 2)]
-                                (set! (array-ref children 0) scratch-child)
-                                (set! (array-ref children 1) body-child)
-                                (tc-selected-publish
-                                  (ResultTcType.Ok ty)
+                                after)
+                              (begin
+                                (tc-selected-occurrences-push!
+                                  (&mut children)
+                                  body-child)
+                                (tc-selected-publish-flow
+                                  (ResultTcType.Ok ast.AstType.Never)
                                   syntax
                                   source
-                                  (typed.TypedOperation.Primitive
-                                    (typed.TypedPrimitive.Builtin
-                                      (tc-selected-form-code-with-escape)
-                                      2))
+                                  typed.TypedOperation.Sequence
                                   children
-                                  after))])))])])])])]))
+                                  after))))
+                          (if (< scratch-id 0)
+                            (tc-selected-publish
+                              (ResultTcType.Ok ty)
+                              syntax
+                              source
+                              (typed.TypedOperation.Primitive
+                                (typed.TypedPrimitive.Builtin
+                                  (tc-selected-form-code-with-scratch)
+                                  1))
+                              (__tl_make-array body-child)
+                              after)
+                            (match scratch
+                              [(TcSelectedOccurrence.Unrepresented)
+                                (tc-selected-unrepresented
+                                  (ResultTcType.Ok ty)
+                                  after)]
+                              [(TcSelectedOccurrence.Selected scratch-child)
+                                (let
+                                  [children : (__tl_dyn-array
+                                    typed.TypedOccurrenceId)
+                                    (__tl_make-array typed.TypedOccurrenceId 2)]
+                                  (set! (array-ref children 0) scratch-child)
+                                  (set! (array-ref children 1) body-child)
+                                  (tc-selected-publish
+                                    (ResultTcType.Ok ty)
+                                    syntax
+                                    source
+                                    (typed.TypedOperation.Primitive
+                                      (typed.TypedPrimitive.Builtin
+                                        (tc-selected-form-code-with-escape)
+                                        2))
+                                    children
+                                    after))])))])])])])])))
 
 ;; --- Arena owners (SPEC 5.16, #8449) -----------------------------------------
 ;;

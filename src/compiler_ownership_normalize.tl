@@ -1347,6 +1347,7 @@
   (Unary ast.AstUnOp)
   (Binary ast.AstBinOp)
   (Sequence)
+  (ArenaScope)
   (If)
   (While)
   (Break)
@@ -1578,7 +1579,7 @@
     ;; A scoped arena's body: the lender pass finds the wrapper again by its
     ;; retained node (`normalize-lender-scopes!`).
     [(typed.TypedOperation.ArenaScope _)
-      (NormalizeOperationResult.Ok NormalizeOperation.Sequence)]
+      (NormalizeOperationResult.Ok NormalizeOperation.ArenaScope)]
     [_
       (normalize-operation-unsupported
         "ownership normalization: projection requires representation semantics")]))
@@ -1955,7 +1956,10 @@
   ;; Separate non-retired arena referent place for each arena-tagged `Box`
   ;; binder dereferenced directly (`normalize-arena-box-referent!`).
   (arena-box-binders (__tl_dyn-array i64))
-  (arena-box-places (__tl_dyn-array i64)))
+  (arena-box-places (__tl_dyn-array i64))
+  ;; One body-local core loan per committed authority. Indexed by the typed
+  ;; handle's serial (shared across binder and occurrence tables).
+  (arena-loans NormalizeTable))
 
 (define (normalize-charge!
   [state : (&mut state NormalizeState)]
@@ -3490,6 +3494,28 @@
     (set! state.owner-count (+ state.owner-count 1))
     (NormalizeUnit.Ok unit)))
 
+(define (normalize-authority!
+  [state : (&mut state NormalizeState)]
+  [site : (& site typed.TypedHandle)]
+  [marker : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeInt
+  (let
+    [loan : i64 state.loan-count]
+    [origin : own.OwnershipSource (try (normalize-source-copy! state source))]
+    (try (normalize-charge! state 1 1 0))
+    (normalize-loan-append!
+      state
+      (own.OwnershipLoan
+        (normalize-place-id (& state) marker)
+        own.OwnershipLoanKind.Shared
+        own.OwnershipLoanOrigin.Direct
+        origin))
+    (normalize-table-set!
+      (&mut state.arena-loans)
+      (cast site.serial : i64)
+      (+ loan 1))
+    (NormalizeInt.Ok loan)))
+
 ;; An `:invalidate` parameter's brand obligation (owner kind 5): a marker
 ;; local set at entry (as a parameter is), ended by `EndBrand`, and required
 ;; empty at every exit of the function.
@@ -3722,6 +3748,16 @@
         [place : i64 (array-ref state.owner-places index)]
         [marker : i64 (array-ref state.owner-markers index)]
         (cond
+          [(= (array-ref state.owner-kinds index) 9)
+            ;; Exclusive access to the scope's authority conflicts with a
+            ;; live lender loan. The marker remains initialized on re-entry.
+            (try
+              (normalize-emit!
+                state
+                block
+                (own.OwnershipOperation.Assign
+                  (normalize-place-id (& state) place))
+                source))]
           [(= (array-ref state.owner-kinds index) 8)
             (try (normalize-retire! state block place))]
           ;; The cleanup runs with the owner still held, so its effects come
@@ -4356,6 +4392,28 @@
     ;; Owners and stored binders this sequence's `let` initializers bind end
     ;; with it.
     [owners : i64 state.owner-count]
+    (match (& node.operation)
+      [(NormalizeOperation.ArenaScope)
+        (let
+          [marker : i64 (try (normalize-local! state 1 true (& node.source)))]
+          [loan : i64
+            (try
+              (normalize-authority!
+                state
+                (& node.handle)
+                marker
+                (& node.source)))]
+          (try
+            (normalize-emit!
+              state
+              block
+              (own.OwnershipOperation.Borrow
+                (own.OwnershipLoanId
+                  (typed.typed-body-copy (& state.body.id))
+                  loan))
+              (& node.source)))
+          (try (normalize-owner-bind! state block marker 9 (& node.source))))]
+      [_ unit])
     (while (< index (array-length node.children))
       (let
         ;; Only the last form's value flows on; the others are discarded.
@@ -8561,6 +8619,7 @@
         [(NormalizeOperation.Continue) (= count 0)]
         [(NormalizeOperation.Return _) (<= count 1)]
         [(NormalizeOperation.Sequence) true]
+        [(NormalizeOperation.ArenaScope) (= count 1)]
         [(NormalizeOperation.Call _ arguments _ _ _ _) (= count arguments)]
         [(NormalizeOperation.Primitive primitive)
           (= count (typed.typed-primitive-arity primitive))]
@@ -8762,7 +8821,7 @@
         (normalize-loop-control! state node block state.break-target 2)]
       [(NormalizeOperation.Continue)
         (normalize-loop-control! state node block state.continue-target 3)]
-      [(NormalizeOperation.Sequence)
+      [(or (NormalizeOperation.Sequence) (NormalizeOperation.ArenaScope))
         (normalize-sequence! state store lease node block depth)]
       [(NormalizeOperation.Return propagates?)
         (normalize-return! state store lease node block depth propagates?)]
@@ -16053,7 +16112,8 @@
   [input : (& input OwnershipNormalizeArena)]
   [lenders : (&mut lenders (__tl_dyn-array OwnershipArenaLender))]
   [seeds : (&mut seeds (__tl_dyn-array i64))]
-  [loans : (&mut loans (__tl_dyn-array i64))]) : NormalizeUnit
+  [loans : (&mut loans (__tl_dyn-array i64))]
+  [allocations : (&mut allocations NormalizeI64s)]) : NormalizeUnit
   (let
     [count : i64 state.node-count]
     ;; Per node: its retained parent and its scope's lender (-1 each).
@@ -16172,7 +16232,10 @@
             -1)]
         [first : i64 (normalize-lender-place (& state) index 0)]
         [second : i64 (normalize-lender-place (& state) index 1)]
-        [child : i64 0]
+        [child : i64
+          (if (normalize-builtin-code? (& (array-ref state.nodes index)) 116)
+            1
+            0)]
         (when
           (and (> (bit-and kind 1) 0) (>= result 0))
           (while (< child children)
@@ -16221,12 +16284,12 @@
               (set! from at)
               (set! at (array-ref parents at)))
             (if (and (>= form 0) (or (< scope 0) (> scope form)))
-              (normalize-lender-flow!
-                state
-                input
-                (normalize-lender-place (& state) form 0)
-                result
-                false)
+              (let
+                [owner : i64 (normalize-lender-place (& state) form 0)]
+                (when
+                  (>= owner 0)
+                  (normalize-i64s-push! allocations owner)
+                  (normalize-i64s-push! allocations result)))
               (when
                 (>= scope 0)
                 (__tl_array-push! seeds result)
@@ -16345,8 +16408,10 @@
         (if shared?
           (NormalizeLenderLane.Err OwnershipNormalizeFailure.Resource)
           (NormalizeLenderLane.Ok OwnershipNormalizedLenders.Exhausted))]
-      [(NormalizeLendersResult.Err _)
-        (NormalizeLenderLane.Ok OwnershipNormalizedLenders.Exhausted)])))
+      [(NormalizeLendersResult.Err failure)
+        (if shared?
+          (NormalizeLenderLane.Err failure)
+          (NormalizeLenderLane.Ok OwnershipNormalizedLenders.Exhausted))])))
 
 (defenum NormalizeLenderLane
   (Ok OwnershipNormalizedLenders)
@@ -16381,6 +16446,7 @@
       (__tl_make-array OwnershipArenaLender 0)]
     [seeds : (__tl_dyn-array i64) (normalize-no-i64s)]
     [seeded : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [allocations : NormalizeI64s (normalize-i64s)]
     [_sites : unit
       (try
         (normalize-lender-sites!
@@ -16390,7 +16456,8 @@
           (& input)
           (&mut lenders)
           (&mut seeds)
-          (&mut seeded)))]
+          (&mut seeded)
+          (&mut allocations)))]
     [loans : i64 (array-length lenders)]
     [words : i64 (shr (+ loans 63) 6)]
     [_notes : unit (normalize-lender-cfg-notes! state (& input))]
@@ -16446,6 +16513,7 @@
           (& input)
           (& seeds)
           (& seeded)
+          (& allocations)
           return-type
           uses
           words
@@ -16512,6 +16580,7 @@
             (& input)
             (& seeds)
             (& seeded)
+            (& allocations)
             return-type
             uses
             words
@@ -16586,6 +16655,7 @@
   [input : (& input OwnershipNormalizeArena)]
   [seeds : (& seeds (__tl_dyn-array i64))]
   [seeded : (& seeded (__tl_dyn-array i64))]
+  [allocations : (& allocations NormalizeI64s)]
   [return-type : i64]
   [uses : i64]
   [words : i64]
@@ -16637,6 +16707,38 @@
         (& shapes)
         (& nodes)
         (&mut edges))]
+    ;; Selecting an arena lends its storage to the allocation. The
+    ;; allocation never lends its contents back to the selecting handle.
+    [_allocated : unit
+      (begin
+        (set! index 0)
+        (while (and (< index allocations.len) (not edges.exhausted))
+          (let
+            [owner : (__tl_dyn-array i64)
+              (normalize-outer-nodes
+                (& state)
+                (& shapes)
+                (& nodes)
+                (array-ref allocations.items index))]
+            [result : (__tl_dyn-array i64)
+              (normalize-outer-nodes
+                (& state)
+                (& shapes)
+                (& nodes)
+                (array-ref allocations.items (+ index 1)))]
+            [from : i64 0]
+            (while (and (< from (array-length owner)) (not edges.exhausted))
+              (let
+                [to : i64 0]
+                (while (and (< to (array-length result)) (not edges.exhausted))
+                  (normalize-region-edge-kind!
+                    (&mut edges)
+                    (array-ref owner from)
+                    (array-ref result to)
+                    true)
+                  (set! to (+ to 1))))
+              (set! from (+ from 1))))
+          (set! index (+ index 2))))]
     [_bound : unit
       (unless
         (and
@@ -16757,6 +16859,186 @@
                 false)]
             [else unit])))
       (set! index (+ index 1)))))
+
+(defstruct NormalizeAuthorityUse
+  (loan i64)
+  (holder i64)
+  (next i64))
+
+;; G1 use rows refer to points before the ordinary liveness pass inserts
+;; instructions. Bucket them at those exact points, emit holder-keyed demands,
+;; and relocate the ordinary notes to the same original instructions.
+(define (normalize-authority-uses!
+  [state : (&mut state NormalizeState)]
+  [arena : (& arena OwnershipNormalizedArena)]) : NormalizeUnit
+  (let
+    [index : i64 0]
+    (while (< index state.owner-count)
+      (when
+        (= (array-ref state.owner-kinds index) 5)
+        (let
+          [place : i64 (array-ref state.owner-places index)]
+          [binder : i64 (- (normalize-binder-of (& state) place) 1)]
+          [handle : typed.TypedHandle
+            (typed.typed-handle-copy
+              (& (array-ref state.binders binder).handle))]
+          [source : own.OwnershipSource
+            (try (normalize-place-source-copy! state place))]
+          (try
+            (normalize-authority!
+              state
+              (& handle)
+              (array-ref state.owner-markers index)
+              (& source)))
+          unit))
+      (set! index (+ index 1))))
+  (when
+    (= (array-length state.arena-loans.cells) 0)
+    (return (NormalizeUnit.Ok unit)))
+  (normalize-cut! state.body.loans state.loan-count own.OwnershipLoan)
+  (let
+    [blocks : i64 state.block-count]
+    [offsets : (__tl_dyn-array i64) (__tl_make-array i64 (+ blocks 1))]
+    [block : i64 0]
+    (while (< block blocks)
+      (set!
+        (array-ref offsets (+ block 1))
+        (+
+          (array-ref offsets block)
+          (array-ref state.instruction-counts block)
+          1))
+      (set! block (+ block 1)))
+    (let
+      [points : i64 (array-ref offsets blocks)]
+      [_budget : unit
+        (try
+          (normalize-charge! state 0 (+ points (array-length arena.use-rows)) 0))]
+      [heads : (__tl_dyn-array i64) (__tl_make-array i64 points)]
+      [mapped : (__tl_dyn-array i64) (__tl_make-array i64 points)]
+      [demands : (__tl_dyn-array NormalizeAuthorityUse)
+        (__tl_make-array NormalizeAuthorityUse 0)]
+      [count : i64 0]
+      [use : i64 0]
+      (while (< use (array-length arena.use-places))
+        (let
+          [holder : i64 (array-ref arena.use-places use)]
+          [row : i64 (* use arena.words)]
+          [point : i64
+            (+
+              (array-ref offsets (array-ref arena.use-blocks use))
+              (array-ref arena.use-indices use))]
+          [id : i64 (normalize-next-loan (& arena.use-rows) row arena.words 0)]
+          (while (>= id 0)
+            (let
+              [loan : i64
+                (-
+                  (normalize-table-ref
+                    (& state.arena-loans)
+                    (cast (array-ref arena.lenders id).site.serial : i64))
+                  1)]
+              (when
+                (>= loan 0)
+                (try (normalize-charge! state 1 1 0))
+                (normalize-reserve! demands count NormalizeAuthorityUse)
+                (set!
+                  (array-ref demands count)
+                  (NormalizeAuthorityUse loan holder (array-ref heads point)))
+                (set! count (+ count 1))
+                (set! (array-ref heads point) count)))
+            (set!
+              id
+              (normalize-next-loan (& arena.use-rows) row arena.words (+ id 1)))))
+        (set! use (+ use 1)))
+      ;; Brand markers are initialized on entry. Issue their loans ahead of
+      ;; the first demand; this does not disturb the ordinary parameter-loan
+      ;; table, whose entries correspond to reference referents.
+      (set! use 0)
+      (while (< use (array-length arena.lenders))
+        (let
+          [loan : i64
+            (-
+              (normalize-table-ref
+                (& state.arena-loans)
+                (cast (array-ref arena.lenders use).site.serial : i64))
+              1)]
+          (when
+            (and (>= loan 0) (= (array-ref arena.lenders use).kind 2))
+            (try (normalize-charge! state 1 1 0))
+            (normalize-reserve! demands count NormalizeAuthorityUse)
+            (set!
+              (array-ref demands count)
+              (NormalizeAuthorityUse loan -1 (array-ref heads 0)))
+            (set! count (+ count 1))
+            (set! (array-ref heads 0) count)))
+        (set! use (+ use 1)))
+      (when (= count 0) (return (NormalizeUnit.Ok unit)))
+      (set! block 0)
+      (while (< block blocks)
+        (let
+          [held : i64 (array-ref state.instruction-counts block)]
+          [old : (__tl_dyn-array own.OwnershipInstruction)
+            (replace!
+              (array-ref state.body.blocks block).instructions
+              (normalize-no-instructions))]
+          [index : i64 0]
+          (set! (array-ref state.instruction-counts block) 0)
+          (while (<= index held)
+            (let
+              [point : i64 (+ (array-ref offsets block) index)]
+              [link : i64 (array-ref heads point)]
+              (while (> link 0)
+                (let
+                  [use : (& demands NormalizeAuthorityUse)
+                    (& (array-ref demands (- link 1)))]
+                  (normalize-instruction-append!
+                    state
+                    block
+                    (own.OwnershipInstruction
+                      (let
+                        [id : own.OwnershipLoanId
+                          (own.OwnershipLoanId
+                            (typed.typed-body-copy (& state.body.id))
+                            use.loan)]
+                        (if (< use.holder 0)
+                          (own.OwnershipOperation.Borrow id)
+                          (own.OwnershipOperation.MayUseLoan
+                            id
+                            (normalize-place-id (& state) use.holder))))
+                      (if (< index held)
+                        (try
+                          (normalize-source-copy!
+                            state
+                            (& (array-ref old index).source)))
+                        (let
+                          [source : own.OwnershipSource
+                            (own.ownership-source-copy
+                              (& (array-ref state.body.blocks block).source))]
+                          (try (normalize-source-charge! state (& source)))
+                          source))))
+                  (set! link use.next)))
+              (set!
+                (array-ref mapped point)
+                (array-ref state.instruction-counts block))
+              (when
+                (< index held)
+                (normalize-instruction-append!
+                  state
+                  block
+                  (unsafe
+                    (ptr-read (ptr-offset (__tl_array-data old) index))))))
+            (set! index (+ index 1))))
+        (set! block (+ block 1)))
+      (set! use 0)
+      (while (< use state.use-count)
+        (set!
+          (array-ref state.use-indices use)
+          (array-ref
+            mapped
+            (+
+              (array-ref offsets (array-ref state.use-blocks use))
+              (array-ref state.use-indices use))))
+        (set! use (+ use 1)))
+      (NormalizeUnit.Ok unit))))
 
 ;; Test builds check the gate: a body whose typed store counts no lender site
 ;; mints no lender (`TypedStore.lender-sites`).
@@ -17201,7 +17483,8 @@
           (normalize-no-i64s)
           (normalize-no-i64s)
           (normalize-no-i64s)
-          (normalize-no-i64s))]
+          (normalize-no-i64s)
+          (NormalizeTable (normalize-no-i64s)))]
       [_projected : unit (try (normalize-projected! (&mut state) store lease))]
       [result-type : i64
         (try (normalize-type! (&mut state) store lease return-type))]
@@ -17297,6 +17580,11 @@
             [(OwnershipNormalizedLenders.Gated arenas)
               (normalize-lender-test-record! (& state) (& (array-ref arenas 0)))]
             [_ unit]))
+        (match (& lenders)
+          [(OwnershipNormalizedLenders.Gated arenas)
+            (try
+              (normalize-authority-uses! (&mut state) (& (array-ref arenas 0))))]
+          [_ unit])
         (let
           [shapes : NormalizeShapes
             (match (normalize-compute-shapes!

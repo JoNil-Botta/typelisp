@@ -1089,6 +1089,49 @@
         4
         "second clone lives in outer"))))
 
+;; The two callees borrow the same text. One returns the borrow, the
+;; other allocates an owned string in the selected destination.
+(cfg
+  test
+  (test
+    arena-lender-call-result-allocation
+    (let
+      [source : String
+        "(import stdlib.arena)
+(import stdlib.string)
+(define (duplicate [s : (& a str)]) : String (string.copy s))
+(define (view [s : (& a str)]) : (& a str) s)
+(define (measure [n : i64]) : i64
+  (let [destination (arena.make)]
+    [copy
+      (with-arena scratch
+        (let [source (string.int->string n)]
+          [borrowed (view source)]
+          (string.string-length borrowed)
+          (in-arena destination
+            (duplicate source))))]
+    [length (string.string-length copy)]
+    (arena.destroy-safe! destination)
+    length))
+(define (main) : i64 0)"]
+      [log : (__tl_dyn-array i64) (lender-test-log (string.copy (& source)))]
+      [body : i64 (lender-test-body (& log) lender-test-scope)]
+      (test.assert-true
+        (lender-test-public-accepts? source)
+        "copy survives scratch")
+      (test.assert-i64-eq
+        (lender-test-consume-mask (& log) body 11)
+        2
+        "returned view demands scratch")
+      (test.assert-i64-eq
+        (lender-test-consume-mask (& log) body 13)
+        2
+        "copy input demands scratch")
+      (test.assert-i64-eq
+        (lender-test-consume-mask (& log) body 14)
+        1
+        "owned copy demands destination"))))
+
 ;; Each trip rebinds its own box before reading through it.
 (cfg
   test

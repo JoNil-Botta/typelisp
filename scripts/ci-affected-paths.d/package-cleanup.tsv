@@ -1,0 +1,3 @@
+path	required	advisory	reason
+scripts/verify-package-surface-tlci.sh	package-dependency-tlci-frontend-surfaces	@compiler	The profile gate verifies package archive linkage and source-route parity.
+tests/cli/package-cleanup.cases	package-dependency-tlci-frontend-surfaces	@corpus	The profile compiler observes package routes and verifies cleanup linkage in build and test.

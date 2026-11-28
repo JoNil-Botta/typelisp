@@ -340,8 +340,8 @@ stdout contains Built {{dir}}/pkg/vendor/math/target/release/stage1_math.tlci
 stdout not-contains stage1_pkg.tlci
 in file {{dir}}/pkg/target/release/stage1_pkg.s
 contains main:
-contains .extern _tl_stage1_math_src_lib_lib_add_one
-not-contains _tl_stage1_math_src_lib_lib_add_one:
+contains .extern _tl___tl_package_stage1_5fmath_2fsrc_2flib_2etl_3a_3alib_2fadd_2done
+not-contains _tl___tl_package_stage1_5fmath_2fsrc_2flib_2etl_3a_3alib_2fadd_2done:
 step producer-identity
 run --producer-identity
 stdout capture producer ^([0-9a-f]{40})$

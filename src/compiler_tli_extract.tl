@@ -584,12 +584,13 @@
       flags
       (match (& cleanup)
         [(No) 0]
-        [_ 16]))
+        [_ tli.tli-type-has-cleanup]))
     size
     align
     repr-kind
     repr-align
     cleanup
+    ""
     (tli-extract-lifetimes lifetimes)
     body))
 
@@ -1257,7 +1258,8 @@
           (symbols.compiler-symbol-module-key
             (string.copy raw-module-name)
             (string.copy spelling))))]
-    (hydrate.tli-hydrate-archive-user-symbol (& logical))))
+    (hydrate.tli-hydrate-archive-user-symbol
+      (& (tli.tli-package-runtime-name (& logical))))))
 
 (define (tli-extract-value!
   [out : (&mut TliExtractModule)]
@@ -1921,6 +1923,7 @@
   [facts : (& facts TliExtractEffects)])
   (:cold) : unit
   (let
+    [first-type : i64 out.types.len]
     [comptime-only : bool (tli-extract-comptime? ctx decl)]
     [type-flags : i64
       (+
@@ -2090,7 +2093,20 @@
               (tli-extract-flag unsafe-decl 1)
               sig-tli
               summary)))]
-      [_ unit])))
+      [_ unit])
+    ;; Only the producer knows the path and raw module used for its archive.
+    ;; A moduleless declaration still has a qualified public interface name.
+    (when
+      (and (not is-stdlib) (> out.types.len first-type))
+      (match (& (array-ref out.types.slots first-type).cleanup)
+        [(Fn name)
+          (set!
+            (array-ref out.types.slots first-type).cleanup-link-symbol
+            (tli-extract-package-link-symbol
+              decl-path
+              raw-module-name
+              (& (hydrate.tli-hydrate-symbol-leaf name))))]
+        [_ unit]))))
 
 (define (tli-extract-find-module
   [sources : (& sources (__tl_dyn-array TliSource))]
@@ -2257,6 +2273,7 @@
   [source : (& TliSource)]
   [path : String]
   [cfg-digest : (& (Array u8 32))]
+  [is-stdlib : bool]
   [record : TliExtractModule])
   (:cold) : tli.TliModuleRecord
   (match record
@@ -2268,7 +2285,9 @@
           (> (array-length inits) 0)
           (set!
             (array-ref inits 0)
-            (tli.tli-module-init-symbol (& source.module-name))))
+            (if is-stdlib
+              (tli.tli-module-init-symbol (& source.module-name))
+              (tli.tli-package-module-init-symbol (& source.module-name)))))
         (tli.TliModuleRecord
           (string.copy (& source.module-name))
           path
@@ -2675,6 +2694,7 @@
           (& (array-ref sources slot))
           (string.copy (& (array-ref paths-out slot)))
           cfg-digest
+          is-stdlib
           (tuple-ref (__tl_array-take! records live slot) 1))))
     (let
       [sorted : (__tl_dyn-array tli.TliModuleRecord)
@@ -3323,8 +3343,11 @@
                     (let
                       [fn-text : String (ir.compiler-ir-symbol-text fn-name)]
                       [expected-wrapper : String
-                        (tli.tli-module-init-symbol
-                          (& (array-ref sorted-names slot)))]
+                        (if is-stdlib?
+                          (tli.tli-module-init-symbol
+                            (& (array-ref sorted-names slot)))
+                          (tli.tli-package-module-init-symbol
+                            (& (array-ref sorted-names slot))))]
                       (when
                         (string.eq (& fn-text) (& expected-wrapper))
                         (when

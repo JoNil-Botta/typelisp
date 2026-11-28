@@ -171,6 +171,94 @@
     [(Err message) (string.eq message expected)]
     [(Ok _) false]))
 
+(define (compiler-tlci-native-test-common!
+  [windows-target : bool]
+  [mixed : bool]) : unit
+  (let
+    [source
+      (str_cat.str-cat
+        ".text\n_entry:\nmovq cell(%rip), %rax\nmovq other(%rip), %rdx\nret\n"
+        ".data\n.quad cell+8\n"
+        (if mixed
+          ".quad ordinary\n.bss\nordinary:\n.zero 9\n.local local\n.comm local,5,4\n"
+          ".quad cell\n")
+        ".globl cell\n"
+        (if windows-target
+          ".comm cell,24,4\n.comm other,3,3\n"
+          ".comm cell,24,16\n.comm other,3,8\n"))]
+    (match (native_image.compiler-tlci-native-assemble
+      (& source)
+      windows-target)
+      [(Err message) (test.assert-true false message)]
+      [(Ok assembly)
+        (match (native_image.compiler-tlci-native-layout-image
+          (&mut assembly.image)
+          (&mut assembly.values))
+          [(Err message) (test.assert-true false message)]
+          [(Ok layout)
+            (let
+              [cell
+                (+
+                  layout.size
+                  (if mixed
+                    32
+                    0))]
+              [other (+ cell 24)]
+              [other-size : i64
+                (if windows-target
+                  8
+                  3)]
+              (test.assert-i64-eq layout.size 2080 "BSS follows callback slots")
+              (test.assert-i64-eq
+                (+ layout.size layout.bss-size)
+                (+ other other-size)
+                "BSS covers aligned commons and COFF rounds up small extents")
+              (test.assert-i64-eq
+                (+ 7 (byte_le.read-u32 (& layout.bytes) 3))
+                cell
+                "first RIP load addresses the 16-byte-aligned common")
+              (test.assert-i64-eq
+                (+ 14 (byte_le.read-u32 (& layout.bytes) 10))
+                other
+                "second RIP load addresses the next common")
+              (test.assert-i64-eq layout.import-count 0 "commons are internal")
+              (test.assert-i64-eq
+                layout.fixup-count
+                2
+                "both pointers need rebasing")
+              (test.assert-i64-eq
+                (array-ref layout.fixup-offsets 0)
+                16
+                "common pointer fixup slot")
+              (test.assert-i64-eq
+                (array-ref layout.fixup-offsets 1)
+                24
+                "second pointer fixup slot")
+              (test.assert-i64-eq
+                (byte_le.read-u32 (& layout.bytes) 16)
+                (+ cell 8)
+                "common pointer includes its addend")
+              (test.assert-i64-eq
+                (byte_le.read-u32 (& layout.bytes) 24)
+                (if mixed
+                  layout.size
+                  cell)
+                "ordinary BSS retains its position")
+              (test.assert-i64-eq
+                (native_image.compiler-tlci-native-entry-offset
+                  (& assembly)
+                  (& layout)
+                  "cell")
+                -1
+                "a common is not a text entry"))])])))
+
+(test
+  compiler-tlci-native-common
+  (compiler-tlci-native-test-common! false false)
+  (compiler-tlci-native-test-common! true false)
+  (compiler-tlci-native-test-common! false true)
+  (compiler-tlci-native-test-common! true true))
+
 (test
   compiler-tlci-native-layout
   (test.assert-true

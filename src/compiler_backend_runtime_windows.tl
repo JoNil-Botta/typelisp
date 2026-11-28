@@ -64,12 +64,13 @@
       data)))
 
 (define (compiler-backend-runtime-windows-stack-probe) : String
+  ;; Two saved registers and the return address separate us from the caller's RSP.
   "    .globl __chkstk
 __chkstk:
     pushq %rcx
     pushq %rax
     movq %rax, %rcx
-    leaq 16(%rsp), %rax
+    leaq 24(%rsp), %rax
 .L_tl_ck_loop:
     cmpq $4096, %rcx
     jb .L_tl_ck_done

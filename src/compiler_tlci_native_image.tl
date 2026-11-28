@@ -98,6 +98,21 @@
             (str_cat.str-cat
               "\n.text\n"
               (runtime_windows.compiler-backend-runtime-windows-stack-probe))))))
+    ;; With no external linker, give global commons a concrete BSS position.
+    ;; The reader already normalizes their size and alignment for ELF/COFF.
+    (for [id (iterator.range 0 parser.image.table.entries.len)]
+      (let
+        [align (array-ref parser.image.table.entries.slots id).common-align]
+        (when
+          (and
+            (> align 0)
+            (not (array-ref parser.image.table.entries.slots id).is-alias))
+          (let
+            [size (array-ref parser.image.table.entries.slots id).size.constant]
+            (try (asm.reserve-bss! (&mut parser.image) id size align))
+            (set!
+              (array-ref parser.image.table.entries.slots id).common-align
+              0)))))
     (for [id (iterator.range 0 parser.image.items.len)]
       (try
         (asm.relax!
@@ -232,6 +247,11 @@
             [section : (& img asm.Section) (& (array-ref image.items.slots id))]
             [base
               (layout.compiler-object-layout-align-offset end section.alignment)]
+            ;; The loader guarantees page alignment for the base address.
+            (when
+              (and (= kind 3) (> section.alignment 4096))
+              (return
+                (Err "tlci native image: BSS alignment exceeds page size")))
             (when
               (or
                 (> base layout.compiler-object-max-file-size)

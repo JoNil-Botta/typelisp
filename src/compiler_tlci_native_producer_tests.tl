@@ -4,6 +4,7 @@
 ;; src/tests/comptime_host_smoke.tl, and the gates that compile every stdlib
 ;; macro through both routes cover the end-to-end expansions. Refs #8274.
 (import stdlib.iterator)
+(import stdlib.byte_le)
 (import compiler_tlci_native_producer as producer)
 (import compiler_tlci_native_image as native_image)
 (import compiler_ast_types as ast)
@@ -177,6 +178,11 @@
           (let
             [offsets
               (producer.embedded-native-entry-offsets (& assembly) (& layout) 1)]
+            [probe
+              (native_image.compiler-tlci-native-entry-offset
+                (& assembly)
+                (& layout)
+                "__chkstk")]
             (test.assert-i64-eq (array-length offsets) 1 "one registered entry")
             (test.assert-i64-eq
               (array-ref offsets 0)
@@ -196,15 +202,25 @@
               "the C entry differs from its six-position Internal body")
             (test.assert-i64-eq layout.import-count 1 "one callback cell")
             (test.assert-true
-              (=
-                windows-target
-                (>=
-                  (native_image.compiler-tlci-native-entry-offset
-                    (& assembly)
-                    (& layout)
-                    "__chkstk")
-                  0))
+              (= windows-target (>= probe 0))
               "large Win64 frame resolves its stack probe within the image")
+            (when
+              (>= probe 0)
+              ;; push rcx; push rax; mov rax, rcx; lea disp8(rsp), rax.
+              (test.assert-i64-eq
+                (byte_le.read-u64 (& layout.bytes) probe)
+                0x448d48c189485051
+                "probe saves both registers before recovering the caller's RSP")
+              (test.assert-i64-eq
+                (cast (array-ref layout.bytes (+ probe 8)) : i64)
+                0x24
+                "the probe uses RSP as the base register")
+              (let
+                [displacement (cast (array-ref layout.bytes (+ probe 9)) : i64)]
+                (test.assert-i64-eq
+                  (- (+ (- 0 24) displacement) 4096)
+                  -4096
+                  "an exact-page frame touches the page at the allocated RSP")))
             (match (native_image.compiler-tlci-native-emit-imports (& layout))
               [(Err message) (test.assert-true false message)]
               [(Ok imports)

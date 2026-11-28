@@ -471,6 +471,19 @@
     (section_map.get-borrowed (& image.index) key)
     -1))
 
+(define (reserve-bss!
+  [image : (&mut img Image)]
+  [id : i64]
+  [size : i64]
+  [align : i64]) : Status
+  (let
+    [bss (section-index image ".bss")]
+    [s : (&mut img Section) (&mut (array-ref image.items.slots bss))]
+    (try (alignment! s align 0 0))
+    (set! (array-ref image.table.entries.slots id).position (position s bss))
+    (end-run! s (Fill size 0) size)
+    (Ok unit)))
+
 (define (select-section!
   [image : (&mut img Image)]
   [name : (& str)]

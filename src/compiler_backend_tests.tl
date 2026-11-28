@@ -2342,6 +2342,20 @@
             ".L_end:\n    .long .L_end - .L_slot\n"))]
       [(Err _) false])))
 
+(define (compiler-backend-pic-static-array-ok?
+  [target : be_state.CompilerBackendTarget]) : bool
+  (match (backend.compiler-backend-emit-source-pic-for-target
+    "(define table : (Array i64 2) (array 41 42))
+(define (main) : i64 (array-ref table 1))"
+    target)
+    [(Ok output)
+      (and
+        (asm-has?
+          output.asm
+          "_tl_table:\n    .quad 0\n.L_tl_array_data__tl_table:\n    .byte 41,0,0,0,0,0,0,0,42,0,0,0,0,0,0,0\n")
+        (asm-has? output.fixups "data 0 _tl_table .L_tl_array_data__tl_table\n"))]
+    [(Err _) false]))
+
 (define (compiler-backend-pic-invalid-slot-rejected?
   [target : be_state.CompilerBackendTarget]
   [text : (& str)]) : bool
@@ -2358,6 +2372,7 @@
     (compiler-backend-pic-output-ok? target)
     (compiler-backend-pic-extern-reject-ok? target)
     (compiler-backend-pic-final-layout-ok? target)
+    (compiler-backend-pic-static-array-ok? target)
     (compiler-backend-pic-invalid-slot-rejected?
       target
       ".data\n.L_target:\n    .byte 0\n.L_slot:\n    .quad .L_target\n")
@@ -9907,7 +9922,14 @@ high:
     [probed : String
       (object_target.compiler-backend-object-bytes-from-hex
         "554889e54881ec00100000830c24004881ec00100000")]
-    (and (string.eq linux direct) (string.eq windows probed))))
+    [chkstk : String (object_windows.compiler-backend-object-chkstk-bytes)]
+    [caller-rsp : String
+      (object_target.compiler-backend-object-bytes-from-hex
+        "51504889c1488d442418")]
+    (and
+      (string.eq linux direct)
+      (string.eq windows probed)
+      (string.is-string-prefix-at (& chkstk) (& caller-rsp) 0))))
 
 (define (compiler-backend-object-runtime-state-encoding-ok?) : bool
   (and
@@ -43029,6 +43051,7 @@ b_keep:
               bases
               ast.AstType.I64
               (ir.CompilerIrValue.GlobalAddr name)
+              "_tl_pointer"
               index)
             (has
               (if (= mode 2)
@@ -49086,7 +49109,9 @@ user_fn:
           (asm-has? asm "_tl___global_init_t_f32:")
           (asm-has? asm "_tl___global_init_t_i64:")
           (asm-lacks? asm "_tl___global_init_a_static:")
-          (asm-has? asm "_tl_a_static:\n    .quad .+8\n"))
+          (asm-has?
+            asm
+            "_tl_a_static:\n    .quad .L_tl_array_data__tl_a_static\n.L_tl_array_data__tl_a_static:\n"))
         (io.panic "small array/tuple global init assembly shape mismatch"))]
     [(be_state.ResultCompilerBackend.Err _)
       (io.panic "small array/tuple global init backend emission failed")]))

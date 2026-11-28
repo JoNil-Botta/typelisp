@@ -11,6 +11,11 @@
 (import compiler_windows_coff_core)
 (import stdlib.process)
 (import stdlib.string)
+(import compiler_backend_state as be_state)
+(import compiler_backend_object as be_object)
+(import compiler_object_coff)
+(import compiler_object_elf)
+(import stdlib.str_cat_runtime as str_cat)
 (import build_run_core as build_run)
 
 (define (source-tool-string-list-eq?
@@ -85,9 +90,108 @@
       (build_run.source-tool-link-inputs-merge metadata-inputs explicit-inputs)
       expected)))
 
+(defenum SourceToolLinuxDirectObjectEligibility
+  (Eligible)
+  (Fallback be_state.CompilerDirectObjectFallbackReason))
+
+(defenum ResultSourceToolLinuxDirectObject
+  (Ok String)
+  (Fallback be_state.CompilerDirectObjectFallbackReason))
+
+;; Legacy raw object-image validation, still exercised while the interim
+;; backend and its image writers remain in use.
+(define (source-tool-linux-direct-object-eligibility
+  [kind : be_state.CompilerDirectObjectArtifactKind]
+  [image : cobj.CompilerObjectImage]) : SourceToolLinuxDirectObjectEligibility
+  (cond
+    [(not
+        (compiler_object_elf.compiler-object-elf-sections-supported?
+          image.sections))
+      (Fallback ObjectEncoding)]
+    [(not
+        (compiler_object_elf.compiler-object-elf-relocation-list-supported?
+          image.relocations))
+      (Fallback ObjectRelocation)]
+    [(not
+        (and
+          (compiler_object_elf.compiler-object-elf-relocation-sites-known?
+            image
+            image.relocations)
+          (compiler_object_elf.compiler-object-elf-text-targets-known? image)
+          (compiler_object_elf.compiler-object-elf-text-relocation-count-matches?
+            image)))
+      (Fallback ObjectFixup)]
+    [(not (compiler_object_elf.compiler-object-elf-image-supported? image))
+      (Fallback ObjectEncoding)]
+    [(match kind
+        [(Bin)
+          (not
+            (or
+              (cobj.compiler-object-symbol-list-contains?
+                image.symbols
+                "_tl_start"
+                (Export)
+                (Function))
+              (cobj.compiler-object-symbol-list-contains?
+                image.symbols
+                "main"
+                (Export)
+                (Function))))]
+        [(StaticLib) false])
+      (Fallback MissingEntrySymbol)]
+    [(match kind
+        [(Bin)
+          (<=
+            (compiler_object_elf.compiler-object-elf-section-raw-size
+              image
+              cobj.text-id)
+            0)]
+        [(StaticLib) false])
+      (Fallback EmptyTextSection)]
+    [else Eligible]))
+
+(define (source-tool-render-linux-direct-object
+  [kind : be_state.CompilerDirectObjectArtifactKind]
+  [image : cobj.CompilerObjectImage]) : ResultSourceToolLinuxDirectObject
+  (match (source-tool-linux-direct-object-eligibility
+    kind
+    (owned_view.compiler-owned-shared-view image))
+    [(Fallback reason) (Fallback reason)]
+    [(Eligible)
+      (match (match kind
+        [(Bin) (compiler_object_elf.compiler-object-elf-render image)]
+        [(StaticLib)
+          (compiler_object_elf.compiler-object-elf-render-archive image)])
+        [(Ok object) (Ok object)]
+        [(Err _) (Fallback ObjectEncoding)])]))
+
+(define (source-tool-render-linkable-linux-elf-object
+  [image : cobj.CompilerObjectImage]) : build_run.ResultSourceToolString
+  (match (source-tool-render-linux-direct-object Bin image)
+    [(Ok object) (Ok object)]
+    [(Fallback reason)
+      (Err
+        (str_cat.str-cat
+          "linux direct object unavailable: "
+          (be_object.compiler-direct-object-fallback-transcript reason)))]))
+
+(define (source-tool-windows-direct-object-linkable?
+  [image : cobj.CompilerObjectImage]) : bool
+  (compiler_windows_coff_core.compiler-windows-coff-linkable? image))
+
+(define (source-tool-windows-direct-object-unavailable-message) : String
+  "windows direct object unavailable: object image lacks encoded .text, _tl_start, or Windows runtime entry body")
+
+(define (source-tool-render-linkable-windows-coff-object
+  [image : cobj.CompilerObjectImage]) : build_run.ResultSourceToolString
+  (if (source-tool-windows-direct-object-linkable?
+    (owned_view.compiler-owned-shared-view image))
+    (Ok (try (compiler_object_coff.compiler-object-coff-render image)))
+    (Err (source-tool-windows-direct-object-unavailable-message))))
+
 (define (source-tool-linux-direct-object-linkable?
   [image : cobj.CompilerObjectImage]) : bool
-  (match (build_run.source-tool-linux-direct-object-eligibility Bin image)
+  (match (source-tool-linux-direct-object-eligibility Bin image)
     [(Eligible) true]
     [(Fallback _) false]))
 
@@ -155,7 +259,7 @@
     [(Ok image)
       (if (source-tool-linux-direct-object-linkable?
         (owned_view.compiler-owned-shared-view image))
-        (match (build_run.source-tool-render-linkable-linux-elf-object image)
+        (match (source-tool-render-linkable-linux-elf-object image)
           [(Ok obj) (> (string.string-length obj) 0)]
           [(Err _) false])
         false)]
@@ -170,9 +274,9 @@
 (define (main) : i64 0)"
     (Windows))
     [(Ok image)
-      (if (build_run.source-tool-windows-direct-object-linkable?
+      (if (source-tool-windows-direct-object-linkable?
         (owned_view.compiler-owned-shared-view image))
-        (match (build_run.source-tool-render-linkable-windows-coff-object image)
+        (match (source-tool-render-linkable-windows-coff-object image)
           [(Ok obj) (> (string.string-length obj) 0)]
           [(Err _) false])
         false)]
@@ -184,8 +288,7 @@
   (let [items : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     (array-length items)))"
     (Windows))
-    [(Ok image)
-      (not (build_run.source-tool-windows-direct-object-linkable? image))]
+    [(Ok image) (not (source-tool-windows-direct-object-linkable? image))]
     [(Err _) false]))
 
 (define (source-tool-windows-direct-object-relocation-gate-smoke-ok?) : bool

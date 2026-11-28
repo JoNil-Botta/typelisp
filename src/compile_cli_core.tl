@@ -41,7 +41,6 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_ast_types as ast))
 (import compiler_backend_peephole as be_peephole)
-(import compiler_backend_object as be_object)
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_build_identity as build_identity))
@@ -746,8 +745,7 @@
   [result : compiler_windows_coff_core.ResultCompilerWindowsBatchArtifact]
   [message : String]) : ResultCompileCliWindowsBatchEntry
   (match result
-    [(or (CoffObject _ _ advisories) (Assembly _ _ advisories)
-         (Err _ advisories))
+    [(or (CoffObject _ advisories) (Assembly _ _ advisories) (Err _ advisories))
       (compiler_driver_core.compiler-driver-print-advisories (& advisories))])
   (compile-cli-print-ir-verification-error message)
   (Err 1))
@@ -762,7 +760,7 @@
       result
       (opt.compiler-opt-debug-verification-error))
     (match result
-      [(CoffObject object _ advisories)
+      [(CoffObject object advisories)
         (let
           [write-status : i64
             (begin
@@ -846,10 +844,7 @@
                     "Wrote "
                     (owned_view.compiler-owned-shared-view assembly-path)
                     "\n"))
-                (Ok
-                  "assembly"
-                  assembly-path
-                  (be_object.compiler-direct-object-fallback-category category)))
+                (Ok "assembly" assembly-path category))
               (Err write-status))))]
       [(Err diag advisories)
         (begin

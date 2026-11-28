@@ -34,7 +34,6 @@
 (import tli_cli_core as tli_cli)
 (import compiler_target_cfg_core as target_cfg)
 (import build_run_core)
-(import compiler_backend_object as be_object)
 (import compiler_ast_types as ast)
 (import compiler_load as load)
 (import compiler_symbols as csym)
@@ -44,11 +43,6 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_opt_level as opt_level))
-(import compiler_object as cobj)
-(import linker_archive_core as archive)
-(import linker_ar_dialect_reader as ar)
-(import linker_elf_object_reader as elf)
-(import compiler_windows_coff_core)
 (import doc_test)
 (import test_cli_core)
 (import compiler_source_overlay as source_overlay)
@@ -104,63 +98,6 @@
 (defenum ResultBuildCliConfig
   (Ok BuildCliConfig)
   (Err String))
-
-;; Complete outputs from one runtime preparation. Artifact finishing has no
-;; AST inputs and cannot regenerate assembly or invoke the compiler again.
-(defenum ResultBuildPackagePreparedRuntime
-  (DirectObject String String)
-  (Assembly String be_state.CompilerDirectObjectFallbackReason)
-  (Err String))
-
-(defstruct BuildPackageDirectObjectRequest
-  (name String)
-  (kind load.CompilerPkgKind)
-  (target be_state.CompilerBackendTarget)
-  (opt-level i64)
-  (mode be_state.CompilerBackendMode)
-  (debug-info bool)
-  (path-budget i64)
-  (linux-budget-override bool)
-  (require-direct-object bool)
-  (emit-entry bool)
-  (crt-entry bool)
-  (decls ast.AstDeclList)
-  (paths ast.AstDeclPathList)
-  ;; The job's cfg environment: generated declarations are reparsed with it
-  ;; while this request is lowered (#7812).
-  (cfgs sym_i64_env.SymI64Env)
-  ;; The package entry file: an emission diagnostic without a source span,
-  ;; such as a missing executable `main`, is reported there.
-  (entry-path String))
-
-(define (build-package-direct-object-default-request
-  [name : String]
-  [kind : load.CompilerPkgKind]
-  [target : be_state.CompilerBackendTarget]
-  [opt-level : i64]
-  [mode : be_state.CompilerBackendMode]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [decls : ast.AstDeclList]
-  [paths : ast.AstDeclPathList]
-  [cfgs : sym_i64_env.SymI64Env]
-  [entry-path : String]) : BuildPackageDirectObjectRequest
-  (BuildPackageDirectObjectRequest
-    name
-    kind
-    target
-    opt-level
-    mode
-    (ir.compiler-debug-info-enabled?)
-    (build-package-direct-object-owned-path-budget)
-    (build_run_core.source-tool-linux-direct-object-enabled?)
-    false
-    emit-entry
-    crt-entry
-    decls
-    paths
-    cfgs
-    entry-path))
 
 (defenum ResultBuildManifest
   (Ok load.CompilerPkgManifest)
@@ -2365,285 +2302,27 @@
           "windows-"
           (& link.windows))])))
 
-(define (build-package-artifact-status
+(define (build-package-link-assembly
   [kind : load.CompilerPkgKind]
   [target : be_state.CompilerBackendTarget]
   [asm-path : String]
   [obj-path : String]
   [artifact-path : String]
-  [link-inputs : build_run_core.SourceToolLinkInputs]
-  [direct-status : build_run_core.SourceToolDirectObjectStatus]) : build_run_core.SourceToolCommandStatus
-  (match direct-status
-    [(Ok) Ok]
-    [(Err message) (Err message)]
-    [(Unavailable _)
-      (match kind
-        [(CompilerPkgKindBin)
-          (let
-            [tli-archive : String
-              (compiler_driver_core.compiler-driver-last-hydrated-archive-path)]
-            [effective-link-inputs : build_run_core.SourceToolLinkInputs
-              (if (> (string.string-length (& tli-archive)) 0)
-                (build_run_core.source-tool-link-inputs-add-archive
-                  link-inputs
-                  tli-archive)
-                link-inputs)]
-            (build_run_core.source-tool-assemble-and-link
-              target
-              asm-path
-              obj-path
-              artifact-path
-              effective-link-inputs))]
-        [(CompilerPkgKindLib)
-          (build_run_core.source-tool-assemble-and-archive
-            target
-            asm-path
-            obj-path
-            artifact-path)])]))
-
-(define (build-package-render-linux-direct-object
-  [kind : load.CompilerPkgKind]
-  [image : cobj.CompilerObjectImage]) : build_run_core.ResultSourceToolLinuxDirectObject
-  (build_run_core.source-tool-render-linux-direct-object
-    (match kind
-      [(CompilerPkgKindBin) Bin]
-      [(CompilerPkgKindLib) StaticLib])
-    image))
-
-(define (build-package-write-direct-object-artifact
-  [kind : load.CompilerPkgKind]
-  [target : be_state.CompilerBackendTarget]
-  [obj-path : String]
-  [artifact-path : String]
-  [link-inputs : build_run_core.SourceToolLinkInputs]
-  [obj : String]) : build_run_core.SourceToolDirectObjectStatus
+  [link-inputs : build_run_core.SourceToolLinkInputs]) : build_run_core.SourceToolCommandStatus
   (match kind
     [(CompilerPkgKindBin)
-      (build_run_core.source-tool-write-direct-object-and-link
+      (build_run_core.source-tool-assemble-and-link
+        target
+        asm-path
         obj-path
         artifact-path
-        target
-        link-inputs
-        obj
-        "build: failed to write package direct object artifact")]
+        link-inputs)]
     [(CompilerPkgKindLib)
-      (build_run_core.source-tool-write-direct-object-and-archive
+      (build_run_core.source-tool-assemble-and-archive
+        target
+        asm-path
         obj-path
-        artifact-path
-        target
-        obj
-        "build: failed to write package direct object artifact")]))
-
-(define (build-package-direct-object-mode?
-  [mode : be_state.CompilerBackendMode]) : bool
-  (match mode
-    [(or (Scalar) (Sse2)) true]
-    [_ false]))
-
-(define (build-package-decl-has-spmd-callable? [decl : ast.AstDecl]) : bool
-  (match decl
-    [(DefFn _ _ _ _ _ metadata)
-      (match metadata
-        [(SpmdCallable _) true]
-        [_ false])]
-    [(Unsafe inner)
-      (build-package-decl-has-spmd-callable?
-        (ast.ast-decl-box-shared-view inner))]
-    [_ false]))
-
-(define (build-package-decls-have-spmd-callable? [decls : (& ast.AstDeclList)]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) false]
-    [(Cons decl rest)
-      (or
-        (build-package-decl-has-spmd-callable? decl)
-        (build-package-decls-have-spmd-callable? (& rest)))]))
-
-(define (build-package-direct-object-owned-path-budget) : i64
-  ;; Large package direct-object emission duplicates enough object/ELF state to
-  ;; exceed CI memory; keep it for small no-assembler package smokes.
-  512)
-
-(define (build-package-direct-object-owned-path-count-from
-  [paths : (& paths ast.AstDeclPathList)]
-  [index : i64]) : i64
-  (if (>= index (ast.ast-decl-path-list-len paths))
-    0
-    (+
-      (if (>
-        (string.string-length (ast.ast-decl-path-list-get paths index ""))
-        0)
-        1
-        0)
-      (build-package-direct-object-owned-path-count-from paths (+ index 1)))))
-
-(define (build-package-direct-object-owned-path-count
-  [paths : (& paths ast.AstDeclPathList)]) : i64
-  (build-package-direct-object-owned-path-count-from paths 0))
-
-(define (build-package-direct-object-size-ok?
-  [target : be_state.CompilerBackendTarget]
-  [path-budget : i64]
-  [linux-budget-override : bool]
-  [paths : (& paths ast.AstDeclPathList)]) : bool
-  (match target
-    [(Linux)
-      (or
-        linux-budget-override
-        (<= (build-package-direct-object-owned-path-count paths) path-budget))]
-    [(Windows)
-      (<= (build-package-direct-object-owned-path-count paths) path-budget)]))
-
-(defenum BuildPackageDirectObjectPreflight
-  (Eligible)
-  (Fallback be_state.CompilerDirectObjectFallbackReason))
-
-(define (build-package-direct-object-preflight
-  [kind : load.CompilerPkgKind]
-  [target : be_state.CompilerBackendTarget]
-  [mode : be_state.CompilerBackendMode]
-  [debug-info : bool]
-  [path-budget : i64]
-  [linux-budget-override : bool]
-  [decls : (& ast.AstDeclList)]
-  [paths : (& paths ast.AstDeclPathList)]) : BuildPackageDirectObjectPreflight
-  (cond
-    ;; COFF archive production remains on the assembler path.
-    [(match target
-        [(Linux) false]
-        [(Windows)
-          (match kind
-            [(CompilerPkgKindBin) false]
-            [(CompilerPkgKindLib) true])])
-      (Fallback
-        (ArtifactKindUnavailable
-          target
-          (match kind
-            [(CompilerPkgKindBin) Bin]
-            [(CompilerPkgKindLib) StaticLib])))]
-    [debug-info (Fallback DebugMetadata)]
-    [(not (build-package-direct-object-mode? mode)) (Fallback BackendMode)]
-    [(build-package-decls-have-spmd-callable? decls) (Fallback PrivateSpmdAbi)]
-    [(not
-        (build-package-direct-object-size-ok?
-          target
-          path-budget
-          linux-budget-override
-          paths))
-      (Fallback
-        (ResourceBudget
-          (build-package-direct-object-owned-path-count paths)
-          path-budget))]
-    [else Eligible]))
-
-(define (build-package-emit-assembly-fallback
-  [entry-path : String]
-  [target : be_state.CompilerBackendTarget]
-  [opt-level : i64]
-  [mode : be_state.CompilerBackendMode]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [lowered : compiler_driver_core.ResultCompilerDriverLowered]
-  [reason : be_state.CompilerDirectObjectFallbackReason]) : ResultBuildPackagePreparedRuntime
-  (match (compiler_driver_core.compiler-driver-emit-lowered-result-with-level-mode-entry-and-crt
-    entry-path
-    lowered
-    target
-    true
-    mode
-    opt-level
-    emit-entry
-    crt-entry
-    false)
-    [(Err diag advisories)
-      (compiler_driver_core.compiler-driver-print-advisories (& advisories))
-      (Err
-        (compiler_driver_core.compiler-driver-render-source-diagnostic
-          (deref diag)))]
-    [(Ok asm advisories)
-      (compiler_driver_core.compiler-driver-print-advisories (& advisories))
-      (Assembly asm reason)]))
-
-;; Route policy is resolved while source declarations are live. Emission owns
-;; one lowered result and cannot re-enter package loading or lowering.
-(define (build-package-emit-preflighted-runtime
-  [entry-path : String]
-  [kind : load.CompilerPkgKind]
-  [target : be_state.CompilerBackendTarget]
-  [opt-level : i64]
-  [mode : be_state.CompilerBackendMode]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [preflight : BuildPackageDirectObjectPreflight]
-  [lowered : compiler_driver_core.ResultCompilerDriverLowered]) : ResultBuildPackagePreparedRuntime
-  (match preflight
-    [(Eligible)
-      (match target
-        [(Linux)
-          (match (compiler_driver_core.compiler-driver-emit-lowered-result-package-runtime-with-level-mode-entry-and-crt
-            entry-path
-            lowered
-            target
-            mode
-            opt-level
-            emit-entry
-            crt-entry)
-            [(Object image asm advisories)
-              (compiler_driver_core.compiler-driver-print-advisories
-                (& advisories))
-              (match (build-package-render-linux-direct-object kind image)
-                [(Ok object) (DirectObject object asm)]
-                [(Fallback reason) (Assembly asm reason)])]
-            [(Assembly asm category advisories)
-              (compiler_driver_core.compiler-driver-print-advisories
-                (& advisories))
-              (Assembly asm category)]
-            [(Err diag advisories)
-              (compiler_driver_core.compiler-driver-print-advisories
-                (& advisories))
-              (Err
-                (compiler_driver_core.compiler-driver-render-source-diagnostic
-                  (deref diag)))])]
-        [(Windows)
-          ;; The shared Windows batch emitter owns the semantic gate as well as
-          ;; the COFF encoding/linkability checks. Its Assembly result is an
-          ;; intentional, stable fallback rather than a compilation failure.
-          (match (compiler_windows_coff_core.compiler-windows-batch-emit-lowered-result
-            entry-path
-            lowered
-            mode
-            opt-level
-            emit-entry
-            false
-            true)
-            [(CoffObject object side-assembly advisories)
-              (compiler_driver_core.compiler-driver-print-advisories
-                (& advisories))
-              (match side-assembly
-                [(None)
-                  (Err
-                    "build: package COFF preparation omitted required side assembly")]
-                [(Some asm) (DirectObject object asm)])]
-            [(Assembly asm category advisories)
-              (compiler_driver_core.compiler-driver-print-advisories
-                (& advisories))
-              (Assembly (text_buf.render asm) category)]
-            [(Err diag advisories)
-              (compiler_driver_core.compiler-driver-print-advisories
-                (& advisories))
-              (Err
-                (compiler_driver_core.compiler-driver-render-source-diagnostic
-                  (deref diag)))])])]
-    [(Fallback reason)
-      (build-package-emit-assembly-fallback
-        entry-path
-        target
-        opt-level
-        mode
-        emit-entry
-        crt-entry
-        lowered
-        reason)]))
+        artifact-path)]))
 
 (define (build-package-graph-node-artifact-paths
   [node : BuildPackageGraphNode]
@@ -4327,6 +4006,44 @@
           out)))
     (Ok (text_buf.render out))))
 
+(define (build-package-runtime-compilation-transcript
+  [kind : load.CompilerPkgKind]
+  [target : be_state.CompilerBackendTarget]
+  [profile : pkg_profile.PackageProfile]
+  [mode : be_state.CompilerBackendMode]
+  [opt-level : i64]
+  [debug-info : bool]
+  [producer-identity : String]
+  [extra-v3 : String]) : String
+  (str_cat.str-cat
+    "typelisp-package-runtime-inputs-v3\n"
+    (build-package-transcript-field "producer" producer-identity)
+    (build-package-transcript-field
+      "target"
+      (build_run_core.source-tool-target-name target))
+    (build-package-transcript-field
+      "profile"
+      (pkg_profile.package-profile-name profile))
+    (build-package-transcript-field "backend" (build-backend-mode-name mode))
+    (build-package-transcript-field "opt-level" (string.int->string opt-level))
+    (build-package-transcript-field
+      "debug"
+      (if debug-info
+        "true"
+        "false"))
+    (build-package-transcript-field
+      "kind"
+      (match kind
+        [(CompilerPkgKindBin) "bin"]
+        [(CompilerPkgKindLib) "lib"]))
+    (build-package-transcript-field "direct-object" "false")
+    extra-v3
+    (build-package-transcript-field
+      "assembler"
+      (str_cat.str-cat
+        "typelisp-"
+        (build_run_core.source-tool-target-name target)))))
+
 (define (build-package-runtime-input-transcript
   [kind : load.CompilerPkgKind]
   [target : be_state.CompilerBackendTarget]
@@ -4338,56 +4055,22 @@
   [obj-path : String]
   [artifact-path : String]
   [link-inputs : build_run_core.SourceToolLinkInputs]
-  [direct-object : bool]
   [extra-v3 : String]) : ResultBuildString
-  (let
-    [base : String
-      (str_cat.str-cat
-        "typelisp-package-runtime-inputs-v3\n"
-        (build-package-transcript-field "producer" producer-identity)
-        (build-package-transcript-field
-          "target"
-          (build_run_core.source-tool-target-name target))
-        (build-package-transcript-field
-          "profile"
-          (pkg_profile.package-profile-name profile))
-        (build-package-transcript-field
-          "backend"
-          (build-backend-mode-name mode))
-        (build-package-transcript-field
-          "opt-level"
-          (string.int->string opt-level))
-        (build-package-transcript-field
-          "debug"
-          (if (ir.compiler-debug-info-enabled?)
-            "true"
-            "false"))
-        (build-package-transcript-field
-          "kind"
-          (match kind
-            [(CompilerPkgKindBin) "bin"]
-            [(CompilerPkgKindLib) "lib"]))
-        (build-package-transcript-field
-          "direct-object"
-          (if direct-object
-            "true"
-            "false"))
-        extra-v3)]
-    [assembler-text : String
-      (if direct-object
-        ""
-        (build-package-transcript-field
-          "assembler"
-          (str_cat.str-cat
-            "typelisp-"
-            (build_run_core.source-tool-target-name target))))]
-    (build-package-runtime-input-transcript-after-assembler
-      (str_cat.str-cat base assembler-text)
+  (build-package-runtime-input-transcript-after-assembler
+    (build-package-runtime-compilation-transcript
       kind
       target
-      obj-path
-      artifact-path
-      link-inputs)))
+      profile
+      mode
+      opt-level
+      (ir.compiler-debug-info-enabled?)
+      producer-identity
+      extra-v3)
+    kind
+    target
+    obj-path
+    artifact-path
+    link-inputs))
 
 (define (build-package-lib-input-transcript
   [target : be_state.CompilerBackendTarget]
@@ -4410,7 +4093,6 @@
     obj-path
     artifact-path
     (build_run_core.source-tool-link-inputs-empty)
-    false
     (str_cat.str-cat
       (build-package-transcript-field "partitioned-tli" "true")
       extra-v3)))
@@ -4555,24 +4237,6 @@
       artifact-path)
       [(Err _) false]
       [(Ok expected) (build-package-file-text-eq? fingerprint-path expected)])))
-
-(define (build-package-runtime-direct-fresh?
-  [input-transcript : String]
-  [asm-path : String]
-  [obj-path : String]
-  [artifact-path : String]
-  [fingerprint-path : String]
-  [object-text : String]) : bool
-  (and
-    (build-package-file-text-eq?
-      (owned_view.compiler-owned-shared-view obj-path)
-      object-text)
-    (build-package-runtime-fingerprint-fresh?
-      input-transcript
-      asm-path
-      obj-path
-      artifact-path
-      fingerprint-path)))
 
 (define (build-package-runtime-assembly-fresh?
   [input-transcript : String]
@@ -5210,133 +4874,6 @@
         (io.print-error error)
         1))))
 
-(define (build-package-finish-direct-fresh-artifacts
-  [name : String]
-  [kind : load.CompilerPkgKind]
-  [target : be_state.CompilerBackendTarget]
-  [opt-level : i64]
-  [profile : pkg_profile.PackageProfile]
-  [mode : be_state.CompilerBackendMode]
-  [producer-identity : String]
-  [output-dir : String]
-  [asm-path : String]
-  [obj-path : String]
-  [artifact-path : String]
-  [link-inputs : build_run_core.SourceToolLinkInputs]
-  [tlci-path : String]
-  [tlci-text : String]
-  [object-text : String]
-  [side-assembly : String]
-  [extra-v3 : String]
-  [announce : bool]) : i64
-  (let
-    [fingerprint-path : String
-      (build-package-runtime-fingerprint-path
-        (owned_view.compiler-owned-shared-view artifact-path))]
-    [tlci-dirty : bool
-      (and
-        (> (string.string-length (& tlci-path)) 0)
-        (not
-          (build-package-file-text-eq?
-            (owned_view.compiler-owned-shared-view tlci-path)
-            (owned_view.compiler-owned-shared-view tlci-text))))]
-    (match (build-package-runtime-input-transcript
-      kind
-      target
-      profile
-      mode
-      opt-level
-      producer-identity
-      (owned_view.compiler-owned-shared-view asm-path)
-      (owned_view.compiler-owned-shared-view obj-path)
-      (owned_view.compiler-owned-shared-view artifact-path)
-      (owned_view.compiler-owned-shared-view link-inputs)
-      true
-      extra-v3)
-      [(Err message)
-        (io.print-error message)
-        1]
-      [(Ok input-transcript)
-        (let
-          [runtime-dirty : bool
-            (not
-              (build-package-runtime-direct-fresh?
-                (owned_view.compiler-owned-shared-view input-transcript)
-                (owned_view.compiler-owned-shared-view asm-path)
-                (owned_view.compiler-owned-shared-view obj-path)
-                (owned_view.compiler-owned-shared-view artifact-path)
-                (owned_view.compiler-owned-shared-view fingerprint-path)
-                (owned_view.compiler-owned-shared-view object-text)))]
-          (if (and (not runtime-dirty) (not tlci-dirty))
-            (begin
-              (compiler_driver_core.compiler-driver-reset-file-state!)
-              (build-package-announce-freshness
-                artifact-path
-                tlci-path
-                false
-                false
-                announce))
-            (match (build-package-stage-paths
-              output-dir
-              name
-              asm-path
-              obj-path
-              artifact-path
-              fingerprint-path
-              tlci-path)
-              [(Err message)
-                (io.print-error message)
-                1]
-              [(Ok stage)
-                (let
-                  [runtime-status : build_run_core.SourceToolDirectObjectStatus
-                    (if runtime-dirty
-                      (build-package-write-direct-object-artifact
-                        kind
-                        target
-                        (owned_view.compiler-owned-shared-view stage.obj)
-                        (owned_view.compiler-owned-shared-view stage.artifact)
-                        link-inputs
-                        object-text)
-                      Ok)]
-                  (match runtime-status
-                    [(Err message)
-                      (build-package-clean-stage stage)
-                      (io.print-error message)
-                      1]
-                    [(Unavailable message)
-                      (build-package-clean-stage stage)
-                      (io.print-error message)
-                      1]
-                    [(Ok)
-                      (let
-                        [asm-status : build_run_core.SourceToolCommandStatus
-                          (if runtime-dirty
-                            (build-package-write-assembly
-                              stage.asm
-                              side-assembly
-                              target)
-                            Ok)]
-                        (match asm-status
-                          [(Err message)
-                            (build-package-clean-stage stage)
-                            (io.print-error message)
-                            1]
-                          [(Ok)
-                            (compiler_driver_core.compiler-driver-reset-file-state!)
-                            (build-package-commit-generated-artifacts
-                              stage
-                              asm-path
-                              obj-path
-                              artifact-path
-                              fingerprint-path
-                              tlci-path
-                              tlci-text
-                              input-transcript
-                              runtime-dirty
-                              tlci-dirty
-                              announce)]))]))])))])))
-
 (define (build-package-finish-assembly-fresh-artifacts
   [name : String]
   [kind : load.CompilerPkgKind]
@@ -5379,7 +4916,6 @@
       (owned_view.compiler-owned-shared-view obj-path)
       (owned_view.compiler-owned-shared-view artifact-path)
       (owned_view.compiler-owned-shared-view link-inputs)
-      false
       extra-v3)
       [(Err message)
         (io.print-error message)
@@ -5425,15 +4961,14 @@
                         target)
                         [(Err message) (Err message)]
                         [(Ok)
-                          (build-package-artifact-status
+                          (build-package-link-assembly
                             kind
                             target
                             (owned_view.compiler-owned-shared-view stage.asm)
                             (owned_view.compiler-owned-shared-view stage.obj)
                             (owned_view.compiler-owned-shared-view
                               stage.artifact)
-                            link-inputs
-                            (Unavailable "freshness fallback"))])
+                            link-inputs)])
                       Ok)]
                   (match runtime-status
                     [(Err message)
@@ -5454,227 +4989,6 @@
                         runtime-dirty
                         tlci-dirty
                         announce)]))])))])))
-
-(define (build-package-finish-prepared-runtime
-  [prepared : ResultBuildPackagePreparedRuntime]
-  [name : String]
-  [kind : load.CompilerPkgKind]
-  [target : be_state.CompilerBackendTarget]
-  [opt-level : i64]
-  [profile : pkg_profile.PackageProfile]
-  [mode : be_state.CompilerBackendMode]
-  [producer-identity : String]
-  [output-dir : String]
-  [asm-path : String]
-  [obj-path : String]
-  [artifact-path : String]
-  [link-inputs : build_run_core.SourceToolLinkInputs]
-  [tlci-path : String]
-  [tlci-text : String]
-  [extra-v3 : String]
-  [announce : bool]) : i64
-  (match prepared
-    [(DirectObject object-text side-assembly)
-      (build-package-finish-direct-fresh-artifacts
-        name
-        kind
-        target
-        opt-level
-        profile
-        mode
-        producer-identity
-        output-dir
-        asm-path
-        obj-path
-        artifact-path
-        link-inputs
-        tlci-path
-        tlci-text
-        object-text
-        side-assembly
-        extra-v3
-        announce)]
-    [(Assembly asm _)
-      (build-package-finish-assembly-fresh-artifacts
-        name
-        kind
-        target
-        opt-level
-        profile
-        mode
-        producer-identity
-        output-dir
-        asm-path
-        obj-path
-        artifact-path
-        link-inputs
-        tlci-path
-        tlci-text
-        asm
-        extra-v3
-        announce)]
-    [(Err message)
-      (io.print-error message)
-      1]))
-
-(define (build-package-require-direct-object
-  [prepared : ResultBuildPackagePreparedRuntime]) : ResultBuildPackagePreparedRuntime
-  (match prepared
-    [(DirectObject object side-assembly) (DirectObject object side-assembly)]
-    [(Assembly _ reason)
-      (Err
-        (str_cat.str-cat
-          "build: direct object required: "
-          (be_object.compiler-direct-object-fallback-transcript reason)))]
-    [(Err message) (Err message)]))
-
-(define (build-package-elf-member-needs-runtime?
-  [bytes : (& bytes str)]
-  [request : (& elf.ElfReadRequest)]) : bool
-  (let
-    [size : i64 (string.string-length bytes)]
-    (when (> size request.limits.max-input-bytes) (return true))
-    (let
-      [data : (__tl_dyn-array u8) (__tl_make-array u8 size)]
-      (unsafe
-        (string.str-copy-borrowed-bytes-into
-          bytes
-          (__tl_array-data data)
-          0
-          size))
-      (match (elf.read-object (& data) request)
-        [(ReadFailed _) true]
-        [(ReadObject object)
-          (for [symbol (& object.symbols)]
-            (match (& symbol.section)
-              [(Undefined)
-                (let
-                  [name
-                    (string.substring-view
-                      bytes
-                      symbol.name.offset
-                      symbol.name.size)]
-                  ;; Package symbols are mangled with _tl_. The native
-                  ;; runtime supplies the unprefixed tl_ ABI.
-                  (when (string.is-string-prefix-at name "tl_" 0) (return true)))]
-              [_ unit]))
-          false]))))
-
-(define (build-package-elf-archive-needs-runtime? [path : (& str)]) : bool
-  (let
-    [limits : elf.ElfLimits (elf.default-limits)]
-    [size : i64 (fs.file-size path)]
-    (when (or (< size 0) (> size limits.max-input-bytes)) (return true))
-    (match (io.try-read-file path)
-      [(ErrIoBytes _) true]
-      [(OkIoBytes buffer)
-        (let
-          [bytes : String (byte_buf.to-string buffer)]
-          [request : elf.ElfReadRequest
-            (elf.ElfReadRequest (elf.ElfIdentity 0 0) limits)]
-          (match (ar.read
-            (& bytes)
-            (archive.ArchiveIdentity 0 0)
-            (GnuSystemV)
-            (archive.ArchiveLimits
-              request.limits.max-input-bytes
-              65536
-              16777216
-              4
-              1048576
-              1
-              67108864))
-            [(ReadFailed _) true]
-            [(ReadArchive parsed)
-              (for [member (& parsed.members)]
-                (match (& member.kind)
-                  [(Ordinary)
-                    (when
-                      (build-package-elf-member-needs-runtime?
-                        (string.substring-view
-                          (& bytes)
-                          member.content-offset
-                          member.content-size)
-                        (& request))
-                      (return true))]
-                  [_ unit]))
-              false]))])))
-
-(define (build-package-archives-need-runtime?
-  [target : be_state.CompilerBackendTarget]
-  [inputs : (& inputs build_run_core.SourceToolLinkInputs)]) : bool
-  (and
-    (build_run_core.source-tool-link-inputs-have-archives? inputs)
-    (if (and
-      (be_state.compiler-backend-target-elf? target)
-      (build_run_core.source-tool-linux-direct-object-enabled?))
-      (let
-        [archives (build_run_core.source-tool-link-inputs-archives inputs)]
-        (for [i (iterator.range 0 (process.args-count archives))]
-          (let
-            [path : String (process.args-ref archives i)]
-            (when
-              (with-arena
-                archive-check
-                (build-package-elf-archive-needs-runtime? (& path)))
-              (return true))))
-        false)
-      true)))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (build-package-prepare-owned-runtime
-    [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope]
-    [request : BuildPackageDirectObjectRequest]
-    [archive-runtime : bool]) : ResultBuildPackagePreparedRuntime
-    (let
-      [preflight : BuildPackageDirectObjectPreflight
-        (build-package-direct-object-preflight
-          request.kind
-          request.target
-          request.mode
-          request.debug-info
-          request.path-budget
-          request.linux-budget-override
-          (& request.decls)
-          (& request.paths))]
-      [lowered : compiler_driver_core.ResultCompilerDriverLowered
-        (compiler_driver_core.compiler-driver-package-runtime-lower
-          (&mut scope)
-          request.name
-          request.target
-          request.mode
-          request.decls
-          request.paths
-          request.cfgs
-          request.opt-level)]
-      ;; TLI hydration marks every hydrated archive as runtime-dependent. The
-      ;; package knows its archives: only those that reference the native
-      ;; runtime, or a hydrated prebuilt stdlib, keep the whole runtime.
-      [_archive-runtime : unit
-        (compiler_driver_core.compiler-driver-lowered-result-set-archive-runtime!
-          (& lowered)
-          (or
-            archive-runtime
-            (compiler_driver_core.compiler-driver-last-hydrated-stdlib?)))]
-      [prepared : ResultBuildPackagePreparedRuntime
-        (build-package-emit-preflighted-runtime
-          request.entry-path
-          request.kind
-          request.target
-          request.opt-level
-          request.mode
-          request.emit-entry
-          request.crt-entry
-          ;; Archive members can need runtime entry points that the consumer's
-          ;; IR does not reference. The assembly runtime provides them.
-          (if archive-runtime
-            (Fallback ForcedAssembly)
-            preflight)
-          lowered)]
-      (if request.require-direct-object
-        (build-package-require-direct-object prepared)
-        prepared))))
 
 ;; Observe the runtime child while its derived frontend surfaces are live.
 ;; The later catalog-finish report belongs to the restored parent, which owns
@@ -5720,24 +5034,48 @@
     [cfgs : sym_i64_env.SymI64Env]
     [stdlib-roots : (& cli_svec.Vec)]) : i64
     (let
-      [prepared : ResultBuildPackagePreparedRuntime
-        (build-package-prepare-owned-runtime
-          (owned_view.compiler-owned-shared-view scope)
-          (build-package-direct-object-default-request
-            (owned_view.compiler-owned-shared-view name)
-            kind
-            target
-            opt-level
-            mode
-            emit-entry
-            crt-entry
-            decls
-            owned-paths
-            cfgs
-            (owned_view.compiler-owned-shared-view entry-path))
-          (and
-            emit-entry
-            (build-package-archives-need-runtime? target (& link-inputs))))]
+      [lowered : compiler_driver_core.ResultCompilerDriverLowered
+        (compiler_driver_core.compiler-driver-package-runtime-lower
+          (&mut scope)
+          (owned_view.compiler-owned-shared-view name)
+          target
+          mode
+          decls
+          owned-paths
+          cfgs
+          opt-level)]
+      ;; Archive members may reference runtime entry points absent from the
+      ;; consumer's IR. Preserve the runtime when linking those members.
+      [_archive-runtime : unit
+        (compiler_driver_core.compiler-driver-lowered-result-set-archive-runtime!
+          (& lowered)
+          (or
+            (and
+              emit-entry
+              (build_run_core.source-tool-link-inputs-have-archives?
+                (& link-inputs)))
+            (compiler_driver_core.compiler-driver-last-hydrated-stdlib?)))]
+      [prepared : ResultBuildString
+        (match (compiler_driver_core.compiler-driver-emit-lowered-result-with-level-mode-entry-and-crt
+          (owned_view.compiler-owned-shared-view entry-path)
+          lowered
+          target
+          true
+          mode
+          opt-level
+          emit-entry
+          crt-entry
+          false)
+          [(Err diag advisories)
+            (compiler_driver_core.compiler-driver-print-advisories
+              (& advisories))
+            (Err
+              (compiler_driver_core.compiler-driver-render-source-diagnostic
+                (deref diag)))]
+          [(Ok asm advisories)
+            (compiler_driver_core.compiler-driver-print-advisories
+              (& advisories))
+            (Ok asm)])]
       ;; Capture hydrated archive paths BEFORE releasing the runtime scope,
       ;; which resets the driver file state.
       [final-link-inputs : build_run_core.SourceToolLinkInputs
@@ -5762,24 +5100,29 @@
               (& source-set.sources))
               [(Ok text) text]
               [(Err _) ""])])]
-      (build-package-finish-prepared-runtime
-        prepared
-        name
-        kind
-        target
-        opt-level
-        profile
-        mode
-        producer-identity
-        output-dir
-        asm-path
-        obj-path
-        artifact-path
-        final-link-inputs
-        ""
-        ""
-        extra-v3
-        announce))))
+      (match prepared
+        [(Err message)
+          (io.print-error message)
+          1]
+        [(Ok asm)
+          (build-package-finish-assembly-fresh-artifacts
+            name
+            kind
+            target
+            opt-level
+            profile
+            mode
+            producer-identity
+            output-dir
+            asm-path
+            obj-path
+            artifact-path
+            final-link-inputs
+            ""
+            ""
+            asm
+            extra-v3
+            announce)]))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -5991,25 +5334,6 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  ;; Writes one partitioned module's ELF archive object beside its assembly.
-  ;; False keeps that module on the assembler.
-  (define (build-package-lib-write-direct-object
-    [image : cobj.CompilerObjectImage]
-    [asm-path : String]) : bool
-    (match (build-package-render-linux-direct-object
-      (load.CompilerPkgKind.CompilerPkgKindLib)
-      image)
-      [(Fallback _) false]
-      [(Ok object)
-        (match (build_run_core.source-tool-write-file
-          (& (build-package-lib-obj-name (& asm-path) (Linux)))
-          (& object)
-          "build: failed to write package direct object")
-          [(Ok) true]
-          [(Err _) false])])))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-lib-clean-mods-dir! [mods-dir : (& str)]) : unit
     (match (fs.try-read-dir mods-dir)
       [(ErrIoStringVector _) unit]
@@ -6027,7 +5351,6 @@
   (define (build-package-lib-assemble-and-archive
     [mods-dir : (& str)]
     [asm-files : (& (__tl_dyn-array String))]
-    [direct-objects : (& (__tl_dyn-array bool))]
     [package-name : (& str)]
     [target : be_state.CompilerBackendTarget]
     [archive-path : String]) : build_run_core.SourceToolCommandStatus
@@ -6071,13 +5394,11 @@
               (fs.path-join
                 mods-dir
                 (& (build-package-lib-obj-name (& fname) target)))]
-            (unless
-              (array-ref (deref direct-objects) i)
-              (try
-                (build_run_core.source-tool-assemble
-                  target
-                  asm-p
-                  (string.copy (& obj-p)))))
+            (try
+              (build_run_core.source-tool-assemble
+                target
+                asm-p
+                (string.copy (& obj-p))))
             (set!
               obj-paths
               (build_run_core.source-tool-args-append obj-paths obj-p)))))
@@ -6245,8 +5566,7 @@
     [mods-dir : (& str)]
     [target : be_state.CompilerBackendTarget]
     [mode : be_state.CompilerBackendMode]
-    [request : (& BuildPackageEmitRequest)]
-    [direct-object? : bool]) : BuildPackageLibCode
+    [request : (& BuildPackageEmitRequest)]) : BuildPackageLibCode
     (let
       [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
       [checked-program : ast.AstProgram (tc_core.tc-context-program ctx)]
@@ -6304,11 +5624,7 @@
                   mode
                   (be_facts.compiler-backend-target-windows? target)
                   request.opt-level
-                  false
-                  (if direct-object?
-                    (tli_extract.TliPartitionObjectRoute.DirectObject
-                      build-package-lib-write-direct-object)
-                    (tli_extract.TliPartitionObjectRoute.Assembly)))]
+                  false)]
               (lower.compiler-lower-arena-state-release!
                 (lower.compiler-lower-state-arenas lower-owner))
               (match part-result
@@ -6359,7 +5675,6 @@
     (match (build-package-lib-assemble-and-archive
       (& mods-dir)
       (& emitted.asm-files)
-      (& emitted.direct-objects)
       (& request.manifest.name)
       target
       (string.copy (& stage.artifact)))
@@ -6512,20 +5827,6 @@
             (& source-set))]
         [raw-by-owned : build_string_i64_map.Map
           (build-package-lib-owned-path-slots (& owned-paths))]
-        ;; Same route policy as a whole-package library: eligible modules
-        ;; become ELF objects without the system assembler.
-        [direct-object? : bool
-          (match (build-package-direct-object-preflight
-            (load.CompilerPkgKind.CompilerPkgKindLib)
-            (be_state.clone-compiler-backend-target (& target))
-            (be_state.clone-compiler-backend-mode (& mode))
-            (ir.compiler-debug-info-enabled?)
-            (build-package-direct-object-owned-path-budget)
-            (build_run_core.source-tool-linux-direct-object-enabled?)
-            (& decls)
-            (& owned-paths))
-            [(Eligible) true]
-            [_ false])]
         [_capture-fe : unit
           (compiler_driver_core.compiler-driver-package-runtime-capture-frontend!
             (&mut scope))]
@@ -6680,8 +5981,7 @@
                       (& mods-dir)
                       target
                       mode
-                      request
-                      direct-object?))]
+                      request))]
                 ;; The extracted bundle still names package-runtime strings: encode it
                 ;; while the runtime is live, so finishing reads only owned bytes.
                 [interface : ResultBuildPackageLibInterface

@@ -24,7 +24,7 @@
 (import build_run_core_tests as build_run_tests)
 (cfg test (import compiler_backend as backend))
 (cfg test (import compiler_backend_object as be_object))
-(import compiler_ast_types as ast)
+(cfg test (import compiler_ast_types as ast))
 (import compiler_load as load)
 (cfg test (import compiler_intern as ci))
 (cfg test (import compiler_ir_types as ir))
@@ -119,6 +119,17 @@
 
 (cfg
   test
+  (define (build-package-render-linux-direct-object
+    [kind : load.CompilerPkgKind]
+    [image : cobj.CompilerObjectImage]) : build_run_tests.ResultSourceToolLinuxDirectObject
+    (build_run_tests.source-tool-render-linux-direct-object
+      (match kind
+        [(CompilerPkgKindBin) Bin]
+        [(CompilerPkgKindLib) StaticLib])
+      image)))
+
+(cfg
+  test
   (test
     build-package-linux-direct-object-render-parity
     (match (backend.compiler-backend-emit-source-object-image-for-target
@@ -128,7 +139,7 @@
       [(Ok image)
         (unless
           (and
-            (match (build.build-package-render-linux-direct-object
+            (match (build-package-render-linux-direct-object
               (CompilerPkgKindBin)
               (owned_view.compiler-owned-shared-view image))
               [(Ok typed)
@@ -136,7 +147,7 @@
                   [(Ok serialized) (string.eq typed serialized)]
                   [_ false])]
               [_ false])
-            (match (build.build-package-render-linux-direct-object
+            (match (build-package-render-linux-direct-object
               (CompilerPkgKindLib)
               (owned_view.compiler-owned-shared-view image))
               [(Ok typed)
@@ -154,7 +165,7 @@
   test
   (test
     build-package-linux-direct-object-missing-entry
-    (match (build.build-package-render-linux-direct-object
+    (match (build-package-render-linux-direct-object
       (CompilerPkgKindBin)
       (compiler_object_elf.compiler-object-elf-smoke-image))
       [(Fallback (MissingEntrySymbol)) unit]
@@ -164,7 +175,7 @@
   test
   (test
     build-package-linux-direct-object-source-fallback-parity
-    (match (build_run_core.source-tool-render-linkable-linux-elf-object
+    (match (build_run_tests.source-tool-render-linkable-linux-elf-object
       (compiler_object_elf.compiler-object-elf-smoke-image))
       [(Err message)
         (unless
@@ -177,7 +188,7 @@
 (cfg
   test
   (define (build-package-linux-direct-object-with-relocation
-    [reloc : cobj.CompilerObjectRelocation]) : build_run_core.ResultSourceToolLinuxDirectObject
+    [reloc : cobj.CompilerObjectRelocation]) : build_run_tests.ResultSourceToolLinuxDirectObject
     (let
       [fixture : cobj.CompilerObjectImage
         (compiler_object_elf.compiler-object-elf-smoke-image)]
@@ -186,13 +197,13 @@
           (cobj.compiler-object-relocation-builder-push
             (cobj.compiler-object-relocation-builder-with-capacity 1)
             reloc))]
-      (build.build-package-render-linux-direct-object
+      (build-package-render-linux-direct-object
         (CompilerPkgKindLib)
         (cobj.CompilerObjectImage fixture.sections fixture.symbols relocations)))))
 
 (cfg
   test
-  (define (build-package-linux-direct-object-with-pdata) : build_run_core.ResultSourceToolLinuxDirectObject
+  (define (build-package-linux-direct-object-with-pdata) : build_run_tests.ResultSourceToolLinuxDirectObject
     (let
       [fixture : cobj.CompilerObjectImage
         (compiler_object_elf.compiler-object-elf-smoke-image)]
@@ -205,7 +216,7 @@
               ".pdata"
               (cobj.compiler-object-data-record-builder-finish
                 (cobj.compiler-object-data-record-builder-with-capacity 1)))))]
-      (build.build-package-render-linux-direct-object
+      (build-package-render-linux-direct-object
         (CompilerPkgKindLib)
         (cobj.CompilerObjectImage sections fixture.symbols fixture.relocations)))))
 
@@ -228,280 +239,135 @@
           [_ false]))
       (io.panic "Linux package serializer reasons changed"))))
 
-(define (build-package-direct-object-within-budget?
-  [paths : (& paths ast.AstDeclPathList)]) : bool
-  (<=
-    (build.build-package-direct-object-owned-path-count paths)
-    (build.build-package-direct-object-owned-path-budget)))
-
-(cfg
-  test
-  (define (build-package-direct-object-test-paths
-    [count : i64]
-    [path : String]
-    [out : ast.AstDeclPathList]) : ast.AstDeclPathList
-    (if (<= count 0)
-      out
-      (build-package-direct-object-test-paths
-        (- count 1)
-        (string.copy (& path))
-        (ast.ast-decl-path-list-prepend-builder-with-owner-id
-          path
-          cbi.compiler-builtin-id-fix-empty
-          out)))))
-
-(cfg
-  test
-  (define (build-package-direct-object-size-smoke-ok?) : bool
-    (let
-      [budget : i64 (build.build-package-direct-object-owned-path-budget)]
-      [ordinary-decl : ast.AstDecl
-        (ast.ast-decl-def-fn-id
-          (ci.intern "direct-object-ordinary")
-          (ast.ast-param-list-new)
-          (I64)
-          cbi.compiler-builtin-id-fix-empty)]
-      [spmd-decl : ast.AstDecl
-        (ast.ast-decl-def-fn-metadata-id
-          (ast.ast-decl-meta-runtime-with-aggregate-markers 0)
-          (ci.intern "direct-object-spmd")
-          (ast.ast-param-list-new)
-          (I64)
-          cbi.compiler-builtin-id-fix-empty
-          (&
-            (ast.ast-fn-metadata-full
-              No
-              (Callable (ast.ast-spmd-specialization-list-new)))))]
-      [within : ast.AstDeclPathList
-        (build-package-direct-object-test-paths
-          budget
-          "pkg.tl"
-          (ast.ast-decl-path-list-new))]
-      [over : ast.AstDeclPathList
-        (build-package-direct-object-test-paths
-          (+ budget 1)
-          "pkg.tl"
-          (ast.ast-decl-path-list-new))]
-      [mixed : ast.AstDeclPathList
-        (ast.ast-decl-root-path-cons
-          ""
-          (ast.ast-decl-root-path-cons "pkg.tl" (ast.ast-decl-path-list-new)))]
-      (and
-        (not (build.build-package-decl-has-spmd-callable? ordinary-decl))
-        (build.build-package-decl-has-spmd-callable?
-          (owned_view.compiler-owned-shared-view spmd-decl))
-        (build.build-package-decls-have-spmd-callable?
-          (& (ast.ast-decl-cons (& spmd-decl) (& (ast.ast-decl-list-new)))))
-        (= (build.build-package-direct-object-owned-path-count (& mixed)) 1)
-        (build-package-direct-object-within-budget? (& within))
-        (not (build-package-direct-object-within-budget? (& over)))))))
-
 (cfg
   test
   (test
-    build-package-direct-object-size-smoke
-    (unless
-      (build-package-direct-object-size-smoke-ok?)
-      (io.panic "build package direct object size smoke failed"))))
-
-(cfg
-  test
-  (define (build-package-preflight-category-is?
-    [result : build.BuildPackageDirectObjectPreflight]
-    [expected : String]) : bool
-    (match result
-      [(Eligible) (string.eq expected "")]
-      [(Fallback reason)
-        (string.eq
-          (be_object.compiler-direct-object-fallback-category reason)
-          expected)])))
-
-(cfg
-  test
-  (test
-    build-package-direct-object-typed-route
+    build-package-runtime-source-identity
     (let
-      [empty-decls : ast.AstDeclList (ast.ast-decl-list-new)]
-      [empty-paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
-      [one-path : ast.AstDeclPathList
-        (build-package-direct-object-test-paths
-          1
-          "pkg.tl"
-          (ast.ast-decl-path-list-new))]
-      [spmd-decl : ast.AstDecl
-        (ast.ast-decl-def-fn-metadata-id
-          (ast.ast-decl-meta-runtime-with-aggregate-markers 0)
-          (ci.intern "typed-route-spmd")
-          (ast.ast-param-list-new)
-          (I64)
-          cbi.compiler-builtin-id-fix-empty
-          (&
-            (ast.ast-fn-metadata-full
-              No
-              (Callable (ast.ast-spmd-specialization-list-new)))))]
-      [spmd-decls : ast.AstDeclList
-        (ast.ast-decl-cons (& spmd-decl) (& (ast.ast-decl-list-new)))]
+      [first
+        (build.build-package-runtime-compilation-transcript
+          (CompilerPkgKindBin)
+          Linux
+          (Dev)
+          Avx2
+          2
+          true
+          "producer"
+          "source 1:a\n")]
+      [second
+        (build.build-package-runtime-compilation-transcript
+          (CompilerPkgKindBin)
+          Linux
+          (Dev)
+          Avx2
+          2
+          true
+          "producer"
+          "source 1:b\n")]
       (unless
         (and
-          (build-package-preflight-category-is?
-            (build.build-package-direct-object-preflight
-              (CompilerPkgKindLib)
-              (Windows)
-              (Scalar)
-              false
-              512
-              false
-              (& empty-decls)
-              (& empty-paths))
-            "artifact-kind-unavailable")
-          (build-package-preflight-category-is?
-            (build.build-package-direct-object-preflight
-              (CompilerPkgKindBin)
-              (Windows)
-              (Scalar)
-              true
-              512
-              false
-              (& empty-decls)
-              (& empty-paths))
-            "debug-metadata")
-          (build-package-preflight-category-is?
-            (build.build-package-direct-object-preflight
-              (CompilerPkgKindBin)
-              (Windows)
-              (Avx2)
-              false
-              512
-              false
-              (& empty-decls)
-              (& empty-paths))
-            "backend-mode")
-          (build-package-preflight-category-is?
-            (build.build-package-direct-object-preflight
-              (CompilerPkgKindBin)
-              (Windows)
-              (Scalar)
-              false
-              512
-              false
-              (& spmd-decls)
-              (& empty-paths))
-            "private-spmd-abi")
-          (build-package-preflight-category-is?
-            (build.build-package-direct-object-preflight
-              (CompilerPkgKindBin)
-              (Windows)
-              (Scalar)
-              false
-              0
-              false
-              (& empty-decls)
-              (& one-path))
-            "resource-budget")
-          (match (build.build-package-direct-object-preflight
-            (CompilerPkgKindBin)
-            (Windows)
-            (Scalar)
-            false
-            1
-            false
-            (& empty-decls)
-            (& one-path))
-            [(Eligible) true]
-            [_ false])
-          (match (build.build-package-direct-object-preflight
-            (CompilerPkgKindBin)
-            (Windows)
-            (Sse2)
-            false
-            1
-            false
-            (& empty-decls)
-            (& one-path))
-            [(Eligible) true]
-            [_ false]))
-        (io.panic "typed package direct-object route failed")))))
-
-(cfg
-  test
-  (define (build-package-typed-route-table-from) : bool
-    (for [index (iterator.range 0 256)]
-      (let
-        [target-index : i64 (% index 2)]
-        [kind-index : i64 (% (/ index 2) 2)]
-        [debug-index : i64 (% (/ index 4) 2)]
-        [mode-index : i64 (% (/ index 8) 4)]
-        [spmd-index : i64 (% (/ index 32) 2)]
-        [size-index : i64 (% (/ index 64) 2)]
-        [override-index : i64 (% (/ index 128) 2)]
-        [target : be_state.CompilerBackendTarget
-          (if (= target-index 0)
-            (Linux)
-            (Windows))]
-        [kind : load.CompilerPkgKind
-          (if (= kind-index 0)
-            (CompilerPkgKindBin)
-            (CompilerPkgKindLib))]
-        [mode : be_state.CompilerBackendMode
-          (cond
-            [(= mode-index 0) (Scalar)]
-            [(= mode-index 1) (Sse2)]
-            [(= mode-index 2) (Avx2)]
-            [else (Avx512)])]
-        [decls : ast.AstDeclList
-          (if (= spmd-index 0)
-            (ast.ast-decl-list-new)
-            (ast.ast-decl-cons
-              (&
-                (ast.ast-decl-def-fn-metadata-id
-                  (ast.ast-decl-meta-runtime-with-aggregate-markers 0)
-                  (ci.intern "typed-route-table-spmd")
-                  (ast.ast-param-list-new)
-                  (I64)
-                  cbi.compiler-builtin-id-fix-empty
-                  (&
-                    (ast.ast-fn-metadata-full
-                      No
-                      (Callable (ast.ast-spmd-specialization-list-new))))))
-              (& (ast.ast-decl-list-new))))]
-        [paths : ast.AstDeclPathList
-          (build-package-direct-object-test-paths
-            size-index
-            "pkg.tl"
-            (ast.ast-decl-path-list-new))]
-        [expected : String
-          (cond
-            [(and (= target-index 1) (= kind-index 1))
-              "artifact-kind-unavailable"]
-            [(= debug-index 1) "debug-metadata"]
-            [(> mode-index 1) "backend-mode"]
-            [(= spmd-index 1) "private-spmd-abi"]
-            [(and (= size-index 1) (or (= target-index 1) (= override-index 0)))
-              "resource-budget"]
-            [else ""])]
-        (unless
-          (build-package-preflight-category-is?
-            (build.build-package-direct-object-preflight
-              kind
-              target
-              mode
-              (= debug-index 1)
-              0
-              (= override-index 1)
-              (& decls)
-              (& paths))
-            expected)
-          (return false))
-        unit))
-    true))
+          (string.contains (& first) "source 1:a\n")
+          (string.contains (& second) "source 1:b\n")
+          (not (string.eq (& first) (& second))))
+        (io.panic
+          "package source identity did not distinguish the runtime inputs")))))
 
 (cfg
   test
   (test
-    build-package-direct-object-route-table
-    (unless
-      (build-package-typed-route-table-from)
-      (io.panic "typed package direct-object route table failed"))))
+    build-package-runtime-assembly-identity
+    (let
+      [elf
+        (build.build-package-runtime-compilation-transcript
+          (CompilerPkgKindBin)
+          Linux
+          (Dev)
+          Scalar
+          0
+          false
+          "producer"
+          "")]
+      [coff
+        (build.build-package-runtime-compilation-transcript
+          (CompilerPkgKindLib)
+          Windows
+          (Release)
+          Avx512
+          2
+          true
+          "producer"
+          "")]
+      (unless
+        (and
+          (string.contains (& elf) "assembler 21:typelisp-linux-x86_64\n")
+          (string.contains (& coff) "assembler 23:typelisp-windows-x86_64\n")
+          (string.contains (& elf) "direct-object 5:false\n")
+          (string.contains (& coff) "direct-object 5:false\n"))
+        (io.panic "package runtime inputs lost the assembler identity")))))
+
+(cfg
+  test
+  (test
+    build-package-runtime-compilation-identity-table
+    (for [index (iterator.range 0 64)]
+      (let
+        [windows? : bool (= (% index 2) 1)]
+        [lib? : bool (= (% (/ index 2) 2) 1)]
+        [debug? : bool (= (% (/ index 4) 2) 1)]
+        [mode-index : i64 (% (/ index 8) 4)]
+        [release? : bool (= (% (/ index 32) 2) 1)]
+        [mode : be_state.CompilerBackendMode
+          (cond
+            [(= mode-index 0) Scalar]
+            [(= mode-index 1) Sse2]
+            [(= mode-index 2) Avx2]
+            [else Avx512])]
+        [transcript
+          (build.build-package-runtime-compilation-transcript
+            (if lib?
+              (CompilerPkgKindLib)
+              (CompilerPkgKindBin))
+            (if windows?
+              Windows
+              Linux)
+            (if release?
+              (Release)
+              (Dev))
+            mode
+            2
+            debug?
+            "producer"
+            "")]
+        (unless
+          (and
+            (string.contains
+              (& transcript)
+              (if windows?
+                "target 14:windows-x86_64"
+                "target 12:linux-x86_64"))
+            (string.contains
+              (& transcript)
+              (if lib?
+                "kind 3:lib"
+                "kind 3:bin"))
+            (string.contains
+              (& transcript)
+              (if debug?
+                "debug 4:true"
+                "debug 5:false"))
+            (string.contains
+              (& transcript)
+              (if release?
+                "profile 7:release"
+                "profile 3:dev"))
+            (string.contains
+              (& transcript)
+              (cond
+                [(= mode-index 0) "backend 6:scalar"]
+                [(= mode-index 1) "backend 4:sse2"]
+                [(= mode-index 2) "backend 4:avx2"]
+                [else "backend 6:avx512"])))
+          (io.panic "package runtime inputs lost compilation settings"))))))
 
 (define (build-package-graph-node-tlci-path
   [node : build.BuildPackageGraphNode]
@@ -1427,24 +1293,11 @@
           (be_object.compiler-direct-object-fallback-transcript
             (ArtifactKindUnavailable (Windows) StaticLib))
           "artifact-kind-unavailable|target=windows-x86_64|kind=staticlib")
-        (match (build.build-package-require-direct-object
-          (Assembly "assembly" (ResourceBudget 513 512)))
-          [(Err message)
-            (string.eq
-              message
-              "build: direct object required: resource-budget|owned-paths=513|limit=512")]
-          [_ false])
-        (match (build.build-package-require-direct-object
-          (DirectObject "object" "side assembly"))
-          [(DirectObject object assembly)
-            (and
-              (string.eq object "object")
-              (string.eq assembly "side assembly"))]
-          [_ false])
-        (match (build.build-package-require-direct-object (Err "diagnostic"))
-          [(Err message) (string.eq message "diagnostic")]
-          [_ false]))
-      (io.panic "strict direct-object route failed"))))
+        (string.eq
+          (be_object.compiler-direct-object-fallback-transcript
+            (ResourceBudget 513 512))
+          "resource-budget|owned-paths=513|limit=512"))
+      (io.panic "typed object diagnostic formatting failed"))))
 
 (test
   build-package-worker-resolved-deps-args-smoke

@@ -21,8 +21,8 @@ and casts to every integer width and the other float width on values read
 through `(in p T)`, each beside a plain control, at opt0/1/2 on both hosts.
 Lowering removes the region tag from these operators, so the
 `region-float-ir-untagged` native-link case keeps every float in the IR
-unwrapped. `direct-object-region-float-fail-closed` keeps these programs off
-the direct-object route, with an integer control that stays on it.
+unwrapped. The native-link cases build and run these programs and the integer
+control through the in-process ELF assembler.
 `float_neg_mixed_f64_first.tl` and `float_neg_mixed_f32_first.tl` negate both
 widths in one program in each collection order, so both sign-bit constants
 must be emitted.

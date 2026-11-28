@@ -21,7 +21,6 @@
 (import compiler_lower)
 (import compiler_ir_types)
 (import compiler_ctfe)
-(import compiler_object as cobj)
 (import compiler_builtin_ids as cbi)
 (import compiler_cfg_core as cfg_core)
 (import compiler_target_cfg_core as target_cfg)
@@ -279,28 +278,6 @@
 (defenum ResultCompilerDriverPic
   (Ok
     be_state.CompilerBackendPicOutput
-    compiler_diagnostic.CompilerAdvisoryList)
-  (Err
-    (Box compiler_diagnostic.CompilerDiagnostic)
-    compiler_diagnostic.CompilerAdvisoryList))
-
-(defenum ResultCompilerDriverObject
-  (Ok cobj.CompilerObjectImage compiler_diagnostic.CompilerAdvisoryList)
-  (Unavailable
-    be_state.CompilerDirectObjectFallbackReason
-    compiler_diagnostic.CompilerAdvisoryList)
-  (Err
-    (Box compiler_diagnostic.CompilerDiagnostic)
-    compiler_diagnostic.CompilerAdvisoryList))
-
-(defenum ResultCompilerDriverPackageRuntime
-  (Object
-    cobj.CompilerObjectImage
-    String
-    compiler_diagnostic.CompilerAdvisoryList)
-  (Assembly
-    String
-    be_state.CompilerDirectObjectFallbackReason
     compiler_diagnostic.CompilerAdvisoryList)
   (Err
     (Box compiler_diagnostic.CompilerDiagnostic)
@@ -2987,20 +2964,12 @@
   (Assembly)
   (Buffer)
   (Pic)
-  (ObjectImage)
-  (PackageRuntime)
   (Ir))
 
 (defenum ResultCompilerDriverEmit
   (Assembly String)
   (Buffer text_buf.TextBuf)
   (Pic be_state.CompilerBackendPicOutput)
-  (ObjectImage cobj.CompilerObjectImage)
-  (PackageRuntime cobj.CompilerObjectImage String)
-  ;; PackageRuntime's assembly fallback for an ineligible program.
-  (Fallback String be_state.CompilerDirectObjectFallbackReason)
-  ;; ObjectImage leaves an ineligible program to the caller's fallback.
-  (Unavailable be_state.CompilerDirectObjectFallbackReason)
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 
 (defenum CompilerDriverBackendProgram
@@ -3072,16 +3041,11 @@
           "optimize"
           lower-state)]
       [_ unit])
-    (match route
-      [(ObjectImage) unit]
-      [(PackageRuntime) unit]
-      [_ (compiler-driver-release-lowered-ir! opt-level lower-state)])
+    (compiler-driver-release-lowered-ir! opt-level lower-state)
     result))
 
 ;; Every backend route's lowered-to-optimize step: the type-pool checks around
-;; the explicit-index optimizer, then the scalar-register policy. Releasing
-;; the lowered IR is idempotent; after a late exhaustion it also covers the
-;; object routes' retained input.
+;; the explicit-index optimizer, then the scalar-register policy.
 (define (compiler-driver-optimize-for-backend
   [route : CompilerDriverOutputRoute]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -3124,137 +3088,6 @@
           (opt_level.opt-level-size? opt-level))
         (Program optimized optimized-spans)])))
 
-;; The object routes' eligibility gate. An ineligible ObjectImage program keeps
-;; its lowered input for the caller's assembly fallback: at optimized levels
-;; the release must happen only after object eligibility is established.
-;; PackageRuntime emits that fallback itself and pairs an object image with
-;; side assembly from a separate backend state.
-(define (compiler-driver-emit-optimized-object
-  [route : CompilerDriverOutputRoute]
-  [pools : compiler_ast_types.AstNodePoolContext]
-  [program : compiler_ir_types.CompilerIrProgram]
-  [spans : compiler_ir_types.CompilerSourceSpans]
-  [target : be_state.CompilerBackendTarget]
-  [mode : be_state.CompilerBackendMode]
-  [opt-level : i64]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [profile-state : profile_state.CompilerProfileState]
-  [backend-state : be_state.CompilerBackendState]
-  [typecheck-state : compiler_typecheck_core.TcJobState]
-  [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerDriverEmit
-  (match (compiler_backend.compiler-backend-object-program-eligibility-with-pools-and-profile-state
-    backend-state
-    pools
-    (owned_view.compiler-owned-shared-view program)
-    target
-    profile-state)
-    [(Unsupported category)
-      (match route
-        [(ObjectImage) (Unavailable category)]
-        [_
-          (compiler-driver-release-lowered-ir! opt-level lower-state)
-          (cfg
-            compile-profile
-            (compiler-driver-profile-start-phase profile-state))
-          (let
-            [result : ResultCompilerDriverEmit
-              (match (compiler_backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                backend-state
-                pools
-                program
-                target
-                mode
-                spans
-                emit-entry
-                crt-entry
-                profile-state)
-                [(Ok asm) (Fallback asm category)]
-                [(Err diag) (Err diag)])]
-            (cfg
-              compile-profile
-              (compiler-driver-profile-finish-phase profile-state "backend"))
-            result)])]
-    [(Eligible)
-      (compiler-driver-release-lowered-ir! opt-level lower-state)
-      (cfg compile-profile (compiler-driver-profile-start-phase profile-state))
-      (match (compiler_backend.compiler-backend-emit-program-object-image-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-        backend-state
-        pools
-        (owned_view.compiler-owned-shared-view program)
-        target
-        mode
-        (owned_view.compiler-owned-shared-view spans)
-        emit-entry
-        crt-entry
-        profile-state)
-        [(Ok image)
-          (match route
-            [(ObjectImage)
-              (cfg
-                compile-profile
-                (compiler-driver-profile-finish-phase profile-state "backend"))
-              (ObjectImage image)]
-            [_
-              (cfg
-                compile-profile
-                (compiler-driver-profile-finish-phase
-                  profile-state
-                  "backend.object-image"))
-              (let
-                [side-backend-state : be_state.CompilerBackendState
-                  (be_state.compiler-backend-state-new-with-metrics
-                    (ci.intern-compat-state-capture-active)
-                    (profile_state.compiler-profile-state-metrics profile-state))]
-                (be_state.compiler-backend-state-set-archive-runtime!
-                  side-backend-state
-                  (be_state.compiler-backend-state-archive-runtime?
-                    backend-state))
-                (be_state.compiler-backend-state-set-startup-init-symbols!
-                  side-backend-state
-                  (be_state.compiler-backend-state-startup-init-symbols
-                    backend-state))
-                (be_state.compiler-backend-state-set-advisory-sink!
-                  side-backend-state
-                  (compiler_typecheck_core.tc-job-state-advisory-sink
-                    typecheck-state))
-                (be_state.compiler-backend-state-set-opt-level!
-                  side-backend-state
-                  opt-level)
-                (be_state.compiler-backend-state-set-optimize-for-size!
-                  side-backend-state
-                  (opt_level.opt-level-size? opt-level))
-                (cfg
-                  compile-profile
-                  (compiler-driver-profile-start-phase profile-state))
-                (let
-                  [side-result : be_state.ResultCompilerBackend
-                    (compiler_backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                      side-backend-state
-                      pools
-                      program
-                      target
-                      mode
-                      spans
-                      emit-entry
-                      crt-entry
-                      profile-state)]
-                  (compiler_backend.compiler-backend-state-release-final-arenas!
-                    side-backend-state)
-                  (cfg
-                    compile-profile
-                    (compiler-driver-profile-finish-phase
-                      profile-state
-                      "backend.side-assembly"))
-                  (match side-result
-                    [(Ok asm) (PackageRuntime image asm)]
-                    [(Err diag) (Err diag)])))])]
-        [(Err diag)
-          (cfg
-            compile-profile
-            (compiler-driver-profile-finish-phase profile-state "backend"))
-          (Err diag)])]))
-
 (define (compiler-driver-emit-lowered
   [route : CompilerDriverOutputRoute]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -3294,99 +3127,65 @@
           (if has-target
             target
             (Linux))]
+        [_start : unit
+          (cfg
+            compile-profile
+            (compiler-driver-profile-start-phase profile-state)
+            unit)]
         [result : ResultCompilerDriverEmit
           (match route
-            [(ObjectImage)
-              (compiler-driver-emit-optimized-object
-                route
+            [(Assembly)
+              (match (compiler_backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+                backend-state
                 pools
                 optimized
-                optimized-spans
                 emit-target
                 mode
-                opt-level
+                optimized-spans
                 emit-entry
                 crt-entry
-                profile-state
+                profile-state)
+                [(Ok asm) (Assembly asm)]
+                [(Err diagnostic) (Err diagnostic)])]
+            [(Buffer)
+              (match (compiler_backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
                 backend-state
-                typecheck-state
-                lower-state)]
-            [(PackageRuntime)
-              (compiler-driver-emit-optimized-object
-                route
                 pools
                 optimized
-                optimized-spans
                 emit-target
                 mode
-                opt-level
+                optimized-spans
                 emit-entry
                 crt-entry
-                profile-state
+                profile-state)
+                [(Ok buf) (Buffer buf)]
+                [(Err diagnostic) (Err diagnostic)])]
+            [(Pic)
+              (match (compiler_backend.compiler-backend-emit-program-pic-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
                 backend-state
-                typecheck-state
-                lower-state)]
-            [_
-              (cfg
-                compile-profile
-                (compiler-driver-profile-start-phase profile-state))
-              (let
-                [assembly : ResultCompilerDriverEmit
-                  (match route
-                    [(Assembly)
-                      (match (compiler_backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                        backend-state
-                        pools
-                        optimized
-                        emit-target
-                        mode
-                        optimized-spans
-                        emit-entry
-                        crt-entry
-                        profile-state)
-                        [(Ok asm) (Assembly asm)]
-                        [(Err diagnostic) (Err diagnostic)])]
-                    [(Buffer)
-                      (match (compiler_backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
-                        backend-state
-                        pools
-                        optimized
-                        emit-target
-                        mode
-                        optimized-spans
-                        emit-entry
-                        crt-entry
-                        profile-state)
-                        [(Ok buf) (Buffer buf)]
-                        [(Err diagnostic) (Err diagnostic)])]
-                    [(Pic)
-                      (match (compiler_backend.compiler-backend-emit-program-pic-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                        backend-state
-                        pools
-                        optimized
-                        emit-target
-                        mode
-                        optimized-spans
-                        emit-entry
-                        crt-entry
-                        profile-state)
-                        [(Ok output) (Pic output)]
-                        [(Err diagnostic) (Err diagnostic)])]
-                    [_
-                      (io.panic "compiler driver: invalid assembly emit route")])]
-                (cfg
-                  compile-profile
-                  (compiler-driver-profile-finish-phase profile-state "backend"))
-                (match route
-                  [(Buffer)
-                    (compiler-driver-allocation-profile-snapshot-for-job!
-                      typecheck-state
-                      "backend"
-                      lower-state)
-                    (compiler-driver-allocation-profile-backend-output-snapshot!
-                      backend-state)]
-                  [_ unit])
-                assembly)])]
+                pools
+                optimized
+                emit-target
+                mode
+                optimized-spans
+                emit-entry
+                crt-entry
+                profile-state)
+                [(Ok output) (Pic output)]
+                [(Err diagnostic) (Err diagnostic)])]
+            [(Ir) (io.panic "compiler driver: invalid assembly emit route")])]
+        (cfg
+          compile-profile
+          (compiler-driver-profile-finish-phase profile-state "backend"))
+        (match route
+          [(Buffer)
+            (compiler-driver-allocation-profile-snapshot-for-job!
+              typecheck-state
+              "backend"
+              lower-state)
+            (compiler-driver-allocation-profile-backend-output-snapshot!
+              backend-state)]
+          [_ unit])
         (match result
           [(Err diagnostic)
             (Err
@@ -3395,89 +3194,6 @@
                   (deref diagnostic)
                   input-path)))]
           [_ result]))]))
-
-(define (compiler-driver-object-result
-  [result : ResultCompilerDriverEmit]
-  [advisories : compiler_diagnostic.CompilerAdvisoryList]) : ResultCompilerDriverObject
-  (match result
-    [(ObjectImage image) (Ok image advisories)]
-    [(Unavailable category) (Unavailable category advisories)]
-    [(Err diagnostic) (Err diagnostic advisories)]
-    [_ (io.panic "compiler driver: unexpected emit result")]))
-
-(define (compiler-driver-emit-lowered-object-image-with-level-mode-entry-and-crt-and-profile-state
-  [pools : compiler_ast_types.AstNodePoolContext]
-  [input-path : String]
-  [program : compiler_ir_types.CompilerIrProgram]
-  [spans : compiler_ir_types.CompilerSourceSpans]
-  [target : be_state.CompilerBackendTarget]
-  [has-target : bool]
-  [mode : be_state.CompilerBackendMode]
-  [opt-level : i64]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [profile-state : profile_state.CompilerProfileState]
-  [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerDriverObject
-  (let
-    [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new-with-metrics
-        (ci.intern-compat-state-capture-active)
-        (profile_state.compiler-profile-state-metrics profile-state))]
-    [_apply-tli : unit
-      (compiler-driver-apply-cached-tli-to-backend! backend-state)]
-    [emitted : ResultCompilerDriverEmit
-      (compiler-driver-emit-lowered
-        (CompilerDriverOutputRoute.ObjectImage)
-        pools
-        input-path
-        program
-        spans
-        target
-        has-target
-        mode
-        opt-level
-        emit-entry
-        crt-entry
-        profile-state
-        backend-state
-        (compiler_typecheck_core.tc-serial-job-state)
-        lower-state)]
-    [result : ResultCompilerDriverObject
-      (compiler-driver-object-result
-        emitted
-        (compiler-driver-advisories-for-job
-          (compiler_typecheck_core.tc-serial-job-state)))]
-    (compiler_backend.compiler-backend-state-release-final-arenas!
-      backend-state)
-    result))
-
-;; Serial/test compatibility adapters. Driver-owned compile paths carry the
-;; state from ResultCompilerDriverLowered into the explicit-state emit above.
-(define (compiler-driver-emit-lowered-object-image-with-level-mode-entry-and-crt
-  [pools : compiler_ast_types.AstNodePoolContext]
-  [input-path : String]
-  [program : compiler_ir_types.CompilerIrProgram]
-  [spans : compiler_ir_types.CompilerSourceSpans]
-  [target : be_state.CompilerBackendTarget]
-  [has-target : bool]
-  [mode : be_state.CompilerBackendMode]
-  [opt-level : i64]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerDriverObject
-  (compiler-driver-emit-lowered-object-image-with-level-mode-entry-and-crt-and-profile-state
-    pools
-    input-path
-    program
-    spans
-    target
-    has-target
-    mode
-    opt-level
-    emit-entry
-    crt-entry
-    (profile_state.compiler-profile-state-new)
-    lower-state))
 
 (define (compiler-driver-restore-arena-owner-current! [return-arena : i64]) : unit
   ;; Public handles remain stable owner roots across growth, so restoring the
@@ -3745,56 +3461,6 @@
     false
     closed-executable)
     [(Emitted (Buffer output) advisories) (Ok output advisories)]
-    [(Emitted (Err diagnostic) advisories) (Err diagnostic advisories)]
-    [_ (io.panic "compiler driver: unexpected emit result")]))
-
-(define (compiler-driver-emit-lowered-result-object-image-with-level-mode-entry-and-crt
-  [input-path : String]
-  [lowered : ResultCompilerDriverLowered]
-  [target : be_state.CompilerBackendTarget]
-  [has-target : bool]
-  [mode : be_state.CompilerBackendMode]
-  [opt-level : i64]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [closed-executable : bool]) : ResultCompilerDriverObject
-  (match (compiler-driver-emit-lowered-result
-    (CompilerDriverOutputRoute.ObjectImage)
-    input-path
-    lowered
-    target
-    has-target
-    mode
-    opt-level
-    emit-entry
-    crt-entry
-    closed-executable)
-    [(Emitted result advisories)
-      (compiler-driver-object-result result advisories)]))
-
-(define (compiler-driver-emit-lowered-result-package-runtime-with-level-mode-entry-and-crt
-  [input-path : String]
-  [lowered : ResultCompilerDriverLowered]
-  [target : be_state.CompilerBackendTarget]
-  [mode : be_state.CompilerBackendMode]
-  [opt-level : i64]
-  [emit-entry : bool]
-  [crt-entry : bool]) : ResultCompilerDriverPackageRuntime
-  (match (compiler-driver-emit-lowered-result
-    (CompilerDriverOutputRoute.PackageRuntime)
-    input-path
-    lowered
-    target
-    true
-    mode
-    opt-level
-    emit-entry
-    crt-entry
-    false)
-    [(Emitted (PackageRuntime image asm) advisories)
-      (Object image asm advisories)]
-    [(Emitted (Fallback asm category) advisories)
-      (Assembly asm category advisories)]
     [(Emitted (Err diagnostic) advisories) (Err diagnostic advisories)]
     [_ (io.panic "compiler driver: unexpected emit result")]))
 

@@ -68,12 +68,15 @@
     [coff-ok : bool
       (windows-rejected?
         (cli.compile-cli-reject-windows-batch-artifact-on-ir-verification
-          (CoffObject "unused" (None) (advisories "coff-first" "coff-second"))
+          (CoffObject "unused" (advisories "coff-first" "coff-second"))
           "verify-coff"))]
     [assembly-ok : bool
       (windows-rejected?
         (cli.compile-cli-reject-windows-batch-artifact-on-ir-verification
-          (Assembly (text_buf.empty) ForcedAssembly (advisories "assembly" ""))
+          (Assembly
+            (text_buf.empty)
+            "forced-assembly"
+            (advisories "assembly" ""))
           "verify-assembly"))]
     [windows-err : bool
       (windows-rejected?

@@ -18,15 +18,10 @@
 (import compiler_backend as backend)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as windows_asm)
-(import compiler_backend_object as be_object)
 (import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
 (import compiler_load as load)
-(import compiler_object as cobj)
-(import compiler_object_coff)
-(import compiler_object_elf)
 (import compiler_runtime_bindings as runtime_bindings)
-(import compiler_windows_coff_core)
 (import stdlib.env)
 (import stdlib.byte_buf)
 (import stdlib.fs)
@@ -52,11 +47,6 @@
   (Err String))
 
 (clone_gen.gen-clone ResultSourceToolString)
-
-(defenum SourceToolDirectObjectStatus
-  (Ok)
-  (Unavailable String)
-  (Err String))
 
 (defenum ResultSourceToolTarget
   (Ok be_state.CompilerBackendTarget)
@@ -860,117 +850,6 @@
           (compiler_driver_core.compiler-driver-render-source-diagnostic
             (deref diag)))])))
 
-(define (source-tool-linux-direct-object-env-name) : String
-  "TYPELISP_LINUX_DIRECT_OBJECT")
-
-(define (source-tool-linux-direct-object-enabled?) : bool
-  (source-tool-env-command-set? (source-tool-linux-direct-object-env-name)))
-
-(defenum SourceToolLinuxDirectObjectEligibility
-  (Eligible)
-  (Fallback be_state.CompilerDirectObjectFallbackReason))
-
-(defenum ResultSourceToolLinuxDirectObject
-  (Ok String)
-  (Fallback be_state.CompilerDirectObjectFallbackReason))
-
-;; One ELF capability boundary for source and package artifacts. The package
-;; policy preflight must not duplicate these serializer/linkability checks.
-(define (source-tool-linux-direct-object-eligibility
-  [kind : be_state.CompilerDirectObjectArtifactKind]
-  [image : cobj.CompilerObjectImage]) : SourceToolLinuxDirectObjectEligibility
-  (cond
-    [(not
-        (compiler_object_elf.compiler-object-elf-sections-supported?
-          image.sections))
-      (Fallback ObjectEncoding)]
-    [(not
-        (compiler_object_elf.compiler-object-elf-relocation-list-supported?
-          image.relocations))
-      (Fallback ObjectRelocation)]
-    [(not
-        (and
-          (compiler_object_elf.compiler-object-elf-relocation-sites-known?
-            image
-            image.relocations)
-          (compiler_object_elf.compiler-object-elf-text-targets-known? image)
-          (compiler_object_elf.compiler-object-elf-text-relocation-count-matches?
-            image)))
-      (Fallback ObjectFixup)]
-    [(not (compiler_object_elf.compiler-object-elf-image-supported? image))
-      (Fallback ObjectEncoding)]
-    [(match kind
-        [(Bin)
-          (not
-            (or
-              (cobj.compiler-object-symbol-list-contains?
-                image.symbols
-                "_tl_start"
-                (Export)
-                (Function))
-              (cobj.compiler-object-symbol-list-contains?
-                image.symbols
-                "main"
-                (Export)
-                (Function))))]
-        [(StaticLib) false])
-      (Fallback MissingEntrySymbol)]
-    [(match kind
-        [(Bin)
-          (<=
-            (compiler_object_elf.compiler-object-elf-section-raw-size
-              image
-              cobj.text-id)
-            0)]
-        [(StaticLib) false])
-      (Fallback EmptyTextSection)]
-    [else Eligible]))
-
-(define (source-tool-render-linux-direct-object
-  [kind : be_state.CompilerDirectObjectArtifactKind]
-  [image : cobj.CompilerObjectImage]) : ResultSourceToolLinuxDirectObject
-  (match (source-tool-linux-direct-object-eligibility
-    kind
-    (owned_view.compiler-owned-shared-view image))
-    [(Fallback reason) (Fallback reason)]
-    [(Eligible)
-      (match (match kind
-        [(Bin) (compiler_object_elf.compiler-object-elf-render image)]
-        [(StaticLib)
-          (compiler_object_elf.compiler-object-elf-render-archive image)])
-        [(Ok object) (Ok object)]
-        [(Err _) (Fallback ObjectEncoding)])]))
-
-(define (source-tool-render-linkable-linux-elf-object
-  [image : cobj.CompilerObjectImage]) : ResultSourceToolString
-  (match (source-tool-render-linux-direct-object Bin image)
-    [(Ok object) (Ok object)]
-    [(Fallback reason)
-      (Err
-        (str_cat.str-cat
-          "linux direct object unavailable: "
-          (be_object.compiler-direct-object-fallback-transcript reason)))]))
-
-(define (source-tool-windows-direct-object-env-name) : String
-  "TYPELISP_WINDOWS_DIRECT_OBJECT")
-
-(define (source-tool-windows-direct-object-enabled?) : bool
-  (source-tool-env-command-set? (source-tool-windows-direct-object-env-name)))
-
-(define (source-tool-windows-direct-object-linkable?
-  [image : cobj.CompilerObjectImage]) : bool
-  (compiler_windows_coff_core.compiler-windows-coff-linkable? image))
-
-(define (source-tool-windows-direct-object-unavailable-message) : String
-  "windows direct object unavailable: object image lacks encoded .text, _tl_start, or Windows runtime entry body")
-
-(define (source-tool-render-linkable-windows-coff-object
-  [image : cobj.CompilerObjectImage]) : ResultSourceToolString
-  (if (source-tool-windows-direct-object-linkable?
-    (owned_view.compiler-owned-shared-view image))
-    (Ok (try (compiler_object_coff.compiler-object-coff-render image)))
-    (Err (source-tool-windows-direct-object-unavailable-message))))
-
 (define (source-tool-noexecstack-note) : String
   "
     .section .note.GNU-stack,\"\",@progbits
@@ -1712,33 +1591,6 @@
           (owned_view.compiler-owned-shared-view obj-path)))]
     (source-tool-archive target obj-path archive-path)))
 
-(define (source-tool-write-direct-object-and-link
-  [obj-path : String]
-  [bin-path : String]
-  [target : be_state.CompilerBackendTarget]
-  [link-inputs : SourceToolLinkInputs]
-  [obj : String]
-  [context : String]) : SourceToolDirectObjectStatus
-  (match (source-tool-write-file obj-path obj context)
-    [(Err message) (Err message)]
-    [(Ok)
-      (match (source-tool-link target obj-path bin-path link-inputs)
-        [(Ok) Ok]
-        [(Err message) (Err message)])]))
-
-(define (source-tool-write-direct-object-and-archive
-  [obj-path : String]
-  [archive-path : String]
-  [target : be_state.CompilerBackendTarget]
-  [obj : String]
-  [context : String]) : SourceToolDirectObjectStatus
-  (match (source-tool-write-file obj-path obj context)
-    [(Err message) (Err message)]
-    [(Ok)
-      (match (source-tool-archive target obj-path archive-path)
-        [(Ok) Ok]
-        [(Err message) (Err message)])]))
-
 ;; --- One link route ----------------------------------------------------------
 ;;
 ;; What a link route compiles: a source file with its stdlib roots and cfg
@@ -1794,136 +1646,6 @@
   [remove-bin : bool]) : unit
   (source-tool-clean-temp files.dir files.asm files.obj files.bin remove-bin))
 
-(define (source-tool-program-lowered? [program : (& program SourceToolProgram)]) : bool
-  (match program
-    [(Lowered _ _ _) true]
-    [_ false]))
-
-(define (source-tool-program-assembly?
-  [program : (& program SourceToolProgram)]) : bool
-  (match program
-    [(Assembly _) true]
-    [_ false]))
-
-(define (source-tool-program-uses-simd?
-  [program : (& program SourceToolProgram)]) : bool
-  (match program
-    [(Lowered lowered _ _)
-      (backend.compiler-backend-program-uses-simd? lowered)]
-    [_ false]))
-
-;; Serialize an emitted object image for the target's linker, or say why the
-;; program has to take the assembly route instead.
-(define (source-tool-render-object-result
-  [target : be_state.CompilerBackendTarget]
-  [result : compiler_driver_core.ResultCompilerDriverObject]) : ResultSourceToolString
-  (match result
-    [(Ok image advisories)
-      (compiler_driver_core.compiler-driver-print-advisories (& advisories))
-      (match target
-        [(Linux) (source-tool-render-linkable-linux-elf-object image)]
-        [(Windows) (source-tool-render-linkable-windows-coff-object image)])]
-    [(Unavailable category _)
-      (Err (be_object.compiler-direct-object-fallback-category category))]
-    [(Err diag advisories)
-      (compiler_driver_core.compiler-driver-print-advisories (& advisories))
-      (Err
-        (compiler_driver_core.compiler-driver-render-source-diagnostic
-          (deref diag)))]))
-
-;; Emit a source or lowered program as a direct object. The lowered emitter
-;; encodes scalar IR.
-(define (source-tool-emit-object
-  [source : String]
-  [program : SourceToolProgram]
-  [target : be_state.CompilerBackendTarget]
-  [opt-level : i64]
-  [mode : be_state.CompilerBackendMode]
-  [link-inputs : (&mut SourceToolLinkInputs)]) : ResultSourceToolString
-  (match program
-    [(Source stdlib-roots cfgs pdb-arg)
-      (let
-        [lowered : compiler_driver_core.ResultCompilerDriverLowered
-          (source-tool-lower-source
-            (& source)
-            target
-            stdlib-roots
-            opt-level
-            mode
-            cfgs
-            pdb-arg
-            link-inputs)]
-        (source-tool-render-object-result
-          target
-          (compiler_driver_core.compiler-driver-emit-lowered-result-object-image-with-level-mode-entry-and-crt
-            source
-            lowered
-            target
-            true
-            mode
-            opt-level
-            true
-            (source-tool-linux-crt-entry? target link-inputs)
-            (source-tool-link-inputs-empty? link-inputs))))]
-    [(Lowered lowered spans lower-state)
-      (source-tool-render-object-result
-        target
-        (compiler_driver_core.compiler-driver-emit-lowered-object-image-with-level-mode-entry-and-crt
-          (ast.ast-node-pool-reader-context-current)
-          source
-          lowered
-          spans
-          target
-          true
-          mode
-          opt-level
-          true
-          (source-tool-linux-crt-entry? target link-inputs)
-          lower-state))]
-    [(Assembly _) (Err "assembly has no direct object route")]))
-
-;; The direct object route, taken only when TYPELISP_{LINUX,WINDOWS}_DIRECT_OBJECT
-;; enables it for the target and no debug information is requested. Lowered
-;; programs take it in scalar mode or in baseline SSE2 mode when the lowered IR
-;; has zero SIMD instructions; SIMD programs go to assembly with their mode
-;; intact instead of pairing vector IR with the scalar object encoder (#7030).
-(define (source-tool-try-direct-object-and-link
-  [request : SourceToolLinkRequest]) : SourceToolDirectObjectStatus
-  (let
-    [lowered : bool (source-tool-program-lowered? (& request.program))]
-    [link-inputs : SourceToolLinkInputs request.link-inputs]
-    (if (and
-      (not (ir.compiler-debug-info-enabled?))
-      (match request.target
-        [(Linux) (source-tool-linux-direct-object-enabled?)]
-        [(Windows) (source-tool-windows-direct-object-enabled?)])
-      (not (source-tool-program-assembly? (& request.program)))
-      (or
-        (not lowered)
-        (be_state.compiler-backend-mode-scalar? request.mode)
-        (and
-          (be_state.compiler-backend-mode-sse2? request.mode)
-          (not (source-tool-program-uses-simd? (& request.program))))))
-      (match (source-tool-emit-object
-        request.source
-        request.program
-        request.target
-        request.opt-level
-        request.mode
-        (&mut link-inputs))
-        [(Ok obj)
-          (source-tool-write-direct-object-and-link
-            request.files.obj
-            request.files.bin
-            request.target
-            (source-tool-link-inputs-with-hydrated-archives link-inputs)
-            obj
-            (if lowered
-              "test: failed to write direct object artifact"
-              "source-tool: failed to write direct object artifact"))]
-        [(Err message) (Unavailable message)])
-      (Unavailable "direct object disabled"))))
-
 ;; Emit the final assembly for the target assembler.
 (define (source-tool-emit-program-assembly
   [source : String]
@@ -1963,51 +1685,37 @@
               (deref diag)))])]
     [(Assembly asm) (Ok asm)]))
 
-;; Compile `request`'s program and link it into `request.files.bin`: through a
-;; direct object when that route is enabled and the object is linkable, else
-;; through the target's assembly route.
+;; Compile once and assemble the same text that is staged beside the object.
 (define (source-tool-link-program [request : SourceToolLinkRequest]) : SourceToolCommandStatus
   (let
     [lower-owner : i64
       (match (& request.program)
         [(Lowered _ _ owner) owner.address]
         [_ 0])]
+    [link-inputs : SourceToolLinkInputs request.link-inputs]
     [result : SourceToolCommandStatus
-      (match (source-tool-try-direct-object-and-link
-        (owned_view.compiler-owned-shared-view request))
-        [(Ok) Ok]
+      (match (source-tool-emit-program-assembly
+        request.source
+        request.program
+        request.target
+        request.opt-level
+        request.mode
+        (&mut link-inputs))
         [(Err message) (Err message)]
-        [(Unavailable _)
-          (let
-            [link-inputs : SourceToolLinkInputs request.link-inputs]
-            (match (source-tool-emit-program-assembly
-              request.source
-              request.program
-              request.target
-              request.opt-level
-              request.mode
-              (&mut link-inputs))
-              [(Err message) (Err message)]
-              [(Ok asm)
-                (match (source-tool-write-file
-                  request.files.asm
-                  (& asm)
-                  request.write-context)
-                  [(Err message) (Err message)]
-                  [(Ok)
-                    (let
-                      [effective-link-inputs : SourceToolLinkInputs
-                        (source-tool-link-inputs-with-hydrated-archives
-                          link-inputs)]
-                      (source-tool-assemble-text-and-link
-                        request.target
-                        request.files.asm
-                        request.files.obj
-                        request.files.bin
-                        (& asm)
-                        effective-link-inputs))])]))])]
-    ;; Both direct output and every assembly fallback/error have finished
-    ;; reading lowered IR before its exact owner can be retired.
+        [(Ok asm)
+          (match (source-tool-write-file
+            request.files.asm
+            (& asm)
+            request.write-context)
+            [(Err message) (Err message)]
+            [(Ok)
+              (source-tool-assemble-text-and-link
+                request.target
+                request.files.asm
+                request.files.obj
+                request.files.bin
+                (& asm)
+                (source-tool-link-inputs-with-hydrated-archives link-inputs))])])]
     (unless
       (= lower-owner 0)
       (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!

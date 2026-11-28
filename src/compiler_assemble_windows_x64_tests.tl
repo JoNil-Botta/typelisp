@@ -196,7 +196,15 @@ ret
   (test.assert-true (rejected? ".data\n.rva 42\n") "RVA requires symbol")
   (test.assert-true
     (rejected? ".cv_loc 0 1 9 0\n")
-    "unknown CodeView function and file"))
+    "unknown CodeView function and file")
+  (test.assert-true
+    (rejected?
+      ".section .debug$S,\"dr\"\n.long 4\n.cv_stringtable\n.cv_file 1 \"a.tl\"\n.cv_func_id 0\n.text\nf: ret\ne:\n.pushsection .debug$S,\"dr\"\n.cv_linetable 0, f, e\n.popsection\n")
+    "CodeView line table without file checksums")
+  (test.assert-true
+    (rejected?
+      ".section .debug$S,\"dr\"\n.long 4\n.cv_file 1 \"a.tl\"\n.cv_func_id 0\n.text\nf: ret\ne:\n.pushsection .debug$S,\"dr\"\n.cv_linetable 0, f, e\n.popsection\n.section .debug$S,\"dr\"\n.cv_filechecksums\n")
+    "CodeView line table without string table"))
 
 (test
   windows-assembler-codeview-subsections
@@ -278,3 +286,106 @@ h:
       (layout.compiler-object-layout-u16-at (& obj) (+ relocs 18))
       10
       "SECTION")))
+
+(test
+  windows-assembler-codeview-linetable-before-checksums
+  (let
+    [obj
+      (assemble
+        ".section .debug$S,\"dr\"
+.long 4
+.cv_stringtable
+.cv_file 1 \"a.tl\"
+.cv_func_id 0
+.cv_func_id 1
+.cv_func_id 2
+.text
+f0:
+.cv_loc 0 1 10 2
+jmp 1f
+.space 128
+1:
+.cv_loc 0 1 11 4
+ret
+.Lcv_func_end_0:
+.pushsection .debug$S,\"dr\"
+.cv_linetable 0, f0, .Lcv_func_end_0
+.popsection
+.section .text,\"xr\",one_only,f2
+.globl f2
+f2:
+.cv_loc 2 1 20 1
+ret
+.Lcv_func_end_2:
+.pushsection .debug$S,\"dr\"
+.cv_linetable 2, f2, .Lcv_func_end_2
+.popsection
+.section .debug$S,\"dr\"
+.cv_filechecksums
+.text
+")]
+    [section (header (& obj) ".debug$S" false)]
+    [start (layout.compiler-object-layout-u32-at (& obj) (+ section 20))]
+    [relocs (layout.compiler-object-layout-u32-at (& obj) (+ section 24))]
+    [lines (+ start 36)]
+    [lines2 (+ lines 56)]
+    (test.assert-i64-eq
+      (layout.compiler-object-layout-u32-at (& obj) (+ start 4))
+      0xf3
+      "string table")
+    (test.assert-i64-eq
+      (layout.compiler-object-layout-u32-at (& obj) (+ start 20))
+      0xf4
+      "file checksums")
+    (test.assert-i64-eq
+      (layout.compiler-object-layout-u32-at (& obj) lines)
+      0xf2
+      "first function lines")
+    (test.assert-i64-eq
+      (layout.compiler-object-layout-u32-at (& obj) (+ lines 16))
+      134
+      "relaxed code size")
+    (test.assert-i64-eq
+      (layout.compiler-object-layout-u32-at (& obj) (+ lines 40))
+      133
+      "second location offset")
+    (test.assert-i64-eq
+      (layout.compiler-object-layout-u32-at (& obj) (+ lines 52))
+      4
+      "second column")
+    (test.assert-i64-eq
+      (layout.compiler-object-layout-u32-at (& obj) lines2)
+      0xf2
+      "second function lines after pruned id")
+    (test.assert-i64-eq
+      (layout.compiler-object-layout-u32-at (& obj) (+ lines2 16))
+      1
+      "comdat function code size")
+    (test.assert-i64-eq
+      (layout.compiler-object-layout-u32-at (& obj) (+ lines2 36))
+      20
+      "comdat function line")
+    (test.assert-i64-eq
+      (layout.compiler-object-layout-u32-at (& obj) (+ lines2 40))
+      1
+      "comdat function column")
+    (test.assert-i64-eq
+      (layout.compiler-object-layout-u16-at (& obj) (+ section 32))
+      4
+      "two relocations per emitted function")
+    (test.assert-i64-eq
+      (layout.compiler-object-layout-u16-at (& obj) (+ relocs 8))
+      11
+      "first SECREL")
+    (test.assert-i64-eq
+      (layout.compiler-object-layout-u16-at (& obj) (+ relocs 18))
+      10
+      "first SECTION")
+    (test.assert-i64-eq
+      (layout.compiler-object-layout-u16-at (& obj) (+ relocs 28))
+      11
+      "second SECREL")
+    (test.assert-i64-eq
+      (layout.compiler-object-layout-u16-at (& obj) (+ relocs 38))
+      10
+      "second SECTION")))

@@ -5353,6 +5353,10 @@
         [(Info _ _ _ align _) align])]
     [(None) missing]))
 
+;; Distinguish an oversized array from an unknown or unsized element (-1).
+(define ctfe-array-size-out-of-range : i64
+  -2)
+
 (define (ctfe-type-size-with-pools
   [pools : ast.AstNodePoolContext]
   [layouts : (& CtfeLayoutInfoList)]
@@ -5375,9 +5379,11 @@
             pools
             layouts
             (& (ast.ast-node-pool-context-type-get pools elem)))]
-        (if (< elem-size 0)
-          -1
-          (* elem-size count)))]
+        (cond
+          [(< elem-size 0) elem-size]
+          [(ast.ast-array-layout-too-large? elem-size count)
+            ctfe-array-size-out-of-range]
+          [else (* elem-size count)]))]
     [(or (Ref _ inner) (MutRef _ inner))
       (if (ctfe-fat-reference? pools inner)
         16
@@ -5586,6 +5592,15 @@
                     (& ty))]
                 ;; Anchor an unknown type at the type operand: in a
                 ;; transformer body the query node itself carries no span.
+                (when
+                  (= answer ctfe-array-size-out-of-range)
+                  (return
+                    (Err
+                      (box
+                        (ctfe-diagnostic-at-expr
+                          (ComptimeEvaluation)
+                          (& arg)
+                          "fixed array byte size exceeds the supported layout range")))))
                 (if (< answer 0)
                   (Err
                     (box

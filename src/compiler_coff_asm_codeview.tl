@@ -146,7 +146,7 @@
                   (& (in-arena scratch (dir.argument args (&mut i)))))]
               (unless
                 (and
-                  debug.checksums
+                  (= debug.section section)
                   (> i n)
                   (>= id 0)
                   (< id debug.functions.len)
@@ -239,6 +239,9 @@
   [values : (& resolve.Values)]
   [raw : (&mut bytes (__tl_dyn-array buf.ByteBufBuilder))]) : asm.Status
   (when (< debug.section 0) (return (Ok unit)))
+  (when
+    (and (> debug.tables.len 0) (not debug.checksums))
+    (return (Err "missing CodeView checksums table")))
   (let
     [out : (&mut bytes buf.ByteBufBuilder)
       (&mut (array-ref (deref raw) debug.section))]

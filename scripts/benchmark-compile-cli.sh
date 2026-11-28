@@ -244,7 +244,7 @@ compile_cli_to_asm() {
     fi
     record_command_start "opt$opt_level-$label" "$stdout" "$stderr" "$@"
     set +e
-    run_with_heartbeat "$label" env -C "$compile_cwd" "$@" >"$stdout" 2>"$stderr"
+    run_with_heartbeat "$label" env -C "$compile_cwd" TYPELISP_STDLIB_ROOT= "$@" >"$stdout" 2>"$stderr"
     status=$?
     set -e
     record_command_finish "$status"

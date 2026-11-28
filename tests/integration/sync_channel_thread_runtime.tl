@@ -1,4 +1,3 @@
-(import stdlib.iterator)
 (import stdlib.sync)
 (import (sync.channel i64) as channel_i64)
 (import stdlib.thread)
@@ -21,27 +20,29 @@
         (ptr-offset (sync-integration-addr->mut-i64 addr) slot)
         : (Ptr i64)))))
 
-(define (sync-integration-channel-from-ctx [ctx : i64] [offset : i64]) : channel_i64.Channel
+(define (sync-integration-share-from-ctx [ctx : i64]) : channel_i64.ShareResult
   (let
     [raw : (__tl_dyn-array i64)
       (__tl_make-array i64 (channel_i64.raw-field-count))]
     [i : i64 0]
     (while (< i (channel_i64.raw-field-count))
-      (set! (array-ref raw i) (sync-integration-read-i64 ctx (+ offset i)))
+      (set! (array-ref raw i) (sync-integration-read-i64 ctx i))
       (set! i (+ i 1)))
     (unsafe
-      (channel_i64.load-raw raw 0))))
+      (channel_i64.load-raw (& raw) 0))))
 
 (define (sync-integration-send-ok? [result : channel_i64.SendResult]) : bool
   (match result
     [(SendOk) true]
-    [(SendErr _) false]))
+    [(SendCommittedPoisoned) true]
+    [(SendErr _ _) false]))
 
 (define (sync-integration-recv-value-or
   [result : channel_i64.RecvResult]
   [fallback : i64]) : i64
   (match result
     [(RecvOk value) value]
+    [(RecvCommittedPoisoned value) value]
     [(RecvErr _) fallback]))
 
 (define (sync-integration-sum [base : i64] [count : i64]) : i64
@@ -54,25 +55,28 @@
     sum))
 
 (define (sync-integration-producer [ctx : i64]) : i64
-  (let
-    [channel : channel_i64.Channel (sync-integration-channel-from-ctx ctx 0)]
-    [base : i64 (sync-integration-read-i64 ctx (channel_i64.raw-field-count))]
-    [count : i64
-      (sync-integration-read-i64 ctx (+ (channel_i64.raw-field-count) 1))]
-    [i : i64 0]
-    [sum : i64 0]
-    [ok : bool true]
-    (while (and ok (< i count))
+  (match (sync-integration-share-from-ctx ctx)
+    [(ShareErr) -1]
+    [(Shared channel)
       (let
-        [value : i64 (+ base i)]
-        (if (sync-integration-send-ok? (channel_i64.send channel value))
-          (begin
-            (set! sum (+ sum value))
-            (set! i (+ i 1)))
-          (set! ok false))))
-    (if ok
-      sum
-      -1)))
+        [base : i64
+          (sync-integration-read-i64 ctx (channel_i64.raw-field-count))]
+        [count : i64
+          (sync-integration-read-i64 ctx (+ (channel_i64.raw-field-count) 1))]
+        [i : i64 0]
+        [sum : i64 0]
+        [ok : bool true]
+        (while (and ok (< i count))
+          (let
+            [value : i64 (+ base i)]
+            (if (sync-integration-send-ok? (channel_i64.send (& channel) value))
+              (begin
+                (set! sum (+ sum value))
+                (set! i (+ i 1)))
+              (set! ok false))))
+        (if ok
+          sum
+          -1))]))
 
 (define (sync-integration-join-code [result : ThreadJoinResult]) : i64
   (match result
@@ -81,16 +85,16 @@
 
 (define (sync-integration-pack-context!
   [ctx : (&mut ctx (__tl_dyn-array i64))]
-  [channel : channel_i64.Channel]
+  [channel : (& channel_i64.Channel)]
   [base : i64]
-  [count : i64]) : unit
-  (unsafe
-    (channel_i64.store-raw! channel ctx 0))
+  [count : i64]) : bool
   (set! (array-ref ctx (channel_i64.raw-field-count)) base)
-  (set! (array-ref ctx (+ (channel_i64.raw-field-count) 1)) count))
+  (set! (array-ref ctx (+ (channel_i64.raw-field-count) 1)) count)
+  (unsafe
+    (channel_i64.store-raw! channel ctx 0)))
 
 (define (sync-integration-receive-sum
-  [channel : channel_i64.Channel]
+  [channel : (& channel_i64.Channel)]
   [count : i64]) : i64
   (let
     [i : i64 0]
@@ -110,7 +114,7 @@
       -1)))
 
 (define (sync-integration-finish
-  [channel : channel_i64.Channel]
+  [channel : (& channel_i64.Channel)]
   [a : Thread]
   [b : Thread]) : i64
   (let
@@ -134,51 +138,60 @@
       [(not (= received (+ a-expected b-expected))) 5]
       [else 42])))
 
-(define (sync-integration-run [channel : channel_i64.Channel]) : i64
+;; The caller keeps its authority alive while workers import and use shares.
+(define (sync-integration-run [channel : (& channel_i64.Channel)]) : i64
   (let
     [ctx-a : (__tl_dyn-array i64)
       (__tl_make-array i64 (+ (channel_i64.raw-field-count) 2))]
     [ctx-b : (__tl_dyn-array i64)
       (__tl_make-array i64 (+ (channel_i64.raw-field-count) 2))]
-    (sync-integration-pack-context!
-      (&mut ctx-a)
-      channel
-      100
-      sync-integration-count)
-    (sync-integration-pack-context!
-      (&mut ctx-b)
-      channel
-      1000
-      sync-integration-count)
+    (when
+      (not
+        (and
+          (sync-integration-pack-context!
+            (&mut ctx-a)
+            channel
+            100
+            sync-integration-count)
+          (sync-integration-pack-context!
+            (&mut ctx-b)
+            channel
+            1000
+            sync-integration-count)))
+      (channel_i64.close channel)
+      (return 8))
     (match (unsafe
       (thread.spawn
         sync-integration-producer
         (sync-integration-array-i64-addr ctx-a)))
-      [(ThreadSpawnErr _) 6]
+      [(ThreadSpawnErr _)
+        (channel_i64.close channel)
+        6]
       [(ThreadSpawnOk a)
         (match (unsafe
           (thread.spawn
             sync-integration-producer
             (sync-integration-array-i64-addr ctx-b)))
-          [(ThreadSpawnErr _) 7]
+          [(ThreadSpawnErr _)
+            (sync-integration-receive-sum channel sync-integration-count)
+            (unsafe
+              (thread.join a))
+            (channel_i64.close channel)
+            7]
           [(ThreadSpawnOk b) (sync-integration-finish channel a b)])])))
 
-(define (sync-integration-empty-raw-zero?) : bool
+(define (sync-integration-zero-snapshot-rejected?) : bool
   (let
-    [sentinel : sync.SyncI64Channel (channel_i64.empty-raw)]
     [count : i64 (channel_i64.raw-field-count)]
     [raw : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    (for [i (iterator.range 0 count)]
-      (set! (array-ref raw i) -1))
-    (unsafe
-      (sync.i64-channel-store-raw! sentinel (&mut raw) 0))
-    (for [i (iterator.range 0 count)]
-      (when (not (= (array-ref raw i) 0)) (return false)))
-    true))
+    (match (unsafe
+      (channel_i64.load-raw (& raw) 0))
+      [(ShareErr) true]
+      [(Shared _) false])))
 
 (define (main) : i64
-  (if (sync-integration-empty-raw-zero?)
+  (if (sync-integration-zero-snapshot-rejected?)
     (match (channel_i64.create 8)
       [(CreateErr _) 1]
-      [(CreateOk channel) (sync-integration-run channel)])
+      [(CreateOk channel) (sync-integration-run (& channel))])
     8))

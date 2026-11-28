@@ -12,7 +12,7 @@ externs, platform ABI symbols, allocation paths, and syscalls are unchanged.
 | --- | --- | --- |
 | `spawn-result-handle-or`, `spawn-result-clear-tid-addr-or`, `spawn-result-result-addr-or`, `spawn-result-thread-or` | unsafe | Project a native handle, raw cell address, or raw `Thread` from the spawn result. |
 | `array-u8-addr`, `array-u64-addr`, `array-i64-addr`, `array-i32-addr`, `array-string-addr`, `array-i64-vec-addr` | unsafe | Erase a dynamic-array borrow's extent and lifetime into an integer. |
-| `addr->mut-i32`, `addr->mut-i64`, `addr->mut-string`, `addr->mut-i64-vec`; `read-i32`, `write-i32!`, `read-i64`, `write-i64!`, `read-string`, `write-string!`, `read-i64-vec`, `write-i64-vec!` | unsafe | Reconstruct or dereference a pointer; caller proves type, extent, alignment, initialization, and lifetime. |
+| `addr->mut-i32`, `addr->mut-i64`, `addr->mut-i64-vec`; `read-i32`, `write-i32!`, `read-i64`, `write-i64!`, `read-i64-vec`, `write-i64-vec!` | unsafe | Reconstruct or dereference a pointer; caller proves type, extent, alignment, initialization, and lifetime. |
 | `linux-futex-wait`, `linux-futex-wait-for`, `linux-futex-wake`, `linux-monotonic-ms`, `linux-child-main`, `linux-wait-i32-change`, `linux-spawn`; `thread-windows-wait-started`, `thread-windows-spawn` | unsafe | Kernel or child entry consumes borrowed integer addresses, raw contexts, or caller-owned unbounded timespec storage. |
 | `spawn`, `wait-for`, `join`, `linux-wait-for`, `thread-windows-wait-for`, `linux-join`, `thread-windows-join`; `handle-spawn-i64`, `handle-spawn-bool`, `handle-spawn-unit` | unsafe | Raw context/result and native thread-handle lifecycle; caller proves publication and single join. |
 | `semaphore-create-handle-or`, `semaphore-create`, `semaphore-wait`, `semaphore-post`, `semaphore-close` | unsafe | Expose, use, or release an OS handle; caller proves live resource and close authority. |
@@ -44,21 +44,19 @@ and semaphore create, wait, post and close by `stdlib/tests/thread_api.tl`.
 
 | Declaration set | Effect | Reason or safe proof |
 | --- | --- | --- |
-| `sync-windows-virtual-alloc`, `sync-windows-virtual-free`, `runtime-alloc`, `runtime-free`, `addr->mut-i64`, `addr->mut-string`, `addr-slot->mut-i64`, `addr-slot->i64` | unsafe | Allocate/free or reconstruct a raw pointer; callers prove byte extent, eight-byte slot alignment, and ownership. |
-| `atomic-i64-load`, `atomic-i64-store!`, `atomic-i64-add!`, `atomic-i64-fetch-add!`, `atomic-i64-cas!`; `atomic-i64-load-ptr`, `atomic-i64-store-ptr!`, `atomic-i64-add-ptr!`, `atomic-i64-fetch-add-ptr!`, `atomic-i64-cas-ptr!`; `read-i64`, `write-i64!`, `read-string`, `write-string!` | unsafe | Dereference raw address/slot or pointer. Atomic externs remain seqcst; a raw integer supplies no alignment or live-cell proof. |
+| `sync-windows-virtual-alloc`, `sync-windows-virtual-free`, `runtime-alloc`, `runtime-free`, `addr->mut-i64`, `addr-slot->mut-i64`, `addr-slot->i64` | unsafe | Allocate/free or reconstruct a raw pointer; callers prove byte extent, eight-byte slot alignment, and ownership. |
+| `atomic-i64-load`, `atomic-i64-store!`, `atomic-i64-add!`, `atomic-i64-fetch-add!`, `atomic-i64-cas!`; `atomic-i64-load-ptr`, `atomic-i64-store-ptr!`, `atomic-i64-add-ptr!`, `atomic-i64-fetch-add-ptr!`, `atomic-i64-cas-ptr!`; `read-i64`, `write-i64!` | unsafe | Dereference raw address/slot or pointer. Atomic externs remain seqcst; a raw integer supplies no alignment or live-cell proof. |
 | `semaphore`, `semaphore-wait`, `semaphore-post`, `semaphore-close` | unsafe | Reconstruct or operate on a native handle. |
 | Mutex cell allocation, registration, lock-grant, holder lookup, grant validation and release, close and token reconstruction | unsafe | The generated module supplies its unique registry family and payload layout. The lock lease spans semaphore wait, exclusive payload access and guard cleanup. Close detaches the resource before releasing native storage. |
-| `i64-channel-handle`, `i64-channel-create-semaphores`, `i64-channel-store-raw!`, `i64-channel-load-raw`; corresponding `channel-i64-pair-*` and `channel-string-*` handle, create-semaphores, store-raw!, load-raw declarations | unsafe | Consume/project/fabricate raw ring and native-handle state. |
-| `i64-channel-{create,send,recv,close}`, `i64-channel-create-capacity-or`, `i64-channel-send-value-ok?`, `i64-channel-recv-or` | unsafe | These non-generated record families expose raw integer fields. Every operation that allocates, trusts, or returns one therefore keeps the caller obligation. |
-| Generated `(channel i64).to-raw`, `store-raw!`, `load-raw`; generated `(mutex i64).store-raw!`, `load-raw` | unsafe | Generated aliases cannot launder raw reconstruction, projection, or handle operations into safe calls. `load-raw` trusts that its word came from `store-raw!` and is loaded once. |
+| Channel ring allocation and registration, reservation, publication and close | unsafe | The generated module supplies its unique registry family and payload layout. A lease pins the resource across the wait and slot access. Close detaches the resource before disposing of its ring and semaphores. |
+| Generated `(sync.channel T)` and `(sync.mutex T)` `store-raw!` and `load-raw` | unsafe | Snapshots transport registry identity. Keep the source authority and snapshot storage live through import. The registry checks the family, rights and live identity before issuing independent authority. |
 | Generated mutex `create`, `share`, `lock`, `replace!`, `close` and i64 guard `get`/`set!`/`add!` | safe | Each guard operation checks the holder identity before accessing the slot. A failed lock or invalid guard access aborts with exit 134. |
-| Generated channel `create`, `send`, `recv`, `close`; handwritten `channel-i64-pair-*` and `channel-string-*` create/send/recv/close, create-capacity-or, send-value-ok?, recv-or | safe | For handles produced by `create`: fixed runtime allocation and slot bounds, semaphore publication/acquire for rings, mutex guard exclusivity, and close protocol protecting live users. Unsafe calls are local to these proofs. Public record construction is not itself a capability check (#7718). |
-| All `*-ok-result`/`*-err-result` constructors; `*-create-capacity-ok?`, `*-next-index`; generated `max-capacity`, `raw-field-count`, `empty`, `empty-raw`, `create-capacity-ok?`/`-or`, `send-value-ok?`, `recv-or`, `create-initial-ok?`/`-or` | safe | Pure result construction/inspection or a delegating typed operation; zero-valued sentinels do not dereference a resource. |
+| Generated channel `create`, `share`, `send`, `recv`, `close` | safe | Each operation validates an opaque authority before reaching the ring. Slot bounds follow from the fixed capacity and lease protocol. Send and receive publish or consume one value at commit. |
+| Generated `max-capacity`, `raw-field-count`, and mutex `empty`, `create-initial-ok?`/`create-initial-or` | safe | Pure queries or delegating typed operations. An empty mutex fails validation before touching storage. |
 | `abort`, `sync-windows-exit-process`, `test-fail`, `test-assert` | safe | Termination/assertion does not trust a caller-supplied address or handle. |
 
-Raw record constructors remain nameable. #7718 owns the checked-capability
-repair before a forged generated `Channel` or handwritten pair/String channel
-can be safely passed to a typed operation; the mutex family already has it
-(#7755). These effects make the
-integer-address adapters and generated load/store/projection operations reject
-safe callers, but do not claim that record fields are sealed.
+A successful send transfers the payload. A precommit `SendErr` carries
+the unsent payload. A postcommit `SendCommittedPoisoned` has transferred
+it and reports that the channel was poisoned. A receive that consumes a
+value before poisoning returns it in `RecvCommittedPoisoned`. Close
+requires all leases to have finished and revokes every issued authority.

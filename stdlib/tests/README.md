@@ -576,7 +576,7 @@ Inline stdlib coverage:
   duplicate-name order, list conversion, and result/error predicates.
 - `sync.tl` owns inline tests for invalid bounded channel capacities and raw
   handle field-count constants. Native blocking send/recv, generated
-  `(channel i64)` module use, duplicate module identity, and mutex behavior
+  `(sync.channel T)` module use, duplicate module identity, and mutex behavior
   remain in `sync_api.tl`.
 - `thread.tl` owns inline tests for worker-count shape, deterministic affinity
   helper math, and invalid semaphore creation. Native spawn/join behavior

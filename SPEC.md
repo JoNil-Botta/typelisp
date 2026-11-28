@@ -9376,13 +9376,13 @@ but the public API does not expose `(Array i64)`.
 
 #### Mutexes and guards
 
-The safe mutex surface protects shared mutable state through a lexical
-guard. The required source contract is:
+Import `(sync.mutex T)` for a concrete payload type. The safe mutex
+surface protects shared mutable state through a lexical guard.
 
 - A mutex shared across threads must itself be owned by a spanning owner.
 - Locking a mutex yields a guard tied to both the mutex and the lexical
   cleanup scope, normally through
-  `(with ([g (mutex.lock m) mutex.unlock]) ...)`.
+  `(with ([g (mutex.lock (& m)) mutex.unlock]) ...)`.
 - The guard grants the only safe mutable access path to the protected value
   for the guard scope. Ordinary mutable-reference exclusivity rules apply
   while the guard is live.
@@ -9407,24 +9407,29 @@ guard. The required source contract is:
 
 #### Channels
 
-Channels transfer ownership between threads. The channel object and any
-queued storage it uses must be owned by a spanning owner or by runtime state
-whose safe wrapper proves lifetime and synchronization.
+Import `(sync.channel T)` for a concrete payload type. The channel owns
+its bounded ring in runtime storage. Its opaque handle is move-only and
+`share` issues an independent handle to the same ring. Operations borrow
+the handle. Dropping it releases that authority. Explicit `close` requires
+that no operations hold leases, discards queued values and revokes all
+handles to the ring.
 
-`channel.send` consumes its message: the sender may not use the moved value
-after a successful send, and a buffered channel owns queued messages until a
-receiver takes them. `channel.recv` produces an owned value for the
-receiving thread. A message type is accepted only when it is structurally
+`channel.send` takes its message by value. On a precommit failure,
+`SendErr` returns the original payload along with an error code. Both
+`SendOk` and `SendCommittedPoisoned` transfer ownership to the ring.
+`channel.recv` returns the consumed value in `RecvOk` or
+`RecvCommittedPoisoned`. A message type is accepted only when it is structurally
 transferable and its reachable storage either already has a spanning owner
 or is cloned/moved into the channel's spanning storage by a specified API.
 Sending references, guard values, raw-pointer ownership claims,
 scoped-region values, or ordinary thread-default aggregate values is
 rejected.
 
-Closing, cancellation, and blocking policy are stdlib API details, but they
-must preserve the same ownership rule: no safe channel operation may create
-two unsynchronized mutable owners for the same reachable storage or let a
-message outlive its arena owner.
+For payloads with arena-backed storage, the spanning owner stays live
+through all queued and received uses. Unsafe snapshot transport also
+requires the source authority to remain live through checked import.
+The imported authority has its own lifetime and remains subject to
+registry validation.
 
 #### Atomics
 

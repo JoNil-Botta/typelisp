@@ -63,7 +63,7 @@ thread_windows_entry_generated_call_reject|check-fail-windows|tests/safety/threa
 thread_raw_semaphore_safe_reject|check-fail|tests/safety/thread_raw_semaphore_safe_reject.tl|-|thread/semaphore-close requires unsafe context
 sync_raw_atomic_safe_reject|check-fail|tests/safety/sync_raw_atomic_safe_reject.tl|-|sync/atomic-i64-load requires unsafe context
 sync_raw_free_safe_reject|check-fail|tests/safety/sync_raw_free_safe_reject.tl|-|sync/runtime-free requires unsafe context
-sync_raw_channel_record_safe_reject|check-fail|tests/safety/sync_raw_channel_record_safe_reject.tl|-|sync/i64-channel-send requires unsafe context
+sync_raw_channel_record_safe_reject|check-fail|tests/safety/sync_raw_channel_record_safe_reject.tl|-|sync/channel-commit requires unsafe context
 sync_raw_mutex_record_safe_reject|check-fail|tests/safety/sync_raw_mutex_record_safe_reject.tl|-|sync/mutex-lock-grant requires unsafe context
 sync_mutex_handle_copy_reject|check-fail|tests/safety/sync_mutex_handle_copy_reject.tl|-|use of moved value `mutex`
 sync_raw_callable_launder_reject|check-fail|tests/safety/sync_raw_callable_launder_reject.tl|-|sync/atomic-i64-load is an unsafe callable and cannot be used as a plain function value

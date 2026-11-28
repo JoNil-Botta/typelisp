@@ -1,6 +1,12 @@
 (import stdlib.sync)
 (import stdlib.thread)
 
+(defstruct Pair
+  (left i64)
+  (right i64))
+
+(import (sync.channel Pair) as pairs)
+
 (define sync-pair-integration-count : i64
   64)
 
@@ -19,30 +25,31 @@
         (ptr-offset (sync-pair-integration-addr->mut-i64 addr) slot)
         : (Ptr i64)))))
 
-(define (sync-pair-integration-channel-from-ctx [ctx : i64] [offset : i64]) : sync.ChannelI64PairChannel
-  (sync.ChannelI64PairChannel
-    (sync-pair-integration-read-i64 ctx offset)
-    (sync-pair-integration-read-i64 ctx (+ offset 1))
-    (sync-pair-integration-read-i64 ctx (+ offset 2))
-    (sync-pair-integration-read-i64 ctx (+ offset 3))
-    (sync-pair-integration-read-i64 ctx (+ offset 4))
-    (sync-pair-integration-read-i64 ctx (+ offset 5))
-    (sync-pair-integration-read-i64 ctx (+ offset 6))))
+(define (sync-pair-integration-share-from-ctx [ctx : i64]) : pairs.ShareResult
+  (let
+    [raw : (__tl_dyn-array i64) (__tl_make-array i64 (pairs.raw-field-count))]
+    [i : i64 0]
+    (while (< i (pairs.raw-field-count))
+      (set! (array-ref raw i) (sync-pair-integration-read-i64 ctx i))
+      (set! i (+ i 1)))
+    (unsafe
+      (pairs.load-raw (& raw) 0))))
 
-(define (sync-pair-integration-send-ok?
-  [result : sync.ChannelI64PairSendResult]) : bool
+(define (sync-pair-integration-send-ok? [result : pairs.SendResult]) : bool
   (match result
-    [(ChannelI64PairSendOk) true]
-    [(ChannelI64PairSendErr _) false]))
+    [(SendOk) true]
+    [(SendCommittedPoisoned) true]
+    [(SendErr _ _) false]))
 
 (define (sync-pair-integration-recv-value-or
-  [result : sync.ChannelI64PairRecvResult]
-  [fallback : sync.ChannelI64Pair]) : sync.ChannelI64Pair
+  [result : pairs.RecvResult]
+  [fallback : Pair]) : Pair
   (match result
-    [(ChannelI64PairRecvOk value) value]
-    [(ChannelI64PairRecvErr _) fallback]))
+    [(RecvOk value) value]
+    [(RecvCommittedPoisoned value) value]
+    [(RecvErr _) fallback]))
 
-(define (sync-pair-integration-message-sum [value : sync.ChannelI64Pair]) : i64
+(define (sync-pair-integration-message-sum [value : Pair]) : i64
   (+ value.left value.right))
 
 (define (sync-pair-integration-sum [base : i64] [count : i64]) : i64
@@ -55,31 +62,30 @@
     sum))
 
 (define (sync-pair-integration-producer [ctx : i64]) : i64
-  (let
-    [channel : sync.ChannelI64PairChannel
-      (sync-pair-integration-channel-from-ctx ctx 0)]
-    [base : i64
-      (sync-pair-integration-read-i64 ctx sync.channel-i64-pair-raw-field-count)]
-    [count : i64
-      (sync-pair-integration-read-i64
-        ctx
-        (+ sync.channel-i64-pair-raw-field-count 1))]
-    [i : i64 0]
-    [sum : i64 0]
-    [ok : bool true]
-    (while (and ok (< i count))
+  (match (sync-pair-integration-share-from-ctx ctx)
+    [(ShareErr) -1]
+    [(Shared channel)
       (let
-        [message : sync.ChannelI64Pair (sync.ChannelI64Pair (+ base i) i)]
-        [value : i64 (sync-pair-integration-message-sum message)]
-        (if (sync-pair-integration-send-ok?
-          (sync.channel-i64-pair-send channel message))
-          (begin
-            (set! sum (+ sum value))
-            (set! i (+ i 1)))
-          (set! ok false))))
-    (if ok
-      sum
-      -1)))
+        [base : i64
+          (sync-pair-integration-read-i64 ctx (pairs.raw-field-count))]
+        [count : i64
+          (sync-pair-integration-read-i64 ctx (+ (pairs.raw-field-count) 1))]
+        [i : i64 0]
+        [sum : i64 0]
+        [ok : bool true]
+        (while (and ok (< i count))
+          (let
+            [message : Pair (Pair (+ base i) i)]
+            [value : i64 (sync-pair-integration-message-sum message)]
+            (if (sync-pair-integration-send-ok?
+              (pairs.send (& channel) message))
+              (begin
+                (set! sum (+ sum value))
+                (set! i (+ i 1)))
+              (set! ok false))))
+        (if ok
+          sum
+          -1))]))
 
 (define (sync-pair-integration-join-code [result : ThreadJoinResult]) : i64
   (match result
@@ -88,16 +94,16 @@
 
 (define (sync-pair-integration-pack-context!
   [ctx : (&mut ctx (__tl_dyn-array i64))]
-  [channel : sync.ChannelI64PairChannel]
+  [channel : (& pairs.Channel)]
   [base : i64]
-  [count : i64]) : unit
+  [count : i64]) : bool
+  (set! (array-ref ctx (pairs.raw-field-count)) base)
+  (set! (array-ref ctx (+ (pairs.raw-field-count) 1)) count)
   (unsafe
-    (sync.channel-i64-pair-store-raw! channel ctx 0))
-  (set! (array-ref ctx sync.channel-i64-pair-raw-field-count) base)
-  (set! (array-ref ctx (+ sync.channel-i64-pair-raw-field-count 1)) count))
+    (pairs.store-raw! channel ctx 0)))
 
 (define (sync-pair-integration-receive-sum
-  [channel : sync.ChannelI64PairChannel]
+  [channel : (& pairs.Channel)]
   [count : i64]) : i64
   (let
     [i : i64 0]
@@ -105,10 +111,10 @@
     [ok : bool true]
     (while (and ok (< i count))
       (let
-        [value : sync.ChannelI64Pair
+        [value : Pair
           (sync-pair-integration-recv-value-or
-            (sync.channel-i64-pair-recv channel)
-            (sync.ChannelI64Pair -1 -1))]
+            (pairs.recv channel)
+            (Pair -1 -1))]
         [message-sum : i64 (sync-pair-integration-message-sum value)]
         (if (< message-sum 0)
           (set! ok false)
@@ -120,7 +126,7 @@
       -1)))
 
 (define (sync-pair-integration-finish
-  [channel : sync.ChannelI64PairChannel]
+  [channel : (& pairs.Channel)]
   [a : Thread]
   [b : Thread]) : i64
   (let
@@ -140,7 +146,7 @@
       (sync-pair-integration-sum 100 sync-pair-integration-count)]
     [b-expected : i64
       (sync-pair-integration-sum 1000 sync-pair-integration-count)]
-    [closed : bool (sync.channel-i64-pair-close channel)]
+    [closed : bool (pairs.close channel)]
     (cond
       [(not closed) 2]
       [(not (= a-code a-expected)) 3]
@@ -148,36 +154,51 @@
       [(not (= received (+ a-expected b-expected))) 5]
       [else 42])))
 
-(define (sync-pair-integration-run [channel : sync.ChannelI64PairChannel]) : i64
+;; The caller keeps its authority alive while workers import and use shares.
+(define (sync-pair-integration-run [channel : (& pairs.Channel)]) : i64
   (let
     [ctx-a : (__tl_dyn-array i64)
-      (__tl_make-array i64 (+ sync.channel-i64-pair-raw-field-count 2))]
+      (__tl_make-array i64 (+ (pairs.raw-field-count) 2))]
     [ctx-b : (__tl_dyn-array i64)
-      (__tl_make-array i64 (+ sync.channel-i64-pair-raw-field-count 2))]
-    (sync-pair-integration-pack-context!
-      (&mut ctx-a)
-      channel
-      100
-      sync-pair-integration-count)
-    (sync-pair-integration-pack-context!
-      (&mut ctx-b)
-      channel
-      1000
-      sync-pair-integration-count)
+      (__tl_make-array i64 (+ (pairs.raw-field-count) 2))]
+    (when
+      (not
+        (and
+          (sync-pair-integration-pack-context!
+            (&mut ctx-a)
+            channel
+            100
+            sync-pair-integration-count)
+          (sync-pair-integration-pack-context!
+            (&mut ctx-b)
+            channel
+            1000
+            sync-pair-integration-count)))
+      (pairs.close channel)
+      (return 8))
     (match (unsafe
       (thread.spawn
         sync-pair-integration-producer
         (sync-pair-integration-array-i64-addr ctx-a)))
-      [(ThreadSpawnErr _) 6]
+      [(ThreadSpawnErr _)
+        (pairs.close channel)
+        6]
       [(ThreadSpawnOk a)
         (match (unsafe
           (thread.spawn
             sync-pair-integration-producer
             (sync-pair-integration-array-i64-addr ctx-b)))
-          [(ThreadSpawnErr _) 7]
+          [(ThreadSpawnErr _)
+            (sync-pair-integration-receive-sum
+              channel
+              sync-pair-integration-count)
+            (unsafe
+              (thread.join a))
+            (pairs.close channel)
+            7]
           [(ThreadSpawnOk b) (sync-pair-integration-finish channel a b)])])))
 
 (define (main) : i64
-  (match (sync.channel-i64-pair-create 8)
-    [(ChannelI64PairCreateErr _) 1]
-    [(ChannelI64PairCreateOk channel) (sync-pair-integration-run channel)]))
+  (match (pairs.create 8)
+    [(CreateErr _) 1]
+    [(CreateOk channel) (sync-pair-integration-run (& channel))]))

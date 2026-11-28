@@ -92,22 +92,6 @@
 (define concurrency-family-semaphore : i64
   2)
 
-;: Registry family assigned to integer channels.
-(define concurrency-family-channel-i64 : i64
-  3)
-
-;: Registry family assigned to pair channels.
-(define concurrency-family-channel-pair : i64
-  4)
-
-;: Registry family assigned to string channels.
-(define concurrency-family-channel-string : i64
-  5)
-
-;: Registry family assigned to integer mutexes.
-(define concurrency-family-mutex-i64 : i64
-  6)
-
 ;: Allocate one initialized program-lifetime registry table.
 (unsafe
   (define (concurrency-make-table [count : i64]) : (MutPtr i64)
@@ -1026,6 +1010,15 @@
       retired-authorities
       active-leases)))
 
+(cfg
+  test
+  (define concurrency-test-family : i64
+    3))
+(cfg
+  test
+  (define concurrency-test-wrong-family : i64
+    4))
+
 ;: Inline registry tests use inert fields, never OS handles or addresses.
 (cfg
   test
@@ -1044,7 +1037,7 @@
     (let
       [claim : ConcurrencyClaim
         (unsafe
-          (concurrency-close authority concurrency-family-channel-i64 2))]
+          (concurrency-close authority concurrency-test-family 2))]
       claim.ok)))
 
 ;: Assert that a valid authority can acquire and release a lease.
@@ -1055,7 +1048,7 @@
     (let
       [lease : ConcurrencyLease
         (unsafe
-          (concurrency-acquire authority concurrency-family-channel-i64 2))]
+          (concurrency-acquire authority concurrency-test-family 2))]
       (if lease.ok
         (unsafe
           (concurrency-release lease))
@@ -1074,7 +1067,7 @@
   test
   (define (concurrency-test-share-and-drop
     [authority : (& authority ConcurrencyAuthority)]) : bool
-    (match (concurrency-share authority concurrency-family-channel-i64)
+    (match (concurrency-share authority concurrency-test-family)
       [(ConcurrencyShareErr) false]
       [(ConcurrencyShared issued)
         (with
@@ -1084,14 +1077,14 @@
 (test
   concurrency-registry-mutated-token-cleanup
   (match (unsafe
-    (concurrency-register concurrency-family-channel-i64 2 71 73 0 0 0 0 0))
+    (concurrency-register concurrency-test-family 2 71 73 0 0 0 0 0))
     [(ConcurrencyShareErr) (concurrency-test-assert false 60)]
     [(ConcurrencyShared owner)
       (let
         [before : ConcurrencyStats (concurrency-stats)]
         [variant : i64 0]
         (while (< variant 5)
-          (match (concurrency-share (& owner) concurrency-family-channel-i64)
+          (match (concurrency-share (& owner) concurrency-test-family)
             [(ConcurrencyShareErr) (concurrency-test-assert false 61)]
             [(ConcurrencyShared alias)
               (with
@@ -1130,19 +1123,19 @@
 (test
   concurrency-registry-identity-and-lease
   (match (unsafe
-    (concurrency-register concurrency-family-channel-i64 2 17 29 0 0 0 0 0))
+    (concurrency-register concurrency-test-family 2 17 29 0 0 0 0 0))
     [(ConcurrencyShareErr) (concurrency-test-assert false 1)]
     [(ConcurrencyShared authority)
       (let
         [wrong-family : ConcurrencyLease
           (unsafe
-            (concurrency-acquire (& authority) concurrency-family-mutex-i64 2))]
+            (concurrency-acquire (& authority) concurrency-test-wrong-family 2))]
         [wrong-count : ConcurrencyLease
           (unsafe
-            (concurrency-acquire (& authority) concurrency-family-channel-i64 3))]
+            (concurrency-acquire (& authority) concurrency-test-family 3))]
         [lease : ConcurrencyLease
           (unsafe
-            (concurrency-acquire (& authority) concurrency-family-channel-i64 2))]
+            (concurrency-acquire (& authority) concurrency-test-family 2))]
         (concurrency-test-assert (not wrong-family.ok) 2)
         (concurrency-test-assert
           (not
@@ -1169,7 +1162,7 @@
             (concurrency-test-assert
               (= after.live-authorities before.live-authorities)
               17)))
-        (match (concurrency-share (& authority) concurrency-family-channel-i64)
+        (match (concurrency-share (& authority) concurrency-test-family)
           [(ConcurrencyShareErr) (concurrency-test-assert false 7)]
           [(ConcurrencyShared alias)
             (concurrency-test-assert
@@ -1190,19 +1183,16 @@
 (test
   concurrency-registry-drop-original-authority
   (match (unsafe
-    (concurrency-register concurrency-family-channel-i64 2 61 67 0 0 0 0 0))
+    (concurrency-register concurrency-test-family 2 61 67 0 0 0 0 0))
     [(ConcurrencyShareErr) (concurrency-test-assert false 40)]
     [(ConcurrencyShared original)
-      (match (concurrency-share (& original) concurrency-family-channel-i64)
+      (match (concurrency-share (& original) concurrency-test-family)
         [(ConcurrencyShareErr) (concurrency-test-assert false 41)]
         [(ConcurrencyShared successor)
           (let
             [lease : ConcurrencyLease
               (unsafe
-                (concurrency-acquire
-                  (& original)
-                  concurrency-family-channel-i64
-                  2))]
+                (concurrency-acquire (& original) concurrency-test-family 2))]
             (concurrency-test-assert lease.ok 45)
             (with ([retired original cleanup-concurrency-authority]) unit)
             (let
@@ -1250,7 +1240,7 @@
 (test
   concurrency-registry-slot-reuse
   (match (unsafe
-    (concurrency-register concurrency-family-channel-i64 2 31 37 0 0 0 0 0))
+    (concurrency-register concurrency-test-family 2 31 37 0 0 0 0 0))
     [(ConcurrencyShareErr) (concurrency-test-assert false 20)]
     [(ConcurrencyShared stale)
       (concurrency-test-assert (concurrency-test-close-ok (& stale)) 21)
@@ -1258,16 +1248,7 @@
         [i : i64 0]
         (while (< i (+ concurrency-authority-capacity 1))
           (match (unsafe
-            (concurrency-register
-              concurrency-family-channel-i64
-              2
-              i
-              0
-              0
-              0
-              0
-              0
-              0))
+            (concurrency-register concurrency-test-family 2 i 0 0 0 0 0 0))
             [(ConcurrencyShareErr) (concurrency-test-assert false 22)]
             [(ConcurrencyShared current)
               (concurrency-test-assert
@@ -1317,7 +1298,7 @@
       (unsafe
         (concurrency-unlock!)))
     (match (unsafe
-      (concurrency-register concurrency-family-channel-i64 2 41 43 0 0 0 0 0))
+      (concurrency-register concurrency-test-family 2 41 43 0 0 0 0 0))
       [(ConcurrencyShareErr) (concurrency-test-assert false 32)]
       [(ConcurrencyShared authority)
         (concurrency-test-assert (concurrency-test-close-ok (& authority)) 33)])

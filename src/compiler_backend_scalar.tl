@@ -3974,13 +3974,14 @@
       (compiler-backend-abort-site-next-label backend-state suffix)]
     (str_cat.str-cat
       (compiler-backend-abort-stage-two save-width save-count backend-state)
-      "    movq $"
-      (if unsigned-count?
-        "1"
-        "0")
-      ", "
-      (compiler-backend-abort-arg-reg backend-state 3)
-      "\n"
+      (mx.compiler-machine-x64-asm-line
+        (mx.MachineInstr.MovRI
+          (W64)
+          (be_operand.compiler-backend-machine-register
+            (compiler-backend-abort-arg-reg backend-state 3))
+          (if unsigned-count?
+            1
+            0)))
       (be_operand.compiler-backend-emit-call-space-sub call-space)
       "    call .L_tl_abort_"
       symbol

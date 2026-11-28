@@ -9483,7 +9483,14 @@
             [(or
                 (compiler-backend-cold-prefix? data start end "    popq ")
                 (compiler-backend-cold-prefix? data start end "    subq $")
-                (compiler-backend-cold-prefix? data start end "    movq $"))
+                (and
+                  (< (+ start 9) end)
+                  (=
+                    (be_state.compiler-backend-peephole-byte-at
+                      data
+                      (+ start 9))
+                    36)
+                  (compiler-backend-cold-prefix? data start end "    movq ")))
               unit]
             [else (set! done? true)]))
         (-= j 1)))))

@@ -3275,7 +3275,8 @@
 (define (ctfe-diagnostic-at-expr
   [kind : cdiag.CompilerMacroKind]
   [expr : (& ast.AstExpr)]
-  [message : String]) : cdiag.CompilerDiagnostic
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (let
     ;; An author's String is data, even when it happens to start with a tag.
     ;; Other conversions preserve an already-classified nested failure.
@@ -4883,8 +4884,8 @@
                 (& (ctfe-expr-shared-view expr))
                 (str_cat.str-cat name " expects an i64 index"))))])]))
 
-(define (ctfe-string-arg-error [expr : (& expr ast.AstExpr)] [name : String]) : (Box
-    cdiag.CompilerDiagnostic)
+(define (ctfe-string-arg-error [expr : (& expr ast.AstExpr)] [name : String])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
   (box
     (ctfe-diagnostic-at-expr
       (ComptimeEvaluation)

@@ -26275,6 +26275,7 @@
     [optional-runtime : bool
       (and
         (be_state.compiler-backend-state-closed-executable? backend-state)
+        (be_state.compiler-backend-target-elf? target)
         (match (& func)
           [(Function name _ _ _ _ _ _)
             (be_scalar.compiler-backend-optional-runtime-function?
@@ -27650,8 +27651,11 @@ tl_shared_object_init:
                                   (be_data.compiler-backend-runtime-functions-for-target
                                     target
                                     runtime-features
-                                    (be_state.compiler-backend-state-closed-executable?
-                                      program-index.backend-state)
+                                    (and
+                                      (be_state.compiler-backend-target-elf?
+                                        target)
+                                      (be_state.compiler-backend-state-closed-executable?
+                                        program-index.backend-state))
                                     (be_state.compiler-backend-state-archive-runtime?
                                       program-index.backend-state)
                                     (not
@@ -28639,8 +28643,12 @@ tl_shared_object_init:
                     (compiler-backend-cold-outline-reset!)
                     (be_data.compiler-backend-shared-object-assembly
                       (text_buf.render final))]
-                  [(be_state.compiler-backend-state-closed-executable?
-                      backend-state)
+                  [(and
+                      (be_state.compiler-backend-state-closed-executable?
+                        backend-state)
+                      (or
+                        (be_state.compiler-backend-target-elf? target)
+                        (> compiler-backend-cold-outline-count 0)))
                     (Ok
                       (text_buf.append
                         (text_buf.empty)
@@ -28800,8 +28808,11 @@ tl_shared_object_init:
         (not opt-size?)
         (not debug-info?)
         (be_state.compiler-backend-state-tail-merging-enabled? backend-state))]
+    ;; COFF retains its runtime fragments and unwind records here.
     [kept : String
-      (if (be_state.compiler-backend-state-archive-runtime? backend-state)
+      (if (or
+        coff?
+        (be_state.compiler-backend-state-archive-runtime? backend-state))
         asm
         (runtime_prune.prune-with-ranges!
           asm

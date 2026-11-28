@@ -12351,7 +12351,8 @@
 ;; - no `Store` instruction may target an `Inline` global.
 (define (opt-verify-inline-global-storage
   [globals : (& globals ir.CompilerIrGlobalSeq)]
-  [functions : (& functions ir.CompilerIrFunctionSeq)]) : ResultCompilerOptimizeVerify
+  [functions : (& functions ir.CompilerIrFunctionSeq)])
+  (:cold) : ResultCompilerOptimizeVerify
   (let
     [fn-map : opt_i64_i64_map.Map
       (opt_i64_i64_map.with-capacity (+ (* functions.len 2) 1))]
@@ -70321,7 +70322,8 @@
   [header : i64]
   [versioned? : bool]
   [checks : i64]
-  [blocks : i64]) : String
+  [blocks : i64])
+  (:cold) : String
   (str_cat.str-cat
     "bce-version|"
     (ir.compiler-ir-symbol-text opt-bce-trace-function)

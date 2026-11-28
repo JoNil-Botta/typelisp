@@ -2560,12 +2560,11 @@ stage0 when `TYPELISP_BIN` is unset; CI always passes it explicitly. The gate ta
 the rules for adding a gate are in
 [`../scripts/README.md`](../scripts/README.md#what-is-a-ci-gate).
 
-`scripts/check-bootstrap-fixpoint.sh` is host-sensitive. Linux uses the `as`
-plus `ld` path and compares `stage2.s` with `stage3.s` (building stage4 only
-when they differ). Git Bash/MSYS/Cygwin on Windows emits `windows-x86_64`
-assembly, assembles each stage with `clang --target=x86_64-pc-windows-msvc -c`,
-links `stage1.exe` and `stage2.exe` with MSVC `link.exe`, runs both generated
-compilers, and compares the Windows `stage2.s` and `stage3.s` outputs. Run it
+`scripts/check-bootstrap-fixpoint.sh` assembles each stage with TypeLisp and
+links it with GNU `ld` on Linux or a COFF linker on Windows. A published seed
+without the target assembler uses GNU `as` or Clang for the first stage. The
+gate compares `stage2.s` with `stage3.s` and builds stage4 only when they
+differ. On Windows it also compares the two converged COFF objects. Run it
 from Git Bash:
 
 ```sh
@@ -2779,9 +2778,10 @@ exercise opt0/1/2 trap parity, negative backedges and check-before-call ordering
 
 `scripts/verify-integration.sh` contains the heavier native checks that build
 and run TypeLisp programs as native executables. Linux uses the explicit
-`compile -> as -> ld` path; Windows Git Bash/MSYS/Cygwin uses
-`compile --target windows-x86_64`, `clang`, `lld-link`, and a small PowerShell
-runner to preserve native Windows exit codes. Use this layer for behavior that
+`compile -> assemble -> ld` path. On Windows, TypeLisp emits and assembles
+the fallback `.s` files for `windows-x86_64`. The harness compiles C
+dependencies with Clang, links with `lld-link`, and uses a PowerShell runner
+to preserve native Windows exit codes. Use this layer for behavior that
 only shows up after execution: exit status, stdout/stderr, diagnostic rendering,
 deterministic file output, and import-aware driver behavior.
 

@@ -17,7 +17,7 @@ if [ ! -x "$COMPILER" ]; then
     exit 1
 fi
 
-. "$ROOT/scripts/lib-gate.sh"
+. "$ROOT/scripts/lib-native-link.sh"
 
 assert_contains() {
     file=$1
@@ -363,7 +363,7 @@ if [ "$HOST_OS" = windows ]; then
         LINKER=$(command -v lld-link.exe)
     fi
     [ -n "$LINKER" ] || fail "missing Windows COFF linker: lld-link"
-    command -v clang >/dev/null 2>&1 ||
+    CLANG=$(find_clang) ||
         fail "missing Windows COFF assembly differential tool: clang"
     command -v powershell.exe >/dev/null 2>&1 ||
         fail "missing Windows COFF differential runner: powershell.exe"
@@ -442,7 +442,7 @@ if [ "$HOST_OS" = windows ]; then
         differential_direct_exe="$WORKDIR/$differential_case.direct.exe"
         differential_forced_exe="$WORKDIR/$differential_case.forced.exe"
 
-        clang --target=x86_64-pc-windows-msvc \
+        "$CLANG" --target=x86_64-pc-windows-msvc \
             -c "$differential_forced_assembly" \
             -o "$differential_forced_object"
         link_differential_object "$differential_direct_object" "$differential_direct_exe"
@@ -488,8 +488,8 @@ fi
 
 # When a Windows prebuilt stdlib sysroot is present (e.g. Windows CI or an
 # explicit TYPELISP_SYSROOT), verify that prebuilt-stdlib programs without
-# archive symbol references still emit direct COFF `.obj` artifacts instead of
-# falling back to assembly, while archive-referencing programs still fall back.
+# and with archive symbol references emit COFF objects that match replay
+# of the forced assembly, with the archive retained in both plans.
 PREBUILT_WIN_SYSROOT=
 if [ -n "${TYPELISP_SYSROOT:-}" ] &&
     [ "$TYPELISP_SYSROOT" != none ] &&
@@ -509,26 +509,25 @@ if [ -n "$PREBUILT_WIN_SYSROOT" ]; then
     PREBUILT_LIST="$WORKDIR/prebuilt.list"
     PREBUILT_PLAN="$WORKDIR/prebuilt.plan"
     PREBUILT_EXPECTED="$WORKDIR/prebuilt.expected.plan"
-    PREBUILT_DIRECT_OBJ="$WORKDIR/prebuilt_hello.obj"
-    PREBUILT_DIRECT_ASM="$WORKDIR/prebuilt_hello.s"
-    PREBUILT_EXTENT_OBJ="$WORKDIR/prebuilt_extent.obj"
-    PREBUILT_EXTENT_ASM="$WORKDIR/prebuilt_extent.s"
-    PREBUILT_EXTERN_OBJ="$WORKDIR/prebuilt_extern.obj"
-    PREBUILT_EXTERN_ASM="$WORKDIR/prebuilt_extern.s"
-    PREBUILT_AGGREGATE_OBJ="$WORKDIR/prebuilt_aggregate.obj"
-    PREBUILT_AGGREGATE_ASM="$WORKDIR/prebuilt_aggregate.s"
-    PREBUILT_FORCED_OBJ="$WORKDIR/prebuilt_forced.obj"
-    PREBUILT_FORCED_ASM="$WORKDIR/prebuilt_forced.s"
-    printf '%s|%s|%s\n' \
-        "$DIRECT_SOURCE" "$PREBUILT_DIRECT_OBJ" "$PREBUILT_DIRECT_ASM" > "$PREBUILT_LIST"
-    printf '%s|%s|%s\n' \
-        tests/integration/string_record_extent.tl "$PREBUILT_EXTENT_OBJ" "$PREBUILT_EXTENT_ASM" >> "$PREBUILT_LIST"
-    printf '%s|%s|%s\n' \
-        "$ALLOWED_EXTERN_SOURCE" "$PREBUILT_EXTERN_OBJ" "$PREBUILT_EXTERN_ASM" >> "$PREBUILT_LIST"
-    printf '%s|%s|%s\n' \
-        "$AGGREGATE_SOURCE" "$PREBUILT_AGGREGATE_OBJ" "$PREBUILT_AGGREGATE_ASM" >> "$PREBUILT_LIST"
-    printf '%s|%s|%s|force-assembly\n' \
-        "$AGGREGATE_SOURCE" "$PREBUILT_FORCED_OBJ" "$PREBUILT_FORCED_ASM" >> "$PREBUILT_LIST"
+    PREBUILT_FIXTURES="$WORKDIR/prebuilt.fixtures"
+    cat > "$PREBUILT_FIXTURES" <<EOF
+hello|$DIRECT_SOURCE
+extent|tests/integration/string_record_extent.tl
+extern|$ALLOWED_EXTERN_SOURCE
+aggregate|$AGGREGATE_SOURCE
+EOF
+    : > "$PREBUILT_LIST"
+    : > "$PREBUILT_EXPECTED"
+    while IFS='|' read -r fixture source; do
+        output="$WORKDIR/prebuilt_$fixture"
+        printf '%s|%s.obj|%s.s\n' "$source" "$output" "$output" >> "$PREBUILT_LIST"
+        printf '%s|%s.forced.obj|%s.forced.s|force-assembly\n' \
+            "$source" "$output" "$output" >> "$PREBUILT_LIST"
+        printf '%s|coff-object|%s.obj|none|stdlib-archive\n' \
+            "$source" "$output" >> "$PREBUILT_EXPECTED"
+        printf '%s|assembly|%s.forced.s|forced-assembly|stdlib-archive\n' \
+            "$source" "$output" >> "$PREBUILT_EXPECTED"
+    done < "$PREBUILT_FIXTURES"
     if ! TYPELISP_WINDOWS_CLANG=__typelisp_unexpected_batch_assembler__.exe \
         "$COMPILER" compile --batch "$PREBUILT_LIST" \
         --windows-coff-plan "$PREBUILT_PLAN" \
@@ -540,30 +539,19 @@ if [ -n "$PREBUILT_WIN_SYSROOT" ]; then
         fail "Windows COFF prebuilt-stdlib batch compile failed"
     fi
     assert_empty "$WORKDIR/prebuilt.stderr"
-    printf '%s|coff-object|%s|none|stdlib-archive\n' \
-        "$DIRECT_SOURCE" "$PREBUILT_DIRECT_OBJ" > "$PREBUILT_EXPECTED"
-    printf '%s|coff-object|%s|none|stdlib-archive\n' \
-        tests/integration/string_record_extent.tl "$PREBUILT_EXTENT_OBJ" >> "$PREBUILT_EXPECTED"
-    printf '%s|coff-object|%s|none|stdlib-archive\n' \
-        "$ALLOWED_EXTERN_SOURCE" "$PREBUILT_EXTERN_OBJ" >> "$PREBUILT_EXPECTED"
-    printf '%s|coff-object|%s|none|stdlib-archive\n' \
-        "$AGGREGATE_SOURCE" "$PREBUILT_AGGREGATE_OBJ" >> "$PREBUILT_EXPECTED"
-    printf '%s|assembly|%s|forced-assembly|stdlib-archive\n' \
-        "$AGGREGATE_SOURCE" "$PREBUILT_FORCED_ASM" >> "$PREBUILT_EXPECTED"
     cmp "$PREBUILT_EXPECTED" "$PREBUILT_PLAN" ||
-        fail "Windows COFF prebuilt-stdlib batch plan did not record the stdlib archive for each object"
-    [ -s "$PREBUILT_DIRECT_OBJ" ] || fail "prebuilt direct COFF object missing"
-    [ ! -e "$PREBUILT_DIRECT_ASM" ] || fail "prebuilt direct row unexpectedly wrote assembly"
-    [ -s "$PREBUILT_EXTENT_OBJ" ] || fail "prebuilt extent direct COFF object missing"
-    [ -s "$PREBUILT_EXTERN_OBJ" ] || fail "prebuilt extern direct COFF object missing"
-    [ -s "$PREBUILT_AGGREGATE_OBJ" ] || fail "prebuilt aggregate object missing"
-    [ ! -e "$PREBUILT_AGGREGATE_ASM" ] || fail "prebuilt aggregate row unexpectedly wrote assembly"
-    [ -s "$PREBUILT_FORCED_ASM" ] || fail "prebuilt forced assembly missing"
-    [ ! -e "$PREBUILT_FORCED_OBJ" ] || fail "prebuilt forced row unexpectedly wrote an object"
-    replay_coff "$PREBUILT_FORCED_ASM" "$PREBUILT_AGGREGATE_OBJ"
+        fail "Windows COFF prebuilt-stdlib batch plan changed classification or archive"
+    while IFS='|' read -r fixture source; do
+        output="$WORKDIR/prebuilt_$fixture"
+        [ -s "$output.obj" ] || fail "prebuilt direct COFF object missing: $source"
+        [ ! -e "$output.s" ] || fail "prebuilt direct row wrote assembly: $source"
+        [ -s "$output.forced.s" ] || fail "prebuilt forced assembly missing: $source"
+        [ ! -e "$output.forced.obj" ] || fail "prebuilt forced row wrote object: $source"
+        replay_coff "$output.forced.s" "$output.obj"
+    done < "$PREBUILT_FIXTURES"
     if [ "$HOST_OS" = windows ]; then
         PREBUILT_EXE="$WORKDIR/prebuilt_hello.exe"
-        PREBUILT_OBJ_WIN=$(cygpath -aw "$PREBUILT_DIRECT_OBJ")
+        PREBUILT_OBJ_WIN=$(cygpath -aw "$WORKDIR/prebuilt_hello.obj")
         PREBUILT_EXE_WIN=$(cygpath -aw "$PREBUILT_EXE")
         PREBUILT_ARCHIVE_WIN=$(cygpath -aw "$PREBUILT_WIN_SYSROOT/lib/x86_64-pc-windows-msvc/libstdlib.a")
         MSYS2_ARG_CONV_EXCL='*' "$LINKER" \

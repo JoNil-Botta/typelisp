@@ -133,7 +133,7 @@ build_current_cli_for_format() {
         exit 1
     }
 
-    assemble_and_link "current-formatter" "$CURRENT_CLI_ASM" "$CURRENT_CLI_OBJ" "$CURRENT_CLI_BIN"
+    assemble_seed_output_and_link "$COMPILER" "current-formatter" "$CURRENT_CLI_ASM" "$CURRENT_CLI_OBJ" "$CURRENT_CLI_BIN"
 }
 
 select_current_cli_for_format() {

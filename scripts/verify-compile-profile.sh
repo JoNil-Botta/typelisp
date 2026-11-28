@@ -732,7 +732,7 @@ surface_fallback() {
         show_failure_logs "$_sf-build.stdout" "$_sf-build.stderr"
         fail "$1 profile CLI compile failed"
     }
-    if ! assemble_and_link "surface-$1-profile-cli" "$_sf-profile.s" "$_sf-profile.$NL_OBJ_EXT" \
+    if ! assemble_and_link "$COMPILER" "surface-$1-profile-cli" "$_sf-profile.s" "$_sf-profile.$NL_OBJ_EXT" \
         "$_sf-profile$NL_BIN_EXT" >> "$_sf-build.stdout" 2>> "$_sf-build.stderr"; then
         show_failure_logs "$_sf-build.stdout" "$_sf-build.stderr"
         fail "$1 profile CLI link failed"
@@ -760,7 +760,7 @@ run_profile_build() {
         --cfg tlci-native-route-stress --cfg dependency-tlci-verification
 
     echo "[compile-profile] link profile-enabled CLI"
-    if ! assemble_and_link compile-profile-cli "$PROFILE_ASM" "$PROFILE_OBJ" "$PROFILE_BIN" \
+    if ! assemble_and_link "$COMPILER" compile-profile-cli "$PROFILE_ASM" "$PROFILE_OBJ" "$PROFILE_BIN" \
         >> "$BUILD_STDOUT" 2>> "$BUILD_STDERR"; then
         show_failure_logs "$BUILD_STDOUT" "$BUILD_STDERR"
         fail "profile-enabled CLI link failed"
@@ -774,7 +774,7 @@ run_summary_and_compiler_lane() {
         "$COMPILER" compile src/main.tl -o "$SUMMARY_ASM" --target "$NL_BOOTSTRAP_TARGET" \
         $(native_target_cfg_args) --stdlib-root stdlib --stdlib-root src \
         --cfg compile-profile --cfg compile-profile-summary
-    if ! assemble_and_link compile-profile-summary-cli \
+    if ! assemble_and_link "$COMPILER" compile-profile-summary-cli \
         "$SUMMARY_ASM" "$SUMMARY_OBJ" "$SUMMARY_BIN" \
         >> "$SUMMARY_BUILD_STDOUT" 2>> "$SUMMARY_BUILD_STDERR"; then
         show_failure_logs "$SUMMARY_BUILD_STDOUT" "$SUMMARY_BUILD_STDERR"
@@ -863,7 +863,7 @@ run_profile_fixtures_a() {
         "$PROFILE_BIN" compile src/tests/comptime_host_smoke.tl \
         -o "$COMPTIME_HOST_SMOKE_ASM" --target "$NL_BOOTSTRAP_TARGET" \
         $(native_target_cfg_args) --stdlib-root stdlib --stdlib-root src
-    if ! assemble_and_link \
+    if ! assemble_and_link "$PROFILE_BIN" \
         comptime-host-smoke \
         "$COMPTIME_HOST_SMOKE_ASM" \
         "$COMPTIME_HOST_SMOKE_OBJ" \
@@ -1767,7 +1767,7 @@ route_same() {
 # route_native_exit LABEL: the embedded route's program links and exits 42.
 route_native_exit() {
     _rn=$STDLIB_TLCI_DIR/$1-embedded
-    if ! assemble_and_link "$1-native" "$_rn.s" "$_rn.$NL_OBJ_EXT" "$_rn$NL_BIN_EXT" \
+    if ! assemble_and_link "$PROFILE_BIN" "$1-native" "$_rn.s" "$_rn.$NL_OBJ_EXT" "$_rn$NL_BIN_EXT" \
         >> "$_rn.stdout" 2>> "$_rn.stderr"; then
         show_failure_logs "$_rn.stdout" "$_rn.stderr"
         fail "native $1 fixture link failed"

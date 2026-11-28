@@ -256,7 +256,7 @@ build_opt1_compiler() {
 
     compile_stage 1 "stage4-to-opt1" "$COMPILER" "$opt1_asm" "$outdir/opt1.stdout" "$outdir/opt1.stderr"
     ci_timing_run compiler-opt1 assemble-link \
-        assemble_and_link "build-invariance opt1 compiler" "$opt1_asm" "$opt1_obj" "$opt1_bin"
+        assemble_and_link "$COMPILER" "build-invariance opt1 compiler" "$opt1_asm" "$opt1_obj" "$opt1_bin"
 
     if [ ! -x "$opt1_bin" ]; then
         chmod +x "$opt1_bin" 2>/dev/null || true

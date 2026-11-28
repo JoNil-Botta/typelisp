@@ -20,10 +20,10 @@ FIXTURE="$WORKDIR/fixture$BIN_EXT"
 # native_target_cfg_args emits only fixed, whitespace-free flag tokens.
 # shellcheck disable=SC2046
 "$COMPILER" compile src/main.tl -o "$WORKDIR/emitter.s"     --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) --cfg test     --stdlib-root stdlib --stdlib-root src --opt-level 1
-assemble_and_link arena-debug-emitter "$WORKDIR/emitter.s"     "$WORKDIR/emitter.$OBJ_EXT" "$SUPPORT"
+assemble_and_link "$COMPILER" arena-debug-emitter "$WORKDIR/emitter.s"     "$WORKDIR/emitter.$OBJ_EXT" "$SUPPORT"
 # shellcheck disable=SC2046
 "$SUPPORT" compile tests/integration/compiler_arena_debug.tl     -o "$WORKDIR/fixture.s" --target "$BOOTSTRAP_TARGET"     $(native_target_cfg_args) --cfg compiler-arena-debug     --stdlib-root stdlib --stdlib-root src --opt-level 1
-assemble_and_link arena-debug-fixture "$WORKDIR/fixture.s"     "$WORKDIR/fixture.$OBJ_EXT" "$FIXTURE"
+assemble_and_link "$SUPPORT" arena-debug-fixture "$WORKDIR/fixture.s"     "$WORKDIR/fixture.$OBJ_EXT" "$FIXTURE"
 
 check_operation() {
     operation=$1
@@ -73,7 +73,7 @@ while IFS=$TAB read -r source primary; do
         done
         ! grep -F 'tl_alloc_global:' "$asm" >/dev/null ||
             fail "global storage $source opt$opt copied a global into a container"
-        assemble_and_link "global storage $source opt$opt" "$asm" \
+        assemble_and_link "$COMPILER" "global storage $source opt$opt" "$asm" \
             "$WORKDIR/$source-opt$opt.$OBJ_EXT" "$binary"
         status=0
         "$binary" > "$binary.stdout" 2> "$binary.stderr" || status=$?
@@ -108,7 +108,7 @@ if [ "$HOST_OS" = linux ]; then
                 grep -F 'tl_backtrace_stack_low:' "$asm" >/dev/null ||
                     fail "TLS combined opt$opt omitted backtrace TLS"
             fi
-            assemble_and_link "TLS $variant opt$opt" "$asm" \
+            assemble_and_link "$COMPILER" "TLS $variant opt$opt" "$asm" \
                 "$WORKDIR/thread-word-$variant-opt$opt.$OBJ_EXT" "$binary"
             status=0
             "$binary" > "$binary.stdout" 2> "$binary.stderr" || status=$?

@@ -398,8 +398,8 @@ spmd_windows_build_and_run() {
             native_base="$BATCH_OUTPUT_ROOT${base#"$WORKDIR"}"
             case "$phase" in
                 assemble)
-                    spmd_windows_enqueue "$SPMD_STEP_SECONDS" "$base.assemble" "$WINDOWS_CLANG" \
-                        --target=x86_64-pc-windows-msvc -c "$native_base.s" -o "$native_base.o"
+                    spmd_windows_enqueue "$SPMD_STEP_SECONDS" "$base.assemble" "$WINDOWS_COMPILER" \
+                        assemble "$native_base.s" -o "$native_base.obj" --target windows-x86_64
                     ;;
                 link)
                     windows_archive=
@@ -407,7 +407,7 @@ spmd_windows_build_and_run() {
                         windows_archive=$WINDOWS_ARCHIVE
                     fi
                     spmd_windows_enqueue "$SPMD_STEP_SECONDS" "$base.link" "$WINDOWS_LINK" \
-                        /NOLOGO /Brepro /OPT:REF "$native_base.o" ${windows_archive:+"$windows_archive"} \
+                        /NOLOGO /Brepro /OPT:REF "$native_base.obj" ${windows_archive:+"$windows_archive"} \
                         "/OUT:$native_base$BIN_EXT" /SUBSYSTEM:CONSOLE /ENTRY:_tl_start /NODEFAULTLIB \
                         /DYNAMICBASE:NO "/STACK:$NL_WINDOWS_STACK_RESERVE" kernel32.lib ntdll.lib
                     ;;
@@ -594,7 +594,6 @@ if [ "$HOST_OS" = windows ]; then
     BATCH_OUTPUT_ROOT=$(cygpath -am "$WORKDIR")
     WINDOWS_RUNNER=$(cygpath -aw "$ROOT/scripts/windows-integration-runner.ps1")
     WINDOWS_COMPILER=$(cygpath -aw "$COMPILER")
-    WINDOWS_CLANG=$(cygpath -aw "$TYPELISP_WINDOWS_CLANG_POSIX")
     WINDOWS_LINK=$(cygpath -aw "$TYPELISP_WINDOWS_LINK_POSIX")
     WINDOWS_SDE=
     if [ -n "$SIMDEX_SDE_BIN" ]; then

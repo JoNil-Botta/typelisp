@@ -36,7 +36,7 @@ check_assembly() {
     _asm_name=$1
     _asm_source=$2
     "$DRIVER" "$NL_HOST_OS" asm "$_asm_source" "$WORK/$_asm_name.s"
-    assemble_and_link "$_asm_name" "$WORK/$_asm_name.s" \
+    assemble_and_link "$COMPILER" "$_asm_name" "$WORK/$_asm_name.s" \
         "$WORK/$_asm_name.$NL_OBJ_EXT" "$WORK/$_asm_name$NL_BIN_EXT"
     run_expected "$_asm_name" "$WORK/$_asm_name$NL_BIN_EXT"
 }

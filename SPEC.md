@@ -10844,9 +10844,9 @@ computed ifs, folds) and explicit fallback shells for unsupported bodies in
 the same profile directory. `inspect` validates and
 renders `.tlci` files without executing or loading contained code.
 
-Linux native build/run uses `as` and `ld`. Windows native build/run uses
-`clang --target=x86_64-pc-windows-msvc` and `lld-link`, links against the
-CRT, and emits a console `.exe`.
+TypeLisp's native build/run assembles ELF objects for Linux and COFF objects
+for Windows. Linux links with `ld`. Windows links with a COFF linker,
+uses the freestanding `_tl_start` entry, and emits a console `.exe`.
 
 `typelisp repl` supports `.help`, `.type <expr>`, `.load <file>`, and `.exit`.
 Top-level declarations are remembered for later commands. `.load` reads a

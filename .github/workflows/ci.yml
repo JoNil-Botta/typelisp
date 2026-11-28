@@ -119,7 +119,6 @@ jobs:
               command -v ld
               ;;
             Windows)
-              command -v clang
               command -v lld-link || command -v lld-link.exe
               ;;
             *)

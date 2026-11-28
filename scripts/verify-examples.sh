@@ -124,7 +124,7 @@ for source in "$ROOT/examples/"*.tl; do
     if [ "$HOST_OS" = windows ]; then
         echo "[$name] compiling (windows-x86_64)"
         "$COMPILER" compile "$WORKDIR/$name.tl" --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) -o "$asm"
-        assemble_and_link "$name" "$asm" "$obj" "$bin"
+        assemble_and_link "$COMPILER" "$name" "$asm" "$obj" "$bin"
 
         echo "[$name] running -> expect exit $want"
         set +e
@@ -134,7 +134,7 @@ for source in "$ROOT/examples/"*.tl; do
     else
         echo "[$name] compiling $source"
         "$COMPILER" compile "$source" --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) -o "$asm"
-        assemble_and_link "$name" "$asm" "$obj" "$bin"
+        assemble_and_link "$COMPILER" "$name" "$asm" "$obj" "$bin"
 
         echo "[$name] running -> expect exit $want"
         set +e

@@ -54,7 +54,6 @@ prepare_tools() {
         command -v as >/dev/null 2>&1 || fail "missing assembler: as"
         command -v ld >/dev/null 2>&1 || fail "missing linker: ld"
     else
-        command -v clang >/dev/null 2>&1 || fail "missing assembler: clang"
         command -v lld-link >/dev/null 2>&1 || fail "missing linker: lld-link"
     fi
 }
@@ -393,7 +392,7 @@ run_case() {
     set -e
 }
 
-# Assemble (clang) + link (lld-link) a Windows .s into an .exe. The compile-only
+# Assemble (TypeLisp) + link (lld-link) a Windows .s into an .exe. The compile-only
 # bootstrapped stage1 has no `build` host action, so the corpus drives the Windows
 # toolchain by hand (mirrors verify-integration.sh's assemble_link_windows).
 assemble_link_windows() {
@@ -403,7 +402,7 @@ assemble_link_windows() {
     _label=$4
     _out=$5
     _err=$6
-    if ! clang --target=x86_64-pc-windows-msvc -c "$_asm" -o "$_obj" \
+    if ! "$COMPILER" assemble "$_asm" -o "$_obj" --target windows-x86_64 \
         < /dev/null >> "$_out" 2>> "$_err"; then
         show_stream_if_nonempty stderr "$_err"
         fail "$_label assemble failed"

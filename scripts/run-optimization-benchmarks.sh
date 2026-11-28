@@ -481,7 +481,7 @@ compile_tl_correctness() {
         sed 's/^/  stderr: /' "$_err" >&2
         exit 1
     fi
-    if ! assemble_and_link "$_src" "$_asm" "$_obj" "$_bin" >> "$_out" 2>> "$_err"; then
+    if ! assemble_and_link "$COMPILER" "$_src" "$_asm" "$_obj" "$_bin" >> "$_out" 2>> "$_err"; then
         echo "FAIL: typelisp assemble/link failed for $_src" >&2
         if [ -s "$_out" ]; then sed 's/^/  stdout: /' "$_out" >&2; fi
         if [ -s "$_err" ]; then sed 's/^/  stderr: /' "$_err" >&2; fi

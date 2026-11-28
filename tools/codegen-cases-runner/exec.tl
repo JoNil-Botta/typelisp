@@ -642,55 +642,43 @@
       (if (string.eq (& st.target) "-")
         (string.copy (& cfg.host-target))
         (string.copy (& st.target)))]
-    (if (string.eq (& cfg.host) "linux")
-      (if (string.eq (& as-target) "linux-x86_64")
+    (cond
+      [(string.eq (& as-target) "windows-x86_64")
         (let
           [argv : svec.Vec (svec.new)]
-          (svec.push-ref! (&mut argv) (string.copy (& st.asm-path)))
-          (svec.push-ref! (&mut argv) "-o")
-          (svec.push-ref!
-            (&mut argv)
-            (str_cat.str-cat (string.copy (& st.dir)) "/out.o"))
-          (run-action-cmd! st "assemble" "as" (& argv))
-          (require-step! st "GNU as"))
-        (if (string.eq (& as-target) "windows-x86_64")
-          (if (= (string.string-length (util.resolve-executable "clang")) 0)
-            true
-            (let
-              [argv : svec.Vec (svec.new)]
-              (svec.push-ref! (&mut argv) "--target=x86_64-pc-windows-msvc")
-              (svec.push-ref! (&mut argv) "-c")
-              (svec.push-ref! (&mut argv) (string.copy (& st.asm-path)))
-              (svec.push-ref! (&mut argv) "-o")
-              (svec.push-ref!
-                (&mut argv)
-                (str_cat.str-cat (string.copy (& st.dir)) "/out.obj"))
-              (run-action-cmd! st "assemble" "clang" (& argv))
-              (require-step! st "clang (Windows assembly)")))
-          true))
-      ;; Windows host
-      (if (= (string.string-length (util.resolve-executable "clang")) 0)
-        (begin
-          (record-fail!
-            st
-            st.case-line
-            "clang is required to assemble on Windows")
-          false)
-        (let
-          [triple : String
-            (if (string.eq (& as-target) "linux-x86_64")
-              "x86_64-unknown-linux-gnu"
-              "x86_64-pc-windows-msvc")]
-          [argv : svec.Vec (svec.new)]
-          (svec.push-ref! (&mut argv) (str_cat.str-cat "--target=" triple))
-          (svec.push-ref! (&mut argv) "-c")
+          (svec.push-ref! (&mut argv) "assemble")
           (svec.push-ref! (&mut argv) (string.copy (& st.asm-path)))
           (svec.push-ref! (&mut argv) "-o")
           (svec.push-ref!
             (&mut argv)
             (str_cat.str-cat (string.copy (& st.dir)) "/out.obj"))
-          (run-action-cmd! st "assemble" "clang" (& argv))
-          (require-step! st (str_cat.str-cat "clang (" as-target " assembly)")))))))
+          (svec.push-ref! (&mut argv) "--target")
+          (svec.push-ref! (&mut argv) "windows-x86_64")
+          (run-action-cmd! st "assemble" (& cfg.compiler) (& argv))
+          (require-step! st "TypeLisp (Windows assembly)"))]
+      [(string.eq (& as-target) "linux-x86_64")
+        (let
+          [argv : svec.Vec (svec.new)]
+          [linux-host : bool (string.eq (& cfg.host) "linux")]
+          (when (not linux-host) (svec.push-ref! (&mut argv) "assemble"))
+          (svec.push-ref! (&mut argv) (string.copy (& st.asm-path)))
+          (svec.push-ref! (&mut argv) "-o")
+          (svec.push-ref!
+            (&mut argv)
+            (str_cat.str-cat
+              (string.copy (& st.dir))
+              (if linux-host
+                "/out.o"
+                "/out.obj")))
+          (if linux-host
+            (run-action-cmd! st "assemble" "as" (& argv))
+            (run-action-cmd! st "assemble" (& cfg.compiler) (& argv)))
+          (require-step!
+            st
+            (if linux-host
+              "GNU as"
+              "TypeLisp (Linux assembly)")))]
+      [else true])))
 
 (define (execute-program!
   [cfg : (& cfg RunnerConfig)]

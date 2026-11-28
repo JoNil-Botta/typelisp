@@ -255,10 +255,10 @@ fail. `command` is shell text evaluated from the checkout root; it may use
 not fit one line is a `gate_*` function in `ci-verify.sh`. A new gate is one
 row, plus a function only when it needs one.
 
-`ci-host-tools.tsv` lists the host tools gates run beyond the native assembler
-and linker: `tool`, `hosts`, the `gates` that run it there, a `check` (shell
-text that succeeds when the tool is usable) and an `install` hint. Before the
-first gate starts, and before the seed is fetched, `ci-verify.sh` runs the
+`ci-host-tools.tsv` lists the host tools gates run beyond the build toolchain.
+Each row names the `tool`, the `hosts` and `gates` that use it, a `check` (shell
+text that succeeds when the tool is usable), and an `install` hint. Before
+the first gate starts and before fetching the seed, `ci-verify.sh` runs the
 checks of every selected gate and fails with each missing tool, its gates and
 its hint, so a host without GNU `time` fails at once instead of after the
 bootstrap and every gate before the two RSS guards. A missing tool never skips

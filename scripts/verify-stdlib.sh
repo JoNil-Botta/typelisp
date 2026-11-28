@@ -172,7 +172,7 @@ stdlib_build_fixture() {
         > "$_stem.build.out" 2> "$_stem.build.err"
     build_status=$?
     if [ "$build_status" -eq 0 ]; then
-        assemble_and_link "$_src" "$_stem.s" "$_stem.$NL_OBJ_EXT" "$_stem$NL_BIN_EXT" \
+        assemble_and_link "$COMPILER" "$_src" "$_stem.s" "$_stem.$NL_OBJ_EXT" "$_stem$NL_BIN_EXT" \
             >> "$_stem.build.out" 2>> "$_stem.build.err"
         build_status=$?
     fi

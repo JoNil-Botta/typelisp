@@ -25,7 +25,7 @@ case "$(uname -s)" in
         ;;
 esac
 
-. "$ROOT/scripts/lib-gate.sh"
+. "$ROOT/scripts/lib-native-link.sh"
 gate_compiler
 gate_require_compiler
 
@@ -164,6 +164,10 @@ inspect_winsock_shadow() {
         echo "FAIL [winsock shadow]: lld-link is required" >&2
         return 1
     }
+    _shadow_clang=$(find_clang) || {
+        echo "FAIL [winsock shadow]: clang is required" >&2
+        return 1
+    }
     cat >"$WORKDIR/winsock-shadow.c" <<'SHADOW_C'
 /* A freestanding application-directory shadow used only by this gate. */
 __declspec(dllexport) int WSAStartup(unsigned short version, void *data) {
@@ -175,7 +179,7 @@ __declspec(dllexport) int typelisp_shadow_marker(void) {
     return 7549;
 }
 SHADOW_C
-    clang --target=x86_64-pc-windows-msvc -c \
+    "$_shadow_clang" --target=x86_64-pc-windows-msvc -c \
         "$WORKDIR/winsock-shadow.c" \
         -o "$WORKDIR/winsock-shadow.obj" || return 1
     (

@@ -138,24 +138,6 @@ run_repl_fixture() {
     fi
 }
 
-canonical_tmp_path() {
-    path=$1
-    if [ "$HOST_OS" = windows ] && command -v cygpath >/dev/null 2>&1; then
-        cygpath -m -a -l "$path"
-    else
-        (CDPATH= cd -- "$path" && pwd -P)
-    fi
-}
-
-compiler_file_path() {
-    path=$1
-    if [ "$HOST_OS" = windows ] && command -v cygpath >/dev/null 2>&1; then
-        cygpath -m -a -l "$path"
-    else
-        printf '%s' "$path"
-    fi
-}
-
 extract_lsp_bodies() {
     stdout_file=$1
     messages_file=$2
@@ -223,9 +205,15 @@ prepare_lsp_case() {
         tmpdir="$run_dir/$shared_group"
         mkdir -p "$tmpdir"
     else
-        tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/typelisp-lsp-fixture.XXXXXX")
+        tmpdir=$(mktemp -d "$tmp_parent/typelisp-lsp-fixture.XXXXXX")
     fi
-    tmp_path=$(canonical_tmp_path "$tmpdir")
+    if [ -z "$native_tmp_parent" ]; then
+        tmp_path=$(CDPATH= cd -- "$tmpdir" && pwd -P)
+    elif [ -n "$shared_group" ]; then
+        tmp_path="$native_run_dir/$shared_group"
+    else
+        tmp_path="${native_tmp_parent%/}/${tmpdir##*/}"
+    fi
     corpus_require_literal_path "$tmp_path"
     tmp_uri=$(file_uri_for_path "$tmp_path")
     printf '%s\n' "$tmpdir" > "$run_dir/$case_id.tmpdir"
@@ -253,12 +241,9 @@ prepare_lsp_case() {
     fi
 
     if [ -n "$manifest" ]; then
-        compiler_stdin=$(compiler_file_path "$stdin_file")
-        compiler_out=$(compiler_file_path "$out")
-        compiler_err=$(compiler_file_path "$err")
-        compiler_status=$(compiler_file_path "$status")
         printf '%s\t%s\t%s\t%s\t%s\n' \
-            "$case_id" "$compiler_stdin" "$compiler_out" "$compiler_err" "$compiler_status" >> "$manifest"
+            "$case_id" "$native_run_dir/$case_id.in" "$native_run_dir/$case_id.out" \
+            "$native_run_dir/$case_id.err" "$native_run_dir/$case_id.status" >> "$manifest"
         printf 'lsp-transcript-batch-result\t%s\n' "$case_id" >> "$run_dir/expected-results.tsv"
     fi
 }
@@ -268,6 +253,14 @@ prepare_lsp_cases() {
     cases=$2
     manifest=$3
     mkdir -p "$run_dir"
+    tmp_parent=${TMPDIR:-/tmp}
+    native_run_dir=$run_dir
+    native_tmp_parent=
+    if [ "$HOST_OS" = windows ] && command -v cygpath >/dev/null 2>&1; then
+        # All children have names generated below these existing parents.
+        native_run_dir=$(cygpath -m -a -l "$run_dir")
+        native_tmp_parent=$(cygpath -m -a -l "$tmp_parent")
+    fi
     if [ -n "$manifest" ]; then
         printf '%s\n' 'typelisp-lsp-transcript-batch-v1' > "$manifest"
         : > "$run_dir/expected-results.tsv"
@@ -306,7 +299,7 @@ run_lsp_batch_cases() {
     cases=$2
     manifest="$run_dir/manifest.tsv"
     prepare_lsp_cases "$run_dir" "$cases" "$manifest"
-    compiler_manifest=$(compiler_file_path "$manifest")
+    compiler_manifest="$native_run_dir/${manifest##*/}"
     batch_stdout="$run_dir/results.tsv"
     batch_stderr="$run_dir/batch.stderr"
     batch_status=0

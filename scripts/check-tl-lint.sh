@@ -245,6 +245,24 @@ if [ "$src_concat_count" -eq 0 ] && [ "$TL_LINT_SCOPED" -eq 0 ]; then
 fi
 echo "Linting TypeLisp sources for $count file(s) in batches of $LINT_BATCH_SIZE."
 
+SRC_CORE_TLI=
+SRC_CORE_TEST_TLI=
+# The published seed can predate lint's TLI option. Fresh selfhost lint
+# uses the checked interfaces when enough source files share their cost.
+if [ "$src_concat_count" -ge 64 ] &&
+    "$COMPILER" lint --help 2>&1 | grep -q -F -- '--extra-tli <file>'; then
+    SRC_CORE_TLI="$WORKDIR/src_core.tli"
+    SRC_CORE_TEST_TLI="$WORKDIR/src_core_test.tli"
+fi
+
+emit_src_core_tli() {
+    _tli_output=$1
+    shift
+    ci_timing_run "$(basename "$_tli_output")" emit-tli \
+        "$COMPILER" compile src/main.tl --emit-tli -o "$_tli_output" \
+            --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src" "$@"
+}
+
 # Keep lint processes bounded. The lint command checks each explicit source
 # independently, so chunking preserves coverage while releasing compiler heap
 # state between batches on memory-constrained CI hosts. Materialize the same
@@ -256,7 +274,7 @@ echo "Linting TypeLisp sources for $count file(s) in batches of $LINT_BATCH_SIZE
 LINT_CHUNK_DIR="$WORKDIR/chunks"
 rm -rf "$LINT_CHUNK_DIR"
 mkdir -p "$LINT_CHUNK_DIR"
-awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v test_files="$GATE_STDLIB_TEST_CFG_FILES" '
+awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v tli="$SRC_CORE_TLI" -v test_files="$GATE_STDLIB_TEST_CFG_FILES" '
     BEGIN {
         n = split(test_files, paths, " ")
         for (i = 1; i <= n; i++) test_cfg_files[paths[i]] = 1
@@ -265,6 +283,22 @@ awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v test_files="$GATE_
         source_rules = ($0 ~ /^src\//)
         compiler_tool = ($0 == "tools/embedded-stdlib-tli/roundtrip.tl" || $0 == "tools/build-stdlib-sysroot/main.tl")
         test_cfg = ($0 in test_cfg_files)
+        # These compiler integration tests load larger test-only dependency
+        # graphs in addition to the compiler interfaces.
+        large = (tli != "" && ($0 ~ /^src\/tests\/(backend_|compiler_(codegen_|copy_env_|ctfe_|driver_|package_|semantic_|spmd_))/ ||
+                               $0 ~ /^src\/test_cli_core/))
+        if (large) {
+            if (large_count == 0 || large_count == size) {
+                if (large_count != 0) close(large_path)
+                large_count = 0
+                large_path = sprintf("%s/lint.%04d.txt", outdir, ++chunk)
+                print "" > (large_path ".large")
+                close(large_path ".large")
+            }
+            print $0 >> large_path
+            large_count++
+            next
+        }
         if (count == 0 || count == size || source_rules != previous_rules ||
             compiler_tool != previous_tool || test_cfg != previous_test_cfg) {
             if (count != 0) close(path)
@@ -286,8 +320,10 @@ awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v test_files="$GATE_
 LINT_POOL_DIR="$WORKDIR/pool"
 LINT_POOL_QUEUE="$WORKDIR/pool.queue"
 LINT_POOL_SRC_QUEUE="$WORKDIR/pool-src.queue"
+LINT_POOL_LARGE_QUEUE="$WORKDIR/pool-large.queue"
 LINT_POOL_OTHER_QUEUE="$WORKDIR/pool-other.queue"
 : > "$LINT_POOL_SRC_QUEUE"
+: > "$LINT_POOL_LARGE_QUEUE"
 : > "$LINT_POOL_OTHER_QUEUE"
 
 # Schedule src/ chunks first (LPT) so heavier compiler-source chunks start
@@ -305,9 +341,25 @@ LINT_SRC_CAP_MIB=1024
 if [ "$LINT_SRC_CAP_MIB" -gt "$LINT_POOL_BUDGET_MIB" ]; then
     LINT_SRC_CAP_MIB=$LINT_POOL_BUDGET_MIB
 fi
+LINT_LARGE_CAP_MIB=1536
+if [ "$LINT_LARGE_CAP_MIB" -gt "$LINT_POOL_BUDGET_MIB" ]; then
+    LINT_LARGE_CAP_MIB=$LINT_POOL_BUDGET_MIB
+fi
 LINT_OTHER_CAP_MIB=256
 if [ "$LINT_OTHER_CAP_MIB" -gt "$LINT_POOL_BUDGET_MIB" ]; then
     LINT_OTHER_CAP_MIB=$LINT_POOL_BUDGET_MIB
+fi
+LINT_TLI_NEED=-
+: > "$LINT_POOL_QUEUE"
+if [ -n "$SRC_CORE_TLI" ]; then
+    LINT_TLI_NEED=compiler-interfaces
+    # The two emits run sequentially and leave room for one independent
+    # stdlib or fixture job in the default pool.
+    LINT_EMIT_CAP_MIB=$LINT_POOL_BUDGET_MIB
+    if [ "$LINT_EMIT_CAP_MIB" -gt 1024 ]; then
+        LINT_EMIT_CAP_MIB=$((LINT_EMIT_CAP_MIB - LINT_OTHER_CAP_MIB))
+    fi
+    printf '%s|%s\n' "$LINT_TLI_NEED" "$LINT_EMIT_CAP_MIB" >> "$LINT_POOL_QUEUE"
 fi
 
 lint_chunk_index=0
@@ -317,23 +369,38 @@ for lint_chunk in "$LINT_CHUNK_DIR"/lint.*.txt; do
     lint_chunk_index=$((lint_chunk_index + 1))
     chunk_id=$(basename "$lint_chunk" .txt)
     chunk_is_src=0
+    chunk_is_tool=0
     while IFS= read -r lint_source; do
         [ -n "$lint_source" ] || continue
         case "$lint_source" in
             src/*) chunk_is_src=1; break ;;
+            tools/embedded-stdlib-tli/roundtrip.tl | tools/build-stdlib-sysroot/main.tl)
+                chunk_is_tool=1; break ;;
         esac
     done < "$lint_chunk"
     if [ "$chunk_is_src" -eq 1 ]; then
         src_concat_chunk_index=$((src_concat_chunk_index + 1))
-        printf '%s|%s\n' "$chunk_id" "$LINT_SRC_CAP_MIB" >> "$LINT_POOL_SRC_QUEUE"
+        if [ -f "$lint_chunk.large" ]; then
+            printf '%s|%s|%s\n' "$chunk_id" "$LINT_LARGE_CAP_MIB" "$LINT_TLI_NEED" >> "$LINT_POOL_LARGE_QUEUE"
+        else
+            printf '%s|%s|%s\n' "$chunk_id" "$LINT_SRC_CAP_MIB" "$LINT_TLI_NEED" >> "$LINT_POOL_SRC_QUEUE"
+        fi
+    elif [ "$chunk_is_tool" -eq 1 ] && [ -n "$SRC_CORE_TLI" ]; then
+        printf '%s|%s|%s\n' "$chunk_id" "$LINT_SRC_CAP_MIB" "$LINT_TLI_NEED" >> "$LINT_POOL_SRC_QUEUE"
     else
         printf '%s|%s\n' "$chunk_id" "$LINT_OTHER_CAP_MIB" >> "$LINT_POOL_OTHER_QUEUE"
     fi
 done
-cat "$LINT_POOL_SRC_QUEUE" "$LINT_POOL_OTHER_QUEUE" > "$LINT_POOL_QUEUE"
+cat "$LINT_POOL_LARGE_QUEUE" "$LINT_POOL_SRC_QUEUE" "$LINT_POOL_OTHER_QUEUE" >> "$LINT_POOL_QUEUE"
 
 bounded_pool_run_job() {
     _chunk_id=$1
+    if [ "$_chunk_id" = compiler-interfaces ]; then
+        echo "Preparing compiler interfaces for lint."
+        emit_src_core_tli "$SRC_CORE_TLI" || return "$?"
+        emit_src_core_tli "$SRC_CORE_TEST_TLI" --cfg test
+        return "$?"
+    fi
     _lint_chunk="$LINT_CHUNK_DIR/$_chunk_id.txt"
     _chunk_out="$LINT_CHUNK_DIR/$_chunk_id.stdout"
     _chunk_err="$LINT_CHUNK_DIR/$_chunk_id.stderr"
@@ -357,6 +424,10 @@ bounded_pool_run_job() {
         set -- --deprecated-string-concat --redundant-begin --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src" "$@"
     elif [ "$_compiler_tool" -eq 1 ]; then
         set -- --stdlib-root "$ROOT/src" "$@"
+    fi
+    if [ -n "$SRC_CORE_TLI" ] &&
+        { [ "$_src_rules" -eq 1 ] || [ "$_compiler_tool" -eq 1 ]; }; then
+        set -- --extra-tli "$SRC_CORE_TLI" --extra-tli "$SRC_CORE_TEST_TLI" "$@"
     fi
     if [ "$NAME_CASE_CURRENT" -eq 1 ]; then
         set -- --name-case "$@"

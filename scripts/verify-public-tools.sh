@@ -85,8 +85,10 @@ cli_transcripts_files() {
                 tests/cli/public-root-read.cases \
                 tests/cli/public-fmt-doc.cases \
                 tests/cli/public-lint.cases \
+                tests/cli/public-lint-extra-tli.cases \
                 tests/cli/public-help.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
+                tests/cli/public-extra-tli-generated.cases \
                 tests/cli/public-lsp.cases \
                 tests/cli/public-expand.cases \
                 tests/cli/public-test-name.cases

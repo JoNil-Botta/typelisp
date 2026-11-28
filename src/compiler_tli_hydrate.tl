@@ -1139,7 +1139,8 @@
   ;; the same file).
   (fallback-pool-bases i64)
   (fallback-body-id i64)
-  (fallback-literal-body-id i64))
+  (fallback-literal-body-id i64)
+  (fallback-replaying bool))
 
 (defstruct TliHydratedTypeLayout
   (is-struct bool)
@@ -1289,6 +1290,17 @@
   (module-id i64)
   (source-sha256 (Array u8 32))
   (source-cfg-names (__tl_dyn-array String)))
+
+(define (tli-hydrated-facts-macro-fallback-replaying?
+  [facts : (& TliHydratedFacts)]
+  [slot : i64]) : bool
+  (array-ref facts.macros.slots slot).fallback-replaying)
+
+(define (tli-hydrated-facts-macro-set-fallback-replaying!
+  [facts : (&mut TliHydratedFacts)]
+  [slot : i64]
+  [replaying : bool]) : unit
+  (set! (array-ref facts.macros.slots slot).fallback-replaying replaying))
 
 (define (tli-hydrated-facts-macro-source
   [facts : (& TliHydratedFacts)]
@@ -2362,7 +2374,8 @@
             (tli-hydrate-string-array-copy source-cfg-names)
             0
             -1
-            -1))
+            -1
+            false))
         (tli_i64_map.insert-ref! (&mut facts.macro-slots) identity-id slot)))))
 
 (define (tli-hydrate-default-module-alias [module-name : (& str)]) : String
@@ -3255,6 +3268,21 @@
             (array-ref multi.bundles.slots b-idx).record-decoded
             local)
             (begin
+              ;; Extra bundles can share decoded records across different
+              ;; job cfgs. The fingerprint belongs to the current catalog.
+              (unless
+                (codec.tli-digest-eq?
+                  (&
+                    (array-ref
+                      (array-ref multi.bundles.slots b-idx).records
+                      local).cfg-fingerprint-sha256)
+                  (& (array-ref multi.bundles.slots b-idx).cfg-digest))
+                (return
+                  (tli-catalog-fail!
+                    (&mut multi.failed)
+                    (tli.TliDecodeError.CfgFingerprintMismatch)
+                    (+ offset 40)
+                    "TLI configuration fingerprint mismatch")))
               (set! (array-ref multi.states.slots gid) 1)
               (set! (array-ref next-edge.slots top) 0))
             (let

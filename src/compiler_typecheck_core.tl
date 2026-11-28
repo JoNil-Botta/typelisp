@@ -44390,7 +44390,7 @@
     (+ (* current-module-id 2654435761) (* target-id 40503))
     (- tc-imported-module-identity-cache-capacity 1)))
 
-;; Returns 1 for true, -1 for false, or -2 when absent.
+;; Returns the imported module ID, -1 for a miss, or -2 when absent.
 (define (tc-imported-module-identity-cache-get
   [current-module-id : i64]
   [target-id : i64]) : i64
@@ -44432,7 +44432,7 @@
 (define (tc-imported-module-identity-cache-put!
   [current-module-id : i64]
   [target-id : i64]
-  [value : bool]) : unit
+  [value : i64]) : unit
   (if (>=
     (* tc-imported-module-identity-cache-count 2)
     tc-imported-module-identity-cache-capacity)
@@ -44460,9 +44460,7 @@
                 target-key)
               (set!
                 (array-ref tc-imported-module-identity-cache-values cursor)
-                (if value
-                  1
-                  -1))
+                value)
               (+= tc-imported-module-identity-cache-count 1)
               (set! done true))
             (if (and
@@ -44490,12 +44488,12 @@
       (tc-env-key-name-text-for-session session a)
       (tc-env-key-name-text-for-session session b))))
 
-(define (tc-imported-module-identity-ids?
+(define (tc-imported-module-target-id-in-decls
   [state : TcMacroState]
   [session : cis.InternStructuralSessionHandle]
   [decls : ast.AstDeclList]
   [current-module-id : i64]
-  [target-id : i64]) : bool
+  [target-id : i64]) : i64
   ;; Only the current module's own import rows can match. The module decl
   ;; index lists them in program order, so a miss reads those rows instead of
   ;; walking every declaration of the program: a miss recurs for each
@@ -44512,14 +44510,14 @@
           (ptr-cast module-index : (Ptr TcModuleDeclIndexStateData))
           current-module-id)]
       (if (< slot 0)
-        false
+        -1
         (let
           [j : i64 (array-ref (deref module-index).import-starts slot)]
           [end : i64 (array-ref (deref module-index).import-ends slot)]
           [decl-slots : (__tl_dyn-array ast.AstDecl) decls.slots]
           [decl-offset : i64 decls.offset]
-          [found : bool false]
-          (while (and (not found) (< j end))
+          [found : i64 -1]
+          (while (< j end)
             (let
               [at : i64
                 (+
@@ -44529,15 +44527,18 @@
                 [(Import decl-meta (Spec _ _ expected _ _))
                   (match expected
                     [(Some target)
-                      (if (tc-module-identity-id-eq? session target target-id)
-                        (set! found true)
-                        unit)]
+                      (when (= target target-id) (return target))
+                      (when
+                        (and
+                          (< found 0)
+                          (tc-module-identity-id-eq? session target target-id))
+                        (set! found target))]
                     [(No) unit])]
                 [_ unit]))
             (+= j 1))
           found)))))
 
-(define (tc-imported-module-identity-id? [ctx : TcContext] [target-id : i64]) : bool
+(define (tc-imported-module-target-id [ctx : TcContext] [target-id : i64]) : i64
   (let
     [program : ast.AstProgram (tc-context-program ctx)]
     [current-module-id : i64 (tc-context-module-id ctx)]
@@ -44549,14 +44550,14 @@
             (tc-imported-module-identity-cache-get current-module-id target-id)]
           (if (= cached -2)
             (let
-              [found : bool
+              [found : i64
                 (if (macro-segmented-program-active? (tc-context-job-state ctx))
-                  (macro-segmented-imported-module-identity-ids?
+                  (macro-segmented-imported-module-target-id
                     (tc-context-structural-session ctx)
                     (tc-context-job-state ctx)
                     current-module-id
                     target-id)
-                  (tc-imported-module-identity-ids?
+                  (tc-imported-module-target-id-in-decls
                     (tc-context-macro-state ctx)
                     (tc-context-structural-session ctx)
                     (ast.ast-decl-list-box-shared-view decls-box)
@@ -44567,7 +44568,10 @@
                 target-id
                 found)
               found)
-            (> cached 0)))])))
+            cached))])))
+
+(define (tc-imported-module-identity-id? [ctx : TcContext] [target-id : i64]) : bool
+  (>= (tc-imported-module-target-id ctx target-id) 0))
 
 (define (tc-source-name-id-or [ctx : TcContext] [name : i64] [fallback : i64]) : i64
   (let
@@ -46422,17 +46426,27 @@
         [candidate-id : i64 (ci.intern-dotted-prefix-id name-id)]
         [module-id : i64 -1]
         (while (and (>= candidate-id 0) (< module-id 0))
-          (if (or
-            (= candidate-id current-module-id)
-            (tc-imported-module-identity-id? ctx candidate-id))
+          (if (= candidate-id current-module-id)
             (set! module-id candidate-id)
-            (set! candidate-id (ci.intern-dotted-prefix-id candidate-id))))
+            (let
+              [target-id : i64 (tc-imported-module-target-id ctx candidate-id)]
+              (if (< target-id 0)
+                (set! candidate-id (ci.intern-dotted-prefix-id candidate-id))
+                ;; Macro-produced prefixes keep generated identities. A TLI
+                ;; import names the projected module that owns the bindings.
+                (set!
+                  module-id
+                  (if (and
+                    (!= target-id candidate-id)
+                    (tc-tli-hydrated-module? ctx target-id))
+                    target-id
+                    candidate-id))))))
         (if (>= module-id 0)
           (let
             [base-id : i64
               (tc-dotted-tail-after
                 name-id
-                (+ (tc-dotted-prefix-depth module-id) 1))]
+                (+ (tc-dotted-prefix-depth candidate-id) 1))]
             [lookup-name : String
               (csym.compiler-symbol-module-key
                 (tc-env-key-name-text module-id)
@@ -103901,16 +103915,16 @@
       (Ok cur-env)
       (Err message))))
 
-(define (macro-segmented-imported-module-identity-ids?
+(define (macro-segmented-imported-module-target-id
   [session : cis.InternStructuralSessionHandle]
   [state : TcJobState]
   [current-module-id : i64]
-  [target-id : i64]) : bool
+  [target-id : i64]) : i64
   (let
     [iter : MacroSegmentedProgramIter (macro-segmented-program-iter state)]
     [module-id : i64 cbi.compiler-builtin-id-fix-empty]
-    [found : bool false]
-    (while (and (not found) iter.has-current)
+    [found : i64 -1]
+    (while iter.has-current
       (let
         ;; A view: the iterator advances below.
         [decls : ast.AstDeclList (tc-global-shared-view iter.decls)]
@@ -103930,9 +103944,12 @@
             (if (= module-id current-module-id)
               (match expected
                 [(Some target)
-                  (if (tc-module-identity-id-eq? session target target-id)
-                    (set! found true)
-                    unit)]
+                  (when (= target target-id) (return target))
+                  (when
+                    (and
+                      (< found 0)
+                      (tc-module-identity-id-eq? session target target-id))
+                    (set! found target))]
                 [(No) unit])
               unit)]
           [_ unit])
@@ -119119,6 +119136,188 @@
                               literal-id))))))]
                 [_ unit]))])))))
 
+;; Re-evaluate declaration splices in the defining module. Its import scope
+;; and dependencies are already present in the caller's verified catalog.
+(define (macro-replay-tli-decls
+  [ctx : TcContext]
+  [decls : (& ast.AstDeclList)]
+  [path : (& str)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [initial-module : i64]
+  [target-module : i64]
+  [macro-name : i64]
+  [depth : i64]) : ast.AstDecl
+  (when (> depth (macro-expand-depth-limit)) (return (ast.ast-decl-fallback)))
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc-context-structural-session ctx)]
+    [current : i64 initial-module]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Module name) (set! current name)]
+        [(ModuleBody name body)
+          (let
+            [found : ast.AstDecl
+              (macro-replay-tli-decls
+                ctx
+                (& (deref body))
+                path
+                cfgs
+                name
+                target-module
+                macro-name
+                (+ depth 1))]
+            (when (>= (macro-defmacro-body-id (& found)) 0) (return found)))]
+        [(Import _ (Spec kind _ _ alias span))
+          (when
+            (match kind
+              [(or (Macro _ _) (MacroDecls _ _)) true]
+              [_ false])
+            (let
+              [module : String (macro-decl-module-display current)]
+              [local-ctx : TcContext
+                (tc-context-with-module-id ctx (& module) current)]
+              (match (tc-hygiene-definition-env-id-inner
+                local-ctx
+                (string.copy (& module))
+                current)
+                [(Ok env)
+                  (match (match (tc-context-program ctx)
+                    [(Program program)
+                      (match kind
+                        [(MacroDecls call context)
+                          (macro-expand-decls-splice-at-call
+                            local-ctx
+                            env
+                            (deref program)
+                            module
+                            current
+                            call
+                            context
+                            (ast.clone-ast-source-span (& (deref span)))
+                            cfgs
+                            (string.copy path)
+                            true)]
+                        [(Macro call context)
+                          (macro-expand-module-import
+                            local-ctx
+                            env
+                            (deref program)
+                            module
+                            current
+                            call
+                            context
+                            (match alias
+                              [(Some name) (ast.AstMaybeImportAlias.Some name)]
+                              [(No) ast.AstMaybeImportAlias.No])
+                            (ast.clone-ast-source-span (& (deref span)))
+                            cfgs
+                            (string.copy path)
+                            true)]
+                        [_
+                          (Ok
+                            (ast.ast-decl-list-new)
+                            (ast.ast-decl-path-list-new))])])
+                    [(Ok generated _)
+                      (let
+                        [found : ast.AstDecl
+                          (macro-replay-tli-decls
+                            ctx
+                            (& generated)
+                            path
+                            cfgs
+                            current
+                            target-module
+                            macro-name
+                            (+ depth 1))]
+                        (when
+                          (>= (macro-defmacro-body-id (& found)) 0)
+                          (return found)))]
+                    [(Err _) unit])]
+                [(Err _) unit])))]
+        [_
+          (when
+            (tc-module-identity-id-eq? session current target-module)
+            (let
+              [decl : ast.AstDecl
+                (ast.ast-decl-unwrapped
+                  (ast.ast-decl-list-ref-borrowed decls index))]
+              (match (& decl)
+                [(DefMacro _ name _ _ _)
+                  (when (= name macro-name) (return decl))]
+                [_ unit])))]))
+    (ast.ast-decl-fallback)))
+
+(define (macro-replay-tli-decl-once
+  [ctx : TcContext]
+  [facts-ptr : i64]
+  [identity-id : i64]
+  [decls : (& ast.AstDeclList)]
+  [path : (& str)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [initial-module : i64]
+  [target-module : i64]
+  [macro-name : i64]) : ast.AstDecl
+  (unsafe
+    (let
+      [facts : tli_hydrate.TliHydratedFacts
+        (ptr-read
+          (int->ptr (cast facts-ptr : u64) : (Ptr tli_hydrate.TliHydratedFacts)))]
+      [slot : i64
+        (tli_hydrate.tli-hydrated-facts-macro-slot (& facts) identity-id)]
+      (when
+        (tli_hydrate.tli-hydrated-facts-macro-fallback-replaying?
+          (& facts)
+          slot)
+        (return (ast.ast-decl-fallback)))
+      (tli_hydrate.tli-hydrated-facts-macro-set-fallback-replaying!
+        (&mut facts)
+        slot
+        true)
+      (let
+        [decl : ast.AstDecl
+          (macro-replay-tli-decls
+            ctx
+            decls
+            path
+            cfgs
+            initial-module
+            target-module
+            macro-name
+            0)]
+        (tli_hydrate.tli-hydrated-facts-macro-set-fallback-replaying!
+          (&mut facts)
+          slot
+          false)
+        decl))))
+
+;; Replay runs in the current macro generation. Cache only a deep copy in
+;; the checked file's pool, whose payloads survive generation retirement.
+(define (macro-persist-tli-replayed-decl
+  [pools : ast.AstNodePoolContext]
+  [decl : (& ast.AstDecl)]) : ast.AstDecl
+  (let
+    [program : ast.AstProgram
+      (ast.ast-program (ast.ast-decl-cons decl (& (ast.ast-decl-list-new))))]
+    (match (ast.ast-program-copy-append-with-pools pools pools (& program))
+      [(AstProgramCompaction copied _)
+        (match copied
+          [(Program decls)
+            (ast.ast-decl-list-get (deref decls) 0 (ast.ast-decl-fallback))])])))
+
+(define (macro-tli-replay-source-module-id
+  [path : (& str)]
+  [initial-module : i64]) : i64
+  (let
+    [stdlib-path : String
+      (cload.compiler-load-stdlib-owned-path-from-roots
+        (cload.compiler-load-canonical-stdlib-path (string.copy path))
+        (& (cload.compiler-load-session-stdlib-roots-snapshot)))]
+    (if (cload.compiler-load-stdlib-import? (& stdlib-path))
+      (ci.intern
+        (cload.compiler-load-canonical-module-id-from-path (& stdlib-path)))
+      initial-module)))
+
 ;; A hydrated (`.tli`) macro carries no body. When its native `.tlci` entry
 ;; cannot run, the interpreted fallback re-reads the declaring source, which
 ;; must be the exact text the interface was produced from, parsed with the
@@ -119211,7 +119410,7 @@
                   (string.copy (& path))
                   " changed since its .tli was built; rebuild the dependency"))
               (match (parser.parse-ast-source-diagnostic-with-cfg-and-pools
-                path
+                (string.copy (& path))
                 (& text)
                 (macro-tli-fallback-cfgs (& entry.source-cfg-names))
                 pools)
@@ -119227,13 +119426,37 @@
                             entry.module-id)
                             -1
                             entry.module-id)]
-                        [decl : ast.AstDecl
+                        [literal-decl : ast.AstDecl
                           (macro-find-module-defmacro-in-decls
                             file-decls
                             ;; Root forms belong to the file's implicit module.
                             initial-mod
                             entry.module-id
                             macro-name-id)]
+                        [literal? : bool
+                          (>= (macro-defmacro-body-id (& literal-decl)) 0)]
+                        [replayed : ast.AstDecl
+                          (if literal?
+                            literal-decl
+                            (macro-replay-tli-decl-once
+                              ctx
+                              facts-ptr
+                              identity-id
+                              file-decls
+                              (& path)
+                              (macro-tli-fallback-cfgs
+                                (& entry.source-cfg-names))
+                              (macro-tli-replay-source-module-id
+                                (& path)
+                                initial-mod)
+                              entry.module-id
+                              macro-name-id))]
+                        [decl : ast.AstDecl
+                          (if (or
+                            literal?
+                            (< (macro-defmacro-body-id (& replayed)) 0))
+                            replayed
+                            (macro-persist-tli-replayed-decl pools (& replayed)))]
                         [body-id : i64 (macro-defmacro-body-id (& decl))]
                         (if (>= body-id 0)
                           (begin
@@ -119245,6 +119468,18 @@
                               file-decls
                               initial-mod
                               entry.module-id)
+                            (unless
+                              literal?
+                              (macro-cache-tli-hydrated-file-defmacros!
+                                facts-ptr
+                                (ast.ast-node-pool-context-expr-segment-bases
+                                  (& pools))
+                                (&
+                                  (ast.ast-decl-cons
+                                    (& decl)
+                                    (& (ast.ast-decl-list-new))))
+                                entry.module-id
+                                entry.module-id))
                             (Source
                               (ast.ast-node-pool-context-expr-get pools body-id)
                               (macro-type-literal-body-id (& decl))))
@@ -125265,7 +125500,8 @@
   [identity : String]
   [memoize? : bool]
   [body-rest : ast.AstDeclList]
-  [call-expr : ast.AstExpr]) : ResultMacroDeclExpansion
+  [call-expr : ast.AstExpr]
+  [replaying : bool]) : ResultMacroDeclExpansion
   (let
     ;; A generated module always emits its FULL body. There is no surface
     ;; filter (closure filter + env/fs allow-list + whole-body drop);
@@ -125279,6 +125515,15 @@
         (tc-global-shared-view decl-path)
         origin-path-id
         span)]
+    [_replay : unit
+      (when
+        replaying
+        (return
+          (Ok
+            (ast.ast-decl-list-prepend-builder
+              (ast.ast-decl-module-id target-module-id)
+              generated-body-raw)
+            (ast.ast-decl-path-list-new))))]
     [generated-body : ast.AstDeclList
       (macro-collapse-existing-module-imports-or-original
         ctx
@@ -125447,7 +125692,8 @@
   [rewrite-imports? : bool]
   [memoize? : bool]
   [generated : ast.AstDeclList]
-  [call-expr : ast.AstExpr]) : ResultMacroDeclExpansion
+  [call-expr : ast.AstExpr]
+  [replaying : bool]) : ResultMacroDeclExpansion
   (let
     [module-count : i64
       (macro-decls-module-count (tc-global-shared-view generated))]
@@ -125518,7 +125764,8 @@
                         identity
                         memoize?
                         final-body
-                        call-expr))]
+                        call-expr
+                        replaying))]
                   [_
                     (Err
                       (box
@@ -125574,7 +125821,8 @@
                     identity
                     memoize?
                     final-body
-                    call-expr))]
+                    call-expr
+                    replaying))]
               [_
                 (Err
                   (box
@@ -125600,7 +125848,8 @@
   [context : ast.AstMaybeModuleName]
   [span : ast.AstSourceSpan]
   [cfgs : sym_i64_env.SymI64Env]
-  [decl-path : String]) : ResultMacroDeclExpansion
+  [decl-path : String]
+  [replaying : bool]) : ResultMacroDeclExpansion
   (let
     ;; Name-resolution diagnostics use the expression's spelling in the
     ;; template. The declaration span follows the invocation through splices.
@@ -125756,14 +126005,18 @@
                                                       macro-name
                                                       definition-module)))
                                                 span)]
-                                            (macro-decls-splice-with-memo
-                                              (tc-context-expr-bases call-ctx)
-                                              (tc-context-job-state call-ctx)
-                                              module-id
-                                              identity
-                                              wrapped
-                                              decl-path
-                                              call-expr))]
+                                            (if replaying
+                                              (Ok
+                                                wrapped
+                                                (ast.ast-decl-path-list-new))
+                                              (macro-decls-splice-with-memo
+                                                (tc-context-expr-bases call-ctx)
+                                                (tc-context-job-state call-ctx)
+                                                module-id
+                                                identity
+                                                wrapped
+                                                decl-path
+                                                call-expr)))]
                                         [(Err diag) (Err diag)]))]
                                   [(Err diag) (Err diag)]))]
                             [(Err diag) (Err diag)]))
@@ -125837,7 +126090,8 @@
       context
       span
       cfgs
-      (string.copy (& decl-path)))
+      (string.copy (& decl-path))
+      false)
       [(Ok decls paths) (Ok decls paths)]
       [(Err boxed)
         (let
@@ -125871,7 +126125,8 @@
   [alias : ast.AstMaybeImportAlias]
   [span : ast.AstSourceSpan]
   [cfgs : sym_i64_env.SymI64Env]
-  [decl-path : String]) : ResultMacroDeclExpansion
+  [decl-path : String]
+  [replaying : bool]) : ResultMacroDeclExpansion
   (let
     [call-expr : ast.AstExpr (tc-context-expr-get ctx call-id)]
     [pools : ast.AstNodePoolContext (tc-context-pools ctx)]
@@ -125939,13 +126194,15 @@
                             [(Ok identity _)
                               (let
                                 [shortcut-safe? : bool
-                                  (macro-generated-identity-shortcut-safe-params?
-                                    call-ctx
-                                    (macro-decl-module-display
-                                      definition-module)
-                                    definition-module
-                                    params
-                                    expanded-args)]
+                                  (and
+                                    (not replaying)
+                                    (macro-generated-identity-shortcut-safe-params?
+                                      call-ctx
+                                      (macro-decl-module-display
+                                        definition-module)
+                                      definition-module
+                                      params
+                                      expanded-args))]
                                 [shortcut-catalog : MacroGeneratedModuleCatalogEntry
                                   (if shortcut-safe?
                                     (macro-generated-module-memo-get-catalog
@@ -126079,7 +126336,8 @@
                                                     params)
                                                   true
                                                   generated
-                                                  call-expr)]
+                                                  call-expr
+                                                  replaying)]
                                               [(Err diag) (Err diag)]))]
                                         [(Err diag) (Err diag)]))]))]
                             [(Err diag) (Err diag)]))
@@ -126152,7 +126410,8 @@
                 alias
                 (ast.ast-source-span-box-shared-view span)
                 cfgs
-                decl-path)]
+                decl-path
+                false)]
             [(MacroDecls call-id context)
               (macro-expand-program-structural-change-note!
                 (tc-context-macro-state ctx)

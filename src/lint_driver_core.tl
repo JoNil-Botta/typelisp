@@ -89,6 +89,7 @@
   (set! selfhost-lint-language-target (target_cfg.compiler-target-cfg-host))
   (set! selfhost-lint-language-cfg-names (lint_svec.new))
   (set! selfhost-lint-flat-output false)
+  (tli_cli.tli-reset-active-extra-tli-paths!)
   (tli_cli.tli-reset-active-sysroot-options!))
 
 (define (selfhost-lint-language-cfgs) : sym_i64_env.SymI64Env
@@ -110,11 +111,12 @@
             "--check --deprecated-string-concat --redundant-function-name
            --redundant-begin
            --prefer-dotted-field --name-case --format <rich|flat> --cfg <name>
-           --target <target> --debug|-g|--backtrace --backend-mode <mode> --opt-level <0|1|2|s> -Os --stdlib-root <dir> --manifest-path <file>"
+           --target <target> --debug|-g|--backtrace --backend-mode <mode> --opt-level <0|1|2|s> -Os --stdlib-root <dir> --extra-tli <file> --manifest-path <file>"
             (cli_option.cli-package-profile-options))
           start
           count))]
     [input-paths : lint_svec.Vec (lint_svec.new)]
+    [extra-tli-paths : lint_svec.Vec (lint_svec.new)]
     [manifest-path : String ""]
     [has-manifest : bool false]
     [enforcing : bool false]
@@ -128,6 +130,11 @@
         [(cli_option.cli-package-profile-option! (&mut options) (&mut args))
           unit]
         [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
+        [(tli_cli.tli-extra-tli-option!
+            (&mut extra-tli-paths)
+            (&mut args)
+            "selfhost-lint")
+          unit]
         [(string.eq args.name "--check") (set! enforcing true)]
         [(string.eq args.name "--deprecated-string-concat")
           (set! deprecated-string-concat true)]
@@ -168,6 +175,9 @@
     (set!
       selfhost-lint-language-cfg-names
       (lint_svec.clone-vec (& options.cfgs)))
+    (unless
+      (or args.failed (lint_svec.is-empty? (& extra-tli-paths)))
+      (tli_cli.tli-set-active-extra-tli-candidates! (& extra-tli-paths)))
     (cond
       [args.failed (Err args.error)]
       [(lint_svec.is-empty? (& input-paths))
@@ -1523,7 +1533,7 @@
                 (selfhost-lint-findings-append findings must-use))]
             [(Err diag _)
               (when
-                track-unsafe?
+                (or track-unsafe? (tli_cli.tli-extra-tli-selection-failed?))
                 (set!
                   selfhost-lint-typed-unused-unsafe-error
                   (let

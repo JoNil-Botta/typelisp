@@ -2415,11 +2415,38 @@
               (let
                 [path : String (string.copy (& (array-ref decl-paths index)))]
                 [origin : i64 (tli-extract-source-for-path sources (& path))]
-                (when
-                  (>= origin 0)
-                  (source_rows.push-ref!
-                    (&mut out)
-                    (TliSource name path (array-ref sources origin).digest)))))))))
+                (cond
+                  [(>= origin 0)
+                    (source_rows.push-ref!
+                      (&mut out)
+                      (TliSource name path (array-ref sources origin).digest))]
+                  ;; A specialization can be materialized first by stdlib
+                  ;; source omitted from a metadata-only bundle. Its owner
+                  ;; still needs an interface if other records import it.
+                  [else
+                    (match (symbols.compiler-symbols-decl-at-index
+                      (tc.tc-context-symbols (& ctx))
+                      index)
+                      [(Ok decl)
+                        (match (ast.ast-decl-generated-meta (& decl))
+                          [(Some _ _ _ _)
+                            (let
+                              [source-path : String
+                                (hydrate.tli-hydrate-strip-stdlib-provenance-prefix
+                                  (& path))]
+                              (match (load.compiler-load-try-read-file-text
+                                (& source-path))
+                                [(OkIoString source)
+                                  (source_rows.push-ref!
+                                    (&mut out)
+                                    (TliSource
+                                      name
+                                      source-path
+                                      (tli-extract-sha256
+                                        (byte_buf.str-as-bytes (& source)))))]
+                                [(ErrIoString _) unit]))]
+                          [(No) unit])]
+                      [(Err _) unit])])))))))
     (tli-extract-finish-vector TliSource out)))
 
 (define (tli-extract-extend-records

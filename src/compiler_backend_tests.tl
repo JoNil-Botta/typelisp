@@ -47019,6 +47019,63 @@ user_fn:
       (asm-lacks? rewritten "@tpoff" "ERR"))))
 
 (test
+  backend-shared-object-thread-init-global
+  ;; IR text mints a derived ID for this spelling. Use the builtin ID itself
+  ;; to exercise a data operand that the call resolver would emit raw.
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [name : i64 cbi.compiler-builtin-id-tl-thread-init]
+    [worker : ir.CompilerIrFunction
+      (Function
+        (ci.intern "worker")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        1
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq2
+              (Call
+                0
+                (irt.ir-text-symbol "observe")
+                (Two (GlobalAddr name) (Global name))
+                (I64))
+              (Return (Some (Var 0))))))
+        Ordinary
+        false)]
+    [program : ir.CompilerIrProgram
+      (Program
+        (compiler-backend-test-global-seq-single
+          "tl_thread_init"
+          (I64)
+          (I64 42))
+        (ir.compiler-ir-function-seq1 (& worker))
+        (ir.compiler-ir-extern-seq1
+          (irt.ir-text-extern-line
+            "extern @observe symbol \"observe\" : (-> (MutPtr i64) i64 i64) abi c"))
+        (ir.CompilerIrReturnStorageAuthority.None))]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-shared-object-code-model! state true)
+    (match (compiler-backend-test-emit-program-with-state
+      state
+      (be_state.CompilerBackendTarget.Linux)
+      (& program)
+      (& spans)
+      false)
+      [(Ok asm)
+        (test.assert-true
+          (and
+            (string.contains (& asm) "leaq _tl_tl_thread_init(%rip)")
+            (string.contains (& asm) "movq _tl_tl_thread_init(%rip)"))
+          "the address and read must both use the user data symbol")]
+      [(Err diag)
+        (io.panic (cdiag.compiler-diagnostic-message (& (deref diag))))])
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
   backend-shared-object-thread-init-tail-call
   (let
     [program : ir.CompilerIrProgram

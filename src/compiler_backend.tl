@@ -26941,17 +26941,27 @@ tl_shared_object_init:
     program
     (be_state.CompilerBackendTarget.Linux)))
 
-(define (compiler-backend-thread-init-use-id
+(define (compiler-backend-uses-thread-init-symbol?
   [name : i64]
   [plan : be_state.CompilerBackendRuntimePlan]
-  [index : be_state.CompilerBackendProgramIndex]) : i64
-  ;; A logical extern may itself be named tl_thread_init but link elsewhere.
-  ;; Match the callee the emitter would use. -1 is not an IR symbol.
-  (if (string.eq
-    (be_operand.compiler-backend-call-symbol-index name plan index)
-    "tl_thread_init")
-    name
-    -1))
+  [index : be_state.CompilerBackendProgramIndex]
+  [runtime-index : (& be_state.CompilerBackendRuntimeIndex)]
+  [collections : (& be_state.CompilerBackendProgramCollections)]) : bool
+  ;; Direct calls and closure entry adapters emit a call target. Global and
+  ;; GlobalAddr operands emit the data symbol, even for a runtime-like name.
+  (or
+    (and
+      (or
+        (be_data.compiler-backend-runtime-index-calls? runtime-index name)
+        (backend_label_i64_map.contains? (& collections.functions.seen) name))
+      (string.eq
+        (be_operand.compiler-backend-call-symbol-index name plan index)
+        "tl_thread_init"))
+    (and
+      (backend_label_i64_map.contains? (& collections.references.seen) name)
+      (string.eq
+        (be_operand.compiler-backend-global-symbol-index index name)
+        "tl_thread_init"))))
 
 (define (compiler-backend-references-thread-init?
   [externs : (& compiler_ir_types.CompilerIrExternSeq)]
@@ -26959,47 +26969,43 @@ tl_shared_object_init:
   [index : be_state.CompilerBackendProgramIndex]
   [runtime-index : (& be_state.CompilerBackendRuntimeIndex)]
   [collections : (& be_state.CompilerBackendProgramCollections)]) : bool
-  (let
-    [native : i64 cbi.compiler-builtin-id-tl-thread-init]
-    (when
-      (and
-        (or
-          (be_data.compiler-backend-runtime-index-calls? runtime-index native)
-          (be_state.compiler-backend-symbol-list-contains-id?
-            (& collections.references.items)
-            native))
-        (= (compiler-backend-thread-init-use-id native plan index) native))
-      (return true)))
+  (when
+    (compiler-backend-uses-thread-init-symbol?
+      cbi.compiler-builtin-id-tl-thread-init
+      plan
+      index
+      runtime-index
+      collections)
+    (return true))
   (for [i (iterator.range 0 externs.len)]
     (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs i)
-      [(Extern name source _ _ abi link _ _ _ _ _ _)
+      [(Extern name source _ _ _ link _ _ _ _ _ _)
         (when
-          (string.eq
-            (be_operand.compiler-backend-link-symbol-id
-              link
+          (or
+            (compiler-backend-uses-thread-init-symbol?
+              name
               plan
-              index.backend-state
-              (compiler_ast_types.ast-extern-abi-c? abi))
-            "tl_thread_init")
-          (let
-            [logical-id (compiler-backend-thread-init-use-id name plan index)]
-            [source-id (compiler-backend-thread-init-use-id source plan index)]
-            [link-id (compiler-backend-thread-init-use-id link plan index)]
-            (when
-              (or
-                (be_facts.compiler-backend-extern-symbol-referenced?
-                  runtime-index
-                  (& collections.references.items)
-                  logical-id
-                  source-id
-                  link-id)
-                (be_facts.compiler-backend-extern-symbol-referenced?
-                  runtime-index
-                  (& collections.functions.items)
-                  logical-id
-                  source-id
-                  link-id))
-              (return true))))]))
+              index
+              runtime-index
+              collections)
+            (and
+              (!= source name)
+              (compiler-backend-uses-thread-init-symbol?
+                source
+                plan
+                index
+                runtime-index
+                collections))
+            (and
+              (!= link name)
+              (!= link source)
+              (compiler-backend-uses-thread-init-symbol?
+                link
+                plan
+                index
+                runtime-index
+                collections)))
+          (return true))]))
   false)
 
 (define (compiler-backend-emit-program-buffer-after-index

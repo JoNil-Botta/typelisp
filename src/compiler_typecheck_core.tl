@@ -743,7 +743,9 @@
   ;; Lazy completed variance answers; cold state stays out of hot resolution views.
   (variance-cache-address i64)
   ;; Non-zero pointer to job-owned TliHydratedFacts when prebuilt stdlib.tli is active.
-  (tli-facts-ptr i64))
+  (tli-facts-ptr i64)
+  ;; Borrowed only while replaying a verified source file.
+  (tli-replay-scope-address i64))
 
 (defstruct TcJobState
   ;; Small immutable capability; the pointed-to cell and its tables are
@@ -1047,6 +1049,7 @@
           0
           0
           0
+          0
           0))
       (TcJobState
         (cast
@@ -1125,6 +1128,22 @@
           (comptime (offset-of (type TcJobStateData) tli-facts-ptr)))
         : (MutPtr i64))
       addr)))
+
+(defstruct TcTliReplayScope
+  (decls (Ptr ast.AstDeclList))
+  (initial-module i64))
+
+(define (tc-job-state-set-tli-replay-scope!
+  [state : TcJobState]
+  [address : i64]) : unit
+  (unsafe
+    (ptr-write!
+      (ptr-cast
+        (ptr-offset
+          (int->ptr (cast state.address : u64) : (MutPtr u8))
+          (comptime (offset-of (type TcJobStateData) tli-replay-scope-address)))
+        : (MutPtr i64))
+      address)))
 
 (defmacro (tc-type-env-scoped-state-field
   [state : Expr]
@@ -44567,8 +44586,27 @@
                 current-module-id
                 target-id
                 found)
-              found)
-            cached))])))
+              (tc-imported-module-target-or-replay
+                ctx
+                current-module-id
+                target-id
+                found))
+            (tc-imported-module-target-or-replay
+              ctx
+              current-module-id
+              target-id
+              cached)))])))
+
+(define (tc-imported-module-target-or-replay
+  [ctx : TcContext]
+  [current-module-id : i64]
+  [target-id : i64]
+  [found : i64]) : i64
+  (if (>= found 0)
+    found
+    (match (tc-tli-replay-import-target ctx current-module-id target-id false)
+      [(Some target) target]
+      [(No) -1])))
 
 (define (tc-imported-module-identity-id? [ctx : TcContext] [target-id : i64]) : bool
   (>= (tc-imported-module-target-id ctx target-id) 0))
@@ -113100,7 +113138,7 @@
     [(or (ModuleAll) (ModuleItem _)) false]))
 
 (define (macro-import-alias-target-from-spec
-  [spec : ast.AstImportSpec]
+  [spec : (& ast.AstImportSpec)]
   [alias-id : i64]) : TcMaybeNameId
   (match spec
     [(Spec kind _ expected maybe-alias _)
@@ -113123,7 +113161,7 @@
   [alias-id : i64]) : TcMaybeNameId
   (match (ast.ast-decl-unwrapped decl)
     [(Import decl-meta spec)
-      (macro-import-alias-target-from-spec spec alias-id)]
+      (macro-import-alias-target-from-spec (& spec) alias-id)]
     [_ (No)]))
 
 (define (macro-import-alias-target-ids
@@ -114474,11 +114512,14 @@
         (tc-macro-import-index-control-set! state 3 0)
         (macro-alias-cache-ensure! state)
         (macro-alias-cache-build-segmented! job-state IndexModuleAliases)))
-    (macro-import-alias-target-cached-id
+    (match (macro-import-alias-target-cached-id
       state
       decls
       current-module-id
-      qualifier-id)))
+      qualifier-id)
+      [(Some target) (Some target)]
+      [(No)
+        (tc-tli-replay-import-target ctx current-module-id qualifier-id true)])))
 
 (define (macro-resolve-qualified-module-id
   [ctx : TcContext]
@@ -119136,8 +119177,71 @@
                               literal-id))))))]
                 [_ unit]))])))))
 
-;; Re-evaluate declaration splices in the defining module. Its import scope
-;; and dependencies are already present in the caller's verified catalog.
+;; A generated module can be hydrated without the module that instantiated it.
+;; Resolve its replay site's imports from the verified source in that case.
+(define (tc-tli-replay-import-in-decls
+  [decls : (& ast.AstDeclList)]
+  [initial-module : i64]
+  [module-id : i64]
+  [name-id : i64]
+  [alias? : bool]) : TcMaybeNameId
+  (let
+    [current : i64 initial-module]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Module name) (set! current name)]
+        [(ModuleBody name body)
+          (match (tc-tli-replay-import-in-decls
+            (& (deref body))
+            name
+            module-id
+            name-id
+            alias?)
+            [(Some target) (return (Some target))]
+            [(No) unit])]
+        [(Import _ spec)
+          (when
+            (= current module-id)
+            (match (if alias?
+              (macro-import-alias-target-from-spec spec name-id)
+              (match spec
+                [(Spec _ _ (Some target) _ _)
+                  (if (= target name-id)
+                    (TcMaybeNameId.Some target)
+                    (TcMaybeNameId.No))]
+                [_ (TcMaybeNameId.No)]))
+              [(Some target) (return (Some target))]
+              [(No) unit]))]
+        [_ unit]))
+    (No)))
+
+(define (tc-tli-replay-import-target
+  [ctx : TcContext]
+  [module-id : i64]
+  [name-id : i64]
+  [alias? : bool]) : TcMaybeNameId
+  (let
+    [address : i64
+      (tc-job-state-field
+        (tc-context-job-state ctx)
+        tli-replay-scope-address
+        i64)]
+    (if (= address 0)
+      (No)
+      (unsafe
+        (let
+          [scope : TcTliReplayScope
+            (ptr-read (int->ptr (cast address : u64) : (Ptr TcTliReplayScope)))]
+          [decls : ast.AstDeclList (ptr-read scope.decls)]
+          (tc-tli-replay-import-in-decls
+            (& decls)
+            scope.initial-module
+            module-id
+            name-id
+            alias?))))))
+
+;; Re-evaluate declaration splices in their source module using the
+;; dependencies already loaded into the caller's verified catalog.
 (define (macro-replay-tli-decls
   [ctx : TcContext]
   [decls : (& ast.AstDeclList)]
@@ -119275,6 +119379,18 @@
         slot
         true)
       (let
+        [job : TcJobState (tc-context-job-state ctx)]
+        [saved : i64 (tc-job-state-field job tli-replay-scope-address i64)]
+        [scope : TcTliReplayScope
+          (TcTliReplayScope
+            (ptr-read
+              (ptr-cast (ptr-addr-of decls) : (Ptr (Ptr ast.AstDeclList))))
+            initial-module)]
+        [_scope : unit
+          (tc-job-state-set-tli-replay-scope!
+            job
+            (unsafe
+              (cast (ptr->int (ptr-addr-of scope)) : i64)))]
         [decl : ast.AstDecl
           (macro-replay-tli-decls
             ctx
@@ -119285,6 +119401,7 @@
             target-module
             macro-name
             0)]
+        (tc-job-state-set-tli-replay-scope! job saved)
         (tli_hydrate.tli-hydrated-facts-macro-set-fallback-replaying!
           (&mut facts)
           slot
@@ -119305,18 +119422,57 @@
           [(Program decls)
             (ast.ast-decl-list-get (deref decls) 0 (ast.ast-decl-fallback))])])))
 
-(define (macro-tli-replay-source-module-id
+(define (macro-tli-source-module-id
+  [ctx : TcContext]
+  [file-decls : (& ast.AstDeclList)]
   [path : (& str)]
-  [initial-module : i64]) : i64
+  [provenance-id : i64]
+  [source-path-id : i64]
+  [target-module : i64]) : i64
+  (when (macro-decls-declare-module? file-decls target-module) (return -1))
   (let
-    [stdlib-path : String
-      (cload.compiler-load-stdlib-owned-path-from-roots
-        (cload.compiler-load-canonical-stdlib-path (string.copy path))
-        (& (cload.compiler-load-session-stdlib-roots-snapshot)))]
-    (if (cload.compiler-load-stdlib-import? (& stdlib-path))
-      (ci.intern
-        (cload.compiler-load-canonical-module-id-from-path (& stdlib-path)))
-      initial-module)))
+    [source-path : String (ci.intern-str source-path-id)]
+    ;; Package records retain their canonical package-relative path. The
+    ;; hydration root maps that path to the physical checkout.
+    (unless
+      (string.eq path (& source-path))
+      (return
+        (ci.intern
+          (cload.compiler-load-canonical-module-id-from-path (& source-path))))))
+  ;; Ordinary implicit modules can be identified without walking the loaded
+  ;; symbol table. Generated modules normally have a different source path.
+  (when
+    (cload.compiler-load-module-path-suffix?
+      path
+      target-module
+      (& (ci.intern-str target-module)))
+    (return target-module))
+  (let
+    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+    [path-id : i64 (ci.intern (string.copy path))]
+    (for [index (iterator.range 0 (csym.compiler-symbols-decl-count symbols))]
+      (let
+        [provenance : i64
+          (csym.compiler-symbols-provenance-id-at-index-or symbols index -1)]
+        (when
+          (or (= provenance provenance-id) (= provenance path-id))
+          (let
+            [owner : i64
+              (csym.compiler-symbols-owner-module-id-at-index-or
+                symbols
+                index
+                -1)]
+            (when
+              (and
+                (>= owner 0)
+                (!= owner target-module)
+                (not (macro-decls-declare-module? file-decls owner))
+                (cload.compiler-load-module-path-suffix?
+                  path
+                  owner
+                  (& (ci.intern-str owner))))
+              (return owner))))))
+    (ci.intern (cload.compiler-load-replay-module-id-from-path path))))
 
 ;; A hydrated (`.tli`) macro carries no body. When its native `.tlci` entry
 ;; cannot run, the interpreted fallback re-reads the declaring source, which
@@ -119421,10 +119577,12 @@
                       (let
                         [file-decls (& (__tl-box-place decls-box))]
                         [initial-mod : i64
-                          (if (macro-decls-declare-module?
+                          (macro-tli-source-module-id
+                            ctx
                             file-decls
-                            entry.module-id)
-                            -1
+                            (& path)
+                            provenance-id
+                            entry.source-path-id
                             entry.module-id)]
                         [literal-decl : ast.AstDecl
                           (macro-find-module-defmacro-in-decls
@@ -119446,9 +119604,7 @@
                               (& path)
                               (macro-tli-fallback-cfgs
                                 (& entry.source-cfg-names))
-                              (macro-tli-replay-source-module-id
-                                (& path)
-                                initial-mod)
+                              initial-mod
                               entry.module-id
                               macro-name-id))]
                         [decl : ast.AstDecl
@@ -125882,12 +126038,14 @@
                       body)
                     (let
                       [_semantic-use : unit
-                        (tc-macro-call-site-note!
-                          call-ctx
-                          func
-                          macro-name
-                          definition-module
-                          declaration-id)]
+                        (unless
+                          replaying
+                          (tc-macro-call-site-note!
+                            call-ctx
+                            func
+                            macro-name
+                            definition-module
+                            declaration-id))]
                       (if (tc-macro-result-decls? ret)
                         (let
                           [expanded-args
@@ -126157,12 +126315,14 @@
                       body)
                     (let
                       [_semantic-use : unit
-                        (tc-macro-call-site-note!
-                          call-ctx
-                          func
-                          macro-name
-                          definition-module
-                          declaration-id)]
+                        (unless
+                          replaying
+                          (tc-macro-call-site-note!
+                            call-ctx
+                            func
+                            macro-name
+                            definition-module
+                            declaration-id))]
                       (if (tc-macro-result-module? ret)
                         ;; Always expand + materialize the module. There is no
                         ;; "skip the import when the alias is textually

@@ -956,7 +956,7 @@
 
 ;; Status-bearing file/package callers consume this before their scratch arena
 ;; is reset; findings-only source callers keep their existing API.
-(define selfhost-lint-typed-unused-unsafe-error : String
+(define selfhost-lint-typed-error : String
   "")
 
 (define (selfhost-lint-unsafe-surface-cache-reset!) : unit
@@ -1432,6 +1432,26 @@
         job-state
         compiler_check_core.CompilerCheckPreparation.Unchanged)]))
 
+(define (selfhost-lint-extra-tli-error
+  [diagnostics : (& cdiag.CompilerDiagnosticList)]) : String
+  (when
+    (tli_cli.tli-extra-tli-active?)
+    (for [index
+      (iterator.range 0 (cdiag.compiler-diagnostic-list-count diagnostics))]
+      (let
+        [diag : cdiag.CompilerDiagnostic
+          (cdiag.compiler-diagnostic-list-get diagnostics index)]
+        [message (& diag.message)]
+        (when
+          (or
+            (string.is-string-prefix-at
+              message
+              (& compiler_load.compiler-load-tli-hydration-error-prefix)
+              0)
+            (string.is-string-prefix-at message "typecheck: prebuilt macro " 0))
+          (return (cdiag.compiler-diagnostic-render (& diag)))))))
+  "")
+
 (define (selfhost-lint-typed-findings
   [path : String]
   [source : String]
@@ -1444,7 +1464,7 @@
     [job-state : tc.TcJobState (tc.tc-job-state-new)]
     [unused-unsafe : tc.TcUnusedUnsafeState
       (tc.tc-job-state-unused-unsafe job-state)]
-    (set! selfhost-lint-typed-unused-unsafe-error "")
+    (set! selfhost-lint-typed-error "")
     (when
       track-unsafe?
       (tc.tc-unused-unsafe-tracking-reset! unused-unsafe (string.copy (& path))))
@@ -1532,15 +1552,20 @@
                     unused-findings)]
                 (selfhost-lint-findings-append findings must-use))]
             [(Err diag _)
-              (when
-                (or track-unsafe? (tli_cli.tli-extra-tli-selection-failed?))
+              (let
+                [tli-error : String
+                  (selfhost-lint-extra-tli-error (& (deref diag)))]
                 (set!
-                  selfhost-lint-typed-unused-unsafe-error
-                  (let
-                    [diag-arg
-                      (cdiag.compiler-diagnostic-list-first (deref diag))]
-                    (cdiag.compiler-diagnostic-render diag-arg))))
-              must-use])]
+                  selfhost-lint-typed-error
+                  (if (and
+                    (string.eq (& tli-error) "")
+                    (or track-unsafe? (tli_cli.tli-extra-tli-selection-failed?)))
+                    (let
+                      [first
+                        (cdiag.compiler-diagnostic-list-first (deref diag))]
+                      (cdiag.compiler-diagnostic-render first))
+                    tli-error))
+                must-use)])]
         (tc.tc-unused-unsafe-tracking-clear! unused-unsafe)
         (tc.tc-job-state-retire-owned-storage! job-state)
         (when
@@ -1624,7 +1649,7 @@
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]) : lint_core.LintFindings
-  (set! selfhost-lint-typed-unused-unsafe-error "")
+  (set! selfhost-lint-typed-error "")
   (selfhost-lint-unsafe-surface-prepare!
     (owned_view.compiler-owned-shared-view path)
     (owned_view.compiler-owned-shared-view program)
@@ -1713,7 +1738,7 @@
   ;; LSP/source-mode callers commonly run in a destroyable request arena.
   ;; Never let a prior request's compact cache survive into the next one;
   ;; explicit file/package batches reset once in their outer batch arena.
-  (set! selfhost-lint-typed-unused-unsafe-error "")
+  (set! selfhost-lint-typed-error "")
   (selfhost-lint-unsafe-surface-cache-reset!)
   (lint_core.lint-unused-unsafe-classifier-reset!)
   (let
@@ -3667,7 +3692,7 @@
     0))
 
 (define (selfhost-lint-reset-file-state!) : unit
-  (set! selfhost-lint-typed-unused-unsafe-error "")
+  (set! selfhost-lint-typed-error "")
   (lint_core.lint-unused-unsafe-classifier-reset!)
   (tc.tc-prefix-snapshot-cache-clear!)
   (compiler_check_core.compiler-check-reset-pools!)
@@ -3839,7 +3864,7 @@
               redundant-begin
               prefer-dotted-field
               name-case)]
-          (if (string.eq selfhost-lint-typed-unused-unsafe-error "")
+          (if (string.eq selfhost-lint-typed-error "")
             (begin
               (selfhost-lint-print-findings
                 input-path
@@ -3858,9 +3883,7 @@
                 (lint_core.lint-findings-count findings)))
             (begin
               (io.print-error
-                (str_cat.str-cat-scoped
-                  selfhost-lint-typed-unused-unsafe-error
-                  "\n"))
+                (str_cat.str-cat-scoped selfhost-lint-typed-error "\n"))
               1)))]
       [(Err diag)
         (io.print-error (cdiag.compiler-diagnostic-render (deref diag)))
@@ -3908,7 +3931,7 @@
               redundant-begin
               prefer-dotted-field
               name-case)]
-          (if (string.eq selfhost-lint-typed-unused-unsafe-error "")
+          (if (string.eq selfhost-lint-typed-error "")
             (let
               [ordinary-count : i64
                 (selfhost-lint-print-findings
@@ -3930,9 +3953,7 @@
               (selfhost-lint-enforce-exit enforcing total-count))
             (begin
               (io.print-error
-                (str_cat.str-cat-scoped
-                  selfhost-lint-typed-unused-unsafe-error
-                  "\n"))
+                (str_cat.str-cat-scoped selfhost-lint-typed-error "\n"))
               1)))]
       [(Err diag)
         (io.print-error (cdiag.compiler-diagnostic-render (deref diag)))

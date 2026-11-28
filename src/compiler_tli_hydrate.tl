@@ -1130,8 +1130,9 @@
   (tlci-entry-index i64)
   (tlci-catalog-sha256 (Array u8 32))
   ;; The interpreted fallback re-reads the defining source: only the module,
-  ;; source digest and cfgs this interface was produced from select its body.
+  ;; source path, digest and cfgs this interface was produced from select its body.
   (module-id i64)
+  (source-path-id i64)
   (source-sha256 (Array u8 32))
   (source-cfg-names (__tl_dyn-array String))
   ;; Cached fallback AST body ids for the active pool context (avoids
@@ -1288,6 +1289,7 @@
 ;; What the interpreted fallback needs to re-read a hydrated macro's body.
 (defstruct TliHydratedMacroSource
   (module-id i64)
+  (source-path-id i64)
   (source-sha256 (Array u8 32))
   (source-cfg-names (__tl_dyn-array String)))
 
@@ -1313,6 +1315,7 @@
         (array-ref (tli-hydrated-facts-macro-at facts slot).source-sha256 index)))
     (TliHydratedMacroSource
       (tli-hydrated-facts-macro-at facts slot).module-id
+      (tli-hydrated-facts-macro-at facts slot).source-path-id
       digest
       (tli-hydrate-string-array-copy
         (& (array-ref facts.macros.slots slot).source-cfg-names)))))
@@ -2322,6 +2325,7 @@
   [source-sha256 : (& (Array u8 32))]
   [source-cfg-names : (& (__tl_dyn-array String))]
   [source-path : (& str)]
+  [source-path-id : i64]
   [mod-id : i64]
   [prov-id : i64]) : unit
   (let
@@ -2370,6 +2374,7 @@
             row.tlci-entry-index
             row.tlci-catalog-sha256
             mod-id
+            source-path-id
             (deref source-sha256)
             (tli-hydrate-string-array-copy source-cfg-names)
             0
@@ -2612,19 +2617,24 @@
       (archive_symbols_vec.push-ref!
         (&mut facts.archive-symbols)
         archive-symbols))
-    (for [i (iterator.range 0 (array-length record.macros))]
-      (tli-hydrate-project-macro!
-        facts
-        dummy-body-id
-        decls
-        paths
-        modules
-        (& (array-ref record.macros i))
-        (& record.source-sha256)
-        source-cfg-names
-        (& physical-path)
-        mod-id
-        prov-id))))
+    (when
+      (> (array-length record.macros) 0)
+      (let
+        [source-path-id : i64 (tli-hydrate-name (& source-path))]
+        (for [i (iterator.range 0 (array-length record.macros))]
+          (tli-hydrate-project-macro!
+            facts
+            dummy-body-id
+            decls
+            paths
+            modules
+            (& (array-ref record.macros i))
+            (& record.source-sha256)
+            source-cfg-names
+            (& physical-path)
+            source-path-id
+            mod-id
+            prov-id))))))
 
 (define (tli-hydrate-project-record!
   [facts : (&mut TliHydratedFacts)]

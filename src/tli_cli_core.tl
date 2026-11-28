@@ -967,6 +967,9 @@
   (set! tli-active-extra-tli-select-cfg false)
   (set! tli-extra-tli-selection-failed false))
 
+(define (tli-extra-tli-active?) : bool
+  (not (svec.is-empty? (& tli-active-extra-tli-paths-state))))
+
 (define (tli-extra-tli-selection-failed?) : bool
   tli-extra-tli-selection-failed)
 

@@ -12962,6 +12962,9 @@
   (match (ctfe-expr-unspan
     env
     (owned_view.compiler-owned-reference-shared-view expr))
+    ;; Bare unit is parsed as a value literal even in a macro invocation.
+    ;; Here the operand has already been requested as type syntax.
+    [(Literal (Unit)) (Ok (Unit) fuel)]
     [(TypeLiteral ty-id) (Ok (ctfe-ty-get env ty-id) fuel)]
     [(Var name)
       (Ok

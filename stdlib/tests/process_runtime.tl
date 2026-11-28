@@ -271,7 +271,7 @@
 (define (process-runtime-report-env) : i64
   (match (env.get "TYPELISP_PROCESS_RUNTIME_REMOVED")
     [(EnvNoString) (io.println "absent")]
-    [(EnvSomeString value) (io.println (str_cat.str-cat "present:" value))])
+    [(EnvSomeString value) (io.println "present:{}" value)])
   0)
 
 (define (process-runtime-check-env-removal) : unit

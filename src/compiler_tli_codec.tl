@@ -3461,6 +3461,28 @@
         source
         ""))))
 
+;; An extra TLI emitted for one configuration carries the same fingerprint
+;; in every record. The validated directory already owns the wire bytes.
+(define (tli-directory-cfg-matches?
+  [directory : (& directory TliDirectory)]
+  [expected : (& expected (Array u8 32))]) : bool
+  (let
+    [count : i64 (array-length directory.entries)]
+    (when (= count 0) (return false))
+    (for [index (iterator.range 0 count)]
+      (let
+        [entry (& (array-ref directory.entries index))]
+        [start : i64 (+ entry.record-offset 40)]
+        (when (< entry.record-len 72) (return false))
+        (let
+          [reader : binary.CompilerIncrementalBinaryReader
+            (tli-section-reader directory start 32 0)]
+          [actual : (Array u8 32) (tli-read-digest! (&mut reader))]
+          (unless
+            (and reader.cursor.ok? (tli-digest-eq? (& actual) expected))
+            (return false)))))
+    true))
+
 (define (tli-read-compact-value!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
   [pool : (& pool TliPool)]

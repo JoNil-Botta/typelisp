@@ -1,0 +1,108 @@
+do none
+target -
+opt -
+
+case lint-extra-tli-per-file-cfg
+file lint_lib.tl
+(defstruct Ticket (:must-use) (id i64))
+(defenum Status (:must-use) (Ready) (Failed i64))
+
+(define (ticket) : Ticket (Ticket 1))
+(define (status) : Status (Ready))
+(define (safe-value) : i64 1)
+(unsafe (define (unsafe-value) : i64 2))
+
+(defmacro (discard [value : Expr]) : Expr
+  `(begin ,value unit))
+
+(defmacro (pass-through [value : Expr]) : Expr value)
+
+(cfg test (define (test-ticket) : Ticket (Ticket 2)))
+end-file
+file producer.tl
+(import lint_lib)
+(define (main) : i64 (begin (lint_lib.ticket) (lint_lib.safe-value)))
+end-file
+file plain.tl
+(import lint_lib as lib)
+
+(define (plain-use) : unit
+  (lib.ticket)
+  (lib.status)
+  (lib.discard (lib.ticket))
+  (unsafe (lib.pass-through (lib.safe-value)))
+  (unsafe (lib.pass-through (lib.unsafe-value)))
+  unit)
+end-file
+file auto_test.tl
+(import lint_lib as lib)
+
+(define (test-use) : unit
+  (lib.ticket)
+  (lib.status)
+  (lib.discard (lib.ticket))
+  (unsafe (lib.pass-through (lib.safe-value)))
+  (unsafe (lib.pass-through (lib.unsafe-value)))
+  unit)
+
+(test activate-test-cfg unit)
+(cfg test (test discard-test-ticket (lib.test-ticket) unit))
+end-file
+cwd {{dir}}
+step emit-plain
+run compile producer.tl --emit-tli --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o plain.tli
+exit 0
+stderr empty
+step emit-test
+run compile producer.tl --emit-tli --target {{host-target}} --stdlib-root "{{root}}/stdlib" --cfg test -o test.tli
+exit 0
+stderr empty
+step lint-cold
+run lint plain.tl auto_test.tl --format flat --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains plain.tl:4:3: unused must-use value of type
+stdout contains plain.tl:5:3: unused must-use value of type
+stdout contains plain.tl:6:16: unused must-use value of type
+stdout contains plain.tl:7:3: unused unsafe block
+stdout not-contains plain.tl:8:
+stdout contains lint: 4 finding(s)
+stdout contains lint: 5 finding(s)
+step lint-hydrated
+run lint plain.tl auto_test.tl --format flat --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli plain.tli --extra-tli test.tli
+exit 0
+stderr empty
+stdout contains plain.tl:4:3: unused must-use value of type
+stdout contains plain.tl:5:3: unused must-use value of type
+stdout contains plain.tl:6:16: unused must-use value of type
+stdout contains plain.tl:7:3: unused unsafe block
+stdout not-contains plain.tl:8:
+stdout contains auto_test.tl:4:3: unused must-use value of type
+stdout contains auto_test.tl:5:3: unused must-use value of type
+stdout contains auto_test.tl:6:16: unused must-use value of type
+stdout contains auto_test.tl:7:3: unused unsafe block
+stdout not-contains auto_test.tl:8:
+stdout contains auto_test.tl:12:37: unused must-use value of type
+stdout contains lint: 4 finding(s)
+stdout contains lint: 5 finding(s)
+step lint-hydrated-reverse
+run lint auto_test.tl plain.tl auto_test.tl --format flat --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli test.tli --extra-tli plain.tli
+exit 0
+stderr empty
+stdout contains plain.tl:6:16: unused must-use value of type
+stdout contains auto_test.tl:12:37: unused must-use value of type
+stdout contains lint: 4 finding(s)
+stdout contains lint: 5 finding(s)
+step lint-missing-test-cfg
+run lint auto_test.tl --format flat --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli plain.tli
+exit nonzero
+stderr contains TLI configuration fingerprint mismatch
+step lint-missing-plain-cfg
+run lint plain.tl --format flat --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli test.tli
+exit nonzero
+stderr contains TLI configuration fingerprint mismatch
+step lint-entry-uses-current-source
+run lint producer.tl --format flat --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli plain.tli
+exit 0
+stderr empty
+stdout contains producer.tl:2:29: unused must-use value of type

@@ -8,7 +8,6 @@
 (import stdlib.arena)
 (import compiler_object as cobj)
 (import compiler_object_asm as object_asm)
-(import compiler_object_coff as coff)
 (import compiler_object_elf as elf)
 (import compiler_object_layout as layout)
 (import compiler_backend as backend)
@@ -1597,6 +1596,7 @@
     [(Err _) false]))
 
 (define (compiler-backend-final-scalar-coverage-ok?) : bool
+  (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [source
       "(define (wide [x : i64]) : i64 (+ (+ x -2147483648) 2147483648))
@@ -1679,6 +1679,39 @@
       (compiler-backend-final-source-assembles? unit-return-source linux)
       (compiler-backend-final-source-assembles? six-gp-source linux)
       (compiler-backend-final-source-assembles? eleven-gp-source windows))))
+
+(test
+  backend-final-call-source-diagnostics
+  (let
+    [sources : (Array String 5)
+      (array
+        "(define (main) : i64 (missing))"
+        "(define (accept [v : bool]) : i64 (if v 42 0))
+(define (main) : i64 (accept 1))"
+        "(define (accept [v : bool]) : i64 (if v 42 0))
+(define (main) : i64 (accept))"
+        "(define (give) : bool true)
+(define (main) : i64 (give))"
+        "(define (give) : bool true)
+(define (main) : i64 (let [v : i64 (give)] v))")]
+    [codes : (Array String 5) (array "E0201" "E0206" "E0202" "E0206" "E0206")]
+    (for [i (iterator.range 0 5)]
+      (for [target-index (iterator.range 0 2)]
+        (let
+          [target : be_state.CompilerBackendTarget
+            (if (= target-index 0)
+              (Linux)
+              (Windows))]
+          (match (backend.compiler-backend-emit-source-for-target
+            (string.copy (& (array-ref sources i)))
+            target)
+            [(Ok _) (io.panic "ill-typed direct call reached final emission")]
+            [(Err error)
+              (test.assert-true
+                (string.eq
+                  (cdiag.compiler-diagnostic-code-or-empty (& (deref error)))
+                  (& (array-ref codes i)))
+                "malformed source calls are diagnosed before emitting assembly")]))))))
 
 (define (compiler-backend-object-image-source) : String
   "(extern (foreign-call [arg0 : i64]) : i64 (:abi c) (:symbol \"foreign_exact\"))
@@ -2243,7 +2276,7 @@
         (ir.CompilerIrReturnStorageAuthority.None))]
     [result (backend.compiler-backend-emit-program-for-target program target)]
     (match result
-      [(Err _) false]
+      [(Err _) (= case-index 1)]
       [(Ok text)
         (let
           [body (compiler-backend-asm-function-body text "main")]
@@ -2258,8 +2291,8 @@
                 (= (string.contains (& bytes) ".Lf0_") (!= case-index 0))]
               [(Err message)
                 (and
-                  (!= case-index 0)
-                  (string.eq message "undefined local COFF symbol"))])))])))
+                  (>= case-index 2)
+                  (string.eq message "undefined local COFF relocation target"))])))])))
 
 (define (compiler-backend-object-terminal-labels-ok?) : bool
   (let
@@ -48237,7 +48270,7 @@ user_fn:
         (ir.compiler-ir-function-seq-prepend
           (&
             (irt.func
-              "function @main(a=%0:i64, b=%1:i64) -> i64 vars 2 {
+              "function @tail_caller(a=%0:i64, b=%1:i64) -> i64 vars 2 {
         entry:
           tailcall ext_tail_c(%0, %1) : i64
         }"))
@@ -48254,10 +48287,13 @@ user_fn:
         (test.assert-true false "COFF Internal->Platform TailCall must emit")]
       [(Ok text)
         (let
-          [body (compiler-backend-convention-site-body (& text) "main")]
+          [body (compiler-backend-asm-function-body (& text) "_tl_tail_caller")]
           (test.assert-true
             (and
-              (asm-has? body "call ext_tail_c" "    ret")
+              (asm-has?
+                body
+                "    subq $56, %rsp\n"
+                "    call ext_tail_c\n    addq $56, %rsp\n    ret\n")
               (asm-lacks? body "jmp ext_tail_c")
               (match (source_tests.assemble-for-target (& text) (Windows))
                 [(Ok obj)
@@ -48341,7 +48377,11 @@ user_fn:
           [(Err _) (io.panic "register-group global did not compile")]
           [(Ok text)
             (test.assert-true
-              (asm-has? text "    .comm _tl_gpair, 16, 8")
+              (asm-has?
+                text
+                (if (= index 0)
+                  "    .comm _tl_gpair, 16, 8\n"
+                  "    .comm _tl_gpair, 16, 3\n"))
               "reserve exactly 16 bytes for a register-group global")
             (match (source_tests.assemble-for-target (& text) target)
               [(Ok obj)

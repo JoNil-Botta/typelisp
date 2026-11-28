@@ -1,6 +1,5 @@
 ;; compiler_runtime_bindings_tests.tl - The runtime binding table against its
 ;; producers and native Win64 relocations.
-(import stdlib.iterator)
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
@@ -475,23 +474,24 @@ windows-x86_64\tB9\tfunction\ta9.lib\talways"]
 
 (test
   runtime-bindings-runtime-definition-is-not-a-binding
-  (for [name
-    (&
+  (let
+    [names
       (array
         "tl_alloc"
         "tl_tlci_call_image_entry"
-        "_tl_stdlib_runtime_os_write"))]
-    (test.assert-true
-      (string.eq
-        (runtime-bindings-test-error
+        "_tl_stdlib_runtime_os_write")]
+    (for [name (& names)]
+      (test.assert-true
+        (string.eq
+          (runtime-bindings-test-error
+            (str_cat.str-cat
+              "windows-x86_64\t"
+              (string.copy name)
+              "\tfunction\tkernel32.lib\talways"))
           (str_cat.str-cat
-            "windows-x86_64\t"
-            (string.copy name)
-            "\tfunction\tkernel32.lib\talways"))
-        (str_cat.str-cat
-          "row 1: compiler-owned runtime name "
-          (string.copy name)))
-      "compiler-owned definitions cannot be runtime bindings"))
+            "row 1: compiler-owned runtime name "
+            (string.copy name)))
+        "compiler-owned definitions cannot be runtime bindings")))
   (test.assert-true
     (string.eq
       (runtime-bindings-test-error

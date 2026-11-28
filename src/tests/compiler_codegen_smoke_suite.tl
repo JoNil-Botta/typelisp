@@ -60,7 +60,7 @@
       (cbi.compiler-builtin-initialize-for-parse!)
       (compiler_backend_tests.compiler-backend-self-test)]
     [(string.eq name "backend-final-native-entry")
-      (object_target_tests.compiler-backend-final-native-entry-tests-main)]
+      (final_tests.compiler-backend-final-tests-main)]
     [(string.eq name "x64-template-registry")
       (x64_template_tests.compiler-x64-template-tests-main)]
     [(string.eq name "lower-symbol-identity")

@@ -20,19 +20,18 @@
           (be_state.CompilerBackendTarget.Windows)
           (io.panic "expected linux or windows")))]
     [source : String (byte_buf.to-string (io.read-file (io.arg 3)))]
-    (let
-      [result : be_state.ResultCompilerBackend
-        (if (string.eq (io.arg 2) "asm")
-          (backend.compiler-backend-emit-source-for-target source target)
-          (if (string.eq (io.arg 2) "object")
-            (source_tests.assemble-source-for-target source target)
-            (io.panic "expected asm or object")))]
-      (match result
-        [(Ok bytes)
-          (io.write-file (io.arg 4) (byte_buf.str-as-bytes (& bytes)))
-          0]
-        [(Err error)
-          (io.eprintln
-            "{}"
-            (diagnostic.compiler-diagnostic-render (& (__tl-box-place error))))
-          1]))))
+    [result : be_state.ResultCompilerBackend
+      (if (string.eq (io.arg 2) "asm")
+        (backend.compiler-backend-emit-source-for-target source target)
+        (if (string.eq (io.arg 2) "object")
+          (source_tests.assemble-source-for-target source target)
+          (io.panic "expected asm or object")))]
+    (match result
+      [(Ok bytes)
+        (io.write-file (io.arg 4) (byte_buf.str-as-bytes (& bytes)))
+        0]
+      [(Err error)
+        (io.eprintln
+          "{}"
+          (diagnostic.compiler-diagnostic-render (& (__tl-box-place error))))
+        1])))

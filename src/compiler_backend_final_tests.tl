@@ -44,40 +44,56 @@
           (return i)))))
   -1)
 
+(define (coff-symbol-name-matches?
+  [obj : (& str)]
+  [symbol : i64]
+  [strtab : i64]
+  [name : (& str)]) : bool
+  (let
+    [n (string.string-length name)]
+    [short? (!= (layout.compiler-object-layout-u32-at obj symbol) 0)]
+    [at
+      (if short?
+        symbol
+        (+ strtab (layout.compiler-object-layout-u32-at obj (+ symbol 4))))]
+    (and
+      (or (not short?) (<= n 8))
+      (string.is-string-prefix-at obj name at)
+      (or
+        (and short? (= n 8))
+        (= (layout.compiler-object-layout-u8-at obj (+ at n)) 0)))))
+
 (define (coff-text-relocation-to? [obj : (& str)] [name : (& str)]) : bool
   (let
-    [header (coff-section obj ".text")]
     [symbols (layout.compiler-object-layout-u32-at obj 8)]
     [strtab (+ symbols (* 18 (layout.compiler-object-layout-u32-at obj 12)))]
-    [n (string.string-length name)]
-    (when (< header 0) (return false))
-    (let
-      [relocs (layout.compiler-object-layout-u32-at obj (+ header 24))]
-      (for [i
-        (iterator.range
-          0
-          (layout.compiler-object-layout-u16-at obj (+ header 32)))]
-        (let
-          [row (+ relocs (* i 10))]
-          [symbol
-            (+
-              symbols
-              (* 18 (layout.compiler-object-layout-u32-at obj (+ row 4))))]
-          [short-name? (!= (layout.compiler-object-layout-u32-at obj symbol) 0)]
-          [at
-            (if short-name?
-              symbol
-              (+ strtab (layout.compiler-object-layout-u32-at obj (+ symbol 4))))]
-          (when
-            (and
-              (= (layout.compiler-object-layout-u16-at obj (+ row 8)) 4)
-              (= (layout.compiler-object-layout-u16-at obj (+ symbol 12)) 0)
-              (or (not short-name?) (<= n 8))
-              (string.is-string-prefix-at obj name at)
-              (or
-                (and short-name? (= n 8))
-                (= (layout.compiler-object-layout-u8-at obj (+ at n)) 0)))
-            (return true))))))
+    (for [section
+      (iterator.range 0 (layout.compiler-object-layout-u16-at obj 2))]
+      (let
+        [header (+ 20 (* section 40))]
+        ;; COMDAT code can give the object multiple .text sections.
+        (when
+          (string.is-string-prefix-at obj ".text" header)
+          (let
+            [relocs (layout.compiler-object-layout-u32-at obj (+ header 24))]
+            (for [i
+              (iterator.range
+                0
+                (layout.compiler-object-layout-u16-at obj (+ header 32)))]
+              (let
+                [row (+ relocs (* i 10))]
+                [symbol
+                  (+
+                    symbols
+                    (* 18 (layout.compiler-object-layout-u32-at obj (+ row 4))))]
+                (when
+                  (and
+                    (= (layout.compiler-object-layout-u16-at obj (+ row 8)) 4)
+                    (=
+                      (layout.compiler-object-layout-u16-at obj (+ symbol 12))
+                      0)
+                    (coff-symbol-name-matches? obj symbol strtab name))
+                  (return true)))))))))
   false)
 
 (define (bytes-from-hex [hex : (& str)]) : String
@@ -348,24 +364,13 @@
     [symbols (layout.compiler-object-layout-u32-at obj 8)]
     [count (layout.compiler-object-layout-u32-at obj 12)]
     [strtab (+ symbols (* 18 count))]
-    [n (string.string-length name)]
     [i : i64 0]
     [matches : i64 0]
     (while (< i count)
       (let
         [row (+ symbols (* 18 i))]
-        [short? (!= (layout.compiler-object-layout-u32-at obj row) 0)]
-        [at
-          (if short?
-            row
-            (+ strtab (layout.compiler-object-layout-u32-at obj (+ row 4))))]
         (when
-          (and
-            (or (not short?) (<= n 8))
-            (string.is-string-prefix-at obj name at)
-            (or
-              (and short? (= n 8))
-              (= (layout.compiler-object-layout-u8-at obj (+ at n)) 0)))
+          (coff-symbol-name-matches? obj row strtab name)
           (when
             (= (layout.compiler-object-layout-u16-at obj (+ row 12)) 0)
             (return false))

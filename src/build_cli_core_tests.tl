@@ -27,7 +27,6 @@
 (cfg test (import compiler_ast_types as ast))
 (import compiler_load as load)
 (cfg test (import compiler_intern as ci))
-(cfg test (import compiler_ir_types as ir))
 (cfg test (import compiler_lower as lower))
 (import package_lock_core)
 (import (vector.vector package_lock_core.PackageLockEntry core) as package_lock_entry_vec)
@@ -116,15 +115,16 @@
 
 (test
   build-package-final-assembly-invalid-fixups
-  (for [text
-    (&
+  (let
+    [fixtures
       (array
         ".text\n.rva target\n"
         ".text\n.long missing_a-missing_b\n"
-        ".text\n.p2align -1\n"))]
-    (match (linux_asm.assemble-linux-x64 text)
-      [(Err _) unit]
-      [(Ok _) (io.panic "invalid package assembly was serialized")])))
+        ".text\n.p2align -1\n")]
+    (for [text (& fixtures)]
+      (match (linux_asm.assemble-linux-x64 text)
+        [(Err _) unit]
+        [(Ok _) (io.panic "invalid package assembly was serialized")]))))
 
 (cfg
   test

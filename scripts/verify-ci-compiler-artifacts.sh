@@ -116,6 +116,21 @@ esac
 EOF
 chmod +x "$source/target/bootstrap-fixpoint/stage2"
 printf 'fixture assembly\n' > "$source/target/bootstrap-fixpoint/stage3.s"
+printf 'stage2\n' > "$source/target/bootstrap-fixpoint/stage2.s"
+printf 'fallback stage4\n' > "$source/target/bootstrap-fixpoint/stage4.s"
+printf 'embedded assembly\n' > "$source/target/bootstrap-fixpoint/stage3-embedded.s"
+for stage in stage3 stage4; do
+    case "$stage" in stage3) other=stage2.s ;; stage4) other=stage4.s ;; esac
+    for mode in b t; do
+        (PATH="$work/sha-$mode:$PATH"; export PATH; cica_bootstrap_assembly_proof "$stage") > "$work/assembly-proof.json"
+        for assembly in "$other" stage3.s stage3-embedded.s; do
+            file=$source/target/bootstrap-fixpoint/$assembly
+            cica_jq -e --arg f "$assembly" --arg h "$(cica_sha "$file")" --argjson n "$(wc -c < "$file")" \
+                'length==3 and .[$f]=={sha256:$h,bytes:$n}' "$work/assembly-proof.json" >/dev/null || cica_fail 'assembly proof changed'
+        done
+        record_result "assembly-proof-$stage-sha256-marker-$mode" pass
+    done
+done
 
 # build_lane HOST LANE ATTEMPT VARIANT: reuse the real recording path, then
 # carry its complete version into an independently constructed draft that the

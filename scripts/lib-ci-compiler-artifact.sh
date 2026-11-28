@@ -450,6 +450,29 @@ FIELDS
     } | ci_compiler_artifact_sha256_stdin
 )
 
+cica_bootstrap_assembly_proof() (
+    cd "$CICA_ROOT/target/bootstrap-fixpoint"
+    case "$1" in
+        stage3) set -- stage2.s stage3.s stage3-embedded.s ;;
+        stage4) set -- stage3.s stage4.s stage3-embedded.s ;;
+        *) cica_fail 'unexpected bootstrap assembly proof stage' ;;
+    esac
+    for _bap_name do
+        cica_file "$CICA_ROOT" "target/bootstrap-fixpoint/$_bap_name" regular >/dev/null
+    done
+    sha256sum -- "$@" > "$CICA_SCRATCH/bootstrap-asm-hashes"
+    wc -c -- "$@" > "$CICA_SCRATCH/bootstrap-asm-sizes"
+    while IFS= read -r _bap_line; do
+        cica_hash_line "$_bap_line"
+        printf '%s\t%s\n' "$CICA_PARSED_PATH" "$CICA_PARSED_HASH"
+    done < "$CICA_SCRATCH/bootstrap-asm-hashes" > "$CICA_SCRATCH/bootstrap-asm-entries"
+    cica_jq -nS --rawfile hashes "$CICA_SCRATCH/bootstrap-asm-entries" --rawfile sizes "$CICA_SCRATCH/bootstrap-asm-sizes" '
+      ($sizes|split("\n")|map(select(length>0)|capture("^ *(?<n>[0-9]+) (?<p>.*)$"))|
+        map({key:.p,value:(.n|tonumber)})|from_entries) as $size |
+      ($hashes|split("\n")[:-1]|map(split("\t")|{key:.[0],value:{sha256:.[1],bytes:$size[.[0]]}})|from_entries) |
+      if length==3 and all(.[]; .bytes|type=="number" and .>0) then . else error("invalid assembly proof files") end'
+)
+
 cica_publish() {
     _role=$1; shift
     cica_state
@@ -479,11 +502,7 @@ cica_publish() {
         cica_binary "$_selected"; cica_binary "$_previous"
         cica_copy "$_selected" "$_dir/payload/compiler"
         cica_copy "$_previous" "$_dir/payload/previous-stage"
-        for _name in stage3.s stage3-embedded.s "$_input.s" "$_stage.s"; do
-            cica_jq -cn --arg p "$_name" --arg h "$(cica_sha "$CICA_ROOT/target/bootstrap-fixpoint/$_name")" \
-              --argjson n "$(wc -c < "$CICA_ROOT/target/bootstrap-fixpoint/$_name")" '{key:$p,value:{sha256:$h,bytes:$n}}'
-        done > "$CICA_SCRATCH/proofs"
-        cica_jq -sS from_entries "$CICA_SCRATCH/proofs" > "$CICA_SCRATCH/proof-base.json"
+        cica_bootstrap_assembly_proof "$_stage" > "$CICA_SCRATCH/proof-base.json"
         cica_generated > "$CICA_SCRATCH/generated-paths"
         while IFS= read -r _p; do cica_copy "$CICA_ROOT/$_p" "$_dir/generated/$_p"; done < "$CICA_SCRATCH/generated-paths"
         [ "$(cat "$_dir/generated/target/build-stage0/git-hash.txt")" = "$_commit" ] && \

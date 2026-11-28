@@ -37,11 +37,20 @@ ci_gate_runner_build() {
     [ "$HOST_OS" != windows ] || CI_GATE_RUNNER=$CI_GATE_RUNNER.exe
     if [ ! -x "$CI_GATE_RUNNER" ]; then
         (
-            mkdir -p "$_cgr_cache/build-lock"
-            bounded_pool_lock "$_cgr_cache/build-lock"
+            set -e
+            LOCK_HELD=0
             scratch=
-            trap '[ -z "$scratch" ] || rm -rf -- "$scratch"; bounded_pool_unlock "$_cgr_cache/build-lock"' EXIT
+            trap '
+                [ -z "$scratch" ] || rm -rf -- "$scratch" || :
+                if [ "$LOCK_HELD" -eq 1 ]; then
+                    bounded_pool_unlock "$_cgr_cache/build-lock"
+                fi
+            ' EXIT
             trap 'exit 1' HUP INT TERM
+            # Callers check our status, which can suppress errexit.
+            mkdir -p "$_cgr_cache/build-lock" || exit 1
+            bounded_pool_lock "$_cgr_cache/build-lock" || exit 1
+            LOCK_HELD=1
             if [ ! -x "$CI_GATE_RUNNER" ]; then
                 scratch=$(mktemp -d "$_cgr_cache/.build.XXXXXX") || exit 1
                 output="$scratch/$(basename -- "$CI_GATE_RUNNER")"

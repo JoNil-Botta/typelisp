@@ -51,6 +51,8 @@ prepare_tools() {
     gate_compiler
     gate_compiler_absolute
     gate_require_compiler
+    # Run jobs fork from this shell and inherit the resolved archive path.
+    stdlib_archive_resolve_triple "$STDLIB_ARCHIVE_TRIPLE" "$COMPILER"
     if [ "$HOST_OS" = linux ]; then
         RUNNER_AS=$(command -v as) || fail "missing assembler: as"
         RUNNER_LD=$(command -v ld) || fail "missing linker: ld"
@@ -87,11 +89,8 @@ if [ "$HOST_OS" = windows ]; then
     TARGET_CFG_ARGS="--cfg windows --cfg target-windows --cfg os-windows"
 fi
 
-# Resolve the target's sysroot stdlib archive once, with its Windows path; the
-# run jobs fork from this shell and inherit the cached answer.
 STDLIB_ARCHIVE_TRIPLE=x86_64-unknown-linux-gnu
 [ "$HOST_OS" != windows ] || STDLIB_ARCHIVE_TRIPLE=x86_64-pc-windows-msvc
-stdlib_archive_resolve_triple "$STDLIB_ARCHIVE_TRIPLE" "${COMPILER:-}"
 case "$WORKDIR" in
     /*) WORKDIR_ABS=$WORKDIR ;;
     *) WORKDIR_ABS=$ROOT/$WORKDIR ;;
@@ -1054,8 +1053,7 @@ while IFS='|' read -r _qjob _qcap _qneeds; do
             checked=$((checked + _n))
             ;;
         check-win-emb-*)
-            [ -s "$JOBS_DIR/$_qjob.checked" ] || fail "infrastructure-resource-failure: missing count for $_qjob"
-            win_emb_checked=$((win_emb_checked + $(cat "$JOBS_DIR/$_qjob.checked")))
+            win_emb_checked=$((win_emb_checked + _n))
             ;;
     esac
 done < "$POOL_QUEUE"

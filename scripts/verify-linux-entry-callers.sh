@@ -49,7 +49,6 @@ ld() {
     [ "$entry_control" != link-error ] || return 29
 }
 compile_linux_c_deps() { printf 'c-deps\n' >> "$entry_case/trace"; }
-spmd_invoke() { shift 2; spmd_status=0; "$@" || spmd_status=$?; }
 show_build_streams() { :; }
 show_stream_if_nonempty() { :; }
 fail() { exit 1; }

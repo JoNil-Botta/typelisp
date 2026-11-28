@@ -16942,7 +16942,8 @@ f:
         ".seh_proc calls\ncalls:\n    .seh_endprologue\n    call g\n    ret\n    .seh_endproc\n\n"
         ".seh_proc big\nbig:\n    movl $8192, %eax\n    callq __chkstk\n    subq %rax, %rsp\n    .seh_stackalloc 8192\n    .seh_endprologue\n    ret\n    .seh_endproc\n\n"
         ".seh_proc huge\nhuge:\n    subq $1048576, %rsp\n    .seh_stackalloc 1048576\n    .seh_endprologue\n    ret\n    .seh_endproc\n\n"
-        ".seh_proc framed\nframed:\n    pushq %rbp\n    .seh_pushreg %rbp\n    movq %rsp, %rbp\n    .seh_setframe %rbp, 0\n    .seh_endprologue\n    leave\n    ret\n    .seh_endproc\n")]
+        ".seh_proc framed\nframed:\n    pushq %rbp\n    .seh_pushreg %rbp\n    movq %rsp, %rbp\n    .seh_setframe %rbp, 0\n    .seh_endprologue\n    leave\n    ret\n    .seh_endproc\n\n"
+        ".seh_proc savereg\nsavereg:\n    subq $40, %rsp\n    .seh_stackalloc 40\n    movq %rbx, 16(%rsp)\n    .seh_savereg %rbx, 16\n    .seh_endprologue\n    movq 16(%rsp), %rbx\n    addq $40, %rsp\n    ret\n    .seh_endproc\n")]
     [lowered : String
       (be_peephole.compiler-backend-win64-lower-unwind
         stream
@@ -16966,8 +16967,11 @@ f:
         "huge:\n    subq $1048576, %rsp\n    ret\n"
         ".L_tl_seh_end_4:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_3:\n    .byte 1, 7, 3, 0\n    .byte 7, 17, 0, 0, 16, 0    # UWOP_ALLOC_LARGE 1048576\n    .byte 0, 0\n    .popsection\n"
         "    .pushsection .pdata,\"dr\"\n    .rva huge, .L_tl_seh_end_4, .L_tl_xdata_3\n    .popsection\n\n"
-        ".seh_proc framed\nframed:\n    pushq %rbp\n    .seh_pushreg %rbp\n    movq %rsp, %rbp\n    .seh_setframe %rbp, 0\n    .seh_endprologue\n    leave\n    ret\n    .seh_endproc\n")
-      "push/alloc/probe prologues share interned records, leaves drop, frames keep directives")
+        "framed:\n    pushq %rbp\n    movq %rsp, %rbp\n    leave\n    ret\n"
+        ".L_tl_seh_end_5:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_4:\n    .byte 1, 4, 2, 5\n    .byte 4, 3    # UWOP_SET_FPREG %rbp, 0\n    .byte 1, 80    # UWOP_PUSH_NONVOL %rbp\n    .popsection\n"
+        "    .pushsection .pdata,\"dr\"\n    .rva framed, .L_tl_seh_end_5, .L_tl_xdata_4\n    .popsection\n\n"
+        ".seh_proc savereg\nsavereg:\n    subq $40, %rsp\n    .seh_stackalloc 40\n    movq %rbx, 16(%rsp)\n    .seh_savereg %rbx, 16\n    .seh_endprologue\n    movq 16(%rsp), %rbx\n    addq $40, %rsp\n    ret\n    .seh_endproc\n")
+      "push/alloc/probe/setframe prologues share interned records, leaves drop, savereg keeps directives")
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
@@ -50817,23 +50821,38 @@ user_fn:
            return %0
          }")]
     (be_state.compiler-backend-state-set-opt-level! state-o2 2)
+    (be_state.compiler-backend-state-set-absolute-switch-ok! state-o2 true)
     (be_state.compiler-backend-state-set-opt-level! state-o1 1)
+    (be_state.compiler-backend-state-set-absolute-switch-ok! state-o1 true)
     (match (& switch-blocks)
       [(Array seq)
         (test.assert-true
           (be_facts.compiler-backend-compact-switch-blocks? state-o2 seq true)
-          "cold function gets compact .word switch table at -O2")
+          "cold function gets compact .word switch table at -O2 on non-PIC ELF")
         (test.assert-true
           (not
             (be_facts.compiler-backend-compact-switch-blocks?
               state-o2
               seq
               false))
-          "warm function keeps standard switch table at -O2")
+          "warm function keeps 2-insn absolute switch table at -O2 on non-PIC ELF")
+        (be_state.compiler-backend-state-set-absolute-switch-ok! state-o2 false)
+        (test.assert-true
+          (be_facts.compiler-backend-compact-switch-blocks? state-o2 seq false)
+          "warm function gets compact .word switch table at -O2 on Win64/PIC")
+        (be_state.compiler-backend-state-set-absolute-switch-ok! state-o2 true)
         (test.assert-true
           (not
             (be_facts.compiler-backend-compact-switch-blocks? state-o1 seq true))
-          "cold function skips compact switch table at -O1")])
+          "cold function skips compact switch table at -O1")
+        (be_state.compiler-backend-state-set-absolute-switch-ok! state-o1 false)
+        (test.assert-true
+          (not
+            (be_facts.compiler-backend-compact-switch-blocks?
+              state-o1
+              seq
+              false))
+          "warm function skips compact switch table at -O1 even on Win64/PIC")])
     (test.assert-true
       (match (backend.compiler-backend-object-program-eligibility-with-pools-and-profile-state
         state-o2
@@ -51179,6 +51198,330 @@ user_fn:
           (backend.compiler-backend-state-release-final-arenas! state)
           (lower.compiler-lower-arena-state-release!
             (lower.compiler-lower-state-arenas lower-owner)))]
+      [(Err diag)
+        (test.assert-true
+          false
+          (cdiag.compiler-diagnostic-message (__tl-box-place diag)))])))
+
+(test
+  c60-rbp-anchor-rebase-selection-and-dip-invariance
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [no-push : (__tl_dyn-array String)
+      (be_peephole.compiler-backend-rsp-rebase-make-push-regs)]
+    ;; Frame = 240 bytes (`sub-s = 248` with 0 pushes, `sub-s = 240` with 1
+    ;; push `%rbp`). Slots `-8(%rbp) .. -112(%rbp)` land at `128..232(%rsp)`
+    ;; under plain `%rsp` FPO (disp32 + SIB), and at `0..104(%rbp)` under
+    ;; `anchor = 128` (`%rbp = %rsp + 128`, disp8 with no SIB).
+    [body : String
+      (str_cat.str-cat
+        "    movq %rdi, -8(%rbp)\n"
+        "    movq %rsi, -16(%rbp)\n"
+        "    movq %rdx, -24(%rbp)\n"
+        "    movq %rcx, -32(%rbp)\n"
+        "    movq -8(%rbp), %rax\n"
+        "    addq -16(%rbp), %rax\n"
+        "    addq -24(%rbp), %rax\n"
+        "    addq -32(%rbp), %rax\n"
+        "    pushq %rax\n"
+        "    movq -8(%rbp), %r10\n"
+        "    popq %rax\n"
+        "    addq %r10, %rax\n"
+        "    leave\n"
+        "    ret\n")]
+    [probe : be_peephole.CompilerBackendRspRebaseAnchoredResult
+      (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
+        (& body)
+        240
+        true
+        (& no-push)
+        0
+        (& no-push)
+        0
+        30
+        0
+        -1
+        state)]
+    [anchor : i64
+      (be_peephole.compiler-backend-rsp-rebase-anchor-choose
+        (& probe.anchor-plan)
+        state
+        240
+        0
+        8)]
+    [anchor-regs : (__tl_dyn-array String)
+      (be_peephole.compiler-backend-rsp-rebase-with-rbp-push (& no-push))]
+    [anchored : be_peephole.CompilerBackendRspRebaseAnchoredResult
+      (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
+        (& body)
+        240
+        true
+        (& anchor-regs)
+        1
+        (& no-push)
+        0
+        30
+        0
+        anchor
+        state)]
+    ;; If `%rbp` is used as a non-frame register in the body, anchor selection
+    ;; must refuse cleanly.
+    [rbp-used-body : String
+      (str_cat.str-cat
+        "    movq %rdi, %rbp\n"
+        "    movq %rbp, -8(%rbp)\n"
+        "    movq -8(%rbp), %rax\n"
+        "    leave\n"
+        "    ret\n")]
+    [rbp-used-probe : be_peephole.CompilerBackendRspRebaseAnchoredResult
+      (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
+        (& rbp-used-body)
+        240
+        true
+        (& no-push)
+        0
+        (& no-push)
+        0
+        30
+        0
+        -1
+        state)]
+    (test.assert-true probe.ok "probe FPO rebase succeeds")
+    (test.assert-true
+      (or (= anchor 112) (= anchor 128))
+      "biased anchor selects 112 or 128 for upper-frame disp8 coverage")
+    (test.assert-true anchored.ok "anchored rebase succeeds")
+    (test.assert-true
+      (string.contains (& anchored.text) "(%rbp)")
+      "anchored body addresses frame via (%rbp)")
+    (test.assert-true
+      (string.contains (& anchored.text) "    addq $240, %rsp\n    popq %rbp\n")
+      "anchored bare-leave epilogue restores %rsp and pops %rbp")
+    ;; The `-8(%rbp)` access inside the `pushq %rax ... popq %rax` dip window
+    ;; must use the exact same `(%rbp)` offset as outside the dip window
+    ;; because `%rbp` does not move during transient `%rsp` dips.
+    (let
+      [expected-ref : String
+        (str_cat.str-cat (string.int->string (- 232 anchor)) "(%rbp)")]
+      (test.assert-true
+        (string.contains
+          (& anchored.text)
+          (str_cat.str-cat "    movq %rdi, " expected-ref "\n"))
+        "slot -8 outside dip rewrites to (232 - anchor)(%rbp)")
+      (test.assert-true
+        (string.contains
+          (& anchored.text)
+          (str_cat.str-cat
+            "    pushq %rax\n    movq "
+            expected-ref
+            ", %r10\n    popq %rax\n"))
+        "slot -8 inside pushq/popq dip keeps invariant %rbp offset"))
+    (test.assert-true
+      rbp-used-probe.anchor-plan.rbp-used
+      "non-frame %rbp use marks anchor plan rbp-used")
+    (test.assert-i64-eq
+      (be_peephole.compiler-backend-rsp-rebase-anchor-choose
+        (& rbp-used-probe.anchor-plan)
+        state
+        240
+        0
+        8)
+      -1
+      "anchor chooser rejects function that uses %rbp as a non-frame register")
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  c60-rbp-anchor-win64-prologue-and-unwind-lowering
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [stream (be_state.compiler-backend-state-stream-state state)]
+    [_win : unit (compiler-backend-set-current-fn-win64! state)]
+    [policy
+      (be_state.compiler-backend-target-policy-new
+        (be_state.CompilerBackendTarget.Windows))]
+    [regs : (__tl_dyn-array String)
+      (be_peephole.compiler-backend-rsp-rebase-with-rbp-push
+        (& (be_peephole.compiler-backend-rsp-rebase-make-push-regs)))]
+    [assignments : regalloc.CompilerRegAssignmentTable
+      (regalloc.compiler-reg-assignment-table-new
+        (__tl_make-array i64 0)
+        (__tl_make-array regalloc.CompilerRegLocation 0))]
+    [pro112 : String
+      (be_scalar.compiler-backend-emit-function-entry-fpo-windows-anchored
+        policy
+        state
+        "f_anchor_112"
+        240
+        assignments
+        30
+        (& regs)
+        1
+        112)]
+    [pro128 : String
+      (be_scalar.compiler-backend-emit-function-entry-fpo-windows-anchored
+        policy
+        state
+        "f_anchor_128"
+        240
+        assignments
+        30
+        (& regs)
+        1
+        128)]
+    [asm : String
+      (str_cat.str-cat
+        pro112
+        "    addq $240, %rsp\n    popq %rbp\n    ret\n    .seh_endproc\n\n"
+        pro128
+        "    addq $240, %rsp\n    popq %rbp\n    ret\n    .seh_endproc\n")]
+    [lowered : String
+      (be_peephole.compiler-backend-win64-lower-unwind
+        stream
+        asm
+        (arena.current))]
+    (test.assert-true
+      (string.contains
+        (& pro112)
+        "    leaq 112(%rsp), %rbp\n    .seh_setframe %rbp, 112\n")
+      "Win64 anchored prologue emits leaq 112(%rsp), %rbp + .seh_setframe")
+    (test.assert-true
+      (string.contains
+        (& pro128)
+        "    leaq 128(%rsp), %rbp\n    .seh_setframe %rbp, 128\n")
+      "Win64 anchored prologue emits leaq 128(%rsp), %rbp + .seh_setframe")
+    ;; FrameRegister=5 (%rbp), FrameOffset=112/16=7 => frame-byte = 7*16+5 = 117.
+    ;; Prologue bytes: pushq %rbp (1) + subq $240, %rsp (7) + leaq 112(%rsp), %rbp (5) = 13.
+    (test.assert-true
+      (string.contains
+        (& lowered)
+        "    .byte 1, 13, 4, 117\n    .byte 13, 3    # UWOP_SET_FPREG %rbp, 112\n")
+      "Win64 unwind lowering encodes UWOP_SET_FPREG %rbp, 112 with frame-byte 117")
+    ;; FrameRegister=5 (%rbp), FrameOffset=128/16=8 => frame-byte = 8*16+5 = 133.
+    ;; Prologue bytes: pushq %rbp (1) + subq $240, %rsp (7) + leaq 128(%rsp), %rbp (8) = 16.
+    (test.assert-true
+      (string.contains
+        (& lowered)
+        "    .byte 1, 16, 4, 133\n    .byte 16, 3    # UWOP_SET_FPREG %rbp, 128\n")
+      "Win64 unwind lowering encodes UWOP_SET_FPREG %rbp, 128 with frame-byte 133")
+    (test.assert-true
+      (not (string.contains (& lowered) ".seh_setframe"))
+      "Win64 unwind lowering replaces .seh_setframe directives with interned .xdata")
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  c60-rbp-anchor-cold-stage-b-end-to-end
+  ;; A (:cold) function with many live locals across calls reserves %rbp out
+  ;; of the CSR pool (Stage B) and emits a biased %rbp frame anchor on both
+  ;; Linux and Win64 at -O2.
+  (let
+    [src : String
+      "(define (sink [x : i64]) (:cold) : i64 (+ x 1))
+       (define (big-cold [a : i64] [b : i64]) (:cold) : i64
+         (let
+           [v0 : i64 (sink (+ a 0))]   [v1 : i64 (sink (+ b 1))]
+           [v2 : i64 (sink (+ a 2))]   [v3 : i64 (sink (+ b 3))]
+           [v4 : i64 (sink (+ a 4))]   [v5 : i64 (sink (+ b 5))]
+           [v6 : i64 (sink (+ a 6))]   [v7 : i64 (sink (+ b 7))]
+           [v8 : i64 (sink (+ a 8))]   [v9 : i64 (sink (+ b 9))]
+           [v10 : i64 (sink (+ a 10))] [v11 : i64 (sink (+ b 11))]
+           [v12 : i64 (sink (+ a 12))] [v13 : i64 (sink (+ b 13))]
+           [v14 : i64 (sink (+ a 14))] [v15 : i64 (sink (+ b 15))]
+           [v16 : i64 (sink (+ a 16))] [v17 : i64 (sink (+ b 17))]
+           [v18 : i64 (sink (+ a 18))] [v19 : i64 (sink (+ b 19))]
+           [v20 : i64 (sink (+ a 20))] [v21 : i64 (sink (+ b 21))]
+           [v22 : i64 (sink (+ a 22))] [v23 : i64 (sink (+ b 23))]
+           [v24 : i64 (sink (+ a 24))] [v25 : i64 (sink (+ b 25))]
+           [v26 : i64 (sink (+ a 26))] [v27 : i64 (sink (+ b 27))]
+           [v28 : i64 (sink (+ a 28))] [v29 : i64 (sink (+ b 29))]
+           [v30 : i64 (sink (+ a 30))] [v31 : i64 (sink (+ b 31))]
+           (+ (+ (+ (+ (+ (+ v0 v1) (+ v2 v3)) (+ (+ v4 v5) (+ v6 v7)))
+                    (+ (+ (+ v8 v9) (+ v10 v11)) (+ (+ v12 v13) (+ v14 v15))))
+                 (+ (+ (+ (+ v16 v17) (+ v18 v19)) (+ (+ v20 v21) (+ v22 v23)))
+                    (+ (+ (+ v24 v25) (+ v26 v27)) (+ (+ v28 v29) (+ v30 v31)))))
+              a)))
+       (define (main) : i64 (big-cold 3 5))"]
+    (match (lower.lower-compiler-source src)
+      [(Ok prog spans lower-owner)
+        (let
+          [state-lin : be_state.CompilerBackendState
+            (be_state.compiler-backend-state-new
+              (ci.intern-compat-state-capture-active))]
+          (be_state.compiler-backend-state-set-opt-level! state-lin 2)
+          (match (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
+            state-lin
+            (ast.ast-node-pool-context-capture-active)
+            prog
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendMode.Scalar)
+            spans
+            true
+            false
+            (profile_state.compiler-profile-state-new))
+            [(Ok buf)
+              (let
+                [asm : String (text_buf.render buf)]
+                (test.assert-true
+                  (or
+                    (string.contains (& asm) "    leaq 112(%rsp), %rbp\n")
+                    (string.contains (& asm) "    leaq 128(%rsp), %rbp\n")
+                    (string.contains (& asm) "    leaq 240(%rsp), %rbp\n"))
+                  "Linux (:cold) large-frame function gets biased %rbp anchor at -O2"))]
+            [(Err diag)
+              (test.assert-true
+                false
+                (cdiag.compiler-diagnostic-message (__tl-box-place diag)))])
+          (backend.compiler-backend-state-release-final-arenas! state-lin)
+          (lower.compiler-lower-arena-state-release!
+            (lower.compiler-lower-state-arenas lower-owner)))]
+      [(Err diag)
+        (test.assert-true
+          false
+          (cdiag.compiler-diagnostic-message (__tl-box-place diag)))])
+    (match (lower.lower-compiler-source-with-path-mode
+      "c60_rbp_anchor_win.tl"
+      src
+      (backend.compiler-backend-lower-mode-for-target
+        (be_state.CompilerBackendTarget.Windows)
+        (be_state.CompilerBackendMode.Scalar)))
+      [(Ok prog-win spans-win lower-owner-win)
+        (let
+          [state-win : be_state.CompilerBackendState
+            (be_state.compiler-backend-state-new
+              (ci.intern-compat-state-capture-active))]
+          (be_state.compiler-backend-state-set-opt-level! state-win 2)
+          (match (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
+            state-win
+            (ast.ast-node-pool-context-capture-active)
+            prog-win
+            (be_state.CompilerBackendTarget.Windows)
+            (be_state.CompilerBackendMode.Scalar)
+            spans-win
+            true
+            false
+            (profile_state.compiler-profile-state-new))
+            [(Ok buf)
+              (let
+                [asm : String (text_buf.render buf)]
+                (test.assert-true
+                  (or
+                    (string.contains (& asm) "    leaq 112(%rsp), %rbp\n")
+                    (string.contains (& asm) "    leaq 128(%rsp), %rbp\n")
+                    (string.contains (& asm) "    leaq 240(%rsp), %rbp\n"))
+                  "Win64 (:cold) large-frame function gets biased %rbp anchor at -O2")
+                (test.assert-true
+                  (string.contains (& asm) "UWOP_SET_FPREG %rbp,")
+                  "Win64 (:cold) biased %rbp anchor lowers to UWOP_SET_FPREG .xdata"))]
+            [(Err diag)
+              (test.assert-true
+                false
+                (cdiag.compiler-diagnostic-message (__tl-box-place diag)))])
+          (backend.compiler-backend-state-release-final-arenas! state-win)
+          (lower.compiler-lower-arena-state-release!
+            (lower.compiler-lower-state-arenas lower-owner-win)))]
       [(Err diag)
         (test.assert-true
           false

@@ -2585,9 +2585,16 @@
     (or
       (be_state.compiler-backend-state-optimize-for-size? backend-state)
       (and
-        cold?
         (be_state.compiler-backend-state-scalar-registers-enabled?
-          backend-state))))
+          backend-state)
+        (or
+          cold?
+          ;; Non-PIC ELF uses 2-instruction absolute `movl` table loads, so
+          ;; warm -O2 functions keep them to avoid +2 insns/dispatch; PIC and
+          ;; Win64 already dispatch via relative base+index and halve their
+          ;; switch tables with 2-byte `.word` entries.
+          (not
+            (be_state.compiler-backend-state-absolute-switch-ok? backend-state))))))
     false
     (let
       [n : i64 (compiler_ir_types.compiler-ir-block-seq-count blocks)]

@@ -11035,10 +11035,14 @@
     (CompilerBackendWin64UnwindBody close close-end stack?)))
 
 ;; The `.xdata` label of `info`, interning it in the emission's table on first
-;; use; the returned flag says the record is new and must be emitted.
+;; use when `publish?` is true; the returned flag says the record is new and
+;; must be emitted. Conditional assembly blocks (`.ifdef`/`.ifndef`/`.if`) pass
+;; `publish? = false` so they still reuse already-emitted unconditional records
+;; without exposing a conditionally-defined label to later unconditional code.
 (define (compiler-backend-win64-unwind-intern!
   [stream : be_state.CompilerBackendStreamState]
   [info : String]
+  [publish? : bool]
   [home : arena.Arena]) : (Tuple i64 bool)
   (let
     [data : (MutPtr be_state.CompilerBackendStreamStateData)
@@ -11054,25 +11058,29 @@
             (unsafe
               (deref data).win64-xdata-count)]
           (unsafe
-            (in-arena
-              (arena.from-raw-handle (arena.raw-handle home))
-              (backend_string_i64_map.insert-ref!
-                (&mut ids)
-                (string.copy (& info))
-                id))
-            (set! (deref data).win64-xdata-ids ids)
+            (when
+              publish?
+              (in-arena
+                (arena.from-raw-handle (arena.raw-handle home))
+                (backend_string_i64_map.insert-ref!
+                  (&mut ids)
+                  (string.copy (& info))
+                  id))
+              (set! (deref data).win64-xdata-ids ids))
             (set! (deref data).win64-xdata-count (+ id 1)))
           (tuple id true))])))
 
 ;; The text that replaces a lowered function's `.seh_endproc` line: its end
 ;; label, the record on first use, and its `.pdata` row. A function in a
-;; `one_only` COMDAT (`comdat` non-empty) gets its row in a `.pdata` section
-;; associative to that COMDAT, so the linker drops or folds the row with the
-;; function; the shared `.xdata` record stays plain for every survivor.
+;; `one_only` or `discard` COMDAT (`comdat` non-empty) gets its row in a
+;; `.pdata` section associative to that COMDAT, so the linker drops or folds
+;; the row with the function; the shared `.xdata` record stays plain for every
+;; survivor.
 (define (compiler-backend-win64-unwind-close-text
   [stream : be_state.CompilerBackendStreamState]
   [symbol : String]
   [comdat : (& str)]
+  [publish-xdata? : bool]
   [pro : (& pro CompilerBackendWin64Prologue)]
   [home : arena.Arena]) : String
   (let
@@ -11090,6 +11098,7 @@
       (compiler-backend-win64-unwind-intern!
         stream
         (string.copy (& pro.info))
+        publish-xdata?
         home)]
     [xdata : String
       (str_cat.str-cat
@@ -11132,8 +11141,11 @@
     [n : i64 (string.string-length (& text))]
     [edits : win64_unwind_edits.Vec (win64_unwind_edits.new)]
     [delta : i64 0]
-    ;; The `one_only` COMDAT symbol of the active `.text` section, or "".
+    ;; The `one_only` or `discard` COMDAT symbol of the active `.text` section,
+    ;; or "".
     [comdat : String ""]
+    ;; Nesting depth inside `.ifdef`/`.ifndef`/`.if` conditional assembly.
+    [ifdef-depth : i64 0]
     [i : i64 0]
     (while (< i n)
       (let
@@ -11143,26 +11155,47 @@
         (when
           (and
             (< first e)
-            (= (be_state.compiler-backend-peephole-byte-at data first) 46)
-            (or
-              (compiler-backend-cold-prefix? data first e ".section")
-              (compiler-backend-cold-prefix? data first e ".text")
-              (compiler-backend-cold-prefix? data first e ".data")
-              (compiler-backend-cold-prefix? data first e ".bss")))
-          (set!
-            comdat
-            (if (compiler-backend-cold-prefix?
-              data
-              first
-              e
-              ".section .text,\"xr\",one_only,")
-              (string.substring
-                (& text)
-                (+ first 29)
-                (-
-                  (compiler-backend-cold-line-last data (+ first 29) e)
-                  (+ first 29)))
-              "")))
+            (= (be_state.compiler-backend-peephole-byte-at data first) 46))
+          (cond
+            [(or
+                (compiler-backend-cold-prefix? data first e ".ifdef ")
+                (compiler-backend-cold-prefix? data first e ".ifndef ")
+                (compiler-backend-cold-prefix? data first e ".if "))
+              (+= ifdef-depth 1)]
+            [(compiler-backend-cold-prefix? data first e ".endif")
+              (when (> ifdef-depth 0) (-= ifdef-depth 1))]
+            [(or
+                (compiler-backend-cold-prefix? data first e ".section")
+                (compiler-backend-cold-prefix? data first e ".text")
+                (compiler-backend-cold-prefix? data first e ".data")
+                (compiler-backend-cold-prefix? data first e ".bss"))
+              (set!
+                comdat
+                (cond
+                  [(compiler-backend-cold-prefix?
+                      data
+                      first
+                      e
+                      ".section .text,\"xr\",one_only,")
+                    (string.substring
+                      (& text)
+                      (+ first 29)
+                      (-
+                        (compiler-backend-cold-line-last data (+ first 29) e)
+                        (+ first 29)))]
+                  [(compiler-backend-cold-prefix?
+                      data
+                      first
+                      e
+                      ".section .text,\"xr\",discard,")
+                    (string.substring
+                      (& text)
+                      (+ first 28)
+                      (-
+                        (compiler-backend-cold-line-last data (+ first 28) e)
+                        (+ first 28)))]
+                  [else ""]))]
+            [else unit]))
         (when
           (and
             (< first e)
@@ -11193,6 +11226,7 @@
                           stream
                           symbol
                           (& comdat)
+                          (= ifdef-depth 0)
                           (& pro)
                           home))]
                     [j : i64 i]

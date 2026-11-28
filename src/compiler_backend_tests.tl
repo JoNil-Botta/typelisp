@@ -17020,6 +17020,54 @@ f:
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
+  win64-unwind-lowering-associates-discard-comdat-and-guards-ifdef-xdata
+  (let
+    [state
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [stream (be_state.compiler-backend-state-stream-state state)]
+    [pro : String
+      "    pushq %rbp\n    .seh_pushreg %rbp\n    subq $64, %rsp\n    .seh_stackalloc 64\n    leaq 64(%rsp), %rbp\n    .seh_setframe %rbp, 64\n    .seh_endprologue\n    ud2\n    .seh_endproc\n"]
+    [plain-pro : String
+      "    pushq %rbp\n    subq $64, %rsp\n    leaq 64(%rsp), %rbp\n    ud2\n"]
+    [text : String
+      (str_cat.str-cat
+        "    .ifdef .L_tl_abort_table\n"
+        "    .section .text,\"xr\",discard,tl_abort_lookup\n"
+        "    .globl tl_abort_lookup\n"
+        "    .seh_proc tl_abort_lookup\n"
+        "tl_abort_lookup:\n"
+        pro
+        "    .text\n"
+        "    .endif\n"
+        "    .seh_proc after_ifdef\n"
+        "after_ifdef:\n"
+        pro)]
+    [lowered : String
+      (be_peephole.compiler-backend-win64-lower-unwind
+        stream
+        text
+        (arena.current))]
+    (test.assert-owned-string-eq
+      lowered
+      (str_cat.str-cat
+        "    .ifdef .L_tl_abort_table\n"
+        "    .section .text,\"xr\",discard,tl_abort_lookup\n"
+        "    .globl tl_abort_lookup\n"
+        "tl_abort_lookup:\n"
+        plain-pro
+        ".L_tl_seh_end_0:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_0:\n    .byte 1, 10, 3, 69\n    .byte 10, 3    # UWOP_SET_FPREG %rbp, 64\n    .byte 5, 114    # UWOP_ALLOC_SMALL 64\n    .byte 1, 80    # UWOP_PUSH_NONVOL %rbp\n    .byte 0, 0\n    .popsection\n"
+        "    .pushsection .pdata,\"dr\",associative,tl_abort_lookup\n    .rva tl_abort_lookup, .L_tl_seh_end_0, .L_tl_xdata_0\n    .popsection\n"
+        "    .text\n"
+        "    .endif\n"
+        "after_ifdef:\n"
+        plain-pro
+        ".L_tl_seh_end_1:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_1:\n    .byte 1, 10, 3, 69\n    .byte 10, 3    # UWOP_SET_FPREG %rbp, 64\n    .byte 5, 114    # UWOP_ALLOC_SMALL 64\n    .byte 1, 80    # UWOP_PUSH_NONVOL %rbp\n    .byte 0, 0\n    .popsection\n"
+        "    .pushsection .pdata,\"dr\"\n    .rva after_ifdef, .L_tl_seh_end_1, .L_tl_xdata_1\n    .popsection\n")
+      "discard COMDAT gets associative .pdata and .ifdef xdata is not published to unconditional callers")
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
   win64-object-unwind-shares-identical-records
   (let
     [bytes : String

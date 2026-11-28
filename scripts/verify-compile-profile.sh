@@ -1098,12 +1098,13 @@ COFF_BATCH_STDOUT="$WORKDIR/profile-coff-batch.stdout"
 COFF_BATCH_STDERR="$WORKDIR/profile-coff-batch.stderr"
 : > "$COFF_BATCH_LIST"
 : > "$COFF_BATCH_PLAN.expected"
-for fixture in arithmetic functions; do
-    source=$(batch_path "$ROOT/tests/integration/$fixture.tl")
-    object=$(batch_path "$WORKDIR/profile-coff-$fixture.obj")
-    assembly=$(batch_path "$WORKDIR/profile-coff-$fixture.s")
-    printf '%s|%s|%s\n' "$source" "$object" "$assembly" >> "$COFF_BATCH_LIST"
-    printf '%s|coff-object|%s|none|none\n' "$source" "$object" >> "$COFF_BATCH_PLAN.expected"
+for coff_fixture in tests/integration/arithmetic.tl tests/integration/functions.tl; do
+    coff_name=$(basename "$coff_fixture" .tl)
+    coff_source=$(batch_path "$ROOT/$coff_fixture")
+    coff_object=$(batch_path "$WORKDIR/profile-coff-$coff_name.obj")
+    coff_assembly=$(batch_path "$WORKDIR/profile-coff-$coff_name.s")
+    printf '%s|%s|%s\n' "$coff_source" "$coff_object" "$coff_assembly" >> "$COFF_BATCH_LIST"
+    printf '%s|coff-object|%s|none|none\n' "$coff_source" "$coff_object" >> "$COFF_BATCH_PLAN.expected"
 done
 run_logged "$COFF_BATCH_STDOUT" "$COFF_BATCH_STDERR" "profile COFF batch fixture failed" \
     "$PROFILE_BIN" compile --batch "$COFF_BATCH_LIST" --windows-coff-plan "$COFF_BATCH_PLAN" \

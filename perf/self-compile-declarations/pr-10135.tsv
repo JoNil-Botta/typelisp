@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-6067.561	Compiling the CLI to assembly checks and emits less compiler code after removing the interim IR-to-object driver and its source and package build branches.

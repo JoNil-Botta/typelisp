@@ -9392,18 +9392,16 @@ surface protects shared mutable state through a lexical guard.
 - Unlocking releases the guard's exclusive access. It does not change the
   arena owner of the protected value and does not make non-spanning data
   transferable.
-- Mutex handles are checked resource identities, not copyable records. A
-  handle is move-only; `share` issues another handle for the same mutex, and
-  dropping a handle revokes only that handle. Every operation validates its
-  handle before touching the protected storage or the semaphore, so a handle
-  constructed in safe code, or one kept after `close`, fails closed.
+- Mutex handles are opaque, move-only resource authorities. `share` issues
+  another handle for the same mutex. Dropping a handle revokes that handle's
+  authority. Every operation validates the handle before touching the
+  protected storage or semaphore, so stale handles fail closed.
 - A lock attempt holds a lease from before the wait until its guard is
   cleaned up, so `close` fails while any lock attempt or guard exists. A
   successful `close` revokes every handle of that mutex.
-- A guard is valid only as the registered holder of its mutex. Guard access
-  checks that before reading or writing the value, and a guard that is not
-  the holder (for example one constructed in safe code) aborts on access and
-  unlocks nothing when cleaned up. The genuine guard unlocks exactly once.
+- An opaque guard is valid while it holds the registered grant for its mutex.
+  Guard access checks the grant before reading or writing the value and
+  aborts if it is invalid. Cleanup unlocks a valid guard exactly once.
 
 #### Channels
 

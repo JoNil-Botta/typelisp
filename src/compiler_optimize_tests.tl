@@ -3352,51 +3352,49 @@
       (opt-inline-mb-bounds-located-spans symbols debug?)]
     [source-label : i64 (ir.compiler-ir-label "mb_ok")]
     [ok : bool
-      (begin
-        (match (opt-test-inline-program-with-spans
-          (ast.ast-node-pool-reader-context-current)
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (ir.compiler-ir-function-seq-prepend
-            (& (opt-inline-mb-bounds-caller symbols))
-            (&
-              (ir.compiler-ir-function-seq-prepend
-                (& (opt-inline-mb-bounds-callee symbols))
-                (& (ir.compiler-ir-function-seq-empty)))))
-          2
-          spans)
-          [(Program optimized optimized-spans)
-            (match (opt-function-seq-find optimized "main")
-              [(Some main)
-                (let
-                  [blocks : ir.CompilerIrBlockList
-                    (opt.opt-function-blocks main)]
-                  [cloned-label : i64
-                    (opt-first-bounds-ok-label-blocks
-                      (ir.compiler-ir-block-list-view blocks))]
-                  (and
-                    ;; The body really was copied, and the copy's ok-label is
-                    ;; the freshened one -- not the callee's own spelling.
-                    (=
-                      (opt-count-direct-call-name-blocks
-                        (ir.compiler-ir-block-list-view blocks)
-                        "mb_bounds")
-                      0)
-                    (=
-                      (opt.opt-count-bounds-blocks
-                        (ir.compiler-ir-block-list-view blocks))
-                      1)
-                    (>= cloned-label 0)
-                    (not (= cloned-label source-label))
-                    ;; The clone answers with the CALLEE's location, path id
-                    ;; included, under the caller's key.
-                    (opt-location-lookup-ok?
-                      optimized-spans
-                      (opt-test-symbol "main")
-                      (BoundsCheck (Var 0) (Var 1) cloned-label)
-                      613
-                      57
-                      29)))]
-              [(No) false])]))]
+      (match (opt-test-inline-program-with-spans
+        (ast.ast-node-pool-reader-context-current)
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (ir.compiler-ir-function-seq-prepend
+          (& (opt-inline-mb-bounds-caller symbols))
+          (&
+            (ir.compiler-ir-function-seq-prepend
+              (& (opt-inline-mb-bounds-callee symbols))
+              (& (ir.compiler-ir-function-seq-empty)))))
+        2
+        spans)
+        [(Program optimized optimized-spans)
+          (match (opt-function-seq-find optimized "main")
+            [(Some main)
+              (let
+                [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks main)]
+                [cloned-label : i64
+                  (opt-first-bounds-ok-label-blocks
+                    (ir.compiler-ir-block-list-view blocks))]
+                (and
+                  ;; The body really was copied, and the copy's ok-label is
+                  ;; the freshened one -- not the callee's own spelling.
+                  (=
+                    (opt-count-direct-call-name-blocks
+                      (ir.compiler-ir-block-list-view blocks)
+                      "mb_bounds")
+                    0)
+                  (=
+                    (opt.opt-count-bounds-blocks
+                      (ir.compiler-ir-block-list-view blocks))
+                    1)
+                  (>= cloned-label 0)
+                  (not (= cloned-label source-label))
+                  ;; The clone answers with the CALLEE's location, path id
+                  ;; included, under the caller's key.
+                  (opt-location-lookup-ok?
+                    optimized-spans
+                    (opt-test-symbol "main")
+                    (BoundsCheck (Var 0) (Var 1) cloned-label)
+                    613
+                    57
+                    29)))]
+            [(No) false])])]
     ok))
 
 ;; ABT-1: a BoundsCheck the multiblock with-spans path copies out of a callee
@@ -4832,19 +4830,18 @@
     [bounds : ir.CompilerIrInstr (BoundsCheck (Var 0) (I64 2) 19)]
     [function : ir.CompilerIrSymbolId (ir.compiler-ir-symbol-typed-id 7)]
     [ok : bool
-      (begin
-        (and
-          (match (opt.opt-remap-spans-instr-key function div false)
-            [(SomeKey (Value found-function 1))
-              (ir.compiler-ir-symbol-id-eq? found-function function)]
-            [_ false])
-          (match (opt.opt-remap-spans-instr-key function bounds false)
-            [(SomeKey (Bounds found-function 19))
-              (ir.compiler-ir-symbol-id-eq? found-function function)]
-            [_ false])
-          (match (opt.opt-remap-spans-instr-key function add false)
-            [(NoKey) true]
-            [_ false])))]
+      (and
+        (match (opt.opt-remap-spans-instr-key function div false)
+          [(SomeKey (Value found-function 1))
+            (ir.compiler-ir-symbol-id-eq? found-function function)]
+          [_ false])
+        (match (opt.opt-remap-spans-instr-key function bounds false)
+          [(SomeKey (Bounds found-function 19))
+            (ir.compiler-ir-symbol-id-eq? found-function function)]
+          [_ false])
+        (match (opt.opt-remap-spans-instr-key function add false)
+          [(NoKey) true]
+          [_ false]))]
     ok))
 
 (define (opt-bounds-span-check [label : String]) : ir.CompilerIrInstr
@@ -5029,22 +5026,22 @@
 
 (define (compiler-optimize-spans-self-test) : i64
   (let
-    [ok : bool
-      (begin
-        ;; Full instruction-span remapping is a debug-mode contract. Release
-        ;; builds retain only abort-capable instructions to avoid hot-path cost.
-        (and
-          (compiler-optimize-spans-dce-ok?)
-          (compiler-optimize-spans-fold-ok?)
-          (compiler-optimize-spans-cse-ok?)
-          (compiler-optimize-dead-addrof-ok?)
-          (compiler-optimize-spans-inline-callee-ok?)
-          (compiler-optimize-spans-inline-fallback-ok?)
-          (compiler-optimize-spans-inline-multiblock-ok?)
-          (compiler-optimize-spans-non-inline-call-ok?)
-          (compiler-optimize-spans-pack-word-ok?)
-          (compiler-optimize-runtime-abort-span-filter-ok?)
-          (compiler-optimize-spans-bounds-clone-suffix-ok?)))]
+    [ok
+      : bool
+      ;; Full instruction-span remapping is a debug-mode contract. Release
+      ;; builds retain only abort-capable instructions to avoid hot-path cost.
+      (and
+        (compiler-optimize-spans-dce-ok?)
+        (compiler-optimize-spans-fold-ok?)
+        (compiler-optimize-spans-cse-ok?)
+        (compiler-optimize-dead-addrof-ok?)
+        (compiler-optimize-spans-inline-callee-ok?)
+        (compiler-optimize-spans-inline-fallback-ok?)
+        (compiler-optimize-spans-inline-multiblock-ok?)
+        (compiler-optimize-spans-non-inline-call-ok?)
+        (compiler-optimize-spans-pack-word-ok?)
+        (compiler-optimize-runtime-abort-span-filter-ok?)
+        (compiler-optimize-spans-bounds-clone-suffix-ok?))]
     (if ok
       42
       1)))
@@ -24437,58 +24434,56 @@
         (& caller-call)
         (opt-test-span 181 35))]
     [code : i64
-      (begin
-        (match (opt-test-inline-program-with-spans
-          (ast.ast-node-pool-reader-context-current)
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (opt-inline-switch-functions-named symbols callee-name)
-          level
-          spans)
-          [(Program optimized optimized-spans)
-            (match (opt-function-seq-find optimized "main")
-              [(Some main)
-                (let
-                  [blocks : ir.CompilerIrBlockList
-                    (opt.opt-function-blocks main)]
+      (match (opt-test-inline-program-with-spans
+        (ast.ast-node-pool-reader-context-current)
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (opt-inline-switch-functions-named symbols callee-name)
+        level
+        spans)
+        [(Program optimized optimized-spans)
+          (match (opt-function-seq-find optimized "main")
+            [(Some main)
+              (let
+                [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks main)]
+                (+
+                  (if (=
+                    (opt-count-direct-call-name-blocks
+                      (ir.compiler-ir-block-list-view blocks)
+                      callee-text)
+                    (if expect-inline?
+                      0
+                      1))
+                    1
+                    0)
                   (+
                     (if (=
-                      (opt-count-direct-call-name-blocks
-                        (ir.compiler-ir-block-list-view blocks)
-                        callee-text)
+                      (opt.opt-count-bounds-blocks
+                        (ir.compiler-ir-block-list-view blocks))
                       (if expect-inline?
-                        0
-                        1))
-                      1
+                        1
+                        0))
+                      2
                       0)
                     (+
-                      (if (=
-                        (opt.opt-count-bounds-blocks
-                          (ir.compiler-ir-block-list-view blocks))
-                        (if expect-inline?
-                          1
-                          0))
-                        2
+                      (if (if expect-inline?
+                        (opt-inline-phi-span-ok-blocks?
+                          (ir.compiler-ir-block-list-view blocks)
+                          optimized-spans
+                          caller-name
+                          171
+                          33)
+                        (opt-span-lookup-ok?
+                          optimized-spans
+                          caller-name
+                          caller-call
+                          181
+                          35))
+                        4
                         0)
-                      (+
-                        (if (if expect-inline?
-                          (opt-inline-phi-span-ok-blocks?
-                            (ir.compiler-ir-block-list-view blocks)
-                            optimized-spans
-                            caller-name
-                            171
-                            33)
-                          (opt-span-lookup-ok?
-                            optimized-spans
-                            caller-name
-                            caller-call
-                            181
-                            35))
-                          4
-                          0)
-                        (if (opt.opt-inline-structure-ok? (& blocks))
-                          8
-                          0)))))]
-              [(No) 0])]))]
+                      (if (opt.opt-inline-structure-ok? (& blocks))
+                        8
+                        0)))))]
+            [(No) 0])])]
     code))
 
 (define (opt-inline-costly-switch-params) : ir.CompilerIrParamSeq
@@ -24786,47 +24781,45 @@
     [cloned-call : ir.CompilerIrInstr
       (Call 1 symbols.external-helper Nil (I64))]
     [ok : bool
-      (begin
-        (match (opt-test-inline-program-with-spans
-          (ast.ast-node-pool-reader-context-current)
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (opt-inline-nonleaf-functions symbols)
-          2
-          spans)
-          [(Program optimized optimized-spans)
-            (match (opt-function-seq-find optimized "main")
-              [(Some main)
-                (let
-                  [blocks : ir.CompilerIrBlockList
-                    (opt.opt-function-blocks main)]
-                  (and
-                    (=
-                      (opt-count-direct-call-name-blocks
-                        (ir.compiler-ir-block-list-view blocks)
-                        "inline_nonleaf")
-                      0)
-                    (=
-                      (opt-count-direct-call-name-blocks
-                        (ir.compiler-ir-block-list-view blocks)
-                        "external_helper")
-                      1)
-                    (opt.opt-inline-structure-ok? (& blocks))
-                    (opt-inline-mb2-main-verified? optimized "main")
-                    ;; the callee's own line, under the caller's key
-                    (opt-span-lookup-ok?
-                      optimized-spans
-                      (opt-test-symbol "main")
-                      cloned-call
-                      73
-                      11)
-                    (opt-location-lookup-ok?
-                      optimized-spans
-                      (opt-test-symbol "main")
-                      cloned-call
-                      703
-                      73
-                      11)))]
-              [(No) false])]))]
+      (match (opt-test-inline-program-with-spans
+        (ast.ast-node-pool-reader-context-current)
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (opt-inline-nonleaf-functions symbols)
+        2
+        spans)
+        [(Program optimized optimized-spans)
+          (match (opt-function-seq-find optimized "main")
+            [(Some main)
+              (let
+                [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks main)]
+                (and
+                  (=
+                    (opt-count-direct-call-name-blocks
+                      (ir.compiler-ir-block-list-view blocks)
+                      "inline_nonleaf")
+                    0)
+                  (=
+                    (opt-count-direct-call-name-blocks
+                      (ir.compiler-ir-block-list-view blocks)
+                      "external_helper")
+                    1)
+                  (opt.opt-inline-structure-ok? (& blocks))
+                  (opt-inline-mb2-main-verified? optimized "main")
+                  ;; the callee's own line, under the caller's key
+                  (opt-span-lookup-ok?
+                    optimized-spans
+                    (opt-test-symbol "main")
+                    cloned-call
+                    73
+                    11)
+                  (opt-location-lookup-ok?
+                    optimized-spans
+                    (opt-test-symbol "main")
+                    cloned-call
+                    703
+                    73
+                    11)))]
+            [(No) false])])]
     ok))
 
 ;; ...and the same clone with the call being an ABORT, which is what trap
@@ -24860,35 +24853,33 @@
     [cloned-call : ir.CompilerIrInstr
       (irt.instr "%1 = call stdlib/io.tl::stdlib.io/panic() : i64")]
     [ok : bool
-      (begin
-        (match (opt-test-inline-program-with-spans
-          (ast.ast-node-pool-reader-context-current)
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (opt-inline-nonleaf-functions-named symbols panic-name)
-          2
-          spans)
-          [(Program optimized optimized-spans)
-            (match (opt-function-seq-find optimized "main")
-              [(Some main)
-                (let
-                  [blocks : ir.CompilerIrBlockList
-                    (opt.opt-function-blocks main)]
-                  (and
-                    (=
-                      (opt-count-direct-call-name-blocks
-                        (ir.compiler-ir-block-list-view blocks)
-                        "inline_nonleaf")
-                      0)
-                    (opt.opt-inline-structure-ok? (& blocks))
-                    (opt-inline-mb2-main-verified? optimized "main")
-                    ;; the abort still points at the callee's line
-                    (opt-span-lookup-ok?
-                      optimized-spans
-                      (opt-test-symbol "main")
-                      cloned-call
-                      61
-                      9)))]
-              [(No) false])]))]
+      (match (opt-test-inline-program-with-spans
+        (ast.ast-node-pool-reader-context-current)
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (opt-inline-nonleaf-functions-named symbols panic-name)
+        2
+        spans)
+        [(Program optimized optimized-spans)
+          (match (opt-function-seq-find optimized "main")
+            [(Some main)
+              (let
+                [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks main)]
+                (and
+                  (=
+                    (opt-count-direct-call-name-blocks
+                      (ir.compiler-ir-block-list-view blocks)
+                      "inline_nonleaf")
+                    0)
+                  (opt.opt-inline-structure-ok? (& blocks))
+                  (opt-inline-mb2-main-verified? optimized "main")
+                  ;; the abort still points at the callee's line
+                  (opt-span-lookup-ok?
+                    optimized-spans
+                    (opt-test-symbol "main")
+                    cloned-call
+                    61
+                    9)))]
+            [(No) false])])]
     ok))
 
 ;; --- a chain whose SECOND import carries a call ----------------------------

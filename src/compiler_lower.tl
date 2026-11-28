@@ -28920,6 +28920,9 @@
               expr-ty)]
           [(Err message) (Err (box (lower-diagnostic message)))])))))
 
+(define (lower-bare-length-call? [name-id : i64] [arg-count : i64]) : bool
+  (and (= name-id cbi.compiler-builtin-id-length) (= arg-count 1)))
+
 (define (lower-call-result-type-fast
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
@@ -28927,7 +28930,7 @@
   [type-cache : LowerTypeCache]
   [_function-state : CompilerLowerFunctionState]
   [func : ast.AstExpr]
-  [_args : ast.AstExprList]) : tc_core.ResultTcType
+  [args : ast.AstExprList]) : tc_core.ResultTcType
   (match (ast.ast-expr-unspan (& func))
     [(Var name)
       (let
@@ -28943,16 +28946,20 @@
           type-env
           name)
           [(Ok fn-ty)
-            (match (tc_core.tc-type-strip-region
-              (tc_core.tc-resolve-type ctx (lower-global-shared-view fn-ty)))
-              [(Func _ ret)
-                (Ok
-                  (tc_core.tc-type-without-regions
-                    (tc_core.tc-resolve-type
-                      ctx
-                      (tc_core.tc-context-type-get ctx ret))))]
-              [(Enum _) (Ok (tc_core.tc-type-without-regions fn-ty))]
-              [_ (Err "lower: call result type is not fast-pathable")])]
+            ;; The receiver, rather than the binding's signature, can select
+            ;; the array builtin. Reuse the typechecker's call result.
+            (if (lower-bare-length-call? name args.len)
+              (Err "lower: length result type depends on the receiver")
+              (match (tc_core.tc-type-strip-region
+                (tc_core.tc-resolve-type ctx (lower-global-shared-view fn-ty)))
+                [(Func _ ret)
+                  (Ok
+                    (tc_core.tc-type-without-regions
+                      (tc_core.tc-resolve-type
+                        ctx
+                        (tc_core.tc-context-type-get ctx ret))))]
+                [(Enum _) (Ok (tc_core.tc-type-without-regions fn-ty))]
+                [_ (Err "lower: call result type is not fast-pathable")]))]
           [(Err message)
             (if (lower-builtin-call-available-id? ctx env type-env source-id)
               (cond
@@ -39299,6 +39306,29 @@
         result-ty
         origin)]))
 
+;; Typecheck claims array-like receivers of bare length even when a callable
+;; with that spelling is visible. Other receivers keep the ordinary dispatch.
+(define (lower-shadowed-array-length-call?
+  [ctx : tc_core.TcContext]
+  [env : sym_i64_env.SymI64Env]
+  [type-env : tc_core.TcTypeEnv]
+  [name-id : i64]
+  [args : (& args ast.AstExprList)]) : bool
+  (if (and
+    (lower-bare-length-call? name-id args.len)
+    (not (lower-builtin-call-available-id? ctx env type-env name-id)))
+    (let
+      [operand : i64 (ast.ast-expr-list-get args 0 0)]
+      (match (lower-query-with-visible-lifetimes
+        type-env
+        (tc_core.tc-expr-id ctx type-env operand))
+        [(Ok ty)
+          (match (tc_core.tc-array-length-receiver ctx ty)
+            [(Ok _) true]
+            [(Err _) false])]
+        [(Err _) false]))
+    false))
+
 (define (lower-call
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -39355,6 +39385,15 @@
               [(Err message)
                 (Err (box (lower-diagnostic-at-expr ctx func message)))]))])]
     [(Var raw-name)
+      (when
+        (lower-shadowed-array-length-call? ctx env type-env raw-name (& args))
+        (return
+          (lower-array-length-load
+            ctx
+            state
+            env
+            type-env
+            (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0)))))
       ;; Builtins reached from a macro expansion arrive hygiene-renamed
       ;; (`__tl_macro_global$string.string-length`); strip the prefix so the builtin
       ;; dispatch below (length/string-length inline loads, etc.) fires just as it
@@ -75334,6 +75373,8 @@
       (let
         [unshadowed : bool (lower-tail-call-var-unshadowed? env name)]
         (cond
+          [(lower-shadowed-array-length-call? ctx env type-env name (& args))
+            (lower-return-expr ctx state env type-env origin ret-ty sret-var)]
           [(and
               unshadowed
               (lower-comptime-error-call-id? (lower-state-owner state) name))

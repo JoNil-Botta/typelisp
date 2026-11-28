@@ -5,6 +5,14 @@
 (cfg windows (import stdlib.string))
 (cfg windows (import stdlib.test))
 
+(cfg
+  windows
+  (unsafe
+    (extern (create-symbolic-link
+      [link : (Ptr u8)]
+      [target : (Ptr u8)]
+      [flags : u32]) : u8 (:symbol "CreateSymbolicLinkA"))))
+
 (cfg windows (extern (get-acp) : u32 (:symbol "GetACP")))
 
 (cfg
@@ -366,6 +374,129 @@
           (check-control source (& drive-relative) false 7 false 0)
           (check-control source (& rooted) false 7 false 0))))))
 
+(cfg
+  windows
+  (define (check-source-link
+    [root : (& str)]
+    [source : (& str)]
+    [destination : (& str)]) : unit
+    (let
+      [original : String (fs.path-join root "original")]
+      [target : (__tl_dyn-array u8) (io.c-string "original")]
+      [link : (__tl_dyn-array u8) (io.c-string source)]
+      (write-text (& original) "original bytes")
+      (write-text destination "old")
+      (unsafe
+        (when
+          (=
+            (create-symbolic-link
+              (io.array-const-ptr link)
+              (io.array-const-ptr target)
+              (cast 2 : u32))
+            0)
+          (test.assert-i64-eq
+            (cast (fs.fs-win-get-last-error) : i64)
+            0
+            "CreateSymbolicLinkA Win32 error")))
+      (check-text source "original bytes")
+      (test.assert-i64-eq
+        (replace-status source destination)
+        0
+        "replace with source link")
+      (check-text (& original) "original bytes")
+      (test.assert-true
+        (not (io.file-exists? (string.copy source)))
+        "source link moved")
+      (test.assert-i64-eq
+        (fs.remove-file-status (& original))
+        0
+        "unlink original target")
+      (write-text (& original) "changed target")
+      (check-text destination "changed target")
+      (test.assert-i64-eq
+        (fs.remove-file-status destination)
+        0
+        "remove moved link")
+      (check-text (& original) "changed target")
+      (test.assert-i64-eq
+        (fs.remove-file-status (& original))
+        0
+        "remove original"))))
+
+(cfg
+  windows
+  (define (check-utf8-surrogate-pair) : unit
+    (let
+      [utf8 : (__tl_dyn-array u8) (io.c-string "😀")]
+      [wide : (Array u16 3) (make-array u16 3)]
+      (unsafe
+        (let
+          [path : (Ptr u8) (io.array-const-ptr utf8)]
+          [units : i64
+            (fs.fs-windows-rename-path-units (cast 65001 : u32) path)]
+          (test.assert-i64-eq units 3 "surrogate pair plus terminator")
+          (test.assert-i64-eq
+            (cast
+              (fs.fs-win-multi-byte-to-wide-char
+                (cast 65001 : u32)
+                (cast 8 : u32)
+                path
+                -1
+                (ptr-addr-of (array-ref wide 0))
+                (cast units : i32))
+              : i64)
+            3
+            "UTF-8 conversion")))
+      (test.assert-i64-eq
+        (cast (array-ref wide 0) : i64)
+        0xd83d
+        "high surrogate")
+      (test.assert-i64-eq
+        (cast (array-ref wide 1) : i64)
+        0xde00
+        "low surrogate")
+      (test.assert-i64-eq (cast (array-ref wide 2) : i64) 0 "wide terminator"))))
+
+;; Use bytes that actually decode in the process file API codepage.
+;; A pair can encode one character on DBCS hosts or two on SBCS hosts.
+(cfg
+  windows
+  (define (check-native-name [root : (& str)] [source : (& str)]) : unit
+    (let
+      [page : u32
+        (cast
+          (if (= (fs.fs-win-are-file-apis-ansi) 0)
+            1
+            0)
+          : u32)]
+      [bytes : (Array u8 2) (make-array u8 2)]
+      [wide : (Array u16 2) (make-array u16 2)]
+      [lead : i64 0xa1]
+      (set! (array-ref bytes 1) (cast 0xa9 : u8))
+      (while (<= lead 0xfe)
+        (set! (array-ref bytes 0) (cast lead : u8))
+        (unsafe
+          (let
+            [data : (Ptr u8)
+              (ptr-cast (ptr-addr-of (array-ref bytes 0)) : (Ptr u8))]
+            [count : i32
+              (fs.fs-win-multi-byte-to-wide-char
+                page
+                (cast 8 : u32)
+                data
+                2
+                (ptr-addr-of (array-ref wide 0))
+                2)]
+            (when
+              (and (> count 0) (>= (array-ref wide 0) (cast 0xa0 : u16)))
+              (let
+                [name : String (string-from-bytes data 2)]
+                [destination : String (fs.path-join root (& name))]
+                (check-control source (& destination) false 7 false 0)
+                (return unit)))))
+        (+= lead 1))
+      (io.panic "no representable non-ASCII filename"))))
+
 ;; The CLI suite releases this noncooperating reader after the package
 ;; transaction finishes, making retry exhaustion independent of scheduling.
 (cfg
@@ -418,6 +549,9 @@
       (check-control (& source) (& destination) false 0 true 5)
       (check-invalid-paths (& source) (& destination))
       (check-path-forms (& source) (& destination))
+      (check-source-link (& root) (& source) (& destination))
+      (check-utf8-surrogate-pair)
+      (check-native-name (& root) (& source))
       (when
         (and
           (= (fs.fs-win-are-file-apis-ansi) 1)

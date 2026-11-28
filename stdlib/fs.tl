@@ -766,7 +766,9 @@
       [size : i64]) : i64
       (unsafe
         (let
-          [handle : i64 (fs-win-create-file source 0x10000 7 0 3 0x80 0)]
+          ;; FILE_FLAG_OPEN_REPARSE_POINT renames the source directory entry
+          ;; even when it is a symbolic link.
+          [handle : i64 (fs-win-create-file source 0x10000 7 0 3 0x200000 0)]
           (when
             (= handle -1)
             (return (fs-windows-nonzero-status (fs-windows-last-error-status))))

@@ -729,6 +729,21 @@ same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
 test -z "$(find "{{dir}}/root" -maxdepth 1 -type f -name 'typelisp.lock.stage.*' -print -quit)"
 in file {{dir}}/package-lock-held-reader.err
 empty
+# Deny both routes to deletion: DELETE on this file and DELETE_CHILD on
+# its parent. Keep the directory ACE local so the stage remains removable.
+sh CCV_account=$(whoami.exe | tr -d '\r') && CCV_lock_parent=$(cc_native_path "{{dir}}/root")
+sh MSYS2_ARG_CONV_EXCL='*' icacls.exe "{{lock_parent}}" /deny "{{account}}:(DC)"
+sh MSYS2_ARG_CONV_EXCL='*' icacls.exe "{{lock_path}}" /deny "{{account}}:(DE)"
+step package-lock-acl-denial
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
+sh MSYS2_ARG_CONV_EXCL='*' icacls.exe "{{lock_path}}" /remove:d "{{account}}"
+sh MSYS2_ARG_CONV_EXCL='*' icacls.exe "{{lock_parent}}" /remove:d "{{account}}"
+exit 1
+stdout empty
+stderr contains package-lock transaction replace failed
+stderr contains io: permission denied:
+same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
+test -z "$(find "{{dir}}/root" -maxdepth 1 -type f -name 'typelisp.lock.stage.*' -print -quit)"
 sh attrib.exe +R "{{lock_path}}"
 step package-lock-readonly-destination
 exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
@@ -751,10 +766,28 @@ exec "{{dir}}/root/target/dev/gl_root{{exe}}"
 exit 52
 stdout empty
 stderr empty
+sh cp "{{dir}}/root/typelisp.lock" "{{dir}}/lock-rev2" && cp "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
+if-host windows
+step package-lock-retry-after-reader-release
+sh rm -f "{{dir}}/held.ready" "{{dir}}/held.release"
+sh "{{dir}}/lock-reader{{exe}}" --hold-reader "{{lock_path}}" "{{ready}}" "{{reader_release}}" > "{{dir}}/retry-reader.out" 2> "{{dir}}/retry-reader.err" & CCV_reader=$!
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/held.ready" ready "{{reader}}" retry-reader
+sh : > "{{dir}}/retry.pause" && CCV_pause=$(cc_native_path "{{dir}}/retry.pause")
+sh TYPELISP_PACKAGE_LOCK_TEST_PAUSE=after-sharing-failure TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{pause}}" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/retry-writer.out" 2> "{{dir}}/retry-writer.err" & CCV_writer=$!
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/retry-writer.out" "observed sharing failure" "{{writer}}" retry-writer
+same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
+sh : > "{{dir}}/held.release" && wait "{{reader}}" && rm "{{dir}}/retry.pause" && wait "{{writer}}"
+in file {{dir}}/retry-writer.err
+empty
+in file {{dir}}/retry-reader.err
+empty
+same "{{dir}}/lock-rev2" "{{dir}}/root/typelisp.lock"
+test -z "$(find "{{dir}}/root" -maxdepth 1 -type f -name 'typelisp.lock.stage.*' -print -quit)"
+sh cp "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
+end-if
 # Two equivalent --update-lock writers, one paused before taking the lock: a
 # concurrent --locked reader sees the old lock whole, and one canonical lock
 # wins.
-sh cp "{{dir}}/root/typelisp.lock" "{{dir}}/lock-rev2" && cp "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
 sh : > "{{dir}}/identical.release" && CCV_release=$(cc_native_path "{{dir}}/identical.release")
 sh TYPELISP_PACKAGE_LOCK_TEST_PAUSE=before-lock TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/package-lock-identical-first.out" 2> "{{dir}}/package-lock-identical-first.err" & CCV_first=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_stage "{{dir}}/root" "{{first}}" package-lock-identical-first

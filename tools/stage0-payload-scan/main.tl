@@ -4,6 +4,7 @@
 (import compiler_embedded_stdlib_tlci_codec as codec)
 (import tlci_core as tlci)
 (import stdlib.byte_buf)
+(import stdlib.byte_le)
 (import stdlib.clone)
 (import stdlib.format)
 (import stdlib.io)
@@ -317,7 +318,7 @@
 (define (scan
   [data : (& (__tl_dyn-array u8))]
   [source : bool]
-  [totals : (&mut Totals)]) : bool
+  [totals : (&mut Totals)]) : String
   (let
     [magic : String
       (if source
@@ -331,27 +332,442 @@
     (while true
       (let
         [start : i64 (find-marker data cursor (& magic))]
-        (when (< start 0) (return true))
+        (when (< start 0) (return ""))
         (match (if source
           (with-scratch (scan-lzss-frame data (+ start header)))
           (scan-tlch-frame data start))
           [(Marker) (set! cursor (+ start header))]
           [(Invalid error)
-            (if source
-              (io.print-error
+            (return
+              (if source
                 (format.format
-                  "embedded stdlib LZSS at byte {}: {}\n"
+                  "embedded stdlib LZSS at byte {}: {}"
                   (+ start 1)
-                  error))
-              (io.print-error (format.format "TLCH scanner: {}\n" error)))
-            (return false)]
+                  error)
+                (format.format "TLCH scanner: {}" error)))]
           [(Valid raw tokens end)
             (+= totals.count 1)
             (+= totals.raw raw)
             (+= totals.tokens tokens)
             (+= totals.static-bytes (- end start))
             (set! cursor end)])))
+    ""))
+
+(defenum ScanResult
+  (Counts String)
+  (ScanError String))
+
+(define (scan-data
+  [data : (& (__tl_dyn-array u8))]
+  [source : bool]
+  [catalog : bool]) : ScanResult
+  (let
+    [lzss-totals : Totals (Totals 0 0 0 0)]
+    [tlch-totals : Totals (Totals 0 0 0 0)]
+    (when
+      source
+      (let
+        [error : String (scan data true (&mut lzss-totals))]
+        (unless (string.eq (& error) "") (return (ScanError error)))))
+    (when
+      catalog
+      (let
+        [error : String (scan data false (&mut tlch-totals))]
+        (unless (string.eq (& error) "") (return (ScanError error)))))
+    (cond
+      [(and source catalog)
+        (Counts
+          (format.format
+            "{} {} {} {} {} {} {} {} {}"
+            lzss-totals.count
+            lzss-totals.tokens
+            lzss-totals.static-bytes
+            lzss-totals.count
+            lzss-totals.raw
+            tlch-totals.count
+            tlch-totals.raw
+            tlch-totals.tokens
+            tlch-totals.static-bytes))]
+      [source
+        (Counts
+          (format.format
+            "{} {} {} {} {}"
+            lzss-totals.count
+            lzss-totals.tokens
+            lzss-totals.static-bytes
+            lzss-totals.count
+            lzss-totals.raw))]
+      [else
+        (Counts
+          (format.format
+            "{} {} {} {}"
+            tlch-totals.count
+            tlch-totals.raw
+            tlch-totals.tokens
+            tlch-totals.static-bytes))])))
+
+(define (scan-file [path : (& str)] [source : bool] [catalog : bool]) : ScanResult
+  (match (io.try-read-file path)
+    [(OkIoBytes bytes)
+      (let
+        [data : (__tl_dyn-array u8) (byte_buf.to-array bytes)]
+        (scan-data (& data) source catalog))]
+    [_
+      (ScanError
+        (format.format
+          "stage0 payload scanner: could not read {}"
+          (string.copy path)))]))
+
+;; One result per manifest row. Scanner errors belong to their row, while a
+;; malformed manifest fails the whole invocation.
+(define (scan-batch-row [line : (& str)] [root : (& str)]) : bool
+  (let
+    [tab : i64 (string.index-of-byte line 0 (cast 9 : u8))]
+    [length : i64 (string.string-length line)]
+    (when
+      (or
+        (<= tab 0)
+        (>= tab (- length 1))
+        (>= (string.index-of-byte line (+ tab 1) (cast 9 : u8)) 0))
+      (return false))
+    (let
+      [id : String (string.substring line 0 tab)]
+      [name : String (string.substring line (+ tab 1) (- length (+ tab 1)))]
+      [path : String (format.format "{}/{}" (string.copy root) name)]
+      (match (scan-file (& path) true true)
+        [(Counts counts) (io.println "{}\tok\t{}" id counts)]
+        [(ScanError diagnostic) (io.println "{}\terror\t{}" id diagnostic)]))
     true))
+
+(define (scan-batch [manifest : (& str)] [root : (& str)]) : i64
+  (match (io.try-read-file manifest)
+    [(OkIoBytes bytes)
+      (let
+        [text : String (byte_buf.to-string bytes)]
+        [length : i64 (string.string-length (& text))]
+        [start : i64 0]
+        (while (< start length)
+          (let
+            [end : i64 (string.index-of-byte (& text) start (cast 10 : u8))]
+            (unless
+              (and
+                (>= end 0)
+                (with-scratch
+                  (scan-batch-row
+                    (string.substring-view (& text) start (- end start))
+                    root)))
+              (io.print-error
+                "stage0 payload scanner: malformed batch manifest\n")
+              (return 2))
+            (set! start (+ end 1))))
+        0)]
+    [_
+      (io.print-error
+        (format.format
+          "stage0 payload scanner: could not read {}\n"
+          (string.copy manifest)))
+      1]))
+
+(define (fixture-fail [message : String]) : never
+  (io.panic (& message)))
+
+(define (fixture-counts
+  [label : (& str)]
+  [data : (& (__tl_dyn-array u8))]
+  [source : bool]
+  [expected : (& str)]) : unit
+  (match (scan-data data source (not source))
+    [(Counts actual)
+      (unless
+        (string.eq (& actual) expected)
+        (fixture-fail
+          (format.format
+            "scanner fixture {}: expected {}, got {}"
+            (string.copy label)
+            (string.copy expected)
+            actual)))]
+    [(ScanError diagnostic)
+      (fixture-fail
+        (format.format "scanner fixture {}: {}" (string.copy label) diagnostic))]))
+
+(define (fixture-reject
+  [label : (& str)]
+  [data : (& (__tl_dyn-array u8))]
+  [source : bool]
+  [expected : (& str)]) : unit
+  (match (scan-data data source (not source))
+    [(Counts _)
+      (fixture-fail (format.format "scanner accepted {}" (string.copy label)))]
+    [(ScanError diagnostic)
+      (unless
+        (string.contains (& diagnostic) expected)
+        (fixture-fail
+          (format.format
+            "scanner fixture {}: expected {}, got {}"
+            (string.copy label)
+            (string.copy expected)
+            diagnostic)))]))
+
+(define (fixture-read [root : (& str)] [name : (& str)]) : (__tl_dyn-array u8)
+  (let
+    [path : String
+      (format.format "{}/{}" (string.copy root) (string.copy name))]
+    (match (io.try-read-file (& path))
+      [(OkIoBytes bytes) (byte_buf.to-array bytes)]
+      [_
+        (fixture-fail (format.format "scanner fixture could not read {}" path))])))
+
+(define (fixture-write
+  [root : (& str)]
+  [name : (& str)]
+  [data : (__tl_dyn-array u8)]) : unit
+  (let
+    [path : String
+      (format.format "{}/{}" (string.copy root) (string.copy name))]
+    [bytes : byte_buf.ByteBuf (byte_buf.from-array data)]
+    (match (io.try-write-file (& path) (byte_buf.as-bytes (& bytes)))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit error) (fixture-fail (io.error-message error))])))
+
+(define (fixture-prefix [data : (& (__tl_dyn-array u8))] [length : i64]) : (__tl_dyn-array
+    u8)
+  (let
+    [prefix : (__tl_dyn-array u8) (__tl_make-array u8 length)]
+    (byte_buf.byte-buf-copy-slots-range-into (&mut prefix) 0 data 0 length)
+    prefix))
+
+(define (fixture-concat
+  [left : (& (__tl_dyn-array u8))]
+  [right : (& (__tl_dyn-array u8))]) : (__tl_dyn-array u8)
+  (let
+    [left-size : i64 (array-length left)]
+    [right-size : i64 (array-length right)]
+    [data : (__tl_dyn-array u8) (__tl_make-array u8 (+ left-size right-size))]
+    (byte_buf.byte-buf-copy-slots-range-into (&mut data) 0 left 0 left-size)
+    (byte_buf.byte-buf-copy-slots-range-into
+      (&mut data)
+      left-size
+      right
+      0
+      right-size)
+    data))
+
+(define (fixture-bytes [text : (& str)]) : (__tl_dyn-array u8)
+  (byte_buf.to-array (byte_buf.from-bytes (byte_buf.str-as-bytes text))))
+
+(define (fixture-marker) : (__tl_dyn-array u8)
+  (let
+    [prefix : (__tl_dyn-array u8)
+      (fixture-bytes (& "__typelisp_embedded_stdlib_tlss_v3__"))]
+    [zero : (__tl_dyn-array u8) (__tl_make-array u8 1)]
+    (fixture-concat (& prefix) (& zero))))
+
+(define (fixture-lzss
+  [first : (& (__tl_dyn-array u8))]
+  [text : (& (__tl_dyn-array u8))]) : unit
+  (let
+    [first-size : i64 (array-length first)]
+    [text-size : i64 (array-length text)]
+    [first-counts : String
+      (format.format "1 {} {} 1 1" (- first-size 38) first-size)]
+    [text-counts : String
+      (format.format "1 {} {} 1 23" (- text-size 39) text-size)]
+    [two : (__tl_dyn-array u8) (fixture-concat first text)]
+    [two-size : i64 (array-length (& two))]
+    [two-counts : String
+      (format.format "2 {} {} 2 24" (- two-size 77) two-size)]
+    [marker : (__tl_dyn-array u8) (fixture-marker)]
+    [constant : (__tl_dyn-array u8) (fixture-concat (& marker) first)]
+    (fixture-counts (& "accept-one") first true (& first-counts))
+    (fixture-counts (& "accept-text") text true (& text-counts))
+    (fixture-counts (& "accept-two") (& two) true (& two-counts))
+    (fixture-counts (& "marker-constant") (& constant) true (& first-counts))
+    (for [cut (iterator.range 36 text-size)]
+      (let
+        [label : String (format.format "truncated-at-{}" cut)]
+        [prefix : (__tl_dyn-array u8) (fixture-prefix text cut)]
+        (fixture-reject (& label) (& prefix) true (& "truncated"))))
+    (let
+      [invalid : (__tl_dyn-array u8)
+        (fixture-bytes
+          (& "__typelisp_embedded_stdlib_tlss_v3__99999999999999999999\n"))]
+      (fixture-reject
+        (& "impossible-raw-length")
+        (& invalid)
+        true
+        (& "impossible raw length")))
+    (let
+      [invalid : (__tl_dyn-array u8)
+        (fixture-bytes (& "__typelisp_embedded_stdlib_tlss_v3__12x\n"))]
+      (fixture-reject
+        (& "malformed-raw-length")
+        (& invalid)
+        true
+        (& "malformed raw length")))
+    (let
+      [padding : (__tl_dyn-array u8) (fixture-prefix text text-size)]
+      [last : i64 (- text-size 1)]
+      [byte : u8 (array-ref (& padding) last)]
+      (set! (array-ref (&mut padding) last) (bit-or byte (cast 1 : u8)))
+      (fixture-reject (& "nonzero-padding") (& padding) true (& "padding bits")))))
+
+;; Hand-write a minimal stored model, group table, directory, names and stream.
+;; The scanner must accept all tested group widths and their final partial group.
+(define (fixture-v3 [count : i64] [width : i64]) : (__tl_dyn-array u8)
+  (let
+    [ordinary : i64 (- count 1)]
+    [groups : i64 (+ 1 (/ (+ ordinary (- width 1)) width))]
+    [group-table : i64 (+ 84 4413)]
+    [directory : i64 (+ group-table (* groups 32))]
+    [names : i64 (+ directory (* count 80))]
+    [index-end : i64 (+ names ordinary)]
+    [data : (__tl_dyn-array u8) (__tl_make-array u8 (+ index-end groups))]
+    [magic : (__tl_dyn-array u8)
+      (fixture-bytes (& "__typelisp_embedded_stdlib_tlci_v4__"))]
+    (byte_buf.byte-buf-copy-slots-range-into (&mut data) 0 (& magic) 0 36)
+    (byte_le.set-u64! (&mut data) 36 (* count 176))
+    (byte_le.set-u64! (&mut data) 44 index-end)
+    (byte_le.set-u64! (&mut data) 52 count)
+    (byte_le.set-u64! (&mut data) 68 groups)
+    (byte_le.set-u64! (&mut data) 76 groups)
+    (for [group (iterator.range 0 groups)]
+      (let
+        [record : i64 (+ group-table (* group 32))]
+        [first : i64
+          (if (= group 0)
+            0
+            (+ 1 (* (- group 1) width)))]
+        [remaining : i64 (- count first)]
+        [length : i64
+          (if (= group 0)
+            1
+            (if (< remaining width)
+              remaining
+              width))]
+        (byte_le.set-u64! (&mut data) record group)
+        (byte_le.set-u64! (&mut data) (+ record 8) 1)
+        (byte_le.set-u64! (&mut data) (+ record 16) (* first 176))
+        (byte_le.set-u64! (&mut data) (+ record 24) (* length 176))
+        (set! (array-ref (&mut data) (+ index-end group)) (cast 120 : u8))))
+    (for [index (iterator.range 0 count)]
+      (let
+        [record : i64 (+ directory (* index 80))]
+        [name : i64
+          (if (= index 0)
+            names
+            (+ names (- index 1)))]
+        [group : i64
+          (if (= index 0)
+            0
+            (+ 1 (/ (- index 1) width)))]
+        (byte_le.set-u64! (&mut data) record name)
+        (unless
+          (= index 0)
+          (byte_le.set-u64! (&mut data) (+ record 8) 1)
+          (set! (array-ref (&mut data) name) (cast (+ 96 index) : u8)))
+        (byte_le.set-u64! (&mut data) (+ record 16) (* index 176))
+        (byte_le.set-u64! (&mut data) (+ record 24) 176)
+        (byte_le.set-u64! (&mut data) (+ record 32) group)
+        (byte_le.set-u64! (&mut data) (+ record 40) 1)))
+    (fixture-stamp-index (&mut data))
+    data))
+
+(define (fixture-stamp-index [data : (&mut (__tl_dyn-array u8))]) : unit
+  (let
+    [index-end : i64 (byte_le.read-u64 (& (deref data)) 44)]
+    [hash : i64
+      (frames.compiler-embedded-stdlib-tlci-frames-index-hash
+        (& (deref data))
+        index-end)]
+    (byte_le.set-u64! data 60 hash)))
+
+(define (fixture-v3-counts
+  [data : (& (__tl_dyn-array u8))]
+  [count : i64]
+  [groups : i64]) : unit
+  (let
+    [size : i64 (+ 84 4413 (* groups 32) (* count 80) (- count 1) groups)]
+    [expected : String (format.format "1 {} {} {}" (* count 176) groups size)]
+    (fixture-counts (& "TLCH group layout") data false (& expected))))
+
+(define (fixture-tlch [single : (& (__tl_dyn-array u8))]) : unit
+  (fixture-v3-counts single 1 1)
+  (let
+    [bad-hash : (__tl_dyn-array u8)
+      (fixture-prefix single (array-length single))]
+    [directory : i64 (+ 84 4413 32)]
+    (set! (array-ref (&mut bad-hash) directory) (cast 88 : u8))
+    (fixture-reject
+      (& "index-hash")
+      (& bad-hash)
+      false
+      (& "index hash mismatch"))
+    (set! (array-ref (&mut bad-hash) directory) (array-ref single directory))
+    (set! (array-ref (&mut bad-hash) (+ directory 8)) (cast 88 : u8))
+    (fixture-reject
+      (& "index-hash-record")
+      (& bad-hash)
+      false
+      (& "index hash mismatch")))
+  (let
+    [bad-stream : (__tl_dyn-array u8)
+      (fixture-prefix single (array-length single))]
+    (set! (array-ref (&mut bad-stream) 75) (cast 128 : u8))
+    (fixture-stamp-index (&mut bad-stream))
+    (fixture-reject
+      (& "impossible-stream-length")
+      (& bad-stream)
+      false
+      (& "group ranges do not cover the stream")))
+  (let
+    [partial : (__tl_dyn-array u8) (fixture-v3 18 16)]
+    [singleton : (__tl_dyn-array u8) (fixture-v3 4 1)]
+    [pairs : (__tl_dyn-array u8) (fixture-v3 6 2)]
+    [directory : i64 (+ 84 4413 (* 4 32))]
+    (fixture-v3-counts (& partial) 18 3)
+    (fixture-v3-counts (& singleton) 4 4)
+    (fixture-v3-counts (& pairs) 6 4)
+    (byte_le.set-u64! (&mut pairs) (+ directory (* 4 80) 32) 3)
+    (fixture-stamp-index (&mut pairs))
+    (fixture-reject
+      (& "nonuniform-frame-groups")
+      (& pairs)
+      false
+      (& "invalid frame group"))
+    (byte_le.set-u64! (&mut pairs) (+ directory (* 4 80) 32) 2)
+    (byte_le.set-u64! (&mut pairs) (+ directory (* 3 80) 32) 1)
+    (byte_le.set-u64! (&mut pairs) (+ directory (* 5 80) 32) 2)
+    (fixture-stamp-index (&mut pairs))
+    (fixture-reject
+      (& "unreferenced-final-group")
+      (& pairs)
+      false
+      (& "invalid group count"))))
+
+(define (verify-fixtures [root : (& str)]) : i64
+  (let
+    [first : (__tl_dyn-array u8) (fixture-read root (& "frame-a"))]
+    [text : (__tl_dyn-array u8) (fixture-read root (& "frame-text"))]
+    [aaaa : (__tl_dyn-array u8) (fixture-read root (& "frame-aaaa"))]
+    [second : (__tl_dyn-array u8) (fixture-read root (& "frame-b"))]
+    [single : (__tl_dyn-array u8) (fixture-v3 1 16)]
+    [two : (__tl_dyn-array u8) (fixture-concat (& first) (& aaaa))]
+    [layout-missing : (__tl_dyn-array u8) (fixture-concat (& first) (& second))]
+    (fixture-lzss (& first) (& text))
+    (fixture-tlch (& single))
+    (fixture-write root (& "analyzer-extra") (fixture-concat (& two) (& first)))
+    (fixture-write root (& "analyzer-zero") (fixture-marker))
+    (fixture-write
+      root
+      (& "analyzer-layout-complete")
+      (fixture-concat (& layout-missing) (& aaaa)))
+    (fixture-write
+      root
+      (& "analyzer-envelope")
+      (fixture-concat (& two) (& single)))
+    (fixture-write root (& "analyzer-layout-missing") layout-missing)
+    (fixture-write root (& "analyzer-two") two)
+    0))
 
 (define (main) : i64
   (let
@@ -360,55 +776,21 @@
     [both : bool (string.eq (& mode) "both")]
     [source : bool (string.eq (& mode) "lzss")]
     [catalog : bool (string.eq (& mode) "tlch")]
+    (when (string.eq (& mode) "fixtures") (return (verify-fixtures (& path))))
+    (when
+      (string.eq (& mode) "batch")
+      (let
+        [root : String (io.arg 3)]
+        (return (scan-batch (& path) (& root)))))
     (unless
       (or both source catalog)
       (io.print-error
         (format.format "unknown stage0 payload scan mode: {}\n" mode))
       (return 2))
-    (match (io.try-read-file (& path))
-      [(OkIoBytes bytes)
-        (let
-          [data : (__tl_dyn-array u8) (byte_buf.to-array bytes)]
-          [lzss-totals : Totals (Totals 0 0 0 0)]
-          [tlch-totals : Totals (Totals 0 0 0 0)]
-          (when
-            (and (or both source) (not (scan (& data) true (&mut lzss-totals))))
-            (return 1))
-          (when
-            (and
-              (or both catalog)
-              (not (scan (& data) false (&mut tlch-totals))))
-            (return 1))
-          (cond
-            [both
-              (io.println
-                "{} {} {} {} {} {} {} {} {}"
-                lzss-totals.count
-                lzss-totals.tokens
-                lzss-totals.static-bytes
-                lzss-totals.count
-                lzss-totals.raw
-                tlch-totals.count
-                tlch-totals.raw
-                tlch-totals.tokens
-                tlch-totals.static-bytes)]
-            [source
-              (io.println
-                "{} {} {} {} {}"
-                lzss-totals.count
-                lzss-totals.tokens
-                lzss-totals.static-bytes
-                lzss-totals.count
-                lzss-totals.raw)]
-            [else
-              (io.println
-                "{} {} {} {}"
-                tlch-totals.count
-                tlch-totals.raw
-                tlch-totals.tokens
-                tlch-totals.static-bytes)])
-          0)]
-      [_
-        (io.print-error
-          (format.format "stage0 payload scanner: could not read {}\n" path))
+    (match (scan-file (& path) (or both source) (or both catalog))
+      [(Counts counts)
+        (io.println "{}" counts)
+        0]
+      [(ScanError diagnostic)
+        (io.print-error (format.format "{}\n" diagnostic))
         1])))

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+scripts/lib-stage0-declarations.sh	stage0-size-ratchet	-	Shared declaration inventory and payload reporting for the analyzer and scanner fixtures.

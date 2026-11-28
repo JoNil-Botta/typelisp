@@ -1195,7 +1195,8 @@
         false
         false
         false
-        false)]
+        false
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [safe-parses : i64
       (driver_tests.selfhost-lint-unsafe-surface-cache-parse-count)]
     [safe-fallbacks : i64
@@ -1211,7 +1212,8 @@
         false
         false
         false
-        false)]
+        false
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [shadow-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
     [_reset-macro : unit
@@ -1225,7 +1227,8 @@
         false
         false
         false
-        false)]
+        false
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [macro-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
     [_reset-local-value : unit
@@ -1239,7 +1242,8 @@
         false
         false
         false
-        false)]
+        false
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [local-value-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
     [_reset-callable-value : unit
@@ -1253,7 +1257,8 @@
         false
         false
         false
-        false)]
+        false
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [callable-value-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
     [_reset-dotted : unit
@@ -1267,7 +1272,8 @@
         false
         false
         false
-        false)]
+        false
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [dotted-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
     [_reset-raw-field : unit
@@ -1281,7 +1287,8 @@
         false
         false
         false
-        false)]
+        false
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [raw-field-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
     [_direct-error-findings : lint_core.LintFindings
@@ -1290,7 +1297,8 @@
         (lint-driver-smoke-unsafe-surface-type-error-source)
         (lint_svec.new)
         (& (lint_driver.SelfhostLintCheckContext.FileContext))
-        (lint_driver.selfhost-lint-language-cfgs)
+        (lint_driver.selfhost-lint-language-cfgs
+          (& (lint_driver.selfhost-lint-default-invocation true)))
         true
         false)]
     [direct-error : String
@@ -1302,7 +1310,8 @@
   (unsafe (+ 1 2))"
         (lint_svec.new)
         (& (lint_driver.SelfhostLintCheckContext.FileContext))
-        (lint_driver.selfhost-lint-language-cfgs)
+        (lint_driver.selfhost-lint-language-cfgs
+          (& (lint_driver.selfhost-lint-default-invocation true)))
         true
         false)]
     [direct-parse-error : String
@@ -1316,7 +1325,8 @@
         false
         false
         false
-        false)]
+        false
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [batch-macro-status : i64
       (let
         [smoke-paths (lint-driver-smoke-unsafe-surface-macro-paths)]
@@ -1330,7 +1340,8 @@
           false
           false
           false
-          0))]
+          0
+          (& (lint_driver.selfhost-lint-default-invocation true))))]
     [package-macro-status : i64
       (let
         [smoke-paths (lint-driver-smoke-unsafe-surface-macro-paths)]
@@ -1346,7 +1357,8 @@
           false
           (lint_driver.selfhost-lint-dead-decls-with-capacity 0)
           false
-          0))]
+          0
+          (& (lint_driver.selfhost-lint-default-invocation true))))]
     [batch-error-status : i64
       (let
         [smoke-paths (lint-driver-smoke-unsafe-surface-error-paths)]
@@ -1360,7 +1372,8 @@
           false
           false
           false
-          0))]
+          0
+          (& (lint_driver.selfhost-lint-default-invocation true))))]
     [package-error-status : i64
       (let
         [smoke-paths (lint-driver-smoke-unsafe-surface-error-paths)]
@@ -1376,7 +1389,8 @@
           false
           (lint_driver.selfhost-lint-dead-decls-with-capacity 0)
           false
-          0))]
+          0
+          (& (lint_driver.selfhost-lint-default-invocation true))))]
     [batch-status : i64
       (let
         [smoke-paths (lint-driver-smoke-unsafe-surface-paths)]
@@ -1390,7 +1404,8 @@
           false
           false
           false
-          0))]
+          0
+          (& (lint_driver.selfhost-lint-default-invocation true))))]
     (cond
       [(not (= direct-count 1)) 115]
       [(not (= direct-fallbacks 1)) 116]
@@ -1491,7 +1506,8 @@
         false
         false
         false
-        false)]
+        false
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [required-again : i64
       (lint_driver.selfhost-lint-run-file-in-scratch
         "target/lint_unsafe_surface/arena_effect_again.tl"
@@ -1501,7 +1517,8 @@
         false
         false
         false
-        false)]
+        false
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [required-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
     [required-parses : i64
@@ -1517,7 +1534,8 @@
         false
         false
         false
-        false)]
+        false
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [local : i64
       (lint_driver.selfhost-lint-run-file-in-scratch
         "target/lint_unsafe_surface/arena_local.tl"
@@ -1527,7 +1545,8 @@
         false
         false
         false
-        false)]
+        false
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [known-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
     [moduleless : i64
@@ -1539,7 +1558,8 @@
         false
         false
         false
-        false)]
+        false
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [moduleless-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
     (cond
@@ -2046,6 +2066,8 @@
 (define (use-second) : i64
   (shared_dep.dep-ok))"]
     [roots : lint_svec.Vec (lint_svec.new)]
+    [invocation : lint_driver.SelfhostLintInvocation
+      (lint_driver.selfhost-lint-default-invocation true)]
     (lint-driver-smoke-write-text
       (string.copy (& second-path))
       (string.copy (& second-src)))
@@ -2061,7 +2083,7 @@
         (match (parse_core.parse-ast-source-diagnostic-with-cfg-and-pools
           (string.copy (& second-path))
           (& second-src)
-          (lint_driver.selfhost-lint-language-cfgs)
+          (lint_driver.selfhost-lint-language-cfgs (& invocation))
           cold-pools)
           [(Ok program)
             (let
@@ -2072,7 +2094,7 @@
                   program
                   (lint_svec.clone-vec (& roots))
                   (& (lint_driver.SelfhostLintCheckContext.FileContext))
-                  (lint_driver.selfhost-lint-language-cfgs)
+                  (lint_driver.selfhost-lint-language-cfgs (& invocation))
                   false
                   false
                   false
@@ -2100,7 +2122,7 @@
           (match (parse_core.parse-ast-source-diagnostic-with-cfg-and-pools
             (string.copy (& first-path))
             (& first-src)
-            (lint_driver.selfhost-lint-language-cfgs)
+            (lint_driver.selfhost-lint-language-cfgs (& invocation))
             first-pools)
             [(Ok program)
               (let
@@ -2111,7 +2133,7 @@
                     program
                     (lint_svec.clone-vec (& roots))
                     (& (lint_driver.SelfhostLintCheckContext.FileContext))
-                    (lint_driver.selfhost-lint-language-cfgs)
+                    (lint_driver.selfhost-lint-language-cfgs (& invocation))
                     false
                     false
                     false
@@ -2132,7 +2154,7 @@
           (match (parse_core.parse-ast-source-diagnostic-with-cfg-and-pools
             (string.copy (& second-path))
             (& second-src)
-            (lint_driver.selfhost-lint-language-cfgs)
+            (lint_driver.selfhost-lint-language-cfgs (& invocation))
             warm-pools)
             [(Ok program)
               (let
@@ -2143,7 +2165,7 @@
                     program
                     (lint_svec.clone-vec (& roots))
                     (& (lint_driver.SelfhostLintCheckContext.FileContext))
-                    (lint_driver.selfhost-lint-language-cfgs)
+                    (lint_driver.selfhost-lint-language-cfgs (& invocation))
                     false
                     false
                     false
@@ -2167,7 +2189,6 @@
 (define (main) : i64
   ;; This smoke's manifest intentionally covers the stable machine-readable
   ;; path while verify-public-tools.sh covers the default rich CLI renderer.
-  (lint_driver.selfhost-lint-set-flat-output! true)
   ;; The imported driver core defines output helpers; keep the output
   ;; runtime linked even when this smoke only exercises the pure source path.
   (io.print-format "{}" "")

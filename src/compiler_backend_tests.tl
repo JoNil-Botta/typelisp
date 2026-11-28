@@ -17595,29 +17595,33 @@ f:
 
 (define (compiler-backend-debug-path-remap-ok?) : bool
   (let
-    [_clear : unit (ir.compiler-debug-path-remap-clear!)]
-    [invalid-ok : bool
-      (not (ir.compiler-debug-path-remap-set! "missing-equals"))]
-    [configured : bool
-      (ir.compiler-debug-path-remap-set! "/private/build=WORKSPACE")]
-    [mapped : String
-      (ir.compiler-debug-path-remap "/private/build/src/main.tl")]
-    [unchanged : String (ir.compiler-debug-path-remap "/other/src/main.tl")]
-    [from-relative
-      (be_scalar.compiler-backend-elf-debug-path "src/main.tl" "/private/build")]
-    [relative-map (ir.compiler-debug-path-remap-set! "src=REMAPPED")]
-    [already-mapped
-      (be_scalar.compiler-backend-elf-debug-path "src/main.tl" "/private/build")]
-    [_restore : unit (ir.compiler-debug-path-remap-clear!)]
+    [invalid : ir.CompilerDebugPathRemap
+      (ir.compiler-debug-path-remap-parse "missing-equals")]
+    [mapping : ir.CompilerDebugPathRemap
+      (ir.compiler-debug-path-remap-parse "/private/build=WORKSPACE")]
+    [relative-map (ir.compiler-debug-path-remap-parse "src=REMAPPED")]
     (and
-      invalid-ok
-      configured
-      (string.eq mapped "WORKSPACE/src/main.tl")
-      (string.eq unchanged "/other/src/main.tl")
-      (string.eq from-relative "WORKSPACE/src/main.tl")
-      relative-map
-      (string.eq already-mapped "REMAPPED/main.tl")
-      (not (ir.compiler-debug-path-remap-enabled?)))))
+      (string.eq
+        (ir.compiler-debug-path-remap (& invalid) "/private/build/src/main.tl")
+        "/private/build/src/main.tl")
+      (string.eq
+        (ir.compiler-debug-path-remap (& mapping) "/private/build/src/main.tl")
+        "WORKSPACE/src/main.tl")
+      (string.eq
+        (ir.compiler-debug-path-remap (& mapping) "/other/src/main.tl")
+        "/other/src/main.tl")
+      (string.eq
+        (be_scalar.compiler-backend-elf-debug-path
+          (& mapping)
+          "src/main.tl"
+          "/private/build")
+        "WORKSPACE/src/main.tl")
+      (string.eq
+        (be_scalar.compiler-backend-elf-debug-path
+          (& relative-map)
+          "src/main.tl"
+          "/private/build")
+        "REMAPPED/main.tl"))))
 
 (define (compiler-backend-backtrace-metadata-shape-ok?) : bool
   (let

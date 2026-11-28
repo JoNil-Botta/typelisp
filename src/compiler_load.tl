@@ -1,3 +1,4 @@
+(import native_tool_config_core as native_tools)
 (import package_profile_core as pkg_profile)
 (import compiler_target_cfg_core as target_cfg)
 (import cli_option_core as cli_option)
@@ -7,6 +8,7 @@
 (import stdlib.iterator)
 (import stdlib.arena)
 (import stdlib.byte_buf)
+(import stdlib.crypto_sha256 as manifest_sha256)
 (import stdlib.io)
 (import compiler_parse_core as parser)
 (cfg
@@ -23,7 +25,6 @@
 (import compiler_tli_codec as tli_codec)
 (import compiler_tli_hydrate as tli_hydrate)
 (import sym_i64_env)
-(import stdlib.env)
 (import stdlib.fs)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as load_i64_i64_map)
@@ -966,6 +967,8 @@
   ;; by interleaved compiler jobs.
   (dependency-tlci-force-source (__tl_dyn-array bool))
   (package-release (__tl_dyn-array bool))
+  (invocation-paths cli_option.CompilerInvocationPaths)
+  (manifests (__tl_dyn-array CompilerPackageManifestInput))
   ;; Intern table this session's floor bookkeeping is bound to once
   ;; `compiler-load-session-state-use-with-intern-state!` installs it; the
   ;; ready flag keeps legacy sessions on the compatibility-global floor path.
@@ -1091,7 +1094,9 @@
 (define (compiler-load-session-state-new-with-reset-safety-and-catalog
   [standalone-reset-safe : bool]
   [catalog : CompilerLoadDependencyCatalogRegistry]
-  [profile : pkg_profile.PackageProfile]) : CompilerLoadSessionState
+  [profile : pkg_profile.PackageProfile]
+  [invocation-paths : cli_option.CompilerInvocationPaths]
+  [manifests : (__tl_dyn-array CompilerPackageManifestInput)]) : CompilerLoadSessionState
   (let
     [surface-summaries : (__tl_dyn-array CompilerLoadSurfaceSummaryList)
       (__tl_make-array (compiler-load-surface-summary-list-empty))]
@@ -1130,6 +1135,8 @@
         (compiler-load-session-state-bool-cell false)
         (compiler-load-session-state-bool-cell
           (pkg_profile.package-profile-release? (& profile)))
+        invocation-paths
+        manifests
         (__tl_make-array ci.InternCompatState 1)
         (compiler-load-session-state-bool-cell false)
         (compiler-load-session-state-bool-cell standalone-reset-safe)
@@ -1156,13 +1163,96 @@
   (compiler-load-session-state-new-with-reset-safety-and-catalog
     standalone-reset-safe
     (compiler-load-dependency-catalog-registry-new)
-    (pkg_profile.package-default-profile)))
+    (pkg_profile.package-default-profile)
+    (cli_option.compiler-invocation-paths)
+    (__tl_make-array CompilerPackageManifestInput 0)))
+
+(define (compiler-load-session-state-new-with-paths
+  [standalone : bool]
+  [paths : (& cli_option.CompilerInvocationPaths)]) : CompilerLoadSessionState
+  (compiler-load-session-state-new-with-reset-safety-and-catalog
+    standalone
+    (compiler-load-dependency-catalog-registry-new)
+    (pkg_profile.package-default-profile)
+    (cli_option.clone-compiler-invocation-paths paths)
+    (__tl_make-array CompilerPackageManifestInput 0)))
+
+;; Serial CLI helpers reset to the default session between input files. Keep
+;; both selectors inside the invocation, then restore their previous owners.
+(defstruct CompilerCommandSession
+  (active CompilerLoadSessionState)
+  (previous-default CompilerLoadSessionState))
+
+(define (compiler-command-session-enter
+  [paths : (& cli_option.CompilerInvocationPaths)]) : CompilerCommandSession
+  (compiler-command-session-enter-with-manifests
+    paths
+    (__tl_make-array CompilerPackageManifestInput 0)))
+
+(define (compiler-command-session-enter-with-manifests
+  [paths : (& cli_option.CompilerInvocationPaths)]
+  [manifests : (__tl_dyn-array CompilerPackageManifestInput)]) : CompilerCommandSession
+  (let
+    [previous : CompilerCommandSession
+      (CompilerCommandSession
+        (compiler-load-serial-test-session-state)
+        (compiler-load-global-array-element-shared-view
+          compiler-load-default-session-state
+          0))]
+    (compiler-load-default-session-state-set!
+      (compiler-load-session-state-new-with-reset-safety-and-catalog
+        true
+        (compiler-load-dependency-catalog-registry-new)
+        (pkg_profile.package-default-profile)
+        (cli_option.clone-compiler-invocation-paths paths)
+        manifests))
+    (compiler-load-default-session-use!)
+    previous))
+
+(define (compiler-command-session-finish
+  [previous : CompilerCommandSession]
+  [status : i64]) : i64
+  (compiler-load-default-session-use!)
+  (compiler-load-tli-release!)
+  (let
+    [released
+      (compiler-load-session-state-dependency-catalog-release!
+        (compiler-load-serial-test-session-state))]
+    (compiler-load-default-session-state-set! previous.previous-default)
+    (compiler-load-session-state-restore! previous.active)
+    (match released
+      [(Ok) status]
+      [(Err message)
+        (io.print-error message)
+        1])))
+
+(define (compiler-load-clone-manifest-inputs
+  [source : (& (__tl_dyn-array CompilerPackageManifestInput))]) : (__tl_dyn-array
+    CompilerPackageManifestInput)
+  (let
+    [inputs : (__tl_dyn-array CompilerPackageManifestInput)
+      (__tl_make-array CompilerPackageManifestInput (array-length source))]
+    (for [i (iterator.range 0 (array-length inputs))]
+      (set!
+        (array-ref inputs i)
+        (clone-compiler-package-manifest-input (& (array-ref source i)))))
+    inputs))
+
+(define (compiler-load-session-state-new-for-invocation
+  [parent : (& CompilerLoadSessionState)]) : CompilerLoadSessionState
+  (compiler-load-session-state-new-with-reset-safety-and-catalog
+    true
+    (compiler-load-dependency-catalog-registry-new)
+    (compiler-load-session-package-profile parent)
+    (cli_option.clone-compiler-invocation-paths (& parent.invocation-paths))
+    (compiler-load-clone-manifest-inputs (& parent.manifests))))
 
 ;; A package child owns fresh parse caches and hydrated surfaces, but borrows the
 ;; enclosing package's admitted images. Its teardown must release only those
 ;; derived surfaces, never the enclosing catalog or its executable mappings.
 (define (compiler-load-session-state-new-for-package-child
-  [parent : (& CompilerLoadSessionState)]) : CompilerLoadSessionState
+  [parent : (& CompilerLoadSessionState)]
+  [paths : (& cli_option.CompilerInvocationPaths)]) : CompilerLoadSessionState
   (let
     ;; Read before the catalog moves out of `parent`.
     [force-source : bool
@@ -1174,7 +1264,9 @@
         true
         (owned_view.compiler-owned-reference-shared-view
           (& parent.dependency-catalog))
-        profile)]
+        profile
+        (cli_option.clone-compiler-invocation-paths paths)
+        (compiler-load-clone-manifest-inputs (& parent.manifests)))]
     (compiler-load-session-state-set-dependency-tlci-force-source!
       (owned_view.compiler-owned-shared-view state)
       force-source)
@@ -2240,7 +2332,7 @@
     (if (fs.path-absolute? (& normalized))
       normalized
       (compiler-load-normalize-path
-        (compiler-load-join-root-path (fs.current-dir) normalized)))))
+        (compiler-load-join-root-path (compiler-load-invocation-cwd) normalized)))))
 
 (define (compiler-load-dependency-catalog-slot-for-provenance-id
   [state : (& CompilerLoadSessionState)]
@@ -2670,6 +2762,37 @@
 
 ;; Serial compatibility adapters intentionally share this process-lifetime
 ;; state through a visibly unsafe shallow read.
+(define (compiler-load-invocation-extra-tli-candidates?) : bool
+  (and
+    compiler-load-active-session-state.invocation-paths.extra-tli-select-cfg
+    (not
+      (svec.is-empty?
+        (& compiler-load-active-session-state.invocation-paths.extra-tli-paths)))))
+
+(define (compiler-load-invocation-cwd) : String
+  (string.copy (& compiler-load-active-session-state.invocation-paths.cwd)))
+
+(define (compiler-load-native-bindings [target : target_cfg.CompilerTargetCfg]) : native_tools.SourceToolBindings
+  (native_tools.bindings
+    (& compiler-load-active-session-state.invocation-paths.native-tools)
+    target))
+
+(define (compiler-load-invocation-git) : String
+  (string.copy
+    (& compiler-load-active-session-state.invocation-paths.native-tools.git)))
+
+(define (compiler-load-active-invocation-paths) : cli_option.CompilerInvocationPaths
+  (cli_option.clone-compiler-invocation-paths
+    (& compiler-load-active-session-state.invocation-paths)))
+
+(define (compiler-load-invocation-temp-root) : String
+  (string.copy
+    (& compiler-load-active-session-state.invocation-paths.temp-root)))
+
+(define (compiler-load-invocation-debug-path-remap) : String
+  (string.copy
+    (& compiler-load-active-session-state.invocation-paths.debug-path-remap)))
+
 (define (compiler-load-active-session-state-shared-view) : CompilerLoadSessionState
   (unsafe
     (ptr-read (ptr-addr-of compiler-load-active-session-state))))
@@ -3474,7 +3597,8 @@
 (define (compiler-load-session-cache-disable-for-test!) : unit
   (set!
     compiler-load-active-session-state
-    (compiler-load-standalone-session-state-new))
+    (compiler-load-session-state-new-for-invocation
+      (& compiler-load-active-session-state)))
   (set!
     (array-ref
       (__tl-project-field compiler-load-active-session-state cache-enabled)
@@ -3498,7 +3622,8 @@
 (define (compiler-load-session-fresh-reset!) : unit
   (set!
     compiler-load-active-session-state
-    (compiler-load-standalone-session-state-new))
+    (compiler-load-session-state-new-for-invocation
+      (& compiler-load-active-session-state)))
   (compiler-load-session-reset-pools!)
   ;; Fresh sessions retire every cached AST owner, so no declaration-origin
   ;; sidecar keyed by a retired storage address may survive into the next run.
@@ -4415,15 +4540,6 @@
   [needle : (& needle str)]) : bool
   (compiler-load-string-contains-from? text needle 0))
 
-(define (compiler-load-lazy-env-disabled? [name : (& str)]) : bool
-  (match (env.get name)
-    [(EnvSomeString value)
-      (or
-        (string.eq value "0")
-        (string.eq value "false")
-        (string.eq value "off"))]
-    [(EnvNoString) false]))
-
 (define (compiler-load-session-state-lazy-import-mode-enabled?
   [state : (& CompilerLoadSessionState)]) : bool
   (array-ref state.cache-enabled 2))
@@ -4437,10 +4553,7 @@
   [state : (& CompilerLoadSessionState)]) : bool
   (and
     (compiler-load-session-state-lazy-import-mode-enabled? state)
-    (not
-      (or
-        (compiler-load-lazy-env-disabled? "TYPELISP_LAZY_IMPORTS")
-        (compiler-load-lazy-env-disabled? "TYPELISP_LAZY_DOTTED_IMPORTS")))))
+    state.invocation-paths.lazy-imports))
 
 (define (compiler-load-prelude-importer? [path : (& str)]) : bool
   (let
@@ -4478,6 +4591,12 @@
           (str_cat.str-cat root suffix)
           (str_cat.str-cat root "/" suffix))))))
 
+;; Resolved git checkouts may live under a machine-local cache directory.
+(define (compiler-load-dependency-root [manifest-dir : String] [path : String]) : String
+  (if (compiler-load-absolute-path? (& path))
+    path
+    (compiler-load-join-root-path manifest-dir path)))
+
 (define (compiler-load-string-vec-push-copy [roots : svec.Vec] [root : String]) : svec.Vec
   (let
     [next-roots : svec.Vec roots]
@@ -4486,13 +4605,14 @@
 
 (define (compiler-load-roots-with-env [roots : svec.Vec]) : svec.Vec
   (let
-    [name : String "TYPELISP_STDLIB_ROOT"]
-    (match (env.get (& name))
-      [(EnvNoString) roots]
-      [(EnvSomeString root)
-        (if (= (string.string-length root) 0)
-          roots
-          (compiler-load-string-vec-push-copy roots root))])))
+    [fallback : String
+      (string.copy
+        (& compiler-load-active-session-state.invocation-paths.stdlib-fallback))]
+    (if (or
+      (= (string.string-length (& fallback)) 0)
+      (svec.contains? (& roots) (& fallback)))
+      roots
+      (compiler-load-string-vec-push-copy roots fallback))))
 
 (define (compiler-load-stdlib-root-configured? [roots : (& svec.Vec)]) : bool
   (let
@@ -4551,29 +4671,52 @@
           (& effective-roots)
           (svec.len (& effective-roots)))))))
 
+(define (compiler-load-root-source-path
+  [root : (& str)]
+  [suffix : (& str)]
+  [candidate : String]
+  [paths : (& cli_option.CompilerInvocationPaths)]) : String
+  ;; Retain the first CLI spelling of the selected physical root. A relative
+  ;; source path can be reopened only from the directory that bound it.
+  (when
+    (fs.path-absolute? root)
+    (for [i (iterator.range 0 (svec.len (& paths.stdlib-root-spellings)))]
+      (let
+        [spelling : String (svec.get (& paths.stdlib-root-spellings) i "")]
+        (when
+          (string.eq
+            root
+            (cli_option.compiler-invocation-path (& spelling) (& paths.cwd)))
+          (if (or
+            (fs.path-absolute? (& spelling))
+            (not (string.eq (& paths.cwd) (fs.current-dir))))
+            (return candidate)
+            (return
+              (compiler-load-join-root-path spelling (string.copy suffix))))))))
+  candidate)
+
 (define (compiler-load-resolve-stdlib-root-raw
   [suffix : (& str)]
   [roots : (& svec.Vec)]) : CompilerLoadMaybePath
-  (if (compiler-load-safe-relative? suffix)
-    (let
-      [i : i64 0]
-      [n : i64 (svec.len roots)]
-      [found : bool false]
-      [found-path : String ""]
-      (while (and (not found) (< i n))
-        (let
-          [root : String (svec.get roots i "")]
-          [candidate : String
-            (compiler-load-join-root-path root (string.copy suffix))]
-          (if (io.file-exists? (string.copy candidate))
-            (begin
-              (set! found true)
-              (set! found-path candidate))
-            (+= i 1))))
-      (if found
-        (CompilerLoadSomePath found-path)
-        (CompilerLoadNoPath)))
-    (CompilerLoadNoPath)))
+  (when
+    (compiler-load-safe-relative? suffix)
+    (for [i (iterator.range 0 (svec.len roots))]
+      (let
+        [root : String (svec.get roots i "")]
+        [candidate : String
+          (compiler-load-join-root-path
+            (string.copy (& root))
+            (string.copy suffix))]
+        (when
+          (io.file-exists? (string.copy (& candidate)))
+          (return
+            (CompilerLoadSomePath
+              (compiler-load-root-source-path
+                (& root)
+                suffix
+                candidate
+                (& compiler-load-active-session-state.invocation-paths))))))))
+  (CompilerLoadNoPath))
 
 (define (compiler-load-resolve-stdlib-root
   [suffix : (& str)]
@@ -5018,7 +5161,7 @@
                     (Ok
                       (compiler-load-normalize-path
                         (compiler-load-join-root-path
-                          (compiler-load-join-root-path
+                          (compiler-load-dependency-root
                             (compiler-load-dirname manifest-path)
                             dep-path)
                           (compiler-load-dotted-module-path-uncached (& rest))))))])])]))))
@@ -5096,7 +5239,7 @@
                 (Ok
                   (compiler-load-normalize-path
                     (compiler-load-join-root-path
-                      (compiler-load-join-root-path manifest-dir dep-path)
+                      (compiler-load-dependency-root manifest-dir dep-path)
                       (compiler-load-dotted-module-path-uncached (& rest))))))]))))))
 
 (defenum CompilerLoadImportResolverMode
@@ -13821,7 +13964,8 @@
           settings
           directory
           (target_cfg.clone-compiler-target-cfg target)
-          roots))]))
+          roots
+          (& state.invocation-paths)))]))
 
 (define (compiler-load-package-force-source-import
   [resolved : String]
@@ -15268,6 +15412,135 @@
   (linux CompilerPkgOverrides)
   (windows CompilerPkgOverrides))
 
+(defstruct ResolvedCompilerValues
+  (target target_cfg.CompilerTargetCfg)
+  (backend-mode cli_option.CliBackendMode)
+  (opt-level i64)
+  (stdlib-roots svec.Vec)
+  (cfgs svec.Vec)
+  (debug bool)
+  (profile pkg_profile.PackageProfile))
+
+(define (resolved-compiler-field-count) : i64
+  (comptime (struct-field-count (type ResolvedCompilerValues))))
+
+(defenum ResolvedCompilerField
+  (Target)
+  (BackendMode)
+  (OptLevel)
+  (StdlibRoots)
+  (Cfg)
+  (Debug)
+  (Profile))
+
+(defstruct ResolvedCompilerEffects
+  (frontend bool)
+  (runtime-lower bool)
+  (runtime-optimize bool)
+  (runtime-codegen bool)
+  (tlci-catalog bool)
+  (artifact-lookup bool))
+
+(define (resolved-compiler-field-effects [field : ResolvedCompilerField]) : ResolvedCompilerEffects
+  (match field
+    [(Target) (ResolvedCompilerEffects true true false true true true)]
+    [(BackendMode) (ResolvedCompilerEffects false true false true true false)]
+    [(OptLevel) (ResolvedCompilerEffects false false true true false false)]
+    [(StdlibRoots) (ResolvedCompilerEffects true false false false false false)]
+    [(Cfg) (ResolvedCompilerEffects true false false false false false)]
+    [(Debug) (ResolvedCompilerEffects true true false true false false)]
+    [(Profile) (ResolvedCompilerEffects false false false false false true)]))
+
+(defenum ResolvedCompilerOrigin
+  (Builtin)
+  (OptimizationDefault)
+  (ManifestProject)
+  (ManifestProfile)
+  (ManifestTarget)
+  (GraphTarget)
+  (Environment)
+  (Invocation))
+
+(clone_gen.gen-clone ResolvedCompilerOrigin)
+
+(import (vector.vector ResolvedCompilerOrigin core) as config_origins)
+
+(defstruct ResolvedCompilerOrigins
+  (manifest-directory String)
+  (target ResolvedCompilerOrigin)
+  (backend-mode ResolvedCompilerOrigin)
+  (opt-level ResolvedCompilerOrigin)
+  (stdlib-roots config_origins.Vec)
+  (cfgs config_origins.Vec)
+  (debug ResolvedCompilerOrigin)
+  (profile ResolvedCompilerOrigin))
+
+(defstruct ResolvedCompilerConfig
+  (values ResolvedCompilerValues)
+  (stdlib-bindings svec.Vec)
+  (origins ResolvedCompilerOrigins))
+
+(define (resolved-compiler-origin-reason [origin : (& ResolvedCompilerOrigin)]) : String
+  (match origin
+    [(Builtin) "compiler default"]
+    [(OptimizationDefault)
+      "backend inferred from the effective optimization level"]
+    [(ManifestProject) "package-wide manifest setting"]
+    [(ManifestProfile) "selected manifest profile"]
+    [(ManifestTarget) "selected manifest target section"]
+    [(GraphTarget) "root package selected the dependency graph target"]
+    [(Environment) "TYPELISP_STDLIB_ROOT fallback"]
+    [(Invocation) "explicit invocation option"]))
+
+(defenum ResultResolvedCompilerOrigin
+  (Ok ResolvedCompilerOrigin)
+  (Err String))
+
+(define (resolved-compiler-origin-from-reason [reason : (& str)]) : ResultResolvedCompilerOrigin
+  (let
+    [tags : (Array ResolvedCompilerOrigin 8)
+      (array
+        Builtin
+        OptimizationDefault
+        ManifestProject
+        ManifestProfile
+        ManifestTarget
+        GraphTarget
+        Environment
+        Invocation)]
+    (for [i (iterator.range 0 (array-length tags))]
+      (let
+        [tag : ResolvedCompilerOrigin (array-ref tags i)]
+        (when
+          (string.eq reason (resolved-compiler-origin-reason tag))
+          (return (Ok tag)))))
+    (Err "build: invalid compiler origin in worker configuration")))
+
+;; Effective cfgs are a set. Stdlib roots are searched in order.
+(define (resolved-compiler-values-equal?
+  [left : (& ResolvedCompilerValues)]
+  [right : (& ResolvedCompilerValues)]) : bool
+  (and
+    (string.eq
+      (cli_option.cli-option-target-name
+        (target_cfg.clone-compiler-target-cfg (& left.target)))
+      (cli_option.cli-option-target-name
+        (target_cfg.clone-compiler-target-cfg (& right.target))))
+    (string.eq
+      (cli_option.cli-option-backend-mode-name
+        (cli_option.clone-cli-backend-mode (& left.backend-mode)))
+      (cli_option.cli-option-backend-mode-name
+        (cli_option.clone-cli-backend-mode (& right.backend-mode))))
+    (= left.opt-level right.opt-level)
+    (svec.eq-vec (& left.stdlib-roots) (& right.stdlib-roots))
+    (= (svec.len (& left.cfgs)) (svec.len (& right.cfgs)))
+    (all? [index (iterator.range 0 (svec.len (& left.cfgs)))]
+      (svec.contains? (& right.cfgs) (& (svec.get (& left.cfgs) index ""))))
+    (= left.debug right.debug)
+    (=
+      (pkg_profile.package-profile-release? (& left.profile))
+      (pkg_profile.package-profile-release? (& right.profile)))))
+
 (defenum ResultCompilerPkgField
   (Ok)
   (Err (Box cdiag.CompilerDiagnostic)))
@@ -15291,7 +15564,129 @@
   (entry String)
   (deps CompilerPkgDeps)
   (link CompilerPkgLink)
-  (settings CompilerPkgSettings))
+  (settings CompilerPkgSettings)
+  (source-digest String)
+  (source-text String)
+  (entry-boundary String))
+
+(defenum CompilerCapturedManifest
+  (Admitted CompilerPkgManifest)
+  (Rejected String (Box cdiag.CompilerDiagnostic) String bool))
+
+(defstruct CompilerPackageManifestInput
+  (path String)
+  (value CompilerCapturedManifest))
+
+(define (clone-compiler-pkg-overrides [source : (& CompilerPkgOverrides)]) : CompilerPkgOverrides
+  (CompilerPkgOverrides
+    (svec.clone-vec (& source.cfgs))
+    (svec.clone-vec (& source.stdlib-roots))
+    source.opt-level
+    source.debug
+    source.has-debug
+    (cli_option.clone-cli-backend-mode (& source.backend-mode))
+    source.has-backend-mode))
+
+(define (clone-compiler-pkg-manifest [source : (& CompilerPkgManifest)]) : CompilerPkgManifest
+  (CompilerPkgManifest
+    (string.copy (& source.name))
+    (string.copy (& source.version))
+    (clone-compiler-pkg-kind (& source.kind))
+    (string.copy (& source.entry))
+    (clone-compiler-pkg-deps (& source.deps))
+    (clone-compiler-pkg-link (& source.link))
+    (CompilerPkgSettings
+      (target_cfg.clone-compiler-target-cfg (& source.settings.target))
+      source.settings.has-target
+      (clone-compiler-pkg-overrides (& source.settings.project))
+      (clone-compiler-pkg-overrides (& source.settings.dev))
+      (clone-compiler-pkg-overrides (& source.settings.release))
+      (clone-compiler-pkg-overrides (& source.settings.linux))
+      (clone-compiler-pkg-overrides (& source.settings.windows)))
+    (string.copy (& source.source-digest))
+    (string.copy (& source.source-text))
+    (string.copy (& source.entry-boundary))))
+
+(define (clone-compiler-package-manifest-input
+  [input : (& CompilerPackageManifestInput)]) : CompilerPackageManifestInput
+  (CompilerPackageManifestInput
+    (string.copy (& input.path))
+    (match (& input.value)
+      [(Admitted manifest) (Admitted (clone-compiler-pkg-manifest manifest))]
+      [(Rejected alias diag rendered present)
+        (Rejected
+          (string.copy alias)
+          (box (cdiag.clone-compiler-diagnostic (& (deref diag))))
+          (string.copy rendered)
+          present)])))
+
+(define (compiler-package-manifest-input
+  [path : (& str)]
+  [manifest : (& CompilerPkgManifest)]) : CompilerPackageManifestInput
+  (CompilerPackageManifestInput
+    (compiler-load-canonical-path path)
+    (Admitted (clone-compiler-pkg-manifest manifest))))
+
+(import (vector.vector CompilerPackageManifestInput core) as manifest_inputs)
+
+(defstruct CompilerPackageManifestInputs
+  (items manifest_inputs.Vec))
+
+(define (compiler-package-manifest-inputs-empty) : CompilerPackageManifestInputs
+  (CompilerPackageManifestInputs (manifest_inputs.new)))
+
+(define (compiler-package-manifest-inputs-add!
+  [inputs : (&mut CompilerPackageManifestInputs)]
+  [input : CompilerPackageManifestInput]) : unit
+  (manifest_inputs.push-ref! (&mut inputs.items) input))
+
+(define (compiler-package-manifest-input-array
+  [inputs : (& CompilerPackageManifestInputs)]
+  [path : (& str)]
+  [manifest : (& CompilerPkgManifest)]) : (__tl_dyn-array
+    CompilerPackageManifestInput)
+  (let
+    [count : i64 (manifest_inputs.len (& inputs.items))]
+    [out : (__tl_dyn-array CompilerPackageManifestInput)
+      (__tl_make-array CompilerPackageManifestInput (+ count 1))]
+    (set! (array-ref out 0) (compiler-package-manifest-input path manifest))
+    (for [index (iterator.range 0 count)]
+      (set!
+        (array-ref out (+ index 1))
+        (clone-compiler-package-manifest-input
+          (& (array-ref inputs.items.slots index)))))
+    out))
+
+;; Library packages are leaves. Remote dependencies first acquire a confined
+;; checkout through the lock resolver. Local source fallbacks can be admitted
+;; alongside the root before submitting any compiler work.
+(define (compiler-package-acquire-local-manifests
+  [path : (& str)]
+  [manifest : (& CompilerPkgManifest)]) : (__tl_dyn-array
+    CompilerPackageManifestInput)
+  (let
+    [directory : String (compiler-load-dirname path)]
+    [inputs : CompilerPackageManifestInputs
+      (compiler-package-manifest-inputs-empty)]
+    (for [index
+      (iterator.range 0 (compiler-pkg-dep-list-count (& manifest.deps.ordered)))]
+      (let
+        [dep : CompilerPkgDep
+          (compiler-pkg-dep-list-at (& manifest.deps.ordered) index)]
+        (unless
+          (compiler-load-github-dependency-path? (& dep.path))
+          (let
+            [dep-path : String
+              (compiler-load-normalize-path
+                (compiler-load-join-root-path
+                  (compiler-load-join-root-path
+                    (string.copy (& directory))
+                    dep.path)
+                  "typelisp.pkg"))]
+            (compiler-package-manifest-inputs-add!
+              (&mut inputs)
+              (compiler-load-capture-manifest-input (& dep-path) (& dep.alias)))))))
+    (compiler-package-manifest-input-array (& inputs) path manifest)))
 
 ;: Parse result: the manifest or a legacy string diagnostic.
 (defenum ResultCompilerPkgManifest
@@ -16043,61 +16438,76 @@
     (target_cfg.clone-compiler-target-cfg (& settings.target))
     (target_cfg.clone-compiler-target-cfg (& options.target))))
 
+(defstruct ResolvedCompilerList
+  (values svec.Vec)
+  (origins config_origins.Vec))
+
 (define (compiler-pkg-add-setting-list!
-  [out : (&mut svec.Vec)]
+  [out : (&mut ResolvedCompilerList)]
   [seen : (&mut load_path_map.Map)]
   [values : (& svec.Vec)]
   [directory : (& str)]
   [paths : bool]
-  [from-manifest : bool]) : unit
-  ;; Keep the CLI spelling for diagnostics while deduplicating physical roots.
+  [origin : ResolvedCompilerOrigin]) : unit
   (for [index (iterator.range 0 (svec.len values))]
     (let
       [value : String (svec.get values index "")]
-      [manifest-path : bool (and paths from-manifest)]
-      [key : String
+      [item : String
         (if paths
-          (compiler-load-canonical-path
-            (&
-              (if (and manifest-path (not (fs.path-absolute? (& value))))
-                (compiler-load-join-root-path
-                  (string.copy directory)
-                  (string.copy (& value)))
-                (string.copy (& value)))))
-          (string.copy (& value)))]
+          (cli_option.compiler-invocation-path (& value) directory)
+          value)]
       (unless
-        (load_path_map.contains-borrowed? seen (& key))
-        (svec.push-ref!
-          out
-          (if manifest-path
-            (string.copy (& key))
-            value))
-        (load_path_map.insert-ref! seen key 1)))))
+        (load_path_map.contains-borrowed? seen (& item))
+        (load_path_map.insert-ref! seen (string.copy (& item)) 1)
+        (svec.push-ref! (&mut out.values) item)
+        (config_origins.push-ref! (&mut out.origins) origin)))))
 
 (define (compiler-pkg-merge-setting-lists
   [cli : (& svec.Vec)]
   [specific : (& svec.Vec)]
   [project : (& svec.Vec)]
   [directory : (& str)]
-  [paths : bool]) : svec.Vec
+  [invocation : (& cli_option.CompilerInvocationPaths)]
+  [paths : bool]) : ResolvedCompilerList
   (let
-    [out : svec.Vec (svec.new)]
     [seen : load_path_map.Map (load_path_map.with-capacity 8)]
-    (compiler-pkg-add-setting-list! (&mut out) (&mut seen) cli "" paths false)
+    [out : ResolvedCompilerList
+      (ResolvedCompilerList (svec.new) (config_origins.new))]
+    (compiler-pkg-add-setting-list!
+      (&mut out)
+      (&mut seen)
+      cli
+      (& invocation.cwd)
+      paths
+      Invocation)
     (compiler-pkg-add-setting-list!
       (&mut out)
       (&mut seen)
       specific
       directory
       paths
-      true)
+      ManifestTarget)
     (compiler-pkg-add-setting-list!
       (&mut out)
       (&mut seen)
       project
       directory
       paths
-      true)
+      ManifestProject)
+    (when
+      (and paths (> (string.string-length (& invocation.stdlib-fallback)) 0))
+      (let
+        [fallback : svec.Vec (svec.new)]
+        (svec.push-ref!
+          (&mut fallback)
+          (string.copy (& invocation.stdlib-fallback)))
+        (compiler-pkg-add-setting-list!
+          (&mut out)
+          (&mut seen)
+          (& fallback)
+          (& invocation.cwd)
+          true
+          Environment)))
     out))
 
 (define (compiler-pkg-enable-cfg-list
@@ -16158,102 +16568,330 @@
   [settings : (& CompilerPkgSettings)]
   [directory : (& str)]
   [target : target_cfg.CompilerTargetCfg]
-  [cli : (& svec.Vec)]) : svec.Vec
-  (match target
-    [(Linux)
-      (compiler-pkg-merge-setting-lists
-        cli
-        (& settings.linux.stdlib-roots)
-        (& settings.project.stdlib-roots)
-        directory
-        true)]
-    [(Windows)
-      (compiler-pkg-merge-setting-lists
-        cli
-        (& settings.windows.stdlib-roots)
-        (& settings.project.stdlib-roots)
-        directory
-        true)]))
-
-(define (compiler-pkg-apply-profile!
-  [out : (&mut cli_option.CliCompileOptions)]
-  [profile : (& CompilerPkgOverrides)]) : unit
-  (unless
-    out.has-opt-level
-    (set!
-      out.opt-level
-      (if (>= profile.opt-level 0)
-        profile.opt-level
-        (pkg_profile.package-profile-opt-level (& out.profile)))))
-  (unless out.has-debug (set! out.debug profile.debug))
-  (unless
-    out.has-backend-mode
-    (set!
-      out.backend-mode
-      (if profile.has-backend-mode
-        (cli_option.clone-cli-backend-mode (& profile.backend-mode))
-        (cli_option.cli-compile-options-backend-mode Sse2 false out.opt-level)))))
-
-(define (compiler-pkg-apply-project!
-  [out : (&mut cli_option.CliCompileOptions)]
-  [directory : (& str)]
-  [specific : (& CompilerPkgOverrides)]
-  [project : (& CompilerPkgOverrides)]) : unit
+  [cli : (& svec.Vec)]
+  [invocation : (& cli_option.CompilerInvocationPaths)]) : svec.Vec
   (let
-    [roots : svec.Vec
-      (compiler-pkg-merge-setting-lists
-        (& out.stdlib-roots)
-        (& specific.stdlib-roots)
-        (& project.stdlib-roots)
-        directory
-        true)]
-    [cfgs : svec.Vec
-      (compiler-pkg-merge-setting-lists
-        (& out.cfgs)
-        (& specific.cfgs)
-        (& project.cfgs)
-        directory
-        false)]
-    (set! out.stdlib-roots roots)
-    (set! out.cfgs cfgs)))
+    [manifest-dir : String
+      (cli_option.compiler-invocation-path directory (& invocation.cwd))]
+    [merged : ResolvedCompilerList
+      (match target
+        [(Linux)
+          (compiler-pkg-merge-setting-lists
+            cli
+            (& settings.linux.stdlib-roots)
+            (& settings.project.stdlib-roots)
+            (& manifest-dir)
+            invocation
+            true)]
+        [(Windows)
+          (compiler-pkg-merge-setting-lists
+            cli
+            (& settings.windows.stdlib-roots)
+            (& settings.project.stdlib-roots)
+            (& manifest-dir)
+            invocation
+            true)])]
+    merged.values))
 
-(define (compiler-pkg-resolve-compile-options
+(define (compiler-stdlib-drive-id [path : (& str)]) : i64
+  (if (fs.path-drive-qualified? path)
+    (let
+      [drive : i64 (cast (string.string-ref path 0) : i64)]
+      (if (and (>= drive 97) (<= drive 122))
+        (- drive 32)
+        drive))
+    0))
+
+(define (compiler-stdlib-volume-ordinal!
+  [volumes : (&mut svec.Vec)]
+  [drive : i64]) : i64
+  (let
+    [key : String (string.int->string drive)]
+    [count : i64 (svec.len volumes)]
+    (for [i (iterator.range 0 count)]
+      (when (string.eq (svec.get volumes i "") key) (return i)))
+    (svec.push-ref! volumes key)
+    count))
+
+(define (compiler-logical-stdlib-root
+  [directory : (& str)]
+  [binding : (& str)]
+  [volumes : (&mut svec.Vec)]) : String
+  ;; Compare complete path components. A parent-relative spelling distinguishes
+  ;; external sibling roots without putting the checkout prefix in the value.
+  (let
+    [base : String
+      (compiler-load-root-prefix (& (fs.path-normalize directory)))]
+    [path : String (compiler-load-root-prefix (& (fs.path-normalize binding)))]
+    [drive : i64 (compiler-stdlib-drive-id (& path))]
+    [i : i64
+      (if (and (> drive 0) (= drive (compiler-stdlib-drive-id (& base))))
+        2
+        0)]
+    [common : i64 0]
+    (while (and
+      (< i (string.string-length (& base)))
+      (< i (string.string-length (& path)))
+      (= (string.string-ref (& base) i) (string.string-ref (& path) i)))
+      (when (= (string.string-ref (& base) i) '/') (set! common (+ i 1)))
+      (+= i 1))
+    (if (= common 0)
+      ;; Drive letters bind external volumes on this host. Preserve their
+      ;; distinct roles and the path within each volume in the ordered value.
+      ;; Normalized manifest-relative paths never start with "./".
+      (let
+        [ordinal : i64 (compiler-stdlib-volume-ordinal! volumes drive)]
+        [start : i64
+          (if (> drive 0)
+            3
+            1)]
+        [end : i64 (- (string.string-length (& path)) 1)]
+        (str_cat.str-cat
+          "./volume-"
+          (string.int->string ordinal)
+          "/"
+          (if (> end start)
+            (string.substring (& path) start (- end start))
+            "")))
+      (let
+        [prefix : String ""]
+        (for [j (iterator.range common (string.string-length (& base)))]
+          (when
+            (= (string.string-ref (& base) j) '/')
+            (set! prefix (str_cat.str-cat prefix "../"))))
+        (fs.path-normalize
+          (&
+            (str_cat.str-cat
+              prefix
+              (string.substring
+                (& path)
+                common
+                (- (string.string-length (& path)) common)))))))))
+
+(define (compiler-logical-stdlib-roots
+  [directory : (& str)]
+  [bindings : (& svec.Vec)]) : svec.Vec
+  (let
+    [out : svec.Vec (svec.new)]
+    [volumes : svec.Vec (svec.new)]
+    (for [i (iterator.range 0 (svec.len bindings))]
+      (svec.push-ref!
+        (&mut out)
+        (compiler-logical-stdlib-root
+          directory
+          (& (svec.get bindings i ""))
+          (&mut volumes))))
+    out))
+
+(define (compiler-pkg-resolve-config-profile
   [settings : (& CompilerPkgSettings)]
   [directory : (& str)]
   [target : target_cfg.CompilerTargetCfg]
-  [options : (& cli_option.CliCompileOptions)]) : cli_option.CliCompileOptions
+  [target-origin : ResolvedCompilerOrigin]
+  [options : (& cli_option.CliCompileOptions)]
+  [profile : (& CompilerPkgOverrides)]) : ResolvedCompilerConfig
   (let
-    [out : cli_option.CliCompileOptions
-      (cli_option.CliCompileOptions
+    [opt-level : i64
+      (cond
+        [options.has-opt-level options.opt-level]
+        [(>= profile.opt-level 0) profile.opt-level]
+        [else (pkg_profile.package-profile-opt-level (& options.profile))])]
+    [backend-mode : cli_option.CliBackendMode
+      (cond
+        [options.has-backend-mode
+          (cli_option.clone-cli-backend-mode (& options.backend-mode))]
+        [profile.has-backend-mode
+          (cli_option.clone-cli-backend-mode (& profile.backend-mode))]
+        [else
+          (cli_option.cli-compile-options-backend-mode Sse2 false opt-level)])]
+    [manifest-dir : String
+      (cli_option.compiler-invocation-path directory (& options.paths.cwd))]
+    [roots : ResolvedCompilerList
+      (match target
+        [(Linux)
+          (compiler-pkg-merge-setting-lists
+            (& options.stdlib-roots)
+            (& settings.linux.stdlib-roots)
+            (& settings.project.stdlib-roots)
+            (& manifest-dir)
+            (& options.paths)
+            true)]
+        [(Windows)
+          (compiler-pkg-merge-setting-lists
+            (& options.stdlib-roots)
+            (& settings.windows.stdlib-roots)
+            (& settings.project.stdlib-roots)
+            (& manifest-dir)
+            (& options.paths)
+            true)])]
+    [cfgs : ResolvedCompilerList
+      (match target
+        [(Linux)
+          (compiler-pkg-merge-setting-lists
+            (& options.cfgs)
+            (& settings.linux.cfgs)
+            (& settings.project.cfgs)
+            (& manifest-dir)
+            (& options.paths)
+            false)]
+        [(Windows)
+          (compiler-pkg-merge-setting-lists
+            (& options.cfgs)
+            (& settings.windows.cfgs)
+            (& settings.project.cfgs)
+            (& manifest-dir)
+            (& options.paths)
+            false)])]
+    (ResolvedCompilerConfig
+      (ResolvedCompilerValues
         target
-        options.has-target
-        (cli_option.clone-cli-backend-mode (& options.backend-mode))
-        options.has-backend-mode
+        backend-mode
+        opt-level
+        (compiler-logical-stdlib-roots (& manifest-dir) (& roots.values))
+        cfgs.values
+        (if options.has-debug
+          options.debug
+          profile.debug)
+        (pkg_profile.clone-package-profile (& options.profile)))
+      roots.values
+      (ResolvedCompilerOrigins
+        manifest-dir
+        target-origin
+        (cond
+          [options.has-backend-mode Invocation]
+          [profile.has-backend-mode ManifestProfile]
+          [else OptimizationDefault])
+        (cond
+          [options.has-opt-level Invocation]
+          [(>= profile.opt-level 0) ManifestProfile]
+          [else Builtin])
+        roots.origins
+        cfgs.origins
+        (cond
+          [options.has-debug Invocation]
+          [profile.has-debug ManifestProfile]
+          [else Builtin])
+        (if options.has-profile
+          Invocation
+          Builtin)))))
+
+(define (compiler-pkg-resolve-config
+  [settings : (& CompilerPkgSettings)]
+  [directory : (& str)]
+  [target : target_cfg.CompilerTargetCfg]
+  [target-origin : ResolvedCompilerOrigin]
+  [options : (& cli_option.CliCompileOptions)]) : ResolvedCompilerConfig
+  (match options.profile
+    [(Dev)
+      (compiler-pkg-resolve-config-profile
+        settings
+        directory
+        target
+        target-origin
+        options
+        (& settings.dev))]
+    [(Release)
+      (compiler-pkg-resolve-config-profile
+        settings
+        directory
+        target
+        target-origin
+        options
+        (& settings.release))]))
+
+(define (compiler-pkg-resolve-root-config
+  [settings : (& CompilerPkgSettings)]
+  [directory : (& str)]
+  [options : (& cli_option.CliCompileOptions)]) : ResolvedCompilerConfig
+  (compiler-pkg-resolve-config
+    settings
+    directory
+    (compiler-pkg-graph-target settings options)
+    (cond
+      [options.has-target Invocation]
+      [settings.has-target ManifestProject]
+      [else Builtin])
+    options))
+
+(define (compiler-pkg-resolve-dependency-config
+  [settings : (& CompilerPkgSettings)]
+  [directory : (& str)]
+  [options : (& cli_option.CliCompileOptions)]) : ResolvedCompilerConfig
+  (compiler-pkg-resolve-config
+    settings
+    directory
+    (target_cfg.clone-compiler-target-cfg (& options.target))
+    (if options.has-target
+      Invocation
+      GraphTarget)
+    options))
+
+;; An explicit source uses its command's default optimization level and
+;; its invocation-relative search paths. The value schema is shared with
+;; package mode, including the origin of every active root and cfg.
+(define (compiler-resolve-source-config
+  [options : (& cli_option.CliCompileOptions)]) : ResolvedCompilerConfig
+  (let
+    [seen-roots : load_path_map.Map (load_path_map.with-capacity 8)]
+    [seen-cfgs : load_path_map.Map (load_path_map.with-capacity 8)]
+    [roots : ResolvedCompilerList
+      (ResolvedCompilerList (svec.new) (config_origins.new))]
+    [cfgs : ResolvedCompilerList
+      (ResolvedCompilerList (svec.new) (config_origins.new))]
+    (compiler-pkg-add-setting-list!
+      (&mut roots)
+      (&mut seen-roots)
+      (& options.stdlib-roots)
+      (& options.paths.cwd)
+      true
+      Invocation)
+    (compiler-pkg-add-setting-list!
+      (&mut cfgs)
+      (&mut seen-cfgs)
+      (& options.cfgs)
+      ""
+      false
+      Invocation)
+    (let
+      [fallback : String (string.copy (& options.paths.stdlib-fallback))]
+      (when
+        (and
+          (> (string.string-length (& fallback)) 0)
+          (not (svec.contains? (& roots.values) (& fallback))))
+        (svec.push-ref! (&mut roots.values) fallback)
+        (config_origins.push-ref! (&mut roots.origins) Environment)))
+    (ResolvedCompilerConfig
+      (ResolvedCompilerValues
+        (target_cfg.clone-compiler-target-cfg (& options.target))
+        (cli_option.cli-compile-options-backend-mode
+          (cli_option.clone-cli-backend-mode (& options.backend-mode))
+          options.has-backend-mode
+          options.opt-level)
         options.opt-level
-        options.has-opt-level
-        (svec.clone-vec (& options.stdlib-roots))
-        (svec.clone-vec (& options.cfgs))
+        (compiler-logical-stdlib-roots (& options.paths.cwd) (& roots.values))
+        cfgs.values
         options.debug
-        options.has-debug
-        (pkg_profile.clone-package-profile (& options.profile))
-        options.has-profile)]
-    (match options.profile
-      [(Dev) (compiler-pkg-apply-profile! (&mut out) (& settings.dev))]
-      [(Release) (compiler-pkg-apply-profile! (&mut out) (& settings.release))])
-    (match target
-      [(Linux)
-        (compiler-pkg-apply-project!
-          (&mut out)
-          directory
-          (& settings.linux)
-          (& settings.project))]
-      [(Windows)
-        (compiler-pkg-apply-project!
-          (&mut out)
-          directory
-          (& settings.windows)
-          (& settings.project))])
-    out))
+        (pkg_profile.clone-package-profile (& options.profile)))
+      roots.values
+      (ResolvedCompilerOrigins
+        ""
+        (if options.has-target
+          Invocation
+          Builtin)
+        (if options.has-backend-mode
+          Invocation
+          OptimizationDefault)
+        (if options.has-opt-level
+          Invocation
+          Builtin)
+        roots.origins
+        cfgs.origins
+        (if options.has-debug
+          Invocation
+          Builtin)
+        (if options.has-profile
+          Invocation
+          Builtin)))))
 
 (define (compiler-load-manifest-setting-error
   [path : (& str)]
@@ -16784,7 +17422,10 @@
         ""
         (compiler-pkg-deps-empty)
         (compiler-pkg-link-empty)
-        (compiler-pkg-settings-empty))]
+        (compiler-pkg-settings-empty)
+        ""
+        ""
+        "")]
     [seen : (Array bool 6) (make-array bool 6)]
     [scopes : (Array bool 4) (make-array bool 4)]
     (for [index (iterator.range 0 (length fields))]
@@ -17165,16 +17806,38 @@
       (match (lexer.spanned-result source)
         [(Err err)
           (Err
-            (box (compiler-load-manifest-source-error-diagnostic path (& err))))]
+            (box
+              (compiler-load-manifest-source-error-diagnostic
+                (string.copy (& path))
+                (& err))))]
         [(Ok toks)
           (match (reader.spanned-result (& toks))
             [(Err err)
               (Err
                 (box
-                  (compiler-load-manifest-source-error-diagnostic path (& err))))]
-            [(Ok form) (compiler-load-parse-manifest-form path form infer-kind)])])]
+                  (compiler-load-manifest-source-error-diagnostic
+                    (string.copy (& path))
+                    (& err))))]
+            [(Ok form)
+              (compiler-load-parse-manifest-form
+                (string.copy (& path))
+                form
+                infer-kind)])])]
     (reader.sp-node-pool-truncate! mark)
-    result))
+    (match result
+      [(Ok manifest)
+        (match (manifest_sha256.digest (byte_buf.str-as-bytes source))
+          [(Sha256FinalizeOk digest)
+            (set! manifest.source-digest (manifest_sha256.to-hex (& digest)))
+            (set! manifest.source-text (string.copy source))
+            (Ok manifest)]
+          [(Sha256FinalizeErr _)
+            (Err
+              (box
+                (cdiag.compiler-diagnostic-at-start
+                  path
+                  "cannot hash package manifest")))])]
+      [(Err diag) (Err diag)])))
 
 (define (compiler-load-parse-manifest-diagnostic
   [path : String]
@@ -17186,44 +17849,201 @@
   [source : (& str)]) : ResultCompilerPkgManifestDiagnostic
   (compiler-load-parse-manifest-source path source true))
 
-;; Manifests are session inputs, including admitted source overlays.
-(define (compiler-load-read-manifest [path : (& str)]) : ResultCompilerPkgManifestDiagnostic
+(define (compiler-load-manifest-input-matches?
+  [input : (& CompilerPackageManifestInput)]
+  [path : (& str)]) : bool
+  (string.eq (& input.path) path))
+
+(define (compiler-load-manifest-input-present?
+  [input : (& CompilerPackageManifestInput)]) : bool
+  (match (& input.value)
+    [(Admitted _) true]
+    [(Rejected _ _ _ present) present]))
+
+(define (compiler-load-manifest-input-index [path : (& str)]) : i64
+  (let
+    [count : i64 (array-length compiler-load-active-session-state.manifests)]
+    (when
+      (> count 0)
+      (let
+        [canonical : String (compiler-load-canonical-path path)]
+        (for [index (iterator.range 0 count)]
+          (when
+            (compiler-load-manifest-input-matches?
+              (& (array-ref compiler-load-active-session-state.manifests index))
+              (& canonical))
+            (return index)))))
+    -1))
+
+;; Directory markers on the admitted entry's ancestor chain determine package
+;; ownership. Bind their presence during acquisition, including the absence of
+;; a closer marker. Unrelated source directories retain normal discovery.
+(define (compiler-load-normalized-dirname [path : (& str)]) : String
+  (fs.path-normalize (& (compiler-load-dirname path))))
+
+(define (compiler-load-manifest-entry-directory
+  [root : (& str)]
+  [entry : (& str)]) : String
+  (compiler-load-normalized-dirname (& (fs.path-join root entry))))
+
+(define (compiler-load-acquire-entry-boundary
+  [path : (& str)]
+  [entry : (& str)]) : String
+  (if (not (fs.path-safe-relative? entry))
+    ""
+    (let
+      [root : String
+        (compiler-load-normalized-dirname
+          (& (compiler-load-canonical-path path)))]
+      [dir : String (compiler-load-manifest-entry-directory (& root) entry)]
+      (while (and
+        (not (string.eq (& dir) (& root)))
+        (compiler-load-path-under-root? (& dir) (& root)))
+        (when
+          (io.file-exists? (fs.path-join (& dir) "typelisp.pkg"))
+          (return dir))
+        (set! dir (compiler-load-normalized-dirname (& dir))))
+      root)))
+
+(define (compiler-load-entry-boundary-presence
+  [input : (& CompilerPackageManifestInput)]
+  [dir : (& str)]) : i64
+  (match (& input.value)
+    [(Rejected _ _ _ _) -1]
+    [(Admitted manifest)
+      (cond
+        [(string.eq (& manifest.entry-boundary) "") -1]
+        [(string.eq dir (& manifest.entry-boundary)) 1]
+        [(compiler-load-path-under-root? dir (& manifest.entry-boundary))
+          (let
+            [entry-dir : String
+              (compiler-load-manifest-entry-directory
+                (& (compiler-load-normalized-dirname (& input.path)))
+                (& manifest.entry))]
+            (if (or
+              (string.eq (& entry-dir) dir)
+              (compiler-load-path-under-root? (& entry-dir) dir))
+              0
+              -1))]
+        [else -1])]))
+
+(define (compiler-load-manifest-present? [path : (& str)]) : bool
+  (let
+    [count : i64 (array-length compiler-load-active-session-state.manifests)]
+    (when
+      (> count 0)
+      (let
+        [frozen : i64 (compiler-load-manifest-input-index path)]
+        (when
+          (>= frozen 0)
+          (return
+            (compiler-load-manifest-input-present?
+              (&
+                (array-ref compiler-load-active-session-state.manifests frozen)))))
+        (let
+          [dir : String
+            (compiler-load-normalized-dirname
+              (& (compiler-load-canonical-path path)))]
+          (for [i (iterator.range 0 count)]
+            (let
+              [present : i64
+                (compiler-load-entry-boundary-presence
+                  (& (array-ref compiler-load-active-session-state.manifests i))
+                  (& dir))]
+              (when (>= present 0) (return (= present 1))))))))
+    (io.file-exists? (string.copy path))))
+
+(define (compiler-load-manifest-source [path : (& str)]) : io.ResultIoString
   (let
     [provider : CompilerLoadSourceProvider
       (compiler-load-session-state-source-provider
         (& compiler-load-active-session-state))]
+    (if (and
+      provider.active
+      (>=
+        (source_overlay.compiler-source-overlay-find
+          (& provider.overlay)
+          (& (compiler-load-source-provider-canonical-path (& provider) path)))
+        0))
+      (OkIoString (compiler-load-session-read-source-text path))
+      (compiler-load-session-try-read-input-text path))))
+
+(define (compiler-load-capture-manifest-input
+  [path : (& str)]
+  [alias : (& str)]) : CompilerPackageManifestInput
+  (let
+    [frozen : i64 (compiler-load-manifest-input-index path)]
     (when
-      (and
-        provider.active
-        (>=
-          (source_overlay.compiler-source-overlay-find
-            (& provider.overlay)
-            (& (compiler-load-source-provider-canonical-path (& provider) path)))
-          0))
+      (>= frozen 0)
       (return
-        (compiler-load-parse-manifest-diagnostic-infer-kind
-          (string.copy path)
-          (& (compiler-load-session-read-source-text path)))))
-    (match (compiler-load-session-try-read-input-text path)
-      [(OkIoString source)
-        (compiler-load-parse-manifest-diagnostic-infer-kind
-          (string.copy path)
-          (& source))]
-      [(ErrIoString error)
-        (Err
-          (box
-            (cdiag.compiler-diagnostic-at-start
-              (string.copy path)
-              (str_cat.str-cat
-                "cannot read package manifest '"
+        (clone-compiler-package-manifest-input
+          (& (array-ref compiler-load-active-session-state.manifests frozen)))))
+    (CompilerPackageManifestInput
+      (compiler-load-canonical-path path)
+      (match (compiler-load-manifest-source path)
+        [(OkIoString source)
+          (match (compiler-load-parse-manifest-diagnostic-infer-kind
+            (string.copy path)
+            (& source))
+            [(Ok manifest)
+              (set!
+                manifest.entry-boundary
+                (compiler-load-acquire-entry-boundary path (& manifest.entry)))
+              (Admitted manifest)]
+            [(Err diag)
+              (let
+                [rendered : String
+                  (cdiag.compiler-diagnostic-render-source
+                    (cdiag.clone-compiler-diagnostic (& (deref diag)))
+                    source)]
+                (Rejected (string.copy alias) diag rendered true))])]
+        [(ErrIoString error)
+          (let
+            [diag : cdiag.CompilerDiagnostic
+              (cdiag.compiler-diagnostic-at-start
                 (string.copy path)
-                "': "
-                (io.error-message error)))))])))
+                (str_cat.str-cat
+                  "cannot read package manifest '"
+                  (string.copy path)
+                  "': "
+                  (io.error-message error)))]
+            [rendered : String (cdiag.compiler-diagnostic-render (& diag))]
+            (Rejected
+              (string.copy alias)
+              (box diag)
+              rendered
+              (io.file-exists? (string.copy path))))]))))
+
+;; Reading a captured failure returns the diagnostic acquired for this request.
+(define (compiler-load-read-manifest [path : (& str)]) : ResultCompilerPkgManifestDiagnostic
+  (let
+    [input : CompilerPackageManifestInput
+      (compiler-load-capture-manifest-input path "")]
+    (match input.value
+      [(Admitted manifest) (Ok manifest)]
+      [(Rejected _ diag _ _) (Err diag)])))
+
+(define (compiler-load-render-captured-manifest-diagnostic
+  [input : (& CompilerPackageManifestInput)]
+  [diag : cdiag.CompilerDiagnostic]) : String
+  (match (& input.value)
+    [(Rejected _ _ rendered _) (string.copy rendered)]
+    [(Admitted manifest)
+      (cdiag.compiler-diagnostic-render-source
+        diag
+        (string.copy (& manifest.source-text)))]))
 
 (define (compiler-load-render-manifest-diagnostic
   [diag : cdiag.CompilerDiagnostic]) : String
   (let
     [path : String (cdiag.compiler-diagnostic-path (& diag))]
+    [frozen : i64 (compiler-load-manifest-input-index (& path))]
+    (when
+      (>= frozen 0)
+      (return
+        (compiler-load-render-captured-manifest-diagnostic
+          (& (array-ref compiler-load-active-session-state.manifests frozen))
+          diag)))
     (if (io.file-exists? (string.copy (& path)))
       (cdiag.compiler-diagnostic-render-source
         diag
@@ -17320,7 +18140,7 @@
                     (Ok
                       (compiler-load-normalize-path
                         (compiler-load-join-root-path
-                          (compiler-load-join-root-path manifest-dir dep-path)
+                          (compiler-load-dependency-root manifest-dir dep-path)
                           norm-rest))))))]))))))
 
 ;: Parent directory of a directory path, or no-path at the top. `dirname`
@@ -17348,28 +18168,39 @@
 
 ;: Walk up from `dir` looking for `typelisp.pkg`. A relative climb keeps
 ;: relative paths as it continues from the current directory toward the root.
-(define (compiler-load-discover-manifest-up [dir : String] [fuel : i64]) : CompilerLoadMaybePath
+(define (compiler-load-discover-manifest-up-to
+  [dir : String]
+  [boundary : (& str)]
+  [fuel : i64]) : CompilerLoadMaybePath
   (if (<= fuel 0)
     (CompilerLoadNoPath)
     (let
       [candidate : String (str_cat.str-cat (string.copy dir) "typelisp.pkg")]
       (cond
-        [(io.file-exists? (string.copy (& candidate)))
+        [(compiler-load-manifest-present? (& candidate))
           (CompilerLoadSomePath candidate)]
+        [(and
+            (> (string.string-length boundary) 0)
+            (string.eq (compiler-load-normalize-path (& dir)) boundary))
+          (CompilerLoadNoPath)]
         [(or (string.eq dir "") (fs.path-normalized-escapes? (& dir)))
           (match (compiler-load-parent-dir
             (compiler-load-dirname
               (& (compiler-load-canonical-path (& candidate)))))
             [(CompilerLoadNoPath) (CompilerLoadNoPath)]
             [(CompilerLoadSomePath _)
-              (compiler-load-discover-manifest-up
+              (compiler-load-discover-manifest-up-to
                 (str_cat.str-cat dir "../")
+                boundary
                 (- fuel 1))])]
         [else
           (match (compiler-load-parent-dir dir)
             [(CompilerLoadNoPath) (CompilerLoadNoPath)]
             [(CompilerLoadSomePath parent)
-              (compiler-load-discover-manifest-up parent (- fuel 1))])]))))
+              (compiler-load-discover-manifest-up-to parent boundary (- fuel 1))])]))))
+
+(define (compiler-load-discover-manifest-up [dir : String] [fuel : i64]) : CompilerLoadMaybePath
+  (compiler-load-discover-manifest-up-to dir "" fuel))
 
 (define (compiler-load-select-manifest-path
   [manifest-path : String]
@@ -17460,12 +18291,9 @@
     (compiler-load-session-state-note-stdlib-root!
       state
       (& (svec.get roots index ""))))
-  (let
-    [name : String "TYPELISP_STDLIB_ROOT"]
-    (match (env.get (& name))
-      [(EnvNoString) unit]
-      [(EnvSomeString root)
-        (compiler-load-session-state-note-stdlib-root! state (& root))])))
+  (compiler-load-session-state-note-stdlib-root!
+    state
+    (& state.invocation-paths.stdlib-fallback)))
 
 ;: Snapshot the verified stdlib provider roots currently noted on the active
 ;: session as owned strings, so an intra-file intern reset can restore them

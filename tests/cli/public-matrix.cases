@@ -1084,7 +1084,7 @@ contains {{o0}}
 not-contains {{o2a}}
 not-contains {{o2b}}
 step selfhost-build-package-worker-opt-default
-run build --package-worker --manifest-path "{{dir}}/worker/typelisp.pkg"
+run build --package-worker --manifest-path "{{dir}}/worker/resolved.pkg" --package-metadata selfhost_opt_worker 0.1.0 lib src/lib.tl 58aaa7133b000cffa43f7ddd40dbbe827b9d8dedfe252b60f25cdae6f8f4c9a9
 stderr empty
 test -f "{{dir}}/worker/target/dev/selfhost_opt_worker.s"
 in file {{dir}}/worker/target/dev/selfhost_opt_worker.s
@@ -1157,7 +1157,7 @@ contains-any {{o2a}} || {{o2b}}
 not-contains {{o0}}
 sh rm -rf "{{dir}}/worker/target"
 step selfhost-build-package-worker-opt-before-profile
-run build --package-worker --manifest-path "{{dir}}/worker/typelisp.pkg" --opt-level 2 --profile dev
+run build --package-worker --manifest-path "{{dir}}/worker/resolved.pkg" --package-metadata selfhost_opt_worker 0.1.0 lib src/lib.tl 58aaa7133b000cffa43f7ddd40dbbe827b9d8dedfe252b60f25cdae6f8f4c9a9 --opt-level 2 --profile dev
 stderr empty
 test -f "{{dir}}/worker/target/dev/selfhost_opt_worker.s"
 in file {{dir}}/worker/target/dev/selfhost_opt_worker.s

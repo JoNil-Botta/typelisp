@@ -92,6 +92,8 @@ cli_transcripts_files() {
                 tests/cli/public-extra-tli-generated.cases \
                 tests/cli/public-extra-tli-replay-owner.cases \
                 tests/cli/public-lsp.cases \
+                tests/cli/public-config-show.cases \
+                tests/cli/public-resolved-config.cases \
                 tests/cli/public-expand.cases \
                 tests/cli/public-test-name.cases
             ;;

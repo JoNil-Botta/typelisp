@@ -1,3 +1,4 @@
+(import stdlib.byte_buf)
 (import stdlib.env)
 (import stdlib.io)
 (import stdlib.msvc)
@@ -163,6 +164,25 @@
     (process.command "/usr/bin/true" (process.args-empty))
     (process-runtime-large-stdin)))
 
+(define (process-runtime-echo-stdin) : i64
+  (while (not (io.stdin-eof?))
+    (let
+      [chunk : byte_buf.ByteBuf (io.read-stdin-bytes 65536)]
+      (io.stdout-write (byte_buf.as-bytes (& chunk)))))
+  0)
+
+(define (process-runtime-check-stdin [input : String]) : unit
+  (let
+    [command : process.ProcessCommand
+      (process.command (io.arg 0) (process.args-single "echo-stdin"))]
+    (assert-process-ok
+      (process.output
+        (process.command-with-stdin command (string.copy (& input))))
+      0
+      input
+      ""
+      "process stdin bytes through EOF")))
+
 (define (process-runtime-windows-command) : process.ProcessCommand
   (process.command
     "C:\\Windows\\System32\\cmd.exe"
@@ -249,8 +269,14 @@
       [(ErrMsvcTool _) unit])))
 
 (define (main) : i64
+  (when
+    (and (> (io.arg-count) 1) (string.eq (io.arg 1) "echo-stdin"))
+    (return (process-runtime-echo-stdin)))
   (if (string.eq (env.path-list-separator) ";")
     (begin
+      (process-runtime-check-stdin
+        (process-runtime-large-stdin-from "stdin\0\r\n!" 17))
+      (process-runtime-check-stdin "")
       (test.assert-true
         (env.set! "TYPELISP_PROCESS_RUNTIME_MUTATED" "inherited-mutation")
         "windows process inherited env set")

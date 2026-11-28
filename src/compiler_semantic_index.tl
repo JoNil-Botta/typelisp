@@ -7519,7 +7519,8 @@
   [prelude-seen : sym_i64_env.SymI64Env]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [cache-scope : String])
+  [cache-scope : String]
+  [project : (& check_core.CompilerCheckSourceProject)])
   (:cold) : ResultCompilerCheckWithSemanticIndex
   (match (parse_core.parse-ast-source-recovery-diagnostic-with-cfg
     (owned_view.compiler-owned-shared-view path)
@@ -7537,14 +7538,27 @@
             (& (cload.compiler-load-canonical-module-id-from-path path))
             No)]
         [loaded : cload.ResultCompilerLoadWithPaths
-          (cload.compiler-load-program-with-paths-and-roots-expect-cfg
-            path
-            program
-            prelude-seen
-            (& stdlib-roots)
-            No
-            cfgs
-            parse-identity)]
+          (match project
+            [(File)
+              (cload.compiler-load-program-with-paths-and-roots-expect-cfg
+                path
+                program
+                prelude-seen
+                (& stdlib-roots)
+                No
+                cfgs
+                parse-identity)]
+            [(Package manifest-dir deps _ _ _ _)
+              (cload.compiler-load-package-program-with-paths-and-roots-expect
+                path
+                program
+                prelude-seen
+                (& stdlib-roots)
+                No
+                manifest-dir
+                deps
+                cfgs
+                parse-identity)])]
         (compiler-semantic-index-result-with-parse-diagnostics
           (deref diagnostics)
           (compiler-check-loaded-with-prelude-index-cache
@@ -7557,40 +7571,68 @@
             cfgs
             cache-scope)))]))
 
+(define (compiler-check-source-index-in-project
+  [path : String]
+  [source : String]
+  [stdlib-roots : svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]
+  [project : (& check_core.CompilerCheckSourceProject)]) : ResultCompilerCheckWithSemanticIndex
+  (check_core.compiler-check-reset-pools!)
+  (cfg compile-profile (check_core.compiler-check-profile-start))
+  (let
+    [scope : check_core.CompilerCheckProjectScope
+      (check_core.compiler-check-source-project-begin! project cfgs)]
+    [seen : sym_i64_env.SymI64Env (sym_i64_env.sym-i64-empty)]
+    [result : ResultCompilerCheckWithSemanticIndex
+      (match (match project
+        [(File)
+          (cload.compiler-load-core-macro-prelude-with-roots-cfg
+            seen
+            (& stdlib-roots)
+            cfgs)]
+        [(Package manifest-dir deps _ _ _ _)
+          (cload.compiler-load-package-core-macro-prelude-with-roots-cfg
+            seen
+            (& stdlib-roots)
+            manifest-dir
+            deps
+            cfgs)])
+        [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
+          (compiler-check-source-with-prelude-index-recovery
+            path
+            source
+            prelude-decls
+            (ast.ast-decl-path-list-with-modules
+              prelude-paths
+              (& prelude-modules))
+            prelude-seen
+            (svec.clone-vec (& stdlib-roots))
+            cfgs
+            (tc_api.compiler-typecheck-prefix-cache-scope
+              "typecheck-prefix-semantic-index"
+              stdlib-roots
+              cfgs)
+            project)]
+        [(Err diag)
+          (cfg
+            compile-profile
+            (check_core.compiler-check-profile-finish "load"))
+          (Err (cdiag.compiler-diagnostic-list-box-single diag))])]
+    (check_core.compiler-check-source-project-finish! scope)
+    result))
+
 (define (compiler-check-source-index-with-roots-and-cfg
   [path : String]
   [source : String]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env])
   (:cold) : ResultCompilerCheckWithSemanticIndex
-  (begin
-    (check_core.compiler-check-reset-pools!)
-    (cfg compile-profile (check_core.compiler-check-profile-start))
-    (match (cload.compiler-load-core-macro-prelude-with-roots-cfg
-      (sym_i64_env.sym-i64-empty)
-      (& stdlib-roots)
-      cfgs)
-      [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
-        (compiler-check-source-with-prelude-index-recovery
-          path
-          source
-          prelude-decls
-          (ast.ast-decl-path-list-with-modules
-            prelude-paths
-            (& prelude-modules))
-          prelude-seen
-          (owned_view.compiler-owned-shared-view stdlib-roots)
-          cfgs
-          (tc_api.compiler-typecheck-prefix-cache-scope
-            "typecheck-prefix-semantic-index"
-            stdlib-roots
-            cfgs))]
-      [(Err diag)
-        (begin
-          (cfg
-            compile-profile
-            (check_core.compiler-check-profile-finish "load"))
-          (Err (cdiag.compiler-diagnostic-list-box-single diag)))])))
+  (compiler-check-source-index-in-project
+    path
+    source
+    stdlib-roots
+    cfgs
+    (& (check_core.CompilerCheckSourceProject.File))))
 
 (define (compiler-semantic-source-index-find-editable-record-at
   [index : (& index CompilerSemanticSourceIndex)]

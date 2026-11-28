@@ -3013,12 +3013,16 @@
 
 ;; Resolve relative ELF source paths where the source was compiled. The
 ;; assembly may later be assembled from an unrelated working directory.
-(define (compiler-backend-elf-debug-path [path : String] [cwd : (& str)]) : String
+(define (compiler-backend-elf-debug-path
+  [remap : (& compiler_ir_types.CompilerDebugPathRemap)]
+  [path : String]
+  [cwd : (& str)]) : String
   (string.replace
     (compiler_ir_types.compiler-debug-path-remap
+      remap
       (if (or
         (fs.path-absolute? (& path))
-        (compiler_ir_types.compiler-debug-path-remap-matches? (& path)))
+        (compiler_ir_types.compiler-debug-path-remap-matches? remap (& path)))
         path
         (fs.path-join cwd (& path))))
     "\\"
@@ -3034,6 +3038,7 @@
       [(Files _ paths count)
         (let
           [buf : text_buf.TextBuf (text_buf.empty)]
+          [backend (be_state.compiler-backend-state-data index.backend-state)]
           [elf? (be_state.compiler-backend-target-elf? target)]
           [cwd : String
             (if elf?
@@ -3049,8 +3054,13 @@
               [path : String
                 (be_facts.compiler-backend-escape-string
                   (if elf?
-                    (compiler-backend-elf-debug-path source-path (& cwd))
-                    (compiler_ir_types.compiler-debug-path-remap source-path)))]
+                    (compiler-backend-elf-debug-path
+                      (& backend.debug-path-remap)
+                      source-path
+                      (& cwd))
+                    (compiler_ir_types.compiler-debug-path-remap
+                      (& backend.debug-path-remap)
+                      source-path)))]
               [file-number : String (string.int->string (+ path-index 1))]
               (set!
                 buf
@@ -3546,7 +3556,8 @@
               [(Some location)
                 (set!
                   path
-                  (compiler_ir_types.compiler-debug-path-remap
+                  (be_state.compiler-backend-remap-debug-path
+                    program-index.backend-state
                     (ci.intern-compat-state-str
                       (be_state.compiler-backend-state-intern
                         program-index.backend-state)
@@ -3684,7 +3695,8 @@
             (be_state.compiler-backend-function-state-set-string!
               function-state
               be_state.compiler-backend-function-string-abort-site-path
-              (compiler_ir_types.compiler-debug-path-remap
+              (be_state.compiler-backend-remap-debug-path
+                ctx.backend-state
                 (ci.intern-compat-state-str
                   (be_state.compiler-backend-state-intern ctx.backend-state)
                   path-id)))

@@ -17,6 +17,7 @@
 (import compiler_object as cobj)
 (import compiler_intern as ci)
 (import stdlib.arena)
+(import stdlib.env)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as backend_string_i64_map)
 (import (hashmap.hashmap i64 i64) as backend_i64_i64_map)
@@ -1243,7 +1244,8 @@
   (closed-executable bool)
   (archive-runtime bool)
   (library-object bool)
-  (startup-init-symbols (__tl_dyn-array String)))
+  (startup-init-symbols (__tl_dyn-array String))
+  (debug-path-remap compiler_ir_types.CompilerDebugPathRemap))
 
 (defstruct CompilerBackendState
   (address i64))
@@ -1267,7 +1269,8 @@
 
 (define (compiler-backend-state-new-with-metrics
   [intern-state : ci.InternCompatState]
-  [metrics : profile_state.CompilerProfileMetrics]) : CompilerBackendState
+  [metrics : profile_state.CompilerProfileMetrics]
+  [debug-path-remap : (& str)]) : CompilerBackendState
   (let
     [owner-arena : i64 (arena.tl_arena_current)]
     [cell : (__tl_dyn-array CompilerBackendStateData)
@@ -1324,7 +1327,8 @@
         false
         false
         false
-        (__tl_make-array String 0)))
+        (__tl_make-array String 0)
+        (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)))
     (CompilerBackendState
       (cast
         (unsafe
@@ -1336,7 +1340,8 @@
   (compiler-backend-state-new-with-metrics
     intern-state
     (profile_state.compiler-profile-state-metrics
-      (profile_state.compiler-profile-state-new))))
+      (profile_state.compiler-profile-state-new))
+    (& (env.var-value "TYPELISP_REMAP_PATH_PREFIX"))))
 
 (define (compiler-backend-state-emission-target-policy
   [state : CompilerBackendState]) : CompilerBackendTargetPolicy
@@ -1521,6 +1526,17 @@
   (unsafe
     (ptr-read
       (int->ptr (cast state.address : u64) : (Ptr CompilerBackendStateData)))))
+
+(define (compiler-backend-remap-debug-path
+  [state : CompilerBackendState]
+  [path : String]) : String
+  (if (compiler_ir_types.compiler-debug-info-enabled?)
+    (let
+      [data : CompilerBackendStateData (compiler-backend-state-data state)]
+      (compiler_ir_types.compiler-debug-path-remap
+        (& data.debug-path-remap)
+        path))
+    path))
 
 (define (compiler-backend-state-data-set!
   [state : CompilerBackendState]

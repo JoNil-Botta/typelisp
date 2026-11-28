@@ -19,7 +19,6 @@
 (import stdlib.crypto_sha256 as sha256)
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
-(import stdlib.env)
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.string)
@@ -29,15 +28,8 @@
 (define (tli-sysroot-cli-options) : String
   "--sysroot <dir> --no-prebuilt-stdlib")
 
-(defstruct TliSysrootOptions
-  (explicit-root String)
-  (disabled bool))
-
-(define (tli-sysroot-options) : TliSysrootOptions
-  (TliSysrootOptions "" false))
-
 (define (tli-sysroot-option!
-  [options : (&mut TliSysrootOptions)]
+  [options : (&mut cli.TliSysrootOptions)]
   [args : (&mut cli.CliArgs)]) : bool
   (cond
     [(string.eq (& args.name) "--sysroot")
@@ -60,84 +52,6 @@
     [(Linux) "x86_64-unknown-linux-gnu"]
     [(Windows) "x86_64-pc-windows-msvc"]))
 
-(cfg
-  windows
-  (unsafe
-    (extern (tli-get-module-file-name
-      [module : u64]
-      [buffer : (MutPtr u16)]
-      [capacity : u32]) : u32 (:symbol "GetModuleFileNameW"))))
-
-(cfg
-  windows
-  (unsafe
-    (extern (tli-wide-char-to-multi-byte
-      [code-page : u32]
-      [flags : u32]
-      [input : (Ptr u16)]
-      [input-count : i32]
-      [output : (MutPtr u8)]
-      [output-count : i32]
-      [default-char : u64]
-      [used-default-char : u64]) : i32 (:symbol "WideCharToMultiByte"))))
-
-(cfg
-  windows
-  (define (tli-executable-path) : String
-    (let
-      [capacity : i64 32768]
-      [wide : (__tl_dyn-array u16) (__tl_make-array u16 capacity)]
-      [len : i64
-        (unsafe
-          (cast
-            (tli-get-module-file-name
-              0
-              (__tl_array-data wide)
-              (cast capacity : u32))
-            : i64))]
-      (if (or (<= len 0) (>= len capacity))
-        ""
-        (let
-          [bytes : (__tl_dyn-array u8) (__tl_make-array u8 (* len 3))]
-          [size : i64
-            (unsafe
-              (cast
-                (tli-wide-char-to-multi-byte
-                  65001
-                  128
-                  (ptr-cast (__tl_array-data wide) : (Ptr u16))
-                  (cast len : i32)
-                  (__tl_array-data bytes)
-                  (cast (* len 3) : i32)
-                  0
-                  0)
-                : i64))]
-          (if (<= size 0)
-            ""
-            (unsafe
-              (string-from-bytes
-                (ptr-cast (__tl_array-data bytes) : (Ptr u8))
-                size))))))))
-
-(cfg
-  (not windows)
-  (define (tli-executable-path) : String
-    (let
-      [name : (__tl_dyn-array u8) (io.c-string "/proc/self/exe")]
-      [capacity : i64 4096]
-      [bytes : (__tl_dyn-array u8) (__tl_make-array u8 capacity)]
-      [size : i64
-        (unsafe
-          (syscall
-            89
-            (io.linux-ptr-arg (ptr-cast (__tl_array-data name) : (Ptr u8)))
-            (io.linux-ptr-arg (ptr-cast (__tl_array-data bytes) : (Ptr u8)))
-            capacity))]
-      (if (or (<= size 0) (>= size capacity))
-        ""
-        (unsafe
-          (string-from-bytes (ptr-cast (__tl_array-data bytes) : (Ptr u8)) size))))))
-
 (defenum TliSysroot
   (Disabled)
   (Missing)
@@ -156,10 +70,7 @@
       [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
       [_ false])))
 
-(define (tli-sysroot-options-clone [options : (& TliSysrootOptions)]) : TliSysrootOptions
-  (TliSysrootOptions (string.copy (& options.explicit-root)) options.disabled))
-
-(define (tli-sysroot-options-explicit? [options : (& TliSysrootOptions)]) : bool
+(define (tli-sysroot-options-explicit? [options : (& cli.TliSysrootOptions)]) : bool
   (> (string.string-length (& options.explicit-root)) 0))
 
 ;; Return true when `full` cannot be read or differs from `expected` once
@@ -220,16 +131,6 @@
                 [(CompilerEmbeddedStdlibNoSource) unit]))]
           [(ErrIoBool _) (return true)])))
     false))
-
-(define (tli-sysroot-env-stdlib-root) : String
-  (match (env.get "TYPELISP_STDLIB_ROOT")
-    [(EnvSomeString value) value]
-    [(EnvNoString) ""]))
-
-(define (tli-sysroot-env-sysroot) : String
-  (match (env.get "TYPELISP_SYSROOT")
-    [(EnvSomeString value) value]
-    [(EnvNoString) ""]))
 
 (define (tli-sysroot-target-eq?
   [a : (& target_cfg.CompilerTargetCfg)]
@@ -312,6 +213,8 @@
   (sysroot-disabled bool)
   (sysroot-explicit String)
   (sysroot-env String)
+  (image-path String)
+  (sysroot-directory String)
   (stdlib-roots (__tl_dyn-array String))
   (stdlib-env String)
   (target target_cfg.CompilerTargetCfg)
@@ -512,9 +415,11 @@
 ;; Fast check: zero filesystem calls when no `--stdlib-root` or
 ;; `TYPELISP_STDLIB_ROOT` is configured. When configured, disable prebuilt
 ;; stdlib if any root overrides an embedded stdlib file with modified bytes.
-(define (tli-sysroot-stdlib-roots-override? [stdlib-roots : (& svec.Vec)]) : bool
+(define (tli-sysroot-stdlib-roots-override?
+  [options : (& cli.TliSysrootOptions)]
+  [stdlib-roots : (& svec.Vec)]) : bool
   (let
-    [env-root : String (tli-sysroot-env-stdlib-root)]
+    [env-root : String (string.copy (& options.environment-stdlib-root))]
     (tli-sysroot-stdlib-roots-override-cached?
       (& stdlib-roots.slots)
       (svec.len stdlib-roots)
@@ -528,7 +433,7 @@
 ;; Open a job-scoped TliCatalog in the caller's current arena using a
 ;; precomputed stdlib-scoped cfg digest.
 (define (tli-sysroot-open-catalog-with-digest
-  [options : (& TliSysrootOptions)]
+  [options : (& cli.TliSysrootOptions)]
   [target : target_cfg.CompilerTargetCfg]
   [roots : (& (__tl_dyn-array String))]
   [roots-len : i64]
@@ -616,7 +521,7 @@
 ;; archive-path), Inactive (clean source fallback), or Error (explicit bad
 ;; sysroot).
 (define (tli-sysroot-open-catalog
-  [options : (& TliSysrootOptions)]
+  [options : (& cli.TliSysrootOptions)]
   [_entry-path : (& str)]
   [target : target_cfg.CompilerTargetCfg]
   [stdlib-roots : (& svec.Vec)]
@@ -624,7 +529,7 @@
   [_opt-level : i64]
   [require-archive : bool]) : TliSysrootOpenCatalog
   (let
-    [env-stdlib-root : String (tli-sysroot-env-stdlib-root)]
+    [env-stdlib-root : String (string.copy (& options.environment-stdlib-root))]
     [cfg-digest : (Array u8 32) (hydrate.tli-hydrate-stdlib-cfg-digest cfgs)]
     (tli-sysroot-open-catalog-with-digest
       options
@@ -638,7 +543,7 @@
 
 (define (tli-batch-catalog-entry-matches?
   [entry : (& TliBatchCatalogEntry)]
-  [options : (& TliSysrootOptions)]
+  [options : (& cli.TliSysrootOptions)]
   [env-sysroot : (& str)]
   [roots : (& (__tl_dyn-array String))]
   [roots-len : i64]
@@ -654,6 +559,8 @@
     (tli-sysroot-target-eq? (& entry.target) target)
     (string.eq (& entry.sysroot-explicit) (& options.explicit-root))
     (string.eq (& entry.sysroot-env) env-sysroot)
+    (string.eq (& entry.image-path) (& options.image-path))
+    (string.eq (& entry.sysroot-directory) (& options.directory))
     (string.eq (& entry.stdlib-env) env-stdlib-root)
     (tli_codec.tli-digest-eq? (& entry.cfg-digest) cfg-digest)
     (tli-sysroot-string-slice-eq?
@@ -673,7 +580,7 @@
     false))
 
 (define (tli-batch-cache-lookup-or-open!
-  [options : (& TliSysrootOptions)]
+  [options : (& cli.TliSysrootOptions)]
   [target : target_cfg.CompilerTargetCfg]
   [roots : (& (__tl_dyn-array String))]
   [roots-len : i64]
@@ -682,8 +589,8 @@
   [require-archive : bool]) : i64
   (let
     [addr : i64 (tli-batch-cache-ensure-box!)]
-    [env-sysroot : String (tli-sysroot-env-sysroot)]
-    [env-stdlib-root : String (tli-sysroot-env-stdlib-root)]
+    [env-sysroot : String (string.copy (& options.environment-root))]
+    [env-stdlib-root : String (string.copy (& options.environment-stdlib-root))]
     [existing-count : i64
       (unsafe
         (let
@@ -760,6 +667,8 @@
             options.disabled
             (string.copy (& options.explicit-root))
             (string.copy (& env-sysroot))
+            (string.copy (& options.image-path))
+            (string.copy (& options.directory))
             (tli-sysroot-copy-string-slice roots roots-len)
             (string.copy (& env-stdlib-root))
             target
@@ -929,15 +838,8 @@
                     ex-slots))])))
         existing-count))))
 
-(define tli-active-extra-tli-paths-state : svec.Vec
-  (svec.new))
-(define tli-active-extra-tli-select-cfg : bool
-  false)
-(define tli-extra-tli-selection-failed : bool
-  false)
-
 (define (tli-extra-tli-option!
-  [paths : (&mut svec.Vec)]
+  [paths : (&mut cli.CompilerInvocationPaths)]
   [args : (&mut cli.CliArgs)]
   [tool : String]) : bool
   (if (string.eq (& args.name) "--extra-tli")
@@ -947,33 +849,14 @@
         (cli.cli-args-fail!
           args
           (str_cat.str-cat tool ": --extra-tli requires a non-empty file path"))
-        (svec.push-ref! paths path))
+        (svec.push-ref!
+          (&mut paths.extra-tli-paths)
+          (cli.compiler-invocation-path (& path) (& paths.cwd))))
       true)
     false))
 
-(define (tli-set-active-extra-tli-paths! [paths : (& svec.Vec)]) : unit
-  (let
-    [copy : svec.Vec (svec.new)]
-    (for [i (iterator.range 0 (svec.len paths))]
-      (svec.push-ref! (&mut copy) (string.copy (& (array-ref paths.slots i)))))
-    (set! tli-active-extra-tli-paths-state copy)))
-
-(define (tli-set-active-extra-tli-candidates! [paths : (& svec.Vec)]) : unit
-  (tli-set-active-extra-tli-paths! paths)
-  (set! tli-active-extra-tli-select-cfg true))
-
-(define (tli-reset-active-extra-tli-paths!) : unit
-  (set! tli-active-extra-tli-paths-state (svec.new))
-  (set! tli-active-extra-tli-select-cfg false)
-  (set! tli-extra-tli-selection-failed false))
-
-(define (tli-extra-tli-active?) : bool
-  (not (svec.is-empty? (& tli-active-extra-tli-paths-state))))
-
-(define (tli-extra-tli-selection-failed?) : bool
-  tli-extra-tli-selection-failed)
-
 (define (tli-batch-cache-warm-for-names!
+  [paths : (& cli.CompilerInvocationPaths)]
   [target : target_cfg.CompilerTargetCfg]
   [roots : (& (__tl_dyn-array String))]
   [roots-len : i64]
@@ -1012,34 +895,19 @@
             (& effective-cfgs)
             effective-cfg-count)]
         (tli-batch-cache-lookup-or-open!
-          (& tli-active-sysroot-options-state)
+          (& paths.sysroot)
           target
           roots
           roots-len
           (& cfg-digest)
           opt-level
           require-archive)
-        (for [i
-          (iterator.range 0 (svec.len (& tli-active-extra-tli-paths-state)))]
+        (for [i (iterator.range 0 (svec.len (& paths.extra-tli-paths)))]
           (tli-batch-cache-lookup-or-open-extra!
-            (& (array-ref tli-active-extra-tli-paths-state.slots i))
+            (& (array-ref paths.extra-tli-paths.slots i))
             target)
           unit))
       unit)))
-
-;; Sysroot options of the running command; every compile it starts opens the
-;; prebuilt stdlib catalog with them.
-(define tli-active-sysroot-options-state : TliSysrootOptions
-  (tli-sysroot-options))
-
-(define (tli-set-active-sysroot-options! [options : (& TliSysrootOptions)]) : unit
-  (set! tli-active-sysroot-options-state (tli-sysroot-options-clone options)))
-
-(define (tli-reset-active-sysroot-options!) : unit
-  (set! tli-active-sysroot-options-state (tli-sysroot-options)))
-
-(define (tli-active-sysroot-options) : TliSysrootOptions
-  (tli-sysroot-options-clone (& tli-active-sysroot-options-state)))
 
 (defenum ResultTliCatalogOpen
   (Ok)
@@ -1087,7 +955,7 @@
                     [(Active directory records decoded owned-cell)
                       (when
                         (and
-                          tli-active-extra-tli-select-cfg
+                          load-state.invocation-paths.extra-tli-select-cfg
                           (not
                             (tli_codec.tli-directory-cfg-matches?
                               (& directory)
@@ -1160,7 +1028,7 @@
                           (string.copy tli-path)
                           ": unexpected stdlib bundle flag\n"))]
                     [(and
-                        tli-active-extra-tli-select-cfg
+                        load-state.invocation-paths.extra-tli-select-cfg
                         (not
                           (tli_codec.tli-directory-cfg-matches?
                             (& directory)
@@ -1211,16 +1079,15 @@
   [target : target_cfg.CompilerTargetCfg]
   [cfgs : sym_i64_env.SymI64Env]) : ResultTliCatalogOpen
   (let
-    [count : i64 (svec.len (& tli-active-extra-tli-paths-state))]
+    [count : i64 (svec.len (& load-state.invocation-paths.extra-tli-paths))]
     [matched : bool false]
     (for [i (iterator.range 0 count)]
       (match (tli-open-extra-tli-file-for-session!
         load-state
-        (& (array-ref tli-active-extra-tli-paths-state.slots i))
+        (& (array-ref load-state.invocation-paths.extra-tli-paths.slots i))
         target
         cfgs)
         [(Err msg)
-          (set! tli-extra-tli-selection-failed tli-active-extra-tli-select-cfg)
           (compiler_load.compiler-load-session-state-tli-release! load-state)
           (return (ResultTliCatalogOpen.Err msg))]
         [(DifferentCfg) unit]
@@ -1228,9 +1095,9 @@
     (if (or (= count 0) matched)
       ResultTliCatalogOpen.Ok
       (begin
-        (set! tli-extra-tli-selection-failed true)
         (compiler_load.compiler-load-session-state-tli-release! load-state)
-        (ResultTliCatalogOpen.Err "TLI configuration fingerprint mismatch")))))
+        (ResultTliCatalogOpen.Err
+          "extra tli: TLI configuration fingerprint mismatch")))))
 
 ;; Attach the active options' catalog to `load-state` in its own arena, or
 ;; leave the session without one when prebuilt stdlib is inactive.
@@ -1242,7 +1109,6 @@
   [cfgs : sym_i64_env.SymI64Env]
   [opt-level : i64]
   [require-archive : bool]) : ResultTliCatalogOpen
-  (set! tli-extra-tli-selection-failed false)
   (compiler_load.compiler-load-session-state-tli-release! load-state)
   ;; A prebuilt stdlib serves stdlib modules without reading a configured root,
   ;; and a source under one still has the stdlib provider (#8733).
@@ -1255,7 +1121,7 @@
       [cfg-digest : (Array u8 32) (hydrate.tli-hydrate-stdlib-cfg-digest cfgs)]
       [slot : i64
         (tli-batch-cache-lookup-or-open!
-          (& tli-active-sysroot-options-state)
+          (& load-state.invocation-paths.sysroot)
           target
           (& stdlib-roots.slots)
           (svec.len stdlib-roots)
@@ -1317,7 +1183,7 @@
     (let
       [opened : TliSysrootOpenCatalog
         (tli-sysroot-open-catalog
-          (& tli-active-sysroot-options-state)
+          (& load-state.invocation-paths.sysroot)
           entry-path
           target
           stdlib-roots
@@ -1828,14 +1694,20 @@
 ;; Explicit selection is authoritative, including when its bundle is missing.
 ;; Probe neighboring installations in order only when selection is automatic.
 (define (tli-sysroot-resolve
-  [options : (& TliSysrootOptions)]
+  [options : (& cli.TliSysrootOptions)]
   [environment : (& str)]
   [executable : (& str)]
   [target : (& str)]) : TliSysroot
   (cond
     [options.disabled Disabled]
     [(> (string.string-length (& options.explicit-root)) 0)
-      (Found (tli-sysroot-target-dir (& options.explicit-root) target))]
+      (Found
+        (tli-sysroot-target-dir
+          (&
+            (cli.compiler-invocation-path
+              (& options.explicit-root)
+              (& options.directory)))
+          target))]
     [(string.eq environment "none") Disabled]
     [(> (string.string-length environment) 0)
       (Found (tli-sysroot-target-dir environment target))]
@@ -1854,20 +1726,17 @@
               Missing))))]))
 
 (define (tli-sysroot-discover
-  [options : (& TliSysrootOptions)]
+  [options : (& cli.TliSysrootOptions)]
   [target : target_cfg.CompilerTargetCfg]) : TliSysroot
   (let
-    [environment : String
-      (match (env.get "TYPELISP_SYSROOT")
-        [(EnvSomeString value) value]
-        [(EnvNoString) ""])]
+    [environment : String (string.copy (& options.environment-root))]
     [triple : String (tli-sysroot-target-triple target)]
     [exe : String
       (if (and
         (not options.disabled)
         (= (string.string-length (& options.explicit-root)) 0)
         (= (string.string-length (& environment)) 0))
-        (tli-executable-path)
+        (string.copy (& options.image-path))
         "")]
     (tli-sysroot-resolve options (& environment) (& exe) (& triple))))
 
@@ -1880,7 +1749,8 @@
     [spec : String
       (str_cat.str-cat "--target <target> " (tli-sysroot-cli-options))]
     [args : cli.CliArgs (cli.cli-args "inspect" spec start count)]
-    [options : TliSysrootOptions (tli-sysroot-options)]
+    [paths : cli.CompilerInvocationPaths (cli.compiler-invocation-paths)]
+    [options : cli.TliSysrootOptions paths.sysroot]
     [target : target_cfg.CompilerTargetCfg
       (target_cfg.compiler-target-cfg-host)]
     (while (cli.cli-args-next! (&mut args))
@@ -2081,7 +1951,7 @@
               (Ok directory))]))]))
 
 (define (tli-build-sysroot-error-in-job
-  [options : (& TliSysrootOptions)]
+  [options : (& cli.TliSysrootOptions)]
   [target : target_cfg.CompilerTargetCfg]) : String
   (match (tli-sysroot-discover options target)
     [(Found dir)
@@ -2109,7 +1979,7 @@
     [_ ""]))
 
 (define (tli-build-sysroot-error
-  [options : (& TliSysrootOptions)]
+  [options : (& cli.TliSysrootOptions)]
   [target : target_cfg.CompilerTargetCfg]) : String
   (with-scratch (tli-build-sysroot-error-in-job options target)))
 

@@ -79649,6 +79649,7 @@
   (keys (__tl_dyn-array String))
   (index lower_i64_i64_map.Map)
   (error String)
+  (verify bool)
   (graph ir.CompilerDebugTypeGraph))
 
 (define (lower-debug-types-empty) : LowerDebugTypes
@@ -79657,7 +79658,16 @@
     (__tl_make-array String 0)
     (lower_i64_i64_map.with-capacity 64)
     ""
+    false
     (ir.compiler-debug-type-graph-empty)))
+
+(define (compiler-lower-state-debug-verify-set!
+  [state : CompilerLowerState]
+  [verify : bool]) : unit
+  (let
+    [types : LowerDebugTypes (compiler-lower-state-debug-types state)]
+    (set! types.verify verify)
+    (compiler-lower-state-set-debug-types! state types)))
 
 ;; Intern TY into the debug type graph; a no-op without debug info.
 (define (lower-debug-type-root!
@@ -80202,7 +80212,7 @@
   [expected : i64]) : unit
   (when
     (and
-      (ir.compiler-debug-type-graph-verify?)
+      types.verify
       (= (string.string-length (& types.error)) 0)
       (!= graph-value expected))
     (set!
@@ -80226,7 +80236,7 @@
   [name-id : i64]
   [ty : ast.AstType]) : unit
   (when
-    (ir.compiler-debug-type-graph-verify?)
+    types.verify
     (let
       [node : ir.CompilerDebugTypeNode
         (owned_view.compiler-owned-array-element-shared-view

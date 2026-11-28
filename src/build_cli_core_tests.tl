@@ -1,4 +1,6 @@
+(import native_tool_config_core as native_tools)
 (import cli_option_core as cli_option)
+(cfg test (import package_lock_controls_core as lock_controls))
 (import compiler_target_cfg_core as target_cfg)
 (import package_profile_core as pkg_profile)
 
@@ -537,7 +539,10 @@
     "src/lib.tl"
     (load.compiler-pkg-deps-empty)
     (load.compiler-pkg-link-empty)
-    (load.compiler-pkg-settings-empty)))
+    (load.compiler-pkg-settings-empty)
+    ""
+    ""
+    ""))
 
 (define (build-package-graph-test-manifest-with-deps
   [name : String]
@@ -549,7 +554,10 @@
     "src/lib.tl"
     (load.compiler-pkg-deps-from-list deps)
     (load.compiler-pkg-link-empty)
-    (load.compiler-pkg-settings-empty)))
+    (load.compiler-pkg-settings-empty)
+    ""
+    ""
+    ""))
 
 (define (build-package-graph-test-node [manifest-path : String] [name : String]) : build.BuildPackageGraphNode
   (build.BuildPackageGraphNode
@@ -574,7 +582,7 @@
 (define (build-package-graph-test-archives
   [nodes : build.BuildPackageGraphNodeVec]
   [target : be_state.CompilerBackendTarget]) : process.ProcessStringList
-  (match (build.build-package-graph-link-inputs nodes (Release) target)
+  (match (build.build-package-graph-link-inputs false nodes (Release) target)
     [(Ok inputs) (build_run_core.source-tool-link-inputs-archives inputs)]
     [(Err _) (process.args-single "error")]))
 
@@ -597,7 +605,10 @@
           "src/main.tl"
           (load.compiler-pkg-deps-empty)
           (load.compiler-pkg-link-empty)
-          (load.compiler-pkg-settings-empty))]
+          (load.compiler-pkg-settings-empty)
+          ""
+          ""
+          "")]
       [bin-node : build.BuildPackageGraphNode
         (build.BuildPackageGraphNode
           "root/app/typelisp.pkg"
@@ -742,6 +753,7 @@
         (set! options.target (target_cfg.CompilerTargetCfg.Linux))
         (set! options.opt-level 0)
         (match (build.build-package-schedule-pass
+          (& (native_tools.bindings (& (native_tools.capture ".")) Linux))
           nodes
           (build_string_i64_map.with-capacity 4)
           (build_string_i64_map.with-capacity 4)
@@ -776,6 +788,7 @@
             (build.build-package-graph-node-vec-new))]
         (and
           (match (build.build-package-resolve-manifest-deps
+            (& (lock_controls.empty))
             "unreadable/typelisp.pkg"
             resolve-manifest
             (Locked))
@@ -1461,9 +1474,9 @@
               remote))
           local)]
       [actual : process.ProcessStringList
-        (build.build-package-worker-append-resolved-deps
+        (build_run_core.source-tool-worker-append-resolved-deps
           (process.args-empty)
-          deps
+          (& deps)
           0)]
       [expected0 : process.ProcessStringList
         (build_run_core.source-tool-args-append
@@ -1522,7 +1535,10 @@
         "src/lib.tl"
         (load.compiler-pkg-deps-empty)
         link
-        (load.compiler-pkg-settings-empty))
+        (load.compiler-pkg-settings-empty)
+        ""
+        ""
+        "")
       provenance)))
 
 ;; wa and wb each export `m` for every target, their own vendored library and
@@ -1548,7 +1564,7 @@
   (define (build-package-graph-test-link-inputs
     [nodes : build.BuildPackageGraphNodeVec]
     [target : be_state.CompilerBackendTarget]) : build_run_core.SourceToolLinkInputs
-    (match (build.build-package-graph-link-inputs nodes (Release) target)
+    (match (build.build-package-graph-link-inputs false nodes (Release) target)
       [(Ok inputs) inputs]
       [(Err _)
         (build_run_core.source-tool-link-inputs-add-lib
@@ -1560,6 +1576,7 @@
   (define (build-package-graph-test-link-error
     [node : build.BuildPackageGraphNode]) : String
     (match (build.build-package-graph-link-inputs
+      false
       (build.build-package-graph-node-vec-push
         (build.build-package-graph-node-vec-with-capacity 1)
         node)
@@ -1667,3 +1684,24 @@
             (build-package-graph-test-fetched-wrapper "/usr/lib"))
           ""))
       (io.panic "build: fetched dependency link confinement smoke failed"))))
+
+(test
+  package-native-environment-fingerprint-is-private
+  (let
+    [absent : process.ProcessEnvList (process.env-empty)]
+    [empty : process.ProcessEnvList
+      (process.env-cons "LIBRARY_PATH" "" (process.env-empty))]
+    [literal : process.ProcessEnvList
+      (process.env-cons "LIBRARY_PATH" "<unset>" (process.env-empty))]
+    [absent-digest : String (build.build-package-environment-digest (& absent))]
+    [empty-digest : String (build.build-package-environment-digest (& empty))]
+    [literal-digest : String
+      (build.build-package-environment-digest (& literal))]
+    (unless
+      (and
+        (= (string.string-length (& literal-digest)) 64)
+        (not (string.eq (& absent-digest) (& empty-digest)))
+        (not (string.eq (& literal-digest) (& absent-digest)))
+        (not (string.eq (& literal-digest) (& empty-digest))))
+      (io.panic
+        "missing, empty and literal native inputs require distinct digests"))))

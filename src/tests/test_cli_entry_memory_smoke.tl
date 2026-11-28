@@ -32,7 +32,8 @@
             (tltest_tests.tltest-roots-for-self-test)
             1
             (Scalar)
-            backend-target)
+            backend-target
+            (& (tltest.tltest-invocation)))
           1)
         (io.panic "test CLI entry memory: inline entry did not pass one test"))
       (+= index 1)

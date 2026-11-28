@@ -1,3 +1,5 @@
+(import native_tool_config_core as native_tools)
+
 ;; build_run_core_tests.tl - White-box tests for source-tool builds: link
 ;; inputs, direct-object linkability and the Windows linker options.
 (import stdlib.iterator)
@@ -398,14 +400,17 @@
 (test
   source-tool-deterministic-archive-argv
   (let
+    [tools : native_tools.SourceToolBindings
+      (native_tools.bindings (& (native_tools.capture ".")) Linux)]
     [command : process.ProcessCommand
       (build_run.source-tool-archiver-command
+        (& tools)
         "input object.o"
         "output archive.a")]
     (if (and
       (string.eq
         (process.command-executable (& command))
-        (build_run.source-tool-resolve-command "ar"))
+        (process.command-executable (& tools.archiver)))
       (source-tool-string-list-eq?
         (process.command-argv (& command))
         (process.args-cons

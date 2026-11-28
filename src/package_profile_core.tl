@@ -1,5 +1,6 @@
 ;; Package artifact directory and optimization defaults shared by CLI and loader.
 (import stdlib.clone as clone_gen)
+(import stdlib.string)
 
 (defenum PackageProfile
   (Dev)
@@ -9,6 +10,21 @@
 
 (define (package-default-profile) : PackageProfile
   (Dev))
+
+(defenum ResultPackageProfile
+  (Ok PackageProfile)
+  (Err String))
+
+(define (package-profile-parse [name : (& str)]) : ResultPackageProfile
+  (cond
+    [(string.eq name "dev") (Ok Dev)]
+    [(string.eq name "release") (Ok Release)]
+    [else
+      (Err
+        (string.concat3-borrowed
+          "unknown profile '"
+          name
+          "'; expected dev or release"))]))
 
 (define (package-profile-name [profile : PackageProfile]) : String
   (match profile

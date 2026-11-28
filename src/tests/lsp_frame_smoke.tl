@@ -85,7 +85,8 @@
     [state : lvf.LspServerState (lsp.lsp-server-state-new)]
     (lsp.lsp-server-state-initialize-workspaces
       state
-      (lsp-smoke-initialize-message roots root-uri))))
+      (lsp-smoke-initialize-message roots root-uri)
+      (& (lsp.lsp-default-compiler-options)))))
 
 (define (lsp-smoke-state-name-count
   [state : (& state lvf.LspServerState)]

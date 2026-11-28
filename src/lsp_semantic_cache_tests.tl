@@ -342,13 +342,13 @@
         (lsp.lsp-global-shared-view shared-path)
         (lsp.lsp-global-shared-view shared-text)
         (lsp_svec.new)
-        (lsp.lsp-language-cfgs))
+        (lsp_tests.lsp-test-default-cfgs))
         [(Ok _ shared-index)
           (match (sem.compiler-check-source-index-with-roots-and-cfg
             (lsp.lsp-global-shared-view open-path)
             (lsp.lsp-global-shared-view open-text)
             (lsp_svec.new)
-            (lsp.lsp-language-cfgs))
+            (lsp_tests.lsp-test-default-cfgs))
             [(Ok _ open-index)
               (lsp-workspace-semantic-cache-smoke-with-open
                 owners-before
@@ -543,7 +543,7 @@
         (lsp.lsp-global-shared-view shared-path)
         (lsp.lsp-global-shared-view shared-text)
         (lsp_svec.new)
-        (lsp.lsp-language-cfgs))
+        (lsp_tests.lsp-test-default-cfgs))
         [(Ok _ shared-index)
           (lsp-workspace-semantic-cache-overlay-smoke-with-index
             owners-before

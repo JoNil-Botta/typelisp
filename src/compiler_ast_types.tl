@@ -5669,6 +5669,13 @@
       (ptr-read
         (int->ptr (+ biased-base (* id (ast-type-node-bytes))) : (Ptr AstType))))))
 
+;; Leave room for lowering to round a byte extent up to a whole stack slot.
+(define ast-inline-layout-max-size : i64
+  9223372036854775800)
+
+(define (ast-array-layout-too-large? [stride : i64] [count : i64]) : bool
+  (and (> stride 0) (> count (/ ast-inline-layout-max-size stride))))
+
 ;; A borrowed Slice or `bytes` is a fat reference: two integer-class words, the
 ;; data pointer and then the signed length, with no referent record in memory.
 ;; Every other reference is one pointer word. `referent` is the reference's
@@ -7240,7 +7247,7 @@
     (set! items.len (+ index 1))))
 
 (define (ast-spmd-specialization-list-with-capacity [_capacity : i64]) : AstSpmdSpecializationList
-  (AstSpmdSpecializationList (__tl_make-array AstSpmdSpecialization 0) 0))
+  (AstSpmdSpecializationList (__tl_make-array) 0))
 
 (define (ast-spmd-specialization-list-new) : AstSpmdSpecializationList
   (ast-spmd-specialization-list-with-capacity 0))

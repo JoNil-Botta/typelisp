@@ -3283,7 +3283,9 @@
     [(Program optimized optimized-spans)
       (let
         [optimized : compiler_ir_types.CompilerIrProgram
-          (if (be_state.compiler-backend-state-closed-executable? backend-state)
+          (if (and
+            (be_state.compiler-backend-target-elf? target)
+            (be_state.compiler-backend-state-closed-executable? backend-state))
             (compiler_optimize.compiler-optimize-prune-orphan-initializers
               optimized)
             optimized)]
@@ -5482,9 +5484,14 @@
         mode
         opt-level
         emit-entry
+        ;; COFF uses the closed-image opt-in for cold machine outlining.
         (and
           emit-entry
-          (be_state.compiler-backend-target-elf? target)
+          (or
+            (be_state.compiler-backend-target-elf? target)
+            (and
+              (be_state.compiler-backend-target-coff? target)
+              (opt_level.opt-level-speed? opt-level)))
           (cfg_core.compiler-cfg-enabled?
             cfgs
             (ci.intern "closed-executable-image")))))))

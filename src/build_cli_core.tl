@@ -7391,8 +7391,7 @@
                   (let
                     [path : String (cli_svec.get (& files) index "")]
                     (when
-                      (test_cli_core.tltest-source-has-inline-tests?
-                        (string.copy (& path)))
+                      (test_cli_core.tltest-source-has-inline-tests? (& path))
                       (cli_svec.push-ref!
                         (&mut inline-sources)
                         (string.copy (& path))))

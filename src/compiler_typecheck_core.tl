@@ -78025,10 +78025,6 @@
 (define (tc-inline-aggregate-zero-layout-info) : TcLayoutInfo
   (tc-inline-aggregate-layout-info 0 1))
 
-;; Leave room for lowering to round the byte size up to a whole stack slot.
-(define tc-inline-layout-max-size : i64
-  9223372036854775800)
-
 (define (tc-inline-layout-range-message) : String
   (tc-kind-message
     (ComptimeConstraint)
@@ -78042,7 +78038,7 @@
 ;; The operands are nonnegative layout quantities, with -1 marking a failed
 ;; offset computation. Check before adding so no wrapped cursor is published.
 (define (tc-inline-layout-add [offset : i64] [size : i64]) : i64
-  (if (or (< offset 0) (> size (- tc-inline-layout-max-size offset)))
+  (if (or (< offset 0) (> size (- ast.ast-inline-layout-max-size offset)))
     -1
     (+ offset size)))
 
@@ -78782,7 +78778,7 @@
         [align : i64 (tc-layout-info-align elem-info)]
         ;; The element layout already includes its tail padding.
         [stride : i64 (tc-layout-info-size elem-info)]
-        (if (and (> stride 0) (> count (/ tc-inline-layout-max-size stride)))
+        (if (ast.ast-array-layout-too-large? stride count)
           (Err (tc-fixed-array-layout-range-message))
           (Ok
             (TcLayoutInfo

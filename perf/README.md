@@ -324,7 +324,11 @@ these compact records. Every unresolved failure stays listed.
   continuity.
 - The anchor is the merge that introduced the reference workflow. Its parent is
   measured on the ledger runner.
-- From the anchor on, a merge without a ledger entry fails as a continuity gap.
+- The ledger can backfill one first-parent gap after a recorded account when
+  GitHub confirms zero push-to-main reference runs for that commit. It reuses
+  the child's verified parent measurement when available and applies the usual
+  PR attribution, declaration, and numerical checks before carrying the account
+  forward. API errors, additional gaps, and missing evidence block backfill.
 
 #### Local same-host deltas
 

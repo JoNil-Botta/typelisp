@@ -158,8 +158,10 @@
             channel
             1000
             sync-integration-count)))
-      (channel_i64.close channel)
-      (return 8))
+      (return
+        (begin
+          (channel_i64.close channel)
+          8)))
     (match (unsafe
       (thread.spawn
         sync-integration-producer

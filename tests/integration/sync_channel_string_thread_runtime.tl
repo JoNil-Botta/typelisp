@@ -116,8 +116,10 @@
           (&mut ctx)
           channel
           sync-string-integration-count))
-      (texts.close channel)
-      (return 8))
+      (return
+        (begin
+          (texts.close channel)
+          8)))
     (match (unsafe
       (thread.spawn
         sync-string-integration-consumer

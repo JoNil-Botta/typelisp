@@ -174,8 +174,10 @@
             channel
             1000
             sync-pair-integration-count)))
-      (pairs.close channel)
-      (return 8))
+      (return
+        (begin
+          (pairs.close channel)
+          8)))
     (match (unsafe
       (thread.spawn
         sync-pair-integration-producer

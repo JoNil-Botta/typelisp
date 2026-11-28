@@ -1,6 +1,7 @@
 # #8682: field projections refer to the staged by-value argument.
 case inline-helper-struct-by-value
 source tests/spmd/inline_helper_struct_by_value.tl
+target -
 do link-run
 mode scalar sse2 avx2 avx512
 opt 0 1 2

@@ -13,7 +13,8 @@ cd "$ROOT"
 . "$ROOT/scripts/lib-source-location.sh"
 . "$ROOT/scripts/lib-manifest.sh"
 BOUNDED_POOL_LABEL=safety-corpus
-. "$ROOT/scripts/lib-bounded-pool.sh"
+. "$ROOT/scripts/lib-ci-gate-runner.sh"
+. "$ROOT/scripts/lib-ci-timing.sh"
 
 HOST_OS=linux
 case "$(uname -s)" in
@@ -41,8 +42,8 @@ case "$SAFETY_WORKERS" in
     1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) ;;
     *) fail "invalid TYPELISP_SAFETY_WORKERS: $SAFETY_WORKERS (expected 1-8)" ;;
 esac
-SAFETY_CHECK_CHUNK_SIZE=${TYPELISP_SAFETY_CHECK_CHUNK_SIZE:-96}
-SAFETY_RUN_CHUNK_SIZE=${TYPELISP_SAFETY_RUN_CHUNK_SIZE:-48}
+SAFETY_CHECK_CHUNK_SIZE=${TYPELISP_SAFETY_CHECK_CHUNK_SIZE:-48}
+SAFETY_RUN_CHUNK_SIZE=${TYPELISP_SAFETY_RUN_CHUNK_SIZE:-24}
 SAFETY_JOB_CAP_MIB=384
 SAFETY_POOL_BUDGET_MIB=$((SAFETY_WORKERS * SAFETY_JOB_CAP_MIB))
 
@@ -50,12 +51,19 @@ prepare_tools() {
     gate_compiler
     gate_compiler_absolute
     gate_require_compiler
+    # Run jobs fork from this shell and inherit the resolved archive path.
+    stdlib_archive_resolve_triple "$STDLIB_ARCHIVE_TRIPLE" "$COMPILER"
     if [ "$HOST_OS" = linux ]; then
-        command -v as >/dev/null 2>&1 || fail "missing assembler: as"
-        command -v ld >/dev/null 2>&1 || fail "missing linker: ld"
+        RUNNER_AS=$(command -v as) || fail "missing assembler: as"
+        RUNNER_LD=$(command -v ld) || fail "missing linker: ld"
     else
-        command -v lld-link >/dev/null 2>&1 || fail "missing linker: lld-link"
+        RUNNER_AS=$COMPILER
+        RUNNER_LD=$(command -v lld-link) || fail "missing linker: lld-link"
     fi
+    RUNNER_AS=$(ci_gate_runner_tool "$RUNNER_AS") || fail "cannot resolve assembler path"
+    RUNNER_LD=$(ci_gate_runner_tool "$RUNNER_LD") || fail "cannot resolve linker path"
+    RUNNER_ARCHIVE=$(ci_gate_runner_path "$STDLIB_ARCHIVE_PATH") || fail "cannot resolve archive path"
+    ci_timing_run native-runner build ci_gate_runner_build || fail "cannot build native gate runner"
 }
 
 MANIFEST=${TYPELISP_SAFETY_MANIFEST:-tests/safety/manifest.d}
@@ -81,16 +89,8 @@ if [ "$HOST_OS" = windows ]; then
     TARGET_CFG_ARGS="--cfg windows --cfg target-windows --cfg os-windows"
 fi
 
-# Resolve the target's sysroot stdlib archive once, with its Windows path; the
-# run jobs fork from this shell and inherit the cached answer.
 STDLIB_ARCHIVE_TRIPLE=x86_64-unknown-linux-gnu
 [ "$HOST_OS" != windows ] || STDLIB_ARCHIVE_TRIPLE=x86_64-pc-windows-msvc
-stdlib_archive_resolve_triple "$STDLIB_ARCHIVE_TRIPLE" "${COMPILER:-}"
-WINDOWS_STDLIB_ARCHIVE_WIN=""
-if [ "$HOST_OS" = windows ] && [ -n "$STDLIB_ARCHIVE_PATH" ]; then
-    WINDOWS_STDLIB_ARCHIVE_WIN=$(cygpath -aw "$STDLIB_ARCHIVE_PATH")
-fi
-
 case "$WORKDIR" in
     /*) WORKDIR_ABS=$WORKDIR ;;
     *) WORKDIR_ABS=$ROOT/$WORKDIR ;;
@@ -110,15 +110,6 @@ assert_contains() {
     if ! grep -F -- "$needle" "$file" >/dev/null; then
         echo "expected substring: $needle" >&2
         echo "actual output:" >&2
-        sed 's/^/  /' "$file" >&2 || true
-        return 1
-    fi
-}
-
-assert_empty() {
-    file=$1
-    if [ -s "$file" ]; then
-        echo "expected empty output, got:" >&2
         sed 's/^/  /' "$file" >&2 || true
         return 1
     fi
@@ -390,43 +381,6 @@ run_case() {
     "$@" < /dev/null > "$out" 2> "$err"
     code=$?
     set -e
-}
-
-# Assemble (TypeLisp) + link (lld-link) a Windows .s into an .exe. The compile-only
-# bootstrapped stage1 has no `build` host action, so the corpus drives the Windows
-# toolchain by hand (mirrors verify-integration.sh's assemble_link_windows).
-assemble_link_windows() {
-    _asm=$1
-    _obj=$2
-    _bin=$3
-    _label=$4
-    _out=$5
-    _err=$6
-    if ! "$COMPILER" assemble "$_asm" -o "$_obj" --target windows-x86_64 \
-        < /dev/null >> "$_out" 2>> "$_err"; then
-        show_stream_if_nonempty stderr "$_err"
-        fail "$_label assemble failed"
-    fi
-    _win_stdlib=""
-    if [ -n "$WINDOWS_STDLIB_ARCHIVE_WIN" ]; then
-        _win_stdlib=$(windows_stdlib_archive_for_asm "$_asm" "${COMPILER:-}")
-    fi
-    if [ -n "$_win_stdlib" ]; then
-        if ! lld-link -NOLOGO "$(cygpath -aw "$_obj")" "$WINDOWS_STDLIB_ARCHIVE_WIN" -OPT:REF \
-            "-OUT:$(cygpath -aw "$_bin")" \
-            -SUBSYSTEM:CONSOLE -STACK:268435456 -ENTRY:_tl_start -NODEFAULTLIB kernel32.lib ntdll.lib \
-            < /dev/null >> "$_out" 2>> "$_err"; then
-            show_stream_if_nonempty stderr "$_err"
-            fail "$_label link failed"
-        fi
-    else
-        if ! lld-link -NOLOGO "$(cygpath -aw "$_obj")" "-OUT:$(cygpath -aw "$_bin")" \
-            -SUBSYSTEM:CONSOLE -STACK:268435456 -ENTRY:_tl_start -NODEFAULTLIB kernel32.lib ntdll.lib \
-            < /dev/null >> "$_out" 2>> "$_err"; then
-            show_stream_if_nonempty stderr "$_err"
-            fail "$_label link failed"
-        fi
-    fi
 }
 
 show_stream_if_nonempty() {
@@ -795,6 +749,7 @@ plan_safety_pool() {
 
     ROOT_HOST=$(host_path "$ROOT")
     RUN_DIR_HOST=$(host_path "$WORKDIR_ABS/run")
+    JOBS_DIR_HOST=$(host_path "$WORKDIR_ABS/jobs")
 
     awk -F '|' \
         -v jobs_dir="$JOBS_DIR" \
@@ -919,12 +874,11 @@ plan_safety_pool() {
 run_check_batch_job() {
     _job=$1
     _route=$2
-    _list="$WORKDIR_ABS/jobs/$_job.list"
     _meta="$JOBS_DIR/$_job.meta"
     _out="$JOBS_DIR/$_job.stdout"
     _err="$JOBS_DIR/$_job.stderr"
     _rej="$JOBS_DIR/$_job.rejections.tsv"
-    _list_host=$(host_path "$_list")
+    _list_host="$JOBS_DIR_HOST/$_job.list"
     _rc=0
     set +e
     case "$_route" in
@@ -966,10 +920,9 @@ run_check_batch_job() {
 
 run_compile_batch_job() {
     _job=$1
-    _list="$JOBS_DIR/$_job.list"
     _out="$JOBS_DIR/$_job.stdout"
     _err="$JOBS_DIR/$_job.stderr"
-    _list_host=$(host_path "$_list")
+    _list_host="$JOBS_DIR_HOST/$_job.list"
     set +e
     # shellcheck disable=SC2086
     "$COMPILER" compile --batch "$_list_host" \
@@ -992,69 +945,9 @@ run_compile_batch_job() {
 
 run_exec_chunk_job() {
     _job=$1
-    _meta="$JOBS_DIR/$_job.meta"
-    _done=0
-    while IFS='|' read -r case_id _mode _sname _expected_code _stderr_contains || [ -n "$case_id" ]; do
-        [ -n "$case_id" ] || continue
-        asm="$RUN_DIR/$_sname.s"
-        build_out="$RUN_DIR/$_sname.build.out"
-        build_err="$RUN_DIR/$_sname.build.err"
-        _out="$RUN_DIR/$_sname.out"
-        _err="$RUN_DIR/$_sname.err"
-        : > "$build_out"
-        : > "$build_err"
-        if [ "$HOST_OS" = windows ]; then
-            obj="$RUN_DIR/$_sname.obj"
-            program="$RUN_DIR/$_sname.exe"
-            assemble_link_windows "$asm" "$obj" "$program" "$case_id" "$build_out" "$build_err"
-        else
-            obj="$RUN_DIR/$_sname.o"
-            program="$RUN_DIR/$_sname"
-            if ! as "$asm" -o "$obj" < /dev/null >> "$build_out" 2>> "$build_err"; then
-                show_stream_if_nonempty stdout "$build_out"
-                show_stream_if_nonempty stderr "$build_err"
-                fail "$case_id assemble failed"
-            fi
-            entry=$(linux_entry_symbol_for_asm "$asm") || return $?
-            stdlib_archive=$(linux_stdlib_archive_for_asm "$asm" "${COMPILER:-}")
-            stdlib_link_args=""
-            if [ -n "$stdlib_archive" ]; then
-                stdlib_link_args="-z noexecstack --gc-sections -z start-stop-gc --start-group $stdlib_archive --end-group"
-            fi
-            # shellcheck disable=SC2086
-            if ! ld "$obj" -o "$program" -static $stdlib_link_args -e "$entry" \
-                < /dev/null >> "$build_out" 2>> "$build_err"; then
-                show_stream_if_nonempty stdout "$build_out"
-                show_stream_if_nonempty stderr "$build_err"
-                fail "$case_id link failed"
-            fi
-        fi
-        run_case "$_out" "$_err" "$program"
-        case "$_mode" in
-            run-exit)
-                if [ "$code" -ne "$_expected_code" ]; then
-                    show_stream_if_nonempty stdout "$_out"
-                    show_stream_if_nonempty stderr "$_err"
-                    fail "$case_id expected run exit $_expected_code, got $code"
-                fi
-                assert_empty "$_err" || fail "$case_id expected empty stderr"
-                ;;
-            run-trap)
-                if [ "$code" -ne "$_expected_code" ]; then
-                    show_stream_if_nonempty stdout "$_out"
-                    show_stream_if_nonempty stderr "$_err"
-                    fail "$case_id expected trap exit $_expected_code, got $code"
-                fi
-                assert_contains "$_err" "$_stderr_contains" ||
-                    fail "$case_id trap stderr did not match expectation"
-                ;;
-            *)
-                fail "$case_id unexpected mode in run-exec chunk: $_mode"
-                ;;
-        esac
-        _done=$((_done + 1))
-    done < "$_meta"
-    printf '%s\n' "$_done" > "$JOBS_DIR/$_job.checked"
+    ci_timing_run "$_job" runtime env MSYS2_ARG_CONV_EXCL='*' "$CI_GATE_RUNNER" safety \
+        "$JOBS_DIR_HOST/$_job.meta" "$RUN_DIR_HOST" "$JOBS_DIR_HOST/$_job.checked" \
+        "$RUNNER_AS" "$RUNNER_LD" "$RUNNER_ARCHIVE" 268435456
 }
 
 bounded_pool_run_job() {
@@ -1090,6 +983,10 @@ if [ "$SELF_TEST_ONLY" = true ]; then
     exit 0
 fi
 prepare_tools
+if [ "$HOST_OS" = linux ]; then
+    # The safety runtime is bounded by its gate and uses an untimed child wait.
+    sh scripts/verify-ci-gate-runner-entry.sh "$CI_GATE_RUNNER" "$WORKDIR_ABS/entry-probe" safety ""
+fi
 # wide_struct_literal_reject imports the generated wide-struct declarations.
 awk -f tests/integration/wide_struct_literal_decls.awk > "$WORKDIR/wide_struct_literal_decls.tl"
 mv "$WORKDIR/wide_struct_literal_decls.tl" tests/integration/wide_struct_literal_decls.tl
@@ -1140,19 +1037,23 @@ win_src_checked=0
 win_emb_checked=0
 while IFS='|' read -r _qjob _qcap _qneeds; do
     case "$_qjob" in
+        run-compile-*) continue ;;
+    esac
+    IFS= read -r _n < "$JOBS_DIR/$_qjob.checked" ||
+        fail "infrastructure-resource-failure: missing count for $_qjob"
+    case "$_n" in
+        '' | *[!0-9]*) fail "infrastructure-resource-failure: invalid count for $_qjob" ;;
+    esac
+    case "$_qjob" in
         check-depth-* | check-host-* | run-exec-*)
-            [ -s "$JOBS_DIR/$_qjob.checked" ] || fail "infrastructure-resource-failure: missing count for $_qjob"
-            checked=$((checked + $(cat "$JOBS_DIR/$_qjob.checked")))
+            checked=$((checked + _n))
             ;;
         check-win-src-*)
-            [ -s "$JOBS_DIR/$_qjob.checked" ] || fail "infrastructure-resource-failure: missing count for $_qjob"
-            _n=$(cat "$JOBS_DIR/$_qjob.checked")
             win_src_checked=$((win_src_checked + _n))
             checked=$((checked + _n))
             ;;
         check-win-emb-*)
-            [ -s "$JOBS_DIR/$_qjob.checked" ] || fail "infrastructure-resource-failure: missing count for $_qjob"
-            win_emb_checked=$((win_emb_checked + $(cat "$JOBS_DIR/$_qjob.checked")))
+            win_emb_checked=$((win_emb_checked + _n))
             ;;
     esac
 done < "$POOL_QUEUE"

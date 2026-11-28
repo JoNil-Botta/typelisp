@@ -18,7 +18,15 @@
 (import regex)
 (import util)
 
+(defstruct Fragment
+  (file parser.ParsedFile)
+  (work-dir String)
+  (native-work-dir String))
+
+(import (vector.vector Fragment core) as fragments)
+
 (defstruct VariantJob
+  (fragment-idx i64)
   (case-idx i64)
   (target String)
   (opt String)
@@ -51,12 +59,8 @@
     ""
     ""
     "sh"))
-(define wave-file : parser.ParsedFile
-  (parser.empty-parsed-file))
-(define wave-work-dir : String
-  "")
-(define wave-native-work-dir : String
-  "")
+(define wave-fragments : fragments.Vec
+  (fragments.new))
 (define wave-jobs : jobvec.Vec
   (jobvec.new))
 (define wave-end-idx : i64
@@ -260,31 +264,38 @@
 
 ;; Run one variant job inside a fresh scratch arena, cloning only its small encoded
 ;; VariantResult out to the caller's arena so 800+ variants never bloat RSS!
-(define (run-job-in-scratch [jidx : i64]) : String
+(define (run-fragment-job
+  [fragment : (& fragment Fragment)]
+  [job : (& job VariantJob)]
+  [index : i64]) : String
+  (let
+    [cdef : parser.CaseDef
+      (parser.parsed-cases-get (& fragment.file) job.case-idx)]
+    [result : exec.VariantResult
+      (exec.run-single-variant
+        (& wave-cfg)
+        (& fragment.file.file-path)
+        (& fragment.work-dir)
+        (& fragment.native-work-dir)
+        (& cdef)
+        (& job.target)
+        (& job.opt)
+        (& job.mode)
+        (& job.each)
+        index)]
+    [buf : bbc.ByteBufBuilder (bbc.byte-buf-builder-new)]
+    (encode-variant-result! (&mut buf) (& result))
+    (bbc.byte-buf-builder-finish-string (& buf))))
+
+(define (run-job-in-scratch [index : i64]) : String
   (with-scratch
-    (let
-      [case-idx : i64 (array-ref wave-jobs.slots jidx).case-idx]
-      [target : String
-        (string.copy (& (array-ref wave-jobs.slots jidx).target))]
-      [opt : String (string.copy (& (array-ref wave-jobs.slots jidx).opt))]
-      [mode : String (string.copy (& (array-ref wave-jobs.slots jidx).mode))]
-      [each : String (string.copy (& (array-ref wave-jobs.slots jidx).each))]
-      [cdef : parser.CaseDef (parser.parsed-cases-get (& wave-file) case-idx)]
-      [r : exec.VariantResult
-        (exec.run-single-variant
-          (& wave-cfg)
-          (& wave-file.file-path)
-          (& wave-work-dir)
-          (& wave-native-work-dir)
-          (& cdef)
-          (& target)
-          (& opt)
-          (& mode)
-          (& each)
-          jidx)]
-      [buf : bbc.ByteBufBuilder (bbc.byte-buf-builder-new)]
-      (encode-variant-result! (&mut buf) (& r))
-      (bbc.byte-buf-builder-finish-string (& buf)))))
+    (run-fragment-job
+      (&
+        (array-ref
+          wave-fragments.slots
+          (array-ref wave-jobs.slots index).fragment-idx))
+      (& (array-ref wave-jobs.slots index))
+      index)))
 
 (define (worker-loop) : String
   (let
@@ -1879,6 +1890,69 @@
             " failure(s)\n"))
         1))))
 
+(defstruct WaveTotals
+  (failures i64)
+  (rows i64)
+  (skipped i64)
+  (simd-native i64)
+  (simd-emulated i64)
+  (simd-skipped i64))
+
+(define (run-queued-fragments! [workers : i64]) : WaveTotals
+  (let
+    [count : i64 (jobvec.len (& wave-jobs))]
+    [results : resvec.Vec (resvec.with-capacity count)]
+    [index : i64 0]
+    (while (< index count)
+      (resvec.push-ref!
+        (&mut results)
+        (exec.VariantResult index 0 0 0 0 0 0 "" ""))
+      (set! index (+ index 1)))
+    (set! index 0)
+    (while (< index count)
+      (let
+        [end : i64 (+ index 1)]
+        [barrier : bool (array-ref wave-jobs.slots index).needs-barrier]
+        (unless
+          barrier
+          (while (and
+            (< end count)
+            (not (array-ref wave-jobs.slots end).needs-barrier))
+            (set! end (+ end 1))))
+        (run-wave!
+          index
+          end
+          (if barrier
+            1
+            workers)
+          (&mut results))
+        (set! index end)))
+    (let
+      [totals : WaveTotals (WaveTotals 0 0 0 0 0 0)]
+      [view : (& results (Slice exec.VariantResult)) (resvec.view (& results))]
+      (set! index 0)
+      (while (< index count)
+        (let
+          [result : (& results exec.VariantResult) (& (array-ref view index))]
+          (when
+            (> (string.string-length (& result.stderr-log)) 0)
+            (io.print-error (& result.stderr-log)))
+          (when
+            (> (string.string-length (& result.stdout-log)) 0)
+            (io.stdout-write (byte_buf.str-as-bytes (& result.stdout-log))))
+          (set! totals.failures (+ totals.failures result.failures))
+          (set! totals.rows (+ totals.rows result.rows))
+          (set! totals.skipped (+ totals.skipped result.skipped))
+          (set! totals.simd-native (+ totals.simd-native result.simd-native))
+          (set!
+            totals.simd-emulated
+            (+ totals.simd-emulated result.simd-emulated))
+          (set! totals.simd-skipped (+ totals.simd-skipped result.simd-skipped)))
+        (set! index (+ index 1)))
+      (set! wave-jobs (jobvec.new))
+      (set! wave-fragments (fragments.new))
+      totals)))
+
 ;; ---------------------------------------------------------------- main
 (define (usage-error) : i64
   (io.print-error
@@ -1975,6 +2049,12 @@
                       ".only-"
                       (util.sanitize-only-suffix (& only-glob))))]
                 [workers : i64 (default-workers)]
+                ;; SPMD fragments use disjoint work directories. Other corpora
+                ;; keep their original per-fragment setup and execution order.
+                [share-fragments : bool
+                  (string.eq
+                    (env-or "TYPELISP_CODEGEN_CASES_SHARE_FRAGMENTS" "0")
+                    "1")]
                 [total-failures : i64 0]
                 [total-rows : i64 0]
                 [total-skipped : i64 0]
@@ -2127,7 +2207,8 @@
                                       (set! pi (+ pi 1))))
                                   ;; Build variant job list (applying --only, hosts, and SIMD_MODE_FILTER)
                                   (let
-                                    [jobs : jobvec.Vec (jobvec.new)]
+                                    [fragment-index : i64
+                                      (fragments.len (& wave-fragments))]
                                     [nc : i64 (parser.parsed-cases-len (& pf))]
                                     [ci : i64 0]
                                     (while (< ci nc)
@@ -2244,8 +2325,10 @@
                                                                       total-mode-selected
                                                                       1))
                                                                   (jobvec.push-ref!
-                                                                    (&mut jobs)
+                                                                    (&mut
+                                                                      wave-jobs)
                                                                     (VariantJob
+                                                                      fragment-index
                                                                       ci
                                                                       (string.copy
                                                                         (& t))
@@ -2260,111 +2343,40 @@
                                                     (set! oi (+ oi 1))))
                                                 (set! ti (+ ti 1)))))))
                                       (set! ci (+ ci 1)))
-                                    ;; Publish read-only wave state and execute in barrier-respecting parallel waves
-                                    (let
-                                      [njobs : i64 (jobvec.len (& jobs))]
-                                      [results : resvec.Vec
-                                        (resvec.with-capacity njobs)]
-                                      [ri : i64 0]
-                                      (while (< ri njobs)
-                                        (resvec.push-ref!
-                                          (&mut results)
-                                          (exec.VariantResult
-                                            ri
-                                            0
-                                            0
-                                            0
-                                            0
-                                            0
-                                            0
-                                            ""
-                                            ""))
-                                        (set! ri (+ ri 1)))
-                                      (set! wave-file pf)
-                                      (set! wave-work-dir work-dir)
-                                      (set!
-                                        wave-native-work-dir
-                                        native-work-dir)
-                                      (set! wave-jobs jobs)
+                                    (fragments.push-ref!
+                                      (&mut wave-fragments)
+                                      (Fragment pf work-dir native-work-dir))
+                                    (when
+                                      (or
+                                        (not share-fragments)
+                                        (= (+ fi 1) expanded-n))
                                       (let
-                                        [wi : i64 0]
-                                        (while (< wi njobs)
-                                          (let
-                                            [needs-barrier : bool
-                                              (array-ref wave-jobs.slots wi).needs-barrier]
-                                            (if needs-barrier
-                                              (begin
-                                                (run-wave!
-                                                  wi
-                                                  (+ wi 1)
-                                                  1
-                                                  (&mut results))
-                                                (set! wi (+ wi 1)))
-                                              (let
-                                                [wj : i64 (+ wi 1)]
-                                                (while (and
-                                                  (< wj njobs)
-                                                  (not
-                                                    (array-ref
-                                                      wave-jobs.slots
-                                                      wj).needs-barrier))
-                                                  (set! wj (+ wj 1)))
-                                                (run-wave!
-                                                  wi
-                                                  wj
-                                                  workers
-                                                  (&mut results))
-                                                (set! wi wj))))))
-                                      ;; Flush outputs in deterministic job order and aggregate counters
-                                      (let
-                                        [ji : i64 0]
-                                        [res-view : (&
-                                          results
-                                          (Slice exec.VariantResult))
-                                          (resvec.view (& results))]
-                                        (while (< ji njobs)
-                                          (let
-                                            [r : (& results exec.VariantResult)
-                                              (& (array-ref res-view ji))]
-                                            (when
-                                              (>
-                                                (string.string-length
-                                                  (& r.stderr-log))
-                                                0)
-                                              (io.print-error (& r.stderr-log)))
-                                            (when
-                                              (>
-                                                (string.string-length
-                                                  (& r.stdout-log))
-                                                0)
-                                              (io.stdout-write
-                                                (byte_buf.str-as-bytes
-                                                  (& r.stdout-log))))
-                                            (set!
-                                              total-failures
-                                              (+ total-failures r.failures))
-                                            (set!
-                                              total-rows
-                                              (+ total-rows r.rows))
-                                            (set!
-                                              total-skipped
-                                              (+ total-skipped r.skipped))
-                                            (set!
-                                              total-simd-native
-                                              (+
-                                                total-simd-native
-                                                r.simd-native))
-                                            (set!
-                                              total-simd-emulated
-                                              (+
-                                                total-simd-emulated
-                                                r.simd-emulated))
-                                            (set!
-                                              total-simd-skipped
-                                              (+
-                                                total-simd-skipped
-                                                r.simd-skipped)))
-                                          (set! ji (+ ji 1))))))))
+                                        [totals : WaveTotals
+                                          (run-queued-fragments! workers)]
+                                        (set!
+                                          total-failures
+                                          (+ total-failures totals.failures))
+                                        (set!
+                                          total-rows
+                                          (+ total-rows totals.rows))
+                                        (set!
+                                          total-skipped
+                                          (+ total-skipped totals.skipped))
+                                        (set!
+                                          total-simd-native
+                                          (+
+                                            total-simd-native
+                                            totals.simd-native))
+                                        (set!
+                                          total-simd-emulated
+                                          (+
+                                            total-simd-emulated
+                                            totals.simd-emulated))
+                                        (set!
+                                          total-simd-skipped
+                                          (+
+                                            total-simd-skipped
+                                            totals.simd-skipped)))))))
                               (set! fi (+ fi 1))))
                           (cond
                             [(!= fatal-exit 0) fatal-exit]

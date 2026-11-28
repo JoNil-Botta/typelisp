@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/safety/call_lifetime_result_variance_ok.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Call result lifetime fixture runs in the native opt0/1/2 matrix.

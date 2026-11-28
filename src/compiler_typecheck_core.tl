@@ -25482,21 +25482,28 @@
 (defstruct TcLifetimeSubstNode
   (from i64)
   (to i64)
-  (parent i64)
   (variance i64)
   (previous-bound i64)
   (previous-pending i64))
 
+;; A compressed binary trie on formal name IDs. Nonnegative indexes name
+;; branches, and negative indexes encode bound nodes as -1 minus their index.
+(defstruct TcLifetimeSubstBranch
+  (bit u64)
+  (zero i64)
+  (one i64))
+
 (defstruct TcLifetimeSubstStoreData
   (nodes (__tl_dyn-array TcLifetimeSubstNode))
   (len i64)
+  (branches (__tl_dyn-array TcLifetimeSubstBranch))
+  (branch-len i64)
   (owner-arena i64))
 
 ;; Lifetime inference is functional: a failed structural match may retry from
-;; an earlier substitution, while successful recursion extends the newest
-;; snapshot. Keep zero/one mappings allocation-free and publish wider snapshots
-;; as stable tail indexes into one append-only dense node store. Sibling
-;; extensions append separate nodes and never rewrite their shared prefix.
+;; an earlier substitution. Zero/one mappings are allocation-free. Each dense
+;; snapshot keeps an immutable trie root into the append-only store. Extensions
+;; copy the path for the updated formal and share every other branch.
 (defenum TcLifetimeSubst
   (Nil)
   (One i64 i64 i64)
@@ -40553,8 +40560,15 @@
     [nodes : (__tl_dyn-array TcLifetimeSubstNode)
       (__tl_make-array TcLifetimeSubstNode 4)]
     [owner : i64 (arena.tl_arena_current)]
-    (set! (array-ref nodes 0) (TcLifetimeSubstNode from to -1 variance -1 -1))
-    (set! (array-ref cell 0) (TcLifetimeSubstStoreData nodes 1 owner))
+    (set! (array-ref nodes 0) (TcLifetimeSubstNode from to variance -1 -1))
+    (set!
+      (array-ref cell 0)
+      (TcLifetimeSubstStoreData
+        nodes
+        1
+        (__tl_make-array TcLifetimeSubstBranch 0)
+        0
+        owner))
     (unsafe
       (cast
         (ptr->int
@@ -40587,50 +40601,161 @@
                 (TcLifetimeSubstNode
                   node.from
                   node.to
-                  node.parent
                   node.variance
                   node.previous-bound
                   node.previous-pending))
               (set! index (+ index 1))))
           (set! data.nodes next))))))
 
+(define (tc-lifetime-subst-branch-push!
+  [data : (&mut data TcLifetimeSubstStoreData)]
+  [branch : TcLifetimeSubstBranch]) : i64
+  (let
+    [index : i64 data.branch-len]
+    [old : (__tl_dyn-array TcLifetimeSubstBranch) data.branches]
+    (when
+      (= index (array-length old))
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle data.owner-arena))
+        (let
+          [next : (__tl_dyn-array TcLifetimeSubstBranch)
+            (__tl_make-array
+              TcLifetimeSubstBranch
+              (if (= index 0)
+                4
+                (* index 2)))]
+          (for [i (iterator.range 0 index)]
+            (let
+              [entry : TcLifetimeSubstBranch (array-ref old i)]
+              (set!
+                (array-ref next i)
+                (TcLifetimeSubstBranch entry.bit entry.zero entry.one))))
+          (set! data.branches next))))
+    (set! (array-ref data.branches index) branch)
+    (+= data.branch-len 1)
+    index))
+
+(cfg
+  test
+  (define tc-lifetime-subst-test-lookup-visits : i64
+    0))
+
+(define (tc-lifetime-subst-test-lookup-reset!) : unit
+  (cfg test (set! tc-lifetime-subst-test-lookup-visits 0) unit))
+
+(define (tc-lifetime-subst-index-leaf
+  [branches : (& branches (__tl_dyn-array TcLifetimeSubstBranch))]
+  [root : i64]
+  [name : u64]) : i64
+  (while (>= root 0)
+    (cfg test (+= tc-lifetime-subst-test-lookup-visits 1))
+    (let
+      [branch : TcLifetimeSubstBranch (array-ref branches root)]
+      (set!
+        root
+        (if (= (bit-and name branch.bit) 0)
+          branch.zero
+          branch.one))))
+  (cfg test (+= tc-lifetime-subst-test-lookup-visits 1))
+  (- -1 root))
+
+(define (tc-lifetime-subst-index-replace!
+  [data : (&mut data TcLifetimeSubstStoreData)]
+  [root : i64]
+  [name : u64]
+  [split : u64]
+  [leaf : i64]) : i64
+  (when
+    (>= root 0)
+    (let
+      [branch : TcLifetimeSubstBranch (array-ref data.branches root)]
+      (when
+        (> branch.bit split)
+        (if (= (bit-and name branch.bit) 0)
+          (set!
+            branch.zero
+            (tc-lifetime-subst-index-replace! data branch.zero name split leaf))
+          (set!
+            branch.one
+            (tc-lifetime-subst-index-replace! data branch.one name split leaf)))
+        (return
+          (tc-lifetime-subst-branch-push!
+            data
+            (TcLifetimeSubstBranch branch.bit branch.zero branch.one))))))
+  (if (= split 0)
+    leaf
+    (tc-lifetime-subst-branch-push!
+      data
+      (if (= (bit-and name split) 0)
+        (TcLifetimeSubstBranch split leaf root)
+        (TcLifetimeSubstBranch split root leaf)))))
+
 (define (tc-lifetime-subst-store-push!
   [address : i64]
-  [parent : i64]
+  [root : i64]
+  [len : i64]
   [from : i64]
   [to : i64]
   [variance : i64]
   [previous-bound : i64]
-  [pending : i64]) : i64
+  [pending : i64]
+  [schedule? : bool]) : TcLifetimeSubst
   (let
     [data : TcLifetimeSubstStoreData (tc-lifetime-subst-store-read address)]
     [index : i64 data.len]
+    [name : u64 (cast from : u64)]
+    [leaf : i64 (tc-lifetime-subst-index-leaf (& data.branches) root name)]
+    [differing : u64
+      (bit-xor
+        name
+        (cast (__tl-project-field (array-ref data.nodes leaf) from) : u64))]
+    [split : u64 differing]
+    ;; Put a new branch at the highest bit that differs from the matched leaf.
+    ;; Zero means the formal already has a leaf.
+    (while (and (> split 0) (> (bit-and split (- split 1)) 0))
+      (set! split (bit-and split (- split 1))))
     (tc-lifetime-subst-store-grow! (&mut data) (+ index 1))
     (set!
       (array-ref data.nodes index)
-      (TcLifetimeSubstNode from to parent variance previous-bound pending))
+      (TcLifetimeSubstNode from to variance previous-bound pending))
     (set! data.len (+ index 1))
-    (tc-lifetime-subst-store-write! address data)
-    index))
+    (let
+      [next-root : i64
+        (tc-lifetime-subst-index-replace!
+          (&mut data)
+          root
+          name
+          split
+          (- -1 index))]
+      (tc-lifetime-subst-store-write! address data)
+      (Dense
+        address
+        next-root
+        (+ len 1)
+        (if schedule?
+          index
+          pending)))))
 
 (define (tc-lifetime-subst-find [subst : TcLifetimeSubst] [name : i64]) : i64
   (match subst
     [(Nil) -1]
     [(One from _ _)
+      (cfg test (+= tc-lifetime-subst-test-lookup-visits 1))
       (if (= from name)
         0
         -1)]
-    [(Dense address tail _ _)
+    [(Dense address root _ _)
       (let
-        [nodes : (__tl_dyn-array TcLifetimeSubstNode)
-          (tc-lifetime-subst-store-read address).nodes]
-        [index : i64 tail]
-        (while (>= index 0)
-          (when
-            (= (__tl-project-field (array-ref nodes index) from) name)
-            (return index))
-          (set! index (__tl-project-field (array-ref nodes index) parent)))
-        -1)]))
+        [data : TcLifetimeSubstStoreData (tc-lifetime-subst-store-read address)]
+        [index : i64
+          (tc-lifetime-subst-index-leaf
+            (& data.branches)
+            root
+            (cast name : u64))]
+        (if (= (__tl-project-field (array-ref data.nodes index) from) name)
+          index
+          -1))]))
 
 (define (tc-lifetime-subst-lookup [subst : TcLifetimeSubst] [name : i64]) : TcMaybeNameId
   (match subst
@@ -40665,33 +40790,27 @@
             previous-from
             previous-to
             previous-variance)]
-        [tail : i64
-          (tc-lifetime-subst-store-push! address 0 from to variance previous -1)]
-        (Dense
+        (tc-lifetime-subst-store-push!
           address
-          tail
-          2
-          (if schedule?
-            tail
-            -1)))]
-    [(Dense address tail len pending)
-      (let
-        [next : i64
-          (tc-lifetime-subst-store-push!
-            address
-            tail
-            from
-            to
-            variance
-            previous
-            pending)]
-        (Dense
-          address
-          next
-          (+ len 1)
-          (if schedule?
-            next
-            pending)))]))
+          -1
+          1
+          from
+          to
+          variance
+          previous
+          -1
+          schedule?))]
+    [(Dense address root len pending)
+      (tc-lifetime-subst-store-push!
+        address
+        root
+        len
+        from
+        to
+        variance
+        previous
+        pending
+        schedule?)]))
 
 (define (tc-lifetime-subst-push
   [subst : TcLifetimeSubst]
@@ -51361,32 +51480,43 @@
 ;; The equations are monotone in the four-valued lattice. Only a changed
 ;; answer schedules its readers; every reached equation gets an initial walk.
 ;; Inv composed with any answer, including Bivariant, remains Inv.
+(define (tc-variance-table-new [ctx : TcContext]) : TcVarianceTable
+  (TcVarianceTable
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    0
+    -1
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    0
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    0
+    (tc-variance-cache-bind! ctx)))
+
 (define (tc-nominal-lifetime-variance-at
   [ctx : TcContext]
   [name-id : i64]
   [index : i64]
   [_stack : TcNameIdList]) : TcVariance
   (let
-    [table : TcVarianceTable
-      (TcVarianceTable
-        (__tl_make-array i64 0)
-        (__tl_make-array i64 0)
-        (__tl_make-array i64 0)
-        (__tl_make-array i64 0)
-        (__tl_make-array i64 0)
-        0
-        -1
-        (__tl_make-array i64 0)
-        (__tl_make-array i64 0)
-        0
-        (__tl_make-array i64 0)
-        (__tl_make-array i64 0)
-        (__tl_make-array i64 0)
-        0
-        (tc-variance-cache-bind! ctx))]
+    [table : TcVarianceTable (tc-variance-table-new ctx)]
     [first : TcVariance (tc-variance-table-at! ctx (&mut table) name-id index)]
+    (if (= table.len 0)
+      first
+      (begin
+        (tc-variance-table-solve! ctx (&mut table))
+        (tc-variance-of-code (array-ref table.codes 0))))))
+
+(define (tc-variance-table-solve!
+  [ctx : TcContext]
+  [table : (&mut table TcVarianceTable)]) : unit
+  (let
     [at : i64 0]
-    (when (= table.len 0) (return first))
     (cfg
       test
       (when
@@ -51404,7 +51534,7 @@
                   (tc-variance-code
                     (tc-variance-table-walk!
                       ctx
-                      (&mut table)
+                      table
                       (array-ref table.handles at)
                       (array-ref table.indices at)))]
                 (when
@@ -51412,7 +51542,7 @@
                   (set! (array-ref table.codes at) code)
                   (set! changed true)))
               (+= at 1))))
-        (return (tc-variance-of-code (array-ref table.codes 0)))))
+        (return unit)))
     (while (< at table.len)
       (cfg test (+= tc-variance-test-polls 1))
       (if (= (array-ref table.pending at) 0)
@@ -51426,7 +51556,7 @@
               (tc-variance-code
                 (tc-variance-table-walk!
                   ctx
-                  (&mut table)
+                  table
                   (array-ref table.handles at)
                   (array-ref table.indices at)))]
             (if (= code (array-ref table.codes at))
@@ -51441,8 +51571,7 @@
                       (array-ref table.pending (array-ref table.readers edge))
                       1)))
                 (set! at 0)))))))
-    (tc-variance-cache-publish! ctx (& table))
-    (tc-variance-of-code (array-ref table.codes 0))))
+    (tc-variance-cache-publish! ctx table)))
 
 (defstruct TcVarianceTable
   (owners (__tl_dyn-array i64))
@@ -51765,6 +51894,32 @@
         (TcVarianceInvariant)
         (TcVarianceBivariant))]
     [_ (TcVarianceBivariant)]))
+
+;; The first walk discovers the nominal positions used by the result. If any
+;; of them are unresolved, solve their equations and walk with the final answers.
+(define (tc-call-result-lifetime-variance
+  [ctx : TcContext]
+  [ret : (& ast.AstType)]
+  [formal : i64]) : TcVariance
+  (let
+    [table : TcVarianceTable (tc-variance-table-new ctx)]
+    [first : TcVariance
+      (tc-type-lifetime-variance
+        ctx
+        (ast.clone-ast-type ret)
+        formal
+        (&mut table)
+        (TcVarianceCovariant))]
+    (when (= table.len 0) (return first))
+    (tc-variance-table-solve! ctx (&mut table))
+    (set! table.active -1)
+    (set! table.memo-len 0)
+    (tc-type-lifetime-variance
+      ctx
+      (ast.clone-ast-type ret)
+      formal
+      (&mut table)
+      (TcVarianceCovariant))))
 
 (define (tc-lifetime-coercible-for-variance?
   [env : TcTypeEnv]
@@ -61630,14 +61785,29 @@
 
 (define (tc-lifetime-subst-bound-at [subst : TcLifetimeSubst] [index : i64]) : TcLifetimeSubstNode
   (match subst
-    [(One from to variance) (TcLifetimeSubstNode from to -1 variance -1 -1)]
+    [(One from to variance) (TcLifetimeSubstNode from to variance -1 -1)]
     [(Dense address _ _ _)
       (array-ref (tc-lifetime-subst-store-read address).nodes index)]
     [(Nil) (io.panic "typecheck: missing call lifetime bound")]))
 
-;; The parent link identifies a substitution snapshot. The previous-bound link
-;; visits just the evidence for one formal in that snapshot, including when a
-;; structural retry appends a sibling to the same store.
+;; The snapshot index selects the head for a formal. Each previous-bound link
+;; stays within that formal and the snapshot that collected it.
+(cfg
+  test
+  (define tc-call-bound-test-comparisons : i64
+    0))
+
+(define (tc-call-bound-test-comparisons-reset!) : unit
+  (cfg test (set! tc-call-bound-test-comparisons 0) unit))
+
+(define (tc-call-bound-coercible?
+  [env : TcTypeEnv]
+  [variance : TcVariance]
+  [expected : i64]
+  [actual : i64]) : bool
+  (cfg test (+= tc-call-bound-test-comparisons 1))
+  (tc-lifetime-coercible-for-variance? env variance expected actual))
+
 (define (tc-lifetime-bounds-allow?
   [env : TcTypeEnv]
   [subst : TcLifetimeSubst]
@@ -61647,7 +61817,7 @@
     (let
       [bound : TcLifetimeSubstNode (tc-lifetime-subst-bound-at subst index)]
       (unless
-        (tc-lifetime-coercible-for-variance?
+        (tc-call-bound-coercible?
           env
           (tc-variance-of-code bound.variance)
           candidate
@@ -61673,12 +61843,12 @@
         (cond
           [(= bound.variance (tc-variance-code (TcVarianceInvariant)))
             (when
-              (tc-lifetime-coercible-for-variance? env variance bound.to to)
+              (tc-call-bound-coercible? env variance bound.to to)
               (return (Ok subst)))
             ;; A comparable but incompatible bound supplies the concrete expected
             ;; type for the final argument check, which locates the violated pin.
             (unless
-              (tc-lifetime-coercible-for-variance? env variance to bound.to)
+              (tc-call-bound-coercible? env variance to bound.to)
               (return (Err (tc-call-lifetime-subst-mismatch-message))))]
           [(= code (tc-variance-code (TcVarianceInvariant)))
             (unless
@@ -61692,10 +61862,10 @@
           [(= code bound.variance)
             ;; Of two comparable bounds in the same direction, retain the tighter one.
             (when
-              (tc-lifetime-coercible-for-variance? env variance bound.to to)
+              (tc-call-bound-coercible? env variance bound.to to)
               (return (Ok subst)))
             (when
-              (tc-lifetime-coercible-for-variance? env variance to bound.to)
+              (tc-call-bound-coercible? env variance to bound.to)
               (set! index bound.previous-bound))]
           [else unit])
         (set! schedule? (or (>= index 0) (>= bound.previous-bound 0)))))
@@ -61703,6 +61873,7 @@
 
 (defenum TcCallLifetimeChoice
   (Fits i64)
+  (Range i64 i64)
   (Conflict i64))
 
 ;; A fitting lower candidate must outlive every lower bound. A fitting upper
@@ -61734,30 +61905,44 @@
             (when
               (or
                 (< lower 0)
-                (tc-lifetime-outlives-lifetime-id? env bound.to lower))
+                (tc-call-bound-coercible?
+                  env
+                  (TcVarianceCovariant)
+                  lower
+                  bound.to))
               (set! lower bound.to))]
           [(TcVarianceCovariant)
             (set! diagnostic bound.to)
             (when
               (or
                 (< upper 0)
-                (tc-lifetime-outlives-lifetime-id? env upper bound.to))
+                (tc-call-bound-coercible?
+                  env
+                  (TcVarianceCovariant)
+                  bound.to
+                  upper))
               (set! upper bound.to))]
           [(TcVarianceBivariant) unit])
         (set! index bound.previous-bound)))
-    (cond
-      [(and (>= lower 0) (tc-lifetime-bounds-allow? env subst head lower))
-        (Fits lower)]
-      [(and
-          (>= upper 0)
-          (!= upper lower)
-          (tc-lifetime-bounds-allow? env subst head upper))
-        (Fits upper)]
-      ;; Replay the ordinary argument check against the earliest bound.
-      [else (Conflict diagnostic)])))
+    (let
+      [lower-fits? : bool
+        (and (>= lower 0) (tc-lifetime-bounds-allow? env subst head lower))]
+      (cond
+        [(and
+            (>= upper 0)
+            (!= upper lower)
+            (tc-lifetime-bounds-allow? env subst head upper))
+          (if lower-fits?
+            (Range lower upper)
+            (Fits upper))]
+        [lower-fits? (Fits lower)]
+        ;; Replay the ordinary argument check against the earliest bound.
+        [else (Conflict diagnostic)]))))
 
 (define (tc-call-lifetime-resolve
+  [ctx : TcContext]
   [env : TcTypeEnv]
+  [ret : (& ast.AstType)]
   [subst : TcLifetimeSubst]
   [fits? : (&mut bool)]) : TcLifetimeSubst
   (match subst
@@ -61780,6 +61965,21 @@
               (match (tc-call-lifetime-choice env subst index)
                 [(Fits choice)
                   (set! out (tc-lifetime-subst-push out entry.from choice))]
+                [(Range lower upper)
+                  ;; Covariant results can shorten from the upper endpoint.
+                  ;; Contravariant results coerce from the lower endpoint.
+                  ;; Invariant and unused results keep the argument-only choice.
+                  (set!
+                    out
+                    (tc-lifetime-subst-push
+                      out
+                      entry.from
+                      (match (tc-call-result-lifetime-variance
+                        ctx
+                        ret
+                        entry.from)
+                        [(TcVarianceCovariant) upper]
+                        [_ lower])))]
                 [(Conflict diagnostic)
                   (set! (deref fits?) false)
                   (set! out (tc-lifetime-subst-push out entry.from diagnostic))]))
@@ -62737,6 +62937,7 @@
   [params : ast.AstTypeList]
   [lifetimes : ast.AstLifetimeList]
   [subst : TcLifetimeSubst]
+  [ret : (& ast.AstType)]
   [evidence : (&mut evidence TcCallEvidence)]
   [remember? : bool]) : ResultTcLifetimeSubst
   (tc-infer-call-lifetime-subst-at
@@ -62750,6 +62951,7 @@
     0
     lifetimes
     subst
+    ret
     evidence
     remember?))
 
@@ -62820,6 +63022,7 @@
   [index : i64]
   [lifetimes : ast.AstLifetimeList]
   [subst : TcLifetimeSubst]
+  [ret : (& ast.AstType)]
   [evidence : (&mut evidence TcCallEvidence)]
   [remember? : bool]) : ResultTcLifetimeSubst
   (if (>= index args.len)
@@ -62827,7 +63030,7 @@
       (let
         [fits? : bool true]
         [resolved : TcLifetimeSubst
-          (tc-call-lifetime-resolve env subst (&mut fits?))]
+          (tc-call-lifetime-resolve ctx env ret subst (&mut fits?))]
         (if fits?
           (Ok resolved)
           ;; Replay only an unsatisfiable call with concrete formals to locate
@@ -62840,6 +63043,7 @@
             (tc-lifetime-subst-type-list resolved all-params)
             (ast.ast-lifetime-list-new)
             Nil
+            ret
             evidence
             false)
             [(Err message) (Err message)]
@@ -62879,6 +63083,7 @@
             (+ index 1)
             lifetimes
             subst
+            ret
             evidence
             remember?)
           (match (let
@@ -62944,6 +63149,7 @@
                     (+ index 1)
                     lifetimes
                     next-subst
+                    ret
                     evidence
                     remember?)]
                 [(Err _message)
@@ -62966,6 +63172,7 @@
                         (+ index 1)
                         lifetimes
                         next-subst
+                        ret
                         evidence
                         remember?)]
                     [(Err _)
@@ -62977,7 +63184,12 @@
                         [fits? : bool true]
                         [required-want : ast.AstType
                           (tc-lifetime-subst-type
-                            (tc-call-lifetime-resolve env subst (&mut fits?))
+                            (tc-call-lifetime-resolve
+                              ctx
+                              env
+                              ret
+                              subst
+                              (&mut fits?))
                             canonical-want)]
                         (Err
                           (tc-locate-error-at-expr
@@ -63028,6 +63240,7 @@
           params
           lifetimes
           Nil
+          ret
           evidence
           (not constructor?))]
       [_
@@ -63058,6 +63271,7 @@
                   hidden-params
                   hidden-lifetimes
                   Nil
+                  (& (tc-lifetime-subst-type hidden (ast.clone-ast-type ret)))
                   evidence
                   false)]
               (set! tc-constructor-hidden-formals outer)
@@ -63081,6 +63295,7 @@
                 params
                 lifetimes
                 Nil
+                ret
                 evidence
                 false)]))])))
 
@@ -94089,7 +94304,7 @@
               [head : i64 (tc-lifetime-subst-find subst lifetime)]
               (if (>= head 0)
                 (match (tc-call-lifetime-choice env subst head)
-                  [(Fits choice) (Some choice)]
+                  [(or (Fits choice) (Range choice _)) (Some choice)]
                   [(Conflict _) (No)])
                 (Some lifetime)))]
           [(Err _) (No)]))]

@@ -2,6 +2,8 @@
 (import stdlib.iterator)
 (import compiler_typecheck_core as tc_core)
 (import compiler_ast_types as ast)
+(import compiler_builtin_ids as cbi)
+(import compiler_symbols as csym)
 (import stdlib.io)
 (import stdlib.string)
 (import compiler_diagnostic as cdiag)
@@ -123,7 +125,7 @@
     [one : tc_core.TcLifetimeSubst (tc-lifetime-subst-must-bind Nil 10 110)]
     [root : tc_core.TcLifetimeSubst (tc-lifetime-subst-must-bind one 20 120)]
     ;; Retain the shared root while extending two siblings. The append-only
-    ;; store may be shared, but neither sibling's tail may leak into the other.
+    ;; store may be shared, but neither sibling's index may leak into the other.
     [left : tc_core.TcLifetimeSubst (tc-lifetime-subst-must-bind root 30 130)]
     [right : tc_core.TcLifetimeSubst (tc-lifetime-subst-must-bind root 40 140)]
     [duplicate : tc_core.TcLifetimeSubst
@@ -143,16 +145,16 @@
       (tc-lifetime-subst-lookup-eq? right 40 140)
       (tc-lifetime-subst-lookup-missing? right 30)
       (match left
-        [(Dense left-address left-tail left-len _)
+        [(Dense left-address left-root left-len _)
           (match right
             [(Dense right-address _ _ _)
               (and
                 (= left-address right-address)
                 (match duplicate
-                  [(Dense duplicate-address duplicate-tail duplicate-len _)
+                  [(Dense duplicate-address duplicate-root duplicate-len _)
                     (and
                       (= duplicate-address left-address)
-                      (= duplicate-tail left-tail)
+                      (= duplicate-root left-root)
                       (= duplicate-len left-len))]
                   [_ false]))]
             [_ false])]
@@ -281,6 +283,15 @@
     [(Ok next) next]
     [(Err message) (io.panic message)]))
 
+(define (tc-test-call-context) : tc_core.TcContext
+  (tc_core.tc-context-new
+    (ast.ast-program (ast.ast-decl-list-new))
+    (csym.compiler-symbols-empty)
+    (csym.compiler-registries-empty)
+    ""
+    cbi.compiler-builtin-id-fix-empty
+    (ast.ast-node-pool-context-capture-active)))
+
 (define (tc-test-alternating-call-bounds [count : i64]) : unit
   (let
     [short : i64 (tc_core.tc-call-temporary-lifetime-id)]
@@ -302,7 +313,9 @@
     (let
       [resolved : tc_core.TcLifetimeSubst
         (tc_core.tc-call-lifetime-resolve
+          (tc-test-call-context)
           (tc_core.tc-empty-env)
+          (& (ast.AstType.I64))
           subst
           (&mut fits?))]
       (unless
@@ -330,12 +343,16 @@
     [fits? : bool true]
     [left : tc_core.TcLifetimeSubst
       (tc_core.tc-call-lifetime-resolve
+        (tc-test-call-context)
         (tc_core.tc-empty-env)
+        (& (ast.AstType.I64))
         (tc-test-call-bound root 10 long (TcVarianceInvariant))
         (&mut fits?))]
     [right : tc_core.TcLifetimeSubst
       (tc_core.tc-call-lifetime-resolve
+        (tc-test-call-context)
         (tc_core.tc-empty-env)
+        (& (ast.AstType.I64))
         (tc-test-call-bound root 20 long (TcVarianceInvariant))
         (&mut fits?))]
     (unless
@@ -346,3 +363,52 @@
         (tc-lifetime-subst-lookup-eq? right 10 short)
         (tc-lifetime-subst-lookup-eq? right 20 long))
       (io.panic "typecheck: deferred choices crossed formals or retry branches"))))
+
+(define (tc-test-interleaved-call-lookup [count : i64]) : unit
+  (let
+    [actual : i64 (tc_core.tc-unconstrained-lifetime-id)]
+    [root : tc_core.TcLifetimeSubst
+      (tc-test-call-bound Nil 20 actual (TcVarianceInvariant))]
+    [subst : tc_core.TcLifetimeSubst root]
+    [fits? : bool true]
+    (tc_core.tc-lifetime-subst-test-lookup-reset!)
+    (tc_core.tc-call-bound-test-comparisons-reset!)
+    (for [index (iterator.range 0 count)]
+      (set!
+        subst
+        (tc-test-call-bound
+          subst
+          10
+          actual
+          (if (= (bit-and index 1) 0)
+            (TcVarianceCovariant)
+            (TcVarianceContravariant)))))
+    (for [_index (iterator.range 0 count)]
+      (set! subst (tc-test-call-bound subst 20 actual (TcVarianceInvariant))))
+    (let
+      [visits : i64 (cfg test tc_core.tc-lifetime-subst-test-lookup-visits 0)]
+      [resolved : tc_core.TcLifetimeSubst
+        (tc_core.tc-call-lifetime-resolve
+          (tc-test-call-context)
+          (tc_core.tc-empty-env)
+          (& (ast.AstType.I64))
+          subst
+          (&mut fits?))]
+      [comparisons : i64 (cfg test tc_core.tc-call-bound-test-comparisons 0)]
+      (unless
+        (and
+          fits?
+          (= (tc-lifetime-subst-len subst) (+ count 1))
+          (tc-lifetime-subst-lookup-eq? resolved 10 actual)
+          (tc-lifetime-subst-lookup-eq? resolved 20 actual)
+          (tc-lifetime-subst-lookup-missing? root 10)
+          (tc-lifetime-subst-lookup-eq? root 20 actual)
+          (<= visits (* 6 count))
+          (<= comparisons (* 4 count)))
+        (io.panic
+          "typecheck: interleaved call bounds exceeded linear work or changed meaning")))))
+
+(test
+  compiler-typecheck-interleaved-call-lookup-scaling
+  (tc-test-interleaved-call-lookup 65)
+  (tc-test-interleaved-call-lookup 257))

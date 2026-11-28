@@ -25320,8 +25320,13 @@
                       program-index
                       slot-vars
                       program-index.backend-state))))]
-            [entry-spills? : bool
-              (and (not wrap-active?) (> (string.string-length spills) 0))]
+            ;; Keep incoming parameters in their stack homes on the stack-based
+            ;; path. Forwarding across the entry label exposes ABI registers.
+            [forward-entry-spills? : bool
+              (and
+                scalar-registers-enabled
+                (not wrap-active?)
+                (> (string.string-length spills) 0))]
             [_addr-forward : unit
               (compiler-backend-addr-of-forwarding-enable!
                 program-index.backend-state
@@ -26225,7 +26230,7 @@
                                 (be_state.compiler-backend-state-function-state
                                   program-index.backend-state)
                                 label-scope
-                                entry-spills?
+                                forward-entry-spills?
                                 emit-blocks-list)
                               (compiler-backend-commit-frame-layout!
                                 program-index.backend-state

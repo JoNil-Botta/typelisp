@@ -8,5 +8,7 @@ case|selfhost_compiler_semantic_lint_facts|src/compiler_semantic_lint_facts.tl|a
 end
 
 case|selfhost_compiler_diagnostic|src/compiler_diagnostic.tl|assembly|none|direct
+end
+
 case|selfhost_compiler_global_effects|src/compiler_global_effects.tl|assembly|none|direct
 end

@@ -2539,7 +2539,7 @@
 (test
   lsp-required-parameter-admission
   (let
-    [cases : (Array (Tuple String String String) 52)
+    [cases : (Array (Tuple String String String) 60)
       (array
         (tuple "tl/getType" "null" "params must be an object")
         (tuple "tl/getType" "{}" "Missing uri")
@@ -2695,6 +2695,38 @@
           "{\"textDocument\":{\"uri\":\"file:///test.tl\"}}"
           "")
         (tuple
+          "textDocument/didOpen"
+          "{\"textDocument\":{\"uri\":\"file:///test.tl\"}}"
+          "invalid text")
+        (tuple
+          "textDocument/didOpen"
+          "{\"textDocument\":{\"uri\":\"file:///test.tl\",\"text\":null}}"
+          "invalid text")
+        (tuple
+          "textDocument/didOpen"
+          "{\"textDocument\":{\"uri\":\"file:///test.tl\",\"text\":false}}"
+          "invalid text")
+        (tuple
+          "textDocument/didOpen"
+          "{\"textDocument\":{\"uri\":\"file:///test.tl\",\"text\":42}}"
+          "invalid text")
+        (tuple
+          "textDocument/didOpen"
+          "{\"textDocument\":{\"uri\":\"file:///test.tl\",\"text\":{}}}"
+          "invalid text")
+        (tuple
+          "textDocument/didOpen"
+          "{\"textDocument\":{\"uri\":\"file:///test.tl\",\"text\":[]}}"
+          "invalid text")
+        (tuple
+          "textDocument/didOpen"
+          "{\"textDocument\":{\"uri\":\"file:///test.tl\",\"text\":\"\"}}"
+          "")
+        (tuple
+          "textDocument/didOpen"
+          "{\"textDocument\":{\"uri\":\"file:///test.tl\",\"text\":\"(define x : i64 0)\"}}"
+          "")
+        (tuple
           "textDocument/didClose"
           "{\"textDocument\":{\"uri\":42}}"
           "invalid uri")
@@ -2750,6 +2782,7 @@
                   [unchanged : bool
                     (and
                       (= next.owner-arena owner)
+                      (= (lsp_document_vec.len (& next.documents)) 0)
                       (= next.semantic-cache.source-checks 17)
                       (= next.semantic-cache.len 0))]
                   (lsp.lsp-server-state-destroy! next)
@@ -2774,6 +2807,12 @@
       (lsp-invalid-params-preserve-state?
         "{\"jsonrpc\":\"2.0\",\"id\":\"uri\",\"method\":\"tl/check\",\"params\":{\"uri\":42,\"textDocument\":{\"uri\":\"file:///missing.tl\"}}}"
         true)
+      (lsp-invalid-params-preserve-state?
+        "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///missing.tl\"}}}"
+        false)
+      (lsp-invalid-params-preserve-state?
+        "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///missing.tl\",\"text\":false}}}"
+        false)
       (lsp-invalid-params-preserve-state?
         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":42}}}"
         false))

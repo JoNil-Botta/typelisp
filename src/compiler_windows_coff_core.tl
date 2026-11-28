@@ -202,62 +202,62 @@
         emit-entry
         false
         profile-state)]
-    (cfg
-      compile-profile
-      (compiler_driver_core.compiler-driver-profile-finish-phase
-        profile-state
-        "backend.assembly"))
-    (let
-      [advisories
+    [advisories
+      (begin
+        (cfg
+          compile-profile
+          (compiler_driver_core.compiler-driver-profile-finish-phase
+            profile-state
+            "backend.assembly"))
         (compiler_driver_core.compiler-driver-advisories-for-job
-          typecheck-state)]
-      (match emitted
-        [(Err diag)
-          (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
-            typecheck-state
-            "backend.assembly-error"
-            lower-state)
-          (Err
-            (compiler-windows-batch-backend-diagnostic input-path diag)
-            advisories)]
-        [(Ok asm)
-          (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
-            typecheck-state
-            "backend.assembly"
-            lower-state)
-          (if (or force-assembly (not emit-entry))
-            (Assembly
-              asm
-              (if force-assembly
-                "forced-assembly"
-                "missing-entry-symbol")
-              advisories)
-            (let
-              [final-text : String (text_buf.render asm)]
-              [_start : unit
-                (cfg
-                  compile-profile
-                  (compiler_driver_core.compiler-driver-profile-start-phase
-                    profile-state)
-                  unit)]
-              [assembled (windows_asm.assemble-windows-x64 (& final-text))]
+          typecheck-state))]
+    (match emitted
+      [(Err diag)
+        (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
+          typecheck-state
+          "backend.assembly-error"
+          lower-state)
+        (Err
+          (compiler-windows-batch-backend-diagnostic input-path diag)
+          advisories)]
+      [(Ok asm)
+        (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
+          typecheck-state
+          "backend.assembly"
+          lower-state)
+        (if (or force-assembly (not emit-entry))
+          (Assembly
+            asm
+            (if force-assembly
+              "forced-assembly"
+              "missing-entry-symbol")
+            advisories)
+          (let
+            [final-text : String (text_buf.render asm)]
+            [_start : unit
               (cfg
                 compile-profile
-                (compiler_driver_core.compiler-driver-profile-finish-phase
-                  profile-state
-                  "assemble.coff-object"))
-              (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
-                typecheck-state
-                "assemble.coff-object"
-                lower-state)
-              (match assembled
-                [(Ok object) (CoffObject object advisories)]
-                [(Err message)
-                  (Err
-                    (compiler-windows-batch-diagnostic
-                      input-path
-                      (str_cat.str-cat "COFF assembly failed: " message))
-                    advisories)])))]))))
+                (compiler_driver_core.compiler-driver-profile-start-phase
+                  profile-state)
+                unit)]
+            [assembled (windows_asm.assemble-windows-x64 (& final-text))]
+            (cfg
+              compile-profile
+              (compiler_driver_core.compiler-driver-profile-finish-phase
+                profile-state
+                "assemble.coff-object"))
+            (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
+              typecheck-state
+              "assemble.coff-object"
+              lower-state)
+            (match assembled
+              [(Ok object) (CoffObject object advisories)]
+              [(Err message)
+                (Err
+                  (compiler-windows-batch-diagnostic
+                    input-path
+                    (str_cat.str-cat "COFF assembly failed: " message))
+                  advisories)])))])))
 
 (define (compiler-windows-batch-emit-lowered
   [backend-state : be_state.CompilerBackendState]

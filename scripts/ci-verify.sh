@@ -341,20 +341,26 @@ gate_bootstrap_compiler() {
     fi
 }
 
-# The rest of the bootstrap fixpoint, and the only gate that publishes the
-# converged compiler role: it re-reads the compiler phase's workdir for the
-# embedded-provenance parity compile and hashes stage3.s, stage3-embedded.s and
-# the stage records into the lane envelope. A failure here fails the lane and
-# its receipt, exactly as if the parity had never left the bootstrap gate.
+# Publish the converged compiler role. The first lane of each host runs the
+# embedded compile. Its sibling publishes its own fixpoint and disk receipt
+# for the host aggregate to match against that parity proof.
 gate_bootstrap_fixpoint() {
     if ci_local_cache_valid "$CI_LOCAL_CACHE_ENTRY" && [ -f "$CI_LOCAL_CACHE_ENTRY/fixpoint.ok" ]; then
         echo "[ci-verify] local cache hit: embedded-provenance parity already passed for $CI_LOCAL_CACHE_ENTRY"
         return 0
     fi
-    TYPELISP_BOOTSTRAP_PHASE=parity \
-        scripts/check-bootstrap-fixpoint.sh "$SEED_TYPELISP_BIN" || return $?
-    if ci_local_cache_valid "$CI_LOCAL_CACHE_ENTRY"; then
-        : > "$CI_LOCAL_CACHE_ENTRY/fixpoint.ok"
+    parity_mode=full
+    if [ "${TYPELISP_CI_COMPILER_ENVELOPES:-0}" = 1 ]; then
+        parity_mode=$(ci_bootstrap_parity_mode github "$TYPELISP_CI_LANE")
+    fi
+    if [ "$parity_mode" = full ]; then
+        TYPELISP_BOOTSTRAP_PHASE=parity \
+            scripts/check-bootstrap-fixpoint.sh "$SEED_TYPELISP_BIN" || return $?
+        if ci_local_cache_valid "$CI_LOCAL_CACHE_ENTRY"; then
+            : > "$CI_LOCAL_CACHE_ENTRY/fixpoint.ok"
+        fi
+    else
+        echo "[ci-verify] embedded parity requires the matching host lane receipt"
     fi
     ci_verify_load_handoffs bootstrap-compiler || return 1
     if [ -n "$CI_COMPILER_ENVELOPE_DIR" ]; then

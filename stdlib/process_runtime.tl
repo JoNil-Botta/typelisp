@@ -542,12 +542,14 @@
       (set! index (+ index 1)))
     (ProcessRuntimeEnvList slots)))
 
+;: Prepend an explicit environment value, including an empty string.
 (define (env-cons
   [name : String]
   [value : String]
   [rest : ProcessRuntimeEnvList]) : ProcessRuntimeEnvList
   (env-entry-cons (ProcessRuntimeEnvEntry name value false) rest))
 
+;: Prepend an inherited name to remove without emitting an override value.
 (define (env-unset-cons [name : String] [rest : ProcessRuntimeEnvList]) : ProcessRuntimeEnvList
   (env-entry-cons (ProcessRuntimeEnvEntry name "" true) rest))
 

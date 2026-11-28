@@ -1,5 +1,3 @@
-(import stdlib.comptime)
-
 (defmacro (identity-module [T : type]) : Module
   `(begin
     (module generated.unit_identity)

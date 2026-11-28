@@ -2,6 +2,7 @@
 ;; is checked in the registry before inspecting synchronization state.
 (import stdlib.sync)
 (import stdlib.thread)
+(import stdlib.profile)
 (import stdlib.concurrency_registry as registry)
 (import (sync.channel i64) as ch)
 
@@ -105,57 +106,103 @@
     [(CreateErr _) (require false)]
     [(CreateOk channel) (rollback (& channel))]))
 
-(define (receiver [_ctx : i64]) : i64
+(define (blocked-worker [direction : i64]) : i64
   (match (unsafe
     (ch.load-raw (& snapshot) 0))
     [(ShareErr) 1]
     [(Shared channel)
-      (match (ch.recv (& channel))
-        [(RecvErr _) 42]
-        [_ 2])]))
+      (if (= direction 1)
+        (match (ch.send (& channel) 99)
+          [(SendErr _ n) n]
+          [_ 2])
+        (match (ch.recv (& channel))
+          [(RecvErr _) 99]
+          [_ 3]))]))
 
-(define (blocked-then-poisoned [channel : (& ch.Channel)]) : unit
+(define (await-blocked) : unit
+  (let
+    [lease (lease-state)]
+    [deadline : i64 (+ (profile.now-ms) 5000)]
+    (require lease.ok)
+    (while (=
+      (unsafe
+        (sync.atomic-i64-load lease.field0 5))
+      0)
+      (require (< (profile.now-ms) deadline)))
+    (require
+      (unsafe
+        (registry.concurrency-release lease)))))
+
+(define (blocked-then-poisoned [channel : (& ch.Channel)] [sending : bool]) : unit
   (require
     (unsafe
       (ch.store-raw! channel (&mut snapshot) 0)))
+  (when
+    sending
+    (require
+      (match (ch.send channel 17)
+        [(SendOk) true]
+        [_ false])))
   (match (unsafe
-    (thread.spawn receiver 0))
+    (thread.spawn
+      blocked-worker
+      (if sending
+        1
+        0)))
     [(ThreadSpawnErr _) (require false)]
     [(ThreadSpawnOk worker)
-      (let
-        [lease (lease-state)]
-        (require lease.ok)
-        (while (=
-          (unsafe
-            (sync.atomic-i64-load lease.field0 5))
-          0)
-          unit)
-        (require
-          (unsafe
-            (registry.concurrency-release lease))))
+      (await-blocked)
       (require (not (ch.close channel)))
-      ;; Post items succeeds before commit. Unlock fails. The receiver must
-      ;; escape the busy mutex, release its items token and finish its lease.
+      ;; The opposite operation publishes a token then fails to unlock. The
+      ;; worker must finish its lease even if it already tried to take the mutex.
       (inject (shl 1 4))
-      (require
-        (match (ch.send channel 23)
-          [(SendCommittedPoisoned) true]
-          [_ false]))
+      (if sending
+        (require
+          (match (ch.recv channel)
+            [(RecvCommittedPoisoned n) (= n 17)]
+            [_ false]))
+        (require
+          (match (ch.send channel 23)
+            [(SendCommittedPoisoned) true]
+            [_ false])))
       (require
         (=
           (thread.join-result-value-or
             (unsafe
               (thread.join worker))
             -1)
-          42))
-      (verify-ring 0 1 1 1)
+          99))
+      (verify-ring
+        0
+        0
+        (if sending
+          0
+          1)
+        1)
       (require (ch.close channel))]))
 
 (test
   queued-message-and-blocked-receiver-after-unlock-failure
-  (match (ch.create 2)
+  (match (ch.create 1)
     [(CreateErr _) (require false)]
-    [(CreateOk channel) (blocked-then-poisoned (& channel))]))
+    [(CreateOk channel) (blocked-then-poisoned (& channel) false)]))
+
+(test
+  blocked-sender-after-unlock-failure
+  (match (ch.create 1)
+    [(CreateErr _) (require false)]
+    [(CreateOk channel) (blocked-then-poisoned (& channel) true)]))
+
+(test
+  channel-capacity-bounds
+  (require
+    (match (ch.create 0)
+      [(CreateErr _) true]
+      [_ false]))
+  (require
+    (match (ch.create (+ 1 (ch.max-capacity)))
+      [(CreateErr _) true]
+      [_ false])))
 
 (test
   channel-poisons-on-failed-rollback
@@ -210,15 +257,15 @@
         (inject-text (& channel) 3)
         (match (texts.send
           (& channel)
-          (in-arena owner (string.append "original" "-owner")))
+          (in-arena owner (string.int->string 314159)))
           [(SendErr _ returned)
-            (require (string.eq returned "original-owner"))
+            (require (string.eq returned "314159"))
             (match (texts.send (& channel) returned)
               [(SendOk)
                 (inject-text (& channel) 4)
                 (match (texts.recv (& channel))
                   [(RecvCommittedPoisoned message)
-                    (require (string.eq message "original-owner"))]
+                    (require (string.eq message "314159"))]
                   [_ (require false)])]
               [_ (require false)])]
           [_ (require false)])

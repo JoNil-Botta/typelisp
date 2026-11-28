@@ -81,17 +81,13 @@
     (match (texts.create 2)
       [(CreateErr _) false]
       [(CreateOk ch)
-        (match (texts.send
-          (& ch)
-          (in-arena owner (string.append "sent-" "first")))
+        (match (texts.send (& ch) (in-arena owner (string.int->string 314)))
           [(SendOk)
-            (match (texts.send
-              (& ch)
-              (in-arena owner (string.append "queued-" "next")))
+            (match (texts.send (& ch) (in-arena owner (string.int->string 159)))
               [(SendOk)
                 (match (texts.recv (& ch))
                   [(RecvOk message)
-                    (and (string.eq message "sent-first") (texts.close (& ch)))]
+                    (and (string.eq message "314") (texts.close (& ch)))]
                   [_ false])]
               [_ false])]
           [_ false])])))

@@ -40,6 +40,7 @@ fail() {
 
 RELEASE_RECORD_JQ='[ (.id | tostring), (.draft | tostring), .tag_name, .target_commitish, (.published_at // ""), .upload_url ] | join("|")'
 FINAL_TAG=stage0-latest
+STAGE0_API_NOT_FOUND=44
 CANDIDATE_ID=
 CUTOVER_STARTED=0
 
@@ -138,16 +139,62 @@ select_single_optional_release_id() {
     printf '%s\n' "$release_ids"
 }
 
-# Live API adapters. The self-test replaces these functions with a deterministic
-# in-memory fixture and exercises the same orchestration below.
+# Buffer each response so a failed attempt (including a partial paginated
+# result) cannot reach the caller. Only ref probes may treat a 404 as absence.
+stage0_api() (
+    api_allow_not_found=false
+    if [ "$1" = --allow-not-found ]; then
+        api_allow_not_found=true
+        shift
+    fi
+    api_endpoint=$1
+    api_tmp=$(mktemp -d "${TMPDIR:-/tmp}/stage0-api.XXXXXX") || return 1
+    trap 'rm -rf "$api_tmp"' 0
+    api_attempt=1
+    api_attempts=3
+    api_delay=2
+    while :; do
+        if gh api "$@" >"$api_tmp/out" 2>"$api_tmp/err"; then
+            cat "$api_tmp/err" >&2
+            cat "$api_tmp/out"
+            return $?
+        fi
+        if [ "$api_allow_not_found" = true ] &&
+            grep -Eq '^gh: (.* \(HTTP 404\)|HTTP 404)$' "$api_tmp/err"; then
+            return "$STAGE0_API_NOT_FOUND"
+        fi
+
+        echo "[stage0-publish] gh api $api_endpoint failed (attempt $api_attempt/$api_attempts)" >&2
+        if [ -s "$api_tmp/err" ]; then
+            tail -n 20 "$api_tmp/err" | sed 's/^/[stage0-publish]   /' >&2
+        fi
+        [ "$api_attempt" -lt "$api_attempts" ] || return 1
+        if grep -Eq '^gh: (.* \(HTTP 4[0-9]{2}\)|HTTP 4[0-9]{2})$' "$api_tmp/err"; then
+            return 1
+        fi
+        # Retry only recognized transport failures when no HTTP error is given.
+        api_transport='connection reset by peer|connection refused|i/o timeout|TLS handshake timeout|timeout awaiting response headers|context deadline exceeded|temporary failure in name resolution'
+        grep -Eq \
+            -e '^gh: (.* \(HTTP 5[0-9]{2}\)|HTTP 5[0-9]{2})$' \
+            -e '^(gh: )?(Get|Post|Patch|Delete) "https?://[^"]+": (EOF$|unexpected EOF$|.*('"$api_transport"'))' \
+            "$api_tmp/err" || return 1
+        echo "[stage0-publish] retrying gh api $api_endpoint in ${api_delay}s" >&2
+        sleep "$api_delay" || return 1
+        api_attempt=$((api_attempt + 1))
+        api_delay=$((api_delay * 2))
+    done
+)
+
+# Live API adapters. The self-test replaces some of these with deterministic
+# fixtures and exercises the same orchestration below.
 current_main_sha() {
-    gh api "repos/$REPO/git/ref/heads/main" --jq '.object.sha'
+    stage0_api "repos/$REPO/git/ref/heads/main" --jq '.object.sha'
 }
 
 # GitHub's compare status of HEAD relative to BASE: ahead (BASE is an ancestor
 # of HEAD), identical, behind, or diverged.
 commit_relation() {
-    gh api "repos/$1/compare/$2...$3" --jq '.status'
+    stage0_api "repos/$1/compare/$2...$3" --jq '.status'
 }
 
 validate_alias_sha() {
@@ -163,10 +210,8 @@ validate_alias_sha() {
 # The Git tag remains authoritative when its release is draft or missing.
 # The public releases/tags endpoint hides drafts and cannot prove absence.
 current_latest_target_sha() {
-    latest_error=${TMPDIR:-/tmp}/stage0-latest-target.$$
-    if latest_ref=$(gh api "repos/$REPO/git/ref/tags/$FINAL_TAG" \
-        --jq '[.object.type, .object.sha] | join("|")' 2>"$latest_error"); then
-        rm -f "$latest_error"
+    if latest_ref=$(stage0_api --allow-not-found "repos/$REPO/git/ref/tags/$FINAL_TAG" \
+        --jq '[.object.type, .object.sha] | join("|")'); then
         IFS='|' read -r latest_kind latest_sha <<EOF
 $latest_ref
 EOF
@@ -176,7 +221,7 @@ EOF
             tag)
                 # Resolve the explicit tag, including nested annotated tags;
                 # a same-named branch must not become the comparison base.
-                latest_sha=$(gh api "repos/$REPO/commits/refs%2Ftags%2F$FINAL_TAG" \
+                latest_sha=$(stage0_api "repos/$REPO/commits/refs%2Ftags%2F$FINAL_TAG" \
                     --jq '.sha') || return 1
                 validate_alias_sha "$latest_sha" || return 1
                 ;;
@@ -184,19 +229,15 @@ EOF
         esac
         printf '%s\n' "$latest_sha"
         return 0
-    fi
-    if grep -F "HTTP 404" "$latest_error" >/dev/null 2>&1; then
-        rm -f "$latest_error"
+    elif [ "$?" -eq "$STAGE0_API_NOT_FOUND" ]; then
         return 0
     fi
-    cat "$latest_error" >&2 || true
-    rm -f "$latest_error"
     fail "cannot inspect the current $FINAL_TAG Git ref"
 }
 
 create_candidate_release() {
-    notes=$(cat "$NOTES_FILE")
-    gh api --method POST "repos/$REPO/releases" \
+    notes=$(cat "$NOTES_FILE") || return 1
+    stage0_api "repos/$REPO/releases" --method POST \
         -f tag_name="$CANDIDATE_TAG" \
         -f target_commitish="$EXPECTED_SHA" \
         -f name="Stage0 latest candidate" \
@@ -226,13 +267,13 @@ upload_candidate_asset() {
 }
 
 candidate_asset_records() {
-    gh api "repos/$REPO/releases/$CANDIDATE_ID" \
-        --jq '.assets[] | [ .name, .state, (.size | tostring) ] | join("|")' |
-        LC_ALL=C sort
+    records=$(stage0_api "repos/$REPO/releases/$CANDIDATE_ID" \
+        --jq '.assets[] | [ .name, .state, (.size | tostring) ] | join("|")') || return 1
+    printf '%s\n' "$records" | LC_ALL=C sort
 }
 
 release_ids_for_tag() {
-    gh api --paginate "repos/$REPO/releases?per_page=100" \
+    stage0_api "repos/$REPO/releases?per_page=100" --paginate \
         --jq ".[] | select(.tag_name == \"$FINAL_TAG\") | .id"
 }
 
@@ -244,7 +285,7 @@ delete_release() {
             return 1
             ;;
     esac
-    gh api --method DELETE "repos/$REPO/releases/$release_id" --silent
+    stage0_api "repos/$REPO/releases/$release_id" --method DELETE --silent
 }
 
 delete_tag_if_exists() {
@@ -255,43 +296,29 @@ delete_tag_if_exists() {
             return 1
             ;;
     esac
-    tag_error=${TMPDIR:-/tmp}/stage0-tag-delete.$$
-    if gh api "repos/$REPO/git/ref/tags/$tag_name" --silent \
-        2>"$tag_error"; then
-        gh api --method DELETE "repos/$REPO/git/refs/tags/$tag_name" --silent
-        rm -f "$tag_error"
+    if stage0_api --allow-not-found "repos/$REPO/git/ref/tags/$tag_name" --silent; then
+        stage0_api "repos/$REPO/git/refs/tags/$tag_name" --method DELETE --silent
+        return $?
+    elif [ "$?" -eq "$STAGE0_API_NOT_FOUND" ]; then
         return 0
     fi
-    if grep -F "HTTP 404" "$tag_error" >/dev/null 2>&1; then
-        rm -f "$tag_error"
-        return 0
-    fi
-    cat "$tag_error" >&2 || true
-    rm -f "$tag_error"
     fail "cannot inspect existing tag $tag_name"
 }
 
 move_final_tag() {
     # Never delete the stable tag: GitHub can process its deletion after the
     # replacement is public and draft whichever release now holds that tag.
-    tag_error=${TMPDIR:-/tmp}/stage0-tag-move.$$
-    if gh api "repos/$REPO/git/ref/tags/$FINAL_TAG" --silent \
-        2>"$tag_error"; then
-        rm -f "$tag_error"
-        gh api --method PATCH "repos/$REPO/git/refs/tags/$FINAL_TAG" \
+    if stage0_api --allow-not-found "repos/$REPO/git/ref/tags/$FINAL_TAG" --silent; then
+        stage0_api "repos/$REPO/git/refs/tags/$FINAL_TAG" --method PATCH \
             -f sha="$EXPECTED_SHA" -F force=true --silent || return $?
         echo "[stage0-publish] moved tag $FINAL_TAG to $EXPECTED_SHA"
         return 0
-    fi
-    if grep -F "HTTP 404" "$tag_error" >/dev/null 2>&1; then
-        rm -f "$tag_error"
-        gh api --method POST "repos/$REPO/git/refs" \
+    elif [ "$?" -eq "$STAGE0_API_NOT_FOUND" ]; then
+        stage0_api "repos/$REPO/git/refs" --method POST \
             -f ref="refs/tags/$FINAL_TAG" -f sha="$EXPECTED_SHA" --silent || return $?
         echo "[stage0-publish] created tag $FINAL_TAG at $EXPECTED_SHA"
         return 0
     fi
-    cat "$tag_error" >&2 || true
-    rm -f "$tag_error"
     fail "cannot move $FINAL_TAG to $EXPECTED_SHA; previous release retained"
 }
 
@@ -300,8 +327,8 @@ delete_candidate_tag() {
 }
 
 promote_candidate_release() {
-    notes=$(cat "$NOTES_FILE")
-    gh api --method PATCH "repos/$REPO/releases/$CANDIDATE_ID" \
+    notes=$(cat "$NOTES_FILE") || return 1
+    stage0_api "repos/$REPO/releases/$CANDIDATE_ID" --method PATCH \
         -f tag_name="$FINAL_TAG" \
         -f target_commitish="$EXPECTED_SHA" \
         -f name="Stage0 latest" \
@@ -363,7 +390,7 @@ candidate_newer_than_latest() {
             recovery_id=$1
         fi
         [ -n "$recovery_id" ] || return 0
-        latest_target=$(gh api "repos/$REPO/releases/$recovery_id" \
+        latest_target=$(stage0_api "repos/$REPO/releases/$recovery_id" \
             --jq '.target_commitish') || return 2
         validate_alias_sha "$latest_target" || return 2
         [ "$latest_target" != "$EXPECTED_SHA" ] || return 1
@@ -423,7 +450,7 @@ $asset_name"
         return 1
     fi
 
-    latest_main=$(current_main_sha)
+    latest_main=$(current_main_sha) || return 1
     candidate_on_main "$latest_main" && on_main_status=0 || on_main_status=$?
     if [ "$on_main_status" -eq 2 ]; then
         return 1
@@ -441,7 +468,7 @@ $asset_name"
         return 3
     fi
 
-    candidate_record=$(create_candidate_release)
+    candidate_record=$(create_candidate_release) || return 1
     validate_release_record \
         "$candidate_record" "" true "$CANDIDATE_TAG" "$EXPECTED_SHA" 0 || return 1
     IFS='|' read -r CANDIDATE_ID _draft _tag _target _published upload_url <<EOF
@@ -454,20 +481,20 @@ EOF
         echo "[stage0-publish] uploading $asset_name to draft release $CANDIDATE_ID"
         upload_candidate_asset "$upload_base" "$asset_path" "$asset_name"
     done
-    asset_records=$(candidate_asset_records)
+    asset_records=$(candidate_asset_records) || return 1
     validate_candidate_assets "$asset_records" "$expected_names" || return 1
 
     # Resolve the predecessor before the final main guard. Pagination can take
     # long enough for main to advance; this lookup is read-only and must not
     # widen the guarded mutation window below.
-    existing_ids=$(release_ids_for_tag)
+    existing_ids=$(release_ids_for_tag) || return 1
     existing_id=$(select_single_optional_release_id "$existing_ids" "$FINAL_TAG") || return 1
 
     # Main or the alias can move during asset upload or release discovery.
     # This second guard is immediately before the short destructive cutover; a
     # superseded publisher only deletes its private draft and leaves the stable
     # release untouched.
-    latest_main=$(current_main_sha)
+    latest_main=$(current_main_sha) || return 1
     candidate_on_main "$latest_main" && on_main_status=0 || on_main_status=$?
     if [ "$on_main_status" -eq 2 ]; then
         cleanup_candidate
@@ -497,12 +524,11 @@ EOF
         echo "[stage0-publish] removing previous $FINAL_TAG release $existing_id"
         delete_release "$existing_id" || return 1
     fi
-    promote_error=${TMPDIR:-/tmp}/stage0-promote.$$
     promoted=false
     attempt=1
     while [ "$attempt" -le "$attempts" ]; do
-        if promoted_record=$(promote_candidate_release 2>"$promote_error") &&
-            validate_release_record \
+        promoted_record=$(promote_candidate_release) || return 1
+        if validate_release_record \
                 "$promoted_record" "$CANDIDATE_ID" false "$FINAL_TAG" \
                 "$EXPECTED_SHA" 1; then
             promoted=true
@@ -515,18 +541,15 @@ EOF
         attempt=$((attempt + 1))
     done
     if [ "$promoted" != true ]; then
-        [ ! -s "$promote_error" ] || cat "$promote_error" >&2
-        rm -f "$promote_error"
         fail "candidate release $CANDIDATE_ID could not be promoted to $FINAL_TAG"
         return 1
     fi
-    rm -f "$promote_error"
     echo "[stage0-publish] promoted release $CANDIDATE_ID to $FINAL_TAG"
     CANDIDATE_ID=
 
     # Main advancing past the promoted commit is expected; main no longer
     # containing it (a rewrite during cutover) is not, and must stay red.
-    latest_main=$(current_main_sha)
+    latest_main=$(current_main_sha) || return 1
     candidate_on_main "$latest_main" && on_main_status=0 || on_main_status=$?
     if [ "$on_main_status" -ne 0 ]; then
         fail "main ${latest_main:-<unresolved>} no longer contains $EXPECTED_SHA after $FINAL_TAG cutover"
@@ -540,6 +563,7 @@ self_test() {
     older_sha=00000000000000000000000000000000000000aa
     test_dir=$(mktemp -d "${TMPDIR:-/tmp}/stage0-publish-self-test.XXXXXX")
     action_log=$test_dir/actions
+    sleep_log=$test_dir/sleeps
     main_counter=$test_dir/main-counter
     latest_counter=$test_dir/latest-counter
     promote_counter=$test_dir/promote-counter
@@ -553,6 +577,7 @@ self_test() {
     mock_relations=
     mock_existing_ids=90
     mock_promote_drafts=false
+    mock_promote_error=
     mock_promote_published=2026-08-09T00:00:00Z
     mock_release_visibility=public
     mock_annotated_sha=$older_sha
@@ -561,7 +586,11 @@ self_test() {
     mock_delete_failure=false
     mock_catalog_failure=false
 
-    # Exercise alias lookup and tag mutation at the real API adapter boundary.
+    sleep() {
+        printf '%s\n' "$1" >> "$sleep_log"
+    }
+
+    # Exercise alias lookup and mutations at the real API adapter boundary.
     gh() {
         case "$*" in
             "api repos/$REPO/git/ref/tags/$FINAL_TAG --jq [.object.type, .object.sha] | join(\"|\")")
@@ -569,6 +598,19 @@ self_test() {
                 case "$latest_value" in
                     none) echo 'gh: Not Found (HTTP 404)' >&2; return 1 ;;
                     denied) echo 'gh: Forbidden (HTTP 403)' >&2; return 1 ;;
+                    unavailable)
+                        printf 'commit|%s\n' "$newer_sha"
+                        echo 'gh: Service Unavailable (HTTP 503)' >&2
+                        return 1
+                        ;;
+                    timeout)
+                        echo 'Get "https://api.github.com/ref": net/http: TLS handshake timeout' >&2
+                        return 1
+                        ;;
+                    bad-cert)
+                        echo 'Get "https://api.github.com/ref": tls: x509: certificate signed by unknown authority' >&2
+                        return 1
+                        ;;
                     tag) echo 'tag|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' ;;
                     bad-type) printf 'blob|%s\n' "$older_sha" ;;
                     empty-sha) echo 'commit|' ;;
@@ -619,19 +661,22 @@ self_test() {
                     return 1
                 fi
                 ;;
-            "api --method PATCH repos/$REPO/git/refs/tags/$FINAL_TAG -f sha=$EXPECTED_SHA -F force=true --silent")
+            "api repos/$REPO/git/refs/tags/$FINAL_TAG --method PATCH -f sha=$EXPECTED_SHA -F force=true --silent")
                 if [ "$mock_tag_state" = denied ]; then
                     echo 'gh: Forbidden (HTTP 403)' >&2
                     return 1
                 fi
                 printf 'move-tag:%s:%s\n' "$FINAL_TAG" "$EXPECTED_SHA" >> "$action_log"
                 ;;
-            "api --method POST repos/$REPO/git/refs -f ref=refs/tags/$FINAL_TAG -f sha=$EXPECTED_SHA --silent")
+            "api repos/$REPO/git/refs --method POST -f ref=refs/tags/$FINAL_TAG -f sha=$EXPECTED_SHA --silent")
                 if [ "$mock_tag_state" = create-denied ]; then
                     echo 'gh: Forbidden (HTTP 403)' >&2
                     return 1
                 fi
                 printf 'create-tag:%s:%s\n' "$FINAL_TAG" "$EXPECTED_SHA" >> "$action_log"
+                ;;
+            "api repos/$REPO/releases/$CANDIDATE_ID --method PATCH "*)
+                mock_promote_response
                 ;;
             *) self_test_fail "unexpected GitHub request: $*" ;;
         esac
@@ -687,22 +732,27 @@ self_test() {
     delete_candidate_tag() {
         printf 'delete-candidate-tag:%s\n' "$CANDIDATE_TAG" >> "$action_log"
     }
-    promote_candidate_release() {
+    mock_promote_response() {
         promote_count=$(cat "$promote_counter")
         promote_count=$((promote_count + 1))
         printf '%s\n' "$promote_count" > "$promote_counter"
+        printf 'promote:%s\n' "$CANDIDATE_ID" >> "$action_log"
+        if [ -n "$mock_promote_error" ]; then
+            printf '%s\n' "$mock_promote_error" >&2
+            return 1
+        fi
         promote_draft=$(printf '%s\n' "$mock_promote_drafts" |
             sed -n "${promote_count}p")
         [ -n "$promote_draft" ] || promote_draft=false
         promote_published=$mock_promote_published
         [ "$promote_draft" != true ] || promote_published=
-        printf 'promote:%s\n' "$CANDIDATE_ID" >> "$action_log"
         printf '100|%s|%s|%s|%s|https://uploads.example/releases/100/assets{?name,label}\n' \
             "$promote_draft" "$FINAL_TAG" "$EXPECTED_SHA" \
             "$promote_published"
     }
     reset_case() {
         : > "$action_log"
+        : > "$sleep_log"
         printf '0\n' > "$main_counter"
         printf '0\n' > "$latest_counter"
         printf '0\n' > "$promote_counter"
@@ -860,6 +910,57 @@ false'
             self_test_fail "$1 created a candidate before skipping" || return 1
         fi
     }
+    for retryable_ref in unavailable timeout; do
+        reset_case "$expected_sha
+$expected_sha
+$expected_sha" "$retryable_ref
+$older_sha
+$older_sha" "$advance"
+        run_case "retry-$retryable_ref" 0 || return 1
+        [ "$(cat "$latest_counter")" -eq 3 ] && [ "$(cat "$sleep_log")" = 2 ] ||
+            self_test_fail "$retryable_ref did not retry the first alias lookup once" || return 1
+    done
+    for permanent_ref in denied bad-cert; do
+        reset_case "$expected_sha" "$permanent_ref
+$older_sha" "$advance"
+        run_case "permanent-$permanent_ref" 1 || return 1
+        expect_no_candidate "$permanent_ref" || return 1
+        [ "$(cat "$latest_counter")" -eq 1 ] && [ ! -s "$sleep_log" ] ||
+            self_test_fail "$permanent_ref retried a permanent failure" || return 1
+    done
+    reset_case "$expected_sha" 'unavailable
+unavailable
+unavailable' "$advance"
+    run_case exhausted-alias-retry 1 || return 1
+    expect_no_candidate exhausted-alias-retry || return 1
+    [ "$(cat "$latest_counter")" -eq 3 ] && [ "$(cat "$sleep_log")" = '2
+4' ] ||
+        self_test_fail "alias lookup did not exhaust the bounded backoff" || return 1
+    grep -F '(attempt 3/3)' "$case_output" >/dev/null &&
+        grep -F 'Service Unavailable (HTTP 503)' "$case_output" >/dev/null ||
+        self_test_fail "exhausted alias lookup did not log its failure" || return 1
+
+    # A failed promotion request must terminate the outer loop, which only
+    # retries successful PATCH responses whose release record is still a draft.
+    for promote_http_status in 403 503; do
+        reset_case "$expected_sha
+$expected_sha
+$expected_sha" "$older_sha
+$older_sha" "$advance"
+        mock_promote_error="gh: injected promotion failure (HTTP $promote_http_status)"
+        expected_promote_attempts=1
+        [ "$promote_http_status" != 503 ] || expected_promote_attempts=3
+        set +e
+        publish_latest "$asset_a" "$asset_b" > "$test_dir/promote-error-output" 2>&1
+        failed_promote_status=$?
+        set -e
+        [ "$failed_promote_status" -eq 1 ] &&
+            [ "$(cat "$promote_counter")" -eq "$expected_promote_attempts" ] &&
+            [ "$(cat "$main_counter")" -eq 2 ] ||
+            self_test_fail "promotion HTTP $promote_http_status did not fail at the API retry boundary" || return 1
+    done
+    mock_promote_error=
+
     reset_case "$newer_sha" "$older_sha" "$expected_sha $newer_sha diverged"
     run_case not-on-main 3 || return 1
     expect_no_candidate not-on-main || return 1

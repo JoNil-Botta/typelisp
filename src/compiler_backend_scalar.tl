@@ -3269,22 +3269,37 @@
   [target : be_state.CompilerBackendTarget]
   [library? : bool]
   [local-table? : bool]) : String
-  (str_cat.str-cat
-    "    .macro .tl_abort_row fn, pc, path, text, location, kind\n    .ifndef \\path\n"
-    (if (be_state.compiler-backend-target-coff? target)
-      "    .pushsection .rdata,\"dr\"\n"
-      "    .pushsection .rodata.str1.1,\"aMS\",@progbits,1\n")
-    "\\path:\n    .asciz \"\\text\"\n    .popsection\n    .endif\n"
-    (cond
-      [(not (be_state.compiler-backend-target-coff? target))
-        (if (and library? (not local-table?))
-          "    .pushsection tl_abort_sites,\"ao\",@progbits,\\fn\n"
-          "    .pushsection tl_abort_sites,\"ao\",@progbits,.text\n")]
-      [library? "    .pushsection .rdata$TLAS,\"dr\",associative,\\fn\n"]
-      [else "    .pushsection .rdata$TLAS,\"dr\"\n"])
-    "    .balign 4\n    .ifndef .L_tl_abort_table\n.L_tl_abort_table:\n    .endif\n"
-    "    .long \\pc - ., \\path - ., \\location\n"
-    "    .popsection\n    .set .L_tl_abort_used_\\kind, 1\n    .endm\n"))
+  (let
+    [windows? : bool (be_state.compiler-backend-target-coff? target)]
+    ;; A fixed COFF object has one row section, so every path displacement can
+    ;; be resolved there. For associative sections, keep one separate pool
+    ;; rather than repeat a path in each function that needs it.
+    [inline-paths? : bool (and windows? (not library?))]
+    (str_cat.str-cat
+      "    .macro .tl_abort_row fn, pc, path, text, location, kind\n"
+      (if inline-paths?
+        ""
+        (str_cat.str-cat
+          "    .ifndef \\path\n"
+          (if windows?
+            "    .pushsection .rdata,\"dr\"\n"
+            "    .pushsection .rodata.str1.1,\"aMS\",@progbits,1\n")
+          "\\path:\n    .asciz \"\\text\"\n    .popsection\n    .endif\n"))
+      (cond
+        [(not windows?)
+          (if (and library? (not local-table?))
+            "    .pushsection tl_abort_sites,\"ao\",@progbits,\\fn\n"
+            "    .pushsection tl_abort_sites,\"ao\",@progbits,.text\n")]
+        [library? "    .pushsection .rdata$TLAS,\"dr\",associative,\\fn\n"]
+        [else "    .pushsection .rdata$TLAS,\"dr\"\n"])
+      "    .balign 4\n    .ifndef .L_tl_abort_table\n.L_tl_abort_table:\n    .endif\n"
+      ;; Tag 1 precedes a path and its padding. A row's return address is in
+      ;; a different section and cannot be one byte into the row.
+      (if inline-paths?
+        "    .ifndef \\path\n    .long 1, 9f - .\n\\path:\n    .asciz \"\\text\"\n    .balign 4\n9:\n    .endif\n"
+        "")
+      "    .long \\pc - ., \\path - ., \\location\n"
+      "    .popsection\n    .set .L_tl_abort_used_\\kind, 1\n    .endm\n")))
 
 ;; The 20-bit line and 12-bit column of an abort row. A coordinate past its
 ;; field saturates instead of wrapping into the other one.
@@ -3380,7 +3395,11 @@
       site-reg
       ", "
       site-reg
-      "\n    jnz 5f\n    addq $4, %r10\n    jmp 2b\n5:\n    addq %r10, "
+      "\n    jnz 5f\n    addq $4, %r10\n    jmp 2b\n5:\n"
+      (if windows?
+        "    cmpq $1, %rcx\n    jne 8f\n    movl 4(%r10), %ecx\n    leaq 4(%r10,%rcx), %r10\n    jmp 2b\n8:\n"
+        "")
+      "    addq %r10, "
       site-reg
       "\n    cmpq %rax, "
       site-reg
@@ -3582,16 +3601,6 @@
           (be_operand.compiler-backend-string-contains? text "stdlib\\io.tl::")
           (be_operand.compiler-backend-string-contains? text "stdlib.io/"))))))
 
-(define (compiler-backend-runtime-abort-site-instr?
-  [backend-state : be_state.CompilerBackendState]
-  [instr : compiler_ir_types.CompilerIrInstr]) : bool
-  (match instr
-    [(BoundsCheck _ _ _) true]
-    [(BinOp _ op _ _ _) (compiler_ir_types.compiler-ir-binop-may-fault? (& op))]
-    [(Call _ name _ _)
-      (compiler-backend-stdlib-io-panic-name? backend-state name)]
-    [_ false]))
-
 (define (compiler-backend-optional-runtime-function?
   [backend-state : be_state.CompilerBackendState]
   [name : i64]) : bool
@@ -3606,33 +3615,83 @@
     (be_state.compiler-backend-state-function-state backend-state)
     be_state.compiler-backend-function-bool-abort-site-active))
 
-(define (compiler-backend-runtime-abort-site-install!
+;; Only operations that may emit a located abort consume this state. Keep
+;; their dispatch at the caller so other instructions avoid a call, a state
+;; write and a span probe in both the fusion loop and the normal emitter.
+(defmacro (compiler-backend-runtime-abort-site-install!
+  [ctx : Expr]
+  [instr : Expr]) : Expr
+  `(match ,instr
+    [(or (BoundsCheck _ _ _) (BinOp _ (Div) _ _ _) (BinOp _ (Mod) _ _ _)
+         (BinOp _ (Shl _) _ _ _) (BinOp _ (Shr _) _ _ _))
+      (compiler-backend-runtime-abort-site-install-candidate! ,ctx ,instr)]
+    [_ unit]))
+
+(define (compiler-backend-runtime-abort-site-install-candidate!
   [ctx : be_state.CompilerBackendEmissionContext]
-  [instr : compiler_ir_types.CompilerIrInstr]) : unit
+  [instr : (& compiler_ir_types.CompilerIrInstr)]) : unit
   (be_state.compiler-backend-function-state-set-bool!
     ctx.function-state
     be_state.compiler-backend-function-bool-abort-site-active
     false)
-  ;; Every emitted instruction passes here, and few are abort sites. The
-  ;; located setup lives in its own function so this common path keeps a
-  ;; small frame.
   (when
-    (and
-      (> (compiler_ir_types.compiler-source-spans-instr-count (& ctx.spans)) 0)
-      (compiler-backend-runtime-abort-site-instr?
-        ctx.backend-state
-        (be_state.compiler-backend-global-shared-view instr)))
+    (> (compiler_ir_types.compiler-source-spans-instr-count (& ctx.spans)) 0)
     (compiler-backend-runtime-abort-site-locate! ctx instr)))
+
+;; Most checks in a function share a source file. Cache the complete path
+;; argument to the row macro in the function's emission arena.
+(define (compiler-backend-abort-site-path-install!
+  [function-state : be_state.CompilerBackendFunctionState]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [source-function : i64]
+  [path-id : i64]) : unit
+  (let
+    [previous : i64
+      (be_state.compiler-backend-function-state-i64
+        function-state
+        be_state.compiler-backend-function-i64-abort-site-path-id)]
+    (when
+      (= previous 0)
+      (be_state.compiler-backend-function-state-set-string!
+        function-state
+        be_state.compiler-backend-function-string-abort-site-function
+        (be_operand.compiler-backend-function-symbol-index
+          program-index
+          source-function)))
+    (unless
+      (= previous path-id)
+      (let
+        [path : String
+          (compiler_ir_types.compiler-debug-path-remap
+            (ci.intern-compat-state-str
+              (be_state.compiler-backend-state-intern
+                program-index.backend-state)
+              path-id))]
+        [asm : String
+          (str_cat.str-cat
+            ", .L_tl_abort_path_"
+            (be_operand.compiler-backend-string-label-suffix path)
+            ", \""
+            (be_facts.compiler-backend-escape-string path)
+            "\", ")]
+        (be_state.compiler-backend-function-state-set-string!
+          function-state
+          be_state.compiler-backend-function-string-abort-site-path-asm
+          asm)
+        (be_state.compiler-backend-function-state-set-i64!
+          function-state
+          be_state.compiler-backend-function-i64-abort-site-path-id
+          path-id)))))
 
 (define (compiler-backend-runtime-abort-site-locate!
   [ctx : be_state.CompilerBackendEmissionContext]
-  [instr : compiler_ir_types.CompilerIrInstr]) : unit
+  [instr : (& compiler_ir_types.CompilerIrInstr)]) : unit
   (let
     [function-state : be_state.CompilerBackendFunctionState ctx.function-state]
     (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
       (& ctx.spans)
       (compiler_ir_types.compiler-ir-symbol-typed-id ctx.source-function)
-      (& instr))
+      instr)
       [(No) unit]
       [(Some location)
         (let
@@ -3644,19 +3703,11 @@
               function-state
               be_state.compiler-backend-function-bool-abort-site-active
               true)
-            (be_state.compiler-backend-function-state-set-string!
+            (compiler-backend-abort-site-path-install!
               function-state
-              be_state.compiler-backend-function-string-abort-site-path
-              (compiler_ir_types.compiler-debug-path-remap
-                (ci.intern-compat-state-str
-                  (be_state.compiler-backend-state-intern ctx.backend-state)
-                  path-id)))
-            (be_state.compiler-backend-function-state-set-string!
-              function-state
-              be_state.compiler-backend-function-string-abort-site-function
-              (be_operand.compiler-backend-function-symbol-index
-                ctx.program-index
-                ctx.source-function))
+              ctx.program-index
+              ctx.source-function
+              path-id)
             (be_state.compiler-backend-function-state-set-i64!
               function-state
               be_state.compiler-backend-function-i64-abort-site-line
@@ -3700,10 +3751,6 @@
   (let
     [function-state : be_state.CompilerBackendFunctionState
       (be_state.compiler-backend-state-function-state backend-state)]
-    [path : String
-      (be_state.compiler-backend-function-state-string
-        function-state
-        be_state.compiler-backend-function-string-abort-site-path)]
     (str_cat.str-cat
       label
       ":\n    .tl_abort_row "
@@ -3712,11 +3759,9 @@
         be_state.compiler-backend-function-string-abort-site-function)
       ", "
       label
-      ", .L_tl_abort_path_"
-      (be_operand.compiler-backend-string-label-suffix path)
-      ", \""
-      (be_facts.compiler-backend-escape-string path)
-      "\", "
+      (be_state.compiler-backend-function-state-string
+        function-state
+        be_state.compiler-backend-function-string-abort-site-path-asm)
       (string.int->string
         (compiler-backend-abort-row-location
           (be_state.compiler-backend-function-state-i64
@@ -3740,6 +3785,69 @@
       (string.is-string-prefix-at save reg 10)
       (= (string.string-ref save end) '\n'))))
 
+;; Win64's unwind audit needs a stable stack throughout the body. Copy
+;; plain operands into the argument registers before that audit. Operands
+;; that depend on the push sequence's stack depth go through the staged path.
+(define (compiler-backend-abort-pushed-operand [save : (& str)]) : String
+  (if (string.is-string-prefix-at save "    pushq " 0)
+    (string.substring save 10 (- (string.string-length save) 11))
+    ""))
+
+(define (compiler-backend-abort-operand-move [src : (& str)] [dst : (& str)]) : String
+  (if (string.eq src dst)
+    ""
+    (str_cat.str-cat "    movq " src ", " dst "\n")))
+
+(define (compiler-backend-abort-win64-stage-two
+  [save-second : (& str)]
+  [save-first : (& str)]
+  [first : (& str)]
+  [second : (& str)]) : String
+  (let
+    [src-first : String (compiler-backend-abort-pushed-operand save-first)]
+    [src-second : String (compiler-backend-abort-pushed-operand save-second)]
+    (when
+      (or
+        (string.eq src-first "")
+        (string.eq src-second "")
+        (be_operand.compiler-backend-string-contains? src-first "%rsp")
+        (be_operand.compiler-backend-string-contains? src-second "%rsp"))
+      (return ""))
+    (str_cat.str-cat
+      "    # tl_abort_operand_stage\n"
+      (cond
+        [(not (be_operand.compiler-backend-string-contains? src-second first))
+          (str_cat.str-cat
+            (compiler-backend-abort-operand-move (& src-first) first)
+            (compiler-backend-abort-operand-move (& src-second) second))]
+        [(not (be_operand.compiler-backend-string-contains? src-first second))
+          (str_cat.str-cat
+            (compiler-backend-abort-operand-move (& src-second) second)
+            (compiler-backend-abort-operand-move (& src-first) first))]
+        [(and (string.eq src-first second) (string.eq src-second first))
+          (str_cat.str-cat "    xchgq " first ", " second "\n")]
+        [else
+          ;; The descriptor register is dead until the lookup installs it.
+          ;; When the first operand reads it, choose another volatile scratch.
+          (let
+            [scratch : String
+              (cond
+                [(not
+                    (be_operand.compiler-backend-string-contains?
+                      src-first
+                      "%rcx"))
+                  "%rcx"]
+                [(not
+                    (be_operand.compiler-backend-string-contains?
+                      src-first
+                      "%r11"))
+                  "%r11"]
+                [else "%r10"])]
+            (str_cat.str-cat
+              (compiler-backend-abort-operand-move (& src-second) (& scratch))
+              (compiler-backend-abort-operand-move (& src-first) first)
+              (compiler-backend-abort-operand-move (& scratch) second)))]))))
+
 ;; SAVE-SECOND runs before SAVE-FIRST. Keep the original stack depth for
 ;; any memory operand in SAVE-FIRST. A bare register push has no such
 ;; dependency (the operand emitters never use %rsp as a value register).
@@ -3750,29 +3858,41 @@
   (let
     [first : String (compiler-backend-abort-arg-reg backend-state 1)]
     [second : String (compiler-backend-abort-arg-reg backend-state 2)]
-    [keep-first? : bool
-      (not (compiler-backend-abort-pushes-register? (& save-first) (& first)))]
-    [keep-second? : bool
-      (or
-        (not
-          (compiler-backend-abort-pushes-register? (& save-second) (& second)))
-        (and
-          keep-first?
-          (not (string.is-string-prefix-at (& save-first) "    pushq %" 0))))]
-    (str_cat.str-cat
-      (if keep-second?
-        save-second
-        "")
-      (if keep-first?
-        save-first
-        "")
-      "    # tl_abort_operand_stage\n"
-      (if keep-first?
-        (str_cat.str-cat "    popq " first "\n")
-        "")
-      (if keep-second?
-        (str_cat.str-cat "    popq " second "\n")
-        ""))))
+    [win64 : String
+      (if (be_state.compiler-backend-target-coff?
+        (be_state.compiler-backend-function-state-abort-target
+          (be_state.compiler-backend-state-function-state backend-state)))
+        (compiler-backend-abort-win64-stage-two
+          (& save-second)
+          (& save-first)
+          (& first)
+          (& second))
+        "")]
+    (when (not (string.eq win64 "")) (return win64))
+    (let
+      [keep-first? : bool
+        (not (compiler-backend-abort-pushes-register? (& save-first) (& first)))]
+      [keep-second? : bool
+        (or
+          (not
+            (compiler-backend-abort-pushes-register? (& save-second) (& second)))
+          (and
+            keep-first?
+            (not (string.is-string-prefix-at (& save-first) "    pushq %" 0))))]
+      (str_cat.str-cat
+        (if keep-second?
+          save-second
+          "")
+        (if keep-first?
+          save-first
+          "")
+        "    # tl_abort_operand_stage\n"
+        (if keep-first?
+          (str_cat.str-cat "    popq " first "\n")
+          "")
+        (if keep-second?
+          (str_cat.str-cat "    popq " second "\n")
+          "")))))
 
 (define (compiler-backend-abort-call-three-asm
   [symbol : String]

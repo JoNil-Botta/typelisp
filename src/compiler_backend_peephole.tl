@@ -7670,7 +7670,8 @@
 ;; jumps to the first one's label (`compiler-backend-cold-shared-body`). The
 ;; body runs the same instruction from any check, and the shared stub stays
 ;; inside the function, so only the never-used return address differs. A stub
-;; with staged arguments, a site row or a `.loc` line keeps its own.
+;; with a site row can also share when both the operand setup and the source
+;; location match. Stubs with debug line directives keep their own bodies.
 (define compiler-backend-cold-stub-scan-limit : i64
   48)
 
@@ -8663,15 +8664,131 @@
             4]
           [else -1])))))
 
-;; The body of the stub between jump `j` and continuation `t` when it is one
-;; argument-free abort call and nothing else, else "". Such a body runs the
-;; same instruction whichever check reaches it, so the stubs of one function
-;; that share it are emitted once and every check jumps there. A stub that
-;; stages arguments, carries a site descriptor or a debug line keeps its own.
+;; The row key starts after its function and return-PC arguments. This
+;; function's stubs already share the first, and the second names the label
+;; that will be dropped with the duplicate body. Retain the entire remaining
+;; row, including its path bytes, location and runtime entry.
+(define (compiler-backend-cold-abort-row-key-start
+  [rec : be_state.CompilerBackendPeepholeLineRecord]
+  [label : be_state.CompilerBackendPeepholeLineRecord]) : i64
+  (let
+    [data : (Ptr u8) (compiler-backend-peephole-record-data rec)]
+    [end : i64 (compiler-backend-peephole-record-end rec)]
+    [first : i64
+      (compiler-backend-cold-line-first
+        data
+        (compiler-backend-peephole-record-start rec)
+        end)]
+    [label-data : (Ptr u8) (compiler-backend-peephole-record-data label)]
+    [label-start : i64 (compiler-backend-peephole-record-start label)]
+    [label-end : i64
+      (compiler-backend-cold-line-last
+        label-data
+        label-start
+        (compiler-backend-peephole-record-end label))]
+    (unless
+      (and
+        (compiler-backend-cold-prefix? data first end ".tl_abort_row ")
+        (compiler-backend-cold-prefix?
+          label-data
+          label-start
+          label-end
+          ".L_tl_abort_site_"))
+      (return -1))
+    (let
+      [fn-end : i64
+        (be_operand.compiler-backend-peephole-scan-byte-range
+          data
+          (+ first 14)
+          end
+          44)]
+      [pc : i64 (compiler-backend-cold-line-first data (+ fn-end 1) end)]
+      [pc-end : i64
+        (be_operand.compiler-backend-peephole-scan-byte-range data pc end 44)]
+      (if (and
+        (< pc-end end)
+        (be_operand.compiler-backend-peephole-ranges-eq?
+          data
+          pc
+          pc-end
+          label-data
+          label-start
+          (- label-end 1)))
+        pc-end
+        -1))))
+
+(define (compiler-backend-cold-located-body
+  [v : (& v be_state.CompilerBackendPeepholeLineVec)]
+  [j : i64]
+  [call : i64]
+  [t : i64]) : String
+  (let
+    [label : i64 (+ call 1)]
+    [row : i64 (+ call 2)]
+    [live : (__tl_dyn-array i64) v.live]
+    [recs : (__tl_dyn-array be_state.CompilerBackendPeepholeLineRecord) v.lines]
+    (when
+      (or (>= row t) (= (array-ref live label) 0) (= (array-ref live row) 0))
+      (return ""))
+    (let
+      [site : be_state.CompilerBackendPeepholeLineRecord
+        (be_state.compiler-backend-global-array-element-shared-view recs label)]
+      [directive : be_state.CompilerBackendPeepholeLineRecord
+        (be_state.compiler-backend-global-array-element-shared-view recs row)]
+      [key-start : i64
+        (compiler-backend-cold-abort-row-key-start directive site)]
+      [key : be_state.CompilerBackendAsmBuf
+        (be_state.compiler-backend-asm-buf-with-capacity 192)]
+      (when (< key-start 0) (return ""))
+      (for [k (iterator.range (+ j 1) t)]
+        (when
+          (and (not (= k label)) (= (array-ref live k) 1))
+          (let
+            [rec : be_state.CompilerBackendPeepholeLineRecord
+              (be_state.compiler-backend-global-array-element-shared-view
+                recs
+                k)]
+            [data : (Ptr u8) (compiler-backend-peephole-record-data rec)]
+            [start : i64 (compiler-backend-peephole-record-start rec)]
+            [end : i64 (compiler-backend-peephole-record-end rec)]
+            [first : i64 (compiler-backend-cold-line-first data start end)]
+            (when
+              (and
+                (not (= k call))
+                (not (= k row))
+                (or
+                  (=
+                    (compiler-backend-peephole-record-kind rec)
+                    compiler-backend-sweep-line-kind-label)
+                  (compiler-backend-cold-prefix? data first end "call ")
+                  (compiler-backend-cold-prefix?
+                    data
+                    first
+                    end
+                    ".tl_abort_row ")))
+              (return ""))
+            (let
+              [from : i64
+                (if (= k row)
+                  key-start
+                  start)]
+              [part : String
+                (unsafe
+                  (string-from-bytes (ptr-offset data from) (- end from)))]
+              (be_state.compiler-backend-asm-append2 (&mut key) part "\n")))))
+      (be_state.compiler-backend-asm-buf-finish (& key)))))
+
+;; The share key for a complete located stub or a lone argument-free abort.
 (define (compiler-backend-cold-shared-body
   [v : (& v be_state.CompilerBackendPeepholeLineVec)]
   [j : i64]
+  [call : i64]
   [t : i64]) : String
+  (when
+    (and
+      (< (+ call 2) t)
+      (not (compiler_ir_types.compiler-debug-info-enabled?)))
+    (return (compiler-backend-cold-located-body v j call t)))
   (let
     [recs : (__tl_dyn-array be_state.CompilerBackendPeepholeLineRecord) v.lines]
     [live : (__tl_dyn-array i64) v.live]
@@ -8723,9 +8840,7 @@
     ;; The shareable bodies of the function whose stubs are pending: the body
     ;; text and the stub that emits it.
     [share-group : i64 (- 0 1)]
-    [share-bodies : (__tl_dyn-array String) (__tl_make-array String 0)]
-    [share-stubs : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    [share-count : i64 0]
+    [share-bodies : backend_string_i64_map.Map (backend_string_i64_map.new)]
     ;; COLD-EDGE: cold edge blocks join the abort stubs, in record order.
     [edges : (__tl_dyn-array i64) v.edge-cands]
     [edge-count : i64 v.edge-cand-len]
@@ -8878,10 +8993,6 @@
                       (set! (array-ref plan.flush-end plan.flushes) k)
                       (+= plan.flushes 1))
                     (set! pending-at flush-at)
-                    (unless
-                      (= share-group flush-at)
-                      (set! share-group flush-at)
-                      (set! share-count 0))
                     (set! plan.jcc (compiler-backend-cold-grow-i64 plan.jcc k))
                     (set!
                       plan.share
@@ -8905,21 +9016,20 @@
                     (let
                       [body : String
                         (if (and (< loc 0) (not edge?))
-                          (compiler-backend-cold-shared-body v j t)
+                          (compiler-backend-cold-shared-body v j call t)
                           "")]
                       [canonical : i64 (- 0 1)]
-                      [s : i64 0]
                       (when
                         (> (string.string-length body) 0)
-                        (while (and (< canonical 0) (< s share-count))
-                          (when
-                            (string.eq
-                              (be_state.compiler-backend-global-array-element-shared-view
-                                share-bodies
-                                s)
-                              body)
-                            (set! canonical (array-ref share-stubs s)))
-                          (set! s (+ s 1)))
+                        (unless
+                          (= share-group flush-at)
+                          (set! share-group flush-at)
+                          (set! share-bodies (backend_string_i64_map.new)))
+                        (match (backend_string_i64_map.get-borrowed
+                          (& share-bodies)
+                          (& body))
+                          [(LookupFound stub) (set! canonical stub)]
+                          [(LookupMissing) unit])
                         (if (>= canonical 0)
                           (let
                             ;; Jump to the earlier stub's label; this one adds
@@ -8950,20 +9060,10 @@
                                 plan.extra
                                 (+ (string.string-length shared-inverse) 1)))
                             (set! (array-ref plan.inverse k) shared-inverse))
-                          (begin
-                            (set!
-                              share-bodies
-                              (compiler-backend-cold-grow-strings
-                                share-bodies
-                                share-count))
-                            (set!
-                              share-stubs
-                              (compiler-backend-cold-grow-i64
-                                share-stubs
-                                share-count))
-                            (set! (array-ref share-bodies share-count) body)
-                            (set! (array-ref share-stubs share-count) k)
-                            (set! share-count (+ share-count 1)))))
+                          (backend_string_i64_map.insert-ref!
+                            (&mut share-bodies)
+                            body
+                            k)))
                       (when
                         (< canonical 0)
                         (set! plan.extra (+ plan.extra added))))
@@ -9265,6 +9365,128 @@
         0
         0
         0))))
+
+;; A late rewrite keeps the stack round trip visible to register forwarding
+;; and other sweeps. The staging marker identifies the paired pushes and
+;; pops. A memory or immediate operand keeps its original stack depth.
+(define (compiler-backend-cold-stage-register
+  [v : (& v be_state.CompilerBackendPeepholeLineVec)]
+  [index : i64]
+  [prefix : String]) : String
+  (when
+    (or (< index 0) (>= index v.len) (= (array-ref v.live index) 0))
+    (return ""))
+  (let
+    [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
+      (& (array-ref v.lines index))]
+    [data : (Ptr u8) (compiler-backend-peephole-record-data rec)]
+    [start : i64 (compiler-backend-peephole-record-start rec)]
+    [end : i64 (compiler-backend-peephole-record-end rec)]
+    [operand : i64 (+ start (- (string.string-length prefix) 1))]
+    (if (and
+      (compiler-backend-cold-prefix? data start end prefix)
+      (= (compiler-backend-cold-token-end data operand end) end))
+      (string.substring rec.src operand (- end operand))
+      "")))
+
+(define (compiler-backend-cold-stage-register-move
+  [src : String]
+  [dst : String]) : String
+  (if (string.eq src dst)
+    ""
+    (str_cat.str-cat "    movq " src ", " dst)))
+
+(define (compiler-backend-cold-stage-move!
+  [v : (&mut v be_state.CompilerBackendPeepholeLineVec)]
+  [index : i64]
+  [asm : String]) : unit
+  (if (= (string.string-length asm) 0)
+    (set! (array-ref v.live index) 0)
+    (compiler-backend-tail-replace! v index asm)))
+
+(define (compiler-backend-cold-compact-stage!
+  [v : (&mut v be_state.CompilerBackendPeepholeLineVec)]
+  [mark : i64]) : unit
+  (let
+    [push-first : i64 (- mark 1)]
+    [push-second : i64 (- mark 2)]
+    [pop-first : i64 (+ mark 1)]
+    [pop-second : i64 (+ mark 2)]
+    [first : String
+      (compiler-backend-cold-stage-register v pop-first "    popq %")]
+    [second : String
+      (compiler-backend-cold-stage-register v pop-second "    popq %")]
+    [src-first : String
+      (compiler-backend-cold-stage-register v push-first "    pushq %")]
+    (when (or (string.eq first "") (string.eq src-first "")) (return unit))
+    (if (string.eq second "")
+      (compiler-backend-cold-stage-move!
+        v
+        push-first
+        (compiler-backend-cold-stage-register-move src-first first))
+      (let
+        [src-second : String
+          (compiler-backend-cold-stage-register v push-second "    pushq %")]
+        (when (string.eq src-second "") (return unit))
+        (cond
+          [(not (string.eq src-second first))
+            (compiler-backend-cold-stage-move!
+              v
+              push-second
+              (compiler-backend-cold-stage-register-move src-first first))
+            (compiler-backend-cold-stage-move!
+              v
+              push-first
+              (compiler-backend-cold-stage-register-move src-second second))]
+          [(not (string.eq src-first second))
+            (compiler-backend-cold-stage-move!
+              v
+              push-second
+              (compiler-backend-cold-stage-register-move src-second second))
+            (compiler-backend-cold-stage-move!
+              v
+              push-first
+              (compiler-backend-cold-stage-register-move src-first first))]
+          [else
+            (compiler-backend-tail-replace!
+              v
+              push-second
+              (str_cat.str-cat "    xchgq " first ", " second))
+            (set! (array-ref v.live push-first) 0)])
+        (set! (array-ref v.live pop-second) 0)))
+    (set! (array-ref v.live pop-first) 0)
+    (set! (array-ref v.live mark) 0)))
+
+(define (compiler-backend-cold-compact-staging!
+  [v : (&mut v be_state.CompilerBackendPeepholeLineVec)]) : unit
+  (for [k (iterator.range 0 v.abort-cand-len)]
+    (let
+      [call : i64 (array-ref v.abort-cands k)]
+      [j : i64 (- call 1)]
+      [done? : bool false]
+      (while (and (not done?) (>= j 0) (> j (- call 6)))
+        (let
+          [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
+            (& (array-ref v.lines j))]
+          [data : (Ptr u8) (compiler-backend-peephole-record-data rec)]
+          [start : i64 (compiler-backend-peephole-record-start rec)]
+          [end : i64 (compiler-backend-peephole-record-end rec)]
+          (cond
+            [(= (array-ref v.live j) 0) unit]
+            [(be_operand.compiler-backend-peephole-range-eq?
+              data
+              start
+              end
+              "    # tl_abort_operand_stage")
+              (set! done? true)
+              (compiler-backend-cold-compact-stage! v j)]
+            [(or
+                (compiler-backend-cold-prefix? data start end "    popq ")
+                (compiler-backend-cold-prefix? data start end "    subq $")
+                (compiler-backend-cold-prefix? data start end "    movq $"))
+              unit]
+            [else (set! done? true)]))
+        (-= j 1)))))
 
 ;; A lower bound on encoded size, including a possible rel8 jump. MOV
 ;; immediates and displaced qword memory operands give stronger bounds than
@@ -10270,6 +10492,7 @@
           (when
             compact-branches?
             (compiler-backend-peephole-compact-branch-jumps! (&mut v) (& plan))))]
+      [_stage : unit (compiler-backend-cold-compact-staging! (&mut v))]
       [rendered : String (compiler-backend-cold-render v plan)]
       (arena.destroy-safe! scratch)
       rendered)))

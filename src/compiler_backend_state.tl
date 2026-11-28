@@ -2815,8 +2815,10 @@
 ;; the var region). Zero when the function has no group var.
 (define compiler-backend-function-i64-group-pair-reserve : i64
   23)
-(define compiler-backend-function-i64-count : i64
+(define compiler-backend-function-i64-abort-site-path-id : i64
   24)
+(define compiler-backend-function-i64-count : i64
+  25)
 (define compiler-backend-function-bool-current-fn-win64 : i64
   0)
 (define compiler-backend-function-bool-addr-of-forwarding-enabled : i64
@@ -2902,7 +2904,7 @@
   18)
 (define compiler-backend-function-string-shrinkwrap-bare-label : i64
   0)
-(define compiler-backend-function-string-abort-site-path : i64
+(define compiler-backend-function-string-abort-site-path-asm : i64
   1)
 
 ;; The assembly symbol of the function that owns the located abort site. A
@@ -3453,7 +3455,7 @@
       (array-ref strings compiler-backend-function-string-shrinkwrap-bare-label)
       "")
     (set!
-      (array-ref strings compiler-backend-function-string-abort-site-path)
+      (array-ref strings compiler-backend-function-string-abort-site-path-asm)
       "")
     (set!
       (array-ref strings compiler-backend-function-string-abort-site-function)
@@ -3921,7 +3923,9 @@
         compiler-backend-function-string-shrinkwrap-bare-label)
       "")
     (set!
-      (array-ref data.strings compiler-backend-function-string-abort-site-path)
+      (array-ref
+        data.strings
+        compiler-backend-function-string-abort-site-path-asm)
       "")
     (set!
       (array-ref
@@ -5029,41 +5033,35 @@
     (compiler_liveness.compiler-live-set-empty)
     (match spans
       [(Spans _ instr-entries _ _)
-        (if (= instr-entries.len 0)
-          (compiler_liveness.compiler-live-set-empty)
-          (let
-            [words : (__tl_dyn-array i64)
-              (compiler_liveness.compiler-live-set-builder (- vars 1))]
-            [pinned : bool false]
-            (for [index (iterator.range 0 instr-entries.len)]
-              (let
-                [span-entry : compiler_ir_types.CompilerSourceSpansInstrEntry
-                  (array-ref instr-entries.slots index)]
-                [key : compiler_ir_types.CompilerSourceSpansInstrKey
-                  (compiler_ir_types.compiler-source-spans-instr-entry-key
-                    (& span-entry))]
-                (match key
-                  [(Value key-function var)
-                    (when
-                      (and
-                        (=
-                          (compiler_ir_types.compiler-ir-symbol-id-value
-                            key-function)
-                          function)
-                        (>= var 0)
-                        (< var vars))
-                      (compiler_liveness.compiler-live-set-builder-insert!
-                        (&mut words)
-                        var)
-                      (set! pinned true))]
-                  [_ unit])))
-            (if pinned
-              (let
-                [count : i64 (array-length words)]
-                (compiler_liveness.compiler-live-set-from-words-trimmed
-                  words
-                  count))
-              (compiler_liveness.compiler-live-set-empty))))])))
+        (let
+          [words : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+          (for [index (iterator.range 0 instr-entries.len)]
+            (let
+              [entry (array-ref instr-entries.slots index)]
+              [var : i64 entry.id]
+              (when
+                (and
+                  (=
+                    entry.kind
+                    (compiler_ir_types.compiler-source-spans-instr-kind-value))
+                  (= entry.function.value function)
+                  (>= var 0)
+                  (< var vars))
+                (when
+                  (= (array-length words) 0)
+                  (set!
+                    words
+                    (compiler_liveness.compiler-live-set-builder (- vars 1))))
+                (compiler_liveness.compiler-live-set-builder-insert!
+                  (&mut words)
+                  var))))
+          (if (= (array-length words) 0)
+            (compiler_liveness.compiler-live-set-empty)
+            (let
+              [count : i64 (array-length words)]
+              (compiler_liveness.compiler-live-set-from-words-trimmed
+                words
+                count))))])))
 
 (define (compiler-backend-remap-source-span-key
   [key : compiler_ir_types.CompilerSourceSpansInstrKey]

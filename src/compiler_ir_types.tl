@@ -10312,7 +10312,7 @@
   [entries : CompilerSourceSpansInstrEntryList]) : CompilerSourceSpansInstrEntryList
   (let
     [cap : i64 (array-length entries.slots)]
-    (if (< entries.len 32)
+    (if (or (< entries.len 32) (> (array-length entries.index) 0))
       entries
       (let
         [len : i64 entries.len]
@@ -10795,19 +10795,30 @@
   [instr : (& CompilerIrInstr)]) : CompilerMaybeSourceLocation
   (match spans
     [(Spans _ instr-entries _ _)
-      (match (compiler-source-spans-instr-key function instr)
-        [(No) (No)]
-        [(Some key)
-          (match (compiler-ir-global-shared-view key)
-            [(Bounds key-function ok-label)
-              (compiler-source-spans-lookup-bounds
-                (& instr-entries)
-                key-function
-                ok-label)]
-            [_
-              (compiler-source-spans-instr-entry-list-lookup
-                (& instr-entries)
-                key)])])]))
+      (if (= instr-entries.len 0)
+        (No)
+        (match instr
+          [(BoundsCheck _ _ label)
+            (compiler-source-spans-lookup-bounds
+              (& instr-entries)
+              function
+              label)]
+          [(Store name _ _)
+            (compiler-source-spans-instr-entry-list-lookup-fields
+              (& instr-entries)
+              function.value
+              name
+              (compiler-source-spans-instr-kind-store))]
+          [_
+            (let
+              [dst : i64 (compiler-ir-instr-dst instr)]
+              (if (< dst 0)
+                (No)
+                (compiler-source-spans-instr-entry-list-lookup-fields
+                  (& instr-entries)
+                  function.value
+                  dst
+                  (compiler-source-spans-instr-kind-value))))]))]))
 
 (define (compiler-source-spans-lookup-instr
   [spans : (& CompilerSourceSpans)]

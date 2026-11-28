@@ -12469,6 +12469,40 @@ high:
         out
         "    jae .Lf1_a.cold\n.Lf1_a:\n    ret\n.Lf1_a.cold:\n    call tl_oob_abort\n    .size g, . - g\n"))))
 
+(test
+  peephole-cold-shares-only-equivalent-located-aborts
+  (let
+    [input : String
+      (str_cat.str-cat
+        ".text\n.globl f\n    .type f,@function\nf:\n"
+        "    cmpq %r9, %rdi\n    jb .Lf0_a\n    movq %r9, %rdx\n"
+        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n"
+        "    .tl_abort_row f, .L_tl_abort_site_1_bounds, .L_path, \"f.tl\", 4097, tl_oob_abort_at\n.Lf0_a:\n"
+        "    cmpq %r9, %rdi\n    jb .Lf0_b\n    movq %r9, %rdx\n"
+        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_2_bounds:\n"
+        "    .tl_abort_row f, .L_tl_abort_site_2_bounds, .L_path, \"f.tl\", 4097, tl_oob_abort_at\n.Lf0_b:\n"
+        "    cmpq %r9, %rdi\n    jb .Lf0_c\n    movq %r9, %rdx\n"
+        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_3_bounds:\n"
+        "    .tl_abort_row f, .L_tl_abort_site_3_bounds, .L_path, \"f.tl\", 4098, tl_oob_abort_at\n.Lf0_c:\n"
+        "    cmpq %r8, %rdi\n    jb .Lf0_d\n    movq %r8, %rdx\n"
+        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_4_bounds:\n"
+        "    .tl_abort_row f, .L_tl_abort_site_4_bounds, .L_path, \"f.tl\", 4097, tl_oob_abort_at\n.Lf0_d:\n"
+        "    ret\n    .size f, . - f\n")]
+    [out : String
+      (text_buf.render
+        (compiler-backend-peephole-text-buf-once
+          (text_buf.append (text_buf.empty) input)))]
+    (test.assert-true
+      (and
+        (asm-has?
+          out
+          "    jae .Lf0_a.cold\n.Lf0_b:\n"
+          ".L_tl_abort_site_1_bounds:"
+          ".L_tl_abort_site_3_bounds:"
+          ".L_tl_abort_site_4_bounds:")
+        (asm-lacks? out ".L_tl_abort_site_2_bounds" ".Lf0_b.cold"))
+      "share equal locations and operand setup, keeping different coordinates and operands separate")))
+
 ;; COLD-EDGE: a jump over a cold edge block is inverted and the block moves to
 ;; the end of its function under its own label, so the in-loop side falls
 ;; through. `g`'s cold block makes a call, `h`'s jump does not land right
@@ -32511,9 +32545,9 @@ entry:
 (define (main) : i64
   (+ (div64 42 6) (mod64 22 7)))")
 
-;; An abort row names its path's own NUL-terminated bytes, defined once per
-;; object in a mergeable string section (`.rdata` on COFF), and the lookup
-;; counts the path's length. Each ELF abort kind's jump has its own section.
+;; An abort row names its path's own NUL-terminated bytes. ELF merges paths;
+;; fixed COFF objects pool them in the row section. The lookup counts the
+;; path's length. Each ELF abort kind's jump has its own section.
 (test
   compiler-backend-abort-row-path-and-kind-sections
   (match (backend.compiler-backend-emit-source
@@ -32539,11 +32573,13 @@ entry:
       (test.assert-true
         (asm-has?
           asm
-          "    .ifndef \\path\n    .pushsection .rdata,\"dr\"\n\\path:\n    .asciz \"\\text\"\n"
+          "    .pushsection .rdata$TLAS,\"dr\"\n"
+          "    .ifndef \\path\n    .long 1, 9f - .\n\\path:\n    .asciz \"\\text\"\n    .balign 4\n9:\n"
+          "    cmpq $1, %rcx\n    jne 8f\n    movl 4(%r10), %ecx\n    leaq 4(%r10,%rcx), %r10\n"
           "    .section .text\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
           "    movq %rax, (%rcx)\n"
           "    movq %r10, 8(%rcx)\n")
-        "COFF abort rows name NUL-terminated .rdata paths")]
+        "COFF abort rows and skippable paths share .rdata$TLAS")]
     [(Err _) (test.assert-true false "COFF abort-row source emits")]))
 
 (define (compiler-backend-scalar-div-mod-ok?) : bool

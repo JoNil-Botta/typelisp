@@ -1009,8 +1009,8 @@
         ;; the same per-source lifetime as the optional inline typecheck instead
         ;; of retaining every manifest source in the batch caller arena.
         (with-scratch
-          (test_cli_core.tltest-source-has-inline-tests?
-            (owned_view.compiler-owned-shared-view input-path)))]
+          (test_cli_core.tltest-readable-source-has-inline-tests?
+            (& input-path)))]
       [status
         : i64
         ;; Match package inline preflight isolation: each source owns a
@@ -2166,8 +2166,21 @@
                 emit-cfgs)
                 [(Err diag)
                   (compiler_driver_core.compiler-driver-finish-tli-hydrated-serial-session!)
-                  (io.print-error
-                    (cdiag.compiler-diagnostic-render (& (__tl-box-place diag))))
+                  (let
+                    [source-read? : bool
+                      (match (cdiag.compiler-diagnostic-code
+                        (& (__tl-box-place diag)))
+                        [(CompilerDiagnosticSomeString code)
+                          (string.eq
+                            code
+                            (cdiag.compiler-diagnostic-code-load-source-read))]
+                        [_ false])]
+                    (io.print-error
+                      (if source-read?
+                        (compiler_driver_core.compiler-driver-render-source-diagnostic
+                          (deref diag))
+                        (cdiag.compiler-diagnostic-render
+                          (& (__tl-box-place diag))))))
                   1]
                 [(Ok decls paths modules _)
                   (let

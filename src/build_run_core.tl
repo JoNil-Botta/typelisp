@@ -2295,7 +2295,16 @@
     [status : i64
       (match (owned_view.compiler-owned-shared-view link-dir)
         [(Failed message)
-          (io.print-error message)
+          ;; An inaccessible source directory can also block creation of the
+          ;; private link directory for the default output.
+          (with-scratch
+            (match (load.compiler-load-try-read-file-text (& source))
+              [(OkIoString _) (io.print-error message)]
+              [(ErrIoString _)
+                (io.print-error
+                  (compiler_driver_core.compiler-driver-render-source-diagnostic
+                    (deref
+                      (load.compiler-load-source-read-diagnostic (& source)))))]))
           1]
         [_
           (set!

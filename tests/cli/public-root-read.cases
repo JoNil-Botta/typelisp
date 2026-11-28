@@ -12,13 +12,85 @@ stdout empty
 stderr contains error[E0301]: compiler-load: cannot read import
 stderr contains missing.tl:1:1
 
-case unreadable-check-root
+case directory-root
 target linux-x86_64 windows-x86_64
+each check compile build run
 file directory.tl/child.txt
 end-file
 step directory-as-file
-run check "{{dir}}/directory.tl" --target {{target}}
+run {{each}} "{{dir}}/directory.tl" --target {{target}}
 exit 1
 stdout empty
 stderr contains error[E0301]: compiler-load: cannot read import
 stderr contains directory.tl:1:1
+
+case denied-root
+hosts linux
+target linux-x86_64 windows-x86_64
+each check compile build run
+file denied.tl
+(define (main) : i64 0)
+end-file
+file private/main.tl
+(define (main) : i64 0)
+end-file
+file verify-denied-root.sh
+set -eu
+compiler=$1
+command=$2
+target=$3
+dir=$4
+ulimit -c 0
+trap 'chmod 700 "$dir/private"; chmod 600 "$dir/denied.tl"' EXIT
+chmod 000 "$dir/denied.tl" "$dir/private"
+expect_denied() {
+    source=$1
+    shift
+    # Some privileged runners can open files despite mode 000.
+    if ( : < "$source" ) 2>/dev/null; then
+        echo "Skipping denied-root check because this process can open $source"
+        return
+    fi
+    status=0
+    "$compiler" "$@" --target "$target" > "$dir/denied.out" 2> "$dir/denied.err" || status=$?
+    if [ "$status" -ne 1 ] || [ -s "$dir/denied.out" ] ||
+       ! grep -Fq "error[E0301]: compiler-load: cannot read import $source" "$dir/denied.err" ||
+       ! grep -Fq "$source:1:1" "$dir/denied.err"; then
+        echo "$command ($target): expected exit 1 and located E0301 for $source, got exit $status" >&2
+        cat "$dir/denied.out" "$dir/denied.err" >&2
+        exit 1
+    fi
+}
+expect_denied "$dir/denied.tl" "$command" "$dir/denied.tl"
+expect_denied "$dir/private/main.tl" "$command" "$dir/private/main.tl"
+if [ "$command" = compile ]; then
+    expect_denied "$dir/denied.tl" compile "$dir/denied.tl" --emit-tli
+fi
+end-file
+step permission-denied
+exec sh "{{dir}}/verify-denied-root.sh" "{{compiler}}" "{{each}}" "{{target}}" "{{dir}}"
+exit 0
+stderr empty
+
+case valid-root
+file valid.tl
+(define (main) : i64 0)
+end-file
+step check
+run check "{{dir}}/valid.tl"
+exit 0
+stderr empty
+step compile
+run compile "{{dir}}/valid.tl"
+exit 0
+stderr empty
+test -s "{{dir}}/valid.s"
+step build
+run build "{{dir}}/valid.tl"
+exit 0
+stderr empty
+test -s "{{dir}}/valid{{exe}}"
+step run
+run run "{{dir}}/valid.tl"
+exit 0
+stderr empty

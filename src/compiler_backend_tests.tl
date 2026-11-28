@@ -2270,6 +2270,8 @@
 
 (define (compiler-backend-pic-source) : String
   "(define greeting : String \"hi\")
+(define (answer) : i64 42)
+(define callback : (-> i64) answer)
 (define (main) : i64
   (__tl_string_length greeting))")
 
@@ -2278,166 +2280,105 @@
 (define (main) : i64
   (foreign-call 1))")
 
-(define (compiler-backend-pic-output-ok?) : bool
+(define (compiler-backend-pic-output-ok?
+  [target : be_state.CompilerBackendTarget]) : bool
   (match (backend.compiler-backend-emit-source-pic-for-target
     (compiler-backend-pic-source)
-    (be_state.CompilerBackendTarget.Linux))
+    target)
     [(Ok output)
       (let
         [asm : String output.asm]
         [fixups : String output.fixups]
         [data-label : String (be_facts.compiler-backend-string-data-label "hi")]
-        [base-label : String
-          (string.copy (& backend.compiler-backend-pic-image-base-label))]
         (and
           (be_state.backend-and8
-            (let
-              [needle (str_cat.str-cat base-label ":\n" "")]
-              (asm-has? asm needle))
+            (asm-has? asm ".text\n.L_tl_pic_image_base:\n")
             (>= (backend.compiler-backend-string-count asm "    .quad 0\n") 1)
+            (not (asm-has? asm " - .L_tl_pic_image_base\n"))
             (not
               (let
-                [needle (str_cat.str-cat " - " base-label "\n")]
-                (asm-has? asm needle)))
-            (not
-              (let
-                [needle (backend.compiler-backend-pic-quad-pattern data-label)]
+                [needle (str_cat.str-cat "    .quad " data-label "\n")]
                 (asm-has? asm needle)))
             (asm-has? fixups "typelisp-pic-fixups v1\n")
             (asm-has? fixups "data ")
             (asm-has? fixups data-label)
-            true)))]
+            (asm-has? fixups "rodata 8 .L_tl_fn_desc_"))))]
     [(Err _) false]))
 
-(define (compiler-backend-pic-extern-reject-ok?) : bool
+(define (compiler-backend-pic-extern-reject-ok?
+  [target : be_state.CompilerBackendTarget]) : bool
   (match (backend.compiler-backend-emit-source-pic-for-target
     (compiler-backend-pic-extern-source)
-    (be_state.CompilerBackendTarget.Linux))
+    target)
     [(Ok _) false]
     [(Err diag)
       (let
         [text (cdiag.compiler-diagnostic-render (deref diag))]
         (asm-has? text "backend: --pic supports only internal references"))]))
 
-(define (compiler-backend-pic-object-helper-ok?) : bool
+(define (compiler-backend-pic-final-layout-ok?
+  [target : be_state.CompilerBackendTarget]) : bool
   (let
-    [interior-nul-builder : byte_buf_core.ByteBufBuilder
-      (byte_buf_core.byte-buf-builder-with-capacity 3)]
-    [_interior-nul-bytes : unit
-      (begin
-        (byte_buf_core.byte-buf-builder-push (&mut interior-nul-builder) 0x61)
-        (byte_buf_core.byte-buf-builder-push (&mut interior-nul-builder) 0)
-        (byte_buf_core.byte-buf-builder-push (&mut interior-nul-builder) 0x62))]
-    [interior-nul : String
-      (byte_buf_core.byte-buf-builder-finish-string (& interior-nul-builder))]
-    [records0 : cobj.CompilerObjectDataRecordBuilder
-      (cobj.compiler-object-data-record-builder-with-capacity 8)]
-    [records1 : cobj.CompilerObjectDataRecordBuilder
-      (cobj.compiler-object-data-record-builder-push
-        records0
-        (Label ".L_start"))]
-    [records2 : cobj.CompilerObjectDataRecordBuilder
-      (cobj.compiler-object-data-record-builder-push records1 (String ""))]
-    [records3 : cobj.CompilerObjectDataRecordBuilder
-      (cobj.compiler-object-data-record-builder-push
-        records2
-        (Label ".L_after_empty"))]
-    [records4 : cobj.CompilerObjectDataRecordBuilder
-      (cobj.compiler-object-data-record-builder-push
-        records3
-        (String (owned_view.compiler-owned-shared-view interior-nul)))]
-    [records5 : cobj.CompilerObjectDataRecordBuilder
-      (cobj.compiler-object-data-record-builder-push records4 (Align 8))]
-    [records6 : cobj.CompilerObjectDataRecordBuilder
-      (cobj.compiler-object-data-record-builder-push
-        records5
-        (Label ".L_after_string"))]
-    [records7 : cobj.CompilerObjectDataRecordBuilder
-      (cobj.compiler-object-data-record-builder-push
-        records6
-        (SymbolAddress ".L_start"))]
-    [records8 : cobj.CompilerObjectDataRecordBuilder
-      (cobj.compiler-object-data-record-builder-push
-        records7
-        (Label ".L_after_fixup"))]
-    [records : cobj.CompilerObjectDataRecordList
-      (cobj.compiler-object-data-record-builder-finish records8)]
-    (and
-      (= (cobj.compiler-object-data-record-end-offset (& (String "")) 0) 1)
-      (=
-        (cobj.compiler-object-data-record-end-offset
-          (& (String interior-nul))
-          1)
-        5)
-      (=
-        (layout.compiler-object-layout-data-label-offset-from
-          records
-          ".L_after_empty"
-          0)
-        1)
-      (=
-        (layout.compiler-object-layout-data-label-offset-from
-          records
-          ".L_after_empty"
-          0)
-        1)
-      (=
-        (backend.compiler-backend-pic-data-label-offset-from
-          (owned_view.compiler-owned-shared-view records)
-          ".L_after_empty"
-          0)
-        1)
-      (=
-        (layout.compiler-object-layout-data-label-offset-from
-          records
-          ".L_after_string"
-          0)
-        8)
-      (=
-        (layout.compiler-object-layout-data-label-offset-from
-          records
-          ".L_after_string"
-          0)
-        8)
-      (=
-        (backend.compiler-backend-pic-data-label-offset-from
-          (owned_view.compiler-owned-shared-view records)
-          ".L_after_string"
-          0)
-        8)
-      (=
-        (layout.compiler-object-layout-data-label-offset-from
-          records
-          ".L_after_fixup"
-          0)
-        16)
-      (=
-        (layout.compiler-object-layout-data-label-offset-from
-          records
-          ".L_after_fixup"
-          0)
-        16)
-      (=
-        (backend.compiler-backend-pic-data-label-offset-from
-          records
-          ".L_after_fixup"
-          0)
-        16)
-      (=
-        (backend.compiler-backend-pic-data-record-end-offset
-          (SymbolRva32 ".L_target")
-          8)
-        12)
-      (string.eq (backend.compiler-backend-pic-section-name ".rodata") "rodata")
-      (string.eq (backend.compiler-backend-pic-section-name ".rdata") "rodata")
-      (string.eq (backend.compiler-backend-pic-section-name ".pdata") "pdata")
-      (string.eq (backend.compiler-backend-pic-section-name ".xdata") "xdata"))))
+    [rodata
+      (if (be_state.compiler-backend-target-elf? target)
+        ".section .rodata\n"
+        ".section .rdata,\"dr\"\n")]
+    [text
+      (str_cat.str-cat
+        ".text\n.L_target:\n    ret\n"
+        rodata
+        "    .asciz \"\"\n    .asciz \"a\\000b\"\n    .balign 8\n"
+        ".L_slot:\n    .quad .L_target\n.L_second_slot:\n    .quad .L_target\n"
+        ".L_end:\n    .long .L_end - .L_slot\n")]
+    (match (backend.compiler-backend-pic-asm (& text) target)
+      [(Ok output)
+        (and
+          (string.eq
+            (& output.fixups)
+            "typelisp-pic-fixups v1\nrodata 8 .L_slot .L_target\nrodata 16 .L_second_slot .L_target\n")
+          (asm-has?
+            output.asm
+            ".L_slot:\n    .quad 0\n.L_second_slot:\n    .quad 0\n"
+            ".L_end:\n    .long .L_end - .L_slot\n"))]
+      [(Err _) false])))
+
+(define (compiler-backend-pic-invalid-slot-rejected?
+  [target : be_state.CompilerBackendTarget]
+  [text : (& str)]) : bool
+  (match (backend.compiler-backend-pic-asm text target)
+    [(Ok _) false]
+    [(Err diag)
+      (asm-has?
+        (cdiag.compiler-diagnostic-render (deref diag))
+        "backend: --pic could not map every absolute pointer fixup to an 8-byte data slot")]))
+
+(define (compiler-backend-pic-ok-for-target?
+  [target : be_state.CompilerBackendTarget]) : bool
+  (and
+    (compiler-backend-pic-output-ok? target)
+    (compiler-backend-pic-extern-reject-ok? target)
+    (compiler-backend-pic-final-layout-ok? target)
+    (compiler-backend-pic-invalid-slot-rejected?
+      target
+      ".data\n.L_target:\n    .byte 0\n.L_slot:\n    .quad .L_target\n")
+    (compiler-backend-pic-invalid-slot-rejected?
+      target
+      ".data\n.L_target:\n    .quad 0\n.L_slot:\n    .quad .L_target+8\n")
+    (compiler-backend-pic-invalid-slot-rejected?
+      target
+      ".data\n.L_target:\n    .quad 0\n.L_slot:\n    .long .L_target\n")
+    (compiler-backend-pic-invalid-slot-rejected?
+      target
+      ".data\n.L_target:\n    .quad 0\n    .quad .L_target\n")
+    (compiler-backend-pic-invalid-slot-rejected?
+      target
+      ".text\n.L_target:\n    .quad .L_target\n")))
 
 (define (compiler-backend-pic-ok?) : bool
   (and
-    (compiler-backend-pic-output-ok?)
-    (compiler-backend-pic-extern-reject-ok?)
-    (compiler-backend-pic-object-helper-ok?)))
+    (compiler-backend-pic-ok-for-target? (be_state.CompilerBackendTarget.Linux))
+    (compiler-backend-pic-ok-for-target?
+      (be_state.CompilerBackendTarget.Windows))))
 
 (define (compiler-backend-coff-renders-real-text-ok?) : bool
   (match (backend.compiler-backend-emit-source-object-image-for-target

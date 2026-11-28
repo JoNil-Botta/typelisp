@@ -220,8 +220,8 @@
             [cell : i64
               (unsafe
                 (sync.mutex-allocate
-                  ,(comptime.expr-int (size-of T))
-                  ,(comptime.expr-int (align-of T))))]
+                  (comptime (size-of ,(comptime.type-expr T)))
+                  (comptime (align-of ,(comptime.type-expr T)))))]
             (if (= cell 0)
               (registry.ConcurrencyShareErr)
               (let

@@ -3434,6 +3434,8 @@
     "    .section tl_backtrace_string_data,\"a\",@progbits\n"))
 
 ;; COFF orders contributions by their $ suffix across objects and archives.
+;; The base subsection names mark the start of each table, before M rows
+;; and strings and Z end labels.
 ;; ELF linkers define the bounds for executable links. A shared object has its
 ;; own table and defines hidden bounds for it in the same assembly file.
 (define (compiler-backend-backtrace-map-prefix
@@ -3446,7 +3448,7 @@
       (if (and
         (be_state.compiler-backend-target-coff? target)
         (not library-object))
-        "    .section .rdata$TLBSA,\"dr\"\n"
+        "    .section .rdata$TLBS,\"dr\"\n"
         (compiler-backend-backtrace-string-section target))
       (if shared-object
         ".hidden __start_tl_backtrace_string_data\n__start_tl_backtrace_string_data:\n"
@@ -3455,7 +3457,7 @@
       (if (and
         (be_state.compiler-backend-target-coff? target)
         (not library-object))
-        "    .section .rdata$TLBTA,\"dr\"\n"
+        "    .section .rdata$TLBT,\"dr\"\n"
         (compiler-backend-backtrace-map-section target "" shared-object))
       "    .balign 8\n"
       (if shared-object

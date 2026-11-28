@@ -1,2 +1,2 @@
 path	required	advisory	reason
-tests/integration/c60_cold_opt.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Cold function and block -O2 placement, inliner restraint, size policy, and switch-table shapes are pinned through asm-shape.d/c60-cold-opt.cases.
+tests/integration/c60_cold_opt.tl	stage2-regalloc-backend-asm-shape-gates,win64-seh-unwind-verifier	@corpus	Cold function and block -O2 placement, inliner restraint, size policy, switch-table shapes, and closed Win64 cold-outlining unwind checks use this fixture.

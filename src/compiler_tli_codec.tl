@@ -2500,6 +2500,26 @@
     [ret : tli.TliType (tli-read-type! rd pool true 1)]
     [effect-flags : i64 (tli-read-flags! rd tli.tli-fn-effect-flags-mask)]
     (when
+      (!= (bit-and effect-flags tli.tli-fn-spmd-scalar) 0)
+      (when
+        (or
+          extern?
+          (!= abi 0)
+          (!= meta 0)
+          (!= (bit-and effect-flags 11) 0)
+          (not (tli.tli-spmd-lane-type? (& ret))))
+        (tli-fail!
+          rd
+          tli-error-flags
+          "TLI ordinary SPMD call requires a runtime scalar function"))
+      (for [i (iterator.range 0 (array-length params))]
+        (unless
+          (tli.tli-spmd-lane-type? (& (array-ref params i).ty))
+          (tli-fail!
+            rd
+            tli-error-flags
+            "TLI ordinary SPMD call requires scalar parameters"))))
+    (when
       (and (= abi 3) (= (array-length params) 0))
       (tli-fail! rd tli-error-tag "TLI typed varargs function has no tail type"))
     (when
@@ -2711,7 +2731,9 @@
         rd
         (-
           tli.tli-fn-effect-flags-mask
-          (bit-or tli.tli-fn-has-inline-ir tli.tli-fn-spmd-inlineable)))
+          (bit-or
+            tli.tli-fn-spmd-scalar
+            (bit-or tli.tli-fn-has-inline-ir tli.tli-fn-spmd-inlineable))))
       directory)))
 
 (define (tli-read-dispatches!

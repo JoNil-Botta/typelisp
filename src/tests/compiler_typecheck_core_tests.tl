@@ -7026,7 +7026,9 @@
         [(Found (I64) (Uniform) (Local) (Value)) true]
         [_ false])
       (tc_core.tc-spmd-env-has-local-id? updated lane-id)
-      (tc_core.tc-spmd-env-has-outer-id? updated x-id)
+      (match (tc_core.tc-spmd-env-lookup-id updated x-id)
+        [(Found (I64) (Uniform) (Outer) (Value)) true]
+        [_ false])
       (match (tc_core.tc-spmd-env-lookup-id shadow-spmd x-id)
         [(Found (Bool) (Uniform) (Outer) (Value)) true]
         [_ false])
@@ -7034,7 +7036,9 @@
         [(Found (I64) (Uniform) (Outer) (ForeachIndex)) true]
         [_ false])
       (not (tc_core.tc-spmd-env-has-local-id? marked-outer lane-id))
-      (tc_core.tc-spmd-env-has-outer-id? marked-outer lane-id)
+      (match (tc_core.tc-spmd-env-lookup-id marked-outer lane-id)
+        [(Found (I64) (Uniform) (Outer) (Value)) true]
+        [_ false])
       (match (tc_core.tc-spmd-env-lookup-id merged lane-id)
         [(Found (I64) (Varying) (Local) (Value)) true]
         [_ false])

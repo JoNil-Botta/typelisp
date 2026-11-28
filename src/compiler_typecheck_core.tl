@@ -37,6 +37,7 @@
 (import (vector.vector String) as svec)
 (import token)
 (cfg compile-profile (import stdlib.profile))
+(import compiler_tli_types as tli)
 (import compiler_tli_hydrate as tli_hydrate)
 (cfg
   embedded-stdlib-tlci
@@ -25664,6 +25665,7 @@
 
 (defenum TcSpmdInlineHelper
   (No)
+  (Scalar)
   (Imported ast.AstType (Box ast.AstImportedSpmdCallableList))
   (Some i64 i64 ast.AstParamList ast.AstType ast.AstExpr))
 
@@ -53771,7 +53773,10 @@
       Uniform)))
 
 (define (tc-spmd-varying-value-type-supported? [ty : ast.AstType]) : bool
-  (match (tc-type-strip-region ty)
+  (tc-spmd-plain-lane-type? (tc-type-strip-region ty)))
+
+(define (tc-spmd-plain-lane-type? [ty : ast.AstType]) : bool
+  (match ty
     [(or (I64) (U64) (I32) (U32) (I16) (U16) (I8) (U8) (F64) (F32) (Bool)) true]
     [_ false]))
 
@@ -54073,23 +54078,6 @@
 
 (define (tc-spmd-env-has-local-id? [env : TcSpmdEnv] [name-id : i64]) : bool
   (tc-spmd-env-has-local-from? env.bindings (- (tc-spmd-env-len env) 1) name-id))
-
-(define (tc-spmd-env-has-outer-from?
-  [bindings : u64]
-  [index : i64]
-  [name-id : i64]) : bool
-  (if (< index 0)
-    false
-    (let
-      [binding : TcSpmdBinding (tc-spmd-binding-at bindings index)]
-      (if (= binding.name name-id)
-        (match binding.scope
-          [(Outer) true]
-          [(Local) (tc-spmd-env-has-outer-from? bindings (- index 1) name-id)])
-        (tc-spmd-env-has-outer-from? bindings (- index 1) name-id)))))
-
-(define (tc-spmd-env-has-outer-id? [env : TcSpmdEnv] [name-id : i64]) : bool
-  (tc-spmd-env-has-outer-from? env.bindings (- (tc-spmd-env-len env) 1) name-id))
 
 (define (tc-spmd-env-local-index [bindings : u64] [index : i64] [name-id : i64]) : i64
   (if (< index 0)
@@ -71285,6 +71273,244 @@
               true)]))]
     [_ (Err "")]))
 
+;; A scalar math call can cross the ordinary ABI once per active lane when
+;; its entire call graph works on lane-owned values. A positive witness also
+;; records that an ordinary float intrinsic requires the scalar loop route.
+(defstruct TcSpmdScalarProof
+  (remaining i64)
+  (needs-scalar bool))
+
+(define (tc-spmd-imported-scalar? [ctx : TcContext] [canonical-id : i64]) : bool
+  (let
+    [flags : i64 (tc-tli-hydrated-fn-summary-flags ctx canonical-id)]
+    (and (>= flags 0) (!= (bit-and flags tli.tli-fn-spmd-scalar) 0))))
+
+(define (tc-spmd-scalar-handle
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expr : ast.AstExpr]) : i64
+  (match (tc-spmd-inline-helper-resolve-name ctx env (TcSpmdEnv 0 0) (& expr))
+    [(Ok _ lookup-id)
+      (csym.compiler-symbols-lookup-value-id-or
+        (tc-context-symbols ctx)
+        lookup-id
+        -1)]
+    [_ -1]))
+
+(define (tc-spmd-scalar-table? [ctx : TcContext] [env : TcTypeEnv] [base : i64]) : bool
+  (let
+    [handle : i64
+      (tc-spmd-scalar-handle ctx env (tc-context-expr-get ctx base))]
+    (and
+      (>= handle 0)
+      (match (csym.compiler-symbols-decl-at-index
+        (tc-context-symbols ctx)
+        (csym.compiler-symbol-handle-index handle))
+        [(Ok (Def _ _ (Some (Array elem _)) _))
+          (tc-spmd-plain-lane-type? (tc-context-type-get ctx elem))]
+        [_ false]))))
+
+(define (tc-spmd-scalar-decl?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [index : i64]
+  [stack : TcNameIdList]
+  [proof : (&mut TcSpmdScalarProof)]) : bool
+  (when
+    (or
+      (tc-name-id-list-contains stack index)
+      (> (tc-name-id-list-len stack) 64))
+    (return false))
+  ;; The symbol index unwraps unsafe declarations. Consult the binding's
+  ;; ordinary safety marker before following an edge, including constructors.
+  (unless
+    (match (tc-lookup-unsafe-key-id
+      env
+      (tc-tli-hydrated-decl-canonical-id ctx index))
+      [(Ok _ false) true]
+      [_ false])
+    (return false))
+  (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) index)
+    [(Ok (DefFn _ _ params _ body (No)))
+      (let
+        [locals : TcNameIdList Nil]
+        (for [i (iterator.range 0 params.len)]
+          (match (ast.ast-param-list-get (& params) i (ast.ast-param-fallback))
+            [(Param name ty comptime?)
+              (when
+                (or comptime? (not (tc-spmd-plain-lane-type? ty)))
+                (return false))
+              (set! locals (tc-name-id-list-add locals name))]))
+        (let
+          [owner : TcContext
+            (tc-context-with-nominal-owner-index-module ctx index)]
+          (tc-spmd-scalar-expr?
+            owner
+            (tc-spmd-inline-helper-env
+              owner
+              env
+              (tc-context-module owner)
+              (tc-context-module-id owner))
+            locals
+            (tc-name-id-list-add stack index)
+            proof
+            body)))]
+    [(Ok (DefStruct _ _ _ (No) fields))
+      (for [i (iterator.range 0 fields.len)]
+        (match (ast.ast-field-def-list-get
+          (& fields)
+          i
+          (ast.ast-field-def-fallback))
+          [(Def _ ty (No) _)
+            (unless (tc-spmd-plain-lane-type? ty) (return false))]
+          [_ (return false)]))
+      true]
+    [(Ok (Extern _ _ (Function) _ _))
+      (if (tc-spmd-imported-scalar?
+        ctx
+        (tc-tli-hydrated-decl-canonical-id ctx index))
+        (begin
+          (set! proof.needs-scalar true)
+          true)
+        false)]
+    [_ false]))
+
+(define (tc-spmd-scalar-expr?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [locals : TcNameIdList]
+  [stack : TcNameIdList]
+  [proof : (&mut TcSpmdScalarProof)]
+  [id : i64]) : bool
+  (when (<= proof.remaining 0) (return false))
+  (set! proof.remaining (- proof.remaining 1))
+  (let
+    [expr : ast.AstExpr
+      (ast.ast-expr-unspan-with-segment-bases
+        (tc-context-expr-bases ctx)
+        (& (tc-context-expr-get ctx id)))]
+    (match expr
+      [(Literal (String _)) (return false)]
+      [(Literal _) (return true)]
+      [(Var name) (return (tc-name-id-list-contains locals name))]
+      [(Let bindings-box)
+        (match (__tl-box-place bindings-box)
+          [(Let bindings body)
+            (let
+              [bound : TcNameIdList locals]
+              (for [i (iterator.range 0 bindings.len)]
+                (match (ast.ast-let-binding-list-get
+                  (& bindings)
+                  i
+                  (ast.ast-let-binding-fallback))
+                  [(Binding name _ init)
+                    (unless
+                      (tc-spmd-scalar-expr? ctx env bound stack proof init)
+                      (return false))
+                    (set! bound (tc-name-id-list-add bound name))]))
+              (return (tc-spmd-scalar-expr? ctx env bound stack proof body)))])]
+      [(Call head args)
+        (let
+          [func : ast.AstExpr (tc-context-expr-get ctx head)]
+          [name : i64
+            (tc-expr-var-name-id
+              (tc-context-expr-bases ctx)
+              (tc-context-expr-get ctx head))]
+          (when
+            (or (< name 0) (tc-name-id-list-contains locals name))
+            (return false))
+          (if (>= (tc-spmd-float-intrinsic-id ctx env name args.len) 0)
+            (set! proof.needs-scalar true)
+            (let
+              [handle : i64 (tc-spmd-scalar-handle ctx env func)]
+              (when
+                (or
+                  (< handle 0)
+                  (not
+                    (tc-spmd-scalar-decl?
+                      ctx
+                      env
+                      (csym.compiler-symbol-handle-index handle)
+                      stack
+                      proof)))
+                (return false))))
+          (for [i (iterator.range 0 args.len)]
+            (unless
+              (tc-spmd-scalar-expr?
+                ctx
+                env
+                locals
+                stack
+                proof
+                (ast.ast-expr-list-get (& args) i 0))
+              (return false)))
+          (return true))]
+      [(Set name _)
+        (unless (tc-name-id-list-contains locals name) (return false))]
+      [(ArraySet base _ _)
+        (unless
+          (tc-name-id-list-contains
+            locals
+            (tc-expr-var-name-id
+              (tc-context-expr-bases ctx)
+              (tc-context-expr-get ctx base)))
+          (return false))]
+      [(ArrayRef base index)
+        (return
+          (and
+            (or
+              (tc-spmd-scalar-expr? ctx env locals stack proof base)
+              (tc-spmd-scalar-table? ctx env base))
+            (tc-spmd-scalar-expr? ctx env locals stack proof index)))]
+      [(or (FixedMakeArray ty _) (Cast _ ty) (Ann _ ty))
+        (unless
+          (tc-spmd-plain-lane-type? (tc-context-type-get ctx ty))
+          (return false))]
+      [(or (Binary _ _ _) (Unary _ _) (If _ _ _) (While _ _) (Begin _)
+           (StructGet _ _))
+        unit]
+      [_ (return false)])
+    (let
+      [children : ast.AstExprList (ast.ast-expr-child-ids expr)]
+      (for [i (iterator.range 0 children.len)]
+        (unless
+          (tc-spmd-scalar-expr?
+            ctx
+            env
+            locals
+            stack
+            proof
+            (ast.ast-expr-list-get (& children) i 0))
+          (return false))))
+    true))
+
+(define (tc-spmd-scalar-function?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [index : i64]
+  [ret : ast.AstType]) : bool
+  (and
+    (tc-spmd-plain-lane-type? ret)
+    (let
+      [proof : TcSpmdScalarProof (TcSpmdScalarProof 8192 false)]
+      (and
+        (tc-spmd-scalar-decl? ctx env index Nil (&mut proof))
+        proof.needs-scalar))))
+
+(define (tc-spmd-scalar-callee?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [index : i64]
+  [decl : (& ast.AstDecl)]) : bool
+  (match decl
+    [(DefFn _ _ _ ret _ (No))
+      (tc-spmd-scalar-function? ctx env index (ast.clone-ast-type ret))]
+    [(Extern _ _ (Function) _ _)
+      (tc-spmd-imported-scalar?
+        ctx
+        (tc-tli-hydrated-decl-canonical-id ctx index))]
+    [_ false]))
+
 (define (tc-spmd-inline-helper-from-decl
   [ctx : TcContext]
   [expr-bases : i64]
@@ -71364,12 +71590,14 @@
                     (csym.compiler-symbols-decl-at-index
                       (tc-context-symbols (& ctx))
                       declaration-id))]
-                (tc-spmd-inline-helper-from-decl
-                  ctx
-                  expr-bases
-                  lookup-id
-                  module-id
-                  decl))
+                (if (tc-spmd-scalar-callee? ctx env declaration-id (& decl))
+                  (Ok (Scalar))
+                  (tc-spmd-inline-helper-from-decl
+                    ctx
+                    expr-bases
+                    lookup-id
+                    module-id
+                    decl)))
               (Ok (No)))
             (Ok (No)))))]
     [(Err message)
@@ -72052,6 +72280,9 @@
                     [(TcSpmdExprInfo _ body-class _)
                       (tc-spmd-finish expr-ty body-class caller-next)]))
                 (tc-spmd-finish expr-ty Uniform caller-next))]))]
+      [(Scalar)
+        (match (try (tc-spmd-expr-list ctx expr-bases env spmd-env args))
+          [(TcSpmdExprListInfo class next) (tc-spmd-finish expr-ty class next)])]
       [(Imported fn-ty callables)
         (let
           [callable-items : ast.AstImportedSpmdCallableList
@@ -72185,7 +72416,7 @@
                 name-id
                 func-box
                 body)]))]
-      [(Imported _ _)
+      [(or (Scalar) (Imported _ _))
         (tc-spmd-masked-if-expr-list ctx expr-bases env spmd-env args)]
       [(No)
         (tc-spmd-masked-if-unsupported "varying calls inside masked branches")])))
@@ -74890,14 +75121,15 @@
                   expr-ty
                   Uniform
                   (tc-spmd-env-set-local-class-id value-env name value-class))]
-              [(and
-                  (tc-spmd-env-has-outer-id? value-env name)
-                  (not (tc-spmd-env-in-active-body? value-env)))
+              [(tc-spmd-env-in-active-body? value-env)
+                (tc-spmd-finish expr-ty Uniform value-env)]
+              ;; A checked target outside the lane's locals is shared, even
+              ;; when its module-qualified binding has a different name ID.
+              [else
                 (Err
                   (tc-kind-message
                     (Spmd)
-                    "typecheck: foreach cannot set binding declared outside foreach"))]
-              [else (tc-spmd-finish expr-ty Uniform value-env)])])))))
+                    "typecheck: foreach cannot set binding declared outside foreach"))])])))))
 
 ;; Classify BOUNDS from INDEX on in order, threading the SPMD env; each must
 ;; be uniform. The result carries the env after the last bound.

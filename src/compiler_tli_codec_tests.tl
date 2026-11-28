@@ -1433,3 +1433,29 @@
     (tli-test-invalid-bundle!
       (& (codec.tli-encode-bundle (& too-big)))
       (tli.TliDecodeError.UnknownTag))))
+
+(test
+  tli-rejects-invalid-ordinary-spmd-call-evidence
+  (let
+    [unsafe-fn : tli.TliBundle (tli-test-compact-bundle)]
+    [reference-param : tli.TliBundle (tli-test-compact-bundle)]
+    [unsafe-row (&mut (array-ref (array-ref unsafe-fn.modules 0).functions 0))]
+    [reference-row
+      (&mut (array-ref (array-ref reference-param.modules 0).functions 0))]
+    (set!
+      unsafe-row.summary.effect-flags
+      (bit-or unsafe-row.summary.effect-flags tli.tli-fn-spmd-scalar))
+    (set!
+      reference-row.summary.effect-flags
+      (bit-or
+        (bit-and reference-row.summary.effect-flags (bit-not 1))
+        tli.tli-fn-spmd-scalar))
+    (set!
+      (array-ref reference-row.params 0).ty
+      (tli.TliType.Ref "r" (box (tli.TliType.F64))))
+    (tli-test-invalid-bundle!
+      (& (codec.tli-encode-bundle (& unsafe-fn)))
+      (tli.TliDecodeError.Flags))
+    (tli-test-invalid-bundle!
+      (& (codec.tli-encode-bundle (& reference-param)))
+      (tli.TliDecodeError.Flags))))

@@ -12,8 +12,6 @@
     [module-name : comptime.Expr
       (comptime.expr-var
         (comptime.string-append "stdlib.sync.channel.generated." (type-key T)))]
-    [slot-size : comptime.Expr (comptime.expr-int (size-of T))]
-    [slot-alignment : comptime.Expr (comptime.expr-int (align-of T))]
     `(begin
       (module ,module-name)
       (import stdlib.sync as sync)
@@ -46,7 +44,11 @@
         sync.channel-max-capacity)
       (define (create [capacity : i64]) : CreateResult
         (match (unsafe
-          (sync.channel-register (family) capacity ,slot-size ,slot-alignment))
+          (sync.channel-register
+            (family)
+            capacity
+            (comptime (size-of ,(comptime.type-expr T)))
+            (comptime (align-of ,(comptime.type-expr T)))))
           [(registry.ConcurrencyShareErr) (CreateErr 1)]
           [(registry.ConcurrencyShared auth) (CreateOk (Channel auth))]))
       (define (share [ch : (& ch Channel)]) : ShareResult

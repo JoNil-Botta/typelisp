@@ -33,7 +33,13 @@ check_assembly() {
     _asm_name=$1
     _asm_source=$2
     "$DRIVER" "$NL_HOST_OS" asm "$_asm_source" "$WORK/$_asm_name.s"
-    assemble_and_link "$COMPILER" "$_asm_name" "$WORK/$_asm_name.s" \
+    if [ "$NL_HOST_OS" = windows ]; then
+        configure_windows_clang_env
+        "$TYPELISP_WINDOWS_CLANG_POSIX" --target=x86_64-pc-windows-msvc \n            -c "$WORK/$_asm_name.s" -o "$WORK/$_asm_name.$NL_OBJ_EXT"
+    else
+        as "$WORK/$_asm_name.s" -o "$WORK/$_asm_name.$NL_OBJ_EXT"
+    fi
+    link_compiler_output "$_asm_name" "$WORK/$_asm_name.s" \
         "$WORK/$_asm_name.$NL_OBJ_EXT" "$WORK/$_asm_name$NL_BIN_EXT"
     run_expected "$_asm_name" "$WORK/$_asm_name$NL_BIN_EXT"
 }
@@ -50,16 +56,6 @@ check_object() {
     "$DRIVER" "$NL_HOST_OS" object "$2" "$WORK/$1.$NL_OBJ_EXT"
     link_native_object "$1" "$WORK/$1.$NL_OBJ_EXT" "$WORK/$1$NL_BIN_EXT"
     run_expected "$1" "$WORK/$1$NL_BIN_EXT"
-}
-
-check_admission() {
-    status=0
-    "$DRIVER" "$NL_HOST_OS" admission "$2" "$WORK/unused" \
-        > "$WORK/$1.stdout" 2> "$WORK/$1.stderr" || status=$?
-    [ "$status" -eq 2 ] || fail "allocation object was not explicitly excluded: $status"
-    printf 'unsupported-object-semantics\n' > "$WORK/$1.expected"
-    cmp "$WORK/$1.expected" "$WORK/$1.stdout"
-    [ ! -s "$WORK/$1.stderr" ] || fail "allocation exclusion produced unexpected stderr"
 }
 
 correctness_pool_job() {
@@ -86,7 +82,6 @@ correctness_pool_job() {
         *-asm) check_assembly "$1" "$source" ;;
         *-object) check_object "$1" "$source" ;;
         *-cli) check_cli "$1" "$source" ;;
-        str-cat-admission) check_admission "$1" "$source" ;;
         *) fail "unknown backend source import job: $1" ;;
     esac
 }
@@ -101,8 +96,7 @@ queue="$WORK/correctness.queue"
         fixture_inventory_require "$WORK/fixtures.tsv" "$primary"
         printf '%s-asm|1|oracle\n%s-object|1|oracle\n%s-cli|1\n' "$fixture" "$fixture" "$fixture"
     done < "$WORK/fixtures.tsv"
-    # Raw source-helper images do not certify complete runtime bodies (#8317).
-    printf '%s\n' 'str-cat-asm|1|oracle' 'str-cat-cli|1' 'str-cat-admission|1|oracle'
+    printf '%s\n' 'str-cat-asm|1|oracle' 'str-cat-cli|1' 'str-cat-object|1|oracle'
 } > "$queue"
 
 correctness_pool_run "$WORK" 4 < "$queue"

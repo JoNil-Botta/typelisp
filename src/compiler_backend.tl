@@ -7,7 +7,6 @@
 (import compiler_backend_scalar as be_scalar)
 (import compiler_backend_peephole as be_peephole)
 (import compiler_backend_simd as be_simd)
-(import compiler_backend_object as be_object)
 (import compiler_backend_program_data as be_data)
 (import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_backend_operands as be_operand)
@@ -28359,36 +28358,6 @@ tl_shared_object_init:
     (be_state.compiler-backend-state-clear-emission-arena! backend-state)
     result))
 
-(define (compiler-backend-object-program-eligibility-with-pools-and-profile-state
-  [backend-state : be_state.CompilerBackendState]
-  [pools : compiler_ast_types.AstNodePoolContext]
-  [program : compiler_ir_types.CompilerIrProgram]
-  [target : be_state.CompilerBackendTarget]
-  [profile-state : profile_state.CompilerProfileState]) : be_state.CompilerBackendObjectEligibility
-  (if (or
-    (>
-      (string.string-length
-        (compiler-backend-state-authorize-return-storage!
-          backend-state
-          pools
-          program
-          target))
-      0)
-    (and
-      (be_state.compiler-backend-state-scalar-registers-enabled? backend-state)
-      (compiler-backend-program-has-cold-decl? (& program))))
-    ;; The object emitter reports return-storage authority problems as errors,
-    ;; and programs with eligible cold functions/decls at -O2/-Os take the
-    ;; driver's assembly fallback so cold size policy and filtered outlining run.
-    (be_state.CompilerBackendObjectEligibility.Unsupported
-      (be_state.compiler-backend-object-unsupported-semantics-category))
-    (be_object.compiler-backend-object-program-eligibility-with-type-segment-bases-and-profile-state
-      backend-state
-      (compiler_ast_types.ast-node-pool-context-type-segment-bases pools)
-      program
-      target
-      profile-state)))
-
 (define (compiler-backend-peephole-records-retire!
   [stream : be_state.CompilerBackendStreamState]) : unit
   (let
@@ -29326,25 +29295,6 @@ tl_shared_object_init:
             (Scalar)
             spans
             true)]
-        (compiler_lower.compiler-lower-arena-state-release!
-          (compiler_lower.compiler-lower-state-arenas lower-state))
-        result)]
-    [(Err diag) (Err diag)]))
-
-(define (compiler-backend-emit-source-object-image-for-target
-  [src : String]
-  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackendObject
-  (match (compiler-backend-lower-source-for-target src target)
-    [(Ok program spans lower-state)
-      (let
-        [result : be_state.ResultCompilerBackendObject
-          (be_object.compiler-backend-emit-program-object-image-target-with-mode-and-crt
-            program
-            target
-            (Scalar)
-            spans
-            true
-            false)]
         (compiler_lower.compiler-lower-arena-state-release!
           (compiler_lower.compiler-lower-state-arenas lower-state))
         result)]

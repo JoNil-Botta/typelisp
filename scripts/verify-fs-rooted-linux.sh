@@ -669,9 +669,8 @@ run_expect guard-die 42 "$GUARD_BIN" die "$GUARD_SHARED"
 run_expect guard-try-after-exit 42 "$GUARD_BIN" try "$GUARD_SHARED"
 assert_mode "$GUARD_SHARED/shared-lock" 600
 
-# Exercise the assembly route selected when direct object emission cannot
-# handle this fixture. Check the staged assembly at the linker boundary and
-# require the run to succeed even with GNU as blocked.
+# Exercise in-process assembly with an external assembler blocked.
+# Check the staged assembly at the linker boundary.
 DIRECT_SOURCE="$ROOT/tests/integration/fs_rooted_linux_direct.tl"
 DIRECT_SHIM="$WORKDIR/no-assembler-bin"
 mkdir -p "$DIRECT_SHIM" "$WORKDIR/direct-run/root"
@@ -699,7 +698,7 @@ chmod +x "$DIRECT_SHIM/as" "$DIRECT_SHIM/ld"
 
 set +e
 (cd "$WORKDIR/direct-run" && \
-    PATH="$DIRECT_SHIM:$PATH" TYPELISP_LINUX_DIRECT_OBJECT=1 \
+    PATH="$DIRECT_SHIM:$PATH" \
     "$COMPILER" run "$DIRECT_SOURCE" \
         --target linux-x86_64 --backend-mode scalar \
         --cfg fs-rooted-linux-test-hooks \
@@ -709,19 +708,19 @@ DIRECT_RUN_STATUS=$?
 set -e
 [ "$DIRECT_RUN_STATUS" -eq 42 ] || {
     cat "$WORKDIR/direct-build.stderr" >&2
-    fail "direct-object-enabled rooted assembly run exited $DIRECT_RUN_STATUS"
+    fail "in-process assembler rooted assembly run exited $DIRECT_RUN_STATUS"
 }
 [ ! -s "$WORKDIR/direct-build.stdout" ] ||
-    fail "direct-object-enabled rooted assembly run wrote stdout"
+    fail "in-process assembler rooted assembly run wrote stdout"
 [ ! -s "$WORKDIR/direct-build.stderr" ] ||
-    fail "direct-object-enabled rooted assembly run wrote stderr"
+    fail "in-process assembler rooted assembly run wrote stderr"
 printf 'direct object\n' > "$WORKDIR/direct.expected"
 cmp -s "$WORKDIR/direct.expected" "$WORKDIR/direct-run/root/direct.txt" ||
-    fail "direct-object-enabled rooted payload mismatch"
+    fail "in-process assembler rooted payload mismatch"
 [ -f "$WORKDIR/direct-run/root/injected-failure.txt" ] ||
-    fail "direct-object-enabled injected failure did not create its private node"
+    fail "in-process assembler injected failure did not create its private node"
 [ ! -s "$WORKDIR/direct-run/root/injected-failure.txt" ] ||
-    fail "direct-object-enabled injected write failure wrote bytes"
+    fail "in-process assembler injected write failure wrote bytes"
 assert_mode "$WORKDIR/direct-run/root/injected-failure.txt" 600
 
 echo "[fs-rooted-linux] all checks passed"

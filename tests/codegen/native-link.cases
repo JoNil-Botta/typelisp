@@ -7,7 +7,7 @@ do none
 target -
 opt -
 
-# An `as` that fails loudly for both Linux object routes.
+# An `as` that fails loudly if the compiler invokes an external assembler.
 file no-assembler-bin/as
 #!/usr/bin/env sh
 echo "unexpected assembler fallback" >&2
@@ -15,17 +15,15 @@ exit 97
 end-file
 
 # Source builds keep the final assembly beside the object until the linker
-# returns. Assert which emitter supplied that object at the link boundary.
+# returns. Verify the staged assembly at the link boundary.
 file no-assembler-bin/ld
 #!/usr/bin/env sh
-if [ -n "${TL_TEST_OBJECT_ROUTE:-}" ]; then
+if [ -n "${TL_TEST_ASSEMBLY_HANDOFF:-}" ]; then
     for arg do
         case "$arg" in
             *.o)
-                route=direct
-                if [ -f "${arg%.o}.s" ]; then route=assembly; fi
-                if [ "$route" != "$TL_TEST_OBJECT_ROUTE" ]; then
-                    echo "expected $TL_TEST_OBJECT_ROUTE object, got $route" >&2
+                if [ ! -s "${arg%.o}.s" ]; then
+                    echo "missing staged assembly for $arg" >&2
                     exit 97
                 fi
                 break
@@ -37,26 +35,21 @@ PATH=${PATH#*:}
 exec ld "$@"
 end-file
 
-# The direct ELF writer places the stack note after .symtab. The assembler
-# emits it with its input sections before .symtab. Check each archive member
-# at the ar boundary, including staged objects the build will later discard.
+# The assembler emits .note.GNU-stack with its input sections before .symtab.
+# Check it at the archive boundary while the staged members still exist.
 file no-assembler-bin/ar
 #!/usr/bin/env sh
-if [ -n "${TL_TEST_OBJECT_ROUTE:-}" ]; then
-    route=direct
+if [ -n "${TL_TEST_ASSEMBLY_HANDOFF:-}" ]; then
     for arg do
         case "$arg" in
             *.o)
-                if readelf -SW "$arg" | awk '/\.note\.GNU-stack / { note = NR } /\.symtab / { symtab = NR } END { exit !(note && symtab && note < symtab) }'; then
-                    route=assembly
+                if ! readelf -SW "$arg" | awk '/\.note\.GNU-stack / { note = NR } /\.symtab / { symtab = NR } END { exit !(note && symtab && note < symtab) }'; then
+                    echo "missing assembler section order in $arg" >&2
+                    exit 97
                 fi
                 ;;
         esac
     done
-    if [ "$route" != "$TL_TEST_OBJECT_ROUTE" ]; then
-        echo "expected $TL_TEST_OBJECT_ROUTE archive route, got $route" >&2
-        exit 97
-    fi
 fi
 PATH=${PATH#*:}
 exec ar "$@"
@@ -430,14 +423,14 @@ file main.tl
 (define (main) : i64 42)
 end-file
 sh chmod +x "{{work}}/no-assembler-bin/as" "{{work}}/no-assembler-bin/ld" "{{work}}/no-assembler-bin/ar"
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{dir}}/main.tl" --target linux-x86_64 --backend-mode scalar --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/main"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{dir}}/main.tl" --target linux-x86_64 --backend-mode scalar --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/main"
 stderr empty
 stdout contains Built {{dir}}/main
 test -x "{{dir}}/main"
 exec "{{dir}}/main"
 exit 42
 step string-records
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/integration/string_record_extent.tl" --target linux-x86_64 --backend-mode scalar --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/string-record-extent"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/integration/string_record_extent.tl" --target linux-x86_64 --backend-mode scalar --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/string-record-extent"
 stderr empty
 stdout contains Built {{dir}}/string-record-extent
 test -x "{{dir}}/string-record-extent"
@@ -477,20 +470,20 @@ file direct/vendor/m/typelisp.pkg
   (kind "staticlib")
   (entry "src/lib.tl"))
 end-file
-file force-assembly.tl
-(define (force-assembly-route [a : i64]) : i64 (if (< a 0) 1 0))
+file unused-branch.tl
+(define (unused-compare-branch [a : i64]) : i64 (if (< a 0) 1 0))
 end-file
 sh chmod +x "{{work}}/no-assembler-bin/as" "{{work}}/no-assembler-bin/ld" "{{work}}/no-assembler-bin/ar"
 sh mkdir -p "{{dir}}/direct/src" "{{dir}}/direct/vendor/m/src"
 sh cp "{{root}}/tests/fixtures/direct-object-compare/main.tl" "{{dir}}/direct/src/main.tl"
 sh cp "{{root}}/tests/fixtures/direct-object-compare/lib.tl" "{{dir}}/direct/vendor/m/src/lib.tl"
 sh cp -R "{{dir}}/direct" "{{dir}}/assembly"
-sh cat "{{dir}}/force-assembly.tl" >> "{{dir}}/assembly/vendor/m/src/lib.tl"
+sh cat "{{dir}}/unused-branch.tl" >> "{{dir}}/assembly/vendor/m/src/lib.tl"
 step direct-route
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --manifest-path "{{dir}}/direct/vendor/m/typelisp.pkg" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --manifest-path "{{dir}}/direct/vendor/m/typelisp.pkg" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
 stderr empty
 step assembly-route
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --manifest-path "{{dir}}/assembly/vendor/m/typelisp.pkg" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --manifest-path "{{dir}}/assembly/vendor/m/typelisp.pkg" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
 stderr empty
 step build
 exec "{{compiler}}" build --manifest-path "{{dir}}/direct/typelisp.pkg" --target linux-x86_64 --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
@@ -510,12 +503,12 @@ case direct-object-region-compare
 opt 2
 sh chmod +x "{{work}}/no-assembler-bin/as" "{{work}}/no-assembler-bin/ld" "{{work}}/no-assembler-bin/ar"
 step u8-direct
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-u8.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u8-direct"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-u8.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u8-direct"
 stderr empty
 exec "{{dir}}/u8-direct"
 exit 35
 step u8-assembly-route
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-u8.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u8-probe"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-u8.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u8-probe"
 stderr empty
 step u8-assembly
 exec "{{compiler}}" compile "{{root}}/tests/fixtures/direct-object-compare/region-u8.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u8-assembly.s"
@@ -524,12 +517,12 @@ stderr empty
 exec "{{dir}}/u8-assembly"
 exit 35
 step u16-direct
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-u16.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u16-direct"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-u16.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u16-direct"
 stderr empty
 exec "{{dir}}/u16-direct"
 exit 35
 step u16-assembly-route
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-u16.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u16-probe"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-u16.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u16-probe"
 stderr empty
 step u16-assembly
 exec "{{compiler}}" compile "{{root}}/tests/fixtures/direct-object-compare/region-u16.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u16-assembly.s"
@@ -538,12 +531,12 @@ stderr empty
 exec "{{dir}}/u16-assembly"
 exit 35
 step u32-direct
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-u32.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u32-direct"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-u32.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u32-direct"
 stderr empty
 exec "{{dir}}/u32-direct"
 exit 35
 step u32-assembly-route
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-u32.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u32-probe"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-u32.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u32-probe"
 stderr empty
 step u32-assembly
 exec "{{compiler}}" compile "{{root}}/tests/fixtures/direct-object-compare/region-u32.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u32-assembly.s"
@@ -552,12 +545,12 @@ stderr empty
 exec "{{dir}}/u32-assembly"
 exit 35
 step u64-direct
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-u64.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u64-direct"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-u64.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u64-direct"
 stderr empty
 exec "{{dir}}/u64-direct"
 exit 35
 step u64-assembly-route
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-u64.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u64-probe"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-u64.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u64-probe"
 stderr empty
 step u64-assembly
 exec "{{compiler}}" compile "{{root}}/tests/fixtures/direct-object-compare/region-u64.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/u64-assembly.s"
@@ -566,12 +559,12 @@ stderr empty
 exec "{{dir}}/u64-assembly"
 exit 35
 step i8-direct
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-i8.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i8-direct"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-i8.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i8-direct"
 stderr empty
 exec "{{dir}}/i8-direct"
 exit 35
 step i8-assembly-route
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-i8.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i8-probe"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-i8.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i8-probe"
 stderr empty
 step i8-assembly
 exec "{{compiler}}" compile "{{root}}/tests/fixtures/direct-object-compare/region-i8.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i8-assembly.s"
@@ -580,12 +573,12 @@ stderr empty
 exec "{{dir}}/i8-assembly"
 exit 35
 step i16-direct
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-i16.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i16-direct"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-i16.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i16-direct"
 stderr empty
 exec "{{dir}}/i16-direct"
 exit 35
 step i16-assembly-route
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-i16.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i16-probe"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-i16.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i16-probe"
 stderr empty
 step i16-assembly
 exec "{{compiler}}" compile "{{root}}/tests/fixtures/direct-object-compare/region-i16.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i16-assembly.s"
@@ -594,12 +587,12 @@ stderr empty
 exec "{{dir}}/i16-assembly"
 exit 35
 step i32-direct
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-i32.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i32-direct"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-i32.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i32-direct"
 stderr empty
 exec "{{dir}}/i32-direct"
 exit 35
 step i32-assembly-route
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-i32.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i32-probe"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-i32.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i32-probe"
 stderr empty
 step i32-assembly
 exec "{{compiler}}" compile "{{root}}/tests/fixtures/direct-object-compare/region-i32.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i32-assembly.s"
@@ -608,12 +601,12 @@ stderr empty
 exec "{{dir}}/i32-assembly"
 exit 35
 step i64-direct
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-i64.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i64-direct"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-i64.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i64-direct"
 stderr empty
 exec "{{dir}}/i64-direct"
 exit 35
 step i64-assembly-route
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-i64.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i64-probe"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-i64.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i64-probe"
 stderr empty
 step i64-assembly
 exec "{{compiler}}" compile "{{root}}/tests/fixtures/direct-object-compare/region-i64.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i64-assembly.s"
@@ -622,59 +615,73 @@ stderr empty
 exec "{{dir}}/i64-assembly"
 exit 35
 
-# The former scalar-only encoder excluded region-tagged floating-point
-# operations. Exercise the source build and its executable behavior.
-case direct-object-region-float-fail-closed
+# Run region-tagged floating-point operations with both assemblers and a
+# native exit oracle at every optimization level.
+case final-assembly-region-float
 opt 0 1 2
 sh chmod +x "{{work}}/no-assembler-bin/as" "{{work}}/no-assembler-bin/ld" "{{work}}/no-assembler-bin/ar"
-step region-float-eq-leaves-direct-route
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-float-eq.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float-eq-probe"
+step region-float-eq-in-process
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-float-eq.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float-eq-in-process"
 stderr empty
-step region-float-eq-assembly
-exec env "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-float-eq.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float-eq"
+exec "{{dir}}/region-float-eq-in-process"
+exit 42
+step region-float-eq-gnu
+exec "{{compiler}}" compile "{{root}}/tests/fixtures/direct-object-compare/region-float-eq.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float-eq.s"
+sh cc_link_static "{{dir}}/region-float-eq.s" "{{dir}}/region-float-eq"
 stderr empty
 exec "{{dir}}/region-float-eq"
 exit 42
-step region-float-gt-leaves-direct-route
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-float-gt.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float-gt-probe"
+step region-float-gt-in-process
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-float-gt.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float-gt-in-process"
 stderr empty
-step region-float-gt-assembly
-exec env "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-float-gt.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float-gt"
+exec "{{dir}}/region-float-gt-in-process"
+exit 42
+step region-float-gt-gnu
+exec "{{compiler}}" compile "{{root}}/tests/fixtures/direct-object-compare/region-float-gt.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float-gt.s"
+sh cc_link_static "{{dir}}/region-float-gt.s" "{{dir}}/region-float-gt"
 stderr empty
 exec "{{dir}}/region-float-gt"
 exit 42
-step region-float-add-leaves-direct-route
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-float-add.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float-add-probe"
+step region-float-add-in-process
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-float-add.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float-add-in-process"
 stderr empty
-step region-float-add-assembly
-exec env "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-float-add.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float-add"
+exec "{{dir}}/region-float-add-in-process"
+exit 42
+step region-float-add-gnu
+exec "{{compiler}}" compile "{{root}}/tests/fixtures/direct-object-compare/region-float-add.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float-add.s"
+sh cc_link_static "{{dir}}/region-float-add.s" "{{dir}}/region-float-add"
 stderr empty
 exec "{{dir}}/region-float-add"
 exit 42
-step region-float-mul-leaves-direct-route
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-float-mul.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float-mul-probe"
+step region-float-mul-in-process
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-float-mul.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float-mul-in-process"
 stderr empty
-step region-float-mul-assembly
-exec env "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-float-mul.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float-mul"
+exec "{{dir}}/region-float-mul-in-process"
+exit 42
+step region-float-mul-gnu
+exec "{{compiler}}" compile "{{root}}/tests/fixtures/direct-object-compare/region-float-mul.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float-mul.s"
+sh cc_link_static "{{dir}}/region-float-mul.s" "{{dir}}/region-float-mul"
 stderr empty
 exec "{{dir}}/region-float-mul"
 exit 42
-step region-float32-eq-leaves-direct-route
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-float32-eq.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float32-eq-probe"
+step region-float32-eq-in-process
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-float32-eq.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float32-eq-in-process"
 stderr empty
-step region-float32-eq-assembly
-exec env "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-float32-eq.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float32-eq"
+exec "{{dir}}/region-float32-eq-in-process"
+exit 42
+step region-float32-eq-gnu
+exec "{{compiler}}" compile "{{root}}/tests/fixtures/direct-object-compare/region-float32-eq.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/region-float32-eq.s"
+sh cc_link_static "{{dir}}/region-float32-eq.s" "{{dir}}/region-float32-eq"
 stderr empty
 exec "{{dir}}/region-float32-eq"
 exit 42
 
-# The route the float cases must leave is live: the same fixture shape over i64
-# still builds with the failing `as` (#9690).
+# The identical source shape over i64 returns its integer comparison result.
 case direct-object-region-float-int-control
 opt 2
 sh chmod +x "{{work}}/no-assembler-bin/as" "{{work}}/no-assembler-bin/ld" "{{work}}/no-assembler-bin/ar"
 step i64-direct
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-i64.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i64-direct"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{root}}/tests/fixtures/direct-object-compare/region-i64.tl" --target linux-x86_64 --backend-mode scalar --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/i64-direct"
 stderr empty
 exec "{{dir}}/i64-direct"
 exit 35
@@ -725,7 +732,7 @@ file binary-payload.tl
 end-file
 sh chmod +x "{{work}}/no-assembler-bin/as" "{{work}}/no-assembler-bin/ld" "{{work}}/no-assembler-bin/ar"
 step semantic-probe
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{work}}/semantic-fallback.tl" --target linux-x86_64 --backend-mode scalar --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/semantic-fallback"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{work}}/semantic-fallback.tl" --target linux-x86_64 --backend-mode scalar --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/semantic-fallback"
 stderr empty
 step semantic
 exec env "{{compiler}}" build --direct "{{work}}/semantic-fallback.tl" --target linux-x86_64 --backend-mode scalar --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/semantic-fallback"
@@ -733,7 +740,7 @@ stderr empty
 exec "{{dir}}/semantic-fallback"
 exit 42
 step abi-probe
-exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{dir}}/ordinary-call-abi.tl" --target linux-x86_64 --backend-mode scalar --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/ordinary-call-abi"
+exec env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{dir}}/ordinary-call-abi.tl" --target linux-x86_64 --backend-mode scalar --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/ordinary-call-abi"
 stderr empty
 step abi
 exec env "{{compiler}}" build --direct "{{dir}}/ordinary-call-abi.tl" --target linux-x86_64 --backend-mode scalar --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib -o "{{dir}}/ordinary-call-abi"
@@ -748,7 +755,7 @@ stderr empty
 exec "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 512 --timeout-seconds 120 --report "{{dir}}/payload-assemble.memory" -- "{{compiler}}" assemble "{{dir}}/binary-payload.s" -o "{{dir}}/binary-payload.o"
 exec "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 512 --timeout-seconds 120 --report "{{dir}}/payload-assemble-repeat.memory" -- "{{compiler}}" assemble "{{dir}}/binary-payload.s" -o "{{dir}}/binary-payload-repeat.o"
 sh cmp "{{dir}}/binary-payload.o" "{{dir}}/binary-payload-repeat.o"
-exec "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 512 --timeout-seconds 120 --report "{{dir}}/payload-build.memory" -- env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_OBJECT_ROUTE=assembly "{{compiler}}" build --direct "{{dir}}/binary-payload.tl" --no-prebuilt-stdlib -o "{{dir}}/binary-payload"
+exec "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 512 --timeout-seconds 120 --report "{{dir}}/payload-build.memory" -- env PATH="{{work}}/no-assembler-bin:$PATH" TL_TEST_ASSEMBLY_HANDOFF=1 "{{compiler}}" build --direct "{{dir}}/binary-payload.tl" --no-prebuilt-stdlib -o "{{dir}}/binary-payload"
 exec "{{dir}}/binary-payload"
 exit 42
 

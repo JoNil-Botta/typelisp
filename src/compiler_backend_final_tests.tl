@@ -1,0 +1,395 @@
+(import compiler_backend as backend)
+(import compiler_backend_scalar as scalar)
+(import stdlib.str_cat_runtime as str_cat)
+(import compiler_backend_state as state)
+(import compiler_backend_source_tests as source_tests)
+(import compiler_ast_types as ast)
+(import compiler_builtin_ids as builtins)
+(import compiler_intern as intern)
+(import compiler_lower as lower)
+(import compiler_profile_state as profile)
+(import compiler_linux_asm_reader as reader)
+(import compiler_linux_asm_symbols as sym)
+(import compiler_linux_asm_layout as asm)
+(import compiler_object_layout as layout)
+(import compiler_object_elf as elf)
+(import stdlib.byte_buf_core as buf)
+(import stdlib.io)
+(import stdlib.iterator)
+(import stdlib.string)
+(import stdlib.test)
+
+(define (coff-section [obj : (& str)] [name : (& str)]) : i64
+  (for [i (iterator.range 0 (layout.compiler-object-layout-u16-at obj 2))]
+    (let
+      [at (+ 20 (* i 40))]
+      (when (string.is-string-prefix-at obj name at) (return at))))
+  -1)
+
+(define (elf-section [obj : (& str)] [name : (& str)]) : i64
+  (let
+    [names
+      (elf.compiler-object-elf-section-field
+        obj
+        (layout.compiler-object-layout-u16-at obj 62)
+        24)]
+    [name-len (string.string-length name)]
+    (for [i (iterator.range 1 (layout.compiler-object-layout-u16-at obj 60))]
+      (let
+        [at (+ names (elf.compiler-object-elf-section-field obj i 0))]
+        (when
+          (and
+            (string.is-string-prefix-at obj name at)
+            (= (layout.compiler-object-layout-u8-at obj (+ at name-len)) 0))
+          (return i)))))
+  -1)
+
+(define (coff-text-relocation-to? [obj : (& str)] [name : (& str)]) : bool
+  (let
+    [header (coff-section obj ".text")]
+    [symbols (layout.compiler-object-layout-u32-at obj 8)]
+    [strtab (+ symbols (* 18 (layout.compiler-object-layout-u32-at obj 12)))]
+    [n (string.string-length name)]
+    (when (< header 0) (return false))
+    (let
+      [relocs (layout.compiler-object-layout-u32-at obj (+ header 24))]
+      (for [i
+        (iterator.range
+          0
+          (layout.compiler-object-layout-u16-at obj (+ header 32)))]
+        (let
+          [row (+ relocs (* i 10))]
+          [symbol
+            (+
+              symbols
+              (* 18 (layout.compiler-object-layout-u32-at obj (+ row 4))))]
+          [short-name? (!= (layout.compiler-object-layout-u32-at obj symbol) 0)]
+          [at
+            (if short-name?
+              symbol
+              (+ strtab (layout.compiler-object-layout-u32-at obj (+ symbol 4))))]
+          (when
+            (and
+              (= (layout.compiler-object-layout-u16-at obj (+ row 8)) 4)
+              (= (layout.compiler-object-layout-u16-at obj (+ symbol 12)) 0)
+              (or (not short-name?) (<= n 8))
+              (string.is-string-prefix-at obj name at)
+              (or
+                (and short-name? (= n 8))
+                (= (layout.compiler-object-layout-u8-at obj (+ at n)) 0)))
+            (return true))))))
+  false)
+
+(define (bytes-from-hex [hex : (& str)]) : String
+  (let
+    [out (buf.byte-buf-builder-new)]
+    (layout.compiler-object-layout-push-hex! (&mut out) hex)
+    (buf.byte-buf-builder-finish-string (& out))))
+
+(define (assembled-text [text : (& str)] [target : state.CompilerBackendTarget]) : String
+  (match (source_tests.assemble-for-target text target)
+    [(Err message) (io.panic message)]
+    [(Ok obj)
+      (match target
+        [(Linux)
+          (let
+            [section (elf-section (& obj) ".text")]
+            (if (< section 0)
+              ""
+              (string.substring
+                (& obj)
+                (elf.compiler-object-elf-section-field (& obj) section 24)
+                (elf.compiler-object-elf-section-field (& obj) section 32))))]
+        [(Windows)
+          (let
+            [header (coff-section (& obj) ".text")]
+            (if (< header 0)
+              ""
+              (string.substring
+                (& obj)
+                (layout.compiler-object-layout-u32-at (& obj) (+ header 20))
+                (layout.compiler-object-layout-u32-at (& obj) (+ header 16)))))])]))
+
+(define (startup-text
+  [target : state.CompilerBackendTarget]
+  [emit-entry : bool]
+  [crt-entry : bool]
+  [bridges : bool]) : String
+  (let
+    [src
+      (if bridges
+        "(extern (image) : i64 (:symbol \"tl_tlci_call_image_entry\"))
+(extern (macro-entry) : i64 (:symbol \"tl_tlci_call_macro_entry\"))
+(define (main) : i64 (+ (image) (macro-entry)))"
+        "(define (main) : i64 42)")]
+    (match (backend.compiler-backend-lower-source-for-target src target)
+      [(Err _) (io.panic "startup fixture failed to lower")]
+      [(Ok program spans owner)
+        (let
+          [backend-state
+            (state.compiler-backend-state-new
+              (intern.intern-compat-state-capture-active))]
+          [result
+            (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+              backend-state
+              (ast.ast-node-pool-context-capture-active)
+              program
+              target
+              (Scalar)
+              spans
+              emit-entry
+              crt-entry
+              (profile.compiler-profile-state-new))]
+          (backend.compiler-backend-state-release-final-arenas! backend-state)
+          (lower.compiler-lower-arena-state-release!
+            (lower.compiler-lower-state-arenas owner))
+          (match result
+            [(Ok text) text]
+            [(Err _) (io.panic "startup fixture failed to emit")]))])))
+
+(define (runtime-resource-ok? [obj : (& str)]) : bool
+  (let
+    [header (coff-section obj ".rsrc")]
+    (when (< header 0) (return false))
+    (let
+      [data (layout.compiler-object-layout-u32-at obj (+ header 20))]
+      [reloc (layout.compiler-object-layout-u32-at obj (+ header 24))]
+      [symbol-table (layout.compiler-object-layout-u32-at obj 8)]
+      [symbol
+        (+
+          symbol-table
+          (* 18 (layout.compiler-object-layout-u32-at obj (+ reloc 4))))]
+      (and
+        (= (layout.compiler-object-layout-u32-at obj (+ header 16)) 464)
+        (= (layout.compiler-object-layout-u16-at obj (+ header 32)) 1)
+        (= (layout.compiler-object-layout-u32-at obj (+ header 36)) 0x40300040)
+        (= (layout.compiler-object-layout-u32-at obj reloc) 72)
+        (= (layout.compiler-object-layout-u16-at obj (+ reloc 8)) 3)
+        (=
+          (layout.compiler-object-layout-u16-at obj (+ symbol 12))
+          (+ 1 (/ (- header 20) 40)))
+        (=
+          (+
+            (layout.compiler-object-layout-u32-at obj (+ symbol 8))
+            (layout.compiler-object-layout-u32-at obj (+ data 72)))
+          88)
+        (= (layout.compiler-object-layout-u32-at obj (+ data 76)) 376)
+        (= (layout.compiler-object-layout-u32-at obj (+ data 80)) 0)
+        (= (layout.compiler-object-layout-u32-at obj (+ data 84)) 0)
+        (string.is-string-prefix-at obj "<?xml" (+ data 88))
+        (string.contains obj "UTF-8</activeCodePage>")))))
+
+(define (coff-relocated-offset
+  [obj : (& str)]
+  [header : i64]
+  [field : i64]
+  [relocation : i64]
+  [target : i64]) : i64
+  (let
+    [symbols (layout.compiler-object-layout-u32-at obj 8)]
+    [symbol
+      (+
+        symbols
+        (* 18 (layout.compiler-object-layout-u32-at obj (+ relocation 4))))]
+    (if (and
+      (= (layout.compiler-object-layout-u32-at obj relocation) field)
+      (= (layout.compiler-object-layout-u16-at obj (+ relocation 8)) 3)
+      (=
+        (layout.compiler-object-layout-u16-at obj (+ symbol 12))
+        (+ 1 (/ (- target 20) 40))))
+      (+
+        (layout.compiler-object-layout-u32-at obj (+ symbol 8))
+        (layout.compiler-object-layout-u32-at
+          obj
+          (+ (layout.compiler-object-layout-u32-at obj (+ header 20)) field)))
+      -1)))
+
+(define (startup-ranges-ok? [text : (& str)] [obj : (& str)]) : bool
+  (let
+    [parser (reader.new-windows-reader)]
+    [code (coff-section obj ".text")]
+    [pdata (coff-section obj ".pdata")]
+    [xdata (coff-section obj ".xdata")]
+    [names : (Array String 5)
+      (array
+        "_tl_start"
+        ".L_tl_main_fiber"
+        ".L_tl_stack_overflow_filter"
+        "tl_tlci_call_image_entry"
+        "tl_tlci_call_macro_entry")]
+    (unless (and (>= code 0) (>= pdata 0) (>= xdata 0)) (return false))
+    (match (reader.parse-final! (&mut parser) text)
+      [(Ok _) unit]
+      [(Err _) (return false)])
+    (for [i (iterator.range 0 parser.image.items.len)]
+      (match (asm.relax!
+        (&mut (array-ref parser.image.items.slots i))
+        i
+        (& parser.image.table))
+        [(Ok _) unit]
+        [(Err _) (return false)]))
+    (let
+      [pdata-reloc (layout.compiler-object-layout-u32-at obj (+ pdata 24))]
+      [xdata-raw (layout.compiler-object-layout-u32-at obj (+ xdata 20))]
+      [count (/ (layout.compiler-object-layout-u32-at obj (+ pdata 16)) 12)]
+      [shared-record : i64 -1]
+      (for [i (iterator.range 0 5)]
+        (let
+          [id (sym.lookup (& parser.image.table) (& (array-ref names i)))]
+          (when (< id 0) (return false))
+          (let
+            [position
+              (& (array-ref parser.image.table.entries.slots id).position)]
+            [start
+              (asm.label-address
+                (& (array-ref parser.image.items.slots position.section))
+                position)]
+            [matches 0]
+            (for [row (iterator.range 0 count)]
+              (let
+                [field (* row 12)]
+                [reloc (+ pdata-reloc (* row 30))]
+                (when
+                  (= (coff-relocated-offset obj pdata field reloc code) start)
+                  (let
+                    [end
+                      (coff-relocated-offset
+                        obj
+                        pdata
+                        (+ field 4)
+                        (+ reloc 10)
+                        code)]
+                    [record
+                      (coff-relocated-offset
+                        obj
+                        pdata
+                        (+ field 8)
+                        (+ reloc 20)
+                        xdata)]
+                    [at (+ xdata-raw record)]
+                    [prologue : i64
+                      (if (= i 3)
+                        13
+                        4)]
+                    [action : i64
+                      (cond [(= i 3) 0x420d] [(= i 4) 0x6204] [else 0x4204])]
+                    (unless
+                      (and
+                        (> end start)
+                        (>= record 0)
+                        (=
+                          (layout.compiler-object-layout-u32-at obj at)
+                          (+ 0x10001 (* prologue 256)))
+                        (=
+                          (layout.compiler-object-layout-u32-at obj (+ at 4))
+                          action))
+                      (return false))
+                    (when
+                      (< i 3)
+                      (if (= i 0)
+                        (set! shared-record record)
+                        (unless (= record shared-record) (return false))))
+                    (+= matches 1)))))
+            (unless (= matches 1) (return false)))))
+      true)))
+
+(define (startup-ok?) : bool
+  (let
+    [linux (startup-text (Linux) true false true)]
+    [windows (startup-text (Windows) true false true)]
+    (and
+      (string.contains (& linux) "_tl_start:")
+      (string.contains (& linux) "    syscall\n")
+      (string.contains (& linux) "tl_tlci_call_image_entry:")
+      (string.contains (& linux) "tl_tlci_call_macro_entry:")
+      (string.contains (& windows) "    call ConvertThreadToFiber\n")
+      (string.contains (& windows) "    call CreateFiberEx\n")
+      (string.contains (& windows) "    call SwitchToFiber\n")
+      (string.contains (& windows) "    call SetThreadStackGuarantee\n")
+      (string.contains (& windows) "    cmpl $0xc00000fd, (%rax)\n")
+      (match (source_tests.assemble-for-target (& windows) (Windows))
+        [(Ok obj)
+          (and
+            (runtime-resource-ok? (& obj))
+            (startup-ranges-ok? (& windows) (& obj)))]
+        [(Err _) false]))))
+
+(define (entry-policy-ok?) : bool
+  (let
+    [linux (startup-text (Linux) false true false)]
+    [windows (startup-text (Windows) false true false)]
+    [library (startup-text (Windows) false false false)]
+    (and
+      (not (string.contains (& linux) "_tl_start:"))
+      (not (string.contains (& windows) "_tl_start:"))
+      (not (string.contains (& library) "_tl_start:"))
+      (match (source_tests.assemble-for-target (& windows) (Windows))
+        [(Ok obj) (< (coff-section (& obj) ".rsrc") 0)]
+        [(Err _) false])
+      (match (source_tests.assemble-for-target (& library) (Windows))
+        [(Ok obj) (< (coff-section (& obj) ".rsrc") 0)]
+        [(Err _) false])
+      (match (source_tests.assemble-for-target (& linux) (Linux))
+        [(Ok _) true]
+        [(Err _) false]))))
+
+(define (compiler-backend-final-tests-main) : i64
+  (builtins.compiler-builtin-initialize-for-parse!)
+  (test.assert-true
+    (startup-ok?)
+    "native entry, TLCI bridges, and COFF unwind/resource rows")
+  (test.assert-true (entry-policy-ok?) "CRT and library entry policies")
+  42)
+
+(test backend-final-native-entry (compiler-backend-final-tests-main) unit)
+
+(define (coff-defined-symbol-once? [obj : (& str)] [name : (& str)]) : bool
+  (let
+    [symbols (layout.compiler-object-layout-u32-at obj 8)]
+    [count (layout.compiler-object-layout-u32-at obj 12)]
+    [strtab (+ symbols (* 18 count))]
+    [n (string.string-length name)]
+    [i : i64 0]
+    [matches : i64 0]
+    (while (< i count)
+      (let
+        [row (+ symbols (* 18 i))]
+        [short? (!= (layout.compiler-object-layout-u32-at obj row) 0)]
+        [at
+          (if short?
+            row
+            (+ strtab (layout.compiler-object-layout-u32-at obj (+ row 4))))]
+        (when
+          (and
+            (or (not short?) (<= n 8))
+            (string.is-string-prefix-at obj name at)
+            (or
+              (and short? (= n 8))
+              (= (layout.compiler-object-layout-u8-at obj (+ at n)) 0)))
+          (when
+            (= (layout.compiler-object-layout-u16-at obj (+ row 12)) 0)
+            (return false))
+          (+= matches 1))
+        (+= i (+ 1 (layout.compiler-object-layout-u8-at obj (+ row 17))))))
+    (= matches 1)))
+
+(define (coff-probe-unwind [frame : i64]) : String
+  (let
+    [policy (state.compiler-backend-target-policy-new (Windows))]
+    [text
+      (str_cat.str-cat
+        ".text\n.seh_proc bridge\nbridge:\n    pushq %rsi\n    .seh_pushreg %rsi\n    pushq %rdi\n    .seh_pushreg %rdi\n"
+        (scalar.compiler-backend-emit-stack-sub policy frame)
+        "    .seh_stackalloc "
+        (string.int->string frame)
+        "\n    .seh_endprologue\n    ret\n    .seh_endproc\n")]
+    (match (source_tests.assemble-for-target (& text) (Windows))
+      [(Err message) (io.panic message)]
+      [(Ok obj)
+        (let
+          [header (coff-section (& obj) ".xdata")]
+          (when (< header 0) (io.panic "missing unwind section"))
+          (string.substring
+            (& obj)
+            (layout.compiler-object-layout-u32-at (& obj) (+ header 20))
+            (layout.compiler-object-layout-u32-at (& obj) (+ header 16))))])))

@@ -1797,13 +1797,15 @@ stdout not-contains unused_2darchive_2dfunction
 stdout not-contains tl_memchr
 in file {{dir}}/target/dev/archive_runtime.s
 not-contains tl_arena_sanitize_enable:
-step direct-object-override
-exec env TYPELISP_LINUX_DIRECT_OBJECT=1 "{{compiler}}" build --manifest-path "{{dir}}/typelisp.pkg" --opt-level {{opt}}
+step archive-runtime-inputs
+in file {{dir}}/target/dev/archive_runtime.runtime-inputs
+contains assembler 21:typelisp-linux-x86_64
+exec "{{compiler}}" build --manifest-path "{{dir}}/typelisp.pkg" --opt-level {{opt}}
 stderr empty
 exec "{{dir}}/target/dev/archive_runtime"
 exit 42
-step direct-object-override-scalar-consumer
-exec env TYPELISP_LINUX_DIRECT_OBJECT=1 "{{compiler}}" build --manifest-path "{{dir}}/typelisp.pkg" --opt-level {{opt}} --backend-mode scalar --cfg archive-scalar-consumer
+step scalar-archive-consumer
+exec "{{compiler}}" build --manifest-path "{{dir}}/typelisp.pkg" --opt-level {{opt}} --backend-mode scalar --cfg archive-scalar-consumer
 stderr empty
 exec "{{dir}}/target/dev/archive_runtime"
 exit 42

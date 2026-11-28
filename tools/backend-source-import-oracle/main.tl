@@ -2,8 +2,6 @@
 (import compiler_backend_state as be_state)
 (import compiler_backend as backend)
 (import compiler_diagnostic as diagnostic)
-(import compiler_object_elf as elf)
-(import compiler_object_coff as coff)
 (import compiler_backend_source_tests as source_tests)
 (import stdlib.io)
 (import stdlib.byte_buf)
@@ -22,34 +20,12 @@
           (be_state.CompilerBackendTarget.Windows)
           (io.panic "expected linux or windows")))]
     [source : String (byte_buf.to-string (io.read-file (io.arg 3)))]
-    (when
-      (string.eq (io.arg 2) "admission")
-      (let
-        [status : String (source_tests.source-object-status source target)]
-        (io.println "{}" status)
-        (return
-          (if (string.eq status "eligible")
-            0
-            2))))
     (let
       [result : be_state.ResultCompilerBackend
         (if (string.eq (io.arg 2) "asm")
           (backend.compiler-backend-emit-source-for-target source target)
           (if (string.eq (io.arg 2) "object")
-            (match (backend.compiler-backend-emit-source-object-image-for-target
-              source
-              target)
-              [(Err error) (be_state.ResultCompilerBackend.Err error)]
-              [(Ok image)
-                (match target
-                  [(Linux)
-                    (match (elf.compiler-object-elf-render (& image))
-                      [(Ok bytes) (be_state.ResultCompilerBackend.Ok bytes)]
-                      [(Err error) (io.panic error)])]
-                  [(Windows)
-                    (match (coff.compiler-object-coff-render (& image))
-                      [(Ok bytes) (be_state.ResultCompilerBackend.Ok bytes)]
-                      [(Err error) (io.panic error)])])])
+            (source_tests.assemble-source-for-target source target)
             (io.panic "expected asm or object")))]
       (match result
         [(Ok bytes)

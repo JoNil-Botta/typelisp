@@ -14,7 +14,6 @@
 (import compiler_profile_state as profile_state)
 (import stdlib.text_buf)
 (import stdlib.text_buf_borrowed)
-(import compiler_object as cobj)
 (import compiler_intern as ci)
 (import stdlib.arena)
 (import stdlib.env)
@@ -894,63 +893,6 @@
       ""
       (unsafe
         (string-from-bytes (ptr-cast buf.data : (Ptr u8)) n)))))
-
-(defenum ResultCompilerBackendObject
-  (Ok cobj.CompilerObjectImage)
-  (Err (Box compiler_diagnostic.CompilerDiagnostic)))
-
-;; Serialization support is weaker than semantic support while direct object
-;; lowering is incremental. Direct ELF/COFF callers consume this result before
-;; choosing an object artifact; internal object-image consumers that do not
-;; link the image retain their existing lower-level contract.
-(defenum CompilerBackendObjectAbiContext
-  (Call)
-  (FunctionEntry)
-  (FunctionReturn))
-
-;; A closed route vocabulary shared by object emitters and package callers.
-;; Context is target/kind enums or a numeric resource bound, never a path or
-;; user-controlled symbol.
-(defenum CompilerDirectObjectArtifactKind
-  (Bin)
-  (StaticLib))
-
-(defenum CompilerDirectObjectFallbackReason
-  (ArtifactKindUnavailable
-    CompilerBackendTarget
-    CompilerDirectObjectArtifactKind)
-  (DebugMetadata)
-  (BackendMode)
-  (PrivateSpmdAbi)
-  (ResourceBudget i64 i64)
-  (UnsupportedSemantics)
-  (UnsupportedAbi CompilerBackendTarget CompilerBackendObjectAbiContext)
-  (ObjectEncoding)
-  (UnsupportedCoffImage)
-  (ObjectFixup)
-  (ObjectRelocation)
-  ;; A Windows object relocation against an external symbol that the runtime
-  ;; binding table does not admit to the object route (#8318): the section,
-  ;; the relocation's containing label and that label's offset, and the symbol.
-  (UndeclaredExternal String String i64 String)
-  (MissingEntrySymbol)
-  (MissingRuntimeEntry)
-  (EmptyTextSection)
-  (ForcedAssembly)
-  ;; The ELF writer has no initial-exec TLS relocation or `.data.rel.ro`
-  ;; section yet, so a shared-object emission takes the assembly route.
-  (SharedObjectCodeModel))
-
-(defenum CompilerBackendObjectEligibility
-  (Eligible)
-  (Unsupported CompilerDirectObjectFallbackReason))
-
-(define (compiler-backend-object-unsupported-semantics-category) : CompilerDirectObjectFallbackReason
-  UnsupportedSemantics)
-
-(defenum CompilerBackendSwitchValidation
-  (Ok)
-  (Err String))
 
 (defstruct CompilerBackendPicOutput
   (asm String)

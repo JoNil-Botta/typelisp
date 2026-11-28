@@ -1,17 +1,17 @@
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_state as be_state)
 (import compiler_backend as backend)
-(import compiler_backend_object as be_object)
+(import compiler_assemble_linux_x64 as linux_asm)
+(import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_lower as lower)
 (import compiler_ast_types as ast)
-(import compiler_diagnostic as diagnostic)
 (import compiler_intern as intern)
+(import compiler_diagnostic as diagnostic)
 (import compiler_builtin_ids as builtins)
 (import compiler_load as load)
 (import compiler_parse_core as parser)
 (import compiler_typecheck_api as typecheck)
 (import compiler_typecheck_core as tc)
-(import compiler_profile_state as profile)
 (import stdlib.iterator)
 (import stdlib.str_cat)
 (import stdlib.string)
@@ -46,35 +46,35 @@
       (diagnostic.compiler-diagnostic-message error)
       needle)))
 
-;; Raw images are not admission decisions. The allocation control must retain
-;; the existing semantic exclusion until runtime bodies are materialized.
-(define (source-object-status
+(defenum ResultAssembly
+  (Ok String)
+  (Err String))
+
+(define (assemble-for-target
+  [text : (& str)]
+  [target : be_state.CompilerBackendTarget]) : ResultAssembly
+  (match target
+    [(Linux)
+      (match (linux_asm.assemble-linux-x64 text)
+        [(Ok bytes) (Ok bytes)]
+        [(Err message) (Err message)])]
+    [(Windows)
+      (match (windows_asm.assemble-windows-x64 text)
+        [(Ok bytes) (Ok bytes)]
+        [(Err message) (Err message)])]))
+
+;; Test both artifact producers through the public standalone source helper.
+(define (assemble-source-for-target
   [source : String]
-  [target : be_state.CompilerBackendTarget]) : String
-  (match (backend.compiler-backend-lower-source-for-target source target)
-    [(Err error)
-      (diagnostic.compiler-diagnostic-render (& (__tl-box-place error)))]
-    [(Ok program _ owner)
-      (let
-        [state : be_state.CompilerBackendState
-          (be_state.compiler-backend-state-new
-            (intern.intern-compat-state-capture-active))]
-        [eligibility : be_state.CompilerBackendObjectEligibility
-          (backend.compiler-backend-object-program-eligibility-with-pools-and-profile-state
-            state
-            (ast.ast-node-pool-context-capture-active)
-            program
-            target
-            (profile.compiler-profile-state-new))]
-        [status : String
-          (match eligibility
-            [(Eligible) "eligible"]
-            [(Unsupported reason)
-              (be_object.compiler-direct-object-fallback-category reason)])]
-        (backend.compiler-backend-state-release-final-arenas! state)
-        (lower.compiler-lower-arena-state-release!
-          (lower.compiler-lower-state-arenas owner))
-        status)]))
+  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
+  (match (backend.compiler-backend-emit-source-for-target source target)
+    [(Err error) (Err error)]
+    [(Ok text)
+      (match (assemble-for-target (& text) target)
+        [(Ok bytes) (Ok bytes)]
+        [(Err message)
+          (Err
+            (box (diagnostic.compiler-diagnostic-at-start "<assembly>" message)))])]))
 
 (define (import-matrix-ok?) : bool
   (let
@@ -82,8 +82,8 @@
       (__tl_make-array
         (string.copy (& payload-source))
         (string.copy (& aliases-source))
-        (string.copy (& wildcard-source)))]
-    [ok : bool true]
+        (string.copy (& wildcard-source))
+        (string.copy (& concat-source)))]
     (for [target-index (iterator.range 0 2)]
       (let
         [target : be_state.CompilerBackendTarget
@@ -91,51 +91,13 @@
             (Linux)
             (Windows))]
         (for [index (iterator.range 0 (array-length sources))]
-          (set!
-            ok
-            (and
-              ok
-              (match (backend.compiler-backend-emit-source-for-target
-                (string.copy (& (array-ref sources index)))
-                target)
-                [(Ok text) (> (string.string-length text) 0)]
-                [(Err _) false])))
-          ;; Direct object emission takes only programs object eligibility
-          ;; admits (a bounds check has no direct encoding); the rest use
-          ;; the assembly route above.
-          (set!
-            ok
-            (and
-              ok
-              (let
-                [status : String
-                  (source-object-status
-                    (string.copy (& (array-ref sources index)))
-                    target)]
-                (if (string.eq (& status) "eligible")
-                  (match (backend.compiler-backend-emit-source-object-image-for-target
-                    (string.copy (& (array-ref sources index)))
-                    target)
-                    [(Ok _) true]
-                    [(Err _) false])
-                  true)))))
-        (set!
-          ok
-          (and
-            ok
-            (match (backend.compiler-backend-emit-source-for-target
-              (string.copy (& concat-source))
-              target)
-              [(Ok _) true]
-              [(Err _) false])))
-        (set!
-          ok
-          (and
-            ok
-            (string.eq
-              (source-object-status (string.copy (& concat-source)) target)
-              "unsupported-object-semantics")))))
-    ok))
+          (match (assemble-source-for-target
+            (string.copy (& (array-ref sources index)))
+            target)
+            [(Ok bytes)
+              (when (= (string.string-length bytes) 0) (return false))]
+            [(Err _) (return false)]))))
+    true))
 
 (define (private-context-retired? [source : String] [expected-ok : bool]) : bool
   (let

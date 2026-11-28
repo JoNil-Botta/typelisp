@@ -44,8 +44,8 @@
 (define (tc-lifetime-subst-len [subst : tc_core.TcLifetimeSubst]) : i64
   (match subst
     [(Nil) 0]
-    [(One _ _) 1]
-    [(Dense _ _ len) len]))
+    [(One _ _ _) 1]
+    [(Dense _ _ len _) len]))
 
 (define (tc-lifetime-subst-wide-and-order-ok?) : bool
   (let
@@ -143,13 +143,13 @@
       (tc-lifetime-subst-lookup-eq? right 40 140)
       (tc-lifetime-subst-lookup-missing? right 30)
       (match left
-        [(Dense left-address left-tail left-len)
+        [(Dense left-address left-tail left-len _)
           (match right
-            [(Dense right-address _ _)
+            [(Dense right-address _ _ _)
               (and
                 (= left-address right-address)
                 (match duplicate
-                  [(Dense duplicate-address duplicate-tail duplicate-len)
+                  [(Dense duplicate-address duplicate-tail duplicate-len _)
                     (and
                       (= duplicate-address left-address)
                       (= duplicate-tail left-tail)
@@ -183,21 +183,27 @@
     (while (< index (array-length names))
       (let
         [name : i64 (array-ref names index)]
-        [key : i64 (tc_core.tc-lifetime-subst-pin-key name)]
         [pinned : tc_core.TcLifetimeSubst
-          (tc_core.tc-lifetime-subst-push-for-variance
+          (tc_core.tc-lifetime-subst-push-bound
             root
             name
             777
-            (tc_core.TcVariance.TcVarianceInvariant))]
+            (tc_core.tc-variance-code (tc_core.TcVariance.TcVarianceInvariant))
+            -1
+            false)]
         [sibling : tc_core.TcLifetimeSubst
           (tc-lifetime-subst-must-bind root 30 130)]
         (unless
           (and
-            (< key 0)
-            (tc_core.tc-lifetime-subst-pinned? pinned name)
-            (not (tc_core.tc-lifetime-subst-pinned? root name))
-            (not (tc_core.tc-lifetime-subst-pinned? sibling name))
+            (match (tc_core.tc-lifetime-subst-bind-for-variance
+              (tc_core.tc-empty-env)
+              pinned
+              name
+              778
+              (tc_core.TcVariance.TcVarianceInvariant))
+              [(Ok _) false]
+              [(Err _) true])
+            (tc-lifetime-subst-lookup-missing? sibling name)
             (tc-lifetime-subst-lookup-eq? pinned name 777)
             (tc-lifetime-subst-lookup-missing? root name)
             (tc-lifetime-subst-lookup-eq? pinned 10 110)
@@ -212,3 +218,131 @@
   (unless
     (tc-lifetime-subst-storage-ok?)
     (io.panic "typecheck: dense lifetime-substitution storage failed")))
+
+(test
+  compiler-typecheck-lifetime-subst-lower-bound-retry
+  (let
+    [env : tc_core.TcTypeEnv (tc_core.tc-empty-env)]
+    [lower : i64 (tc_core.tc-call-temporary-lifetime-id)]
+    [longer : i64 (tc_core.tc-unconstrained-lifetime-id)]
+    [root : tc_core.TcLifetimeSubst
+      (tc_core.tc-lifetime-subst-push-bound
+        Nil
+        10
+        lower
+        (tc_core.tc-variance-code (tc_core.TcVariance.TcVarianceContravariant))
+        -1
+        false)]
+    ;; An equal covariant occurrence still restricts the upper bound in this branch.
+    [restricted : tc_core.TcLifetimeSubst
+      (match (tc_core.tc-lifetime-subst-bind-for-variance
+        env
+        root
+        10
+        lower
+        (tc_core.TcVariance.TcVarianceCovariant))
+        [(Ok next) next]
+        [(Err message) (io.panic message)])]
+    (match (tc_core.tc-lifetime-subst-bind-for-variance
+      env
+      restricted
+      10
+      longer
+      (tc_core.TcVariance.TcVarianceInvariant))
+      [(Ok _)
+        (io.panic "typecheck: invariant exceeded earlier covariant bound")]
+      [(Err _) unit])
+    (match (tc_core.tc-lifetime-subst-bind-for-variance
+      env
+      root
+      10
+      longer
+      (tc_core.TcVariance.TcVarianceInvariant))
+      [(Ok pinned)
+        (unless
+          (and
+            (tc-lifetime-subst-lookup-eq? pinned 10 longer)
+            (tc-lifetime-subst-lookup-eq? root 10 lower)
+            (tc-lifetime-subst-lookup-eq? restricted 10 lower))
+          (io.panic "typecheck: substituted lifetime escaped its snapshot"))]
+      [(Err message) (io.panic message)])))
+
+(define (tc-test-call-bound
+  [subst : tc_core.TcLifetimeSubst]
+  [name : i64]
+  [actual : i64]
+  [position : tc_core.TcVariance]) : tc_core.TcLifetimeSubst
+  (match (tc_core.tc-lifetime-subst-bind-for-variance
+    (tc_core.tc-empty-env)
+    subst
+    name
+    actual
+    position)
+    [(Ok next) next]
+    [(Err message) (io.panic message)]))
+
+(define (tc-test-alternating-call-bounds [count : i64]) : unit
+  (let
+    [short : i64 (tc_core.tc-call-temporary-lifetime-id)]
+    [long : i64 (tc_core.tc-unconstrained-lifetime-id)]
+    ;; Only the oldest lower bound is long enough. Each intervening upper
+    ;; bound admits it, so candidate-by-candidate validation scans the whole
+    ;; chain for every occurrence before reaching the answer.
+    [subst : tc_core.TcLifetimeSubst
+      (tc-test-call-bound Nil 10 long (TcVarianceContravariant))]
+    [index : i64 1]
+    [fits? : bool true]
+    (while (< index count)
+      (set!
+        subst
+        (if (= (bit-and index 1) 0)
+          (tc-test-call-bound subst 10 short (TcVarianceContravariant))
+          (tc-test-call-bound subst 10 long (TcVarianceCovariant))))
+      (set! index (+ index 1)))
+    (let
+      [resolved : tc_core.TcLifetimeSubst
+        (tc_core.tc-call-lifetime-resolve
+          (tc_core.tc-empty-env)
+          subst
+          (&mut fits?))]
+      (unless
+        (and fits? (tc-lifetime-subst-lookup-eq? resolved 10 long))
+        (io.panic "typecheck: alternating bounds lost the longest lower bound")))))
+
+(test
+  compiler-typecheck-alternating-call-bounds
+  (tc-test-alternating-call-bounds 65)
+  (tc-test-alternating-call-bounds 257))
+
+(test
+  compiler-typecheck-interleaved-pending-bounds
+  (let
+    [short : i64 (tc_core.tc-call-temporary-lifetime-id)]
+    [long : i64 (tc_core.tc-unconstrained-lifetime-id)]
+    [a : tc_core.TcLifetimeSubst
+      (tc-test-call-bound Nil 10 short (TcVarianceContravariant))]
+    [both : tc_core.TcLifetimeSubst
+      (tc-test-call-bound a 20 short (TcVarianceContravariant))]
+    [mixed : tc_core.TcLifetimeSubst
+      (tc-test-call-bound both 10 long (TcVarianceCovariant))]
+    [root : tc_core.TcLifetimeSubst
+      (tc-test-call-bound mixed 20 long (TcVarianceCovariant))]
+    [fits? : bool true]
+    [left : tc_core.TcLifetimeSubst
+      (tc_core.tc-call-lifetime-resolve
+        (tc_core.tc-empty-env)
+        (tc-test-call-bound root 10 long (TcVarianceInvariant))
+        (&mut fits?))]
+    [right : tc_core.TcLifetimeSubst
+      (tc_core.tc-call-lifetime-resolve
+        (tc_core.tc-empty-env)
+        (tc-test-call-bound root 20 long (TcVarianceInvariant))
+        (&mut fits?))]
+    (unless
+      (and
+        fits?
+        (tc-lifetime-subst-lookup-eq? left 10 long)
+        (tc-lifetime-subst-lookup-eq? left 20 short)
+        (tc-lifetime-subst-lookup-eq? right 10 short)
+        (tc-lifetime-subst-lookup-eq? right 20 long))
+      (io.panic "typecheck: deferred choices crossed formals or retry branches"))))

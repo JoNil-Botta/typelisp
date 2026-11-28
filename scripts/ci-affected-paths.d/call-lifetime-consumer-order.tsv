@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/safety/call_lifetime_consumer_order_ok.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Consumer call-order fixture runs in the native opt0/1/2 matrix.

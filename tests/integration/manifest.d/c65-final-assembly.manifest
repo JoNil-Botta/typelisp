@@ -1,2 +1,2 @@
 # Both predecessors of the inner merge must deliver their own value.
-final_assembly_edge_copy|all|-|final_assembly_edge_copy.tl|42|-|-
+final_assembly_edge_copy|all|-,0,1,2|tests/integration/final_assembly_edge_copy.tl|42|-|-|-|-

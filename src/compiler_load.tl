@@ -90,8 +90,10 @@
 ;; Sources, manifests, and include payloads are interpreted as text here.
 ;; Make that conversion explicit at the binary IO boundary.
 (define (compiler-load-read-file-text [path : (& path str)]) : String
+  (compiler-load-file-bytes-to-source (io.read-file (string.copy path))))
+
+(define (compiler-load-file-bytes-to-source [contents : byte_buf.ByteBuf]) : String
   (let
-    [contents : byte_buf.ByteBuf (io.read-file (string.copy path))]
     [count : i64 (byte_buf.len contents)]
     [_profile-input : unit
       (cfg compile-profile (compiler-load-profile-note-input-bytes! count) unit)]
@@ -109,12 +111,14 @@
 (define (compiler-load-try-read-file-text [path : (& source str)]) : io.ResultIoString
   (let
     [contents (try (io.try-read-file path))]
-    (begin
-      (cfg
-        compile-profile
-        (compiler-load-profile-note-input-bytes! (byte_buf.len contents))
-        unit)
-      (OkIoString (byte_buf.to-string contents)))))
+    (OkIoString (compiler-load-file-bytes-to-source contents))))
+
+;; Only an absent disk source can fall back to embedded stdlib. Let the
+;; checked source reader diagnose a failed probe.
+(define (compiler-load-source-absent? [path : (& path str)]) : bool
+  (match (io.try-file-exists? path)
+    [(OkIoBool exists) (not exists)]
+    [(ErrIoBool _) false]))
 
 (define (compiler-load-source-read-diagnostic [path : (& path str)]) : (Box
     cdiag.CompilerDiagnostic)
@@ -2339,7 +2343,8 @@
 (define (compiler-load-dependency-catalog-capability-error
   [capability : (& CompilerLoadDependencyCatalogCapability)]
   [identity : String]
-  [message : String]) : String
+  [message : String])
+  (:cold) : String
   (str_cat.str-cat
     "dependency tlci: package "
     (ci.intern-str capability.package-name-id)
@@ -2761,14 +2766,14 @@
 ;; overlay entry for its canonical path when a provider is active, else the
 ;; file itself. Resolution has already chosen `path`, so an overlay can change a
 ;; source's bytes but not which file an import names.
-(define (compiler-load-session-state-read-source-text
+(define (compiler-load-session-state-try-read-source-text
   [state : CompilerLoadSessionState]
-  [path : (& path str)]) : String
+  [path : (& path str)]) : io.ResultIoString
   (let
     [provider : CompilerLoadSourceProvider
       (compiler-load-session-state-source-provider (& state))]
     (if (not provider.active)
-      (compiler-load-read-file-text path)
+      (compiler-load-try-read-file-text path)
       (let
         [canonical : String
           (compiler-load-source-provider-canonical-path (& provider) path)]
@@ -2778,14 +2783,14 @@
             (& canonical))]
         (if (< index 0)
           (let
-            [text : String (compiler-load-read-file-text path)]
+            [text (try (compiler-load-try-read-file-text path))]
             (compiler-load-session-state-source-note!
               state
               (Disk)
               (& canonical)
               path
               (& text))
-            text)
+            (OkIoString text))
           (begin
             (compiler-load-session-state-source-record!
               state
@@ -2796,9 +2801,17 @@
                 (source_overlay.compiler-source-overlay-entry-content
                   (& provider.overlay)
                   index)))
-            (source_overlay.compiler-source-overlay-entry-bytes
-              (& provider.overlay)
-              index)))))))
+            (OkIoString
+              (source_overlay.compiler-source-overlay-entry-bytes
+                (& provider.overlay)
+                index))))))))
+
+(define (compiler-load-session-state-read-source-text
+  [state : CompilerLoadSessionState]
+  [path : (& path str)]) : String
+  (match (compiler-load-session-state-try-read-source-text state path)
+    [(OkIoString text) text]
+    [(ErrIoString _) (io.panic "tl: read-file failed\n")]))
 
 (define (compiler-load-session-source-provider-active?) : bool
   (let
@@ -5567,7 +5580,8 @@
   [kind : CompilerLoadIncludeKind]
   [importer-path : String]
   [include-path : String]
-  [resolved : String]) : cdiag.CompilerDiagnostic
+  [resolved : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (cdiag.compiler-diagnostic-load
     IncludeRead
     (cdiag.compiler-diagnostic-at-start
@@ -7018,7 +7032,8 @@
                 [(or (Ok) (Collision _)) unit]))])))))
 
 (define (compiler-load-unqualified-import-collision-message
-  [collision : CompilerLoadUnqualifiedImportCollision]) : String
+  [collision : CompilerLoadUnqualifiedImportCollision])
+  (:cold) : String
   (str_cat.str-cat
     "compiler-load: ambiguous unqualified import '"
     (str_cat.str-cat
@@ -7656,7 +7671,7 @@
     [parse-cfgs : sym_i64_env.SymI64Env cfgs]
     [source-path-id : i64 parse-identity.source-path-id]
     [fallback-id : i64 parse-identity.module-fallback-id]
-    (match (if (io.file-exists? (string.copy path))
+    (match (if (not (compiler-load-source-absent? (& path)))
       (compiler-load-parse-file-diagnostic-session-id-with-pools
         (owned_view.compiler-owned-shared-view load-state)
         (string.copy path)
@@ -11990,14 +12005,14 @@
   [path : String]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : parser.ResultAstProgramDiagnostic
-  (let
-    [source : String
-      (compiler-load-session-state-read-source-text load-state (& path))]
-    (compiler-load-parse-source-diagnostic-escaping-with-pools
-      path
-      (& source)
-      cfgs
-      pools)))
+  (match (compiler-load-session-state-try-read-source-text load-state (& path))
+    [(OkIoString source)
+      (compiler-load-parse-source-diagnostic-escaping-with-pools
+        path
+        (& source)
+        cfgs
+        pools)]
+    [(ErrIoString _) (Err (compiler-load-source-read-diagnostic (& path)))]))
 
 ;; The pool owns the AST as it is built. Release the source and parser
 ;; temporaries on either exit, rolling back all appended rows on failure.
@@ -12012,8 +12027,6 @@
     [_use-scratch : unit
       (unsafe
         (arena.tl_arena_set scratch-root))]
-    [source : String
-      (compiler-load-session-state-read-source-text load-state (& path))]
     [origin-storage : i64
       (parser.compiler-parse-origin-storage
         (parser.compiler-parse-control-from-cfg cfgs))]
@@ -12021,9 +12034,9 @@
       (parser.compiler-parse-origin-checkpoint origin-storage)]
     [records-start : i64 (reader.sp-node-pool-len)]
     [parsed : parser.ResultAstProgramDiagnostic
-      (compiler-load-parse-source-diagnostic-escaping-with-pools
+      (compiler-load-parse-file-diagnostic-escaping-with-pools
+        load-state
         path
-        (& source)
         cfgs
         pools)]
     (match parsed
@@ -12751,7 +12764,7 @@
                 expected-module)
               cbi.compiler-builtin-id-fix-empty)]
           [parse-cfgs : sym_i64_env.SymI64Env cfgs]
-          (if (io.file-exists? (string.copy path))
+          (if (not (compiler-load-source-absent? (& path)))
             (let
               [program
                 (try
@@ -12896,7 +12909,7 @@
               [else
                 (compiler-load-parse-context-name-id source-module-fallback)])]
           [parse-cfgs : sym_i64_env.SymI64Env cfgs]
-          (if (io.file-exists? (string.copy path))
+          (if (not (compiler-load-source-absent? (& path)))
             (let
               [program
                 (try
@@ -14747,7 +14760,7 @@
         [(string.eq source-module-fallback module-id-fallback)
           module-id-fallback-id]
         [else (compiler-load-parse-context-name-id source-module-fallback)])]
-    (if (io.file-exists? (string.copy path))
+    (if (not (compiler-load-source-absent? (& path)))
       (let
         [program
           (try
@@ -15325,7 +15338,8 @@
 ;: composition/native-link alternatives.
 (define (compiler-pkg-library-dependency-message
   [package-name : String]
-  [alias : String]) : String
+  [alias : String])
+  (:cold) : String
   (str_cat.str-cat
     "library package `"
     package-name

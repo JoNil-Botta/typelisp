@@ -1,0 +1,22 @@
+{
+  "exit": 0,
+  "stderr_exact": "",
+  "message_count": 18,
+  "message_checks": [
+    {"jsonpath_id": 2, "json_contains": "\"result\":{\"success\":true,\"form\":\"(define (answer [value : i64]) : i64 value)\"}"},
+    {"jsonpath_id": 3, "raw_contains": "\"textDocument\":{\"uri\":\"${{TMP_URI}}/did-open-text.tl\",\"version\":7}"},
+    {"jsonpath_id": 4, "json_contains": "\"result\":{\"data\":[0,1,6,8,0,0,8,6,3,2,0,8,5,5,2,0,20,5,5,0]}"},
+    {"jsonpath_id": 5, "raw_contains": "\"result\":[{\"name\":\"answer\""},
+    {"jsonpath_id": 6, "json_contains": "\"result\":{\"success\":true,\"form\":\"(define (answer [value : i64]) : i64 value)\"}"},
+    {"jsonpath_id": 7, "raw_contains": "\"textDocument\":{\"uri\":\"${{TMP_URI}}/did-open-text.tl\",\"version\":7}"},
+    {"jsonpath_id": 8, "json_contains": "\"result\":{\"data\":[0,1,6,8,0,0,8,6,3,2,0,8,5,5,2,0,20,5,5,0]}"},
+    {"jsonpath_id": 9, "raw_contains": "\"result\":[{\"name\":\"answer\""},
+    {"jsonpath_id": 10, "json_contains": "\"result\":{\"success\":true,\"form\":\"(define (answer [value : i64]) : i64 value)\"}"},
+    {"jsonpath_id": 11, "raw_contains": "\"textDocument\":{\"uri\":\"${{TMP_URI}}/did-open-text.tl\",\"version\":7}"},
+    {"jsonpath_id": 12, "json_contains": "\"result\":{\"data\":[0,1,6,8,0,0,8,6,3,2,0,8,5,5,2,0,20,5,5,0]}"},
+    {"jsonpath_id": 13, "raw_contains": "\"result\":[{\"name\":\"answer\""},
+    {"jsonpath_id": 14, "json_contains": "\"result\":[]"},
+    {"jsonpath_id": 15, "json_contains": "\"result\":[]"},
+    {"jsonpath_id": 16, "jsonpath_result": null}
+  ]
+}

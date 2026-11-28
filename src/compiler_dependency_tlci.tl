@@ -15,7 +15,6 @@
 (import compiler_load as load)
 (import package_source_core as package_source)
 (import tlci_core as tlci)
-(cfg dependency-tlci-verification (import stdlib.env as verification_env))
 (cfg test (import stdlib.fs))
 (cfg embedded-stdlib-tlci (import tlci_loader as loader))
 (cfg
@@ -47,36 +46,11 @@
 
 (cfg
   dependency-tlci-verification
-  (define (compiler-dependency-tlci-verification-env? [name : String]) : bool
-    (match (verification_env.get (& name))
-      [(EnvSomeString value) (string.eq value "1")]
-      [(EnvNoString) false])))
-
-(cfg
-  dependency-tlci-verification
-  (define (compiler-dependency-tlci-verification-requested?) : bool
-    (compiler-dependency-tlci-verification-env?
-      "TYPELISP_DEPENDENCY_TLCI_VERIFY")))
-
-(cfg
-  dependency-tlci-verification
-  (define (compiler-dependency-tlci-verification-force-source?) : bool
-    (compiler-dependency-tlci-verification-env?
-      "TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE")))
-
-(define (compiler-dependency-tlci-force-source?) : bool
-  (cfg
-    dependency-tlci-verification
-    (compiler-dependency-tlci-verification-force-source?)
-    false))
-
-(cfg
-  dependency-tlci-verification
   (define (compiler-dependency-tlci-verification-record!
     [state : load.CompilerLoadSessionState]
     [phase : String]
     [requests : i64]) : unit
-    (if (not (compiler-dependency-tlci-verification-requested?))
+    (if (not state.invocation-paths.verify-dependency-tlci)
       unit
       (let
         [observed : load.CompilerLoadDependencyCatalogObservation
@@ -514,10 +488,7 @@
     (begin
       (load.compiler-load-session-state-set-dependency-tlci-force-source!
         (owned_view.compiler-owned-shared-view state)
-        (cfg
-          dependency-tlci-verification
-          (compiler-dependency-tlci-verification-force-source?)
-          false))
+        state.invocation-paths.force-dependency-source)
       (compiler-dependency-tlci-prepare-deps-from!
         (owned_view.compiler-owned-shared-view state)
         manifest-dir

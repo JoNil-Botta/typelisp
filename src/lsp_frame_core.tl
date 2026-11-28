@@ -1,3 +1,4 @@
+(import package_profile_core as pkg_profile)
 (import cli_option_core as cli_option)
 
 ;; lsp_frame_core.tl - Main-free selfhost LSP stdio framing and JSON-RPC slice.
@@ -142,7 +143,7 @@
   (Missing))
 
 (defenum LspInitializeLanguageConfig
-  (Ok target_cfg.CompilerTargetCfg lsp_svec.Vec)
+  (Ok cli_option.CliCompileOptions)
   (Err String))
 
 (defenum LspDocumentLookup
@@ -803,28 +804,12 @@
     [(Ok text) text]
     [(Missing) fallback]))
 
-(define lsp-language-target : target_cfg.CompilerTargetCfg
-  (target_cfg.compiler-target-cfg-host))
-(define lsp-language-cfg-names : lsp_svec.Vec
-  (lsp_svec.new))
 (define lsp-position-encoding-utf8 : bool
   false)
 
-(define (lsp-language-config-reset!) : unit
-  (set! lsp-language-target (target_cfg.compiler-target-cfg-host))
-  (set! lsp-language-cfg-names (lsp_svec.new))
-  (set! lsp-position-encoding-utf8 false))
-
-(define (lsp-language-config-install!
-  [target : target_cfg.CompilerTargetCfg]
-  [cfg-names : lsp_svec.Vec]) : unit
-  (set! lsp-language-target target)
-  (set! lsp-language-cfg-names cfg-names))
-
-(define (lsp-language-cfgs) : sym_i64_env.SymI64Env
-  (target_cfg.compiler-target-cfgs-with-names
-    lsp-language-target
-    (lsp-global-shared-view lsp-language-cfg-names)))
+(define (lsp-default-compiler-options) : cli_option.CliCompileOptions
+  (cli_option.cli-compile-options-with-paths
+    (compiler_load.compiler-load-active-invocation-paths)))
 
 (define (lsp-position-encoding-name) : String
   (if lsp-position-encoding-utf8
@@ -884,11 +869,30 @@
           [(JsonMissing) false])]
       [(JsonMissing) false])))
 
-(define (lsp-initialize-cfg-names [options : json.Json]) : LspInitializeLanguageConfig
+(define (lsp-compiler-options-equal?
+  [left : (& cli_option.CliCompileOptions)]
+  [right : (& cli_option.CliCompileOptions)]) : bool
+  (and
+    (= left.has-target right.has-target)
+    (= left.has-profile right.has-profile)
+    (= left.has-debug right.has-debug)
+    (= left.debug right.debug)
+    (=
+      (pkg_profile.package-profile-release? (& left.profile))
+      (pkg_profile.package-profile-release? (& right.profile)))
+    (string.eq
+      (cli_option.cli-option-target-name
+        (target_cfg.clone-compiler-target-cfg (& left.target)))
+      (cli_option.cli-option-target-name
+        (target_cfg.clone-compiler-target-cfg (& right.target))))
+    (lsp_svec.eq-vec (& left.cfgs) (& right.cfgs))))
+
+(define (lsp-read-compiler-options
+  [options : json.Json]
+  [previous : (& cli_option.CliCompileOptions)]) : LspInitializeLanguageConfig
   (let
-    [target : target_cfg.CompilerTargetCfg
-      (target_cfg.compiler-target-cfg-host)]
-    [cfg-names : lsp_svec.Vec (lsp_svec.new)]
+    [out : cli_option.CliCompileOptions
+      (cli_option.clone-cli-compile-options previous)]
     [error : String ""]
     [target-key : String "target"]
     [cfg-key : String "cfg"]
@@ -900,9 +904,34 @@
         (match target-value
           [(JsonString target-name)
             (match (cli_option.cli-option-target target-name)
-              [(Ok parsed-target) (set! target parsed-target)]
+              [(Ok parsed-target)
+                (set! out.target parsed-target)
+                (set! out.has-target true)]
               [(Err message) (set! error (str_cat.str-cat "lsp: " message))])]
           [_ (set! error "lsp: initializationOptions.target must be a string")])])
+    (when
+      (= (string.string-length (& error)) 0)
+      (match (lsp-json-field-ref (& options) "profile")
+        [(Missing) unit]
+        [(Found value)
+          (match value
+            [(JsonString name)
+              (match (pkg_profile.package-profile-parse name)
+                [(Ok profile)
+                  (set! out.profile profile)
+                  (set! out.has-profile true)]
+                [(Err message) (set! error (str_cat.str-cat "lsp: " message))])]
+            [_ (set! error "lsp: compiler profile must be a string")])]))
+    (when
+      (= (string.string-length (& error)) 0)
+      (match (lsp-json-field-ref (& options) "debug")
+        [(Missing) unit]
+        [(Found value)
+          (match value
+            [(JsonBool debug)
+              (set! out.debug debug)
+              (set! out.has-debug true)]
+            [_ (set! error "lsp: compiler debug must be a boolean")])]))
     (if (= (string.string-length error) 0)
       (match (json.object-get options (& cfg-key))
         [(JsonMissing) unit]
@@ -912,6 +941,7 @@
               (let
                 [items : json.JsonSeq (deref items-box)]
                 [index : i64 0]
+                (set! out.cfgs (lsp_svec.new))
                 (while (and
                   (= (string.string-length error) 0)
                   (< index items.len))
@@ -920,7 +950,7 @@
                     index)
                     [(JsonString name)
                       (lsp_svec.push-ref!
-                        (&mut cfg-names)
+                        (&mut out.cfgs)
                         (string.copy (& name)))]
                     [_
                       (set!
@@ -930,27 +960,30 @@
             [_ (set! error "lsp: initializationOptions.cfg must be an array")])])
       unit)
     (if (= (string.string-length error) 0)
-      (Ok target cfg-names)
+      (Ok out)
       (Err error))))
 
-(define (lsp-initialize-language-config [message : json.Json]) : LspInitializeLanguageConfig
+(define (lsp-read-typelisp-options
+  [options : json.Json]
+  [previous : (& cli_option.CliCompileOptions)]) : LspInitializeLanguageConfig
+  (match (json.object-get
+    (owned_view.compiler-owned-shared-view options)
+    "typelisp")
+    [(JsonFound nested) (lsp-read-compiler-options nested previous)]
+    [(JsonMissing) (lsp-read-compiler-options options previous)]))
+
+(define (lsp-initialize-language-config
+  [message : json.Json]
+  [defaults : (& cli_option.CliCompileOptions)]) : LspInitializeLanguageConfig
   (let
     [params-key : String "params"]
     [options-key : String "initializationOptions"]
-    [typelisp-key : String "typelisp"]
     (match (json.object-get message (& params-key))
-      [(JsonMissing) (Ok (target_cfg.compiler-target-cfg-host) (lsp_svec.new))]
+      [(JsonMissing) (Ok (cli_option.clone-cli-compile-options defaults))]
       [(JsonFound params)
         (match (json.object-get params (& options-key))
-          [(JsonMissing)
-            (Ok (target_cfg.compiler-target-cfg-host) (lsp_svec.new))]
-          [(JsonFound options)
-            (match (json.object-get
-              (owned_view.compiler-owned-shared-view options)
-              (& typelisp-key))
-              [(JsonFound typelisp-options)
-                (lsp-initialize-cfg-names typelisp-options)]
-              [(JsonMissing) (lsp-initialize-cfg-names options)])])])))
+          [(JsonMissing) (Ok (cli_option.clone-cli-compile-options defaults))]
+          [(JsonFound options) (lsp-read-typelisp-options options defaults)])])))
 
 (define (lsp-write-json [value : json.Json]) : unit
   (lsp-frame-write-body (json.stringify value)))
@@ -1930,7 +1963,7 @@
       (if (fs.path-absolute? (& normalized))
         normalized
         (let
-          [cwd : String (fs.current-dir)]
+          [cwd : String (compiler_load.compiler-load-invocation-cwd)]
           [joined : String (fs.path-join (& cwd) (& normalized))]
           (fs.path-normalize (& joined)))))))
 
@@ -1940,7 +1973,7 @@
     (if (fs.path-absolute? (& normalized))
       normalized
       (let
-        [cwd : String (fs.current-dir)]
+        [cwd : String (compiler_load.compiler-load-invocation-cwd)]
         [joined : String (fs.path-join (& cwd) (& normalized))]
         (fs.path-normalize (& joined))))))
 
@@ -2454,7 +2487,8 @@
   [path : String]
   [text : String]
   [version : i64]
-  [stdlib-roots : lsp_svec.Vec]) : json.JsonSeq
+  [stdlib-roots : lsp_svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]) : json.JsonSeq
   (lsp-lint-findings-to-json
     (owned_view.compiler-owned-shared-view text)
     version
@@ -2462,7 +2496,7 @@
       path
       text
       stdlib-roots
-      (lsp-language-cfgs))
+      cfgs)
     0
     (json.list-empty)))
 
@@ -2613,15 +2647,22 @@
   [path : String]
   [text : String]
   [version : i64]
-  [stdlib-roots : lsp_svec.Vec]) : LspAnalyzeResult
+  [stdlib-roots : lsp_svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]
+  [config-error : String]
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]) : LspAnalyzeResult
+  (when
+    (> (string.string-length (& config-error)) 0)
+    (return (lsp-analyze-validation-error uri text version 1 1 config-error "")))
   (match (lsp-validate-forms-result
     (owned_view.compiler-owned-shared-view text))
     [(Invalid line col msg ctx)
-      (match (compiler_semantic_index.compiler-check-source-index-with-roots-and-cfg
+      (match (compiler_semantic_index.compiler-check-source-index-in-project
         (owned_view.compiler-owned-shared-view path)
         (owned_view.compiler-owned-shared-view text)
         stdlib-roots
-        (lsp-language-cfgs))
+        cfgs
+        project)
         [(Partial diagnostics semantic-index)
           (lsp-analyze-partial-result
             uri
@@ -2644,12 +2685,14 @@
             (owned_view.compiler-owned-shared-view path)
             (owned_view.compiler-owned-shared-view text)
             version
-            (owned_view.compiler-owned-shared-view stdlib-roots))]
-        (match (compiler_semantic_index.compiler-check-source-index-with-roots-and-cfg
+            (owned_view.compiler-owned-shared-view stdlib-roots)
+            cfgs)]
+        (match (compiler_semantic_index.compiler-check-source-index-in-project
           (owned_view.compiler-owned-shared-view path)
           (owned_view.compiler-owned-shared-view text)
           stdlib-roots
-          (lsp-language-cfgs))
+          cfgs
+          project)
           [(Ok _ semantic-index)
             (lsp-publish-diagnostics uri lint-diags)
             (LspAnalyzeResult
@@ -2712,10 +2755,58 @@
           [_ Missing])]
       [(JsonMissing) Missing])))
 
+(define (lsp-reanalyze-document
+  [docs : lsp_document_vec.Vec]
+  [uri : String]
+  [path : String]
+  [text : String]
+  [version : i64]
+  [stdlib-roots : lsp_svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]
+  [config-error : String]
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]) : lsp_document_vec.Vec
+  (let
+    [analysis : LspAnalyzeResult
+      (lsp-analyze-document
+        (string.copy (& uri))
+        (string.copy (& path))
+        (string.copy (& text))
+        version
+        stdlib-roots
+        cfgs
+        config-error
+        project)]
+    (lsp-clear-stale-diagnostics
+      docs
+      (string.copy (& uri))
+      (lsp-diagnostic-uris-copy (& analysis.diagnostic-uris)))
+    (let
+      [updated : lsp_document_vec.Vec
+        (lsp-documents-set-check-cache
+          (lsp-documents-set-versioned
+            docs
+            (string.copy (& uri))
+            path
+            text
+            version
+            analysis.diagnostic-uris)
+          uri
+          analysis.check-cache)]
+      (if analysis.semantic-present
+        (lsp-documents-set-semantic-index
+          updated
+          (& uri)
+          version
+          analysis.semantic-index)
+        updated))))
+
 (define (lsp-did-open
   [params : json.Json]
   [docs : lsp_document_vec.Vec]
-  [stdlib-roots : lsp_svec.Vec]) : LspDocumentHandleResult
+  [stdlib-roots : lsp_svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]
+  [config-error : String]
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]) : LspDocumentHandleResult
   (let
     [key : String "textDocument"]
     (match (json.object-get params (& key))
@@ -2730,40 +2821,17 @@
               [version : i64 (lsp-json-int-field-default document "version" -1)]
               (match (lsp-file-uri-to-path uri)
                 [(Ok path)
-                  (let
-                    [analysis : LspAnalyzeResult
-                      (lsp-analyze-document
-                        (owned_view.compiler-owned-shared-view uri)
-                        (owned_view.compiler-owned-shared-view path)
-                        (owned_view.compiler-owned-shared-view text)
-                        version
-                        stdlib-roots)]
-                    (lsp-clear-stale-diagnostics
+                  (Continue
+                    (lsp-reanalyze-document
                       docs
                       uri
-                      (owned_view.compiler-owned-shared-view
-                        analysis.diagnostic-uris))
-                    (let
-                      [updated-docs : lsp_document_vec.Vec
-                        (lsp-documents-set-check-cache
-                          (lsp-documents-set-versioned
-                            docs
-                            (owned_view.compiler-owned-shared-view uri)
-                            path
-                            text
-                            version
-                            analysis.diagnostic-uris)
-                          uri
-                          analysis.check-cache)]
-                      [semantic-docs : lsp_document_vec.Vec
-                        (if analysis.semantic-present
-                          (lsp-documents-set-semantic-index
-                            updated-docs
-                            uri
-                            version
-                            analysis.semantic-index)
-                          updated-docs)]
-                      (Continue semantic-docs)))]
+                      path
+                      text
+                      version
+                      stdlib-roots
+                      cfgs
+                      (string.copy (& config-error))
+                      project))]
                 [(Err message)
                   (lsp-publish-uri-diagnostic uri message)
                   (Continue docs)]))]
@@ -2773,7 +2841,10 @@
 (define (lsp-did-change
   [params : json.Json]
   [docs : lsp_document_vec.Vec]
-  [stdlib-roots : lsp_svec.Vec]) : LspDocumentHandleResult
+  [stdlib-roots : lsp_svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]
+  [config-error : String]
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]) : LspDocumentHandleResult
   (let
     [key : String "textDocument"]
     (match (json.object-get
@@ -2788,40 +2859,17 @@
                 [(Ok text)
                   (match (lsp-file-uri-to-path uri)
                     [(Ok path)
-                      (let
-                        [analysis : LspAnalyzeResult
-                          (lsp-analyze-document
-                            (owned_view.compiler-owned-shared-view uri)
-                            (owned_view.compiler-owned-shared-view path)
-                            (owned_view.compiler-owned-shared-view text)
-                            version
-                            stdlib-roots)]
-                        (lsp-clear-stale-diagnostics
+                      (Continue
+                        (lsp-reanalyze-document
                           docs
                           uri
-                          (owned_view.compiler-owned-shared-view
-                            analysis.diagnostic-uris))
-                        (let
-                          [updated-docs : lsp_document_vec.Vec
-                            (lsp-documents-set-check-cache
-                              (lsp-documents-set-versioned
-                                docs
-                                (owned_view.compiler-owned-shared-view uri)
-                                path
-                                text
-                                version
-                                analysis.diagnostic-uris)
-                              uri
-                              analysis.check-cache)]
-                          [semantic-docs : lsp_document_vec.Vec
-                            (if analysis.semantic-present
-                              (lsp-documents-set-semantic-index
-                                updated-docs
-                                uri
-                                version
-                                analysis.semantic-index)
-                              updated-docs)]
-                          (Continue semantic-docs)))]
+                          path
+                          text
+                          version
+                          stdlib-roots
+                          cfgs
+                          (string.copy (& config-error))
+                          project))]
                     [(Err message)
                       (lsp-publish-uri-diagnostic uri message)
                       (Continue docs)])]
@@ -2842,7 +2890,10 @@
                             doc-path
                             doc-text
                             doc-version
-                            stdlib-roots)]
+                            stdlib-roots
+                            cfgs
+                            (string.copy (& config-error))
+                            project)]
                         [updated-docs : lsp_document_vec.Vec
                           (lsp-documents-set-check-cache
                             docs
@@ -3419,12 +3470,16 @@
   [request-range : json.Json]
   [context-diagnostics : json.JsonSeq]
   [stdlib-roots : lsp_svec.Vec]
-  [acc : json.JsonSeq]) : json.JsonSeq
-  (match (compiler_check_core.compiler-check-source-with-roots-and-cfg
+  [acc : json.JsonSeq]
+  [cfgs : sym_i64_env.SymI64Env]
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]) : json.JsonSeq
+  (match (compiler_check_core.compiler-check-source-in-project
     (owned_view.compiler-owned-shared-view path)
     text
     stdlib-roots
-    (lsp-language-cfgs))
+    cfgs
+    project
+    (tc.tc-serial-job-state))
     [(Ok _ _) acc]
     [(Err diagnostic-box _)
       (lsp-code-action-compiler-diagnostics
@@ -3594,7 +3649,9 @@
   [id : json.Json]
   [params : json.Json]
   [docs : (& docs lsp_document_vec.Vec)]
-  [stdlib-roots : lsp_svec.Vec]) : unit
+  [stdlib-roots : lsp_svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]) : unit
   (let
     [text-document-key : String "textDocument"]
     [context-key : String "context"]
@@ -3681,7 +3738,9 @@
                                       context-diagnostics)
                                     (owned_view.compiler-owned-shared-view
                                       stdlib-roots)
-                                    (json.list-empty))
+                                    (json.list-empty)
+                                    cfgs
+                                    project)
                                   (json.list-empty))]
                               [findings : lint.LintFindings
                                 (if has-lint
@@ -3689,7 +3748,7 @@
                                     (string.copy (& doc-path))
                                     (string.copy (& doc-text))
                                     stdlib-roots
-                                    (lsp-language-cfgs))
+                                    cfgs)
                                   (lint.lint-findings-empty))]
                               [actions : json.JsonSeq
                                 (lsp-code-action-lint-from
@@ -3709,8 +3768,10 @@
   [id : json.Json]
   [params : json.Json]
   [docs : (& docs lsp_document_vec.Vec)]
-  [stdlib-roots : lsp_svec.Vec]) : unit
-  (lsp-code-action-respond id params docs stdlib-roots))
+  [stdlib-roots : lsp_svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]) : unit
+  (lsp-code-action-respond id params docs stdlib-roots cfgs project))
 
 ;; --------------------------------------------------------------------------
 ;; Go-to-definition (textDocument/definition).
@@ -6600,7 +6661,9 @@
   [range : json.Json]
   [docs : (& docs lsp_document_vec.Vec)]
   [stdlib-roots : lsp_svec.Vec]
-  [job-state : tc.TcJobState]) : unit
+  [job-state : tc.TcJobState]
+  [cfgs : sym_i64_env.SymI64Env]
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]) : unit
   (match (lsp-documents-lookup docs uri)
     [(Found path text _)
       (let
@@ -6626,11 +6689,12 @@
           (compiler_load.compiler-load-session-state-shared-view (& load-state))
           false)
         (tc.tc-inlay-hints-enable-for-state! inlay-state)
-        (match (compiler_check_core.compiler-check-source-with-roots-and-cfg-and-job-state
+        (match (compiler_check_core.compiler-check-source-in-project
           path
           (owned_view.compiler-owned-shared-view text)
           stdlib-roots
-          (lsp-language-cfgs)
+          cfgs
+          project
           job-state)
           [(or (Ok _ _) (Err _ _)) unit])
         (let
@@ -6650,7 +6714,9 @@
   [params : json.Json]
   [docs : (& docs lsp_document_vec.Vec)]
   [stdlib-roots : lsp_svec.Vec]
-  [job-state : tc.TcJobState]) : unit
+  [job-state : tc.TcJobState]
+  [cfgs : sym_i64_env.SymI64Env]
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]) : unit
   (let
     [td-key : String "textDocument"]
     (match (json.object-get
@@ -6663,7 +6729,15 @@
               [range-key : String "range"]
               (match (json.object-get params (& range-key))
                 [(JsonFound range)
-                  (lsp-inlay-respond id uri range docs stdlib-roots job-state)]
+                  (lsp-inlay-respond
+                    id
+                    uri
+                    range
+                    docs
+                    stdlib-roots
+                    job-state
+                    cfgs
+                    project)]
                 [(JsonMissing)
                   (lsp-write-response id (lsp-json-array (json.list-empty)))]))]
           [(Missing) (lsp-write-response id (lsp-json-array (json.list-empty)))])]
@@ -7778,7 +7852,8 @@
   [index : (& index lsp_vector_families.LspWorkspaceIndex)]) : lsp_vector_families.LspWorkspaceIndex
   (lsp_vector_families.LspWorkspaceIndex
     (lsp-workspace-roots-copy index.roots)
-    (lsp-workspace-sources-copy index.sources)))
+    (lsp-workspace-sources-copy index.sources)
+    (cli_option.clone-cli-compile-options (& index.options))))
 
 (define (lsp-workspace-semantic-cache-new) : lsp_vector_families.LspWorkspaceSemanticCache
   (lsp_vector_families.LspWorkspaceSemanticCache
@@ -8111,7 +8186,8 @@
     [workspace : lsp_vector_families.LspWorkspaceIndex
       (lsp_vector_families.LspWorkspaceIndex
         (lsp-workspace-roots-new)
-        (lsp-workspace-sources-new))]
+        (lsp-workspace-sources-new)
+        (lsp-default-compiler-options))]
     [semantic-cache : lsp_vector_families.LspWorkspaceSemanticCache
       (lsp-workspace-semantic-cache-new)]
     [_restore : unit
@@ -8143,28 +8219,8 @@
   [workspace : (& workspace lsp_vector_families.LspWorkspaceIndex)]
   [stdlib-roots : (& stdlib-roots lsp_svec.Vec)]) : String
   (let
-    [cfg-names : lsp_svec.Vec (lsp-global-shared-view lsp-language-cfg-names)]
-    [key : String
-      (match lsp-language-target
-        [(Linux) "lsp-semantic-v1|linux|"]
-        [(Windows) "lsp-semantic-v1|windows|"])]
+    [key : String "lsp-semantic-v1|"]
     [index : i64 0]
-    (set!
-      key
-      (str_cat.str-cat
-        key
-        (string.int->string (lsp_svec.len (& cfg-names)))
-        "|cfg|"))
-    (while (< index (lsp_svec.len (& cfg-names)))
-      (set!
-        key
-        (str_cat.str-cat
-          key
-          (lsp-workspace-semantic-key-field
-            (lsp_svec.get (& cfg-names) index ""))
-          ""))
-      (+= index 1))
-    (set! index 0)
     (set!
       key
       (str_cat.str-cat
@@ -8270,11 +8326,130 @@
         semantic-index)))
   (+= cache.len 1))
 
+(defenum LspResolvedCompilerConfig
+  (Ok
+    compiler_load.ResolvedCompilerConfig
+    compiler_check_core.CompilerCheckSourceProject)
+  (Err String))
+
+;; Only ancestors belonging to an opened workspace can supply project settings.
+(define (lsp-compiler-manifest
+  [workspace : (& lsp_vector_families.LspWorkspaceIndex)]
+  [path : (& str)]) : compiler_load.CompilerLoadMaybePath
+  (if (= (string.string-length path) 0)
+    CompilerLoadNoPath
+    (let
+      [absolute : String
+        (cli_option.compiler-invocation-path
+          path
+          (& workspace.options.paths.cwd))]
+      [boundary : String ""]
+      (for [index
+        (iterator.range 0 (lsp-workspace-roots-len (& workspace.roots)))]
+        (let
+          [root : lsp_vector_families.LspWorkspaceRoot
+            (lsp-workspace-roots-get (& workspace.roots) index)]
+          (when
+            (and
+              (>
+                (string.string-length (& root.path))
+                (string.string-length (& boundary)))
+              (not
+                (fs.path-absolute?
+                  (&
+                    (compiler_load.compiler-load-root-relative-path
+                      (& root.path)
+                      (& absolute))))))
+            (set! boundary root.path))))
+      (if (= (string.string-length (& boundary)) 0)
+        CompilerLoadNoPath
+        (compiler_load.compiler-load-discover-manifest-up-to
+          (compiler_load.compiler-load-dirname (& absolute))
+          (& boundary)
+          256)))))
+
+(define (lsp-resolve-compiler-config
+  [workspace : (& lsp_vector_families.LspWorkspaceIndex)]
+  [path : (& str)]
+  [stdlib-roots : (& lsp_svec.Vec)]) : LspResolvedCompilerConfig
+  (let
+    [options : cli_option.CliCompileOptions
+      (cli_option.clone-cli-compile-options (& workspace.options))]
+    (set! options.stdlib-roots (lsp_svec.clone-vec stdlib-roots))
+    (match (lsp-compiler-manifest workspace path)
+      [(CompilerLoadNoPath)
+        (Ok
+          (compiler_load.compiler-resolve-source-config (& options))
+          compiler_check_core.CompilerCheckSourceProject.File)]
+      [(CompilerLoadSomePath manifest-path)
+        (match (compiler_load.compiler-load-read-manifest (& manifest-path))
+          [(Err diag) (Err (cdiag.compiler-diagnostic-message (deref diag)))]
+          [(Ok manifest)
+            (let
+              [directory : String
+                (compiler_load.compiler-load-dirname (& manifest-path))]
+              [resolved : compiler_load.ResolvedCompilerConfig
+                (compiler_load.compiler-pkg-resolve-root-config
+                  (& manifest.settings)
+                  (& directory)
+                  (& options))]
+              [manifests : (__tl_dyn-array
+                compiler_load.CompilerPackageManifestInput)
+                (compiler_load.compiler-package-acquire-local-manifests
+                  (& manifest-path)
+                  (& manifest))]
+              [project : compiler_check_core.CompilerCheckSourceProject
+                (Package
+                  directory
+                  manifest.deps
+                  (pkg_profile.clone-package-profile
+                    (& resolved.values.profile))
+                  (compiler_check_core.compiler-check-package-config
+                    (lsp-resolved-cfgs (& resolved.values))
+                    (compiler_load.compiler-pkg-graph-cfgs
+                      (target_cfg.clone-compiler-target-cfg
+                        (& resolved.values.target))
+                      (& options.cfgs)
+                      options.debug)
+                    options.stdlib-roots)
+                  options.paths
+                  manifests)]
+              (Ok resolved project))])])))
+
+(define (lsp-resolved-cfgs [values : (& compiler_load.ResolvedCompilerValues)]) : sym_i64_env.SymI64Env
+  (compiler_load.compiler-pkg-graph-cfgs
+    (target_cfg.clone-compiler-target-cfg (& values.target))
+    (& values.cfgs)
+    values.debug))
+
+(define (lsp-resolve-uri-compiler-config
+  [workspace : (& lsp_vector_families.LspWorkspaceIndex)]
+  [uri : (& str)]
+  [stdlib-roots : (& lsp_svec.Vec)]) : LspResolvedCompilerConfig
+  (match (lsp-file-uri-to-path uri)
+    [(Ok path) (lsp-resolve-compiler-config workspace (& path) stdlib-roots)]
+    [(Err _) (lsp-resolve-compiler-config workspace "" stdlib-roots)]))
+
+(define (lsp-message-document-uri [message : (& json.Json)]) : String
+  (match (lsp-json-field-ref message "params")
+    [(Missing) ""]
+    [(Found params)
+      (match (lsp-json-string-field params "uri")
+        [(Ok uri) uri]
+        [(Missing)
+          (match (lsp-json-field-ref params "textDocument")
+            [(Missing) ""]
+            [(Found document)
+              (match (lsp-json-string-field document "uri")
+                [(Ok uri) uri]
+                [(Missing) ""])])])]))
+
 (define (lsp-workspace-semantic-cache-refresh-source!
   [cache : (&mut cache lsp_vector_families.LspWorkspaceSemanticCache)]
   [source : lsp_vector_families.LspWorkspaceSource]
   [docs : (& docs lsp_document_vec.Vec)]
-  [stdlib-roots : lsp_svec.Vec]) : i64
+  [stdlib-roots : (& lsp_svec.Vec)]
+  [workspace : (& lsp_vector_families.LspWorkspaceIndex)]) : i64
   (match (io.try-read-file (& source.path))
     [(ErrIoBytes _)
       (let
@@ -8331,15 +8506,23 @@
               unit)
             (let
               [semantic-index : compiler_semantic_index.CompilerSemanticSourceIndex
-                (match (compiler_semantic_index.compiler-check-source-index-with-roots-and-cfg
-                  (lsp-global-shared-view source.path)
-                  text
-                  stdlib-roots
-                  (lsp-language-cfgs))
-                  [(Ok _ index) index]
-                  [(Partial _ index) index]
+                (match (lsp-resolve-compiler-config
+                  workspace
+                  (& source.path)
+                  stdlib-roots)
                   [(Err _)
-                    (compiler_semantic_index.compiler-semantic-source-index-empty)])]
+                    (compiler_semantic_index.compiler-semantic-source-index-empty)]
+                  [(Ok resolved project)
+                    (match (compiler_semantic_index.compiler-check-source-index-in-project
+                      (lsp-global-shared-view source.path)
+                      text
+                      (lsp_svec.clone-vec (& resolved.stdlib-bindings))
+                      (lsp-resolved-cfgs (& resolved.values))
+                      (& project))
+                      [(Ok _ index) index]
+                      [(Partial _ index) index]
+                      [(Err _)
+                        (compiler_semantic_index.compiler-semantic-source-index-empty)])])]
               (when
                 (and
                   (> semantic-index.owner-arena 0)
@@ -8423,7 +8606,8 @@
               cache
               source
               docs
-              (lsp-global-shared-view stdlib-roots))))))
+              (& stdlib-roots)
+              workspace)))))
     source-checks))
 
 ;; Refresh returns a new arena-swapped state. A cold call checks each missing or
@@ -9396,7 +9580,8 @@
 
 (define (lsp-server-state-initialize-workspaces
   [state : lsp_vector_families.LspServerState]
-  [message : json.Json]) : lsp_vector_families.LspServerState
+  [message : json.Json]
+  [options : (& cli_option.CliCompileOptions)]) : lsp_vector_families.LspServerState
   (let
     [previous : i64 (arena.tl_arena_current)]
     [owner : i64 (arena.tl_arena_make)]
@@ -9407,7 +9592,8 @@
     [workspace : lsp_vector_families.LspWorkspaceIndex
       (lsp_vector_families.LspWorkspaceIndex
         (lsp-initialize-workspace-roots message)
-        (lsp-workspace-sources-new))]
+        (lsp-workspace-sources-new)
+        (cli_option.clone-cli-compile-options options))]
     [_build : unit (lsp-workspace-index-build-sources! (&mut workspace) docs)]
     [semantic-cache : lsp_vector_families.LspWorkspaceSemanticCache
       (lsp-workspace-semantic-cache-copy state.semantic-cache)]
@@ -11650,7 +11836,8 @@
   [id : json.Json]
   [params : json.Json]
   [docs : lsp_document_vec.Vec]
-  [stdlib-roots : lsp_svec.Vec]) : LspDocumentHandleResult
+  [stdlib-roots : lsp_svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]) : LspDocumentHandleResult
   (match (lsp-get-document
     (owned_view.compiler-owned-shared-view params)
     (owned_view.compiler-owned-shared-view docs))
@@ -11677,7 +11864,7 @@
                       path
                       (owned_view.compiler-owned-shared-view text)
                       stdlib-roots
-                      (lsp-language-cfgs)
+                      cfgs
                       byte-lc.line
                       byte-lc.col
                       expand.compiler-expand-default-max-bytes)
@@ -11775,15 +11962,19 @@
 (define (lsp-check-source-cache
   [path : String]
   [text : String]
-  [stdlib-roots : lsp_svec.Vec]) : lsp_vector_families.LspCheckCache
+  [stdlib-roots : lsp_svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]) : lsp_vector_families.LspCheckCache
   (match (lsp-validate-forms-result
     (owned_view.compiler-owned-shared-view text))
     [(Valid)
-      (match (compiler_check_core.compiler-check-source-with-roots-and-cfg
+      (match (compiler_check_core.compiler-check-source-in-project
         path
         text
         stdlib-roots
-        (lsp-language-cfgs))
+        cfgs
+        project
+        (tc.tc-serial-job-state))
         [(Ok _ _) LspCheckCacheOk]
         [(Err diag _)
           (let
@@ -11801,11 +11992,15 @@
   [path : String]
   [text : String]
   [docs : lsp_document_vec.Vec]
-  [stdlib-roots : lsp_svec.Vec]) : LspDocumentHandleResult
+  [stdlib-roots : lsp_svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]) : LspDocumentHandleResult
   (let
     [check-cache : lsp_vector_families.LspCheckCache LspCheckCacheInvalid]
     (lsp-typecheck-tool-session-before!)
-    (set! check-cache (lsp-check-source-cache path text stdlib-roots))
+    (set!
+      check-cache
+      (lsp-check-source-cache path text stdlib-roots cfgs project))
     (lsp-typecheck-tool-session-after!)
     (lsp-write-check-cache-response
       id
@@ -11816,7 +12011,9 @@
   [id : json.Json]
   [params : json.Json]
   [docs : lsp_document_vec.Vec]
-  [stdlib-roots : lsp_svec.Vec]) : LspDocumentHandleResult
+  [stdlib-roots : lsp_svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]) : LspDocumentHandleResult
   (let
     [uri : String
       (match (lsp-json-string-field params "uri")
@@ -11856,7 +12053,9 @@
                 doc-path
                 doc-text
                 docs
-                stdlib-roots)))
+                stdlib-roots
+                cfgs
+                project)))
           (match (lsp-file-uri-to-path uri)
             [(Ok path)
               (let
@@ -11871,7 +12070,15 @@
                         "error"
                         (JsonString "Could not read document")))
                     (Continue docs))
-                  (lsp-run-check-and-respond id uri path text docs stdlib-roots)))]
+                  (lsp-run-check-and-respond
+                    id
+                    uri
+                    path
+                    text
+                    docs
+                    stdlib-roots
+                    cfgs
+                    project)))]
             [(Err message)
               (lsp-write-response
                 id
@@ -11929,7 +12136,9 @@
   [params : json.Json]
   [docs : lsp_document_vec.Vec]
   [stdlib-roots : lsp_svec.Vec]
-  [job-state : tc.TcJobState]) : LspDocumentHandleResult
+  [job-state : tc.TcJobState]
+  [cfgs : sym_i64_env.SymI64Env]
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]) : LspDocumentHandleResult
   (match (lsp-get-document
     (owned_view.compiler-owned-shared-view params)
     (owned_view.compiler-owned-shared-view docs))
@@ -11949,11 +12158,12 @@
               [inlay-state : tc.TcInlayHintState
                 (tc.tc-job-state-inlay-hints job-state)]
               (tc.tc-inlay-hints-enable-for-state! inlay-state)
-              (match (compiler_check_core.compiler-check-source-with-roots-and-cfg-and-job-state
+              (match (compiler_check_core.compiler-check-source-in-project
                 path
                 (owned_view.compiler-owned-shared-view text)
                 stdlib-roots
-                (lsp-language-cfgs)
+                cfgs
+                project
                 job-state)
                 [(or (Ok _ _) (Err _ _)) unit])
               (let
@@ -12726,34 +12936,15 @@
   [message : json.Json]
   [docs : lsp_document_vec.Vec]
   [stdlib-roots : lsp_svec.Vec]
-  [job-state : tc.TcJobState]) : LspDocumentHandleResult
+  [job-state : tc.TcJobState]
+  [cfgs : sym_i64_env.SymI64Env]
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]) : LspDocumentHandleResult
   (match (lsp-json-string-field message "method")
     [(Ok method)
       (let
         [handled : bool false]
         [result : LspDocumentHandleResult
           (Continue (owned_view.compiler-owned-shared-view docs))]
-        (when
-          (and (not handled) (string.eq method "initialize"))
-          (set! handled true)
-          (let
-            [key : String "id"]
-            (match (json.object-get
-              (owned_view.compiler-owned-shared-view message)
-              (& key))
-              [(JsonFound id)
-                (match (lsp-initialize-language-config
-                  (owned_view.compiler-owned-shared-view message))
-                  [(Ok target cfg-names)
-                    (lsp-language-config-install! target cfg-names)
-                    (set!
-                      lsp-position-encoding-utf8
-                      (lsp-initialize-position-encoding-utf8?
-                        (owned_view.compiler-owned-shared-view message)))
-                    (lsp-write-response id (lsp-initialize-result))]
-                  [(Err config-error) (lsp-write-error id -32602 config-error)])]
-              [(JsonMissing) unit]))
-          (set! result (Continue (owned_view.compiler-owned-shared-view docs))))
         (when
           (and (not handled) (string.eq method "initialized"))
           (set! handled true)
@@ -12773,44 +12964,6 @@
           (and (not handled) (string.eq method "exit"))
           (set! handled true)
           (set! result (Exit (owned_view.compiler-owned-shared-view docs))))
-        (when
-          (and (not handled) (string.eq method "textDocument/didOpen"))
-          (set! handled true)
-          (let
-            [key : String "params"]
-            (match (json.object-get
-              (owned_view.compiler-owned-shared-view message)
-              (& key))
-              [(JsonFound params)
-                (set!
-                  result
-                  (lsp-did-open
-                    params
-                    (owned_view.compiler-owned-shared-view docs)
-                    (owned_view.compiler-owned-shared-view stdlib-roots)))]
-              [(JsonMissing)
-                (set!
-                  result
-                  (Continue (owned_view.compiler-owned-shared-view docs)))])))
-        (when
-          (and (not handled) (string.eq method "textDocument/didChange"))
-          (set! handled true)
-          (let
-            [key : String "params"]
-            (match (json.object-get
-              (owned_view.compiler-owned-shared-view message)
-              (& key))
-              [(JsonFound params)
-                (set!
-                  result
-                  (lsp-did-change
-                    params
-                    (owned_view.compiler-owned-shared-view docs)
-                    (owned_view.compiler-owned-shared-view stdlib-roots)))]
-              [(JsonMissing)
-                (set!
-                  result
-                  (Continue (owned_view.compiler-owned-shared-view docs)))])))
         (when
           (and (not handled) (string.eq method "textDocument/didClose"))
           (set! handled true)
@@ -12848,7 +13001,9 @@
                         id
                         params
                         docs
-                        (owned_view.compiler-owned-shared-view stdlib-roots))]
+                        (owned_view.compiler-owned-shared-view stdlib-roots)
+                        cfgs
+                        project)]
                     [(JsonMissing)
                       (lsp-write-response id (lsp-json-array (json.list-empty)))]))]
               [(JsonMissing) unit]))
@@ -12963,7 +13118,9 @@
                         params
                         docs
                         (owned_view.compiler-owned-shared-view stdlib-roots)
-                        job-state)]
+                        job-state
+                        cfgs
+                        project)]
                     [(JsonMissing)
                       (lsp-write-response id (lsp-json-array (json.list-empty)))]))]
               [(JsonMissing) unit]))
@@ -13073,7 +13230,9 @@
                 message
                 docs
                 stdlib-roots
-                job-state))
+                job-state
+                cfgs
+                project))
             (unsafe
               (arena.tl_arena_set enclosing))
             (set! lsp-document-cache-arena old-cache-arena)
@@ -13107,12 +13266,12 @@
       [(JsonMissing) (Continue state)]
       [(JsonFound id)
         (match (lsp-initialize-language-config
-          (owned_view.compiler-owned-shared-view message))
+          (owned_view.compiler-owned-shared-view message)
+          (& state.workspace.options))
           [(Err config-error)
             (lsp-write-error id -32602 config-error)
             (Continue state)]
-          [(Ok target cfg-names)
-            (lsp-language-config-install! target cfg-names)
+          [(Ok options)
             (set!
               lsp-position-encoding-utf8
               (lsp-initialize-position-encoding-utf8?
@@ -13121,7 +13280,10 @@
             ;; encoding has been installed.
             (let
               [next : lsp_vector_families.LspServerState
-                (lsp-server-state-initialize-workspaces state message)]
+                (lsp-server-state-initialize-workspaces
+                  state
+                  message
+                  (& options))]
               (lsp-write-response id (lsp-initialize-result))
               (Continue next))])])))
 
@@ -13133,27 +13295,159 @@
   (match (lsp-tl-request-uri (owned_view.compiler-owned-shared-view params))
     [(Missing) (Continue state)]
     [(Ok uri)
-      (cond
-        [(string.eq method "textDocument/didOpen")
-          (lsp-server-state-refresh-document-result
-            (owned_view.compiler-owned-shared-view state)
-            (lsp-did-open params state.documents stdlib-roots)
-            uri
-            false)]
-        [(string.eq method "textDocument/didChange")
-          (lsp-server-state-refresh-document-result
-            (owned_view.compiler-owned-shared-view state)
-            (lsp-did-change params state.documents stdlib-roots)
-            uri
-            false)]
-        [else
-          ;; Closing an overlay reloads the current disk file when it remains
-          ;; eligible; a preceding watched delete therefore removes the row.
-          (lsp-server-state-refresh-document-result
-            (owned_view.compiler-owned-shared-view state)
-            (lsp-did-close params state.documents)
-            uri
-            false)])]))
+      (let
+        [resolved : LspResolvedCompilerConfig
+          (lsp-resolve-uri-compiler-config
+            (& state.workspace)
+            (& uri)
+            (& stdlib-roots))]
+        [config-error : String ""]
+        [project : compiler_check_core.CompilerCheckSourceProject File]
+        [config : compiler_load.ResolvedCompilerConfig
+          (match resolved
+            [(Ok config selected)
+              (set! project selected)
+              config]
+            [(Err error)
+              (set! config-error error)
+              (compiler_load.compiler-resolve-source-config
+                (& state.workspace.options))])]
+        [cfgs : sym_i64_env.SymI64Env (lsp-resolved-cfgs (& config.values))]
+        (cond
+          [(string.eq method "textDocument/didOpen")
+            (lsp-server-state-refresh-document-result
+              (owned_view.compiler-owned-shared-view state)
+              (lsp-did-open
+                params
+                state.documents
+                config.stdlib-bindings
+                cfgs
+                config-error
+                (& project))
+              uri
+              false)]
+          [(string.eq method "textDocument/didChange")
+            (lsp-server-state-refresh-document-result
+              (owned_view.compiler-owned-shared-view state)
+              (lsp-did-change
+                params
+                state.documents
+                config.stdlib-bindings
+                cfgs
+                config-error
+                (& project))
+              uri
+              false)]
+          [else
+            ;; Closing an overlay reloads the current disk file when it remains
+            ;; eligible; a preceding watched delete therefore removes the row.
+            (lsp-server-state-refresh-document-result
+              (owned_view.compiler-owned-shared-view state)
+              (lsp-did-close params state.documents)
+              uri
+              false)]))]))
+
+(define (lsp-configuration-refresh
+  [state : (& lsp_vector_families.LspServerState)]
+  [options : (& cli_option.CliCompileOptions)]
+  [stdlib-roots : (& lsp_svec.Vec)]) : lsp_vector_families.LspServerState
+  (let
+    [previous : i64 (arena.tl_arena_current)]
+    [owner : i64 (arena.tl_arena_make)]
+    [_install : unit
+      (unsafe
+        (arena.tl_arena_set owner))]
+    [draft : lsp_vector_families.LspServerState
+      (lsp-server-state-copy-in-current state)]
+    [docs : lsp_document_vec.Vec draft.documents]
+    (set!
+      draft.workspace.options
+      (cli_option.clone-cli-compile-options options))
+    (lsp-workspace-semantic-cache-release-all! (&mut draft.semantic-cache))
+    (compiler_load.compiler-load-program-cache-clear!)
+    (compiler_load.compiler-load-runtime-prelude-cache-clear!)
+    (tc.tc-prefix-snapshot-cache-clear!)
+    (for [index (iterator.range 0 (lsp_document_vec.len (& docs)))]
+      (let
+        [path : String (string.copy (& (array-ref docs.slots index).path))]
+        [uri : String (string.copy (& (array-ref docs.slots index).uri))]
+        [text : String (string.copy (& (array-ref docs.slots index).text))]
+        [version : i64 (array-ref docs.slots index).version]
+        [effective : LspResolvedCompilerConfig
+          (lsp-resolve-compiler-config
+            (& draft.workspace)
+            (& path)
+            stdlib-roots)]
+        ;; The document buffer and version can remain unchanged while the
+        ;; compiler's cfg-pruned declarations and diagnostics change.
+        (lsp-documents-release-index! (&mut docs) index)
+        (set!
+          docs
+          (match effective
+            [(Ok config project)
+              (lsp-reanalyze-document
+                docs
+                uri
+                path
+                text
+                version
+                (lsp_svec.clone-vec (& config.stdlib-bindings))
+                (lsp-resolved-cfgs (& config.values))
+                ""
+                (& project))]
+            [(Err error)
+              (lsp-reanalyze-document
+                docs
+                uri
+                path
+                text
+                version
+                (lsp_svec.new)
+                (sym_i64_env.sym-i64-empty)
+                error
+                (& (compiler_check_core.CompilerCheckSourceProject.File)))]))))
+    (set! draft.documents docs)
+    (lsp-server-state-finish-swap state draft owner previous)))
+
+(define (lsp-handle-configuration-change
+  [params : json.Json]
+  [state : lsp_vector_families.LspServerState]
+  [stdlib-roots : (& lsp_svec.Vec)]) : LspHandleResult
+  (match (json.object-get params "settings")
+    [(JsonMissing) (Continue state)]
+    [(JsonFound settings)
+      (match (lsp-read-typelisp-options settings (& state.workspace.options))
+        [(Err error)
+          (lsp-frame-stderr-write error)
+          (Continue state)]
+        [(Ok options)
+          (if (lsp-compiler-options-equal?
+            (& state.workspace.options)
+            (& options))
+            (Continue state)
+            (Continue
+              (lsp-configuration-refresh (& state) (& options) stdlib-roots)))])]))
+
+(define (lsp-watched-package-settings? [params : (& json.Json)]) : bool
+  (match (lsp-json-field-ref params "changes")
+    [(Missing) false]
+    [(Found changes)
+      (match changes
+        [(JsonArray items)
+          (for [index (iterator.range 0 (json.list-count-ref items))]
+            (match (lsp-json-string-field
+              (& (array-ref items.slots index))
+              "uri")
+              [(Missing) unit]
+              [(Ok uri)
+                (match (lsp-file-uri-to-path (& uri))
+                  [(Err _) unit]
+                  [(Ok path)
+                    (when
+                      (string.eq (fs.basename (& path)) "typelisp.pkg")
+                      (return true))])]))
+          false]
+        [_ false])]))
 
 (define (lsp-handle-stateful-notification
   [method : String]
@@ -13166,13 +13460,25 @@
       [(JsonMissing) (Continue state)]
       [(JsonFound params)
         (cond
+          [(string.eq method "workspace/didChangeConfiguration")
+            (lsp-handle-configuration-change params state (& stdlib-roots))]
           [(or
               (string.eq method "textDocument/didOpen")
               (string.eq method "textDocument/didChange")
               (string.eq method "textDocument/didClose"))
             (lsp-handle-document-event method params state stdlib-roots)]
           [(string.eq method "workspace/didChangeWatchedFiles")
-            (Continue (lsp-server-state-did-change-watched-files state params))]
+            (let
+              [settings? : bool (lsp-watched-package-settings? (& params))]
+              [next : lsp_vector_families.LspServerState
+                (lsp-server-state-did-change-watched-files state params)]
+              (if settings?
+                (Continue
+                  (lsp-configuration-refresh
+                    (& next)
+                    (& next.workspace.options)
+                    (& stdlib-roots)))
+                (Continue next)))]
           [else
             (Continue
               (lsp-server-state-did-change-workspace-folders state params))])])))
@@ -13968,6 +14274,7 @@
             (string.eq method "textDocument/didOpen")
             (string.eq method "textDocument/didChange")
             (string.eq method "textDocument/didClose")
+            (string.eq method "workspace/didChangeConfiguration")
             (string.eq method "workspace/didChangeWatchedFiles")
             (string.eq method "workspace/didChangeWorkspaceFolders"))
           (lsp-handle-stateful-notification method message state stdlib-roots)]
@@ -13988,12 +14295,27 @@
           (lsp-handle-workspace-query-message method message state)]
         [else
           (let
+            [uri : String (lsp-message-document-uri (& message))]
             [document-result : LspDocumentHandleResult
-              (lsp-handle-document-message
-                message
-                (owned_view.compiler-owned-shared-view state.documents)
-                stdlib-roots
-                job-state)]
+              (match (lsp-resolve-uri-compiler-config
+                (& state.workspace)
+                (& uri)
+                (& stdlib-roots))
+                [(Err error)
+                  (match (lsp-json-field-ref (& message) "id")
+                    [(Found id)
+                      (lsp-write-error (json.clone-json id) -32602 error)]
+                    [(Missing) unit])
+                  (Continue
+                    (owned_view.compiler-owned-shared-view state.documents))]
+                [(Ok resolved project)
+                  (lsp-handle-document-message
+                    message
+                    (owned_view.compiler-owned-shared-view state.documents)
+                    (lsp_svec.clone-vec (& resolved.stdlib-bindings))
+                    job-state
+                    (lsp-resolved-cfgs (& resolved.values))
+                    (& project))])]
             (cond
               [(lsp-tool-method-mutates-document? method)
                 (lsp-server-state-copy-document-result
@@ -14045,7 +14367,9 @@
   [params : json.Json]
   [docs : lsp_document_vec.Vec]
   [stdlib-roots : lsp_svec.Vec]
-  [job-state : tc.TcJobState]) : LspDocumentHandleResult
+  [job-state : tc.TcJobState]
+  [cfgs : sym_i64_env.SymI64Env]
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]) : LspDocumentHandleResult
   (cond
     [(string.eq method "tl/listFunctions")
       (lsp-handle-tl-list-functions id params docs)]
@@ -14062,11 +14386,11 @@
         (lsp-typecheck-tool-session-before!)
         (set!
           tool-result
-          (lsp-handle-tl-expand-macro id params docs stdlib-roots))
+          (lsp-handle-tl-expand-macro id params docs stdlib-roots cfgs))
         (lsp-typecheck-tool-session-after!)
         tool-result)]
     [(string.eq method "tl/check")
-      (lsp-handle-tl-check id params docs stdlib-roots)]
+      (lsp-handle-tl-check id params docs stdlib-roots cfgs project)]
     [(string.eq method "tl/getType")
       (let
         [tool-result : LspDocumentHandleResult
@@ -14074,7 +14398,14 @@
         (lsp-typecheck-tool-session-before!)
         (set!
           tool-result
-          (lsp-handle-tl-get-type-at id params docs stdlib-roots job-state))
+          (lsp-handle-tl-get-type-at
+            id
+            params
+            docs
+            stdlib-roots
+            job-state
+            cfgs
+            project))
         (lsp-typecheck-tool-session-after!)
         tool-result)]
     [(string.eq method "tl/appendFunction")
@@ -14098,7 +14429,9 @@
   [message : json.Json]
   [docs : lsp_document_vec.Vec]
   [stdlib-roots : lsp_svec.Vec]
-  [job-state : tc.TcJobState]) : LspDocumentHandleResult
+  [job-state : tc.TcJobState]
+  [cfgs : sym_i64_env.SymI64Env]
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]) : LspDocumentHandleResult
   (let
     [id-key : String "id"]
     (match (json.object-get
@@ -14118,7 +14451,9 @@
                 params
                 docs
                 stdlib-roots
-                job-state)]
+                job-state
+                cfgs
+                project)]
             [(JsonMissing)
               (lsp-handle-tool-missing-params! method message id)
               (Continue docs)]))]
@@ -14139,7 +14474,7 @@
     [status : i64 0]
     [state : lsp_vector_families.LspServerState (lsp-server-state-new)]
     [job-state : tc.TcJobState (tc.tc-job-state-new)]
-    (lsp-language-config-reset!)
+    (lsp-position-encoding-use-utf16!)
     (lsp-frame-session-cache-enable!)
     (while (not done)
       (match (lsp-frame-read-message)
@@ -14177,7 +14512,7 @@
 ;; arena here leaves no owner visible to the next run.
 (define (lsp-frame-fresh-session-reset!) : unit
   (lsp-frame-memory-reset!)
-  (lsp-language-config-reset!)
+  (lsp-position-encoding-use-utf16!)
   (set! lsp-document-cache-arena 0)
   (tc.tc-prefix-snapshot-cache-clear!)
   (compiler_load.compiler-load-session-fresh-reset!)
@@ -14475,12 +14810,15 @@
         (io.print-error args.error)
         (io.print-error "\n")
         2]
-      [has-manifest
-        (lsp-transcript-batch-run
-          manifest
-          options.stdlib-roots
-          prefix-cache-stats)]
-      [else (lsp-frame-run-with-config options.stdlib-roots prefix-cache-stats)])))
+      [else
+        (compiler_load.compiler-command-session-finish
+          (compiler_load.compiler-command-session-enter (& options.paths))
+          (if has-manifest
+            (lsp-transcript-batch-run
+              manifest
+              options.stdlib-roots
+              prefix-cache-stats)
+            (lsp-frame-run-with-config options.stdlib-roots prefix-cache-stats)))])))
 
 (define (lsp-replace-pattern-words
   [text : String]

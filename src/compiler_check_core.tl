@@ -1,3 +1,5 @@
+(import cli_option_core as cli_option)
+
 ;; compiler_check_core.tl - Shared selfhost check/typecheck helpers.
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
@@ -20,6 +22,7 @@
 (import compiler_target_cfg_core as target_cfg)
 (import tli_cli_core as tli_cli)
 (import sym_i64_env)
+(import package_profile_core as pkg_profile)
 
 ;; The observed consumer runs before checker pools retire. Fact producers
 ;; supply their observer and publication callback; ordinary check imports do
@@ -567,6 +570,57 @@
     (cfg_core.compiler-cfg-snapshot-from-env cfgs)
     (compiler-check-package-graph graph-cfgs graph-roots)))
 
+;; Package source requests from an editor can resolve local dependencies from
+;; source before the user has built their artifacts. The graph's CLI-level
+;; inputs must remain distinct from the current document's manifest settings.
+(defenum CompilerCheckSourceProject
+  (File)
+  (Package
+    String
+    compiler_load.CompilerPkgDeps
+    pkg_profile.PackageProfile
+    CompilerCheckPackageConfig
+    cli_option.CompilerInvocationPaths
+    (__tl_dyn-array compiler_load.CompilerPackageManifestInput)))
+
+(defenum CompilerCheckProjectScope
+  (FileScope)
+  (PackageScope compiler_load.CompilerCommandSession))
+
+(define (compiler-check-source-project-begin!
+  [project : (& CompilerCheckSourceProject)]
+  [cfgs : sym_i64_env.SymI64Env]) : CompilerCheckProjectScope
+  (match project
+    [(File) FileScope]
+    [(Package _ _ profile config paths manifests)
+      (let
+        [previous : compiler_load.CompilerCommandSession
+          (compiler_load.compiler-command-session-enter-with-manifests
+            paths
+            (compiler_load.compiler-load-clone-manifest-inputs manifests))]
+        [state : compiler_load.CompilerLoadSessionState
+          (compiler_load.compiler-load-serial-test-session-state)]
+        (compiler_load.compiler-load-session-set-package-profile!
+          (compiler_load.compiler-load-serial-test-session-state)
+          (pkg_profile.clone-package-profile profile))
+        (compiler_load.compiler-load-session-state-set-package-graph-inputs!
+          (& state)
+          (compiler-check-target-from-cfgs cfgs)
+          (cfg_core.compiler-cfg-snapshot-to-env (& config.graph.cfgs))
+          (& config.graph.roots))
+        (compiler_load.compiler-load-session-state-set-dependency-tlci-force-source!
+          state
+          true)
+        (PackageScope previous))]))
+
+(define (compiler-check-source-project-finish!
+  [scope : CompilerCheckProjectScope]) : unit
+  (match scope
+    [(FileScope) unit]
+    [(PackageScope previous)
+      (compiler_load.compiler-command-session-finish previous 0)
+      unit]))
+
 (define (compiler-check-package-source-prepared
   [path : String]
   [source : String]
@@ -861,6 +915,39 @@
     cfgs
     job-state
     CompilerCheckPreparation.Unchanged))
+
+(define (compiler-check-source-in-project
+  [path : String]
+  [source : String]
+  [roots : svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]
+  [project : (& CompilerCheckSourceProject)]
+  [job : tc.TcJobState]) : ResultCompilerCheck
+  (match project
+    [(File)
+      (compiler-check-source-with-roots-and-cfg-and-job-state
+        path
+        source
+        roots
+        cfgs
+        job)]
+    [(Package manifest-dir deps _ config _ _)
+      (let
+        [scope : CompilerCheckProjectScope
+          (compiler-check-source-project-begin! project cfgs)]
+        [result : ResultCompilerCheck
+          (compiler-check-package-source-prepared
+            path
+            source
+            roots
+            (string.copy manifest-dir)
+            (compiler_load.clone-compiler-pkg-deps deps)
+            (cfg_core.compiler-cfg-snapshot-to-env (& config.cfgs))
+            (& config.graph)
+            job
+            CompilerCheckPreparation.Unchanged)]
+        (compiler-check-source-project-finish! scope)
+        result)]))
 
 (define (compiler-check-source-with-roots-and-cfg
   [path : String]

@@ -7,7 +7,7 @@
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
 (import stdlib.byte_buf)
-(import stdlib.env)
+(import package_lock_controls_core as lock_controls)
 (import stdlib.fs)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.io)
@@ -703,20 +703,6 @@
     [(IoSystemCode code _) (or (= code 32) (= code 33))]
     [_ false]))
 
-(define (package-lock-transaction-fault? [phase : String]) : bool
-  (let
-    [name : String "TYPELISP_PACKAGE_LOCK_TEST_FAULT"]
-    (match (env.get (& name))
-      [(EnvNoString) false]
-      [(EnvSomeString value) (string.eq value phase)])))
-
-(define (package-lock-transaction-pause? [phase : String]) : bool
-  (let
-    [name : String "TYPELISP_PACKAGE_LOCK_TEST_PAUSE"]
-    (match (env.get (& name))
-      [(EnvNoString) false]
-      [(EnvSomeString value) (string.eq value phase)])))
-
 (define (package-lock-transaction-wait-release [path : (& str)]) : ResultPackageLockString
   (let
     [attempt : i64 0]
@@ -741,16 +727,16 @@
         (Err "package-lock transaction test pause timed out")
         (Ok "")))))
 
-(define (package-lock-transaction-maybe-pause [phase : String]) : ResultPackageLockString
-  (if (package-lock-transaction-pause? phase)
-    (let
-      [name : String "TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE"]
-      (match (env.get (& name))
-        [(EnvNoString)
-          (match (time.sleep-ms 2000)
-            [(ErrTimeUnit error) (Err (time.error-message error))]
-            [(OkTimeUnit) (Ok "")])]
-        [(EnvSomeString path) (package-lock-transaction-wait-release (& path))]))
+(define (package-lock-transaction-maybe-pause
+  [controls : (& lock_controls.PackageLockTestControls)]
+  [phase : String]) : ResultPackageLockString
+  (if (string.eq (& controls.pause) phase)
+    (match (& controls.release-file)
+      [(EnvNoString)
+        (match (time.sleep-ms 2000)
+          [(ErrTimeUnit error) (Err (time.error-message error))]
+          [(OkTimeUnit) (Ok "")])]
+      [(EnvSomeString path) (package-lock-transaction-wait-release path)])
     (Ok "")))
 
 (define (package-lock-stage-next-sequence) : i64
@@ -818,10 +804,11 @@
         (package-lock-transaction-error "cleanup" path (io.error-message error)))]))
 
 (define (package-lock-stage-write-opened
+  [controls : (& lock_controls.PackageLockTestControls)]
   [path : String]
   [source : (& str)]
   [handle : io.FileHandle]) : ResultPackageLockString
-  (if (package-lock-transaction-fault? "during-stage")
+  (if (string.eq (& controls.fault) "during-stage")
     (begin
       (io.file-close handle)
       (package-lock-remove-stage (string.copy path))
@@ -861,6 +848,7 @@
               [(OkIoUnit) (Ok path)])])])))
 
 (define (package-lock-stage-write-attempt
+  [controls : (& lock_controls.PackageLockTestControls)]
   [destination : String]
   [source : String]
   [sequence : i64]) : ResultPackageLockString
@@ -870,7 +858,8 @@
         (package-lock-stage-path (string.copy destination) sequence attempt)]
       (match (io.file-open (& path) (OpenWriteCreateNew))
         [(OkIoFile handle)
-          (return (package-lock-stage-write-opened path (& source) handle))]
+          (return
+            (package-lock-stage-write-opened controls path (& source) handle))]
         [(ErrIoFile error)
           (unless
             (package-lock-io-already-exists? (& error))
@@ -886,8 +875,12 @@
       destination
       "could not allocate a unique sibling staging path")))
 
-(define (package-lock-stage-write [destination : String] [source : String]) : ResultPackageLockString
+(define (package-lock-stage-write
+  [controls : (& lock_controls.PackageLockTestControls)]
+  [destination : String]
+  [source : String]) : ResultPackageLockString
   (package-lock-stage-write-attempt
+    controls
     destination
     source
     (package-lock-stage-next-sequence)))
@@ -982,6 +975,7 @@
         (Err (io.error-message error)))]))
 
 (define (package-lock-transaction-under-lock
+  [controls : (& lock_controls.PackageLockTestControls)]
   [snapshot : PackageLockSnapshot]
   [source : String]
   [stage : String]
@@ -1007,7 +1001,7 @@
                 "package-lock transaction conflict for '"
                 snapshot.path
                 "': lock changed since resolution; rerun against the current lock")))]
-        [(package-lock-transaction-fault? "before-replace")
+        [(string.eq (& controls.fault) "before-replace")
           (package-lock-transaction-finish
             lock
             stage
@@ -1040,11 +1034,12 @@
                 (Ok (Replaced snapshot.path)))])])]))
 
 (define (package-lock-transaction-acquire
+  [controls : (& lock_controls.PackageLockTestControls)]
   [snapshot : PackageLockSnapshot]
   [source : String]
   [guard : String]
   [stage : String]) : ResultPackageLockCommit
-  (match (package-lock-transaction-maybe-pause "before-lock")
+  (match (package-lock-transaction-maybe-pause controls "before-lock")
     [(Err message)
       (package-lock-remove-stage stage)
       (Err message)]
@@ -1058,9 +1053,15 @@
               guard
               (io.error-message error)))]
         [(OkFsFileLock lock)
-          (package-lock-transaction-under-lock snapshot source stage lock)])]))
+          (package-lock-transaction-under-lock
+            controls
+            snapshot
+            source
+            stage
+            lock)])]))
 
 (define (package-lock-transaction-stage-ready
+  [controls : (& lock_controls.PackageLockTestControls)]
   [snapshot : PackageLockSnapshot]
   [source : String]
   [guard : String]
@@ -1070,7 +1071,7 @@
       (package-lock-remove-stage stage)
       (Err message)]
     [(Ok _)
-      (if (package-lock-transaction-fault? "after-stage")
+      (if (string.eq (& controls.fault) "after-stage")
         (begin
           (package-lock-remove-stage stage)
           (Err
@@ -1078,9 +1079,10 @@
               "after-stage"
               snapshot.path
               "injected test failure")))
-        (package-lock-transaction-acquire snapshot source guard stage))]))
+        (package-lock-transaction-acquire controls snapshot source guard stage))]))
 
 (define (package-lock-transaction-with-guard
+  [controls : (& lock_controls.PackageLockTestControls)]
   [snapshot : PackageLockSnapshot]
   [source : String]
   [guard : String]) : ResultPackageLockCommit
@@ -1088,11 +1090,13 @@
     [stage
       (try
         (package-lock-stage-write
+          controls
           (string.copy snapshot.path)
           (string.copy source)))]
-    (package-lock-transaction-stage-ready snapshot source guard stage)))
+    (package-lock-transaction-stage-ready controls snapshot source guard stage)))
 
 (define (package-lock-transaction-commit
+  [controls : (& lock_controls.PackageLockTestControls)]
   [snapshot : PackageLockSnapshot]
   [source : String]) : ResultPackageLockCommit
   (match (package-lock-parse (& (string.copy source)))
@@ -1101,7 +1105,7 @@
     [(Ok _)
       (if (package-lock-snapshot-is-source? (& snapshot) (string.copy source))
         (Ok (Unchanged snapshot.path))
-        (if (package-lock-transaction-fault? "before-stage")
+        (if (string.eq (& controls.fault) "before-stage")
           (Err
             (package-lock-transaction-error
               "before-stage"
@@ -1112,7 +1116,7 @@
               (try
                 (package-lock-transaction-lock-path
                   (& (string.copy snapshot.path))))]
-            (package-lock-transaction-with-guard snapshot source guard))))]))
+            (package-lock-transaction-with-guard controls snapshot source guard))))]))
 
 (define (package-lock-entry-matches?
   [entry : PackageLockEntry]

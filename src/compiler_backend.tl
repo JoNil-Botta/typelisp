@@ -38,7 +38,6 @@
 (import stdlib.option)
 (import (option.option i64) as option_i64)
 (import compiler_owned_view as owned_view)
-(import stdlib.env)
 
 ;; Complete results use emission-arena; these private tables have no result
 ;; consumer. Unpublish their views before retiring the one-shot backend state.
@@ -27293,20 +27292,6 @@
   [collections : (& collections be_state.CompilerBackendProgramCollections)]) : bool
   collections.uses-avx512-i64-lane-id)
 
-(define (compiler-backend-debug-path-remap-load-environment!) : unit
-  ;; The mapping strings belong to this emission arena. Reset and reload on
-  ;; every batch entry so no later compile observes storage after a rewind.
-  (compiler_ir_types.compiler-debug-path-remap-clear!)
-  (when
-    (compiler_ir_types.compiler-debug-info-enabled?)
-    (let
-      [spec : String (env.var-value "TYPELISP_REMAP_PATH_PREFIX")]
-      (when
-        (> (string.string-length spec) 0)
-        (begin
-          (compiler_ir_types.compiler-debug-path-remap-set! (& spec))
-          unit)))))
-
 ;; --- Shared-object code model (#8257) ---------------------------------------
 ;; A Linux shared object needs object code with no text relocation, no
 ;; local-exec TLS and no exported internal symbol. The emission keeps the
@@ -27742,7 +27727,6 @@ tl_shared_object_init:
     (be_state.compiler-backend-state-set-library-object!
       backend-state
       (and (not emit-entry) (not pic-emit?)))
-    (compiler-backend-debug-path-remap-load-environment!)
     (be_state.compiler-backend-state-set-emission-target-policy!
       backend-state
       (be_state.compiler-backend-target-policy-for-code-model

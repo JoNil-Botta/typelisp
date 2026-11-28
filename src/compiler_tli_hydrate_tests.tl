@@ -1,3 +1,4 @@
+(import cli_option_core as cli_option)
 (import compiler_tli_hydrate as hydrate)
 (import compiler_tli_codec as codec)
 (import compiler_tli_types as tli)
@@ -467,7 +468,9 @@
         [bin : String (fs.path-join (& root) "bin")]
         [exe : String (fs.path-join (& bin) "typelisp")]
         [parent : String (tli-test-make-layout (& root))]
-        [automatic : sysroot.TliSysrootOptions (sysroot.tli-sysroot-options)]
+        [paths : cli_option.CompilerInvocationPaths
+          (cli_option.compiler-invocation-paths)]
+        [automatic : cli_option.TliSysrootOptions paths.sysroot]
         (tli-test-mkdir (& bin))
         (tli-test-touch-bundle (& parent))
         (tli-test-selected
@@ -475,10 +478,10 @@
           (& parent))
         (let
           [nearby : String (tli-test-make-layout (& bin))]
-          [explicit : sysroot.TliSysrootOptions
-            (sysroot.TliSysrootOptions "explicit" false)]
-          [disabled : sysroot.TliSysrootOptions
-            (sysroot.TliSysrootOptions "explicit" true)]
+          [explicit : cli_option.TliSysrootOptions
+            (cli_option.TliSysrootOptions "explicit" false "" "" "" "")]
+          [disabled : cli_option.TliSysrootOptions
+            (cli_option.TliSysrootOptions "explicit" true "" "" "" "")]
           [expected : String
             (sysroot.tli-sysroot-target-dir "explicit" "target")]
           (tli-test-touch-bundle (& nearby))
@@ -1859,10 +1862,16 @@
     [roots : strings.Vec (strings.new)]
     (strings.push-ref! (&mut roots) "nonexistent-batch-root-a")
     (test.assert-true
-      (not (sysroot.tli-sysroot-stdlib-roots-override? (& roots)))
+      (not
+        (sysroot.tli-sysroot-stdlib-roots-override?
+          (& (cli_option.TliSysrootOptions "" false "" "" "" ""))
+          (& roots)))
       "first missing root check returns false")
     (test.assert-true
-      (not (sysroot.tli-sysroot-stdlib-roots-override? (& roots)))
+      (not
+        (sysroot.tli-sysroot-stdlib-roots-override?
+          (& (cli_option.TliSysrootOptions "" false "" "" "" ""))
+          (& roots)))
       "second identical root check hits batch override cache")
     (test.assert-i64-eq
       (sysroot.tli-batch-cache-test-override-misses)
@@ -1877,7 +1886,10 @@
       "batch cache allocated its own arena")
     (strings.push-ref! (&mut roots) "nonexistent-batch-root-b")
     (test.assert-true
-      (not (sysroot.tli-sysroot-stdlib-roots-override? (& roots)))
+      (not
+        (sysroot.tli-sysroot-stdlib-roots-override?
+          (& (cli_option.TliSysrootOptions "" false "" "" "" ""))
+          (& roots)))
       "different roots recompute cleanly")
     (test.assert-i64-eq
       (sysroot.tli-batch-cache-test-override-misses)

@@ -461,8 +461,8 @@
   (package-source-sort-entries-from entries 0 (svec.new)))
 
 (define (package-source-dir-has-manifest? [dir : String]) : bool
-  (io.file-exists?
-    (compiler_load.compiler-load-join-root-path dir "typelisp.pkg")))
+  (compiler_load.compiler-load-manifest-present?
+    (& (compiler_load.compiler-load-join-root-path dir "typelisp.pkg"))))
 
 (define (package-source-tl-file? [path : (& path str)]) : bool
   (string.eq (fs.extension path) "tl"))
@@ -496,12 +496,11 @@
       "': "
       (io.error-message error))))
 
-(define (package-source-entry-list [source-set : PackageSourceSet]) : svec.Vec
+(define (package-source-entry-list [root : (& str)] [entry-path : (& str)]) : svec.Vec
   (let
-    [manifest : compiler_load.CompilerPkgManifest source-set.manifest]
     [entry : String
       (compiler_load.compiler-load-normalize-path
-        (package-source-root-join source-set.manifest-dir manifest.entry))]
+        (package-source-root-join root (string.copy entry-path)))]
     [items : svec.Vec (svec.new)]
     (svec.push-ref! (&mut items) entry)
     items))
@@ -548,23 +547,20 @@
 
 (define (package-source-scan-root
   [command : String]
-  [source-set : PackageSourceSet]) : ResultPackageSourceList
-  (let
-    [root : String
-      (owned_view.compiler-owned-shared-view source-set.manifest-dir)]
-    (match (fs.try-read-dir (& root))
-      [(ErrIoStringVector error)
-        (if (io.error-unsupported?
-          (owned_view.compiler-owned-shared-view error))
-          (Ok (package-source-entry-list source-set))
-          (package-source-read-dir-error command root error))]
-      [(OkIoStringVector entries)
-        (package-source-scan-entries
-          command
-          root
-          ""
-          (package-source-sort-entries entries)
-          (svec.new))])))
+  [root : (& str)]
+  [entry-path : (& str)]) : ResultPackageSourceList
+  (match (fs.try-read-dir root)
+    [(ErrIoStringVector error)
+      (if (io.error-unsupported? (owned_view.compiler-owned-shared-view error))
+        (Ok (package-source-entry-list root entry-path))
+        (package-source-read-dir-error command (string.copy root) error))]
+    [(OkIoStringVector entries)
+      (package-source-scan-entries
+        command
+        root
+        ""
+        (package-source-sort-entries entries)
+        (svec.new))]))
 
 ;; Classify one listed entry from its no-follow inspection. The listing and
 ;; the inspection are separate syscalls, so another process may remove the
@@ -821,6 +817,28 @@
             (set! last-path path)))))
     sources))
 
+(define (package-source-scan-manifest-for
+  [command : String]
+  [manifest-path : (& str)]
+  [manifest-dir : (& str)]
+  [entry-path : (& str)]) : ResultPackageSourceList
+  (let
+    [root : String
+      (if (string.eq manifest-dir "")
+        "."
+        (string.copy manifest-dir))]
+    [sources
+      (try
+        (package-source-scan-root (string.copy (& command)) (& root) entry-path))]
+    (if (= (svec.len (& sources)) 0)
+      (Err
+        (str_cat.str-cat
+          command
+          ": no TypeLisp source files found in package '"
+          (string.copy manifest-path)
+          "'"))
+      (Ok sources))))
+
 (define (package-source-discover-for
   [command : String]
   [manifest-path : String]
@@ -834,22 +852,17 @@
           has-manifest))]
     [sources
       (try
-        (package-source-scan-root
-          (owned_view.compiler-owned-shared-view command)
-          (owned_view.compiler-owned-shared-view base)))]
-    (if (= (svec.len (& sources)) 0)
-      (Err
-        (str_cat.str-cat
+        (package-source-scan-manifest-for
           command
-          ": no TypeLisp source files found in package '"
-          base.manifest-path
-          "'"))
-      (Ok
-        (PackageSourceSet
-          base.manifest-path
-          base.manifest-dir
-          base.manifest
-          sources)))))
+          (& base.manifest-path)
+          (& base.manifest-dir)
+          (& base.manifest.entry)))]
+    (Ok
+      (PackageSourceSet
+        base.manifest-path
+        base.manifest-dir
+        base.manifest
+        sources))))
 
 (define (package-source-discover-tests-for
   [command : String]
@@ -943,23 +956,23 @@
         ""))))
 
 (define (package-source-binding-invalid-set-error
-  [source-set : PackageSourceSet]
+  [manifest-path : (& str)]
   [path : String]
   [reason : String]) : String
   (str_cat.str-cat
     "package '"
-    source-set.manifest-path
+    (string.copy manifest-path)
     "' source '"
     path
     "': "
     reason))
 
 (define (package-source-binding-read-error
-  [source-set : PackageSourceSet]
+  [manifest-path : (& str)]
   [path : String]
   [error : io.IoError]) : String
   (package-source-binding-invalid-set-error
-    source-set
+    manifest-path
     path
     (str_cat.str-cat "unreadable source: " (io.error-message error))))
 
@@ -980,12 +993,18 @@
     (package-source-binding-hash-bytes with-file-len bytes)))
 
 (define (package-source-set-digest [source-set : PackageSourceSet]) : ResultPackageSourceDigest
+  (package-source-files-digest
+    (& source-set.manifest-path)
+    (& source-set.manifest-dir)
+    (& source-set.sources)))
+
+(define (package-source-files-digest
+  [manifest-path : (& str)]
+  [manifest-dir : (& str)]
+  [sources : (& svec.Vec)]) : ResultPackageSourceDigest
   (let
-    [sources : svec.Vec
-      (owned_view.compiler-owned-shared-view source-set.sources)]
-    [root : String
-      (compiler_load.compiler-load-normalize-path source-set.manifest-dir)]
-    [count : i64 (svec.len (& sources))]
+    [root : String (compiler_load.compiler-load-normalize-path manifest-dir)]
+    [count : i64 (svec.len sources)]
     [hash0 : i64
       (package-source-binding-hash-u64
         (package-source-binding-hash-u64
@@ -1005,14 +1024,14 @@
         "")]
     (while (and (= (string.string-length error) 0) (< index count))
       (let
-        [path : String (svec.get (& sources) index "")]
+        [path : String (svec.get sources index "")]
         [relative : String (package-source-binding-relative-path root path)]
         (cond
           [(= (string.string-length relative) 0)
             (set!
               error
               (package-source-binding-invalid-set-error
-                (owned_view.compiler-owned-shared-view source-set)
+                manifest-path
                 path
                 "source path is not a safe nonempty relative path under package root"))]
           [(if (= (string.string-length previous-relative) 0)
@@ -1024,14 +1043,14 @@
             (set!
               error
               (package-source-binding-invalid-set-error
-                (owned_view.compiler-owned-shared-view source-set)
+                manifest-path
                 path
                 "source paths must be unique and in deterministic order"))]
           [(not (package-source-relative-parent-eligible? root relative true))
             (set!
               error
               (package-source-binding-invalid-set-error
-                (owned_view.compiler-owned-shared-view source-set)
+                manifest-path
                 path
                 "source is excluded by package discovery policy"))]
           [else
@@ -1040,7 +1059,7 @@
                 (set!
                   error
                   (package-source-binding-read-error
-                    (owned_view.compiler-owned-shared-view source-set)
+                    manifest-path
                     path
                     io-error))]
               [(OkFsFileKind kind)
@@ -1048,7 +1067,7 @@
                   (set!
                     error
                     (package-source-binding-invalid-set-error
-                      (owned_view.compiler-owned-shared-view source-set)
+                      manifest-path
                       path
                       "source is no longer a regular TypeLisp file"))
                   (match (io.try-read-file (& path))
@@ -1056,7 +1075,7 @@
                       (set!
                         error
                         (package-source-binding-read-error
-                          (owned_view.compiler-owned-shared-view source-set)
+                          manifest-path
                           path
                           io-error))]
                     [(OkIoBytes contents)

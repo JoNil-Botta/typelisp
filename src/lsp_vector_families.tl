@@ -3,6 +3,7 @@
 (import stdlib.string)
 (import stdlib.vector)
 (import compiler_semantic_index)
+(import cli_option_core)
 
 (defstruct LspDeclEntry
   (kind String)
@@ -108,7 +109,8 @@
 
 (defstruct LspWorkspaceIndex
   (roots LspWorkspaceRoots)
-  (sources LspWorkspaceSources))
+  (sources LspWorkspaceSources)
+  (options cli_option_core.CliCompileOptions))
 
 ;; One independently owned compiler snapshot for an unopened workspace entry.
 ;; The row itself lives in the server-state arena, while `index` owns a separate

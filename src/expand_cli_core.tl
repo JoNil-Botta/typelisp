@@ -12,6 +12,7 @@
 (import cli_option_core as cli_option)
 (import compiler_target_cfg_core as target_cfg)
 (import compiler_driver_core)
+(import compiler_load)
 (import compiler_diagnostic as cdiag)
 (import compiler_expand_query as expand)
 
@@ -20,7 +21,8 @@
   (line i64)
   (col i64)
   (max-bytes i64)
-  (options cli_option.CliCompileOptions))
+  (options compiler_load.ResolvedCompilerConfig)
+  (paths cli_option.CompilerInvocationPaths))
 
 (defenum ResultSelfhostExpandConfig
   (Ok SelfhostExpandConfig)
@@ -135,13 +137,17 @@
       [(not has-input) (Err "expand: expected a source file")]
       [(not has-position) (Err "expand: --at <line>:<column> is required")]
       [else
-        (Ok
-          (SelfhostExpandConfig
-            input-path
-            (/ position 4294967296)
-            (% position 4294967296)
-            max-bytes
-            options))])))
+        (let
+          [resolved : compiler_load.ResolvedCompilerConfig
+            (compiler_load.compiler-resolve-source-config (& options))]
+          (Ok
+            (SelfhostExpandConfig
+              input-path
+              (/ position 4294967296)
+              (% position 4294967296)
+              max-bytes
+              resolved
+              options.paths)))])))
 
 (define (selfhost-expand-span-text
   [path : String]
@@ -246,10 +252,10 @@
       (match (expand.compiler-expand-source-at
         (owned_view.compiler-owned-shared-view config.input-path)
         (byte_buf.to-string contents)
-        (owned_view.compiler-owned-shared-view config.options.stdlib-roots)
+        (owned_view.compiler-owned-shared-view config.options.stdlib-bindings)
         (target_cfg.compiler-target-cfgs-with-names
-          config.options.target
-          (owned_view.compiler-owned-shared-view config.options.cfgs))
+          config.options.values.target
+          (owned_view.compiler-owned-shared-view config.options.values.cfgs))
         config.line
         config.col
         config.max-bytes)
@@ -285,7 +291,10 @@
 
 (define (selfhost-expand-run-from [start : i64] [count : i64]) : i64
   (match (selfhost-expand-config-from start count)
-    [(Ok config) (selfhost-expand-run config)]
+    [(Ok config)
+      (compiler_load.compiler-command-session-finish
+        (compiler_load.compiler-command-session-enter (& config.paths))
+        (selfhost-expand-run config))]
     [(Err message)
       (io.print-error (str_cat.str-cat message "\n"))
       1]))

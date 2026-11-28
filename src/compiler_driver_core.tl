@@ -1,3 +1,5 @@
+(import cli_option_core as cli_option)
+
 ;; compiler_driver_core.tl - Import-aware selfhost compiler driver helpers.
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
@@ -405,7 +407,8 @@
             address)
           (be_state.compiler-backend-state-new-with-metrics
             (owned_view.compiler-owned-shared-view intern-state)
-            (profile_state.compiler-profile-state-metrics profile-state))))]
+            (profile_state.compiler-profile-state-metrics profile-state)
+            (& load-session.invocation-paths.debug-path-remap))))]
     (match surface-state
       [(State typecheck-state lower-state-address backend-state)
         (set! (array-ref expr-cell 0) expr-pool)
@@ -1264,7 +1267,8 @@
     [backend-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new-with-metrics
         (ci.intern-compat-state-capture-active)
-        (profile_state.compiler-profile-state-metrics profile-state))]
+        (profile_state.compiler-profile-state-metrics profile-state)
+        (& (compiler_load.compiler-load-invocation-debug-path-remap)))]
     (compiler-driver-lowered-from-active-pools-and-profile-state-and-backend-state
       program
       spans
@@ -2795,7 +2799,8 @@
     [backend-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new-with-metrics
         (ci.intern-compat-state-capture-active)
-        (profile_state.compiler-profile-state-metrics profile-state))]
+        (profile_state.compiler-profile-state-metrics profile-state)
+        (& (compiler_load.compiler-load-invocation-debug-path-remap)))]
     [_apply-tli : unit
       (compiler-driver-apply-cached-tli-to-backend! backend-state)]
     [result : ResultCompilerDriver
@@ -3205,7 +3210,9 @@
                 [side-backend-state : be_state.CompilerBackendState
                   (be_state.compiler-backend-state-new-with-metrics
                     (ci.intern-compat-state-capture-active)
-                    (profile_state.compiler-profile-state-metrics profile-state))]
+                    (profile_state.compiler-profile-state-metrics profile-state)
+                    (&
+                      (compiler_load.compiler-load-invocation-debug-path-remap)))]
                 (be_state.compiler-backend-state-set-archive-runtime!
                   side-backend-state
                   (be_state.compiler-backend-state-archive-runtime?
@@ -3422,7 +3429,8 @@
     [backend-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new-with-metrics
         (ci.intern-compat-state-capture-active)
-        (profile_state.compiler-profile-state-metrics profile-state))]
+        (profile_state.compiler-profile-state-metrics profile-state)
+        (& (compiler_load.compiler-load-invocation-debug-path-remap)))]
     [_apply-tli : unit
       (compiler-driver-apply-cached-tli-to-backend! backend-state)]
     [emitted : ResultCompilerDriverEmit
@@ -5576,6 +5584,13 @@
   (released (__tl_dyn-array bool)))
 
 (define (compiler-driver-package-runtime-scope-new [home : arena.Arena]) : CompilerDriverPackageRuntimeScope
+  (compiler-driver-package-runtime-scope-new-with-paths
+    home
+    (& (compiler_load.compiler-load-active-invocation-paths))))
+
+(define (compiler-driver-package-runtime-scope-new-with-paths
+  [home : arena.Arena]
+  [paths : (& cli_option.CompilerInvocationPaths)]) : CompilerDriverPackageRuntimeScope
   (let
     [home-pools : compiler_ast_types.AstNodePoolContext
       (compiler_ast_types.ast-node-pool-context-capture-active)]
@@ -5592,7 +5607,8 @@
     [state : CompilerDriverState
       (compiler-driver-state-new-for-compile-with-load-session
         (compiler_load.compiler-load-session-state-new-for-package-child
-          (& parent)))]
+          (& parent)
+          paths))]
     [frontend : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     (set! (array-ref frontend 0) (arena.tl_arena_make))
     (compiler-driver-state-install-pools! state)
@@ -5932,7 +5948,8 @@
         [interns : ci.InternCompatState (ci.intern-compat-state-new)]
         [state : compiler_load.CompilerLoadSessionState
           (compiler_load.compiler-load-session-state-new-for-package-child
-            (& parent))]
+            (& parent)
+            (& parent.invocation-paths))]
         [_install-pools : unit
           (unsafe
             ;; unsafe: installs global AST pool state; replaced before this arena ends

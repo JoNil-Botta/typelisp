@@ -17597,14 +17597,13 @@
     [result : lower.ResultCompilerLower
       (begin
         (ir.compiler-debug-info-set-enabled! true)
-        (ir.compiler-debug-type-graph-verify-set! true)
+        (lower.compiler-lower-state-debug-verify-set! state true)
         (lower.lower-compiler-source-with-path-mode-and-state
           state
           "<source>"
           src
           (lower.CompilerLowerMode.Scalar)))]
     (ir.compiler-debug-info-set-enabled! false)
-    (ir.compiler-debug-type-graph-verify-set! false)
     (let
       [rendered : String
         (match result
@@ -17677,10 +17676,9 @@
       (lower.lower-debug-check! (&mut types) (& name) "size" 16 16)
       (let
         [agreed : bool (= (string.string-length (& types.error)) 0)]
-        (ir.compiler-debug-type-graph-verify-set! true)
+        (set! types.verify true)
         (lower.lower-debug-check! (&mut types) (& name) "size" 8 16)
         (lower.lower-debug-check! (&mut types) (& name) "align" 4 8)
-        (ir.compiler-debug-type-graph-verify-set! false)
         (and
           agreed
           (string.eq

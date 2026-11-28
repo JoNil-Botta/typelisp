@@ -1,3 +1,5 @@
+(import native_tool_config_core as native_tools)
+(import package_lock_controls_core as lock_controls)
 (import package_profile_core as pkg_profile)
 
 ;; cli_option_core.tl - The declarative option layer every command parses
@@ -15,6 +17,8 @@
 ;; options retain their own validation. Optional or irregular value lists use
 ;; a flag entry and advance the cursor explicitly.
 (import stdlib.io)
+(import stdlib.fs)
+(import stdlib.env)
 (import stdlib.clone as clone_gen)
 (import stdlib.string)
 (import stdlib.vector)
@@ -220,6 +224,310 @@
 
 ;; Presence records survive parsing so later
 ;; configuration resolution can distinguish an explicit value from a default.
+(cfg
+  windows
+  (unsafe
+    (extern (tli-get-module-file-name
+      [module : u64]
+      [buffer : (MutPtr u16)]
+      [capacity : u32]) : u32 (:symbol "GetModuleFileNameW"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (tli-wide-char-to-multi-byte
+      [code-page : u32]
+      [flags : u32]
+      [input : (Ptr u16)]
+      [input-count : i32]
+      [output : (MutPtr u8)]
+      [output-count : i32]
+      [default-char : u64]
+      [used-default-char : u64]) : i32 (:symbol "WideCharToMultiByte"))))
+
+(cfg
+  windows
+  (define (compiler-image-path) : String
+    (let
+      [capacity : i64 32768]
+      [wide : (__tl_dyn-array u16) (__tl_make-array u16 capacity)]
+      [len : i64
+        (unsafe
+          (cast
+            (tli-get-module-file-name
+              0
+              (__tl_array-data wide)
+              (cast capacity : u32))
+            : i64))]
+      (if (or (<= len 0) (>= len capacity))
+        ""
+        (let
+          [bytes : (__tl_dyn-array u8) (__tl_make-array u8 (* len 3))]
+          [size : i64
+            (unsafe
+              (cast
+                (tli-wide-char-to-multi-byte
+                  65001
+                  128
+                  (ptr-cast (__tl_array-data wide) : (Ptr u16))
+                  (cast len : i32)
+                  (__tl_array-data bytes)
+                  (cast (* len 3) : i32)
+                  0
+                  0)
+                : i64))]
+          (if (<= size 0)
+            ""
+            (unsafe
+              (string-from-bytes
+                (ptr-cast (__tl_array-data bytes) : (Ptr u8))
+                size))))))))
+
+(cfg
+  (not windows)
+  (define (compiler-image-path) : String
+    (let
+      [name : (__tl_dyn-array u8) (io.c-string "/proc/self/exe")]
+      [capacity : i64 4096]
+      [bytes : (__tl_dyn-array u8) (__tl_make-array u8 capacity)]
+      [size : i64
+        (unsafe
+          (syscall
+            89
+            (io.linux-ptr-arg (ptr-cast (__tl_array-data name) : (Ptr u8)))
+            (io.linux-ptr-arg (ptr-cast (__tl_array-data bytes) : (Ptr u8)))
+            capacity))]
+      (if (or (<= size 0) (>= size capacity))
+        ""
+        (unsafe
+          (string-from-bytes (ptr-cast (__tl_array-data bytes) : (Ptr u8)) size))))))
+
+(defstruct TliSysrootOptions
+  (explicit-root String)
+  (disabled bool)
+  (environment-root String)
+  (environment-stdlib-root String)
+  (image-path String)
+  (directory String))
+
+(define (tli-sysroot-options-clone [options : (& TliSysrootOptions)]) : TliSysrootOptions
+  (TliSysrootOptions
+    (string.copy (& options.explicit-root))
+    options.disabled
+    (string.copy (& options.environment-root))
+    (string.copy (& options.environment-stdlib-root))
+    (string.copy (& options.image-path))
+    (string.copy (& options.directory))))
+
+(defstruct CompilerInvocationOrigins
+  (temp-root String)
+  (lazy-imports String)
+  (image-path String)
+  (program String))
+
+(clone_gen.gen-clone CompilerInvocationOrigins)
+
+(defstruct CompilerInvocationPaths
+  (cwd String)
+  (stdlib-fallback String)
+  (executable String)
+  (debug-path-remap String)
+  (temp-root String)
+  (lazy-imports bool)
+  (unified-worker bool)
+  (sysroot TliSysrootOptions)
+  (extra-tli-paths cli_svec.Vec)
+  (stdlib-root-spellings cli_svec.Vec)
+  (verify-dependency-tlci bool)
+  (force-dependency-source bool)
+  (origins CompilerInvocationOrigins)
+  (lock-controls lock_controls.PackageLockTestControls)
+  (native-tools native_tools.InvocationNativeTools))
+
+(define (compiler-invocation-path [path : (& str)] [cwd : (& str)]) : String
+  (native_tools.compiler-invocation-path path cwd))
+
+(define (compiler-invocation-lazy-disabled? [name : (& str)]) : bool
+  (let
+    [value : String (env.var-value name)]
+    (or (string.eq value "0") (string.eq value "false") (string.eq value "off"))))
+
+(define (compiler-temp-root-setting) : native_tools.CompilerHostSetting
+  (if (fs.windows?)
+    (match (env.get "TEMP")
+      [(EnvSomeString value) (native_tools.CompilerHostSetting value "TEMP")]
+      [(EnvNoString)
+        (match (env.get "TMP")
+          [(EnvSomeString value) (native_tools.CompilerHostSetting value "TMP")]
+          [(EnvNoString) (native_tools.CompilerHostSetting "." "host default")])])
+    (match (env.get "TMPDIR")
+      [(EnvSomeString value) (native_tools.CompilerHostSetting value "TMPDIR")]
+      [(EnvNoString) (native_tools.CompilerHostSetting "/tmp" "host default")])))
+
+(defenum CompilerInvocationField
+  (WorkingDirectory)
+  (StdlibFallback)
+  (WorkerProgram)
+  (DebugPathRemap)
+  (TemporaryRoot)
+  (LazyImports)
+  (UnifiedWorker)
+  (Sysroot)
+  (CompilerImage)
+  (ExtraTliPaths)
+  (VerifyDependencyTlci)
+  (ForceDependencySource)
+  (LockFault)
+  (LockPause)
+  (LockReleaseFile))
+
+(define (compiler-invocation-origin
+  [paths : (& CompilerInvocationPaths)]
+  [field : CompilerInvocationField]) : String
+  (match field
+    [(WorkingDirectory) "process working directory"]
+    [(WorkerProgram) (string.copy (& paths.origins.program))]
+    [(CompilerImage) (string.copy (& paths.origins.image-path))]
+    [(UnifiedWorker) "invoked command"]
+    [(TemporaryRoot) (string.copy (& paths.origins.temp-root))]
+    [(LazyImports) (string.copy (& paths.origins.lazy-imports))]
+    [(Sysroot)
+      (cond
+        [paths.sysroot.disabled "--no-prebuilt-stdlib"]
+        [(not (string.eq paths.sysroot.explicit-root "")) "--sysroot"]
+        [(not (string.eq paths.sysroot.environment-root "")) "TYPELISP_SYSROOT"]
+        [else "compiler image directory"])]
+    [(StdlibFallback)
+      (if (string.eq paths.stdlib-fallback "")
+        "compiler default"
+        "TYPELISP_STDLIB_ROOT")]
+    [(DebugPathRemap)
+      (if (string.eq paths.debug-path-remap "")
+        "compiler default"
+        "TYPELISP_REMAP_PATH_PREFIX")]
+    [(ExtraTliPaths)
+      (if (cli_svec.is-empty? (& paths.extra-tli-paths))
+        "compiler default"
+        "--extra-tli")]
+    [(VerifyDependencyTlci)
+      (if paths.verify-dependency-tlci
+        "TYPELISP_DEPENDENCY_TLCI_VERIFY"
+        "compiler default")]
+    [(LockFault)
+      (if (string.eq paths.lock-controls.fault "")
+        "compiler default"
+        "TYPELISP_PACKAGE_LOCK_TEST_FAULT")]
+    [(LockPause)
+      (if (string.eq paths.lock-controls.pause "")
+        "compiler default"
+        "TYPELISP_PACKAGE_LOCK_TEST_PAUSE")]
+    [(LockReleaseFile)
+      (match (& paths.lock-controls.release-file)
+        [(EnvNoString) "compiler default"]
+        [(EnvSomeString _) "TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE"])]
+    [(ForceDependencySource)
+      (if paths.force-dependency-source
+        "TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE"
+        "compiler default")]))
+
+(define (compiler-invocation-paths) : CompilerInvocationPaths
+  (let
+    [cwd : String (fs.current-dir)]
+    [root : String (env.var-value "TYPELISP_STDLIB_ROOT")]
+    [fallback : String
+      (if (= (string.string-length (& root)) 0)
+        ""
+        (compiler-invocation-path (& root) (& cwd)))]
+    [command : String
+      (if (> (io.arg-count) 1)
+        (io.arg 1)
+        "")]
+    [image : String (compiler-image-path)]
+    [program : String (io.arg 0)]
+    [temp : native_tools.CompilerHostSetting (compiler-temp-root-setting)]
+    [lazy-origin : String
+      (cond
+        [(compiler-invocation-lazy-disabled? "TYPELISP_LAZY_IMPORTS")
+          "TYPELISP_LAZY_IMPORTS"]
+        [(compiler-invocation-lazy-disabled? "TYPELISP_LAZY_DOTTED_IMPORTS")
+          "TYPELISP_LAZY_DOTTED_IMPORTS"]
+        [else "compiler default"])]
+    [program-has-directory : bool
+      (not (string.eq (fs.basename (& program)) program))]
+    [use-image : bool
+      (and (not program-has-directory) (not (string.eq image "")))]
+    [worker-program : String
+      (if use-image
+        (string.copy (& image))
+        (compiler-invocation-path (& program) (& cwd)))]
+    [sysroot : String (env.var-value "TYPELISP_SYSROOT")]
+    [sysroot-binding : String
+      (if (or (string.eq sysroot "") (string.eq sysroot "none"))
+        sysroot
+        (compiler-invocation-path (& sysroot) (& cwd)))]
+    [absolute-temp-root : String
+      (compiler-invocation-path (& temp.value) (& cwd))]
+    [native-tools : native_tools.InvocationNativeTools
+      (native_tools.capture (& cwd))]
+    [lock-inputs : lock_controls.PackageLockTestControls
+      (lock_controls.capture (& cwd))]
+    (CompilerInvocationPaths
+      (string.copy (& cwd))
+      (string.copy (& fallback))
+      (string.copy (& worker-program))
+      (env.var-value "TYPELISP_REMAP_PATH_PREFIX")
+      absolute-temp-root
+      (string.eq lazy-origin "compiler default")
+      (or (string.eq command "build") (string.eq command "run"))
+      (TliSysrootOptions
+        ""
+        false
+        sysroot-binding
+        fallback
+        (if (string.eq image "")
+          worker-program
+          (string.copy (& image)))
+        cwd)
+      (cli_svec.new)
+      (cli_svec.new)
+      (cfg
+        dependency-tlci-verification
+        (string.eq (env.var-value "TYPELISP_DEPENDENCY_TLCI_VERIFY") "1")
+        false)
+      (cfg
+        dependency-tlci-verification
+        (string.eq (env.var-value "TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE") "1")
+        false)
+      (CompilerInvocationOrigins
+        temp.origin
+        lazy-origin
+        (if (string.eq image "")
+          "argv[0]"
+          "process executable image")
+        (if use-image
+          "process executable image"
+          "argv[0]"))
+      lock-inputs
+      native-tools)))
+
+(define (clone-compiler-invocation-paths [paths : (& CompilerInvocationPaths)]) : CompilerInvocationPaths
+  (CompilerInvocationPaths
+    (string.copy (& paths.cwd))
+    (string.copy (& paths.stdlib-fallback))
+    (string.copy (& paths.executable))
+    (string.copy (& paths.debug-path-remap))
+    (string.copy (& paths.temp-root))
+    paths.lazy-imports
+    paths.unified-worker
+    (tli-sysroot-options-clone (& paths.sysroot))
+    (cli_svec.clone-vec (& paths.extra-tli-paths))
+    (cli_svec.clone-vec (& paths.stdlib-root-spellings))
+    paths.verify-dependency-tlci
+    paths.force-dependency-source
+    (clone-compiler-invocation-origins (& paths.origins))
+    (lock_controls.clone-controls (& paths.lock-controls))
+    (native_tools.clone-invocation-native-tools (& paths.native-tools))))
+
 (defstruct CliCompileOptions
   (target target_cfg.CompilerTargetCfg)
   (has-target bool)
@@ -232,9 +540,13 @@
   (debug bool)
   (has-debug bool)
   (profile pkg_profile.PackageProfile)
-  (has-profile bool))
+  (has-profile bool)
+  (paths CompilerInvocationPaths))
 
 (define (cli-compile-options) : CliCompileOptions
+  (cli-compile-options-with-paths (compiler-invocation-paths)))
+
+(define (cli-compile-options-with-paths [paths : CompilerInvocationPaths]) : CliCompileOptions
   (CliCompileOptions
     (target_cfg.compiler-target-cfg-host)
     false
@@ -247,7 +559,24 @@
     false
     false
     (pkg_profile.package-default-profile)
-    false))
+    false
+    paths))
+
+(define (clone-cli-compile-options [options : (& CliCompileOptions)]) : CliCompileOptions
+  (CliCompileOptions
+    (target_cfg.clone-compiler-target-cfg (& options.target))
+    options.has-target
+    (clone-cli-backend-mode (& options.backend-mode))
+    options.has-backend-mode
+    options.opt-level
+    options.has-opt-level
+    (cli_svec.clone-vec (& options.stdlib-roots))
+    (cli_svec.clone-vec (& options.cfgs))
+    options.debug
+    options.has-debug
+    (pkg_profile.clone-package-profile (& options.profile))
+    options.has-profile
+    (clone-compiler-invocation-paths (& options.paths))))
 
 ;; Size-optimized builds default SPMD lowering to scalar (avoiding vector and
 ;; masked-tail loop duplication) unless `--backend-mode` was explicit.
@@ -331,22 +660,13 @@
           (if release
             "release"
             (cli-args-value args))]
-        (cond
-          [options.has-profile
-            (cli-args-fail! args "profile was provided more than once")]
-          [(string.eq name "release")
-            (set! options.profile (pkg_profile.PackageProfile.Release))
-            (set! options.has-profile true)]
-          [(string.eq name "dev")
-            (set! options.profile (pkg_profile.PackageProfile.Dev))
-            (set! options.has-profile true)]
-          [else
-            (cli-args-fail!
-              args
-              (string.concat3-borrowed
-                "unknown profile '"
-                (& name)
-                "'; expected dev or release"))])
+        (if options.has-profile
+          (cli-args-fail! args "profile was provided more than once")
+          (match (pkg_profile.package-profile-parse (& name))
+            [(Ok profile)
+              (set! options.profile profile)
+              (set! options.has-profile true)]
+            [(Err message) (cli-args-fail! args message)]))
         true)
       false)))
 
@@ -424,5 +744,9 @@
                 " requires a non-empty value"))]
           [(string.eq args.name "--cfg")
             (cli_svec.push-ref! (&mut options.cfgs) value)]
-          [else (cli_svec.push-ref! (&mut options.stdlib-roots) value)])
+          [else
+            (cli_svec.push-ref!
+              (&mut options.paths.stdlib-root-spellings)
+              (string.copy (& value)))
+            (cli_svec.push-ref! (&mut options.stdlib-roots) value)])
         true)]))

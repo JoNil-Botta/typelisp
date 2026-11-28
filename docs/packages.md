@@ -101,6 +101,14 @@ executable needs a linked definition for the referenced symbol. The `link`
 section merges its common and platform-specific inputs in the native-link
 order described below.
 
+The compiler resolves package settings using the selected profile and graph
+target. The effective target, backend, optimization level, stdlib roots,
+cfgs, debug mode, and artifact profile are typed values. The resolver records
+the supplying layer separately, including the first contributing layer for
+each merged cfg or root. The language server uses this resolver for documents
+under its workspace roots, with explicit editor target and cfg options taking
+the same precedence as CLI options.
+
 GitHub `rev` pins must be full lowercase hexadecimal object IDs (40 digits for
 SHA-1, or 64 for SHA-256). Use `tag` or `branch` for a named ref. Lock commits
 use the same format, and a newly fetched checkout must report the expected
@@ -315,3 +323,68 @@ Package `test` validates the same production entry closure before checking or
 running its inline/integration harnesses, including zero-test runs and selectors
 that match no tests. `test --list` skips this production preflight. Disconnected
 production modules without inline tests remain outside that closure.
+
+### Environment inputs
+
+An invocation captures its working directory and stdlib fallback when it
+reads its compiler options. Manifest paths resolve from the declaring
+manifest directory. CLI paths and a relative stdlib fallback resolve from
+the captured working directory.
+
+Package builds select their external tools before dispatching dependency
+work. Linux assembly runs inside the compiler. Serial builds and dependency workers use those same bindings
+for artifact fingerprinting and execution. Workers receive the effective
+package metadata and the digest of the manifest source the parent parsed.
+
+In the resolver API, `ResolvedCompilerConfig.values.stdlib-roots` holds the
+ordered logical roots and `stdlib-bindings` holds their paths on the current
+host. Both vectors use the order of `origins.stdlib-roots`. A package resolves
+logical names relative to its manifest. Source commands use the invocation
+directory. When a root is on another drive, its logical name starts with
+`./volume-N/` and contains the path within that drive. The first external
+volume is numbered zero in search order. Drive letters stay in the bindings.
+Loaders and configuration renderers that display a local file path
+should use the binding at the same index.
+
+`CliCompileOptions.paths` owns the TLI sysroot and extra TLI paths.
+`compiler-invocation-origin` identifies the selection for a host setting,
+and `native_tool_config_core.SourceToolBindings.origins` identifies the native
+tool selections. `paths.native-tools` binds the Git executable and both target
+toolchains before compilation. Worker transport also preserves the per-tool
+environment supplied by MSVC discovery. The artifact fingerprint stores SHA-256
+digests of the selected native environment inputs and tool overrides. The
+subprocess inherits other environment variables normally. For example, if
+`LIBRARY_PATH` was absent at dispatch, an intervening launcher can set it
+before the external archiver starts. The subprocess environment overlay
+can restore a captured value, including an empty string, but cannot remove
+an inherited name.
+`paths.executable` selects the worker launcher. `paths.sysroot.image-path`
+locates the compiler image. Workers and source fallbacks share the package
+metadata acquired for a command. A doctest or dependency-build worker receives
+the bytes of admitted dependency manifests on stdin. Native and doctest workers
+receive the resolved scalar and list origins with the logical roots.
+`build-package-emit` takes the complete `ResolvedCompilerConfig`.
+`resolved-compiler-origin-reason` borrows an origin for display.
+The resolver records debug mode per invocation. Lowering, optimization and
+backend emission still consult a process-wide debug-enable flag.
+A lock transaction receives the test controls captured by its submitting
+command. The relative release-file path is bound to the invocation directory.
+
+| Environment input | Use |
+| --- | --- |
+| `TYPELISP_STDLIB_ROOT` | Last configured stdlib search root, after invocation and manifest roots. File lookup still checks local sources first. |
+| `TYPELISP_SYSROOT` | Fallback for the prebuilt stdlib location. `none` disables it unless the invocation explicitly selects a sysroot. |
+| `TYPELISP_REMAP_PATH_PREFIX` | A `FROM=TO` mapping for emitted debug paths when debug information is enabled. |
+| `TYPELISP_LAZY_IMPORTS`, `TYPELISP_LAZY_DOTTED_IMPORTS` | Loader execution policy. `0`, `false`, or `off` disables lazy imports. |
+| `TYPELISP_LINUX_DIRECT_OBJECT`, `TYPELISP_WINDOWS_DIRECT_OBJECT`, `TYPELISP_BACKEND_CODE_MODEL` | Native artifact route or code model. |
+| `TYPELISP_LINUX_CC`, `CC`, `TYPELISP_WINDOWS_CLANG`, `TYPELISP_WINDOWS_LINK`, `TYPELISP_WINDOWS_LIB` | Host tool bindings. Native tools also inherit OS search paths and toolchain environment. |
+| `PATH`, `LIB`, `LIBPATH`, `LIBRARY_PATH`, `LD_LIBRARY_PATH`, `COMPILER_PATH`, `GCC_EXEC_PREFIX`, `SDKROOT` | Native tool search and execution inputs recorded in package artifact fingerprints. |
+| `TYPELISP_DOC_OPEN_PROGRAM`, `DISPLAY`, `WAYLAND_DISPLAY`, `SESSIONNAME`, `WT_SESSION` | Documentation viewer and graphical session detection. |
+| `TMPDIR`, `TEMP`, `TMP` | Machine-local temporary directories. |
+| `TYPELISP_DEPENDENCY_TLCI_VERIFY`, `TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE` | Dependency verification controls in builds that enable that instrumentation. |
+| `TYPELISP_PACKAGE_LOCK_TEST_FAULT`, `TYPELISP_PACKAGE_LOCK_TEST_PAUSE`, `TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE` | Package-lock test controls. |
+
+Environment inputs cannot replace the selected target, profile, backend,
+optimization level, debug mode, cfgs, or declared roots. A stdlib fallback is
+searched when earlier providers do not supply the module. The `--locked`
+policy requires the dependency pins already recorded in `typelisp.lock`.

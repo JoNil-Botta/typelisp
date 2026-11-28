@@ -29,8 +29,14 @@
 (import sym_i64_env)
 
 (defenum SelfhostCheckConfig
-  (File String cli_option.CliCompileOptions)
-  (Batch String cli_option.CliCompileOptions)
+  (File
+    String
+    compiler_load.ResolvedCompilerConfig
+    cli_option.CompilerInvocationPaths)
+  (Batch
+    String
+    compiler_load.ResolvedCompilerConfig
+    cli_option.CompilerInvocationPaths)
   (Package String bool cli_option.CliCompileOptions))
 
 (defenum ResultSelfhostCheckConfig
@@ -61,12 +67,11 @@
     [has-manifest : bool false]
     [batch-path : String ""]
     [has-batch : bool false]
-    [sysroot : tli_cli.TliSysrootOptions (tli_cli.tli-sysroot-options)]
     [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
-    (tli_cli.tli-reset-active-sysroot-options!)
     (while (cli_option.cli-args-next! (&mut args))
       (cond
-        [(tli_cli.tli-sysroot-option! (&mut sysroot) (&mut args)) unit]
+        [(tli_cli.tli-sysroot-option! (&mut options.paths.sysroot) (&mut args))
+          unit]
         [(cli_option.cli-package-profile-option! (&mut options) (&mut args))
           unit]
         [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
@@ -97,7 +102,6 @@
         [else
           (set! input-path (string.copy (& args.arg)))
           (set! has-input true)]))
-    (unless args.failed (tli_cli.tli-set-active-sysroot-options! (& sysroot)))
     (cond
       [args.failed (Err args.error)]
       [(and options.has-profile (or has-input has-batch))
@@ -108,8 +112,16 @@
         (Err "selfhost-check: cannot combine --batch with --manifest-path")]
       [(and has-input has-manifest)
         (Err "selfhost-check: cannot combine input path with --manifest-path")]
-      [has-batch (Ok (Batch batch-path options))]
-      [has-input (Ok (File input-path options))]
+      [has-batch
+        (let
+          [config : compiler_load.ResolvedCompilerConfig
+            (compiler_load.compiler-resolve-source-config (& options))]
+          (Ok (Batch batch-path config options.paths)))]
+      [has-input
+        (let
+          [config : compiler_load.ResolvedCompilerConfig
+            (compiler_load.compiler-resolve-source-config (& options))]
+          (Ok (File input-path config options.paths)))]
       [else (Ok (Package manifest-path has-manifest options))])))
 
 (define (selfhost-check-print-passed) : i64
@@ -172,17 +184,17 @@
 
 (define (selfhost-check-file-outcome
   [input-path : String]
-  [options : (& options cli_option.CliCompileOptions)]) : SelfhostCheckOutcome
+  [options : (& options compiler_load.ResolvedCompilerConfig)]) : SelfhostCheckOutcome
   (let
     [target : target_cfg.CompilerTargetCfg
-      (selfhost-check-copy-target (& options.target))]
+      (selfhost-check-copy-target (& options.values.target))]
     [check-cfgs : sym_i64_env.SymI64Env
       (target_cfg.compiler-target-cfgs-with-names
         target
-        (svec.clone-vec (& options.cfgs)))]
+        (svec.clone-vec (& options.values.cfgs)))]
     (match (compiler_check_core.compiler-check-file-with-roots-and-cfg
       (string.copy (& input-path))
-      (svec.clone-vec (& options.stdlib-roots))
+      (svec.clone-vec (& options.stdlib-bindings))
       check-cfgs)
       [(Ok _ advisories)
         (let
@@ -192,10 +204,10 @@
               (text_buf.empty))]
           (match (test_cli_core.tltest-inline-typecheck-file-with-cfg-result
             (string.copy (& input-path))
-            (svec.clone-vec (& options.stdlib-roots))
+            (svec.clone-vec (& options.stdlib-bindings))
             (target_cfg.compiler-target-cfgs-with-names
               target
-              (svec.clone-vec (& options.cfgs)))
+              (svec.clone-vec (& options.values.cfgs)))
             "typecheck-prefix-inline-check")
             [(test_cli_core.ResultTlTestInlineCheck.Err message)
               (SelfhostCheckOutcome
@@ -207,10 +219,10 @@
                 err-buf
                 (doc_test.doc-test-typecheck-file-with-roots-and-cfg
                   input-path
-                  (svec.clone-vec (& options.stdlib-roots))
+                  (svec.clone-vec (& options.stdlib-bindings))
                   (target_cfg.compiler-target-cfgs-with-names
                     target
-                    (svec.clone-vec (& options.cfgs)))))]))]
+                    (svec.clone-vec (& options.values.cfgs)))))]))]
       [(Err diag advisories)
         (let
           [err-buf : text_buf.TextBuf
@@ -223,7 +235,7 @@
 
 (define (selfhost-check-file
   [input-path : String]
-  [options : cli_option.CliCompileOptions]) : i64
+  [options : compiler_load.ResolvedCompilerConfig]) : i64
   (let
     [outcome : SelfhostCheckOutcome
       (selfhost-check-file-outcome input-path (& options))]
@@ -313,7 +325,7 @@
 (define (selfhost-check-batch-run-entry
   [index : i64]
   [input-path : (& input-path str)]
-  [options : (& options cli_option.CliCompileOptions)]) : unit
+  [options : (& options compiler_load.ResolvedCompilerConfig)]) : unit
   (let
     [entry : test_cli_core.TlTestEntry (test_cli_core.tltest-entry-new)]
     (in-arena
@@ -327,7 +339,7 @@
 
 (define (selfhost-check-batch
   [batch-path : String]
-  [options : cli_option.CliCompileOptions]) : i64
+  [options : compiler_load.ResolvedCompilerConfig]) : i64
   (match (io.try-read-file (& batch-path))
     [(ErrIoBytes error)
       (io.print-error
@@ -393,183 +405,197 @@
       (io.print-error message)
       1]
     [(Ok source-set)
+      (compiler_load.compiler-command-session-finish
+        (compiler_load.compiler-command-session-enter-with-manifests
+          (& cli-options.paths)
+          (compiler_load.compiler-package-acquire-local-manifests
+            (& source-set.manifest-path)
+            (& source-set.manifest)))
+        (selfhost-check-package-sources source-set cli-options))]))
+
+(define (selfhost-check-package-sources
+  [source-set : package_source_core.PackageSourceSet]
+  [cli-options : cli_option.CliCompileOptions]) : i64
+  (let
+    [manifest : compiler_load.CompilerPkgManifest source-set.manifest]
+    [manifest-dir : String source-set.manifest-dir]
+    [entry-path : String
+      (selfhost-check-package-entry-path
+        (owned_view.compiler-owned-shared-view manifest-dir)
+        (owned_view.compiler-owned-shared-view manifest))]
+    [emit-entry : bool (selfhost-check-package-kind-entry? manifest.kind)]
+    [resolved : compiler_load.ResolvedCompilerConfig
+      (compiler_load.compiler-pkg-resolve-root-config
+        (& manifest.settings)
+        (& manifest-dir)
+        (& cli-options))]
+    [options : compiler_load.ResolvedCompilerConfig resolved]
+    (match (build_run_core.source-tool-build-package-deps-only!
+      (& source-set.manifest-path)
+      (target_cfg.clone-compiler-target-cfg (& options.values.target))
+      (& cli-options)
+      (& manifest))
+      [(Ok) unit]
+      [(Err message)
+        (io.print-error message)
+        (return 1)])
+    (let
+      [_reset-file-state : unit
+        (compiler_driver_core.compiler-driver-reset-file-state!)]
+      [job : tc.TcJobState (tc.tc-serial-job-state)]
+      [cfgs : sym_i64_env.SymI64Env
+        (compiler_load.compiler-pkg-graph-cfgs
+          options.values.target
+          (& options.values.cfgs)
+          options.values.debug)]
+      [graph-cfgs : sym_i64_env.SymI64Env
+        (compiler_load.compiler-pkg-graph-cfgs
+          (target_cfg.clone-compiler-target-cfg (& options.values.target))
+          (& cli-options.cfgs)
+          cli-options.debug)]
+      [_profile : unit
+        (compiler_load.compiler-load-session-set-package-profile!
+          (compiler_load.compiler-load-serial-test-session-state)
+          options.values.profile)]
+      [_begin-check : unit
+        (compiler_check_core.compiler-check-package-begin! job)]
+      (match (compiler_check_core.compiler-check-package-open-tli-and-deps!
+        (& entry-path)
+        options.values.target
+        (& options.stdlib-bindings)
+        (& manifest-dir)
+        (& manifest.deps)
+        cfgs
+        graph-cfgs
+        (& cli-options.stdlib-roots))
+        [(Err tli-msg)
+          (compiler_check_core.compiler-check-package-finish-tli-and-deps!)
+          (io.print-error tli-msg)
+          (return 1)]
+        [(Ok) unit])
       (let
-        [manifest : compiler_load.CompilerPkgManifest source-set.manifest]
-        [manifest-dir : String source-set.manifest-dir]
-        [entry-path : String
-          (selfhost-check-package-entry-path
-            (owned_view.compiler-owned-shared-view manifest-dir)
-            (owned_view.compiler-owned-shared-view manifest))]
-        [emit-entry : bool (selfhost-check-package-kind-entry? manifest.kind)]
-        [target : target_cfg.CompilerTargetCfg
-          (compiler_load.compiler-pkg-graph-target
-            (& manifest.settings)
-            (& cli-options))]
-        [options : cli_option.CliCompileOptions
-          (compiler_load.compiler-pkg-resolve-compile-options
-            (& manifest.settings)
-            (& manifest-dir)
-            target
-            (& cli-options))]
-        (match (build_run_core.source-tool-build-package-deps-only!
-          (& source-set.manifest-path)
-          (target_cfg.clone-compiler-target-cfg (& options.target))
-          (& cli-options)
-          (& manifest.deps))
-          [(Ok) unit]
-          [(Err message)
-            (io.print-error message)
-            (return 1)])
-        (let
-          [_reset-file-state : unit
-            (compiler_driver_core.compiler-driver-reset-file-state!)]
-          [job : tc.TcJobState (tc.tc-serial-job-state)]
-          [cfgs : sym_i64_env.SymI64Env
-            (compiler_load.compiler-pkg-graph-cfgs
-              options.target
-              (& options.cfgs)
-              options.debug)]
-          [graph-cfgs : sym_i64_env.SymI64Env
-            (compiler_load.compiler-pkg-graph-cfgs
-              (target_cfg.clone-compiler-target-cfg (& options.target))
-              (& cli-options.cfgs)
-              cli-options.debug)]
-          [_profile : unit
-            (compiler_load.compiler-load-session-set-package-profile!
-              (compiler_load.compiler-load-serial-test-session-state)
-              options.profile)]
-          [_begin-check : unit
-            (compiler_check_core.compiler-check-package-begin! job)]
-          (match (compiler_check_core.compiler-check-package-open-tli-and-deps!
+        [loaded : compiler_load.ResultCompilerLoadWithPaths
+          (compiler_load.compiler-load-package-file-with-runtime-cfg
             (& entry-path)
-            options.target
-            (& options.stdlib-roots)
+            (& options.stdlib-bindings)
             (& manifest-dir)
             (& manifest.deps)
-            cfgs
-            graph-cfgs
-            (& cli-options.stdlib-roots))
-            [(Err tli-msg)
-              (compiler_check_core.compiler-check-package-finish-tli-and-deps!)
-              (io.print-error tli-msg)
-              (return 1)]
-            [(Ok) unit])
-          (let
-            [loaded : compiler_load.ResultCompilerLoadWithPaths
-              (compiler_load.compiler-load-package-file-with-runtime-cfg
+            emit-entry
+            cfgs)]
+        ;; Reachable paths own their strings and carry no session-local ids.
+        [reachable : ast.AstDeclPathList
+          (match (& loaded)
+            [(Ok _ paths _ seen)
+              (compiler_load.compiler-load-package-reachable-paths
                 (& entry-path)
-                (& options.stdlib-roots)
-                (& manifest-dir)
-                (& manifest.deps)
-                emit-entry
-                cfgs)]
-            ;; Reachable paths own their strings and carry no session-local ids.
-            [reachable : ast.AstDeclPathList
-              (match (& loaded)
-                [(Ok _ paths _ seen)
-                  (compiler_load.compiler-load-package-reachable-paths
-                    (& entry-path)
-                    paths
-                    seen)]
-                [(Err _) (ast.ast-decl-path-list-new)])]
-            [sources : svec.Vec
-              (package_source_core.package-source-reachable-owned-files
-                (& reachable)
-                (& manifest-dir)
-                (& options.stdlib-roots))]
-            [checked : compiler_check_core.ResultCompilerCheckWithPaths
-              (if (selfhost-check-package-has-inline-tests? (& sources))
+                paths
+                seen)]
+            [(Err _) (ast.ast-decl-path-list-new)])]
+        [sources : svec.Vec
+          (package_source_core.package-source-reachable-owned-files
+            (& reachable)
+            (& manifest-dir)
+            (& options.stdlib-bindings))]
+        [checked : compiler_check_core.ResultCompilerCheckWithPaths
+          (if (selfhost-check-package-has-inline-tests? (& sources))
+            (begin
+              (compiler_check_core.compiler-check-package-finish-tli-and-deps!)
+              (let
+                [status : i64
+                  (test_cli_core.tltest-inline-typecheck-package-sources-with-cfg
+                    sources
+                    (svec.clone-vec (& options.stdlib-bindings))
+                    (string.copy (& manifest-dir))
+                    (string.copy (& manifest.name))
+                    (compiler_load.clone-compiler-pkg-deps (& manifest.deps))
+                    cfgs
+                    graph-cfgs
+                    (& cli-options.stdlib-roots)
+                    "typecheck-prefix-inline-check-package")]
+                (when (not (= status 0)) (return status))
+                ;; Inline preflight resets the loader pools and interned cfg ids.
+                (compiler_check_core.compiler-check-package-entry-file-with-roots-and-cfg
+                  entry-path
+                  (svec.clone-vec (& options.stdlib-bindings))
+                  (string.copy (& manifest-dir))
+                  (compiler_load.clone-compiler-pkg-deps (& manifest.deps))
+                  emit-entry
+                  (compiler_load.compiler-pkg-graph-cfgs
+                    options.values.target
+                    (& options.values.cfgs)
+                    options.values.debug)
+                  (compiler_load.compiler-pkg-graph-cfgs
+                    (target_cfg.clone-compiler-target-cfg
+                      (& options.values.target))
+                    (& cli-options.cfgs)
+                    cli-options.debug)
+                  (& cli-options.stdlib-roots)
+                  job)))
+            (let
+              [r : compiler_check_core.ResultCompilerCheckWithPaths
+                (compiler_check_core.compiler-check-package-loaded
+                  entry-path
+                  loaded
+                  (svec.clone-vec (& options.stdlib-bindings))
+                  cfgs
+                  job)]
+              (compiler_check_core.compiler-check-package-finish-tli-and-deps!)
+              r))]
+        (match checked
+          [(Ok _ _ advisories)
+            (compiler_driver_core.compiler-driver-print-advisories
+              (& advisories))
+            (let
+              [_reset-after-entry : unit
                 (begin
-                  (compiler_check_core.compiler-check-package-finish-tli-and-deps!)
-                  (let
-                    [status : i64
-                      (test_cli_core.tltest-inline-typecheck-package-sources-with-cfg
-                        sources
-                        (svec.clone-vec (& options.stdlib-roots))
-                        (string.copy (& manifest-dir))
-                        (string.copy (& manifest.name))
-                        (compiler_load.clone-compiler-pkg-deps
-                          (& manifest.deps))
-                        cfgs
-                        graph-cfgs
-                        (& cli-options.stdlib-roots)
-                        "typecheck-prefix-inline-check-package")]
-                    (when (not (= status 0)) (return status))
-                    ;; Inline preflight resets the loader pools and interned cfg ids.
-                    (compiler_check_core.compiler-check-package-entry-file-with-roots-and-cfg
-                      entry-path
-                      (svec.clone-vec (& options.stdlib-roots))
-                      (string.copy (& manifest-dir))
-                      (compiler_load.clone-compiler-pkg-deps (& manifest.deps))
-                      emit-entry
-                      (compiler_load.compiler-pkg-graph-cfgs
-                        options.target
-                        (& options.cfgs)
-                        options.debug)
-                      (compiler_load.compiler-pkg-graph-cfgs
-                        (target_cfg.clone-compiler-target-cfg
-                          (& options.target))
-                        (& cli-options.cfgs)
-                        cli-options.debug)
-                      (& cli-options.stdlib-roots)
-                      job)))
-                (let
-                  [r : compiler_check_core.ResultCompilerCheckWithPaths
-                    (compiler_check_core.compiler-check-package-loaded
-                      entry-path
-                      loaded
-                      (svec.clone-vec (& options.stdlib-roots))
-                      cfgs
-                      job)]
-                  (compiler_check_core.compiler-check-package-finish-tli-and-deps!)
-                  r))]
-            (match checked
-              [(Ok _ _ advisories)
-                (compiler_driver_core.compiler-driver-print-advisories
-                  (& advisories))
-                (let
-                  [_reset-after-entry : unit
-                    (begin
-                      (compiler_driver_core.compiler-driver-reset-file-state!)
-                      (ci.intern-persistent-arena-reset!))]
-                  [doctest-status : i64
-                    (doc_test.doc-test-report-status
-                      (doc_test.doc-test-typecheck-package-paths-with-roots-and-cfg
-                        reachable
-                        options.stdlib-roots
-                        manifest-dir
-                        manifest.deps
-                        (&
-                          (compiler_check_core.compiler-check-package-config
-                            (compiler_load.compiler-pkg-graph-cfgs
-                              (target_cfg.clone-compiler-target-cfg
-                                (& options.target))
-                              (& options.cfgs)
-                              options.debug)
-                            (compiler_load.compiler-pkg-graph-cfgs
-                              options.target
-                              (& cli-options.cfgs)
-                              cli-options.debug)
-                            cli-options.stdlib-roots))))]
-                  (if (= doctest-status 0)
-                    (selfhost-check-print-passed)
-                    doctest-status))]
-              [(Err diag advisories)
-                (compiler_driver_core.compiler-driver-print-advisories
-                  (& advisories))
-                (selfhost-check-report-diagnostics
-                  (cdiag.compiler-diagnostic-list-box-shared-view diag))
-                1]))))]))
+                  (compiler_driver_core.compiler-driver-reset-file-state!)
+                  (ci.intern-persistent-arena-reset!))]
+              [doctest-status : i64
+                (doc_test.doc-test-report-status
+                  (doc_test.doc-test-typecheck-package-paths-with-roots-and-cfg
+                    reachable
+                    options.stdlib-bindings
+                    manifest-dir
+                    manifest.deps
+                    (&
+                      (compiler_check_core.compiler-check-package-config
+                        (compiler_load.compiler-pkg-graph-cfgs
+                          (target_cfg.clone-compiler-target-cfg
+                            (& options.values.target))
+                          (& options.values.cfgs)
+                          options.values.debug)
+                        (compiler_load.compiler-pkg-graph-cfgs
+                          options.values.target
+                          (& cli-options.cfgs)
+                          cli-options.debug)
+                        cli-options.stdlib-roots))))]
+              (if (= doctest-status 0)
+                (selfhost-check-print-passed)
+                doctest-status))]
+          [(Err diag advisories)
+            (compiler_driver_core.compiler-driver-print-advisories
+              (& advisories))
+            (selfhost-check-report-diagnostics
+              (cdiag.compiler-diagnostic-list-box-shared-view diag))
+            1])))))
 
 ;; Run the `check` command over arguments starting at `start`.
 (define (selfhost-check-run-from [start : i64] [count : i64]) : i64
   (match (selfhost-check-config-from start count)
     [(Ok config)
       (match config
-        [(File input-path options) (selfhost-check-file input-path options)]
-        [(Batch batch-path options) (selfhost-check-batch batch-path options)]
+        [(File input-path options paths)
+          (compiler_load.compiler-command-session-finish
+            (compiler_load.compiler-command-session-enter (& paths))
+            (selfhost-check-file input-path options))]
+        [(Batch batch-path options paths)
+          (compiler_load.compiler-command-session-finish
+            (compiler_load.compiler-command-session-enter (& paths))
+            (selfhost-check-batch batch-path options))]
         [(Package manifest-path has-manifest options)
-          (selfhost-check-package manifest-path has-manifest options)])]
+          (compiler_load.compiler-command-session-finish
+            (compiler_load.compiler-command-session-enter (& options.paths))
+            (selfhost-check-package manifest-path has-manifest options))])]
     [(Err message)
       (io.print-error message)
       1]))

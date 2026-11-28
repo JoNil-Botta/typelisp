@@ -580,14 +580,16 @@ end
         "pkg/a.tl"
         source-a
         visible-root
-        reportable)]
+        reportable
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [scan-b : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-dead-scan-source
         scan-a
         "pkg/b.tl"
         source-b
         visible-root
-        reportable)]
+        reportable
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [scan : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-package-dead-add-kind-roots scan-b kind)]
     (lint_driver.selfhost-lint-dead-mark-roots-from scan.decls scan.roots 0)))
@@ -604,14 +606,16 @@ end
         "pkg/src/main.tl"
         entry-source
         false
-        true)]
+        true
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [scan-test : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-dead-scan-source
         scan-entry
         "pkg/src/tests/entry_smoke.tl"
         test-source
         false
-        false)]
+        false
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [scan : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-package-dead-add-kind-roots
         scan-test
@@ -639,7 +643,8 @@ end
         path
         source
         false
-        true)]
+        true
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [scan : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-dead-scan-add-roots scan-source roots)]
     (lint_driver.selfhost-lint-dead-mark-roots-from scan.decls scan.roots 0)))
@@ -655,7 +660,8 @@ end
         "pkg/explicit_api.tl"
         source
         false
-        true)]
+        true
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [scan : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-package-dead-add-kind-roots
         scan-source
@@ -673,7 +679,8 @@ end
         "pkg/cfg.tl"
         source
         false
-        true)]
+        true
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [scan : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-package-dead-add-kind-roots
         scan-source
@@ -721,21 +728,24 @@ end
         "pkg/left.tl"
         left-source
         false
-        true)]
+        true
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [scan-right : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-dead-scan-source
         scan-left
         "pkg/right.tl"
         right-source
         false
-        true)]
+        true
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [scan-main : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-dead-scan-source
         scan-right
         "pkg/main.tl"
         main-source
         false
-        true)]
+        true
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [scan : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-package-dead-add-kind-roots
         scan-main
@@ -758,21 +768,24 @@ end
         "pkg/left.tl"
         left-source
         false
-        true)]
+        true
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [scan-right : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-dead-scan-source
         scan-left
         "pkg/right.tl"
         right-source
         false
-        true)]
+        true
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [scan-main : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-dead-scan-source
         scan-right
         "pkg/main.tl"
         main-source
         false
-        true)]
+        true
+        (& (lint_driver.selfhost-lint-default-invocation true)))]
     [scan : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-package-dead-add-kind-roots
         scan-main
@@ -848,7 +861,8 @@ end
       [(Ok source-set)
         (match (lint_driver.selfhost-lint-package-dead-sources
           (owned_view.compiler-owned-shared-view source-set)
-          (lint_svec.new))
+          (lint_svec.new)
+          (& (lint_driver.selfhost-lint-default-invocation true)))
           [(Err _) false]
           [(Ok dead-source-set)
             (let
@@ -860,7 +874,8 @@ end
                 (lint_driver.selfhost-lint-package-dead-code
                   dead-source-set
                   (owned_view.compiler-owned-shared-view roots)
-                  source-set.manifest.kind)]
+                  source-set.manifest.kind
+                  (& (lint_driver.selfhost-lint-default-invocation true)))]
               [core-count : i64
                 (selfhost-lint-package-dead-count-for-source
                   (compiler_load.compiler-load-normalize-path core-path)
@@ -1972,7 +1987,8 @@ end
     path
     source
     stdlib-roots
-    (lint_driver.selfhost-lint-language-cfgs)
+    (lint_driver.selfhost-lint-language-cfgs
+      (& (lint_driver.selfhost-lint-default-invocation true)))
     deprecated-string-concat
     redundant-function-name
     redundant-begin

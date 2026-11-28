@@ -169,8 +169,7 @@
 (define (surface-typecheck-facts-active?) : bool
   surface-typecheck-facts-installed)
 
-(define (surface-typecheck-facts-current)
-  (:cold) : SurfaceTypecheckFacts
+(define (surface-typecheck-facts-current) : SurfaceTypecheckFacts
   (surface-typecheck-facts-installed-shared-view))
 
 (define (surface-clone-i64-array [src : (& (__tl_dyn-array i64))])
@@ -213,8 +212,7 @@
 ;; its source frontend is retired. Keep both activation and composite status;
 ;; prefix rebasing still belongs to macro expansion/typechecking. The caller
 ;; must clear the publication before releasing the destination owner.
-(define (surface-typecheck-facts-retain-current!)
-  (:cold) : unit
+(define (surface-typecheck-facts-retain-current!) : unit
   (if surface-typecheck-facts-installed
     (set!
       (array-ref surface-typecheck-facts-installed-value 0)

@@ -436,8 +436,7 @@
   (flags i64)
   (init TliCompactValue))
 
-(define (tli-compact-ir-body-empty)
-  (:cold) : TliCompactIrBody
+(define (tli-compact-ir-body-empty) : TliCompactIrBody
   (TliCompactIrBody
     0
     0
@@ -448,8 +447,7 @@
     (TliCompactReturnStorage.None)
     (__tl_make-array TliCompactExternRef 0)))
 
-(define (tli-spmd-expr-empty)
-  (:cold) : TliSpmdExpr
+(define (tli-spmd-expr-empty) : TliSpmdExpr
   (TliSpmdExpr.Literal (TliSpmdLiteral.Unit)))
 
 (defstruct TliBundle
@@ -468,8 +466,7 @@
   (module-sha256 (Array u8 32)))
 
 ;; Shared spelling for the interface producer and the archive producer.
-(define (tli-module-init-symbol [module-name : (& str)])
-  (:cold) : String
+(define (tli-module-init-symbol [module-name : (& str)]) : String
   (str_cat.str-cat "__tl_mod_init_" (string.copy module-name)))
 
 ;; Canonical wire tags for AstMacroTypeKindList entries (matching the bit
@@ -513,8 +510,7 @@
       [else 29])
     : u8))
 
-(define (tli-macro-type-kind-name [tag : u8])
-  (:cold) : String
+(define (tli-macro-type-kind-name [tag : u8]) : String
   (let
     [v : i64 (cast tag : i64)]
     (cond

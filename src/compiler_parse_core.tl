@@ -13212,8 +13212,7 @@
   [pools : ast.AstNodePoolContext]
   [toks : (& (__tl_dyn-array token.SpannedToken))]
   [cur : (& (__tl_dyn-array i64))]
-  [modules : (& modules ParseModuleLists)])
-  (:cold) : ResultAstDeclListDiagnostic
+  [modules : (& modules ParseModuleLists)]) : ResultAstDeclListDiagnostic
   (let
     [out : ParseAstDeclVec (parse-ast-decl-vec-new dispatch)]
     [start : i64 (ast.ast-node-pool-context-expr-len pools)]
@@ -13272,8 +13271,7 @@
   [path : String]
   [toks : (& (__tl_dyn-array token.SpannedToken))]
   [cfgs : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext])
-  (:cold) : ResultAstProgramDiagnostic
+  [pools : ast.AstNodePoolContext]) : ResultAstProgramDiagnostic
   (let
     [cur : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     [base-dispatch : sym_i64_env.SymI64Env

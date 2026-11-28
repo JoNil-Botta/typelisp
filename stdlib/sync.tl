@@ -136,112 +136,164 @@
         `(begin
           (module ,module-name))])))
 
-;: Emit a generated mutex module for protected scalar values.
-;:
-;: The `i64` surface is a checked resource: a `Mutex` owns one issued registry
-;: authority, `share` issues another for the same mutex, and every operation
-;: validates its handle before touching the cell or semaphore, so a forged,
-;: stale or closed handle fails closed. `lock` returns a `Guard` whose single
-;: grant token is registered as the holder; guard access and cleanup act only
-;: for the current holder, so a guard constructed in safe code cannot unlock or
-;: read anything. Raw word transfer (`store-raw!`/`load-raw`) is unsafe.
+;: Generate a checked mutex and a lexical guard for a sendable payload.
+;: Each instantiation uses the address of its own static marker as its
+;: registry family. A guard can exchange ownership of the cell's one value.
 (defmacro (mutex [T : type]) : Module
   (let
     [module-name : comptime.Expr
       (comptime.expr-var
         (comptime.string-append "stdlib.sync.mutex.generated." (type-key T)))]
     [set-name : comptime.Expr (comptime.expr-var "set!")]
-    (match (type-key T)
-      ["i64"
-        `(begin
-          (module ,module-name)
-          (import stdlib.sync as sync)
-          (import stdlib.concurrency_registry as registry)
-          (defstruct Mutex
-            (:cleanup release)
-            (authority registry.ConcurrencyAuthority (:owned)))
-          (define (unlock-grant [grant : (Box i64)]) : unit
-            (sync.i64-mutex-unlock-grant grant))
-          (defstruct Guard
-            (:cleanup unlock)
-            (grant (Box i64) (:cleanup unlock-grant)))
-          (defenum CreateResult
-            (:cleanup cleanup-create-result)
-            (CreateOk Mutex (:owned))
-            (CreateErr i64))
-          (defenum ShareResult
-            (:cleanup cleanup-share-result)
-            (Shared Mutex (:owned))
-            (ShareErr))
-          (define (raw-field-count) : i64
-            sync.i64-mutex-raw-field-count)
-          (define (empty) : Mutex
-            (Mutex (registry.ConcurrencyAuthority (box 0))))
-          (define (create [initial : i64]) : CreateResult
-            (match (unsafe
-              (sync.i64-mutex-register initial))
-              [(registry.ConcurrencyShareErr) (CreateErr 1)]
-              [(registry.ConcurrencyShared authority)
-                (CreateOk (Mutex authority))]))
-          (define (create-initial-or [initial : i64] [fallback : Mutex]) : Mutex
-            (match (unsafe
-              (sync.i64-mutex-register initial))
-              [(registry.ConcurrencyShareErr) fallback]
-              [(registry.ConcurrencyShared authority)
-                (release fallback)
-                (Mutex authority)]))
-          (define (create-initial-ok? [initial : i64]) : bool
-            (match (create initial)
-              [(CreateErr _) false]
-              [(CreateOk mutex) (close (& mutex))]))
-          (define (share [mutex : (& mutex Mutex)]) : ShareResult
-            (match (registry.concurrency-share
-              (& mutex.authority)
-              registry.concurrency-family-mutex-i64)
-              [(registry.ConcurrencyShareErr) (ShareErr)]
-              [(registry.ConcurrencyShared authority)
-                (Shared (Mutex authority))]))
-          (define (lock [mutex : (& mutex Mutex)]) : Guard
-            (Guard
+    [replace-name : comptime.Expr (comptime.expr-var "replace!")]
+    [scalar-ops : comptime.ExprList
+      (match (type-key T)
+        ["i64"
+          (match `(begin
+            (unsafe
+              (define (value-slot [guard : (& guard Guard)]) : i64
+                (unsafe
+                  (sync.mutex-guard-payload (family) (& guard.grant)))))
+            (define (get [guard : (& guard Guard)]) : i64
               (unsafe
-                (sync.i64-mutex-lock-grant (& mutex.authority)))))
-          (define (get [guard : (& guard Guard)]) : i64
-            (sync.i64-mutex-guard-apply (& guard.grant) 0 0))
-          (define (,set-name [guard : (& guard Guard)] [value : i64]) : unit
-            (let
-              [_stored : i64
-                (sync.i64-mutex-guard-apply (& guard.grant) 1 value)]
-              unit))
-          (define (add! [guard : (& guard Guard)] [delta : i64]) : i64
-            (sync.i64-mutex-guard-apply (& guard.grant) 2 delta))
-          (define (close [mutex : (& mutex Mutex)]) : bool
-            (sync.i64-mutex-close (& mutex.authority)))
-          (unsafe
-            (define (store-raw!
-              [mutex : (& mutex Mutex)]
-              [dst : (&mut dst (__tl_dyn-array i64))]
-              [offset : i64]) : bool
-              (match (unsafe
-                (registry.concurrency-share-token
-                  (& mutex.authority)
-                  registry.concurrency-family-mutex-i64))
-                [(registry.ConcurrencyTokenErr) false]
-                [(registry.ConcurrencyToken token)
-                  (set!
-                    (array-ref dst offset)
-                    (registry.concurrency-token-address (& token)))
-                  true])))
-          (unsafe
-            (define (load-raw
-              [src : (& src (__tl_dyn-array i64))]
-              [offset : i64]) : Mutex
-              (Mutex
-                (registry.ConcurrencyAuthority
+                (sync.read-i64 (value-slot guard) 0)))
+            (define (,set-name [guard : (& guard Guard)] [value : i64]) : unit
+              (unsafe
+                (sync.write-i64! (value-slot guard) 0 value)))
+            (define (add! [guard : (& guard Guard)] [delta : i64]) : i64
+              (let
+                [slot : i64
                   (unsafe
-                    (sync.i64-mutex-token-at (array-ref src offset))))))))]
-      [_
-        `(begin
-          (module ,module-name))])))
+                    (value-slot guard))]
+                [value : i64
+                  (+
+                    (unsafe
+                      (sync.read-i64 slot 0))
+                    delta)]
+                (unsafe
+                  (sync.write-i64! slot 0 value))
+                value)))
+            [(comptime.Expr.Begin decls) decls]
+            [_ (comptime.expr-list-empty)])]
+        [_ (comptime.expr-list-empty)])]
+    `(begin
+      (module ,module-name)
+      (import stdlib.sync as sync)
+      (import stdlib.concurrency_registry as registry)
+      (define family-marker : i64
+        0)
+      (unsafe
+        (define (family) : i64
+          (unsafe
+            (cast (ptr->int (ptr-addr-of family-marker)) : i64))))
+      (defstruct Mutex
+        (:cleanup release)
+        (authority registry.ConcurrencyAuthority (:owned) (:opaque)))
+      (define (unlock-grant [grant : (Box i64)]) : unit
+        (unsafe
+          (sync.mutex-unlock-grant (family) grant)))
+      (defstruct Guard
+        (:cleanup unlock)
+        (grant (Box i64) (:cleanup unlock-grant) (:opaque)))
+      (defenum CreateResult
+        (:cleanup cleanup-create-result)
+        (CreateOk Mutex (:owned))
+        (CreateErr i64))
+      (defenum ShareResult
+        (:cleanup cleanup-share-result)
+        (Shared Mutex (:owned))
+        (ShareErr))
+      (define (raw-field-count) : i64
+        sync.mutex-raw-field-count)
+      (define (empty) : Mutex
+        (Mutex (registry.ConcurrencyAuthority (box 0))))
+      (unsafe
+        (define (register-initial [initial : ,T]) : registry.ConcurrencyShareResult
+          (let
+            [cell : i64
+              (unsafe
+                (sync.mutex-allocate
+                  ,(comptime.expr-int (size-of T))
+                  ,(comptime.expr-int (align-of T))))]
+            (if (= cell 0)
+              (registry.ConcurrencyShareErr)
+              (let
+                [address : i64
+                  (unsafe
+                    (sync.read-i64 cell sync.mutex-cell-payload-slot))]
+                (unsafe
+                  (ptr-write!
+                    (int->ptr (cast address : u64) : (MutPtr ,T))
+                    initial))
+                (unsafe
+                  (sync.mutex-register (family) cell)))))))
+      (define (create [initial : ,T]) : CreateResult
+        (match (unsafe
+          (register-initial initial))
+          [(registry.ConcurrencyShareErr) (CreateErr 1)]
+          [(registry.ConcurrencyShared authority) (CreateOk (Mutex authority))]))
+      (define (create-initial-or [initial : ,T] [fallback : Mutex]) : Mutex
+        (match (unsafe
+          (register-initial initial))
+          [(registry.ConcurrencyShareErr) fallback]
+          [(registry.ConcurrencyShared authority)
+            (release fallback)
+            (Mutex authority)]))
+      (define (create-initial-ok? [initial : ,T]) : bool
+        (match (unsafe
+          (register-initial initial))
+          [(registry.ConcurrencyShareErr) false]
+          [(registry.ConcurrencyShared authority)
+            (unsafe
+              (sync.mutex-close (family) (& authority)))]))
+      (define (share [mutex : (& mutex Mutex)]) : ShareResult
+        (match (registry.concurrency-share
+          (& mutex.authority)
+          (unsafe
+            (family)))
+          [(registry.ConcurrencyShareErr) (ShareErr)]
+          [(registry.ConcurrencyShared authority) (Shared (Mutex authority))]))
+      (define (lock [mutex : (& mutex Mutex)]) : Guard
+        (Guard
+          (unsafe
+            (sync.mutex-lock-grant (family) (& mutex.authority)))))
+      (define (,replace-name [guard : (& guard Guard)] [value : ,T]) : ,T
+        (let
+          [address : i64
+            (unsafe
+              (sync.mutex-guard-payload (family) (& guard.grant)))]
+          [slot : (MutPtr ,T)
+            (unsafe
+              (int->ptr (cast address : u64) : (MutPtr ,T)))]
+          [previous : ,T
+            (unsafe
+              (ptr-read slot))]
+          (unsafe
+            (ptr-write! slot value))
+          previous))
+      (define (close [mutex : (& mutex Mutex)]) : bool
+        (unsafe
+          (sync.mutex-close (family) (& mutex.authority))))
+      (unsafe
+        (define (store-raw!
+          [mutex : (& mutex Mutex)]
+          [dst : (&mut dst (__tl_dyn-array i64))]
+          [offset : i64]) : bool
+          (match (unsafe
+            (registry.concurrency-share-token (& mutex.authority) (family)))
+            [(registry.ConcurrencyTokenErr) false]
+            [(registry.ConcurrencyToken token)
+              (set!
+                (array-ref dst offset)
+                (registry.concurrency-token-address (& token)))
+              true])))
+      (unsafe
+        (define (load-raw [src : (& src (__tl_dyn-array i64))] [offset : i64]) : Mutex
+          (Mutex
+            (registry.ConcurrencyAuthority
+              (unsafe
+                (sync.mutex-token-at (array-ref src offset)))))))
+      ,@scalar-ops)))
 
 ;: Maximum supported channel capacity for this first concrete channel surface.
 (define channel-max-capacity : i64
@@ -259,31 +311,28 @@
 (define channel-string-raw-field-count : i64
   7)
 
-;: Raw words in a transferred `(mutex i64)` handle: its issued token's Box
+;: Raw words in a transferred `(mutex T)` handle: its issued token's Box
 ;: address (see the generated `store-raw!`/`load-raw`).
-(define i64-mutex-raw-field-count : i64
+(define mutex-raw-field-count : i64
   1)
 
-;: Registry fields of one `i64` mutex: its runtime-owned cell and semaphore.
-(define i64-mutex-registry-field-count : i64
+;: Registry fields of one mutex: its runtime-owned cell and semaphore.
+(define mutex-registry-field-count : i64
   2)
 
-;: Bytes of an `i64` mutex cell: the protected value, the holder word and the
-;: grant address.
-(define i64-mutex-cell-byte-count : i64
-  24)
-
-;: Cell slot holding the protected value.
-(define i64-mutex-cell-value-slot : i64
+;: Header slots for the allocation length and aligned payload address.
+(define mutex-cell-bytes-slot : i64
   0)
+(define mutex-cell-payload-slot : i64
+  3)
 
 ;: Cell slot holding the grant address while a guard holds the lock, or 0.
-(define i64-mutex-cell-holder-slot : i64
+(define mutex-cell-holder-slot : i64
   1)
 
 ;: Cell slot holding the Box address of the mutex's grant: the registry
 ;: authority issued at create that every guard of this mutex carries.
-(define i64-mutex-cell-grant-slot : i64
+(define mutex-cell-grant-slot : i64
   2)
 
 ;: Runtime-owned bounded channel handle for `i64` messages.
@@ -688,89 +737,107 @@
         (unsafe
           (semaphore handle))))))
 
-;: Create one registered `i64` mutex whose cell holds `initial`, and issue its
-;: grant: a second registry authority, unowned and revoked only by close, whose
-;: Box address every guard of this mutex carries. A failure leaves no cell,
-;: semaphore, registry row or authority behind.
+;: Allocate the header plus enough padding to align the protected value.
 (unsafe
-  (define (i64-mutex-register [initial : i64]) : registry.ConcurrencyShareResult
+  (define (mutex-allocate [size : i64] [alignment : i64]) : i64
     (let
-      [cell : i64
-        (unsafe
-          (runtime-alloc i64-mutex-cell-byte-count))]
-      (if (= cell 0)
-        (ConcurrencyShareErr)
-        (begin
-          (unsafe
-            (write-i64! cell i64-mutex-cell-value-slot initial))
-          (unsafe
-            (write-i64! cell i64-mutex-cell-holder-slot 0))
-          (unsafe
-            (write-i64! cell i64-mutex-cell-grant-slot 0))
-          (let
-            [handle : i64
+      [header : i64 32]
+      [bytes : i64 (+ (+ header (- alignment 1)) size)]
+      (if (< bytes header)
+        0
+        (let
+          [cell : i64
+            (unsafe
+              (runtime-alloc bytes))]
+          (if (= cell 0)
+            0
+            (let
+              [address : i64
+                (bit-and (+ (+ cell header) (- alignment 1)) (neg alignment))]
               (unsafe
-                (thread.semaphore-create-handle-or 1 -1))]
-            (if (= handle -1)
-              (let
-                [_freed : bool
-                  (unsafe
-                    (runtime-free cell i64-mutex-cell-byte-count))]
-                (ConcurrencyShareErr))
-              (match (unsafe
-                (registry.concurrency-register
-                  registry.concurrency-family-mutex-i64
-                  i64-mutex-registry-field-count
-                  cell
-                  handle
-                  0
-                  0
-                  0
-                  0
-                  0))
-                [(ConcurrencyShareErr)
-                  (let
-                    [_closed : bool
-                      (unsafe
-                        (semaphore-close handle))]
-                    [_freed : bool
-                      (unsafe
-                        (runtime-free cell i64-mutex-cell-byte-count))]
-                    (ConcurrencyShareErr))]
-                [(ConcurrencyShared authority)
-                  (match (unsafe
-                    (registry.concurrency-share-token
-                      (& authority)
-                      registry.concurrency-family-mutex-i64))
-                    [(ConcurrencyTokenErr)
-                      (let
-                        [_closed : bool (i64-mutex-close (& authority))]
-                        (ConcurrencyShareErr))]
-                    [(ConcurrencyToken grant)
-                      (unsafe
-                        (write-i64!
-                          cell
-                          i64-mutex-cell-grant-slot
-                          (registry.concurrency-token-address (& grant))))
-                      (ConcurrencyShared authority)])]))))))))
+                (write-i64! cell mutex-cell-bytes-slot bytes))
+              (unsafe
+                (write-i64! cell mutex-cell-holder-slot 0))
+              (unsafe
+                (write-i64! cell mutex-cell-grant-slot 0))
+              (unsafe
+                (write-i64! cell mutex-cell-payload-slot address))
+              cell)))))))
+
+;: Register a fully initialized cell; reclaim it on every failure.
+(unsafe
+  (define (mutex-register [family : i64] [cell : i64]) : registry.ConcurrencyShareResult
+    (let
+      [handle : i64
+        (unsafe
+          (thread.semaphore-create-handle-or 1 -1))]
+      (if (= handle -1)
+        (let
+          [_freed : bool
+            (unsafe
+              (runtime-free
+                cell
+                (unsafe
+                  (read-i64 cell mutex-cell-bytes-slot))))]
+          (ConcurrencyShareErr))
+        (match (unsafe
+          (registry.concurrency-register
+            family
+            mutex-registry-field-count
+            cell
+            handle
+            0
+            0
+            0
+            0
+            0))
+          [(ConcurrencyShareErr)
+            (let
+              [_closed : bool
+                (unsafe
+                  (semaphore-close handle))]
+              [_freed : bool
+                (unsafe
+                  (runtime-free
+                    cell
+                    (unsafe
+                      (read-i64 cell mutex-cell-bytes-slot))))]
+              (ConcurrencyShareErr))]
+          [(ConcurrencyShared authority)
+            (match (unsafe
+              (registry.concurrency-share-token (& authority) family))
+              [(ConcurrencyTokenErr)
+                (let
+                  [_closed : bool
+                    (unsafe
+                      (mutex-close family (& authority)))]
+                  (ConcurrencyShareErr))]
+              [(ConcurrencyToken grant)
+                (unsafe
+                  (write-i64!
+                    cell
+                    mutex-cell-grant-slot
+                    (registry.concurrency-token-address (& grant))))
+                (ConcurrencyShared authority)])])))))
 
 ;: Lock the mutex `authority` names and return its grant for the guard. The
 ;: lease taken first lasts through the wait and the guard's lifetime, so close
-;: fails until `i64-mutex-unlock-grant` releases it. Once the semaphore is
+;: fails until `mutex-unlock-grant` releases it. Once the semaphore is
 ;: held the grant address becomes the holder, and the guard receives the one
 ;: live Box at that address: the semaphore admits one holder, a Box is
 ;: move-only, and cleanup consumes it, so no other copy exists. A forged,
 ;: stale or closed authority aborts before the cell or the semaphore is touched.
 (unsafe
-  (define (i64-mutex-lock-grant
+  (define (mutex-lock-grant
+    [family : i64]
     [authority : (& authority registry.ConcurrencyAuthority)]) : (Box i64)
     (let
       [lease : registry.ConcurrencyLease
         (unsafe
           (registry.concurrency-acquire
             authority
-            registry.concurrency-family-mutex-i64
-            i64-mutex-registry-field-count))]
+            family
+            mutex-registry-field-count))]
       (if (not lease.ok)
         (abort 134)
         (if (not
@@ -784,26 +851,29 @@
           (let
             [grant : i64
               (unsafe
-                (read-i64 lease.field0 i64-mutex-cell-grant-slot))]
+                (read-i64 lease.field0 mutex-cell-grant-slot))]
             (unsafe
-              (atomic-i64-store! lease.field0 i64-mutex-cell-holder-slot grant))
+              (atomic-i64-store! lease.field0 mutex-cell-holder-slot grant))
             (unsafe
-              (i64-mutex-token-at grant))))))))
+              (mutex-token-at grant))))))))
 
 ;: While the caller holds the registry lock, the cell of the mutex whose
 ;: current holder is the grant identity (`token`, `address`), or 0. Close
 ;: detaches rows under the same lock, so the cell stays live until the caller
 ;: releases it; no lease is needed.
 (unsafe
-  (define (i64-mutex-holder-cell-locked [token : i64] [address : i64]) : i64
+  (define (mutex-holder-cell-locked
+    [family : i64]
+    [token : i64]
+    [address : i64]) : i64
     (let
       [slot : i64
         (unsafe
           (registry.concurrency-locked-resource
             token
             address
-            registry.concurrency-family-mutex-i64
-            i64-mutex-registry-field-count))]
+            family
+            mutex-registry-field-count))]
       (if (< slot 0)
         0
         (let
@@ -812,155 +882,139 @@
               (registry.concurrency-locked-field slot 0))]
           (if (=
             (unsafe
-              (atomic-i64-load cell i64-mutex-cell-holder-slot))
+              (atomic-i64-load cell mutex-cell-holder-slot))
             address)
             cell
             0))))))
 
-;: Guard access through a borrowed grant: read the protected value (mode 0),
-;: store `operand` (mode 1) or add it (mode 2), and return the resulting value.
-;: The grant must be the current holder, checked in the same registry critical
-;: section as the access; any other grant aborts before the value is touched.
-(define (i64-mutex-guard-apply
-  [grant : (& grant (Box i64))]
-  [mode : i64]
-  [operand : i64]) : i64
-  (let
-    [address : i64 (registry.concurrency-token-address grant)]
-    [token : i64
-      (unsafe
-        (read-i64 address 0))]
-    (unsafe
-      (registry.concurrency-lock!))
+;: A live guard owns the semaphore and holds a registry lease. Those keep
+;: the cell exclusively accessible after its grant is validated.
+(unsafe
+  (define (mutex-guard-payload [family : i64] [grant : (& grant (Box i64))]) : i64
     (let
-      [cell : i64
+      [address : i64 (registry.concurrency-token-address grant)]
+      [token : i64
         (unsafe
-          (i64-mutex-holder-cell-locked token address))]
-      (if (= cell 0)
-        (begin
+          (read-i64 address 0))]
+      (unsafe
+        (registry.concurrency-lock!))
+      (let
+        [cell : i64
           (unsafe
-            (registry.concurrency-unlock!))
-          (abort 134))
-        (let
-          [value : i64
-            (cond
-              [(= mode 1) operand]
-              [(= mode 2)
-                (+
-                  (unsafe
-                    (read-i64 cell i64-mutex-cell-value-slot))
-                  operand)]
-              [else
-                (unsafe
-                  (read-i64 cell i64-mutex-cell-value-slot))])]
-          (if (= mode 0)
-            unit
-            (unsafe
-              (write-i64! cell i64-mutex-cell-value-slot value)))
+            (mutex-holder-cell-locked family token address))]
+        (unsafe
+          (registry.concurrency-unlock!))
+        (if (= cell 0)
+          (abort 134)
           (unsafe
-            (registry.concurrency-unlock!))
-          value)))))
+            (read-i64 cell mutex-cell-payload-slot)))))))
 
 ;: Guard cleanup: when `grant` is the current holder, clear the holder under
 ;: the registry lock, then post the semaphore and release the lease `lock`
 ;: took; any other Box touches nothing. The grant authority itself stays
 ;: registered until close. Exactly one live guard holds the grant, so this
 ;: unlocks exactly once.
-(define (i64-mutex-unlock-grant [grant : (Box i64)]) : unit
-  (let
-    [identity : registry.ConcurrencyBoxIdentity
-      (registry.concurrency-owned-box-identity grant)]
-    (unsafe
-      (registry.concurrency-lock!))
+(unsafe
+  (define (mutex-unlock-grant [family : i64] [grant : (Box i64)]) : unit
     (let
-      [slot : i64
-        (unsafe
-          (registry.concurrency-locked-resource
-            identity.token
-            identity.address
-            registry.concurrency-family-mutex-i64
-            i64-mutex-registry-field-count))]
-      [cell : i64
-        (if (< slot 0)
-          0
-          (let
-            [candidate : i64
-              (unsafe
-                (registry.concurrency-locked-field slot 0))]
-            (if (=
-              (unsafe
-                (atomic-i64-load candidate i64-mutex-cell-holder-slot))
-              identity.address)
-              candidate
-              0)))]
-      [handle : i64
-        (if (= cell 0)
-          0
-          (unsafe
-            (registry.concurrency-locked-field slot 1)))]
-      [generation : i64
-        (if (= cell 0)
-          0
-          (unsafe
-            (registry.concurrency-locked-generation slot)))]
-      (if (= cell 0)
-        unit
-        (unsafe
-          (atomic-i64-store! cell i64-mutex-cell-holder-slot 0)))
+      [identity : registry.ConcurrencyBoxIdentity
+        (registry.concurrency-owned-box-identity grant)]
       (unsafe
-        (registry.concurrency-unlock!))
-      (if (= cell 0)
-        unit
-        (let
-          [_posted : bool
+        (registry.concurrency-lock!))
+      (let
+        [slot : i64
+          (unsafe
+            (registry.concurrency-locked-resource
+              identity.token
+              identity.address
+              family
+              mutex-registry-field-count))]
+        [cell : i64
+          (if (< slot 0)
+            0
+            (let
+              [candidate : i64
+                (unsafe
+                  (registry.concurrency-locked-field slot 0))]
+              (if (=
+                (unsafe
+                  (atomic-i64-load candidate mutex-cell-holder-slot))
+                identity.address)
+                candidate
+                0)))]
+        [handle : i64
+          (if (= cell 0)
+            0
             (unsafe
-              (semaphore-post handle))]
-          [_released : bool
+              (registry.concurrency-locked-field slot 1)))]
+        [generation : i64
+          (if (= cell 0)
+            0
             (unsafe
-              (registry.concurrency-release
-                (registry.ConcurrencyLease
-                  true
-                  slot
-                  generation
-                  registry.concurrency-family-mutex-i64
-                  i64-mutex-registry-field-count
-                  0
-                  0
-                  0
-                  0
-                  0
-                  0
-                  0
-                  "")))]
-          unit)))))
+              (registry.concurrency-locked-generation slot)))]
+        (if (= cell 0)
+          unit
+          (unsafe
+            (atomic-i64-store! cell mutex-cell-holder-slot 0)))
+        (unsafe
+          (registry.concurrency-unlock!))
+        (if (= cell 0)
+          unit
+          (let
+            [_posted : bool
+              (unsafe
+                (semaphore-post handle))]
+            [_released : bool
+              (unsafe
+                (registry.concurrency-release
+                  (registry.ConcurrencyLease
+                    true
+                    slot
+                    generation
+                    family
+                    mutex-registry-field-count
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    "")))]
+            unit))))))
 
 ;: Close the mutex `authority` names: detach it from the registry, which
 ;: revokes every handle, then close its semaphore and free its cell. Fails
 ;: while any lock attempt or guard holds a lease, or for a forged, stale or
 ;: already-closed handle.
-(define (i64-mutex-close
-  [authority : (& authority registry.ConcurrencyAuthority)]) : bool
-  (let
-    [claim : registry.ConcurrencyClaim
-      (unsafe
-        (registry.concurrency-close
-          authority
-          registry.concurrency-family-mutex-i64
-          i64-mutex-registry-field-count))]
-    (if claim.ok
-      (let
-        [closed : bool
-          (unsafe
-            (semaphore-close claim.field1))]
-        [freed : bool
-          (unsafe
-            (runtime-free claim.field0 i64-mutex-cell-byte-count))]
-        (and closed freed))
-      false)))
+(unsafe
+  (define (mutex-close
+    [family : i64]
+    [authority : (& authority registry.ConcurrencyAuthority)]) : bool
+    (let
+      [claim : registry.ConcurrencyClaim
+        (unsafe
+          (registry.concurrency-close
+            authority
+            family
+            mutex-registry-field-count))]
+      (if claim.ok
+        (let
+          [closed : bool
+            (unsafe
+              (semaphore-close claim.field1))]
+          [freed : bool
+            (unsafe
+              (runtime-free
+                claim.field0
+                (unsafe
+                  (read-i64 claim.field0 mutex-cell-bytes-slot))))]
+          (and closed freed))
+        false))))
 
 ;: Rebuild the token Box stored at `address` by the generated `store-raw!`.
 (unsafe
-  (define (i64-mutex-token-at [address : i64]) : (Box i64)
+  (define (mutex-token-at [address : i64]) : (Box i64)
     (let
       [word : i64 address]
       (unsafe
@@ -2207,8 +2261,8 @@
   (test-assert (= i64-channel-raw-field-count 7))
   (test-assert (= channel-i64-pair-raw-field-count 7))
   (test-assert (= channel-string-raw-field-count 7))
-  (test-assert (= i64-mutex-raw-field-count 1))
-  (test-assert (= i64-mutex-registry-field-count 2))
+  (test-assert (= mutex-raw-field-count 1))
+  (test-assert (= mutex-registry-field-count 2))
   (test-assert (not (i64-channel-create-capacity-ok? 0)))
   (test-assert
     (not (i64-channel-create-capacity-ok? (+ channel-max-capacity 1))))

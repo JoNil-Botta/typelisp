@@ -352,9 +352,8 @@ expected_lzss_streams=$(wc -l < "$lzss_declarations" | tr -d ' ')
 manifest_lzss_streams=$(awk -F '\t' '$1 == "embedded_stdlib_manifest" { n++ } END { print n + 0 }' "$lzss_declarations")
 other_lzss_streams=$(awk -F '\t' '$1 == "other_compiler_owned" { n++ } END { print n + 0 }' "$lzss_declarations")
 
-# Recover every bounded static LZSS source frame and TLCH catalog envelope in
-# one pass over the linked binary; there is no base64/generated source to read
-# instead.
+# Recover every bounded static LZSS source frame and TLCH catalog envelope
+# directly from the linked binary.
 . "$ROOT/scripts/lib-stage0-lzss.sh"
 . "$ROOT/scripts/lib-stage0-tlch.sh"
 payload_counts=$(scan_stage0_payloads "$BINARY" both) || exit 1
@@ -385,7 +384,12 @@ static_payload_bytes=$((static_payload_bytes + tlch_static_bytes))
     exit 1
 }
 
-while IFS= read -r path; do
+payload_index="$tmp_dir/payload-index.tsv"
+awk -F '\t' '
+    FILENAME == ARGV[1] { if ($1 == "other_compiler_owned") owned[$3] = 1; next }
+    { printf "%d\t%s\n", ($0 in owned), $0 }
+' "$lzss_declarations" "$payload_paths" > "$payload_index"
+while IFS="$tab" read -r compiler_owned path; do
     [ -n "$path" ] || continue
     if [ ! -f "$path" ]; then
         # Generated build inputs live under target/ and are absent from a fresh
@@ -415,7 +419,7 @@ while IFS= read -r path; do
         echo "embedded stdlib payload not found: $path" >&2
         exit 1
     fi
-    bytes=$(wc -c < "$path" | tr -d ' ')
+    bytes=$(wc -c < "$path")
     case "$path" in
         stdlib/tests/*) bucket=stdlib_tests ;;
         stdlib/*.tl) bucket=stdlib_top_level_modules ;;
@@ -423,11 +427,11 @@ while IFS= read -r path; do
         target/* | */target/*) bucket=generated_images ;;
         *) bucket=other ;;
     esac
-    if awk -F '\t' -v path="$path" '$1 == "other_compiler_owned" && $3 == path { found = 1 } END { exit !found }' "$lzss_declarations"; then
+    if [ "$compiler_owned" -eq 1 ]; then
         bucket=other_compiler_owned
     fi
-    printf '%s\t%s\t%s\n' "$bucket" "$bytes" "$path" >> "$payloads_tsv"
-done < "$payload_paths"
+    printf '%s\t%s\t%s\n' "$bucket" "$((bytes + 0))" "$path" >> "$payloads_tsv"
+done < "$payload_index"
 
 format=$(cat "$sections_tsv.format" 2>/dev/null || printf 'unknown')
 binary_bytes=$(wc -c < "$BINARY" | tr -d ' ')

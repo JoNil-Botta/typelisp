@@ -5,6 +5,7 @@
 (import stdlib.byte_buf_core)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
+(import compiler_backend_runtime_windows as runtime_windows)
 (import compiler_linux_asm_reader as reader)
 (import compiler_linux_asm_layout as asm)
 (import compiler_linux_asm_resolve as resolve)
@@ -83,6 +84,20 @@
         (reader.new-windows-reader)
         (reader.new-reader))]
     (try (reader.parse-final! (&mut parser) source))
+    ;; Win64 prologues call the runtime stack probe. In a mapped image the
+    ;; probe lives in text so it needs no host callback slot.
+    (when
+      (and
+        windows-target
+        (>= (sym.lookup (& parser.image.table) "__chkstk") 0)
+        (not (reader.defined? (& parser) "__chkstk")))
+      (try
+        (reader.parse-final!
+          (&mut parser)
+          (&
+            (str_cat.str-cat
+              "\n.text\n"
+              (runtime_windows.compiler-backend-runtime-windows-stack-probe))))))
     (for [id (iterator.range 0 parser.image.items.len)]
       (try
         (asm.relax!

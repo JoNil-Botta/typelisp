@@ -14,6 +14,7 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
+(import stdlib.text_buf)
 (import tlci_core)
 (import lex)
 
@@ -131,10 +132,40 @@
 
 (test native-source-call-pattern-fallback (producer-pattern-fallback!))
 
+(define (platform-entry-source [live-results : i64]) : String
+  (let
+    [source
+      (text_buf.append
+        (text_buf.empty)
+        "(extern host-call (:symbol \"_tl_comptime_host_fuel-check\") : (CFunc non-null (-> i64 i64 i64 i64 i64 i64)))
+(define (macro-entry-0 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:export-symbol \"tlci_macro_entry_0\") : i64
+  (let [first (host-call (+ a f) b c d e)]\n")]
+    ;; Keep >4 KiB of callback results live across calls without adding
+    ;; runtime imports for aggregate initialization.
+    (for [i (iterator.range 0 live-results)]
+      (set!
+        source
+        (text_buf.append
+          source
+          (str_cat.str-cat
+            "    [result-"
+            (string.int->string i)
+            " (host-call a b c d e)]\n"))))
+    (set! source (text_buf.append source "    (+ first"))
+    (for [i (iterator.range 0 live-results)]
+      (set!
+        source
+        (text_buf.append
+          source
+          (str_cat.str-cat " result-" (string.int->string i)))))
+    (text_buf.render (text_buf.append source " 0)))"))))
+
 (define (platform-entry! [windows-target : bool]) : unit
   (match (producer.embedded-native-compile-source
-    "(extern host-call (:symbol \"_tl_comptime_host_fuel-check\") : (CFunc non-null (-> i64 i64 i64 i64 i64 i64)))
-(define (macro-entry-0 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:export-symbol \"tlci_macro_entry_0\") : i64 (host-call (+ a f) b c d e))"
+    (platform-entry-source
+      (if windows-target
+        520
+        0))
     windows-target)
     [(Err message) (test.assert-true false message)]
     [(Ok assembly)
@@ -164,6 +195,32 @@
                     "tlci_macro_entry_0$typelisp")))
               "the C entry differs from its six-position Internal body")
             (test.assert-i64-eq layout.import-count 1 "one callback cell")
+            (test.assert-true
+              (=
+                windows-target
+                (>=
+                  (native_image.compiler-tlci-native-entry-offset
+                    (& assembly)
+                    (& layout)
+                    "__chkstk")
+                  0))
+              "large Win64 frame resolves its stack probe within the image")
+            (match (native_image.compiler-tlci-native-emit-imports (& layout))
+              [(Err message) (test.assert-true false message)]
+              [(Ok imports)
+                (let
+                  [record tlci_core.tlci-section-import-header-size]
+                  (test.assert-i64-eq
+                    (tlci_core.tlci-import-section-count (& imports))
+                    1
+                    "only the callback is serialized as an import")
+                  (test.assert-owned-string-eq
+                    (tlci_core.tlci-bytes->string
+                      (& imports)
+                      (tlci_core.tlci-read-u64 (& imports) (+ record 8))
+                      (tlci_core.tlci-read-u64 (& imports) (+ record 16)))
+                    "fuel-check"
+                    "the loader resolves the existing callback name"))])
             (test.assert-i64-eq
               (native_image.compiler-tlci-native-entry-offset
                 (& assembly)

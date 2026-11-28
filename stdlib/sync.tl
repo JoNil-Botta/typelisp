@@ -990,21 +990,21 @@
 
 ;: Test fault injection is per mapping, consumed by exactly one operation.
 (unsafe
-  (define (channel-fault? [state : i64] [step : i64]) : bool
+  (define (channel-fault? [_state : i64] [_step : i64]) : bool
     (cfg
       test
       (let
-        [mask : i64 (shl 1 step)]
+        [mask : i64 (shl 1 _step)]
         (while true
           (let
             [bits : i64
               (unsafe
-                (atomic-i64-load state 4))]
+                (atomic-i64-load _state 4))]
             (when (= (bit-and bits mask) 0) (return false))
             (when
               (=
                 (unsafe
-                  (atomic-i64-cas! state 4 bits (- bits mask)))
+                  (atomic-i64-cas! _state 4 bits (- bits mask)))
                 bits)
               (return true))))
         false)

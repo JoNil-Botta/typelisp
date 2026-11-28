@@ -29084,7 +29084,9 @@
             slot-group-phi-dst
             slot-group-phi-in))
         (or
-          (not (array-ref slot-has-scalar index))
+          (and
+            (> (array-length slot-has-scalar) 0)
+            (not (array-ref slot-has-scalar index)))
           (ast.ast-type-eq-with-seg-bases?
             type-segment-bases
             (compiler-reg-global-array-element-shared-view
@@ -29238,12 +29240,14 @@
           (not (array-ref colorable var))
           (live.compiler-live-set-contains? pinned var)
           (live.compiler-live-set-contains? ineligible var)
-          (match (compiler-reg-assignment-table-lookup assignment-index var)
-            [(Some location)
-              (match location
-                [(or (Spill _) (SpillPair _ _)) false]
-                [_ true])]
-            [(No) false]))
+          (and
+            (not (compiler-reg-assignment-table-empty? assignment-index))
+            (match (compiler-reg-assignment-table-lookup assignment-index var)
+              [(Some location)
+                (match location
+                  [(or (Spill _) (SpillPair _ _)) false]
+                  [_ true])]
+              [(No) false])))
           unit
           (let
             [ty : ast.AstType
@@ -29276,7 +29280,9 @@
                 used)]
             [full-end : i64 (compiler-reg-max end (array-ref extent-ends var))]
             (set! (array-ref slot-ends slot) full-end)
-            (set! (array-ref slot-has-scalar slot) true)
+            (when
+              (< slot (array-length slot-has-scalar))
+              (set! (array-ref slot-has-scalar slot) true))
             (if (< slot (array-length slot-tys))
               (set! (array-ref slot-tys slot) ty)
               unit)
@@ -30424,7 +30430,9 @@
                 (compiler-reg-direct-stack-param? direct-stack-params var-id))]
             (unless
               skip?
-              (if (live.compiler-live-set-contains? group-vars var-id)
+              (if (and
+                (> (array-length group-slot0) 0)
+                (live.compiler-live-set-contains? group-vars var-id))
                 (let
                   [has-reg-home? : bool
                     (match (compiler-reg-assignment-table-lookup
@@ -30469,7 +30477,9 @@
                     (+= (array-ref ref-counts var-id) 1)
                     (set! (array-ref remap var-id) pin-slot)
                     (set! (array-ref slot-ends pin-slot) 9223372036854775807)
-                    (set! (array-ref slot-has-scalar pin-slot) true))
+                    (when
+                      (< pin-slot (array-length slot-has-scalar))
+                      (set! (array-ref slot-has-scalar pin-slot) true)))
                   (set! out (compiler-reg-max out (+ pin-slot 1)))))))]))
     out))
 
@@ -31773,13 +31783,17 @@
   [group-eligible : (& (__tl_dyn-array bool))]) : i64
   (let
     [count : i64 (compiler-reg-interval-seq-count intervals)]
+    [has-alias? : bool (> (array-length alias) 0)]
     [has-groups? : bool (> (array-length group-eligible) 0)]
     [out-index : i64 0]
     (for [index (iterator.range 0 count)]
       (let
         [interval : CompilerRegInterval
           (compiler-reg-interval-seq-ref intervals index)]
-        [root : i64 (compiler-reg-color-group-alias-root alias interval.var)]
+        [root : i64
+          (if has-alias?
+            (compiler-reg-color-group-alias-root alias interval.var)
+            interval.var)]
         (when
           (or
             (array-ref slot-eligible root)
@@ -31797,17 +31811,19 @@
   [items : (&mut items (__tl_dyn-array CompilerRegInterval))]
   [count : i64]
   [alias : (& alias (__tl_dyn-array i64))]) : unit
-  (for [i (iterator.range 0 count)]
-    (let
-      [interval : CompilerRegInterval (array-ref items i)]
-      [var : i64 interval.var]
-      [root : i64 (compiler-reg-color-group-alias-root alias var)]
-      (unless
-        (= root var)
-        (set!
-          (array-ref items i)
-          (CompilerRegInterval root interval.start interval.end))
-        unit))))
+  (when
+    (> (array-length alias) 0)
+    (for [i (iterator.range 0 count)]
+      (let
+        [interval : CompilerRegInterval (array-ref items i)]
+        [var : i64 interval.var]
+        [root : i64 (compiler-reg-color-group-alias-root alias var)]
+        (unless
+          (= root var)
+          (set!
+            (array-ref items i)
+            (CompilerRegInterval root interval.start interval.end))
+          unit)))))
 
 ;; Members took no slot of their own during the walk; hand each one its web
 ;; root's slot. A member the storage pass already claimed keeps that home, so no
@@ -31816,14 +31832,16 @@
   [remap : (&mut remap (__tl_dyn-array i64))]
   [alias : (& (__tl_dyn-array i64))]
   [vars : i64]) : unit
-  (for [i (iterator.range 0 vars)]
-    (if (< (array-ref remap i) 0)
-      (let
-        [root : i64 (compiler-reg-color-group-alias-root alias i)]
-        (if (and (not (= root i)) (>= (array-ref remap root) 0))
-          (set! (array-ref remap i) (array-ref remap root))
-          unit))
-      unit)))
+  (when
+    (> (array-length alias) 0)
+    (for [i (iterator.range 0 vars)]
+      (if (< (array-ref remap i) 0)
+        (let
+          [root : i64 (compiler-reg-color-group-alias-root alias i)]
+          (if (and (not (= root i)) (>= (array-ref remap root) 0))
+            (set! (array-ref remap i) (array-ref remap root))
+            unit))
+        unit))))
 
 ;; Total frame renumbering: colorable stack scalars share slots when their
 ;; intervals are disjoint, colorable inline-storage ranges are shared above
@@ -31995,16 +32013,20 @@
       (let
         [has-group-vars? : bool
           (> (live.compiler-live-set-word-count group-vars) 0)]
+        ;; Stack-only opt0/opt1 compiles keep the empty assignment table and
+        ;; fallback pair region; full RegisterGroup spill-slot coloring runs
+        ;; only for register-allocated (-O2/-Os) functions.
+        [color-groups? : bool (and (not stack-only?) has-group-vars?)]
         [group-count : i64
-          (if has-group-vars?
+          (if color-groups?
             (live.compiler-live-set-count group-vars)
             0)]
         [addr-groups : live.CompilerLiveI64Set
-          (if has-group-vars?
+          (if color-groups?
             (compiler-reg-addressable-group-vars group-vars blocks)
             (live.compiler-live-set-empty))]
         [const-pack-groups : live.CompilerLiveI64Set
-          (if has-group-vars?
+          (if color-groups?
             (compiler-reg-const-pack-vars
               type-segment-bases
               params
@@ -32035,7 +32057,12 @@
               group-count)
             8)]
         [slot-ends : (__tl_dyn-array i64) (__tl_make-array i64 slots)]
-        [slot-has-scalar : (__tl_dyn-array bool) (__tl_make-array bool slots)]
+        [slot-has-scalar : (__tl_dyn-array bool)
+          (__tl_make-array
+            bool
+            (if color-groups?
+              slots
+              0))]
         [assignments : CompilerRegAssignmentTable
           (compiler-reg-plan-assignments plan)]
         [empty-assignments? : bool
@@ -32055,49 +32082,49 @@
         [group-slot0 : (__tl_dyn-array i64)
           (__tl_make-array
             i64
-            (if has-group-vars?
+            (if color-groups?
               vars
               0))]
         [group-slot1 : (__tl_dyn-array i64)
           (__tl_make-array
             i64
-            (if has-group-vars?
+            (if color-groups?
               vars
               0))]
         [var-phi-dst-block : (__tl_dyn-array i64)
           (__tl_make-array
             i64
-            (if has-group-vars?
+            (if color-groups?
               vars
               0))]
         [var-phi-in-block : (__tl_dyn-array i64)
           (__tl_make-array
             i64
-            (if has-group-vars?
+            (if color-groups?
               vars
               0))]
         [slot-phi-dst-block : (__tl_dyn-array i64)
           (__tl_make-array
             i64
-            (if has-group-vars?
+            (if color-groups?
               slots
               0))]
         [slot-phi-in-block : (__tl_dyn-array i64)
           (__tl_make-array
             i64
-            (if has-group-vars?
+            (if color-groups?
               slots
               0))]
         [slot-group-phi-dst : (__tl_dyn-array bool)
           (__tl_make-array
             bool
-            (if has-group-vars?
+            (if color-groups?
               slots
               0))]
         [slot-group-phi-in : (__tl_dyn-array bool)
           (__tl_make-array
             bool
-            (if has-group-vars?
+            (if color-groups?
               slots
               0))]
         [_cleared : unit
@@ -32107,7 +32134,7 @@
             (for [i (iterator.range 0 vars)]
               (set! (array-ref remap i) (- 0 1)))
             (when
-              has-group-vars?
+              color-groups?
               (compiler-reg-fill-i64-array (&mut group-slot0) (- 0 1))
               (compiler-reg-fill-i64-array (&mut group-slot1) (- 0 1))
               (compiler-reg-fill-i64-array (&mut var-phi-dst-block) (- 0 1))
@@ -32136,7 +32163,7 @@
             (compiler-reg-color-reference-intervals!
               (compiler-reg-global-shared-view intervals)
               (&mut references))
-            (if (or has-group-vars? (not stack-only?) (> (* 8 slots) 128))
+            (if (or color-groups? (not stack-only?) (> (* 8 slots) 128))
               (compiler-reg-ref-walk-blocks!
                 (&mut references)
                 (&mut ref-counts)
@@ -32169,7 +32196,7 @@
             (or
               expanded-params?
               (> (array-length direct-stack-params) 0)
-              (> (live.compiler-live-set-word-count group-vars) 0)))]
+              color-groups?))]
         ;; The scalar walk's per-variable admission test, decided once here --
         ;; after the parameter pins are in `remap`, which is the last write
         ;; before the walk itself starts filling it -- and read by the web
@@ -32186,10 +32213,21 @@
             vector-stack-words
             direct-stack-params
             remap)]
-        [hull-starts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-        [hull-ends : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+        [hull-starts : (__tl_dyn-array i64)
+          (__tl_make-array
+            i64
+            (if (or (not stack-only?) has-group-vars?)
+              vars
+              0))]
+        [hull-ends : (__tl_dyn-array i64)
+          (__tl_make-array
+            i64
+            (if (or (not stack-only?) has-group-vars?)
+              vars
+              0))]
         [_hull-bounds : unit
-          (begin
+          (when
+            (or (not stack-only?) has-group-vars?)
             (compiler-reg-fill-i64-array (&mut hull-starts) (- 0 1))
             (compiler-reg-fill-i64-array (&mut hull-ends) (- 0 1))
             (compiler-reg-color-hull-bounds
@@ -32199,12 +32237,12 @@
         [group-eligible : (__tl_dyn-array bool)
           (__tl_make-array
             bool
-            (if has-group-vars?
+            (if color-groups?
               vars
               0))]
         [_group-eligible : unit
           (when
-            has-group-vars?
+            color-groups?
             (let
               [limit : i64
                 (if (< slot-candidate-vars vars)
@@ -32228,11 +32266,10 @@
                       [(No) true]))
                   (set! (array-ref group-eligible i) true)))))]
         [group-alias : (__tl_dyn-array i64)
-          (let
-            [alias : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-            (compiler-reg-fill-i64-array (&mut alias) (- 0 1))
-            (when
-              has-group-vars?
+          (if has-group-vars?
+            (let
+              [alias : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+              (compiler-reg-fill-i64-array (&mut alias) (- 0 1))
               (compiler-reg-color-group-mov-alias-blocks!
                 blocks
                 (&mut alias)
@@ -32241,25 +32278,39 @@
                 (& remap)
                 (& hull-starts)
                 (& hull-ends))
-              (for [i (iterator.range 0 vars)]
-                (let
-                  [a : i64 (array-ref alias i)]
-                  (when
-                    (and
-                      (>= a 0)
-                      (or
-                        (not (array-ref group-eligible i))
-                        (not (array-ref group-eligible a))
-                        (not (= (array-ref var-phi-dst-block i) (- 0 1)))
-                        (not (= (array-ref var-phi-in-block a) (- 0 1)))))
-                    (set! (array-ref alias i) (- 0 1))))))
-            alias)]
+              (if color-groups?
+                (for [i (iterator.range 0 vars)]
+                  (let
+                    [a : i64 (array-ref alias i)]
+                    (when
+                      (and
+                        (>= a 0)
+                        (or
+                          (not (array-ref group-eligible i))
+                          (not (array-ref group-eligible a))
+                          (not (= (array-ref var-phi-dst-block i) (- 0 1)))
+                          (not (= (array-ref var-phi-in-block a) (- 0 1)))))
+                      (set! (array-ref alias i) (- 0 1)))))
+                (for [i (iterator.range 0 vars)]
+                  (let
+                    [a : i64 (array-ref alias i)]
+                    (when
+                      (and
+                        (>= a 0)
+                        (or
+                          (live.compiler-live-set-contains? ineligible i)
+                          (live.compiler-live-set-contains? ineligible a)
+                          (not
+                            (ast.ast-type-eq-with-seg-bases?
+                              type-segment-bases
+                              (ast.clone-ast-type (& (array-ref var-tys i)))
+                              (ast.clone-ast-type (& (array-ref var-tys a)))))))
+                      (set! (array-ref alias i) (- 0 1))))))
+              alias)
+            (__tl_make-array i64 0))]
         [scalar-alias : (__tl_dyn-array i64)
           (if stack-only?
-            (let
-              [alias : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-              (compiler-reg-fill-i64-array (&mut alias) (- 0 1))
-              alias)
+            (__tl_make-array i64 0)
             (compiler-reg-color-scalar-alias
               type-segment-bases
               blocks
@@ -32268,17 +32319,19 @@
               (& var-tys)
               hull-starts))]
         [walk-alias : (__tl_dyn-array i64)
-          (let
-            [merged : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-            (for [i (iterator.range 0 vars)]
-              (set!
-                (array-ref merged i)
-                (if (>= (array-ref scalar-alias i) 0)
-                  (array-ref scalar-alias i)
-                  (if has-group-vars?
-                    (array-ref group-alias i)
-                    (- 0 1)))))
-            merged)]
+          (if stack-only?
+            (__tl_make-array i64 0)
+            (let
+              [merged : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+              (for [i (iterator.range 0 vars)]
+                (set!
+                  (array-ref merged i)
+                  (if (>= (array-ref scalar-alias i) 0)
+                    (array-ref scalar-alias i)
+                    (if color-groups?
+                      (array-ref group-alias i)
+                      (- 0 1)))))
+              merged))]
         [sorted : (__tl_dyn-array CompilerRegInterval)
           (__tl_make-array
             CompilerRegInterval
@@ -32336,7 +32389,7 @@
             vars
             stack-prefix)]
         [addr-group-prefix : i64
-          (if has-group-vars?
+          (if color-groups?
             (compiler-reg-color-addressable-groups!
               blocks
               params
@@ -32357,7 +32410,7 @@
               (& scalar-alias)
               vars)
             (when
-              has-group-vars?
+              color-groups?
               (for [i (iterator.range 0 vars)]
                 (when
                   (< (array-ref group-slot0 i) 0)
@@ -32380,14 +32433,14 @@
               (if (or
                 (not (array-ref references i))
                 (>= (array-ref remap i) 0)
-                (and has-group-vars? (>= (array-ref group-slot0 i) 0))
+                (and color-groups? (>= (array-ref group-slot0 i) 0))
                 (and
-                  has-group-vars?
+                  color-groups?
                   (live.compiler-live-set-contains? const-pack-groups i))
                 (compiler-reg-direct-stack-param? direct-stack-params i))
                 unit
                 (if (and
-                  has-group-vars?
+                  color-groups?
                   (live.compiler-live-set-contains? group-vars i))
                   (let
                     [needs-spill? : bool
@@ -32415,12 +32468,48 @@
                         (set! (array-ref group-slot0 i) s0)
                         (set! (array-ref group-slot1 i) s1)
                         (set! next (+ s1 1)))))
-                  (match (compiler-reg-assignment-table-lookup
-                    assignment-index
-                    i)
-                    [(Some location)
-                      (match location
-                        [(or (Spill _) (SpillPair _ _))
+                  (let
+                    [root : i64
+                      (if (and (not color-groups?) has-group-vars?)
+                        (compiler-reg-color-group-alias-root (& group-alias) i)
+                        i)]
+                    (if (not (= root i))
+                      (begin
+                        (if (< (array-ref remap root) 0)
+                          (let
+                            [words : i64
+                              (compiler-reg-vector-stack-words-for-var
+                                vector-stack-words
+                                root)]
+                            [slot : i64
+                              (compiler-reg-color-reserve-private-range!
+                                (&mut slot-ends)
+                                next
+                                words)]
+                            (set! (array-ref remap root) (+ slot (- words 1)))
+                            (set! next (+ slot words)))
+                          unit)
+                        (set! (array-ref remap i) (array-ref remap root)))
+                      (match (compiler-reg-assignment-table-lookup
+                        assignment-index
+                        i)
+                        [(Some location)
+                          (match location
+                            [(or (Spill _) (SpillPair _ _))
+                              (let
+                                [words : i64
+                                  (compiler-reg-vector-stack-words-for-var
+                                    vector-stack-words
+                                    i)]
+                                [slot : i64
+                                  (compiler-reg-color-reserve-private-range!
+                                    (&mut slot-ends)
+                                    next
+                                    words)]
+                                (set! (array-ref remap i) (+ slot (- words 1)))
+                                (set! next (+ slot words)))]
+                            [_ unit])]
+                        [(No)
                           (let
                             [words : i64
                               (compiler-reg-vector-stack-words-for-var
@@ -32432,21 +32521,7 @@
                                 next
                                 words)]
                             (set! (array-ref remap i) (+ slot (- words 1)))
-                            (set! next (+ slot words)))]
-                        [_ unit])]
-                    [(No)
-                      (let
-                        [words : i64
-                          (compiler-reg-vector-stack-words-for-var
-                            vector-stack-words
-                            i)]
-                        [slot : i64
-                          (compiler-reg-color-reserve-private-range!
-                            (&mut slot-ends)
-                            next
-                            words)]
-                        (set! (array-ref remap i) (+ slot (- words 1)))
-                        (set! next (+ slot words)))])))
+                            (set! next (+ slot words)))])))))
               (+= i 1))
             (while (< i vars)
               (if (< (array-ref remap i) 0)
@@ -32465,7 +32540,7 @@
                 (set! (array-ref taken (array-ref remap i)) true)
                 unit))
             (when
-              (or (> (array-length direct-stack-params) 0) has-group-vars?)
+              (or (> (array-length direct-stack-params) 0) color-groups?)
               (for [i (iterator.range 0 vars)]
                 (when
                   (and
@@ -32473,7 +32548,7 @@
                     (or
                       (compiler-reg-direct-stack-param? direct-stack-params i)
                       (and
-                        has-group-vars?
+                        color-groups?
                         (live.compiler-live-set-contains? group-vars i))))
                   (while (if (< free-high vars)
                     (array-ref taken free-high)
@@ -32516,7 +32591,7 @@
           (let
             [found : bool false]
             (when
-              has-group-vars?
+              color-groups?
               (for [i (iterator.range 0 vars)]
                 (when (>= (array-ref group-slot0 i) 0) (set! found true))))
             found)]
@@ -32667,41 +32742,40 @@
     [band-ends : (__tl_dyn-array i64) (__tl_make-array i64 slot-count)]
     [moved : (__tl_dyn-array i64) (__tl_make-array i64 slot-count)]
     [taken : (__tl_dyn-array bool) (__tl_make-array bool slot-count)]
-    [has-groups? : bool (> (live.compiler-live-set-word-count group-vars) 0)]
     [has-group-slots? : bool (> (array-length group-slot0) 0)]
     (compiler-reg-color-note-slot-band!
       (&mut band-ends)
       stack-prefix
       storage-prefix)
     (for [var (iterator.range 0 vars)]
-      (if (and has-groups? (live.compiler-live-set-contains? group-vars var))
-        (when
-          has-group-slots?
-          (let
-            [s0 : i64 (array-ref group-slot0 var)]
-            [s1 : i64 (array-ref group-slot1 var)]
-            (when
-              (and (>= s0 0) (< s0 slot-count) (>= s1 0) (< s1 slot-count))
-              (if (live.compiler-live-set-contains? addr-groups var)
-                (let
-                  [lo : i64
-                    (if (< s0 s1)
-                      s0
-                      s1)]
-                  [hi : i64
-                    (if (> s0 s1)
-                      s0
-                      s1)]
-                  (compiler-reg-color-note-slot-band!
-                    (&mut band-ends)
-                    lo
-                    (+ hi 1)))
-                (let
-                  [refs : i64 (array-ref ref-counts var)]
-                  (when
-                    (> refs 0)
-                    (+= (array-ref slot-references s0) refs)
-                    (+= (array-ref slot-references s1) refs)))))))
+      (if (and
+        has-group-slots?
+        (live.compiler-live-set-contains? group-vars var))
+        (let
+          [s0 : i64 (array-ref group-slot0 var)]
+          [s1 : i64 (array-ref group-slot1 var)]
+          (when
+            (and (>= s0 0) (< s0 slot-count) (>= s1 0) (< s1 slot-count))
+            (if (live.compiler-live-set-contains? addr-groups var)
+              (let
+                [lo : i64
+                  (if (< s0 s1)
+                    s0
+                    s1)]
+                [hi : i64
+                  (if (> s0 s1)
+                    s0
+                    s1)]
+                (compiler-reg-color-note-slot-band!
+                  (&mut band-ends)
+                  lo
+                  (+ hi 1)))
+              (let
+                [refs : i64 (array-ref ref-counts var)]
+                (when
+                  (> refs 0)
+                  (+= (array-ref slot-references s0) refs)
+                  (+= (array-ref slot-references s1) refs))))))
         (let
           [id : i64 (array-ref remap var)]
           (when

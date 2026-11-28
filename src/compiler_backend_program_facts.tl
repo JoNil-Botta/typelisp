@@ -1300,10 +1300,18 @@
           set-bits
           slot-vars))]
     [group-count : i64 (compiler_liveness.compiler-live-set-count vars)]
-    [fallback-count : i64 0]
-    [fallback-addr-count : i64 0]
+    [empty-assignments? : bool
+      (compiler_regalloc.compiler-reg-assignment-table-empty? assignments)]
+    [fallback-count : i64
+      (if empty-assignments?
+        group-count
+        0)]
+    [fallback-addr-count : i64
+      (if empty-assignments?
+        (compiler_liveness.compiler-live-set-count addressable)
+        0)]
     [_count-fallback : unit
-      (if (> group-count 0)
+      (if (and (> group-count 0) (not empty-assignments?))
         (for [var (iterator.range 0 rank-slots)]
           (when
             (and
@@ -1328,11 +1336,13 @@
         (for [var (iterator.range 0 rank-slots)]
           (if (and
             (compiler_liveness.compiler-live-set-contains? vars var)
-            (match (compiler_regalloc.compiler-reg-assignment-table-lookup
-              assignments
-              var)
-              [(Some _) false]
-              [(No) true]))
+            (or
+              empty-assignments?
+              (match (compiler_regalloc.compiler-reg-assignment-table-lookup
+                assignments
+                var)
+                [(Some _) false]
+                [(No) true])))
             (begin
               (set! (array-ref ranks var) ranked)
               (set! ranked (+ ranked 1)))

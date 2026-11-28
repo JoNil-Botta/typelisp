@@ -17000,10 +17000,12 @@
           backend-state))]
     [phase2-asm
       (try
-        (be_calls.compiler-backend-emit-entry-reg-moves
-          assignments
-          phase2
-          backend-state))]
+        (if (= phase2.len 0)
+          (be_state.ResultCompilerBackend.Ok "")
+          (be_calls.compiler-backend-emit-entry-reg-moves
+            assignments
+            phase2
+            backend-state)))]
     (Ok
       (str_cat.str-cat
         (be_state.compiler-backend-asm-buf-finish (& entry))
@@ -24380,14 +24382,22 @@
                 cold?))
             plan-types)]
         [fn-group-vars : compiler_liveness.CompilerLiveI64Set
-          (compiler_regalloc.compiler-reg-group-vars-fixpoint
-            (&
+          (let
+            [raw-count : i64
+              (compiler_liveness.compiler-live-set-count fn-group-vars-raw)]
+            [with-late : compiler_liveness.CompilerLiveI64Set
               (be_calls.compiler-backend-late-group-vars-blocks
                 type-segment-bases
                 program-index
                 fn-group-vars-raw
-                (be_state.compiler-backend-global-shared-view rewritten-blocks)))
-            (& rewritten-blocks))]
+                (be_state.compiler-backend-global-shared-view rewritten-blocks))]
+            (if (>
+              (compiler_liveness.compiler-live-set-count with-late)
+              raw-count)
+              (compiler_regalloc.compiler-reg-group-vars-fixpoint
+                (& with-late)
+                (& rewritten-blocks))
+              with-late))]
         ;; Address temps the gep fusion peepholes fold into their consumer.
         ;; Computed on the exact blocks and assignments the coloring pass reads,
         ;; so the ids line up; see compiler-backend-gep-fusion-pinned-vars.
@@ -24725,20 +24735,11 @@
                 (& remap)
                 emit-vars
                 plan-types)])]
-        [emit-group-vars-base : compiler_liveness.CompilerLiveI64Set
+        [emit-group-vars : compiler_liveness.CompilerLiveI64Set
           (match coloring
             [(None) fn-group-vars]
             [(Remap remap _ _ _)
               (compiler-backend-remap-group-vars fn-group-vars remap)])]
-        [emit-group-vars : compiler_liveness.CompilerLiveI64Set
-          (compiler_regalloc.compiler-reg-group-vars-fixpoint
-            (&
-              (be_calls.compiler-backend-late-group-vars-blocks
-                type-segment-bases
-                program-index
-                emit-group-vars-base
-                (be_state.compiler-backend-global-shared-view emit-blocks-list)))
-            (& emit-blocks-list))]
         [addressable-group-vars : compiler_liveness.CompilerLiveI64Set
           (if (> (compiler_liveness.compiler-live-set-count emit-group-vars) 0)
             (be_calls.compiler-backend-addressable-group-vars-blocks

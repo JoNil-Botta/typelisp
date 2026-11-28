@@ -4740,19 +4740,28 @@
   [vars : i64]) : bool
   (let
     [reg-stack-or-mem? : bool false]
+    [xmm15-id : i64 (+ compiler_abi.compiler-reg-id-xmm-base 15)]
     (for [i (iterator.range 0 plan.word-count)]
-      (when
-        (or
-          (=
+      (cond
+        [(=
             (array-ref plan.classes i)
             compiler-backend-group-word-class-sysv-mem)
-          (and
-            (>= (array-ref plan.stack-slots i) 0)
-            (not
-              (=
-                (array-ref plan.sources i)
-                compiler_abi.compiler-reg-id-invalid))))
-        (set! reg-stack-or-mem? true)))
+          (set! reg-stack-or-mem? true)]
+        [(>= (array-ref plan.stack-slots i) 0)
+          (let
+            [src : i64 (array-ref plan.sources i)]
+            (when
+              (not (= src compiler_abi.compiler-reg-id-invalid))
+              (if (or
+                (= src compiler_abi.compiler-reg-id-r10)
+                (= src compiler_abi.compiler-reg-id-r11)
+                (= src xmm15-id))
+                (set! reg-stack-or-mem? true)
+                (for [j (iterator.range 0 i)]
+                  (when
+                    (= (array-ref plan.dests j) src)
+                    (set! reg-stack-or-mem? true))))))]
+        [else unit]))
     (or
       reg-stack-or-mem?
       (compiler-backend-arg-moves-conflict?
@@ -5002,6 +5011,8 @@
           backend-state)]
       [(and
           (= arg-index 0)
+          (not
+            (compiler_regalloc.compiler-reg-assignment-table-empty? assignments))
           (compiler-backend-call-args-group-parallel-eligible?
             type-segment-bases
             target

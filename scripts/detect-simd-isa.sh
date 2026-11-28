@@ -2,7 +2,7 @@
 set -eu
 
 # detect-simd-isa.sh - print the host CPU's runnable SIMD ISAs, one token per
-# line (`avx2`, AVX-512 extension tokens, and aggregate `avx512` for the
+# line (`sse2`, `avx2`, AVX-512 extension tokens, and aggregate `avx512` for the
 # compiler backend's F+BW+DQ contract). A token is printed only when the host
 # can actually EXECUTE that ISA (CPUID feature bit AND OS XSAVE state
 # enablement), not merely compile for it.
@@ -22,7 +22,15 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
-case "$(uname -s)" in
+HOST=$(uname -s)
+# SSE2 is baseline on x86-64, including Windows hosts using the CPUID probe.
+case "$HOST:$(uname -m)" in
+    Linux*:x86_64 | MINGW*:x86_64 | MSYS*:x86_64 | CYGWIN*:x86_64)
+        echo sse2
+        ;;
+esac
+
+case "$HOST" in
     Linux*)
         # The kernel only advertises a flag when the CPU+OS can use it.
         if grep -qw avx2 /proc/cpuinfo 2>/dev/null; then echo avx2; fi

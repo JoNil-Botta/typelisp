@@ -484,7 +484,9 @@ cc_ensure_runner_bin() {
     if [ ! -x "$RUNNER_BIN" ]; then
         (
             mkdir -p "$RUNNER_CACHE/build-lock"
-            bounded_pool_lock "$RUNNER_CACHE/build-lock"
+            # Parallel gates share the cold runner build, which can take
+            # minutes on Windows.
+            BOUNDED_POOL_LOCK_SECONDS=900 bounded_pool_lock "$RUNNER_CACHE/build-lock"
             RUNNER_TEMP=
             trap '[ -z "$RUNNER_TEMP" ] || rm -rf -- "$RUNNER_TEMP"; bounded_pool_unlock "$RUNNER_CACHE/build-lock"' EXIT
             trap 'exit 1' HUP INT TERM

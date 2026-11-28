@@ -177,8 +177,9 @@ if [ ! -x "$SURFACE_TOOL" ] || [ ! -x "$IMAGE_TOOL" ]; then
     mkdir -p "$TOOL_CACHE/embedded-image"
     # CI serializes the image gates. Lock publication here as well for
     # direct callers with different workdirs, and keep published executables
-    # immutable so Windows callers can continue running them.
-    bounded_pool_lock "$TOOL_CACHE/embedded-image"
+    # immutable so Windows callers can continue running them. A cold tool
+    # build can hold this lock for minutes on a Windows runner.
+    BOUNDED_POOL_LOCK_SECONDS=900 bounded_pool_lock "$TOOL_CACHE/embedded-image"
     TOOL_LOCK_HELD=1
     TOOL_TEMP=$(mktemp -d "$TOOL_CACHE/.build.XXXXXX")
     if [ ! -x "$SURFACE_TOOL" ] && [ ! -x "$IMAGE_TOOL" ]; then

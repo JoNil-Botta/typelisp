@@ -28,7 +28,6 @@
 (import compiler_backend_runtime_common as runtime_common)
 (import stdlib.text_buf)
 (import stdlib.text_buf_borrowed)
-(import compiler_object as cobj)
 (import compiler_intern as ci)
 (import stdlib.arena)
 (import stdlib.clone)

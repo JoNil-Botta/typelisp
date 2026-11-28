@@ -1883,10 +1883,6 @@
       (compiler-backend-runtime-index-defines?
         index
         cbi.compiler-builtin-id-tl-substring)]
-    [defines-str-view : bool
-      (compiler-backend-runtime-index-defines?
-        index
-        cbi.compiler-builtin-id-tl-str-view)]
     [defines-concat : bool
       (be_state.backend-or4
         (compiler-backend-runtime-index-defines?
@@ -1910,11 +1906,6 @@
         backend-state
         (be_state.compiler-backend-global-shared-view functions)
         "substring")]
-    [provides-str-view : bool
-      (compiler-backend-function-seq-defines-runtime-prelude-helper?
-        backend-state
-        (be_state.compiler-backend-global-shared-view functions)
-        "str-view")]
     [provides-concat : bool
       (be_state.backend-or4
         (compiler-backend-function-seq-defines-runtime-prelude-helper?
@@ -2001,10 +1992,6 @@
       (compiler-backend-runtime-index-calls?
         index
         cbi.compiler-builtin-id-tl-substring)]
-    [calls-str-view : bool
-      (compiler-backend-runtime-index-calls?
-        index
-        cbi.compiler-builtin-id-tl-str-view)]
     [calls-concat : bool
       (be_state.backend-or4
         (compiler-backend-runtime-index-calls?
@@ -2065,8 +2052,6 @@
     ;; only a real `tl_alloc` call enables allocator asm.
     [needs-substring : bool
       (or provides-substring (and (not defines-substring) calls-substring))]
-    [needs-str-view : bool
-      (or provides-str-view (and (not defines-str-view) calls-str-view))]
     [needs-concat : bool
       (or provides-concat (and (not defines-concat) calls-concat))]
     [needs-int-to-string : bool
@@ -2111,7 +2096,6 @@
         (Plan
           needs-alloc
           needs-substring
-          needs-str-view
           needs-concat
           needs-int-to-string
           needs-region-mark
@@ -2255,7 +2239,7 @@
   [plan : be_state.CompilerBackendRuntimePlan]) : runtime_common.CompilerBackendRuntimeFeatures
   (cbi.compiler-builtin-refresh!)
   (match plan
-    [(Plan alloc _ _ _ _ region-mark region-reset tail-plan)
+    [(Plan alloc _ _ _ region-mark region-reset tail-plan)
       (runtime_common.CompilerBackendRuntimeFeatures
         alloc
         region-mark

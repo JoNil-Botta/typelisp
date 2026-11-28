@@ -5676,13 +5676,13 @@
 (define (ast-array-layout-too-large? [stride : i64] [count : i64]) : bool
   (and (> stride 0) (> count (/ ast-inline-layout-max-size stride))))
 
-;; A borrowed Slice or `bytes` is a fat reference: two integer-class words, the
+;; A borrowed Slice, `str` or `bytes` is a fat reference: two integer-class words, the
 ;; data pointer and then the signed length, with no referent record in memory.
 ;; Every other reference is one pointer word. `referent` is the reference's
 ;; immediate referent with its Region wrappers already stripped.
 (define (ast-type-fat-referent? [referent : (& AstType)]) : bool
   (match referent
-    [(or (Slice _) (Bytes)) true]
+    [(or (Slice _) (Bytes) (Str)) true]
     [_ false]))
 
 ;; `ast-type-fat-referent?` for the referent node `inner` of the type pool at
@@ -5693,7 +5693,7 @@
   (match (ast-type-segment-bases-get type-segment-bases inner)
     [(Region _ nested)
       (ast-type-segment-bases-fat-referent? type-segment-bases nested)]
-    [(or (Slice _) (Bytes)) true]
+    [(or (Slice _) (Bytes) (Str)) true]
     [_ false]))
 
 ;; Return the canonical nominal identity for aggregate metadata. Region is a

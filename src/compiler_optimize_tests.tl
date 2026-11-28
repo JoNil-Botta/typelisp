@@ -10060,6 +10060,7 @@
 (define (opt-dce-late-run [name : String] [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
   (match (opt.opt-dce-late-final-pass
     (ast.ast-node-pool-reader-type-segment-bases)
+    (& (opt_i64_i64_map.with-capacity 1))
     (& (opt-dce-late-test-function name blocks)))
     [(Result next _) next]))
 
@@ -10068,6 +10069,7 @@
   [blocks : ir.CompilerIrBlockList]) : bool
   (match (opt.opt-dce-late-final-pass
     (ast.ast-node-pool-reader-type-segment-bases)
+    (& (opt_i64_i64_map.with-capacity 1))
     (& (opt-dce-late-test-function name blocks)))
     [(Result _ changed) changed]))
 
@@ -10087,6 +10089,93 @@
   (irt.blocks "entry:
        %5 = mov -1 : i64
        return %5"))
+
+(test
+  dce-late-inline-storage-address
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [inline-storage : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 2)]
+    [input : ir.CompilerIrFunction
+      (opt-dce-late-test-function
+        "cell_address"
+        (irt.blocks
+          "entry:
+          %4 = gep @cell, 0 : u8
+          %5 = gep %4, 1 : i64
+          %6 = load %5 : i64
+          %7 = load %4 : i64
+          %8 = add %6, %7 : i64
+          return %8"))]
+    [expect : ir.CompilerIrFunction
+      (opt-dce-late-test-function
+        "cell_address"
+        (irt.blocks
+          "entry:
+          %5 = gep @cell, 1 : i64
+          %6 = load %5 : i64
+          %7 = load @cell : i64
+          %8 = add %6, %7 : i64
+          return %8"))]
+    [guarded : ir.CompilerIrFunction
+      (opt-dce-late-test-function
+        "cell_address_guard"
+        (irt.blocks
+          "entry:
+          %4 = gep @cell, 0 : u8
+          %5 = addr_of %4
+          %6 = gep @cell, 8 : u8
+          store_ptr %5, %6 : u64
+          %7 = load %4 : i64
+          %8 = gep @cell, 0 : u8
+          %9 = load %8 : i64
+          %10 = add %7, %9 : i64
+          return %10"))]
+    (for [mode (iterator.range 0 3)]
+      (let
+        [builder : ir.CompilerIrGlobalBuilder
+          (ir.compiler-ir-global-builder-with-capacity 1)]
+        (unless
+          (= mode 0)
+          (ir.compiler-ir-global-builder-push!
+            (&mut builder)
+            (ir.CompilerIrGlobal.Global
+              (opt-test-symbol "cell")
+              (ast.AstType.String)
+              (ir.CompilerIrValue.RuntimeGlobal (opt-test-symbol "init"))
+              (if (= mode 1)
+                (ir.CompilerIrGlobalStorage.Word)
+                (ir.CompilerIrGlobalStorage.Inline 16 8)))))
+        (let
+          [globals : ir.CompilerIrGlobalSeq
+            (ir.compiler-ir-global-builder-to-seq builder)]
+          [types : (__tl_dyn-array ast.AstType)
+            (__tl_make-array ast.AstType globals.len)]
+          [index : opt_i64_i64_map.Map
+            (opt.opt-global-cell-types-fill
+              (& globals)
+              (opt_i64_i64_map.with-capacity 1)
+              (&mut inline-storage)
+              (&mut types)
+              0)]
+          (test.assert-i64-eq
+            (opt_i64_i64_map.len (& index))
+            globals.len
+            "classify each defined cell")
+          (match (opt.opt-dce-late-final-pass
+            bases
+            (& inline-storage)
+            (& input))
+            [(Result actual changed?)
+              (test.assert-true
+                (if (= mode 2)
+                  (and changed? (opt.opt-function-eq bases expect actual))
+                  (and (not changed?) (opt.opt-function-eq bases input actual)))
+                "only defined inline storage forwards both address operands")]))))
+    (match (opt.opt-dce-late-final-pass bases (& inline-storage) (& guarded))
+      [(Result actual changed?)
+        (test.assert-true
+          (and (not changed?) (opt.opt-function-eq bases guarded actual))
+          "preserve single-use GEPs, nonzero offsets and address-taken bases")])))
 
 ;; A Mov read ONLY by a phi input is read all the same, and the phi's own
 ;; block keeps it: use counting has no special case for phi operands.
@@ -18391,6 +18480,33 @@
       ok?
       (opt-inline-literal-scan-case? 65 0)
       (opt-inline-literal-scan-case? 65 9223372036854775790))))
+
+(test
+  inline-literal-packed-text
+  (let
+    [text : ast.AstType ast.AstType.String]
+    [word : ast.AstType ast.AstType.I64]
+    [whole : ir.CompilerIrValueSeq (ir.compiler-ir-string-literal-words "four")]
+    [prefix : ir.CompilerIrValueSeq
+      (ir.compiler-ir-value-seq2 (String "four") (I64 2))]
+    [dynamic : ir.CompilerIrValueSeq
+      (ir.compiler-ir-value-seq2 (String "four") (Var 7))]
+    [empty : ir.CompilerIrValueSeq (ir.compiler-ir-string-literal-words "")]
+    (test.assert-true
+      (opt.opt-inline-packed-string-literal? (& whole) (& text))
+      "both literal words match")
+    (test.assert-false
+      (opt.opt-inline-packed-string-literal? (& prefix) (& text))
+      "a subview has a shorter extent")
+    (test.assert-false
+      (opt.opt-inline-packed-string-literal? (& dynamic) (& text))
+      "the extent must be constant")
+    (test.assert-false
+      (opt.opt-inline-packed-string-literal? (& empty) (& text))
+      "zero words do not identify a literal")
+    (test.assert-false
+      (opt.opt-inline-packed-string-literal? (& whole) (& word))
+      "a scalar has no text representation")))
 
 (test
   inline-literal-dense-scan
@@ -69430,7 +69546,6 @@ return 0" true)
   (let
     [helpers
       (array
-        cbi.compiler-builtin-id-tl-str-view
         cbi.compiler-builtin-id-tl-substring
         cbi.compiler-builtin-id-tl-arena-current
         cbi.compiler-builtin-id-tl-arena-set
@@ -69451,7 +69566,7 @@ return 0" true)
             false))
         (opt.opt-global-mod-ref-any?
           (opt.opt-global-mod-ref-external-mask
-            (opt-test-symbol "tl_str_view")
+            (opt-test-symbol "tl_substring")
             false)))
       "atomic helpers and generated lookalikes keep the external effect")))
 
@@ -81856,6 +81971,7 @@ done:
     (opt_i64_i64_map.insert-ref! (&mut cell-writes) callee mask)
     (opt_i64_i64_map.insert-ref! (&mut obj-writes) callee mask)
     (opt.OptGlobalCellSummary
+      empty.inline-storage
       empty.addr-taken
       empty.type-index
       empty.types
@@ -91482,7 +91598,7 @@ inl.entry.0.cont:
       "dense: AddrOf after String def poisons out of slice class")))
 
 (test
-  inline-checked-literal-movs-borrowed-str-uses-strdesc
+  inline-checked-string-literal-pairs
   (let
     [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [params : ir.CompilerIrParamSeq
@@ -91505,17 +91621,33 @@ inl.entry.0.cont:
       (test.assert-i64-eq
         (ir.compiler-ir-instr-seq-count (& movs))
         2
-        "two literal specialization movs emitted")
+        "two literal specializations emitted")
       (test.assert-true
         (match (ir.compiler-ir-instr-seq-borrow movs 0)
-          [(Mov 0 (StrDesc text) _) (string.eq (& text) "abc")]
+          [(Pack 0 words _)
+            (and
+              (= words.len 2)
+              (match (ir.compiler-ir-value-seq-ref words 0)
+                [(String text) (string.eq (& text) "abc")]
+                [_ false])
+              (match (ir.compiler-ir-value-seq-ref words 1)
+                [(I64 3) true]
+                [_ false]))]
           [_ false])
-        "borrowed (& str) param specializes with StrDesc literal")
+        "borrowed str specializes with data and length")
       (test.assert-true
         (match (ir.compiler-ir-instr-seq-borrow movs 1)
-          [(Mov 1 (String text) _) (string.eq (& text) "xyz")]
+          [(Pack 1 words _)
+            (and
+              (= words.len 2)
+              (match (ir.compiler-ir-value-seq-ref words 0)
+                [(String text) (string.eq (& text) "xyz")]
+                [_ false])
+              (match (ir.compiler-ir-value-seq-ref words 1)
+                [(I64 3) true]
+                [_ false]))]
           [_ false])
-        "owned String param specializes with String literal"))))
+        "owned String specializes with data and length"))))
 
 (define (opt-flag-exit-rotated-test-fn
   [name : String]

@@ -3869,12 +3869,17 @@
     (let
       [arg0 : String (compiler-backend-abort-arg-reg backend-state 0)]
       [arg1 : String (compiler-backend-abort-arg-reg backend-state 1)]
+      [arg2 : String (compiler-backend-abort-arg-reg backend-state 2)]
       [label : String
         (compiler-backend-abort-site-next-label backend-state "panic")]
       [needle : String (str_cat.str-cat "    call " call-target "\n")]
       [replacement : String
         (str_cat.str-cat
           "    movq "
+          arg1
+          ", "
+          arg2
+          "\n    movq "
           arg0
           ", "
           arg1
@@ -16541,6 +16546,69 @@
           backend-state)
         ""))))
 
+(define (compiler-backend-local-cell-operand
+  [backend-state : be_state.CompilerBackendState]
+  [name : i64]
+  [disp : i64]) : String
+  (unsafe
+    (match (deref (be_state.compiler-backend-state-view backend-state)).emission-symbols
+      [(be_state.CompilerBackendEmissionSymbols.Program index)
+        (if (or
+          (be_operand.compiler-backend-index-extern-references? index name)
+          (be_operand.compiler-backend-index-function-defines? index name))
+          ""
+          (be_state.compiler-backend-inline-aggregate-symbol-operand
+            (be_state.compiler-backend-state-user-symbol-id backend-state name)
+            disp))]
+      [(be_state.CompilerBackendEmissionSymbols.None) ""])))
+
+;; Only fold an interior address within the reserved bytes of a defined
+;; global. A Word cell reserves two words for a register group and one
+;; otherwise. Inline aggregate cells use the published IR storage size.
+(define (compiler-backend-global-field-load-operand
+  [backend-state : be_state.CompilerBackendState]
+  [type-segment-bases : i64]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
+  [base : (& compiler_ir_types.CompilerIrValue)]
+  [disp : i64]
+  [load-ty : (& compiler_ast_types.AstType)]) : String
+  (match base
+    [(GlobalAddr name)
+      (match (be_facts.compiler-backend-global-type-lookup-ref
+        global-types
+        name)
+        [(Some ty)
+          (unsafe
+            (match (deref (be_state.compiler-backend-state-view backend-state)).emission-symbols
+              [(be_state.CompilerBackendEmissionSymbols.Program index)
+                (let
+                  [inline-size : i64
+                    (be_state.compiler-backend-inline-aggregate-global-size
+                      backend-state
+                      name)]
+                  [size : i64
+                    (cond
+                      [(> inline-size 0) inline-size]
+                      [(be_facts.compiler-backend-group-type?
+                          type-segment-bases
+                          index
+                          (& ty))
+                        16]
+                      [else 8])]
+                  [width : i64
+                    (be_operand.compiler-backend-type-size
+                      type-segment-bases
+                      load-ty)]
+                  (if (and (> disp 0) (> width 0) (<= disp (- size width)))
+                    (compiler-backend-local-cell-operand
+                      backend-state
+                      name
+                      disp)
+                    ""))]
+              [(be_state.CompilerBackendEmissionSymbols.None) ""]))]
+        [(No) ""])]
+    [_ ""]))
+
 ;; IAG-1: the rip-relative memory operand `gep @g, k` denotes for an inline
 ;; aggregate global at a CONSTANT offset. It is the whole of the base
 ;; materialisation plus the addressing displacement in one operand, which is
@@ -16556,6 +16624,16 @@
   [elem-ty : compiler_ast_types.AstType]
   [gep-disp : i64]) : String
   (match base
+    ;; An explicit address denotes the cell itself. Keep extern accesses on
+    ;; the address-materialization path so shared objects can load their GOT
+    ;; entry before an arbitrary width load, store, or arithmetic operation.
+    [(GlobalAddr name)
+      (match offset
+        [(I64 0)
+          (if (!= gep-disp 0)
+            ""
+            (compiler-backend-local-cell-operand backend-state name 0))]
+        [_ ""])]
     [(Global name)
       (let
         [size : i64
@@ -17746,6 +17824,7 @@
 (define (compiler-backend-emit-load-from-gep
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [dst : i64]
   [base : compiler_ir_types.CompilerIrValue]
   [offset : compiler_ir_types.CompilerIrValue]
@@ -17765,13 +17844,25 @@
           ;; `movq g+k(%rip), %r` -- no base register is materialised at all.
           ;; Probed BEFORE the base scavenge below so a hit costs no pick.
           [rip : String
-            (compiler-backend-inline-aggregate-gep-operand
-              backend-state
-              type-segment-bases
-              (be_state.compiler-backend-global-shared-view base)
-              offset
-              (be_state.compiler-backend-global-shared-view elem-ty)
-              gep-disp)]
+            (if (and
+              (> disp 0)
+              (match base
+                [(GlobalAddr _) true]
+                [_ false]))
+              (compiler-backend-global-field-load-operand
+                backend-state
+                type-segment-bases
+                global-types
+                (& base)
+                disp
+                (& load-ty))
+              (compiler-backend-inline-aggregate-gep-operand
+                backend-state
+                type-segment-bases
+                (be_state.compiler-backend-global-shared-view base)
+                offset
+                (be_state.compiler-backend-global-shared-view elem-ty)
+                gep-disp))]
           ;; gep-disp is 0 here in practice (only Var-index geps carry a folded
           ;; displacement); merged for totality.
           ;; base-reg-in "" -> scavenge our own base (single-load callers); else use

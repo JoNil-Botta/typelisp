@@ -1,0 +1,10 @@
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
+
+# The view length is 1 + (x & 15), so at most two words can be copied.
+case short-trip-copy-known-range
+source tests/integration/short_trip_copy.tl
+in fn _tl_short_trip_copy_copy_fill_bang
+match ^[[:space:]]+shrq \$3, %r
+not-match ^[[:space:]]+sarq \$63, %r
+not-match ^[[:space:]]+leaq -4[(]%r[a-z0-9]+[)], %r
+count = 1 ^[[:space:]]+movzbl[ ]

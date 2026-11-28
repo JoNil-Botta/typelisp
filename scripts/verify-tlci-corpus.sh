@@ -76,6 +76,10 @@ inspect_valid valid-abi3-linux-metadata
 inspect_valid valid-abi3-windows-metadata
 inspect_valid valid-abi3-linux-code
 inspect_valid valid-abi3-windows-code
+inspect_valid valid-abi4-linux-metadata
+inspect_valid valid-abi4-windows-metadata
+inspect_valid valid-abi4-linux-code
+inspect_valid valid-abi4-windows-code
 
 for name in \
     malformed-bad-magic \
@@ -147,25 +151,31 @@ compare_file "$CORPUS/malformed-platform-unknown.tlci" \
 
 # Callback ABI 3 changes Windows executable calls, while the v2 witnesses above
 # remain byte-for-byte inspection fixtures. Pin both current platform pairs.
-if ! "$COMPILER" run tests/tlci/platform_corpus_emit.tl \
-    --stdlib-root stdlib --stdlib-root src -- \
-    "$WORKDIR/valid-abi3-linux-metadata.tlci" \
-    "$WORKDIR/valid-abi3-windows-metadata.tlci" \
-    "$WORKDIR/valid-abi3-linux-code.tlci" \
-    "$WORKDIR/valid-abi3-windows-code.tlci" \
-    "$WORKDIR/abi3-platform-unknown.tlci" --current-abi \
-    >"$WORKDIR/abi3-emitter.stdout" 2>"$WORKDIR/abi3-emitter.stderr"; then
-    sed 's/^/  /' "$WORKDIR/abi3-emitter.stderr" >&2 || true
-    fail "current callback ABI emitter witness failed"
-fi
-[ ! -s "$WORKDIR/abi3-emitter.stdout" ] || fail "current ABI emitter wrote stdout"
-[ ! -s "$WORKDIR/abi3-emitter.stderr" ] || fail "current ABI emitter wrote stderr"
-for name in valid-abi3-linux-metadata valid-abi3-windows-metadata \
-    valid-abi3-linux-code valid-abi3-windows-code; do
-    compare_file "$CORPUS/$name.tlci" "$WORKDIR/$name.tlci" "$name emitter bytes"
+for abi in 3 4; do
+    flag=--current-abi
+    [ "$abi" != 3 ] || flag=--abi3
+    if ! "$COMPILER" run tests/tlci/platform_corpus_emit.tl \
+        --stdlib-root stdlib --stdlib-root src -- \
+        "$WORKDIR/valid-abi$abi-linux-metadata.tlci" \
+        "$WORKDIR/valid-abi$abi-windows-metadata.tlci" \
+        "$WORKDIR/valid-abi$abi-linux-code.tlci" \
+        "$WORKDIR/valid-abi$abi-windows-code.tlci" \
+        "$WORKDIR/abi$abi-platform-unknown.tlci" "$flag" \
+        >"$WORKDIR/abi$abi-emitter.stdout" 2>"$WORKDIR/abi$abi-emitter.stderr"; then
+        sed 's/^/  /' "$WORKDIR/abi$abi-emitter.stderr" >&2 || true
+        fail "callback ABI $abi emitter witness failed"
+    fi
+    [ ! -s "$WORKDIR/abi$abi-emitter.stdout" ] || fail "ABI $abi emitter wrote stdout"
+    [ ! -s "$WORKDIR/abi$abi-emitter.stderr" ] || fail "ABI $abi emitter wrote stderr"
+    for platform in linux windows; do
+        for kind in metadata code; do
+            name=valid-abi$abi-$platform-$kind
+            compare_file "$CORPUS/$name.tlci" "$WORKDIR/$name.tlci" "$name emitter bytes"
+        done
+    done
+    compare_file "$CORPUS/malformed-platform-unknown.tlci" \
+        "$WORKDIR/abi$abi-platform-unknown.tlci" "immutable unknown-platform witness"
 done
-compare_file "$CORPUS/malformed-platform-unknown.tlci" \
-    "$WORKDIR/abi3-platform-unknown.tlci" "immutable unknown-platform witness"
 
 assert_platform_only_delta() {
     linux_image=$1
@@ -192,5 +202,13 @@ assert_platform_only_delta \
     "$CORPUS/valid-abi3-linux-code.tlci" \
     "$CORPUS/valid-abi3-windows-code.tlci" \
     "callback ABI 3 code platform pair"
+assert_platform_only_delta \
+    "$CORPUS/valid-abi4-linux-metadata.tlci" \
+    "$CORPUS/valid-abi4-windows-metadata.tlci" \
+    "callback ABI 4 metadata platform pair"
+assert_platform_only_delta \
+    "$CORPUS/valid-abi4-linux-code.tlci" \
+    "$CORPUS/valid-abi4-windows-code.tlci" \
+    "callback ABI 4 code platform pair"
 
-echo "TLCI format corpus passed (11 valid, 9 malformed)."
+echo "TLCI format corpus passed (15 valid, 9 malformed)."

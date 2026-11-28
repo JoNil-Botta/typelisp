@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/short_trip_copy_dynamic.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The dynamic short-trip copy assembly case checks the general copy loop.

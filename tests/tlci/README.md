@@ -28,11 +28,11 @@ host-platform witnesses (`valid-platform-*`, `malformed-platform-unknown`). A
 synchronized emitter/parser change therefore cannot silently redefine the
 format.
 
-The four `valid-abi3-*` images add the current callback ABI for both platforms,
-with metadata-only and inert code-bearing pairs. `platform_corpus_emit.tl`
-reproduces them with `--current-abi`. The original seven valid and nine malformed
-witnesses remain unchanged. Callback ABI 2 remains inspectable; the executable
-loader rejects its code-bearing images before allocating executable pages.
+The `valid-abi4-*` fixtures cover the two-word string view ABI for both
+platforms, with metadata-only and inert code-bearing pairs. The emitter
+reproduces them with `--current-abi` and the ABI 3 pairs with `--abi3`.
+ABIs 2 and 3 remain inspectable. The loader rejects their code-bearing
+images before allocating executable pages.
 
 `package_dependency_transition.tl` is separate: a dependency-catalog lifecycle
 witness that `scripts/verify-package-native-tlci.sh` runs.

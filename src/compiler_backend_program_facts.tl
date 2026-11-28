@@ -387,6 +387,11 @@
 (define (compiler-backend-global-type-lookup
   [types : be_state.CompilerBackendGlobalTypeTable]
   [name : i64]) : compiler_regalloc.CompilerRegMaybeType
+  (compiler-backend-global-type-lookup-ref (& types) name))
+
+(define (compiler-backend-global-type-lookup-ref
+  [types : (& be_state.CompilerBackendGlobalTypeTable)]
+  [name : i64]) : compiler_regalloc.CompilerRegMaybeType
   (match types
     [(Empty) (No)]
     [(Dense ids values)
@@ -396,7 +401,7 @@
         [(LookupFound index)
           (Some
             (be_state.compiler-backend-global-array-element-shared-view
-              values
+              (deref values)
               index))]
         [(LookupMissing) (No)])]))
 
@@ -1862,7 +1867,6 @@
         (be_state.compiler-backend-symbol-text-state backend-state symbol-id))
       (or
         (cbi.compiler-builtin-backend-tl-substring-id? symbol-id)
-        (cbi.compiler-builtin-backend-tl-str-view-id? symbol-id)
         (cbi.compiler-builtin-backend-runtime-concat-id? symbol-id)
         (cbi.compiler-builtin-backend-runtime-atomic-id? symbol-id)
         (cbi.compiler-builtin-backend-tl-int-to-string-id? symbol-id)))))

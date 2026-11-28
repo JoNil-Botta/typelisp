@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/tlci/corpus/valid-abi4-*	tlci-format-corpus	@corpus	Current code-bearing and metadata images cover the two-word string view ABI.

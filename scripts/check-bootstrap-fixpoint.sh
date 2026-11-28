@@ -289,7 +289,11 @@ build_bootstrap_embedded_stdlib() {
 run_bootstrap_compile() {
     _btc_label=$1
     shift
-    if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ]; then
+    if [ "$_btc_label" = "stage0 -> stage1.s" ]; then
+        # Compile the first executable against the stdlib that implements the
+        # seed's ABI. The new sources are still included in stage1's payload.
+        run_with_heartbeat "$_btc_label" env -C "$WORKDIR" TYPELISP_SYSROOT=none "$@" || return $?
+    elif [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ]; then
         run_with_heartbeat \
             "$_btc_label" env -C "$BOOTSTRAP_SOURCE_ROOT" TYPELISP_SYSROOT=none "$@" || return $?
     else
@@ -720,7 +724,7 @@ bootstrap_build_stage4() {
 # embeds is the one its predecessor built.
 bootstrap_compiler_phase() {
     echo "[bootstrap] stage0 -> stage1.s"
-    bootstrap_step stage0 compile run_bootstrap_compile "stage0 -> stage1.s" "$COMPILER" compile "$BOOTSTRAP_SRC" -o "$STAGE1_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --stdlib-root "$BOOTSTRAP_STDLIB_ROOT" --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2
+    bootstrap_step stage0 compile run_bootstrap_compile "stage0 -> stage1.s" "$COMPILER" compile "$BOOTSTRAP_SRC_ABS" -o "$STAGE1_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --no-prebuilt-stdlib --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2
 
     bootstrap_step stage1 link assemble_seed_output_and_link "$COMPILER" "stage1" "$STAGE1_ASM" "$STAGE1_OBJ" "$STAGE1_BIN"
 

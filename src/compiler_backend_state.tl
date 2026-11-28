@@ -996,7 +996,7 @@
   (Err (Box compiler_diagnostic.CompilerDiagnostic)))
 
 (defenum CompilerBackendRuntimePlan
-  (Plan bool bool bool bool bool bool bool CompilerBackendRuntimeTailPlan))
+  (Plan bool bool bool bool bool bool CompilerBackendRuntimeTailPlan))
 
 (defstruct CompilerBackendRuntimeIndex
   (defines backend_i64_i64_map.Map)
@@ -2219,7 +2219,7 @@
 
 (define (compiler-backend-runtime-plan-tail [plan : CompilerBackendRuntimePlan]) : CompilerBackendRuntimeTailPlan
   (match plan
-    [(Plan _ _ _ _ _ _ _ tail) tail]))
+    [(Plan _ _ _ _ _ _ tail) tail]))
 
 (define (compiler-backend-target-abi [target : CompilerBackendTarget]) : compiler_abi.CompilerRegTargetAbi
   (match target
@@ -4115,7 +4115,7 @@
 ;; Holds the asm label strings (".L<scope>_<block>") of blocks across which the
 ;; peephole's reg->slot owner map may be CARRIED (instead of reset). A block
 ;; label is admitted ONLY when the block is reached exclusively by fall-through
-;; from its single, layout-adjacent predecessor (see
+;; from its spill prologue or a single layout-adjacent block (see
 ;; compiler-backend-peephole-collect-carry-safe!). Populated per-function during
 ;; emission from the FINAL emitted blocks; reset (epoch bump) at the top of each
 ;; program emit. Read by the peephole. A label outside the set resets the

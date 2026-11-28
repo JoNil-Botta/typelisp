@@ -1269,47 +1269,6 @@
       (unsafe
         (string-from-bytes (ptr-cast dst : (Ptr u8)) len)))))
 
-;: Cached process-lifetime arena used for borrowed string views.
-(define runtime-str-view-arena : i64
-  0)
-
-;: Return the borrowed-view arena, creating it on first use.
-(define (str-view-arena-get) : i64
-  (if (= runtime-str-view-arena 0)
-    (begin
-      (set! runtime-str-view-arena (runtime-arena-make-atomic))
-      runtime-str-view-arena)
-    runtime-str-view-arena))
-
-;: Build a borrowed `str` view record. `start` and `len` must be non-negative,
-;: their sum must not overflow or exceed `text`, and `text` must outlive every
-;: use of the result. A borrowed `str` is a pointer to a `{data_ptr, len}`
-;: pair; returning `(Ptr u8)` matches that pointer ABI on both stage0 and stage1+.
-(unsafe
-  (define (str-view [text : (& text str)] [start : i64] [len : i64])
-    (:export-symbol "tl_str_view") : (Ptr u8)
-    (let
-      [src : (Ptr u8)
-        (if (= len 0)
-          (unsafe
-            (int->ptr (cast 0 : u64) : (Ptr u8)))
-          (unsafe
-            (ptr-offset (string-data text) start)))]
-      [home : i64 (runtime-arena-current)]
-      [view-arena : i64 (str-view-arena-get)]
-      (unsafe
-        (runtime-arena-set view-arena))
-      (let
-        [slot : (MutPtr u8) (runtime-alloc 16)]
-        (unsafe
-          (runtime-arena-set home))
-        (unsafe
-          (ptr-write! (ptr-cast slot : (MutPtr (Ptr u8))) src))
-        (unsafe
-          (ptr-write! (ptr-cast (ptr-offset slot 8) : (MutPtr i64)) len))
-        (unsafe
-          (ptr-cast slot : (Ptr u8)))))))
-
 ;; This is the low-level compatibility primitive used to implement public
 ;; string building and cannot depend on `stdlib.str_cat`.
 ;: The raw concatenation family requires every length to be non-negative, all

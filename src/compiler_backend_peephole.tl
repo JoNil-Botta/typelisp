@@ -136,9 +136,8 @@
 ;; Walk blocks in LAYOUT order (prev = the textually-preceding block). A block B
 ;; is carry-safe -- the peephole may carry the owner map across B's label rather
 ;; than reset -- iff ALL hold:
-;;   (1) B is not the function entry (the entry is reached by `call` with caller
-;;       register state, never by fall-through; it is `prev` here, never `cur`,
-;;       and is additionally guarded by entry-label);
+;;   (1) B follows an ordinary spill prologue and has no incoming CFG edges,
+;;       or the following conditions hold for B after another IR block:
 ;;   (2) B has exactly ONE predecessor in the CFG (predcount == 1) -- so it is
 ;;       not a merge / multi-pred branch/switch/jump-table target; and
 ;;   (3) that single predecessor is `prev`, the layout-adjacent block (prev's
@@ -166,25 +165,31 @@
       [block (compiler_ir_types.compiler-ir-block-seq-ref blocks index)]
       (match (be_state.compiler-backend-global-shared-view block)
         [(Block cur-label _)
-          (if (and
-            (not (= cur-label entry-label))
-            (not
-              (compiler-backend-peephole-prev-splits-edge?
-                function-state
-                (be_state.compiler-backend-global-shared-view prev)))
-            (= 1 (backend_label_i64_map.get-value-or (& predcount) cur-label 0))
-            (compiler_optimize.opt-label-contains
-              (compiler_optimize.opt-cfg-block-successors-with-next
-                (& prev)
-                cur-label)
-              cur-label))
+          (when
+            (if (= index 0)
+              (=
+                0
+                (backend_label_i64_map.get-value-or (& predcount) cur-label 0))
+              (and
+                (not (= cur-label entry-label))
+                (not
+                  (compiler-backend-peephole-prev-splits-edge?
+                    function-state
+                    (be_state.compiler-backend-global-shared-view prev)))
+                (=
+                  1
+                  (backend_label_i64_map.get-value-or (& predcount) cur-label 0))
+                (compiler_optimize.opt-label-contains
+                  (compiler_optimize.opt-cfg-block-successors-with-next
+                    (& prev)
+                    cur-label)
+                  cur-label)))
             (be_state.compiler-backend-peephole-carry-safe-insert!
               backend-state
               stream
               (be_operand.compiler-backend-asm-label
                 (be_state.compiler-backend-global-shared-view label-scope)
-                cur-label))
-            unit)
+                cur-label)))
           (compiler-backend-peephole-carry-safe-scan-seq
             backend-state
             stream
@@ -206,6 +211,7 @@
   [stream : be_state.CompilerBackendStreamState]
   [function-state : be_state.CompilerBackendFunctionState]
   [label-scope : String]
+  [entry-spills? : bool]
   [blocks : compiler_ir_types.CompilerIrBlockList]) : unit
   (match blocks
     [(Array seq)
@@ -227,7 +233,11 @@
                   (backend_label_i64_map.with-capacity 64))
                 entry
                 seq
-                1)])))]))
+                ;; The public symbol resets the map before the prologue.
+                ;; Only its local first-block label can inherit the spills.
+                (if entry-spills?
+                  0
+                  1))])))]))
 
 ;; ============================================================================
 ;; M-G3 stage 1: rsp-relative frame addressing (behavior-neutral rebase).
@@ -6347,10 +6357,10 @@
 ;; ends in ':'). Mirrors the label arm of line-clears-owners?.
 ;; True iff the label on line [start,end) (its name = first-non-space..':') is in
 ;; the backend-collected carry-safe set -- i.e. a block reached only by
-;; fall-through from its single layout-adjacent predecessor, so the running owner
+;; fall-through from the prologue or a single layout-adjacent block. The owner
 ;; map may be CARRIED across it. Any label absent from the set (every merge /
 ;; branch / switch / jump-table target, every synthetic non-block label, and the
-;; function entry) is NOT carry-safe and must reset. `src` is the String the
+;; function symbol) is NOT carry-safe and must reset. `src` is the String the
 ;; byte offsets index into (the asm buffer or a rewritten pending line). The
 ;; label name is interned and looked up in the i64-id carry-safe set.
 (define (compiler-backend-peephole-label-carry-safe?

@@ -8017,7 +8017,8 @@
   (Sccp OptSccpEnv)
   (GlobalCell opt_i64_i64_map.Map)
   (SsaRename OptSsaRenameEnv i64)
-  (Rename (__tl_dyn-array i64)))
+  (Rename (__tl_dyn-array i64))
+  (RenameAddresses (__tl_dyn-array i64) opt_i64_i64_map.Map))
 
 (define (opt-vector-role? [role : ir.CompilerIrOperandRole]) : bool
   (match role
@@ -8045,7 +8046,19 @@
     [(Sccp env) (opt-sccp-rewrite-value env value)]
     [(GlobalCell plan) (opt-global-cell-subst-value plan value)]
     [(SsaRename env _) (opt-ssa-rewrite-value env value)]
-    [(Rename map) (opt-rename-value map value)]))
+    [(Rename map) (opt-rename-value map value)]
+    [(RenameAddresses map symbols)
+      (let
+        [renamed : ir.CompilerIrValue (opt-rename-value map value)]
+        (match role
+          [(Address)
+            (match (& renamed)
+              [(Var v)
+                (match (opt_i64_i64_map.get symbols v)
+                  [(LookupFound symbol) (ir.CompilerIrValue.Global symbol)]
+                  [(LookupMissing) renamed])]
+              [_ renamed])]
+          [_ renamed]))]))
 
 ;; `value` with a var `v` that `map` sends somewhere (`map[v] >= 0`) replaced.
 (define (opt-rename-value
@@ -27416,7 +27429,8 @@
 
 ;; First selected instruction computing the same value as `instr` (whose
 ;; operands are already substituted through the env-so-far): loads must match
-;; on source value + type, geps on base + offset + element type.
+;; on source and type, geps on base, offset and element type, and group
+;; projections on their invariant source, word index and result type.
 (define (opt-licm-dup-of
   [type-segment-bases : i64]
   [selected : (& selected ir.CompilerIrInstrSeq)]
@@ -27431,6 +27445,16 @@
           (match instr
             [(Load _ src ty)
               (if (and
+                (opt-value-eq psrc src)
+                (opt-type-eq type-segment-bases pty ty))
+                (OptLicmDupVar pdst)
+                (opt-licm-dup-of type-segment-bases selected (- index 1) instr))]
+            [_ (opt-licm-dup-of type-segment-bases selected (- index 1) instr)])]
+        [(Word pdst psrc pindex pty)
+          (match instr
+            [(Word _ src word-index ty)
+              (if (and
+                (= pindex word-index)
                 (opt-value-eq psrc src)
                 (opt-type-eq type-segment-bases pty ty))
                 (OptLicmDupVar pdst)
@@ -58169,6 +58193,8 @@
 ;; single-word-cell filters (a cheap per-function skip when zero). Built once
 ;; per program at level 2; empty (and the pass a no-op) elsewhere.
 (defstruct OptGlobalCellSummary
+  ;; Only defined inline storage denotes the address of its own cell.
+  (inline-storage opt_i64_i64_map.Map)
   (addr-taken opt_i64_i64_map.Map)
   (type-index opt_i64_i64_map.Map)
   (types (__tl_dyn-array ast.AstType))
@@ -58233,6 +58259,7 @@
         (array-ref types index)
         (ast.clone-ast-type (& (array-ref cell.types index)))))
     (OptGlobalCellSummary
+      (opt_i64_i64_map.clone-map (& cell.inline-storage))
       (opt_i64_i64_map.clone-map (& cell.addr-taken))
       (opt_i64_i64_map.clone-map (& cell.type-index))
       types
@@ -58247,6 +58274,7 @@
 
 (define (opt-global-cell-summary-empty) : OptGlobalCellSummary
   (OptGlobalCellSummary
+    (opt_i64_i64_map.with-capacity 1)
     (opt_i64_i64_map.with-capacity 1)
     (opt_i64_i64_map.with-capacity 1)
     (__tl_make-array ast.AstType 0)
@@ -100123,7 +100151,9 @@
 ;; computes the exact same address as `base`. Rewriting uses of `dst` to `base`
 ;; lets `opt-dce-late-sweep` immediately retire the identity GEP without a
 ;; separate `opt-verify-function` CFG/dominator rebuild or hash-map pass.
-(define (opt-zero-gep-elim-has-candidate? [blocks : (& ir.CompilerIrBlockList)]) : bool
+(define (opt-zero-gep-elim-has-candidate?
+  [inline-storage : (& opt_i64_i64_map.Map)]
+  [blocks : (& ir.CompilerIrBlockList)]) : bool
   (match blocks
     [(Array seq)
       (let
@@ -100137,6 +100167,10 @@
                   (match (ir.compiler-ir-instr-seq-borrow instrs ii)
                     [(Gep dst (Var base) (I64 0) _)
                       (when (not (= dst base)) (return true))]
+                    [(Gep _ (Global symbol) (I64 0) _)
+                      (when
+                        (opt_i64_i64_map.contains? inline-storage symbol)
+                        (return true))]
                     [_ unit])))]))
         false)]))
 
@@ -100145,20 +100179,27 @@
   (Rewritten ir.CompilerIrBlockList))
 
 (define (opt-zero-gep-elim-compute-blocks
+  [inline-storage : (& opt_i64_i64_map.Map)]
   [params : (& ir.CompilerIrParamSeq)]
   [frame : i64]
   [blocks : (& ir.CompilerIrBlockList)]) : OptZeroGepBlocks
-  (if (or (<= frame 0) (not (opt-zero-gep-elim-has-candidate? blocks)))
+  (if (or
+    (<= frame 0)
+    (not (opt-zero-gep-elim-has-candidate? inline-storage blocks)))
     (OptZeroGepBlocks.NoChange)
     (let
       [defs : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+      [uses : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+      [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
       [def-block : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
       [addr-taken : (__tl_dyn-array bool) (__tl_make-array bool frame)]
       [rename : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
       [all-single-def? : bool true]
+      [symbols : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
       [any? : bool false]
       (for [v (iterator.range 0 frame)]
         (set! (array-ref defs v) 0)
+        (set! (array-ref uses v) 0)
         (set! (array-ref def-block v) (- 0 1))
         (set! (array-ref addr-taken v) false)
         (set! (array-ref rename v) (- 0 1)))
@@ -100185,6 +100226,10 @@
                         [dst : i64
                           (ir.compiler-ir-instr-dst
                             (ir.compiler-ir-instr-seq-borrow instrs ii))]
+                        (opt-count-instr-uses!
+                          (&mut ids)
+                          (&mut uses)
+                          (ir.compiler-ir-instr-seq-borrow instrs ii))
                         (when
                           (and (>= dst 0) (< dst frame))
                           (set! (array-ref defs dst) (+ (array-ref defs dst) 1))
@@ -100230,6 +100275,24 @@
                                   (array-ref def-block dst))))
                             (set! (array-ref rename dst) base)
                             (set! any? true))]
+                        ;; An inline aggregate lives at its symbol. Its fields may
+                        ;; change, but the address used by memory operations is stable.
+                        ;; Leave one-use GEPs to the backend: adjacent header
+                        ;; loads can share a single base in a register.
+                        [(Gep dst (Global symbol) (I64 0) _)
+                          (when
+                            (and
+                              (>= dst 0)
+                              (< dst frame)
+                              (= (array-ref defs dst) 1)
+                              (not (array-ref addr-taken dst))
+                              (> (array-ref uses dst) 1)
+                              (opt_i64_i64_map.contains? inline-storage symbol))
+                            (opt_i64_i64_map.insert-ref!
+                              (&mut symbols)
+                              dst
+                              symbol)
+                            (set! any? true))]
                         [_ unit])))])))])
       (if (not any?)
         (OptZeroGepBlocks.NoChange)
@@ -100253,7 +100316,11 @@
                   (set! (array-ref rename v) cur)))))
           (let
             [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
-            [op : OptOperandRewrite (OptOperandRewrite.Rename rename)]
+            [did-rewrite? : bool false]
+            [op : OptOperandRewrite
+              (if (= (opt_i64_i64_map.len (& symbols)) 0)
+                (OptOperandRewrite.Rename rename)
+                (OptOperandRewrite.RenameAddresses rename symbols))]
             (match blocks
               [(Array seq)
                 (let
@@ -100273,17 +100340,21 @@
                               (opt-rewrite-operands
                                 (&mut rw)
                                 (& op)
-                                (ir.compiler-ir-instr-seq-borrow instrs ii))))
+                                (ir.compiler-ir-instr-seq-borrow instrs ii)))
+                            (when rw.changed? (set! did-rewrite? true)))
                           (set!
                             (array-ref out bi)
                             (Block
                               label
                               (ir.compiler-ir-instr-builder-to-seq builder))))]))
-                  (OptZeroGepBlocks.Rewritten
-                    (Array (ir.CompilerIrBlockSeq out bcount))))])))))))
+                  (if did-rewrite?
+                    (OptZeroGepBlocks.Rewritten
+                      (Array (ir.CompilerIrBlockSeq out bcount)))
+                    (OptZeroGepBlocks.NoChange)))])))))))
 
 (define (opt-dce-late-final-pass
   [type-segment-bases : i64]
+  [inline-storage : (& opt_i64_i64_map.Map)]
   [func : (& ir.CompilerIrFunction)]) : OptFunctionPassResult
   (match (opt-dce-late-unblock-decided-joins
     type-segment-bases
@@ -100291,11 +100362,13 @@
     [(Result unblocked unblocked-changed?)
       (opt-dce-late-final-pass-fold-and-sweep
         type-segment-bases
+        inline-storage
         unblocked
         unblocked-changed?)]))
 
 (define (opt-dce-late-final-pass-fold-and-sweep
   [type-segment-bases : i64]
+  [inline-storage : (& opt_i64_i64_map.Map)]
   [func : ir.CompilerIrFunction]
   [changed-in? : bool]) : OptFunctionPassResult
   (match func
@@ -100311,7 +100384,11 @@
               blocks
               (opt-dce-late-fold-fuel))
             blocks)]
-        (match (opt-zero-gep-elim-compute-blocks (& params) frame (& folded))
+        (match (opt-zero-gep-elim-compute-blocks
+          inline-storage
+          (& params)
+          frame
+          (& folded))
           [(OptZeroGepBlocks.Rewritten forwarded)
             (match (opt-dce-late-sweep
               frame
@@ -100731,7 +100808,10 @@
           (opt-live-only
             s
             (opt-pass-with-result
-              (opt-dce-late-final-pass type-segment-bases (& (opt-pass-func s)))
+              (opt-dce-late-final-pass
+                type-segment-bases
+                (& summaries.global-cell.inline-storage)
+                (& (opt-pass-func s)))
               s))]
         (Result s.func s.changed?)))))
 
@@ -103886,24 +103966,32 @@
   [blocks : (& blocks ir.CompilerIrBlockList)]) : i64
   (opt-blocks-fold blocks (cast 0 : i64) opt-inline-return-count-instr))
 
-;; Every instruction but the returns.
-(define (opt-inline-cost-instr [count : i64] [instr : ir.CompilerIrInstr]) : i64
-  (match instr
-    [(Return _) count]
-    [_ (+ count 1)]))
-
-(define (opt-inline-cost-instrs [instrs : (& ir.CompilerIrInstrSeq)]) : i64
+;; A Word taken directly from a Pack in the same block becomes a copy in
+;; propagation. The Pack itself still pays for both incoming words. Any other
+;; operation ends the run, since a write may change an operand of the Pack.
+(define (opt-inline-cost-seq [cost : i64] [instrs : (& ir.CompilerIrInstrSeq)]) : i64
   (let
-    [cost : i64 instrs.len]
+    [packed : i64 -1]
     (for [index (iterator.range 0 instrs.len)]
       (match (ir.compiler-ir-instr-seq-borrow instrs index)
-        [(Return _) (-= cost 1)]
-        [_ unit]))
+        [(Return _) (set! packed -1)]
+        [(Pack dst _ _)
+          (set! packed dst)
+          (+= cost 1)]
+        [(Word dst (Var group) _ _)
+          (unless (= packed group) (+= cost 1))
+          (when (= dst packed) (set! packed -1))]
+        [_
+          (set! packed -1)
+          (+= cost 1)]))
     cost))
+
+(define (opt-inline-cost-instrs [instrs : (& ir.CompilerIrInstrSeq)]) : i64
+  (opt-inline-cost-seq 0 instrs))
 
 (define (opt-inline-multiblock-cost-instrs
   [blocks : (& blocks ir.CompilerIrBlockList)]) : i64
-  (opt-blocks-fold blocks (cast 0 : i64) opt-inline-cost-instr))
+  (opt-blocks-fold-seq blocks (cast 0 : i64) opt-inline-cost-seq))
 
 ;; Backend call emission copies pointer-shaped private MEMORY parameters into
 ;; callee-owned stack storage.  Inlining substitutes the caller argument and
@@ -108775,6 +108863,24 @@
             false)]
         [else false]))))
 
+;; A whole text literal still gives an inline copy a constant length and bytes
+;; after group projection. A subview can share the same pointer with a shorter
+;; extent. This fact prices the copy only; it never substitutes an argument.
+(define (opt-inline-packed-string-literal?
+  [values : (& ir.CompilerIrValueSeq)]
+  [ty : (& ast.AstType)]) : bool
+  (and
+    (match ty
+      [(or (String) (Ref _ _)) true]
+      [_ false])
+    (= (ir.compiler-ir-value-seq-count values) 2)
+    (match (ir.compiler-ir-value-seq-borrow values 0)
+      [(String text)
+        (match (ir.compiler-ir-value-seq-borrow values 1)
+          [(I64 n) (= n (string.string-length text))]
+          [_ false])]
+      [_ false])))
+
 (define (opt-inline-checked-literal-lookup-indexed!
   [table : (& table OptInlineLiteralTable)]
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -108804,6 +108910,10 @@
                           (array-ref opt-inline-checked-literal-scan-string 0)
                           (string.copy (& text)))]
                       [_ unit])]
+                  [(Pack _ values ty)
+                    (when
+                      (opt-inline-packed-string-literal? (& values) (& ty))
+                      (set! (array-ref opt-inline-checked-literal-scan 1) 3))]
                   [(AddrOf _ storage words)
                     (when
                       (opt-inline-checked-addr-of-string-literal-indexed?
@@ -108848,6 +108958,10 @@
                             (array-ref opt-inline-checked-literal-scan-string 0)
                             (string.copy (& text)))]
                         [_ unit])]
+                    [(Pack _ values ty)
+                      (when
+                        (opt-inline-packed-string-literal? (& values) (& ty))
+                        (set! (array-ref opt-inline-checked-literal-scan 1) 3))]
                     [(AddrOf _ storage words)
                       (when
                         (match (& table)
@@ -108881,6 +108995,9 @@
   (set! (array-ref opt-inline-checked-current-literals (* 2 slot)) 2)
   (set! (array-ref opt-inline-checked-current-literal-strings slot) text)
   1)
+
+(define opt-inline-current-packed-string-literal? : bool
+  false)
 
 (define (opt-inline-checked-literal-note!
   [slot : i64]
@@ -108924,6 +109041,9 @@
               slot
               (string.copy
                 (& (array-ref opt-inline-checked-literal-scan-string 0))))]
+          [(= (array-ref opt-inline-checked-literal-scan 1) 3)
+            (set! opt-inline-current-packed-string-literal? true)
+            0]
           [else 0])]
       [_ 0])))
 
@@ -108933,6 +109053,7 @@
 
 (define (opt-inline-checked-record-literals!
   [args : (& args ir.CompilerIrCallArgs)]) : unit
+  (set! opt-inline-current-packed-string-literal? false)
   (opt-inline-checked-clear-literals-from! 0)
   (set!
     opt-inline-checked-current-literal-count
@@ -108981,20 +109102,21 @@
     256
     (opt-inline-checked-max-blocks)))
 
-(define (opt-inline-checked-borrowed-str-type?
+(define (opt-inline-checked-string-pair-type?
   [type-segment-bases : i64]
   [ty : (& ast.AstType)]) : bool
   (match ty
-    [(or (Ref _ inner) (MutRef _ inner))
+    [(String) true]
+    [(Ref _ inner)
       (match (ast.ast-type-segment-bases-get type-segment-bases inner)
-        [(or (Str) (String)) true]
+        [(Str) true]
         [(Region _ nested)
           (match (ast.ast-type-segment-bases-get type-segment-bases nested)
-            [(or (Str) (String)) true]
+            [(Str) true]
             [_ false])]
         [_ false])]
     [(Region _ inner)
-      (opt-inline-checked-borrowed-str-type?
+      (opt-inline-checked-string-pair-type?
         type-segment-bases
         (& (ast.ast-type-segment-bases-get type-segment-bases inner)))]
     [_ false]))
@@ -109016,26 +109138,29 @@
             [(Param _ ty var)
               (ir.compiler-ir-instr-builder-push!
                 (&mut builder)
-                (Mov
-                  var
-                  (if (= kind 1)
+                (if (= kind 1)
+                  (Mov
+                    var
                     (I64
                       (array-ref
                         opt-inline-checked-target-literals
                         (+ (* 2 index) 1)))
-                    (let
-                      [text : String
-                        (string.copy
-                          (&
-                            (array-ref
-                              opt-inline-checked-target-literal-strings
-                              index)))]
-                      (if (opt-inline-checked-borrowed-str-type?
-                        type-segment-bases
-                        (& ty))
-                        (StrDesc text)
-                        (String text))))
-                  (ast.ty-node-persist ty)))]))))
+                    (ast.ty-node-persist ty))
+                  (let
+                    [text : String
+                      (string.copy
+                        (&
+                          (array-ref
+                            opt-inline-checked-target-literal-strings
+                            index)))]
+                    (if (opt-inline-checked-string-pair-type?
+                      type-segment-bases
+                      (& ty))
+                      (Pack
+                        var
+                        (ir.compiler-ir-string-literal-words (& text))
+                        (ast.ty-node-persist ty))
+                      (Mov var (String text) (ast.ty-node-persist ty))))))]))))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 (define (opt-inline-checked-prefix-entry!
@@ -111235,6 +111360,7 @@
               (<= ctx.refs (/ (* 24576 loop-credit) growth))
               (or
                 (<= ctx.callee-instrs 32)
+                opt-inline-current-packed-string-literal?
                 (and
                   (> (opt-inline-checked-literal-count-now) 0)
                   (opt-inline-site-has-string-literal? ctx.np))))))))))
@@ -113481,8 +113607,6 @@
           (Some "int-to-string" 1)]
         [(opt-symbol-leaf-matches-from? source-name start "tl_substring")
           (Some "substring" 2)]
-        [(opt-symbol-leaf-matches-from? source-name start "tl_str_view")
-          (Some "str-view" 4)]
         [(opt-symbol-leaf-matches-from? source-name start "tl_string_concat")
           (Some "string-concat" 8)]
         [(opt-symbol-leaf-matches-from? source-name start "tl_string_concat3")
@@ -117753,20 +117877,33 @@
 (define (opt-global-cell-types-fill
   [globals : (& ir.CompilerIrGlobalSeq)]
   [type-index : opt_i64_i64_map.Map]
+  [inline-storage : (&mut inline-storage opt_i64_i64_map.Map)]
   [types : (&mut types (__tl_dyn-array ast.AstType))]
   [index : i64]) : opt_i64_i64_map.Map
   (if (>= index globals.len)
     type-index
     (match (ir.compiler-ir-global-seq-ref globals index)
-      [(Global name ty _ _)
+      [(Global name ty _ storage)
         (let
           [next-index : opt_i64_i64_map.Map type-index]
+          (match storage
+            [(Inline _ _)
+              (opt_i64_i64_map.insert-ref!
+                inline-storage
+                (ir.compiler-ir-symbol-id name)
+                index)]
+            [(Word) unit])
           (set! (array-ref types index) ty)
           (opt_i64_i64_map.insert-ref!
             (&mut next-index)
             (ir.compiler-ir-symbol-id name)
             index)
-          (opt-global-cell-types-fill globals next-index types (+ index 1)))])))
+          (opt-global-cell-types-fill
+            globals
+            next-index
+            inline-storage
+            types
+            (+ index 1)))])))
 
 (define (opt-global-cell-type-lookup
   [cell : (& cell OptGlobalCellSummary)]
@@ -121020,7 +121157,6 @@
       [(opt-symbol-leaf-matches-from? name start "main") true]
       [(opt-symbol-leaf-matches-from? name start "int-to-string") true]
       [(opt-symbol-leaf-matches-from? name start "substring") true]
-      [(opt-symbol-leaf-matches-from? name start "str-view") true]
       [(opt-symbol-leaf-matches-from? name start "string-concat") true]
       [(opt-symbol-leaf-matches-from? name start "string-concat3") true]
       [(opt-symbol-leaf-matches-from? name start "string-concat4") true]
@@ -122069,6 +122205,13 @@
   [defs : (&mut defs (__tl_dyn-array OptBoolBranchDef))]
   [counts : (&mut counts (__tl_dyn-array i64))]
   [instr : ir.CompilerIrInstr]) : unit
+  ;; A store through an alias can change the value without defining its var.
+  (match (& instr)
+    [(AddrOf _ src _)
+      (when
+        (and (>= src 0) (< src (array-length counts)))
+        (set! (array-ref counts src) (+ 2 (array-ref counts src))))]
+    [_ unit])
   (match (opt-instr-def-var (& instr))
     [(Some dst)
       (when
@@ -122125,7 +122268,8 @@
         (= (array-ref counts var) 0))]
     [_ false]))
 
-;; `load (gep h, 1) : i64` off a descriptor -- the length word.
+;; The signed length is the i64 at byte offset 8 of a descriptor. Lowering
+;; may express the same address as either one i64 or eight bytes.
 (define (opt-nonneg-length-word?
   [type-segment-bases : i64]
   [cell : (& cell OptGlobalCellSummary)]
@@ -122144,10 +122288,9 @@
             (match instr
               [(Gep _ base offset gep-ty)
                 (and
-                  (opt-type-eq type-segment-bases gep-ty (& (I64)))
-                  (match offset
-                    [(I64 slot) (= slot 1)]
-                    [_ false])
+                  (=
+                    (opt-licm-gep-byte-offset type-segment-bases offset gep-ty)
+                    8)
                   (opt-nonneg-descriptor-value?
                     type-segment-bases
                     cell
@@ -122188,6 +122331,20 @@
                   counts
                   (& src)
                   (- fuel 1))]
+              [(Word _ (Var group) index _)
+                (match (opt-nonneg-def defs counts group)
+                  [(Some (Pack _ words _) _)
+                    (if (and (>= index 0) (< index words.len))
+                      (opt-nonneg-classify
+                        type-segment-bases
+                        cell
+                        param-header
+                        defs
+                        counts
+                        (ir.compiler-ir-value-seq-borrow words index)
+                        (- fuel 1))
+                      (Bad))]
+                  [_ (Bad)])]
               [(Cast _ _ from to)
                 (if (opt-bounds-dom-zero-extend? (& from) (& to))
                   (Ok)
@@ -122493,10 +122650,12 @@
         [capacity : i64 (opt-function-index-capacity count)]
         [types : (__tl_dyn-array ast.AstType)
           (__tl_make-array ast.AstType count)]
+        [inline-storage : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
         [type-index : opt_i64_i64_map.Map
           (opt-global-cell-types-fill
             globals
             (opt_i64_i64_map.with-capacity capacity)
+            (&mut inline-storage)
             (&mut types)
             0)]
         ;; LICM-GDP: the header-typed globals, for the gep classifier, and the
@@ -122532,6 +122691,7 @@
         ;; so it is built from a partly-filled summary carrying exactly those.
         [seed : OptGlobalCellSummary
           (OptGlobalCellSummary
+            (opt_i64_i64_map.with-capacity 1)
             (compiler-opt-global-shared-view addr-taken)
             (compiler-opt-global-shared-view type-index)
             (compiler-opt-global-shared-view types)
@@ -122561,6 +122721,7 @@
         [len-eq-clean : opt_i64_i64_map.Map
           (opt-len-eq-clean-build facts.index len-eq capacity)]
         (OptGlobalCellSummary
+          inline-storage
           (compiler-opt-global-shared-view addr-taken)
           type-index
           types

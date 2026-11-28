@@ -84257,6 +84257,20 @@
               1)]
           [previous : i64
             (csym.compiler-symbol-map-lookup-handle-id entries key-id)]
+          ;; New declarations can introduce names after the initial scan.
+          ;; Grow in the index arena only when a variant needs another slot.
+          (when
+            (>= name-id (array-length names))
+            (let
+              [old : i64 (array-length names)]
+              [capacity : i64
+                (if (< name-id (* 2 old))
+                  (* 2 old)
+                  (+ 1 name-id))]
+              [grown : (__tl_dyn-array bool) (__tl_make-array bool capacity)]
+              (for [at (iterator.range 0 old)]
+                (set! (array-ref grown at) (array-ref names at)))
+              (set! (deref names) grown)))
           (set! (array-ref names name-id) true)
           (cond
             [(< previous 0)
@@ -84328,8 +84342,7 @@
                 (arena.tl_arena_set index-arena))]
             [entries : csym.CompilerSymbolMap
               (csym.compiler-symbol-map-with-capacity 256)]
-            [names : (__tl_dyn-array bool)
-              (__tl_make-array bool (ci.intern-capacity))]
+            [names : (__tl_dyn-array bool) (tc-selected-no-bools)]
             (tc-bare-variant-index-scan!
               ctx
               (&mut entries)

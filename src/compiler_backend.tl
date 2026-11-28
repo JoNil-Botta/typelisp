@@ -8246,6 +8246,7 @@
                                           (be_scalar.compiler-backend-emit-load-from-gep
                                             ctx.type-segment-bases
                                             ctx.assignments
+                                            (& ctx.global-types)
                                             load-dst
                                             base
                                             offset
@@ -8295,6 +8296,7 @@
                                 (be_scalar.compiler-backend-emit-load-from-gep
                                   ctx.type-segment-bases
                                   ctx.assignments
+                                  (& ctx.global-types)
                                   load-dst
                                   base
                                   offset
@@ -8312,6 +8314,7 @@
                               (be_scalar.compiler-backend-emit-load-from-gep
                                 ctx.type-segment-bases
                                 ctx.assignments
+                                (& ctx.global-types)
                                 load-dst
                                 base
                                 offset
@@ -8328,6 +8331,7 @@
                         (be_scalar.compiler-backend-emit-load-from-gep
                           ctx.type-segment-bases
                           ctx.assignments
+                          (& ctx.global-types)
                           load-dst
                           base
                           offset
@@ -8345,6 +8349,7 @@
                       (be_scalar.compiler-backend-emit-load-from-gep
                         ctx.type-segment-bases
                         ctx.assignments
+                        (& ctx.global-types)
                         load-dst
                         base
                         offset
@@ -8361,6 +8366,7 @@
                   (be_scalar.compiler-backend-emit-load-from-gep
                     ctx.type-segment-bases
                     ctx.assignments
+                    (& ctx.global-types)
                     load-dst
                     base
                     offset
@@ -8378,6 +8384,7 @@
                 (be_scalar.compiler-backend-emit-load-from-gep
                   ctx.type-segment-bases
                   ctx.assignments
+                  (& ctx.global-types)
                   load-dst
                   base
                   offset
@@ -8394,6 +8401,7 @@
           (be_scalar.compiler-backend-emit-load-from-gep
             ctx.type-segment-bases
             ctx.assignments
+            (& ctx.global-types)
             load-dst
             base
             offset
@@ -8411,6 +8419,7 @@
         (be_scalar.compiler-backend-emit-load-from-gep
           ctx.type-segment-bases
           ctx.assignments
+          (& ctx.global-types)
           load-dst
           base
           offset
@@ -25034,6 +25043,8 @@
                       program-index
                       slot-vars
                       program-index.backend-state))))]
+            [entry-spills? : bool
+              (and (not wrap-active?) (> (string.string-length spills) 0))]
             [_addr-forward : unit
               (compiler-backend-addr-of-forwarding-enable!
                 program-index.backend-state
@@ -26034,6 +26045,7 @@
                                 (be_state.compiler-backend-state-function-state
                                   program-index.backend-state)
                                 label-scope
+                                entry-spills?
                                 emit-blocks-list)
                               (compiler-backend-commit-frame-layout!
                                 program-index.backend-state

@@ -5359,23 +5359,28 @@
 ;; Scalar backend emission intentionally uses the stack-only plan by default for
 ;; cold compile speed; allocator behavior is still covered in compiler_regalloc.tl
 ;; and by AVX/vector backend smoke paths.
+(define (compiler-backend-regalloc-calc-body-ok? [body : String]) : bool
+  (let
+    [moves (compiler-backend-abi-copy-region body "" "    ret\n")]
+    [add (ci.intern "addq")]
+    [sum
+      (ci.intern-composite-triple-id add (ci.intern "%rdi") (ci.intern "%rsi"))]
+    [doubled
+      (ci.intern-composite-triple-id (ci.intern "imulq") sum (ci.intern "$2"))]
+    (and
+      ;; The expression has a red-zone temporary and does not spill R12.
+      (asm-has? body "-24(%rsp)")
+      (asm-lacks? body "    movq %r12, -")
+      (=
+        (compiler-backend-abi-operand-value moves "%rax" -128 -8 true)
+        (ci.intern-composite-triple-id add doubled sum)))))
+
 (define (compiler-backend-regalloc-ok?) : bool
   (match (backend.compiler-backend-emit-source
     (compiler-backend-regalloc-source))
     [(Ok asm)
-      (be_state.backend-and8
-        (or (asm-has? asm "_tl_calc") (asm-has? asm "_tl_f"))
-        ;; FPO (M-G3 stage 2) makes frame refs rsp-relative; T1-6 (a) puts
-        ;; this call-free leaf's frame in the red zone. Parameter identities
-        ;; stay pinned at -8/-16; expression snapshots may change the colored
-        ;; temporary offsets and whether multiplication folds a memory operand.
-        (asm-has? asm "    movq %rdi, -8(%rsp)\n")
-        (asm-has? asm "    movq %rsi, -16(%rsp)\n")
-        (asm-has? asm "    movq %r8, -24(%rsp)\n")
-        (asm-has? asm "    imulq ")
-        (asm-lacks? asm "    movq %r12, -")
-        true
-        true)]
+      (compiler-backend-regalloc-calc-body-ok?
+        (compiler-backend-asm-function-body asm "_tl_calc"))]
     [(Err _) false]))
 
 (define (compiler-backend-regalloc-f64-ok?) : bool
@@ -9345,72 +9350,136 @@ high:
       42
       1)))")
 
+;; These straight-line ABI witnesses contain only register or aligned frame
+;; copies and an entry label between frame setup and the call/return boundary.
+(define (compiler-backend-abi-copy-region
+  [body : (& body str)]
+  [prologue : (& prologue str)]
+  [boundary : (& boundary str)]) : String
+  (let
+    [start (string.string-length prologue)]
+    [end (backend.compiler-backend-string-find-from body boundary start)]
+    (if (and (string.is-string-prefix-at body prologue 0) (> end start))
+      (string.substring body start (- end start))
+      "")))
+
+(define (compiler-backend-abi-copy-destination?
+  [dst : (& dst str)]
+  [lowest : i64]
+  [highest : i64]) : bool
+  (if (be_operand.compiler-backend-peephole-register-operand? dst)
+    (not (string.eq dst "%rsp"))
+    (let
+      [parens (string.index-of-byte dst 0 (cast '(' : u8))]
+      (and
+        (> parens 0)
+        (let
+          [offset (string.>int (string.substring dst 0 parens))]
+          (and
+            (>= offset lowest)
+            (<= offset highest)
+            (= (bit-and offset 7) 0)
+            (string.eq
+              dst
+              (str_cat.str-cat (string.int->string offset) "(%rsp)"))))))))
+
+;; Unmodified operands name their incoming value. Copies preserve that identity;
+;; for the integer arithmetic witnesses, an add or multiply records the ordered
+;; expression of its two inputs. An unrecognized instruction invalidates the
+;; witness instead of silently preserving its operands.
+(define (compiler-backend-abi-operand-value
+  [moves : (& moves str)]
+  [outgoing : String]
+  [lowest : i64]
+  [highest : i64]
+  [arithmetic? : bool]) : i64
+  (let
+    [origins (backend_i64_i64_map.with-capacity 16)]
+    [size (string.string-length moves)]
+    [at : i64 0]
+    [valid? (> size 0)]
+    (while (and valid? (< at size))
+      (let
+        [end (string.index-of-byte moves at (cast '\n' : u8))]
+        (if (< end at)
+          (set! valid? false)
+          (let
+            [line (string.substring moves at (- end at))]
+            [op
+              (cond
+                [(and
+                    arithmetic?
+                    (string.is-string-prefix-at line "    addq " 0))
+                  "addq"]
+                [(and
+                    arithmetic?
+                    (string.is-string-prefix-at line "    imulq " 0))
+                  "imulq"]
+                [else "movq"])]
+            (match (compiler-backend-test-binary-operands
+              line
+              (str_cat.str-cat "    " op " "))
+              [(Move src dst)
+                (if (compiler-backend-abi-copy-destination? dst lowest highest)
+                  (let
+                    [key (ci.intern src)]
+                    [origin
+                      (backend_i64_i64_map.get-value-or (& origins) key key)]
+                    [dest (ci.intern dst)]
+                    [value
+                      (if (string.eq op "movq")
+                        origin
+                        (ci.intern-composite-triple-id
+                          (ci.intern op)
+                          (backend_i64_i64_map.get-value-or
+                            (& origins)
+                            dest
+                            dest)
+                          origin))]
+                    (backend_i64_i64_map.insert-ref! (&mut origins) dest value))
+                  (set! valid? false))]
+              [(NoMove)
+                (set!
+                  valid?
+                  (and
+                    (string.is-string-prefix-at line ".L" 0)
+                    (=
+                      (string.string-ref line (- (string.string-length line) 1))
+                      ':')))])
+            (set! at (+ end 1))))))
+    (if valid?
+      (let
+        [key (ci.intern outgoing)]
+        (backend_i64_i64_map.get-value-or (& origins) key key))
+      -1)))
+
+(define (compiler-backend-abi-word-reaches?
+  [moves : (& moves str)]
+  [incoming : String]
+  [outgoing : String]
+  [lowest : i64]
+  [highest : i64]) : bool
+  (=
+    (ci.intern incoming)
+    (compiler-backend-abi-operand-value moves outgoing lowest highest false)))
+
 (define (compiler-backend-slice-reference-abi-linux-body-ok? [body : String]) : bool
   (let
-    [incoming0 : i64
-      (backend.compiler-backend-string-find-from
-        body
-        "    movq %rdi, -8(%rsp)\n"
-        0)]
-    [incoming1 : i64
-      (backend.compiler-backend-string-find-from
-        body
-        "    movq %rsi, -16(%rsp)\n"
-        0)]
-    [outgoing0 : i64
-      (backend.compiler-backend-string-find-from
-        body
-        "    movq -8(%rsp), %rax\n"
-        0)]
-    [outgoing1 : i64
-      (backend.compiler-backend-string-find-from
-        body
-        "    movq -16(%rsp), %rdx\n"
-        0)]
+    [moves (compiler-backend-abi-copy-region body "" "    ret\n")]
     (and
-      (> (string.string-length body) 0)
-      (>= incoming0 0)
-      (>= incoming1 0)
-      (>= outgoing0 0)
-      (>= outgoing1 0)
-      (< incoming0 incoming1)
-      (< incoming1 outgoing0)
-      (< outgoing0 outgoing1))))
+      (compiler-backend-abi-word-reaches? moves "%rdi" "%rax" -128 -8)
+      (compiler-backend-abi-word-reaches? moves "%rsi" "%rdx" -128 -8))))
 
 (define (compiler-backend-slice-reference-abi-windows-body-ok? [body : String]) : bool
   (let
-    ;; The two home words sit at the bottom of the frame; the dense pair region
-    ;; moved them from 16/24 to 0/8 of the 24-byte frame. Word order in the
-    ;; source text, not the numeric offset, is what the checks below pin.
-    [incoming0 : i64
-      (backend.compiler-backend-string-find-from
+    [moves
+      (compiler-backend-abi-copy-region
         body
-        "    movq %rcx, 8(%rsp)\n"
-        0)]
-    [incoming1 : i64
-      (backend.compiler-backend-string-find-from
-        body
-        "    movq %rdx, 0(%rsp)\n"
-        0)]
-    [outgoing0 : i64
-      (backend.compiler-backend-string-find-from
-        body
-        "    movq 8(%rsp), %rax\n"
-        0)]
-    [outgoing1 : i64
-      (backend.compiler-backend-string-find-from
-        body
-        "    movq 0(%rsp), %rdx\n"
-        0)]
+        "    subq $24, %rsp\n"
+        "    addq $24, %rsp\n    ret\n")]
     (and
-      (> (string.string-length body) 0)
-      (>= incoming0 0)
-      (>= incoming1 0)
-      (>= outgoing0 0)
-      (>= outgoing1 0)
-      (< incoming0 incoming1)
-      (< incoming1 outgoing0)
-      (< outgoing0 outgoing1))))
+      (compiler-backend-abi-word-reaches? moves "%rcx" "%rax" 0 16)
+      (compiler-backend-abi-word-reaches? moves "%rdx" "%rdx" 0 16))))
 
 (define (compiler-backend-slice-reference-abi-registers-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
@@ -10878,6 +10947,74 @@ high:
       asm
       false
       false)))
+
+(cfg
+  test
+  (define (compiler-backend-test-entry-spill-forwarded?
+    [source : String]
+    [ordinary-spills? : bool]) : bool
+    (let
+      [session (compiler-backend-peephole-test-session-new)]
+      [func (irt.func source)]
+      (compiler-backend-peephole-test-session-reset! session)
+      (match func
+        [(Function _ _ _ _ blocks _ _)
+          (be_peephole.compiler-backend-peephole-collect-carry-safe!
+            session.backend-state
+            session.stream
+            (be_state.compiler-backend-state-function-state
+              session.backend-state)
+            "f0"
+            ordinary-spills?
+            blocks)])
+      (let
+        [asm
+          (compiler-backend-peephole-test-session-asm
+            session
+            "prior_symbol:\n    movq %rcx, -24(%rbp)\npublic_symbol:\n    movq -24(%rbp), %rcx\n    movq %rsi, -16(%rbp)\n    xorq %rsi, %rsi\n    movq %rdi, -8(%rbp)\n.Lf0_entry:\n    movq -8(%rbp), %rdi\n    movq -16(%rbp), %rsi\n    ret\n")]
+        (test.assert-true
+          (asm-has? asm "movq -24(%rbp), %rcx")
+          "function symbols clear the preceding register state")
+        (test.assert-true
+          (asm-has? asm "movq -16(%rbp), %rsi")
+          "a prologue clobber invalidates the spill source")
+        (asm-lacks? asm "movq -8(%rbp), %rdi")))))
+
+(test
+  backend-entry-spill-forwarding
+  (let
+    [straight
+      "function @f() -> i64 vars 0 {
+                entry:
+                  return 42
+                }"]
+    (test.assert-true
+      (and
+        (compiler-backend-test-entry-spill-forwarded?
+          (string.copy straight)
+          true)
+        (not (compiler-backend-test-entry-spill-forwarded? straight false))
+        (not
+          (compiler-backend-test-entry-spill-forwarded?
+            "function @f(x=%0:i64) -> i64 vars 1 {
+               entry:
+                 branch %0, entry, done
+               done:
+                 return 42
+             }"
+            true))
+        (not
+          (compiler-backend-test-entry-spill-forwarded?
+            "function @f(x=%0:i64) -> i64 vars 1 {
+               entry:
+                 jump dispatch
+               dispatch:
+                 switch %0 base 0 [0:entry, 1:done] default done
+               done:
+                 return 42
+             }"
+            true)))
+      "only prologue fallthrough can forward a spill across the first block label")))
 
 (define (compiler-backend-peephole-test-session-win64!
   [session : CompilerBackendPeepholeTestSession]
@@ -17091,26 +17228,30 @@ f:
 (define (main) : i64
   (call5 1 2 3 4 5))")
 
+(define (compiler-backend-target-windows-call5-body-ok? [body : String]) : bool
+  (let
+    [moves
+      (compiler-backend-abi-copy-region
+        body
+        "    subq $104, %rsp\n"
+        "    call ext\n    addq $104, %rsp\n    ret\n")]
+    (and
+      (compiler-backend-abi-word-reaches? moves "%rcx" "%rcx" 32 96)
+      (compiler-backend-abi-word-reaches? moves "%rdx" "%rdx" 32 96)
+      (compiler-backend-abi-word-reaches? moves "%r8" "%r8" 32 96)
+      (compiler-backend-abi-word-reaches? moves "%r9" "%r9" 32 96)
+      (compiler-backend-abi-word-reaches? moves "%rsi" "32(%rsp)" 32 96))))
+
 (define (compiler-backend-target-windows-abi-ok?) : bool
   (match (backend.compiler-backend-emit-source-for-target
     (compiler-backend-target-windows-abi-source)
     (be_state.CompilerBackendTarget.Windows))
     [(Ok asm)
       (and
-        (be_state.backend-and8
-          (asm-has? asm ".globl main\n")
-          (asm-lacks? asm "\n_start:\n")
-          (asm-lacks? asm "syscall\n")
-          ;; The Internal entry captures its fifth word from RSI; forwarding
-          ;; to the C extern still writes that word after the Win64 home area.
-          (asm-has? asm "    movq %rcx, 88(%rsp)\n")
-          (asm-has? asm "    movq %rdx, 80(%rsp)\n")
-          (asm-has? asm "    movq %r8, 72(%rsp)\n")
-          (asm-has? asm "    movq %r9, 64(%rsp)\n")
-          (asm-has? asm "    movq %rsi, 56(%rsp)\n"))
-        (asm-has? asm "    movq %r10, 32(%rsp)\n")
-        (asm-lacks? asm "    movq %r11, 32(%rsp)\n")
-        (asm-has? asm "    call ext\n"))]
+        (asm-has? asm ".globl main\n")
+        (asm-lacks? asm "\n_start:\n" "syscall\n")
+        (compiler-backend-target-windows-call5-body-ok?
+          (compiler-backend-asm-function-body asm "_tl_call5")))]
     [(Err _) false]))
 
 (define (compiler-backend-target-windows-callee-save-ok?) : bool
@@ -24447,7 +24588,6 @@ entry:
         false
         false
         false
-        false
         (be_state.CompilerBackendRuntimeTailPlan false false false false))]
     base))
 
@@ -24879,7 +25019,6 @@ entry:
 
 (define (compiler-backend-runtime-helper-full-plan) : be_state.CompilerBackendRuntimePlan
   (Plan
-    true
     true
     true
     true
@@ -25498,7 +25637,7 @@ entry:
           (ir.compiler-ir-function-seq-prepend
             (&
               (compiler-backend-runtime-prelude-test-function
-                "stdlib/runtime.tl::str-view"))
+                "stdlib/runtime.tl::string-concat3"))
             (&
               (ir.compiler-ir-function-seq-prepend
                 (&
@@ -25516,7 +25655,7 @@ entry:
       [(Ok plan)
         (be_state.backend-and8
           (compiler-backend-test-plan-provides? plan "tl_substring")
-          (compiler-backend-test-plan-provides? plan "tl_str_view")
+          (compiler-backend-test-plan-provides? plan "tl_string_concat3")
           (compiler-backend-test-plan-provides? plan "tl_string_concat")
           (compiler-backend-test-plan-provides? plan "tl_int_to_string")
           (not (compiler-backend-test-plan-provides? plan "tl_alloc"))
@@ -34655,36 +34794,100 @@ entry:
         (compiler-backend-direct-tail-call-identity-elided? target asm))]
     [(Err _) false]))
 
-;; Under FPO the source params spill to rsp-relative slots whose offsets
-;; depend on each fixture's frame size (and target), so slot0/slot1 are passed
-;; per call site. On Linux these forwarders are call-free (a tail `jmp` is not
-;; a call), so T1-6 (a) puts their slots in the RED ZONE and the offsets are
-;; negative; Win64 has no red zone and keeps its positive frame. A "" slot1
-;; means the second param is not spilled (correctly optimised away — e.g. the
-;; `finish x x` duplicated fixture, where the dead y param is never stored).
-(define (compiler-backend-direct-tail-call-i64-keeps-spills?
-  [source : String]
+(define (compiler-backend-direct-tail-i64-body-ok?
+  [body : String]
   [target : be_state.CompilerBackendTarget]
-  [slot0 : String]
-  [slot1 : String]) : bool
-  (match (backend.compiler-backend-emit-source-for-target source target)
-    [(Ok asm)
-      (let
-        [body : String (compiler-backend-asm-function-body asm "_tl_step")]
-        [reg0 : String (compiler-backend-direct-tail-call-reg0 target)]
-        [reg1 : String (compiler-backend-direct-tail-call-reg1 target)]
-        (and
-          (asm-has? body "    jmp _tl_finish\n")
-          (let
-            [needle (compiler-backend-direct-tail-call-param-store reg0 slot0)]
-            (asm-has? body needle))
-          (if (string.eq slot1 "")
-            true
-            (let
-              [needle
-                (compiler-backend-direct-tail-call-param-store reg1 slot1)]
-              (asm-has? body needle)))))]
-    [(Err _) false]))
+  [frame : i64]
+  [first : i64]
+  [second : i64]) : bool
+  (let
+    [windows? (be_facts.compiler-backend-target-windows? target)]
+    [prologue
+      (if windows?
+        (str_cat.str-cat "    subq $" (string.int->string frame) ", %rsp\n")
+        "")]
+    [epilogue
+      (if windows?
+        (str_cat.str-cat "    addq $" (string.int->string frame) ", %rsp\n")
+        "")]
+    [moves
+      (compiler-backend-abi-copy-region
+        body
+        prologue
+        (str_cat.str-cat epilogue "    jmp _tl_finish\n"))]
+    [lowest : i64
+      (if windows?
+        0
+        -128)]
+    [highest : i64
+      (if windows?
+        (- frame 8)
+        -8)]
+    (and
+      (=
+        first
+        (compiler-backend-abi-operand-value
+          moves
+          (compiler-backend-direct-tail-call-reg0 target)
+          lowest
+          highest
+          true))
+      (=
+        second
+        (compiler-backend-abi-operand-value
+          moves
+          (compiler-backend-direct-tail-call-reg1 target)
+          lowest
+          highest
+          true)))))
+
+(defenum CompilerBackendTailWordTest
+  (SwapTailWords)
+  (DuplicateTailWord)
+  (IncrementTailWord))
+
+(define (compiler-backend-direct-tail-i64-args-ok?
+  [target : be_state.CompilerBackendTarget]
+  [kind : CompilerBackendTailWordTest]) : bool
+  (let
+    [source
+      (match kind
+        [(SwapTailWords) (compiler-backend-direct-tail-call-reordered-source)]
+        [(DuplicateTailWord)
+          (compiler-backend-direct-tail-call-duplicated-source)]
+        [(IncrementTailWord)
+          (compiler-backend-direct-tail-call-nontrivial-source)])]
+    (match (backend.compiler-backend-emit-source-for-target source target)
+      [(Ok asm)
+        ;; Each source emission establishes its own intern context. Derive the
+        ;; expected origins in the same context that interprets the body.
+        (let
+          [body (compiler-backend-asm-function-body asm "_tl_step")]
+          [x (ci.intern (compiler-backend-direct-tail-call-reg0 target))]
+          [y (ci.intern (compiler-backend-direct-tail-call-reg1 target))]
+          (match kind
+            [(SwapTailWords)
+              (compiler-backend-direct-tail-i64-body-ok? body target 24 y x)]
+            [(DuplicateTailWord)
+              (compiler-backend-direct-tail-i64-body-ok? body target 24 x x)]
+            [(IncrementTailWord)
+              (compiler-backend-direct-tail-i64-body-ok?
+                body
+                target
+                40
+                (ci.intern-composite-triple-id
+                  (ci.intern "addq")
+                  x
+                  (ci.intern "$1"))
+                y)]))]
+      [(Err _) false])))
+
+(define (compiler-backend-direct-tail-i64-target-ok?
+  [target : be_state.CompilerBackendTarget]) : bool
+  (and
+    (compiler-backend-direct-tail-i64-args-ok? target (SwapTailWords))
+    (compiler-backend-direct-tail-i64-args-ok? target (DuplicateTailWord))
+    (compiler-backend-direct-tail-i64-args-ok? target (IncrementTailWord))))
 
 ;; Under FPO the f64 params spill to rsp-relative slots (offsets differ by
 ;; target), passed per call site.
@@ -35017,45 +35220,18 @@ entry:
         (be_state.CompilerBackendTarget.Linux))
       (compiler-backend-direct-tail-call-mixed-target-ok?
         (be_state.CompilerBackendTarget.Windows)))
-    (be_state.backend-and8
-      (compiler-backend-direct-tail-call-i64-keeps-spills?
-        (compiler-backend-direct-tail-call-reordered-source)
-        (be_state.CompilerBackendTarget.Linux)
-        "-8(%rsp)"
-        "-16(%rsp)")
-      (compiler-backend-direct-tail-call-i64-keeps-spills?
-        (compiler-backend-direct-tail-call-reordered-source)
-        (be_state.CompilerBackendTarget.Windows)
-        "8(%rsp)"
-        "0(%rsp)")
-      (compiler-backend-direct-tail-call-i64-keeps-spills?
-        (compiler-backend-direct-tail-call-duplicated-source)
-        (be_state.CompilerBackendTarget.Linux)
-        "-8(%rsp)"
-        "")
-      (compiler-backend-direct-tail-call-i64-keeps-spills?
-        (compiler-backend-direct-tail-call-duplicated-source)
-        (be_state.CompilerBackendTarget.Windows)
-        "8(%rsp)"
-        "")
-      (compiler-backend-direct-tail-call-i64-keeps-spills?
-        (compiler-backend-direct-tail-call-nontrivial-source)
-        (be_state.CompilerBackendTarget.Linux)
-        "-8(%rsp)"
-        "-16(%rsp)")
-      (compiler-backend-direct-tail-call-i64-keeps-spills?
-        (compiler-backend-direct-tail-call-nontrivial-source)
-        (be_state.CompilerBackendTarget.Windows)
-        "24(%rsp)"
-        "16(%rsp)")
-      (compiler-backend-direct-tail-call-f64-keeps-spills?
-        (be_state.CompilerBackendTarget.Linux)
-        "-8(%rsp)"
-        "-16(%rsp)")
-      (compiler-backend-direct-tail-call-f64-keeps-spills?
-        (be_state.CompilerBackendTarget.Windows)
-        "8(%rsp)"
-        "0(%rsp)"))))
+    (compiler-backend-direct-tail-i64-target-ok?
+      be_state.CompilerBackendTarget.Linux)
+    (compiler-backend-direct-tail-i64-target-ok?
+      be_state.CompilerBackendTarget.Windows)
+    (compiler-backend-direct-tail-call-f64-keeps-spills?
+      (be_state.CompilerBackendTarget.Linux)
+      "-8(%rsp)"
+      "-16(%rsp)")
+    (compiler-backend-direct-tail-call-f64-keeps-spills?
+      (be_state.CompilerBackendTarget.Windows)
+      "8(%rsp)"
+      "0(%rsp)")))
 
 (define (compiler-backend-indirect-tail-call-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
@@ -43120,6 +43296,79 @@ b_keep:
             ast.AstType.I64)
           (string.copy (& expected))
           "compare folds use the current program's link symbol")
+        (test.assert-owned-string-eq
+          (be_scalar.compiler-backend-inline-aggregate-gep-operand
+            state
+            bases
+            (ir.CompilerIrValue.GlobalAddr name)
+            (& (ir.CompilerIrValue.I64 0))
+            ast.AstType.U8
+            0)
+          (if (= mode 2)
+            (string.copy (& expected))
+            "")
+          "field zero folds for local cells and preserves extern indirection")
+        (let
+          [ids : backend_i64_i64_map.Map (backend_i64_i64_map.with-capacity 4)]
+          [types : (__tl_dyn-array ast.AstType) (__tl_make-array ast.AstType 1)]
+          (backend_i64_i64_map.insert-ref!
+            (&mut ids)
+            (ir.compiler-ir-symbol-id name)
+            0)
+          (set! (array-ref types 0) (ast.AstType.String))
+          (let
+            [globals : be_state.CompilerBackendGlobalTypeTable
+              (Dense ids types)]
+            (test.assert-owned-string-eq
+              (be_scalar.compiler-backend-global-field-load-operand
+                state
+                bases
+                (& globals)
+                (& (ir.CompilerIrValue.GlobalAddr name))
+                8
+                (& (ast.AstType.I64)))
+              (if (= mode 2)
+                "_tl_shared_data+8(%rip)"
+                "")
+              "a defined two-word cell folds its last word and externs retain their GOT access")
+            (test.assert-owned-string-eq
+              (be_scalar.compiler-backend-global-field-load-operand
+                state
+                bases
+                (& globals)
+                (& (ir.CompilerIrValue.GlobalAddr name))
+                9
+                (& (ast.AstType.I64)))
+              ""
+              "the entire load must fit inside the local cell")
+            (test.assert-owned-string-eq
+              (be_scalar.compiler-backend-global-field-load-operand
+                state
+                bases
+                (& globals)
+                (& (ir.CompilerIrValue.Global name))
+                8
+                (& (ast.AstType.I64)))
+              ""
+              "a global value is distinct from its address")))
+        (when
+          (= mode 2)
+          (for [i (iterator.range 0 3)]
+            (let
+              [offset : ir.CompilerIrValue
+                (cond [(= i 0) (I64 1)] [(= i 1) (Var 0)] [else (I64 0)])]
+              (test.assert-owned-string-eq
+                (be_scalar.compiler-backend-inline-aggregate-gep-operand
+                  state
+                  bases
+                  (ir.CompilerIrValue.GlobalAddr name)
+                  (& offset)
+                  ast.AstType.I64
+                  (if (= i 2)
+                    8
+                    0))
+                ""
+                "scaled indices and additional displacements retain their address"))))
         (be_state.compiler-backend-state-user-symbol-cache-reset! state)
         (test.assert-owned-string-eq
           (be_operand.compiler-backend-remat-global-cell-operand
@@ -43407,7 +43656,7 @@ b_keep:
       (and
         (compiler-backend-runtime-helper-asm-ok?)
         (compiler-backend-str-view-runtime-helper-asm-ok?)
-        (compiler-backend-unused-str-view-extern-ok?)
+        (compiler-backend-unused-substring-extern-ok?)
         (compiler-backend-unused-foreign-link-extern-ok?)
         (compiler-backend-source-referenced-foreign-link-extern-ok?)
         (compiler-backend-runtime-helper-inventory-ok?)
@@ -44003,9 +44252,10 @@ b_keep:
         (set! done true)))
     found))
 
-(define (compiler-backend-peephole-movq [line : (& line str)]) : CompilerBackendPeepholeMove
+(define (compiler-backend-test-binary-operands
+  [line : (& line str)]
+  [prefix : (& prefix str)]) : CompilerBackendPeepholeMove
   (let
-    [prefix : String "    movq "]
     [prefix-len : i64 (string.string-length prefix)]
     [n : i64 (string.string-length line)]
     (if (be_operand.compiler-backend-string-prefix-at? line prefix 0)
@@ -44018,6 +44268,9 @@ b_keep:
             (string.substring line (+ comma 2) (- n (+ comma 2))))
           (NoMove)))
       (NoMove))))
+
+(define (compiler-backend-peephole-movq [line : (& line str)]) : CompilerBackendPeepholeMove
+  (compiler-backend-test-binary-operands line "    movq "))
 
 (define (compiler-backend-peephole-movq-range
   [asm : (& asm str)]
@@ -44698,45 +44951,27 @@ b_keep:
           (compiler-backend-no-stdlib-forwarding-labels? asm)))]
     [(Err _) false]))
 
-(define (compiler-backend-str-view-helper-source) : String
-  "(unsafe
-  (extern (tl_str_view [text : (& text str)] [start : i64] [len : i64]) : (& text str)))
-(define (view-length [text : (& text str)]) : i64
-  (let
-    [view : (& text str) (unsafe (tl_str_view text 1 2))]
-    (__tl_string_length view)))
-(define (main) : i64
-  (let
-    [text : String \"abcdef\"]
-    (view-length (& text))))")
-
 (define (compiler-backend-str-view-runtime-helper-asm-ok?) : bool
   (match (backend.compiler-backend-emit-source
-    (compiler-backend-str-view-helper-source))
+    "(unsafe (extern (tl_str_from_parts [data : (Ptr u8)] [len : i64] [owner : (& s str)]) : (& s str)))
+(define (view-length [text : (& s str)] [n : i64]) : i64
+  (__tl_string_length (unsafe (tl_str_from_parts (string-data text) n text))))
+(define (main) : i64 (view-length \"abc\" 2))")
     [(Ok asm)
-      (and
-        (asm-has? asm "    call tl_str_view\n")
-        (asm-lacks?
-          asm
-          ".globl tl_str_view\n"
-          "tl_str_view:\n"
-          "    call tl_arena_make_atomic\n"
-          "    call tl_arena_set\n"
-          ".L_tl_str_view_arena:\n")
-        (be_state.backend-and4
-          (asm-lacks? asm ".extern tl_str_view\n")
-          (asm-lacks? asm ".globl tl_substring\n")
-          (asm-lacks? asm "tl_substring:\n")
-          (asm-lacks? asm ".extern tl_substring\n")))]
+      (asm-lacks?
+        asm
+        "call tl_str_from_parts"
+        ".extern tl_str_from_parts"
+        "call tl_alloc")]
     [(Err _) false]))
 
-(define (compiler-backend-unused-str-view-extern-program) : ir.CompilerIrProgram
+(define (compiler-backend-unused-substring-extern-program) : ir.CompilerIrProgram
   (Program
     (ir.compiler-ir-global-seq-empty)
     (ir.compiler-ir-function-seq-prepend
       (&
         (irt.func
-          "function @stdlib/runtime.tl::str-view() -> i64 vars 0 {
+          "function @stdlib/runtime.tl::substring() -> i64 vars 0 {
          entry:
            return 7
          }"))
@@ -44757,17 +44992,17 @@ b_keep:
           (& (ir.compiler-ir-function-seq-empty)))))
     (ir.compiler-ir-extern-seq1
       (ir.compiler-ir-extern-default-id
-        cbi.compiler-builtin-id-tl-str-view
-        "tl_str_view"
+        cbi.compiler-builtin-id-tl-substring
+        "tl_substring"
         (I64)))
     (ir.CompilerIrReturnStorageAuthority.None)))
 
-(define (compiler-backend-unused-str-view-extern-ok?) : bool
+(define (compiler-backend-unused-substring-extern-ok?) : bool
   (asm-ok?
     (backend.compiler-backend-emit-program-linux
-      (compiler-backend-unused-str-view-extern-program))
-    (has ".globl tl_str_view\n" "tl_str_view:\n")
-    (lacks ".extern tl_str_view\n")))
+      (compiler-backend-unused-substring-extern-program))
+    (has ".globl tl_substring\n" "tl_substring:\n")
+    (lacks ".extern tl_substring\n")))
 
 (define (compiler-backend-unused-foreign-link-extern-program) : ir.CompilerIrProgram
   (let

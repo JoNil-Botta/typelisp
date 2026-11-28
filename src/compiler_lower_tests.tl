@@ -8521,7 +8521,7 @@
             "main"
             "borrowed-score")
           0)
-        (> (lower-test-count functions "borrowed-score" (GepOffset 1)) 0)
+        (> (lower-test-count functions "borrowed-score" (Word)) 0)
         (= (lower-test-functions-call-count functions "string-length") 0))]
     [_ false]))
 
@@ -12780,9 +12780,7 @@
         [(Some functions)
           (and
             (> (lower-test-count functions "core-str-len" (Word)) 0)
-            (>
-              (lower-test-count functions "core-str-len-borrow" (GepOffset 1))
-              0)
+            (> (lower-test-count functions "core-str-len-borrow" (Word)) 0)
             (= (lower-test-functions-direct-call-count functions "length") 0))]
         [_ false])]
     [(Err _) false]))

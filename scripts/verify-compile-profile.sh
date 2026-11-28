@@ -382,8 +382,33 @@ assert_lifetime_ledger_in() {
 # duplicate attribution beyond the boundary snapshot, and reconciliation drift.
 assert_lifetime_ledger_controls() {
     _llc_input=$1
+    # A real cache may own less than 5% of the snapshot. Redistribute
+    # existing owner bytes into the cache in a positive control, keeping the
+    # total, remainder and coverage exact. One byte past floor(total / 20)
+    # guarantees that erasing this attribution will violate 95% coverage.
+    _llc_cache_input="$WORKDIR/lifetime-ledger-cache-attributed.control"
+    awk -F'|' -v OFS='|' '
+        $1 == "compile-profile-lifetime" && $2 == "macro.pre-detach" {
+            if ($3 == "total") needed = int($6 / 20) + 1
+            else if ($3 == "embedded-tlci-cache") $6 += moved
+            else if ($3 != "remainder" && needed > 0) {
+                take = ($6 < needed ? $6 : needed)
+                $6 -= take
+                moved += take
+                needed -= take
+            }
+        }
+        { print }
+    ' "$_llc_input" > "$_llc_cache_input"
+    lifetime_ledger_valid "$_llc_cache_input" ||
+        fail "compile lifetime ledger rejected attributed cache control"
+
     for _llc_control in cache-unattributed other-unattributed cache-over-snapshot other-over-snapshot cache-negative-snapshot reconciliation; do
         _llc_output="$WORKDIR/lifetime-ledger-$_llc_control.control"
+        _llc_source=$_llc_input
+        if [ "$_llc_control" = cache-unattributed ]; then
+            _llc_source=$_llc_cache_input
+        fi
         awk -F'|' -v OFS='|' -v control="$_llc_control" '
             $1 == "compile-profile-lifetime" && $2 == "macro.pre-detach" {
                 if ($3 == "total") total = $6 + 0
@@ -399,7 +424,7 @@ assert_lifetime_ledger_controls() {
                 }
             }
             { print }
-        ' "$_llc_input" > "$_llc_output"
+        ' "$_llc_source" > "$_llc_output"
         if lifetime_ledger_valid "$_llc_output"; then
             fail "compile lifetime ledger accepted planted $_llc_control control"
         fi

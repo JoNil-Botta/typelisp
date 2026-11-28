@@ -14,9 +14,8 @@ set -eu
 # scripts/check-bootstrap-fixpoint.sh, so stage0 publication does not depend on
 # an already-working `build` command in the seed compiler.
 #
-# The seed must be a stage0 published on or after 2026-08-30. There are no
-# compatibility bridges for older seeds: the seed compiles the current sources
-# directly (docs/testing-and-bootstrap.md).
+# The seed's embedded stdlib must include the APIs imported by this compiler.
+# See docs/testing-and-bootstrap.md for the minimum published revision.
 #
 # usage: scripts/build-stage0.sh <seed-compiler> <output-binary>
 
@@ -103,22 +102,29 @@ while [ "$i" -le "$STAGES" ]; do
         STAGE_BIN="$WORKDIR/stage$i$NL_BIN_EXT"
     fi
     EMBEDDED_STDLIB_TLCI_ARGS=
-    PREBUILT_STDLIB_ARGS=
+    # The seed runs against its embedded stdlib. Its output embeds the new
+    # sources from the checkout, which subsequent stages can compile.
+    STAGE_CWD=$WORKDIR
+    STAGE_SOURCE="$ROOT/src/main.tl"
+    STAGE_STDLIB_ARGS=
+    PREBUILT_STDLIB_ARGS="--no-prebuilt-stdlib"
     if [ "$i" -gt 1 ]; then
         scripts/build-embedded-stdlib-tlci.sh \
             "$PREV" target/embedded-stdlib-tlci/stdlib.tlci "$NL_HOST_OS"
         # Stage2 and later contain the trusted image; native stdlib macro
         # routing is the default policy of an embedded-stdlib-tlci build.
         EMBEDDED_STDLIB_TLCI_ARGS="--cfg embedded-stdlib-tlci"
-        PREBUILT_STDLIB_ARGS="--no-prebuilt-stdlib"
+        STAGE_CWD=$ROOT
+        STAGE_SOURCE=src/main.tl
+        STAGE_STDLIB_ARGS="--stdlib-root stdlib"
     fi
     echo "[build-stage0] stage$i: compile src/main.tl ($NL_BOOTSTRAP_TARGET)"
     if ! run_with_heartbeat_capture "compile stage$i" "$COMPILE_STDOUT" "$COMPILE_STDERR" \
-        env TYPELISP_SYSROOT=none \
-        "$PREV" compile src/main.tl -o "$STAGE_ASM" \
+        env -C "$STAGE_CWD" TYPELISP_SYSROOT=none \
+        "$PREV" compile "$STAGE_SOURCE" -o "$STAGE_ASM" \
         --target "$NL_BOOTSTRAP_TARGET" \
         $(native_target_cfg_args) \
-        --stdlib-root stdlib --stdlib-root src --opt-level 2 \
+        $STAGE_STDLIB_ARGS --stdlib-root "$ROOT/src" --opt-level 2 \
         --cfg stage0-build-version $LINUX_EXECUTABLE_ARGS $EMBEDDED_STDLIB_TLCI_ARGS $PREBUILT_STDLIB_ARGS; then
         echo "[build-stage0] stage$i compiler failed while compiling src/main.tl" >&2
         echo "[build-stage0] compiler stdout:" >&2

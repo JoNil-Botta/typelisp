@@ -28,12 +28,12 @@ not-match ^[[:space:]]+cmpq -?[0-9]+\(%rsp\), %
 not-match ^[[:space:]]+cmpq \$1, %[a-z0-9]+$
 count >= 3 ^[[:space:]]+cmpq [0-9]+\(%r[a-z0-9]+\), %r[a-z0-9]+$
 
-# UNR-1: the word-then-tail piece copy inlined into copy-fill!: the unsigned
+# UNR-1: the word-then-tail copy of a runtime-sized input: the unsigned
 # `n / 8` is one shift, the word loop's guard is `lea; test; jg`, and the byte
 # tail is not versioned (one guard, one byte copy).
 case short-trip-copy
-source tests/integration/short_trip_copy.tl
-in fn _tl_short_trip_copy_copy_fill_bang
+source tests/integration/short_trip_copy_dynamic.tl
+in fn main
 match ^[[:space:]]+shrq \$3, %r
 not-match ^[[:space:]]+sarq \$63, %r
 after ^[[:space:]]+leaq -4[(]%r[a-z0-9]+[)], %r

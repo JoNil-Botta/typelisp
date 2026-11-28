@@ -681,7 +681,7 @@
                   (__tl_make-array String 0)
                   (__tl_make-array i64 0)
                   0)))
-            "tlci host ABI: unsupported callback ABI version 4")))]))
+            "tlci host ABI: unsupported callback ABI version 5")))]))
 
 (define (tlci-loader-test-platform-admission-ok?) : bool
   (let

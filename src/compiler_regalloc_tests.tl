@@ -9702,6 +9702,35 @@
        return %2
      }"))
 
+(test
+  regalloc-destructive-memory-result
+  (let
+    [func
+      (irt.func
+        "function @memory_result(s=%0:String) -> i64 vars 8 {
+         entry:
+           jump loop
+         loop:
+           %1 = phi [0, entry], [%3, loop] : i64
+           %2 = phi [-1, entry], [%5, loop] : i64
+           %3 = add %1, 1 : i64
+           %4 = lt %3, 10 : i64
+           %5 = select %4, %1, %2 lanes 0 : i64
+           branch %4, loop, exit
+         exit:
+           %6 = add %5, 1 : i64
+           %7 = call use(%0, %6) : i64
+           return %7
+         }")]
+    (match (reg.compiler-reg-plan-function-scalar (& func))
+      [(Plan homes ineligible _ _ _)
+        (test.assert-true
+          (and
+            (live.compiler-live-set-contains? (& ineligible) 6)
+            (compiler-reg-location-any-register?
+              (reg.compiler-reg-assignment-table-lookup homes 5)))
+          "a memory-sourced call argument leaves the loop carry in a register")])))
+
 (define (compiler-reg-destructive-chain-ok?) : bool
   (let
     [straight : ir.CompilerIrFunction

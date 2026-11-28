@@ -13,7 +13,7 @@ runtime_memory_array_fill_safe_reject|check-fail|tests/safety/runtime_memory_arr
 runtime_memory_array_zero_safe_reject|check-fail|tests/safety/runtime_memory_array_zero_safe_reject.tl|-|runtime/array-zero requires unsafe context
 runtime_memory_string_safe_reject|check-fail|tests/safety/runtime_memory_string_safe_reject.tl|-|runtime/substring requires unsafe context
 runtime_memory_concat_safe_reject|check-fail|tests/safety/runtime_memory_concat_safe_reject.tl|-|runtime/string-concat requires unsafe context
-runtime_memory_str_view_safe_reject|check-fail|tests/safety/runtime_memory_str_view_safe_reject.tl|-|runtime/str-view requires unsafe context
+runtime_memory_str_view_safe_reject|check-fail|tests/safety/runtime_memory_str_view_safe_reject.tl|-|string/tl_str_from_parts requires unsafe context
 runtime_memory_os_write_safe_reject|check-fail|tests/safety/runtime_memory_os_write_safe_reject.tl|-|runtime/os-write requires unsafe context
 runtime_memory_abort_site_safe_reject|check-fail|tests/safety/runtime_memory_abort_site_safe_reject.tl|-|runtime/abort-site-word requires unsafe context
 runtime_memory_abort_forward_safe_reject|check-fail|tests/safety/runtime_memory_abort_forward_safe_reject.tl|-|runtime/oob-abort-at requires unsafe context

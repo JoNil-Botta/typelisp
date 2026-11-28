@@ -974,7 +974,6 @@
     (cond
       [(string.eq leaf "int-to-string") "tl_int_to_string"]
       [(string.eq leaf "substring") "tl_substring"]
-      [(string.eq leaf "str-view") "tl_str_view"]
       [(string.eq leaf "string-concat") "tl_string_concat"]
       [(string.eq leaf "string-concat3") "tl_string_concat3"]
       [(string.eq leaf "string-concat4") "tl_string_concat4"]

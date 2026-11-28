@@ -91,6 +91,7 @@ esac
 
 rm -rf "$WORKDIR"
 mkdir -p "$WORKDIR"
+WORKDIR=$(cd "$WORKDIR" && pwd)
 configure_toolchain
 
 TIMINGS="$WORKDIR/timings.tsv"
@@ -225,15 +226,24 @@ compile_cli_to_asm() {
     stderr="$logdir/$label.stderr"
     echo "[compile-bench] opt$opt_level $label"
     start=$(now_ms)
-    set -- "$compiler" compile src/main.tl -o "$asm" \
-        --target "$NL_BOOTSTRAP_TARGET" \
-        $(native_target_cfg_args) \
-        --stdlib-root stdlib \
-        --stdlib-root src \
-        --opt-level "$opt_level"
+    compile_cwd=$ROOT
+    if [ "$label" = seed-to-shared-stage1 ]; then
+        compile_cwd=$logdir
+        case "$compiler" in /*) ;; *) compiler="$ROOT/$compiler" ;; esac
+        set -- "$compiler" compile "$ROOT/src/main.tl" -o "$asm" \
+            --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) \
+            --stdlib-root "$ROOT/src" --no-prebuilt-stdlib --opt-level "$opt_level"
+    else
+        set -- "$compiler" compile src/main.tl -o "$asm" \
+            --target "$NL_BOOTSTRAP_TARGET" \
+            $(native_target_cfg_args) \
+            --stdlib-root stdlib \
+            --stdlib-root src \
+            --opt-level "$opt_level"
+    fi
     record_command_start "opt$opt_level-$label" "$stdout" "$stderr" "$@"
     set +e
-    run_with_heartbeat "$label" "$@" >"$stdout" 2>"$stderr"
+    run_with_heartbeat "$label" env -C "$compile_cwd" "$@" >"$stdout" 2>"$stderr"
     status=$?
     set -e
     record_command_finish "$status"

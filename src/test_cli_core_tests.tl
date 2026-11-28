@@ -458,7 +458,7 @@
   (if (let
     [unit-expr : i64 (ast.ast-node-push (Literal (Unit)))]
     [substring-id : i64 cbi.compiler-builtin-id-runtime-substring]
-    [str-view-id : i64 cbi.compiler-builtin-id-runtime-str-view]
+    [concat3-id : i64 cbi.compiler-builtin-id-runtime-string-concat3]
     [bytes-view-id : i64 cbi.compiler-builtin-id-tl-bytes-view-from-str-parts]
     [helper-id : i64 (ci.intern-generated-name "__tl_generated_runtime_helper")]
     [test-id : i64 (ci.intern-generated-name "keeps-generated-runtime")]
@@ -468,9 +468,9 @@
         (ast.ast-param-list-new)
         (Unit)
         unit-expr)]
-    [str-view-decl : ast.AstDecl
+    [concat3-decl : ast.AstDecl
       (ast.ast-decl-def-fn-id
-        str-view-id
+        concat3-id
         (ast.ast-param-list-new)
         (Unit)
         unit-expr)]
@@ -496,7 +496,7 @@
         (& substring-decl)
         (&
           (ast.ast-decl-cons
-            (& str-view-decl)
+            (& concat3-decl)
             (&
               (ast.ast-decl-cons
                 (& helper-decl)
@@ -528,7 +528,9 @@
               (and
                 (= count 1)
                 (string.eq (tltest-decl-name-at harness-decls 0) "substring")
-                (string.eq (tltest-decl-name-at harness-decls 1) "str-view")
+                (string.eq
+                  (tltest-decl-name-at harness-decls 1)
+                  "string-concat3")
                 (string.eq
                   (tltest-decl-name-at harness-decls 2)
                   "__tl_generated_runtime_helper")))])]))

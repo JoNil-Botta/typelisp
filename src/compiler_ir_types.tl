@@ -5676,6 +5676,13 @@
     (set! (array-ref slots 1) b)
     (CompilerIrValueSeq slots 2)))
 
+(define (compiler-ir-string-literal-words [text : (& text str)]) : CompilerIrValueSeq
+  (let
+    [len : i64 (string.string-length text)]
+    (if (= len 0)
+      (compiler-ir-value-seq2 (I64 0) (I64 0))
+      (compiler-ir-value-seq2 (String (string.copy text)) (I64 len)))))
+
 (define (compiler-ir-value-seq3
   [a : CompilerIrValue]
   [b : CompilerIrValue]

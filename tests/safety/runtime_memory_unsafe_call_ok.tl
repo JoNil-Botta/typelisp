@@ -1,6 +1,7 @@
 ;; Check-only positive controls. Callers explicitly accept the documented raw
 ;; range, overflow, alignment, lifetime, overlap, and fresh-storage contracts.
 (import stdlib.runtime)
+(import stdlib.string)
 
 (define (raw-write [fd : i64] [src : (Ptr u8)] [count : i64]) : i64
   (unsafe
@@ -10,9 +11,11 @@
   (unsafe
     (runtime.substring src start len)))
 
-(define (raw-view [text : (& text str)] [start : i64] [len : i64]) : (Ptr u8)
+(define (raw-view [text : (& text str)] [start : i64] [len : i64]) : (&
+    text
+    str)
   (unsafe
-    (runtime.str-view text start len)))
+    (string.tl_str_from_parts (ptr-offset (string-data text) start) len text)))
 
 (define (raw-concat2 [a : (Ptr u8)] [a-len : i64] [b : (Ptr u8)] [b-len : i64]) : String
   (unsafe

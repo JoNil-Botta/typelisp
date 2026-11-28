@@ -3918,13 +3918,14 @@
 (define (lower-reference-support-message) : String
   "lower: reference-typed programs require borrow/reference lowering support")
 
-(define (lower-bytes-view-from-parts-name? [name : String]) : bool
+(define (lower-view-from-parts-name? [name : String]) : bool
   (let
     [base : String
       (if (tc_core.tc-name-qualified? name)
         (tc_core.tc-qualified-name-base name)
         name)]
     (or
+      (string.eq base "tl_str_from_parts")
       (string.eq base "tl_bytes_view_from_str_parts")
       (string.eq base "tl_bytes_view_from_buf_parts")
       (string.eq base "tl_bytes_mut_view_from_buf_parts")
@@ -3955,9 +3956,7 @@
     [_ : tc_core.TcContext ctx]
     [_ty : ast.AstType ty]
     (or
-      (cbi.compiler-builtin-backend-tl-str-view-id? name)
-      (string.eq (tc_core.tc-env-key-name-text name) "tl_str_view")
-      (lower-bytes-view-from-parts-name? (tc_core.tc-env-key-name-text name))
+      (lower-view-from-parts-name? (tc_core.tc-env-key-name-text name))
       (lower-atomic-buffer-extern-name? (tc_core.tc-env-key-name-text name)))))
 
 (define (lower-name-env-lookup-symbol-id
@@ -10076,8 +10075,6 @@
         cbi.compiler-builtin-id-runtime-int-to-string]
       [(= base-id cbi.compiler-builtin-id-tl-substring)
         cbi.compiler-builtin-id-runtime-substring]
-      [(= base-id cbi.compiler-builtin-id-tl-str-view)
-        cbi.compiler-builtin-id-runtime-str-view]
       [(= base-id cbi.compiler-builtin-id-tl-string-concat)
         cbi.compiler-builtin-id-string-concat]
       [(= base-id cbi.compiler-builtin-id-tl-string-concat3)
@@ -15162,13 +15159,6 @@
     (__tl-project-set-field (__tl-box-place data) spans (box new-spans))
     state))
 
-(define (lower-materialize-string-words [text : (& text str)]) : ir.CompilerIrValueSeq
-  (let
-    [len : i64 (string.string-length text)]
-    (if (= len 0)
-      (ir.compiler-ir-value-seq2 (I64 0) (I64 0))
-      (ir.compiler-ir-value-seq2 (String (string.copy text)) (I64 len)))))
-
 (define (lower-materialize
   [state : LowerState]
   [value : ir.CompilerIrValue]
@@ -15181,7 +15171,7 @@
             [(ir.CompilerIrValue.String text)
               (Pack
                 var-id
-                (lower-materialize-string-words (& text))
+                (ir.compiler-ir-string-literal-words (& text))
                 (ast.clone-ast-type (& ty)))]
             [_ (Mov var-id value (ast.clone-ast-type (& ty)))])]
         (Ok (Expr (lower-state-emit allocated instr) (Var var-id) ty)))]))
@@ -15230,7 +15220,7 @@
             [(ir.CompilerIrValue.String text)
               (Pack
                 var-id
-                (lower-materialize-string-words (& text))
+                (ir.compiler-ir-string-literal-words (& text))
                 (ast.clone-ast-type (& ty)))]
             [_ (Mov var-id value (ast.clone-ast-type (& ty)))])]
         (Ok
@@ -17941,16 +17931,7 @@
   [value : ir.CompilerIrValue]
   [ty : (& ty ast.AstType)]) : LowerStringFields
   (match (& value)
-    [(ir.CompilerIrValue.String text)
-      (let
-        [len : i64 (string.string-length (& text))]
-        (Fields
-          state
-          (if (= len 0)
-            (I64 0)
-            (String (string.copy (& text))))
-          (I64 len)))]
-    [(ir.CompilerIrValue.StrDesc text)
+    [(or (ir.CompilerIrValue.String text) (ir.CompilerIrValue.StrDesc text))
       (let
         [len : i64 (string.string-length (& text))]
         (Fields
@@ -18704,99 +18685,6 @@
   [ty : ast.AstType]) : bool
   (lower-supported-reference-type-with-stack? ctx ty (lower-id-set-empty)))
 
-(define (lower-borrowable-place-expr? [expr : (& ast.AstExpr)]) : bool
-  (match expr
-    [(or (Var _) (StructGet _ _) (TupleRef _ _) (ArrayRef _ _) (BoxGet _)
-         (BoxTake _))
-      true]
-    [_ false]))
-
-(define (lower-borrowed-str-expr
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [inner : ast.AstExpr]
-  [origin : ast.AstExpr]
-  [expr-ty : ast.AstType]) : ResultLowerExpr
-  (if (lower-str-ref-type? ctx (ast.clone-ast-type (& expr-ty)))
-    (match (lower-expr-result-type-or-check
-      ctx
-      env
-      type-env
-      (lower-state-type-cache state)
-      (lower-state-function-state state)
-      (& inner))
-      [(Err message) (Err (box (lower-diagnostic-at-expr ctx origin message)))]
-      [(Ok inner-ty)
-        (let
-          [unwrapped : ast.AstExpr (ast.ast-expr-unspan (& inner))]
-          (cond
-            [(lower-str-ref-type? ctx (ast.clone-ast-type (& inner-ty)))
-              (let
-                [lowered (try (lower-expr ctx state env type-env inner))]
-                (match lowered
-                  [(Expr inner-state value _)
-                    (Ok (Expr inner-state value expr-ty))]))]
-            [(lower-borrowable-place-expr? (& unwrapped))
-              (lower-borrow-place-address
-                ctx
-                state
-                env
-                type-env
-                inner
-                origin
-                expr-ty)]
-            [else
-              (match (& unwrapped)
-                [(Literal (String text-id))
-                  (let
-                    [lit-val : ir.CompilerIrValue
-                      (lower-literal-value-with-type
-                        (tc_core.tc-context-source-names ctx)
-                        (ast.AstLiteral.String text-id)
-                        (ast.AstType.String))]
-                    (match lit-val
-                      [(ir.CompilerIrValue.String text)
-                        (lower-materialize-at-expr
-                          ctx
-                          state
-                          (ir.CompilerIrValue.StrDesc text)
-                          expr-ty
-                          origin)]
-                      [_
-                        (lower-materialize-at-expr
-                          ctx
-                          state
-                          (ir.CompilerIrValue.StrDesc "")
-                          expr-ty
-                          origin)]))]
-                [_
-                  (let
-                    [lowered (try (lower-expr ctx state env type-env inner))]
-                    (match lowered
-                      [(Expr inner-state value value-ty)
-                        (match (& value)
-                          [(ir.CompilerIrValue.String text)
-                            (lower-materialize-at-expr
-                              ctx
-                              inner-state
-                              (ir.CompilerIrValue.StrDesc
-                                (string.copy (& text)))
-                              expr-ty
-                              origin)]
-                          [_
-                            (Ok
-                              (lower-borrow-copy-to-inline-storage
-                                ctx
-                                inner-state
-                                value
-                                value-ty
-                                expr-ty))])]))])]))])
-    (Err
-      (box
-        (lower-diagnostic-at-expr ctx origin (lower-reference-support-message))))))
-
 (define (lower-borrow-copy-to-inline-storage
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -18926,9 +18814,9 @@
               (match (tc_core.tc-type-strip-region
                 (tc_core.tc-resolve-type ctx (ast.clone-ast-type (& value-ty))))
                 [(String)
-                  ;; A borrowed local `String` keeps a stable addressable
-                  ;; 16-byte home in the function frame so `(& s str)` never
-                  ;; points at a reusable temporary slot across loops.
+                  ;; Addressable String storage is needed only for a reference
+                  ;; to the owner itself. Borrowed str values take the pair
+                  ;; directly in lower-borrow-expr.
                   (match (lower-state-alloc-var state)
                     [(Alloc allocated var-id)
                       (let
@@ -19605,7 +19493,10 @@
   [origin : ast.AstExpr]
   [expr-ty : ast.AstType]) : ResultLowerExpr
   (if (lower-str-ref-type? ctx (lower-global-shared-view expr-ty))
-    (lower-borrowed-str-expr ctx state env type-env inner origin expr-ty)
+    (let
+      [lowered (try (lower-expr ctx state env type-env inner))]
+      (match lowered
+        [(Expr inner-state value _) (Ok (Expr inner-state value expr-ty))]))
     (match (tc_core.tc-type-strip-region
       (tc_core.tc-resolve-type ctx (lower-global-shared-view expr-ty)))
       [(or (Ref _ referent-ty) (MutRef _ referent-ty))
@@ -21610,14 +21501,15 @@
   [field-ty : ast.AstType]
   [ref-ty : ast.AstType]) : LowerExpr
   (if (or
-    (lower-str-ref-type? ctx (lower-global-shared-view field-ty))
+    (lower-str-ref-type? ctx (ast.clone-ast-type (& ref-ty)))
     (and
       (not (lower-type-inline-storage? ctx field-ty))
       (lower-borrow-place-value-reference?
         ctx
         (lower-global-shared-view field-ty))))
     (let
-      [loaded : LowerExpr (lower-load-at-offset state base offset field-ty)]
+      [loaded : LowerExpr
+        (lower-load-inline-value-at-offset ctx state base offset field-ty)]
       (match loaded
         [(Expr loaded-state value _) (Expr loaded-state value ref-ty)]))
     (match (lower-gep-byte state base offset)
@@ -26723,7 +26615,7 @@
           [copied : bool
             (not
               (or
-                (lower-str-ref-type? ctx (ast.clone-ast-type (& resolved-ty)))
+                (lower-str-ref-type? ctx (ast.clone-ast-type (& arg-ty)))
                 (lower-borrow-place-value-reference?
                   ctx
                   (lower-global-shared-view resolved-ty))))]
@@ -31731,20 +31623,7 @@
           (not (tc_core.tc-never-type? (lower-global-shared-view actual-ty)))
           (lower-str-ref-type? ctx (ast.clone-ast-type (& expected-ty)))
           (not (lower-str-ref-type? ctx (ast.clone-ast-type (& actual-ty)))))
-          (match (& value)
-            [(ir.CompilerIrValue.String text)
-              (lower-materialize
-                next-state
-                (ir.CompilerIrValue.StrDesc (string.copy (& text)))
-                expected-ty)]
-            [_
-              (Ok
-                (lower-borrow-copy-to-inline-storage
-                  ctx
-                  next-state
-                  value
-                  actual-ty
-                  expected-ty))])
+          (Ok (Expr next-state value expected-ty))
           (Ok (lower-coerce-value next-state value actual-ty expected-ty)))])))
 
 (define (lower-expr-and-coerce
@@ -31800,21 +31679,7 @@
             (tc_core.tc-context-source-names ctx)
             lit
             (lower-global-shared-view expected-ty))]
-        (if (and
-          (lower-str-ref-type? ctx (ast.clone-ast-type (& expected-ty)))
-          (match (& lit-val)
-            [(ir.CompilerIrValue.String _) true]
-            [_ false]))
-          (match lit-val
-            [(ir.CompilerIrValue.String text)
-              (lower-materialize-at-expr
-                ctx
-                state
-                (ir.CompilerIrValue.StrDesc text)
-                expected-ty
-                origin)]
-            [_ (lower-materialize-at-expr ctx state lit-val expected-ty origin)])
-          (lower-materialize-at-expr ctx state lit-val expected-ty origin)))]
+        (lower-materialize-at-expr ctx state lit-val expected-ty origin))]
     ;; These forms were checked with this expected type. Recurse into their
     ;; lowering instead of checking scoped stores again in a reconstructed env.
     [(or (Unary _ _) (Binary _ _ _) (Let _) (Begin _) (Unsafe _)
@@ -33320,11 +33185,7 @@
         source-value
         source-ty
         (tc_core.tc-context-type-get ctx elem))]
-    ;; A `str` reference points at its `{data_ptr, length}` record, laid out
-    ;; like a dynamic-array descriptor; `bytes` is a two-word view like Slice.
-    [(Str)
-      (lower-slice-view-dynamic-source-fields source-state source-value (U8))]
-    [(Bytes)
+    [(or (Str) (Bytes))
       (lower-slice-view-reference-slice-fields
         ctx
         source-state
@@ -36133,15 +35994,17 @@
           source-ty
           classification
           slots))]
-    [(Memory size)
-      (let
-        [physical-ty : ast.AstType
-          (lower-internal-transport-type ctx source-ty classification)]
-        (match (lower-state-alloc-var state)
-          [(Alloc allocated var-id)
-            (Ok
-              (lower-state-emit allocated (Mov var-id value physical-ty))
-              (ir.compiler-ir-value-seq1 (Var var-id)))]))]
+    [(Memory _)
+      ;; The pointer carries a different physical call ABI after this conversion.
+      ;; Copy propagation can erase a Mov and leave an indirect call with the
+      ;; original scalar pointer type instead of its stack-copy size.
+      (match (lower-cast-value
+        state
+        value
+        (U64)
+        (lower-internal-transport-type ctx source-ty classification))
+        [(Expr converted argument _)
+          (Ok converted (ir.compiler-ir-value-seq1 argument))])]
     [(ByRef size)
       (match (lower-reserve-inline-storage state size source-ty)
         [(Expr copy-state copy-ptr _)
@@ -36372,12 +36235,12 @@
                     result-class))])])]
       [(Err message) (Err message)])))
 
-(define (lower-bytes-view-from-parts-result
+(define (lower-view-from-parts-result
   [state : LowerState]
   [ptr-value : ir.CompilerIrValue]
   [len-value : ir.CompilerIrValue]
   [result-ty : ast.AstType]) : ResultLowerExpr
-  ;; A `bytes` view is the two-word fat reference itself: no record, no
+  ;; A borrowed view is the two-word fat reference itself: no record, no
   ;; storage and no runtime call.
   (Ok
     (lower-emit-pack
@@ -36385,7 +36248,7 @@
       (ir.compiler-ir-value-seq2 ptr-value len-value)
       result-ty)))
 
-(define (lower-bytes-view-from-parts-values
+(define (lower-view-from-parts-values
   [ctx : tc_core.TcContext]
   [args-result : ResultLowerArgs]
   [result-ty : ast.AstType]
@@ -36393,7 +36256,7 @@
   (match args-result
     [(Ok args-state values)
       (if (= values.len 3)
-        (lower-bytes-view-from-parts-result
+        (lower-view-from-parts-result
           args-state
           (ir.compiler-ir-value-seq-ref values 0)
           (ir.compiler-ir-value-seq-ref values 1)
@@ -36403,10 +36266,10 @@
             (lower-diagnostic-at-expr
               ctx
               origin
-              "lower: bytes view helper expects data, length, owner"))))]
+              "lower: view helper expects data, length, owner"))))]
     [(Err message) (Err message)]))
 
-(define (lower-bytes-view-from-parts-call
+(define (lower-view-from-parts-call
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
@@ -36414,7 +36277,7 @@
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
-  (lower-bytes-view-from-parts-values
+  (lower-view-from-parts-values
     ctx
     (lower-args ctx state env type-env args)
     result-ty
@@ -36569,15 +36432,8 @@
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
-  (if (lower-bytes-view-from-parts-name? (lower-global-shared-view name))
-    (lower-bytes-view-from-parts-call
-      ctx
-      state
-      env
-      type-env
-      args
-      result-ty
-      origin)
+  (if (lower-view-from-parts-name? (lower-global-shared-view name))
+    (lower-view-from-parts-call ctx state env type-env args result-ty origin)
     (match (lower-lookup-type-id
       ctx
       (lower-state-type-cache state)
@@ -37524,12 +37380,7 @@
   (if (= args.len 1)
     (let
       [arg : ast.AstExpr
-        (lower-unwrap-borrowed-string-arg
-          ctx
-          state
-          env
-          type-env
-          (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0)))]
+        (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0))]
       [lowered (try (lower-expr ctx state env type-env arg))]
       (match lowered
         [(Expr arg-state arg-value arg-ty)
@@ -39589,49 +39440,6 @@
         (lower-fixed-array-length-or ctx inner-ty fallback))]
     [_ fallback]))
 
-;; Unwrap `(& inner)` when `inner` is a by-value `String` local/param or
-;; rvalue (not a global, field, or array element) so string builtins read
-;; `Word 0` / `Word 1` directly instead of forcing stack storage or AddrOf.
-(define (lower-unwrap-borrowed-string-arg
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [expr : ast.AstExpr]) : ast.AstExpr
-  (let
-    [unwrapped : ast.AstExpr (ast.ast-expr-unspan (& expr))]
-    (match (& unwrapped)
-      [(Borrow false _ inner-id)
-        (let
-          [inner : ast.AstExpr (lower-context-expr-get ctx inner-id)]
-          [inner-unwrapped : ast.AstExpr (ast.ast-expr-unspan (& inner))]
-          [direct-ok? : bool
-            (match (& inner-unwrapped)
-              [(Var sym)
-                (let
-                  [id : i64 (sym_i64_env.sym-i64-lookup-id-or env sym -1)]
-                  (and
-                    (>= id 0)
-                    (not (lower-state-address-taken-var? state id))
-                    (not (> (lower-state-pattern-place state id) 0))))]
-              [_ (not (lower-borrowable-place-expr? (& inner-unwrapped)))])]
-          (if (not direct-ok?)
-            expr
-            (match (lower-expr-result-type-or-check
-              ctx
-              env
-              type-env
-              (lower-state-type-cache state)
-              (lower-state-function-state state)
-              (& inner))
-              [(Ok inner-ty)
-                (match (tc_core.tc-type-strip-region
-                  (tc_core.tc-resolve-type ctx inner-ty))
-                  [(ast.AstType.String) inner]
-                  [_ expr])]
-              [(Err _) expr])))]
-      [_ expr])))
-
 (define (lower-array-length-load
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -39639,9 +39447,7 @@
   [type-env : tc_core.TcTypeEnv]
   [arr : ast.AstExpr]) : ResultLowerExpr
   (let
-    [target : ast.AstExpr
-      (lower-unwrap-borrowed-string-arg ctx state env type-env arr)]
-    [lowered (try (lower-expr ctx state env type-env target))]
+    [lowered (try (lower-expr ctx state env type-env arr))]
     (match lowered
       [(Expr arr-state arr-value arr-ty)
         (let
@@ -39706,9 +39512,7 @@
   [str : ast.AstExpr]
   [result-ty : ast.AstType]) : ResultLowerExpr
   (let
-    [target : ast.AstExpr
-      (lower-unwrap-borrowed-string-arg ctx state env type-env str)]
-    [lowered : LowerExpr (try (lower-expr ctx state env type-env target))]
+    [lowered (try (lower-expr ctx state env type-env str))]
     (match lowered
       [(Expr str-state str-value str-ty)
         (match (& str-value)
@@ -39722,8 +39526,7 @@
                 result-ty))]
           [_
             (match (if (lower-type-register-group? ctx (& str-ty))
-              ;; A `String` or `bytes` view is a two-word register group; its
-              ;; data pointer is word 0. A `(& r str)` points at `{data_ptr, len}`.
+              ;; Owned strings and borrowed text/byte views carry data in word 0.
               (lower-emit-word
                 str-state
                 str-value
@@ -73526,7 +73329,7 @@
       (or
         (lower-symbol-function-define-id? ctx name-id)
         (lower-symbol-typelisp-extern-function-id? ctx name-id)))
-    (lower-bytes-view-from-parts-name? (lower-global-shared-view name))
+    (lower-view-from-parts-name? (lower-global-shared-view name))
     (lower-c-abi-extern-call?
       ctx
       state

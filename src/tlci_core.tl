@@ -487,9 +487,9 @@
             [else CodeBearing])])]))
 
 (define tlci-callback-abi-version : i64
-  3)
+  4)
 (define tlci-host-abi-version : i64
-  3)
+  tlci-callback-abi-version)
 (define tlci-image-entry-symbol : String
   "tlci_image_entry")
 
@@ -3296,6 +3296,7 @@
             [(not
                 (or
                   (= callback-abi 2)
+                  (= callback-abi 3)
                   (= callback-abi tlci-callback-abi-version)))
               (Err "tlci: unsupported callback ABI version")]
             [(not (= declared-size actual-size))

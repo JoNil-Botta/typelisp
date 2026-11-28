@@ -111,8 +111,6 @@
   -1)
 (define compiler-builtin-id-tl-substring : i64
   -1)
-(define compiler-builtin-id-tl-str-view : i64
-  -1)
 (define compiler-builtin-id-tl-private-string-length : i64
   -1)
 (define compiler-builtin-id-tl-private-string-ref : i64
@@ -669,8 +667,6 @@
   -1)
 (define compiler-builtin-id-runtime-substring : i64
   -1)
-(define compiler-builtin-id-runtime-str-view : i64
-  -1)
 (define compiler-builtin-id-runtime-string-concat3 : i64
   -1)
 (define compiler-builtin-id-runtime-string-concat4 : i64
@@ -945,7 +941,6 @@
             22
             "tl_profile_alloc_reset_peak")
           (id compiler-builtin-id-tl-substring 23 "tl_substring")
-          (id compiler-builtin-id-tl-str-view 24 "tl_str_view")
           (id
             compiler-builtin-id-tl-private-string-length
             65
@@ -1249,7 +1244,6 @@
           (id compiler-builtin-id-runtime-module 209 "stdlib.runtime")
           (id compiler-builtin-id-runtime-int-to-string 210 "int-to-string")
           (id compiler-builtin-id-runtime-substring 211 "substring")
-          (id compiler-builtin-id-runtime-str-view 212 "str-view")
           (id compiler-builtin-id-runtime-string-concat3 213 "string-concat3")
           (id compiler-builtin-id-runtime-string-concat4 214 "string-concat4")
           (id compiler-builtin-id-runtime-string-concat5 215 "string-concat5")
@@ -2674,10 +2668,9 @@
   (compiler-builtin-refresh!)
   (or
     (compiler-builtin-backend-runtime-atomic-id? name-id)
-    (compiler-builtin-id-any4?
+    (compiler-builtin-id-any3?
       name-id
       compiler-builtin-id-tl-substring
-      compiler-builtin-id-tl-str-view
       compiler-builtin-id-tl-string-concat
       compiler-builtin-id-tl-string-concat3)
     (compiler-builtin-id-any4?
@@ -2762,10 +2755,6 @@
 (define (compiler-builtin-backend-tl-substring-id? [name-id : i64]) : bool
   (compiler-builtin-refresh!)
   (= name-id compiler-builtin-id-tl-substring))
-
-(define (compiler-builtin-backend-tl-str-view-id? [name-id : i64]) : bool
-  (compiler-builtin-refresh!)
-  (= name-id compiler-builtin-id-tl-str-view))
 
 (define (compiler-builtin-backend-tl-int-to-string-id? [name-id : i64]) : bool
   (compiler-builtin-refresh!)

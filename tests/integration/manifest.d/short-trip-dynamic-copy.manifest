@@ -1,0 +1,6 @@
+short_trip_copy_dynamic_31|all|-,2|tests/integration/short_trip_copy_dynamic.tl|42|31\n|abcdefghijklmnopqrstuvwxyzABCDE|short_trip_copy.tl stdlib/io.tl stdlib/string.tl|-
+short_trip_copy_dynamic_32|all|-,2|tests/integration/short_trip_copy_dynamic.tl|42|32\n|abcdefghijklmnopqrstuvwxyzABCDEF|short_trip_copy.tl stdlib/io.tl stdlib/string.tl|-
+short_trip_copy_dynamic_33|all|-,2|tests/integration/short_trip_copy_dynamic.tl|42|33\n|abcdefghijklmnopqrstuvwxyzABCDEFG|short_trip_copy.tl stdlib/io.tl stdlib/string.tl|-
+short_trip_copy_dynamic_39|all|-,2|tests/integration/short_trip_copy_dynamic.tl|42|39\n|abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLM|short_trip_copy.tl stdlib/io.tl stdlib/string.tl|-
+short_trip_copy_dynamic_40|all|-,2|tests/integration/short_trip_copy_dynamic.tl|42|40\n|abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN|short_trip_copy.tl stdlib/io.tl stdlib/string.tl|-
+short_trip_copy_dynamic_41|all|-,2|tests/integration/short_trip_copy_dynamic.tl|42|41\n|abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO|short_trip_copy.tl stdlib/io.tl stdlib/string.tl|-

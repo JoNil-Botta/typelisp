@@ -65,16 +65,21 @@
     (if (not
       (or
         (= (io.arg-count) 6)
-        (and (= (io.arg-count) 7) (string.eq (io.arg 6) "--current-abi"))))
+        (and
+          (= (io.arg-count) 7)
+          (or
+            (string.eq (io.arg 6) "--current-abi")
+            (string.eq (io.arg 6) "--abi3")))))
       (begin
         (io.print-error
-          "tlci platform corpus emitter: expected five output paths and optional --current-abi\n")
+          "tlci platform corpus emitter: expected five output paths and optional --current-abi or --abi3\n")
         2)
       (let
         [callback-abi : i64
-          (if (= (io.arg-count) 7)
-            tlci_core.tlci-callback-abi-version
-            2)]
+          (cond
+            [(= (io.arg-count) 6) 2]
+            [(string.eq (io.arg 6) "--abi3") 3]
+            [else tlci_core.tlci-callback-abi-version])]
         [linux-metadata : i64
           (tlci-platform-corpus-write
             (io.arg 1)

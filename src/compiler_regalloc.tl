@@ -26586,11 +26586,14 @@
       (live.compiler-live-set-union
         (compiler-reg-global-shared-view clobber-points)
         (compiler-reg-global-shared-view destructive-fixed-points))]
+    ;; A tied operand and result need a common register. A result with a
+    ;; mandatory frame home would pull every coalesced input (including
+    ;; a loop-carried phi) to memory even when registers are free.
     [destructive-eligible : (__tl_dyn-array i64)
       (compiler-reg-same-value-eligible-vars-excluding
         interval-index
         destructive-clobber-points
-        storage-identity-vars)]
+        (& ineligible))]
     [alu-prefer-rhs : (__tl_dyn-array i64)
       (compiler-reg-function-alu-prefer-rhs func)]
     [raw-moves : CompilerRegMoveSeq

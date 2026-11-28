@@ -1915,7 +1915,6 @@
   (cond
     [(string.eq leaf "int-to-string") "tl_int_to_string"]
     [(string.eq leaf "substring") "tl_substring"]
-    [(string.eq leaf "str-view") "tl_str_view"]
     [(string.eq leaf "string-concat") "tl_string_concat"]
     [(string.eq leaf "string-concat3") "tl_string_concat3"]
     [(string.eq leaf "string-concat4") "tl_string_concat4"]
@@ -2132,7 +2131,6 @@
     (or
       (cbi.compiler-builtin-backend-runtime-concat-id? name)
       (cbi.compiler-builtin-backend-tl-substring-id? name)
-      (cbi.compiler-builtin-backend-tl-str-view-id? name)
       (cbi.compiler-builtin-backend-tl-int-to-string-id? name))
     (not (compiler-backend-index-function-defines? index name))
     (compiler_abi.compiler-abi-internal?
@@ -5426,32 +5424,27 @@
     [(Plan
         alloc
         substring
-        str-view
         concat
         provides-int-to-string
         region-mark
         region-reset
         provides-tail)
       (or
-        (be_state.backend-or8
-          (and alloc (cbi.compiler-builtin-backend-tl-alloc-id? name-id))
-          (and
-            region-mark
-            (cbi.compiler-builtin-backend-tl-region-mark-id? name-id))
-          (and
-            region-reset
-            (cbi.compiler-builtin-backend-tl-region-reset-id? name-id))
-          (and
-            substring
-            (cbi.compiler-builtin-backend-tl-substring-id? name-id))
-          (and str-view (cbi.compiler-builtin-backend-tl-str-view-id? name-id))
-          (and concat (cbi.compiler-builtin-backend-runtime-concat-id? name-id))
-          (and
-            provides-int-to-string
-            (cbi.compiler-builtin-backend-tl-int-to-string-id? name-id))
-          (and
-            (be_state.compiler-backend-runtime-tail-profile? provides-tail)
-            (cbi.compiler-builtin-backend-runtime-profile-id? name-id)))
+        (and alloc (cbi.compiler-builtin-backend-tl-alloc-id? name-id))
+        (and
+          region-mark
+          (cbi.compiler-builtin-backend-tl-region-mark-id? name-id))
+        (and
+          region-reset
+          (cbi.compiler-builtin-backend-tl-region-reset-id? name-id))
+        (and substring (cbi.compiler-builtin-backend-tl-substring-id? name-id))
+        (and concat (cbi.compiler-builtin-backend-runtime-concat-id? name-id))
+        (and
+          provides-int-to-string
+          (cbi.compiler-builtin-backend-tl-int-to-string-id? name-id))
+        (and
+          (be_state.compiler-backend-runtime-tail-profile? provides-tail)
+          (cbi.compiler-builtin-backend-runtime-profile-id? name-id))
         (and
           (be_state.compiler-backend-runtime-tail-arena-debug? provides-tail)
           (cbi.compiler-builtin-backend-runtime-arena-debug-id? name-id)))]))

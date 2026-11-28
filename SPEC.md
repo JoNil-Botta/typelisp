@@ -3544,29 +3544,20 @@ and owned `String` results for allocation sites.
 | Non-consuming text inspection | Imported `stdlib/string.tl` helpers `string-length`, `string-ref`/`char-at`, `string-eq`/`string=?`, `string.>int`, and predicates such as `string-contains`, `string-contains-char`, and `is-string-prefix-at` | Accept borrowed `(& r str)` inputs and return scalars. They do not move or allocate text. |
 | Text output and diagnostics | `format.args`, `format.format`, `format.write!`/`format.writeln!`, `io.print`/`io.println`, `io.eprint`/`io.eprintln`, `io.print-error`, `io.stdout-write`/`io.stderr-write`, `panic`/`error`, process stdin strings | `format.args` retains a borrow-checked plan without the combined text; `format.format` materializes one active-arena `String`. Writer and stdio format macros stream either the literal plan or retained Arguments without a combined String. Individual scalar conversions and fallback nominal `to-string` hooks may still allocate; direct `format-write` owner hooks need not. Diagnostic text accepts borrowed `(& r str)`, and raw output accepts borrowed `(& r bytes)`. Text-to-binary I/O conversion is explicit. |
 | Active-arena owned string results | `arg`, `int->string`, `str-cat`/low-level concat primitives, `substring`/`string-slice`, stdlib trim/replacement helpers when they build text, env/path split/join helpers | Return owned `String` storage allocated in the active arena. Results created inside a scoped arena cannot escape that arena. |
-| Borrowed string views | `substring-view`/`string-slice-view`, stdlib trim `*-view` helpers | Return `(& r str)` views tied to the input lifetime. Bounds traps match the owned-copy APIs. They do not copy bytes; a runtime helper may allocate fixed metadata for the view record, but it does not take ownership of or extend the backing bytes. |
+| Borrowed string views | `substring-view`/`string-slice-view`, stdlib trim `*-view` helpers | Return `(& r str)` views tied to the input lifetime. Bounds traps match the owned-copy APIs. Taking a view copies no bytes and allocates no metadata. |
 | Caller-provided fallback/result values | `stdlib/string.tl` `string-replace` when no match is found, `stdlib/io.tl` `read-file-or` `ByteBuf` fallback paths; companion modules `stdlib/string_caller_result.tl` and `stdlib/io_caller_result.tl` | Preserve the caller-owned value instead of allocating. The I/O companion is an explicit binary-to-text materialization boundary for callers that need a borrowed textual fallback. |
 | Mutable or binary byte storage | `ByteBuf`, `(& r bytes)`, `(&mut r bytes)`, `read-file`, `try-read-file`, `file-read-chunk`, `read-stdin-line`, `read-stdin-bytes`, `write-file`, append/write status helpers, `file-write`, `stdout-write`, `stderr-write` | Allocated reads return active-arena `ByteBuf`; non-consuming writes take borrowed `(& r bytes)`. Binary data is not modeled as `str`, and mutable byte views remain exclusive. |
 
 #### ABI and lowering representation
 
-`String` uses an aggregate-handle representation: a pointer-sized source value
-points at a 16-byte string record containing `(data_ptr, length)`. The record
-may describe static literal bytes or active-arena storage.
-
-`(& lifetime str)` is a pointer-sized reference/provenance value whose referent
-is an immutable 16-byte `(data_ptr, length)` string view. Borrowing a `String`
-place may point the reference at the owned `String` record itself; borrowing a
-substring/slice view may point at a runtime-created view record whose metadata
-is stable independently of the active arena. The reference does not own, free,
-or extend the lifetime of the bytes. Its lifetime is enforced only by the source
-checker, and the runtime representation carries no NUL terminator guarantee.
-
-Lowering may pass `(& lifetime str)` to runtime helpers using the same
-pointer-sized reference slot shape as other immutable references. Runtime
-helpers that read text must consume the view's pointer and length and must not
-retain the view beyond the call unless a later API explicitly models that
-stored lifetime.
+`String` and `(& lifetime str)` have the same 16-byte representation, a
+data pointer followed by a signed `i64` byte length. Borrowing a string
+place or passing it to a borrowed parameter copies both words. Borrowed
+strings use the same two-integer-word call and aggregate layout as borrowed
+byte slices. A substring view adjusts the data pointer and the length. An
+empty substring view has a null data pointer and length zero. Taking a view
+requires no allocation. The source lifetime governs access to the bytes,
+which have no NUL terminator guarantee.
 
 `ByteBuf` uses an aggregate-handle representation analogous to other owned
 runtime aggregates. Its inline storage is a pointer/length/capacity record. The
@@ -7622,7 +7613,7 @@ Windows. It is not ELF or COFF. The first 176 bytes are a fixed header:
 | 0 | 8 | Magic bytes `54 4c 43 49 0d 0a 1a 0a` (`TLCI\r\n\x1a\n`) |
 | 8 | 8 | Format version (`2`) |
 | 16 | 8 | Host platform enum: `1 = x86_64 legacy/ambiguous`, `2 = x86_64-linux`, `3 = x86_64-windows` |
-| 24 | 8 | Callback ABI version (`3`) |
+| 24 | 8 | Callback ABI version (`4`) |
 | 32 | 8 | Compiler build hash byte offset |
 | 40 | 8 | Compiler build hash byte length |
 | 48 | 8 | Content hash |
@@ -7802,14 +7793,12 @@ consumer to use the source fallback.
 
 ##### 5.17.1.2 Host ABI handshake
 
-The tlci header field at byte offset 24 is callback ABI version `3`. This is a
-hard cutover: a loader rejects a code-bearing image whose callback ABI is not
-`3`, and it validates the host callback table as version `3` before mapping
-the image. Callback ABI v2 remains readable for inspection and portable
-metadata; code-bearing v2 images are rejected before native page allocation.
-There is no execution compatibility path. The container
-format and metadata schema remain independently versioned. Version 3 gives
-Windows native bodies the six-position Internal convention. Named host
+The tlci header field at byte offset 24 is callback ABI version `4`.
+A loader requires this version on code-bearing images and in the host callback
+table before mapping native code. Callback ABIs v2 and v3 remain readable for
+inspection and portable metadata. Version 4 uses the inline two-word
+representation for borrowed strings and retains the six-position Windows
+Internal convention introduced in version 3. Named host
 callbacks, the image registration entry and registered macro entries retain
 their C convention; provided C entries bridge to Internal bodies.
 
@@ -7831,7 +7820,7 @@ old `invoke` slot and reserves it as zero:
 | Offset | Size | Field |
 | ---: | ---: | --- |
 | 0 | 8 | Magic little-endian u64 for ASCII `TLCIHOST` |
-| 8 | 8 | Host callback ABI version (`3`) |
+| 8 | 8 | Host callback ABI version (`4`) |
 | 16 | 8 | Callback table byte size; must be at least `64` |
 | 24 | 8 | Opaque host context pointer, or `0` |
 | 32 | 8 | Reserved, must be `0` |
@@ -7917,7 +7906,7 @@ entry table:
 | Offset | Size | Field |
 | ---: | ---: | --- |
 | 0 | 8 | Magic little-endian u64 for ASCII `TLCIIMAG` |
-| 8 | 8 | Host callback ABI version used by the image (`3`) |
+| 8 | 8 | Host callback ABI version used by the image (`4`) |
 | 16 | 8 | Registration record byte size; must be at least `64` |
 | 24 | 8 | Opaque image context pointer for later dispatch, or `0` |
 | 32 | 8 | Reserved, must be `0` |
@@ -9007,7 +8996,7 @@ allocation-free, import-free TypeLisp with equivalent codegen:
 | `__chkstk` | Windows/MSVC ABI helper required for large stack frames. |
 | `tl_setup_argv`, `_tl_start` | Windows freestanding entry bootstrap: build argv from `GetCommandLineA`, clear the current-arena TEB slot, reserve a 1 GiB fiber stack with a 64 KiB initial commit and exception-stack guarantee, switch once to its `main` callback, and exit through `ExitProcess`. Fiber conversion/reservation failure and `STATUS_STACK_OVERFLOW` report without allocation and exit 134. |
 | `tl_profile_alloc_total`, `tl_profile_alloc_live`, `tl_profile_alloc_peak`, `tl_profile_alloc_reset_peak` | Stdlib profile accessors backed by counters maintained inside the allocator core. |
-| `tl_substring`, `tl_str_view`, `tl_string_concat`, `tl_string_concat3`, `tl_string_concat4`, `tl_string_concat5`, `tl_int_to_string` | Runtime-plan compatibility names; implementations are TypeLisp exports. `tl_int_to_string` is safe. The raw-pointer substring/concat entries and the unchecked borrowed-view ABI carrier are unsafe callables; compiler-generated and safe stdlib call paths establish their range, overflow, initialization, lifetime, and fresh-destination obligations. |
+| `tl_substring`, `tl_string_concat`, `tl_string_concat3`, `tl_string_concat4`, `tl_string_concat5`, `tl_int_to_string` | Runtime-plan compatibility names; implementations are TypeLisp exports. `tl_int_to_string` is safe. The raw-pointer substring/concat entries are unsafe callables; compiler-generated and safe stdlib call paths establish their range, overflow, initialization, lifetime, and fresh-destination obligations. |
 | `tl_mem_fill8`, `tl_mem_copy_fwd`, `tl_array_zero` | Unsafe raw-memory compatibility names. Positive fills require aligned live writable qword storage; copy requires complete live initialized source and writable destination byte ranges and deliberately preserves forward-copy overlap behavior. Fill/copy non-positive counts access no memory. `tl_array_zero` requires a non-negative byte count and is only for fresh allocator backing storage because its virgin-arena path may skip physical writes; it is not a general clearing primitive. |
 | `tl_atomic_i64_load_ptr`, `tl_atomic_i64_store_ptr`, `tl_atomic_i64_add_ptr`, `tl_atomic_i64_fetch_add_ptr`, `tl_atomic_i64_cas_ptr`, `tl_atomic_i32_load_ptr`, `tl_atomic_i32_store_ptr`, `tl_atomic_i32_add_ptr`, `tl_atomic_i32_fetch_add_ptr`, `tl_atomic_i32_cas_ptr` | Unsafe compatibility names; implementations are TypeLisp exports over the atomic memory-operation intrinsics. Callers must prove live, correctly aligned and initialized storage of the named width, a sufficient lifetime, and permitted concurrent access. The safe owning atomic-buffer API establishes those obligations internally. |
 | `tl_oob_abort`, `tl_div_abort`, `tl_shift_abort`, general panic/OOM aborts, file/IO/process/fs helpers, env lookup, random seed, profile time, and CPU feature helpers | Not backend-owned; these are TypeLisp runtime-prelude exports, stdlib implementations, or direct platform bindings. Source-located abort entries that accept a compiler-emitted descriptor pointer are unsafe callables: the backend supplies a live aligned four-word descriptor and initialized path range. |

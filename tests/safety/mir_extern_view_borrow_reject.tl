@@ -3,9 +3,10 @@
 (import stdlib.string)
 
 (unsafe
-  (extern (tl_str_view [text : (& text str)] [start : i64] [len : i64]) : (&
-    text
-    str)))
+  (extern (tl_str_from_parts
+    [data : (Ptr u8)]
+    [len : i64]
+    [text : (& text str)]) : (& text str)))
 
 (define (consume [text : String]) : i64
   (string.string-length text))
@@ -15,6 +16,6 @@
     [text : String (string.copy "abcdef")]
     [view : (& text str)
       (unsafe
-        (tl_str_view (& text) 1 3))]
+        (tl_str_from_parts (ptr-offset (string-data (& text)) 1) 3 (& text)))]
     [n : i64 (consume text)]
     (+ n (string.string-length view))))

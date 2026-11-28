@@ -1,0 +1,4 @@
+path	required	advisory	reason
+tools/ci-gate-runner/*	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd,stage2-safety-corpus	-	Native process and scheduling code for the SPMD matrix and safety runtime corpus.
+scripts/lib-ci-gate-runner.sh	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd,stage2-safety-corpus	-	Builds and caches the native CI gate runner.
+scripts/verify-ci-gate-runner-entry.sh	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd,stage2-safety-corpus	-	Native Linux entry and link failure controls for the migrated gates.

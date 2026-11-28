@@ -38,6 +38,7 @@
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_runtime_linux as runtime_linux)
 (import compiler_backend_runtime_windows as runtime_windows)
+(import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_parallel_move as pmove)
 (import compiler_builtin_ids as cbi)
 (import compiler_float as cfloat)
@@ -17642,9 +17643,9 @@ f:
       (asm-ok?
         (backend.compiler-backend-emit-source "(define (main) : i64 0)")
         (has
-          ".section .typelisp_backtrace,\"a\",@progbits"
+          ".section tl_backtrace_map_data,\"ao\",@progbits,.text"
           "tl_backtrace_string_data_begin:"
-          "tl_backtrace_map_data_end:"
+          "leaq __stop_tl_backtrace_map_data(%rip), %rax"
           ".quad main"))]
     [windows-ok : bool
       (asm-ok?
@@ -17652,8 +17653,8 @@ f:
           "(define (main) : i64 0)"
           (be_state.CompilerBackendTarget.Windows))
         (has
-          ".section .rdata$TLBT,\"dr\""
-          ".section .rdata$TLBS,\"dr\""
+          ".section .rdata$TLBTM,\"dr\""
+          ".section .rdata$TLBSM,\"dr\""
           "tl_backtrace_map_begin:"))]
     [bridge-ok : bool
       (asm-ok?
@@ -25706,18 +25707,26 @@ entry:
           (backend.compiler-backend-string-count
             asm
             "    movq $9, %rax\n    syscall\n")
-          7)
+          4)
         (=
           (backend.compiler-backend-string-count
             asm
             "    movq $11, %rax\n    syscall\n")
           5)
-        (= (backend.compiler-backend-string-count asm "    syscall\n") 16)
+        (= (backend.compiler-backend-string-count asm "    syscall\n") 14)
         (=
           (backend.compiler-backend-string-count
             asm
             "    movq $60, %rax\n    movq $134, %rdi\n    syscall\n")
           3))
+      (=
+        (backend.compiler-backend-string-count
+          asm
+          "    call .L_tl_arena_map_chunk\n")
+        4)
+      (asm-has?
+        asm
+        "    testq $-0x200000, %rsi\n    jz .L_tl_arena_map_done\n    movq %rax, %rdi\n    movl $15, %edx\n    movl $28, %eax\n    syscall\n    movq %rdi, %rax\n")
       (asm-has? asm "    movq $158, %rax\n    syscall\n")
       (asm-lacks? asm "VirtualAlloc" "VirtualFree"))))
 
@@ -25849,10 +25858,12 @@ entry:
     (and
       (asm-has?
         asm
-        "    movq %r10, 0(%rax)\n    movq $0, 32(%rax)\n    movq %r9, 40(%rax)\n    movq $0, 48(%rax)\n    movq %rax, 56(%r9)\n    leaq 64(%rax), %r8\n"
+        "    movq %r10, 0(%rax)\n    movq %r8, 40(%rax)\n    movq %rax, 56(%r8)\n    leaq 64(%rax), %r9\n"
         "    movq 56(%r12), %rbx\n    testq %rbx, %rbx\n    jnz .L_tl_arena_destroy_head_ready\n    movq %r12, %rbx\n.L_tl_arena_destroy_head_ready:\n.L_tl_arena_destroy_retired_ready:\n    movq 32(%r12), %r12\n"
         "    movq %rbx, 16(%r8)\n    movq %r8, 56(%r12)\n")
-      (asm-lacks? asm "    movq %r8, %fs:tl_current_arena@tpoff\n")
+      (asm-lacks?
+        asm
+        "    movq %r9, %fs:tl_current_arena@tpoff\n    movq %r9, %rax\n")
       (asm-has?
         asm
         "    movq 56(%r10), %r8\n    testq %r8, %r8\n    jnz .L_tl_region_reset_all_head_ready\n    movq %r10, %r8\n.L_tl_region_reset_all_head_ready:\n.L_tl_region_reset_all_retired_ready:\n    movq 32(%r10), %rbx\n"))))
@@ -25880,9 +25891,11 @@ entry:
         (be_state.CompilerBackendTarget.Linux))]
     (asm-has?
       asm
-      "tl_arena_make_small:\n    movq $0x1000000, %rsi\n.L_tl_arena_make_sized:\n"
-      "    movq $0, 48(%rax)\n    movq %rax, 56(%rax)\n"
-      "    movq %rax, %rcx\n    addq %rsi, %rcx\n    movq %rcx, 24(%rax)\n")))
+      "tl_arena_make:\n    movq $0x40000, %rsi\n"
+      "tl_arena_make_small:\n    movq $0x40000, %rsi\n.L_tl_arena_make_sized:\n"
+      "tl_arena_make_atomic:\n    movq $0x40000, %rsi\n"
+      "    movq %rax, 40(%rax)\n    movq %rax, 56(%rax)\n"
+      "    leaq (%rax,%rsi), %rcx\n    movq %rcx, 24(%rax)\n")))
 
 (define (compiler-backend-runtime-small-arena-windows-ok?) : bool
   (let
@@ -40724,11 +40737,12 @@ entry:
     [_set-home : unit
       (unsafe
         (arena.set! home))]
-    ;; Leave eight bytes in the Linux root segment. The first retained chunk
+    ;; Leave eight bytes in the root segment. The first retained chunk
     ;; stays Inline; appending the second chunk forces dense-store materialization
-    ;; and grows the home chain without touching 64 MiB of pages. The public
-    ;; handle must remain the stable owner root throughout.
-    [_fill-home : i64 (compiler-backend-test-runtime-alloc 67108792)]
+    ;; and grows the home chain without touching the rest of the segment.
+    ;; The public handle must remain the stable owner root throughout.
+    [root-size : i64 (cfg linux 262144 67108864)]
+    [_fill-home : i64 (compiler-backend-test-runtime-alloc (- root-size 72))]
     [home-before-copy : arena.Arena (arena.current)]
     [_set-scratch : unit
       (unsafe
@@ -42334,7 +42348,12 @@ b_keep:
   [blocks : ir.CompilerIrBlockList]) : (__tl_dyn-array i64)
   (match blocks
     [(Array seq)
-      (match (backend.compiler-backend-placement-plan-for-seq seq true 0 true)
+      (match (backend.compiler-backend-placement-plan-for-seq
+        seq
+        true
+        0
+        true
+        (& (__tl_make-array i64 0)))
         [(Some st) st.order]
         [(No) (__tl_make-array i64 0)])]))
 
@@ -42487,7 +42506,8 @@ b_keep:
           seq
           false
           0
-          false)
+          false
+          (& (__tl_make-array i64 0)))
           [(Some _) false]
           [(No) true])])
     (match (compiler-backend-placement-guard-blocks "lt %0, 0")
@@ -42496,12 +42516,18 @@ b_keep:
           seq
           true
           2
-          false)
+          false
+          (& (__tl_make-array i64 0)))
           [(Some _) false]
           [(No) true])])
     (match (compiler-backend-placement-guard-blocks "lt %0, 0")
       [(Array seq)
-        (match (backend.compiler-backend-placement-plan-for-seq seq true 0 true)
+        (match (backend.compiler-backend-placement-plan-for-seq
+          seq
+          true
+          0
+          true
+          (& (__tl_make-array i64 0)))
           [(Some _) false]
           [(No) true])])))
 
@@ -43927,7 +43953,8 @@ b_keep:
           seq
           true
           0
-          false)
+          false
+          (& (__tl_make-array i64 0)))
           [(Some st) st.order]
           [(No) (__tl_make-array i64 0)])])))
 
@@ -44878,18 +44905,19 @@ b_keep:
       "tl_arena_make_atomic:\n"
       "    movq %fs:tl_current_arena@tpoff, %r8\n"
       ".L_tl_alloc_new_arena:\n"
-      "    movq $0x4000000, %rdx\n"
-      "    addq $64, %rcx\n"
-      "    movq $0, 32(%rax)\n"
+      ".L_tl_arena_map_chunk:\n    testq %rdi, %rdi\n    jnz .L_tl_arena_map_grow\n    cmpq $0x4000000, %rsi\n    ja .L_tl_arena_map_round\n    movl $0x4000000, %esi\n"
+      ".L_tl_arena_map_grow:\n    movl $0x4000000, %eax\n    movq 24(%rdi), %rcx\n    subq %rdi, %rcx\n    xorq %rdi, %rdi\n    cmpq $0x2000000, %rcx\n    jae .L_tl_arena_map_len\n    leaq (%rcx,%rcx), %rax\n"
+      ".L_tl_arena_map_len:\n    cmpq %rax, %rsi\n    cmovbq %rax, %rsi\n    jbe .L_tl_arena_mmap\n.L_tl_arena_map_round:\n    addq $4095, %rsi\n    jc .L_tl_arena_map_overflow\n    andq $-4096, %rsi\n    jmp .L_tl_arena_mmap\n"
+      "    addq $64, %rsi\n"
+      "    leaq (%rax,%rsi), %rcx\n    pop %rsi\n    js .L_tl_alloc_abort\n"
       "    movq %r10, 0(%rax)\n"
-      "    movq %r9, 40(%rax)\n"
-      "    movq $0, 48(%rax)\n"
-      "    movq %rax, 56(%r9)\n"
-      "    leaq 64(%rax), %r8\n"
+      "    movq %r8, 40(%rax)\n"
+      "    movq %rax, 56(%r8)\n"
+      "    leaq 64(%rax), %r9\n"
       "    movq %rax, 40(%rax)\n"
       "    movq $1, 48(%rax)\n"
       "    leaq 64(%rax), %rcx\n"
-      "    movq %r9, %fs:tl_current_arena@tpoff\n")
+      "    movq %r8, %fs:tl_current_arena@tpoff\n")
     (lacks
       ".section .tdata"
       "    movq %rax, %fs:tl_current_arena@tpoff\n"
@@ -46802,7 +46830,8 @@ tl_region_reset:
     xorq %rbx, %rbx
     ret
 tl_thread_init:
-    subq $tl_current_arena@tpoff, %rsi
+    leaq 4080(%rax), %rsi
+    movq %rsi, %fs:tl_current_arena@tpoff
     ret
 tl_thread_local_word_addr:
     movq %fs:0, %rax
@@ -46831,7 +46860,7 @@ user_fn:
 .L_mask:
     .quad 0x8000000000000000
     .quad -1
-    .section .typelisp_backtrace,\"a\",@progbits
+    .section .data.rel.ro.typelisp_backtrace,\"aw\",@progbits
     .quad user_fn
     .data
     .quad .+8
@@ -46845,7 +46874,7 @@ user_fn:
         "tl_arena_set:\n    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n"
         "    movq tl_current_arena@gottpoff(%rip), %r8\n    movq %fs:(%r8), %r8\n"
         "    movq tl_current_arena@gottpoff(%rip), %rbx\n    movq $0, %fs:(%rbx)\n    xorq %rbx, %rbx\n"
-        "    negq %rsi\n    addq tl_current_arena@gottpoff(%rip), %rsi\n    negq %rsi\n"
+        "tl_thread_init:\n    leaq 4080(%rax), %rsi\n    movq tl_current_arena@gottpoff(%rip), %rdi\n    movq %rsi, %fs:(%rdi)\n"
         "    addq tl_thread_local_word@gottpoff(%rip), %rax\n"
         ;; Generated code stores TLS only at a call site, where %rax is free.
         "user_fn:\n    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n"
@@ -46857,7 +46886,7 @@ user_fn:
         ;; Only the read-only run holding an address moves.
         "    .section .data.rel.ro,\"aw\",@progbits\n.L_tl_str_data_0:\n"
         "    .section .rodata\n    .balign 8\n.L_mask:\n"
-        "    .section .typelisp_backtrace,\"aw\",@progbits\n    .quad user_fn\n"
+        "    .section .data.rel.ro.typelisp_backtrace,\"aw\",@progbits\n    .quad user_fn\n"
         ;; Data that spells `@tpoff` is not code.
         "    .string \"movq %fs:tl_current_arena@tpoff, \"\n"
         "    .data\n    .quad .+8\n")
@@ -47008,8 +47037,8 @@ user_fn:
     (and
       (asm-has?
         rewritten
-        "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %r9, %fs:(%rax)\n    movq %r8, %rax\n"
-        "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %r9, %fs:(%rax)\n    subq %rcx, %r10\n"
+        "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %r8, %fs:(%rax)\n    movq %r9, %rax\n"
+        "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %r8, %fs:(%rax)\n    subq %rcx, %r10\n"
         "    movq tl_current_arena@gottpoff(%rip), %rax\n    movq %rdi, %fs:(%rax)\n    ret\n    .size tl_arena_set,"
         "    leaq .L_tl_global_aggregate_arena(%rip), %rbx\n    movq tl_current_arena@gottpoff(%rip), %r11\n    movq %rbx, %fs:(%r11)\n    call tl_alloc\n"
         "    call tl_alloc\n    movq tl_current_arena@gottpoff(%rip), %r11\n    movq %r13, %fs:(%r11)\n    addq $40, %rsp\n"
@@ -51052,3 +51081,773 @@ user_fn:
                 "call _tl_peek_pair"
                 ".seh_endproc"))
             "Win64 escaping addressable Pair must emit leaq of its contiguous frame home"))])))
+
+(test
+  c60-cold-placement-sinks-cold-blocks-stably
+  (let
+    [ir-text : String
+      "entry:
+         %1 = eq %0, 0 : i64
+         branch %1, cold_arm, hot_arm
+       cold_arm:
+         %2 = add %0, 1 : i64
+         jump cont
+       hot_arm:
+         %3 = add %0, 2 : i64
+         jump cont
+       cont:
+         %4 = phi [%2, cold_arm], [%3, hot_arm] : i64
+         return %4"]
+    [blocks1 : ir.CompilerIrBlockList (irt.blocks (string.copy (& ir-text)))]
+    [blocks2 : ir.CompilerIrBlockList (irt.blocks ir-text)]
+    [cold-labels : (__tl_dyn-array i64)
+      (__tl_make-array (ir.compiler-ir-label "cold_arm"))]
+    (match blocks1
+      [(Array seq)
+        (match (backend.compiler-backend-placement-plan-for-seq
+          seq
+          true
+          0
+          false
+          (& cold-labels))
+          [(Some st)
+            (test.assert-true
+              (compiler-backend-placement-test-order-eq?
+                st.order
+                (__tl_make-array 0 2 3 1))
+              "cold block sinks behind warm hot_arm and cont while preserving entry and phi order")]
+          [(No)
+            (test.assert-true
+              false
+              "expected placement plan for cold block sinking")])])
+    ;; Pinning prefix [0, 2) keeps cold_arm at index 1 untouched.
+    (match blocks2
+      [(Array seq)
+        (match (backend.compiler-backend-placement-plan-for-seq
+          seq
+          true
+          2
+          false
+          (& cold-labels))
+          [(No)
+            (test.assert-true true "pinned shrink-wrap prefix does not move")]
+          [(Some _)
+            (test.assert-true
+              false
+              "pinned cold block in shrink-wrap prefix must not move")])])))
+
+(test
+  c60-cold-compact-switch-and-direct-object-fallback
+  (let
+    [state-o2 : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [state-o1 : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [switch-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0
+         c0:
+           return 0
+         c1:
+           return 1
+         c2:
+           return 2
+         c3:
+           return 3")]
+    [cold-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @cold_fn(x=%0:i64) -> i64 vars 1 cold {
+         entry:
+           return %0
+         }
+         function @main() -> i64 vars 1 {
+         entry:
+           %0 = call cold_fn(42) : i64
+           return %0
+         }")]
+    (be_state.compiler-backend-state-set-opt-level! state-o2 2)
+    (be_state.compiler-backend-state-set-opt-level! state-o1 1)
+    (match (& switch-blocks)
+      [(Array seq)
+        (test.assert-true
+          (be_facts.compiler-backend-compact-switch-blocks? state-o2 seq true)
+          "cold function gets compact .word switch table at -O2")
+        (test.assert-true
+          (not
+            (be_facts.compiler-backend-compact-switch-blocks?
+              state-o2
+              seq
+              false))
+          "warm function keeps standard switch table at -O2")
+        (test.assert-true
+          (not
+            (be_facts.compiler-backend-compact-switch-blocks? state-o1 seq true))
+          "cold function skips compact switch table at -O1")])
+    (test.assert-true
+      (match (backend.compiler-backend-object-program-eligibility-with-pools-and-profile-state
+        state-o2
+        (ast.ast-node-pool-context-capture-active)
+        (ir.clone-compiler-ir-program (& cold-prog))
+        (be_state.CompilerBackendTarget.Linux)
+        (profile_state.compiler-profile-state-new))
+        [(Unsupported (UnsupportedSemantics)) true]
+        [_ false])
+      "eligible cold function at -O2 uses driver assembly fallback on direct-object route")
+    (test.assert-true
+      (match (backend.compiler-backend-object-program-eligibility-with-pools-and-profile-state
+        state-o1
+        (ast.ast-node-pool-context-capture-active)
+        cold-prog
+        (be_state.CompilerBackendTarget.Linux)
+        (profile_state.compiler-profile-state-new))
+        [(Eligible) true]
+        [_ false])
+      "cold function at -O1 keeps direct-object route")
+    (backend.compiler-backend-state-release-final-arenas! state-o2)
+    (backend.compiler-backend-state-release-final-arenas! state-o1)))
+
+(test
+  c60-cold-filtered-machine-outline-ranges
+  (let
+    [warm-fn : String
+      "warm_f:
+    movq %rdi, 8(%rsp)
+    movq %rsi, 120(%rsp)
+    leaq 32(%rsp), %rdx
+    movabsq $1311768467463790320, %rcx
+    call wa
+    movl $7, %eax
+    addq $24, %rsp
+    popq %rbx
+    popq %r12
+    ret
+    .size warm_f, . - warm_f
+"]
+    [cold-a : String
+      "cold_a:
+    movq %rdi, 8(%rsp)
+    movq %rsi, 120(%rsp)
+    leaq 32(%rsp), %rdx
+    movabsq $1311768467463790320, %rcx
+    call ca
+    movl $7, %eax
+    addq $24, %rsp
+    popq %rbx
+    popq %r12
+    ret
+    .size cold_a, . - cold_a
+"]
+    [cold-b : String
+      "cold_b:
+    movq %rdi, 8(%rsp)
+    movq %rsi, 120(%rsp)
+    leaq 32(%rsp), %rdx
+    movabsq $1311768467463790320, %rcx
+    call cb
+    xorl %edx, %edx
+    movl $7, %eax
+    addq $24, %rsp
+    popq %rbx
+    popq %r12
+    ret
+    .size cold_b, . - cold_b
+"]
+    [cold-c : String
+      "cold_c:
+    movq %rdi, 8(%rsp)
+    movq %rsi, 120(%rsp)
+    leaq 32(%rsp), %rdx
+    movabsq $1311768467463790320, %rcx
+    call cc
+    ret
+    .size cold_c, . - cold_c
+"]
+    [elf-asm : String (str_cat.str-cat warm-fn cold-a cold-b cold-c)]
+    [wlen : i64 (string.string-length (& warm-fn))]
+    [alen : i64 (string.string-length (& cold-a))]
+    [blen : i64 (string.string-length (& cold-b))]
+    [clen : i64 (string.string-length (& cold-c))]
+    [starts : (__tl_dyn-array i64)
+      (__tl_make-array wlen (+ wlen alen) (+ (+ wlen alen) blen))]
+    [ends : (__tl_dyn-array i64)
+      (__tl_make-array
+        (+ wlen alen)
+        (+ (+ wlen alen) blen)
+        (+ (+ (+ wlen alen) blen) clen))]
+    [modes : (__tl_dyn-array i64) (__tl_make-array 2 2 2)]
+    [empty-labels : backend_i64_i64_map.Map
+      (backend_i64_i64_map.with-capacity 0)]
+    [elf-out : String
+      (be_peephole.compiler-backend-machine-outline-ranges
+        elf-asm
+        false
+        3
+        (& starts)
+        (& ends)
+        (& modes)
+        (& empty-labels))]
+    (test.assert-true
+      (string.contains (& elf-out) (& warm-fn))
+      "filtered ELF outliner leaves warm function completely untouched")
+    (test.assert-true
+      (string.contains (& elf-out) "cold_a:\n    call _tl_outline_1\n")
+      "filtered ELF outliner runs osC on cold functions")
+    (test.assert-true
+      (string.contains (& elf-out) "    jmp .L_tl_tail_1\n    .size cold_b")
+      "filtered ELF outliner runs osD on cold functions")))
+
+(test
+  c60-cold-mid-stream-optional-runtime-prune-alignment
+  (let
+    [cold-a : String
+      "cold_a:
+    movq %rdi, 8(%rsp)
+    movq %rsi, 120(%rsp)
+    leaq 32(%rsp), %rdx
+    movabsq $1311768467463790320, %rcx
+    call ca
+    ret
+    .size cold_a, . - cold_a
+"]
+    [dead-mid : String
+      (runtime_prune.optional-fragment
+        "dead_rt_helper:
+    movq %rdi, 8(%rsp)
+    movq %rsi, 120(%rsp)
+    leaq 32(%rsp), %rdx
+    movabsq $1311768467463790320, %rcx
+    call rt_dead
+    ret
+    .size dead_rt_helper, . - dead_rt_helper
+")]
+    [cold-b : String
+      "cold_b:
+    movq %rdi, 8(%rsp)
+    movq %rsi, 120(%rsp)
+    leaq 32(%rsp), %rdx
+    movabsq $1311768467463790320, %rcx
+    call cb
+    ret
+    .size cold_b, . - cold_b
+"]
+    [warm-c : String
+      "warm_c:
+    movq %rdi, 8(%rsp)
+    movq %rsi, 120(%rsp)
+    leaq 32(%rsp), %rdx
+    movabsq $1311768467463790320, %rcx
+    call wc
+    ret
+    .size warm_c, . - warm_c
+"]
+    [raw-asm : String (str_cat.str-cat cold-a dead-mid cold-b warm-c)]
+    [a-len : i64 (string.string-length (& cold-a))]
+    [m-len : i64 (string.string-length (& dead-mid))]
+    [b-len : i64 (string.string-length (& cold-b))]
+    [starts : (__tl_dyn-array i64) (__tl_make-array 0 a-len (+ a-len m-len))]
+    [ends : (__tl_dyn-array i64)
+      (__tl_make-array a-len (+ a-len m-len) (+ (+ a-len m-len) b-len))]
+    [modes : (__tl_dyn-array i64) (__tl_make-array 2 2 2)]
+    [empty-labels : backend_i64_i64_map.Map
+      (backend_i64_i64_map.with-capacity 0)]
+    [pruned : String
+      (runtime_prune.prune-with-ranges! raw-asm 3 (&mut starts) (&mut ends))]
+    [outlined : String
+      (be_peephole.compiler-backend-machine-outline-ranges
+        pruned
+        false
+        3
+        (& starts)
+        (& ends)
+        (& modes)
+        (& empty-labels))]
+    (test.assert-true
+      (not (string.contains (& outlined) "dead_rt_helper"))
+      "unreachable mid-stream optional-runtime fragment is pruned")
+    (test.assert-i64-eq
+      (array-ref starts 1)
+      0
+      "cold range inside pruned mid-stream fragment is dropped")
+    (test.assert-i64-eq (array-ref ends 1) 0 "dropped cold range has empty end")
+    (test.assert-i64-eq
+      (array-ref starts 2)
+      a-len
+      "cold_b range start aligns immediately after cold_a")
+    (test.assert-i64-eq
+      (array-ref ends 2)
+      (+ a-len b-len)
+      "cold_b range end stays aligned before warm_c")
+    (test.assert-true
+      (string.contains (& outlined) "cold_a:\n    call _tl_outline_1\n")
+      "cold_a is outlined after mid-stream prune")
+    (test.assert-true
+      (string.contains (& outlined) "cold_b:\n    call _tl_outline_1\n")
+      "cold_b stays aligned and is outlined after mid-stream prune")
+    (test.assert-true
+      (string.contains (& outlined) (& warm-c))
+      "warm_c is never touched by cold outlining after mid-stream prune")))
+
+(test
+  c60-cold-buffer-route-closed-executable-and-reset
+  ;; 1. Verify reset! clears cold-outline-labels even when count == 0 (for
+  ;;    example when emission fails on the first function with a cold block
+  ;;    after compiler-backend-cold-outline-function-mode populated the map).
+  (let
+    [reset-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @cold_target(x=%0:i64) -> i64 vars 1 cold {
+         entry:
+           return %0
+         }
+         function @warm_with_cold_block(x=%0:i64) -> i64 vars 3 {
+         entry:
+           %1 = eq %0, 0 : i64
+           branch %1, cold_arm, hot_arm
+         cold_arm:
+           %2 = call cold_target(%0) : i64
+           return %2
+         hot_arm:
+           return %0
+         }")]
+    (match (& reset-prog)
+      [(Program _ fns externs _)
+        (let
+          [program-index : be_state.CompilerBackendProgramIndex
+            (compiler-backend-program-index-build
+              (ast.ast-node-pool-reader-type-segment-bases)
+              (ir.clone-compiler-ir-function-seq fns)
+              (ir.clone-compiler-ir-extern-seq externs))]
+          (backend.compiler-backend-cold-outline-reset!)
+          (backend.compiler-backend-cold-callees-install! fns externs)
+          (let
+            [mode : i64
+              (backend.compiler-backend-cold-outline-function-mode
+                program-index
+                (arena.raw-handle (arena.current))
+                (ir.compiler-ir-function-seq-borrow fns 1))]
+            (test.assert-i64-eq
+              mode
+              0
+              "warm function with cold block returns partial cold outline mode")
+            (test.assert-i64-eq
+              backend.compiler-backend-cold-outline-count
+              0
+              "cold-outline-count is 0 before record!")
+            (test.assert-i64-eq
+              (backend_i64_i64_map.len
+                (& (array-ref backend.compiler-backend-cold-outline-labels 0)))
+              1
+              "cold-outline-labels populated while count == 0")
+            (backend.compiler-backend-cold-outline-reset!)
+            (backend.compiler-backend-cold-callees-clear!)
+            (test.assert-i64-eq
+              (backend_i64_i64_map.len
+                (& (array-ref backend.compiler-backend-cold-outline-labels 0)))
+              0
+              "reset! clears cold-outline-labels even when count == 0")))]))
+  ;; 2. Verify the Buffer route with closed-executable? = true at -O2 runs
+  ;;    closed-executable-finish (cold outlining + pruning) and resets globals.
+  (let
+    [src : String
+      "(define (cold-sink [a : i64] [b : i64]) (:cold) : i64
+         (+ a b))
+       (define (cold-a [x : i64] [y : i64]) (:cold) : i64
+         (let
+           [t0 : i64 (+ (* x 31) 17)]
+           [t1 : i64 (+ (* t0 13) y)]
+           [t2 : i64 (bit-xor t1 1311768467463790320)]
+           [t3 : i64 (cold-sink t2 x)]
+           (+ (* (+ t3 19) 7) 11)))
+       (define (cold-b [x : i64] [y : i64]) (:cold) : i64
+         (let
+           [t0 : i64 (+ (* x 31) 17)]
+           [t1 : i64 (+ (* t0 13) y)]
+           [t2 : i64 (bit-xor t1 1311768467463790320)]
+           [t3 : i64 (cold-sink t2 y)]
+           (+ (* (+ t3 19) 7) 11)))
+       (define (cold-c [x : i64] [y : i64]) (:cold) : i64
+         (let
+           [t0 : i64 (+ (* x 31) 17)]
+           [t1 : i64 (+ (* t0 13) y)]
+           [t2 : i64 (bit-xor t1 1311768467463790320)]
+           [t3 : i64 (cold-sink t2 (+ x y))]
+           (+ (* (+ t3 19) 7) 11)))
+       (define (warm-f [x : i64] [y : i64]) : i64
+         (let
+           [t0 : i64 (+ (* x 31) 17)]
+           [t1 : i64 (+ (* t0 13) y)]
+           [t2 : i64 (bit-xor t1 1311768467463790320)]
+           [t3 : i64 (+ t2 x)]
+           (+ (+ t3 t1) 7)))
+       (define (main) : i64
+         (+ (+ (cold-a 2 3) (cold-b 2 3)) (+ (cold-c 2 3) (warm-f 2 3))))"]
+    (match (lower.lower-compiler-source src)
+      [(Ok prog spans lower-owner)
+        (let
+          [state : be_state.CompilerBackendState
+            (be_state.compiler-backend-state-new
+              (ci.intern-compat-state-capture-active))]
+          (be_state.compiler-backend-state-set-opt-level! state 2)
+          (be_state.compiler-backend-state-set-closed-executable! state true)
+          (match (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
+            state
+            (ast.ast-node-pool-context-capture-active)
+            prog
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendMode.Scalar)
+            spans
+            true
+            false
+            (profile_state.compiler-profile-state-new))
+            [(Ok buf)
+              (let
+                [asm : String (text_buf.render buf)]
+                (test.assert-true
+                  (string.contains (& asm) "_tl_outline_1")
+                  "Buffer route with closed-executable? runs filtered cold outlining")
+                (test.assert-true
+                  (not
+                    (string.contains
+                      (& asm)
+                      "# typelisp optional runtime begin"))
+                  "Buffer route with closed-executable? prunes optional runtime markers")
+                (test.assert-i64-eq
+                  backend.compiler-backend-cold-outline-count
+                  0
+                  "Buffer route resets cold-outline-count after closed-executable-finish")
+                (test.assert-i64-eq
+                  (backend_i64_i64_map.len
+                    (&
+                      (array-ref backend.compiler-backend-cold-outline-labels 0)))
+                  0
+                  "Buffer route clears cold-outline-labels after closed-executable-finish"))]
+            [(Err diag)
+              (test.assert-true
+                false
+                (cdiag.compiler-diagnostic-message (__tl-box-place diag)))])
+          (backend.compiler-backend-state-release-final-arenas! state)
+          (lower.compiler-lower-arena-state-release!
+            (lower.compiler-lower-state-arenas lower-owner)))]
+      [(Err diag)
+        (test.assert-true
+          false
+          (cdiag.compiler-diagnostic-message (__tl-box-place diag)))])))
+
+(test
+  backend-group-call-plan-hazard-reg-after-stack-and-sysv-mem-clobber
+  ;; Regression tests for:
+  ;; 1) SysV call f(a0..a4: i64, s: String, a6: i64) where spilled `s` goes to
+  ;;    stack slots 0..1 and register-homed `a6` in %r10 targets %r9: the hazard
+  ;;    check must catch the register-sourced word following an earlier stack arg
+  ;;    so %r10 is read into %r9 before stack staging clobbers %r10.
+  ;; 2) SysV call with a 24B private-memory struct arg (`sysv-mem`), a `String`
+  ;;    arg, a dying f64 in %xmm2, and a dying i64 in %r10:
+  ;;    - memory-homed 24B struct must copy in Step 3 (after Step 2 reads %r10
+  ;;      and %xmm2) using %xmm15 rather than clobbering placed %xmm0/%xmm2;
+  ;;    - register-homed 24B struct pointer in %rdi must copy in Step 1 before
+  ;;      Step 2 overwrites %rdi, without clobbering live Step-2 sources %r10
+  ;;      or %xmm2.
+  (let
+    [index : be_state.CompilerBackendProgramIndex
+      (compiler-backend-register-group-test-index)]
+    [state : be_state.CompilerBackendState index.backend-state]
+    [gt : i64
+      (ast.ast-node-pool-reader-type-push
+        (& (compiler-backend-register-group-test-type)))]
+    [i64-t : i64 (ast.ast-node-pool-reader-type-push (& (ast.AstType.I64)))]
+    [f64-t : i64 (ast.ast-node-pool-reader-type-push (& (ast.AstType.F64)))]
+    [mem24-t : i64
+      (ast.ast-node-pool-reader-type-push
+        (&
+          (ast.AstType.Struct
+            (ir.compiler-ir-symbol "__tl_internal_abi_mem_s24__m24"))))]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    ;; Case 1: f(a0..a4: i64, s: BackendGroupTest [spilled], a6: i64 in %r10)
+    [c1-types : ast.AstTypeList
+      (let
+        [out : ast.AstTypeList (ast.ast-type-list-with-capacity 7)]
+        (ast.ast-type-list-push (&mut out) i64-t)
+        (ast.ast-type-list-push (&mut out) i64-t)
+        (ast.ast-type-list-push (&mut out) i64-t)
+        (ast.ast-type-list-push (&mut out) i64-t)
+        (ast.ast-type-list-push (&mut out) i64-t)
+        (ast.ast-type-list-push (&mut out) gt)
+        (ast.ast-type-list-push (&mut out) i64-t)
+        out)]
+    [c1-args : ir.CompilerIrCallArgs
+      (ir.compiler-ir-call-args-from-seq
+        (&
+          (ir.compiler-ir-value-seq-prepend
+            (& (ir.CompilerIrValue.I64 1))
+            (&
+              (ir.compiler-ir-value-seq-prepend
+                (& (ir.CompilerIrValue.I64 2))
+                (&
+                  (ir.compiler-ir-value-seq-prepend
+                    (& (ir.CompilerIrValue.I64 3))
+                    (&
+                      (ir.compiler-ir-value-seq-prepend
+                        (& (ir.CompilerIrValue.I64 4))
+                        (&
+                          (ir.compiler-ir-value-seq-prepend
+                            (& (ir.CompilerIrValue.I64 5))
+                            (&
+                              (ir.compiler-ir-value-seq-prepend
+                                (& (ir.CompilerIrValue.Var 0))
+                                (&
+                                  (ir.compiler-ir-value-seq-prepend
+                                    (& (ir.CompilerIrValue.Var 1))
+                                    (& (ir.compiler-ir-value-seq-empty)))))))))))))))))]
+    [c1-assign : regalloc.CompilerRegAssignmentTable
+      (regalloc.compiler-reg-assignment-table-insert
+        (regalloc.compiler-reg-assignment-table-insert
+          (regalloc.compiler-reg-assignment-table-with-min-capacity
+            (regalloc.compiler-reg-assignment-table-empty)
+            2)
+          0
+          (regalloc.CompilerRegLocation.SpillPair -8 -16))
+        1
+        (regalloc.CompilerRegLocation.Register compiler_abi.compiler-reg-id-r10))]
+    [c1-plan : be_calls.CompilerBackendGroupCallPlan
+      (be_calls.compiler-backend-group-call-plan
+        bases
+        (be_state.CompilerBackendTarget.Linux)
+        (compiler_abi.CompilerCallConvention.Internal)
+        c1-assign
+        (& c1-args)
+        (& c1-types)
+        false
+        0
+        0
+        0
+        0
+        index
+        state)]
+    [c1-hazard : bool
+      (be_calls.compiler-backend-group-call-plan-hazard?
+        state
+        c1-assign
+        (& c1-args)
+        (& c1-plan)
+        2)]
+    [c1-asm : be_state.ResultCompilerBackend
+      (be_calls.compiler-backend-emit-call-args
+        bases
+        (be_state.CompilerBackendTarget.Linux)
+        (compiler_abi.CompilerCallConvention.Internal)
+        c1-assign
+        c1-args
+        c1-types
+        false
+        0
+        0
+        0
+        0
+        0
+        (& (compiler_diagnostic.compiler-diagnostic-at-start "" ""))
+        index
+        2
+        state)]
+    ;; Case 2a & 2b: f(m: mem24, s: BackendGroupTest, x: f64 in %xmm2, y: i64 in %r10)
+    [c2a-types : ast.AstTypeList
+      (let
+        [out : ast.AstTypeList (ast.ast-type-list-with-capacity 4)]
+        (ast.ast-type-list-push (&mut out) mem24-t)
+        (ast.ast-type-list-push (&mut out) gt)
+        (ast.ast-type-list-push (&mut out) f64-t)
+        (ast.ast-type-list-push (&mut out) i64-t)
+        out)]
+    [c2b-types : ast.AstTypeList
+      (let
+        [out : ast.AstTypeList (ast.ast-type-list-with-capacity 4)]
+        (ast.ast-type-list-push (&mut out) mem24-t)
+        (ast.ast-type-list-push (&mut out) gt)
+        (ast.ast-type-list-push (&mut out) f64-t)
+        (ast.ast-type-list-push (&mut out) i64-t)
+        out)]
+    [c2-args-mem : ir.CompilerIrCallArgs
+      (ir.compiler-ir-call-args-from-seq
+        (&
+          (ir.compiler-ir-value-seq-prepend
+            (& (ir.CompilerIrValue.Var 0))
+            (&
+              (ir.compiler-ir-value-seq-prepend
+                (& (ir.CompilerIrValue.Var 1))
+                (&
+                  (ir.compiler-ir-value-seq-prepend
+                    (& (ir.CompilerIrValue.Var 2))
+                    (&
+                      (ir.compiler-ir-value-seq-prepend
+                        (& (ir.CompilerIrValue.Var 3))
+                        (& (ir.compiler-ir-value-seq-empty)))))))))))]
+    [c2-args-reg : ir.CompilerIrCallArgs
+      (ir.compiler-ir-call-args-from-seq
+        (&
+          (ir.compiler-ir-value-seq-prepend
+            (& (ir.CompilerIrValue.Var 0))
+            (&
+              (ir.compiler-ir-value-seq-prepend
+                (& (ir.CompilerIrValue.Var 1))
+                (&
+                  (ir.compiler-ir-value-seq-prepend
+                    (& (ir.CompilerIrValue.Var 2))
+                    (&
+                      (ir.compiler-ir-value-seq-prepend
+                        (& (ir.CompilerIrValue.Var 3))
+                        (& (ir.compiler-ir-value-seq-empty)))))))))))]
+    [c2a-assign : regalloc.CompilerRegAssignmentTable
+      (regalloc.compiler-reg-assignment-table-insert
+        (regalloc.compiler-reg-assignment-table-insert
+          (regalloc.compiler-reg-assignment-table-insert
+            (regalloc.compiler-reg-assignment-table-insert
+              (regalloc.compiler-reg-assignment-table-with-min-capacity
+                (regalloc.compiler-reg-assignment-table-empty)
+                4)
+              0
+              (regalloc.CompilerRegLocation.Spill -32))
+            1
+            (regalloc.CompilerRegLocation.SpillPair -8 -16))
+          2
+          (regalloc.CompilerRegLocation.Register
+            (compiler_abi.compiler-abi-xmm-register-id 2)))
+        3
+        (regalloc.CompilerRegLocation.Register compiler_abi.compiler-reg-id-r10))]
+    [c2b-assign : regalloc.CompilerRegAssignmentTable
+      (regalloc.compiler-reg-assignment-table-insert
+        (regalloc.compiler-reg-assignment-table-insert
+          (regalloc.compiler-reg-assignment-table-insert
+            (regalloc.compiler-reg-assignment-table-insert
+              (regalloc.compiler-reg-assignment-table-with-min-capacity
+                (regalloc.compiler-reg-assignment-table-empty)
+                4)
+              0
+              (regalloc.CompilerRegLocation.Register
+                compiler_abi.compiler-reg-id-rdi))
+            1
+            (regalloc.CompilerRegLocation.SpillPair -8 -16))
+          2
+          (regalloc.CompilerRegLocation.Register
+            (compiler_abi.compiler-abi-xmm-register-id 2)))
+        3
+        (regalloc.CompilerRegLocation.Register compiler_abi.compiler-reg-id-r10))]
+    [c2a-asm : be_state.ResultCompilerBackend
+      (be_calls.compiler-backend-emit-call-args
+        bases
+        (be_state.CompilerBackendTarget.Linux)
+        (compiler_abi.CompilerCallConvention.Internal)
+        c2a-assign
+        c2-args-mem
+        c2a-types
+        false
+        0
+        0
+        0
+        0
+        0
+        (& (compiler_diagnostic.compiler-diagnostic-at-start "" ""))
+        index
+        4
+        state)]
+    [c2b-asm : be_state.ResultCompilerBackend
+      (be_calls.compiler-backend-emit-call-args
+        bases
+        (be_state.CompilerBackendTarget.Linux)
+        (compiler_abi.CompilerCallConvention.Internal)
+        c2b-assign
+        c2-args-reg
+        c2b-types
+        false
+        0
+        0
+        0
+        0
+        0
+        (& (compiler_diagnostic.compiler-diagnostic-at-start "" ""))
+        index
+        4
+        state)]
+    (test.assert-true
+      c1-hazard
+      "group call plan hazard must flag register-sourced word after stack-passed group")
+    (test.assert-true
+      (match c1-asm
+        [(Ok text)
+          (let
+            [read-r10 : i64
+              (backend.compiler-backend-string-find-from
+                text
+                "    movq %r10, %r9\n"
+                0)]
+            [clobber-r10 : i64
+              (backend.compiler-backend-string-find-from text ", %r10\n" 0)]
+            (and
+              (>= read-r10 0)
+              (or (< clobber-r10 0) (< read-r10 clobber-r10))))]
+        [(Err _) false])
+      "SysV group call must move %r10 -> %r9 before staging spilled group via %r10")
+    (test.assert-true
+      (match c2a-asm
+        [(Ok text)
+          (let
+            [read-xmm2 : i64
+              (backend.compiler-backend-string-find-from
+                text
+                "    movsd %xmm2, %xmm0\n"
+                0)]
+            [read-r10 : i64
+              (backend.compiler-backend-string-find-from
+                text
+                "    movq %r10, %rdx\n"
+                0)]
+            [mem-copy : i64
+              (backend.compiler-backend-string-find-from
+                text
+                "    movups %xmm15, 0(%rsp)\n"
+                0)]
+            (and
+              (>= read-xmm2 0)
+              (>= read-r10 0)
+              (> mem-copy read-xmm2)
+              (> mem-copy read-r10)))]
+        [(Err _) false])
+      "memory-homed sysv-mem copy must run in Step 3 via %xmm15 after Step 2 reads %xmm2 and %r10")
+    (test.assert-true
+      (match c2b-asm
+        [(Ok text)
+          (let
+            [read-xmm2 : i64
+              (backend.compiler-backend-string-find-from
+                text
+                "    movsd %xmm2, %xmm0\n"
+                0)]
+            [read-r10 : i64
+              (backend.compiler-backend-string-find-from
+                text
+                "    movq %r10, %rdx\n"
+                0)]
+            [write-rdi : i64
+              (backend.compiler-backend-string-find-from
+                text
+                "    movq -8(%rbp), %rdi\n"
+                0)]
+            [mem-copy : i64
+              (backend.compiler-backend-string-find-from
+                text
+                "    movups %xmm15, 0(%rsp)\n"
+                0)]
+            [clobber-r10 : i64
+              (backend.compiler-backend-string-find-from text ", %r10\n" 0)]
+            [clobber-xmm2 : i64
+              (backend.compiler-backend-string-find-from text ", %xmm2\n" 0)]
+            (and
+              (>= mem-copy 0)
+              (> write-rdi mem-copy)
+              (> read-xmm2 mem-copy)
+              (> read-r10 mem-copy)
+              (< clobber-r10 0)
+              (< clobber-xmm2 0)))]
+        [(Err _) false])
+      "register-homed sysv-mem copy must run before Step 2 overwrites %rdi without clobbering %r10 or %xmm2")))

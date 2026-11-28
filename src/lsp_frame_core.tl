@@ -2724,10 +2724,9 @@
           [(Ok uri)
             (let
               [text : String
-                (lsp-json-string-field-default
-                  (owned_view.compiler-owned-shared-view document)
-                  "text"
-                  "")]
+                (match (lsp-json-string-field document "text")
+                  [(Ok text) text]
+                  [(Missing) (return (Continue docs))])]
               [version : i64 (lsp-json-int-field-default document "version" -1)]
               (match (lsp-file-uri-to-path uri)
                 [(Ok path)
@@ -13823,7 +13822,13 @@
                 (unless
                   (lsp-params-string? text-document "uri")
                   (return
-                    (Ok "Missing or invalid uri in textDocument parameter")))]
+                    (Ok "Missing or invalid uri in textDocument parameter")))
+                (when
+                  (and
+                    (string.eq method "textDocument/didOpen")
+                    (not (lsp-params-string? text-document "text")))
+                  (return
+                    (Ok "Missing or invalid text in textDocument parameter")))]
               [(Missing) (return (Ok "Missing uri in textDocument parameter"))])))))
     (when
       position

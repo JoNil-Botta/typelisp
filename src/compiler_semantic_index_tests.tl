@@ -19,6 +19,7 @@
 (import compiler_typecheck_core as tc)
 (import compiler_ast_types as ast)
 (import compiler_semantic_index as sem)
+(import source_text_core as source_text)
 
 ;; Layout queries need the struct names unqualified. Lint does not count a use
 ;; inside `(type ...)`.
@@ -4578,11 +4579,41 @@
           ok)]
       [_ false])))
 
+(define (compiler-semantic-index-source-positions-ok?) : bool
+  (let
+    [source : String "😀x\r\nz\n"]
+    [starts : (__tl_dyn-array i64)
+      (source_text.source-text-line-starts (& source))]
+    [len : i64 (string.string-length (& source))]
+    [newline : ast.AstSourceSpan
+      (sem.compiler-semantic-source-position (& starts) len 6)]
+    [eof : ast.AstSourceSpan
+      (sem.compiler-semantic-source-position (& starts) len 100)]
+    [name : sem.CompilerSemanticSpan
+      (sem.compiler-semantic-use-span-from-origin
+        "positions.tl"
+        source
+        (& starts)
+        (ast.ast-source-span 1 5 1 6))]
+    (and
+      (= (sem.compiler-semantic-source-offset (& starts) len 1 100) 7)
+      (= (sem.compiler-semantic-source-offset (& starts) len 2 1) 7)
+      (= (sem.compiler-semantic-source-offset (& starts) len 4 1) len)
+      (= (ast.ast-source-span-start-line newline) 1)
+      (= (ast.ast-source-span-start-col newline) 7)
+      (= (ast.ast-source-span-start-line eof) 3)
+      (= (ast.ast-source-span-start-col eof) 1)
+      (= name.start-byte 4)
+      (= name.end-byte 5)
+      (= name.utf16-start-col 3)
+      (= name.utf16-end-col 4))))
+
 (define (compiler-check-semantic-index-ok?) : bool
   (let
     [base-start : i64 (compiler-semantic-index-smoke-timing-start)]
     [base-ok : bool
       (and
+        (compiler-semantic-index-source-positions-ok?)
         (compiler-check-semantic-index-base-ok?)
         (compiler-check-semantic-index-multiform-arm-ok?))]
     [base-timing-ok : bool

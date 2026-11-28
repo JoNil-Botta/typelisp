@@ -29,15 +29,20 @@ mkdir -p "$WORK"
 . "$ROOT/scripts/lib-fixture-inventory.sh"
 fixture_inventory_load tests/fixtures/linux-stack-protection.fixtures.cases "$WORK/fixtures.tsv"
 ulimit -c 0
-bounded() {
-    name=$1
-    cap=$2
-    shift 2
+bounded_with_timeout() {
+    timeout_seconds=$1
+    name=$2
+    cap=$3
+    shift 3
     env -u BASH_ENV "$ROOT/scripts/run-memory-bounded.sh" \
-        --limit-mib "$cap" --timeout-seconds 120 --report "$WORK/$name.memory" \
+        --limit-mib "$cap" --timeout-seconds "$timeout_seconds" --report "$WORK/$name.memory" \
         -- env -u BASH_ENV "$@"
 }
-bounded oracle-build 6144 "$COMPILER" build tools/linux-stack-protection/main.tl \
+bounded() {
+    bounded_with_timeout 120 "$@"
+}
+# Building the oracle compiles the backend while other CI gates can be compiling.
+bounded_with_timeout 300 oracle-build 6144 "$COMPILER" build tools/linux-stack-protection/main.tl \
     --stdlib-root stdlib --stdlib-root src --opt-level 1 -o "$WORK/oracle"
 for size in 0 128 4080 4096 4104 8192 8200 32760 32768 32776 65536 262144 1048576 1073741808 1073741824; do
     for kind in plan transient; do

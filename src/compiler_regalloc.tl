@@ -26408,19 +26408,29 @@
               unit))
           assignments)])))
 
-(define (compiler-reg-group-pair-reg-already-used?
+(define (compiler-reg-group-pair-used-reg-mask
   [assignments : CompilerRegAssignmentTable]
-  [vars : i64]
-  [reg : i64]) : bool
-  (for [v (iterator.range 0 vars)]
-    (match (compiler-reg-assignment-table-lookup assignments v)
-      [(Some location)
-        (match location
-          [(Register held) (when (= held reg) (return true))]
-          [(RegisterPair r0 r1) (when (or (= r0 reg) (= r1 reg)) (return true))]
-          [_ unit])]
-      [(No) unit]))
-  false)
+  [vars : i64]) : i64
+  (let
+    [mask : i64 0]
+    (for [v (iterator.range 0 vars)]
+      (match (compiler-reg-assignment-table-lookup assignments v)
+        [(Some location)
+          (match location
+            [(Register held)
+              (when
+                (and (>= held 0) (< held 63))
+                (set! mask (bit-or mask (shl 1 held))))]
+            [(RegisterPair r0 r1)
+              (when
+                (and (>= r0 0) (< r0 63))
+                (set! mask (bit-or mask (shl 1 r0))))
+              (when
+                (and (>= r1 0) (< r1 63))
+                (set! mask (bit-or mask (shl 1 r1))))]
+            [_ unit])]
+        [(No) unit]))
+    mask))
 
 ;; Place ONE component (root r): collect members, prove every member sound
 ;; (the single-def Mov-edge relation guarantees the component carries ONE
@@ -26510,34 +26520,40 @@
             count
             vars
             (&mut conflicts))]
+        [need-used-csr-guard? : bool
+          (and
+            has-param?
+            (not caller-saved-ok?)
+            (< component-weight (* 16 1024)))]
+        [used-reg-mask : i64
+          (if need-used-csr-guard?
+            (compiler-reg-group-pair-used-reg-mask assignments vars)
+            0)]
+        [cand-regs : (__tl_dyn-array i64) (__tl_make-array i64 candidate-count)]
+        [cand-costs : (__tl_dyn-array i64)
+          (__tl_make-array i64 candidate-count)]
         [best0 : i64 (- 0 1)]
         [best1 : i64 (- 0 1)]
         [best-cost : i64 (- 0 1)]
-        ;; Search all pairs so an already-free pair always beats eviction,
-        ;; and otherwise the coldest displaced scalar set wins. For parameter
-        ;; group components (`has-param?`), require the COMBINED displaced
-        ;; spill weight across both registers to stay strictly below
-        ;; `component-weight` so a pass-through group parameter cannot evict
-        ;; two hot loop scalars whose combined weight exceeds its own.
-        (for [i0 (iterator.range 0 candidate-count)]
+        ;; Precompute each candidate register and its eviction cost once outside
+        ;; the pair search. For parameter group components (`has-param?`),
+        ;; require the COMBINED displaced spill weight across both registers to
+        ;; stay strictly below `component-weight` so a pass-through group
+        ;; parameter cannot evict two hot loop scalars whose combined weight
+        ;; exceeds its own.
+        (for [i (iterator.range 0 candidate-count)]
           (let
-            [reg0 : i64
+            [reg : i64
               (compiler-reg-group-pair-candidate
                 target-abi
                 caller-saved-ok?
                 has-param?
-                i0)]
-            [cost0 : i64
+                i)]
+            [cost : i64
               (if (and
-                has-param?
-                (not caller-saved-ok?)
-                (>= i0 caller-count)
-                (< component-weight (* 16 1024))
-                (not
-                  (compiler-reg-group-pair-reg-already-used?
-                    assignments
-                    vars
-                    reg0)))
+                need-used-csr-guard?
+                (>= i caller-count)
+                (= (bit-and used-reg-mask (shl 1 reg)) 0))
                 (- 0 1)
                 (compiler-reg-group-pair-component-register-cost
                   assignments
@@ -26548,44 +26564,20 @@
                   conflict-count
                   weights
                   component-weight
-                  (< i0 caller-count)
+                  (< i caller-count)
                   split
-                  reg0))]
+                  reg))]
+            (set! (array-ref cand-regs i) reg)
+            (set! (array-ref cand-costs i) cost)))
+        (for [i0 (iterator.range 0 candidate-count)]
+          (let
+            [cost0 : i64 (array-ref cand-costs i0)]
             (if (and
               (>= cost0 0)
               (or (not has-param?) (< cost0 component-weight)))
               (for [i1 (iterator.range (+ i0 1) candidate-count)]
                 (let
-                  [reg1 : i64
-                    (compiler-reg-group-pair-candidate
-                      target-abi
-                      caller-saved-ok?
-                      has-param?
-                      i1)]
-                  [cost1 : i64
-                    (if (and
-                      has-param?
-                      (not caller-saved-ok?)
-                      (>= i1 caller-count)
-                      (< component-weight (* 16 1024))
-                      (not
-                        (compiler-reg-group-pair-reg-already-used?
-                          assignments
-                          vars
-                          reg1)))
-                      (- 0 1)
-                      (compiler-reg-group-pair-component-register-cost
-                        assignments
-                        interval-index
-                        members
-                        count
-                        conflicts
-                        conflict-count
-                        weights
-                        component-weight
-                        (< i1 caller-count)
-                        split
-                        reg1))]
+                  [cost1 : i64 (array-ref cand-costs i1)]
                   (when
                     (and
                       (>= cost1 0)
@@ -26597,18 +26589,8 @@
               unit)))
         (if (>= best0 0)
           (let
-            [reg0 : i64
-              (compiler-reg-group-pair-candidate
-                target-abi
-                caller-saved-ok?
-                has-param?
-                best0)]
-            [reg1 : i64
-              (compiler-reg-group-pair-candidate
-                target-abi
-                caller-saved-ok?
-                has-param?
-                best1)]
+            [reg0 : i64 (array-ref cand-regs best0)]
+            [reg1 : i64 (array-ref cand-regs best1)]
             [pair : CompilerRegLocation (RegisterPair reg0 reg1)]
             (compiler-reg-group-pair-evict-reg-conflicts!
               assignments
@@ -28946,8 +28928,13 @@
 ;; compiler-backend-binop-operand-ty for bit ops), so merging an i64 with a
 ;; bool would emit `andb` for a 64-bit bit-and -- a miscompile. Only
 ;; type-identical variables may merge.
-(define (compiler-reg-color-phi-block-merge [cur : i64] [block-id : i64]) : i64
-  (cond [(< cur 0) block-id] [(= cur block-id) cur] [else (- 0 2)]))
+(define (compiler-reg-color-phi-block-merge [cur : i64] [other : i64]) : i64
+  (cond
+    [(= cur (- 0 1)) other]
+    [(= other (- 0 1)) cur]
+    [(or (= cur (- 0 2)) (= other (- 0 2))) (- 0 2)]
+    [(= cur other) cur]
+    [else (- 0 2)]))
 
 (define (compiler-reg-color-phi-blocks-match? [a : i64] [b : i64]) : bool
   (and
@@ -29823,7 +29810,8 @@
   [instr : (& ir.CompilerIrInstr)]
   [roots : (& (__tl_dyn-array i64))]
   [invalid : (__tl_dyn-array bool)]
-  [uses : (&mut uses ir.CompilerIrUseList)]) : unit
+  [uses : (&mut uses ir.CompilerIrUseList)]
+  [allow-sret? : bool]) : unit
   (match (owned_view.compiler-owned-reference-shared-view instr)
     [(or (Mov dst value _) (Gep dst value _ _))
       (let
@@ -29891,13 +29879,17 @@
           roots
           (& invalid)
           (& args)
-          true))]
+          allow-sret?))]
     [(or (CallIndirect _ callee args _) (CallIndirectC _ callee args _))
       (compiler-reg-color-invalidate-value!
         roots
         (compiler-reg-global-shared-view invalid)
         callee)
-      (compiler-reg-color-invalidate-call-args! roots (& invalid) (& args) true)]
+      (compiler-reg-color-invalidate-call-args!
+        roots
+        (& invalid)
+        (& args)
+        allow-sret?)]
     [(CallCAbiStoreResult (box (fields base args)))
       (compiler-reg-color-invalidate-value!
         roots
@@ -29970,7 +29962,8 @@
   [instrs : (& ir.CompilerIrInstrSeq)]
   [roots : (& (__tl_dyn-array i64))]
   [invalid : (& (__tl_dyn-array bool))]
-  [uses : (&mut ir.CompilerIrUseList)]) : unit
+  [uses : (&mut ir.CompilerIrUseList)]
+  [allow-sret? : bool]) : unit
   (let
     [slots : (__tl_dyn-array ir.CompilerIrInstr)
       (owned_view.compiler-owned-reference-shared-view (& instrs.slots))]
@@ -29980,12 +29973,14 @@
         (& (array-ref slots i))
         roots
         (owned_view.compiler-owned-reference-shared-view invalid)
-        uses))))
+        uses
+        allow-sret?))))
 
 (define (compiler-reg-color-invalidate-blocks!
   [blocks : (& ir.CompilerIrBlockList)]
   [roots : (& (__tl_dyn-array i64))]
-  [invalid : (& (__tl_dyn-array bool))]) : unit
+  [invalid : (& (__tl_dyn-array bool))]
+  [allow-sret? : bool]) : unit
   (match blocks
     [(Array seq)
       (let
@@ -29997,7 +29992,8 @@
                 (& instrs)
                 roots
                 invalid
-                (&mut uses))])))]))
+                (&mut uses)
+                allow-sret?)])))]))
 
 ;; The ordinary escape scan above handles every alias, including uses after
 ;; the call. Its Sret exemption is conditional on this separate proof scan:
@@ -30254,7 +30250,11 @@
           (& range-of-var)
           (&mut roots)
           (&mut invalid))
-        (compiler-reg-color-invalidate-blocks! blocks (& roots) (& invalid))
+        (compiler-reg-color-invalidate-blocks!
+          blocks
+          (& roots)
+          (& invalid)
+          true)
         (compiler-reg-color-invalidate-unproved-sret!
           type-segment-bases
           representations.return-storage
@@ -31953,7 +31953,11 @@
             (& range-of-var)
             (&mut roots)
             (&mut invalid))
-          (compiler-reg-color-invalidate-blocks! blocks (& roots) (& invalid))
+          (compiler-reg-color-invalidate-blocks!
+            blocks
+            (& roots)
+            (& invalid)
+            false)
           (compiler-reg-color-range-liveness!
             (& roots)
             hull-starts
@@ -32289,6 +32293,7 @@
                           (not (array-ref group-eligible i))
                           (not (array-ref group-eligible a))
                           (not (= (array-ref var-phi-dst-block i) (- 0 1)))
+                          (not (= (array-ref var-phi-in-block i) (- 0 1)))
                           (not (= (array-ref var-phi-in-block a) (- 0 1)))))
                       (set! (array-ref alias i) (- 0 1)))))
                 (for [i (iterator.range 0 vars)]
@@ -32349,6 +32354,25 @@
             (&mut sorted)
             sorted-count
             (& walk-alias))]
+        [_alias-phi-blocks : unit
+          (when
+            (and color-groups? (> (array-length walk-alias) 0))
+            (for [i (iterator.range 0 vars)]
+              (let
+                [root : i64
+                  (compiler-reg-color-group-alias-root (& walk-alias) i)]
+                (when
+                  (not (= root i))
+                  (set!
+                    (array-ref var-phi-dst-block root)
+                    (compiler-reg-color-phi-block-merge
+                      (array-ref var-phi-dst-block root)
+                      (array-ref var-phi-dst-block i)))
+                  (set!
+                    (array-ref var-phi-in-block root)
+                    (compiler-reg-color-phi-block-merge
+                      (array-ref var-phi-in-block root)
+                      (array-ref var-phi-in-block i)))))))]
         [extent-ends : (__tl_dyn-array i64)
           (compiler-reg-color-extent-ends sorted sorted-count vars)]
         [stack-prefix : i64

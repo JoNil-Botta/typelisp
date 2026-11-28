@@ -254,6 +254,14 @@ EOF
 }
 
 compare_outputs() {
+    # Both output directories start empty. Compare all pairs in one process
+    # on the passing path, using binary mode even on Windows.
+    if diff --binary -qr "$LINUX_DIR" "$WINDOWS_DIR" >/dev/null 2>&1; then
+        return 0
+    fi
+
+    # Retain per-case diagnostics on mismatches and support hosts without
+    # GNU diff.
     failed_marker="$WORKDIR/.codegen-target-parity-failed"
     rm -f "$failed_marker"
 
@@ -286,8 +294,15 @@ prepare_crypto_parity
 rm -rf "$LINUX_DIR" "$WINDOWS_DIR"
 mkdir -p "$LINUX_DIR" "$WINDOWS_DIR"
 
-compile_all "$LINUX_DIR" linux-x86_64
-compile_all "$WINDOWS_DIR" windows-x86_64
+compile_all "$LINUX_DIR" linux-x86_64 > "$WORKDIR/linux.log" 2>&1 &
+linux_pid=$!
+compile_all "$WINDOWS_DIR" windows-x86_64 > "$WORKDIR/windows.log" 2>&1 &
+windows_pid=$!
+compile_status=0
+wait "$linux_pid" || compile_status=$?
+wait "$windows_pid" || compile_status=$?
+cat "$WORKDIR/linux.log" "$WORKDIR/windows.log"
+[ "$compile_status" -eq 0 ] || exit "$compile_status"
 
 if [ "$self_test" -eq 1 ]; then
     if ! compare_outputs; then

@@ -26,6 +26,7 @@
 (import compiler_symbols as csym)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
+(import source_text_core as source_text)
 
 ;; Tool-facing semantic data is copied into an explicitly owned arena. None of
 ;; these records retain TcContext, TcTypeEnv, parser sidecars, or intern-pool
@@ -198,13 +199,7 @@
   (module-events (__tl_dyn-array CompilerSemanticModuleEvent))
   (module-event-len (Box i64))
   (scope-events (Box CompilerSemanticScopeEventVec))
-  (scope-region-count (Box i64))
-  ;; Exact source coordinates for a point near the current declaration. Scope
-  ;; boundaries can then translate AST line/column spans without rescanning the
-  ;; whole file for every visited expression.
-  (source-anchor-offset (Box i64))
-  (source-anchor-line (Box i64))
-  (source-anchor-col (Box i64)))
+  (scope-region-count (Box i64)))
 
 (defstruct CompilerSemanticVisibleBindingQuery
   (path-index i64)
@@ -330,6 +325,7 @@
   (top-env tc.TcTypeEnv)
   (path String)
   (source String)
+  (line-starts (__tl_dyn-array i64))
   (form-start i64)
   (module-id i64)
   (declaration-ordinal i64)
@@ -1467,106 +1463,48 @@
     [_ None]))
 
 (define (compiler-semantic-source-offset
-  [source : (& source str)]
+  [starts : (& starts (__tl_dyn-array i64))]
+  [source-len : i64]
   [target-line : i64]
   [target-col : i64]) : i64
-  (let
-    [index : i64 0]
-    [line : i64 1]
-    [col : i64 1]
-    [len : i64 (string.string-length source)]
-    (while (and
-      (< index len)
-      (or (< line target-line) (and (= line target-line) (< col target-col))))
-      (if (= (string.string-ref source index) '\n')
-        (begin
-          (+= line 1)
-          (set! col 1))
-        (+= col 1))
-      (+= index 1))
-    index))
+  (cond
+    [(<= target-line 0) 0]
+    [(> target-line (array-length starts)) source-len]
+    [else
+      (let
+        [start : i64 (array-ref starts (- target-line 1))]
+        ;; The old byte walk stopped after consuming the newline when the
+        ;; requested column extended past it. Preserve that boundary.
+        [limit : i64
+          (if (< target-line (array-length starts))
+            (array-ref starts target-line)
+            source-len)]
+        (if (<= target-col 1)
+          start
+          (+ start (compiler-semantic-i64-min (- target-col 1) (- limit start)))))]))
 
 (define (compiler-semantic-state-source-offset
-  [state : CompilerSemanticWalkState]
+  [state : (& state CompilerSemanticWalkState)]
   [target-line : i64]
   [target-col : i64]) : i64
-  (let
-    [storage : CompilerSemanticVisibilityBuildStorage
-      (owned_view.compiler-owned-box-shared-view state.visibility-storage)]
-    [anchor-offset : i64 (deref storage.source-anchor-offset)]
-    [anchor-line : i64 (deref storage.source-anchor-line)]
-    [anchor-col : i64 (deref storage.source-anchor-col)]
-    [source-len : i64 (string.string-length state.source)]
-    [usable : bool
-      (and
-        (>= anchor-offset 0)
-        (<= anchor-offset source-len)
-        (or
-          (> target-line anchor-line)
-          (and (= target-line anchor-line) (>= target-col anchor-col))))]
-    (if (not usable)
-      (compiler-semantic-source-offset state.source target-line target-col)
-      (if (= target-line anchor-line)
-        (let
-          [offset : i64 (+ anchor-offset (- target-col anchor-col))]
-          (cond
-            [(< offset 0) 0]
-            [(> offset source-len) source-len]
-            [else offset]))
-        (let
-          [index : i64 anchor-offset]
-          [line : i64 anchor-line]
-          [col : i64 anchor-col]
-          (while (and
-            (< index source-len)
-            (or
-              (< line target-line)
-              (and (= line target-line) (< col target-col))))
-            (if (= (string.string-ref state.source index) '\n')
-              (begin
-                (+= line 1)
-                (set! col 1))
-              (+= col 1))
-            (+= index 1))
-          index)))))
-
-(define (compiler-semantic-source-anchor-set!
-  [state : (& state CompilerSemanticWalkState)]
-  [offset : i64]
-  [line : i64]
-  [col : i64]) : unit
-  (owned_view.compiler-owned-box-cell-set!
-    (__tl-project-field
-      (__tl-box-place state.visibility-storage)
-      source-anchor-offset)
-    offset)
-  (owned_view.compiler-owned-box-cell-set!
-    (__tl-project-field
-      (__tl-box-place state.visibility-storage)
-      source-anchor-line)
-    line)
-  (owned_view.compiler-owned-box-cell-set!
-    (__tl-project-field
-      (__tl-box-place state.visibility-storage)
-      source-anchor-col)
-    col))
+  (compiler-semantic-source-offset
+    (& state.line-starts)
+    (string.string-length (& state.source))
+    target-line
+    target-col))
 
 (define (compiler-semantic-source-position
-  [source : (& source str)]
+  [starts : (& starts (__tl_dyn-array i64))]
+  [source-len : i64]
   [target : i64]) : ast.AstSourceSpan
   (let
-    [line : i64 1]
-    [col : i64 1]
-    [limit : i64
-      (if (< target (string.string-length source))
-        target
-        (string.string-length source))]
-    (for [index (iterator.range 0 limit)]
-      (if (= (string.string-ref source index) '\n')
-        (begin
-          (+= line 1)
-          (set! col 1))
-        (+= col 1)))
+    [offset : i64
+      (if (< target 0)
+        0
+        (compiler-semantic-i64-min target source-len))]
+    [index : i64 (source_text.source-text-line-index starts offset)]
+    [line : i64 (+ index 1)]
+    [col : i64 (+ (- offset (array-ref starts index)) 1)]
     (ast.ast-source-span line col line col)))
 
 (define (compiler-semantic-utf8-continuation-byte? [c : char]) : bool
@@ -1797,6 +1735,7 @@
 (define (compiler-semantic-definition-span
   [path : String]
   [source : String]
+  [starts : (& starts (__tl_dyn-array i64))]
   [name : (& name str)]
   [origin : ast.AstSourceSpan]
   [form-start : i64]) : CompilerSemanticSpan
@@ -1807,7 +1746,8 @@
         0)]
     [end : i64
       (compiler-semantic-source-offset
-        source
+        starts
+        (string.string-length (& source))
         (ast.ast-source-span-end-line origin)
         (ast.ast-source-span-end-col origin))]
     [found : i64 (compiler-semantic-name-offset-in-range source name start end)]
@@ -1818,7 +1758,10 @@
       (let
         [name-len : i64 (string.string-length name)]
         [position : ast.AstSourceSpan
-          (compiler-semantic-source-position source found)]
+          (compiler-semantic-source-position
+            starts
+            (string.string-length (& source))
+            found)]
         [line : i64 (ast.ast-source-span-start-line position)]
         [col : i64 (ast.ast-source-span-start-col position)]
         (compiler-semantic-span-from-byte-range
@@ -1903,11 +1846,13 @@
 (define (compiler-semantic-use-span-from-origin
   [path : String]
   [source : String]
+  [starts : (& starts (__tl_dyn-array i64))]
   [origin : ast.AstSourceSpan]) : CompilerSemanticSpan
   (let
     [start : i64
       (compiler-semantic-source-offset
-        source
+        starts
+        (string.string-length (& source))
         (ast.ast-source-span-start-line origin)
         (ast.ast-source-span-start-col origin))]
     [end : i64 start]
@@ -1918,9 +1863,15 @@
       (+= end 1))
     (let
       [start-position : ast.AstSourceSpan
-        (compiler-semantic-source-position source start)]
+        (compiler-semantic-source-position
+          starts
+          (string.string-length (& source))
+          start)]
       [end-position : ast.AstSourceSpan
-        (compiler-semantic-source-position source end)]
+        (compiler-semantic-source-position
+          starts
+          (string.string-length (& source))
+          end)]
       (compiler-semantic-span-from-byte-range
         path
         source
@@ -1949,12 +1900,14 @@
       (let
         [start : i64
           (compiler-semantic-source-offset
-            state.source
+            (& state.line-starts)
+            (string.string-length (& state.source))
             (ast.ast-source-span-start-line origin.span)
             (ast.ast-source-span-start-col origin.span))]
         [end : i64
           (compiler-semantic-source-offset
-            state.source
+            (& state.line-starts)
+            (string.string-length (& state.source))
             (ast.ast-source-span-end-line origin.span)
             (ast.ast-source-span-end-col origin.span))]
         (compiler-semantic-span-from-byte-range
@@ -1967,6 +1920,7 @@
 (define (compiler-semantic-name-span-in-range
   [path : (& path str)]
   [source : String]
+  [starts : (& starts (__tl_dyn-array i64))]
   [name : String]
   [start : i64]
   [limit : i64]) : CompilerSemanticSpan
@@ -1988,7 +1942,10 @@
       (let
         [name-len : i64 (string.string-length name)]
         [position : ast.AstSourceSpan
-          (compiler-semantic-source-position source found)]
+          (compiler-semantic-source-position
+            starts
+            (string.string-length (& source))
+            found)]
         [line : i64 (ast.ast-source-span-start-line position)]
         [col : i64 (ast.ast-source-span-start-col position)]
         (compiler-semantic-span-from-byte-range
@@ -2763,6 +2720,7 @@
             (compiler-semantic-use-span-from-origin
               (owned_view.compiler-owned-shared-view state.path)
               (owned_view.compiler-owned-shared-view state.source)
+              (& state.line-starts)
               origin))]
         [(None)
           (CompilerSemanticSpan
@@ -3157,6 +3115,7 @@
         (compiler-semantic-name-span-in-range
           state.path
           state.source
+          (& state.line-starts)
           (owned_view.compiler-owned-shared-view name)
           search-start
           search-limit))]
@@ -3276,16 +3235,13 @@
   [state : (& state CompilerSemanticWalkState)]
   [expr-id : i64]
   [fallback : i64]) : i64
-  (let
-    [state : CompilerSemanticWalkState
-      (owned_view.compiler-owned-reference-shared-view state)]
-    (match (tc.tc-expr-id-maybe-span-installed expr-id)
-      [(Some span)
-        (compiler-semantic-state-source-offset
-          state
-          (ast.ast-source-span-start-line span)
-          (ast.ast-source-span-start-col span))]
-      [(No) fallback])))
+  (match (tc.tc-expr-id-maybe-span-installed expr-id)
+    [(Some span)
+      (compiler-semantic-state-source-offset
+        state
+        (ast.ast-source-span-start-line span)
+        (ast.ast-source-span-start-col span))]
+    [(No) fallback]))
 
 (define (compiler-semantic-expr-end-offset
   [state : CompilerSemanticWalkState]
@@ -3294,7 +3250,7 @@
   (match (tc.tc-expr-id-maybe-span-installed expr-id)
     [(Some span)
       (compiler-semantic-state-source-offset
-        state
+        (& state)
         (ast.ast-source-span-end-line span)
         (ast.ast-source-span-end-col span))]
     [(No) fallback]))
@@ -3336,7 +3292,7 @@
   (match maybe-span
     [(Some span)
       (compiler-semantic-state-source-offset
-        state
+        (& state)
         (ast.ast-source-span-start-line span)
         (ast.ast-source-span-start-col span))]
     [(None) fallback]))
@@ -3348,7 +3304,7 @@
   (match maybe-span
     [(Some span)
       (compiler-semantic-state-source-offset
-        state
+        (& state)
         (ast.ast-source-span-end-line span)
         (ast.ast-source-span-end-col span))]
     [(None) fallback]))
@@ -3953,6 +3909,7 @@
       (compiler-semantic-name-span-in-range
         state.path
         (owned_view.compiler-owned-shared-view state.source)
+        (& state.line-starts)
         (owned_view.compiler-owned-shared-view name)
         (compiler-semantic-form-head-end state.source form-start)
         value-start)]
@@ -3966,6 +3923,7 @@
         (compiler-semantic-name-span-in-range
           state.path
           (owned_view.compiler-owned-shared-view state.source)
+          (& state.line-starts)
           name
           form-start
           value-start))]
@@ -4375,6 +4333,7 @@
               (compiler-semantic-name-span-in-range
                 state.path
                 state.source
+                (& state.line-starts)
                 (string.copy (& binding.display-name))
                 search-start
                 search-limit))]
@@ -4924,12 +4883,12 @@
               (let
                 [start : i64
                   (compiler-semantic-state-source-offset
-                    (owned_view.compiler-owned-shared-view state)
+                    (& state)
                     (ast.ast-source-span-start-line origin)
                     (ast.ast-source-span-start-col origin))]
                 [end : i64
                   (compiler-semantic-state-source-offset
-                    (owned_view.compiler-owned-shared-view state)
+                    (& state)
                     (ast.ast-source-span-end-line origin)
                     (ast.ast-source-span-end-col origin))]
                 (if (or
@@ -5284,6 +5243,7 @@
       (compiler-semantic-name-span-in-range
         state.path
         (owned_view.compiler-owned-shared-view state.source)
+        (& state.line-starts)
         (tc.tc-env-key-name-text-for-session
           (tc.tc-context-structural-session state.ctx)
           name-id)
@@ -5770,7 +5730,8 @@
   [state : CompilerSemanticWalkState]
   [sites : tc.TcMacroCallSiteState]
   [site-index : i64]
-  [source : String]) : unit
+  [source : String]
+  [starts : (& starts (__tl_dyn-array i64))]) : unit
   (let
     [ctx : tc.TcContext state.ctx]
     [env : tc.TcTypeEnv state.top-env]
@@ -5820,7 +5781,7 @@
     [path : String (tc.tc-macro-call-site-path-for-state sites site-index)]
     [span : CompilerSemanticSpan
       (if (and site-editable (not (string.eq source "")))
-        (compiler-semantic-use-span-from-origin path source source-span)
+        (compiler-semantic-use-span-from-origin path source starts source-span)
         (CompilerSemanticSpan (string.copy (& path)) -1 -1 source-span -1 -1))]
     [editable : bool (and site-editable (>= span.start-byte 0))]
     [generator : String
@@ -5863,6 +5824,8 @@
     [cached : bool false]
     [cached-path : String ""]
     [cached-source : String ""]
+    [cached-starts : (__tl_dyn-array i64)
+      (source_text.source-text-line-starts "")]
     (for [index (iterator.range 0 count)]
       (let
         [path : String (tc.tc-macro-call-site-path-for-state sites index)]
@@ -5874,6 +5837,9 @@
           (set!
             cached-source
             (compiler-semantic-source-for-path path entry-path entry-source))
+          (set!
+            cached-starts
+            (source_text.source-text-line-starts (& cached-source)))
           (set! cached true))
         (compiler-semantic-record-macro-call-site!
           (owned_view.compiler-owned-shared-view state)
@@ -5881,7 +5847,8 @@
           index
           (if editable
             (owned_view.compiler-owned-shared-view cached-source)
-            ""))))))
+            "")
+          (& cached-starts))))))
 
 (define (compiler-semantic-i64-min [left : i64] [right : i64]) : i64
   (if (< left right)
@@ -6676,6 +6643,7 @@
             env
             ""
             ""
+            (source_text.source-text-line-starts "")
             -1
             cbi.compiler-builtin-id-fix-empty
             -1
@@ -6705,10 +6673,7 @@
                 (box 0)
                 (box
                   (compiler-semantic-scope-event-vec-new (+ (* decl-count 2) 8)))
-                (box 0)
-                (box 0)
-                (box 1)
-                (box 1)))
+                (box 0)))
             (__tl_make-array
               i64
               (ast.ast-node-pool-context-expr-len (tc.tc-context-pools ctx)))
@@ -6770,7 +6735,10 @@
                         (owned_view.compiler-owned-shared-view path)))]
                   [else ""]))
               (set! walk-state.path (string.copy (& path)))
-              (set! walk-state.source (string.copy (& cached-source))))
+              (set! walk-state.source (string.copy (& cached-source)))
+              (set!
+                walk-state.line-starts
+                (source_text.source-text-line-starts (& cached-source))))
             (set! walk-state.ctx decl-ctx)
             (tc.tc-context-set-provenance-id!
               decl-ctx
@@ -6811,7 +6779,6 @@
                 (& decls)
                 index))
             (compiler-semantic-origin-cursors-reset! walk-state)
-            (compiler-semantic-source-anchor-set! walk-state 0 1 1)
             ;; Imports and module markers have no semantic definition row,
             ;; but their checked path owner still changes the module that
             ;; a cursor at that form observes.
@@ -6830,8 +6797,8 @@
                           -1
                           (compiler-semantic-top-level-form-start
                             cached-source
-                            (compiler-semantic-source-offset
-                              cached-source
+                            (compiler-semantic-state-source-offset
+                              (& walk-state)
                               (ast.ast-source-span-start-line origin)
                               (ast.ast-source-span-start-col origin))
                             form-search-start))]
@@ -6871,8 +6838,8 @@
                           -1
                           (compiler-semantic-top-level-form-start
                             cached-source
-                            (compiler-semantic-source-offset
-                              cached-source
+                            (compiler-semantic-state-source-offset
+                              (& walk-state)
                               (ast.ast-source-span-start-line origin)
                               (ast.ast-source-span-start-col origin))
                             form-search-start))]
@@ -6913,6 +6880,7 @@
                                 path
                                 (owned_view.compiler-owned-shared-view
                                   cached-source)
+                                (& walk-state.line-starts)
                                 name
                                 origin
                                 form-start))]
@@ -6923,12 +6891,14 @@
                               (let
                                 [end-position : ast.AstSourceSpan
                                   (compiler-semantic-source-position
-                                    cached-source
+                                    (& walk-state.line-starts)
+                                    (string.string-length (& cached-source))
                                     (string.string-length cached-source))]
                                 (compiler-semantic-definition-span
                                   path
                                   (owned_view.compiler-owned-shared-view
                                     cached-source)
+                                  (& walk-state.line-starts)
                                   name
                                   (ast.ast-source-span
                                     1
@@ -6975,13 +6945,6 @@
                         origin.ordinal
                         symbol.module-id)]
                     [(None) unit])
-                  (if (>= span.start-byte 0)
-                    (compiler-semantic-source-anchor-set!
-                      walk-state
-                      span.start-byte
-                      (ast.ast-source-span-start-line span.source)
-                      (ast.ast-source-span-start-col span.source))
-                    unit)
                   (set! walk-state.form-start form-start)
                   (compiler-semantic-module-event-push!
                     walk-state

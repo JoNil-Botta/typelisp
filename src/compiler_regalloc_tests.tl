@@ -18647,3 +18647,130 @@
               (= r1 cabi.compiler-reg-id-rbx))]
           [_ false])
         "pair of weight 10 must still evict two scalars of weight 3 each"))))
+
+(test
+  regalloc-walk-alias-propagates-phi-blocks-to-root
+  ;; When a scalar-alias member (%2 = mov %1) is a phi input in `merge`, its
+  ;; interval is rewritten onto root %1 before the coloring walk. Merging
+  ;; member phi-block metadata onto root %1 ensures a same-block spilled
+  ;; RegisterGroup phi destination (%4) does not partially overlap %1's slot.
+  ;; Likewise, a group-alias candidate (%6 = mov %5) that is a phi input in
+  ;; `merge` must not collide with a same-block group phi destination.
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %1 = add %0, 1 : i64
+           %2 = mov %1 : i64
+           %6 = mov %5 : i64
+           jump merge
+         merge:
+           %3 = phi [%2, entry] : i64
+           %4 = phi [%6, entry] : i64
+           %7 = add %3, 1 : i64
+           return %7")]
+    [vtypes : reg.CompilerRegVarTypes
+      (reg.compiler-reg-var-types-insert
+        (reg.compiler-reg-var-types-insert
+          (reg.compiler-reg-var-types-insert
+            (reg.compiler-reg-var-types-insert
+              (reg.compiler-reg-var-types-insert
+                (reg.compiler-reg-var-types-insert
+                  (reg.compiler-reg-var-types-insert
+                    (reg.compiler-reg-var-types-insert
+                      (reg.compiler-reg-var-types-empty)
+                      0
+                      (ast.AstType.I64))
+                    1
+                    (ast.AstType.I64))
+                  2
+                  (ast.AstType.I64))
+                3
+                (ast.AstType.I64))
+              4
+              (ast.AstType.String))
+            5
+            (ast.AstType.String))
+          6
+          (ast.AstType.String))
+        7
+        (ast.AstType.I64))]
+    ;; %1..%2 die at 2 before %4 starts at 3, so without phi-block propagation
+    ;; onto walk-alias root %1, %4's SpillPair would reuse %1's slot.
+    [intervals : reg.CompilerRegIntervalSeq
+      (reg.compiler-reg-interval-seq-prepend
+        (reg.CompilerRegInterval 1 0 1)
+        (&
+          (reg.compiler-reg-interval-seq-prepend
+            (reg.CompilerRegInterval 2 1 2)
+            (&
+              (reg.compiler-reg-interval-seq-prepend
+                (reg.CompilerRegInterval 5 0 1)
+                (&
+                  (reg.compiler-reg-interval-seq-prepend
+                    (reg.CompilerRegInterval 6 1 2)
+                    (&
+                      (reg.compiler-reg-interval-seq-prepend
+                        (reg.CompilerRegInterval 3 3 4)
+                        (&
+                          (reg.compiler-reg-interval-seq-prepend
+                            (reg.CompilerRegInterval 4 3 5)
+                            (&
+                              (reg.compiler-reg-interval-seq-prepend
+                                (reg.CompilerRegInterval 7 4 5)
+                                (& (reg.compiler-reg-interval-seq-empty)))))))))))))))]
+    [gset : live.CompilerLiveI64Set
+      (live.compiler-live-set-insert
+        (live.compiler-live-set-insert (live.compiler-live-set1 4) 5)
+        6)]
+    (match (reg.compiler-reg-color-stack-slots-with-stack-only
+      bases
+      (&
+        (reg.CompilerRegPlan.Plan
+          (reg.compiler-reg-assignment-table-empty)
+          (live.compiler-live-set-empty)
+          intervals
+          vtypes
+          (reg.compiler-reg-call-split-empty)))
+      (& gset)
+      (& (ir.compiler-ir-param-seq-empty))
+      (& blocks)
+      8
+      8
+      (& (live.compiler-live-set-empty))
+      (& (__tl_make-array i64 0))
+      false
+      false)
+      [(Remap remap _ off0 off1)
+        (let
+          [slot1 : i64 (array-ref remap 1)]
+          [slot2 : i64 (array-ref remap 2)]
+          [scalar-off : i64 (* (- 0 8) (+ slot1 1))]
+          [g4-off0 : i64 (array-ref off0 4)]
+          [g4-off1 : i64 (array-ref off1 4)]
+          [g6-off0 : i64 (array-ref off0 6)]
+          [g6-off1 : i64 (array-ref off1 6)]
+          (test.assert-true
+            (and (>= slot1 0) (= slot1 slot2))
+            "scalar alias web must merge %2 onto root %1")
+          (test.assert-true
+            (and
+              (< g4-off0 0)
+              (< g4-off1 0)
+              (not (= g4-off0 scalar-off))
+              (not (= g4-off1 scalar-off)))
+            "spilled group phi dst %4 must not overlap aliased scalar phi input %1/%2")
+          (test.assert-true
+            (and
+              (< g6-off0 0)
+              (< g6-off1 0)
+              (not (= g4-off0 g6-off0))
+              (not (= g4-off0 g6-off1))
+              (not (= g4-off1 g6-off0))
+              (not (= g4-off1 g6-off1)))
+            "spilled group phi dst %4 must not overlap group phi input %6"))]
+      [(None)
+        (test.assert-true
+          false
+          "expected remap for walk-alias phi-block propagation test")])))

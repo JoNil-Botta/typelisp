@@ -662,32 +662,42 @@
                         (concurrency-unlock!))
                       (ConcurrencyShared authority)]))))))))))
 
-;: Issue a second authority token for one live shareable resource. Thread
-;: task owners are deliberately excluded: their typed handles must remain
-;: move-only. The caller owns the returned token (see `ConcurrencyTokenResult`).
+;: Issue from an unsafe snapshot under the same lock as generation validation.
+;: The serialized address is compared only, never dereferenced. A negative
+;: field count selects the authority-based share path with no layout access.
+(unsafe
+  (define (concurrency-share-identity-token
+    [token : i64]
+    [box-address : i64]
+    [family : i64]
+    [field-count : i64]) : ConcurrencyTokenResult
+    (if (= family concurrency-family-thread)
+      (ConcurrencyTokenErr)
+      (unsafe
+        (concurrency-lock!)
+        (let
+          [slot : i64
+            (if (< field-count 0)
+              (concurrency-validated-resource token box-address family)
+              (concurrency-locked-resource token box-address family field-count))]
+          [issued : ConcurrencyTokenResult
+            (if (< slot 0)
+              (ConcurrencyTokenErr)
+              (concurrency-issue-token slot))]
+          (concurrency-unlock!)
+          issued)))))
+
+;: Issue a second authority token for one live shareable resource.
 (unsafe
   (define (concurrency-share-token
     [authority : (& authority ConcurrencyAuthority)]
     [family : i64]) : ConcurrencyTokenResult
-    (if (= family concurrency-family-thread)
-      (ConcurrencyTokenErr)
-      (let
-        [token : i64 (concurrency-authority-token authority)]
-        [box-address : i64 (concurrency-authority-address authority)]
-        (unsafe
-          (concurrency-lock!))
-        (let
-          [slot : i64
-            (unsafe
-              (concurrency-validated-resource token box-address family))]
-          [issued : ConcurrencyTokenResult
-            (if (< slot 0)
-              (ConcurrencyTokenErr)
-              (unsafe
-                (concurrency-issue-token slot)))]
-          (unsafe
-            (concurrency-unlock!))
-          issued)))))
+    (unsafe
+      (concurrency-share-identity-token
+        (concurrency-authority-token authority)
+        (concurrency-authority-address authority)
+        family
+        -1))))
 
 ;: Issue a second authority for one live shareable resource.
 (define (concurrency-share

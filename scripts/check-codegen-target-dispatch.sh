@@ -45,19 +45,21 @@ TOKEN_RE='CompilerLowerMode[.](Linux|Windows)[[:alnum:]_]*|CompilerLower(Linux|W
 
 # Print `path<TAB>role` for every covered module.
 discover_modules() {
-    for path in src/compiler_*.tl; do
-        [ -f "$path" ] || continue
-        if ! printf '%s\n' "$path" | grep -Eq "$FAMILY_RE"; then
-            continue
-        fi
-        case "$path" in
-            *_tests.tl) role=test ;;
-            *_linux.tl|*_windows.tl) role=leaf ;;
-            src/compiler_lower*) role=lower ;;
-            *) role=core ;;
-        esac
-        printf '%s\t%s\n' "$path" "$role"
-    done
+    {
+        for path in src/compiler_*.tl; do
+            if [ -f "$path" ]; then
+                printf '%s\n' "$path"
+            fi
+        done
+    } | awk -v family="$FAMILY_RE" '
+        $0 ~ family {
+            if (/_tests[.]tl$/) role = "test"
+            else if (/_(linux|windows)[.]tl$/) role = "leaf"
+            else if (/^src\/compiler_lower/) role = "lower"
+            else role = "core"
+            printf "%s\t%s\n", $0, role
+        }
+    '
 }
 
 # Validate inventory directory and print `DIR/*.tsv` in LC_ALL=C sorted order.

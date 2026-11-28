@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+17291.61	Same-host measurement against 314a321a0 covers compiling the resolved configuration, origin rendering, and frozen worker transport.

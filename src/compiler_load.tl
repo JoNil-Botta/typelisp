@@ -1193,12 +1193,11 @@
   [paths : (& cli_option.CompilerInvocationPaths)]
   [manifests : (__tl_dyn-array CompilerPackageManifestInput)]) : CompilerCommandSession
   (let
-    [previous : CompilerCommandSession
-      (CompilerCommandSession
-        (compiler-load-serial-test-session-state)
-        (compiler-load-global-array-element-shared-view
-          compiler-load-default-session-state
-          0))]
+    [active : CompilerLoadSessionState
+      (compiler-load-serial-test-session-state)]
+    [_default-installed : unit (compiler-load-default-session-use!)]
+    [previous-default : CompilerLoadSessionState
+      (compiler-load-serial-test-session-state)]
     (compiler-load-default-session-state-set!
       (compiler-load-session-state-new-with-reset-safety-and-catalog
         true
@@ -1207,7 +1206,7 @@
         (cli_option.clone-compiler-invocation-paths paths)
         manifests))
     (compiler-load-default-session-use!)
-    previous))
+    (CompilerCommandSession active previous-default)))
 
 (define (compiler-command-session-finish
   [previous : CompilerCommandSession]

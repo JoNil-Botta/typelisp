@@ -14,7 +14,6 @@ set -eu
 # scripts/check-bootstrap-fixpoint.sh, so stage0 publication does not depend on
 # an already-working `build` command in the seed compiler.
 #
-# The seed's embedded stdlib must include the APIs imported by this compiler.
 # See docs/testing-and-bootstrap.md for the minimum published revision.
 #
 # usage: scripts/build-stage0.sh <seed-compiler> <output-binary>
@@ -42,6 +41,7 @@ case "$SEED" in
 esac
 
 . "$ROOT/scripts/lib-native-link.sh"
+. "$ROOT/scripts/lib-stage0.sh"
 native_link_detect_host
 configure_toolchain linker-only
 . "$ROOT/scripts/lib-build-provenance.sh"
@@ -102,9 +102,7 @@ while [ "$i" -le "$STAGES" ]; do
         STAGE_BIN="$WORKDIR/stage$i$NL_BIN_EXT"
     fi
     EMBEDDED_STDLIB_TLCI_ARGS=
-    # The seed runs against its embedded stdlib. Its output embeds the new
-    # sources from the checkout, which subsequent stages can compile.
-    STAGE_CWD=$WORKDIR
+    STAGE_CWD=$WORKDIR/seed-cwd
     STAGE_SOURCE="$ROOT/src/main.tl"
     STAGE_STDLIB_ARGS=
     PREBUILT_STDLIB_ARGS="--no-prebuilt-stdlib"
@@ -117,10 +115,12 @@ while [ "$i" -le "$STAGES" ]; do
         STAGE_CWD=$ROOT
         STAGE_SOURCE=src/main.tl
         STAGE_STDLIB_ARGS="--stdlib-root stdlib"
+    else
+        prepare_stage0_cwd "$ROOT/stdlib" "$STAGE_CWD"
     fi
     echo "[build-stage0] stage$i: compile src/main.tl ($NL_BOOTSTRAP_TARGET)"
     if ! run_with_heartbeat_capture "compile stage$i" "$COMPILE_STDOUT" "$COMPILE_STDERR" \
-        env -C "$STAGE_CWD" TYPELISP_SYSROOT=none \
+        env -C "$STAGE_CWD" TYPELISP_STDLIB_ROOT= TYPELISP_SYSROOT=none \
         "$PREV" compile "$STAGE_SOURCE" -o "$STAGE_ASM" \
         --target "$NL_BOOTSTRAP_TARGET" \
         $(native_target_cfg_args) \

@@ -42,6 +42,7 @@ cd "$ROOT"
 # / OBJ_EXT / BIN_EXT and defines configure_toolchain, run_with_heartbeat, and
 # assemble_and_link.
 . "$ROOT/scripts/lib-native-link.sh"
+. "$ROOT/scripts/lib-stage0.sh"
 native_link_detect_host
 # Windows stage links write a COFF TimeDateStamp of 0 instead of the link time,
 # so independent CI lanes build byte-identical compilers (#7767 slice 2). Not
@@ -63,7 +64,6 @@ elif [ -n "${TYPELISP_BIN:-}" ]; then
 else
     # Local-development fallback: fetch the published self-hosted
     # stage0 (CI passes a fetched/bootstrapped compiler via TYPELISP_BIN).
-    . "$ROOT/scripts/lib-stage0.sh"
     COMPILER=$(resolve_stage0_compiler "$ROOT") || exit 1
 fi
 
@@ -290,9 +290,8 @@ run_bootstrap_compile() {
     _btc_label=$1
     shift
     if [ "$_btc_label" = "stage0 -> stage1.s" ]; then
-        # Compile the first executable against the stdlib that implements the
-        # seed's ABI. The new sources are still included in stage1's payload.
-        run_with_heartbeat "$_btc_label" env -C "$WORKDIR" TYPELISP_SYSROOT=none "$@" || return $?
+        prepare_stage0_cwd "$BOOTSTRAP_STDLIB_ROOT" "$WORKDIR/seed-cwd" || return $?
+        run_with_heartbeat "$_btc_label" env -C "$WORKDIR/seed-cwd" TYPELISP_STDLIB_ROOT= TYPELISP_SYSROOT=none "$@" || return $?
     elif [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ]; then
         run_with_heartbeat \
             "$_btc_label" env -C "$BOOTSTRAP_SOURCE_ROOT" TYPELISP_SYSROOT=none "$@" || return $?

@@ -228,7 +228,8 @@ compile_cli_to_asm() {
     start=$(now_ms)
     compile_cwd=$ROOT
     if [ "$label" = seed-to-shared-stage1 ]; then
-        compile_cwd=$logdir
+        compile_cwd=$logdir/seed-cwd
+        prepare_stage0_cwd "$ROOT/stdlib" "$compile_cwd"
         case "$compiler" in /*) ;; *) compiler="$ROOT/$compiler" ;; esac
         set -- "$compiler" compile "$ROOT/src/main.tl" -o "$asm" \
             --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) \

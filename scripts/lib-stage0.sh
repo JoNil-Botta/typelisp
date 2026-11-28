@@ -8,6 +8,16 @@
 # Source it (not exec): `. "$ROOT/scripts/lib-stage0.sh"`. POSIX sh only — no
 # `local`, arrays, or bashisms.
 
+# Stage 1 needs the checkout's stdlib APIs, but the code implementing borrowed
+# strings must match the ABI of the compiler emitting the first executable.
+# Use this isolated cwd only for the seed invocation. Missing modules resolve
+# to the seed's embedded sources. The compiler payload still embeds the checkout.
+prepare_stage0_cwd() {
+    mkdir "$2" &&
+        cp -R "$1" "$2/stdlib" &&
+        rm "$2/stdlib/string.tl" "$2/stdlib/runtime.tl"
+}
+
 # stage0_host_exe_suffix
 #   Echo the host executable suffix (".exe" on Windows Git Bash/MSYS/Cygwin,
 #   empty elsewhere).

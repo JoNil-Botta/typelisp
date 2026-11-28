@@ -52,7 +52,9 @@
   (offset i64)
   (target RelaTarget)
   (ty i64)
-  (addend i64))
+  (addend i64)
+  ;; COFF REL32 covers both direct branches and RIP-relative memory operands.
+  (branch bool))
 
 (import (vector.vector Rela core) as relas)
 
@@ -565,7 +567,7 @@
   [target : RelaTarget]
   [ty : i64]
   [addend : i64]) : unit
-  (relas.push-ref! (&mut s.relocations) (Rela offset target ty addend)))
+  (relas.push-ref! (&mut s.relocations) (Rela offset target ty addend false)))
 
 (define (append-generated! [image : (&mut Image)] [s : Section]) : Status
   (when

@@ -6,7 +6,6 @@
 (import stdlib.iterator)
 (import compiler_tlci_native_producer as producer)
 (import compiler_tlci_native_image as native_image)
-(import compiler_backend as backend)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
@@ -132,31 +131,57 @@
 
 (test native-source-call-pattern-fallback (producer-pattern-fallback!))
 
-(test
-  native-registration-selects-platform-entry
-  (match (backend.compiler-backend-emit-source-object-image-for-target
-    "(define (macro-entry-0 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:export-symbol \"tlci_macro_entry_0\") : i64 (+ a b c d e f))\n(define (main) : i64 0)"
-    (Windows))
-    [(Err _) (test.assert-true false "macro C entry object compiles")]
-    [(Ok image)
-      (let
-        [offsets : (__tl_dyn-array i64)
-          (producer.embedded-native-entry-offsets (& image) 1)]
-        (test.assert-i64-eq (array-length offsets) 1 "one registered entry")
-        (test.assert-i64-eq
-          (array-ref offsets 0)
-          (native_image.compiler-tlci-native-entry-offset
-            (& image)
-            "tlci_macro_entry_0")
-          "registration selects the C export")
-        (test.assert-true
-          (not
-            (=
+(define (platform-entry! [windows-target : bool]) : unit
+  (match (producer.embedded-native-compile-source
+    "(extern host-call (:symbol \"_tl_comptime_host_fuel-check\") : (CFunc non-null (-> i64 i64 i64 i64 i64 i64)))
+(define (macro-entry-0 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:export-symbol \"tlci_macro_entry_0\") : i64 (host-call (+ a f) b c d e))"
+    windows-target)
+    [(Err message) (test.assert-true false message)]
+    [(Ok assembly)
+      (match (native_image.compiler-tlci-native-layout-image
+        (&mut assembly.image)
+        (&mut assembly.values))
+        [(Err message) (test.assert-true false message)]
+        [(Ok layout)
+          (let
+            [offsets
+              (producer.embedded-native-entry-offsets (& assembly) (& layout) 1)]
+            (test.assert-i64-eq (array-length offsets) 1 "one registered entry")
+            (test.assert-i64-eq
               (array-ref offsets 0)
               (native_image.compiler-tlci-native-entry-offset
-                (& image)
-                "tlci_macro_entry_0$typelisp")))
-          "the C entry differs from its six-position Internal body"))]))
+                (& assembly)
+                (& layout)
+                "tlci_macro_entry_0")
+              "registration selects the C export")
+            (test.assert-true
+              (not
+                (=
+                  (array-ref offsets 0)
+                  (native_image.compiler-tlci-native-entry-offset
+                    (& assembly)
+                    (& layout)
+                    "tlci_macro_entry_0$typelisp")))
+              "the C entry differs from its six-position Internal body")
+            (test.assert-i64-eq layout.import-count 1 "one callback cell")
+            (test.assert-i64-eq
+              (native_image.compiler-tlci-native-entry-offset
+                (& assembly)
+                (& layout)
+                "tl_tlci_call_image_entry")
+              -1
+              "no runtime entry was emitted")
+            (test.assert-i64-eq
+              (native_image.compiler-tlci-native-entry-offset
+                (& assembly)
+                (& layout)
+                "_tl_start")
+              -1
+              "no process entry was emitted"))])]))
+
+(test native-registration-selects-platform-entry (platform-entry! true))
+
+(test native-linux-registration-selects-platform-entry (platform-entry! false))
 
 ;; Run by the TLCI image gate's separately built, short-timeout driver: the
 ;; unfixed diagnostic revisits a computed splice forever. Refs #9356.

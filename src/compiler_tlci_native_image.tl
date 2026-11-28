@@ -1,25 +1,16 @@
-;; compiler_tlci_native_image.tl - Lay out a normal-backend object image as a
-;; tlci-mappable code region (refs #5213 normal-backend pivot).
-;;
-;; The transformer program is compiled by the ordinary pipeline into a
-;; CompilerObjectImage; this module renders its sections with the ELF
-;; emitter's encoder (one encoder, no parallel implementation), lays them out
-;; in one region (text | rodata | data | got | bss), resolves every internal
-;; relocation to final rel32/disp32 values, points extern RipValue sites at
-;; loader-bound GOT slots, and records the base-relative fixups (absolute
-;; 8-byte slots) plus the named imports the loader must bind before the W^X
-;; seal. Extern Call/TailCall sites are rejected: host access goes through
-;; extern *values* (GOT loads), never direct extern calls.
-(import stdlib.iterator)
+;; Lay out the final assembler's sections and relocations in one TLCI code
+;; region. The loader fills callback slots and rebases absolute data pointers.
 (import compiler_owned_view as owned_view)
+(import stdlib.iterator)
+(import stdlib.byte_buf_core)
 (import stdlib.str_cat_runtime as str_cat)
-(import compiler_object as cobj)
+(import stdlib.string)
+(import compiler_linux_asm_reader as reader)
+(import compiler_linux_asm_layout as asm)
+(import compiler_linux_asm_resolve as resolve)
+(import compiler_linux_asm_symbols as sym)
 (import compiler_object_layout as layout)
 (import tlci_core)
-(import stdlib.byte_buf_core)
-(import stdlib.hashmap)
-(import (hashmap.hashmap String i64) as tlci_native_string_i64_map)
-(import stdlib.string)
 
 (defstruct CompilerTlciNativeLayout
   (bytes (__tl_dyn-array u8))
@@ -29,180 +20,24 @@
   (import-offsets (__tl_dyn-array i64))
   (import-count i64)
   (fixup-offsets (__tl_dyn-array i64))
-  (fixup-count i64))
+  (fixup-count i64)
+  (section-bases (__tl_dyn-array i64)))
 
 (defenum ResultCompilerTlciNativeLayout
   (Ok CompilerTlciNativeLayout)
   (Err String))
 
+(defstruct CompilerTlciNativeAssembly
+  (image asm.Image)
+  (values resolve.Values))
+
+(defenum ResultCompilerTlciNativeAssembly
+  (Ok CompilerTlciNativeAssembly)
+  (Err String))
+
 (define compiler-tlci-native-import-cap : i64
   256)
 
-(define (compiler-tlci-native-align [offset : i64] [align : i64]) : i64
-  (layout.compiler-object-layout-align-offset offset align))
-
-(define (compiler-tlci-native-section-instrs
-  [image : (& cobj.CompilerObjectImage)]
-  [kind : cobj.CompilerObjectSectionId]) : cobj.CompilerObjectX64InstrList
-  (match (cobj.compiler-object-section-list-find image.sections kind)
-    [(Section _ _ instrs) instrs]))
-
-(define (compiler-tlci-native-section-data
-  [image : cobj.CompilerObjectImage]
-  [kind : cobj.CompilerObjectSectionId]) : cobj.CompilerObjectDataRecordList
-  (match (cobj.compiler-object-section-list-find image.sections kind)
-    [(Section _ data _) data]))
-
-;; Every absolute SymbolAddress data record becomes exactly one load-base
-;; fixup. Size the output from the object rather than imposing a fixed ceiling:
-;; large native declaration generators can legitimately carry more than 1024
-;; records. Refs #6551.
-(define (compiler-tlci-native-data-fixup-count
-  [records : cobj.CompilerObjectDataRecordList]) : i64
-  (let
-    [count : i64 (cobj.compiler-object-data-record-list-count records)]
-    [fixups : i64 0]
-    (for [index (iterator.range 0 count)]
-      (match (cobj.compiler-object-data-record-list-ref records index)
-        [(SymbolAddress _) (+= fixups 1)]
-        [_ unit]))
-    fixups))
-
-;; Section base offsets for one layout run, passed by value.
-(defstruct CompilerTlciNativeBases
-  (text i64)
-  (rodata i64)
-  (data i64)
-  (got i64)
-  (bss i64))
-
-(define (compiler-tlci-native-fail!
-  [error : (&mut error (__tl_dyn-array String))]
-  [message : String]) : i64
-  (if (= (string.string-length (array-ref error 0)) 0)
-    (set! (array-ref error 0) message)
-    unit)
-  -1)
-
-;; One layout-local index replaces a full instruction/data/symbol scan at
-;; every relocation. Large generated transformer programs have tens of
-;; thousands of branch relocations, so resolving each target from the start
-;; of the text list makes layout quadratic in the generated code size.
-(defstruct CompilerTlciNativeSymbolIndex
-  (offsets tlci_native_string_i64_map.Map)
-  (externs tlci_native_string_i64_map.Map))
-
-(define (compiler-tlci-native-index-data-labels!
-  [offsets : (&mut offsets tlci_native_string_i64_map.Map)]
-  [records : cobj.CompilerObjectDataRecordList]
-  [base : i64]) : unit
-  (let
-    [count : i64 (cobj.compiler-object-data-record-list-count records)]
-    [offset : i64 base]
-    (for [index (iterator.range 0 count)]
-      (let
-        [record : cobj.CompilerObjectDataRecord
-          (cobj.compiler-object-data-record-list-ref records index)]
-        (match (owned_view.compiler-owned-shared-view record)
-          [(Label name)
-            (tlci_native_string_i64_map.insert-if-absent-ref!
-              offsets
-              name
-              offset)
-            unit]
-          [_ unit])
-        (set!
-          offset
-          (cobj.compiler-object-data-record-end-offset (& record) offset))))))
-
-(define (compiler-tlci-native-build-symbol-index
-  [image : cobj.CompilerObjectImage]
-  [bases : CompilerTlciNativeBases]) : CompilerTlciNativeSymbolIndex
-  (let
-    [instrs : cobj.CompilerObjectX64InstrList
-      (compiler-tlci-native-section-instrs (& image) cobj.text-id)]
-    [instr-count : i64 (cobj.compiler-object-instr-list-count instrs)]
-    [offsets : tlci_native_string_i64_map.Map
-      (tlci_native_string_i64_map.with-capacity (+ instr-count 16))]
-    [offset : i64 bases.text]
-    [symbols : cobj.CompilerObjectSymbolList
-      (owned_view.compiler-owned-shared-view image.symbols)]
-    [symbol-count : i64 (cobj.compiler-object-symbol-list-count symbols)]
-    [externs : tlci_native_string_i64_map.Map
-      (tlci_native_string_i64_map.with-capacity (+ symbol-count 1))]
-    (for [instr-index (iterator.range 0 instr-count)]
-      (let
-        [instr : cobj.CompilerObjectX64Instr
-          (cobj.compiler-object-instr-list-ref instrs instr-index)]
-        (match (owned_view.compiler-owned-shared-view instr)
-          [(Label name)
-            (tlci_native_string_i64_map.insert-if-absent-ref!
-              (&mut offsets)
-              name
-              offset)
-            unit]
-          [_ unit])
-        (+= offset (layout.compiler-object-layout-instr-size (& instr)))))
-    (compiler-tlci-native-index-data-labels!
-      (&mut offsets)
-      (compiler-tlci-native-section-data
-        (owned_view.compiler-owned-shared-view image)
-        cobj.rodata-id)
-      bases.rodata)
-    (compiler-tlci-native-index-data-labels!
-      (&mut offsets)
-      (compiler-tlci-native-section-data
-        (owned_view.compiler-owned-shared-view image)
-        cobj.data-id)
-      bases.data)
-    (compiler-tlci-native-index-data-labels!
-      (&mut offsets)
-      (compiler-tlci-native-section-data image cobj.bss-id)
-      bases.bss)
-    (for [symbol-index (iterator.range 0 symbol-count)]
-      (match (cobj.compiler-object-symbol-list-ref symbols symbol-index)
-        [(Symbol name binding _ _)
-          (match binding
-            [(Extern)
-              (tlci_native_string_i64_map.insert-ref! (&mut externs) name 1)]
-            [_ unit])]))
-    (CompilerTlciNativeSymbolIndex offsets externs)))
-
-;; GOT slot offset for extern `name`, allocating on first use. This also keeps
-;; the borrow-in-loop then consume-after-loop ownership pattern exercised by a
-;; whole-compiler function body.
-(define (compiler-tlci-native-got-slot!
-  [import-names : (&mut import-names (__tl_dyn-array String))]
-  [import-offsets : (&mut import-offsets (__tl_dyn-array i64))]
-  [import-count : (&mut import-count (__tl_dyn-array i64))]
-  [error : (&mut error (__tl_dyn-array String))]
-  [bases : CompilerTlciNativeBases]
-  [name : String]) : i64
-  (let
-    [count : i64 (array-ref import-count 0)]
-    [index : i64 0]
-    [found : i64 -1]
-    (while (and (< found 0) (< index count))
-      (if (string.eq (array-ref import-names index) name)
-        (set! found index)
-        (+= index 1)))
-    (if (>= found 0)
-      (array-ref import-offsets found)
-      (if (>= count compiler-tlci-native-import-cap)
-        (compiler-tlci-native-fail!
-          error
-          "tlci native image: too many imported symbols")
-        (let
-          [offset : i64 (+ bases.got (* count 8))]
-          (set! (array-ref import-names count) name)
-          (set! (array-ref import-offsets count) offset)
-          (set! (array-ref import-count 0) (+ count 1))
-          offset)))))
-
-;; Resolve symbol `name` to its region offset: text labels, rodata/data
-;; labels, then bss labels. Externs resolve to their GOT slot. -1 = unknown.
-;; Module-qualified spellings of host externs resolve to the canonical ABI
-;; symbol (generated entry modules qualify the extern user id).
 (define (compiler-tlci-native-prefix?
   [text : (& text str)]
   [prefix : (& prefix str)]) : bool
@@ -213,464 +48,275 @@
       (>= text-len prefix-len)
       (string.eq (string.substring text 0 prefix-len) prefix))))
 
-(define (compiler-tlci-native-extern-alias [name : String]) : String
+(define (compiler-tlci-native-section-kind [name : (& str)]) : i64
+  (cond
+    [(or
+        (string.eq name ".text")
+        (compiler-tlci-native-prefix? name ".text.")
+        (compiler-tlci-native-prefix? name ".text$"))
+      0]
+    [(or
+        (string.eq name ".rodata")
+        (compiler-tlci-native-prefix? name ".rodata.")
+        (string.eq name ".rdata")
+        (compiler-tlci-native-prefix? name ".rdata.")
+        (compiler-tlci-native-prefix? name ".rdata$"))
+      1]
+    [(or
+        (string.eq name ".data")
+        (compiler-tlci-native-prefix? name ".data.")
+        (compiler-tlci-native-prefix? name ".data$"))
+      2]
+    [(or
+        (string.eq name ".bss")
+        (compiler-tlci-native-prefix? name ".bss.")
+        (compiler-tlci-native-prefix? name ".bss$"))
+      3]
+    [else -1]))
+
+(define (compiler-tlci-native-assemble
+  [source : (& str)]
+  [windows-target : bool]) : ResultCompilerTlciNativeAssembly
   (let
-    [qualified-prefix : String "_tl_tlci_entries_comptime_host_"]
-    (if (compiler-tlci-native-prefix? name qualified-prefix)
-      (str_cat.str-cat
-        "_tl_comptime_host_"
-        (string.substring
-          name
-          (string.string-length qualified-prefix)
-          (-
-            (string.string-length name)
-            (string.string-length qualified-prefix))))
-      name)))
-
-(define (compiler-tlci-native-index-offset
-  [symbols : (& symbols CompilerTlciNativeSymbolIndex)]
-  [name : (& name str)]) : i64
-  (match (tlci_native_string_i64_map.get-borrowed (& symbols.offsets) name)
-    [(LookupFound offset) offset]
-    [(LookupMissing) -1]))
-
-(define (compiler-tlci-native-index-extern?
-  [symbols : (& symbols CompilerTlciNativeSymbolIndex)]
-  [name : (& name str)]) : bool
-  (tlci_native_string_i64_map.contains-borrowed? (& symbols.externs) name))
-
-(define (compiler-tlci-native-symbol-offset!
-  [import-names : (&mut import-names (__tl_dyn-array String))]
-  [import-offsets : (&mut import-offsets (__tl_dyn-array i64))]
-  [import-count : (&mut import-count (__tl_dyn-array i64))]
-  [error : (&mut error (__tl_dyn-array String))]
-  [bases : CompilerTlciNativeBases]
-  [symbols : (& symbols CompilerTlciNativeSymbolIndex)]
-  [name : String]) : i64
-  (let
-    [offset : i64 (compiler-tlci-native-index-offset symbols (& name))]
-    (if (>= offset 0)
-      offset
-      (let
-        [extern-name : String
-          (compiler-tlci-native-extern-alias
-            (owned_view.compiler-owned-shared-view name))]
-        (if (compiler-tlci-native-index-extern? symbols (& extern-name))
-          (compiler-tlci-native-got-slot!
-            import-names
-            import-offsets
-            import-count
-            error
-            bases
-            extern-name)
-          (compiler-tlci-native-fail!
-            error
-            (str_cat.str-cat "tlci native image: unresolved symbol " name)))))))
-
-;; Write a little-endian i32 at `offset`.
-(define (compiler-tlci-native-patch-i32!
-  [bytes : (&mut bytes (__tl_dyn-array u8))]
-  [offset : i64]
-  [value : i64]) : unit
-  (set! (array-ref bytes offset) (cast (bit-and value 0xff) : u8))
-  (set! (array-ref bytes (+ offset 1)) (cast (bit-and (shr value 8) 0xff) : u8))
-  (set!
-    (array-ref bytes (+ offset 2))
-    (cast (bit-and (shr value 16) 0xff) : u8))
-  (set!
-    (array-ref bytes (+ offset 3))
-    (cast (bit-and (shr value 24) 0xff) : u8)))
-
-;; Patch one rel32 site at region offset `site` to reach symbol `target`:
-;; value = target-offset - (site + 4). Returns false on resolution failure.
-(define (compiler-tlci-native-patch-rel32!
-  [import-names : (&mut import-names (__tl_dyn-array String))]
-  [import-offsets : (&mut import-offsets (__tl_dyn-array i64))]
-  [import-count : (&mut import-count (__tl_dyn-array i64))]
-  [error : (&mut error (__tl_dyn-array String))]
-  [bases : CompilerTlciNativeBases]
-  [symbols : (& symbols CompilerTlciNativeSymbolIndex)]
-  [bytes : (&mut bytes (__tl_dyn-array u8))]
-  [site : i64]
-  [target : String]) : bool
-  (let
-    [target-offset : i64
-      (compiler-tlci-native-symbol-offset!
-        import-names
-        import-offsets
-        import-count
-        error
-        bases
-        symbols
-        target)]
-    (if (< target-offset 0)
-      false
-      (begin
-        (compiler-tlci-native-patch-i32!
-          bytes
-          site
-          (- target-offset (+ site 4)))
-        true))))
-
-;; Patch every symbolic text instruction site in `bytes`, mirroring the ELF
-;; emitter's site-offset walk exactly. Extern direct calls are rejected: host
-;; access goes through extern-value GOT loads only.
-(define (compiler-tlci-native-patch-text!
-  [import-names : (&mut import-names (__tl_dyn-array String))]
-  [import-offsets : (&mut import-offsets (__tl_dyn-array i64))]
-  [import-count : (&mut import-count (__tl_dyn-array i64))]
-  [error : (&mut error (__tl_dyn-array String))]
-  [bases : CompilerTlciNativeBases]
-  [symbols : (& symbols CompilerTlciNativeSymbolIndex)]
-  [image : cobj.CompilerObjectImage]
-  [bytes : (__tl_dyn-array u8)]) : bool
-  (let
-    [instrs : cobj.CompilerObjectX64InstrList
-      (compiler-tlci-native-section-instrs (& image) cobj.text-id)]
-    [count : i64 (cobj.compiler-object-instr-list-count instrs)]
-    [index : i64 0]
-    [offset : i64 bases.text]
-    [ok : bool true]
-    (while (and ok (< index count))
-      (let
-        [instr : cobj.CompilerObjectX64Instr
-          (cobj.compiler-object-instr-list-ref instrs index)]
-        (match (owned_view.compiler-owned-shared-view instr)
-          [(or (Call target) (TailCall target))
-            (if (compiler-tlci-native-index-extern? symbols (& target))
-              (begin
-                (compiler-tlci-native-fail!
-                  error
-                  (str_cat.str-cat
-                    "tlci native image: direct extern call "
-                    target))
-                (set! ok false))
-              (set!
-                ok
-                (compiler-tlci-native-patch-rel32!
-                  import-names
-                  import-offsets
-                  import-count
-                  error
-                  bases
-                  symbols
-                  (&mut bytes)
-                  (+ offset 1)
-                  target)))]
-          [(Jump target)
-            (set!
-              ok
-              (compiler-tlci-native-patch-rel32!
-                import-names
-                import-offsets
-                import-count
-                error
-                bases
-                symbols
-                (&mut bytes)
-                (+ offset 1)
-                target))]
-          [(Ja target)
-            (set!
-              ok
-              (compiler-tlci-native-patch-rel32!
-                import-names
-                import-offsets
-                import-count
-                error
-                bases
-                symbols
-                (&mut bytes)
-                (+ offset 2)
-                target))]
-          [(Jcc cc target)
-            (if (cobj.compiler-object-condition-code-valid? cc)
-              (set!
-                ok
-                (compiler-tlci-native-patch-rel32!
-                  import-names
-                  import-offsets
-                  import-count
-                  error
-                  bases
-                  symbols
-                  (&mut bytes)
-                  (+ offset 2)
-                  target))
-              (begin
-                (compiler-tlci-native-fail!
-                  error
-                  "tlci native image: condition code must be between 0 and 15")
-                (set! ok false)))]
-          [(Branch true-target false-target)
-            (set!
-              ok
-              (compiler-tlci-native-patch-rel32!
-                import-names
-                import-offsets
-                import-count
-                error
-                bases
-                symbols
-                (&mut bytes)
-                (+ offset 5)
-                true-target))
-            (if ok
-              (set!
-                ok
-                (compiler-tlci-native-patch-rel32!
-                  import-names
-                  import-offsets
-                  import-count
-                  error
-                  bases
-                  symbols
-                  (&mut bytes)
-                  (+ offset 10)
-                  false-target))
-              unit)]
-          [(or (LoadRip target) (LoadRipAddress target)
-               (LoadRipAddressR11 target) (StoreRip target) (MovRcxRip target)
-               (MovRdxRip target) (LoadRipAddressRdx target)
-               (StoreR14Rip target) (StoreR15Rip target) (AddRcxRip target))
-            (set!
-              ok
-              (compiler-tlci-native-patch-rel32!
-                import-names
-                import-offsets
-                import-count
-                error
-                bases
-                symbols
-                (&mut bytes)
-                (+ offset 3)
-                target))]
-          [(XorpdRip target)
-            (set!
-              ok
-              (compiler-tlci-native-patch-rel32!
-                import-names
-                import-offsets
-                import-count
-                error
-                bases
-                symbols
-                (&mut bytes)
-                (+ offset 4)
-                target))]
-          [_ unit])
-        (+= offset (layout.compiler-object-layout-instr-size (& instr)))
-        (+= index 1)))
-    ok))
-
-;; Patch SymbolAddress slots in a rendered data region and record each slot
-;; as a base-relative fixup. `region-base` is the region offset where these
-;; records begin.
-(define (compiler-tlci-native-patch-data!
-  [import-names : (&mut import-names (__tl_dyn-array String))]
-  [import-offsets : (&mut import-offsets (__tl_dyn-array i64))]
-  [import-count : (&mut import-count (__tl_dyn-array i64))]
-  [error : (&mut error (__tl_dyn-array String))]
-  [bases : CompilerTlciNativeBases]
-  [symbols : (& symbols CompilerTlciNativeSymbolIndex)]
-  [image : cobj.CompilerObjectImage]
-  [bytes : (&mut bytes (__tl_dyn-array u8))]
-  [kind : cobj.CompilerObjectSectionId]
-  [region-base : i64]
-  [fixup-offsets : (&mut fixup-offsets (__tl_dyn-array i64))]
-  [fixup-count : (__tl_dyn-array i64)]) : bool
-  (let
-    [records : cobj.CompilerObjectDataRecordList
-      (compiler-tlci-native-section-data image kind)]
-    [count : i64 (cobj.compiler-object-data-record-list-count records)]
-    [index : i64 0]
-    [offset : i64 region-base]
-    [ok : bool true]
-    (while (and ok (< index count))
-      (let
-        [record : cobj.CompilerObjectDataRecord
-          (cobj.compiler-object-data-record-list-ref records index)]
-        (match (owned_view.compiler-owned-shared-view record)
-          [(SymbolAddress target)
-            (let
-              [value : i64
-                (compiler-tlci-native-symbol-offset!
-                  import-names
-                  import-offsets
-                  import-count
-                  error
-                  bases
-                  symbols
-                  target)]
-              (if (< value 0)
-                (set! ok false)
-                (let
-                  [slot : i64 (array-ref fixup-count 0)]
-                  (if (>= slot (array-length fixup-offsets))
-                    (begin
-                      (compiler-tlci-native-fail!
-                        error
-                        "tlci native image: too many base fixups")
-                      (set! ok false))
-                    (begin
-                      (compiler-tlci-native-patch-i32! bytes offset value)
-                      (compiler-tlci-native-patch-i32! bytes (+ offset 4) 0)
-                      (set! (array-ref fixup-offsets slot) offset)
-                      (set! (array-ref fixup-count 0) (+ slot 1)))))))]
-          [(SymbolRva32 _)
-            (compiler-tlci-native-fail!
-              error
-              "tlci native image: SymbolRva32 is not supported")
-            (set! ok false)]
-          [_ unit])
-        (set!
-          offset
-          (cobj.compiler-object-data-record-end-offset (& record) offset))
-        (+= index 1)))
-    ok))
-
-;; Lay out the object image as one mappable region: text | rodata | data |
-;; got | bss. Renders sections with the ELF encoder, resolves every internal
-;; relocation in place, assigns GOT slots for extern value loads, and
-;; returns the bytes plus the loader's import and base-fixup records.
-(define (compiler-tlci-native-layout-image [image : cobj.CompilerObjectImage]) : ResultCompilerTlciNativeLayout
-  (let
-    [text-instrs : cobj.CompilerObjectX64InstrList
-      (compiler-tlci-native-section-instrs (& image) cobj.text-id)]
-    [text-size : i64
-      (layout.compiler-object-layout-instrs-size (& text-instrs))]
-    [rodata-records : cobj.CompilerObjectDataRecordList
-      (compiler-tlci-native-section-data
-        (owned_view.compiler-owned-shared-view image)
-        cobj.rodata-id)]
-    [rodata-base : i64 (compiler-tlci-native-align text-size 16)]
-    [rodata-size : i64
-      (layout.compiler-object-layout-data-records-size-from
-        (& rodata-records)
-        rodata-base)]
-    [data-records : cobj.CompilerObjectDataRecordList
-      (compiler-tlci-native-section-data
-        (owned_view.compiler-owned-shared-view image)
-        cobj.data-id)]
-    [data-base : i64 (compiler-tlci-native-align rodata-size 16)]
-    [data-size : i64
-      (layout.compiler-object-layout-data-records-size-from
-        (& data-records)
-        data-base)]
-    [got-base : i64 (compiler-tlci-native-align data-size 8)]
-    [got-size : i64 (* compiler-tlci-native-import-cap 8)]
-    [bss-records : cobj.CompilerObjectDataRecordList
-      (compiler-tlci-native-section-data
-        (owned_view.compiler-owned-shared-view image)
-        cobj.bss-id)]
-    [bss-base : i64 (compiler-tlci-native-align (+ got-base got-size) 16)]
-    [bss-size : i64
-      (-
-        (layout.compiler-object-layout-data-records-size-from
-          (& bss-records)
-          bss-base)
-        bss-base)]
-    [bases : CompilerTlciNativeBases
-      (CompilerTlciNativeBases 0 rodata-base data-base got-base bss-base)]
-    [symbols-index : CompilerTlciNativeSymbolIndex
-      (compiler-tlci-native-build-symbol-index
-        (owned_view.compiler-owned-shared-view image)
-        bases)]
-    [import-names : (__tl_dyn-array String)
-      (__tl_make-array String compiler-tlci-native-import-cap)]
-    [import-offsets : (__tl_dyn-array i64)
-      (__tl_make-array i64 compiler-tlci-native-import-cap)]
-    [import-count : (__tl_dyn-array i64) (__tl_make-array 0)]
-    [error : (__tl_dyn-array String) (__tl_make-array "")]
-    [fixup-cap : i64
-      (+
-        (compiler-tlci-native-data-fixup-count
-          (owned_view.compiler-owned-shared-view rodata-records))
-        (compiler-tlci-native-data-fixup-count
-          (owned_view.compiler-owned-shared-view data-records)))]
-    [fixup-offsets : (__tl_dyn-array i64) (__tl_make-array i64 fixup-cap)]
-    [fixup-count : (__tl_dyn-array i64) (__tl_make-array 0)]
-    [builder : byte_buf_core.ByteBufBuilder
-      (byte_buf_core.byte-buf-builder-with-capacity bss-base)]
-    (layout.compiler-object-layout-render-instrs!
-      (&mut builder)
-      (& text-instrs))
-    (layout.compiler-object-layout-render-padding-to!
-      (&mut builder)
-      rodata-base)
-    (layout.compiler-object-layout-render-data-records!
-      (&mut builder)
-      (& rodata-records)
-      rodata-base)
-    (layout.compiler-object-layout-render-padding-to! (&mut builder) data-base)
-    (layout.compiler-object-layout-render-data-records!
-      (&mut builder)
-      (& data-records)
-      data-base)
-    (layout.compiler-object-layout-render-padding-to! (&mut builder) bss-base)
+    [parser
+      (if windows-target
+        (reader.new-windows-reader)
+        (reader.new-reader))]
+    (try (reader.parse-final! (&mut parser) source))
+    (for [id (iterator.range 0 parser.image.items.len)]
+      (try
+        (asm.relax!
+          (&mut (array-ref parser.image.items.slots id))
+          id
+          (& parser.image.table))))
     (let
-      [bytes : (__tl_dyn-array u8)
-        (byte_buf_core.byte-buf-builder-to-array (& builder))]
-      [text-ok : bool
-        (compiler-tlci-native-patch-text!
-          (&mut import-names)
-          (&mut import-offsets)
-          (&mut import-count)
-          (&mut error)
-          bases
-          (& symbols-index)
-          (owned_view.compiler-owned-shared-view image)
-          (owned_view.compiler-owned-shared-view bytes))]
-      [rodata-ok : bool
-        (if text-ok
-          (compiler-tlci-native-patch-data!
-            (&mut import-names)
-            (&mut import-offsets)
-            (&mut import-count)
-            (&mut error)
-            bases
-            (& symbols-index)
-            (owned_view.compiler-owned-shared-view image)
-            (&mut bytes)
-            cobj.rodata-id
-            rodata-base
-            (&mut fixup-offsets)
-            (owned_view.compiler-owned-shared-view fixup-count))
-          false)]
-      [data-ok : bool
-        (if rodata-ok
-          (compiler-tlci-native-patch-data!
-            (&mut import-names)
-            (&mut import-offsets)
-            (&mut import-count)
-            (&mut error)
-            bases
-            (& symbols-index)
-            (owned_view.compiler-owned-shared-view image)
-            (&mut bytes)
-            cobj.data-id
-            data-base
-            (&mut fixup-offsets)
-            (owned_view.compiler-owned-shared-view fixup-count))
-          false)]
-      (if (not data-ok)
-        (Err
+      [values (try (resolve.resolve-all (& parser.image)))]
+      (Ok (CompilerTlciNativeAssembly parser.image values)))))
+
+;; Macro records name the Platform export. The address is in the relaxed text,
+;; which may span multiple function sections.
+(define (compiler-tlci-native-entry-offset
+  [assembly : (& a CompilerTlciNativeAssembly)]
+  [result : (& CompilerTlciNativeLayout)]
+  [name : (& str)]) : i64
+  (let
+    [image : (& a asm.Image) (& assembly.image)]
+    [values : (& a resolve.Values) (& assembly.values)]
+    [id (sym.lookup (& image.table) name)]
+    (when (< id 0) (return -1))
+    (let
+      [value : (& a resolve.Value) (& (array-ref values.items id))]
+      (if (and
+        (>= value.section 0)
+        (=
+          0
+          (compiler-tlci-native-section-kind
+            (& (array-ref image.items.slots value.section).name))))
+        (+ (array-ref result.section-bases value.section) value.offset)
+        -1))))
+
+(defstruct CompilerTlciNativeImports
+  (names (__tl_dyn-array String))
+  (offsets (__tl_dyn-array i64))
+  (count i64)
+  (base i64))
+
+(define (compiler-tlci-native-import-slot!
+  [imports : (&mut CompilerTlciNativeImports)]
+  [name : (& str)]) : tlci_core.ResultTlciI64
+  (for [i (iterator.range 0 imports.count)]
+    (when
+      (string.eq (& (array-ref imports.names i)) name)
+      (return (Ok (array-ref imports.offsets i)))))
+  (when
+    (>= imports.count compiler-tlci-native-import-cap)
+    (return (Err "tlci native image: too many imported symbols")))
+  (let
+    [offset (+ imports.base (* imports.count 8))]
+    (set! (array-ref imports.names imports.count) (string.copy name))
+    (set! (array-ref imports.offsets imports.count) offset)
+    (+= imports.count 1)
+    (Ok offset)))
+
+(define (compiler-tlci-native-relocation-target!
+  [image : (& img asm.Image)]
+  [values : (& vals resolve.Values)]
+  [imports : (&mut CompilerTlciNativeImports)]
+  [bases : (& (__tl_dyn-array i64))]
+  [reloc : (& asm.Rela)]) : tlci_core.ResultTlciI64
+  (let
+    [id
+      (match reloc.target
+        [(Named id) id]
+        [(SectionAddress section)
           (let
-            [message : String
-              (owned_view.compiler-owned-array-element-shared-view error 0)]
-            (if (= (string.string-length message) 0)
-              "tlci native image: layout failed"
-              message)))
+            [base (array-ref bases section)]
+            (if (>= base 0)
+              (return (Ok base))
+              (return (Err "tlci native image: unloaded relocation section"))))]
+        [(AbsoluteZero)
+          (return (Err "tlci native image: relocation has no image base"))])]
+    [value : (& vals resolve.Value) (& (array-ref values.items id))]
+    [name : (& img str) (& (array-ref image.table.entries.slots id).name)]
+    (cond
+      [(>= value.section 0)
+        (let
+          [base (array-ref bases value.section)]
+          (if (>= base 0)
+            (Ok (+ base value.offset))
+            (Err
+              (str_cat.str-cat
+                "tlci native image: unloaded symbol "
+                (string.copy name)))))]
+      [(and (= value.section resolve.undefined) reloc.branch)
+        (Err
+          (str_cat.str-cat
+            "tlci native image: direct extern call "
+            (string.copy name)))]
+      ;; Canonical codegen emits ordinary RIP-relative loads of the external
+      ;; pointer cells. Assign those cells to TLCI's loader-bound slots.
+      [(= value.section resolve.undefined)
+        (compiler-tlci-native-import-slot! imports name)]
+      [else
+        (Err
+          (str_cat.str-cat
+            "tlci native image: unresolved symbol "
+            (string.copy name)))])))
+
+;; Keep the loader's contiguous order: text, read-only data, writable data,
+;; callback slots, and BSS. Apply assembler relocations using these section
+;; bases instead of serializing an object and reading it back. Materialization
+;; appends final relocation records, so each relaxed image is laid out once.
+(define (compiler-tlci-native-layout-image
+  [image : (&mut img asm.Image)]
+  [values : (&mut resolve.Values)]) : ResultCompilerTlciNativeLayout
+  (let
+    [n image.items.len]
+    [bases (__tl_make-array i64 n)]
+    [kinds (__tl_make-array i64 n)]
+    [end : i64 0]
+    [code-end : i64 0]
+    [got-base : i64 0]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref bases i) -1)
+      (set!
+        (array-ref kinds i)
+        (compiler-tlci-native-section-kind
+          (& (array-ref image.items.slots i).name))))
+    (for [kind (iterator.range 0 4)]
+      (when
+        (= kind 3)
+        (set! got-base (layout.compiler-object-layout-align-offset end 8))
+        (set! end (+ got-base (* compiler-tlci-native-import-cap 8))))
+      (set! end (layout.compiler-object-layout-align-offset end 16))
+      (when (= kind 3) (set! code-end end))
+      (for [id (iterator.range 0 n)]
+        (when
+          (= (array-ref kinds id) kind)
+          (let
+            [section : (& img asm.Section) (& (array-ref image.items.slots id))]
+            [base
+              (layout.compiler-object-layout-align-offset end section.alignment)]
+            (when
+              (or
+                (> base layout.compiler-object-max-file-size)
+                (> section.size (- layout.compiler-object-max-file-size base)))
+              (return (Err "tlci native image: section exceeds size limit")))
+            (set! (array-ref bases id) base)
+            (set! end (+ base section.size))))))
+    (let
+      [out (byte_buf_core.byte-buf-builder-with-capacity end)]
+      [imports
+        (CompilerTlciNativeImports
+          (__tl_make-array String compiler-tlci-native-import-cap)
+          (__tl_make-array i64 compiler-tlci-native-import-cap)
+          0
+          got-base)]
+      [fixup-cap : i64 0]
+      (for [kind (iterator.range 0 3)]
+        (for [id (iterator.range 0 n)]
+          (when
+            (= kind (array-ref kinds id))
+            (layout.compiler-object-layout-render-padding-to!
+              (&mut out)
+              (array-ref bases id))
+            (let
+              [raw
+                (asm.materialize!
+                  (&mut (array-ref image.items.slots id))
+                  id
+                  (& image.table))]
+              (try (resolve.apply-fields! image id values (&mut raw)))
+              (byte_buf_core.byte-buf-builder-append-array-range
+                (&mut out)
+                (& raw.slots)
+                0
+                raw.len)
+              (let
+                [section : (& img asm.Section)
+                  (& (array-ref image.items.slots id))]
+                (for [r (& section.relocations)]
+                  (when (= r.ty 1) (+= fixup-cap 1))))))))
+      (layout.compiler-object-layout-render-padding-to! (&mut out) end)
+      (let
+        [fixups (__tl_make-array i64 fixup-cap)]
+        [count : i64 0]
+        (for [kind (iterator.range 0 3)]
+          (for [id (iterator.range 0 n)]
+            (when
+              (= kind (array-ref kinds id))
+              (let
+                [base (array-ref bases id)]
+                [section : (& img asm.Section)
+                  (& (array-ref image.items.slots id))]
+                (for [r (& section.relocations)]
+                  (let
+                    [at (+ base r.offset)]
+                    ;; Both targets use type 1 for absolute 64-bit addresses.
+                    ;; COFF REL32 (4) stores its addend relative to the end of
+                    ;; the field. ELF PC32 (2) and PLT32 (4) use the field start.
+                    [relative (or (= r.ty 4) (and (not image.coff) (= r.ty 2)))]
+                    [absolute (and (= r.ty 1) (!= kind 0) (= (% at 8) 0))]
+                    (unless
+                      (or relative absolute)
+                      (return (Err "tlci native image: unsupported relocation")))
+                    (let
+                      [target
+                        (try
+                          (compiler-tlci-native-relocation-target!
+                            image
+                            values
+                            (&mut imports)
+                            (& bases)
+                            r))]
+                      [value (+ target r.addend)]
+                      (if relative
+                        (try
+                          (resolve.patch!
+                            (&mut out)
+                            at
+                            4
+                            (-
+                              (- value at)
+                              (if image.coff
+                                4
+                                0))
+                            true))
+                        (begin
+                          (try (resolve.patch! (&mut out) at 8 value false))
+                          (set! (array-ref fixups count) at)
+                          (+= count 1))))))))))
         (Ok
           (CompilerTlciNativeLayout
-            bytes
-            bss-base
-            bss-size
-            import-names
-            import-offsets
-            (array-ref import-count 0)
-            fixup-offsets
-            (array-ref fixup-count 0)))))))
+            (byte_buf_core.byte-buf-builder-to-array (& out))
+            code-end
+            (- end code-end)
+            imports.names
+            imports.offsets
+            imports.count
+            fixups
+            count
+            bases))))))
 
 ;; Primitives-only packaging boundary: callers (the producer, tools) pass
 ;; metadata as canonical text and plain arrays, and every tlci_core nominal
@@ -711,16 +357,6 @@
                 identities
                 entry-offsets
                 macro-count)))))]))
-
-;; Region offset of a named text entry. Macro records select the provided C
-;; export rather than the private Internal body or its compact function label.
-(define (compiler-tlci-native-entry-offset
-  [image : (& cobj.CompilerObjectImage)]
-  [name : String]) : i64
-  (layout.compiler-object-layout-instr-label-offset-from
-    (& (compiler-tlci-native-section-instrs image cobj.text-id))
-    (& name)
-    0))
 
 ;; Emit the layout's base fixups as a tlci fixups section: one u64 slot offset
 ;; per absolute pointer slot, which the loader rebases by the map base.

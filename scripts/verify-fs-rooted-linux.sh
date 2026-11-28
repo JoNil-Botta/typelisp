@@ -129,7 +129,7 @@ NATIVE_ASM="$WORKDIR/native.s"
 NATIVE_OBJ="$WORKDIR/native.o"
 NATIVE_BIN="$WORKDIR/native"
 
-echo "[fs-rooted-linux] compile assembly fallback with fault hooks"
+echo "[fs-rooted-linux] compile final assembly with fault hooks"
 "$COMPILER" compile "$NATIVE_SOURCE" -o "$NATIVE_ASM" \
     --target linux-x86_64 --backend-mode scalar \
     --cfg fs-rooted-linux-test-hooks --stdlib-root "$ROOT/stdlib" \

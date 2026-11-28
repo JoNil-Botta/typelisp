@@ -1156,7 +1156,7 @@
   (advisory-sink compiler_diagnostic.CompilerAdvisorySink)
   ;; The requested code model (#8257): true asks every later emission of this
   ;; owner for a Linux shared object. Prepared boundaries read it into the
-  ;; emission policy; the direct object route refuses it.
+  ;; emission policy.
   (shared-object-code-model bool)
   ;; The type storage `representations` was built from. Its word counts and
   ;; class masks describe that program's types only, so return-storage

@@ -318,7 +318,7 @@ stdout empty
 stderr empty
 
 # Generated target predicates survive package preparation, lowering and
-# direct-object/assembly emission (#7812). The root package build derives the
+# final assembly emission (#7812). The root package build derives the
 # checked-in source identity itself: the shared bootstrap stamp is poisoned.
 case selfhost-cli-package
 file pkg/typelisp.pkg

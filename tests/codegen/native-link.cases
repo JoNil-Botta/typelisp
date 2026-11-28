@@ -10,7 +10,7 @@ opt -
 # An `as` that fails loudly if the compiler invokes an external assembler.
 file no-assembler-bin/as
 #!/usr/bin/env sh
-echo "unexpected assembler fallback" >&2
+echo "unexpected external assembler" >&2
 exit 97
 end-file
 
@@ -707,7 +707,7 @@ stdout contains : f32
 stdout not-contains (Region
 stdout not-contains (Invalidate
 
-case direct-object-fallback
+case final-assembly-source-build
 file ordinary-call-abi.tl
 (define (seventh
   [a : i64]

@@ -1,6 +1,7 @@
 ; Multiple object String records exercise empty, unaligned, and alignment-boundary
 ; payload extents.  The globals add addressable data relocations after the
-; string backing records; direct-object and assembly routes must both return 42.
+; string backing records. Both the in-process and GNU assembler builds must
+; return 42.
 (define empty-text : String
   "")
 (define short-text : String

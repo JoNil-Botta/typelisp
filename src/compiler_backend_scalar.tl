@@ -3294,8 +3294,7 @@
 ;; The source strings live in a separate read-only section, so the row section
 ;; remains densely indexable and corruption checks can reject a non-multiple of
 ;; 64 bytes before reading it. Non-debug builds emit neither rows nor accessors:
-;; compiler-driver installs `compiler-backtrace` together with debug-info, and
-;; direct-object release builds therefore keep their existing section model.
+;; compiler-driver installs `compiler-backtrace` together with debug-info.
 (define (compiler-backend-backtrace-map-section
   [target : be_state.CompilerBackendTarget]
   [function-section : (& str)]

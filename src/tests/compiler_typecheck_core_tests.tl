@@ -1295,6 +1295,45 @@
       job)))
 
 (test
+  ordinary-identity-call-keeps-active-result-region
+  (let
+    [pools (ast.ast-node-pool-context-capture-active)]
+    [ctx
+      (tc-checked-nominal-test-context
+        pools
+        (tc_core.tc-job-state-new)
+        "(defstruct Small (value i64))\n(define (identity [x : Small]) : Small x)")]
+    [top-env
+      (match (tc_core.tc-build-top-env ctx (tc_core.tc-context-program ctx))
+        [(Ok env) env]
+        [(Err message) (io.panic message)])]
+    [region (ci.intern (tc_core.tc-scratch-region-name-prefix))]
+    [small (tc_core.tc-resolve-type ctx (ast.AstType.Var (ci.intern "Small")))]
+    [env
+      (tc_core.tc-push-region-id
+        (tc_core.tc-bind-id
+          top-env
+          (ci.intern "x")
+          (ast.ast-ty-region region (& small)))
+        region)]
+    [call
+      (match (parser.parse-ast-expr-with-pools
+        (parser.compiler-parse-dispatch-env)
+        pools
+        (macro-output-source-sexpr "(identity x)"))
+        [(Ok value) value]
+        [(Err _) (io.panic "identity call must parse")])]
+    (match (tc_core.tc-expr-id ctx env call)
+      [(Ok (Region owner inner))
+        (unless
+          (and
+            (= owner region)
+            (tc_core.tc-type-eq (ast.ty-node-get inner) small))
+          (io.panic "identity call changed result region or type"))]
+      [(Err message) (io.panic message)]
+      [_ (io.panic "identity call must retain the active result region")])))
+
+(test
   raw-field-store-retargets-unspanned-variant
   (let
     [pools (ast.ast-node-pool-context-capture-active)]

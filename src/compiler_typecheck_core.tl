@@ -19496,8 +19496,8 @@
                 [_ unit])
               (match (tc-ensure-constructor-field-can-flow-into
                 env
-                (ast.clone-ast-type constructed)
-                (tc-global-shared-view got))
+                constructed
+                (& got))
                 [(Err message)
                   (return (TcSelectedCallArgsResult.Err message sink))]
                 [_ unit])
@@ -19948,6 +19948,7 @@
                   env
                   func
                   enum-name
+                  constructor?
                   (ast.clone-ast-type (& signature)))
                 (Err
                   (tc-call-fixed-arity-message
@@ -20389,6 +20390,7 @@
       [result : ast.AstType
         (if (and constructor? (not lifetime?))
           (tc-constructor-target-type
+            ctx
             env
             (tc-global-shared-view params)
             (ast.clone-ast-type (& ret)))
@@ -42948,13 +42950,33 @@
       (tc-name-id-list-head lifetimes)
       (tc-tag-reference-lifetimes (tc-name-id-list-rest lifetimes) ty))))
 
+;; A direct constructor needs no backing storage for a register-resident,
+;; plain Copy value. Keep declared lifetimes and check each actual field below.
+(define (tc-tag-constructor-region
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ty : ast.AstType]) : ast.AstType
+  (match (tc-active-region env)
+    [(No) ty]
+    [(Some region)
+      (match (& ty)
+        [(or (Struct name) (Enum name))
+          (if (and
+            (tc-name-register-resident-id? ctx name)
+            (tc-clone-out-copy-value? ctx (ast.clone-ast-type (& ty))))
+            ty
+            (tc-tag-region region ty))]
+        [_ (tc-tag-region region ty)])]))
+
 ;; The reserved `program` lifetime confines no value (it outlives every
 ;; region), so a field's `program` reference tags nothing.
 (define (tc-constructor-target-type
+  [ctx : TcContext]
   [env : TcTypeEnv]
   [params : ast.AstTypeList]
   [ret : ast.AstType]) : ast.AstType
-  (tc-tag-active-region
+  (tc-tag-constructor-region
+    ctx
     env
     (tc-tag-reference-lifetimes
       (tc-name-id-list-without-program
@@ -43150,14 +43172,27 @@
 ;; A constructor field (see `tc-region-can-flow-into-any`).
 (define (tc-ensure-constructor-field-can-flow-into
   [env : TcTypeEnv]
-  [target-ty : ast.AstType]
-  [value-ty : ast.AstType]) : ResultTcUnit
-  (tc-ensure-regions-can-flow-into
-    env
-    target-ty
-    (tc-type-collect-regions (& value-ty))
-    "constructor result"
-    false))
+  [target-ty : (&mut target-ty ast.AstType)]
+  [value-ty : (& value-ty ast.AstType)]) : ResultTcUnit
+  (let
+    [regions (tc-type-collect-regions value-ty)]
+    (if (tc-name-id-list-empty? regions)
+      Ok
+      (begin
+        ;; Even a scalar field may carry explicit provenance. Restore the
+        ;; construction region before applying the usual store and join rules.
+        (match (& (deref target-ty))
+          [(or (Struct _) (Enum _))
+            (set!
+              (deref target-ty)
+              (tc-tag-active-region env (ast.clone-ast-type target-ty)))]
+          [_ unit])
+        (tc-ensure-regions-can-flow-into
+          env
+          (ast.clone-ast-type target-ty)
+          regions
+          "constructor result"
+          false)))))
 
 (define (tc-ensure-regions-can-flow-into
   [env : TcTypeEnv]
@@ -61216,6 +61251,7 @@
   [env : TcTypeEnv]
   [func : ast.AstExpr]
   [enum-name-id : i64]
+  [constructor? : bool]
   [ret : ast.AstType]) : ResultTcType
   (let
     [nid : i64
@@ -61243,9 +61279,11 @@
                     handle))]
               (if (ast.ast-type-list-empty? (& fields))
                 (Ok
-                  (tc-tag-active-region
-                    env
-                    (tc-nullary-variant-type ctx env ret)))
+                  (let
+                    [ty (tc-nullary-variant-type ctx env ret)]
+                    (if constructor?
+                      (tc-tag-constructor-region ctx env ty)
+                      (tc-tag-active-region env ty))))
                 (Err
                   (tc-call-arity-count-message
                     (tc-context-expr-segment-bases ctx)

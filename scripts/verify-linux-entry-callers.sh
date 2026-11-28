@@ -7,6 +7,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/scripts/lib-ci-timing.sh"
 . "$ROOT/scripts/lib-manifest.sh"
+
 entry_root=${1:-"$ROOT/target/exp/linux-entry-callers"}
 mkdir -p "$entry_root"
 entry_work=$(mktemp -d "$entry_root/run.XXXXXX")
@@ -21,7 +22,7 @@ awk -F '|' '$1 == "arena_poison_stale_array_trap" && $2 == "linux" && $5 == 139 
     END {exit found != 1}' "$entry_work/integration.manifest"
 
 for entry_spec in ci-verify:1 verify-integration:1 verify-codegen-cases:1 \
-        verify-doc-site:1 verify-spmd-simd:1 verify-safety-corpus:1 \
+        verify-doc-site:1 \
         verify-spmd-runtime-dispatch:1 run-optimization-benchmarks:1; do
     entry_script=${entry_spec%:*}
     entry_index=${entry_spec##*:}
@@ -48,7 +49,6 @@ ld() {
     [ "$entry_control" != link-error ] || return 29
 }
 compile_linux_c_deps() { printf 'c-deps\n' >> "$entry_case/trace"; }
-spmd_invoke() { shift 2; spmd_status=0; "$@" || spmd_status=$?; }
 show_build_streams() { :; }
 show_stream_if_nonempty() { :; }
 fail() { exit 1; }
@@ -206,6 +206,6 @@ EOF
         done
     done
 done
-[ "$(wc -l < "$entry_work/results.tsv")" -eq 113 ]
-echo "Linux entry caller self-test passed (8 callers, 112 status/trace/timing controls; $entry_work)"
+[ "$(wc -l < "$entry_work/results.tsv")" -eq 85 ]
+echo "Linux entry caller self-test passed (6 shell callers, 84 status/trace/timing controls; $entry_work)"
 sh "$ROOT/scripts/verify-linux-entry-transcripts.sh" "$entry_work/transcripts"

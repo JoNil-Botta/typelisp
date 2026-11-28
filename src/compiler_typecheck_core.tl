@@ -20310,16 +20310,20 @@
     [payload : i64 (tc-sync-owned-payload-argument ctx key declared-params)]
     (when
       (>= payload 0)
-      (match (ast.ast-expr-unspan-with-segment-bases
-        (tc-context-expr-bases ctx)
-        (& (tc-context-expr-get ctx (ast.ast-expr-list-get args payload 0))))
-        [(Literal (String _)) unit]
-        [_
-          (return
-            (Err
-              (tc-kind-message
-                (ThreadSafety)
-                "typecheck: owned heap storage needs a static/program or spanning atomic owner proof for every reachable allocation")))])))
+      (unless
+        (tc-sync-origin-spans-store?
+          ctx
+          key
+          (tc-sync-string-origin
+            ctx
+            env
+            (ast.ast-expr-list-get args payload 0)
+            (tc-active-region env)))
+        (return
+          (Err
+            (tc-kind-message
+              (ThreadSafety)
+              "typecheck: owned heap storage needs a static/program or spanning atomic owner proof for every reachable allocation"))))))
   (match send-name
     [(TcMaybeString.No) unit]
     [(TcMaybeString.Some name)
@@ -65900,6 +65904,114 @@
                 " expects one argument")))
           (Ok Nil)))]
     [(No) (Ok Nil)]))
+
+;; Positive evidence about the backing storage of a String. A region on
+;; its type describes possible dependencies and cannot establish this fact.
+(defenum TcSyncStringOrigin
+  (Unknown)
+  (Static)
+  (Atomic i64))
+
+(define (tc-sync-stdlib-declaration? [ctx : TcContext] [declared : i64]) : bool
+  (=
+    (tc-provider-id-for-provenance
+      ctx
+      (csym.compiler-symbols-provenance-id-at-index-or
+        (tc-context-symbols ctx)
+        declared
+        -1))
+    (cload.compiler-load-provider-stdlib)))
+
+(define (tc-sync-fresh-string-call? [ctx : TcContext] [declared : i64]) : bool
+  (and
+    (tc-sync-stdlib-declaration? ctx declared)
+    (match (csym.compiler-symbols-owner-name-at-index
+      (tc-context-symbols ctx)
+      declared)
+      [(CompilerSomeString name)
+        ;; Both functions write every result byte into a fresh tl_alloc buffer.
+        (or
+          (string.eq name "stdlib.string/append")
+          (string.eq name "stdlib.string/int->string"))]
+      [_ false])))
+
+(define (tc-sync-stdlib-generator? [ctx : TcContext] [item : i64]) : bool
+  (let
+    [handle : i64
+      (csym.compiler-symbols-lookup-macro-in-module-id-or
+        (tc-context-symbols ctx)
+        (ci.intern "stdlib.sync")
+        item
+        -1)]
+    (and
+      (>= handle 0)
+      (tc-sync-stdlib-declaration?
+        ctx
+        (csym.compiler-symbol-handle-index handle)))))
+
+(define (tc-sync-string-origin
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expr-id : i64]
+  [active : TcMaybeNameId]) : TcSyncStringOrigin
+  (let
+    [bases : i64 (tc-context-expr-bases ctx)]
+    (match (ast.ast-expr-unspan-with-segment-bases
+      bases
+      (& (tc-context-expr-get ctx expr-id)))
+      [(Literal (String _)) TcSyncStringOrigin.Static]
+      [(InArena arena body)
+        (if (= body.len 1)
+          (tc-sync-string-origin
+            ctx
+            env
+            (ast.ast-expr-list-get (& body) 0 0)
+            (tc-in-arena-owner bases env (tc-context-expr-get ctx arena)))
+          TcSyncStringOrigin.Unknown)]
+      [(Call callee _)
+        (match active
+          [(Some owner)
+            (when
+              (tc-atomic-arena-owner-active-id? env owner)
+              (let
+                [name : i64
+                  (tc-expr-var-name-id bases (tc-context-expr-get ctx callee))]
+                (when
+                  (and
+                    (>= name 0)
+                    (tc-sync-fresh-string-call?
+                      ctx
+                      (tc-selected-call-declared-function ctx env name)))
+                  (return
+                    (TcSyncStringOrigin.Atomic
+                      (tc-arena-owner-identity ctx env owner))))))]
+          [_ unit])
+        TcSyncStringOrigin.Unknown]
+      [_ TcSyncStringOrigin.Unknown])))
+
+(define (tc-sync-origin-spans-store?
+  [ctx : TcContext]
+  [declared : i64]
+  [origin : TcSyncStringOrigin]) : bool
+  (match origin
+    [(Static) true]
+    [(Unknown) false]
+    [(Atomic _)
+      ;; The predicate creates a private authority, closes it before returning,
+      ;; and exposes only the success bit. Its payload cannot reach another
+      ;; safe caller, even when allocation or cleanup fails.
+      (match (csym.compiler-symbols-decl-at-index
+        (tc-context-symbols ctx)
+        declared)
+        [(Ok decl)
+          (match (ast.ast-decl-generated-meta (& decl))
+            [(Some generator item _ _)
+              (and
+                (string.eq generator "stdlib.sync/mutex")
+                (string.eq item "create-initial-ok?")
+                (tc-sync-stdlib-generator? ctx (ci.intern "mutex")))]
+            [_ false])]
+        [_ false])]))
 
 ;; The argument published to shared storage by this resolved declaration.
 ;; Module and item import aliases have the same declaration index. The

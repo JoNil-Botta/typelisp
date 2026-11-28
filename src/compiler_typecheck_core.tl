@@ -20274,7 +20274,7 @@
   [declared-ret : (& declared-ret ast.AstType)]
   [params : (& params ast.AstTypeList)]
   [ret : ast.AstType]
-  [constructor? : bool]
+  [key : i64]
   [lifetime? : bool]
   [spawn? : bool]
   [checked-escape? : bool]
@@ -20306,6 +20306,20 @@
             (ast.clone-ast-type-list params)
             (ast.clone-ast-type (& ret))))
         result)))
+  (let
+    [payload : i64 (tc-sync-owned-payload-argument ctx key declared-params)]
+    (when
+      (>= payload 0)
+      (match (ast.ast-expr-unspan-with-segment-bases
+        (tc-context-expr-bases ctx)
+        (& (tc-context-expr-get ctx (ast.ast-expr-list-get args payload 0))))
+        [(Literal (String _)) unit]
+        [_
+          (return
+            (Err
+              (tc-kind-message
+                (ThreadSafety)
+                "typecheck: owned heap storage needs a static/program or spanning atomic owner proof for every reachable allocation")))])))
   (match send-name
     [(TcMaybeString.No) unit]
     [(TcMaybeString.Some name)
@@ -20339,7 +20353,7 @@
         params
         (& summary.invalidate-types)
         (ast.clone-ast-type (& ret)))))
-  (if constructor?
+  (if (= key -1)
     (Ok result)
     (let
       [phased : ast.AstType
@@ -20594,7 +20608,7 @@
                       declared-ret
                       (& params)
                       ret
-                      (= key -1)
+                      key
                       lifetime?
                       spawn?
                       checked-escape?
@@ -65236,7 +65250,10 @@
       fields
       index
       (ast.ast-field-def-fallback))
-      [(Def _ ty _ _)
+      [(Def _ ty cleanup _)
+        (when
+          (ast.ast-field-cleanup? cleanup)
+          (return (tc-thread-transfer-cleanup-reject)))
         (tc-thread-transfer-class-merge
           (tc-thread-transfer-type-class
             ctx
@@ -65279,7 +65296,18 @@
       variants
       index
       (ast.ast-variant-def-fallback))
-      [(Def _ payloads _)
+      [(Def _ payloads cleanups)
+        (let
+          [i : i64 0]
+          (while (< i cleanups.len)
+            (when
+              (ast.ast-variant-payload-cleanup?
+                (ast.ast-variant-payload-cleanup-list-get
+                  (& cleanups)
+                  i
+                  (ast.ast-variant-payload-cleanup-fallback)))
+              (return (tc-thread-transfer-cleanup-reject)))
+            (+= i 1)))
         (tc-thread-transfer-class-merge
           (tc-thread-transfer-type-list-class
             ctx
@@ -65318,7 +65346,7 @@
               (tc-thread-transfer-cleanup-reject)
               (tc-thread-transfer-aggregate-class
                 (tc-thread-transfer-field-list-class
-                  ctx
+                  (tc-context-with-nominal-owner-module-id ctx struct-name-id)
                   env
                   fields
                   (tc-string-list-add stack struct-name)
@@ -65348,7 +65376,7 @@
               (tc-thread-transfer-cleanup-reject)
               (tc-thread-transfer-aggregate-class
                 (tc-thread-transfer-variant-list-class
-                  ctx
+                  (tc-context-with-nominal-owner-module-id ctx enum-name-id)
                   env
                   variants
                   (tc-string-list-add stack enum-name)
@@ -65383,7 +65411,9 @@
       [(or (Ref _ _) (Str) (Bytes) (Slice _))
         (tc-thread-transfer-reference-reject)]
       [(MutRef _ _) (tc-thread-transfer-mut-reference-reject)]
-      [(or (Ptr _) (MutPtr _)) (tc-thread-transfer-raw-pointer-reject)]
+      [(or (Ptr _) (MutPtr _) (CFunc _ _))
+        (tc-thread-transfer-raw-pointer-reject)]
+      [(Invalidate _ _) (tc-thread-transfer-region-reject)]
       [(String)
         (if owner-proof
           (Shareable)
@@ -65871,6 +65901,55 @@
           (Ok Nil)))]
     [(No) (Ok Nil)]))
 
+;; The argument published to shared storage by this resolved declaration.
+;; Module and item import aliases have the same declaration index. The
+;; generated metadata identifies the macro independently of local names.
+(define (tc-sync-payload-argument [ctx : TcContext] [declared : i64]) : i64
+  (let
+    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+    [decls : (__tl_dyn-array ast.AstDecl) (csym.compiler-symbols-decls symbols)]
+    (if (or
+      (< declared 0)
+      (>= declared (csym.compiler-symbols-decl-count symbols)))
+      -1
+      (match (ast.ast-decl-generated-meta (& (array-ref decls declared)))
+        [(Some generator item _ _)
+          (cond
+            [(and
+                (string.eq generator "stdlib.sync/channel")
+                (string.eq item "send"))
+              1]
+            [(string.eq generator "stdlib.sync/mutex")
+              (cond
+                [(or
+                    (string.eq item "create")
+                    (string.eq item "create-initial-or")
+                    (string.eq item "create-initial-ok?"))
+                  0]
+                [(string.eq item "replace!") 1]
+                [else -1])]
+            [else -1])]
+        [_ -1]))))
+
+;; An allocation-free payload needs no spanning owner. For a payload with
+;; backing storage the call must establish the ownership of the actual value.
+;; A conservative region tag on the formal or actual is not that evidence.
+(define (tc-sync-owned-payload-argument
+  [ctx : TcContext]
+  [declared : i64]
+  [params : (& ast.AstTypeList)]) : i64
+  (let
+    [index : i64 (tc-sync-payload-argument ctx declared)]
+    (if (or (< index 0) (>= index params.len))
+      -1
+      (match (tc-thread-transfer-classify-type-in-env
+        ctx
+        (tc-empty-env-with-job-state (tc-context-job-state ctx))
+        (ast.ty-node-get
+          (ast.ast-type-list-get params index (ast.ast-type-id-fallback))))
+        [(Rejected _) index]
+        [_ -1]))))
+
 (define (tc-thread-channel-send-message
   [send-name : String]
   [ctx : TcContext]
@@ -65952,6 +66031,9 @@
             [(Err message) (Err message)])])]
     [_ (No)]))
 
+(define (tc-sync-direct-call-message) : String
+  "typecheck: synchronization payload ownership must be checked at a direct call")
+
 ;; Unsafe declarations deliberately keep the ordinary function type at the ABI
 ;; boundary, but that type must never escape into a first-class value. Ordinary
 ;; expression typing therefore runs first, preserving dotted-name normalization,
@@ -66021,7 +66103,9 @@
   (match (tc-expr-id ctx env func-id)
     [(Ok ty) (Ok ty)]
     [(Err message)
-      (if (tc-direct-call-target-error? message)
+      (if (or
+        (tc-direct-call-target-error? message)
+        (string.contains (& message) (& (tc-sync-direct-call-message))))
         (let
           [result : ResultTcType
             (tc-call-target-direct-name
@@ -90500,6 +90584,23 @@
       (match (& origin)
         [(TcBindingOrigin.Scoped _) (ResultTcBinding.Ok ty unsafe origin)]
         [_
+          (unless
+            direct-call-target
+            (match (& ty)
+              [(Func params _)
+                (when
+                  (>=
+                    (tc-sync-owned-payload-argument
+                      ctx
+                      (tc-selected-call-declared-function ctx env name)
+                      (& (deref params)))
+                    0)
+                  (return
+                    (ResultTcBinding.Err
+                      (tc-kind-message
+                        (ThreadSafety)
+                        (tc-sync-direct-call-message)))))]
+              [_ unit]))
           (match (tc-sealed-constructor-reference-ok ctx env name (& ty))
             [(ResultTcUnit.Ok) (ResultTcBinding.Ok ty unsafe origin)]
             [(ResultTcUnit.Err message) (ResultTcBinding.Err message)])])]
@@ -116017,6 +116118,38 @@
   [resolved-ty : ast.AstType]
   [type-kinds : (& type-kinds ast.AstMacroTypeKindList)]
   [arg-expr : ast.AstExpr]) : ResultMacroCheck
+  ;; Check even unused Module imports, before either native or source
+  ;; expansion. This checks the payload shape. A safe store must separately
+  ;; prove the owner of the particular value it receives.
+  (when
+    (or
+      (string.eq macro-name "stdlib.sync/channel")
+      (string.eq macro-name "stdlib.sync/mutex"))
+    (match (if (tc-type-can-hold-arena-handle?
+      ctx
+      (ast.clone-ast-type (& resolved-ty))
+      Nil)
+      (tc-thread-transfer-reject
+        "arena handles and closures cannot be synchronization payloads")
+      (tc-thread-transfer-type-class
+        ctx
+        (tc-empty-env-with-job-state (tc-context-job-state ctx))
+        (ast.clone-ast-type (& resolved-ty))
+        Nil
+        true))
+      [(Rejected reason)
+        (return
+          (Err
+            (box
+              (ctfe_support.ctfe-diagnostic-at-expr
+                (MacroUse)
+                (& arg-expr)
+                (str_cat.str-cat
+                  "typecheck: "
+                  macro-name
+                  " cannot transfer this payload: "
+                  reason)))))]
+      [_ unit]))
   (if (ast.ast-macro-type-kind-list-empty? type-kinds)
     Ok
     (let

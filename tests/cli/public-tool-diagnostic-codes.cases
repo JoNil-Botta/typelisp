@@ -1,0 +1,260 @@
+# Stable diagnostics owned by fmt, lint, doc, and test.
+do none
+target -
+opt -
+
+case tool-options
+each fmt doc test
+run {{each}} --no-such-option
+exit 1
+stdout empty
+stderr contains error[E0601]:
+stderr contains --no-such-option
+
+case lint-options
+run lint --no-such-option
+exit 2
+stdout empty
+stderr contains error[E0601]:
+stderr contains --no-such-option
+
+case tool-package-discovery
+each fmt lint doc test
+run {{each}} --manifest-path "{{dir}}/missing.pkg"
+exit 1
+stdout empty
+stderr contains error[E0602]:
+stderr contains missing.pkg
+
+case tool-batch-read
+step doc-batch-read
+run doc --test --batch "{{dir}}/missing.txt"
+exit 1
+stdout empty
+stderr contains error[E0603]:
+stderr contains failed to read --batch list file
+step test-batch-read
+run test --batch "{{dir}}/missing.txt"
+exit 1
+stdout empty
+stderr contains error[E0603]:
+stderr contains failed to read --batch list file
+
+case tool-source-read
+each fmt lint
+run {{each}} "{{dir}}/missing.tl"
+exit 134
+stdout empty
+stderr contains error[E0603]:
+stderr contains missing.tl
+
+case tool-empty-directory-read
+each fmt lint
+sh mkdir "{{dir}}/directory.tl"
+run {{each}} "{{dir}}/directory.tl"
+exit 134
+stdout empty
+stderr contains error[E0603]:
+stderr contains directory.tl
+
+case doc-source-io
+file source.tl
+(define value : i64 1)
+end-file
+step doc-read
+run doc "{{dir}}/missing.tl" "{{dir}}/output.md"
+exit 134
+stdout empty
+stderr contains error[E0603]:
+stderr contains missing.tl
+step doc-write
+run doc "{{dir}}/source.tl" "{{dir}}/absent/output.md"
+exit 134
+stdout empty
+stderr contains error[E0604]:
+stderr contains write-file failed
+test ! -e "{{dir}}/absent/output.md"
+
+case fmt-source-diagnostics
+file malformed.tl
+(define value : i64 1
+end-file
+file unformatted.tl
+(define value : i64  1)
+end-file
+step fmt-parse
+run fmt "{{dir}}/malformed.tl"
+exit 1
+stdout empty
+stderr contains error[E0605]:
+stderr contains malformed.tl:
+step fmt-check
+run fmt --check "{{dir}}/unformatted.tl"
+exit 1
+stdout empty
+stderr contains error[E0606]: fmt: would reformat
+stderr contains +++
+in file {{dir}}/unformatted.tl
+contains (define value : i64  1)
+
+case lint-analysis-diagnostic
+file main.tl
+(import no.such.module)
+(define (main) : i64 (unsafe (module.missing)))
+end-file
+run lint "{{dir}}/main.tl"
+exit 1
+stdout empty
+stderr contains error[E0607]:
+stderr contains error[E0301]:
+stderr contains main.tl:1:1
+
+case nested-source-diagnostics
+file malformed.tl
+(define value : i64 1
+end-file
+file example.tl
+;# ```tl
+;# (define (bad) : i64 true)
+;# ```
+end-file
+step lint-source-parse
+run lint "{{dir}}/malformed.tl"
+exit 1
+stdout empty
+stderr contains error[E0101]:
+step doc-loaded-source-parse
+run doc --load "{{dir}}/malformed.tl" "{{dir}}/output.md"
+exit 1
+stdout empty
+stderr contains error[E0101]:
+step doc-example-typecheck
+run doc --test "{{dir}}/example.tl"
+exit 1
+stdout empty
+stderr contains error[E0608]:
+stderr contains error[E0206]:
+stderr contains example.tl:1:
+
+case test-harness-diagnostic
+file crash.tl
+(import stdlib.io)
+(test crashes (io.panic "child crashed"))
+end-file
+run test "{{dir}}/crash.tl" --target {{host-target}}
+exit 2
+stdout empty
+stderr contains child crashed
+stderr contains error[E0609]: typelisp test: test executable exited
+
+case test-failure-diagnostic
+file fail.tl
+(import stdlib.test)
+(test fails (test.assert-i64-eq 1 2 "different values"))
+end-file
+run test "{{dir}}/fail.tl" --target {{host-target}}
+exit 1
+stdout empty
+stderr contains different values
+stderr contains error[E0610]: test: inline test failed
+
+case explain-tool-codes
+each E0601 E0602 E0603 E0604 E0605 E0606 E0607 E0608 E0609 E0610
+run explain {{each}}
+stdout contains {{each}}:
+stdout contains Description:
+stdout contains Minimal failing example:
+stdout contains Fix:
+stdout contains See also:
+stderr empty
+
+case coded-common-compile-option-errors
+each test lint
+file main42.tl
+(define (main) : i64 42)
+end-file
+run {{each}} "{{dir}}/main42.tl" --target plan9-x86_64
+exit nonzero
+stdout empty
+stderr match ^error\[E0601\]: invalid --target 'plan9-x86_64'; expected linux-x86_64 or windows-x86_64$
+stderr count = 1 .
+run {{each}} "{{dir}}/main42.tl" --backend-mode neon
+exit nonzero
+stdout empty
+stderr match ^error\[E0601\]: invalid --backend-mode 'neon'; expected scalar, sse2, avx2, or avx512$
+stderr count = 1 .
+run {{each}} "{{dir}}/main42.tl" --opt-level 3
+exit nonzero
+stdout empty
+stderr match ^error\[E0601\]: invalid --opt-level '3'; expected 0, 1, 2, or s$
+stderr count = 1 .
+run {{each}} "{{dir}}/main42.tl" --target linux-x86_64 --target windows-x86_64
+exit nonzero
+stderr match ^error\[E0601\]: --target was provided more than once$
+stderr count = 1 .
+run {{each}} "{{dir}}/main42.tl" --opt-level 0 --opt-level 2
+exit nonzero
+stderr match ^error\[E0601\]: --opt-level was provided more than once$
+stderr count = 1 .
+run {{each}} "{{dir}}/main42.tl" -Os --opt-level s
+exit nonzero
+stderr match ^error\[E0601\]: --opt-level was provided more than once$
+stderr count = 1 .
+run {{each}} "{{dir}}/main42.tl" --backend-mode scalar --backend-mode avx2
+exit nonzero
+stderr match ^error\[E0601\]: --backend-mode was provided more than once$
+stderr count = 1 .
+run {{each}} "{{dir}}/main42.tl" -g --backtrace
+exit nonzero
+stderr match ^error\[E0601\]: --debug was provided more than once$
+stderr count = 1 .
+run {{each}} "{{dir}}/main42.tl" --target
+exit nonzero
+stderr match ^error\[E0601\]: --target requires a value$
+stderr count = 1 .
+run {{each}} "{{dir}}/main42.tl" --opt-level --debug
+exit nonzero
+stderr match ^error\[E0601\]: --opt-level requires a value$
+stderr count = 1 .
+run {{each}} "{{dir}}/main42.tl" --cfg ""
+exit nonzero
+stderr match ^error\[E0601\]: --cfg requires a non-empty value$
+stderr count = 1 .
+
+case coded-common-tool-root-errors
+each fmt doc
+run {{each}} --stdlib-root
+exit nonzero
+stderr match ^error\[E0601\]: --stdlib-root requires a value$
+stderr count = 1 .
+run {{each}} --stdlib-root ""
+exit nonzero
+stderr match ^error\[E0601\]: --stdlib-root requires a non-empty value$
+stderr count = 1 .
+
+case coded-common-batch-option-errors
+each test
+run {{each}} --batch unused-list --target bad
+exit nonzero
+stderr match ^error\[E0601\]: invalid --target 'bad'; expected linux-x86_64 or windows-x86_64$
+stderr count = 1 .
+run {{each}} --batch unused-list --backend-mode bad
+exit nonzero
+stderr match ^error\[E0601\]: invalid --backend-mode 'bad'; expected scalar, sse2, avx2, or avx512$
+stderr count = 1 .
+run {{each}} --batch unused-list --opt-level 4
+exit nonzero
+stderr match ^error\[E0601\]: invalid --opt-level '4'; expected 0, 1, 2, or s$
+stderr count = 1 .
+run {{each}} --batch unused-list --target linux-x86_64 --target linux-x86_64
+exit nonzero
+stderr match ^error\[E0601\]: --target was provided more than once$
+stderr count = 1 .
+run {{each}} --batch unused-list --opt-level 0 --opt-level 2
+exit nonzero
+stderr match ^error\[E0601\]: --opt-level was provided more than once$
+stderr count = 1 .
+run {{each}} --batch unused-list --cfg
+exit nonzero
+stderr match ^error\[E0601\]: --cfg requires a value$
+stderr count = 1 .

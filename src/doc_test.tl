@@ -21,6 +21,7 @@
 (import stdlib.process)
 (import stdlib.vector)
 (import (vector.vector String) as doc_svec)
+(import cli_option_core as cli_option)
 (import compiler_check_core)
 (import compiler_ast_types as ast)
 (import compiler_diagnostic as cdiag)
@@ -1092,7 +1093,9 @@
       (let
         [location : String
           (str_cat.str-cat path ":" (string.int->string line) ": ")]
-        (str_cat.str-cat location message))]))
+        (cdiag.compiler-diagnostic-tool-message
+          (DocExample)
+          (str_cat.str-cat location message)))]))
 
 (define (doc-test-unexpected-pass-message [index : i64]) : String
   (str_cat.str-cat
@@ -1101,15 +1104,7 @@
     " was expected to fail but passed"))
 
 (define (doc-test-public-diagnostic-render [diag : cdiag.CompilerDiagnostic]) : String
-  (match (cdiag.compiler-diagnostic-code diag)
-    [(CompilerDiagnosticSomeString code)
-      (str_cat.str-cat
-        "error["
-        code
-        "]: "
-        (cdiag.compiler-diagnostic-render diag))]
-    [CompilerDiagnosticNoString
-      (str_cat.str-cat "error: " (cdiag.compiler-diagnostic-render diag))]))
+  (cdiag.compiler-diagnostic-render-tool-source (& diag)))
 
 (define (doc-test-unexpected-error-message
   [index : i64]
@@ -1323,9 +1318,13 @@
                         target))]
                   [(Err diag advisories)
                     (doc-test-append-advisories! advisories-out (& advisories))
-                    (Err (cdiag.compiler-diagnostic-render (deref diag)))]))]
-            [(Err diag) (Err (cdiag.compiler-diagnostic-render (deref diag)))])]
-        [(Err diag) (Err (cdiag.compiler-diagnostic-render (deref diag)))])]
+                    (Err
+                      (cdiag.compiler-diagnostic-render-tool-source
+                        (deref diag)))]))]
+            [(Err diag)
+              (Err (cdiag.compiler-diagnostic-render-tool-source (deref diag)))])]
+        [(Err diag)
+          (Err (cdiag.compiler-diagnostic-render-tool-source (deref diag)))])]
     (driver.compiler-driver-state-clear-pool-backed-caches!)
     (driver.compiler-driver-reset-file-state!)
     result))
@@ -1373,7 +1372,8 @@
       (& package-run.deps)
       true
       cfgs)
-      [(Err diag) (Err (cdiag.compiler-diagnostic-render (deref diag)))]
+      [(Err diag)
+        (Err (cdiag.compiler-diagnostic-render-tool-source (deref diag)))]
       [(Ok decls paths _ _)
         (let
           [owned-paths : ast.AstDeclPathList
@@ -1412,7 +1412,7 @@
                   target))]
             [(Err diag advisories)
               (doc-test-append-advisories! advisories-out (& advisories))
-              (Err (cdiag.compiler-diagnostic-render (deref diag)))]))])))
+              (Err (cdiag.compiler-diagnostic-render-tool-source (deref diag)))]))])))
 
 (define (doc-test-emit-package-runnable-assembly
   [path : String]
@@ -1882,7 +1882,7 @@
   [stdlib-roots : doc_svec.Vec]) : DocTestRunReport
   (doc-test-run-source-with-roots
     (owned_view.compiler-owned-shared-view path)
-    (byte_buf.to-string (io.read-file path))
+    (cli_option.cli-tool-read-source (& path))
     stdlib-roots))
 
 (define (doc-test-typecheck-source-with-roots

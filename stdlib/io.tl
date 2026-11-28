@@ -1478,41 +1478,60 @@
 
 ;: Read the entire seekable descriptor `fd` into an active-arena byte buffer.
 (unsafe
-  (define (read-fd-to-byte-buf [fd : i64]) : byte_buf.ByteBuf
+  (define (probe-read-fd-status [fd : i64]) : i64
+    (let
+      [probe : (__tl_dyn-array u8) (__tl_make-array u8 1)]
+      [read-count : i64
+        (unsafe
+          (stdlib.io.platform-read fd (stdlib.io.array-ptr probe) 1))]
+      (if (< read-count 0)
+        (stdlib.io.last-error-code)
+        0))))
+
+(unsafe
+  (define (read-fd-to-byte-buf [fd : i64] [path : (& str)]) : ResultIoBytes
     (let
       [end : i64
         (unsafe
           (stdlib.io.platform-lseek fd 0 2))]
-      (if (< end 0)
-        (panic "tl: read-file failed\n")
-        (begin
-          (if (<
+      (when
+        (or
+          (< end 0)
+          (<
             (unsafe
               (stdlib.io.platform-lseek fd 0 0))
-            0)
-            (panic "tl: read-file failed\n")
-            unit)
+            0))
+        (return (ErrIoBytes (error-from-status path (last-error-code)))))
+      ;; Some hosts report a seek length of zero for directories. A read
+      ;; still distinguishes that error from a regular empty file.
+      (when
+        (= end 0)
+        (let
+          [status : i64
+            (unsafe
+              (probe-read-fd-status fd))]
+          (when
+            (!= status 0)
+            (return (ErrIoBytes (error-from-status path status))))))
+      (let
+        [buf : (__tl_dyn-array u8) (__tl_make-array u8 end)]
+        [offset : i64 0]
+        [done : bool false]
+        (while (and (not done) (< offset end))
           (let
-            [buf : (__tl_dyn-array u8) (__tl_make-array u8 end)]
-            [offset : i64 0]
-            [done : bool false]
-            (begin
-              (while (if (not done)
-                (< offset end)
-                false)
-                (let
-                  [read-count : i64
-                    (unsafe
-                      (stdlib.io.platform-read
-                        fd
-                        (ptr-offset (stdlib.io.array-ptr buf) offset)
-                        (- end offset)))]
-                  (if (< read-count 0)
-                    (panic "tl: read-file failed\n")
-                    (if (= read-count 0)
-                      (set! done true)
-                      (set! offset (+ offset read-count))))))
-              (byte_buf.from-array-prefix buf offset))))))))
+            [count : i64
+              (unsafe
+                (stdlib.io.platform-read
+                  fd
+                  (ptr-offset (array-ptr buf) offset)
+                  (- end offset)))]
+            (when
+              (< count 0)
+              (return (ErrIoBytes (error-from-status path (last-error-code)))))
+            (if (= count 0)
+              (set! done true)
+              (+= offset count))))
+        (OkIoBytes (byte_buf.from-array-prefix buf offset))))))
 
 ;: Return the host status code for reading `path`.
 (define (read-file-status [path : (& path str)]) : i64
@@ -1527,14 +1546,9 @@
     (if (< fd 0)
       (stdlib.io.last-error-code)
       (let
-        [probe : (__tl_dyn-array u8) (__tl_make-array u8 1)]
-        [read-count : i64
-          (unsafe
-            (stdlib.io.platform-read fd (stdlib.io.array-ptr probe) 1))]
         [status : i64
-          (if (< read-count 0)
-            (stdlib.io.last-error-code)
-            0)]
+          (unsafe
+            (probe-read-fd-status fd))]
         (begin
           (unsafe
             (stdlib.io.platform-close fd))
@@ -1542,21 +1556,9 @@
 
 ;: Read a whole file into an active-arena byte buffer, aborting on host failure.
 (define (read-file [path : String]) : byte_buf.ByteBuf
-  (let
-    [path-bytes : (__tl_dyn-array u8) (c-string path)]
-    [fd : i64
-      (unsafe
-        (platform-open (array-const-ptr path-bytes) (open-read-flags) 0))]
-    (if (< fd 0)
-      (panic "tl: read-file failed\n")
-      (let
-        [contents : byte_buf.ByteBuf
-          (unsafe
-            (read-fd-to-byte-buf fd))]
-        (begin
-          (unsafe
-            (platform-close fd))
-          contents)))))
+  (match (try-read-file (& path))
+    [(OkIoBytes contents) contents]
+    [(ErrIoBytes _) (panic "tl: read-file failed\n")]))
 
 ;: Write borrowed bytes to `path` using `flags`, returning a host status code.
 (define (write-path-status
@@ -2359,15 +2361,22 @@
 ;:
 ;: Missing paths return `IoNotFound`. Empty paths return `IoInvalidPath`.
 (define (try-read-file [path : (& path str)]) : ResultIoBytes
-  (let
-    [path-text : String (string.copy path)]
-    (if (empty-path? path)
-      (ErrIoBytes (invalid-path-error path))
-      (let
-        [status : i64 (read-file-status path-text)]
-        (if (= status io-status-ok)
-          (OkIoBytes (read-file path-text))
-          (ErrIoBytes (error-from-status path status)))))))
+  (if (empty-path? path)
+    (ErrIoBytes (invalid-path-error path))
+    (let
+      [path-bytes : (__tl_dyn-array u8) (c-string path)]
+      [fd : i64
+        (unsafe
+          (platform-open (array-const-ptr path-bytes) (open-read-flags) 0))]
+      (if (< fd 0)
+        (ErrIoBytes (error-from-status path (last-error-code)))
+        (let
+          [result : ResultIoBytes
+            (unsafe
+              (read-fd-to-byte-buf fd path))]
+          (unsafe
+            (platform-close fd))
+          result)))))
 
 ;: Write `contents` to `path`, returning a structured result.
 ;:

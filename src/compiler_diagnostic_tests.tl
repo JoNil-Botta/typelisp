@@ -732,7 +732,7 @@
   (let
     [count : i64 (cdiag.compiler-diagnostic-code-registry-count)]
     [index : i64 0]
-    [ok : bool (= count 41)]
+    [ok : bool (= count 51)]
     (while (and ok (< index count))
       (let
         [code : String (cdiag.compiler-diagnostic-code-registry-code index)]
@@ -977,7 +977,7 @@
       [(string.eq code "E0505") "comptime"]
       [(string.eq code "E0506") "comptime"]
       [(string.eq code "E0507") "comptime"]
-      [else ""])))
+      [else (cdiag.compiler-diagnostic-tool-registry-entry index).category])))
 
 (define (compiler-diagnostic-code-registry-owner [index : i64]) : String
   (let
@@ -988,4 +988,4 @@
       [(string.eq category "load") "loader"]
       [(string.eq category "macro") "macro expander"]
       [(string.eq category "comptime") "compile-time evaluator"]
-      [else ""])))
+      [else (cdiag.compiler-diagnostic-tool-registry-entry index).owner])))

@@ -1193,7 +1193,7 @@ stderr empty
 
 # Shared parsing is identical before any command-specific work starts.
 case common-compile-option-errors
-each compile build run test check lint expand
+each compile build run check expand
 run {{each}} "{{work}}/main42.tl" --target plan9-x86_64
 exit nonzero
 stdout empty
@@ -1270,7 +1270,7 @@ stderr match ^--cfg requires a value$
 stderr count = 1 .
 
 case common-tool-root-errors
-each fmt doc lsp
+each lsp
 run {{each}} --stdlib-root
 exit nonzero
 stderr match ^--stdlib-root requires a value$
@@ -1293,7 +1293,7 @@ stderr match ^lsp: unknown argument extra$
 stderr count = 1 .
 
 case common-batch-option-errors
-each compile test
+each compile
 run {{each}} --batch unused-list --target bad
 exit nonzero
 stderr match ^invalid --target 'bad'; expected linux-x86_64 or windows-x86_64$

@@ -50,10 +50,21 @@ duplicate rows.
 | E0505 | comptime | explicit compile-time error | compile-time evaluator | `ComptimeAuthorError` sites below | detailed |
 | E0506 | comptime | compile-time evaluation failed | compile-time evaluator | `ComptimeEvaluation` sites below | detailed |
 | E0507 | comptime | compile-time evaluation limit exceeded | compile-time evaluator | `ComptimeFuel` sites below | detailed |
+| E0601 | tool | invalid tool options | command options | argument and mode validation below | detailed |
+| E0602 | tool | tool source discovery failed | package source tools | package and interface preparation below | detailed |
+| E0603 | tool | tool input read failed | tool input | checked file reads and batch lists below | detailed |
+| E0604 | tool | tool output write failed | tool output | formatter and documentation output below | detailed |
+| E0605 | formatter | formatter could not read source syntax | formatter | `fmt-source-error-message` | detailed |
+| E0606 | formatter | source requires formatting | formatter | `fmt-format-file` in check mode | detailed |
+| E0607 | lint | lint analysis failed | lint driver | package import closure and required semantic analysis below | detailed |
+| E0608 | doc | documentation example failed | documentation tools | `doc-test-run-failure-render` | detailed |
+| E0609 | test | test harness failed | test driver | harness preparation and execution below | detailed |
+| E0610 | test | inline test failed | test driver | `tltest-report-inline-failure` | detailed |
 
 Rows are in registry order, which is append order. `E01..` codes are parse
-codes, `E02..` codes are typecheck codes, `E03..` codes are loader codes, and
+codes, `E02..` codes are typecheck codes, and `E03..` codes are loader codes.
 `E05..` codes belong to macro expansion and compile-time evaluation.
+`E06..` codes belong to the public source tools.
 
 ## Macro expansion and compile-time evaluation
 
@@ -153,13 +164,46 @@ A parser error handed to other code through legacy text adapters
 Generated declarations use the tagged parser result directly, preserving
 syntax errors in macro output as parse diagnostics.
 
-Parser, typechecker, loader and macro/CTFE canonicalization are production
-sites for stable public codes. Package, lowering, backend, linker,
-formatter, lint, documentation, and test diagnostics still contain uncoded
-public paths. Add category-specific codes at their canonical conversion points
-before claiming those strings as stable API. Test-only uses of
-`compiler-diagnostic-with-code` exercise transport/rendering and do not create
-registry entries.
+## Public source tool failures
+
+A source tool assigns a code where it knows which operation failed. Compiler
+diagnostics forwarded from loading, parsing, macro expansion, typechecking or
+lowering keep their original codes and source locations. Tool-specific
+messages add code information to stderr. Lint finding output, test listing
+and summaries, generated docs, and diffs retain their existing formats.
+
+| Command | Code | Public construction and forwarding sites |
+| --- | --- | --- |
+| `fmt` | E0601 | `fmt-run-from` reports invalid arguments, shared compile options and incompatible path/manifest selection. |
+| `fmt` | E0602 | `fmt-package` reports package, manifest and source enumeration errors. |
+| `fmt` | E0603 / E0604 | `fmt-format-file` reads via `cli-tool-read-source`; `fmt-write-formatted-file` reports rewrite failures. |
+| `fmt` | E0605 / E0606 | `fmt-source-error-message` reports formatter lexer/CST errors with their source location; `fmt-format-file` reports a required rewrite before printing the check diff. |
+| `lint` | E0601 / E0602 | `selfhost-lint-run-from` reports config errors; `selfhost-lint-package` reports package enumeration and dependency preparation errors. |
+| `lint` | E0603 | `selfhost-lint-file` and `selfhost-lint-file-with-package-dead` read input; `selfhost-lint-unsafe-surface-lookup`, dead-code scans, and compile-manifest scans read analysis inputs via `cli-tool-read-source`. |
+| `lint` | E0607 | `selfhost-lint-package-dead-import-paths-from-decls` reports failure to resolve the package lint graph; the per-file drivers report required typed analysis and extra-interface failures with the nested compiler diagnostic. |
+| `lint` | E01xx, forwarded compiler codes, lint rule IDs | Per-file and package graph parse errors keep parser codes. `selfhost-lint-finding-diagnostic` uses the rule's existing suppression ID and remedy from `lint-rule-registry` in `lint_core.tl`. The lint rule registry owns the finding messages and fixes. |
+| `doc` | E0601 / E0602 | `doc-main-default`, `doc-main-load`, `doc-main-test`, and the missing-path helpers report option/usage errors. `doc-generate-package` and `doc-test-package` report discovery errors, including doctest dependency and link-input preparation. |
+| `doc` | E0603 | `doc-generate-file`, `doc-generate-html-file`, `doc-extract-file` (explicit, loaded and package graphs), `doc-test-run-file-with-roots`, and `doc-main-test` report source and batch-list read errors. `doc-generate-package-local-site` reports source digest read errors. |
+| `doc` | E0604 | `doc-write-text` reports Markdown, HTML and site file write errors; `doc-ensure-directory` reports directory creation errors. |
+| `doc` | E0608 and forwarded compiler codes | `doc-test-run-failure-render` reports fence extraction, expectation, target, preparation, compile, execution, status and output mismatch failures. `doc-test-public-diagnostic-render` and runnable assembly builders retain nested source codes. `doc-generate-loaded-file` and `doc_expand.tl` retain loader and generated-document expansion codes. |
+| `test` | E0601 | `tltest-run-from` reports option validation; `tltest-run-config-ready`, `tltest-run-direct-with-entry`, and batch entry points report target selection errors. `tltest-host-isa-permits?` reports an unsuitable execution host. |
+| `test` | E0602 / E0603 | `tltest-run-package` reports package, dependency and integration discovery failures; single-file, batch, combined and package load paths report prebuilt stdlib interface preparation failures. `tltest-run-from` reports batch-list read errors, and `tltest-scan-source-for-inline-tests?` reports required source read failures. |
+| `test` | E0609 | `tltest-run-direct-with-entry` and `tltest-run-batch-run-paths-combined` report temp-directory, link and spawn errors; `tltest-harness-compile-diagnostic` codes otherwise uncoded harness compilation failures; `tltest-report-child-status` reports an abnormal child exit; `tltest-package-run-one` reports marker mismatches; integration checks/runs report missing `main`; `tltest-prepare-shuffle!` reports seed acquisition failures. |
+| `test` | E0610 and forwarded compiler codes | `tltest-report-inline-failure` identifies a child run with failed assertions in ordinary and combined modes. Single-file, package, check, batch and combined source diagnostics retain their compiler codes via the driver and `tltest-render-source-diagnostic`. Package and batch context lines accompany those messages. |
+
+The exit status follows the command's existing rules. For example, explicit
+whole-file read and documentation file write failures retain status 134,
+formatter checks that would reformat retain status 1, and inline test child
+crashes retain status 2. Optional package doctest probes can skip files that
+disappear, a combined test run can fall back to single-file mode, and a
+documentation index can still be generated if its browser launch fails.
+Successful operations, advisory messages and best-effort probes follow their
+existing reporting paths.
+
+Package, lowering, backend, and linker diagnostics still contain uncoded
+public paths. Add codes at their canonical conversion points before claiming
+those strings as stable API. Test-only uses of
+`compiler-diagnostic-with-code` exercise transport and rendering.
 
 When adding a code:
 
@@ -182,8 +226,8 @@ Public source-facing compiler errors are `CompilerDiagnostic` values, or pass
 through an adapter that keeps the path, span, category, code, labels, notes and
 help. Internal parser and typechecker helpers may return `String` errors when
 every caller attaches source context before the error leaves the phase.
-Operational CLI, configuration and tool failures (argv validation, host
-targets, process execution, linker discovery) may stay plain strings.
+Operational failures without a source span can be reported using the code
+chosen by the command boundary.
 Structured stdlib and tool errors stay domain-specific and are adapted only at
 a boundary with enough context. New source-facing package, load or tool errors
 use `CompilerDiagnostic` rather than a new public `Err... String` variant;

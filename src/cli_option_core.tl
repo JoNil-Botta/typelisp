@@ -15,6 +15,9 @@
 ;; options retain their own validation. Optional or irregular value lists use
 ;; a flag entry and advance the cursor explicitly.
 (import stdlib.io)
+(import stdlib.byte_buf)
+(import stdlib.str_cat_runtime as str_cat)
+(import compiler_diagnostic as cdiag)
 (import stdlib.clone as clone_gen)
 (import stdlib.string)
 (import stdlib.vector)
@@ -455,3 +458,16 @@
             (cli_svec.push-ref! (&mut options.cfgs) value)]
           [else (cli_svec.push-ref! (&mut options.stdlib-roots) value)])
         true)]))
+
+(define (cli-tool-panic-read [error : io.IoError])
+  (:cold) : never
+  (io.panic
+    (cdiag.compiler-diagnostic-tool-message
+      (ToolRead)
+      (str_cat.str-cat "tl: read-file failed: " (io.error-message error) "\n"))))
+
+;; These source tools historically abort on whole-file read failures.
+(define (cli-tool-read-source [path : (& str)]) : String
+  (match (io.try-read-file path)
+    [(OkIoBytes contents) (byte_buf.to-string contents)]
+    [(ErrIoBytes error) (cli-tool-panic-read error)]))

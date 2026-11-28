@@ -14,8 +14,7 @@
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
-(import stdlib.byte_buf)
-(import stdlib.io)
+(import cli_option_core as cli_option)
 (import stdlib.string)
 (import stdlib.text_buf)
 (import source_text_core as source_text)
@@ -684,4 +683,4 @@
 
 (define (doc-extract-file [path : String])
   (:cold) : DocExtraction
-  (doc-extract-source (byte_buf.to-string (io.read-file path))))
+  (doc-extract-source (cli_option.cli-tool-read-source (& path))))

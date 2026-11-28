@@ -84,6 +84,7 @@ cli_transcripts_files() {
                 tests/cli/public-check.cases \
                 tests/cli/public-root-read.cases \
                 tests/cli/public-fmt-doc.cases \
+                tests/cli/public-tool-diagnostic-codes.cases \
                 tests/cli/public-lint.cases \
                 tests/cli/public-lint-extra-tli.cases \
                 tests/cli/public-lint-extra-tli-errors.cases \

@@ -4910,13 +4910,12 @@
 ;; Preserve insertion order, including duplicate keys, while selecting only the
 ;; current function's instruction locations. Build once in the program arena;
 ;; pinning, remapping and instruction lookup then visit function-local entries.
-;; Non-debug emission retains its existing span path and builds no links.
 (define (compiler-backend-instr-span-index-build
   [spans : (& spans compiler_ir_types.CompilerSourceSpans)]) : CompilerBackendInstrSpanIndex
-  (if (not (compiler_ir_types.compiler-debug-info-enabled?))
-    None
-    (match spans
-      [(Spans entries instr-entries _ _)
+  (match spans
+    [(Spans entries instr-entries _ _)
+      (if (= instr-entries.len 0)
+        (None)
         (let
           [heads : backend_i64_i64_map.Map
             (backend_i64_i64_map.with-capacity (+ (* entries.len 2) 16))]
@@ -4935,7 +4934,7 @@
                   [(LookupMissing) -1]))
               (backend_i64_i64_map.insert-ref! (&mut heads) name index)
               unit))
-          (Links heads next))])))
+          (Links heads next)))]))
 
 (define (compiler-backend-function-source-spans
   [spans : compiler_ir_types.CompilerSourceSpans]
@@ -4962,7 +4961,12 @@
               (set! slot (array-ref next slot)))
             (let
               [count : i64 local.len]
-              (Spans entries local count spmd)))])]))
+              (Spans
+                entries
+                (compiler_ir_types.compiler-source-spans-instr-entry-list-index
+                  local)
+                count
+                spmd)))])]))
 
 (define (compiler-backend-source-span-index-lookup
   [index : (& index CompilerBackendSourceSpanIndex)]
@@ -5104,9 +5108,10 @@
                 span))))
         (Spans
           entries
-          (compiler_ir_types.CompilerSourceSpansInstrEntryList
-            slots
-            instr-entries.len)
+          (compiler_ir_types.compiler-source-spans-instr-entry-list-index
+            (compiler_ir_types.compiler-source-spans-instr-entry-list-from-slots
+              slots
+              instr-entries.len))
           count
           spmd))]))
 

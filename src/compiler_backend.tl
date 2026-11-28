@@ -24224,12 +24224,10 @@
             (not scalar-pipeline?)
             (compiler_regalloc.compiler-reg-spmd-wide-params? (& params)))]
         [coloring-spans : compiler_ir_types.CompilerSourceSpans
-          (if color-stack-slots?
-            (be_state.compiler-backend-function-source-spans
-              (be_state.compiler-backend-global-shared-view spans)
-              (& span-index)
-              name)
-            (be_state.compiler-backend-global-shared-view spans))]
+          (be_state.compiler-backend-function-source-spans
+            (be_state.compiler-backend-global-shared-view spans)
+            (& span-index)
+            name)]
         ;; Value ids are provenance keys: pin spanned scalars against sharing
         ;; and remap their keys alongside the emitted IR.
         [source-span-pinned-vars : compiler_liveness.CompilerLiveI64Set
@@ -26870,15 +26868,13 @@
   ;; The mapping strings belong to this emission arena. Reset and reload on
   ;; every batch entry so no later compile observes storage after a rewind.
   (compiler_ir_types.compiler-debug-path-remap-clear!)
-  (when
-    (compiler_ir_types.compiler-debug-info-enabled?)
-    (let
-      [spec : String (env.var-value "TYPELISP_REMAP_PATH_PREFIX")]
-      (when
-        (> (string.string-length spec) 0)
-        (begin
-          (compiler_ir_types.compiler-debug-path-remap-set! (& spec))
-          unit)))))
+  (let
+    [spec : String (env.var-value "TYPELISP_REMAP_PATH_PREFIX")]
+    (when
+      (> (string.string-length spec) 0)
+      (begin
+        (compiler_ir_types.compiler-debug-path-remap-set! (& spec))
+        unit))))
 
 ;; --- Shared-object code model (#8257) ---------------------------------------
 ;; A Linux shared object needs object code with no text relocation, no

@@ -15568,6 +15568,217 @@
               (set! (array-ref v.live drop-idx) 0)]
             [else unit]))))))
 
+;; The first test and the test of its materialized boolean agree on ZF,
+;; not SF or PF. Each successor must replace the flags before it can see
+;; those differences. Stop at an unknown instruction or another edge.
+(define (compiler-backend-compact-flags-overwritten?
+  [v : (& v be_state.CompilerBackendPeepholeLineVec)]
+  [start : i64]
+  [hi : i64]) : bool
+  (let
+    [pos : i64 (- start 1)]
+    (for [_step (iterator.range 0 12)]
+      (set! pos (compiler-backend-compact-step-live v pos hi 1))
+      (when (< pos 0) (return false))
+      (let
+        [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
+          (& (array-ref v.lines pos))]
+        [data : (Ptr u8) (compiler-backend-peephole-record-data rec)]
+        [ms : i64 (compiler-backend-peephole-record-mnemonic-start rec)]
+        [end : i64 (compiler-backend-peephole-record-end rec)]
+        (unless
+          (=
+            (compiler-backend-peephole-record-kind rec)
+            compiler-backend-sweep-line-kind-label)
+          (let
+            [me : i64 (compiler-backend-peephole-rmw-mnemonic-end data ms end)]
+            (cond
+              [(or
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "testq")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "cmpq")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "xorl")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "call")
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    ms
+                    me
+                    "ret"))
+                (return true)]
+              [(or
+                  (compiler-backend-cold-prefix? data ms end "mov")
+                  (compiler-backend-cold-prefix? data ms end "lea"))
+                unit]
+              [else (return false)])))))
+    false))
+
+(define (compiler-backend-compact-bool-test?
+  [rec : (& be_state.CompilerBackendPeepholeLineRecord)]
+  [repeated-reg? : bool]) : bool
+  (let
+    [data : (Ptr u8) (compiler-backend-peephole-record-data rec)]
+    [start : i64 (compiler-backend-peephole-record-start rec)]
+    [end : i64 (compiler-backend-peephole-record-end rec)]
+    (and
+      (compiler-backend-cold-prefix? data start end "    test")
+      (if repeated-reg?
+        (let
+          [ops : i64 (+ start 10)]
+          [comma : i64
+            (compiler-backend-peephole-find-comma-space-range data ops end)]
+          (and
+            (> comma ops)
+            (< (+ comma 2) end)
+            (>=
+              (compiler-backend-peephole-token-reg-index-range data ops comma)
+              0)
+            (be_operand.compiler-backend-peephole-ranges-eq?
+              data
+              ops
+              comma
+              data
+              (+ comma 2)
+              end)))
+        (or
+          (be_operand.compiler-backend-peephole-range-eq?
+            data
+            start
+            end
+            "    testl %eax, %eax")
+          (be_operand.compiler-backend-peephole-range-eq?
+            data
+            start
+            end
+            "    testq %rax, %rax"))))))
+
+(define (compiler-backend-compact-record-eq?
+  [rec : (& be_state.CompilerBackendPeepholeLineRecord)]
+  [line : String]) : bool
+  (be_operand.compiler-backend-peephole-range-eq?
+    (compiler-backend-peephole-record-data rec)
+    (compiler-backend-peephole-record-start rec)
+    (compiler-backend-peephole-record-end rec)
+    line))
+
+(define (compiler-backend-compact-bool-branch-target
+  [v : (& v be_state.CompilerBackendPeepholeLineVec)]
+  [lo : i64]
+  [hi : i64]
+  [branch : i64]) : i64
+  (let
+    [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
+      (& (array-ref v.lines branch))]
+    [data : (Ptr u8) (compiler-backend-peephole-record-data rec)]
+    [ms : i64 (compiler-backend-peephole-record-mnemonic-start rec)]
+    [end : i64 (compiler-backend-peephole-record-end rec)]
+    [ops : i64 (+ (compiler-backend-peephole-rmw-mnemonic-end data ms end) 1)]
+    (if (and
+      (< ops end)
+      (or
+        (compiler-backend-cold-prefix? data ms end "je ")
+        (compiler-backend-cold-prefix? data ms end "jne ")))
+      (compiler-backend-peephole-rmw-find-label
+        (& v.lines)
+        (& v.live)
+        lo
+        hi
+        branch
+        data
+        ops
+        end)
+      -1)))
+
+(define (compiler-backend-compact-bool-branches!
+  [v : (&mut v be_state.CompilerBackendPeepholeLineVec)]
+  [lo : i64]
+  [hi : i64]) : unit
+  (let
+    [visited : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [generation : i64 0]
+    (for [site (iterator.range (+ lo 1) (- hi 3))]
+      (unless
+        (and
+          (= (array-ref v.live site) 1)
+          (compiler-backend-compact-record-eq?
+            (& (array-ref v.lines site))
+            "    setne %al"))
+        (continue))
+      (let
+        [initial : i64 (compiler-backend-compact-step-live v site lo -1)]
+        [extend : i64 (compiler-backend-compact-step-live v site hi 1)]
+        (unless
+          (and
+            (>= initial lo)
+            (>= extend 0)
+            (compiler-backend-compact-bool-test?
+              (& (array-ref v.lines initial))
+              true)
+            (compiler-backend-compact-record-eq?
+              (& (array-ref v.lines extend))
+              "    movzbl %al, %eax"))
+          (continue))
+        (let
+          [retest : i64 (compiler-backend-compact-step-live v extend hi 1)]
+          (unless
+            (and
+              (>= retest 0)
+              (compiler-backend-compact-bool-test?
+                (& (array-ref v.lines retest))
+                false))
+            (continue))
+          (let
+            [branch : i64 (compiler-backend-compact-step-live v retest hi 1)]
+            (when (< branch 0) (continue))
+            (let
+              [target : i64
+                (compiler-backend-compact-bool-branch-target v lo hi branch)]
+              (unless
+                (and
+                  (>= target 0)
+                  (compiler-backend-compact-flags-overwritten? v target hi)
+                  (compiler-backend-compact-flags-overwritten?
+                    v
+                    (+ branch 1)
+                    hi))
+                (continue))
+              (when
+                (= generation 0)
+                (set!
+                  visited
+                  (__tl_make-array
+                    i64
+                    compiler-backend-peephole-rmw-visit-window)))
+              (+= generation 1)
+              (when
+                (compiler-backend-peephole-rmw-reg-dead-after?
+                  (& v.lines)
+                  (& v.live)
+                  lo
+                  hi
+                  (&mut visited)
+                  generation
+                  branch
+                  0
+                  true)
+                (set! (array-ref v.live site) 0)
+                (set! (array-ref v.live extend) 0)
+                (set! (array-ref v.live retest) 0)))))))))
+
 ;; Unified opt-level-full? (>= 2) record compaction driver.
 (define (compiler-backend-peephole-compact-records!
   [backend-state : be_state.CompilerBackendState]
@@ -15576,6 +15787,8 @@
   (let
     [linux? : bool
       (be_state.compiler-backend-state-emission-target-policy backend-state).linux]
+    [size? : bool
+      (be_state.compiler-backend-state-optimize-for-size? backend-state)]
     [home : arena.Arena (arena.current)]
     [scratch : arena.Arena (arena.make)]
     [lo : i64 0]
@@ -15592,6 +15805,7 @@
             (in-arena
               scratch
               (unsafe
+                (when size? (compiler-backend-compact-bool-branches! v lo hi))
                 (compiler-backend-leaq-fold-function! v lo hi home)
                 (compiler-backend-zero-coalesce-function! v lo hi linux? home)
                 (compiler-backend-compact-aborts-and-trampolines-function!

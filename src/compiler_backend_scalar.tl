@@ -3568,10 +3568,15 @@
   (let
     [text : String
       (be_state.compiler-backend-symbol-text-state backend-state name)]
+    [leaf-start : i64 (- (string.string-length (& text)) 5)]
     (or
       (string.eq text "_tl_stdlib_io_stdlib_io_panic")
       (and
-        (string.eq (be_operand.compiler-backend-symbol-leaf text) "panic")
+        (> leaf-start 0)
+        (string.is-string-prefix-at (& text) "panic" leaf-start)
+        (let
+          [delimiter : char (string.string-ref (& text) (- leaf-start 1))]
+          (or (= delimiter '/') (= delimiter ':')))
         (or
           (be_operand.compiler-backend-string-contains? text "stdlib/io.tl::")
           (be_operand.compiler-backend-string-contains? text "stdlib\\io.tl::")
@@ -3612,9 +3617,11 @@
   ;; located setup lives in its own function so this common path keeps a
   ;; small frame.
   (when
-    (compiler-backend-runtime-abort-site-instr?
-      ctx.backend-state
-      (be_state.compiler-backend-global-shared-view instr))
+    (and
+      (> (compiler_ir_types.compiler-source-spans-instr-count (& ctx.spans)) 0)
+      (compiler-backend-runtime-abort-site-instr?
+        ctx.backend-state
+        (be_state.compiler-backend-global-shared-view instr)))
     (compiler-backend-runtime-abort-site-locate! ctx instr)))
 
 (define (compiler-backend-runtime-abort-site-locate!
@@ -3722,8 +3729,51 @@
       symbol
       "\n")))
 
-;; SAVE-SECOND runs before SAVE-FIRST. The top of stack is therefore the first
-;; reported value and can be popped straight into ABI argument 1.
+(define (compiler-backend-abort-pushes-register?
+  [save : (& str)]
+  [reg : (& str)]) : bool
+  (let
+    [end : i64 (+ 10 (string.string-length reg))]
+    (and
+      (= (string.string-length save) (+ end 1))
+      (string.is-string-prefix-at save "    pushq " 0)
+      (string.is-string-prefix-at save reg 10)
+      (= (string.string-ref save end) '\n'))))
+
+;; SAVE-SECOND runs before SAVE-FIRST. Keep the original stack depth for
+;; any memory operand in SAVE-FIRST. A bare register push has no such
+;; dependency (the operand emitters never use %rsp as a value register).
+(define (compiler-backend-abort-stage-two
+  [save-second : String]
+  [save-first : String]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (let
+    [first : String (compiler-backend-abort-arg-reg backend-state 1)]
+    [second : String (compiler-backend-abort-arg-reg backend-state 2)]
+    [keep-first? : bool
+      (not (compiler-backend-abort-pushes-register? (& save-first) (& first)))]
+    [keep-second? : bool
+      (or
+        (not
+          (compiler-backend-abort-pushes-register? (& save-second) (& second)))
+        (and
+          keep-first?
+          (not (string.is-string-prefix-at (& save-first) "    pushq %" 0))))]
+    (str_cat.str-cat
+      (if keep-second?
+        save-second
+        "")
+      (if keep-first?
+        save-first
+        "")
+      "    # tl_abort_operand_stage\n"
+      (if keep-first?
+        (str_cat.str-cat "    popq " first "\n")
+        "")
+      (if keep-second?
+        (str_cat.str-cat "    popq " second "\n")
+        ""))))
+
 (define (compiler-backend-abort-call-three-asm
   [symbol : String]
   [suffix : String]
@@ -3735,14 +3785,7 @@
     [label : String
       (compiler-backend-abort-site-next-label backend-state suffix)]
     (str_cat.str-cat
-      save-second
-      save-first
-      "    # tl_abort_operand_stage\n"
-      "    popq "
-      (compiler-backend-abort-arg-reg backend-state 1)
-      "\n    popq "
-      (compiler-backend-abort-arg-reg backend-state 2)
-      "\n"
+      (compiler-backend-abort-stage-two save-second save-first backend-state)
       (be_operand.compiler-backend-emit-call-space-sub call-space)
       "    call .L_tl_abort_"
       symbol
@@ -3766,14 +3809,8 @@
     [label : String
       (compiler-backend-abort-site-next-label backend-state suffix)]
     (str_cat.str-cat
-      save-width
-      save-count
-      "    # tl_abort_operand_stage\n"
-      "    popq "
-      (compiler-backend-abort-arg-reg backend-state 1)
-      "\n    popq "
-      (compiler-backend-abort-arg-reg backend-state 2)
-      "\n    movq $"
+      (compiler-backend-abort-stage-two save-width save-count backend-state)
+      "    movq $"
       (if unsigned-count?
         "1"
         "0")

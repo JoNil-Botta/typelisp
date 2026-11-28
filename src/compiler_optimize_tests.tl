@@ -2991,9 +2991,9 @@
 (define (opt-spans-program [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrProgram
   (opt-spans-program-with-frame instrs 4))
 
-(define (opt-spans-base) : ir.CompilerSourceSpans
+(define (opt-spans-base [debug? : bool]) : ir.CompilerSourceSpans
   (ir.compiler-source-spans-insert
-    (ir.compiler-source-spans-empty)
+    (ir.compiler-source-spans-empty-with-debug debug?)
     (ir.compiler-ir-symbol-typed-id (opt-test-symbol "main"))
     (opt-test-span 3 1)))
 
@@ -3009,7 +3009,7 @@
     [spans : ir.CompilerSourceSpans
       (ir.compiler-source-spans-insert-instr
         (ir.compiler-source-spans-insert-instr
-          (opt-spans-base)
+          (opt-spans-base true)
           (opt-test-span-symbol "main")
           (& dead)
           (opt-test-span 21 3))
@@ -3046,7 +3046,7 @@
          return %3")]
     [spans : ir.CompilerSourceSpans
       (ir.compiler-source-spans-insert-instr
-        (opt-spans-base)
+        (opt-spans-base true)
         (opt-test-span-symbol "main")
         (& folded)
         (opt-test-span 41 7))]
@@ -3077,7 +3077,7 @@
     [spans : ir.CompilerSourceSpans
       (ir.compiler-source-spans-insert-instr
         (ir.compiler-source-spans-insert-instr
-          (opt-spans-base)
+          (opt-spans-base true)
           (opt-test-span-symbol "main")
           (& first)
           (opt-test-span 51 9))
@@ -3119,7 +3119,7 @@
     (match (with-test-inline-mode
       (opt.optimize-program-with-spans-and-level
         (& (opt-spans-program instrs))
-        (opt-spans-base)
+        (opt-spans-base true)
         1))
       [(Program optimized _)
         (and
@@ -3191,7 +3191,7 @@
     [spans : ir.CompilerSourceSpans
       (ir.compiler-source-spans-insert-instr-located
         (ir.compiler-source-spans-insert-instr-located
-          (opt-spans-base)
+          (opt-spans-base true)
           (opt-test-span-symbol "inline_span")
           (& (opt-inline-span-callee-call symbols))
           701
@@ -3205,7 +3205,7 @@
     [previous-debug : bool (ir.compiler-debug-info-enabled?)]
     [ok : bool
       (begin
-        (ir.compiler-debug-info-set-enabled! true)
+        (ir.compiler-debug-info-set-enabled! false)
         (match (with-test-inline-mode
           (opt.optimize-program-with-spans-and-level
             (& (opt-inline-span-program symbols))
@@ -3234,7 +3234,7 @@
     [symbols : OptInlineSpanTestSymbols (opt-inline-span-test-symbols)]
     [spans : ir.CompilerSourceSpans
       (ir.compiler-source-spans-insert-instr
-        (opt-spans-base)
+        (opt-spans-base true)
         (opt-test-span-symbol "main")
         (& (opt-inline-span-caller-call symbols))
         (opt-test-span 91 17))]
@@ -3259,7 +3259,7 @@
     [spans : ir.CompilerSourceSpans
       (ir.compiler-source-spans-insert-instr
         (ir.compiler-source-spans-insert-instr
-          (opt-spans-base)
+          (opt-spans-base true)
           (opt-test-span-symbol "inline_branch")
           (& (opt-inline-branch-callee-mov))
           (opt-test-span 141 27))
@@ -3331,10 +3331,11 @@
 ;; "no location" (compiler-backend-runtime-abort-site-install! requires a
 ;; positive path id), degrading `tl_oob_abort_at` to the bare `tl_oob_abort`.
 (define (opt-inline-mb-bounds-located-spans
-  [symbols : OptInlineMultiTestSymbols]) : ir.CompilerSourceSpans
+  [symbols : OptInlineMultiTestSymbols]
+  [debug? : bool]) : ir.CompilerSourceSpans
   (ir.compiler-source-spans-insert-instr-located
     (ir.compiler-source-spans-insert-instr-located
-      (opt-spans-base)
+      (opt-spans-base debug?)
       (opt-test-span-symbol "mb_bounds")
       (& (irt.instr "bounds_check %0, %1 message \"mb_ok\""))
       613
@@ -3348,12 +3349,10 @@
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
     [spans : ir.CompilerSourceSpans
-      (opt-inline-mb-bounds-located-spans symbols)]
+      (opt-inline-mb-bounds-located-spans symbols debug?)]
     [source-label : i64 (ir.compiler-ir-label "mb_ok")]
-    [previous-debug : bool (ir.compiler-debug-info-enabled?)]
     [ok : bool
       (begin
-        (ir.compiler-debug-info-set-enabled! debug?)
         (match (opt-test-inline-program-with-spans
           (ast.ast-node-pool-reader-context-current)
           (ast.ast-node-pool-reader-type-segment-bases)
@@ -3398,7 +3397,6 @@
                       57
                       29)))]
               [(No) false])]))]
-    (ir.compiler-debug-info-set-enabled! previous-debug)
     ok))
 
 ;; ABT-1: a BoundsCheck the multiblock with-spans path copies out of a callee
@@ -4664,7 +4662,7 @@
 (define (opt-inline-linear-span-instr-count [callers : i64]) : i64
   (let
     [functions : ir.CompilerIrFunctionSeq (ir.compiler-ir-function-seq-empty)]
-    [spans : ir.CompilerSourceSpans (opt-spans-base)]
+    [spans : ir.CompilerSourceSpans (opt-spans-base false)]
     ;; Each caller has its own single-site copy of the bounds callee, whose
     ;; bounds check carries a located span.
     (for [i (iterator.range 0 callers)]
@@ -4753,7 +4751,7 @@
         (irt.instr "return %1"))]
     [spans : ir.CompilerSourceSpans
       (ir.compiler-source-spans-insert-instr
-        (opt-spans-base)
+        (opt-spans-base true)
         (opt-test-span-symbol "main")
         (& call)
         (opt-test-span 101 19))]
@@ -4785,7 +4783,7 @@
       (ir.compiler-source-spans-insert-instr
         (ir.compiler-source-spans-insert-instr
           (ir.compiler-source-spans-insert-instr
-            (opt-spans-base)
+            (opt-spans-base true)
             (opt-test-span-symbol "main")
             (& pack)
             (opt-test-span 111 21))
@@ -4832,24 +4830,21 @@
     [div : ir.CompilerIrInstr (irt.instr "%1 = div %0, 2 : i64")]
     [add : ir.CompilerIrInstr (irt.instr "%2 = add %0, 2 : i64")]
     [bounds : ir.CompilerIrInstr (BoundsCheck (Var 0) (I64 2) 19)]
-    [previous-debug : bool (ir.compiler-debug-info-enabled?)]
     [function : ir.CompilerIrSymbolId (ir.compiler-ir-symbol-typed-id 7)]
     [ok : bool
       (begin
-        (ir.compiler-debug-info-set-enabled! false)
         (and
-          (match (opt.opt-remap-spans-instr-key function div)
+          (match (opt.opt-remap-spans-instr-key function div false)
             [(SomeKey (Value found-function 1))
               (ir.compiler-ir-symbol-id-eq? found-function function)]
             [_ false])
-          (match (opt.opt-remap-spans-instr-key function bounds)
+          (match (opt.opt-remap-spans-instr-key function bounds false)
             [(SomeKey (Bounds found-function 19))
               (ir.compiler-ir-symbol-id-eq? found-function function)]
             [_ false])
-          (match (opt.opt-remap-spans-instr-key function add)
+          (match (opt.opt-remap-spans-instr-key function add false)
             [(NoKey) true]
             [_ false])))]
-    (ir.compiler-debug-info-set-enabled! previous-debug)
     ok))
 
 (define (opt-bounds-span-check [label : String]) : ir.CompilerIrInstr
@@ -4868,7 +4863,7 @@
     [elsewhere : i64 (opt-test-symbol "bce_span_probe_other_fn")]
     [spans : ir.CompilerSourceSpans
       (ir.compiler-source-spans-insert-instr-located
-        (opt-spans-base)
+        (opt-spans-base true)
         (ir.compiler-ir-symbol-typed-id checked)
         (& (opt-bounds-span-check "bce_span_probe_body"))
         907
@@ -4985,7 +4980,7 @@
     [original : ir.CompilerIrInstr (opt-bounds-span-check "head_ok")]
     [spans : ir.CompilerSourceSpans
       (ir.compiler-source-spans-insert-instr-located
-        (opt-spans-base)
+        (opt-spans-base true)
         (ir.compiler-ir-symbol-typed-id checked)
         (& original)
         907
@@ -5034,12 +5029,10 @@
 
 (define (compiler-optimize-spans-self-test) : i64
   (let
-    [previous-debug : bool (ir.compiler-debug-info-enabled?)]
     [ok : bool
       (begin
         ;; Full instruction-span remapping is a debug-mode contract. Release
         ;; builds retain only abort-capable instructions to avoid hot-path cost.
-        (ir.compiler-debug-info-set-enabled! true)
         (and
           (compiler-optimize-spans-dce-ok?)
           (compiler-optimize-spans-fold-ok?)
@@ -5052,7 +5045,6 @@
           (compiler-optimize-spans-pack-word-ok?)
           (compiler-optimize-runtime-abort-span-filter-ok?)
           (compiler-optimize-spans-bounds-clone-suffix-ok?)))]
-    (ir.compiler-debug-info-set-enabled! previous-debug)
     (if ok
       42
       1)))
@@ -24437,17 +24429,15 @@
     [spans : ir.CompilerSourceSpans
       (ir.compiler-source-spans-insert-instr
         (ir.compiler-source-spans-insert-instr
-          (opt-spans-base)
+          (opt-spans-base true)
           (ir.compiler-ir-symbol-typed-id callee-name)
           (& callee-phi)
           (opt-test-span 171 33))
         (ir.compiler-ir-symbol-typed-id caller-name)
         (& caller-call)
         (opt-test-span 181 35))]
-    [previous-debug : bool (ir.compiler-debug-info-enabled?)]
     [code : i64
       (begin
-        (ir.compiler-debug-info-set-enabled! true)
         (match (opt-test-inline-program-with-spans
           (ast.ast-node-pool-reader-context-current)
           (ast.ast-node-pool-reader-type-segment-bases)
@@ -24499,7 +24489,6 @@
                           8
                           0)))))]
               [(No) 0])]))]
-    (ir.compiler-debug-info-set-enabled! previous-debug)
     code))
 
 (define (opt-inline-costly-switch-params) : ir.CompilerIrParamSeq
@@ -24785,7 +24774,7 @@
     [spans : ir.CompilerSourceSpans
       (ir.compiler-source-spans-insert-instr-located
         (ir.compiler-source-spans-insert-instr-located
-          (opt-spans-base)
+          (opt-spans-base true)
           (opt-test-span-symbol "inline_nonleaf")
           (& (opt-inline-nonleaf-inner-call symbols.external-helper))
           703
@@ -24796,10 +24785,8 @@
         (opt-test-span 83 17))]
     [cloned-call : ir.CompilerIrInstr
       (Call 1 symbols.external-helper Nil (I64))]
-    [previous-debug : bool (ir.compiler-debug-info-enabled?)]
     [ok : bool
       (begin
-        (ir.compiler-debug-info-set-enabled! true)
         (match (opt-test-inline-program-with-spans
           (ast.ast-node-pool-reader-context-current)
           (ast.ast-node-pool-reader-type-segment-bases)
@@ -24840,7 +24827,6 @@
                       73
                       11)))]
               [(No) false])]))]
-    (ir.compiler-debug-info-set-enabled! previous-debug)
     ok))
 
 ;; ...and the same clone with the call being an ABORT, which is what trap
@@ -24864,7 +24850,7 @@
     [spans : ir.CompilerSourceSpans
       (ir.compiler-source-spans-insert-instr
         (ir.compiler-source-spans-insert-instr
-          (opt-spans-base)
+          (opt-spans-base false)
           (opt-test-span-symbol "inline_nonleaf")
           (& (opt-inline-nonleaf-inner-call panic-name))
           (opt-test-span 61 9))
@@ -24873,10 +24859,8 @@
         (opt-test-span 62 3))]
     [cloned-call : ir.CompilerIrInstr
       (irt.instr "%1 = call stdlib/io.tl::stdlib.io/panic() : i64")]
-    [previous-debug : bool (ir.compiler-debug-info-enabled?)]
     [ok : bool
       (begin
-        (ir.compiler-debug-info-set-enabled! false)
         (match (opt-test-inline-program-with-spans
           (ast.ast-node-pool-reader-context-current)
           (ast.ast-node-pool-reader-type-segment-bases)
@@ -24905,7 +24889,6 @@
                       61
                       9)))]
               [(No) false])]))]
-    (ir.compiler-debug-info-set-enabled! previous-debug)
     ok))
 
 ;; --- a chain whose SECOND import carries a call ----------------------------
@@ -57283,7 +57266,8 @@ done:
         (ast.ast-node-pool-reader-type-segment-bases)
         (ir.CompilerIrGlobalSeq globals 1)
         (opt-merge-test-seq texts)
-        (& (ir.compiler-ir-extern-seq-empty))))))
+        (& (ir.compiler-ir-extern-seq-empty))
+        false))))
 
 (define (opt-merge-test-run
   [texts : (& texts (__tl_dyn-array String))]

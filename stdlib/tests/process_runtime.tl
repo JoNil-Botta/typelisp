@@ -268,15 +268,60 @@
           "windows msvc process env output")]
       [(ErrMsvcTool _) unit])))
 
+(define (process-runtime-report-env) : i64
+  (match (env.get "TYPELISP_PROCESS_RUNTIME_REMOVED")
+    [(EnvNoString) (io.println "absent")]
+    [(EnvSomeString value) (io.println (str_cat.str-cat "present:" value))])
+  0)
+
+(define (process-runtime-check-env-removal) : unit
+  (let
+    [parent-name : String
+      (cfg
+        windows
+        "typelisp_process_runtime_removed"
+        "TYPELISP_PROCESS_RUNTIME_REMOVED")]
+    [name : String "TYPELISP_PROCESS_RUNTIME_REMOVED"]
+    [command : process.ProcessCommand
+      (process.command (io.arg 0) (process.args-single "report-env"))]
+    (test.assert-true (env.set! (& parent-name) "late") "install a late value")
+    (assert-process-ok
+      (process.output
+        (process.command-with-env-unsets
+          (process.command (io.arg 0) (process.args-single "report-env"))
+          (process.args-single (string.copy (& name)))))
+      0
+      "absent\n"
+      ""
+      "child removes an inherited value")
+    (assert-process-ok
+      (process.output
+        (process.command-with-env-unsets
+          (process.command-with-env command name "")
+          (process.args-single "TYPELISP_PROCESS_RUNTIME_REMOVED")))
+      0
+      "present:\n"
+      ""
+      "an explicit empty override wins over removal")
+    (test.assert-true
+      (string.eq (env.var-value (& parent-name)) "late")
+      "child removal leaves the parent intact")
+    (env.unset! (& parent-name))
+    unit))
+
 (define (main) : i64
   (when
     (and (> (io.arg-count) 1) (string.eq (io.arg 1) "echo-stdin"))
     (return (process-runtime-echo-stdin)))
+  (when
+    (and (> (io.arg-count) 1) (string.eq (io.arg 1) "report-env"))
+    (return (process-runtime-report-env)))
+  (process-runtime-check-stdin
+    (process-runtime-large-stdin-from "stdin\0\r\n!" 0))
+  (process-runtime-check-stdin "")
+  (process-runtime-check-env-removal)
   (if (string.eq (env.path-list-separator) ";")
     (begin
-      (process-runtime-check-stdin
-        (process-runtime-large-stdin-from "stdin\0\r\n!" 17))
-      (process-runtime-check-stdin "")
       (test.assert-true
         (env.set! "TYPELISP_PROCESS_RUNTIME_MUTATED" "inherited-mutation")
         "windows process inherited env set")

@@ -80332,7 +80332,8 @@
                 (ir.compiler-ir-global-seq-empty)
                 (ir.compiler-ir-function-seq-empty)
                 (ir.compiler-ir-extern-seq-empty)
-                (ir.compiler-source-spans-empty)
+                (ir.compiler-source-spans-empty-with-debug
+                  (ir.compiler-debug-info-enabled?))
                 names
                 mode)
                 [(Ok payload)

@@ -13,7 +13,8 @@
 ;# is a vector-backed companion that converts to the same runtime boundary:
 ;# inherited entries matching any override name are removed, overrides are
 ;# emitted in vector order, and duplicate override names are preserved in
-;# vector order. Under `ProcessEnvExact` (`command-with-exact-env*`) the child
+;# vector order. `command-with-env-unsets` removes named inherited entries
+;# before applying those overrides. Under `ProcessEnvExact` (`command-with-exact-env*`) the child
 ;# environment is exactly the validated rows and the parent environment is
 ;# never read: duplicate names are rejected (byte-equal on Linux, ASCII
 ;# case-insensitive on Windows), Linux passes the rows in row order and Windows
@@ -31,6 +32,7 @@
 (import stdlib.string)
 (import stdlib.vector)
 (import stdlib.io)
+(import stdlib.iterator)
 (import stdlib.process_runtime)
 (import (vector.vector String) as svec)
 
@@ -116,6 +118,7 @@
 ;: as overrides. `ProcessEnvExact` gives the child exactly the rows.
 (defenum ProcessEnvPolicy
   (ProcessEnvInherit)
+  (ProcessEnvInheritWithout ProcessStringList)
   (ProcessEnvExact))
 
 ;: Total `NAME=VALUE` bytes, each with its terminating NUL, accepted for an
@@ -165,6 +168,8 @@
 (clone.gen-clone ProcessEnvList)
 
 (clone.gen-clone ProcessMaybeString)
+
+(clone.gen-clone ProcessEnvPolicy)
 
 (clone.gen-clone ProcessCommand)
 
@@ -653,6 +658,16 @@
     (ProcessEnvInherit)
     command.stdin))
 
+;: Filter the named entries out of the inherited environment. Explicit
+;: overrides still apply. An exact environment already controls inheritance.
+(define (command-with-env-unsets
+  [command : ProcessCommand]
+  [names : ProcessStringList]) : ProcessCommand
+  (unless
+    (command-env-exact? (& command))
+    (set! command.env-policy (ProcessEnvInheritWithout names)))
+  command)
+
 ;: Return a copy of `command` whose child environment is exactly `env`; the
 ;: parent environment is not inherited.
 (define (command-with-exact-env-list
@@ -722,15 +737,13 @@
 
 ;: Return the environment policy of `command`.
 (define (command-env-policy [command : (& command ProcessCommand)]) : ProcessEnvPolicy
-  (match command.env-policy
-    [(ProcessEnvInherit) (ProcessEnvInherit)]
-    [(ProcessEnvExact) (ProcessEnvExact)]))
+  (clone-process-env-policy (& command.env-policy)))
 
 ;: Return true when `command` runs with exactly its env rows.
 (define (command-env-exact? [command : (& command ProcessCommand)]) : bool
-  (match command.env-policy
-    [(ProcessEnvInherit) false]
-    [(ProcessEnvExact) true]))
+  (match (& command.env-policy)
+    [(ProcessEnvExact) true]
+    [_ false]))
 
 ;: Return the stdin setting from `command`.
 (define (command-stdin [command : (& command ProcessCommand)]) : ProcessMaybeString
@@ -974,14 +987,35 @@
             "process: exact environment repeats a variable name")]
         [else (env-exact-validation-error-from env (+ index 1) next-bytes)]))))
 
+;: Validate inherited-entry removals before materializing the child environment.
+(define (env-unsets-validation-error
+  [names : (& names ProcessStringList)]
+  [override-count : i64]) : ProcessMaybeString
+  (when
+    (> (args-count names) (- process-storage-max-count override-count))
+    (return (ProcessSomeString "process: environment storage limit exceeded")))
+  (match (args-validation-error names)
+    [(ProcessSomeString message) (return (ProcessSomeString message))]
+    [_ unit])
+  (for [index (iterator.range 0 (args-count names))]
+    (let
+      [name : (& names str) (& (array-ref names.slots index))]
+      (when
+        (or (string.eq name "") (string-contains-char? name '='))
+        (return (ProcessSomeString "process: invalid environment removal name")))))
+  (ProcessNoString))
+
 ;: Return the first validation error of a command's env rows under its policy.
 (define (env-policy-validation-error [command : (& command ProcessCommand)]) : ProcessMaybeString
   (match (env-validation-error (& command.env))
     [(ProcessSomeString message) (ProcessSomeString message)]
     [(ProcessNoString)
-      (if (command-env-exact? command)
-        (env-exact-validation-error-from (& command.env) 0 0)
-        (ProcessNoString))]))
+      (match (& command.env-policy)
+        [(ProcessEnvExact)
+          (env-exact-validation-error-from (& command.env) 0 0)]
+        [(ProcessEnvInheritWithout names)
+          (env-unsets-validation-error names (env-count (& command.env)))]
+        [_ (ProcessNoString)])]))
 
 ;: Return the first command validation error, or `ProcessNoString`.
 (define (command-validation-error [command : (& command ProcessCommand)]) : ProcessMaybeString
@@ -1083,13 +1117,26 @@
     [(ProcessNoString) (process_runtime.no-string)]
     [(ProcessSomeString text) (process_runtime.some-string (string.copy text))]))
 
+;: Combine validated overrides and removals for the runtime name filter.
+(define (runtime-command-env [command : (& ProcessCommand)]) : process_runtime.ProcessRuntimeEnvList
+  (let
+    [rows : process_runtime.ProcessRuntimeEnvList (runtime-env (& command.env))]
+    (match (& command.env-policy)
+      [(ProcessEnvInheritWithout names)
+        (for [index (iterator.range 0 (args-count names))]
+          (set!
+            rows
+            (process_runtime.env-unset-cons (args-ref names index) rows)))]
+      [_ unit])
+    rows))
+
 ;: Convert a public command to the runtime module's no-cycle representation.
 (define (runtime-command [command : (& command ProcessCommand)]) : process_runtime.ProcessRuntimeCommand
   (process_runtime.command-full-with-env-policy
     (string.copy (& command.executable))
     (runtime-args (& command.argv))
     (runtime-maybe-string (& command.cwd))
-    (runtime-env (& command.env))
+    (runtime-command-env command)
     (if (command-env-exact? command)
       process_runtime.process-runtime-env-exact
       process_runtime.process-runtime-env-inherit)

@@ -251,7 +251,8 @@
             entry-count)
           (compiler_ir_types.CompilerSourceSpansInstrEntryList
             instr-slots
-            instr-count)
+            instr-count
+            instructions.debug?)
           count
           (compiler_ir_types.CompilerSpmdDecisions
             (compiler_ir_types.CompilerSpmdDecisionList

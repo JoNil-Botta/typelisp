@@ -409,11 +409,9 @@ tool selections. `paths.native-tools` binds the Git executable and both target
 toolchains before compilation. Worker transport also preserves the per-tool
 environment supplied by MSVC discovery. The artifact fingerprint stores SHA-256
 digests of the selected native environment inputs and tool overrides. The
-subprocess inherits other environment variables normally. For example, if
-`LIBRARY_PATH` was absent at dispatch, an intervening launcher can set it
-before the external archiver starts. The subprocess environment overlay
-can restore a captured value, including an empty string, but cannot remove
-an inherited name.
+subprocess inherits other environment variables normally. A captured empty value
+stays empty. A selected variable absent at dispatch is removed from the
+subprocess environment even if an intervening launcher supplied it.
 `paths.executable` selects the worker launcher. `paths.sysroot.image-path`
 locates the compiler image. Workers and source fallbacks share the package
 metadata acquired for a command. A doctest or dependency-build worker receives
@@ -421,8 +419,9 @@ the bytes of admitted dependency manifests on stdin. Native and doctest workers
 receive the resolved scalar and list origins with the logical roots.
 `build-package-emit` takes the complete `ResolvedCompilerConfig`.
 `resolved-compiler-origin-reason` borrows an origin for display.
-The resolver records debug mode per invocation. Lowering, optimization and
-backend emission still consult a process-wide debug-enable flag.
+The resolver records debug mode per invocation. The optimizer uses the mode
+captured with the lowered instruction spans. Lowering and backend emission
+still consult a process-wide debug-enable flag.
 A lock transaction receives the test controls captured by its submitting
 command. The relative release-file path is bound to the invocation directory.
 

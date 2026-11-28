@@ -518,7 +518,8 @@
             entries.len)
           (compiler_ir_types.CompilerSourceSpansInstrEntryList
             instr-slots
-            instructions.len)
+            instructions.len
+            instructions.debug?)
           count
           (compiler_ir_types.compiler-spmd-decisions-escape facts)))]))
 

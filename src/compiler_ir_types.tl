@@ -9913,7 +9913,8 @@
 
 (defstruct CompilerSourceSpansInstrEntryList
   (slots (__tl_dyn-array CompilerSourceSpansInstrEntry))
-  (len i64))
+  (len i64)
+  (debug? bool))
 
 ;; Source SPMD identities are independent of instruction numbering and survive
 ;; optimization, register remapping and backend specialization unchanged.
@@ -10195,22 +10196,36 @@
 (define (compiler-source-spans-entry-list-empty) : CompilerSourceSpansEntryList
   (CompilerSourceSpansEntryList (__tl_make-array CompilerSourceSpansEntry 0) 0))
 
-(define (compiler-source-spans-instr-entry-list-empty) : CompilerSourceSpansInstrEntryList
+(define (compiler-source-spans-instr-entry-list-empty [debug? : bool]) : CompilerSourceSpansInstrEntryList
   (CompilerSourceSpansInstrEntryList
     (__tl_make-array CompilerSourceSpansInstrEntry 0)
-    0))
+    0
+    debug?))
 
-(define (compiler-source-spans-empty) : CompilerSourceSpans
+(define (compiler-source-spans-empty-with-debug [debug? : bool]) : CompilerSourceSpans
   (Spans
     (compiler-source-spans-entry-list-empty)
-    (compiler-source-spans-instr-entry-list-empty)
+    (compiler-source-spans-instr-entry-list-empty debug?)
     0
     (compiler-spmd-decisions-empty)))
 
+(define (compiler-source-spans-empty) : CompilerSourceSpans
+  (compiler-source-spans-empty-with-debug false))
+
+;; Instruction-span policy is captured at lowering and follows the job's spans
+;; through optimizer remaps. An empty or cleared table still has that policy.
+(define (compiler-source-spans-debug? [spans : (& CompilerSourceSpans)]) : bool
+  (match spans
+    [(Spans _ instructions _ _) instructions.debug?]))
+
 (define (compiler-source-spans-clear-instrs [spans : CompilerSourceSpans]) : CompilerSourceSpans
   (match spans
-    [(Spans entries _ _ spmd)
-      (Spans entries (compiler-source-spans-instr-entry-list-empty) 0 spmd)]))
+    [(Spans entries instructions _ spmd)
+      (Spans
+        entries
+        (compiler-source-spans-instr-entry-list-empty instructions.debug?)
+        0
+        spmd)]))
 
 (define (compiler-source-spans-entry-list-count
   [entries : (& entries CompilerSourceSpansEntryList)]) : i64
@@ -10277,7 +10292,7 @@
     (if (< len cap)
       (begin
         (set! (array-ref slots len) entry)
-        (CompilerSourceSpansInstrEntryList slots (+ len 1)))
+        (CompilerSourceSpansInstrEntryList slots (+ len 1) entries.debug?))
       (let
         [new-cap : i64
           (compiler-source-spans-entry-list-capacity-for (+ len 1))]
@@ -10289,7 +10304,7 @@
           0
           len)
         (set! (array-ref bigger len) entry)
-        (CompilerSourceSpansInstrEntryList bigger (+ len 1))))))
+        (CompilerSourceSpansInstrEntryList bigger (+ len 1) entries.debug?)))))
 
 ;; --- spans escape -----------------------------------------------------------
 ;;
@@ -10323,7 +10338,7 @@
       (& entries.slots)
       0
       entries.len)
-    (CompilerSourceSpansInstrEntryList copy entries.len)))
+    (CompilerSourceSpansInstrEntryList copy entries.len entries.debug?)))
 
 (define (compiler-source-spans-escape [spans : (& spans CompilerSourceSpans)]) : CompilerSourceSpans
   (match spans

@@ -105119,7 +105119,7 @@
   [source-spans : (& ir.CompilerSourceSpans)]
   [function : ir.CompilerIrSymbolId]
   [instr : (& ir.CompilerIrInstr)]) : ir.CompilerMaybeSourceLocation
-  (match (opt-remap-spans-instr-key function instr)
+  (match (opt-remap-spans-instr-key function instr false)
     [(NoKey) (No)]
     [(SomeKey _)
       (ir.compiler-source-spans-lookup-instr-location
@@ -105134,7 +105134,7 @@
   [source-spans : (& ir.CompilerSourceSpans)]
   [function : ir.CompilerIrSymbolId]
   [instr : (& ir.CompilerIrInstr)]) : ir.CompilerMaybeSourceLocation
-  (if (ir.compiler-debug-info-enabled?)
+  (if (ir.compiler-source-spans-debug? source-spans)
     (ir.compiler-source-spans-lookup-instr-location source-spans function instr)
     (opt-source-spans-lookup-instr-location source-spans function instr)))
 
@@ -123664,8 +123664,9 @@
 
 (define (opt-remap-spans-instr-key
   [function : ir.CompilerIrSymbolId]
-  [instr : (& instr ir.CompilerIrInstr)]) : OptRemapSpanKey
-  (if (or (ir.compiler-debug-info-enabled?) (opt-runtime-abort-instr? instr))
+  [instr : (& instr ir.CompilerIrInstr)]
+  [debug? : bool]) : OptRemapSpanKey
+  (if (or debug? (opt-runtime-abort-instr? instr))
     (match instr
       [(BoundsCheck _ _ ok-label) (SomeKey (Bounds function ok-label))]
       [(Store name _ _) (SomeKey (Store function name))]
@@ -123681,7 +123682,7 @@
   [out : ir.CompilerSourceSpans]
   [function : ir.CompilerIrSymbolId]
   [instr : (& ir.CompilerIrInstr)]) : ir.CompilerSourceSpans
-  (match (opt-remap-spans-instr-key function instr)
+  (match (opt-remap-spans-instr-key function instr instr-entries.debug?)
     [(NoKey) out]
     [(SomeKey key)
       (match (ir.compiler-source-spans-instr-entry-list-lookup
@@ -123772,7 +123773,7 @@
 
 (define (opt-remap-spans-fast-path? [source-spans : (& ir.CompilerSourceSpans)]) : bool
   (and
-    (not (ir.compiler-debug-info-enabled?))
+    (not (ir.compiler-source-spans-debug? source-spans))
     (ir.compiler-source-spans-instr-count-at-least? source-spans 2049)))
 
 (define (opt-remap-spans-program
@@ -124196,7 +124197,8 @@
                               type-segment-bases
                               final-globals
                               late-functions
-                              (& stripped-externs))
+                              (& stripped-externs)
+                              (ir.compiler-source-spans-debug? (& inline-spans)))
                             (Merged final-globals late-functions))]
                         [optimized : ir.CompilerIrProgram
                           (match merged
@@ -126145,10 +126147,9 @@
   [type-segment-bases : i64]
   [globals : ir.CompilerIrGlobalSeq]
   [functions : ir.CompilerIrFunctionSeq]
-  [externs : (& externs ir.CompilerIrExternSeq)]) : OptMergedProgram
-  (if (or
-    (ir.compiler-debug-info-enabled?)
-    (not (opt-function-seq-defines? (& functions) "main")))
+  [externs : (& externs ir.CompilerIrExternSeq)]
+  [debug? : bool]) : OptMergedProgram
+  (if (or debug? (not (opt-function-seq-defines? (& functions) "main")))
     (Merged globals functions)
     (let
       [observed : opt_i64_i64_map.Map

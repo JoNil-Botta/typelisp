@@ -16614,26 +16614,24 @@
     count))
 
 (define (compiler-logical-stdlib-root
-  [directory : (& str)]
+  [base : (& str)]
   [binding : (& str)]
   [volumes : (&mut svec.Vec)]) : String
   ;; Compare complete path components. A parent-relative spelling distinguishes
   ;; external sibling roots without putting the checkout prefix in the value.
   (let
-    [base : String
-      (compiler-load-root-prefix (& (fs.path-normalize directory)))]
     [path : String (compiler-load-root-prefix (& (fs.path-normalize binding)))]
     [drive : i64 (compiler-stdlib-drive-id (& path))]
     [i : i64
-      (if (and (> drive 0) (= drive (compiler-stdlib-drive-id (& base))))
+      (if (and (> drive 0) (= drive (compiler-stdlib-drive-id base)))
         2
         0)]
     [common : i64 0]
     (while (and
-      (< i (string.string-length (& base)))
+      (< i (string.string-length base))
       (< i (string.string-length (& path)))
-      (= (string.string-ref (& base) i) (string.string-ref (& path) i)))
-      (when (= (string.string-ref (& base) i) '/') (set! common (+ i 1)))
+      (= (string.string-ref base i) (string.string-ref (& path) i)))
+      (when (= (string.string-ref base i) '/') (set! common (+ i 1)))
       (+= i 1))
     (if (= common 0)
       ;; Drive letters bind external volumes on this host. Preserve their
@@ -16655,9 +16653,9 @@
             "")))
       (let
         [prefix : String ""]
-        (for [j (iterator.range common (string.string-length (& base)))]
+        (for [j (iterator.range common (string.string-length base))]
           (when
-            (= (string.string-ref (& base) j) '/')
+            (= (string.string-ref base j) '/')
             (set! prefix (str_cat.str-cat prefix "../"))))
         (fs.path-normalize
           (&
@@ -16674,13 +16672,17 @@
   (let
     [out : svec.Vec (svec.new)]
     [volumes : svec.Vec (svec.new)]
-    (for [i (iterator.range 0 (svec.len bindings))]
-      (svec.push-ref!
-        (&mut out)
-        (compiler-logical-stdlib-root
-          directory
-          (& (svec.get bindings i ""))
-          (&mut volumes))))
+    (when (= (svec.len bindings) 0) (return out))
+    (let
+      [base : String
+        (compiler-load-root-prefix (& (fs.path-normalize directory)))]
+      (for [i (iterator.range 0 (svec.len bindings))]
+        (svec.push-ref!
+          (&mut out)
+          (compiler-logical-stdlib-root
+            (& base)
+            (& (svec.get bindings i ""))
+            (&mut volumes)))))
     out))
 
 (define (compiler-pkg-resolve-config-profile

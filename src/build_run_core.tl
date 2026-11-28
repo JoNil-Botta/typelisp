@@ -1177,11 +1177,13 @@
   [command : process.ProcessCommand]) : process.ProcessCommand
   (let
     [local : process.ProcessEnvList (process.command-env (& command))]
-    [rows : process.ProcessEnvList (process.clone-process-env-list (& local))]
+    [rows : process.ProcessEnvList local]
+    [unsets : process.ProcessStringList (process.args-empty)]
+    (when (process.command-env-exact? (& command)) (return command))
     (for [index (iterator.range 0 (process.env-count (& tools.inherited-env)))]
       (let
         [name : String (process.env-name-ref (& tools.inherited-env) index)]
-        (match (native_tools.inherited-value (& local) (& name))
+        (match (native_tools.inherited-value (& rows) (& name))
           [(EnvSomeString _) unit]
           [EnvNoString
             (set!
@@ -1190,7 +1192,18 @@
                 name
                 (process.env-value-ref (& tools.inherited-env) index)
                 rows))])))
-    (process.command-with-env-list command rows)))
+    (let
+      [names : (Array String 8) (native_tools.inherited-names)]
+      (for [index (iterator.range 0 (array-length names))]
+        (let
+          [name : (& names str) (& (array-ref names index))]
+          (match (native_tools.inherited-value (& rows) name)
+            [EnvNoString
+              (set! unsets (source-tool-args-append unsets (string.copy name)))]
+            [_ unit]))))
+    (process.command-with-env-unsets
+      (process.command-with-env-list command rows)
+      unsets)))
 
 ;; Map every entry of `items` to `prefix` + entry + `suffix`, preserving argv
 ;; order.

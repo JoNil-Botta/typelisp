@@ -4963,7 +4963,8 @@
         [(Spans entries instr-entries _ spmd)
           (let
             [local : compiler_ir_types.CompilerSourceSpansInstrEntryList
-              (compiler_ir_types.compiler-source-spans-instr-entry-list-empty)]
+              (compiler_ir_types.compiler-source-spans-instr-entry-list-empty
+                instr-entries.debug?)]
             [slot : i64
               (match (backend_i64_i64_map.get (& heads) function)
                 [(LookupFound found) found]
@@ -5121,7 +5122,8 @@
           entries
           (compiler_ir_types.CompilerSourceSpansInstrEntryList
             slots
-            instr-entries.len)
+            instr-entries.len
+            instr-entries.debug?)
           count
           spmd))]))
 

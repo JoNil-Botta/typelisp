@@ -42,7 +42,8 @@
 ;: Runtime environment override entry.
 (defstruct ProcessRuntimeEnvEntry
   (name String)
-  (value String))
+  (value String)
+  (unset? bool))
 
 ;: Runtime environment override sequence with an authoritative array length.
 (defstruct ProcessRuntimeEnvList
@@ -518,9 +519,8 @@
 
 ;: Prepend an owned environment override, copying `rest` into a right-sized
 ;: array.
-(define (env-cons
-  [name : String]
-  [value : String]
+(define (env-entry-cons
+  [head : ProcessRuntimeEnvEntry]
   [rest : ProcessRuntimeEnvList]) : ProcessRuntimeEnvList
   (let
     [len : i64 (array-length rest.slots)]
@@ -528,7 +528,7 @@
     [slots : (__tl_dyn-array ProcessRuntimeEnvEntry)
       (__tl_make-array ProcessRuntimeEnvEntry next)]
     [index : i64 0]
-    (set! (array-ref slots 0) (ProcessRuntimeEnvEntry name value))
+    (set! (array-ref slots 0) head)
     (while (< index len)
       (let
         [entry : (& rest ProcessRuntimeEnvEntry)
@@ -537,9 +537,19 @@
           (array-ref slots (+ index 1))
           (ProcessRuntimeEnvEntry
             (string.copy (& entry.name))
-            (string.copy (& entry.value)))))
+            (string.copy (& entry.value))
+            entry.unset?)))
       (set! index (+ index 1)))
     (ProcessRuntimeEnvList slots)))
+
+(define (env-cons
+  [name : String]
+  [value : String]
+  [rest : ProcessRuntimeEnvList]) : ProcessRuntimeEnvList
+  (env-entry-cons (ProcessRuntimeEnvEntry name value false) rest))
+
+(define (env-unset-cons [name : String] [rest : ProcessRuntimeEnvList]) : ProcessRuntimeEnvList
+  (env-entry-cons (ProcessRuntimeEnvEntry name "" true) rest))
 
 ;: Return a missing runtime optional string.
 (define (no-string) : ProcessRuntimeMaybeString
@@ -1066,11 +1076,15 @@
         (while (not decided)
           (let
             [oc : i64 (stdlib.process_runtime.byte-at override i)]
+            [ec : i64 (stdlib.process_runtime.byte-at entry i)]
             (if (= oc 61)
               (begin
-                (set! matched (= (stdlib.process_runtime.byte-at entry i) 61))
+                (set! matched (= ec 61))
                 (set! decided true))
-              (if (= (stdlib.process_runtime.byte-at entry i) oc)
+              (if (cfg
+                windows
+                (= (env-name-fold-byte ec) (env-name-fold-byte oc))
+                (= ec oc))
                 (set! i (+ i 1))
                 (begin
                   (set! matched false)
@@ -1946,8 +1960,10 @@
                       (set! w (+ w 1)))
                     (set! i (+ i 1))))))
             (while (< k ovc)
-              (set! (array-ref arr w) (array-ref ov k))
-              (set! w (+ w 1))
+              (unless
+                (array-ref env.slots k).unset?
+                (set! (array-ref arr w) (array-ref ov k))
+                (set! w (+ w 1)))
               (set! k (+ k 1)))
             (set! (array-ref arr w) (cast 0 : u64))
             (stdlib.process_runtime.array-u64-addr (& arr))))))))
@@ -3679,10 +3695,15 @@
                       unit)
                     (set! i (+ j 1)))))
               (while (< k ovc)
-                (stdlib.process_runtime.windows-push-cstr
-                  (&mut block)
-                  (cast (array-ref ov k) : i64))
+                (unless
+                  (array-ref env.slots k).unset?
+                  (stdlib.process_runtime.windows-push-cstr
+                    (&mut block)
+                    (cast (array-ref ov k) : i64)))
                 (set! k (+ k 1)))
+              (when
+                (= (byte_buf_core.byte-buf-builder-len (& block)) 0)
+                (byte_buf_core.byte-buf-builder-push (&mut block) (cast 0 : u8)))
               (byte_buf_core.byte-buf-builder-push (&mut block) (cast 0 : u8))
               (stdlib.process_runtime.byte-builder-addr block))))))))
 

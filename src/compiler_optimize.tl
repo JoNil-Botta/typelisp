@@ -108259,9 +108259,10 @@
   2)
 
 ;; The retired boundary, per call: the call and the return, the callee's frame
-;; setup, and one argument move per parameter.
-(define (opt-inline-checked-boundary-cost [np : i64]) : i64
-  (+ 6 np))
+;; setup, and one argument move per transported word. The initial ranking
+;; estimates argument moves from arity before the verdict prices the signature.
+(define (opt-inline-checked-boundary-cost [argument-words : i64]) : i64
+  (+ 6 argument-words))
 
 ;; A candidate's RICHNESS, which is the order the caller's sites are priced in.
 ;;
@@ -110677,6 +110678,24 @@
   [callee : (& callee ir.CompilerIrFunction)]) : i64
   (/ (opt-inline-checked-sret-bytes callee) 8))
 
+(define (opt-inline-checked-parameter-words
+  [type-segment-bases : i64]
+  [callee : (& callee ir.CompilerIrFunction)]) : i64
+  (match callee
+    [(Function _ params _ _ _ _ _)
+      (let
+        [words : i64 params.len]
+        (for [i (iterator.range 0 params.len)]
+          (match (ir.compiler-ir-param-seq-borrow (& params) i)
+            [(Param _ ty _)
+              (when
+                (reg.compiler-reg-type-register-group?
+                  type-segment-bases
+                  (& opt-licm-deref-representations)
+                  (& ty))
+                (+= words 1))]))
+        words)]))
+
 (define (opt-inline-checked-verdict
   [type-segment-bases : i64]
   [checked : (& ir.CompilerIrFunction)]
@@ -110726,12 +110745,13 @@
           site-depth
           site-weight)
         0)]
-    ;; INL-22: an sret callee's boundary is the call and the result copy.
+    ;; The call moves each word of a register group. An sret call also copies its result.
     [boundary : i64
       (*
         site-weight
         (+
-          (opt-inline-checked-boundary-cost np)
+          (opt-inline-checked-boundary-cost
+            (opt-inline-checked-parameter-words type-segment-bases callee))
           (opt-inline-checked-sret-copy-cost callee)))]
     [before : i64 (+ banked-cost (+ boundary callee-cost))]
     ;; A TWO-SIDED window, not a threshold. A free inline -- the copy exactly as

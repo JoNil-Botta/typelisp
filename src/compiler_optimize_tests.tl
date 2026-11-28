@@ -17715,6 +17715,19 @@
 
 (define (compiler-optimize-inline-checked-window-ok?) : bool
   (and
+    ;; A borrowed string and a slice each use two ABI words.
+    (let
+      [callee
+        (irt.func
+          "function @width(text=%0:(& r str), items=%1:(&mut r (Slice i64)), n=%2:i64) -> i64 vars 3 {
+             entry:
+               return %2
+           }")]
+      (=
+        (opt.opt-inline-checked-parameter-words
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& callee))
+        5))
     ;; exactly what a free inline predicts
     (opt.opt-inline-checked-window-ok-at? 64 64 0)
     ;; the two edges of the window

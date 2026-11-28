@@ -2355,10 +2355,7 @@
   [cache-scope-prefix : String]) : ResultTlTestInlineCheck
   (if (or
     (tltest-inline-stdlib-source? source (cli_svec.clone-vec (& roots)))
-    (not (io.file-exists? (owned_view.compiler-owned-shared-view source)))
-    (not
-      (tltest-source-has-inline-tests?
-        (owned_view.compiler-owned-shared-view source))))
+    (not (tltest-readable-source-has-inline-tests? (& source))))
     (ResultTlTestInlineCheck.Ok)
     (let
       [test-cfgs : sym_i64_env.SymI64Env (tltest-inline-typecheck-cfgs cfgs)]
@@ -2522,8 +2519,7 @@
   [graph-cfgs : sym_i64_env.SymI64Env]
   [graph-roots : (& cli_svec.Vec)]
   [cache-scope-prefix : String]) : i64
-  (if (tltest-source-has-inline-tests?
-    (owned_view.compiler-owned-shared-view source))
+  (if (tltest-source-has-inline-tests? (& source))
     (let
       [test-cfgs : sym_i64_env.SymI64Env (tltest-inline-typecheck-cfgs cfgs)]
       [legacy-roots : cli_svec.Vec (cli_svec.clone-vec (& roots))]
@@ -2663,9 +2659,7 @@
     (while (and (= status 0) (< cursor count))
       (let
         [source : String (cli_svec.get (& sources) cursor "")]
-        [has-inline-tests : bool
-          (tltest-source-has-inline-tests?
-            (owned_view.compiler-owned-shared-view source))]
+        [has-inline-tests : bool (tltest-source-has-inline-tests? (& source))]
         (if has-inline-tests
           (set!
             status
@@ -3194,15 +3188,28 @@
             (set! open false)])))
     found))
 
-(define (tltest-source-has-inline-tests? [source : String]) : bool
+(define (tltest-scan-source-for-inline-tests?
+  [source : (& str)]
+  [required : bool]) : bool
   (with-scratch
-    (let
-      [text : String (byte_buf.to-string (io.read-file source))]
-      (tltest-source-has-inline-tests-from
-        text
-        0
-        (string.string-length text)
-        true))))
+    (match (compiler_load.compiler-load-try-read-file-text source)
+      [(OkIoString text)
+        (tltest-source-has-inline-tests-from
+          (& text)
+          0
+          (string.string-length (& text))
+          true)]
+      [(ErrIoString _)
+        (if required
+          (io.panic "tl: read-file failed\n")
+          false)])))
+
+(define (tltest-source-has-inline-tests? [source : (& str)]) : bool
+  (tltest-scan-source-for-inline-tests? source true))
+
+;; Optional preflight leaves source read diagnostics to the actual load.
+(define (tltest-readable-source-has-inline-tests? [source : (& str)]) : bool
+  (tltest-scan-source-for-inline-tests? source false))
 
 (define (tltest-package-tests-prefix [manifest-dir : String]) : String
   (str_cat.str-cat
@@ -3708,8 +3715,7 @@
   [manifest-dir : String]
   [package-owner : String]
   [deps : compiler_load.CompilerPkgDeps]) : ResultTestPackageTotals
-  (if (tltest-source-has-inline-tests?
-    (owned_view.compiler-owned-shared-view source))
+  (if (tltest-source-has-inline-tests? (& source))
     (let
       [source-roots : cli_svec.Vec (tltest-source-roots (& source) roots)]
       [legacy-roots : cli_svec.Vec (cli_svec.clone-vec (& source-roots))]
@@ -5592,7 +5598,7 @@
                                       (io.file-exists?
                                         (string.copy (& file-source)))
                                       (tltest-source-has-inline-tests?
-                                        file-source))
+                                        (& file-source)))
                                     (set! dropped true))))
                               (+= f 1)))
                           dropped)]

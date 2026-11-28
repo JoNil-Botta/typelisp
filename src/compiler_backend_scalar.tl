@@ -4085,7 +4085,7 @@
                 (compiler_abi.compiler-abi-register-spelling home)
                 ty
                 reg)]
-            [(Spill offset)
+            [(or (Spill offset) (SpillPair offset _))
               (compiler-backend-emit-load-memory-to-reg
                 type-segment-bases
                 (be_operand.compiler-backend-frame-offset-with-backend-state
@@ -4464,7 +4464,7 @@
                 value
                 (compiler_abi.compiler-abi-register-spelling home)
                 backend-state)]
-            [(Spill offset)
+            [(or (Spill offset) (SpillPair offset _))
               (Some
                 (str_cat.str-cat
                   "    movq "
@@ -4911,6 +4911,22 @@
                   w1-sse
                   instr-diag
                   backend-state)]
+              [(SpillPair off0 off1)
+                (compiler-backend-emit-pack-words
+                  type-segment-bases
+                  assignments
+                  w0
+                  w1
+                  (be_operand.compiler-backend-frame-offset-with-backend-state
+                    backend-state
+                    off0)
+                  (be_operand.compiler-backend-frame-offset-with-backend-state
+                    backend-state
+                    off1)
+                  w0-sse
+                  w1-sse
+                  instr-diag
+                  backend-state)]
               [(Spill offset)
                 ;; spilled group: words at [offset] and [offset-8].
                 (compiler-backend-emit-pack-words
@@ -5091,6 +5107,13 @@
                 (if (= index 0)
                   reg-a
                   reg-b)))]
+          [(SpillPair off0 off1)
+            (Ok
+              (be_operand.compiler-backend-frame-offset-with-backend-state
+                backend-state
+                (if (= index 0)
+                  off0
+                  off1)))]
           [(Spill offset)
             (if (be_facts.compiler-backend-group-var? backend-state var)
               (Ok
@@ -5213,24 +5236,35 @@
                   1
                   vars
                   backend-state))]
+            [sse0? : bool
+              (be_facts.compiler-backend-group-word-sse?
+                type-segment-bases
+                program-index
+                ty
+                0)]
+            [sse1? : bool
+              (be_facts.compiler-backend-group-word-sse?
+                type-segment-bases
+                program-index
+                ty
+                1)]
             (Ok
-              (str_cat.str-cat
-                (compiler-backend-emit-group-word-move
-                  word0
-                  reg0
-                  (be_facts.compiler-backend-group-word-sse?
-                    type-segment-bases
-                    program-index
-                    ty
-                    0))
-                (compiler-backend-emit-group-word-move
-                  word1
-                  reg1
-                  (be_facts.compiler-backend-group-word-sse?
-                    type-segment-bases
-                    program-index
-                    ty
-                    1)))))])]
+              (cond
+                [(and
+                    (not sse0?)
+                    (not sse1?)
+                    (string.eq word1 reg0)
+                    (string.eq word0 reg1)
+                    (not (string.eq reg0 reg1)))
+                  (str_cat.str-cat "    xchgq " reg0 ", " reg1 "\n")]
+                [(and (string.eq word1 reg0) (not (string.eq word0 reg0)))
+                  (str_cat.str-cat
+                    (compiler-backend-emit-group-word-move word1 reg1 sse1?)
+                    (compiler-backend-emit-group-word-move word0 reg0 sse0?))]
+                [else
+                  (str_cat.str-cat
+                    (compiler-backend-emit-group-word-move word0 reg0 sse0?)
+                    (compiler-backend-emit-group-word-move word1 reg1 sse1?))])))])]
     [_
       (Err
         (box
@@ -5267,24 +5301,35 @@
           1
           vars
           backend-state))]
+    [sse0? : bool
+      (be_facts.compiler-backend-group-word-sse?
+        type-segment-bases
+        program-index
+        ty
+        0)]
+    [sse1? : bool
+      (be_facts.compiler-backend-group-word-sse?
+        type-segment-bases
+        program-index
+        ty
+        1)]
     (Ok
-      (str_cat.str-cat
-        (compiler-backend-emit-group-word-move
-          reg0
-          word0
-          (be_facts.compiler-backend-group-word-sse?
-            type-segment-bases
-            program-index
-            ty
-            0))
-        (compiler-backend-emit-group-word-move
-          reg1
-          word1
-          (be_facts.compiler-backend-group-word-sse?
-            type-segment-bases
-            program-index
-            ty
-            1))))))
+      (cond
+        [(and
+            (not sse0?)
+            (not sse1?)
+            (string.eq reg1 word0)
+            (string.eq reg0 word1)
+            (not (string.eq word0 word1)))
+          (str_cat.str-cat "    xchgq " word0 ", " word1 "\n")]
+        [(and (string.eq reg1 word0) (not (string.eq reg0 word0)))
+          (str_cat.str-cat
+            (compiler-backend-emit-group-word-move reg1 word1 sse1?)
+            (compiler-backend-emit-group-word-move reg0 word0 sse0?))]
+        [else
+          (str_cat.str-cat
+            (compiler-backend-emit-group-word-move reg0 word0 sse0?)
+            (compiler-backend-emit-group-word-move reg1 word1 sse1?))]))))
 
 (define (compiler-backend-group-return-reg
   [type-segment-bases : i64]
@@ -5693,6 +5738,30 @@
     compiler-backend-c-abi-stage-exclude-count
     "%r10"
     backend-state))
+
+;; Read-only peek of the register `compiler-backend-stack-call-arg-stage` will
+;; pick at the current emission point, returned as its scavenge bitmask.
+(define (compiler-backend-stack-call-arg-stage-peek-bit
+  [backend-state : be_state.CompilerBackendState]) : i64
+  (let
+    [function-state : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    [point : i64
+      (be_state.compiler-backend-function-state-emission-point function-state)]
+    [occupied : i64
+      (be_operand.compiler-backend-scavenge-occupied-mask-at-point
+        function-state
+        point)]
+    [reg : String
+      (be_operand.compiler-backend-scavenge-pick-with-mask
+        function-state
+        false
+        occupied
+        occupied
+        (compiler-backend-c-abi-stage-exclude-with "%r11")
+        compiler-backend-c-abi-stage-exclude-count
+        "%r10")]
+    (be_operand.compiler-backend-scavenge-reg-bit (& reg))))
 
 (define (compiler-backend-emit-group-word-stack-arg
   [target : be_state.CompilerBackendTarget]
@@ -17778,7 +17847,7 @@
                   scale
                   scav-idx)))))))))
 
-(define (compiler-backend-emit-c-memory-stack-arg
+(define (compiler-backend-emit-c-memory-stack-arg-with-regs
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [convention : compiler_abi.CompilerCallConvention]
@@ -17786,6 +17855,8 @@
   [value : compiler_ir_types.CompilerIrValue]
   [stack-idx : i64]
   [size : i64]
+  [src-reg : String]
+  [copy-xmm : String]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [dst-offset : i64
@@ -17793,16 +17864,6 @@
         target
         convention
         stack-idx)]
-    [src-reg : String (compiler-backend-stack-call-arg-stage backend-state)]
-    [copy-xmm : String
-      (let
-        [no-exclude : (__tl_dyn-array String) (__tl_make-array String 0)]
-        (be_operand.compiler-backend-scavenge-xmm-reg
-          -1
-          no-exclude
-          0
-          "%xmm2"
-          backend-state))]
     [src-asm
       (try
         (be_operand.compiler-backend-emit-load-value
@@ -17820,6 +17881,38 @@
           copy-xmm
           0
           size)))))
+
+(define (compiler-backend-emit-c-memory-stack-arg
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [value : compiler_ir_types.CompilerIrValue]
+  [stack-idx : i64]
+  [size : i64]
+  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
+  (let
+    [src-reg : String (compiler-backend-stack-call-arg-stage backend-state)]
+    [copy-xmm : String
+      (let
+        [no-exclude : (__tl_dyn-array String) (__tl_make-array String 0)]
+        (be_operand.compiler-backend-scavenge-xmm-reg
+          -1
+          no-exclude
+          0
+          "%xmm2"
+          backend-state))]
+    (compiler-backend-emit-c-memory-stack-arg-with-regs
+      type-segment-bases
+      target
+      convention
+      assignments
+      value
+      stack-idx
+      size
+      src-reg
+      copy-xmm
+      backend-state)))
 
 (define (compiler-backend-emit-load-from-gep
   [type-segment-bases : i64]

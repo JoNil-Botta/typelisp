@@ -472,7 +472,8 @@
 ;; Canonical wire tags for AstMacroTypeKindList entries (matching the bit
 ;; positions in `tc-macro-abstract-kind-bit` so `.tli` files never serialize
 ;; process-local intern string IDs).
-(define (tli-macro-type-kind-tag [kind : (& str)]) : u8
+(define (tli-macro-type-kind-tag [kind : (& str)])
+  (:cold) : u8
   (cast
     (cond
       [(string.eq kind "i64") 0]

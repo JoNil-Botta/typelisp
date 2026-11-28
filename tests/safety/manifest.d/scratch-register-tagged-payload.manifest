@@ -1,0 +1,4 @@
+scratch_register_struct_payload_store_reject|check-fail|tests/safety/scratch_register_struct_payload_store_reject.tl|-|cannot store region-tagged value into assignment
+scratch_register_struct_nested_payload_store_reject|check-fail|tests/safety/scratch_register_struct_nested_payload_store_reject.tl|-|cannot store region-tagged value into assignment
+scratch_register_enum_payload_store_reject|check-fail|tests/safety/scratch_register_enum_payload_store_reject.tl|-|cannot store region-tagged value into assignment
+scratch_register_enum_nested_payload_store_reject|check-fail|tests/safety/scratch_register_enum_nested_payload_store_reject.tl|-|cannot store region-tagged value into assignment

@@ -17,6 +17,27 @@
   (with-scratch (return (Small value)))
   (Small 0))
 
+(define (check-tagged) : bool
+  (with-arena
+    r
+    (let
+      [n : (in r i64) 3]
+      [local : Small (Small n)]
+      [choice : Choice (Choice.Number n)]
+      (with-scratch
+        (let
+          [nested : Small (Small n)]
+          [nested-choice : Choice (Choice.Number n)]
+          (and
+            (= local.value 3)
+            (= nested.value 3)
+            (match choice
+              [Choice.Empty false]
+              [(Choice.Number value) (= value 3)])
+            (match nested-choice
+              [Choice.Empty false]
+              [(Choice.Number value) (= value 3)])))))))
+
 (define (main) : i64
   (let
     [local : Small (Small 0)]
@@ -35,6 +56,7 @@
       [(Choice.Number _) (return 3)])
     (with-scratch (set! choice (Choice.Number 17)))
     (when (!= (profile.alloc-total) before) (return 1))
+    (unless (check-tagged) (return 5))
     (let
       [returned : Small (early 23)]
       [scoped : Small (with-arena phase (Small 31))]

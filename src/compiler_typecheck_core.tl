@@ -43174,12 +43174,18 @@
   [env : TcTypeEnv]
   [target-ty : ast.AstType]
   [value-ty : ast.AstType]) : ResultTcUnit
-  (tc-ensure-regions-can-flow-into
-    env
-    target-ty
-    (tc-type-collect-regions (& value-ty))
-    "constructor result"
-    false))
+  (let
+    [regions : TcNameIdList (tc-type-collect-regions (& value-ty))]
+    (if (tc-name-id-list-empty? regions)
+      Ok
+      ;; Check the field where construction takes place. The result itself
+      ;; inherits the field's provenance even when it has no backing storage.
+      (tc-ensure-regions-can-flow-into
+        env
+        (tc-tag-active-region env target-ty)
+        regions
+        "constructor result"
+        false))))
 
 (define (tc-ensure-regions-can-flow-into
   [env : TcTypeEnv]

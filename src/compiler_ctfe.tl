@@ -3275,7 +3275,8 @@
 (define (ctfe-diagnostic-at-expr
   [kind : cdiag.CompilerMacroKind]
   [expr : (& ast.AstExpr)]
-  [message : String]) : cdiag.CompilerDiagnostic
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (let
     ;; An author's String is data, even when it happens to start with a tag.
     ;; Other conversions preserve an already-classified nested failure.
@@ -4883,8 +4884,8 @@
                 (& (ctfe-expr-shared-view expr))
                 (str_cat.str-cat name " expects an i64 index"))))])]))
 
-(define (ctfe-string-arg-error [expr : (& expr ast.AstExpr)] [name : String]) : (Box
-    cdiag.CompilerDiagnostic)
+(define (ctfe-string-arg-error [expr : (& expr ast.AstExpr)] [name : String])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
   (box
     (ctfe-diagnostic-at-expr
       (ComptimeEvaluation)
@@ -5353,6 +5354,10 @@
         [(Info _ _ _ align _) align])]
     [(None) missing]))
 
+;; Distinguish an oversized array from an unknown or unsized element (-1).
+(define ctfe-array-size-out-of-range : i64
+  -2)
+
 (define (ctfe-type-size-with-pools
   [pools : ast.AstNodePoolContext]
   [layouts : (& CtfeLayoutInfoList)]
@@ -5375,9 +5380,11 @@
             pools
             layouts
             (& (ast.ast-node-pool-context-type-get pools elem)))]
-        (if (< elem-size 0)
-          -1
-          (* elem-size count)))]
+        (cond
+          [(< elem-size 0) elem-size]
+          [(ast.ast-array-layout-too-large? elem-size count)
+            ctfe-array-size-out-of-range]
+          [else (* elem-size count)]))]
     [(or (Ref _ inner) (MutRef _ inner))
       (if (ctfe-fat-reference? pools inner)
         16
@@ -5586,6 +5593,15 @@
                     (& ty))]
                 ;; Anchor an unknown type at the type operand: in a
                 ;; transformer body the query node itself carries no span.
+                (when
+                  (= answer ctfe-array-size-out-of-range)
+                  (return
+                    (Err
+                      (box
+                        (ctfe-diagnostic-at-expr
+                          (ComptimeEvaluation)
+                          (& arg)
+                          "fixed array byte size exceeds the supported layout range")))))
                 (if (< answer 0)
                   (Err
                     (box

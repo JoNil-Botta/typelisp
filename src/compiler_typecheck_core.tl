@@ -27,6 +27,7 @@
 (import compiler_global_effects as global_effects)
 (import (vector.vector i64 core) as effect_words)
 (import (hashmap.hashmap i64 i64) as tc_i64_i64_map)
+(import (hashmap.hashmap (Tuple i64 i64) i64) as arena_store_nodes)
 (import compiler_parse_core as parser)
 (import read as reader)
 (import stdlib.string)
@@ -1222,8 +1223,7 @@
           (unsafe
             (arena.from-raw-handle owner))
           (let
-            [cell : (__tl_dyn-array ,_payload) (__tl_make-array ,_payload 1)]
-            [_init : unit (set! (array-ref cell 0) ,initial)]
+            [cell : (__tl_dyn-array ,_payload) (__tl_make-array ,initial)]
             [next : i64
               (cast
                 (unsafe
@@ -11630,7 +11630,8 @@
   [kind : i64]
   [arena : i64]
   [origin-id : i64]
-  [holder : i64]) : String
+  [holder : i64])
+  (:cold) : String
   (let
     [origin : ast.AstExpr
       (if (< origin-id 0)
@@ -26807,7 +26808,8 @@
     (tc-rich-error? message)
     (tc-located-error? message)))
 
-(define (tc-rich-error-span-fields [span : ast.AstSourceSpan]) : String
+(define (tc-rich-error-span-fields [span : ast.AstSourceSpan])
+  (:cold) : String
   (str_cat.str-cat
     (string.int->string (ast.ast-source-span-start-line span))
     "|"
@@ -26839,7 +26841,8 @@
   [edit-span : ast.AstSourceSpan]
   [message : String]
   [help : String]
-  [replacement : String]) : String
+  [replacement : String])
+  (:cold) : String
   (str_cat.str-cat
     (tc-rich-error-prefix)
     (tc-rich-error-span-fields primary)
@@ -26874,7 +26877,8 @@
   [first : ast.AstSourceSpan]
   [first-label : String]
   [second : ast.AstSourceSpan]
-  [second-label : String]) : String
+  [second-label : String])
+  (:cold) : String
   (str_cat.str-cat
     (tc-rich-error-prefix)
     (tc-rich-error-span-fields primary)
@@ -26902,7 +26906,8 @@
 (define (tc-located-error-field [text : (& text str)] [start : i64] [end : i64]) : String
   (string.substring text start (- end start)))
 
-(define (tc-rich-error-diag [message : String]) : cdiag.CompilerDiagnostic
+(define (tc-rich-error-diag [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (let
     [prefix-len : i64 (string.string-length (tc-rich-error-prefix))]
     [line-end : i64 (tc-located-error-field-end message prefix-len)]
@@ -27043,7 +27048,8 @@
     "|"
     message))
 
-(define (tc-located-error-diag [message : String]) : cdiag.CompilerDiagnostic
+(define (tc-located-error-diag [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (let
     [prefix-len : i64 (string.string-length (tc-located-error-prefix))]
     [line-end : i64 (tc-located-error-field-end message prefix-len)]
@@ -27094,7 +27100,8 @@
   [span : ast.AstSourceSpan]
   [origin-path-id : i64]
   [macro-name-id : i64]
-  [message : String]) : String
+  [message : String])
+  (:cold) : String
   (str_cat.str-cat
     prefix
     (string.int->string path-id)
@@ -27109,7 +27116,8 @@
 (define (tc-macro-framed-error-from-root
   [expr-bases : i64]
   [expr : ast.AstExpr]
-  [message : String]) : TcMaybeString
+  [message : String])
+  (:cold) : TcMaybeString
   (match expr
     [(Spanned inner-id span)
       (match (ast.ast-expr-segment-bases-get expr-bases inner-id)
@@ -27149,7 +27157,8 @@
   (diagnostic cdiag.CompilerDiagnostic)
   (primary-origin-claimed bool))
 
-(define (tc-framed-error-decode [message : String] [fallback-path : (& str)]) : TcDecodedDiagnostic
+(define (tc-framed-error-decode [message : String] [fallback-path : (& str)])
+  (:cold) : TcDecodedDiagnostic
   (let
     [spmd? : bool
       (tc-diag-string-prefix? message (tc-spmd-framed-error-prefix))]
@@ -29009,7 +29018,8 @@
 (define (tc-expr-diag
   [expr-bases : i64]
   [expr : ast.AstExpr]
-  [message : String]) : cdiag.CompilerDiagnostic
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (cond
     [(tc-framed-error? message) (tc-framed-error-diag message "")]
     [(tc-rich-error? message) (tc-rich-error-diag message)]
@@ -29050,7 +29060,8 @@
 (define (tc-decl-location-diag
   [expr-bases : i64]
   [decl : ast.AstDecl]
-  [message : String]) : cdiag.CompilerDiagnostic
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (match decl
     [(Def decl-meta _ _ expr-box)
       (let
@@ -29075,7 +29086,8 @@
 (define (tc-decl-diag
   [expr-bases : i64]
   [decl : ast.AstDecl]
-  [message : String]) : cdiag.CompilerDiagnostic
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (cond
     [(tc-framed-error? message) (tc-framed-error-diag message "")]
     [(tc-rich-error? message) (tc-rich-error-diag message)]
@@ -29092,7 +29104,8 @@
   [origin-key : i64]
   [origin-slot : i64]
   [decl : ast.AstDecl]
-  [message : String]) : cdiag.CompilerDiagnostic
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (let
     [diag : cdiag.CompilerDiagnostic (tc-decl-diag expr-bases decl message)]
     (if (and
@@ -29377,7 +29390,8 @@
 ;; move-only aggregate. Keep the sound confinement rejection, but make this
 ;; frequent vector-iteration shape actionable without changing diagnostics for
 ;; unrelated region values crossing a call boundary.
-(define (tc-region-call-arg-error [expr-bases : i64] [arg : ast.AstExpr]) : String
+(define (tc-region-call-arg-error [expr-bases : i64] [arg : ast.AstExpr])
+  (:cold) : String
   (let
     [message : String
       (tc-kind-message
@@ -36695,7 +36709,8 @@
 
 (define (tc-lifetime-list-render-at
   [lifetimes : (& lifetimes ast.AstLifetimeList)]
-  [index : i64]) : String
+  [index : i64])
+  (:cold) : String
   (if (>= index (ast.ast-lifetime-list-len lifetimes))
     ""
     (let
@@ -36726,7 +36741,8 @@
         (ci.intern-str name)
         (tc-elided-lifetime-name-prefix)))))
 
-(define (tc-type-render [ty : ast.AstType]) : String
+(define (tc-type-render [ty : ast.AstType])
+  (:cold) : String
   (match ty
     [(I64) "i64"]
     [(I32) "i32"]
@@ -36830,7 +36846,8 @@
 (define (tc-type-mismatch-message
   [actual : ast.AstType]
   [expected : ast.AstType]
-  [message : String]) : String
+  [message : String])
+  (:cold) : String
   (let
     [context-kind : bool
       (cdiag.compiler-diagnostic-typecheck-tagged? (& message))]
@@ -39110,7 +39127,8 @@
   [_module : String]
   [name : String]
   [name-id : i64]
-  [key-id : i64]) : TcMaybeString
+  [key-id : i64])
+  (:cold) : TcMaybeString
   (let
     [first-modules : sym_i64_env.SymI64Env
       tc-unqualified-import-ambiguous-first-modules]
@@ -46373,7 +46391,8 @@
 (define (tc-entry-hidden-unbound-message
   [ctx : TcContext]
   [source-name-id : i64]
-  [message : String]) : String
+  [message : String])
+  (:cold) : String
   (if (and
     (tc-entry-hidden-contains? source-name-id)
     (string.eq
@@ -48892,7 +48911,8 @@
     (BorrowViolation)
     "typecheck: bytes is a borrowed byte-slice referent; use (& lifetime bytes) or (&mut lifetime bytes)"))
 
-(define (tc-source-type-policy-message [name : String]) : String
+(define (tc-source-type-policy-message [name : String])
+  (:cold) : String
   (cond
     [(string.eq name "varying")
       (tc-kind-message
@@ -49672,7 +49692,8 @@
   [field-id : i64]
   [declared : i64]
   [problem : String]
-  [limit : i64]) : String
+  [limit : i64])
+  (:cold) : String
   (str_cat.str-cat
     "typecheck: repr c struct "
     (tc-env-key-name-text struct-id)
@@ -49738,7 +49759,7 @@
           [else Ok])]
       [(Err message) (Err message)])))
 
-;; Check each field's declared alignment and return the total field bytes
+;; Check each field's declared alignment and return the largest field size
 ;; and the largest effective field alignment. Natural layouts are computed
 ;; only for fields that declare an alignment, or for every field when the
 ;; struct itself declares one.
@@ -49775,7 +49796,8 @@
                 (try
                   (tc-inline-aggregate-type-layout ctx (tc-resolve-type ctx ty)))]
               [natural : i64 (tc-layout-info-align info)]
-              [next-bytes : i64 (+ field-bytes (tc-layout-info-size info))]
+              [next-bytes : i64
+                (tc-max-i64 field-bytes (tc-layout-info-size info))]
               (cond
                 [(= declared 0)
                   (tc-repr-c-declared-field-align-ok
@@ -52021,7 +52043,8 @@
 ;; A lifetime as a diagnostic names it, with its role: a signature's elided
 ;; lifetime has a synthesized name no source can spell, so it is described
 ;; instead (Rust's "anonymous lifetime").
-(define (tc-lifetime-diagnostic-name [role : String] [name : i64]) : String
+(define (tc-lifetime-diagnostic-name [role : String] [name : i64])
+  (:cold) : String
   (cond
     [(tc-elaborated-lifetime-hidden? name) "the signature's elided lifetime"]
     [(= name (tc-unconstrained-lifetime-id)) "an unconstrained lifetime"]
@@ -52039,7 +52062,8 @@
 (define (tc-lifetime-coercion-invariant-detail
   [label : String]
   [expected : ast.AstType]
-  [actual : ast.AstType]) : String
+  [actual : ast.AstType])
+  (:cold) : String
   (let
     [source-lifetimes : TcNameIdList
       (tc-type-collect-reference-lifetimes actual)]
@@ -52128,7 +52152,8 @@
   [name-id : i64]
   [expected : ast.AstLifetimeList]
   [actual : ast.AstLifetimeList]
-  [index : i64]) : String
+  [index : i64])
+  (:cold) : String
   (if (>= index (ast.ast-lifetime-list-len (& expected)))
     ""
     (let
@@ -52185,7 +52210,8 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [expected : ast.AstType]
-  [actual : ast.AstType]) : String
+  [actual : ast.AstType])
+  (:cold) : String
   (let
     [want : ast.AstType (tc-type-strip-region (tc-resolve-type ctx expected))]
     [got : ast.AstType (tc-type-strip-region (tc-resolve-type ctx actual))]
@@ -52291,7 +52317,8 @@
   [env : TcTypeEnv]
   [actual : ast.AstType]
   [expected : ast.AstType]
-  [message : String]) : String
+  [message : String])
+  (:cold) : String
   (let
     [context-kind : bool
       (and
@@ -60148,7 +60175,8 @@
   [session : cis.InternStructuralSessionHandle]
   [inner : ast.AstExpr]
   [span : ast.AstSourceSpan]
-  [message : String]) : ResultTcType
+  [message : String])
+  (:cold) : ResultTcType
   (if (tc-borrow-place-error-message? message)
     (Err (tc-rich-borrow-place-error span message))
     (match (tc-spanned-escape-error
@@ -60789,7 +60817,8 @@
   [module-id : i64]
   [env : TcTypeEnv]
   [name : String]
-  [name-id : i64]) : TcUnboundSuggestion
+  [name-id : i64])
+  (:cold) : TcUnboundSuggestion
   (let
     [migration : String (tc-unbound-migration-help name)]
     (if (> (string.string-length migration) 0)
@@ -60925,7 +60954,8 @@
   [left-id : i64]
   [right-id : i64]
   [fallback : ast.AstSourceSpan]
-  [message : String]) : ResultTcType
+  [message : String])
+  (:cold) : ResultTcType
   (let
     [saved : TcTypeEnvScopedRuntimeSave (tc-type-env-scoped-runtime-save env)]
     [left : ast.AstExpr (tc-context-expr-get ctx left-id)]
@@ -61069,7 +61099,8 @@
   [expr-bases : i64]
   [func : ast.AstExpr]
   [expected : i64]
-  [actual : i64]) : String
+  [actual : i64])
+  (:cold) : String
   (str_cat.str-cat
     (tc-call-arity-message-prefix)
     (tc-call-arity-callee-name expr-bases func)
@@ -61177,7 +61208,8 @@
 (define (tc-call-argument-message-prefix
   [ctx : TcContext]
   [func : ast.AstExpr]
-  [index : i64]) : String
+  [index : i64])
+  (:cold) : String
   (str_cat.str-cat
     (cdiag.compiler-diagnostic-typecheck-tag (TypeMismatch))
     "typecheck: call `"
@@ -73886,23 +73918,10 @@
               (ast.ast-expr-list-get exprs index 0))))]
       (tc-spmd-scan-body-no-nested-list-at expr-bases exprs (+ index 1)))))
 
-(define (tc-spmd-scan-body-no-nested-pair
-  [expr-bases : i64]
-  [left : ast.AstExpr]
-  [right : ast.AstExpr]) : ResultTcUnit
-  (let
-    [_ (try (tc-spmd-scan-body-no-nested-spmd expr-bases left))]
-    (tc-spmd-scan-body-no-nested-spmd expr-bases right)))
-
 (define (tc-spmd-scan-body-no-nested-spmd
   [expr-bases : i64]
   [expr : ast.AstExpr]) : ResultTcUnit
   (match (ast.ast-expr-unspan-with-segment-bases expr-bases expr)
-    [(TupleRef tuple-box index-box)
-      (tc-spmd-scan-body-no-nested-pair
-        expr-bases
-        (ast.ast-expr-segment-bases-get expr-bases tuple-box)
-        (ast.ast-expr-segment-bases-get expr-bases index-box))]
     [(Foreach _)
       (Err
         (tc-kind-message
@@ -77742,7 +77761,8 @@
 
 (define (tc-inline-aggregate-cycle-message
   [name : String]
-  [stack : TcStringList]) : String
+  [stack : TcStringList])
+  (:cold) : String
   (str_cat.str-cat
     "typecheck: inline aggregate layout cycle "
     (tc-inline-aggregate-cycle-path stack (tc-global-shared-view name))
@@ -78025,21 +78045,37 @@
 (define (tc-inline-aggregate-zero-layout-info) : TcLayoutInfo
   (tc-inline-aggregate-layout-info 0 1))
 
-(define (tc-inline-aggregate-finish-layout [cursor : i64] [max-align : i64]) : TcLayoutInfo
+(define (tc-inline-layout-range-message) : String
+  (tc-kind-message
+    (ComptimeConstraint)
+    "typecheck: inline aggregate byte size exceeds the supported layout range"))
+
+(define (tc-fixed-array-layout-range-message) : String
+  (tc-kind-message
+    (ComptimeConstraint)
+    "typecheck: fixed array byte size exceeds the supported layout range"))
+
+;; The operands are nonnegative layout quantities, with -1 marking a failed
+;; offset computation. Check before adding so no wrapped cursor is published.
+(define (tc-inline-layout-add [offset : i64] [size : i64]) : i64
+  (if (or (< offset 0) (> size (- ast.ast-inline-layout-max-size offset)))
+    -1
+    (+ offset size)))
+
+(define (tc-inline-layout-align-up [cursor : i64] [align : i64]) : i64
+  ;; Natural and declared alignments are powers of two.
+  (tc-inline-layout-add cursor (bit-and (neg cursor) (- align 1))))
+
+(define (tc-inline-aggregate-finish-layout [cursor : i64] [max-align : i64]) : ResultTcLayoutInfo
   (let
     [align : i64
       (if (= max-align 0)
         1
         max-align)]
-    (tc-inline-aggregate-layout-info (tc-align-up cursor align) align)))
-
-(define (tc-inline-aggregate-array-size
-  [elem-size : i64]
-  [elem-align : i64]
-  [count : i64]) : i64
-  (if (<= count 0)
-    0
-    (* (tc-align-up elem-size elem-align) count)))
+    [size : i64 (tc-inline-layout-align-up cursor align)]
+    (if (< size 0)
+      (Err (tc-inline-layout-range-message))
+      (Ok (tc-inline-aggregate-layout-info size align)))))
 
 (define (tc-inline-aggregate-field-defs-layout
   [ctx : TcContext]
@@ -78073,7 +78109,7 @@
   [stack : TcStringList]
   [layout : TcInlineFieldLayoutList]) : ResultTcInlineFieldsLayout
   (if (>= index fields.len)
-    (match (tc-inline-aggregate-finish-layout cursor max-align)
+    (match (try (tc-inline-aggregate-finish-layout cursor max-align))
       [(TcLayoutInfo size align) (Ok (Fields size align layout))])
     (match (ast.ast-field-def-list-get
       fields
@@ -78095,9 +78131,12 @@
               (tc-layout-info-align info)
               (ast.ast-struct-repr-field-declared-align repr index))]
           [field-size : i64 (tc-layout-info-size info)]
-          [offset : i64 (tc-align-up cursor field-align)]
-          [next-cursor : i64 (+ offset field-size)]
+          [offset : i64 (tc-inline-layout-align-up cursor field-align)]
+          [next-cursor : i64 (tc-inline-layout-add offset field-size)]
           [next-align : i64 (tc-max-i64 max-align field-align)]
+          (when
+            (< next-cursor 0)
+            (return (Err (tc-inline-layout-range-message))))
           (begin
             (cfg
               compile-profile
@@ -78145,7 +78184,7 @@
   [stack : TcStringList]
   [layout : TcInlinePayloadLayoutList]) : ResultTcInlinePayloadFieldsLayout
   (if (>= index (ast.ast-type-list-len types))
-    (match (tc-inline-aggregate-finish-layout cursor max-align)
+    (match (try (tc-inline-aggregate-finish-layout cursor max-align))
       [(TcLayoutInfo size align) (Ok (Fields size align layout))])
     (let
       [ty : ast.AstType
@@ -78160,9 +78199,10 @@
             (tc-global-shared-view stack)))]
       [field-align : i64 (tc-layout-info-align info)]
       [field-size : i64 (tc-layout-info-size info)]
-      [offset : i64 (tc-align-up cursor field-align)]
-      [next-cursor : i64 (+ offset field-size)]
+      [offset : i64 (tc-inline-layout-align-up cursor field-align)]
+      [next-cursor : i64 (tc-inline-layout-add offset field-size)]
       [next-align : i64 (tc-max-i64 max-align field-align)]
+      (when (< next-cursor 0) (return (Err (tc-inline-layout-range-message))))
       (begin
         (cfg
           compile-profile
@@ -78207,8 +78247,7 @@
   [max-align : i64]
   [stack : TcStringList]) : ResultTcLayoutInfo
   (if (>= index (ast.ast-type-list-len types))
-    (match (tc-inline-aggregate-finish-layout cursor max-align)
-      [(TcLayoutInfo size align) (Ok (TcLayoutInfo size align))])
+    (tc-inline-aggregate-finish-layout cursor max-align)
     (let
       [ty : ast.AstType
         (tc-context-type-get
@@ -78222,9 +78261,10 @@
             (tc-global-shared-view stack)))]
       [field-align : i64 (tc-layout-info-align info)]
       [field-size : i64 (tc-layout-info-size info)]
-      [offset : i64 (tc-align-up cursor field-align)]
-      [next-cursor : i64 (+ offset field-size)]
+      [offset : i64 (tc-inline-layout-align-up cursor field-align)]
+      [next-cursor : i64 (tc-inline-layout-add offset field-size)]
       [next-align : i64 (tc-max-i64 max-align field-align)]
+      (when (< next-cursor 0) (return (Err (tc-inline-layout-range-message))))
       (tc-inline-aggregate-type-list-layout-at
         ctx
         types
@@ -78360,7 +78400,8 @@
   [index : i64]
   [layout : TcInlineVariantLayoutList]) : ResultTcInlineAggregateLayout
   (if (>= index variants.len)
-    (Ok (Enum (tc-align-up max-size max-align) max-align layout))
+    (match (try (tc-inline-aggregate-finish-layout max-size max-align))
+      [(TcLayoutInfo size align) (Ok (Enum size align layout))])
     (match (ast.ast-variant-def-list-get
       variants
       index
@@ -78754,13 +78795,19 @@
               ctx
               (tc-context-type-get ctx elem)
               stack))]
-        (Ok
-          (TcLayoutInfo
-            (tc-inline-aggregate-array-size
-              (tc-layout-info-size elem-info)
-              (tc-layout-info-align elem-info)
-              count)
-            (tc-layout-info-align elem-info))))]
+        [align : i64 (tc-layout-info-align elem-info)]
+        ;; The element layout already includes its tail padding.
+        [stride : i64 (tc-layout-info-size elem-info)]
+        (if (ast.ast-array-layout-too-large? stride count)
+          (Err (tc-fixed-array-layout-range-message))
+          (Ok
+            (TcLayoutInfo
+              (*
+                stride
+                (if (> count 0)
+                  count
+                  0))
+              align))))]
     [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
       (let
         [layout : TcInlineAggregateLayout
@@ -79248,23 +79295,29 @@
     [(Enum size align _)
       (Info name false size align (ctfe_support.ctfe-layout-field-list-empty))]))
 
-(define (tc-ctfe-struct-layout-info
-  [ctx : TcContext]
-  [struct-name : String]
-  [struct-name-id : i64]) : ctfe_support.CtfeLayoutInfo
-  (match (tc-inline-aggregate-layout-for-id ctx struct-name-id)
-    [(Ok layout) (tc-ctfe-inline-aggregate-layout-info struct-name layout)]
-    [(Err _)
-      (Info struct-name false 8 8 (ctfe_support.ctfe-layout-field-list-empty))]))
-
 (define (tc-ctfe-type-layout-info
   [ctx : TcContext]
   [type-name : String]
   [type-name-id : i64]) : ctfe_support.CtfeLayoutInfo
   (match (tc-inline-aggregate-layout-for-id ctx type-name-id)
     [(Ok layout) (tc-ctfe-inline-aggregate-layout-info type-name layout)]
-    [(Err _)
-      (Info type-name false 8 8 (ctfe_support.ctfe-layout-field-list-empty))]))
+    [(Err message)
+      (let
+        [aggregate-range (tc-inline-layout-range-message)]
+        [array-range (tc-fixed-array-layout-range-message)]
+        ;; Size queries use -1 for a layout that cannot be represented.
+        [extent : i64
+          (if (or
+            (string.eq (& message) (& aggregate-range))
+            (string.eq (& message) (& array-range)))
+            -1
+            8)]
+        (Info
+          type-name
+          false
+          extent
+          extent
+          (ctfe_support.ctfe-layout-field-list-empty)))]))
 
 (define (tc-ctfe-layout-add-alias
   [layouts : ctfe_support.CtfeLayoutInfoList]
@@ -79312,7 +79365,7 @@
         name
         (tc-module-name-id-by-id module-id name))]
     [info : ctfe_support.CtfeLayoutInfo
-      (tc-ctfe-struct-layout-info ctx key key-id)]
+      (tc-ctfe-type-layout-info ctx key key-id)]
     (tc-ctfe-layout-add-names layouts info key-id name-str name module)))
 
 (define (tc-ctfe-layouts-add-enum
@@ -79919,7 +79972,8 @@
       (set! cursor (tc-name-id-list-rest cursor)))
     found))
 
-(define (tc-region-escape-error [region : i64]) : String
+(define (tc-region-escape-error [region : i64])
+  (:cold) : String
   (str_cat.str-cat
     (cdiag.compiler-diagnostic-typecheck-tag (RegionEscape))
     (if (tc-generated-arena-brand-id? region)
@@ -80339,7 +80393,8 @@
 (define (tc-unknown-struct-field-message
   [ctx : TcContext]
   [struct-name-id : i64]
-  [field-id : i64]) : String
+  [field-id : i64])
+  (:cold) : String
   (let
     [base : String
       (str_cat.str-cat
@@ -84501,7 +84556,8 @@
         [_ -1])]
     [(Err _) -1]))
 
-(define (tc-bare-variant-ambiguous-message [ctx : TcContext] [name-id : i64]) : String
+(define (tc-bare-variant-ambiguous-message [ctx : TcContext] [name-id : i64])
+  (:cold) : String
   (unsafe
     (match (tc-context-program ctx)
       [(Program decls-box)
@@ -87917,7 +87973,8 @@
 (define (tc-make-array-not-zii-message
   [ctx : TcContext]
   [elem : ast.AstType]
-  [reason : TcNotZiiReason]) : String
+  [reason : TcNotZiiReason])
+  (:cold) : String
   (tc-kind-message
     (match reason
       [(CleanupOwner) (ResourceOwnership)]
@@ -87929,38 +87986,7 @@
       (tc-not-zii-reason-text reason)
       "); construct the elements explicitly")))
 
-(define (tc-init-aggregate-layout-ok [ctx : TcContext] [ty : ast.AstType]) : ResultTcUnit
-  (let
-    [_ (try (tc-inline-aggregate-type-layout ctx ty))]
-    Ok))
-
-(define (tc-init-type-list-supported
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [construct? : bool]
-  [types : ast.AstTypeList]) : ResultTcUnit
-  (tc-init-type-list-supported-at ctx env construct? (& types) 0))
-
-(define (tc-init-type-list-supported-at
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [construct? : bool]
-  [types : (& types ast.AstTypeList)]
-  [index : i64]) : ResultTcUnit
-  (if (>= index (ast.ast-type-list-len types))
-    Ok
-    (let
-      [_
-        (try
-          (tc-init-type-supported
-            ctx
-            env
-            construct?
-            (ast.ty-node-get
-              (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))))]
-      (tc-init-type-list-supported-at ctx env construct? types (+ index 1)))))
-
-(define (tc-init-struct-field-types-for-result
+(define (tc-zii-struct-field-types-for-result
   [ctx : TcContext]
   [struct-name-id : i64]
   [struct-ty : ast.AstType]
@@ -87978,7 +88004,7 @@
           [(Err _) field-types])]
       [_ field-types])))
 
-(define (tc-init-enum-fields-for-result
+(define (tc-zii-enum-fields-for-result
   [ctx : TcContext]
   [enum-name-id : i64]
   [enum-ty : ast.AstType]
@@ -88033,7 +88059,7 @@
       (tc-context-with-module-id ctx (tc-env-key-name-text module-id) module-id)
       (tc-context-with-module-id ctx "" cbi.compiler-builtin-id-fix-empty))))
 
-(define (tc-init-nominal-field-context-id
+(define (tc-zii-nominal-field-context-id
   [ctx : TcContext]
   [nominal-name-id : i64]) : TcContext
   (let
@@ -88046,168 +88072,24 @@
       (tc-context-with-nominal-owner-handle-module ctx handle)
       (tc-context-with-nominal-owner-module-id ctx nominal-name-id))))
 
-(define (tc-init-struct-supported
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [construct? : bool]
-  [struct-name-id : i64]
-  [struct-ty : ast.AstType]) : ResultTcUnit
-  (let
-    [decl (try (tc-struct-decl-id ctx struct-name-id))]
-    (when
-      (and construct? (tc-foreign-field-construction? ctx struct-name-id))
-      (return
-        (Err (tc-field-opacity-message struct-name-id "cannot initialize"))))
-    (match decl
-      [(TcStructDecl repr cleanup fields)
-        (let
-          [field-ctx : TcContext
-            (tc-init-nominal-field-context-id ctx struct-name-id)]
-          (if (ast.ast-struct-repr-c? repr)
-            (Err (tc-make-array-not-zii-message ctx struct-ty (ReprC)))
-            (if (ast.ast-struct-cleanup? cleanup)
-              (Err (tc-make-array-not-zii-message ctx struct-ty (CleanupOwner)))
-              (let
-                [_
-                  (try
-                    (tc-init-aggregate-layout-ok
-                      field-ctx
-                      (tc-global-shared-view struct-ty)))]
-                (tc-init-type-list-supported
-                  ctx
-                  env
-                  construct?
-                  (tc-init-struct-field-types-for-result
-                    field-ctx
-                    struct-name-id
-                    struct-ty
-                    fields))))))])))
-
-(define (tc-init-enum-supported
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [construct? : bool]
-  [enum-name-id : i64]
-  [enum-ty : ast.AstType]) : ResultTcUnit
-  (let
-    [field-ctx : TcContext (tc-init-nominal-field-context-id ctx enum-name-id)]
-    [decl (try (tc-enum-decl-id ctx enum-name-id))]
-    (match decl
-      [(TcEnumDecl cleanup variants)
-        (if (ast.ast-enum-cleanup? cleanup)
-          (Err (tc-make-array-not-zii-message ctx enum-ty (CleanupOwner)))
-          (let
-            [_
-              (try
-                (tc-init-aggregate-layout-ok
-                  field-ctx
-                  (tc-global-shared-view enum-ty)))]
-            (if (ast.ast-variant-def-list-empty? (& variants))
-              (Err (tc-make-array-not-zii-message ctx enum-ty (Unsupported)))
-              (match (ast.ast-variant-def-list-get
-                (& variants)
-                0
-                (ast.ast-variant-def-fallback))
-                [(Def _ fields _)
-                  (tc-init-type-list-supported
-                    ctx
-                    env
-                    construct?
-                    (tc-init-enum-fields-for-result
-                      field-ctx
-                      enum-name-id
-                      enum-ty
-                      fields))]))))])))
-
-(define (tc-init-type-supported
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [construct? : bool]
-  [ty : ast.AstType]) : ResultTcUnit
-  (let
-    [resolved : ast.AstType (tc-type-without-regions (tc-resolve-type ctx ty))]
-    (if (tc-integer-type? (tc-global-shared-view resolved))
-      Ok
-      (match (tc-global-shared-view resolved)
-        [(or (F64) (F32) (Bool) (Char) (Unit) (String) (Ptr _) (MutPtr _)) Ok]
-        [(CFunc _ mode)
-          (if (ast.ast-c-function-mode-nullable? mode)
-            Ok
-            (Err (tc-make-array-not-zii-message ctx resolved (NonNullCFunc))))]
-        [(DynArray elem)
-          (let
-            [elem-ty : ast.AstType
-              (tc-type-without-regions
-                (tc-resolve-type ctx (ast.ty-node-get elem)))]
-            (if (tc-dyn-array-elem-supported? env elem-ty)
-              Ok
-              (Err
-                (tc-kind-message
-                  (TypeMismatch)
-                  (str_cat.str-cat
-                    "typecheck: make-array element type "
-                    (tc-type-render
-                      (tc-type-without-regions (tc-resolve-type ctx resolved)))
-                    " holds an unsupported dynamic array element type")))))]
-        [(Box elem)
-          (tc-init-type-supported ctx env construct? (ast.ty-node-get elem))]
-        [(Tuple elems)
-          (let
-            [_ (try (tc-init-aggregate-layout-ok ctx resolved))]
-            (tc-init-type-list-supported
-              ctx
-              env
-              construct?
-              (ast.ast-type-list-box-shared-view elems)))]
-        [(Array elem count)
-          (if (< count 0)
-            (Err (tc-make-array-not-zii-message ctx resolved (Unsupported)))
-            (let
-              [_ (try (tc-init-aggregate-layout-ok ctx resolved))]
-              (tc-init-type-supported
-                ctx
-                env
-                (and construct? (> count 0))
-                (ast.ty-node-get elem))))]
-        [(or (Struct name) (StructArgs name _))
-          (tc-init-struct-supported ctx env construct? name resolved)]
-        [(or (Enum name) (EnumArgs name _))
-          (tc-init-enum-supported ctx env construct? name resolved)]
-        [_ (Err (tc-make-array-not-zii-message ctx resolved (Unsupported)))]))))
-
-(define (tc-init-expr [ctx : TcContext] [env : TcTypeEnv] [ty : ast.AstType]) : ResultTcType
-  (let
-    [resolved : ast.AstType (tc-type-without-regions (tc-resolve-type ctx ty))]
-    [_
-      (try
-        (tc-opaque-representation-ok ctx (& resolved) "cannot initialize the"))]
-    [_
-      (try
-        (tc-init-type-supported ctx env true (tc-global-shared-view resolved)))]
-    (Ok (tc-tag-active-region env resolved))))
-
 ;; Zero Is Initialization classifier (SPEC 5.12.1, "Zero value of each type"):
 ;; whether the all-zero bytes of a runtime storage shape are a valid value of
-;; its type. It is the one rule `make-array` / `__tl_make-array` typechecking and
-;; lowering's zero-fill and shared-fill strategies ask.
+;; its type. Typechecking uses it for both fixed arrays and private buffers.
 (defenum TcZiiClass
   (Zii)
   (NotZii TcNotZiiReason))
 
-;; An aggregate reports its highest-ranked reason. 1: its value fill allocates
-;; (a box); 2: make-array cannot initialize it.
+;; Preserve diagnostic priority for an aggregate with a box and another
+;; non-ZII part.
 (define (tc-not-zii-reason-rank [reason : TcNotZiiReason]) : i64
   (match reason
     [(Box) 1]
     [_ 2]))
 
-(define (tc-not-zii-reason-rejects? [reason : TcNotZiiReason]) : bool
-  (= (tc-not-zii-reason-rank reason) 2))
-
-(define (tc-zii-class-rejects? [class : TcZiiClass]) : bool
+(define (tc-zii-class-has-final-reason? [class : TcZiiClass]) : bool
   (match class
     [(Zii) false]
-    [(NotZii reason) (tc-not-zii-reason-rejects? reason)]))
+    [(NotZii reason) (= (tc-not-zii-reason-rank reason) 2)]))
 
 (define (tc-zii-class-join [left : TcZiiClass] [right : TcZiiClass]) : TcZiiClass
   (match right
@@ -88291,7 +88173,7 @@
               ctx
               (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
             (+ depth 1))))
-      (when (tc-zii-class-rejects? class) (return class)))
+      (when (tc-zii-class-has-final-reason? class) (return class)))
     class))
 
 ;; A default-layout struct without cleanup is ZII when every field is.
@@ -88310,9 +88192,9 @@
             [else
               (let
                 [field-ctx : TcContext
-                  (tc-init-nominal-field-context-id ctx struct-name-id)]
+                  (tc-zii-nominal-field-context-id ctx struct-name-id)]
                 [field-types : ast.AstTypeList
-                  (tc-init-struct-field-types-for-result
+                  (tc-zii-struct-field-types-for-result
                     field-ctx
                     struct-name-id
                     struct-ty
@@ -88344,9 +88226,9 @@
                 [(Def _ fields _)
                   (let
                     [field-ctx : TcContext
-                      (tc-init-nominal-field-context-id ctx enum-name-id)]
+                      (tc-zii-nominal-field-context-id ctx enum-name-id)]
                     [field-types : ast.AstTypeList
-                      (tc-init-enum-fields-for-result
+                      (tc-zii-enum-fields-for-result
                         field-ctx
                         enum-name-id
                         enum-ty
@@ -88354,13 +88236,78 @@
                     (tc-type-list-zii-class field-ctx (& field-types) depth))])])])]
     [(Err _) (NotZii (Unsupported))]))
 
-;; `make-array` / `__tl_make-array` element check. A foreign opaque element is
-;; a representation error, not a zero-initialization reason, and zeroed
-;; storage for a foreign sealed handle constructs one, so it needs `unsafe`
-;; (#9783). A type the classifier rejects is reported with its reason; every
-;; other type keeps the init rules, which still validate the value-fill
-;; element types (String, dynamic buffers, boxes), so the classifier never
-;; admits a type those rules reject.
+;; Zeroing a nonempty array constructs each live struct representation. Keep
+;; the field visibility check for those representations, including nested
+;; ones. Layout and ZII have already been checked before this walk.
+;; Field types resolve in the declaring module. Visibility uses the caller.
+(define (tc-make-array-field-construction-ok
+  [ctx : TcContext]
+  [ty : ast.AstType]) : ResultTcUnit
+  (let
+    [resolved : ast.AstType (tc-type-without-regions (tc-resolve-type ctx ty))]
+    (match (& resolved)
+      [(or (Struct name) (StructArgs name _))
+        (if (tc-foreign-field-construction? ctx name)
+          (Err (tc-field-opacity-message name "cannot initialize"))
+          (match (try (tc-struct-decl-id ctx name))
+            [(TcStructDecl _ _ fields)
+              (let
+                [owner-ctx : TcContext
+                  (tc-zii-nominal-field-context-id ctx name)]
+                (tc-make-array-field-list-construction-ok
+                  ctx
+                  (&
+                    (tc-zii-struct-field-types-for-result
+                      owner-ctx
+                      name
+                      resolved
+                      fields))))]))]
+      [(or (Enum name) (EnumArgs name _))
+        (match (try (tc-enum-decl-id ctx name))
+          [(TcEnumDecl _ variants)
+            (match (ast.ast-variant-def-list-get
+              (& variants)
+              0
+              (ast.ast-variant-def-fallback))
+              [(Def _ fields _)
+                (let
+                  [owner-ctx : TcContext
+                    (tc-zii-nominal-field-context-id ctx name)]
+                  (tc-make-array-field-list-construction-ok
+                    ctx
+                    (&
+                      (tc-zii-enum-fields-for-result
+                        owner-ctx
+                        name
+                        resolved
+                        fields))))])])]
+      [(Tuple types)
+        (tc-make-array-field-list-construction-ok ctx (& (deref types)))]
+      [(Array elem count)
+        (if (> count 0)
+          (tc-make-array-field-construction-ok
+            ctx
+            (tc-context-type-get ctx elem))
+          Ok)]
+      [_ Ok])))
+
+(define (tc-make-array-field-list-construction-ok
+  [ctx : TcContext]
+  [types : (& types ast.AstTypeList)]) : ResultTcUnit
+  (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+    (let
+      [elem : i64
+        (ast.ast-type-list-get types index (ast.ast-type-id-fallback))]
+      [_
+        (try
+          (tc-make-array-field-construction-ok
+            ctx
+            (tc-context-type-get ctx elem)))]
+      unit))
+  Ok)
+
+;; Keep the representation and foreign construction checks before the ZII
+;; diagnostic.
 (define (tc-make-array-element-ok
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -88383,21 +88330,25 @@
         (if (>= sealed 0)
           (tc-sealed-handle-require-unsafe ctx env sealed "construction")
           ResultTcUnit.Ok))]
-    (match (tc-type-zii-class ctx (tc-global-shared-view elem))
-      [(NotZii reason)
-        (if (tc-not-zii-reason-rejects? reason)
-          (Err
-            (tc-make-array-not-zii-message
-              ctx
-              (tc-global-shared-view elem)
-              reason))
-          (tc-init-type-supported ctx env construct? elem))]
-      [(Zii) (tc-init-type-supported ctx env construct? elem)])))
+    (match (tc-type-zii-class ctx (ast.clone-ast-type (& elem)))
+      [(NotZii reason) (Err (tc-make-array-not-zii-message ctx elem reason))]
+      [(Zii)
+        (let
+          [_
+            (try
+              (tc-inline-aggregate-type-layout
+                ctx
+                (ast.clone-ast-type (& elem))))]
+          (if (and
+            construct?
+            (tc-job-state-opaque-fields? (tc-context-job-state ctx)))
+            (tc-make-array-field-construction-ok ctx elem)
+            Ok))])))
 
 (define (tc-make-array-zero-literal-length?
   [expr-bases : i64]
-  [len : ast.AstExpr]) : bool
-  (match (ast.ast-expr-unspan-with-segment-bases expr-bases (& len))
+  [len : (& ast.AstExpr)]) : bool
+  (match (ast.ast-expr-unspan-with-segment-bases expr-bases len)
     [(Literal (Int value _)) (= value 0)]
     [_ false]))
 
@@ -88440,39 +88391,33 @@
                   env
                   (> count 0)
                   (ast.clone-ast-type (& elem))))]
-            (tc-init-expr ctx env (ast.ast-ty-array (& elem) count)))
+            [array-ty : ast.AstType (ast.ast-ty-array (& elem) count)]
+            [_
+              (try
+                (tc-inline-aggregate-type-layout
+                  ctx
+                  (ast.clone-ast-type (& array-ty))))]
+            (Ok (tc-tag-active-region env array-ty)))
           (Err
             (tc-kind-message
               (ComptimeConstraint)
               "typecheck: make-array length must be a non-negative compile-time integer"))))
       (let
         [len-ty (try (tc-expr-with-expected-or-actual-id ctx env len-id (I64)))]
-        (cond
-          [(not (tc-integer-type? len-ty))
-            (Err "typecheck: __tl_make-array length must be integer")]
-          [(not
-              (tc-dyn-array-elem-supported? env (ast.clone-ast-type (& elem))))
-            (Err
-              (tc-kind-message
-                (TypeMismatch)
-                "typecheck: __tl_make-array element type is not supported"))]
-          [else
-            (let
-              [construct? : bool
-                (not
-                  (tc-make-array-zero-literal-length?
-                    (tc-context-expr-segment-bases ctx)
-                    len))]
-              [_
-                (try
-                  (if (or construct? (tc-type-contains-reference? (& elem)))
-                    (tc-make-array-element-ok
-                      ctx
-                      env
-                      construct?
-                      (ast.clone-ast-type (& elem)))
-                    ResultTcUnit.Ok))]
-              (Ok (tc-tag-active-region env (ast.ast-ty-dyn-array (& elem)))))])))))
+        (if (not (tc-integer-type? len-ty))
+          (Err "typecheck: __tl_make-array length must be integer")
+          (let
+            [_
+              (try
+                (tc-make-array-element-ok
+                  ctx
+                  env
+                  (not
+                    (tc-make-array-zero-literal-length?
+                      (tc-context-expr-segment-bases ctx)
+                      (& len)))
+                  (ast.clone-ast-type (& elem))))]
+            (Ok (tc-tag-active-region env (ast.ast-ty-dyn-array (& elem))))))))))
 
 ;; An unquote recursively enters ordinary typechecking, which may install a
 ;; different node-pool context during macro expansion. Re-project every child
@@ -88578,7 +88523,8 @@
 (define (tc-clone-out-type-mismatch-message
   [form : String]
   [expected : ast.AstType]
-  [actual : ast.AstType]) : String
+  [actual : ast.AstType])
+  (:cold) : String
   (tc-kind-message
     (TypeMismatch)
     (str_cat.str-cat
@@ -89760,7 +89706,8 @@
 ;; borrow rule's direct diagnostic keeps it, including a plain source location.
 ;; Other framed errors keep the storage fallback. A write through a `&mut` held
 ;; behind a shared reference is the graph's (`normalize-exclusive-ok`).
-(define (tc-replace-storage-place-error [message : String]) : String
+(define (tc-replace-storage-place-error [message : String])
+  (:cold) : String
   (if (or
     (string.eq message (tc-borrow-through-shared-message))
     (and
@@ -90384,7 +90331,8 @@
 ;; environment. When its longest qualified prefix names another module's
 ;; global, report the ownership rule the unqualified forms get instead of an
 ;; unbound name.
-(define (tc-set-foreign-qualified-global-message [ctx : TcContext] [name : i64]) : TcMaybeString
+(define (tc-set-foreign-qualified-global-message [ctx : TcContext] [name : i64])
+  (:cold) : TcMaybeString
   (if (and (>= name 0) (< name (ci.intern-capacity)))
     (let
       [candidate : i64 name]
@@ -91151,7 +91099,8 @@
   [expr : ast.AstExpr]
   [chain : TcStringList]
   [name : String]
-  [reason : String]) : ResultTcUnit
+  [reason : String])
+  (:cold) : ResultTcUnit
   (Err
     (tc-locate-error-at-expr
       expr-bases
@@ -95368,6 +95317,7 @@
   ;; every body is checked, with the stored value nodes typing found
   ;; region-tagged and the call queries it answers then.
   (arena-graph global_effects.Graph)
+  (arena-nodes arena_store_nodes.Map)
   (arena-collected (__tl_dyn-array i64))
   (tagged tc_i64_i64_map.Map)
   (arena-pending i64)
@@ -95476,6 +95426,8 @@
 (define (tc-global-effect-enqueue!
   [collector : (&mut collector TcGlobalEffectCollector)]
   [node : i64]) : unit
+  ;; The indirect union discovers every synthetic node in the same scan.
+  (when (> node collector.graph.indirect) (set! node collector.graph.indirect))
   (unless
     (or collector.prefix-only (!= (array-ref collector.collected node) 0))
     (set! (array-ref collector.collected node) 1)
@@ -95520,6 +95472,9 @@
   [collector : (&mut collector TcGlobalEffectCollector)]
   [caller : i64]
   [callee : i64]) : unit
+  (when
+    (>= callee (array-length collector.graph.callers))
+    (global_effects.reserve-node! (&mut collector.graph) callee))
   (global_effects.add-call! (&mut collector.graph) caller callee)
   ;; Merely defining a lambda or taking a function value does not execute
   ;; the indirect union. Its outgoing edges become relevant when queried.
@@ -95610,37 +95565,95 @@
 (define (tc-arena-store-argument-key [indirect : i64]) : i64
   (+ indirect 2))
 
-;; The arena-store graph splits the indirect-call union by parameter types:
-;; a function value whose parameters are P can only be a function or lambda
-;; in bucket(P). Past the indirect node `indirect` (a call of unknown type,
-;; which reaches every bucket) come the wild node, holding lambdas and
-;; functions of unknown parameter types, which every bucket reaches, and the
-;; buckets. A shared bucket only merges candidates, so it stays sound.
-(define (tc-arena-store-bucket-count) : i64
-  64)
-
-(define (tc-arena-store-union-nodes) : i64
-  (+ 1 (tc-arena-store-bucket-count)))
-
 (define (tc-arena-store-wild-node [indirect : i64]) : i64
   (+ indirect 1))
 
-(define (tc-arena-store-bucket-node [indirect : i64] [hash : i64]) : i64
-  (+ indirect (+ 2 (bit-and hash (- (tc-arena-store-bucket-count) 1)))))
-
 (define (tc-arena-store-graph-new [count : i64]) : global_effects.Graph
   (let
-    [graph : global_effects.Graph
-      (global_effects.new-with-extra count (tc-arena-store-union-nodes))]
-    (for [bucket (iterator.range 0 (tc-arena-store-bucket-count))]
-      (let
-        [node : i64 (+ count (+ 2 bucket))]
-        (global_effects.add-call! (&mut graph) count node)
-        (global_effects.add-call!
-          (&mut graph)
-          node
-          (tc-arena-store-wild-node count))))
+    [graph : global_effects.Graph (global_effects.new-with-extra count 1)]
+    (global_effects.add-call!
+      (&mut graph)
+      count
+      (tc-arena-store-wild-node count))
     graph))
+
+;; Intern only observed (fixed arity, parameter hash bucket) pairs. A
+;; collision may merge functions within one arity. Unknown calls reach every
+;; pair and every pair reaches the wild candidates, including externs.
+(define (tc-arena-store-bucket-node
+  [ctx : TcContext]
+  [arity : i64]
+  [hash : i64]) : i64
+  (let
+    [state : (MutPtr TcGlobalCallEffects) (tc-global-call-effects-ensure! ctx)]
+    [key : (Tuple i64 i64) (tuple arity (bit-and hash 63))]
+    [nodes : arena_store_nodes.Map
+      (unsafe
+        (deref state).arena-nodes)]
+    [found : i64 (arena_store_nodes.get-value-or (& nodes) key 0)]
+    (when (!= found 0) (return found))
+    (let
+      [indirect : i64
+        (unsafe
+          (deref state).count)]
+      [node : i64 (+ indirect (+ 2 (arena_store_nodes.len (& nodes))))]
+      [graph : global_effects.Graph
+        (unsafe
+          (deref state).arena-graph)]
+      [enclosing : i64 (arena.tl_arena_current)]
+      (unsafe
+        (arena.tl_arena_set (deref state).arena))
+      (arena_store_nodes.insert-ref! (&mut nodes) key node)
+      (global_effects.reserve-node! (&mut graph) node)
+      (global_effects.add-call! (&mut graph) indirect node)
+      (global_effects.add-call!
+        (&mut graph)
+        node
+        (tc-arena-store-wild-node indirect))
+      (unsafe
+        (set! (deref state).arena-nodes nodes)
+        (set! (deref state).arena-graph graph)
+        (arena.tl_arena_set enclosing))
+      node)))
+
+(define (tc-arena-store-union-nodes [state : (MutPtr TcGlobalCallEffects)]) : i64
+  (let
+    [nodes : arena_store_nodes.Map
+      (unsafe
+        (deref state).arena-nodes)]
+    (+ 1 (arena_store_nodes.len (& nodes)))))
+
+(define (tc-arena-store-name-part-hash [id : i64]) : i64
+  (if (ci.intern-renderable-id? id)
+    (hash.string-key (& (ci.intern-str id)))
+    (hash.i64 id)))
+
+;; Content hash of a canonical nominal type key (`ast.ast-nominal-name-id-key`),
+;; independent of parse-order intern IDs and with zero heap allocation.
+(define (tc-arena-store-nominal-hash [name : i64]) : i64
+  (let
+    [key : i64 (csym.compiler-symbol-name-id-key name)]
+    (cond
+      [(ci.intern-composite-pair-id? key)
+        (hash.combine-normalized
+          (hash.combine-normalized
+            17
+            (tc-arena-store-name-part-hash
+              (ci.intern-composite-left-id-unchecked key)))
+          (tc-arena-store-name-part-hash
+            (ci.intern-composite-right-id-unchecked key)))]
+      [(ci.intern-composite-triple-id? key)
+        (hash.combine-normalized
+          (hash.combine-normalized
+            (hash.combine-normalized
+              19
+              (tc-arena-store-name-part-hash
+                (ci.intern-composite-left-id-unchecked key)))
+            (tc-arena-store-name-part-hash
+              (ci.intern-composite-middle-id-unchecked key)))
+          (tc-arena-store-name-part-hash
+            (ci.intern-composite-right-id-unchecked key)))]
+      [else (tc-arena-store-name-part-hash key)])))
 
 ;; A structural hash of a resolved type that ignores regions and lifetimes,
 ;; or -1 when the type is not known well enough to place.
@@ -95657,12 +95670,20 @@
     [(MutPtr inner) (tc-arena-store-wrapped-hash 47 inner)]
     [(Array inner _) (tc-arena-store-wrapped-hash 48 inner)]
     [(or (Struct name) (Enum name) (StructArgs name _) (EnumArgs name _))
-      (hash.combine 7 (csym.compiler-symbol-name-id-key name))]
+      (hash.combine-normalized 7 (tc-arena-store-nominal-hash name))]
     [(Tuple elems)
       (tc-arena-store-types-hash
         (& (ast.ast-type-list-box-shared-view elems))
         11)]
     [(Func args _) (hash.combine 13 (ast.ast-type-list-len (& (deref args))))]
+    [(CFunc signature mode)
+      (let
+        [sig : i64 (tc-arena-store-type-hash (ast.ty-node-get signature))]
+        (if (< sig 0)
+          -1
+          (hash.combine
+            (hash.combine-normalized 49 sig)
+            (ast.ast-c-function-mode-key mode))))]
     [(or (Var _) (VarArgs _ _)) -1]
     [_ (ast.ty-node-hash-value (& ty))]))
 
@@ -95689,27 +95710,17 @@
           (when (>= out 0) (set! out (hash.combine out part))))))
     out))
 
-;; The union node of a function value whose resolved parameter types are
-;; `params`: its bucket, or the wild node when a type is not known.
-(define (tc-arena-store-params-node
-  [indirect : i64]
-  [params : (& params ast.AstTypeList)]) : i64
-  (let
-    [hash : i64 (tc-arena-store-types-hash params 3)]
-    (if (< hash 0)
-      (tc-arena-store-wild-node indirect)
-      (tc-arena-store-bucket-node indirect hash))))
-
 ;; The union node a call through a function value of resolved parameter
 ;; types `params` may reach: that bucket, or every bucket when unknown.
 (define (tc-arena-store-call-node
+  [ctx : TcContext]
   [indirect : i64]
   [params : (& params ast.AstTypeList)]) : i64
   (let
     [hash : i64 (tc-arena-store-types-hash params 3)]
     (if (< hash 0)
       indirect
-      (tc-arena-store-bucket-node indirect hash))))
+      (tc-arena-store-bucket-node ctx (ast.ast-type-list-len params) hash))))
 
 ;; The final check of `ctx`'s program begins: from now on calls are noted.
 (define (tc-arena-store-begin-final! [ctx : TcContext]) : unit
@@ -95856,8 +95867,8 @@
         [_ (tc-arena-store-wild-node indirect)])]
     [(Err _) (tc-arena-store-wild-node indirect)]))
 
-;; The union node of a function or lambda declaring `params`, as
-;; `tc-arena-store-params-node` reads resolved types.
+;; Classify a definition or lambda by its explicit parameters. The closure
+;; environment is implicit and contributes no source-level argument.
 (define (tc-arena-store-param-list-node
   [ctx : TcContext]
   [indirect : i64]
@@ -95876,7 +95887,7 @@
               (when (>= out 0) (set! out (hash.combine out part)))))]))
     (if (< out 0)
       (tc-arena-store-wild-node indirect)
-      (tc-arena-store-bucket-node indirect out))))
+      (tc-arena-store-bucket-node ctx (ast.ast-param-list-len params) out))))
 
 ;; The union node a call through the function value `func` reaches: its
 ;; declared type's bucket when known, else the whole union.
@@ -95889,6 +95900,7 @@
       (match (tc-type-strip-region ty)
         [(Func args _)
           (tc-arena-store-call-node
+            ctx
             collector.graph.indirect
             (& (ast.ast-type-list-box-shared-view args)))]
         [_ collector.graph.indirect])]
@@ -98000,7 +98012,8 @@
               0
               0
               (tc-arena-store-graph-new count)
-              (__tl_make-array i64 (+ count (+ 1 (tc-arena-store-union-nodes))))
+              (arena_store_nodes.with-capacity 0)
+              (__tl_make-array i64 (+ count 1))
               (tc_i64_i64_map.with-capacity 0)
               0
               (tc_i64_i64_map.with-capacity 0)
@@ -98180,6 +98193,15 @@
           (deref state).arena-collected)
         (unsafe
           (deref state).collected))]
+    (when
+      (>
+        root
+        (unsafe
+          (deref state).count))
+      (set!
+        root
+        (unsafe
+          (deref state).count)))
     (when (!= (array-ref collected root) 0) (return unit))
     (let
       [enclosing : i64 (arena.tl_arena_current)]
@@ -98193,7 +98215,7 @@
               (unsafe
                 (deref state).count)
               (if arena?
-                (tc-arena-store-union-nodes)
+                (tc-arena-store-union-nodes state)
                 0))
             (tc_i64_i64_map.with-capacity 0)
             (unsafe
@@ -98232,11 +98254,6 @@
           (let
             [node : i64 (effect_words.get (& collector.pending) cursor 0)]
             (cond
-              ;; A bucket or the wild node is found by the union's one scan.
-              [(> node collector.graph.indirect)
-                (tc-global-effect-enqueue!
-                  (&mut collector)
-                  collector.graph.indirect)]
               [(= node collector.graph.indirect)
                 ;; Callable values in every runtime body contribute to the
                 ;; indirect union, even when their enclosing body is uncalled.
@@ -98640,7 +98657,8 @@
 (define (tc-global-effect-message
   [ctx : TcContext]
   [root : i64]
-  [path : (& path effect_words.Vec)]) : String
+  [path : (& path effect_words.Vec)])
+  (:cold) : String
   (let
     [global-name : String (tc-move-global-source-name root)]
     [chain : String ""]
@@ -99194,7 +99212,7 @@
           indirect)]
       [callee : i64
         (if (= direct indirect)
-          (tc-arena-store-call-node indirect params)
+          (tc-arena-store-call-node ctx indirect params)
           direct)]
       (when (< callee 0) (return unit))
       (let
@@ -99289,7 +99307,10 @@
                             indirect)]
                         [function : i64
                           (if (= value indirect)
-                            (tc-arena-store-call-node indirect (& param-list))
+                            (tc-arena-store-call-node
+                              ctx
+                              indirect
+                              (& param-list))
                             value)]
                         (when
                           (>= function 0)
@@ -99357,11 +99378,13 @@
     (let
       [collector : TcGlobalEffectCollector
         (TcGlobalEffectCollector
-          (global_effects.new-with-extra count (tc-arena-store-union-nodes))
+          (global_effects.new-with-extra
+            count
+            (tc-arena-store-union-nodes state))
           (tc_i64_i64_map.with-capacity 0)
           (unsafe
             (deref state).typed-temporaries)
-          (__tl_make-array i64 (+ count (+ 1 (tc-arena-store-union-nodes))))
+          (__tl_make-array i64 (+ count 1))
           (effect_words.new)
           false
           false
@@ -101376,10 +101399,12 @@
         (macro-program-has-summary-macro-import? decls)))
     (when
       delta-has-defmacro
-      ;; Symbols and registries already contain the committed delta. Refresh
-      ;; selected aliases before publishing its next expansion context, using
-      ;; the existing module/import events rather than scanning declarations.
-      (macro-alias-cache-build-segmented! job-state true)
+      ;; A generated macro gets the same temporary bare alias as a direct
+      ;; declaration. Replay retained imports before exposing the new symbols
+      ;; to the next expansion, then publish the explicit wildcard and item
+      ;; bindings. Both passes visit only module/import events.
+      (macro-alias-cache-build-segmented! job-state RemoveBareMacroAliases)
+      (macro-alias-cache-build-segmented! job-state BindImportedMacros)
       (tc-macro-walk-set!
         state
         macro-live-prescan-expr-type-names
@@ -102459,7 +102484,8 @@
 (define (macro-failed-operand-diagnostic
   [ctx : TcContext]
   [type-env : TcTypeEnv]
-  [diag : cdiag.CompilerDiagnostic]) : cdiag.CompilerDiagnostic
+  [diag : cdiag.CompilerDiagnostic])
+  (:cold) : cdiag.CompilerDiagnostic
   (let
     [state : ctfe_support.CompilerCtfeMacroState
       (tc-context-ctfe-macro-state ctx)]
@@ -102507,7 +102533,8 @@
   [call-expr : ast.AstExpr]
   [macro-name : String]
   [decls-splice? : bool]
-  [diag : cdiag.CompilerDiagnostic]) : cdiag.CompilerDiagnostic
+  [diag : cdiag.CompilerDiagnostic])
+  (:cold) : cdiag.CompilerDiagnostic
   (if (and decls-splice? (macro-diagnostic-author-error? (& diag)))
     diag
     (match (macro-expansion-site-span ctx call-expr)
@@ -114058,15 +114085,19 @@
                 (+= steps 1))))))
       unit)))
 
-;; The alias index's step for one row that is, once unwrapped, a module
-;; marker or an import: returns the module the rows after it belong to.
-;; Selected-item replay shares the event traversal, but keeps symbol-map
-;; publication out of the ordinary module-alias indexing path.
-(define (macro-selected-item-alias-index-at!
+(defenum MacroAliasReplay
+  (IndexModuleAliases)
+  (RemoveBareMacroAliases)
+  (BindImportedMacros))
+
+;; Import replay shares the alias index's event traversal, with symbol-map
+;; publication confined to the generated-delta path.
+(define (macro-imported-macro-alias-replay-at!
   [state : TcMacroState]
   [decls : (& decls ast.AstDeclList)]
   [index : i64]
-  [cur-module-id : i64]) : i64
+  [cur-module-id : i64]
+  [remove-bare? : bool]) : i64
   (match (ast.ast-decl-list-ref-borrowed decls index)
     [(Module _) (ast.ast-decl-list-module-id-at decls index cur-module-id)]
     [(or (Import _ _) (Unsafe _))
@@ -114077,12 +114108,14 @@
         [(Module next-module) next-module]
         [(Import _ (Spec (ModuleItem item) _ (Some target) (Some alias) _))
           (when
-            (csym.compiler-symbols-handle-found?
-              (csym.compiler-symbols-lookup-macro-in-module-id-or
-                (& (tc-macro-walk-field state macro-live-symbols-value))
-                target
-                item
-                (csym.compiler-symbols-missing-handle)))
+            (and
+              (not remove-bare?)
+              (csym.compiler-symbols-handle-found?
+                (csym.compiler-symbols-lookup-macro-in-module-id-or
+                  (& (tc-macro-walk-field state macro-live-symbols-value))
+                  target
+                  item
+                  (csym.compiler-symbols-missing-handle))))
             (tc-macro-walk-set!
               state
               macro-live-symbols-value
@@ -114092,6 +114125,19 @@
                 item
                 cur-module-id
                 alias)))
+          cur-module-id]
+        [(Import _ (Spec _ _ (Some target) (Some alias) _))
+          (when
+            (or remove-bare? (= alias cbi.compiler-builtin-id-fix-empty))
+            (tc-macro-walk-set!
+              state
+              macro-live-symbols-value
+              (csym.compiler-symbols-replay-module-macro-import
+                (tc-macro-walk-field state macro-live-symbols-value)
+                (tc-macro-walk-field state macro-live-symbols-last-insert-index)
+                target
+                cur-module-id
+                remove-bare?)))
           cur-module-id]
         [_ cur-module-id])]
     [_ cur-module-id]))
@@ -114174,13 +114220,21 @@
 
 (define (macro-alias-cache-build-segmented!
   [job-state : TcJobState]
-  [refresh-selected? : bool]) : unit
+  [replay : MacroAliasReplay]) : unit
   (let
     [state : TcMacroState (tc-job-state-macro-state job-state)]
+    [index-module-aliases? : bool
+      (match replay
+        [(IndexModuleAliases) true]
+        [_ false])]
+    [remove-bare? : bool
+      (match replay
+        [(RemoveBareMacroAliases) true]
+        [_ false])]
     [stub-count : i64
-      (if refresh-selected?
-        -1
-        (tc-lazy-import-stub-count-for-state state))]
+      (if index-module-aliases?
+        (tc-lazy-import-stub-count-for-state state)
+        -1)]
     [count : i64 (macro-segmented-program-decl-count job-state)]
     [data : MacroSegmentedProgramViewData
       (macro-segmented-prefix-events-sync! job-state)]
@@ -114189,8 +114243,8 @@
     [cur-module-id : i64 cbi.compiler-builtin-id-fix-empty]
     [node-address : i64 data.head]
     [start : i64 data.cursor]
-    (unless
-      refresh-selected?
+    (when
+      index-module-aliases?
       ;; Ensuring the stub owner may have invalidated an earlier source's
       ;; table. Initialize after that boundary, before publishing any rows.
       (macro-alias-cache-ensure! state)
@@ -114199,17 +114253,18 @@
     (for [event (iterator.range 0 data.prefix-event-count)]
       (set!
         cur-module-id
-        (if refresh-selected?
-          (macro-selected-item-alias-index-at!
-            state
-            (& prefix)
-            (- (- len 1) (array-ref data.prefix-events event))
-            cur-module-id)
+        (if index-module-aliases?
           (macro-alias-cache-index-at!
             state
             (& prefix)
             (- (- len 1) (array-ref data.prefix-events event))
-            cur-module-id))))
+            cur-module-id)
+          (macro-imported-macro-alias-replay-at!
+            state
+            (& prefix)
+            (- (- len 1) (array-ref data.prefix-events event))
+            cur-module-id
+            remove-bare?))))
     (while (> node-address 0)
       (let
         [node : MacroProgramSegmentNodeData
@@ -114224,22 +114279,23 @@
           (< (array-ref events next-event) end))
           (set!
             cur-module-id
-            (if refresh-selected?
-              (macro-selected-item-alias-index-at!
-                state
-                (& decls)
-                (- (array-ref events next-event) decls.offset)
-                cur-module-id)
+            (if index-module-aliases?
               (macro-alias-cache-index-at!
                 state
                 (& decls)
                 (- (array-ref events next-event) decls.offset)
-                cur-module-id)))
+                cur-module-id)
+              (macro-imported-macro-alias-replay-at!
+                state
+                (& decls)
+                (- (array-ref events next-event) decls.offset)
+                cur-module-id
+                remove-bare?)))
           (+= next-event 1))
         (set! node-address node.next)
         (set! start 0)))
-    (unless
-      refresh-selected?
+    (when
+      index-module-aliases?
       (tc-macro-import-index-control-set! state 10 cur-module-id)
       (tc-macro-import-index-control-set! state 4 1)
       (tc-macro-import-index-control-set! state 5 1)
@@ -114443,7 +114499,7 @@
           (= (tc-macro-import-index-control state 5) 1))
         (tc-macro-import-index-control-set! state 3 0)
         (macro-alias-cache-ensure! state)
-        (macro-alias-cache-build-segmented! job-state false)))
+        (macro-alias-cache-build-segmented! job-state IndexModuleAliases)))
     (macro-import-alias-target-cached-id
       state
       decls
@@ -115469,7 +115525,8 @@
   [macro-name : String]
   [param-name : i64]
   [resolved-ty : ast.AstType]
-  [type-kinds : (& type-kinds ast.AstMacroTypeKindList)]) : String
+  [type-kinds : (& type-kinds ast.AstMacroTypeKindList)])
+  (:cold) : String
   (str_cat.str-cat
     "typecheck: macro "
     (tc-name-slashes-to-dots macro-name)
@@ -125097,7 +125154,8 @@
   [ctx : TcContext]
   [decls : ast.AstDeclList]
   [module-id : i64]
-  [call-expr : ast.AstExpr]) : cdiag.CompilerDiagnostic
+  [call-expr : ast.AstExpr])
+  (:cold) : cdiag.CompilerDiagnostic
   (ctfe_support.ctfe-diagnostic-at-expr
     (MacroNamespace)
     (& call-expr)
@@ -127460,11 +127518,11 @@
     [(or (PtrAddrOf place) (Spanned place _) (MacroExpansion place _ _)
          (Unary _ place) (FixedMakeArray _ place) (MakeArray _ place)
          (Set _ place) (Ann place _) (Cast place _) (Borrow _ _ place)
-         (StructGet place _) (Box place) (BoxGet place) (BoxTake place)
-         (Comptime place) (Quote place) (Quasiquote place) (Unquote place)
-         (UnquoteSplicing place) (Try place) (Return place) (PtrNullCheck place)
-         (PtrRead place) (PtrCast place _) (PtrToInt place) (IntToPtr place _)
-         (StringData place) (ArrayData place) (Xgetbv place)
+         (StructGet place _) (TupleRef place _) (Box place) (BoxGet place)
+         (BoxTake place) (Comptime place) (Quote place) (Quasiquote place)
+         (Unquote place) (UnquoteSplicing place) (Try place) (Return place)
+         (PtrNullCheck place) (PtrRead place) (PtrCast place _) (PtrToInt place)
+         (IntToPtr place _) (StringData place) (ArrayData place) (Xgetbv place)
          (ForeachActive _ place) (LaneValue place))
       (ctfe-node-has-type-literal? expr-bases state place)]
     [(Call func-box args)
@@ -127480,10 +127538,10 @@
          (Begin items) (Unsafe items) (WithRegion _ items) (WithScratch items)
          (Syscall items))
       (ctfe-exprs-have-type-literal? expr-bases state items)]
-    [(or (Binary _ l r) (TupleRef l r) (ArrayRef l r) (Replace l r)
-         (ArrayPush l r) (StringRef l r) (StructSet l _ r) (BoxSet l r)
-         (PtrWrite l r) (PtrOffset l r) (StringFromBytes l r) (CpuIdEax l r)
-         (CpuIdEbx l r) (CpuIdEcx l r) (CpuIdEdx l r))
+    [(or (Binary _ l r) (ArrayRef l r) (Replace l r) (ArrayPush l r)
+         (StringRef l r) (StructSet l _ r) (BoxSet l r) (PtrWrite l r)
+         (PtrOffset l r) (StringFromBytes l r) (CpuIdEax l r) (CpuIdEbx l r)
+         (CpuIdEcx l r) (CpuIdEdx l r))
       (ctfe-reflection-prescan-or
         (ctfe-node-has-type-literal? expr-bases state l)
         (ctfe-node-has-type-literal? expr-bases state r))]
@@ -130317,7 +130375,8 @@
 (define (tc-struct-field-cleanup-owning-without-owned-message
   [struct-name : String]
   [field-name : String]
-  [ty : ast.AstType]) : String
+  [ty : ast.AstType])
+  (:cold) : String
   (str_cat.str-cat
     (cdiag.compiler-diagnostic-typecheck-tag (ResourceOwnership))
     "typecheck: struct "
@@ -130331,7 +130390,8 @@
 (define (tc-struct-field-owned-non-cleanup-message
   [struct-name : String]
   [field-name : String]
-  [ty : ast.AstType]) : String
+  [ty : ast.AstType])
+  (:cold) : String
   (str_cat.str-cat
     (cdiag.compiler-diagnostic-typecheck-tag (ResourceOwnership))
     "typecheck: struct "
@@ -130345,7 +130405,8 @@
 (define (tc-struct-field-cleanup-fn-mismatch-message
   [struct-name : String]
   [field-name : String]
-  [cleanup-name : String]) : String
+  [cleanup-name : String])
+  (:cold) : String
   (str_cat.str-cat
     (cdiag.compiler-diagnostic-typecheck-tag (ResourceOwnership))
     "typecheck: struct "
@@ -130612,7 +130673,8 @@
 (define (tc-enum-payload-cleanup-owning-without-owned-message
   [enum-name : String]
   [variant-name : String]
-  [ty : ast.AstType]) : String
+  [ty : ast.AstType])
+  (:cold) : String
   (str_cat.str-cat
     (cdiag.compiler-diagnostic-typecheck-tag (ResourceOwnership))
     "typecheck: enum "
@@ -130626,7 +130688,8 @@
 (define (tc-enum-payload-owned-non-cleanup-message
   [enum-name : String]
   [variant-name : String]
-  [ty : ast.AstType]) : String
+  [ty : ast.AstType])
+  (:cold) : String
   (str_cat.str-cat
     (cdiag.compiler-diagnostic-typecheck-tag (ResourceOwnership))
     "typecheck: enum "
@@ -130640,7 +130703,8 @@
 (define (tc-enum-payload-cleanup-fn-mismatch-message
   [enum-name : String]
   [variant-name : String]
-  [cleanup-name : String]) : String
+  [cleanup-name : String])
+  (:cold) : String
   (str_cat.str-cat
     (cdiag.compiler-diagnostic-typecheck-tag (ResourceOwnership))
     "typecheck: enum "
@@ -134922,7 +134986,8 @@
 (define (tc-selected-normalization-failure
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
-  [failure : ownership_normalize.OwnershipNormalizeFailure]) : ResultTcUnit
+  [failure : ownership_normalize.OwnershipNormalizeFailure])
+  (:cold) : ResultTcUnit
   (match failure
     [(ownership_normalize.OwnershipNormalizeFailure.Unsupported _)
       ResultTcUnit.Ok]
@@ -134962,7 +135027,8 @@
 ;; borrow): at the borrow, labelled with the use that needs it afterwards.
 (define (tc-selected-escape-failure
   [name : String]
-  [diagnostic : (& diagnostic ownership_normalize.OwnershipEscapeDiagnostic)]) : ResultTcUnit
+  [diagnostic : (& diagnostic ownership_normalize.OwnershipEscapeDiagnostic)])
+  (:cold) : ResultTcUnit
   (let
     [temporary? : bool (= (string.string-length (& name)) 0)]
     [owner : String
@@ -135034,7 +135100,8 @@
 (define (tc-selected-release-failure
   [owner : String]
   [name : String]
-  [diagnostic : ownership_normalize.OwnershipObligationDiagnostic]) : ResultTcUnit
+  [diagnostic : ownership_normalize.OwnershipObligationDiagnostic])
+  (:cold) : ResultTcUnit
   (ResultTcUnit.Err
     (tc-selected-expansion-framed
       diagnostic.source.expansion
@@ -135047,7 +135114,8 @@
 ;; A broken cleanup obligation in the legacy cleanup checker's wording.
 (define (tc-selected-obligation-failure
   [name : String]
-  [diagnostic : ownership_normalize.OwnershipObligationDiagnostic]) : ResultTcUnit
+  [diagnostic : ownership_normalize.OwnershipObligationDiagnostic])
+  (:cold) : ResultTcUnit
   (let
     [where : String
       (cond
@@ -135148,7 +135216,8 @@
 (define (tc-selected-move-out-reference-error
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
-  [diagnostic : (& diagnostic ownership_normalize.OwnershipMoveOutDiagnostic)]) : TcMaybeString
+  [diagnostic : (& diagnostic ownership_normalize.OwnershipMoveOutDiagnostic)])
+  (:cold) : TcMaybeString
   (if (not (or (= diagnostic.kind 1) (= diagnostic.kind 2)))
     TcMaybeString.No
     (match (& diagnostic.type)
@@ -135188,7 +135257,8 @@
 ;; reference (SPEC: array element ownership; Rust E0507).
 (define (tc-selected-move-out-failure
   [name : String]
-  [diagnostic : ownership_normalize.OwnershipMoveOutDiagnostic]) : ResultTcUnit
+  [diagnostic : ownership_normalize.OwnershipMoveOutDiagnostic])
+  (:cold) : ResultTcUnit
   (ResultTcUnit.Err
     (tc-selected-expansion-framed
       diagnostic.source.expansion
@@ -135254,7 +135324,8 @@
 
 ;; A loan conflict in the legacy borrow checker's wording: the conflicting
 ;; access is primary and the borrow that is still live is labelled.
-(define (tc-selected-borrow-message [access : i64] [name : String]) : String
+(define (tc-selected-borrow-message [access : i64] [name : String])
+  (:cold) : String
   (cond
     [(= access 0) (tc-borrow-check-assign-message name)]
     [(= access 1) (tc-borrow-check-move-message name)]
@@ -135309,7 +135380,8 @@
   [ctx : TcContext]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
-  [failure : ownership_normalize.OwnershipNormalizeFailure]) : ResultTcUnit
+  [failure : ownership_normalize.OwnershipNormalizeFailure])
+  (:cold) : ResultTcUnit
   (if (not (tc-selected-moved-failure? (& failure)))
     (tc-selected-normalization-failure store lease failure)
     (match failure
@@ -135471,7 +135543,8 @@
 (define (tc-selected-with-owner-moved-failure
   [ctx : TcContext]
   [name : String]
-  [diagnostic : ownership_normalize.OwnershipObligationDiagnostic]) : ResultTcUnit
+  [diagnostic : ownership_normalize.OwnershipObligationDiagnostic])
+  (:cold) : ResultTcUnit
   (match (& diagnostic.move)
     [(ownership_normalize.NormalizeMoveDiagnosticResult.Some move)
       (ResultTcUnit.Err
@@ -137048,7 +137121,8 @@
   [origin-slot : i64]
   [decl : ast.AstDecl]
   [path : String]
-  [message : String]) : cdiag.CompilerDiagnostic
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (let
     [diag : cdiag.CompilerDiagnostic
       (if (tc-framed-error? message)

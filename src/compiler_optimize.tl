@@ -633,7 +633,14 @@
   [type-segment-bases : i64]
   [pass : String]
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
-  (match (& func)
+  (compiler-opt-debug-observe-function! type-segment-bases pass (& func))
+  func)
+
+(define (compiler-opt-debug-observe-function!
+  [type-segment-bases : i64]
+  [pass : String]
+  [func : (& ir.CompilerIrFunction)]) : unit
+  (match func
     [(Function name _ _ _ blocks _ _)
       (if (and
         compiler-opt-debug-trace-passes
@@ -675,9 +682,8 @@
                 (ir.compiler-ir-function-render
                   state.structural-session
                   type-segment-bases
-                  (& func)))))
-          unit))
-      func]))
+                  func))))
+          unit))]))
 
 (defenum OptMaybeAggregateAlloc
   (No)
@@ -7516,10 +7522,11 @@
   [a : (& a ir.CompilerIrFunction)]
   [b : (& b ir.CompilerIrFunction)]) : bool
   (match a
-    [(Function aname aparams aret aframe ablocks aabi _)
+    [(Function aname aparams aret aframe ablocks aabi acold?)
       (match b
-        [(Function bname bparams bret bframe bblocks babi _)
+        [(Function bname bparams bret bframe bblocks babi bcold?)
           (and
+            (= acold? bcold?)
             (ir.compiler-ir-symbol-eq? aname bname)
             (= aframe bframe)
             (return_storage.function-abi-equal?
@@ -12331,7 +12338,8 @@
 ;; - no `Store` instruction may target an `Inline` global.
 (define (opt-verify-inline-global-storage
   [globals : (& globals ir.CompilerIrGlobalSeq)]
-  [functions : (& functions ir.CompilerIrFunctionSeq)]) : ResultCompilerOptimizeVerify
+  [functions : (& functions ir.CompilerIrFunctionSeq)])
+  (:cold) : ResultCompilerOptimizeVerify
   (let
     [fn-map : opt_i64_i64_map.Map
       (opt_i64_i64_map.with-capacity (+ (* functions.len 2) 1))]
@@ -70286,7 +70294,8 @@
   [header : i64]
   [versioned? : bool]
   [checks : i64]
-  [blocks : i64]) : String
+  [blocks : i64])
+  (:cold) : String
   (str_cat.str-cat
     "bce-version|"
     (ir.compiler-ir-symbol-text opt-bce-trace-function)
@@ -91089,8 +91098,7 @@
   (budget (__tl_dyn-array i64))
   (mv-src (__tl_dyn-array i64))
   (mv-index (__tl_dyn-array i64))
-  (mv-dst (__tl_dyn-array i64))
-  (mv-slot (__tl_dyn-array i64)))
+  (mv-dst (__tl_dyn-array i64)))
 
 ;; Cheap block-local refusal: a definition read again inside its own block has
 ;; its own block as the nearest common dominator of its reads and can never
@@ -91385,10 +91393,11 @@
                   phi-end
                   (- instrs.len 1))
                 phi-end)])]
-        (match (opt-guard-sink-candidate-form
+        (match (opt-guard-sink-candidate
           st.frame
           (& st.ptr-kind)
           (& st.ptr-name)
+          (& st.ptr-root)
           (& instr))
           [(Yes (None)) reader]
           [(Yes mem)
@@ -91402,22 +91411,24 @@
 
 (define (opt-guard-sink-push-moved-in!
   [blocks : (& ir.CompilerIrBlockList)]
-  [st : (&mut st (OptGuardSinkState cells cfg))]
-  [moves : i64]
+  [st : (& st (OptGuardSinkState cells cfg))]
+  [moved-slots : (& moved-slots (__tl_dyn-array i64))]
   [target : i64]
   [slot : i64]
   [builder : (&mut builder ir.CompilerIrInstrBuilder)]) : unit
-  (for [k (iterator.range 0 moves)]
+  (for [k (iterator.range 0 (array-length moved-slots))]
     (when
-      (and (= (array-ref st.mv-dst k) target) (= (array-ref st.mv-slot k) slot))
+      (and
+        (= (array-ref st.mv-dst k) target)
+        (= (array-ref moved-slots k) slot))
       (ir.compiler-ir-instr-builder-push!
         builder
         (opt-guard-sink-moved-instr blocks st k)))))
 
 (define (opt-guard-sink-rebuild-block
   [blocks : (& ir.CompilerIrBlockList)]
-  [st : (&mut st (OptGuardSinkState cells cfg))]
-  [moves : i64]
+  [st : (& st (OptGuardSinkState cells cfg))]
+  [moved-slots : (& moved-slots (__tl_dyn-array i64))]
   [id : i64]) : ir.CompilerIrBlock
   (match (opt-cfg-index-block-at blocks (& st.index) id)
     [(Block label instrs)
@@ -91433,9 +91444,15 @@
             (ir.compiler-ir-instr-seq-ref instrs slot))
           (+= slot 1))
         (while (< slot total)
-          (opt-guard-sink-push-moved-in! blocks st moves id slot (&mut builder))
+          (opt-guard-sink-push-moved-in!
+            blocks
+            st
+            moved-slots
+            id
+            slot
+            (&mut builder))
           (unless
-            (opt-guard-sink-moved-out? st moves id slot)
+            (opt-guard-sink-moved-out? st (array-length moved-slots) id slot)
             (ir.compiler-ir-instr-builder-push!
               (&mut builder)
               (ir.compiler-ir-instr-seq-ref instrs slot)))
@@ -91444,17 +91461,18 @@
 
 (define (opt-guard-sink-rebuild
   [blocks : (& ir.CompilerIrBlockList)]
-  [st : (&mut st (OptGuardSinkState cells cfg))]
+  [st : (& st (OptGuardSinkState cells cfg))]
   [moves : i64]) : ir.CompilerIrBlockList
   (let
     [slots : (__tl_dyn-array ir.CompilerIrBlock)
       (__tl_make-array ir.CompilerIrBlock st.count)]
+    [moved-slots : (__tl_dyn-array i64) (__tl_make-array i64 moves)]
     (for [k (iterator.range 0 moves)]
-      (set! (array-ref st.mv-slot k) (opt-guard-sink-moved-slot blocks st k)))
+      (set! (array-ref moved-slots k) (opt-guard-sink-moved-slot blocks st k)))
     (for [id (iterator.range 0 st.count)]
       (set!
         (array-ref slots id)
-        (opt-guard-sink-rebuild-block blocks st moves id)))
+        (opt-guard-sink-rebuild-block blocks st (& moved-slots) id)))
     (Array (ir.CompilerIrBlockSeq slots st.count))))
 
 (define (opt-guard-sink-state
@@ -91526,7 +91544,6 @@
       (__tl_make-array i64 8)
       (__tl_make-array i64 (opt-guard-sink-move-limit))
       (__tl_make-array i64 (opt-guard-sink-move-limit))
-      (__tl_make-array i64 (opt-guard-sink-move-limit))
       (__tl_make-array i64 (opt-guard-sink-move-limit)))))
 
 ;; Whole-function scans this pass may spend per round. The block-local refusal
@@ -91553,7 +91570,7 @@
         (if (= (array-ref mv-count 0) 0)
           (Result blocks false)
           (Result
-            (opt-guard-sink-rebuild (& blocks) (&mut st) (array-ref mv-count 0))
+            (opt-guard-sink-rebuild (& blocks) (& st) (array-ref mv-count 0))
             true))))))
 
 ;; How many guard-first clones one function may take. The shape is a property of
@@ -100574,8 +100591,11 @@
             func)
           changed))
       (let
-        [_size : unit
-          (set! summaries.optimize-for-size (opt_level.opt-level-size? level))]
+        [func-cold? : bool
+          (match (& func)
+            [(Function _ _ _ _ _ _ cold?) cold?])]
+        [size-opt? : bool (or (opt_level.opt-level-size? level) func-cold?)]
+        [_size : unit (set! summaries.optimize-for-size size-opt?)]
         [s : OptPassState
           (match (optimize-function-fixed-pass-with-summaries
             pools
@@ -100618,7 +100638,7 @@
         ;; leaves it out so inlining prices what it always did.
         [s
           (if (or
-            (opt_level.opt-level-size? level)
+            size-opt?
             s.priced?
             (not (opt-licm-guard-function-shape? (& (opt-pass-blocks s)))))
             s
@@ -100632,7 +100652,7 @@
                 s)
               "licm_guard"))]
         [s
-          (if (opt_level.opt-level-size? level)
+          (if size-opt?
             s
             (opt-pass-observed
               (opt-pass-with-cfg-func
@@ -100672,7 +100692,7 @@
               (& (opt-pass-func s)))
             s)]
         [s
-          (if (opt_level.opt-level-size? level)
+          (if size-opt?
             s
             (opt-pass-with-result
               (opt-thread-const-branch-final-pass
@@ -100684,7 +100704,7 @@
         ;; longer does and costs a taken `jmp` on the path around it. Once more,
         ;; below it.
         [s
-          (if (opt_level.opt-level-size? level)
+          (if size-opt?
             s
             (opt-pass-with-result
               (opt-cfg-straighten-below-threader-pass
@@ -102904,6 +102924,21 @@
                 (opt-cfg-entry-label original-blocks)))))
         (set! (array-ref functions.slots index) converted))
       (+= index 1))
+    ;; Observe the converted sequence before indexing or inlining can change
+    ;; it. Only diagnostics traverse the sequence a second time.
+    (when
+      (and
+        (not compiler-opt-debug-suppressed?)
+        (or
+          compiler-opt-debug-trace-passes
+          (compiler-opt-debug-pass-selected?
+            (& compiler-opt-owned-state.debug-state)
+            "tailrec")))
+      (for [slot (iterator.range 0 functions.len)]
+        (compiler-opt-debug-observe-function!
+          type-segment-bases
+          "tailrec"
+          (ir.compiler-ir-function-seq-borrow (& functions) slot))))
     functions))
 
 (define (opt-devirt-known-function-seq [functions : ir.CompilerIrFunctionSeq]) : ir.CompilerIrFunctionSeq
@@ -105413,6 +105448,104 @@
           (ast.clone-ast-type ret)))]
     [else (Phi dst inputs (ast.clone-ast-type ret))]))
 
+(define (opt-function-is-cold? [func : (& ir.CompilerIrFunction)]) : bool
+  (match func
+    [(Function _ _ _ _ _ _ cold?) cold?]))
+
+(define opt-inline-program-has-cold? : bool
+  false)
+(define opt-inline-program-cold-callees : (__tl_dyn-array opt_i64_i64_map.Map)
+  (__tl_make-array (opt_i64_i64_map.with-capacity 0)))
+(define opt-inline-cold-retained-all? : bool
+  false)
+(define opt-inline-cold-retained-has-exports? : bool
+  false)
+(define opt-inline-cold-retained : (__tl_dyn-array opt_i64_i64_map.Map)
+  (__tl_make-array (opt_i64_i64_map.with-capacity 0)))
+(define opt-inline-caller-cold? : bool
+  false)
+(define opt-inline-caller-cold-blocks-ready? : bool
+  false)
+(define opt-inline-caller-cold-blocks : (__tl_dyn-array opt_i64_i64_map.Map)
+  (__tl_make-array (opt_i64_i64_map.with-capacity 0)))
+
+(define (opt-inline-cold-site-retained?
+  [index : (& OptFunctionIndex)]
+  [callee-name : i64]) : bool
+  (cond
+    [opt-inline-cold-retained-all? true]
+    [(not opt-inline-cold-retained-has-exports?) false]
+    [else
+      (match (opt-function-index-slot index callee-name)
+        [(Some slot)
+          (opt_i64_i64_map.contains?
+            (& (array-ref opt-inline-cold-retained 0))
+            slot)]
+        [(None) false])]))
+
+(define (opt-inline-cold-retained-install!
+  [index : (& OptFunctionIndex)]
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [externs : (& ir.CompilerIrExternSeq)]) : unit
+  (if (not (opt-function-seq-defines? functions "main"))
+    (begin
+      (set! opt-inline-cold-retained-all? true)
+      (set! opt-inline-cold-retained-has-exports? false))
+    (let
+      [ecount : i64 (ir.compiler-ir-extern-seq-count externs)]
+      [found : i64 0]
+      (for [i (iterator.range 0 ecount)]
+        (match (ir.compiler-ir-extern-seq-borrow externs i)
+          [(Extern name-id _ _ _ _ _ _ provided _ _ _ _)
+            (when
+              provided
+              (match (opt-function-index-slot-id index name-id)
+                [(Some _) (+= found 1)]
+                [(None) unit]))]))
+      (set! opt-inline-cold-retained-all? false)
+      (if (= found 0)
+        (set! opt-inline-cold-retained-has-exports? false)
+        (let
+          [out : opt_i64_i64_map.Map
+            (opt_i64_i64_map.with-capacity (+ (* found 2) 1))]
+          (for [i (iterator.range 0 ecount)]
+            (match (ir.compiler-ir-extern-seq-borrow externs i)
+              [(Extern name-id _ _ _ _ _ _ provided _ _ _ _)
+                (when
+                  provided
+                  (match (opt-function-index-slot-id index name-id)
+                    [(Some slot)
+                      (opt_i64_i64_map.insert-ref! (&mut out) slot 1)]
+                    [(None) unit]))]))
+          (set! (array-ref opt-inline-cold-retained 0) out)
+          (set! opt-inline-cold-retained-has-exports? true))))))
+
+(define (opt-inline-caller-is-cold?
+  [index : (& OptFunctionIndex)]
+  [caller : i64]) : bool
+  (if (= caller opt-inline-caller-name)
+    opt-inline-caller-cold?
+    (match (opt-function-index-slot index caller)
+      [(Some slot) (opt-function-is-cold? (& (array-ref index.values slot)))]
+      [(None) false])))
+
+(define (opt-inline-current-site-cold?) : bool
+  (cond
+    [opt-inline-caller-cold? true]
+    [(not opt-inline-program-has-cold?) false]
+    [else
+      (unless
+        opt-inline-caller-cold-blocks-ready?
+        (set!
+          (array-ref opt-inline-caller-cold-blocks 0)
+          (ir.compiler-ir-cold-block-label-set
+            (& (array-ref opt-inline-caller-facts-blocks 0))
+            (& (array-ref opt-inline-program-cold-callees 0))))
+        (set! opt-inline-caller-cold-blocks-ready? true))
+      (opt_i64_i64_map.contains?
+        (& (array-ref opt-inline-caller-cold-blocks 0))
+        opt-inline-current-block-label)]))
+
 ;; The site's own location moved onto an instruction the rewrite mints in the
 ;; caller. Located in both build modes for the same reason the clone walk is:
 ;; a `stdlib.io/panic` call is an abort site, and an entry carrying path id 0
@@ -105426,9 +105559,13 @@
   [multiblock? : bool]) : option_i64.Option
   (match (opt-function-index-slot index cname)
     [(Some slot)
-      (if (and
-        (>= caller-scc 0)
-        (= (array-ref scc-result.scc-of slot) caller-scc))
+      (if (or
+        (and
+          (>= caller-scc 0)
+          (= (array-ref scc-result.scc-of slot) caller-scc))
+        (and
+          (opt-function-is-cold? (& (array-ref index.values slot)))
+          (not (opt-inline-caller-is-cold? index caller))))
         (None)
         (if (if multiblock?
           (opt-inline-multiblock-callee-ok-cached?
@@ -105591,7 +105728,8 @@
   [index : (& index OptFunctionIndex)]
   [census : (& census OptInlineCensus)]
   [name : i64]
-  [blocks : (& blocks ir.CompilerIrBlockList)]) : unit
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [cold? : bool]) : unit
   (set!
     (array-ref opt-inline-caller-facts-blocks 0)
     (owned_view.compiler-owned-reference-shared-view blocks))
@@ -105603,6 +105741,8 @@
   (set! (array-ref opt-inline-caller-loop-labels 0) (OptLabelSet.Nil))
   (set! opt-inline-caller-has-bounds? false)
   (set! opt-inline-caller-name name)
+  (set! opt-inline-caller-cold? cold?)
+  (set! opt-inline-caller-cold-blocks-ready? false)
   (set! opt-inline-caller-recursion-known? false)
   (set! opt-inline-caller-recursion? false)
   (set! opt-inline-caller-hot-loop-blocks 0)
@@ -105627,6 +105767,13 @@
     (ir.compiler-ir-block-list-empty))
   (set! (array-ref opt-inline-caller-loop-labels 0) (OptLabelSet.Nil))
   (set! opt-inline-caller-facts-ready? false)
+  (set! opt-inline-caller-cold? false)
+  (when
+    opt-inline-caller-cold-blocks-ready?
+    (set!
+      (array-ref opt-inline-caller-cold-blocks 0)
+      (opt_i64_i64_map.with-capacity 0))
+    (set! opt-inline-caller-cold-blocks-ready? false))
   (set! (array-ref opt-inline-pred-renames 0) (OptInlinePredRenameList.Nil)))
 
 (define (opt-inline-caller-facts-ensure!) : unit
@@ -110660,7 +110807,7 @@
   [caller-blocks : i64]
   [added-so-far : i64]) : bool
   (when
-    census.optimize-for-size
+    (or census.optimize-for-size (opt-inline-current-site-cold?))
     (return
       (let
         [body-cost : i64 (opt-inline-single-block-cost-instrs cblocks)]
@@ -110669,7 +110816,8 @@
             (opt-inline-size-absorption-cost-ok?
               (+ body-cost captures)
               (+ (opt-inline-frame-growth vars np) captures))
-            (opt-inline-census-absorbable? index census func-name callee-name))
+            (opt-inline-census-absorbable? index census func-name callee-name)
+            (not (opt-inline-cold-site-retained? index callee-name)))
           (and
             (< body-cost (opt-inline-cost-call-bonus))
             (opt-inline-blocks-call-free? cblocks)
@@ -111148,17 +111296,19 @@
               (+ (opt-inline-multiblock-cost-instrs cblocks) staging.count)]
             [_size : unit
               (when
-                census.optimize-for-size
-                (if (opt-inline-size-sole-call-absorb-ok?
-                  absorb-class
-                  (& staging)
-                  cblocks
-                  site-ctx.caller-blocks
-                  site-ctx.added-so-far
-                  added-blocks
-                  merged-vars
-                  (- merged-vars site-ctx.vars)
-                  callee-instrs)
+                (or census.optimize-for-size (opt-inline-current-site-cold?))
+                (if (and
+                  (not (opt-inline-cold-site-retained? index callee-name))
+                  (opt-inline-size-sole-call-absorb-ok?
+                    absorb-class
+                    (& staging)
+                    cblocks
+                    site-ctx.caller-blocks
+                    site-ctx.added-so-far
+                    added-blocks
+                    merged-vars
+                    (- merged-vars site-ctx.vars)
+                    callee-instrs))
                   (return
                     (SitePlan
                       (OptInlineSitePlan
@@ -112282,7 +112432,7 @@
         [_reset-sites : unit
           (begin
             (set! opt-inline-caller-site-count 0)
-            (opt-inline-caller-facts-install! index census name blocks)
+            (opt-inline-caller-facts-install! index census name blocks cold?)
             (set!
               (array-ref opt-inline-pred-renames 0)
               (OptInlinePredRenameList.Nil)))]
@@ -112694,10 +112844,11 @@
 
 (define (opt-inline-tiny-leaf-callee-ok? [callee : (& ir.CompilerIrFunction)]) : bool
   (match callee
-    [(Function _ cparams _ cvars cblocks _ _)
+    [(Function _ cparams _ cvars cblocks _ cold?)
       (let
         [np : i64 (opt-inline-param-count cparams)]
         (and
+          (not cold?)
           (not (opt-inline-params-have-private-memory? (& cparams)))
           (opt-inline-params-sequential? (& cparams) 0)
           (>= cvars np)
@@ -113134,6 +113285,21 @@
             (& inline-functions)
             externs
             (&mut census)))]
+      [_cold-callees : unit
+        (let
+          [cold-map : opt_i64_i64_map.Map
+            (ir.compiler-ir-cold-callees-build (& inline-functions) externs)]
+          (if (> (opt_i64_i64_map.len (& cold-map)) 0)
+            (begin
+              (set! opt-inline-program-has-cold? true)
+              (set! (array-ref opt-inline-program-cold-callees 0) cold-map)
+              (unless
+                (opt_level.opt-level-size? level)
+                (opt-inline-cold-retained-install!
+                  (& index)
+                  (& inline-functions)
+                  externs)))
+            (set! opt-inline-program-has-cold? false)))]
       [program : OptProgramIndex (OptProgramIndex index graph scc-result)]
       [_install-owned-state : unit
         (opt-inline-owned-state-install-with-program!
@@ -113166,6 +113332,19 @@
                 (ir.compiler-source-spans-index-instrs spans))]
             [out : OptInlineSpanProgram
               (Program (opt-function-index-to-seq index) next-spans)]
+            (when
+              opt-inline-program-has-cold?
+              (set! opt-inline-program-has-cold? false)
+              (set!
+                (array-ref opt-inline-program-cold-callees 0)
+                (opt_i64_i64_map.with-capacity 0))
+              (set! opt-inline-cold-retained-all? false)
+              (when
+                opt-inline-cold-retained-has-exports?
+                (set! opt-inline-cold-retained-has-exports? false)
+                (set!
+                  (array-ref opt-inline-cold-retained 0)
+                  (opt_i64_i64_map.with-capacity 0))))
             (opt-inline-synth-reset!)
             (opt-inline-owned-state-reset! true)
             (opt-pure-call-inline-memory-reset!)
@@ -115053,7 +115232,6 @@
 ;;                     tl_region_reset / tl_arena_set is deliberately NOT
 ;;                     summarized, so any reuse of freed storage still wipes.)
 ;;   - tl_array_zero : writes only through its first parameter.
-;;   - tl_array_fill8: writes only through its first parameter.
 ;;   - tl_mem_fill8  : writes only through its first parameter (hand-asm
 ;;                     `rep stosq`; reads nothing but its own arguments).
 ;;
@@ -115076,7 +115254,6 @@
   (cbi.compiler-builtin-refresh!)
   (opt-call-memory-seed-builtin! out cbi.compiler-builtin-id-tl-alloc 0)
   (opt-call-memory-seed-builtin! out cbi.compiler-builtin-id-tl-array-zero 1)
-  (opt-call-memory-seed-builtin! out cbi.compiler-builtin-id-tl-array-fill8 1)
   (opt-call-memory-seed-builtin! out cbi.compiler-builtin-id-tl-mem-fill8 1))
 
 ;; --- the fixed point: one call-graph component at a time ---------------------

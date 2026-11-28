@@ -1,0 +1,23 @@
+[
+  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/did-open-text.tl","languageId":"typelisp","version":7,"text":"(define (answer [value : i64]) : i64 value)\n"}}},
+  {"jsonrpc":"2.0","id":2,"method":"tl/read","params":{"textDocument":{"uri":"${{TMP_URI}}/did-open-text.tl"},"name":"answer"}},
+  {"jsonrpc":"2.0","id":3,"method":"textDocument/rename","params":{"textDocument":{"uri":"${{TMP_URI}}/did-open-text.tl"},"position":{"line":0,"character":38},"newName":"number"}},
+  {"jsonrpc":"2.0","id":4,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"${{TMP_URI}}/did-open-text.tl"}}},
+  {"jsonrpc":"2.0","id":5,"method":"workspace/symbol","params":{"query":"answer"}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/did-open-text.tl","languageId":"typelisp","version":8,"text":false}}},
+  {"jsonrpc":"2.0","id":6,"method":"tl/read","params":{"textDocument":{"uri":"${{TMP_URI}}/did-open-text.tl"},"name":"answer"}},
+  {"jsonrpc":"2.0","id":7,"method":"textDocument/rename","params":{"textDocument":{"uri":"${{TMP_URI}}/did-open-text.tl"},"position":{"line":0,"character":38},"newName":"number"}},
+  {"jsonrpc":"2.0","id":8,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"${{TMP_URI}}/did-open-text.tl"}}},
+  {"jsonrpc":"2.0","id":9,"method":"workspace/symbol","params":{"query":"answer"}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/did-open-text.tl","languageId":"typelisp","version":9}}},
+  {"jsonrpc":"2.0","id":10,"method":"tl/read","params":{"textDocument":{"uri":"${{TMP_URI}}/did-open-text.tl"},"name":"answer"}},
+  {"jsonrpc":"2.0","id":11,"method":"textDocument/rename","params":{"textDocument":{"uri":"${{TMP_URI}}/did-open-text.tl"},"position":{"line":0,"character":38},"newName":"number"}},
+  {"jsonrpc":"2.0","id":12,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"${{TMP_URI}}/did-open-text.tl"}}},
+  {"jsonrpc":"2.0","id":13,"method":"workspace/symbol","params":{"query":"answer"}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/did-open-text.tl","languageId":"typelisp","version":10,"text":""}}},
+  {"jsonrpc":"2.0","id":14,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"${{TMP_URI}}/did-open-text.tl"}}},
+  {"jsonrpc":"2.0","id":15,"method":"workspace/symbol","params":{"query":"answer"}},
+  {"jsonrpc":"2.0","id":16,"method":"shutdown","params":null},
+  {"jsonrpc":"2.0","method":"exit"}
+]

@@ -1,9 +1,8 @@
 #!/usr/bin/env sh
 set -eu
 
-# Fixture coverage for the two awk scanners in lib-stage0-lzss.sh (source
-# frames) and lib-stage0-tlch.sh (catalog envelopes), plus the declaration
-# inventory the analyzer derives from the compiler's own sources.
+# Fixture coverage for linked source frames and catalog envelopes, plus the
+# declaration inventory the analyzer derives from the compiler's own sources.
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 . "$ROOT/scripts/lib-stage0-lzss.sh"
@@ -19,6 +18,9 @@ if [ ! -x "$compiler" ]; then
     echo "stage0 LZSS scanner: no compiler to build fixtures with ($compiler)" >&2
     exit 2
 fi
+
+STAGE0_PAYLOAD_SCANNER=${STAGE0_PAYLOAD_SCANNER:-$(stage0_payload_scanner "$compiler")}
+export STAGE0_PAYLOAD_SCANNER
 
 # This fixture has exactly one binary literal. Only its data label owns the
 # frame; other .byte directives can describe target-specific unwind records.
@@ -246,15 +248,18 @@ printf '(include-str-lzss catalog "catalog.tsv")\n' > "$work/catalog.tl"
 printf X > "$work/image.bin"
 printf ' (\n include-bin image "image.bin.tlch") ; image\n' >> "$work/manifest.tl"
 u64() {
-    # Binary octets: awk's `%c` would re-encode values above 127 as UTF-8, so
-    # write each byte through printf's octal escape.
+    # Compose eight octal byte escapes with shell arithmetic. The only printf
+    # is a builtin in the current shell, including on MSYS2.
     _u64_value=$1
     _u64_index=0
+    _u64_escapes=
     while [ "$_u64_index" -lt 8 ]; do
-        printf "\\$(printf '%03o' "$((_u64_value % 256))")"
+        _u64_byte=$((_u64_value % 256))
+        _u64_escapes="$_u64_escapes\0$((_u64_byte / 64))$((_u64_byte / 8 % 8))$((_u64_byte % 8))"
         _u64_value=$((_u64_value / 256))
         _u64_index=$((_u64_index + 1))
     done
+    printf '%b' "$_u64_escapes"
 }
 stamp_index() {
     index_hash=$(od -An -v -tu1 "$work/v3" | awk -v end="$1" '
@@ -269,6 +274,8 @@ stamp_index() {
 model_start=84
 model_bytes=4413
 group_table=$((model_start + model_bytes))
+zero8='\0000\0000\0000\0000\0000\0000\0000\0000'
+zero32=$zero8$zero8$zero8$zero8
 write_v3() {
     frame_count=$1
     group_frames=$2
@@ -292,17 +299,18 @@ write_v3() {
             group=$((group + 1))
         done
         u64 "$names"; u64 0; u64 0; u64 176; u64 0; u64 1
-        dd if=/dev/zero bs=32 count=1 2>/dev/null
+        printf '%b' "$zero32"
         i=1
         while [ "$i" -le "$ordinary_frames" ]; do
             u64 "$((names + i - 1))"; u64 1; u64 "$((i * 176))"
             u64 176; u64 "$((1 + (i - 1) / group_frames))"; u64 1
-            dd if=/dev/zero bs=32 count=1 2>/dev/null
+            printf '%b' "$zero32"
             i=$((i + 1))
         done
         i=1
         while [ "$i" -le "$ordinary_frames" ]; do
-            printf "\\$(printf '%03o' "$((96 + i))")"
+            name_byte=$((96 + i))
+            printf '%b' "\0$((name_byte / 64))$((name_byte / 8 % 8))$((name_byte % 8))"
             i=$((i + 1))
         done
         printf '%*s' "$groups" '' | tr ' ' x
@@ -342,6 +350,12 @@ label=index-hash-record
 write_v3 1 16
 printf X | dd of="$work/v3" bs=1 seek="$((directory + 8))" conv=notrunc 2>/dev/null
 reject_v3 'index hash mismatch'
+
+label=impossible-stream-length
+write_v3 1 16
+printf '\200' | dd of="$work/v3" bs=1 seek=75 conv=notrunc 2>/dev/null
+stamp_index "$index_end"
+reject_v3 'group ranges do not cover the stream'
 
 # Both bootstrap group widths, singleton groups, and a shorter final group.
 write_v3 18 16

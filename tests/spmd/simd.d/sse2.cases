@@ -199,7 +199,7 @@ source tests/spmd/fixed_array_whole_use_keeps_array.tl
 do link-run
 mode sse2
 opt 2
-exit 42
+exit 23
 in stderr
 empty
 

@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tools/stage0-payload-scan/main.tl	stage0-size-ratchet	@compiler	Linked binary payload accounting and malformed-input validation.
+scripts/analyze-stage0-size.sh	stage0-size-ratchet	-	Section and payload accounting for the size ratchet.

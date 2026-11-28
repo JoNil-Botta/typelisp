@@ -70,7 +70,28 @@ unwind_rows "$WORK/oracle.obj" > "$WORK/oracle.rows"
 tr -d '\r' < "$FIXTURES/savereg-oracle.expected" > "$WORK/oracle.expected"
 diff -u "$WORK/oracle.expected" "$WORK/oracle.rows" \
     || fail "win64 SEH savereg oracle rows differ from tests/fixtures/win64-seh/savereg-oracle.expected"
+"$COMPILER" assemble "$WORK/oracle.s" -o "$WORK/oracle-typelisp.obj" --target windows-x86_64
+unwind_rows "$WORK/oracle-typelisp.obj" > "$WORK/oracle-typelisp.rows"
+diff -u "$WORK/oracle.rows" "$WORK/oracle-typelisp.rows" \
+    || fail "TypeLisp and clang disagree on savereg unwind actions"
 echo "win64 SEH savereg oracle rows match"
+
+# Closed executable emission may share instructions inside cold function
+# bodies. The shared run is a leaf and its callers retain their unwind rows.
+"$COMPILER" compile tests/integration/c60_cold_opt.tl \
+    --target windows-x86_64 \
+    --opt-level 2 \
+    --stdlib-root "$ROOT/stdlib" \
+    --no-prebuilt-stdlib \
+    --cfg closed-executable-image \
+    -o "$WORK/cold-outline.s"
+grep -q '^    call _tl_outline_' "$WORK/cold-outline.s" \
+    || fail "closed Win64 executable did not outline cold instructions"
+"$COMPILER" assemble "$WORK/cold-outline.s" -o "$WORK/cold-outline.obj" --target windows-x86_64
+llvm-readobj --unwind "$WORK/cold-outline.obj" > "$WORK/cold-outline.unwind"
+grep -q 'StartAddress: _tl_c60_cold_opt_cold_shared_a ' "$WORK/cold-outline.unwind" \
+    || fail "outlined cold function has no Win64 unwind row"
+echo "closed Win64 executable outlined cold instructions and retained unwind rows"
 
 "$COMPILER" compile "$FIXTURES/win64_seh_unwind.tl" \
     --target windows-x86_64 \
@@ -79,7 +100,7 @@ echo "win64 SEH savereg oracle rows match"
     --no-prebuilt-stdlib \
     -o "$WORK/fixture.s"
 cp "$FIXTURES/driver.s.in" "$WORK/driver.s"
-clang --target=x86_64-pc-windows-msvc -c "$WORK/fixture.s" -o "$WORK/fixture.obj"
+"$COMPILER" assemble "$WORK/fixture.s" -o "$WORK/fixture.obj" --target windows-x86_64
 clang --target=x86_64-pc-windows-msvc -c "$WORK/driver.s" -o "$WORK/driver.obj"
 unwind_rows "$WORK/fixture.obj" > "$WORK/fixture.rows"
 

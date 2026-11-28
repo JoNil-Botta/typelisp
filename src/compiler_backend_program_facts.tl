@@ -1276,14 +1276,16 @@
 (define (compiler-backend-group-vars-enable!
   [backend-state : be_state.CompilerBackendState]
   [vars : compiler_liveness.CompilerLiveI64Set]
-  [addressable : compiler_liveness.CompilerLiveI64Set]) : unit
+  [addressable : compiler_liveness.CompilerLiveI64Set]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]) : unit
   (let
     [function-state : be_state.CompilerBackendFunctionState
       (be_state.compiler-backend-state-function-state backend-state)]
-    ;; The dense pair index: rank(var) counts the group vars below var in
-    ;; ascending id order, so the pair region holds exactly one (or two) words
-    ;; per group var instead of two per var. Sized past the highest group bit
-    ;; so a lookup is total; an id without a pair reads -1.
+    ;; Only group vars without an assigned physical location (`RegisterPair` or
+    ;; `SpillPair`) need slots in the fallback pair region below `frame-slots`.
+    ;; When stack coloring ran, every non-const-pack, non-register-pair group
+    ;; carries an explicit `SpillPair`, so `fallback-count` and
+    ;; `group-pair-reserve` are both 0.
     [slot-vars : i64
       (be_state.compiler-backend-function-state-i64
         function-state
@@ -1298,20 +1300,49 @@
           set-bits
           slot-vars))]
     [group-count : i64 (compiler_liveness.compiler-live-set-count vars)]
-    ;; Only a function that HAS a group var pays for the rank table; every other
-    ;; function keeps the state's empty array, so the table costs nothing in the
-    ;; common case.
+    [empty-assignments? : bool
+      (compiler_regalloc.compiler-reg-assignment-table-empty? assignments)]
+    [fallback-count : i64
+      (if empty-assignments?
+        group-count
+        0)]
+    [fallback-addr-count : i64
+      (if empty-assignments?
+        (compiler_liveness.compiler-live-set-count addressable)
+        0)]
+    [_count-fallback : unit
+      (if (and (> group-count 0) (not empty-assignments?))
+        (for [var (iterator.range 0 rank-slots)]
+          (when
+            (and
+              (compiler_liveness.compiler-live-set-contains? vars var)
+              (match (compiler_regalloc.compiler-reg-assignment-table-lookup
+                assignments
+                var)
+                [(Some _) false]
+                [(No) true]))
+            (set! fallback-count (+ fallback-count 1))
+            (when
+              (compiler_liveness.compiler-live-set-contains? addressable var)
+              (set! fallback-addr-count (+ fallback-addr-count 1)))))
+        unit)]
     [ranks : (__tl_dyn-array i64)
-      (if (> group-count 0)
+      (if (> fallback-count 0)
         (__tl_make-array i64 rank-slots)
-        (be_state.compiler-backend-function-state-i64-array
-          function-state
-          be_state.compiler-backend-function-i64-array-group-ranks))]
+        (__tl_make-array i64 0))]
     [ranked : i64 0]
     [_ranks : unit
-      (if (> group-count 0)
+      (if (> fallback-count 0)
         (for [var (iterator.range 0 rank-slots)]
-          (if (compiler_liveness.compiler-live-set-contains? vars var)
+          (if (and
+            (compiler_liveness.compiler-live-set-contains? vars var)
+            (or
+              empty-assignments?
+              (match (compiler_regalloc.compiler-reg-assignment-table-lookup
+                assignments
+                var)
+                [(Some _) false]
+                [(No) true])))
             (begin
               (set! (array-ref ranks var) ranked)
               (set! ranked (+ ranked 1)))
@@ -1326,9 +1357,9 @@
         (be_state.compiler-backend-function-state-set-i64!
           function-state
           be_state.compiler-backend-function-i64-group-pair-reserve
-          (if (> (compiler_liveness.compiler-live-set-count addressable) 0)
-            (* 2 group-count)
-            group-count)))]
+          (if (> fallback-addr-count 0)
+            (* 2 fallback-count)
+            fallback-count)))]
     (be_state.compiler-backend-function-state-set-live-set!
       function-state
       be_state.compiler-backend-function-live-set-group-vars
@@ -2579,8 +2610,15 @@
 
 (define (compiler-backend-compact-switch-blocks?
   [backend-state : be_state.CompilerBackendState]
-  [blocks : (& compiler_ir_types.CompilerIrBlockSeq)]) : bool
-  (if (not (be_state.compiler-backend-state-optimize-for-size? backend-state))
+  [blocks : (& compiler_ir_types.CompilerIrBlockSeq)]
+  [cold? : bool]) : bool
+  (if (not
+    (or
+      (be_state.compiler-backend-state-optimize-for-size? backend-state)
+      (and
+        cold?
+        (be_state.compiler-backend-state-scalar-registers-enabled?
+          backend-state))))
     false
     (let
       [n : i64 (compiler_ir_types.compiler-ir-block-seq-count blocks)]
@@ -2838,7 +2876,7 @@
   (if (>= index (compiler_ir_types.compiler-ir-function-seq-count functions))
     buf
     (match (owned_view.compiler-owned-element-view functions.slots index)
-      [(Function name _ _ _ blocks _ _)
+      [(Function name _ _ _ blocks _ cold?)
         (let
           [_phi-targets : unit
             (compiler-backend-function-state-install-phi-targets!
@@ -2858,7 +2896,8 @@
                 [compact? : bool
                   (compiler-backend-compact-switch-blocks?
                     program-index.backend-state
-                    (& seq))]
+                    (& seq)
+                    cold?)]
                 [want-rodata? : bool (or absolute compact?)]
                 [next-rodata? : bool current-rodata?]
                 [next-buf : text_buf.TextBuf
@@ -3634,7 +3673,6 @@
           (be_state.compiler-backend-symbol-text-index program-index link-id)]
         (or
           (string.eq sym "tl_memchr")
-          (string.eq sym "tl_array_fill8")
           (string.eq sym "tl_oob_abort")
           (string.eq sym "tl_div_abort")
           (string.eq sym "tl_shift_abort")

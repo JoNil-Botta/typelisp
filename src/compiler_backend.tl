@@ -632,7 +632,7 @@
                         "")))]
                 ;; The address-of result is defined by CompilerIrInstr.AddrOf, never a remat
                 ;; Mov; unreachable.
-                [(Remat _) ""])]
+                [(or (SpillPair _ _) (Remat _)) ""])]
             [(No)
               (let
                 [addr-reg : String
@@ -9171,7 +9171,7 @@
       target
       (Internal)
       assignments
-      args
+      (be_state.compiler-backend-global-shared-view args)
       param-types
       false
       0
@@ -9187,6 +9187,14 @@
         (let
           [clo-reg : String
             (compiler-backend-scavenge-tail-call-target-reg backend-state)]
+          [overlap : bool
+            (compiler-backend-indirect-call-callee-arg-overlap?
+              target
+              (Internal)
+              assignments
+              (be_state.compiler-backend-global-shared-view func)
+              args
+              backend-state)]
           (match (be_operand.compiler-backend-emit-load-value
             assignments
             func
@@ -9201,20 +9209,40 @@
                   (let
                     [target-addr : String
                       (str_cat.str-cat "*(" clo-reg ")" "" "")]
-                    [descriptor-asm : String
+                    [env-asm : String
                       (str_cat.str-cat
-                        func-asm
                         "    movq 8("
                         clo-reg
                         "), "
                         env-reg
                         "\n"
                         "")]
+                    [body-asm : String
+                      (if overlap
+                        (let
+                          [slot : String
+                            (be_scalar.compiler-backend-cycle-temp-slot-with-backend-state
+                              backend-state
+                              1)]
+                          (str_cat.str-cat
+                            func-asm
+                            "    movq "
+                            clo-reg
+                            ", "
+                            slot
+                            "\n"
+                            args-asm
+                            "    movq "
+                            slot
+                            ", "
+                            clo-reg
+                            "\n"
+                            env-asm))
+                        (str_cat.str-cat args-asm func-asm env-asm))]
                     (if register-only
                       (Ok
                         (str_cat.str-cat
-                          args-asm
-                          descriptor-asm
+                          body-asm
                           (be_scalar.compiler-backend-tail-jump-tail
                             assignments
                             vars
@@ -9224,8 +9252,7 @@
                         (str_cat.str-cat
                           (be_operand.compiler-backend-emit-call-space-sub
                             call-space)
-                          args-asm
-                          descriptor-asm
+                          body-asm
                           (str_cat.str-cat
                             "    call "
                             target-addr
@@ -16396,7 +16423,7 @@
       assignments
       (match coloring
         [(None) assignments]
-        [(Remap remap _)
+        [(Remap remap _ _ _)
           (let
             [out : compiler_regalloc.CompilerRegAssignmentTable assignments]
             (for [v (iterator.range 0 n)]
@@ -16412,13 +16439,133 @@
                       (Spill off))))))
             out)]))))
 
-(define (compiler-backend-emit-param-spills-from
+(define (compiler-backend-emit-param-spills-collect-group-word!
   [entry : (&mut entry be_state.CompilerBackendAsmBuf)]
+  [phase1 : (&mut phase1 be_state.CompilerBackendAsmBuf)]
+  [phase2 : (&mut phase2 be_calls.CompilerBackendArgMoveSeq)]
+  [phase3 : (&mut phase3 be_state.CompilerBackendAsmBuf)]
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [all-params : compiler_ir_types.CompilerIrParamSeq]
-  [params : compiler_ir_types.CompilerIrParamSeq]
+  [var-id : i64]
+  [word-index : i64]
+  [int-idx : i64]
+  [float-idx : i64]
+  [position : i64]
+  [stack-idx : i64]
+  [vars : i64]
+  [ty : compiler_ast_types.AstType]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [param-exclude : (__tl_dyn-array String)]
+  [param-exclude-n : i64]
+  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
+  (let
+    [sse? : bool
+      (be_facts.compiler-backend-group-word-sse?
+        type-segment-bases
+        program-index
+        (& ty)
+        word-index)]
+    (if (be_scalar.compiler-backend-stack-call-arg-for-banks?
+      target
+      (Internal)
+      sse?
+      int-idx
+      float-idx
+      position)
+      (let
+        [asm
+          (try
+            (be_scalar.compiler-backend-emit-group-word-stack-param
+              entry
+              type-segment-bases
+              target
+              assignments
+              var-id
+              word-index
+              stack-idx
+              vars
+              ty
+              program-index
+              param-exclude
+              param-exclude-n
+              backend-state))]
+        (be_state.compiler-backend-asm-append phase3 asm)
+        (Ok ""))
+      (let
+        [src-reg : i64
+          (if sse?
+            (compiler_abi.compiler-abi-float-arg-register-id
+              (be_state.compiler-backend-target-abi target)
+              (Internal)
+              (be_facts.compiler-backend-call-bank-index
+                target
+                (Internal)
+                float-idx
+                position))
+            (compiler_abi.compiler-abi-gp-arg-register-id
+              (be_state.compiler-backend-target-abi target)
+              (Internal)
+              (be_facts.compiler-backend-call-bank-index
+                target
+                (Internal)
+                int-idx
+                position)))]
+        (if (= src-reg compiler_abi.compiler-reg-id-invalid)
+          (Err
+            (box
+              (compiler_diagnostic.compiler-diagnostic-at-start
+                ""
+                "backend: too many params")))
+          (let
+            [dst-reg : i64
+              (match (be_operand.compiler-backend-emit-assignment-lookup
+                backend-state
+                assignments
+                var-id)
+                [(Some location)
+                  (match location
+                    [(RegisterPair r0 r1)
+                      (if (= word-index 0)
+                        r0
+                        r1)]
+                    [_ compiler_abi.compiler-reg-id-invalid])]
+                [(No) compiler_abi.compiler-reg-id-invalid])]
+            (if (not (= dst-reg compiler_abi.compiler-reg-id-invalid))
+              (begin
+                (be_calls.compiler-backend-arg-move-push!
+                  phase2
+                  (be_calls.CompilerBackendArgMove.BackendArgMove
+                    dst-reg
+                    (be_calls.CompilerBackendArgMoveSource.BackendArgMoveReg
+                      src-reg)))
+                (Ok ""))
+              (let
+                [asm
+                  (try
+                    (be_scalar.compiler-backend-emit-group-word-store
+                      type-segment-bases
+                      assignments
+                      var-id
+                      word-index
+                      (compiler_abi.compiler-abi-register-spelling src-reg)
+                      vars
+                      ty
+                      program-index
+                      backend-state))]
+                (be_state.compiler-backend-asm-append phase1 asm)
+                (Ok "")))))))))
+
+(define (compiler-backend-emit-param-spills-from
+  [entry : (&mut entry be_state.CompilerBackendAsmBuf)]
+  [phase1 : (&mut phase1 be_state.CompilerBackendAsmBuf)]
+  [phase2 : (&mut phase2 be_calls.CompilerBackendArgMoveSeq)]
+  [phase3 : (&mut phase3 be_state.CompilerBackendAsmBuf)]
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [all-params : (& compiler_ir_types.CompilerIrParamSeq)]
+  [params : (& compiler_ir_types.CompilerIrParamSeq)]
   [param-index : i64]
   [int-idx : i64]
   [float-idx : i64]
@@ -16432,7 +16579,7 @@
     (match (compiler_ir_types.compiler-ir-param-seq-ref params param-index)
       [(Param _ ty var-id)
         (let
-          [is-float : bool (be_operand.compiler-backend-float-type? ty)]
+          [is-float : bool (be_operand.compiler-backend-float-type? (& ty))]
           [next-int : i64
             (if is-float
               int-idx
@@ -16444,55 +16591,50 @@
           [private-memory-size : i64
             (be_facts.compiler-backend-abi-memory-size
               type-segment-bases
-              (be_state.compiler-backend-global-shared-view ty))]
-          ;; A register-group parameter occupies two eightbytes.
-          ;; INTEGER words advance the integer bank; SSE words advance the float
-          ;; bank. This mirrors emit-call-args so self-calls agree on register vs
-          ;; stack placement for mixed-bank aggregate words.
+              (compiler_ast_types.clone-ast-type (& ty)))]
           (cond
             [(and
-                (be_state.compiler-backend-target-sysv-aggregates?
-                  target
-                  (Internal))
-                (> private-memory-size 0))
-              (let
-                [tail
-                  (try
-                    (compiler-backend-emit-param-spills-from
-                      entry
-                      type-segment-bases
+              (be_state.compiler-backend-target-sysv-aggregates?
+                target
+                (Internal))
+              (> private-memory-size 0))
+              (be_state.compiler-backend-asm-append
+                phase3
+                (compiler-backend-emit-private-memory-param-address
+                  assignments
+                  (owned_view.compiler-owned-reference-shared-view all-params)
+                  var-id
+                  (be_operand.compiler-backend-frame-offset-with-backend-state
+                    backend-state
+                    (be_facts.compiler-backend-incoming-stack-arg-offset
                       target
-                      assignments
-                      (be_state.compiler-backend-global-shared-view all-params)
-                      params
-                      (+ param-index 1)
-                      int-idx
-                      float-idx
-                      (+ position 1)
-                      (+
-                        stack-idx
-                        (be_calls.compiler-backend-stack-slots-for-size
-                          private-memory-size))
-                      program-index
-                      vars
-                      backend-state))]
-                (Ok
-                  (str_cat.str-cat
-                    tail
-                    (compiler-backend-emit-private-memory-param-address
-                      assignments
-                      all-params
-                      var-id
-                      (be_operand.compiler-backend-frame-offset-with-backend-state
-                        backend-state
-                        (be_facts.compiler-backend-incoming-stack-arg-offset
-                          target
-                          stack-idx))
-                      backend-state))))]
+                      stack-idx))
+                  backend-state))
+              (compiler-backend-emit-param-spills-from
+                entry
+                phase1
+                phase2
+                phase3
+                type-segment-bases
+                target
+                assignments
+                all-params
+                params
+                (+ param-index 1)
+                int-idx
+                float-idx
+                (+ position 1)
+                (+
+                  stack-idx
+                  (be_calls.compiler-backend-stack-slots-for-size
+                    private-memory-size))
+                program-index
+                vars
+                backend-state)]
             [(be_facts.compiler-backend-group-type?
                 type-segment-bases
                 program-index
-                ty)
+                (& ty))
               (let
                 [linux-group-fits : bool
                   (be_calls.compiler-backend-linux-group-register-banks-fit?
@@ -16500,25 +16642,25 @@
                     target
                     (Internal)
                     program-index
-                    (be_state.compiler-backend-global-shared-view ty)
+                    (compiler_ast_types.clone-ast-type (& ty))
                     int-idx
                     float-idx
                     position)]
                 [param-exclude : (__tl_dyn-array String)
                   (be_scalar.compiler-backend-param-register-exclude
                     backend-state
-                    (be_state.compiler-backend-global-shared-view all-params)
+                    (owned_view.compiler-owned-reference-shared-view all-params)
                     assignments)]
                 [param-exclude-n : i64
                   (be_scalar.compiler-backend-param-register-exclude-count
                     backend-state
-                    (be_state.compiler-backend-global-shared-view all-params)
+                    (owned_view.compiler-owned-reference-shared-view all-params)
                     assignments)]
                 [w0-sse : bool
                   (be_facts.compiler-backend-group-word-sse?
                     type-segment-bases
                     program-index
-                    ty
+                    (& ty)
                     0)]
                 [w0-stack : bool
                   (be_scalar.compiler-backend-stack-call-arg-for-banks?
@@ -16544,7 +16686,7 @@
                   (be_facts.compiler-backend-group-word-sse?
                     type-segment-bases
                     program-index
-                    ty
+                    (& ty)
                     1)]
                 [w1-stack : bool
                   (be_scalar.compiler-backend-stack-call-arg-for-banks?
@@ -16571,10 +16713,10 @@
                           0
                           stack-idx
                           vars
-                          (be_state.compiler-backend-global-shared-view ty)
+                          (compiler_ast_types.clone-ast-type (& ty))
                           program-index
-                          (be_state.compiler-backend-global-shared-view
-                            param-exclude)
+                          (owned_view.compiler-owned-reference-shared-view
+                            (& param-exclude))
                           param-exclude-n
                           backend-state))]
                     [head1
@@ -16588,34 +16730,39 @@
                           1
                           (+ stack-idx 1)
                           vars
-                          (be_state.compiler-backend-global-shared-view ty)
+                          ty
                           program-index
                           param-exclude
                           param-exclude-n
                           backend-state))]
-                    [tail
-                      (try
-                        (compiler-backend-emit-param-spills-from
-                          entry
-                          type-segment-bases
-                          target
-                          assignments
-                          all-params
-                          params
-                          (+ param-index 1)
-                          int-idx
-                          float-idx
-                          (+ position 2)
-                          (+ stack-idx 2)
-                          program-index
-                          vars
-                          backend-state))]
-                    (Ok (str_cat.str-cat tail head0 head1)))
+                    (be_state.compiler-backend-asm-append phase3 head0)
+                    (be_state.compiler-backend-asm-append phase3 head1)
+                    (compiler-backend-emit-param-spills-from
+                      entry
+                      phase1
+                      phase2
+                      phase3
+                      type-segment-bases
+                      target
+                      assignments
+                      all-params
+                      params
+                      (+ param-index 1)
+                      int-idx
+                      float-idx
+                      (+ position 2)
+                      (+ stack-idx 2)
+                      program-index
+                      vars
+                      backend-state))
                   (let
-                    [head0
+                    [_w0
                       (try
-                        (be_scalar.compiler-backend-emit-group-word-param
+                        (compiler-backend-emit-param-spills-collect-group-word!
                           entry
+                          phase1
+                          phase2
+                          phase3
                           type-segment-bases
                           target
                           assignments
@@ -16626,16 +16773,19 @@
                           position
                           stack-idx
                           vars
-                          (be_state.compiler-backend-global-shared-view ty)
+                          (compiler_ast_types.clone-ast-type (& ty))
                           program-index
-                          (be_state.compiler-backend-global-shared-view
-                            param-exclude)
+                          (owned_view.compiler-owned-reference-shared-view
+                            (& param-exclude))
                           param-exclude-n
                           backend-state))]
-                    [head1
+                    [_w1
                       (try
-                        (be_scalar.compiler-backend-emit-group-word-param
+                        (compiler-backend-emit-param-spills-collect-group-word!
                           entry
+                          phase1
+                          phase2
+                          phase3
                           type-segment-bases
                           target
                           assignments
@@ -16646,35 +16796,35 @@
                           (+ position 1)
                           stack1
                           vars
-                          (be_state.compiler-backend-global-shared-view ty)
+                          ty
                           program-index
                           param-exclude
                           param-exclude-n
                           backend-state))]
-                    [tail
-                      (try
-                        (compiler-backend-emit-param-spills-from
-                          entry
-                          type-segment-bases
-                          target
-                          assignments
-                          all-params
-                          params
-                          (+ param-index 1)
-                          (if w1-sse
-                            int1
-                            (+ int1 1))
-                          (if w1-sse
-                            (+ float1 1)
-                            float1)
-                          (+ position 2)
-                          (if w1-stack
-                            (+ stack1 1)
-                            stack1)
-                          program-index
-                          vars
-                          backend-state))]
-                    (Ok (str_cat.str-cat head0 head1 tail)))))]
+                    (compiler-backend-emit-param-spills-from
+                      entry
+                      phase1
+                      phase2
+                      phase3
+                      type-segment-bases
+                      target
+                      assignments
+                      all-params
+                      params
+                      (+ param-index 1)
+                      (if w1-sse
+                        int1
+                        (+ int1 1))
+                      (if w1-sse
+                        (+ float1 1)
+                        float1)
+                      (+ position 2)
+                      (if w1-stack
+                        (+ stack1 1)
+                        stack1)
+                      program-index
+                      vars
+                      backend-state))))]
             [else
               (if (be_scalar.compiler-backend-stack-call-arg-for-banks?
                 target
@@ -16699,152 +16849,156 @@
                           [_ false])]
                       [(No) false])]
                   (if direct-home?
-                    (compiler-backend-emit-param-spills-from
-                      entry
-                      type-segment-bases
-                      target
-                      assignments
-                      all-params
-                      params
-                      (+ param-index 1)
-                      next-int
-                      next-float
-                      (+ position 1)
-                      (+ stack-idx 1)
-                      program-index
-                      vars
-                      backend-state)
+                    unit
                     (let
                       [addr : String
                         (be_operand.compiler-backend-frame-offset-with-backend-state
                           backend-state
                           incoming-offset)]
-                      ;; A float with a register home loads straight into it
-                      ;; below.
                       [entry-copy? : bool
                         (compiler-backend-param-entry-float-copy?
                           is-float
                           assignments
                           var-id
                           backend-state)]
-                      [_entry-copy : unit
-                        (when
-                          entry-copy?
-                          (compiler-backend-param-entry-float-copy!
-                            entry
-                            target
-                            assignments
-                            var-id
-                            addr
-                            ty
-                            backend-state))]
-                      [tail
-                        (try
-                          (compiler-backend-emit-param-spills-from
-                            entry
-                            type-segment-bases
-                            target
-                            assignments
-                            (be_state.compiler-backend-global-shared-view
-                              all-params)
-                            params
-                            (+ param-index 1)
-                            next-int
-                            next-float
-                            (+ position 1)
-                            (+ stack-idx 1)
-                            program-index
-                            vars
-                            backend-state))]
-                      (Ok
+                      (if entry-copy?
+                        (compiler-backend-param-entry-float-copy!
+                          entry
+                          target
+                          assignments
+                          var-id
+                          addr
+                          ty
+                          backend-state)
                         (let
                           [exclude-n : i64
                             (be_scalar.compiler-backend-param-register-exclude-count
                               backend-state
-                              (be_state.compiler-backend-global-shared-view
+                              (owned_view.compiler-owned-reference-shared-view
                                 all-params)
                               assignments)]
                           [exclude : (__tl_dyn-array String)
                             (be_scalar.compiler-backend-param-register-exclude
                               backend-state
-                              all-params
+                              (owned_view.compiler-owned-reference-shared-view
+                                all-params)
                               assignments)]
-                          (str_cat.str-cat
-                            (cond
-                              [entry-copy? ""]
-                              [is-float
-                                (be_scalar.compiler-backend-emit-load-float-address-to-var
-                                  assignments
-                                  var-id
-                                  addr
-                                  ty
-                                  backend-state)]
-                              [else
-                                (be_scalar.compiler-backend-emit-load-scalar-address-to-var
-                                  type-segment-bases
-                                  assignments
-                                  var-id
-                                  addr
-                                  ty
-                                  (be_state.compiler-backend-global-shared-view
-                                    exclude)
+                          (be_state.compiler-backend-asm-append
+                            phase3
+                            (if is-float
+                              (be_scalar.compiler-backend-emit-load-float-address-to-var
+                                assignments
+                                var-id
+                                addr
+                                ty
+                                backend-state)
+                              (be_scalar.compiler-backend-emit-load-scalar-address-to-var
+                                type-segment-bases
+                                assignments
+                                var-id
+                                addr
+                                ty
+                                (owned_view.compiler-owned-reference-shared-view
+                                  (& exclude))
+                                exclude-n
+                                (be_operand.compiler-backend-scavenge-pick-with-mask
+                                  (be_state.compiler-backend-state-function-state
+                                    backend-state)
+                                  true
+                                  0
+                                  0
+                                  exclude
                                   exclude-n
-                                  (be_operand.compiler-backend-scavenge-pick-with-mask
-                                    (be_state.compiler-backend-state-function-state
-                                      backend-state)
-                                    true
-                                    0
-                                    0
-                                    exclude
-                                    exclude-n
-                                    "%r8")
-                                  backend-state)])
-                            tail))))))
-                (match (if is-float
-                  (be_facts.compiler-backend-target-float-arg-reg-for-banks
+                                  "%r8")
+                                backend-state)))))))
+                  (compiler-backend-emit-param-spills-from
+                    entry
+                    phase1
+                    phase2
+                    phase3
+                    type-segment-bases
                     target
-                    (Internal)
-                    float-idx
-                    position)
-                  (be_facts.compiler-backend-target-arg-reg-for-banks
-                    target
-                    (Internal)
-                    int-idx
-                    position))
-                  [(Ok reg)
-                    (let
-                      [tail
-                        (try
-                          (compiler-backend-emit-param-spills-from
-                            entry
-                            type-segment-bases
-                            target
-                            assignments
-                            all-params
-                            params
-                            (+ param-index 1)
-                            next-int
-                            next-float
-                            (+ position 1)
-                            stack-idx
-                            program-index
-                            vars
-                            backend-state))]
-                      (Ok
-                        (str_cat.str-cat
-                          (be_operand.compiler-backend-emit-store-typed-var
-                            assignments
-                            var-id
-                            reg
-                            ty
-                            backend-state)
-                          tail)))]
-                  [(Err _)
+                    assignments
+                    all-params
+                    params
+                    (+ param-index 1)
+                    next-int
+                    next-float
+                    (+ position 1)
+                    (+ stack-idx 1)
+                    program-index
+                    vars
+                    backend-state))
+                (let
+                  [src-reg : i64
+                    (if is-float
+                      (compiler_abi.compiler-abi-float-arg-register-id
+                        (be_state.compiler-backend-target-abi target)
+                        (Internal)
+                        (be_facts.compiler-backend-call-bank-index
+                          target
+                          (Internal)
+                          float-idx
+                          position))
+                      (compiler_abi.compiler-abi-gp-arg-register-id
+                        (be_state.compiler-backend-target-abi target)
+                        (Internal)
+                        (be_facts.compiler-backend-call-bank-index
+                          target
+                          (Internal)
+                          int-idx
+                          position)))]
+                  (if (= src-reg compiler_abi.compiler-reg-id-invalid)
                     (Err
                       (box
                         (compiler_diagnostic.compiler-diagnostic-at-start
                           ""
-                          "backend: too many params")))]))]))])))
+                          "backend: too many params")))
+                    (let
+                      [dst-reg : i64
+                        (match (be_operand.compiler-backend-emit-assignment-lookup
+                          backend-state
+                          assignments
+                          var-id)
+                          [(Some location)
+                            (match location
+                              [(Register home) home]
+                              [_ compiler_abi.compiler-reg-id-invalid])]
+                          [(No) compiler_abi.compiler-reg-id-invalid])]
+                      (if (not (= dst-reg compiler_abi.compiler-reg-id-invalid))
+                        (be_calls.compiler-backend-arg-move-push!
+                          phase2
+                          (be_calls.CompilerBackendArgMove.BackendArgMove
+                            dst-reg
+                            (be_calls.CompilerBackendArgMoveSource.BackendArgMoveReg
+                              src-reg)))
+                        (be_state.compiler-backend-asm-append
+                          phase1
+                          (be_operand.compiler-backend-emit-store-typed-var
+                            assignments
+                            var-id
+                            (compiler_abi.compiler-abi-register-spelling
+                              src-reg)
+                            ty
+                            backend-state)))
+                      (compiler-backend-emit-param-spills-from
+                        entry
+                        phase1
+                        phase2
+                        phase3
+                        type-segment-bases
+                        target
+                        assignments
+                        all-params
+                        params
+                        (+ param-index 1)
+                        next-int
+                        next-float
+                        (+ position 1)
+                        stack-idx
+                        program-index
+                        vars
+                        backend-state)))))]))])))
 
 (define (compiler-backend-emit-param-spills
   [type-segment-bases : i64]
@@ -16860,19 +17014,30 @@
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     ;; The walk's entry copies (compiler-backend-param-entry-memory-copy) run
-    ;; ahead of every other parameter copy. Most functions have none, so the
-    ;; buffer starts at the minimum size and grows on demand.
+    ;; ahead of every other parameter copy. Then Phase 1 saves incoming register
+    ;; params destined for memory slots, Phase 2 moves incoming register params
+    ;; destined for registers/pairs via the parallel-move scheduler, and Phase 3
+    ;; loads incoming stack params and private-memory param addresses.
     [entry : be_state.CompilerBackendAsmBuf
       (be_state.compiler-backend-asm-buf-with-capacity 0)]
-    [copies
+    [phase1 : be_state.CompilerBackendAsmBuf
+      (be_state.compiler-backend-asm-buf-with-capacity 0)]
+    [phase2 : be_calls.CompilerBackendArgMoveSeq
+      (be_calls.compiler-backend-arg-move-seq-with-capacity 0)]
+    [phase3 : be_state.CompilerBackendAsmBuf
+      (be_state.compiler-backend-asm-buf-with-capacity 0)]
+    [_collected
       (try
         (compiler-backend-emit-param-spills-from
           (&mut entry)
+          (&mut phase1)
+          (&mut phase2)
+          (&mut phase3)
           type-segment-bases
           target
           assignments
-          (be_state.compiler-backend-global-shared-view params)
-          params
+          (& params)
+          (& params)
           0
           int-idx
           float-idx
@@ -16881,10 +17046,20 @@
           program-index
           vars
           backend-state))]
+    [phase2-asm
+      (try
+        (if (= phase2.len 0)
+          (be_state.ResultCompilerBackend.Ok "")
+          (be_calls.compiler-backend-emit-entry-reg-moves
+            assignments
+            phase2
+            backend-state)))]
     (Ok
       (str_cat.str-cat
         (be_state.compiler-backend-asm-buf-finish (& entry))
-        copies))))
+        (be_state.compiler-backend-asm-buf-finish (& phase1))
+        phase2-asm
+        (be_state.compiler-backend-asm-buf-finish (& phase3))))))
 
 (define (compiler-backend-emit-windows-main-argv-capture
   [target : be_state.CompilerBackendTarget]
@@ -21531,50 +21706,114 @@
         header-count
         (* 4 (+ header-count 1))))))
 
-;; The state this pass builds for one block sequence, or `No` when the sequence
-;; contains no loops. Shared by the production entry and by the unit
-;; tests, which read the chosen order out of `st.order` rather than out of
-;; emitted text.
-(define (compiler-backend-placement-plan-for-seq
+;; Stably sink cold blocks in positions [start, n) to the tail while keeping
+;; entry (0), the shrink-wrap prefix [0, pinned), and the relative order of
+;; both warm and cold blocks intact.
+(define (compiler-backend-placement-sink-cold!
+  [st : (&mut st CompilerBackendPlacement)]
+  [is-cold : (& is-cold (__tl_dyn-array bool))]
+  [start : i64]) : unit
+  (let
+    [n : i64 st.count]
+    [write : i64 start]
+    (for [p (iterator.range start n)]
+      (let
+        [b : i64 (array-ref st.order p)]
+        (when
+          (not (array-ref is-cold b))
+          (set! (array-ref st.scratch write) b)
+          (+= write 1))))
+    (for [p (iterator.range start n)]
+      (let
+        [b : i64 (array-ref st.order p)]
+        (when
+          (array-ref is-cold b)
+          (set! (array-ref st.scratch write) b)
+          (+= write 1))))
+    (for [p (iterator.range start n)]
+      (let
+        [b : i64 (array-ref st.scratch p)]
+        (set! (array-ref st.order p) b)
+        (set! (array-ref st.pos b) p)))))
+
+(define compiler-backend-empty-i64-array : (__tl_dyn-array i64)
+  (__tl_make-array i64 0))
+(define compiler-backend-empty-bool-array : (__tl_dyn-array bool)
+  (__tl_make-array bool 0))
+
+(define (compiler-backend-placement-plan-for-seq-body
   [seq : compiler_ir_types.CompilerIrBlockSeq]
+  [n : i64]
+  [term-kind : (__tl_dyn-array i64)]
+  [succ-off : (__tl_dyn-array i64)]
+  [succ-buf : (__tl_dyn-array i64)]
+  [ids : backend_label_i64_map.Map]
   [sink? : bool]
   [pinned : i64]
-  [keep-tail? : bool]) : CompilerBackendMaybePlacement
+  [keep-tail? : bool]
+  [cold-start : i64]
+  [is-cold : (& (__tl_dyn-array bool))]
+  [has-cold? : bool]) : CompilerBackendMaybePlacement
   (let
-    [n : i64 (compiler_ir_types.compiler-ir-block-seq-count seq)]
-    [succ-bound : i64 (compiler-backend-placement-succ-bound seq)]
-    (if (= succ-bound 1)
-      (No)
+    [shape : i64
+      (compiler-backend-placement-fill-succ!
+        (&mut term-kind)
+        (&mut succ-off)
+        (&mut succ-buf)
+        ids
+        seq)]
+    [terminated? : bool
+      (compiler-backend-placement-terminated? (& term-kind) n)]
+    [cold-sinking? : bool (and has-cold? terminated?)]
+    [sinking? : bool
+      (and sink? (= compiler-backend-placement-mode 1) (>= n 3) terminated?)]
+    ;; No backward edge means no cycle, and most functions are that: stop
+    ;; here rather than build a loop nest whose answer is already known.
+    ;; Only return-arm sinking and cold-block sinking have anything to do in
+    ;; such a function, and neither needs a variable table.
+    (if (= shape 0)
       (let
-        [term-kind : (__tl_dyn-array i64) (__tl_make-array i64 n)]
-        [succ-off : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
-        [succ-buf : (__tl_dyn-array i64) (__tl_make-array i64 succ-bound)]
-        [shape : i64
-          (compiler-backend-placement-fill-succ!
-            (&mut term-kind)
-            (&mut succ-off)
-            (&mut succ-buf)
-            (compiler_regalloc.compiler-reg-loop-depth-block-ids-seq
-              seq
-              (backend_label_i64_map.with-capacity
-                (compiler_regalloc.compiler-reg-bits-map-capacity n))
-              0)
-            seq)]
-        [sinking? : bool
+        [return-sink? : bool
           (and
-            sink?
-            (= compiler-backend-placement-mode 1)
-            (>= n 3)
-            (compiler-backend-placement-terminated? (& term-kind) n))]
-        ;; No backward edge means no cycle, and most functions are that: stop
-        ;; here rather than build a loop nest whose answer is already known.
-        ;; Only return-arm sinking has anything to do in such a function, and
-        ;; it needs no variable table.
-        (if (= shape 0)
-          (if (and
             sinking?
             (not keep-tail?)
-            (compiler-backend-placement-guard-return? (& term-kind) n pinned))
+            (compiler-backend-placement-guard-return? (& term-kind) n pinned))]
+        (if (or return-sink? cold-sinking?)
+          (let
+            [st : CompilerBackendPlacement
+              (compiler-backend-placement-state
+                n
+                term-kind
+                succ-off
+                succ-buf
+                (CompilerBackendPlacementVars
+                  (backend_label_i64_map.with-capacity
+                    (compiler_regalloc.compiler-reg-bits-map-capacity 0))
+                  0))]
+            (when
+              return-sink?
+              (compiler-backend-placement-sink-returns!
+                (&mut st)
+                (& seq)
+                (&mut (__tl_make-array i64 n))
+                pinned))
+            (when
+              cold-sinking?
+              (compiler-backend-placement-sink-cold!
+                (&mut st)
+                is-cold
+                cold-start))
+            (if (compiler-backend-placement-identity? st.order n)
+              (No)
+              (Some st)))
+          (No)))
+      (let
+        [nest : compiler_regalloc.CompilerRegLoopNest
+          (compiler_regalloc.compiler-reg-loop-nest-build-seq seq)]
+        [header-count : i64
+          (compiler_regalloc.compiler-reg-loop-nest-header-count nest)]
+        (if (= header-count 0)
+          (if cold-sinking?
             (let
               [st : CompilerBackendPlacement
                 (compiler-backend-placement-state
@@ -21586,50 +21825,116 @@
                     (backend_label_i64_map.with-capacity
                       (compiler_regalloc.compiler-reg-bits-map-capacity 0))
                     0))]
-              (compiler-backend-placement-sink-returns!
+              (compiler-backend-placement-sink-cold!
                 (&mut st)
-                (& seq)
-                (&mut (__tl_make-array i64 n))
-                pinned)
+                is-cold
+                cold-start)
               (if (compiler-backend-placement-identity? st.order n)
                 (No)
                 (Some st)))
             (No))
           (let
-            [nest : compiler_regalloc.CompilerRegLoopNest
-              (compiler_regalloc.compiler-reg-loop-nest-build-seq seq)]
-            [header-count : i64
-              (compiler_regalloc.compiler-reg-loop-nest-header-count nest)]
-            (if (= header-count 0)
-              (No)
+            [st : CompilerBackendPlacement
+              (compiler-backend-placement-state
+                n
+                term-kind
+                succ-off
+                succ-buf
+                (compiler-backend-placement-vars seq))]
+            (compiler-backend-placement-plan!
+              (be_state.compiler-backend-global-shared-view st)
+              nest
+              header-count
+              (& seq)
+              (and (= compiler-backend-placement-mode 1) (>= n 3) (= shape 1))
+              sinking?
+              pinned
+              keep-tail?)
+            (when
+              (and sinking? (not keep-tail?))
+              (compiler-backend-placement-sink-returns!
+                (&mut st)
+                (& seq)
+                (&mut (__tl_make-array i64 n))
+                pinned))
+            (when
+              cold-sinking?
+              (compiler-backend-placement-sink-cold!
+                (&mut st)
+                is-cold
+                cold-start))
+            (Some st)))))))
+
+;; The state this pass builds for one block sequence, or `No` when the sequence
+;; contains no loops and no sinkable blocks. Shared by the production entry and
+;; by the unit tests, which read the chosen order out of `st.order` rather than
+;; out of emitted text.
+(define (compiler-backend-placement-plan-for-seq
+  [seq : compiler_ir_types.CompilerIrBlockSeq]
+  [sink? : bool]
+  [pinned : i64]
+  [keep-tail? : bool]
+  [cold-labels : (& (__tl_dyn-array i64))]) : CompilerBackendMaybePlacement
+  (let
+    [n : i64 (compiler_ir_types.compiler-ir-block-seq-count seq)]
+    [succ-bound : i64 (compiler-backend-placement-succ-bound seq)]
+    (if (= succ-bound 1)
+      (No)
+      (let
+        [term-kind : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [succ-off : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
+        [succ-buf : (__tl_dyn-array i64) (__tl_make-array i64 succ-bound)]
+        [ids : backend_label_i64_map.Map
+          (compiler_regalloc.compiler-reg-loop-depth-block-ids-seq
+            seq
+            (backend_label_i64_map.with-capacity
+              (compiler_regalloc.compiler-reg-bits-map-capacity n))
+            0)]
+        [cold-len : i64 (array-length cold-labels)]
+        [cold-start : i64
+          (if (< pinned 1)
+            1
+            pinned)]
+        (if (and (> cold-len 0) (>= n 3) (< cold-start (- n 1)))
+          (let
+            [is-cold : (__tl_dyn-array bool) (__tl_make-array bool n)]
+            [has-cold? : bool false]
+            (for [k (iterator.range 0 cold-len)]
               (let
-                [st : CompilerBackendPlacement
-                  (compiler-backend-placement-state
-                    n
-                    term-kind
-                    succ-off
-                    succ-buf
-                    (compiler-backend-placement-vars seq))]
-                (compiler-backend-placement-plan!
-                  (be_state.compiler-backend-global-shared-view st)
-                  nest
-                  header-count
-                  (& seq)
-                  (and
-                    (= compiler-backend-placement-mode 1)
-                    (>= n 3)
-                    (= shape 1))
-                  sinking?
-                  pinned
-                  keep-tail?)
+                [idx : i64
+                  (compiler-backend-placement-index-of
+                    (& ids)
+                    (array-ref cold-labels k))]
                 (when
-                  (and sinking? (not keep-tail?))
-                  (compiler-backend-placement-sink-returns!
-                    (&mut st)
-                    (& seq)
-                    (&mut (__tl_make-array i64 n))
-                    pinned))
-                (Some st)))))))))
+                  (and (>= idx 0) (< idx n))
+                  (set! (array-ref is-cold idx) true)
+                  (when (>= idx cold-start) (set! has-cold? true)))))
+            (compiler-backend-placement-plan-for-seq-body
+              seq
+              n
+              term-kind
+              succ-off
+              succ-buf
+              ids
+              sink?
+              pinned
+              keep-tail?
+              cold-start
+              (& is-cold)
+              has-cold?))
+          (compiler-backend-placement-plan-for-seq-body
+            seq
+            n
+            term-kind
+            succ-off
+            succ-buf
+            ids
+            sink?
+            pinned
+            keep-tail?
+            cold-start
+            (& compiler-backend-empty-bool-array)
+            false))))))
 
 ;; The nest and the placement order use original block indices. Compact the
 ;; finished membership array into labels so it also describes the emitted
@@ -21664,7 +21969,8 @@
   [blocks : compiler_ir_types.CompilerIrBlockList]
   [sink? : bool]
   [pinned : i64]
-  [keep-tail? : bool]) : compiler_ir_types.CompilerIrBlockList
+  [keep-tail? : bool]
+  [cold-labels : (& (__tl_dyn-array i64))]) : compiler_ir_types.CompilerIrBlockList
   (let
     [dense : compiler_ir_types.CompilerIrBlockList
       (be_state.compiler-backend-global-shared-view blocks)]
@@ -21674,7 +21980,8 @@
           (be_state.compiler-backend-global-shared-view seq)
           sink?
           pinned
-          keep-tail?)
+          keep-tail?
+          cold-labels)
           [(No)
             ;; Frame-layout retries reuse this function's scratch owner.
             (be_state.compiler-backend-function-scratch-set-i64!
@@ -23863,14 +24170,20 @@
           (be_scalar.compiler-backend-prepare-shrinkwrap-admission!
             function-state)]
         [_compact-switch : unit
-          (be_state.compiler-backend-function-scratch-set-bool!
-            function-state
-            be_state.compiler-backend-scratch-bool-compact-switch
-            (match (& raw-blocks)
-              [(Array seq)
-                (be_facts.compiler-backend-compact-switch-blocks?
-                  backend-state
-                  seq)]))]
+          (begin
+            (be_state.compiler-backend-function-scratch-set-bool!
+              function-state
+              be_state.compiler-backend-scratch-bool-cold-size-opt
+              (and cold? scalar-registers-enabled))
+            (be_state.compiler-backend-function-scratch-set-bool!
+              function-state
+              be_state.compiler-backend-scratch-bool-compact-switch
+              (match (& raw-blocks)
+                [(Array seq)
+                  (be_facts.compiler-backend-compact-switch-blocks?
+                    backend-state
+                    seq
+                    cold?)])))]
         ;; GAP9: fold constant gep index offsets into addressing displacements
         ;; BEFORE the register plan, so liveness sees the folded program (the
         ;; shared counter stays live; the offset adds vanish).
@@ -24241,7 +24554,7 @@
         ;; Computed once per function: the gate below, the coloring pass, and
         ;; the frame layout all consume it (the per-block fixpoint scan is too
         ;; costly to repeat).
-        [fn-group-vars : compiler_liveness.CompilerLiveI64Set
+        [fn-group-vars-raw : compiler_liveness.CompilerLiveI64Set
           (compiler_regalloc.compiler-reg-function-group-vars
             type-segment-bases
             (&
@@ -24254,6 +24567,23 @@
                 (be_state.compiler-backend-global-shared-view function-abi)
                 cold?))
             plan-types)]
+        [fn-group-vars : compiler_liveness.CompilerLiveI64Set
+          (let
+            [raw-count : i64
+              (compiler_liveness.compiler-live-set-count fn-group-vars-raw)]
+            [with-late : compiler_liveness.CompilerLiveI64Set
+              (be_calls.compiler-backend-late-group-vars-blocks
+                type-segment-bases
+                program-index
+                fn-group-vars-raw
+                (be_state.compiler-backend-global-shared-view rewritten-blocks))]
+            (if (>
+              (compiler_liveness.compiler-live-set-count with-late)
+              raw-count)
+              (compiler_regalloc.compiler-reg-group-vars-fixpoint
+                (& with-late)
+                (& rewritten-blocks))
+              with-late))]
         ;; Address temps the gep fusion peepholes fold into their consumer.
         ;; Computed on the exact blocks and assignments the coloring pass reads,
         ;; so the ids line up; see compiler-backend-gep-fusion-pinned-vars.
@@ -24345,7 +24675,7 @@
             ;; the real rewritten var count so scratch ids cannot grow the
             ;; frame merely by numbering temporary register intervals.
             [(None) rewritten-vars]
-            [(Remap _ slots) slots])]
+            [(Remap _ slots _ _) slots])]
         ;; Wide stack ranges can place remapped ids beyond the original plan.
         ;; Register-only ids can remain beyond the compacted frame. Every
         ;; final-IR side table must contain both domains.
@@ -24354,7 +24684,7 @@
         [emit-spans : compiler_ir_types.CompilerSourceSpans
           (match (be_state.compiler-backend-global-shared-view coloring)
             [(None) (owned_view.compiler-owned-shared-view coloring-spans)]
-            [(Remap remap _)
+            [(Remap remap _ _ _)
               (if (>
                 (compiler_liveness.compiler-live-set-word-count
                   source-span-pinned-vars)
@@ -24370,9 +24700,11 @@
               [(None)
                 (compiler_regalloc.compiler-reg-plan-assignments
                   (& rewritten-reg-plan))]
-              [(Remap remap _)
+              [(Remap remap _ group-off0 group-off1)
                 (compiler_regalloc.compiler-reg-color-rebuild-assignments
                   (& remap)
+                  (& group-off0)
+                  (& group-off1)
                   emit-vars
                   (compiler_regalloc.compiler-reg-plan-assignments
                     (& rewritten-reg-plan)))])
@@ -24427,9 +24759,11 @@
             [(None)
               (compiler_regalloc.compiler-reg-plan-assignments
                 (& rewritten-reg-plan))]
-            [(Remap remap _)
+            [(Remap remap _ group-off0 group-off1)
               (compiler_regalloc.compiler-reg-color-rebuild-assignments
                 (& remap)
+                (& group-off0)
+                (& group-off1)
                 emit-vars
                 (compiler_regalloc.compiler-reg-plan-assignments
                   (& rewritten-reg-plan)))])]
@@ -24444,7 +24778,7 @@
         [colored-blocks : compiler_ir_types.CompilerIrBlockList
           (match (be_state.compiler-backend-global-shared-view coloring)
             [(None) rewritten-blocks]
-            [(Remap remap _)
+            [(Remap remap _ _ _)
               (compiler_regalloc.compiler-reg-remap-blocks
                 (& remap)
                 (& rewritten-blocks))])]
@@ -24457,18 +24791,39 @@
         ;; and never move the prefix the early-exit shrink-wrap renders by
         ;; index. Scalar registers are on exactly at the full levels.
         [emit-blocks-list : compiler_ir_types.CompilerIrBlockList
-          (compiler-backend-placement-blocks
-            function-state
-            colored-blocks
-            (and
-              scalar-registers-enabled
-              (not
-                (be_state.compiler-backend-state-optimize-for-size?
-                  backend-state)))
-            (compiler_regalloc.compiler-reg-early-exit-prefix-count-current)
-            (be_operand.compiler-backend-plan-uses-callee-regs?
-              assignments
-              backend-state))]
+          (if (and
+            compiler-backend-program-has-cold?
+            scalar-registers-enabled
+            (not
+              (be_state.compiler-backend-state-optimize-for-size? backend-state))
+            (not cold?))
+            (let
+              [cold-placement-labels : (__tl_dyn-array i64)
+                (compiler-backend-cold-block-labels (& colored-blocks))]
+              (compiler-backend-placement-blocks
+                function-state
+                colored-blocks
+                true
+                (compiler_regalloc.compiler-reg-early-exit-prefix-count-current)
+                (be_operand.compiler-backend-plan-uses-callee-regs?
+                  assignments
+                  backend-state)
+                (& cold-placement-labels)))
+            (compiler-backend-placement-blocks
+              function-state
+              colored-blocks
+              (and
+                scalar-registers-enabled
+                (not
+                  (or
+                    (be_state.compiler-backend-state-optimize-for-size?
+                      backend-state)
+                    cold?)))
+              (compiler_regalloc.compiler-reg-early-exit-prefix-count-current)
+              (be_operand.compiler-backend-plan-uses-callee-regs?
+                assignments
+                backend-state)
+              (& compiler-backend-empty-i64-array)))]
         [symbol : String
           (be_operand.compiler-backend-function-symbol-index program-index name)]
         [inline-memory-name : String
@@ -24496,7 +24851,7 @@
         [emit-params : compiler_ir_types.CompilerIrParamSeq
           (match (be_state.compiler-backend-global-shared-view coloring)
             [(None) params]
-            [(Remap remap _)
+            [(Remap remap _ _ _)
               (compiler_regalloc.compiler-reg-remap-params (& remap) (& params))])]
         ;; RG-1: the registers the FINAL body can name (see
         ;; compiler-backend-plan-body-reg-mask). Computed on the emitted IR and
@@ -24580,25 +24935,16 @@
         [types : compiler_regalloc.CompilerRegVarTypes
           (match (be_state.compiler-backend-global-shared-view coloring)
             [(None) plan-types]
-            [(Remap remap _)
+            [(Remap remap _ _ _)
               (compiler_regalloc.compiler-reg-color-rebuild-types
                 (& remap)
                 emit-vars
                 plan-types)])]
-        [emit-group-vars-base : compiler_liveness.CompilerLiveI64Set
+        [emit-group-vars : compiler_liveness.CompilerLiveI64Set
           (match coloring
             [(None) fn-group-vars]
-            [(Remap remap _)
+            [(Remap remap _ _ _)
               (compiler-backend-remap-group-vars fn-group-vars remap)])]
-        [emit-group-vars : compiler_liveness.CompilerLiveI64Set
-          (compiler_regalloc.compiler-reg-group-vars-fixpoint
-            (&
-              (be_calls.compiler-backend-late-group-vars-blocks
-                type-segment-bases
-                program-index
-                emit-group-vars-base
-                (be_state.compiler-backend-global-shared-view emit-blocks-list)))
-            (& emit-blocks-list))]
         [addressable-group-vars : compiler_liveness.CompilerLiveI64Set
           (if (> (compiler_liveness.compiler-live-set-count emit-group-vars) 0)
             (be_calls.compiler-backend-addressable-group-vars-blocks
@@ -24623,7 +24969,8 @@
             (be_facts.compiler-backend-group-vars-enable!
               program-index.backend-state
               emit-group-vars-filtered
-              addressable-group-vars))]
+              addressable-group-vars
+              assignments))]
         [label-scope : String
           (be_facts.compiler-backend-function-label-scope program-index name)]
         [use-counts : (__tl_dyn-array i64) (__tl_make-array i64 emit-vars)]
@@ -24712,7 +25059,10 @@
             (not (string.eq shrinkwrap-planned-guard ""))
             scalar-registers-enabled
             (not
-              (be_state.compiler-backend-state-optimize-for-size? backend-state))
+              (or
+                (be_state.compiler-backend-state-optimize-for-size?
+                  backend-state)
+                cold?))
             (not target-policy.seh-unwind)
             (compiler-backend-shrinkwrap-flip-admissible?
               (& emit-blocks-list)
@@ -24892,68 +25242,6 @@
                 (compiler-backend-blocks-have-returning-call?
                   (compiler_ir_types.compiler-ir-block-list-view
                     emit-blocks-list)))]
-            [spills
-              (try
-                (if identity-tail-forwarder?
-                  (be_state.ResultCompilerBackend.Ok "")
-                  (if (compiler-backend-spmd-private-function?
-                    program-index.backend-state
-                    name)
-                    (compiler-backend-emit-spmd-private-param-spills
-                      type-segment-bases
-                      target
-                      assignments
-                      (be_state.compiler-backend-global-shared-view emit-params)
-                      slot-vars
-                      program-index.backend-state)
-                    (compiler-backend-emit-param-spills
-                      type-segment-bases
-                      target
-                      assignments
-                      (be_state.compiler-backend-global-shared-view emit-params)
-                      0
-                      0
-                      0
-                      0
-                      program-index
-                      slot-vars
-                      program-index.backend-state))))]
-            [_addr-forward : unit
-              (compiler-backend-addr-of-forwarding-enable!
-                program-index.backend-state
-                emit-vars
-                (& emit-params)
-                (be_state.compiler-backend-global-shared-view emit-blocks-list)
-                (be_state.compiler-backend-global-shared-view use-counts))]
-            [_fuse-need : unit
-              (compiler-backend-fuse-need-enable!
-                program-index.backend-state
-                (be_state.compiler-backend-global-shared-view use-counts)
-                fuse-free-counts)]
-            [_shift-count-bounds : unit
-              (be_state.compiler-backend-function-state-set-i64-array!
-                (be_state.compiler-backend-state-function-state
-                  program-index.backend-state)
-                be_state.compiler-backend-function-i64-array-shift-count-bounds
-                (be_scalar.compiler-backend-shift-count-bounds
-                  emit-vars
-                  emit-params
-                  (be_state.compiler-backend-global-shared-view
-                    emit-blocks-list)))]
-            [_identity-tail-forwarder : unit
-              (be_state.compiler-backend-function-state-set-bool!
-                (be_state.compiler-backend-state-function-state
-                  program-index.backend-state)
-                be_state.compiler-backend-function-bool-identity-tail-forwarder-active
-                identity-tail-forwarder?)]
-            [_shrinkwrap-return : unit
-              (be_state.compiler-backend-function-state-set-string!
-                (be_state.compiler-backend-state-function-state
-                  program-index.backend-state)
-                be_state.compiler-backend-function-string-shrinkwrap-bare-label
-                (if shrinkwrap-active?
-                  shrinkwrap-bare-label
-                  ""))]
             [outgoing-frame-space : i64
               (be_calls.compiler-backend-outgoing-frame-space
                 type-segment-bases
@@ -24964,17 +25252,9 @@
                 program-index)]
             ;; The base the dynamic bottom-of-frame slots (cycle temps,
             ;; emergency spill) count down from: the maximum callee-save
-            ;; area, and NOTHING else. The outgoing stack-arg area is
-            ;; addressed from %rsp (0(%rsp) upward) and therefore occupies
-            ;; the very bottom of the frame, so adding it here would push
-            ;; the dynamic slots INTO it -- with the max emergency depth
-            ;; the last slot landed exactly on outgoing argument 0, and an
-            ;; emergency save taken while marshalling a call with stack
-            ;; args was then overwritten by the argument it was protecting.
-            ;; The frame total below still accounts for the outgoing area
-            ;; separately, so the layout from the bottom is
-            ;; [outgoing][cycle temps + emergency][slots] and the frame
-            ;; SIZE is unchanged.
+            ;; area, and NOTHING else. Initialized before parameter spills so
+            ;; entry parallel-move XMM cycle breaks have a valid cycle-temp base
+            ;; and their slot usage is preserved in the final frame size.
             [dynamic-frame-base : i64
               (be_facts.compiler-backend-frame-size
                 (+
@@ -25051,6 +25331,68 @@
                   function-state
                   be_state.compiler-backend-function-i64-frame-may-escape
                   frame-may-escape-known))]
+            [spills
+              (try
+                (if identity-tail-forwarder?
+                  (be_state.ResultCompilerBackend.Ok "")
+                  (if (compiler-backend-spmd-private-function?
+                    program-index.backend-state
+                    name)
+                    (compiler-backend-emit-spmd-private-param-spills
+                      type-segment-bases
+                      target
+                      assignments
+                      (be_state.compiler-backend-global-shared-view emit-params)
+                      slot-vars
+                      program-index.backend-state)
+                    (compiler-backend-emit-param-spills
+                      type-segment-bases
+                      target
+                      assignments
+                      (be_state.compiler-backend-global-shared-view emit-params)
+                      0
+                      0
+                      0
+                      0
+                      program-index
+                      slot-vars
+                      program-index.backend-state))))]
+            [_addr-forward : unit
+              (compiler-backend-addr-of-forwarding-enable!
+                program-index.backend-state
+                emit-vars
+                (& emit-params)
+                (be_state.compiler-backend-global-shared-view emit-blocks-list)
+                (be_state.compiler-backend-global-shared-view use-counts))]
+            [_fuse-need : unit
+              (compiler-backend-fuse-need-enable!
+                program-index.backend-state
+                (be_state.compiler-backend-global-shared-view use-counts)
+                fuse-free-counts)]
+            [_shift-count-bounds : unit
+              (be_state.compiler-backend-function-state-set-i64-array!
+                (be_state.compiler-backend-state-function-state
+                  program-index.backend-state)
+                be_state.compiler-backend-function-i64-array-shift-count-bounds
+                (be_scalar.compiler-backend-shift-count-bounds
+                  emit-vars
+                  emit-params
+                  (be_state.compiler-backend-global-shared-view
+                    emit-blocks-list)))]
+            [_identity-tail-forwarder : unit
+              (be_state.compiler-backend-function-state-set-bool!
+                (be_state.compiler-backend-state-function-state
+                  program-index.backend-state)
+                be_state.compiler-backend-function-bool-identity-tail-forwarder-active
+                identity-tail-forwarder?)]
+            [_shrinkwrap-return : unit
+              (be_state.compiler-backend-function-state-set-string!
+                (be_state.compiler-backend-state-function-state
+                  program-index.backend-state)
+                be_state.compiler-backend-function-string-shrinkwrap-bare-label
+                (if shrinkwrap-active?
+                  shrinkwrap-bare-label
+                  ""))]
             (match (compiler-backend-emit-blocks
               type-segment-bases
               (be_state.compiler-backend-global-shared-view label-scope)
@@ -25995,6 +26337,11 @@
                                     symbol)
                                   c-entry
                                   "\n"
+                                  (be_scalar.compiler-backend-debug-cv-line-table
+                                    target
+                                    program-index
+                                    name
+                                    (& symbol))
                                   (be_scalar.compiler-backend-backtrace-function-entry
                                     target
                                     program-index
@@ -26142,6 +26489,7 @@
     [optional-runtime : bool
       (and
         (be_state.compiler-backend-state-closed-executable? backend-state)
+        (be_state.compiler-backend-target-elf? target)
         (match (& func)
           [(Function name _ _ _ _ _ _)
             (be_scalar.compiler-backend-optional-runtime-function?
@@ -26374,6 +26722,226 @@
     scratch
     buf))
 
+;; Program-wide cold callee set and filtered -O2 Machine Outliner ranges.
+;; Both stay empty with zero allocations whenever a program has no `is_cold`
+;; functions or externs.
+(define compiler-backend-program-has-cold? : bool
+  false)
+(define compiler-backend-cold-callees : (__tl_dyn-array
+    backend_label_i64_map.Map)
+  (__tl_make-array (backend_label_i64_map.with-capacity 0)))
+(define compiler-backend-cold-outline-count : i64
+  0)
+(define compiler-backend-cold-outline-cap : i64
+  0)
+(define compiler-backend-cold-outline-labels-active? : bool
+  false)
+(define compiler-backend-cold-outline-chunk-starts : (__tl_dyn-array i64)
+  (__tl_make-array i64 0))
+(define compiler-backend-cold-outline-chunk-ends : (__tl_dyn-array i64)
+  (__tl_make-array i64 0))
+(define compiler-backend-cold-outline-starts : (__tl_dyn-array i64)
+  (__tl_make-array i64 0))
+(define compiler-backend-cold-outline-ends : (__tl_dyn-array i64)
+  (__tl_make-array i64 0))
+(define compiler-backend-cold-outline-modes : (__tl_dyn-array i64)
+  (__tl_make-array i64 0))
+(define compiler-backend-cold-outline-labels : (__tl_dyn-array
+    backend_label_i64_map.Map)
+  (__tl_make-array (backend_label_i64_map.with-capacity 0)))
+
+(define (compiler-backend-cold-outline-reset!) : unit
+  (when
+    (or
+      (> compiler-backend-cold-outline-count 0)
+      (> compiler-backend-cold-outline-cap 0))
+    (set! compiler-backend-cold-outline-count 0)
+    (set! compiler-backend-cold-outline-cap 0)
+    (set! compiler-backend-cold-outline-chunk-starts (__tl_make-array i64 0))
+    (set! compiler-backend-cold-outline-chunk-ends (__tl_make-array i64 0))
+    (set! compiler-backend-cold-outline-starts (__tl_make-array i64 0))
+    (set! compiler-backend-cold-outline-ends (__tl_make-array i64 0))
+    (set! compiler-backend-cold-outline-modes (__tl_make-array i64 0)))
+  (when
+    (or
+      compiler-backend-cold-outline-labels-active?
+      (>
+        (backend_label_i64_map.len
+          (& (array-ref compiler-backend-cold-outline-labels 0)))
+        0))
+    (set! compiler-backend-cold-outline-labels-active? false)
+    (set!
+      (array-ref compiler-backend-cold-outline-labels 0)
+      (backend_label_i64_map.with-capacity 0))))
+
+(define (compiler-backend-cold-outline-reserve!
+  [home-handle : i64]
+  [need : i64]) : unit
+  (when
+    (> need compiler-backend-cold-outline-cap)
+    (unsafe
+      (in-arena
+        (arena.from-raw-handle home-handle)
+        (let
+          [cap : i64
+            (if (= compiler-backend-cold-outline-cap 0)
+              16
+              (* 2 compiler-backend-cold-outline-cap))]
+          [cstarts : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
+          [cends : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
+          [starts : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
+          [ends : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
+          [modes : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
+          (for [i (iterator.range 0 compiler-backend-cold-outline-count)]
+            (set!
+              (array-ref cstarts i)
+              (array-ref compiler-backend-cold-outline-chunk-starts i))
+            (set!
+              (array-ref cends i)
+              (array-ref compiler-backend-cold-outline-chunk-ends i))
+            (set!
+              (array-ref starts i)
+              (array-ref compiler-backend-cold-outline-starts i))
+            (set!
+              (array-ref ends i)
+              (array-ref compiler-backend-cold-outline-ends i))
+            (set!
+              (array-ref modes i)
+              (array-ref compiler-backend-cold-outline-modes i)))
+          (set! compiler-backend-cold-outline-chunk-starts cstarts)
+          (set! compiler-backend-cold-outline-chunk-ends cends)
+          (set! compiler-backend-cold-outline-starts starts)
+          (set! compiler-backend-cold-outline-ends ends)
+          (set! compiler-backend-cold-outline-modes modes)
+          (set! compiler-backend-cold-outline-cap cap))))))
+
+(define (compiler-backend-cold-outline-record!
+  [home-handle : i64]
+  [chunk-start : i64]
+  [chunk-end : i64]
+  [byte-start : i64]
+  [byte-end : i64]
+  [mode : i64]) : unit
+  (when
+    (> byte-end byte-start)
+    (let
+      [idx : i64 compiler-backend-cold-outline-count]
+      (compiler-backend-cold-outline-reserve! home-handle (+ idx 1))
+      (set!
+        (array-ref compiler-backend-cold-outline-chunk-starts idx)
+        chunk-start)
+      (set! (array-ref compiler-backend-cold-outline-chunk-ends idx) chunk-end)
+      (set! (array-ref compiler-backend-cold-outline-starts idx) byte-start)
+      (set! (array-ref compiler-backend-cold-outline-ends idx) byte-end)
+      (set! (array-ref compiler-backend-cold-outline-modes idx) mode)
+      (set! compiler-backend-cold-outline-count (+ idx 1)))))
+
+(define (compiler-backend-program-has-cold-decl?
+  [program : (& compiler_ir_types.CompilerIrProgram)]) : bool
+  (match program
+    [(Program _ functions externs _authority)
+      (let
+        [fcount : i64
+          (compiler_ir_types.compiler-ir-function-seq-count functions)]
+        [ecount : i64 (compiler_ir_types.compiler-ir-extern-seq-count externs)]
+        (for [i (iterator.range 0 fcount)]
+          (match (compiler_ir_types.compiler-ir-function-seq-borrow functions i)
+            [(Function _ _ _ _ _ _ cold?) (when cold? (return true))]))
+        (for [i (iterator.range 0 ecount)]
+          (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs i)
+            [(Extern _ _ _ _ _ _ _ _ _ _ _ cold?) (when cold? (return true))]))
+        false)]))
+
+(define (compiler-backend-cold-callees-install!
+  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]) : unit
+  (let
+    [out : backend_label_i64_map.Map
+      (compiler_ir_types.compiler-ir-cold-callees-build functions externs)]
+    (if (> (backend_label_i64_map.len (& out)) 0)
+      (begin
+        (set! compiler-backend-program-has-cold? true)
+        (set! (array-ref compiler-backend-cold-callees 0) out))
+      (set! compiler-backend-program-has-cold? false))))
+
+(define (compiler-backend-cold-callees-clear!) : unit
+  (when
+    compiler-backend-program-has-cold?
+    (set! compiler-backend-program-has-cold? false)
+    (set!
+      (array-ref compiler-backend-cold-callees 0)
+      (backend_label_i64_map.with-capacity 0))))
+
+(define (compiler-backend-cold-block-labels
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : (__tl_dyn-array i64)
+  (if (not compiler-backend-program-has-cold?)
+    (__tl_make-array i64 0)
+    (compiler_ir_types.compiler-ir-cold-block-labels
+      blocks
+      (& (array-ref compiler-backend-cold-callees 0)))))
+
+(define (compiler-backend-cold-outline-function-mode
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [home-handle : i64]
+  [func : (& compiler_ir_types.CompilerIrFunction)]) : i64
+  (match func
+    [(Function name _ _ _ raw-blocks _ cold?)
+      (if cold?
+        2
+        (let
+          [cold-labels : (__tl_dyn-array i64)
+            (compiler-backend-cold-block-labels raw-blocks)]
+          [count : i64 (array-length (& cold-labels))]
+          (if (= count 0)
+            -1
+            (let
+              [entry-label : i64
+                (match raw-blocks
+                  [(Array seq)
+                    (if (>
+                      (compiler_ir_types.compiler-ir-block-seq-count seq)
+                      0)
+                      (match (compiler_ir_types.compiler-ir-block-seq-borrow
+                        seq
+                        0)
+                        [(Block label _) label])
+                      (compiler_ir_types.compiler-ir-label-none))])]
+              [entry-cold? : bool false]
+              [scope : String
+                (be_facts.compiler-backend-function-label-scope
+                  program-index
+                  name)]
+              (unsafe
+                (in-arena
+                  (arena.from-raw-handle home-handle)
+                  (for [k (iterator.range 0 count)]
+                    (let
+                      [lbl : i64 (array-ref cold-labels k)]
+                      (if (= lbl entry-label)
+                        (set! entry-cold? true)
+                        (let
+                          [asm-lbl : String
+                            (be_operand.compiler-backend-asm-label
+                              (string.copy (& scope))
+                              lbl)]
+                          (unless
+                            compiler-backend-cold-outline-labels-active?
+                            (set!
+                              (array-ref compiler-backend-cold-outline-labels 0)
+                              (backend_label_i64_map.with-capacity 16))
+                            (set!
+                              compiler-backend-cold-outline-labels-active?
+                              true))
+                          (backend_label_i64_map.insert-ref!
+                            (&mut
+                              (array-ref compiler-backend-cold-outline-labels 0))
+                            (be_peephole.compiler-backend-outline-hash-string
+                              (& asm-lbl))
+                            1)))))))
+              (if entry-cold?
+                1
+                0)))))]))
+
 (define (compiler-backend-emit-function-seq-stream-into
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -26391,67 +26959,73 @@
   [crt-entry : bool]
   [scratch : i64]
   [buf : text_buf.TextBuf]) : be_state.ResultCompilerBackendBuffer
-  (for [index
-    (iterator.range
-      0
-      (compiler_ir_types.compiler-ir-function-seq-count functions))]
-    (let
-      [func : compiler_ir_types.CompilerIrFunction
-        (be_state.compiler-backend-global-array-element-shared-view
-          functions.slots
-          index)]
-      [caller-arena : arena.Arena (arena.current)]
-      (begin
-        (compiler-backend-assembly-stream-begin-raw!
-          program-index.backend-state
-          (be_state.compiler-backend-state-stream-state
-            program-index.backend-state))
-        (cfg
-          compile-profile
-          (be_state.compiler-backend-profile-detail-start
-            program-index.profile-state))
-        (match (compiler-backend-emit-function-escaping
-          type-segment-bases
-          target
-          (be_simd.compiler-backend-effective-function-mode
-            mode
-            program-index.backend-state
-            (be_state.compiler-backend-global-shared-view func))
-          (be_state.compiler-backend-global-shared-view func)
-          (be_state.compiler-backend-global-shared-view all-functions)
-          (be_state.compiler-backend-global-shared-view globals)
-          (be_state.compiler-backend-global-shared-view global-types)
-          (be_state.compiler-backend-global-shared-view externs)
-          plan
-          program-index
-          (be_state.compiler-backend-global-shared-view spans)
-          (be_state.compiler-backend-global-shared-view span-index)
-          emit-entry
-          crt-entry
-          scratch)
-          [(Ok head)
-            (begin
-              (cfg
-                compile-profile
-                (be_state.compiler-backend-profile-detail-finish
-                  program-index.profile-state
-                  "function"
-                  (be_state.compiler-backend-profile-function-name
-                    program-index.backend-state
-                    func)))
-              (compiler-backend-assembly-stream-process-string!
-                head
-                program-index.backend-state
-                (be_state.compiler-backend-state-stream-state
-                  program-index.backend-state))
-              (compiler-backend-assembly-stream-rewind-raw!
-                (be_state.compiler-backend-state-stream-state
-                  program-index.backend-state))
-              (unsafe
-                (arena.set! caller-arena))
-              unit)]
-          [(Err message)
-            (return
+  (let
+    [backend-state : be_state.CompilerBackendState program-index.backend-state]
+    [stream : be_state.CompilerBackendStreamState
+      (be_state.compiler-backend-state-stream-state backend-state)]
+    [track-cold-outline? : bool
+      (and
+        compiler-backend-program-has-cold?
+        (be_state.compiler-backend-state-closed-executable? backend-state)
+        (be_state.compiler-backend-state-scalar-registers-enabled?
+          backend-state)
+        (not (be_state.compiler-backend-state-optimize-for-size? backend-state))
+        (not (compiler_ir_types.compiler-debug-info-enabled?)))]
+    [home-arena : i64
+      (be_state.compiler-backend-state-emission-arena backend-state)]
+    (for [index
+      (iterator.range
+        0
+        (compiler_ir_types.compiler-ir-function-seq-count functions))]
+      (let
+        [func : compiler_ir_types.CompilerIrFunction
+          (be_state.compiler-backend-global-array-element-shared-view
+            functions.slots
+            index)]
+        [outline-mode : i64
+          (if track-cold-outline?
+            (compiler-backend-cold-outline-function-mode
+              program-index
+              home-arena
+              (& func))
+            -1)]
+        [caller-arena : arena.Arena (arena.current)]
+        [chunk-start : i64 0]
+        [byte-start : i64 0]
+        (when
+          (>= outline-mode 0)
+          (compiler-backend-assembly-stream-flush-batch! backend-state stream)
+          (let
+            [out-before : text_buf.TextBuf
+              (compiler-backend-assembly-stream-output stream)]
+            (set! chunk-start (text_buf.chunk-count (& out-before.chunks) 0))
+            (set! byte-start (text_buf.length (& out-before)))))
+        (begin
+          (compiler-backend-assembly-stream-begin-raw! backend-state stream)
+          (cfg
+            compile-profile
+            (be_state.compiler-backend-profile-detail-start
+              program-index.profile-state))
+          (match (compiler-backend-emit-function-escaping
+            type-segment-bases
+            target
+            (be_simd.compiler-backend-effective-function-mode
+              mode
+              backend-state
+              (be_state.compiler-backend-global-shared-view func))
+            (be_state.compiler-backend-global-shared-view func)
+            (be_state.compiler-backend-global-shared-view all-functions)
+            (be_state.compiler-backend-global-shared-view globals)
+            (be_state.compiler-backend-global-shared-view global-types)
+            (be_state.compiler-backend-global-shared-view externs)
+            plan
+            program-index
+            (be_state.compiler-backend-global-shared-view spans)
+            (be_state.compiler-backend-global-shared-view span-index)
+            emit-entry
+            crt-entry
+            scratch)
+            [(Ok head)
               (begin
                 (cfg
                   compile-profile
@@ -26459,12 +27033,46 @@
                     program-index.profile-state
                     "function"
                     (be_state.compiler-backend-profile-function-name
-                      program-index.backend-state
+                      backend-state
                       func)))
+                (compiler-backend-assembly-stream-process-string!
+                  head
+                  backend-state
+                  stream)
+                (when
+                  (>= outline-mode 0)
+                  (compiler-backend-assembly-stream-flush-batch!
+                    backend-state
+                    stream)
+                  (let
+                    [out-after : text_buf.TextBuf
+                      (compiler-backend-assembly-stream-output stream)]
+                    (compiler-backend-cold-outline-record!
+                      home-arena
+                      chunk-start
+                      (text_buf.chunk-count (& out-after.chunks) 0)
+                      byte-start
+                      (text_buf.length (& out-after))
+                      outline-mode)))
+                (compiler-backend-assembly-stream-rewind-raw! stream)
                 (unsafe
                   (arena.set! caller-arena))
-                (Err message)))]))))
-  (Ok buf))
+                unit)]
+            [(Err message)
+              (return
+                (begin
+                  (cfg
+                    compile-profile
+                    (be_state.compiler-backend-profile-detail-finish
+                      program-index.profile-state
+                      "function"
+                      (be_state.compiler-backend-profile-function-name
+                        backend-state
+                        func)))
+                  (unsafe
+                    (arena.set! caller-arena))
+                  (Err message)))]))))
+    (Ok buf)))
 
 (define (compiler-backend-emit-functions-buffer-into
   [type-segment-bases : i64]
@@ -26610,7 +27218,8 @@
         (be_facts.compiler-backend-group-vars-enable!
           program-index.backend-state
           groups
-          (compiler_liveness.compiler-live-set-empty)))]
+          (compiler_liveness.compiler-live-set-empty)
+          (compiler_regalloc.compiler-reg-assignment-table-empty)))]
     [frame : i64
       (+
         (be_facts.compiler-backend-frame-size
@@ -27118,7 +27727,11 @@ tl_shared_object_init:
                 program-index
                 (be_state.compiler-backend-global-shared-view span-index)))
             (str_cat.str-cat
-              (be_scalar.compiler-backend-backtrace-map-prefix target)
+              (be_scalar.compiler-backend-backtrace-map-prefix
+                target
+                (be_state.compiler-backend-state-library-object?
+                  program-index.backend-state)
+                target-policy.shared-object)
               (be_scalar.compiler-backend-abort-table-prefix
                 target
                 (be_state.compiler-backend-state-library-object?
@@ -27167,6 +27780,13 @@ tl_shared_object_init:
           (compiler-backend-copy-thunk-size-counts-collect!
             (& functions)
             program-index.backend-state)
+          (unsafe
+            (in-arena
+              (arena.from-raw-handle
+                (be_state.compiler-backend-state-emission-arena
+                  program-index.backend-state))
+              (compiler-backend-cold-outline-reset!)))
+          (compiler-backend-cold-callees-install! (& functions) (& externs))
           (match (compiler-backend-emit-functions-buffer-into
             type-segment-bases
             target
@@ -27185,6 +27805,7 @@ tl_shared_object_init:
             function-input)
             [(Ok with-functions)
               (begin
+                (compiler-backend-cold-callees-clear!)
                 (cfg
                   compile-profile
                   (be_state.compiler-backend-profile-finish
@@ -27214,11 +27835,12 @@ tl_shared_object_init:
                         target-policy.shared-object
                         (be_state.compiler-backend-state-abort-site-counter
                           program-index.backend-state))
-                      (be_scalar.compiler-backend-backtrace-map-trailer target)
-                      (be_scalar.compiler-backend-debug-trailer
+                      (be_scalar.compiler-backend-backtrace-map-trailer
                         target
-                        functions
-                        program-index))))
+                        (be_state.compiler-backend-state-library-object?
+                          program-index.backend-state)
+                        target-policy.shared-object)
+                      (be_scalar.compiler-backend-debug-trailer target))))
                   [(Ok with-adapters)
                     (begin
                       (cfg
@@ -27242,8 +27864,11 @@ tl_shared_object_init:
                                   (be_data.compiler-backend-runtime-functions-for-target
                                     target
                                     runtime-features
-                                    (be_state.compiler-backend-state-closed-executable?
-                                      program-index.backend-state)
+                                    (and
+                                      (be_state.compiler-backend-target-elf?
+                                        target)
+                                      (be_state.compiler-backend-state-closed-executable?
+                                        program-index.backend-state))
                                     (be_state.compiler-backend-state-archive-runtime?
                                       program-index.backend-state)
                                     (not
@@ -27288,6 +27913,12 @@ tl_shared_object_init:
                               buf)))))]
                   [(Err message)
                     (begin
+                      (unsafe
+                        (in-arena
+                          (arena.from-raw-handle
+                            (be_state.compiler-backend-state-emission-arena
+                              program-index.backend-state))
+                          (compiler-backend-cold-outline-reset!)))
                       (cfg
                         compile-profile
                         (be_state.compiler-backend-profile-finish
@@ -27296,6 +27927,13 @@ tl_shared_object_init:
                       (Err message))]))]
             [(Err message)
               (begin
+                (compiler-backend-cold-callees-clear!)
+                (unsafe
+                  (in-arena
+                    (arena.from-raw-handle
+                      (be_state.compiler-backend-state-emission-arena
+                        program-index.backend-state))
+                    (compiler-backend-cold-outline-reset!)))
                 (cfg
                   compile-profile
                   (be_state.compiler-backend-profile-finish
@@ -27535,15 +28173,21 @@ tl_shared_object_init:
   [program : compiler_ir_types.CompilerIrProgram]
   [target : be_state.CompilerBackendTarget]
   [profile-state : profile_state.CompilerProfileState]) : be_state.CompilerBackendObjectEligibility
-  (if (>
-    (string.string-length
-      (compiler-backend-state-authorize-return-storage!
-        backend-state
-        pools
-        program
-        target))
-    0)
-    ;; The object emitter reports this authority problem as an error.
+  (if (or
+    (>
+      (string.string-length
+        (compiler-backend-state-authorize-return-storage!
+          backend-state
+          pools
+          program
+          target))
+      0)
+    (and
+      (be_state.compiler-backend-state-scalar-registers-enabled? backend-state)
+      (compiler-backend-program-has-cold-decl? (& program))))
+    ;; The object emitter reports return-storage authority problems as errors,
+    ;; and programs with eligible cold functions/decls at -O2/-Os take the
+    ;; driver's assembly fallback so cold size policy and filtered outlining run.
     (be_state.CompilerBackendObjectEligibility.Unsupported
       (be_state.compiler-backend-object-unsupported-semantics-category))
     (be_object.compiler-backend-object-program-eligibility-with-type-segment-bases-and-profile-state
@@ -28173,14 +28817,28 @@ tl_shared_object_init:
                     (arena.set! emit-arena))
                   (set!
                     final
-                    (be_peephole.compiler-backend-arg-entry-optimize
-                      final
-                      (unsafe
-                        (ptr-read
-                          (int->ptr
-                            (cast arg-entries : u64)
-                            : (Ptr be_state.CompilerBackendArgEntries))))
-                      final-home-arena)))
+                    (if (> compiler-backend-cold-outline-count 0)
+                      (be_peephole.compiler-backend-arg-entry-optimize-with-ranges
+                        final
+                        (unsafe
+                          (ptr-read
+                            (int->ptr
+                              (cast arg-entries : u64)
+                              : (Ptr be_state.CompilerBackendArgEntries))))
+                        final-home-arena
+                        compiler-backend-cold-outline-count
+                        (& compiler-backend-cold-outline-chunk-starts)
+                        (& compiler-backend-cold-outline-chunk-ends)
+                        (&mut compiler-backend-cold-outline-starts)
+                        (&mut compiler-backend-cold-outline-ends))
+                      (be_peephole.compiler-backend-arg-entry-optimize
+                        final
+                        (unsafe
+                          (ptr-read
+                            (int->ptr
+                              (cast arg-entries : u64)
+                              : (Ptr be_state.CompilerBackendArgEntries))))
+                        final-home-arena))))
                 (unsafe
                   (arena.destroy emit-arena))
                 (unsafe
@@ -28194,29 +28852,44 @@ tl_shared_object_init:
                   backend-state)
                 (cond
                   [(be_state.compiler-backend-state-emission-target-policy
-                      backend-state).shared-object
+                    backend-state).shared-object
+                    (compiler-backend-cold-outline-reset!)
                     (be_data.compiler-backend-shared-object-assembly
                       (text_buf.render final))]
                   [(and
-                      emit-entry
-                      (be_state.compiler-backend-state-tail-merging-enabled?
+                      (be_state.compiler-backend-state-closed-executable?
                         backend-state)
-                      (not
-                        (be_state.compiler-backend-state-optimize-for-size?
-                          backend-state))
-                      (not (compiler_ir_types.compiler-debug-info-enabled?))
                       (or
-                        (be_state.compiler-backend-target-coff? target)
-                        (be_state.compiler-backend-state-closed-executable?
-                          backend-state)))
+                        (be_state.compiler-backend-target-elf? target)
+                        (> compiler-backend-cold-outline-count 0)))
+                    (Ok
+                      (text_buf.append
+                        (text_buf.empty)
+                        (compiler-backend-closed-executable-finish
+                          backend-state
+                          target
+                          emit-entry
+                          (text_buf.render final))))]
+                  [(and
+                    emit-entry
+                    (be_state.compiler-backend-state-tail-merging-enabled?
+                      backend-state)
+                    (not
+                      (be_state.compiler-backend-state-optimize-for-size?
+                        backend-state))
+                    (not (compiler_ir_types.compiler-debug-info-enabled?))
+                    (be_state.compiler-backend-target-coff? target))
+                    (compiler-backend-cold-outline-reset!)
                     (Ok
                       (text_buf.append
                         (text_buf.empty)
                         (be_peephole.compiler-backend-machine-outline
                           (text_buf.render final)
-                          (be_state.compiler-backend-target-coff? target)
+                          true
                           false)))]
-                  [else (Ok final)]))]
+                  [else
+                    (compiler-backend-cold-outline-reset!)
+                    (Ok final)]))]
             [(Err message)
               (let
                 [owned-message : (Box compiler_diagnostic.CompilerDiagnostic)
@@ -28234,6 +28907,8 @@ tl_shared_object_init:
                   (arena.set! home-arena))
                 (unsafe
                   (arena.destroy peephole-arena))
+                (compiler-backend-cold-callees-clear!)
+                (compiler-backend-cold-outline-reset!)
                 (compiler-backend-clear-scratch-escaped-emit-state!
                   backend-state)
                 (Err owned-message))]))))))
@@ -28314,11 +28989,7 @@ tl_shared_object_init:
           emit-entry
           crt-entry
           profile-state))]
-    [asm : String (text_buf.render buf)]
-    (Ok
-      (if (be_state.compiler-backend-state-closed-executable? backend-state)
-        (compiler-backend-closed-executable-finish backend-state target asm)
-        asm))))
+    (Ok (text_buf.render buf))))
 
 ;; The closed program is the whole text, so only now are helper fragments
 ;; known dead and every surviving return tail known. Size-mode epilogue
@@ -28330,23 +29001,68 @@ tl_shared_object_init:
 (define (compiler-backend-closed-executable-finish
   [backend-state : be_state.CompilerBackendState]
   [target : be_state.CompilerBackendTarget]
+  [emit-entry : bool]
   [asm : String]) : String
   (let
-    [kept : String
-      (if (be_state.compiler-backend-state-archive-runtime? backend-state)
-        asm
-        (runtime_prune.prune asm))]
     [coff? : bool (be_state.compiler-backend-target-coff? target)]
-    [size? : bool
+    [opt-size? : bool
       (be_state.compiler-backend-state-optimize-for-size? backend-state)]
-    (if (or (not size?) (compiler_ir_types.compiler-debug-info-enabled?))
-      kept
-      (be_peephole.compiler-backend-machine-outline
-        (if (and size? (not coff?))
-          (runtime_prune.intern-epilogues kept)
-          kept)
+    [debug-info? : bool (compiler_ir_types.compiler-debug-info-enabled?)]
+    [cold-outline? : bool
+      (and
+        (not opt-size?)
+        (not debug-info?)
+        (be_state.compiler-backend-state-scalar-registers-enabled?
+          backend-state)
+        (> compiler-backend-cold-outline-count 0))]
+    [tail-merge? : bool
+      (and
+        emit-entry
+        (not opt-size?)
+        (not debug-info?)
+        (be_state.compiler-backend-state-tail-merging-enabled? backend-state))]
+    ;; COFF retains its runtime fragments and unwind records here.
+    [kept : String
+      (if (or
         coff?
-        true))))
+        (be_state.compiler-backend-state-archive-runtime? backend-state))
+        asm
+        (runtime_prune.prune-with-ranges!
+          asm
+          (if cold-outline?
+            compiler-backend-cold-outline-count
+            0)
+          (&mut compiler-backend-cold-outline-starts)
+          (&mut compiler-backend-cold-outline-ends)))]
+    (cond
+      [cold-outline?
+        (let
+          [outlined : String
+            (be_peephole.compiler-backend-machine-outline-ranges
+              kept
+              coff?
+              compiler-backend-cold-outline-count
+              (& compiler-backend-cold-outline-starts)
+              (& compiler-backend-cold-outline-ends)
+              (& compiler-backend-cold-outline-modes)
+              (& (array-ref compiler-backend-cold-outline-labels 0)))]
+          (compiler-backend-cold-outline-reset!)
+          (if tail-merge?
+            (be_peephole.compiler-backend-machine-outline outlined coff? false)
+            outlined))]
+      [(or (not opt-size?) debug-info?)
+        (compiler-backend-cold-outline-reset!)
+        (if tail-merge?
+          (be_peephole.compiler-backend-machine-outline kept coff? false)
+          kept)]
+      [else
+        (compiler-backend-cold-outline-reset!)
+        (be_peephole.compiler-backend-machine-outline
+          (if (not coff?)
+            (runtime_prune.intern-epilogues kept)
+            kept)
+          coff?
+          true)])))
 
 (define (compiler-backend-lower-mode-for-target
   [target : be_state.CompilerBackendTarget]

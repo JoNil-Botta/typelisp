@@ -5899,8 +5899,112 @@
           (asm-lacks? body "%r13")))]
     [(Err _) false]))
 
+;; Stack-only frames still color where the uncolored frame passes the
+;; size bound, and stdlib crypto functions color at any size (the scrub
+;; windows are sized against their colored frames). Sources are the branch
+;; storage shape above: one at 48 elements per branch, and one at 8 under a
+;; `stdlib-crypto-` name short enough to keep its full link symbol.
+(define compiler-backend-stack-only-frame-color-large-source : String
+  "(extern (opaque [value : i64]) : i64 (:symbol \"opaque\"))
+(define (big-branch-storage [condition : bool]) : i64
+  (if condition
+    (let
+      [items : (Array i64 48)
+        (array 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48)]
+      (opaque (array-ref items 47)))
+    (let
+      [items : (Array i64 48)
+        (array 1001 1002 1003 1004 1005 1006 1007 1008 1009 1010 1011 1012 1013 1014 1015 1016 1017 1018 1019 1020 1021 1022 1023 1024 1025 1026 1027 1028 1029 1030 1031 1032 1033 1034 1035 1036 1037 1038 1039 1040 1041 1042 1043 1044 1045 1046 1047 1048)]
+      (opaque (array-ref items 46)))))
+(define keep-big-branch-storage : (-> bool i64)
+  big-branch-storage)
+(define (main) : i64
+  (big-branch-storage (= (opaque 0) 0)))")
+(define compiler-backend-stack-only-frame-color-crypto-source : String
+  "(extern (opaque [value : i64]) : i64 (:symbol \"opaque\"))
+(define (stdlib-crypto-bs [condition : bool]) : i64
+  (if condition
+    (let
+      [items : (Array i64 8) (array 1 2 3 4 5 6 7 8)]
+      (opaque (array-ref items 7)))
+    (let
+      [items : (Array i64 8) (array 11 12 13 14 15 16 17 18)]
+      (opaque (array-ref items 6)))))
+(define keep-stdlib-crypto-bs : (-> bool i64)
+  stdlib-crypto-bs)
+(define (main) : i64
+  (stdlib-crypto-bs (= (opaque 0) 0)))")
+
+;; Opt1 stack-only emission of `source`; `symbol` is the function's label.
+;; `colored` is the exact frame with the two branches sharing one slot set;
+;; `uncolored` is the size measured with the coloring trigger disabled.
+(define (compiler-backend-stack-only-colored-frame-target-ok?
+  [source : (& source str)]
+  [symbol : String]
+  [target : be_state.CompilerBackendTarget]
+  [colored : i64]
+  [uncolored : i64]) : bool
+  (match (compiler-backend-emit-source-stack-only-for-target-and-level
+    (string.copy source)
+    target
+    1)
+    [(Ok asm)
+      (let
+        [body : String (compiler-backend-asm-function-body asm symbol)]
+        [windows? : bool (be_facts.compiler-backend-target-windows? target)]
+        [size : String (string.int->string colored)]
+        [frame : String
+          (if windows?
+            (str_cat.str-cat
+              "    subq $"
+              size
+              ", %rsp\n    .seh_stackalloc "
+              size
+              "\n")
+            (str_cat.str-cat "    subq $" size ", %rsp\n"))]
+        [uncolored-frame : String
+          (str_cat.str-cat
+            "    subq $"
+            (string.int->string uncolored)
+            ", %rsp\n")]
+        (and
+          (asm-has? body frame)
+          (asm-lacks? body uncolored-frame)
+          (or (not windows?) (asm-lacks? body "%rbp"))
+          (asm-lacks? body "%r12")
+          (asm-lacks? body "%r13")))]
+    [(Err _) false]))
+
+(define (compiler-backend-stack-only-colored-frame-ok?) : bool
+  (and
+    (compiler-backend-stack-only-colored-frame-target-ok?
+      (& compiler-backend-stack-only-frame-color-large-source)
+      "_tl_f0"
+      (be_state.CompilerBackendTarget.Linux)
+      1224
+      2440)
+    (compiler-backend-stack-only-colored-frame-target-ok?
+      (& compiler-backend-stack-only-frame-color-large-source)
+      "_tl_f0"
+      (be_state.CompilerBackendTarget.Windows)
+      1256
+      2472)
+    (compiler-backend-stack-only-colored-frame-target-ok?
+      (& compiler-backend-stack-only-frame-color-crypto-source)
+      "_tl_stdlib_crypto_bs"
+      (be_state.CompilerBackendTarget.Linux)
+      264
+      520)
+    (compiler-backend-stack-only-colored-frame-target-ok?
+      (& compiler-backend-stack-only-frame-color-crypto-source)
+      "_tl_stdlib_crypto_bs"
+      (be_state.CompilerBackendTarget.Windows)
+      296
+      552)))
+
 (define (compiler-backend-stack-only-frame-color-ok?) : bool
   (and
+    (compiler-backend-stack-only-colored-frame-ok?)
     (compiler-backend-stack-only-frame-color-target-level-ok?
       (be_state.CompilerBackendTarget.Linux)
       0)

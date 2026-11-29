@@ -2450,6 +2450,12 @@ protocol lookup:
 - An owned `(Array T N)` evaluates into hidden loop state and yields each `T`
   by value. A non-`Copy` source is consumed once; moving an item transfers that
   element to the body. A structurally `Copy` source remains reusable.
+  When elements carry cleanup obligations, the body must discharge or transfer
+  each yielded owner. A `break`, `return`, or propagating `try` that can leave
+  unvisited owners in the array is rejected. A singleton is exhausted once
+  its item has been yielded. A `continue` to the next item is valid after the
+  current item's discharge. In a zip, the other sources must guarantee enough
+  steps to exhaust this array. Fixed-array lengths provide that guarantee.
 - A shared reference to `(Array T N)`, `(Slice T)` or `(__tl_dyn-array T)`
   yields `(& source T)`.
 - A mutable reference to `(Array T N)`, `(Slice T)` or `(__tl_dyn-array T)`

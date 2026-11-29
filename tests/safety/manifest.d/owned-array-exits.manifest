@@ -1,0 +1,5 @@
+owned_array_exit_break|check-fail|tests/safety/owned_array_exit_break.tl|tests/safety/owned_array_exit_break.tl|cleanup obligation of unvisited array elements is not discharged before this break
+owned_array_exit_return|check-fail|tests/safety/owned_array_exit_return.tl|tests/safety/owned_array_exit_return.tl|cleanup obligation of unvisited array elements is not discharged before this return
+owned_array_exit_try|check-fail|tests/safety/owned_array_exit_try.tl|tests/safety/owned_array_exit_try.tl|cleanup obligation of unvisited array elements is not discharged before this try
+owned_array_exit_ok|run-exit|tests/safety/owned_array_exit_ok.tl|123|-
+owned_array_exit_zip|check-fail|tests/safety/owned_array_exit_zip.tl|tests/safety/owned_array_exit_zip.tl|cleanup obligation of unvisited array elements is not discharged when a shorter iterator ends the loop

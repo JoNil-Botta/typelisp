@@ -2485,6 +2485,7 @@
             [(typed.TypedBinderKind.Parameter) true]
             [(typed.TypedBinderKind.Local) false]
             [(typed.TypedBinderKind.Owner) false]
+            [(typed.TypedBinderKind.OwnedArray _) false]
             [(typed.TypedBinderKind.WithOwner _) false]
             [(typed.TypedBinderKind.MoveAwareOwner _) false]
             [(typed.TypedBinderKind.Affine) false]
@@ -2507,6 +2508,10 @@
             binder.name
             (match (& binder.kind)
               [(typed.TypedBinderKind.Owner) 1]
+              [(typed.TypedBinderKind.OwnedArray count)
+                (if (= count 1)
+                  10
+                  11)]
               [(typed.TypedBinderKind.WithOwner _) 2]
               [(typed.TypedBinderKind.Affine) 3]
               ;; Cleanup effects only (`normalize-owner-cleanup-writes!`).
@@ -3464,7 +3469,7 @@
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
   (let
     [marker : i64
-      (if (= kind 1)
+      (if (or (= kind 1) (= kind 10))
         (try (normalize-local! state 1 false source))
         -1)]
     (when
@@ -3534,6 +3539,19 @@
           (normalize-place-id (& state) marker))
         source))))
 
+(define (normalize-owner-marker
+  [state : (& state NormalizeState)]
+  [place : i64]) : i64
+  (let
+    [index : i64 (- state.owner-count 1)]
+    [marker : i64 -1]
+    (while (and (< marker 0) (>= index 0))
+      (when
+        (= (array-ref state.owner-places index) place)
+        (set! marker (array-ref state.owner-markers index)))
+      (set! index (- index 1)))
+    marker))
+
 ;; A `let` owner moved out whole into `dest` at `block`: its marker is
 ;; cleared, and its obligation travels with the value.
 (define (normalize-owner-moved!
@@ -3543,13 +3561,7 @@
   [dest : i64]
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
   (let
-    [index : i64 (- state.owner-count 1)]
-    [marker : i64 -1]
-    (while (and (< marker 0) (>= index 0))
-      (when
-        (= (array-ref state.owner-places index) place)
-        (set! marker (array-ref state.owner-markers index)))
-      (set! index (- index 1)))
+    [marker : i64 (normalize-owner-marker (& state) place)]
     (if (< marker 0)
       (NormalizeUnit.Ok unit)
       (begin
@@ -3721,12 +3733,37 @@
       (let
         [place : i64 (array-ref state.owner-places index)]
         [marker : i64 (array-ref state.owner-markers index)]
+        [kind : i64 (array-ref state.owner-kinds index)]
         (cond
-          [(= (array-ref state.owner-kinds index) 8)
-            (try (normalize-retire! state block place))]
+          [(>= kind 9)
+            ;; 9 is the possible remainder after an item was acquired. Only
+            ;; breaking its own loop abandons it. 10 and 11 cover the whole
+            ;; state, including construction of later iterators. The singleton
+            ;; marker is cleared as soon as its only item moves into the body.
+            (when
+              (if (= kind 9)
+                (= exit 2)
+                (and (> exit 0) (< exit 5)))
+              (let
+                [pending : i64
+                  (if (>= marker 0)
+                    marker
+                    place)]
+                (try
+                  (normalize-exit-check!
+                    state
+                    block
+                    place
+                    pending
+                    9
+                    exit
+                    (own.OwnershipOperation.RequireEmpty
+                      (normalize-place-id (& state) pending))
+                    source))))]
+          [(= kind 8) (try (normalize-retire! state block place))]
           ;; The cleanup runs with the owner still held, so its effects come
           ;; before the owner is consumed.
-          [(= (array-ref state.owner-kinds index) 2)
+          [(= kind 2)
             (try (normalize-owner-cleanup-writes! state block place source))
             (try
               (normalize-exit-check!
@@ -3743,7 +3780,7 @@
           ;; still owns its value: its effects apply there, and the loans it
           ;; holds stay live to there whether or not it was moved out (Rust's
           ;; drop-liveness, without the init test).
-          [(= (array-ref state.owner-kinds index) 6)
+          [(= kind 6)
             (try (normalize-owner-cleanup-writes! state block place source))
             (try
               (normalize-note-use!
@@ -3752,7 +3789,7 @@
                 (array-ref state.instruction-counts block)
                 place))]
           ;; An `:invalidate` brand must have ended.
-          [(= (array-ref state.owner-kinds index) 5)
+          [(= kind 5)
             (try
               (normalize-exit-check!
                 state
@@ -4290,6 +4327,7 @@
             "place that must be empty may hold a value")]
         [status : i64
           (cond
+            [(= check 9) 8]
             [(= check 2) 4]
             [maybe? 1]
             [(= check 1) 3]
@@ -4625,6 +4663,7 @@
   [depth : i64]) : NormalizeValueResult
   (let
     [dest : i64 (try (normalize-binder! state store lease binder))]
+    [owner-kind : i64 (normalize-binder-owner (& state) dest)]
     [type : i64 (array-ref state.body.places dest).type.index]
     [_definition : unit
       (if assign?
@@ -4729,7 +4768,7 @@
             (normalize-obligation-consume!
               state
               value.place
-              (normalize-cleanup-owner? (normalize-binder-owner (& state) dest))
+              (normalize-cleanup-owner? owner-kind)
               (& node.source)))
           (try
             (normalize-transfer!
@@ -4753,15 +4792,15 @@
             (and
               (not assign?)
               (or
-                (normalize-cleanup-owner?
-                  (normalize-binder-owner (& state) dest))
-                (= (normalize-binder-owner (& state) dest) 6)))
+                (normalize-cleanup-owner? owner-kind)
+                (= owner-kind 6)
+                (>= owner-kind 10)))
             (try
               (normalize-owner-bind!
                 state
                 value.block
                 dest
-                (normalize-binder-owner (& state) dest)
+                owner-kind
                 (& node.source))))
           (normalize-value! state value.block 0 (& node.source)))))))
 
@@ -7239,6 +7278,29 @@
         (own.OwnershipOperation.Read
           (normalize-place-id (& state) formed.place))
         (& node.source)))
+    ;; The loop can still hold unvisited owners after yielding this item.
+    ;; Keep that obligation at the iteration's loop depth, independently of
+    ;; the item, which the body may already have transferred.
+    (match (normalize-binder-owner (& state) formed.place)
+      [10
+        (let
+          [marker : i64 (normalize-owner-marker (& state) formed.place)]
+          (try
+            (normalize-emit!
+              state
+              formed.block
+              (own.OwnershipOperation.Invalidate
+                (normalize-place-id (& state) marker))
+              (& node.source))))]
+      [11
+        (try
+          (normalize-owner-bind!
+            state
+            formed.block
+            formed.place
+            9
+            (& node.source)))]
+      [_ unit])
     (let
       [element : NormalizeValue
         (try (normalize-value! state formed.block node.type (& node.source)))]

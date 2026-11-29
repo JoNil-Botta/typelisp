@@ -69498,6 +69498,11 @@
                       ;; A `let` of a cleanup-owning aggregate owns a cleanup
                       ;; obligation (SPEC 4.7.1).
                       (cond
+                        [(and move-aware? (not with?))
+                          (tc-owned-array-binder-kind
+                            ctx
+                            (tc-type-strip-region
+                              (tc-resolve-type ctx binding-ty)))]
                         [move-aware?
                           (if (= cleanup -1)
                             typed.TypedBinderKind.Local
@@ -69539,6 +69544,16 @@
                                 (typed.TypedOperation.Initialize binder)
                                 (__tl_make-array child)
                                 (TcSelectedSink.Capture store lease bindings))])])]))))]))]))
+
+(define (tc-owned-array-binder-kind [ctx : TcContext] [array-ty : ast.AstType]) : typed.TypedBinderKind
+  (match array-ty
+    [(ast.AstType.Array elem count)
+      (if (and
+        (> count 0)
+        (tc-type-reaches-cleanup? ctx (tc-context-type-get ctx elem)))
+        (typed.TypedBinderKind.OwnedArray count)
+        typed.TypedBinderKind.Local)]
+    [_ typed.TypedBinderKind.Local]))
 
 ;; A Copy arena handle the legacy rules track per binder (SPEC 5.16): a direct
 ;; owner annotated with the bare `Arena` type, or a phase token.
@@ -70264,8 +70279,8 @@
 ;; `__tl_for-owned-state` (the `for` macro iterating a fixed array by value;
 ;; lowered as `(let [source-name source] [index-name 0] body)`): the array
 ;; moves into a private local no other code names, and the index starts at
-;; 0. The local takes no cleanup obligation (a move-aware binding): the
-;; matching `__tl_for-owned-step` moves its elements out one at a time.
+;; 0. The matching step transfers one element to the item binding. The
+;; private state retains the obligations of elements it may still hold.
 (define (tc-selected-for-owned-sequence
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -136232,6 +136247,10 @@
                   "typecheck: cleanup owner `"
                   name
                   "` moved before with scope exit")]
+              [(= diagnostic.status 8)
+                (str_cat.str-cat
+                  "typecheck: cleanup obligation of unvisited array elements is not discharged "
+                  where)]
               ;; An `:invalidate` parameter's brand (SPEC 5.16).
               [invalidate?
                 (str_cat.str-cat
@@ -136260,6 +136279,8 @@
                     where))]))
           (cond
             [(= diagnostic.status 4) (tc-move-help)]
+            [(= diagnostic.status 8)
+              "finish iterating and discharge each element before leaving the loop"]
             [invalidate? (tc-move-invalidate-obligation-help)]
             [else (tc-move-obligation-help)]))))))
 

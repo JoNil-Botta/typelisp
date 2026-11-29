@@ -34,6 +34,7 @@
 (cfg test (import compiler_lower as lower))
 (cfg test (import compiler_object as cobj))
 (cfg test (import compiler_object_elf))
+(import compiler_diagnostic)
 (import package_lock_core)
 (import (vector.vector package_lock_core.PackageLockEntry core) as package_lock_entry_vec)
 (cfg test (import compiler_parse_core))
@@ -659,17 +660,19 @@
             "unreadable/typelisp.pkg"
             resolve-manifest
             (Locked))
-            [(Err message)
+            [(Err (PackageFailure diag))
               (string.eq
-                message
+                (compiler_diagnostic.compiler-diagnostic-message
+                  (& (deref diag)))
                 "build: library package `layer` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries")]
-            [(Ok _) false])
+            [_ false])
           (match (build.build-package-graph-add-node graph-node state)
-            [(Err message)
+            [(Err (PackageFailure diag))
               (string.eq
-                message
+                (compiler_diagnostic.compiler-diagnostic-message
+                  (& (deref diag)))
                 "build: acquired manifest at acquired/layer/typelisp.pkg: library package `layer` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries")]
-            [(Ok _) false]))))
+            [_ false]))))
     (io.panic "build package graph vector smoke failed")))
 
 (cfg
@@ -1432,12 +1435,15 @@
               1)
               [(Ok _)
                 (io.panic "package scheduler accepted the invalid worker")]
-              [(Err message)
-                (unless
-                  (string.eq
-                    message
-                    "build: failed to start package dependency `second`: process: executable path is empty")
-                  (io.panic message))])
+              [(Err failure)
+                (let
+                  [message : String
+                    (build.build-package-render-failure failure)]
+                  (unless
+                    (string.eq
+                      message
+                      "build: failed to start package dependency `second`: process: executable path is empty")
+                    (io.panic message)))])
             (unless
               (= (build-package-schedule-test-child-slot-state slot) 0)
               (io.panic "package scheduler returned with an unreaped worker"))
@@ -1546,7 +1552,7 @@
       (Release)
       (Linux))
       [(Ok _) ""]
-      [(Err message) message])))
+      [(Err failure) (build.build-package-render-failure failure)])))
 
 (cfg
   test

@@ -275,7 +275,7 @@ file dispatch.tl
         (io.write-file (& (user.user-config-path)) (byte_buf.str-as-bytes "invalid"))
         (match (build.source-tool-build-package-deps-only! (& path) Linux (& options) (& manifest))
           [(Ok) 0]
-          [(Err message) (io.print-error message) 1])])))
+          [(Err failure) (build.source-tool-report-dependency-worker-failure failure)])])))
 end-file
 file jobs-worker.sh
 #!/bin/sh

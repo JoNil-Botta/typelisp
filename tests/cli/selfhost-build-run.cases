@@ -456,6 +456,7 @@ step selfhost-cli-package-library-dependency-path
 exec "{{root}}/target/release/typelisp{{exe}}" build --manifest-path "{{dir}}/libdep/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 1
 stdout empty
+stderr contains error[E0404]:
 stderr contains library package `path_layer` cannot declare normal dependency `runtime`
 stderr contains declare `runtime` directly in the consuming application
 stderr contains use `link` for native libraries
@@ -562,6 +563,7 @@ step selfhost-cli-package-graph-github-cache-root-confined
 exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
 exit 1
 stdout empty
+stderr contains error[E0410]:
 stderr contains build: fetched package `remote` field `manifest` path `typelisp.pkg` is not confined to locked checkout `
 stderr not-contains outside-manifest-sentinel-was-read
 sh cc_dir_unlink "{{entry}}" && mv "{{entry}}.saved" "{{entry}}" && rm -rf "{{entry}}.manifest-outside"
@@ -572,6 +574,7 @@ step selfhost-cli-package-graph-github-cache-confined
 exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
 exit 1
 stdout empty
+stderr contains error[E0410]:
 stderr contains build: fetched package `gc_remote` field `entry` path `src/lib.tl` is not confined to locked checkout `
 stderr not-contains outside-sentinel-was-read
 sh cc_dir_unlink "{{entry}}/src" && mv "{{entry}}/src.saved" "{{entry}}/src" && rm -rf "{{entry}}.outside"
@@ -630,6 +633,7 @@ step selfhost-cli-package-graph-github-lock-missing
 exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
 exit 1
 stdout empty
+stderr contains error[E0407]:
 stderr contains build: --locked requires typelisp.lock entry for remote dependency `remote`
 test ! -f "{{dir}}/root/typelisp.lock"
 step selfhost-cli-package-graph-github-lock-first
@@ -687,6 +691,7 @@ step selfhost-cli-package-graph-github-lock-stale
 exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
 exit 1
 stdout empty
+stderr contains error[E0407]:
 stderr contains build: package lock entry for remote dependency `remote` is stale
 same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
 sh rm -rf "{{dir}}/root/target/typelisp/git-deps"
@@ -694,6 +699,7 @@ step package-graph-github-lock-fault-before-stage
 exec env TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-stage GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
 exit 1
 stdout empty
+stderr contains error[E0408]:
 stderr contains package-lock transaction before-stage failed
 same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
 test -z "$(find "{{dir}}/root" -maxdepth 1 -type f -name 'typelisp.lock.stage.*' -print -quit)"
@@ -701,6 +707,7 @@ step package-graph-github-lock-fault-during-stage
 exec env TYPELISP_PACKAGE_LOCK_TEST_FAULT=during-stage GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
 exit 1
 stdout empty
+stderr contains error[E0408]:
 stderr contains package-lock transaction during-stage failed
 same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
 test -z "$(find "{{dir}}/root" -maxdepth 1 -type f -name 'typelisp.lock.stage.*' -print -quit)"
@@ -708,6 +715,7 @@ step package-graph-github-lock-fault-before-replace
 exec env TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-replace GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
 exit 1
 stdout empty
+stderr contains error[E0408]:
 stderr contains package-lock transaction before-replace failed
 same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
 test -z "$(find "{{dir}}/root" -maxdepth 1 -type f -name 'typelisp.lock.stage.*' -print -quit)"
@@ -796,6 +804,7 @@ step package-lock-concurrent-locked
 exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
 exit 1
 stdout empty
+stderr contains error[E0407]:
 stderr contains build: package lock entry for remote dependency `remote` is stale
 same "{{dir}}/concurrent-locked.before" "{{dir}}/root/typelisp.lock"
 sh GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/package-lock-identical-second.out" 2> "{{dir}}/package-lock-identical-second.err" & CCV_second=$!
@@ -1022,6 +1031,7 @@ sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
 exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}}
 exit 1
 stdout empty
+stderr contains error[E0404]:
 stderr contains library package `remote_layer` cannot declare normal dependency `runtime`
 stderr contains declare `runtime` directly in the consuming application
 stderr not-contains not-a-valid-lock
@@ -1055,6 +1065,7 @@ end-file
 run build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}}
 exit 1
 stdout empty
+stderr contains error[E0405]:
 stderr contains build: dependency `dep`
 stderr contains must be a staticlib package
 

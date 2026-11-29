@@ -3113,21 +3113,35 @@
                 (+= pos 1)))
             out))])))
 
+;; 0 leaves the program untouched, 1 computes only the startup-init plan,
+;; and 2 can add referenced HAS_IR bodies and external summaries.
+(define (tli-compact-ir-hydration-policy
+  [has-hydrated-modules? : bool]
+  [opt-level : i64]) : i64
+  (cond
+    [(or (not has-hydrated-modules?) (= opt-level 0)) 0]
+    [(< opt-level 2) 1]
+    [else 2]))
+
 (define (tli-hydrate-compact-ir-into-program!
   [multi : (& multi hydrate.TliMultiCatalog)]
   [facts : (& hydrate.TliHydratedFacts)]
   [pools : ast.AstNodePoolContext]
   [program : ir.CompilerIrProgram]
   [opt-level : i64]) : TliHydratedCompactProgram
-  (if (or (= opt-level 0) (= facts.hydrated-module-count 0))
-    (TliHydratedCompactProgram
-      program
-      (opt.opt-external-summaries-empty)
-      (tli-startup-init-plan-empty))
-    (match program
-      [(ir.CompilerIrProgram.Program globals functions externs authority)
-        (let
-          [o2? : bool (>= opt-level 2)]
+  (let
+    [policy : i64
+      (tli-compact-ir-hydration-policy
+        (> facts.hydrated-module-count 0)
+        opt-level)]
+    [o2? : bool (= policy 2)]
+    (if (= policy 0)
+      (TliHydratedCompactProgram
+        program
+        (opt.opt-external-summaries-empty)
+        (tli-startup-init-plan-empty))
+      (match program
+        [(ir.CompilerIrProgram.Program globals functions externs authority)
           (if (not o2?)
             ;; At O1, skip hydrating `HAS_IR` compact IR bodies and optimizer
             ;; external summaries; only build the startup-init pruning plan.
@@ -3745,7 +3759,7 @@
                         final-externs
                         final-authority)
                       ext-summaries
-                      startup-plan)))))))])))
+                      startup-plan))))))]))))
 
 (define (tli-hydrate-compact-ir-from-ptrs!
   [catalog-ptr : i64]

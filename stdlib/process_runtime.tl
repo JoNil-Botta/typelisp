@@ -23,6 +23,7 @@
 (import stdlib.env)
 (import stdlib.io)
 (import stdlib.string)
+(import stdlib.time)
 (cfg windows (import stdlib.thread))
 (cfg
   process-linux-test-hooks
@@ -148,6 +149,18 @@
   (OkProcessRuntimeOutput ProcessRuntimeOutput)
   (ErrProcessRuntimeOutput ProcessRuntimeError))
 
+;: Native observation keeps the process identity claimed and waitable.
+(defenum ProcessRuntimeChildObservation
+  (ProcessRuntimeChildExited)
+  (ProcessRuntimeChildRunning)
+  (ProcessRuntimeChildObservationFailed String))
+
+;: Runtime bounded-wait outcome. Observation failure leaves the authority
+;: in place. Finalization consumes it even if capture or close fails.
+(defenum ResultProcessRuntimeWaitFor
+  (ProcessRuntimeWaitFinished ResultProcessRuntimeOutput)
+  (ProcessRuntimeWaitTimedOut))
+
 ;: Private runtime async-start result.
 (defenum ResultProcessRuntimeChild
   (:cleanup cleanup-result-process-runtime-child)
@@ -177,7 +190,8 @@
   (pid i64)
   (stdout-handle i64)
   (stderr-handle i64)
-  (stdin-context i64 (:opaque)))
+  (stdin-context i64 (:opaque))
+  (slot i64 (:opaque)))
 
 ;: Internal result of reserving capacity before any native spawn operation.
 (defenum ProcessRuntimeChildReservation
@@ -208,7 +222,7 @@
       (unsafe
         (__tl_array-data items)))))
 
-;: Registry state: 0 is free, 1 is live, and 2 is permanently exhausted.
+;: Registry state: 0 free, 1 live, 2 retired, 3 reserved, 4 leased.
 (define process-runtime-child-registry-states : (MutPtr i64)
   (unsafe
     (process-runtime-child-registry-make-table)))
@@ -400,122 +414,144 @@
               (ProcessRuntimeChildReserved
                 (ProcessRuntimeChild identity.authority)))))))))
 
-;: Atomically consume an authority and detach its native resources. Invalid,
-;: fabricated, stale, and duplicate authorities return an empty claim and do
-;: not read, close, or wait on a native value.
+;: Clear an owned registry slot under the registry lock.
+(unsafe
+  (define (process-runtime-child-registry-clear! [slot : i64]) : unit
+    (unsafe
+      (process-runtime-child-registry-set!
+        process-runtime-child-registry-states
+        slot
+        0)
+      (process-runtime-child-registry-set!
+        process-runtime-child-registry-authorities
+        slot
+        0)
+      (process-runtime-child-registry-set!
+        process-runtime-child-registry-pids
+        slot
+        -1)
+      (process-runtime-child-registry-set!
+        process-runtime-child-registry-stdout
+        slot
+        -1)
+      (process-runtime-child-registry-set!
+        process-runtime-child-registry-stderr
+        slot
+        -1)
+      (cfg
+        windows
+        (process-runtime-child-registry-set!
+          process-runtime-child-registry-stdin
+          slot
+          0)
+        unit))))
+
+;: Acquire a live slot by its generation and box identity. A lease retains the
+;: slot until the caller restores or retires it. No OS call holds the lock.
+(unsafe
+  (define (process-runtime-child-acquire
+    [token : i64]
+    [address : i64]
+    [lease? : bool]) : ProcessRuntimeChildClaim
+    (let
+      [claim : ProcessRuntimeChildClaim
+        (ProcessRuntimeChildClaim false -1 -1 -1 0 -1)]
+      (when (<= token 0) (return claim))
+      (unsafe
+        (process-runtime-child-registry-lock!)
+        (let
+          [slot : i64 (% token process-runtime-child-registry-capacity)]
+          [generation : i64 (/ token process-runtime-child-registry-capacity)]
+          [state : i64
+            (process-runtime-child-registry-ref
+              process-runtime-child-registry-states
+              slot)]
+          (when
+            (and
+              (> generation 0)
+              (=
+                generation
+                (process-runtime-child-registry-ref
+                  process-runtime-child-registry-generations
+                  slot))
+              (=
+                address
+                (process-runtime-child-registry-ref
+                  process-runtime-child-registry-authorities
+                  slot)))
+            (when
+              (= state 1)
+              (set!
+                claim
+                (ProcessRuntimeChildClaim
+                  true
+                  (process-runtime-child-registry-ref
+                    process-runtime-child-registry-pids
+                    slot)
+                  (process-runtime-child-registry-ref
+                    process-runtime-child-registry-stdout
+                    slot)
+                  (process-runtime-child-registry-ref
+                    process-runtime-child-registry-stderr
+                    slot)
+                  (cfg
+                    windows
+                    (process-runtime-child-registry-ref
+                      process-runtime-child-registry-stdin
+                      slot)
+                    0)
+                  slot)))
+            (cond
+              [(and lease? (= state 1))
+                (process-runtime-child-registry-set!
+                  process-runtime-child-registry-states
+                  slot
+                  4)]
+              [(and (not lease?) (or (= state 1) (= state 3)))
+                (process-runtime-child-registry-clear! slot)]
+              [else unit])))
+        (process-runtime-child-registry-unlock!))
+      claim)))
+
+;: Atomically consume an authority and detach its resources, or release a
+;: reservation that never acquired native resources.
 (unsafe
   (define (process-runtime-child-claim [authority : (Box i64)]) : ProcessRuntimeChildClaim
     (let
       [identity : ProcessRuntimeChildAuthorityIdentity
         (process-runtime-child-authority-identity authority)]
-      [claim : ProcessRuntimeChildClaim
-        (ProcessRuntimeChildClaim false -1 -1 -1 0)]
       (unsafe
-        (process-runtime-child-registry-lock!))
-      (if (> identity.token 0)
-        (let
-          [slot : i64
-            (% identity.token process-runtime-child-registry-capacity)]
-          [generation : i64
-            (/ identity.token process-runtime-child-registry-capacity)]
-          (if (and
-            (>= slot 0)
-            (< slot process-runtime-child-registry-capacity)
-            (> generation 0)
-            (or
-              (=
-                (unsafe
-                  (process-runtime-child-registry-ref
-                    process-runtime-child-registry-states
-                    slot))
-                1)
-              (=
-                (unsafe
-                  (process-runtime-child-registry-ref
-                    process-runtime-child-registry-states
-                    slot))
-                3))
-            (=
-              (unsafe
-                (process-runtime-child-registry-ref
-                  process-runtime-child-registry-generations
-                  slot))
-              generation)
-            (=
-              (unsafe
-                (process-runtime-child-registry-ref
-                  process-runtime-child-registry-authorities
-                  slot))
-              identity.address))
-            (begin
-              (set!
-                claim
-                (ProcessRuntimeChildClaim
-                  (=
-                    (unsafe
-                      (process-runtime-child-registry-ref
-                        process-runtime-child-registry-states
-                        slot))
-                    1)
-                  (unsafe
-                    (process-runtime-child-registry-ref
-                      process-runtime-child-registry-pids
-                      slot))
-                  (unsafe
-                    (process-runtime-child-registry-ref
-                      process-runtime-child-registry-stdout
-                      slot))
-                  (unsafe
-                    (process-runtime-child-registry-ref
-                      process-runtime-child-registry-stderr
-                      slot))
-                  (cfg
-                    windows
-                    (unsafe
-                      (process-runtime-child-registry-ref
-                        process-runtime-child-registry-stdin
-                        slot))
-                    0)))
-              ;; Poison authority and native words before releasing the lock,
-              ;; so a duplicate/concurrent wait can never acquire them.
-              (unsafe
-                (process-runtime-child-registry-set!
-                  process-runtime-child-registry-states
-                  slot
-                  0))
-              (unsafe
-                (process-runtime-child-registry-set!
-                  process-runtime-child-registry-authorities
-                  slot
-                  0))
-              (unsafe
-                (process-runtime-child-registry-set!
-                  process-runtime-child-registry-pids
-                  slot
-                  -1))
-              (unsafe
-                (process-runtime-child-registry-set!
-                  process-runtime-child-registry-stdout
-                  slot
-                  -1))
-              (unsafe
-                (process-runtime-child-registry-set!
-                  process-runtime-child-registry-stderr
-                  slot
-                  -1))
-              (cfg
-                windows
-                (unsafe
-                  (process-runtime-child-registry-set!
-                    process-runtime-child-registry-stdin
-                    slot
-                    0))
-                unit))
-            unit))
-        unit)
+        (process-runtime-child-acquire identity.token identity.address false)))))
+
+;: Borrow the issued box in place so a recoverable error leaves it usable.
+(unsafe
+  (define (process-runtime-child-lease [authority : (&mut (Box i64))]) : ProcessRuntimeChildClaim
+    (let
+      [identity : ProcessRuntimeChildAuthorityIdentity
+        (process-runtime-child-authority-identity
+          (replace! (deref authority) (box 0)))]
+      (set! (deref authority) identity.authority)
       (unsafe
-        (process-runtime-child-registry-unlock!))
-      claim)))
+        (process-runtime-child-acquire identity.token identity.address true)))))
+
+;: Return exclusive access to the original owner, or invalidate its token
+;: after native finalization.
+(unsafe
+  (define (process-runtime-child-release
+    [claim : (& ProcessRuntimeChildClaim)]
+    [authority : (&mut (Box i64))]
+    [finished? : bool]) : unit
+    (unsafe
+      (process-runtime-child-registry-lock!)
+      (if finished?
+        (begin
+          (set! (deref (deref authority)) 0)
+          (process-runtime-child-registry-clear! claim.slot))
+        (process-runtime-child-registry-set!
+          process-runtime-child-registry-states
+          claim.slot
+          1))
+      (process-runtime-child-registry-unlock!))))
 
 ;: Return an empty runtime argv list.
 (define (args-empty) : ProcessRuntimeStringList
@@ -1447,6 +1483,10 @@
 (define process-linux-operation-stderr : i64
   8)
 
+;: Forceful direct-child termination.
+(define process-linux-operation-terminate : i64
+  10)
+
 ;: Closing one owned descriptor failed.
 (define process-linux-operation-close : i64
   9)
@@ -1570,6 +1610,14 @@
 ;: Fault-hook ID for the child's `execve` call.
 (define process-linux-child-syscall-exec : i64
   10)
+
+;: Non-reaping child observation.
+(define process-linux-syscall-observe : i64
+  16)
+
+;: Forceful child signal request.
+(define process-linux-syscall-kill : i64
+  17)
 
 ;: Sentinel distinct from every Linux syscall result.
 (define process-linux-no-injection : i64
@@ -1701,6 +1749,7 @@
     [(= operation process-linux-operation-stdout) "stdout capture"]
     [(= operation process-linux-operation-stderr) "stderr capture"]
     [(= operation process-linux-operation-close) "close"]
+    [(= operation process-linux-operation-terminate) "terminate"]
     [else "process"]))
 
 ;: Render a bounded diagnostic while keeping raw results in the typed internal
@@ -3523,6 +3572,28 @@
                   (stdlib.process_runtime.linux-exec-child-inherit spawn)
                   (stdlib.process_runtime.linux-inherit-parent spawn pid))))))))))
 
+;: A live PID stays reserved until this runtime reaps it. In particular,
+;: inherited SIG_IGN or SA_NOCLDWAIT would allow kernel autoreaping.
+;: Foreign code sharing this process must leave owned children waitable.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-children-waitable?) : bool
+      (let
+        [action : (Array i64 4) (make-array i64 4)]
+        (unsafe
+          (and
+            (=
+              (syscall
+                13
+                17
+                0
+                (cast (ptr->int (__tl_array-data action)) : i64)
+                8)
+              0)
+            (!= (array-ref action 0) 1)
+            (= (bit-and (array-ref action 1) 2) 0)))))))
+
 ;: Linux asynchronous start runtime: prepare, vfork, and dispatch parent/child.
 (unsafe
   (define (linux-start-reserved
@@ -3533,6 +3604,11 @@
       windows
       (stdlib.process_runtime.spawn-error-child)
       (unsafe
+        (unless
+          (linux-children-waitable?)
+          (return
+            (child-spawn-failed
+              "process: asynchronous children require waitable SIGCHLD")))
         (let
           [spawn : ProcessLinuxSpawn
             (unsafe
@@ -3597,13 +3673,29 @@
       (unsafe
         (let
           [statusbuf : (__tl_dyn-array i32) (__tl_make-array i32 1)]
-          [failure : ProcessLinuxFailure (linux-failure-none)]
-          [stdout-text : String ""]
-          [stderr-text : String ""]
           [waited : i64
             (stdlib.process_runtime.linux-wait-retry
               pid
               (stdlib.process_runtime.array-i32-addr (& statusbuf)))]
+          (linux-finish-child
+            stdout-fd
+            stderr-fd
+            waited
+            (array-ref statusbuf 0)))))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-finish-child
+      [stdout-fd : i64]
+      [stderr-fd : i64]
+      [waited : i64]
+      [status : i32]) : ResultProcessRuntimeOutput
+      (unsafe
+        (let
+          [failure : ProcessLinuxFailure (linux-failure-none)]
+          [stdout-text : String ""]
+          [stderr-text : String ""]
           (if (< waited 0)
             (set!
               failure
@@ -3642,7 +3734,7 @@
           (if (linux-failure-present? (& failure))
             (linux-failure-output failure)
             (stdlib.process_runtime.output-ok
-              (stdlib.process_runtime.decode-status (array-ref statusbuf 0))
+              (stdlib.process_runtime.decode-status status)
               stdout-text
               stderr-text)))))))
 
@@ -3659,6 +3751,96 @@
         (unsafe
           (linux-wait-native claim.pid claim.stdout-handle claim.stderr-handle))
         (output-wait-failed "process: invalid or consumed child capability")))))
+
+;: Linux x86-64 waitid(P_PID, ..., WEXITED | WNOHANG | WNOWAIT).
+;: Leaving the exit event pending preserves the leader until finalization.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-observe-child [pid : i64]) : i64
+      (unsafe
+        (let
+          [info : (Array i32 32) (make-array i32 32)]
+          [injected : i64 (linux-injected-result process-linux-syscall-observe)]
+          [result : i64
+            (if (!= injected process-linux-no-injection)
+              injected
+              (syscall
+                247
+                1
+                pid
+                (cast (ptr->int (__tl_array-data info)) : i64)
+                0x1000005
+                0))]
+          (cond
+            [(< result 0) result]
+            [(= (array-ref info 4) 0) 0]
+            [(= (cast (array-ref info 4) : i64) pid) 1]
+            [else -71]))))))
+
+;: Poll first, then sleep no more than the remaining window or 10 ms.
+;: Let the deadline loop recalculate after EINTR instead of restarting a nap.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-child-window [pid : i64] [milliseconds : i64]) : ProcessRuntimeChildObservation
+      (unsafe
+        (let
+          [observed : i64 (linux-observe-child pid)]
+          (cond
+            [(= observed 1) (ProcessRuntimeChildExited)]
+            [(and (= observed -4) (= milliseconds 0))
+              (ProcessRuntimeChildObservationFailed
+                "process: child poll interrupted")]
+            [(and (< observed 0) (!= observed -4))
+              (ProcessRuntimeChildObservationFailed
+                (linux-failure-message
+                  (&
+                    (linux-failure-add
+                      (linux-failure-none)
+                      process-linux-operation-wait
+                      observed))))]
+            [(= milliseconds 0) (ProcessRuntimeChildRunning)]
+            [else
+              (let
+                [delay : i64
+                  (if (< milliseconds 10)
+                    milliseconds
+                    10)]
+                [request : (Array i64 2) (array 0 (* delay 1000000))]
+                [slept : i64
+                  (syscall
+                    35
+                    (cast (ptr->int (__tl_array-data request)) : i64)
+                    0)]
+                (if (or (= slept 0) (= slept -4))
+                  (ProcessRuntimeChildRunning)
+                  (ProcessRuntimeChildObservationFailed
+                    "process: bounded wait backoff failed")))]))))))
+
+;: Request SIGKILL only while this lease owns the waitable PID.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-terminate-child [pid : i64]) : i64
+      (unsafe
+        (let
+          [observed : i64 -4]
+          (while (= observed -4)
+            (set! observed (linux-observe-child pid)))
+          (when (!= observed 0) (return observed))
+          (let
+            [result : i64 -4]
+            (while (= result -4)
+              (let
+                [injected : i64
+                  (linux-injected-result process-linux-syscall-kill)]
+                (set!
+                  result
+                  (if (= injected process-linux-no-injection)
+                    (syscall 62 pid 9)
+                    injected))))
+            result))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Windows runtime (kernel32 CreateProcessA with temp-file redirection).
@@ -4773,6 +4955,25 @@
                           false))
                       (return unit))))))))))))
 
+;: Request forceful termination. An already signaled process retains its
+;: natural exit code. Callers still own the process handle on error.
+(cfg
+  windows
+  (unsafe
+    (define (windows-request-termination [handle : i64]) : i64
+      (unsafe
+        (if (=
+          (if (cfg process-windows-test-hooks (windows-test-take 32) false)
+            0
+            (win-terminate-process handle 1))
+          0)
+          (let
+            [code : i64 (windows-last-error)]
+            (if (and (= code 5) (= (win-wait-single handle 0) 0))
+              0
+              code))
+          0)))))
+
 ;: Stop and reap a child when the normal wait or post-create setup fails.
 (cfg
   windows
@@ -4799,8 +5000,44 @@
                   (windows-last-error)
                   (windows-exit-dword->status reap))))))))))
 
-;: Return the wait DWORD or Win32 result, retaining a distinct failed-wait path.
-;: On a failed wait, terminate and reap the child before releasing owned handles.
+;: Read the wait DWORD through the shared native fault adapter.
+(cfg
+  windows
+  (unsafe
+    (define (windows-process-wait [handle : i64] [milliseconds : i32]) : i32
+      (unsafe
+        (if (cfg process-windows-test-hooks (windows-test-take 17) false)
+          -1
+          (if (cfg process-windows-test-hooks (windows-test-take 18) false)
+            258
+            (win-wait-single handle milliseconds)))))))
+
+;: Retrieve the unsigned exit status after observing a signaled process.
+(cfg
+  windows
+  (unsafe
+    (define (windows-child-exit-code
+      [handle : i64]
+      [failure : (&mut ProcessWindowsFailure)]) : i64
+      (unsafe
+        (let
+          [code : (Array i32 1) (make-array i32 1)]
+          (when
+            (=
+              (if (cfg process-windows-test-hooks (windows-test-take 19) false)
+                0
+                (win-get-exit-code handle (__tl_array-data code)))
+              0)
+            (windows-fail
+              failure
+              "GetExitCodeProcess"
+              (windows-last-error)
+              false)
+            (return 0))
+          (windows-exit-dword->status (array-ref code 0)))))))
+
+;: The existing synchronous and blocking wait path aborts on a native wait
+;: failure before releasing its handles.
 (cfg
   windows
   (unsafe
@@ -4809,12 +5046,7 @@
       [failure : (&mut ProcessWindowsFailure)]) : i64
       (unsafe
         (let
-          [wait : i32
-            (if (cfg process-windows-test-hooks (windows-test-take 17) false)
-              -1
-              (if (cfg process-windows-test-hooks (windows-test-take 18) false)
-                258
-                (win-wait-single handle -1)))]
+          [wait : i32 (windows-process-wait handle -1)]
           (when
             (!= wait 0)
             (if (= wait -1)
@@ -4830,24 +5062,39 @@
                 false))
             (windows-abort-child handle failure)
             (return 0))
-          (let
-            [code : (Array i32 1) (make-array i32 1)]
-            (when
-              (=
-                (if (cfg
-                  process-windows-test-hooks
-                  (windows-test-take 19)
+          (windows-child-exit-code handle failure))))))
+
+;: Observe a Win32 wait result without releasing the process handle.
+(cfg
+  windows
+  (unsafe
+    (define (windows-observe-child [handle : i64] [milliseconds : i32]) : ProcessRuntimeChildObservation
+      (unsafe
+        (let
+          [wait : i32 (windows-process-wait handle milliseconds)]
+          (cond
+            [(= wait 0) (ProcessRuntimeChildExited)]
+            [(and (= wait 258) (!= milliseconds -1))
+              (ProcessRuntimeChildRunning)]
+            [else
+              (let
+                [failure : ProcessWindowsFailure
+                  (ProcessWindowsFailure "" 0 false "" 0)]
+                (windows-fail
+                  (&mut failure)
+                  (if (= wait -1)
+                    "WaitForSingleObject"
+                    "WaitForSingleObject unexpected result")
+                  (if (= wait -1)
+                    (windows-last-error)
+                    (windows-exit-dword->status wait))
                   false)
-                  0
-                  (win-get-exit-code handle (__tl_array-data code)))
-                0)
-              (windows-fail
-                failure
-                "GetExitCodeProcess"
-                (windows-last-error)
-                false)
-              (return 0))
-            (windows-exit-dword->status (array-ref code 0))))))))
+                (match (windows-failure-error (& failure))
+                  [(ProcessRuntimeWaitFailed message)
+                    (ProcessRuntimeChildObservationFailed message)]
+                  [_
+                    (ProcessRuntimeChildObservationFailed
+                      "process: native wait failed")]))]))))))
 
 ;: Open stdio, spawn, and release the initial thread and parent-side reader.
 (cfg
@@ -4904,6 +5151,7 @@
     (define (windows-finish
       [state : (&mut ProcessWindowsSpawn)]
       [capture? : bool]
+      [exited? : bool]
       [failure : (&mut ProcessWindowsFailure)]) : ResultProcessRuntimeOutput
       (unsafe
         (let
@@ -4912,7 +5160,11 @@
           [stderr : String ""]
           (when
             (!= state.process 0)
-            (set! status (windows-wait state.process failure))
+            (set!
+              status
+              (if exited?
+                (windows-child-exit-code state.process failure)
+                (windows-wait state.process failure)))
             (when
               (and capture? (= (__tl_string_length (& failure.operation)) 0))
               (set!
@@ -4965,7 +5217,7 @@
               (&mut state.stdin-write)
               (&mut failure)
               "CloseHandle(stdin writer)"))
-          (windows-finish (&mut state) capture? (&mut failure)))))))
+          (windows-finish (&mut state) capture? false (&mut failure)))))))
 
 ;: Pump the configured pipe using only heap state, stack locals and static
 ;: diagnostic strings. EOF is delivered before the thread reports completion.
@@ -5169,6 +5421,29 @@
                       (windows-close-spawn (&mut state) (&mut failure))
                       (child-error (windows-failure-error (& failure)))))))]))))))
 
+;: The stdin worker uses the process handle until its last callback access.
+(cfg
+  windows
+  (unsafe
+    (define (windows-finish-child
+      [claim : (& ProcessRuntimeChildClaim)]
+      [capture? : bool]
+      [exited? : bool]) : ResultProcessRuntimeOutput
+      (unsafe
+        (let
+          [state : ProcessWindowsSpawn
+            (ProcessWindowsSpawn
+              0
+              0
+              claim.stdout-handle
+              claim.stderr-handle
+              claim.pid
+              0)]
+          [failure : ProcessWindowsFailure
+            (ProcessWindowsFailure "" 0 false "" 0)]
+          (windows-join-stdin claim.stdin-context (&mut failure))
+          (windows-finish (&mut state) capture? exited? (&mut failure)))))))
+
 ;: Consume an issued Windows child exactly once, optionally discarding output.
 (cfg
   windows
@@ -5178,24 +5453,9 @@
         (let
           [claim : ProcessRuntimeChildClaim
             (process-runtime-child-claim authority)]
-          (unless
-            claim.ok
-            (return
-              (output-wait-failed
-                "process: invalid or consumed child capability")))
-          (let
-            [state : ProcessWindowsSpawn
-              (ProcessWindowsSpawn
-                0
-                0
-                claim.stdout-handle
-                claim.stderr-handle
-                claim.pid
-                0)]
-            [failure : ProcessWindowsFailure
-              (ProcessWindowsFailure "" 0 false "" 0)]
-            (windows-join-stdin claim.stdin-context (&mut failure))
-            (windows-finish (&mut state) capture? (&mut failure))))))))
+          (if claim.ok
+            (windows-finish-child (& claim) capture? false)
+            (output-wait-failed "process: invalid or consumed child capability")))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Cross-target runtime entry points consumed by tl.
@@ -5265,6 +5525,150 @@
         (windows-wait-child authority true))
       (unsafe
         (stdlib.process_runtime.linux-wait authority)))))
+
+;: Wait until an exit is observed or the monotonic budget expires. Use elapsed
+;: time so even the largest signed timeout cannot overflow a deadline.
+(unsafe
+  (define (process-runtime-observe-until
+    [claim : (& ProcessRuntimeChildClaim)]
+    [milliseconds : i64]) : ProcessRuntimeChildObservation
+    (let
+      [start : i64
+        (if (= milliseconds 0)
+          0
+          (time.ms-or (time.monotonic-ms) -1))]
+      [remaining : i64 milliseconds]
+      (when
+        (< start 0)
+        (return
+          (ProcessRuntimeChildObservationFailed
+            "process: monotonic clock unavailable")))
+      (while true
+        (match (unsafe
+          (cfg
+            windows
+            (windows-observe-child
+              claim.pid
+              (cast (time.windows-sleep-chunk-ms remaining) : i32))
+            (linux-child-window claim.pid remaining)))
+          [(ProcessRuntimeChildExited) (return (ProcessRuntimeChildExited))]
+          [(ProcessRuntimeChildObservationFailed message)
+            (return (ProcessRuntimeChildObservationFailed message))]
+          [(ProcessRuntimeChildRunning)
+            (when (= remaining 0) (return (ProcessRuntimeChildRunning)))])
+        (let
+          [now : i64 (time.ms-or (time.monotonic-ms) -1)]
+          (when
+            (< now start)
+            (return
+              (ProcessRuntimeChildObservationFailed
+                "process: monotonic clock unavailable")))
+          (let
+            [elapsed : i64 (- now start)]
+            (set!
+              remaining
+              (if (>= elapsed milliseconds)
+                0
+                (- milliseconds elapsed))))))
+      (ProcessRuntimeChildRunning))))
+
+;: Observe a leased child and finalize an observed exit. Timeout and
+;: observation failures release only the lease, retaining the original box.
+;: The caller supplies a validated nonnegative duration.
+(unsafe
+  (define (process-runtime-wait-for
+    [authority : (&mut (Box i64))]
+    [milliseconds : i64]) : ResultProcessRuntimeWaitFor
+    (unsafe
+      (let
+        [claim : ProcessRuntimeChildClaim
+          (process-runtime-child-lease authority)]
+        (unless
+          claim.ok
+          (return
+            (ProcessRuntimeWaitFinished
+              (output-wait-failed
+                "process: invalid or consumed child capability"))))
+        (match (process-runtime-observe-until (& claim) milliseconds)
+          [(ProcessRuntimeChildExited)
+            (let
+              [result : ResultProcessRuntimeOutput
+                (cfg
+                  windows
+                  (windows-finish-child (& claim) true true)
+                  (linux-wait-native
+                    claim.pid
+                    claim.stdout-handle
+                    claim.stderr-handle))]
+              (process-runtime-child-release (& claim) authority true)
+              (ProcessRuntimeWaitFinished result))]
+          [(ProcessRuntimeChildRunning)
+            (process-runtime-child-release (& claim) authority false)
+            (ProcessRuntimeWaitTimedOut)]
+          [(ProcessRuntimeChildObservationFailed message)
+            (process-runtime-child-release (& claim) authority false)
+            (ProcessRuntimeWaitFinished (output-wait-failed message))])))))
+
+;: Request termination of an owned direct child. If the request fails while
+;: the process remains owned, restore the lease so the caller can retry.
+(unsafe
+  (define (process-runtime-terminate-and-wait [authority : (&mut (Box i64))]) : ResultProcessRuntimeOutput
+    (unsafe
+      (let
+        [claim : ProcessRuntimeChildClaim
+          (process-runtime-child-lease authority)]
+        (unless
+          claim.ok
+          (return
+            (output-wait-failed "process: invalid or consumed child capability")))
+        (let
+          [result : ResultProcessRuntimeOutput
+            (cfg
+              windows
+              (let
+                [code : i64 (windows-request-termination claim.pid)]
+                (when
+                  (!= code 0)
+                  (process-runtime-child-release (& claim) authority false)
+                  (let
+                    [failure : ProcessWindowsFailure
+                      (ProcessWindowsFailure "" 0 false "" 0)]
+                    (windows-fail (&mut failure) "TerminateProcess" code false)
+                    (return (output-error (windows-failure-error (& failure))))))
+                (match (windows-observe-child claim.pid -1)
+                  [(ProcessRuntimeChildExited)
+                    (windows-finish-child (& claim) true true)]
+                  [(ProcessRuntimeChildObservationFailed message)
+                    (process-runtime-child-release (& claim) authority false)
+                    (return (output-wait-failed message))]
+                  [(ProcessRuntimeChildRunning)
+                    (process-runtime-child-release (& claim) authority false)
+                    (return
+                      (output-wait-failed
+                        "process: process remained live after termination wait"))]))
+              (let
+                [code : i64 (linux-terminate-child claim.pid)]
+                (when
+                  (and (< code 0) (!= code -10))
+                  (process-runtime-child-release (& claim) authority false)
+                  (return
+                    (linux-failure-output
+                      (linux-failure-add
+                        (linux-failure-none)
+                        process-linux-operation-terminate
+                        code))))
+                (if (= code -10)
+                  (linux-finish-child
+                    claim.stdout-handle
+                    claim.stderr-handle
+                    code
+                    0)
+                  (linux-wait-native
+                    claim.pid
+                    claim.stdout-handle
+                    claim.stderr-handle))))]
+          (process-runtime-child-release (& claim) authority true)
+          result)))))
 
 ;: Cleanup adapter for a still-live runtime/public child authority. The registry
 ;: claim happens before any OS operation, so fabricated or duplicate values are

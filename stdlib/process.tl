@@ -186,6 +186,14 @@
   (OkProcessChild ProcessChild (:owned))
   (ErrProcessChild ProcessError))
 
+;: Completion returns output. Timeout owns the original issued child and
+;: dropping an unmatched timeout reaps that child.
+(defenum ProcessWaitResult
+  (:cleanup cleanup-process-wait-result)
+  (ProcessWaitReady ProcessOutput)
+  (ProcessWaitTimeout ProcessChild (:owned))
+  (ProcessWaitErr ProcessError))
+
 ;: Return a destructured step from an argv list. The tail is copied into a
 ;: right-sized array so the stepped-over sequence keeps its own storage.
 (define (string-step [args : ProcessStringList]) : ProcessStringStep
@@ -1201,6 +1209,8 @@
 ;: The runtime reserves bounded child-registry capacity before preparing or spawning.
 ;: If capacity is exhausted, return `ProcessSpawnFailed` without starting a
 ;: child or waiting for one; waiting/dropping existing children frees capacity.
+;: Linux requires a waitable SIGCHLD disposition. Code sharing the parent
+;: process must leave its owned child wait status for this runtime.
 (define (start [command : ProcessCommand]) : ResultProcessChild
   (let
     [validation : ProcessMaybeString (command-validation-error command)]
@@ -1221,6 +1231,37 @@
     (output-from-runtime
       (unsafe
         (process_runtime.tl_process_wait authority)))))
+
+;: Wait for a signed millisecond duration. Zero performs one poll. Observed
+;: completion consumes the child and collects both streams. Timeout moves its
+;: authority into ProcessWaitTimeout. Negative durations and native observation
+;: errors leave the original child usable. Errors after finalization starts
+;: (for example capture read failure) consume it.
+(define (wait-for [child : (&mut child ProcessChild)] [timeout-ms : i64]) : ProcessWaitResult
+  (if (< timeout-ms 0)
+    (ProcessWaitErr
+      (ProcessInvalidCommand "process: wait duration must be nonnegative"))
+    (match (unsafe
+      (process_runtime.process-runtime-wait-for
+        (&mut child.authority)
+        timeout-ms))
+      [(process_runtime.ProcessRuntimeWaitTimedOut)
+        (ProcessWaitTimeout (ProcessChild (replace! child.authority (box 0))))]
+      [(process_runtime.ProcessRuntimeWaitFinished result)
+        (match (output-from-runtime result)
+          [(OkProcessOutput output) (ProcessWaitReady output)]
+          [(ErrProcessOutput error) (ProcessWaitErr error)])])))
+
+;: Forcefully terminate the owned direct child and collect the same output as
+;: wait. Linux reports 137 after SIGKILL and Windows reports 1 after termination.
+;: A child that already exited keeps its natural status. A failed termination
+;: request or Windows wait leaves the child usable. Finalization consumes it
+;: even on error.
+(define (terminate-and-wait [child : (&mut child ProcessChild)]) : ResultProcessOutput
+  (output-from-runtime
+    (unsafe
+      (process_runtime.process-runtime-terminate-and-wait
+        (&mut child.authority)))))
 
 ;: Inline test failure helper.
 (define (test-fail) : unit

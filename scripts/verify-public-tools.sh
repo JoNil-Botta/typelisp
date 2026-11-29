@@ -82,6 +82,7 @@ cli_transcripts_files() {
         3)
             printf '%s\n' \
                 tests/cli/public-check.cases \
+                tests/cli/public-cli-events.cases \
                 tests/cli/public-root-read.cases \
                 tests/cli/public-fmt-doc.cases \
                 tests/cli/public-tool-diagnostic-codes.cases \

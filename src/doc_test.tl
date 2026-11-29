@@ -1115,12 +1115,9 @@
           (Failure (string.copy path) line ordinal (string.copy message))]))
     (Failure "" 0 0 "")))
 
-(define (doc-test-run-report-ok? [report : DocTestRunReport]) : bool
-  (=
-    (let
-      [failures (doc-test-run-report-failures report)]
-      (doc-test-run-failure-list-count failures))
-    0))
+(define (doc-test-run-report-ok? [report : (& DocTestRunReport)]) : bool
+  (match report
+    [(Report _ failures _) (= (doc_run_failure_vec.len failures) 0)]))
 
 (define (doc-test-run-report-add-prefix-count
   [prefix-count : i64]
@@ -2155,8 +2152,7 @@
                 (owned_view.compiler-owned-shared-view deps)
                 config
                 advisories-out)]
-            (if (doc-test-run-report-ok?
-              (owned_view.compiler-owned-shared-view report))
+            (if (doc-test-run-report-ok? (& report))
               (doc-test-typecheck-package-path-list-with-roots-from
                 rest
                 stdlib-roots
@@ -2289,7 +2285,7 @@
     (when
       (> (string.string-length (& advisories)) 0)
       (io.print-error advisories))
-    (if (doc-test-run-report-ok? (owned_view.compiler-owned-shared-view report))
+    (if (doc-test-run-report-ok? (& report))
       0
       (begin
         (io.print-error (doc-test-run-report-render report))

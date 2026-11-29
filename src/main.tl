@@ -1,3 +1,6 @@
+(import cli_event_core as events)
+(import cli_option_core as cli_option)
+
 ;; main.tl - Unified pure-TypeLisp toolchain dispatcher (the package entry).
 ;;
 ;; A single self-hosted entry point that dispatches every toolchain subcommand
@@ -113,6 +116,7 @@ Global Options:
     --version                      Show the compiler build git hash and date
 
 Common Command Options:
+    --message-format <human|json>  Machine events for build, check, and lint
     --target <target>              linux-x86_64 or windows-x86_64
     --backend-mode <mode>          scalar, sse2, avx2, or avx512
     --manifest-path <file>         Package manifest path
@@ -170,6 +174,7 @@ Summary:
     Build a source file or package artifact.
 
 Options:
+    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
     -o <exe>                       Source build executable output path
     --deps-only                    Build package dependencies without building the root package
     --manifest-path <file>         Defaults to nearest typelisp.pkg upward
@@ -243,6 +248,7 @@ Summary:
     Type check a source file or package.
 
 Options:
+    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
     --manifest-path <file>         Defaults to nearest typelisp.pkg upward
     --profile dev|release          Package dependency profile (default dev)
     --release                      Alias for --profile release
@@ -280,6 +286,7 @@ Summary:
     Lint source files or every source in a package.
 
 Options:
+    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
     --check                        Exit non-zero when lint findings are present
     --format <rich|flat>           Rich source diagnostics (default) or stable line output
     --deprecated-string-concat     Enable staged string concat deprecation lint
@@ -531,7 +538,7 @@ Options:
 
 (define (cli-subcommand-help-request? [count : i64])
   (:cold) : bool
-  (and (= count 3) (cli-help-flag? (& (cli-arg 2)))))
+  (and (= count 3) (cli-help-flag? (& (cli_option.cli-argv 2)))))
 
 (define (cli-print-help-text [text : String] [code : i64])
   (:cold) : i64
@@ -658,38 +665,66 @@ Options:
       (cli-err "\n\n")
       (cli-print-help 1)]))
 
-(define (main) : i64
-  (begin
-    (cfg compiler-arena-sanitizer (cli-arena-sanitize-enable) unit)
-    (cfg
-      compile-startup-profile
-      (startup_profile.compiler-startup-profile-mark-main-entry!)
-      unit)
-    (if (< (cli-argc) 2)
-      (cli-print-help 1)
+(define (cli-message-arguments [command : (& str)] [count : i64]) : bool
+  (cond
+    [(cli-eq? command "build")
+      (cli_option.cli-message-arguments!
+        build_cli_core.build-message-cli-options
+        2
+        count)]
+    [(cli-eq? command "check")
+      (cli_option.cli-message-arguments!
+        check_cli_core.check-cli-options
+        2
+        count)]
+    [(cli-eq? command "lint")
+      (cli_option.cli-message-arguments!
+        lint_driver_core.lint-cli-options
+        2
+        count)]
+    [else true]))
+
+(define (cli-run-command [command : String] [count : i64]) : i64
+  (if (or
+    (cli-subcommand-help-request? count)
+    (cli-help-flag? (& command))
+    (cli-eq? command "help")
+    (cli-eq? command "--version")
+    (cli-eq? command "--producer-identity")
+    (and
+      (cli-eq? command "config")
+      (= count 4)
+      (cli-eq? (cli-arg 2) "show")
+      (cli-help-flag? (& (cli-arg 3))))
+    (and
+      (= count 4)
+      (cli-eq? command "build")
       (let
-        [count : i64 (cli-argc)]
-        [command : String (cli-arg 1)]
-        (if (or
-          (cli-subcommand-help-request? count)
-          (cli-help-flag? (& command))
-          (cli-eq? command "help")
-          (cli-eq? command "--version")
-          (cli-eq? command "--producer-identity")
-          (and
-            (cli-eq? command "config")
-            (= count 4)
-            (cli-eq? (cli-arg 2) "show")
-            (cli-help-flag? (& (cli-arg 3))))
-          (and
-            (= count 4)
-            (cli-eq? command "build")
-            (let
-              [mode : String (cli-arg 2)]
-              (or
-                (cli-eq? mode "--package-worker")
-                (cli-eq? mode "--package-doctest-worker")
-                (cli-eq? mode "--package-deps-worker"))))
-          (= (user_config.user-config-initialize!) 0))
-          (cli-dispatch command count)
-          1)))))
+        [mode : String (cli_option.cli-argv 2)]
+        (or
+          (cli-eq? mode "--package-worker")
+          (cli-eq? mode "--package-doctest-worker")
+          (cli-eq? mode "--package-deps-worker"))))
+    (= (user_config.user-config-initialize!) 0))
+    (cli-dispatch command count)
+    1))
+
+(define (main) : i64
+  (cfg compiler-arena-sanitizer (cli-arena-sanitize-enable) unit)
+  (cfg
+    compile-startup-profile
+    (startup_profile.compiler-startup-profile-mark-main-entry!)
+    unit)
+  (if (< (cli-argc) 2)
+    (cli-print-help 1)
+    (let
+      [command : String (cli-arg 1)]
+      [status : i64
+        (if (cli-message-arguments (& command) (cli-argc))
+          (cli-run-command
+            (string.copy (& command))
+            (cli_option.cli-argv-count))
+          1)]
+      (if (events.machine?)
+        (events.finish-command (& command) status)
+        status))))

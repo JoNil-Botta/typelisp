@@ -1,0 +1,72 @@
+# Machine-readable CLI events
+
+Use `typelisp build --message-format json`, `typelisp check --message-format json`,
+or `typelisp lint --message-format json` with the usual source or package
+arguments. Add the option anywhere among the command's options. The default
+format is `human`, which can also be selected explicitly. Lint's `--format`
+continues to select the human renderer.
+
+JSON mode reserves stdout for UTF-8 NDJSON. Each line is one JSON object with
+`schema_version: 1` and a string `kind`. Stderr can carry human progress or
+external tool output. Keep the two descriptors separate. Drain stdout as the
+command runs. A stream ending without `command-status` is incomplete. If the
+event destination fails, the CLI returns nonzero and reports the write failure
+on stderr when possible.
+
+Before the TypeLisp language 1.0 tag, every event reports schema version 1.
+Fields and semantics may change incompatibly during that period. Match the
+consumer to the compiler it invokes. The language 1.0 release must decide
+whether to freeze or replace schema 1 and document when subsequent changes
+require a schema version increment.
+
+## Records
+
+- **`diagnostic`** carries `severity`, `code`, `category`, `message`, `primary`,
+  `secondary`, `help`, `notes`, `fixes`, and `phase`. A secondary entry carries a
+  `span`, a nullable `label` and a nullable `macro_name`. Macro invocation
+  frames are in outer-to-inner order. The primary span carries the origin of
+  the diagnosed text. Each fix carries a title, applicability and ordered
+  edits. Each edit has its own span and replacement. An empty secondary or
+  edit path inherits the primary path before serialization. The phase can
+  be null when the producer has no separate phase value.
+- **`command-error`** carries a message for a CLI or tool failure without a
+  source diagnostic.
+- **`artifact`** identifies a published output by `package`, `target`,
+  `profile`, `artifact_kind`, `path` and `state` (`rebuilt` or `fresh`).
+  Source builds have null package and profile. Kinds include `executable`,
+  `static-library`, `assembly`, `object`, `runtime-inputs`, `tli`, `tlci` and
+  `debug-symbols` where produced. Private staging files are excluded. Earlier
+  successful jobs can publish artifacts before a later job fails.
+- **`link-plan`** carries `target` and the ordered native declaration
+  `inputs` with `kind`, `value` and `declared_by`. Repeated declarations are
+  preserved. `native-tool` carries `role`, `tool`, `target` and `exit_code`.
+  The current roles are `linker` and `archiver`. An exit code of null means
+  the tool failed to start or report a status.
+- **`package-result`** carries the completed job's `package`, `manifest_path`,
+  `target`, `profile`, and `exit_code`.
+- **`check-result`** carries the batch entry's zero-based `index`, `path`
+  and `exit_code` after that entry's diagnostics. A batch that processes
+  its complete list retains its normal exit code of zero. Use the individual
+  results to detect failed entries.
+- **`command-status`** carries `command` and the exit code. It occurs exactly
+  once, as the last record of a completed stream. Worker subprocesses
+  contribute records in scheduler order and have no command-level status
+  record of their own.
+
+A span has a path and start and end positions. The compiler uses one-based
+lines and byte columns with `position_encoding: "utf-8"`. The end is exclusive.
+Zero denotes an unlocated position. `byte_offset` is zero-based from the
+start of the file and is null when the position or its source bytes are
+unavailable. Paths use the compiler's original source spelling, including
+synthetic sources where applicable. Resolve relative filesystem paths from
+the invocation directory. JSON escaping preserves quotes, control characters
+and UTF-8 source text.
+
+[The reference consumer](../examples/cli_events.tl) reads one record at a
+time, prints artifact paths and returns the reported command status. It
+rejects invalid or incomplete streams and skips event kinds it does not use.
+
+```sh
+typelisp build examples/cli_events.tl -o target/cli-events
+typelisp build --message-format json --manifest-path typelisp.pkg | target/cli-events
+```

@@ -1,5 +1,8 @@
 ;; compiler_diagnostic.tl - Shared selfhost compiler diagnostic payloads.
 (import user_config_core as user_config)
+(import cli_event_core as events)
+(import stdlib.byte_buf)
+(import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.arena)
@@ -31,7 +34,8 @@
 
 (defstruct CompilerDiagnosticLabel
   (span CompilerDiagnosticSpan)
-  (label CompilerDiagnosticMaybeString))
+  (label CompilerDiagnosticMaybeString)
+  (macro-name CompilerDiagnosticMaybeString))
 
 (defstruct CompilerDiagnosticLabelList
   (slots (__tl_dyn-array CompilerDiagnosticLabel))
@@ -1139,7 +1143,8 @@
           (array-ref dst index)
           (CompilerDiagnosticLabel
             (compiler-diagnostic-copy-span (& label.span))
-            (compiler-diagnostic-copy-maybe-string (& label.label))))))
+            (compiler-diagnostic-copy-maybe-string (& label.label))
+            (compiler-diagnostic-copy-maybe-string-ref (& label.macro-name))))))
     (CompilerDiagnosticLabelList dst count)))
 
 (define (compiler-diagnostic-copy-label-list-ref
@@ -1157,7 +1162,8 @@
           (array-ref dst index)
           (CompilerDiagnosticLabel
             (compiler-diagnostic-copy-span (& label.span))
-            (compiler-diagnostic-copy-maybe-string-ref (& label.label))))))
+            (compiler-diagnostic-copy-maybe-string-ref (& label.label))
+            (compiler-diagnostic-copy-maybe-string-ref (& label.macro-name))))))
     (CompilerDiagnosticLabelList dst count)))
 
 (define (compiler-diagnostic-note-list-empty) : CompilerDiagnosticNoteList
@@ -1655,7 +1661,8 @@
               head-lines
               head-path
               tail-path)
-            entry.label))))
+            entry.label
+            entry.macro-name))))
     (CompilerDiagnosticLabelList dst count)))
 
 ;; A diagnostic located in a text made of a head of HEAD-LINES lines followed
@@ -1768,6 +1775,14 @@
   [span : CompilerDiagnosticSpan]
   [label : CompilerDiagnosticMaybeString])
   (:cold) : CompilerDiagnostic
+  (compiler-diagnostic-with-label
+    diag
+    (CompilerDiagnosticLabel span label CompilerDiagnosticNoString)))
+
+(define (compiler-diagnostic-with-label
+  [diag : (& CompilerDiagnostic)]
+  [entry : CompilerDiagnosticLabel])
+  (:cold) : CompilerDiagnostic
   (CompilerDiagnostic
     (compiler-diagnostic-message diag)
     (compiler-diagnostic-level diag)
@@ -1776,7 +1791,7 @@
     (compiler-diagnostic-primary-span diag)
     (compiler-diagnostic-help diag)
     (compiler-diagnostic-label-list-prepend
-      (CompilerDiagnosticLabel span label)
+      entry
       (compiler-diagnostic-secondary-spans diag))
     (compiler-diagnostic-notes diag)
     (compiler-diagnostic-fixes diag)))
@@ -1840,6 +1855,20 @@
       (& diag)
       (owned_view.compiler-owned-reference-shared-view span)
       (owned_view.compiler-owned-reference-shared-view label))))
+
+(define (compiler-diagnostic-with-macro-secondary-if-new
+  [diag : CompilerDiagnostic]
+  [span : (& CompilerDiagnosticSpan)]
+  [label : (& CompilerDiagnosticMaybeString)]
+  [macro-name : String]) : CompilerDiagnostic
+  (if (compiler-diagnostic-secondary-present? diag span label)
+    diag
+    (compiler-diagnostic-with-label
+      (& diag)
+      (CompilerDiagnosticLabel
+        (compiler-diagnostic-copy-span span)
+        (compiler-diagnostic-copy-maybe-string-ref label)
+        (CompilerDiagnosticSomeString macro-name)))))
 
 (define (compiler-diagnostic-with-note
   [diag : CompilerDiagnostic]
@@ -2327,3 +2356,231 @@
       (& (compiler-diagnostic-path diag))
       source
       (& (compiler-diagnostic-secondary-spans diag)))))
+
+;; Serialize the native diagnostic while the producer's source and spans live.
+;; The writer owns only one record at a time.
+(define (diagnostic-json-optional
+  [out : (&mut events.EventRecord)]
+  [key : (& str)]
+  [value : (& CompilerDiagnosticMaybeString)]) : unit
+  (events.field out key)
+  (match value
+    [(CompilerDiagnosticNoString) (events.append out "null")]
+    [(CompilerDiagnosticSomeString text) (events.json-quote out text)]))
+
+(define (diagnostic-json-byte-offset
+  [source : (& CompilerDiagnosticSource)]
+  [line : i64]
+  [column : i64]) : i64
+  (if (and (> line 0) (<= line source.lines) (> column 0))
+    (let
+      [offset : i64 (+ (array-ref source.line-starts (- line 1)) (- column 1))]
+      [end : i64
+        (if (< line source.lines)
+          (- (array-ref source.line-starts line) 1)
+          (string.string-length source.text))]
+      (if (<= offset end)
+        offset
+        -1))
+    -1))
+
+(define (diagnostic-json-position
+  [out : (&mut events.EventRecord)]
+  [line : i64]
+  [column : i64]
+  [offset : i64]) : unit
+  (events.append out "{\"line\":")
+  (events.append out (string.int->string line))
+  (events.int-field out "column" column)
+  (events.field out "byte_offset")
+  (events.append
+    out
+    (if (>= offset 0)
+      (string.int->string offset)
+      "null"))
+  (events.append out "}"))
+
+(define (diagnostic-json-span
+  [out : (&mut events.EventRecord)]
+  [span : (& CompilerDiagnosticSpan)]
+  [fallback : (& str)]
+  [primary-source : (& CompilerDiagnosticSource)]) : unit
+  (let
+    [path : String
+      (if (string.eq span.path "")
+        (string.copy fallback)
+        (string.copy span.path))]
+    (events.append out "{\"path\":")
+    (events.json-quote out (& path))
+    (if (string.eq (& path) fallback)
+      (diagnostic-json-span-range out span primary-source)
+      (let
+        [source : CompilerDiagnosticSource (diagnostic-json-source (& path))]
+        (diagnostic-json-span-range out span (& source))))
+    (events.append out "}")))
+
+(define (diagnostic-json-source [path : (& str)]) : CompilerDiagnosticSource
+  (match (io.try-read-file path)
+    [(OkIoBytes bytes)
+      (compiler-diagnostic-source-index (byte_buf.to-string bytes))]
+    [(ErrIoBytes _) (CompilerDiagnosticSource "" (__tl_make-array i64 0) 0)]))
+
+(define (diagnostic-json-span-range
+  [out : (&mut events.EventRecord)]
+  [span : (& CompilerDiagnosticSpan)]
+  [source : (& CompilerDiagnosticSource)]) : unit
+  (events.field out "start")
+  (diagnostic-json-position
+    out
+    span.start-line
+    span.start-col
+    (diagnostic-json-byte-offset source span.start-line span.start-col))
+  (events.field out "end")
+  (diagnostic-json-position
+    out
+    span.end-line
+    span.end-col
+    (diagnostic-json-byte-offset source span.end-line span.end-col)))
+
+(define (diagnostic-json-applicability
+  [value : (& CompilerDiagnosticApplicability)]) : String
+  (match value
+    [(CompilerDiagnosticMachineApplicable) "machine-applicable"]
+    [(CompilerDiagnosticMaybeIncorrect) "maybe-incorrect"]
+    [(CompilerDiagnosticHasPlaceholders) "has-placeholders"]
+    [(CompilerDiagnosticUnspecified) "unspecified"]))
+
+(define (diagnostic-json-label
+  [out : (&mut events.EventRecord)]
+  [label : (& CompilerDiagnosticLabel)]
+  [path : (& str)]
+  [source : (& CompilerDiagnosticSource)]) : unit
+  (events.append out "{\"span\":")
+  (diagnostic-json-span out (& label.span) path source)
+  (diagnostic-json-optional out "label" (& label.label))
+  (diagnostic-json-optional out "macro_name" (& label.macro-name))
+  (events.append out "}"))
+
+(define (diagnostic-json-secondary
+  [out : (&mut events.EventRecord)]
+  [labels : (& CompilerDiagnosticLabelList)]
+  [path : (& str)]
+  [source : (& CompilerDiagnosticSource)]) : unit
+  (events.field out "secondary")
+  (events.append out "[")
+  (for [index (iterator.range 0 labels.len)]
+    (when (> index 0) (events.append out ","))
+    (diagnostic-json-label out (& (array-ref labels.slots index)) path source))
+  (events.append out "]"))
+
+(define (diagnostic-json-edit
+  [out : (&mut events.EventRecord)]
+  [edit : (& CompilerDiagnosticTextEdit)]
+  [path : (& str)]
+  [source : (& CompilerDiagnosticSource)]) : unit
+  (events.append out "{\"span\":")
+  (diagnostic-json-span out (& edit.span) path source)
+  (events.string-field out "replacement" (& edit.replacement))
+  (events.append out "}"))
+
+(define (diagnostic-json-fix
+  [out : (&mut events.EventRecord)]
+  [fix : (& CompilerDiagnosticFix)]
+  [path : (& str)]
+  [source : (& CompilerDiagnosticSource)]) : unit
+  (events.append out "{\"title\":")
+  (events.json-quote out (& fix.title))
+  (events.string-field
+    out
+    "applicability"
+    (& (diagnostic-json-applicability (& fix.applicability))))
+  (events.field out "edits")
+  (events.append out "[")
+  (for [index (iterator.range 0 fix.edits.len)]
+    (when (> index 0) (events.append out ","))
+    (diagnostic-json-edit out (& (array-ref fix.edits.slots index)) path source))
+  (events.append out "]}"))
+
+(define (diagnostic-json-fixes
+  [out : (&mut events.EventRecord)]
+  [fixes : (& CompilerDiagnosticFixSeq)]
+  [path : (& str)]
+  [source : (& CompilerDiagnosticSource)]) : unit
+  (events.field out "fixes")
+  (events.append out "[")
+  (for [index (iterator.range 0 fixes.len)]
+    (when (> index 0) (events.append out ","))
+    (diagnostic-json-fix out (& (array-ref fixes.slots index)) path source))
+  (events.append out "]"))
+
+(define (compiler-diagnostic-emit-indexed!
+  [diag : (& CompilerDiagnostic)]
+  [phase : (& str)]
+  [source : (& CompilerDiagnosticSource)]) : unit
+  (when
+    (events.enabled?)
+    (with-scratch
+      (let
+        [out : events.EventRecord (events.begin-record "diagnostic")]
+        (events.string-field
+          (&mut out)
+          "severity"
+          (&
+            (compiler-diagnostic-level-render (compiler-diagnostic-level diag))))
+        (events.string-field (&mut out) "message" (& diag.message))
+        (events.string-field (&mut out) "position_encoding" "utf-8")
+        (events.nullable-string-field (&mut out) "phase" phase)
+        (diagnostic-json-optional (&mut out) "code" (& diag.code))
+        (diagnostic-json-optional (&mut out) "category" (& diag.category))
+        (diagnostic-json-optional (&mut out) "help" (& diag.help))
+        (events.field (&mut out) "primary")
+        (diagnostic-json-span
+          (&mut out)
+          (& diag.primary)
+          (& diag.primary.path)
+          source)
+        (diagnostic-json-secondary
+          (&mut out)
+          (& diag.secondary)
+          (& diag.primary.path)
+          source)
+        (events.field (&mut out) "notes")
+        (events.append (&mut out) "[")
+        (for [index (iterator.range 0 diag.notes.len)]
+          (when (> index 0) (events.append (&mut out) ","))
+          (events.json-quote (&mut out) (& (array-ref diag.notes.slots index))))
+        (events.append (&mut out) "]")
+        (diagnostic-json-fixes
+          (&mut out)
+          (& diag.fixes)
+          (& diag.primary.path)
+          source)
+        (events.finish-record! out)))))
+
+(define (compiler-diagnostic-emit!
+  [diag : (& CompilerDiagnostic)]
+  [phase : (& str)]) : unit
+  (when
+    (events.enabled?)
+    (with-scratch
+      (let
+        [source : CompilerDiagnosticSource
+          (diagnostic-json-source (& diag.primary.path))]
+        (compiler-diagnostic-emit-indexed! diag phase (& source))))))
+
+(define (compiler-diagnostic-report-tool-error
+  [kind : CompilerToolKind]
+  [path : (& str)]
+  [message : (& str)]) : unit
+  (if (events.machine?)
+    (compiler-diagnostic-emit!
+      (&
+        (compiler-diagnostic-tool
+          kind
+          (compiler-diagnostic-simple
+            (string.copy path)
+            0
+            0
+            (string.copy message))))
+      "")
+    (io.print-error (compiler-diagnostic-tool-message kind message))))

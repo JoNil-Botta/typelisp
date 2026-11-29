@@ -1,3 +1,4 @@
+(import cli_event_core as events)
 (import cli_option_core as cli_option)
 
 ;; compiler_driver_core.tl - Import-aware selfhost compiler driver helpers.
@@ -6361,11 +6362,52 @@
         (& (array-ref sources.sources slot))
         (text_buf.render rendered)))))
 
+(define (compiler-driver-emit-or-render-source-diagnostic
+  [diag : compiler_diagnostic.CompilerDiagnostic]) : String
+  (if (events.machine?)
+    (begin
+      (compiler_diagnostic.compiler-diagnostic-emit! (& diag) "")
+      "")
+    (compiler-driver-render-source-diagnostic diag)))
+
+(define (compiler-driver-report-source-diagnostic
+  [diag : compiler_diagnostic.CompilerDiagnostic]) : unit
+  (events.report-error (compiler-driver-emit-or-render-source-diagnostic diag)))
+
+(define (compiler-driver-emit-diagnostics!
+  [diagnostics : (& compiler_diagnostic.CompilerDiagnosticList)]) : unit
+  (for [index
+    (iterator.range
+      0
+      (compiler_diagnostic.compiler-diagnostic-list-count diagnostics))]
+    (compiler_diagnostic.compiler-diagnostic-emit!
+      (compiler_diagnostic.compiler-diagnostic-list-ref diagnostics index)
+      "")))
+
 (define (compiler-driver-append-advisories
   [advisories : (& advisories compiler_diagnostic.CompilerAdvisoryList)]
   [out : text_buf.TextBuf]) : text_buf.TextBuf
   (let
     [count : i64 (compiler_diagnostic.compiler-advisory-list-count advisories)]
+    (when
+      (events.machine?)
+      (for [index (iterator.range 0 count)]
+        (let
+          [advisory : compiler_diagnostic.CompilerAdvisory
+            (compiler_diagnostic.compiler-advisory-list-get advisories index)]
+          [diagnostic : compiler_diagnostic.CompilerDiagnostic
+            (compiler_diagnostic.compiler-advisory-diagnostic (& advisory))]
+          [phase : String
+            (match (compiler_diagnostic.compiler-advisory-phase (& advisory))
+              [(Semantic) "semantic"]
+              [(Lowering) "lowering"]
+              [(Optimization) "optimization"]
+              [(RegisterAllocation) "register-allocation"]
+              [(Backend) "backend"])]
+          (compiler_diagnostic.compiler-diagnostic-emit!
+            (& diagnostic)
+            (& phase))))
+      (return out))
     (if (= count 0)
       out
       (let

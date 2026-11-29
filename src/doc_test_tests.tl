@@ -1039,8 +1039,7 @@ typecheck: return type mismatch"))]
           root
           (compiler_load.compiler-pkg-deps-empty))]
       (and
-        (doc_test.doc-test-run-report-ok?
-          (owned_view.compiler-owned-shared-view report))
+        (doc_test.doc-test-run-report-ok? (& report))
         (= (doc_test.doc-test-run-report-count report) 3)))))
 
 (define (doc-test-advisory-list-single [diagnostic : cdiag.CompilerDiagnostic]) : cdiag.CompilerAdvisoryList

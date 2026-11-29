@@ -1,4 +1,4 @@
 qualified_global_projection_macro_ok|run-exit|tests/safety/qualified_global_projection_macro_ok.tl|4|-
 qualified_global_projection_match_ok|run-exit|tests/safety/qualified_global_projection_match_ok.tl|4|-
 qualified_global_projection_match_move_reject|check-fail|tests/safety/qualified_global_projection_match_move_reject.tl|-|error[E0208]: typecheck: cannot move out of global
-qualified_global_projection_macro_caller_import_reject|check-fail|tests/safety/qualified_global_projection_macro_caller_import_reject.tl|-|error[E0200]: typecheck: unknown qualified name qualified_global_projection.provider.state.payload.score
+qualified_global_projection_macro_caller_import_reject|check-fail|tests/safety/qualified_global_projection_macro_caller_import_reject.tl|tests/safety/qualified_global_projection/no_import_macros.tl:2:4|error[E0200]: typecheck: unknown qualified name qualified_global_projection.provider.state.payload.score

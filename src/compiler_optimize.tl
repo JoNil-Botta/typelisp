@@ -10658,8 +10658,7 @@
         [name : String (comptime.expr-string-value _name)]
         (or
           (string.eq name "rotate_ssa")
-          (string.eq name "opt-licm-unswitch-final")
-          (string.eq name "opt-dce-late-unblock-decided-joins"))))
+          (string.eq name "opt-licm-unswitch-final"))))
       `(if (opt-verify-diagnostics-active?)
         ,post
         (ResultCompilerOptimizeVerify.Ok))

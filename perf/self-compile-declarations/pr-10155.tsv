@@ -1,1 +1,1 @@
-self_compile/compile_cli_opt1	+17056.85	Same-host Cachegrind against 911ff41c5 measured 119668485469 to 121709652505 Ir for resolved configuration, origin rendering, and frozen worker transport.
+self_compile/compile_cli_opt1	+17369.95	Same-host Cachegrind against 09bd8426f measured 119655207925 to 121733612680 Ir for resolved configuration, origin rendering, and frozen worker transport.

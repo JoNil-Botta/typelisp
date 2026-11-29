@@ -65941,6 +65941,37 @@
         ctx
         (csym.compiler-symbol-handle-index handle)))))
 
+(define tc-sync-macros-owner : u64
+  (cast 0 : u64))
+(define tc-sync-macros-revision : u64
+  (cast 0 : u64))
+(define tc-sync-generators-present : bool
+  false)
+
+;; True when `stdlib.sync` provides neither generator, so no declaration is a
+;; checked synchronization operation (`tc-sync-operation`). Every call
+;; expression and every read of a function name asks, so the answer is read
+;; again only when the context's macro map is another map or was mutated
+;; since it was read. An exhausted owner or revision is never current.
+(define (tc-sync-generators-absent? [ctx : TcContext]) : bool
+  (let
+    [stamp : csym.CompilerSymbolMapRevision
+      (csym.compiler-symbols-macro-map-revision (tc-context-symbols ctx))]
+    (unless
+      (and
+        (> stamp.owner (cast 0 : u64))
+        (> stamp.revision (cast 0 : u64))
+        (= stamp.owner tc-sync-macros-owner)
+        (= stamp.revision tc-sync-macros-revision))
+      (set!
+        tc-sync-generators-present
+        (or
+          (tc-sync-stdlib-generator? ctx (ci.intern "channel"))
+          (tc-sync-stdlib-generator? ctx (ci.intern "mutex"))))
+      (set! tc-sync-macros-owner stamp.owner)
+      (set! tc-sync-macros-revision stamp.revision))
+    (not tc-sync-generators-present)))
+
 ;; The checked stdlib.sync operation resolved declaration `declared` is: 1 a
 ;; channel `send`, 2 a channel `recv`, 3 a mutex `create`, 4
 ;; `create-initial-or`, 5 the private `create-initial-ok?`, 6 `replace!`, 0 any
@@ -65953,6 +65984,7 @@
     [decls : (__tl_dyn-array ast.AstDecl) (csym.compiler-symbols-decls symbols)]
     (if (or
       (< declared 0)
+      (tc-sync-generators-absent? ctx)
       (>= declared (csym.compiler-symbols-decl-count symbols)))
       0
       (match (ast.ast-decl-generated-meta (& (array-ref decls declared)))
@@ -91291,8 +91323,11 @@
       (match (& origin)
         [(TcBindingOrigin.Scoped _) (ResultTcBinding.Ok ty unsafe origin)]
         [_
+          ;; This runs on every global binding lookup, and resolving the
+          ;; declaration resolves the name again: only a program holding a
+          ;; synchronization generator pays for it.
           (unless
-            direct-call-target
+            (or direct-call-target (tc-sync-generators-absent? ctx))
             (match (& ty)
               [(Func params _)
                 (when

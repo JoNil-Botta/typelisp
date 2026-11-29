@@ -1,0 +1,9 @@
+{
+  "exit": 0,
+  "stderr_exact": "",
+  "message_checks": [
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/direct.tl\"", "raw_contains": "\"range\":{\"start\":{\"line\":3,\"character\":35}", "raw_contains": "\"uri\":\"${{TMP_URI}}/direct.tl\",\"range\":{\"start\":{\"line\":3,\"character\":2}", "raw_contains": "\"uri\":\"${{TMP_URI}}/provider.tl\",\"range\":{\"start\":{\"line\":4,\"character\":4}", "raw_contains": "\"uri\":\"${{TMP_URI}}/provider.tl\",\"range\":{\"start\":{\"line\":5,\"character\":6}", "raw_contains": "E0206"},
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/nested.tl\"", "raw_contains": "\"range\":{\"start\":{\"line\":3,\"character\":32}", "raw_contains": "\"uri\":\"${{TMP_URI}}/nested.tl\",\"range\":{\"start\":{\"line\":3,\"character\":2}", "raw_contains": "\"uri\":\"${{TMP_URI}}/provider.tl\",\"range\":{\"start\":{\"line\":9,\"character\":3}", "raw_contains": "\"uri\":\"${{TMP_URI}}/provider.tl\",\"range\":{\"start\":{\"line\":4,\"character\":4}", "raw_contains": "\"uri\":\"${{TMP_URI}}/provider.tl\",\"range\":{\"start\":{\"line\":5,\"character\":6}", "raw_contains": "E0206"},
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/local.tl\"", "raw_contains": "\"range\":{\"start\":{\"line\":7,\"character\":13}", "raw_contains": "\"uri\":\"${{TMP_URI}}/local.tl\",\"range\":{\"start\":{\"line\":7,\"character\":2}", "raw_contains": "\"uri\":\"${{TMP_URI}}/local.tl\",\"range\":{\"start\":{\"line\":3,\"character\":4}", "raw_contains": "E0206"}
+  ]
+}

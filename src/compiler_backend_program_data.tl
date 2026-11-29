@@ -3290,6 +3290,7 @@
     [(be_state.CompilerBackendTarget.Windows) ""]))
 
 (define (compiler-backend-emit-program-prefix-buffer
+  [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [functions : compiler_ir_types.CompilerIrFunctionSeq]
   [externs : compiler_ir_types.CompilerIrExternSeq]
@@ -3395,6 +3396,7 @@
                   (let
                     [switch-buf : text_buf.TextBuf
                       (be_facts.compiler-backend-emit-switch-tables-functions-into
+                        type-segment-bases
                         target
                         functions
                         program-index

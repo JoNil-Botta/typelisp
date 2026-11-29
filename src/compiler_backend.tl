@@ -18293,7 +18293,8 @@
   [squeeze : i64]
   [fpo-ok : bool]
   [rebase-ok : bool]
-  [shrinkwrap-active? : bool]) : unit
+  [shrinkwrap-active? : bool]
+  [rbp-anchored? : bool]) : unit
   (if fpo-ok
     (cfg
       test
@@ -18319,10 +18320,11 @@
           unit))
       unit)
     unit)
-  ;; The sweep's displacement model starts at a function-entry prologue.
-  ;; Keep shrink-wrapped interior prologues conservatively excluded.
+  ;; The sweep's displacement model starts at a function-entry prologue and
+  ;; tracks %rsp-relative var slots; keep shrink-wrapped interior prologues
+  ;; and fixed %rbp-anchored frames conservatively excluded.
   (cond
-    [shrinkwrap-active? unit]
+    [(or shrinkwrap-active? rbp-anchored?) unit]
     [fpo-ok
       (compiler-backend-sweep-addr-lift!
         (be_state.compiler-backend-state-stream-state backend-state)
@@ -22359,7 +22361,8 @@
   [data : (Ptr u8)]
   [start : i64]
   [stop : i64]
-  [kind : i64]) : bool
+  [kind : i64]
+  [allow-mov-csr-epilogue? : bool]) : bool
   (cond
     [(= kind be_operand.compiler-backend-control-mnemonic-pop) true]
     [(= kind be_operand.compiler-backend-control-mnemonic-leave) true]
@@ -22374,11 +22377,16 @@
           (= (be_state.compiler-backend-peephole-byte-at data (+ pct 1)) 114)
           (= (be_state.compiler-backend-peephole-byte-at data (+ pct 2)) 115)
           (= (be_state.compiler-backend-peephole-byte-at data (+ pct 3)) 112)))]
-    [(= kind be_operand.compiler-backend-control-mnemonic-movq)
+    [(and
+        allow-mov-csr-epilogue?
+        (= kind be_operand.compiler-backend-control-mnemonic-movq))
       (let
         [pct : i64 (compiler-backend-swb-line-tail-reg data start stop)]
         (and
           (>= pct 0)
+          ;; Require the destination operand to be a bare register, not a
+          ;; memory operand such as `16(%rbp)` whose trailing `%rbp` ends in `)`.
+          (!= (be_state.compiler-backend-peephole-byte-at data (- stop 1)) 41)
           (compiler-backend-swb-frame-reg-at? data pct stop)
           (compiler-backend-swb-line-has-rbp-mem? data start stop)))]
     [else false]))
@@ -22388,7 +22396,8 @@
 (define (compiler-backend-swb-epilogue-start
   [data : (Ptr u8)]
   [body-start : i64]
-  [body-stop : i64]) : i64
+  [body-stop : i64]
+  [allow-mov-csr-epilogue? : bool]) : i64
   (let
     [i : i64 body-start]
     [run : i64 -1]
@@ -22428,7 +22437,12 @@
                     run
                     m))
                 (set! done true)]
-              [(compiler-backend-swb-epilogue-line? data m stop kind)
+              [(compiler-backend-swb-epilogue-line?
+                  data
+                  m
+                  stop
+                  kind
+                  allow-mov-csr-epilogue?)
                 (if (< run 0)
                   (set! run m)
                   unit)]
@@ -22449,11 +22463,16 @@
   [body-stop : i64]
   [return-label : (& return-label str)]
   [prologue-mask : i64]
+  [allow-mov-csr-epilogue? : bool]
   [succ : (&mut succ (__tl_dyn-array i64))]
   [succ-cursor : (&mut succ-cursor (__tl_dyn-array i64))]) : i64
   (let
     [epilogue : i64
-      (compiler-backend-swb-epilogue-start data body-start body-stop)]
+      (compiler-backend-swb-epilogue-start
+        data
+        body-start
+        body-stop
+        allow-mov-csr-epilogue?)]
     [i : i64 body-start]
     [flags : i64 0]
     [falls : bool true]
@@ -22611,10 +22630,15 @@
   [data : (Ptr u8)]
   [body-start : i64]
   [body-stop : i64]
-  [prologue-mask : i64]) : bool
+  [prologue-mask : i64]
+  [allow-mov-csr-epilogue? : bool]) : bool
   (let
     [epilogue : i64
-      (compiler-backend-swb-epilogue-start data body-start body-stop)]
+      (compiler-backend-swb-epilogue-start
+        data
+        body-start
+        body-stop
+        allow-mov-csr-epilogue?)]
     [i : i64 body-start]
     [hit : bool false]
     (while (and (not hit) (< i body-stop))
@@ -22969,10 +22993,15 @@
   [body-start : i64]
   [body-stop : i64]
   [return-label : String]
+  [allow-mov-csr-epilogue? : bool]
   [ok : (&mut ok (__tl_dyn-array i64))]) : String
   (let
     [epilogue : i64
-      (compiler-backend-swb-epilogue-start data body-start body-stop)]
+      (compiler-backend-swb-epilogue-start
+        data
+        body-start
+        body-stop
+        allow-mov-csr-epilogue?)]
     [i : i64 body-start]
     [out : String ""]
     [tail-jump : bool false]
@@ -23096,7 +23125,8 @@
   [node-count : i64]
   [chosen : i64]
   [dup-node : i64]
-  [return-label : String]) : CompilerBackendSwbDup
+  [return-label : String]
+  [allow-mov-csr-epilogue? : bool]) : CompilerBackendSwbDup
   (let
     [data : (Ptr u8)
       (unsafe
@@ -23156,6 +23186,7 @@
         (array-ref body-start dup-node)
         (array-ref body-end dup-node)
         return-label
+        allow-mov-csr-epilogue?
         (&mut ok))]
     (if (or
       (= (array-ref ok 0) 0)
@@ -23338,7 +23369,8 @@
   ;; SWB-FIX-1: form (a)'s saving block (the single entry of ITS framed body),
   ;; or label-none when form (a) is not active for this function.
   [form-a-saving-label : i64]
-  [blocks : compiler_ir_types.CompilerIrBlockList]) : CompilerBackendSwbPlan
+  [blocks : compiler_ir_types.CompilerIrBlockList]
+  [allow-mov-csr-epilogue? : bool]) : CompilerBackendSwbPlan
   (let
     [data : (Ptr u8)
       (unsafe
@@ -23362,7 +23394,8 @@
           data
           (array-ref body-start 0)
           (array-ref body-end 0)
-          prologue-mask)
+          prologue-mask
+          allow-mov-csr-epilogue?)
           (compiler-backend-swb-no-plan)
           (let
             [edge-cap : i64
@@ -23390,6 +23423,7 @@
                       (array-ref body-end i)
                       return-label
                       prologue-mask
+                      allow-mov-csr-epilogue?
                       (&mut succ)
                       (&mut cursor)))
                   (set!
@@ -23576,7 +23610,8 @@
                       node-count
                       chosen-dup
                       dup-node-first
-                      return-label))]
+                      return-label
+                      allow-mov-csr-epilogue?))]
                 ;; A duplication the text cannot reproduce rejects that
                 ;; CANDIDATE, not the placement.  Re-run the walk with
                 ;; duplication disabled -- which is exactly the pre-TD-1
@@ -24136,7 +24171,9 @@
               (match (& raw-blocks)
                 [(Array seq)
                   (be_facts.compiler-backend-compact-switch-blocks?
-                    backend-state
+                    type-segment-bases
+                    program-index
+                    name
                     seq
                     cold?)])))]
         ;; GAP9: fold constant gep index offsets into addressing displacements
@@ -24276,10 +24313,22 @@
         ;; M-G3 stage 2: enable %rbp as the final CSR for this function's plan
         ;; on both text backends. The `allow-rbp` parameter is false only on the
         ;; DEMOTION retry (the FPO audit failed on an rbp-planned function).
+        ;; C60 Stage B: in (:cold) and -Os functions with large variable counts,
+        ;; reserve %rbp out of the CSR pool so biased %rbp frame anchoring can
+        ;; eliminate %rsp SIB and disp32 overhead across the whole body without
+        ;; touching hot -O2 register pressure.
+        [reserve-rbp-for-anchor? : bool
+          (and
+            (or
+              (be_state.compiler-backend-state-optimize-for-size? backend-state)
+              cold?)
+            (not (compiler_ir_types.compiler-debug-info-enabled?))
+            (>= walk-vars 32))]
         [_rbp-pool-flag : unit
           (compiler_regalloc.compiler-reg-set-rbp-pool-enabled!
             (and
               allow-rbp
+              (not reserve-rbp-for-anchor?)
               (or target-policy.linux target-policy.windows)
               scalar-pipeline?
               scalar-registers-enabled))]
@@ -25765,16 +25814,66 @@
                           slot-vars)
                         0)]
                     [squeeze-attempt : i64 (bit-and (* 8 squeeze-slots) -16)]
-                    [rebase-result : be_peephole.CompilerBackendRspRebaseResult
-                      (be_peephole.compiler-backend-rsp-rebase-full-result-squeezed
-                        (be_state.compiler-backend-global-shared-view
-                          post-prologue)
+                    ;; C60 biased %rbp frame anchor pre-filter: only score
+                    ;; anchor candidates at -O2/-Os (never at -O1) on eligible
+                    ;; FPO functions where %rbp is unused by regalloc. Passing
+                    ;; -2 skips all %rbp scanning/scoring at zero compile cost.
+                    [anchor-size-opt? : bool
+                      (or
+                        (be_state.compiler-backend-state-optimize-for-size?
+                          backend-state)
+                        cold?)]
+                    [anchor-pre-eligible? : bool
+                      (and
+                        scalar-registers-enabled
+                        fpo-attempt
+                        (not (compiler_ir_types.compiler-debug-info-enabled?))
+                        (not
+                          (be_operand.compiler-backend-red-zone?
+                            program-index.backend-state))
+                        (not
+                          (be_state.compiler-backend-function-state-bool?
+                            function-state
+                            be_state.compiler-backend-function-bool-fpo-bare-frame))
+                        (not
+                          (be_operand.compiler-backend-plan-uses-reg?
+                            backend-state
+                            assignments
+                            compiler_abi.compiler-reg-id-rbp))
+                        (not
+                          (and
+                            target-policy.windows
+                            (be_operand.compiler-backend-plan-uses-win64-xmm-callee-regs?
+                              assignments
+                              program-index.backend-state)))
+                        (not
+                          (string.is-string-prefix-at
+                            (& symbol)
+                            "_tl_stdlib_crypto_"
+                            0))
+                        ;; Cold and -Os functions anchor any profitable frame;
+                        ;; warm -O2 functions require a >= 1 KiB stack frame so
+                        ;; the +3 prologue/epilogue instructions never land on
+                        ;; small/medium hot functions.
+                        (or
+                          anchor-size-opt?
+                          (>= (- fpo-frame-full squeeze-attempt) 1024)))]
+                    [anchor-probe-mode : i64
+                      (if anchor-pre-eligible?
+                        -1
+                        -2)]
+                    [rebase-result : be_peephole.CompilerBackendRspRebaseAnchoredResult
+                      (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
+                        (& post-prologue)
                         (- fpo-frame-full squeeze-attempt)
                         fpo-attempt
-                        (be_state.compiler-backend-global-shared-view push-regs)
+                        (& push-regs)
+                        push-count
+                        (& push-regs)
                         push-count
                         slot-vars
                         squeeze-attempt
+                        anchor-probe-mode
                         program-index.backend-state)]
                     [frame-squeeze : i64
                       (if rebase-result.ok
@@ -25819,41 +25918,113 @@
                             trim-regs))
                         push-count)]
                     [trim-attempt? : bool (< trim-count push-count)]
-                    [trim-result : be_peephole.CompilerBackendRspRebaseResult
+                    [trim-result : be_peephole.CompilerBackendRspRebaseAnchoredResult
                       (if trim-attempt?
-                        (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves
-                          (be_state.compiler-backend-global-shared-view
-                            post-prologue)
+                        (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
+                          (& post-prologue)
                           fpo-frame
                           fpo-attempt
-                          (be_state.compiler-backend-global-shared-view
-                            trim-regs)
+                          (& trim-regs)
                           trim-count
-                          (be_state.compiler-backend-global-shared-view
-                            push-regs)
+                          (& push-regs)
                           push-count
                           slot-vars
                           frame-squeeze
+                          anchor-probe-mode
                           program-index.backend-state)
-                        (be_peephole.CompilerBackendRspRebaseResult "" false 0))]
+                        (be_peephole.CompilerBackendRspRebaseAnchoredResult
+                          ""
+                          false
+                          0
+                          (be_peephole.compiler-backend-rbp-anchor-plan-empty)))]
                     ;; A trimmed run that fails the audit changes nothing:
                     ;; the untrimmed text is used and the function keeps
                     ;; the frame it had.
                     [use-trim? : bool (and trim-attempt? trim-result.ok)]
-                    [final-push-regs : (__tl_dyn-array String)
+                    [base-push-regs : (__tl_dyn-array String)
                       (if use-trim?
                         trim-regs
-                        push-regs)]
-                    [final-push-count : i64
+                        (be_state.compiler-backend-global-shared-view push-regs))]
+                    [base-push-count : i64
                       (if use-trim?
                         trim-count
                         push-count)]
-                    [rebased : String
+                    [base-rebased : String
                       (if use-trim?
                         trim-result.text
-                        rebase-result.text)]
+                        (if rebase-result.ok
+                          rebase-result.text
+                          (string.copy (& post-prologue))))]
                     [rebase-ok : bool rebase-result.ok]
                     [fpo-ok : bool (and fpo-attempt rebase-ok)]
+                    ;; C60 biased %rbp frame anchor: when %rbp is already unused
+                    ;; in the body (zero regalloc changes, zero extra spills),
+                    ;; anchoring `%rbp = %rsp + A` (A in {0, 112, 128, 240})
+                    ;; removes the %rsp SIB byte (-1 B/access) and shifts
+                    ;; 128..248(%rsp) slots into disp8(%rbp) (-4 B/access).
+                    ;; Win64 encodes the same anchor via `UWOP_SET_FPREG`.
+                    [anchor-eligible? : bool
+                      (and
+                        anchor-pre-eligible?
+                        fpo-ok
+                        (> fpo-frame 0)
+                        (or anchor-size-opt? (>= fpo-frame 1024)))]
+                    [chosen-anchor : i64
+                      (if anchor-eligible?
+                        (be_peephole.compiler-backend-rsp-rebase-anchor-choose
+                          (if use-trim?
+                            (& trim-result.anchor-plan)
+                            (& rebase-result.anchor-plan))
+                          program-index.backend-state
+                          fpo-frame
+                          base-push-count
+                          (if anchor-size-opt?
+                            8
+                            32))
+                        -1)]
+                    [anchor-push-regs : (__tl_dyn-array String)
+                      (if (>= chosen-anchor 0)
+                        (be_peephole.compiler-backend-rsp-rebase-with-rbp-push
+                          (& base-push-regs))
+                        (be_peephole.compiler-backend-rsp-rebase-make-push-regs))]
+                    [anchor-push-count : i64 (+ base-push-count 1)]
+                    [anchor-result : be_peephole.CompilerBackendRspRebaseAnchoredResult
+                      (if (>= chosen-anchor 0)
+                        (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
+                          (& post-prologue)
+                          fpo-frame
+                          fpo-attempt
+                          (& anchor-push-regs)
+                          anchor-push-count
+                          (& push-regs)
+                          push-count
+                          slot-vars
+                          frame-squeeze
+                          chosen-anchor
+                          program-index.backend-state)
+                        (be_peephole.CompilerBackendRspRebaseAnchoredResult
+                          ""
+                          false
+                          0
+                          (be_peephole.compiler-backend-rbp-anchor-plan-empty)))]
+                    [use-anchor? : bool
+                      (and (>= chosen-anchor 0) anchor-result.ok)]
+                    [rbp-anchor : i64
+                      (if use-anchor?
+                        chosen-anchor
+                        -1)]
+                    [final-push-regs : (__tl_dyn-array String)
+                      (if use-anchor?
+                        anchor-push-regs
+                        base-push-regs)]
+                    [final-push-count : i64
+                      (if use-anchor?
+                        anchor-push-count
+                        base-push-count)]
+                    [rebased : String
+                      (if use-anchor?
+                        anchor-result.text
+                        base-rebased)]
                     ;; Form (a) must not turn a SysV leaf's red-zone slots into
                     ;; a frame when it has no save pushes to bypass. An already
                     ;; empty frame keeps the rewrite's useful guard placement.
@@ -26003,7 +26174,11 @@
                                 shrinkwrap-saving-label
                                 (compiler_ir_types.compiler-ir-label-none))
                               (be_state.compiler-backend-global-shared-view
-                                emit-blocks-list))
+                                emit-blocks-list)
+                              ;; Only traditional %rbp-framed functions reload
+                              ;; CSRs with `movq D(%rbp), %CSR`; FPO and
+                              ;; %rbp-anchored frames restore CSRs via `popq`.
+                              (not fpo-ok))
                             (compiler-backend-swb-no-plan))]
                         ;; An applied placement that the second emission
                         ;; no longer reproduces is drift, not a placement:
@@ -26043,22 +26218,24 @@
                         [selected-prologue : String
                           (if fpo-ok
                             (if target-policy.seh-unwind
-                              (be_scalar.compiler-backend-emit-function-entry-fpo-windows
+                              (be_scalar.compiler-backend-emit-function-entry-fpo-windows-anchored
                                 target-policy
                                 backend-state
                                 entry-symbol
                                 fpo-frame
                                 assignments
                                 slot-vars
-                                final-push-regs
-                                final-push-count)
+                                (& final-push-regs)
+                                final-push-count
+                                rbp-anchor)
                               (if (> final-push-count 0)
-                                (be_scalar.compiler-backend-emit-function-entry-fpo-push
+                                (be_scalar.compiler-backend-emit-function-entry-fpo-push-anchored
                                   backend-state
                                   entry-symbol
                                   fpo-frame
-                                  final-push-regs
-                                  final-push-count)
+                                  (& final-push-regs)
+                                  final-push-count
+                                  rbp-anchor)
                                 (be_scalar.compiler-backend-emit-function-entry-fpo
                                   backend-state
                                   entry-symbol
@@ -26240,7 +26417,8 @@
                                   0)
                                 fpo-ok
                                 rebase-ok
-                                wrap-active?)
+                                wrap-active?
+                                use-anchor?)
                               (Ok
                                 (str_cat.str-cat
                                   (be_scalar.compiler-backend-function-symbol-map-comment
@@ -27657,6 +27835,7 @@ tl_shared_object_init:
         [prefix-mark : arena.ArenaMark (arena.mark)]
         [base-prefix-buf : text_buf.TextBuf
           (be_data.compiler-backend-emit-program-prefix-buffer
+            type-segment-bases
             target
             (be_state.compiler-backend-global-shared-view functions)
             (be_state.compiler-backend-global-shared-view externs)

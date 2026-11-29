@@ -15,6 +15,7 @@ cd "$ROOT"
 . "$ROOT/scripts/lib-ci-timing.sh"
 . "$ROOT/scripts/lib-bounded-pool.sh"
 . "$ROOT/scripts/lib-manifest.sh"
+. "$ROOT/scripts/lib-build-invariance-batch.sh"
 BOUNDED_POOL_LABEL=selfhost-compile
 
 # --self-test-pool runs only the self-tests (the expectation checker on
@@ -419,6 +420,8 @@ prepare_compile_batch() {
         case "$kind" in
             ""|\#*) ;;
             case)
+                [ -z "$prep_case_id" ] ||
+                    fail "$prep_case_id has no end directive before case $a"
                 prep_case_id=$a
                 prep_case_source=$b
                 prep_output_mode=$c
@@ -664,7 +667,7 @@ bounded_pool_run_job() {
     fi
 }
 
-# Publish the jobs' private timing rows in queue order. A passing pool requires
+# Publish the jobs' private timing rows in chunk order. A passing pool requires
 # a row from every job; a failing one still publishes what ran.
 manifest_merge_pool_timing() {
     ci_timing_enabled || return 0
@@ -675,7 +678,33 @@ manifest_merge_pool_timing() {
         elif [ "$1" = required ]; then
             fail "batch compile manifest pool job published no timing row: $_merge_job"
         fi
-    done < "$MANIFEST_POOL_DIR/queue"
+    done < "$WORKDIR/compile-batch-pool.queue"
+}
+
+manifest_order_dispatch() {
+    _dispatch_sources="$WORKDIR/compile-batch-pool.sources"
+    _dispatch_weights="$WORKDIR/compile-batch-pool.weights"
+    _dispatch_rank="$WORKDIR/compile-batch-pool.rank"
+    awk -F '|' '$1 == "case" { print $2 "|" $3 }' "$MANIFEST_INPUT" > "$_dispatch_sources"
+    build_invariance_write_src_weights "$_dispatch_sources" "$_dispatch_weights" "$ROOT"
+    awk -F '|' -v src="$_dispatch_sources" -v weights="$_dispatch_weights" \
+        -v cap="$MANIFEST_POOL_CHUNK_CAP_MIB" '
+        FILENAME == src { sources[$1] = $2; next }
+        FILENAME == weights { loc[$1] = $2; next }
+        FNR == 1 { ++chunk }
+        {
+            id = $2
+            sub(/^.*[\/\\\\]/, "", id)
+            sub(/\.s$/, "", id)
+            cost = loc[sources[id]]
+            total[chunk] += cost > 0 ? cost : 1
+        }
+        END {
+            for (i = 1; i <= chunk; i++) print total[i] "|" i "|chunk-" i "|" cap
+        }
+    ' "$_dispatch_sources" "$_dispatch_weights" "$BATCH_CHUNK_DIR"/compile-batch.*.txt > "$_dispatch_rank"
+    LC_ALL=C sort -t '|' -k1,1nr -k2,2n "$_dispatch_rank" |
+        cut -d '|' -f 3,4 > "$WORKDIR/compile-batch-pool.dispatch"
 }
 
 run_compile_batch() {
@@ -698,7 +727,8 @@ run_compile_batch() {
             fail "batch compile manifest chunks are not numbered contiguously: $batch_chunk"
         printf 'chunk-%s|%s\n' "$_queue_index" "$MANIFEST_POOL_CHUNK_CAP_MIB" >> "$_pool_queue"
     done
-    bounded_pool_init "$MANIFEST_POOL_DIR" "$_pool_budget" "$_pool_queue" ||
+    manifest_order_dispatch
+    bounded_pool_init "$MANIFEST_POOL_DIR" "$_pool_budget" "$WORKDIR/compile-batch-pool.dispatch" ||
         fail "batch compile manifest pool could not start"
     mkdir -p "$MANIFEST_POOL_DIR/timing"
     ci_timing_set_now_ms
@@ -848,6 +878,8 @@ manifest_pool_self_test_run() {
     BATCH_LIBRARY_INPUT="$WORKDIR/compile-batch-library.txt"
     BATCH_CHUNK_DIR="$WORKDIR/compile-batch-chunks"
     mkdir -p "$BATCH_CHUNK_DIR"
+    MANIFEST_INPUT="$WORKDIR/manifest.txt"
+    : > "$MANIFEST_INPUT"
     : > "$BATCH_INPUT"
     : > "$BATCH_LIBRARY_INPUT"
     # A `lib:` source is a library (main-policy none) row.
@@ -904,6 +936,22 @@ manifest_pool_self_test() {
     . "$ROOT/scripts/lib-bounded-completion-fixtures.sh"
     mkdir -p "$ROOT/target/exp/selfhost-compile-manifest-pool-self-test"
     MANIFEST_POOL_SELF_TEST_ROOT=$(mktemp -d "$ROOT/target/exp/selfhost-compile-manifest-pool-self-test/run.XXXXXX")
+    (
+        WORKDIR="$MANIFEST_POOL_SELF_TEST_ROOT/unclosed-case"
+        mkdir -p "$WORKDIR"
+        MANIFEST_INPUT="$WORKDIR/manifest"
+        BATCH_INPUT="$WORKDIR/compile-batch.txt"
+        BATCH_LIBRARY_INPUT="$WORKDIR/compile-batch-library.txt"
+        BATCH_CHUNK_DIR="$WORKDIR/compile-batch-chunks"
+        printf '%s\n' \
+            'case|first|src/main.tl|assembly|exactly-one|direct' \
+            'case|second|src/main.tl|assembly|exactly-one|direct' \
+            end > "$MANIFEST_INPUT"
+        if ( prepare_compile_batch ) > "$WORKDIR/stdout" 2> "$WORKDIR/stderr"; then
+            manifest_pool_self_test_fail 'unclosed case passed'
+        fi
+        manifest_pool_self_test_stderr_has unclosed-case 'first has no end directive before case second'
+    )
     # The fake compiler writes each entry's output (`library:` under
     # --no-entry, `main:` otherwise), sleeps 3 s for a source named `pause*`,
     # 30 s for `stall*`, fails `broken*`, and logs its chunk list once it

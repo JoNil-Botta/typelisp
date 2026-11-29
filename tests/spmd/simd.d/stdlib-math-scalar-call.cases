@@ -1,0 +1,77 @@
+target -
+opt 0 1 2
+mode scalar sse2 avx2 avx512
+
+file shared_effect.tl
+(import stdlib.math)
+(define sink : i64 0)
+(define (mutate [x : f64]) : f64
+  (set! sink (cast x : i64))
+  (math.f64-exp x))
+end-file
+
+file shared_write.tl
+(import shared_effect)
+(define (main) : i64
+  (let [out : (Array f64 9) (make-array f64 9)]
+    (foreach ([i : i64 0 9]) (set! (array-ref out i) (shared_effect.mutate (cast i : f64))))
+    (cast (array-ref out 0) : i64)))
+end-file
+
+file active_only.tl
+(import stdlib.math)
+(define table : (Array f64 1) (array 81.0))
+(define (root-at [i : i64]) : f64 (math.f64-sqrt (array-ref table i)))
+(define (main) : i64
+  (let [out : (Array f64 9) (make-array f64 9)]
+    (foreach ([i : i64 0 9])
+      (when (= i 0) (set! (array-ref out i) (root-at i))))
+    (cast (array-ref out 0) : i64)))
+end-file
+
+# The SPMD gate exports the explicit producer sysroot. Verify that the
+# consumer calls the archive implementation in every optimization mode.
+case stdlib-math-exp-sin-prebuilt
+source tests/spmd/stdlib_math_exp_sin.tl
+do link-run
+exit 42
+in asm
+not-match ^_tl_stdlib_math_stdlib_math_f64_(exp|sin):
+in fn _tl_stdlib_math_exp_sin_fill
+match call[q]?[[:space:]].*f64_sin
+
+# O0 preserves ordinary calls before scalar IR inlining.
+case stdlib-math-source-ordinary-abi
+source tests/spmd/stdlib_math_exp_sin.tl
+opt 0
+args --no-prebuilt-stdlib
+in fn _tl_stdlib_math_exp_sin_fill
+contains call _tl_stdlib_math_stdlib_math_f64_exp
+contains call _tl_stdlib_math_stdlib_math_f64_sin
+contains call _tl_stdlib_math_exp_sin_wrapped_sin
+contains call _tl_stdlib_math_exp_sin_wrapped_exp
+
+case stdlib-math-prebuilt-ordinary-abi
+source tests/spmd/stdlib_math_exp_sin.tl
+opt 0
+in fn _tl_stdlib_math_exp_sin_fill
+contains call _tl_stdlib_math_stdlib_math_f64_exp
+contains call _tl_stdlib_math_stdlib_math_f64_sin
+contains call _tl_stdlib_math_exp_sin_wrapped_sin
+contains call _tl_stdlib_math_exp_sin_wrapped_exp
+
+case stdlib-math-shared-write
+opt 0 1 2
+source {{work}}/shared_write.tl
+exit 1
+in stderr
+contains foreach cannot set binding declared outside foreach
+contains shared_effect.tl:4:9
+contains shared_write.tl:4:55
+contains in SPMD helper
+
+case stdlib-math-inactive-table-read
+opt 0 1 2
+source {{work}}/active_only.tl
+do link-run
+exit 9

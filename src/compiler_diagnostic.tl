@@ -2069,32 +2069,31 @@
 (define (compiler-diagnostic-render-secondary-span
   [primary-path : (& primary-path str)]
   [source : (& source CompilerDiagnosticSource)]
+  [source-path : (& str)]
   [entry : CompilerDiagnosticLabel]) : String
   (let
     [span : CompilerDiagnosticSpan entry.span]
     [label : CompilerDiagnosticMaybeString entry.label]
     [path : String (compiler-diagnostic-span-path span)]
-    [same-path : bool
-      (if (string.eq path "")
-        true
-        (string.eq path primary-path))]
-    [label-suffix : String (compiler-diagnostic-render-label-suffix (& label))]
-    [label-only : String
-      (compiler-diagnostic-render-secondary-label-only (& label))]
     [snippet : String
-      (compiler-diagnostic-render-source-snippet span source (& label-suffix))]
+      (if (and
+        (if (string.eq path "")
+          (string.eq primary-path source-path)
+          (string.eq path source-path))
+        (not (string.eq source.text "")))
+        (compiler-diagnostic-render-source-snippet
+          span
+          source
+          (& (compiler-diagnostic-render-label-suffix (& label))))
+        "")]
     (str_cat.str-cat
       (compiler-diagnostic-render-span-location-with-fallback
         (string.copy primary-path)
         span)
       "   |\n"
-      (if same-path
-        (if (string.eq snippet "")
-          (string.copy label-only)
-          (string.copy snippet))
-        (string.copy label-only))
-      ""
-      "")))
+      (if (string.eq snippet "")
+        (compiler-diagnostic-render-secondary-label-only (& label))
+        snippet))))
 
 (define (compiler-diagnostic-render-secondary-spans
   [primary-path : (& str)]
@@ -2109,6 +2108,7 @@
         (compiler-diagnostic-render-secondary-span
           primary-path
           source
+          primary-path
           (compiler-diagnostic-label-list-get labels index))))
     (text_buf.render out)))
 
@@ -2130,29 +2130,27 @@
       (text_buf.append! out "\n"))
     (text_buf.render out)))
 
-(define (compiler-diagnostic-render-source-with-metadata
+(define (compiler-diagnostic-render-indexed-source-with-labels
   [diag : (& diag CompilerDiagnostic)]
   [source : (& source CompilerDiagnosticSource)]
-  [level : CompilerDiagnosticLevel]
-  [code : (& CompilerDiagnosticMaybeString)]
-  [help : (& CompilerDiagnosticMaybeString)]) : String
+  [labels : String]) : String
   (let
     [primary-span : CompilerDiagnosticSpan
       (compiler-diagnostic-primary-span diag)]
     [empty-label : String ""]
     (str_cat.str-cat
-      (compiler-diagnostic-render-header diag level code)
+      (compiler-diagnostic-render-header
+        diag
+        (compiler-diagnostic-level diag)
+        (& (compiler-diagnostic-code diag)))
       (compiler-diagnostic-render-location diag)
       "   |\n"
       (compiler-diagnostic-render-source-snippet
         primary-span
         source
         (& empty-label))
-      (compiler-diagnostic-render-secondary-spans
-        (& (compiler-diagnostic-path diag))
-        source
-        (& (compiler-diagnostic-secondary-spans diag)))
-      (compiler-diagnostic-render-help help)
+      labels
+      (compiler-diagnostic-render-help (& (compiler-diagnostic-help diag)))
       (compiler-diagnostic-render-source-notes
         (& (compiler-diagnostic-notes diag))))))
 
@@ -2169,9 +2167,10 @@
 (define (compiler-diagnostic-render-indexed-source
   [diag : (& CompilerDiagnostic)]
   [source : (& source CompilerDiagnosticSource)]) : String
-  (compiler-diagnostic-render-source-with-metadata
+  (compiler-diagnostic-render-indexed-source-with-labels
     diag
     source
-    (compiler-diagnostic-level diag)
-    (& (compiler-diagnostic-code diag))
-    (& (compiler-diagnostic-help diag))))
+    (compiler-diagnostic-render-secondary-spans
+      (& (compiler-diagnostic-path diag))
+      source
+      (& (compiler-diagnostic-secondary-spans diag)))))

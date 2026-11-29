@@ -116,8 +116,11 @@ verify_cli_transcripts() {
     cli_transcripts_inventory
     require_compiler
     set -f
+    # Each public fragment keeps mutable fixtures under its own work directory.
+    # The native runner still serializes cases that can write shared file state.
     # shellcheck disable=SC2046
-    scripts/verify-codegen-cases.sh $(cli_transcripts_files "$1")
+    TYPELISP_CODEGEN_CASES_SHARE_FRAGMENTS=1 \
+        scripts/verify-codegen-cases.sh $(cli_transcripts_files "$1")
     set +f
 }
 

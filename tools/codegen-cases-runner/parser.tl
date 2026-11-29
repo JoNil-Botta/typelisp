@@ -1,5 +1,5 @@
 ;; .cases DSL parser, --list / --list-fixtures emitter, and static barrier analyzer.
-;; Matches cc_translate in scripts/verify-codegen-cases.sh 1:1.
+;; Keep the shell inventory parser in scripts/verify-codegen-cases.sh in sync.
 (import stdlib.byte_buf_core as bbc)
 (import stdlib.str_cat)
 (import stdlib.string)
@@ -121,12 +121,13 @@
   (ok bool)
   (error String)
   (file-path String)
+  (prepare-script String)
   (pre-files fbvec.Vec)
   (cases casevec.Vec)
   (fixtures-output String))
 
 (define (empty-parsed-file) : ParsedFile
-  (ParsedFile false "" "" (fbvec.new) (casevec.new) ""))
+  (ParsedFile false "" "" "" (fbvec.new) (casevec.new) ""))
 
 (define (case-row-copy [r : (& r CaseRow)]) : CaseRow
   (CaseRow
@@ -507,6 +508,7 @@
   (error String)
   (dflt CaseDefaults)
   (cfg CaseDefaults)
+  (prepare-script String)
   (pre-files fbvec.Vec)
   (cases casevec.Vec)
   (seen-ids svec.Vec)
@@ -992,6 +994,7 @@
         false
         (str_cat.str-cat "missing case file: " (string.copy file-path))
         (string.copy file-path)
+        ""
         (fbvec.new)
         (casevec.new)
         "")
@@ -1005,6 +1008,7 @@
             ""
             (defaults-new)
             (defaults-new)
+            ""
             (fbvec.new)
             (casevec.new)
             (svec.new)
@@ -1107,6 +1111,18 @@
                             (set! file-buf (bbc.byte-buf-builder-new)))]
                         [(string.eq (& kw) "case")
                           (ps-start-case! (&mut ps) nr (& rest))]
+                        ;; A pre-case script generates read-only inputs once.
+                        ;; Variants use {{fixture}} to copy them into {{dir}}.
+                        [(string.eq (& kw) "prepare")
+                          (if (and
+                            (= ps.ncase 0)
+                            (= (string.string-length (& ps.prepare-script)) 0)
+                            (valid-fixture-id? (& rest)))
+                            (set! ps.prepare-script rest)
+                            (ps-die!
+                              (&mut ps)
+                              nr
+                              "expected one prepare SCRIPT before the first case"))]
                         [(or
                             (string.eq (& kw) "source")
                             (string.eq (& kw) "target")
@@ -1145,6 +1161,7 @@
           ps.ok
           ps.error
           (string.copy file-path)
+          ps.prepare-script
           ps.pre-files
           ps.cases
           (bbc.byte-buf-builder-finish-string (& ps.fixtures-buf)))))))

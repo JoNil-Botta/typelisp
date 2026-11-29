@@ -1,0 +1,2 @@
+path	required	advisory	reason
+scripts/verify-spmd-package-calls.sh	stage2-spmd-package-calls,stage2-sde-fallback-package-calls	@corpus	Native and emulated package call archive verification.

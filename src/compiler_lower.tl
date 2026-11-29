@@ -14149,7 +14149,7 @@
                 (not
                   (lower-ptr-addr-of-storage-value-reference?
                     ctx
-                    (ast.clone-ast-type (& resolved))))
+                    (& (ast.clone-ast-type (& resolved)))))
                 (and
                   (match resolved
                     [(or (Ref _ _) (MutRef _ _)) false]
@@ -15312,7 +15312,7 @@
             (Var var-id)
             ty)))]))
 
-(define (lower-float-literal-bits [text : String] [ty : ast.AstType]) : u64
+(define (lower-float-literal-bits [text : String] [ty : (& ast.AstType)]) : u64
   (match ty
     [(F32)
       (match (cfloat.compiler-float-parse-f32-bits text)
@@ -15325,11 +15325,11 @@
 
 (define (lower-literal-value-with-type
   [source-names : ci.InternSourceNameSessionHandle]
-  [lit : ast.AstLiteral]
-  [ty : ast.AstType]) : ir.CompilerIrValue
+  [lit : (& ast.AstLiteral)]
+  [ty : (& ast.AstType)]) : ir.CompilerIrValue
   (match lit
     [(Int n text) (I64 (ast.ast-int-literal-value-or-payload n text))]
-    [(Float n) (F64 (lower-float-literal-bits n ty))]
+    [(Float n) (F64 (lower-float-literal-bits (string.copy (& n)) ty))]
     [(Bool b) (Bool b)]
     [(Char c) (Char c)]
     [(String string-id)
@@ -15368,43 +15368,35 @@
     n
     (* (/ (+ n (- align 1)) align) align)))
 
-(define (lower-inline-layout-size-or
+(define (lower-inline-layout-measure
   [ctx : tc_core.TcContext]
   [ty : ast.AstType]
-  [fallback : i64]) : i64
-  ;; Compile-time: a bare struct/enum size is memoized by stable
-  ;; interned type-name id
-  ;; (its size is stable; this is the hot type-size query in lowering). Generic
-  ;; ...Args / tuples / arrays depend on type arguments, so keep the uncached path.
+  [align? : bool]) : i64
+  ;; Bare nominal layout properties are cached by stable interned name.
+  ;; Type arguments, tuples, and arrays use the full layout query.
   (match (tc_core.tc-type-strip-region
     (tc_core.tc-resolve-type ctx (lower-global-shared-view ty)))
-    [(Struct name) (tc_core.tc-inline-aggregate-size-cached ctx name fallback)]
-    [(Enum name) (tc_core.tc-inline-aggregate-size-cached ctx name fallback)]
+    [(or (Struct name) (Enum name))
+      (if align?
+        (tc_core.tc-inline-aggregate-align-cached ctx name 8)
+        (tc_core.tc-inline-aggregate-size-cached ctx name 8))]
     [_
       (match (tc_core.tc-inline-aggregate-type-layout ctx ty)
-        [(Ok info) (tc_core.tc-layout-info-size info)]
-        [(Err _) fallback])]))
-
-(define (lower-inline-layout-align-or
-  [ctx : tc_core.TcContext]
-  [ty : ast.AstType]
-  [fallback : i64]) : i64
-  (match (tc_core.tc-type-strip-region
-    (tc_core.tc-resolve-type ctx (lower-global-shared-view ty)))
-    [(Struct name) (tc_core.tc-inline-aggregate-align-cached ctx name fallback)]
-    [(Enum name) (tc_core.tc-inline-aggregate-align-cached ctx name fallback)]
-    [_
-      (match (tc_core.tc-inline-aggregate-type-layout ctx ty)
-        [(Ok info) (tc_core.tc-layout-info-align info)]
-        [(Err _) fallback])]))
+        [(Ok info)
+          (if align?
+            (tc_core.tc-layout-info-align info)
+            (tc_core.tc-layout-info-size info))]
+        [(Err _) 8])]))
 
 ;; Classifiers of a type's head do not need to resolve its children.
 ;; Preserve the ordinary resolver for a source name or transparent wrapper.
-(define (lower-resolve-type-head [ctx : tc_core.TcContext] [ty : ast.AstType]) : ast.AstType
-  (match (& ty)
+(define (lower-resolve-type-head
+  [ctx : tc_core.TcContext]
+  [ty : (& ast.AstType)]) : ast.AstType
+  (match ty
     [(or (Var _) (VarArgs _ _) (Region _ _) (Invalidate _ _))
-      (tc_core.tc-resolve-type ctx ty)]
-    [_ ty]))
+      (tc_core.tc-resolve-type ctx (ast.clone-ast-type ty))]
+    [_ (ast.clone-ast-type ty)]))
 
 ;; Whether a reference to the type-pool node `inner` is a fat reference
 ;; (`ast.ast-type-fat-referent?`): a borrowed Slice or `bytes`. Region wrappers
@@ -15413,35 +15405,50 @@
   (ast.ast-type-fat-referent?
     (&
       (tc_core.tc-type-strip-region
-        (lower-resolve-type-head ctx (tc_core.tc-context-type-get ctx inner))))))
+        (lower-resolve-type-head
+          ctx
+          (& (tc_core.tc-context-type-get ctx inner)))))))
 
-(define (lower-type-size [ctx : tc_core.TcContext] [ty : (& ty ast.AstType)]) : i64
+(define (lower-type-layout-measure
+  [ctx : tc_core.TcContext]
+  [ty : (& ty ast.AstType)]
+  [align? : bool]) : i64
   (let
-    [ty : ast.AstType (owned_view.compiler-owned-reference-shared-view ty)]
-    (match (lower-resolve-type-head ctx (lower-global-shared-view ty))
+    [original : ast.AstType
+      (owned_view.compiler-owned-reference-shared-view ty)]
+    [head : ast.AstType (lower-resolve-type-head ctx (& original))]
+    (match (& head)
       [(or (I32) (U32) (F32)) 4]
       [(or (I16) (U16)) 2]
       [(or (I8) (U8) (Bool) (Char)) 1]
-      [(or (Unit) (Never) (Expr) (ExprList) (Slice _)) 0]
-      [(or (Tuple _) (Array _ _)) (lower-inline-layout-size-or ctx ty 8)]
+      [(or (Unit) (Never) (Expr) (ExprList))
+        (if align?
+          1
+          0)]
+      [(Slice _) 0]
+      [(or (Tuple _) (Array _ _))
+        (lower-inline-layout-measure ctx original align?)]
       [(or (Ref _ inner) (MutRef _ inner))
-        (if (lower-fat-reference? ctx inner)
+        (if (and (not align?) (lower-fat-reference? ctx inner))
           16
           8)]
       [(or (Region _ inner) (Invalidate _ inner))
-        (let
-          [ty (tc_core.tc-context-type-get ctx inner)]
-          (lower-type-size ctx ty))]
-      [(Enum name) (lower-inline-layout-size-or ctx (Enum name) 8)]
-      [(EnumArgs name lifetimes)
-        (lower-inline-layout-size-or ctx (EnumArgs name lifetimes) 8)]
-      [(Struct name) (lower-inline-layout-size-or ctx (Struct name) 8)]
-      [(StructArgs name lifetimes)
-        (lower-inline-layout-size-or ctx (StructArgs name lifetimes) 8)]
-      [(or (String) (DynArray _)) 16]
+        (lower-type-layout-measure
+          ctx
+          (& (tc_core.tc-context-type-get ctx inner))
+          align?)]
+      [(or (Enum _) (EnumArgs _ _) (Struct _) (StructArgs _ _))
+        (lower-inline-layout-measure ctx head align?)]
+      [(or (String) (DynArray _))
+        (if align?
+          8
+          16)]
       [(or (I64) (U64) (F64) (CFunc _ _) (Func _ _) (Box _) (Ptr _) (MutPtr _)
            (Str) (Bytes) (Var _) (VarArgs _ _))
         8])))
+
+(define (lower-type-size [ctx : tc_core.TcContext] [ty : (& ty ast.AstType)]) : i64
+  (lower-type-layout-measure ctx ty false))
 
 ;; Snapshot the completed, resolved layouts before the driver retires their
 ;; typecheck owner as per-nominal type-stable word masks for the optimizer
@@ -16004,11 +16011,11 @@
                     2
                     (+
                       (if (lower-register-word-sse-type?
-                        (lower-register-layout-word-type layout 0))
+                        (& (lower-register-layout-word-type layout 0)))
                         1
                         0)
                       (if (lower-register-word-sse-type?
-                        (lower-register-layout-word-type layout 1))
+                        (& (lower-register-layout-word-type layout 1)))
                         2
                         0))))
                 (set!
@@ -16027,28 +16034,7 @@
     index))
 
 (define (lower-type-align [ctx : tc_core.TcContext] [ty : (& ty ast.AstType)]) : i64
-  (let
-    [ty : ast.AstType (owned_view.compiler-owned-reference-shared-view ty)]
-    (match (lower-resolve-type-head ctx (lower-global-shared-view ty))
-      [(or (I32) (U32) (F32)) 4]
-      [(or (I16) (U16)) 2]
-      [(or (I8) (U8) (Bool) (Char) (Unit) (Never) (Expr) (ExprList)) 1]
-      [(or (Tuple _) (Array _ _)) (lower-inline-layout-align-or ctx ty 8)]
-      [(Slice _) 0]
-      [(or (Region _ inner) (Invalidate _ inner))
-        (let
-          [ty (tc_core.tc-context-type-get ctx inner)]
-          (lower-type-align ctx ty))]
-      [(Enum name) (lower-inline-layout-align-or ctx (Enum name) 8)]
-      [(EnumArgs name lifetimes)
-        (lower-inline-layout-align-or ctx (EnumArgs name lifetimes) 8)]
-      [(Struct name) (lower-inline-layout-align-or ctx (Struct name) 8)]
-      [(StructArgs name lifetimes)
-        (lower-inline-layout-align-or ctx (StructArgs name lifetimes) 8)]
-      [(or (I64) (U64) (F64) (CFunc _ _) (Func _ _) (DynArray _) (Box _) (Ptr _)
-           (MutPtr _) (Ref _ _) (MutRef _ _) (String) (Str) (Bytes) (Var _)
-           (VarArgs _ _))
-        8])))
+  (lower-type-layout-measure ctx ty true))
 
 (define (lower-type-list-extent
   [ctx : tc_core.TcContext]
@@ -16183,7 +16169,7 @@
 (define (lower-struct-fields-at-handle
   [ctx : tc_core.TcContext]
   [handle : i64]
-  [struct-name : String]) : parser.ResultAstFieldDefList
+  [struct-name : (& str)]) : parser.ResultAstFieldDefList
   (if (and
     (csym.compiler-symbols-handle-found? handle)
     (=
@@ -16199,12 +16185,12 @@
         [(or (DefStruct _ _ _ _ fields) (DefStructLifetimes _ _ _ _ _ fields))
           (Ok fields)]
         [_ (Err "lower: struct symbol owner is not a struct")]))
-    (Err (str_cat.str-cat "lower: unknown struct " struct-name))))
+    (Err (str_cat.str-cat "lower: unknown struct " (string.copy struct-name)))))
 
 (define (lower-struct-fields-id
   [ctx : tc_core.TcContext]
   [struct-id : i64]
-  [struct-name : String]) : parser.ResultAstFieldDefList
+  [struct-name : (& str)]) : parser.ResultAstFieldDefList
   (lower-struct-fields-at-handle
     ctx
     (csym.compiler-symbols-lookup-type-id-or
@@ -16238,8 +16224,8 @@
 
 (define (lower-repr-c-inline-field?
   [ctx : tc_core.TcContext]
-  [field-ty : ast.AstType]) : bool
-  (match (tc_core.tc-resolve-type ctx field-ty)
+  [field-ty : (& ast.AstType)]) : bool
+  (match (tc_core.tc-resolve-type ctx (ast.clone-ast-type field-ty))
     [(Struct nested) (lower-struct-repr-c-id? ctx nested)]
     [_ false]))
 
@@ -16271,14 +16257,12 @@
 (define (lower-reserve-inline-slot-vars
   [state : LowerState]
   [slots : i64]
-  [ty : ast.AstType]) : LowerInlineStorage
+  [ty : (& ast.AstType)]) : LowerInlineStorage
   (match (lower-state-alloc-var state)
     [(Alloc allocated var-id)
       (let
         [next-state : LowerState
-          (lower-state-emit
-            allocated
-            (Alloc var-id (lower-global-shared-view ty)))]
+          (lower-state-emit allocated (Alloc var-id (ast.clone-ast-type ty)))]
         (if (<= slots 1)
           (Storage next-state var-id)
           (lower-reserve-inline-slot-vars next-state (- slots 1) ty)))]))
@@ -16292,7 +16276,7 @@
     (match (lower-reserve-inline-slot-vars
       state
       (lower-inline-storage-slot-count size)
-      (lower-global-shared-view ty))
+      (& ty))
       [(Storage storage-state storage-var)
         (match (lower-state-alloc-var storage-state)
           [(Alloc addr-alloc addr-var)
@@ -16311,7 +16295,7 @@
 
 (define (lower-gep-byte
   [state : LowerState]
-  [base : ir.CompilerIrValue]
+  [base : (& ir.CompilerIrValue)]
   [offset : i64]) : LowerExpr
   (match (lower-emit-gep state base (I64 offset) (U8))
     [(Expr gep-state ptr _) (Expr gep-state ptr (U64))]))
@@ -16328,14 +16312,16 @@
   [state : LowerState]
   [base : (& base ir.CompilerIrValue)]
   [offset : i64]
-  [value : ir.CompilerIrValue]
+  [value : (& ir.CompilerIrValue)]
   [ty : ast.AstType]) : LowerState
   (let
     [base : ir.CompilerIrValue
       (owned_view.compiler-owned-reference-shared-view base)]
     (match (lower-gep-byte state base offset)
       [(Expr ptr-state ptr _)
-        (lower-state-emit ptr-state (StorePtr ptr value ty))])))
+        (lower-state-emit
+          ptr-state
+          (StorePtr ptr (ir.compiler-ir-clone-value value) ty))])))
 
 ;; A checked TypeLisp move into an owned aggregate place. StoreOwned is the
 ;; actual typed store and the explicit ownership-transfer proof. Unsafe/raw
@@ -16353,20 +16339,25 @@
 (define (lower-store-checked-value-at-offset
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [base : ir.CompilerIrValue]
+  [base : (& ir.CompilerIrValue)]
   [offset : i64]
   [value : ir.CompilerIrValue]
   [ty : ast.AstType]
   [size : i64]) : LowerState
-  (if (lower-owned-handle-type? ctx (lower-global-shared-view ty))
-    (lower-store-owned-at-offset state base offset value ty)
+  (if (lower-owned-handle-type? ctx (& ty))
+    (lower-store-owned-at-offset
+      state
+      (ir.compiler-ir-clone-value base)
+      offset
+      value
+      ty)
     (lower-store-inline-value-at-offset ctx state base offset value ty size)))
 
 (define (lower-load-at-offset
   [state : LowerState]
   [base : (& base ir.CompilerIrValue)]
   [offset : i64]
-  [ty : ast.AstType]) : LowerExpr
+  [ty : (& ast.AstType)]) : LowerExpr
   (let
     [base : ir.CompilerIrValue
       (owned_view.compiler-owned-reference-shared-view base)]
@@ -16377,9 +16368,9 @@
             (Expr
               (lower-state-emit
                 allocated
-                (Load var-id ptr (lower-global-shared-view ty)))
+                (Load var-id ptr (ast.clone-ast-type ty)))
               (Var var-id)
-              ty)])])))
+              (ast.clone-ast-type ty))])])))
 
 (define (lower-copy-chunk-size [remaining : i64]) : i64
   (cond [(>= remaining 8) 8] [(>= remaining 4) 4] [(>= remaining 2) 2] [else 1]))
@@ -16464,7 +16455,7 @@
 
 (define (lower-copy-bytes
   [state : LowerState]
-  [dst : ir.CompilerIrValue]
+  [dst : (& ir.CompilerIrValue)]
   [dst-offset : i64]
   [src : ir.CompilerIrValue]
   [src-offset : i64]
@@ -16472,9 +16463,18 @@
   (cond
     [(<= size 0) state]
     [(> size lower-inline-copy-threshold)
-      (lower-emit-memcpy state dst dst-offset src src-offset size)]
+      (lower-emit-memcpy
+        state
+        (ir.compiler-ir-clone-value dst)
+        dst-offset
+        src
+        src-offset
+        size)]
     [(>= size 16)
-      (match (lower-offset-addr state dst dst-offset)
+      (match (lower-offset-addr
+        state
+        (ir.compiler-ir-clone-value dst)
+        dst-offset)
         [(Expr dst-state dst-addr _)
           (match (lower-offset-addr dst-state src src-offset)
             [(Expr src-state src-addr _)
@@ -16483,11 +16483,7 @@
       (let
         [chunk : i64 (lower-copy-chunk-size size)]
         [chunk-ty : ast.AstType (lower-copy-chunk-type chunk)]
-        (match (lower-load-at-offset
-          state
-          src
-          src-offset
-          (lower-global-shared-view chunk-ty))
+        (match (lower-load-at-offset state src src-offset (& chunk-ty))
           [(Expr loaded value _)
             (lower-copy-bytes
               (lower-store-at-offset loaded dst dst-offset value chunk-ty)
@@ -16523,7 +16519,7 @@
   (match (tc_core.tc-type-strip-region
     (lower-resolve-type-head
       ctx
-      (owned_view.compiler-owned-reference-shared-view ty)))
+      (& (owned_view.compiler-owned-reference-shared-view ty))))
     [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _)) true]
     [_ false]))
 
@@ -16557,7 +16553,7 @@
   (match (tc_core.tc-type-strip-region
     (lower-resolve-type-head
       ctx
-      (owned_view.compiler-owned-reference-shared-view ty)))
+      (& (owned_view.compiler-owned-reference-shared-view ty))))
     [(String) true]
     [(or (Ref _ inner) (MutRef _ inner)) (lower-fat-reference? ctx inner)]
     [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
@@ -16576,9 +16572,9 @@
   [ctx : tc_core.TcContext]
   [ty : (& ty ast.AstType)]) : bool
   (>
-    (lower-type-register-words
+    (lower-type-register-words-borrowed
       ctx
-      (owned_view.compiler-owned-reference-shared-view ty))
+      (& (owned_view.compiler-owned-reference-shared-view ty)))
     1))
 
 ;; Register-residency in ONE inline-layout build, vs the THREE transient
@@ -16588,6 +16584,11 @@
 ;; path, where excess rebuilds would overflow the per-function scratch arena
 ;; into a second chunk whose rewind leaks into later lowering.
 (define (lower-type-register-words [ctx : tc_core.TcContext] [ty : ast.AstType]) : i64
+  (lower-type-register-words-borrowed ctx ty))
+
+(define (lower-type-register-words-borrowed
+  [ctx : tc_core.TcContext]
+  [ty : (& ast.AstType)]) : i64
   (match (tc_core.tc-type-strip-region (lower-resolve-type-head ctx ty))
     [(String) 2]
     [(or (Ref _ inner) (MutRef _ inner))
@@ -16599,10 +16600,10 @@
     [_ 0]))
 
 (define (lower-f64-register-word-field?
-  [field-ty : ast.AstType]
+  [field-ty : (& ast.AstType)]
   [offset : i64]
   [word-index : i64]) : bool
-  (match (tc_core.tc-type-strip-region field-ty)
+  (match (tc_core.tc-type-strip-region (ast.clone-ast-type field-ty))
     [(F64) (and (= (/ offset 8) word-index) (= (% offset 8) 0))]
     [_ false]))
 
@@ -16756,8 +16757,8 @@
               [_ resolved]))
           resolved)])))
 
-(define (lower-type-signed? [ty : ast.AstType]) : bool
-  (match (tc_core.tc-type-strip-region ty)
+(define (lower-type-signed? [ty : (& ast.AstType)]) : bool
+  (match (tc_core.tc-type-strip-region (ast.clone-ast-type ty))
     [(or (I64) (I32) (I16) (I8)) true]
     [_ false]))
 
@@ -16805,23 +16806,24 @@
             (let
               [shifted : LowerExpr
                 (if (> left 0)
-                  (lower-emit-binop
+                  (lower-emit-binop-borrowed
                     bits-state
                     (Shl (I64))
                     bits-value
-                    (I64 left)
-                    (I64))
+                    (& (I64 left))
+                    (& (I64)))
                   (Expr bits-state bits-value (I64)))]
               (match shifted
                 [(Expr shl-state shl-value _)
-                  (match (lower-emit-binop
+                  (match (lower-emit-binop-borrowed
                     shl-state
                     (Shr (I64))
                     shl-value
-                    (I64 right)
-                    (if (lower-type-signed? (lower-global-shared-view field-ty))
-                      (I64)
-                      (U64)))
+                    (& (I64 right))
+                    (&
+                      (if (lower-type-signed? (& field-ty))
+                        (I64)
+                        (U64))))
                     [(Expr shr-state shr-value _)
                       (match (tc_core.tc-type-strip-region
                         (lower-global-shared-view field-ty))
@@ -16850,54 +16852,55 @@
   [acc : ir.CompilerIrValue]
   [value : ir.CompilerIrValue]
   [byte-offset : i64]
-  [field-ty : ast.AstType]) : LowerExpr
+  [field-ty : (& ast.AstType)]) : LowerExpr
   (let
     [size : i64 (lower-type-size ctx field-ty)]
     (if (and
       (>= size 8)
-      (lower-f64-register-word-field?
-        (lower-global-shared-view field-ty)
-        byte-offset
-        0))
-      (Expr state value field-ty)
+      (lower-f64-register-word-field? field-ty byte-offset 0))
+      (Expr state value (ast.clone-ast-type field-ty))
       (let
         [bits : LowerExpr
-          (match (tc_core.tc-type-strip-region
-            (lower-global-shared-view field-ty))
-            [(F32) (lower-bitcast-value state value field-ty (U64))]
-            [_ (Expr state value field-ty)])]
+          (match (tc_core.tc-type-strip-region (ast.clone-ast-type field-ty))
+            [(F32)
+              (lower-bitcast-value
+                state
+                value
+                (ast.clone-ast-type field-ty)
+                (U64))]
+            [_ (Expr state value (ast.clone-ast-type field-ty))])]
         (match bits
           [(Expr bits-state bits-value _)
             (let
               [masked : LowerExpr
                 (if (>= size 8)
                   (Expr bits-state bits-value (U64))
-                  (lower-emit-binop
+                  (lower-emit-binop-borrowed
                     bits-state
                     BitAnd
                     bits-value
-                    (I64 (lower-low-bits-mask size))
-                    (U64)))]
+                    (& (I64 (lower-low-bits-mask size)))
+                    (& (U64))))]
               (match masked
                 [(Expr mask-state mask-value _)
                   (let
                     [shifted : LowerExpr
                       (if (> byte-offset 0)
-                        (lower-emit-binop
+                        (lower-emit-binop-borrowed
                           mask-state
                           (Shl (I64))
                           mask-value
-                          (I64 (* byte-offset 8))
-                          (I64))
+                          (& (I64 (* byte-offset 8)))
+                          (& (I64)))
                         (Expr mask-state mask-value (U64)))]
                     (match shifted
                       [(Expr shift-state shift-value _)
-                        (lower-emit-binop
+                        (lower-emit-binop-borrowed
                           shift-state
                           BitOr
                           acc
                           shift-value
-                          (U64))]))]))])))))
+                          (& (U64)))]))]))])))))
 
 ;; Build the packed word for a register-resident struct by folding each field
 ;; (masked + shifted) into a zero accumulator, in declaration order.
@@ -16976,33 +16979,35 @@
 (define (lower-emit-pack
   [state : LowerState]
   [words : ir.CompilerIrValueSeq]
-  [ty : ast.AstType]) : LowerExpr
+  [ty : (& ast.AstType)]) : LowerExpr
   (match (lower-state-alloc-var state)
     [(Alloc allocated var-id)
       (Expr
-        (lower-state-emit
-          allocated
-          (Pack var-id words (lower-global-shared-view ty)))
+        (lower-state-emit allocated (Pack var-id words (ast.clone-ast-type ty)))
         (Var var-id)
-        ty)]))
+        (ast.clone-ast-type ty))]))
 
 ;; Emit an CompilerIrInstr.Word extracting word `index` of a register-group value.
 (define (lower-emit-word
   [state : LowerState]
-  [group : ir.CompilerIrValue]
+  [group : (& ir.CompilerIrValue)]
   [index : i64]
-  [word-ty : ast.AstType]) : LowerExpr
+  [word-ty : (& ast.AstType)]) : LowerExpr
   (match (lower-state-alloc-var state)
     [(Alloc allocated var-id)
       (Expr
         (lower-state-emit
           allocated
-          (Word var-id group index (lower-global-shared-view word-ty)))
+          (Word
+            var-id
+            (ir.compiler-ir-clone-value group)
+            index
+            (ast.clone-ast-type word-ty)))
         (Var var-id)
-        word-ty)]))
+        (ast.clone-ast-type word-ty))]))
 
-(define (lower-register-word-sse-type? [ty : ast.AstType]) : bool
-  (match (tc_core.tc-type-strip-region ty)
+(define (lower-register-word-sse-type? [ty : (& ast.AstType)]) : bool
+  (match (tc_core.tc-type-strip-region (ast.clone-ast-type ty))
     [(F64) true]
     [_ false]))
 
@@ -17013,7 +17018,7 @@
   [word-ty : ast.AstType]) : LowerExpr
   (if (tc_core.tc-type-eq from-ty (lower-global-shared-view word-ty))
     (Expr state value word-ty)
-    (if (lower-register-word-sse-type? (lower-global-shared-view word-ty))
+    (if (lower-register-word-sse-type? (& word-ty))
       (lower-bitcast-value state value (U64) word-ty)
       (Expr state value word-ty))))
 
@@ -17036,27 +17041,27 @@
   [origin : ast.AstExpr]) : ResultLowerExpr
   (match (lower-emit-word
     state
-    (lower-global-shared-view left)
+    (& left)
     0
-    (lower-register-word-type ctx group-ty 0))
+    (& (lower-register-word-type ctx group-ty 0)))
     [(Expr ls0 l0 _)
       (match (lower-emit-word
         ls0
         left
         1
-        (lower-register-word-type ctx group-ty 1))
+        (& (lower-register-word-type ctx group-ty 1)))
         [(Expr ls1 l1 _)
           (match (lower-emit-word
             ls1
-            (lower-global-shared-view right)
+            (& right)
             0
-            (lower-register-word-type ctx group-ty 0))
+            (& (lower-register-word-type ctx group-ty 0)))
             [(Expr rs0 r0 _)
               (match (lower-emit-word
                 rs0
                 right
                 1
-                (lower-register-word-type ctx group-ty 1))
+                (& (lower-register-word-type ctx group-ty 1)))
                 [(Expr rs1 r1 _)
                   (match (lower-state-alloc-var rs1)
                     [(Alloc alloc0 word0-cmp)
@@ -17119,15 +17124,15 @@
 (define (lower-read-register-group-payload
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [base : ir.CompilerIrValue]
+  [base : (& ir.CompilerIrValue)]
   [base-ty : ast.AstType]
   [offset : i64]
-  [field-ty : ast.AstType]) : LowerExpr
+  [field-ty : (& ast.AstType)]) : LowerExpr
   (match (lower-emit-word
     state
     base
     (/ offset 8)
-    (lower-register-word-type ctx base-ty (/ offset 8)))
+    (& (lower-register-word-type ctx base-ty (/ offset 8))))
     [(Expr w-state w-value _)
       (lower-extract-word-field
         ctx
@@ -17135,7 +17140,7 @@
         w-value
         (lower-register-word-type ctx base-ty (/ offset 8))
         (- offset (* (/ offset 8) 8))
-        field-ty)]))
+        (ast.clone-ast-type field-ty))]))
 
 ;; Store a 2-word register-group `value` to memory at pointer `ptr`
 ;; (word0 at [ptr], word1 at [ptr+8]) -- used when a group is embedded in a
@@ -17148,11 +17153,15 @@
   [ty : ast.AstType]) : LowerState
   (match (lower-emit-word
     state
-    (lower-global-shared-view value)
+    (& value)
     0
-    (lower-register-word-type ctx ty 0))
+    (& (lower-register-word-type ctx ty 0)))
     [(Expr s0 w0 _)
-      (match (lower-emit-word s0 value 1 (lower-register-word-type ctx ty 1))
+      (match (lower-emit-word
+        s0
+        value
+        1
+        (& (lower-register-word-type ctx ty 1)))
         [(Expr s1 w1 _)
           (match (lower-gep-byte
             (lower-state-emit
@@ -17174,10 +17183,18 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [ptr : ir.CompilerIrValue]
-  [ty : ast.AstType]) : LowerExpr
-  (match (lower-load-at-offset state ptr 0 (lower-register-word-type ctx ty 0))
+  [ty : (& ast.AstType)]) : LowerExpr
+  (match (lower-load-at-offset
+    state
+    ptr
+    0
+    (& (lower-register-word-type ctx ty 0)))
     [(Expr s0 w0 _)
-      (match (lower-load-at-offset s0 ptr 8 (lower-register-word-type ctx ty 1))
+      (match (lower-load-at-offset
+        s0
+        ptr
+        8
+        (& (lower-register-word-type ctx ty 1)))
         [(Expr s1 w1 _)
           (lower-emit-pack s1 (ir.compiler-ir-value-seq2 w0 w1) ty)])]))
 
@@ -17189,15 +17206,16 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [ptr : ir.CompilerIrValue]
-  [ty : ast.AstType]) : LowerExpr
+  [ty : (& ast.AstType)]) : LowerExpr
   (if (lower-type-register-group? ctx ty)
     (lower-load-group-from-ptr ctx state ptr ty)
     (match (lower-load-at-offset
       state
       ptr
       0
-      (lower-register-word-type ctx ty 0))
-      [(Expr load-state loaded _) (Expr load-state loaded ty)])))
+      (& (lower-register-word-type ctx ty 0)))
+      [(Expr load-state loaded _)
+        (Expr load-state loaded (ast.clone-ast-type ty))])))
 
 ;; Build the packed value for ONE machine word (`word-index`) of a
 ;; register-group struct: fold in only the fields that live in that word, each at
@@ -17299,32 +17317,34 @@
   [fields : ast.AstFieldDefList]
   [layout : tc_core.TcInlineAggregateLayout]
   [struct-ty : ast.AstType]) : ResultLowerExpr
-  (match (lower-pack-inline-struct-word
-    ctx
-    state
-    (I64 0)
-    (I64)
-    (lower-global-shared-view values)
-    fields
-    (lower-global-shared-view layout)
-    0)
-    [(Ok (Expr s0 raw-word0 raw-ty0))
+  (match (try
+    (lower-pack-inline-struct-word
+      ctx
+      state
+      (I64 0)
+      (I64)
+      (lower-global-shared-view values)
+      fields
+      (lower-global-shared-view layout)
+      0))
+    [(Expr s0 raw-word0 raw-ty0)
       (match (lower-materialize-register-word
         s0
         raw-word0
         raw-ty0
         (lower-register-word-type ctx struct-ty 0))
         [(Expr w0-state word0 _)
-          (match (lower-pack-inline-struct-word
-            ctx
-            w0-state
-            (I64 0)
-            (I64)
-            values
-            fields
-            layout
-            1)
-            [(Ok (Expr s1 raw-word1 raw-ty1))
+          (match (try
+            (lower-pack-inline-struct-word
+              ctx
+              w0-state
+              (I64 0)
+              (I64)
+              values
+              fields
+              layout
+              1))
+            [(Expr s1 raw-word1 raw-ty1)
               (match (lower-materialize-register-word
                 s1
                 raw-word1
@@ -17334,10 +17354,8 @@
                   (match (lower-emit-pack
                     w1-state
                     (ir.compiler-ir-value-seq2 word0 word1)
-                    (lower-global-shared-view struct-ty))
-                    [(Expr ps pv _) (Ok (Expr ps pv struct-ty))])])]
-            [(Err message) (Err message)])])]
-    [(Err message) (Err message)]))
+                    (& struct-ty))
+                    [(Expr ps pv _) (Ok (Expr ps pv struct-ty))])])])])]))
 
 ;; Fold a register-group enum variant's payload values into word1 (the
 ;; payload word), each field masked + shifted to its offset RELATIVE to the
@@ -17345,57 +17363,35 @@
 (define (lower-pack-enum-payload-word
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [acc : ir.CompilerIrValue]
-  [acc-ty : ast.AstType]
-  [cursor : i64]
-  [values : ir.CompilerIrValueSeq]
-  [fields : ast.AstTypeList]) : ResultLowerExpr
-  (lower-pack-enum-payload-word-at
-    ctx
-    state
-    acc
-    acc-ty
-    cursor
-    values
-    (& fields)
-    0))
-
-(define (lower-pack-enum-payload-word-at
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [acc : ir.CompilerIrValue]
-  [acc-ty : ast.AstType]
-  [cursor : i64]
-  [values : ir.CompilerIrValueSeq]
-  [fields : (& fields ast.AstTypeList)]
-  [index : i64]) : ResultLowerExpr
-  (if (>= index values.len)
-    (Ok (Expr state acc acc-ty))
-    (if (>= index (ast.ast-type-list-len fields))
-      (Err (box (lower-diagnostic "lower: enum payload arity mismatch")))
+  [values : (& ir.CompilerIrValueSeq)]
+  [fields : (& ast.AstTypeList)]) : ResultLowerExpr
+  (let
+    [cursor : i64 0]
+    [packed : LowerExpr (Expr state (I64 0) (I64))]
+    (for [index (iterator.range 0 values.len)]
+      (when
+        (>= index (ast.ast-type-list-len fields))
+        (return
+          (Err (box (lower-diagnostic "lower: enum payload arity mismatch")))))
       (let
         [ty-id : i64
           (ast.ast-type-list-get fields index (ast.ast-type-id-fallback))]
         [resolved : ast.AstType
           (tc_core.tc-resolve-type ctx (tc_core.tc-context-type-get ctx ty-id))]
         [offset : i64 (lower-align-up cursor (lower-type-align ctx resolved))]
-        (match (lower-pack-word-field
-          ctx
-          state
-          acc
-          (ir.compiler-ir-value-seq-ref values index)
-          offset
-          (lower-global-shared-view resolved))
-          [(Expr packed-state packed-acc packed-ty)
-            (lower-pack-enum-payload-word-at
-              ctx
-              packed-state
-              packed-acc
-              packed-ty
-              (+ offset (lower-type-size ctx resolved))
-              values
-              fields
-              (+ index 1))])))))
+        (match packed
+          [(Expr current acc _)
+            (set!
+              packed
+              (lower-pack-word-field
+                ctx
+                current
+                acc
+                (ir.compiler-ir-value-seq-ref values index)
+                offset
+                resolved))])
+        (set! cursor (+ offset (lower-type-size ctx resolved)))))
+    (Ok packed)))
 
 ;; Construct a register-group enum value: word0 = discriminant tag, word1 =
 ;; the variant's packed (word-class) payload (0 for a nullary variant).
@@ -17406,8 +17402,8 @@
   [values : ir.CompilerIrValueSeq]
   [fields : ast.AstTypeList]
   [enum-ty : ast.AstType]) : ResultLowerExpr
-  (match (lower-pack-enum-payload-word ctx state (I64 0) (I64) 0 values fields)
-    [(Ok (Expr s1 raw-word1 raw-ty1))
+  (match (try (lower-pack-enum-payload-word ctx state values fields))
+    [(Expr s1 raw-word1 raw-ty1)
       (match (lower-materialize-register-word
         s1
         raw-word1
@@ -17419,9 +17415,8 @@
             (ir.compiler-ir-value-seq2
               (I64 (csym.compiler-registry-handle-child-index handle))
               word1)
-            (lower-global-shared-view enum-ty))
-            [(Expr ps pv _) (Ok (Expr ps pv enum-ty))])])]
-    [(Err message) (Err message)]))
+            (& enum-ty))
+            [(Expr ps pv _) (Ok (Expr ps pv enum-ty))])])]))
 
 (define (lower-store-inline-value-at-offset
   [ctx : tc_core.TcContext]
@@ -17429,7 +17424,7 @@
   [base : (& base ir.CompilerIrValue)]
   [offset : i64]
   [value : ir.CompilerIrValue]
-  [ty : ast.AstType]
+  [ty : (& ast.AstType)]
   [size : i64]) : LowerState
   ;; A register-resident aggregate is carried as a word, so embedding it
   ;; in a memory aggregate is a scalar store of that word, not a byte-copy from a
@@ -17446,15 +17441,15 @@
       (if (lower-type-register-group? ctx ty)
         (match (lower-emit-word
           state
-          (lower-global-shared-view value)
+          (& value)
           0
-          (lower-register-word-type ctx ty 0))
+          (& (lower-register-word-type ctx ty 0)))
           [(Expr s0 w0 _)
             (match (lower-emit-word
               s0
               value
               1
-              (lower-register-word-type ctx ty 1))
+              (& (lower-register-word-type ctx ty 1)))
               [(Expr s1 w1 _)
                 (lower-store-at-offset
                   (lower-store-at-offset
@@ -17474,14 +17469,14 @@
           value
           (if (lower-type-register-resident? ctx ty)
             (lower-register-word-type ctx ty 0)
-            ty))))))
+            (ast.clone-ast-type ty)))))))
 
 (define (lower-load-inline-value-at-offset
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [base : ir.CompilerIrValue]
+  [base : (& ir.CompilerIrValue)]
   [offset : i64]
-  [ty : ast.AstType]) : LowerExpr
+  [ty : (& ast.AstType)]) : LowerExpr
   ;; A register-resident aggregate field is loaded as a word (a scalar
   ;; load), not returned as a pointer into the containing slot. A 2-word
   ;; register-group loads BOTH words and reassembles them with
@@ -17492,19 +17487,19 @@
         (lower-type-inline-storage? ctx ty)
         (not (lower-type-register-resident? ctx ty)))
       (match (lower-gep-byte state base offset)
-        [(Expr ptr-state ptr _) (Expr ptr-state ptr ty)])]
+        [(Expr ptr-state ptr _) (Expr ptr-state ptr (ast.clone-ast-type ty))])]
     [(lower-type-register-group? ctx ty)
       (match (lower-load-at-offset
         state
         base
         offset
-        (lower-register-word-type ctx ty 0))
+        (& (lower-register-word-type ctx ty 0)))
         [(Expr s0 w0 _)
           (match (lower-load-at-offset
             s0
             base
             (+ offset 8)
-            (lower-register-word-type ctx ty 1))
+            (& (lower-register-word-type ctx ty 1)))
             [(Expr s1 w1 _)
               (lower-emit-pack s1 (ir.compiler-ir-value-seq2 w0 w1) ty)])])]
     [(lower-type-register-resident? ctx ty)
@@ -17512,13 +17507,14 @@
         state
         base
         offset
-        (lower-register-word-type ctx ty 0))
-        [(Expr load-state loaded _) (Expr load-state loaded ty)])]
+        (& (lower-register-word-type ctx ty 0)))
+        [(Expr load-state loaded _)
+          (Expr load-state loaded (ast.clone-ast-type ty))])]
     [else (lower-load-at-offset state base offset ty)]))
 
 (define (lower-copy-bytes-compact
   [state : LowerState]
-  [dst : ir.CompilerIrValue]
+  [dst : (& ir.CompilerIrValue)]
   [dst-offset : i64]
   [src : ir.CompilerIrValue]
   [src-offset : i64]
@@ -17529,7 +17525,9 @@
       (= dst-offset 0)
       (= src-offset 0)
       (<= size lower-inline-copy-threshold))
-      (lower-state-emit state (CopyBytes dst src size))
+      (lower-state-emit
+        state
+        (CopyBytes (ir.compiler-ir-clone-value dst) src size))
       (lower-copy-bytes state dst dst-offset src src-offset size))))
 
 ;; Return-slot copies are paid on every aggregate-returning wrapper edge, and
@@ -17553,10 +17551,11 @@
 
 (define (lower-inline-aggregate-copy-size
   [ctx : tc_core.TcContext]
-  [ty : ast.AstType]) : ResultLowerSize
+  [ty : (& ast.AstType)]) : ResultLowerSize
   (let
     [info : tc_core.TcLayoutInfo
-      (try (tc_core.tc-inline-aggregate-type-layout ctx ty))]
+      (try
+        (tc_core.tc-inline-aggregate-type-layout ctx (ast.clone-ast-type ty)))]
     (match info
       [(TcLayoutInfo size _) (Ok size)])))
 
@@ -17564,8 +17563,8 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [value : ir.CompilerIrValue]
-  [ty : ast.AstType]) : ResultLowerExpr
-  (match (lower-inline-aggregate-copy-size ctx (lower-global-shared-view ty))
+  [ty : (& ast.AstType)]) : ResultLowerExpr
+  (match (lower-inline-aggregate-copy-size ctx ty)
     [(Ok size)
       (match (lower-reserve-inline-storage state size ty)
         [(Expr copy-state copy-value _)
@@ -17581,17 +17580,17 @@
                   copy-value
                   0
                   value
-                  (lower-global-shared-view ty)
+                  ty
                   size)
                 (lower-copy-bytes-compact
                   copy-state
-                  (lower-global-shared-view copy-value)
+                  (& copy-value)
                   0
                   value
                   0
                   size))
               copy-value
-              ty))])]
+              (ast.clone-ast-type ty)))])]
     [(Err message) (Err (box (lower-diagnostic message)))]))
 
 ;; The frame copy with its address typed as `storage-ty`. The Win64 C-ABI
@@ -17652,7 +17651,7 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [value : ir.CompilerIrValue]
-  [ty : ast.AstType]) : ResultLowerExpr
+  [ty : (& ast.AstType)]) : ResultLowerExpr
   (if (lower-inline-aggregate-abi-copy-needed? ctx ty)
     ;; A local value owns its inline storage, even when its initializer is a
     ;; projection or control-flow result represented by an address into its source.
@@ -17660,7 +17659,7 @@
     ;; it does not clone owning fields. References and raw pointers retain
     ;; their ordinary address value because they are not inline aggregates.
     (lower-copy-inline-aggregate-to-inline ctx state value ty)
-    (ResultLowerExpr.Ok (LowerExpr.Expr state value ty))))
+    (ResultLowerExpr.Ok (LowerExpr.Expr state value (ast.clone-ast-type ty)))))
 
 ;; A memory-class `set!` of a local whose value sits in fresh storage that
 ;; this assignment's right-hand side produced may make that storage the
@@ -17676,7 +17675,7 @@
 (define (lower-local-assignment-rebind?
   [state : LowerState]
   [value-id : i64]
-  [value : ir.CompilerIrValue]
+  [value : (& ir.CompilerIrValue)]
   [rhs-mark : i64]) : bool
   (let
     [function-state : CompilerLowerFunctionState
@@ -17703,8 +17702,8 @@
 (define (lower-local-assignment-direct?
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [value : ir.CompilerIrValue]
-  [ty : ast.AstType]) : bool
+  [value : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]) : bool
   (and
     (lower-inline-aggregate-abi-copy-needed? ctx ty)
     (compiler-lower-function-state-raw-address-free?
@@ -17736,7 +17735,7 @@
           ;; through the canonical symbol API used by ordinary global stores.
           (lower-copy-bytes-compact
             state
-            (ir.CompilerIrValue.Global symbol-id)
+            (& (ir.CompilerIrValue.Global symbol-id))
             0
             value
             0
@@ -17792,10 +17791,11 @@
                   (match (lower-emit-pack
                     second-state
                     (ir.compiler-ir-value-seq2 first-value second-value)
-                    (lower-internal-transport-type
-                      ctx
-                      (lower-global-shared-view ret-ty)
-                      (lower-global-shared-view classification)))
+                    (&
+                      (lower-internal-transport-type
+                        ctx
+                        (& ret-ty)
+                        (lower-global-shared-view classification))))
                     [(Expr packed-state packed-value _)
                       (Ok
                         (Expr
@@ -17811,10 +17811,10 @@
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [value : ir.CompilerIrValue]
-  [ret-ty : ast.AstType]) : ResultLowerExpr
+  [ret-ty : (& ast.AstType)]) : ResultLowerExpr
   (if (or
-    (lower-internal-structural-resolved-type? (lower-global-shared-view ret-ty))
-    (lower-type-memory-sret-target? ctx (& ret-ty)))
+    (lower-internal-structural-resolved-type? ret-ty)
+    (lower-type-memory-sret-target? ctx ret-ty))
     (let
       [class : LowerCAbiAggregate
         (lower-internal-return-class-for-symbol
@@ -17822,32 +17822,24 @@
           (lower-state-mode state)
           (& (lower-state-names state))
           (lower-state-current-function-id state)
-          (lower-global-shared-view ret-ty))]
+          ret-ty)]
       (match (lower-global-shared-view class)
         [(Integer scalar-ty _)
-          (match (lower-load-at-offset
-            state
-            value
-            0
-            (lower-global-shared-view scalar-ty))
+          (match (lower-load-at-offset state value 0 (& scalar-ty))
             [(Expr loaded loaded-value _)
               (Ok (Expr loaded loaded-value scalar-ty))])]
         [(Register slots _)
           (if (= (lower-c-abi-slot-list-count slots) 1)
             (match (lower-c-abi-slot-list-ref slots 0)
               [(Slot scalar-ty offset)
-                (match (lower-load-at-offset
-                  state
-                  value
-                  offset
-                  (lower-global-shared-view scalar-ty))
+                (match (lower-load-at-offset state value offset (& scalar-ty))
                   [(Expr loaded loaded-value _)
                     (Ok (Expr loaded loaded-value scalar-ty))])])
             (lower-internal-return-register-two
               ctx
               state
               value
-              ret-ty
+              (ast.clone-ast-type ret-ty)
               class
               (lower-c-abi-slot-list-ref slots 0)
               (lower-c-abi-slot-list-ref slots 1)))]
@@ -17864,7 +17856,12 @@
                   (lower-copy-return-bytes state (Var sret-var) value size)
                   (Var sret-var)
                   (U64)))))]
-        [(No) (lower-prepare-internal-return-no ctx state value ret-ty)]
+        [(No)
+          (lower-prepare-internal-return-no
+            ctx
+            state
+            value
+            (ast.clone-ast-type ret-ty))]
         [(ByRef _)
           (Err
             (box
@@ -17876,7 +17873,11 @@
               (lower-diagnostic
                 "lower: memory return classification is unsupported")))]
         [(Unsupported message) (Err (box (lower-diagnostic message)))]))
-    (lower-prepare-internal-return-no ctx state value ret-ty)))
+    (lower-prepare-internal-return-no
+      ctx
+      state
+      value
+      (ast.clone-ast-type ret-ty))))
 
 ;; A value returned without hidden storage is already its physical result.
 ;; Every memory-class result with bytes travels through the leading sret
@@ -17896,44 +17897,48 @@
           "lower: memory-class return missing hidden sret parameter")))
     (Ok (Expr state value ret-ty))))
 
-(define (lower-raw-pointer-ir-type [ty : ast.AstType]) : ast.AstType
-  (match (tc_core.tc-type-strip-region (lower-global-shared-view ty))
+(define (lower-raw-pointer-ir-type [ty : (& ast.AstType)]) : ast.AstType
+  (match (tc_core.tc-type-strip-region (ast.clone-ast-type ty))
     [(or (Ptr _) (MutPtr _)) (U64)]
-    [_ ty]))
+    [_ (ast.clone-ast-type ty)]))
 
 (define (lower-cast-value
   [state : LowerState]
-  [value : ir.CompilerIrValue]
+  [value : (& ir.CompilerIrValue)]
   [from-ty : ast.AstType]
   [to-ty : ast.AstType]) : LowerExpr
   (let
-    [ir-from-ty : ast.AstType
-      (lower-raw-pointer-ir-type (lower-global-shared-view from-ty))]
-    [ir-to-ty : ast.AstType
-      (lower-raw-pointer-ir-type (lower-global-shared-view to-ty))]
+    [ir-from-ty : ast.AstType (lower-raw-pointer-ir-type (& from-ty))]
+    [ir-to-ty : ast.AstType (lower-raw-pointer-ir-type (& to-ty))]
     (if (or
       (tc_core.tc-type-eq from-ty (lower-global-shared-view to-ty))
       (tc_core.tc-type-eq
         (lower-global-shared-view ir-from-ty)
         (lower-global-shared-view ir-to-ty)))
-      (Expr state value to-ty)
+      (Expr state (ir.compiler-ir-clone-value value) to-ty)
       (match (lower-state-alloc-var state)
         [(Alloc allocated var-id)
           (Expr
-            (lower-state-emit allocated (Cast var-id value ir-from-ty ir-to-ty))
+            (lower-state-emit
+              allocated
+              (Cast
+                var-id
+                (ir.compiler-ir-clone-value value)
+                ir-from-ty
+                ir-to-ty))
             (Var var-id)
             to-ty)]))))
 
 (define (lower-literal-float-to-bits?
-  [from-ty : ast.AstType]
-  [to-ty : ast.AstType]) : bool
-  (match (tc_core.tc-type-strip-region from-ty)
+  [from-ty : (& ast.AstType)]
+  [to-ty : (& ast.AstType)]) : bool
+  (match (tc_core.tc-type-strip-region (ast.clone-ast-type from-ty))
     [(F64)
-      (match (tc_core.tc-type-strip-region to-ty)
+      (match (tc_core.tc-type-strip-region (ast.clone-ast-type to-ty))
         [(U64) true]
         [_ false])]
     [(F32)
-      (match (tc_core.tc-type-strip-region to-ty)
+      (match (tc_core.tc-type-strip-region (ast.clone-ast-type to-ty))
         [(U32) true]
         [_ false])]
     [_ false]))
@@ -17963,9 +17968,7 @@
     (Expr state value to-ty)
     (match (& value)
       [(F64 bits)
-        (if (lower-literal-float-to-bits?
-          (lower-global-shared-view from-ty)
-          (lower-global-shared-view to-ty))
+        (if (lower-literal-float-to-bits? (& from-ty) (& to-ty))
           (Expr state (I64 (cast bits : i64)) to-ty)
           (lower-runtime-bitcast-value state value from-ty to-ty))]
       [_ (lower-runtime-bitcast-value state value from-ty to-ty)])))
@@ -18003,9 +18006,9 @@
         (Call var-id (lower-tl-shift-abort-symbol) (Nil) (Unit)))]))
 
 (define (lower-string-fields [state : LowerState] [value : ir.CompilerIrValue]) : LowerStringFields
-  (match (lower-load-at-offset state value 0 (U64))
+  (match (lower-load-at-offset state value 0 (& (U64)))
     [(Expr ptr-state ptr _)
-      (match (lower-load-at-offset ptr-state value 8 (I64))
+      (match (lower-load-at-offset ptr-state value 8 (& (I64)))
         [(Expr len-state len _) (Fields len-state ptr len)])]))
 
 (define (lower-string-fields-for-type
@@ -18034,30 +18037,30 @@
           (I64 len)))]
     [_
       (if (lower-type-register-group? ctx ty)
-        (match (lower-emit-word
-          state
-          (ir.compiler-ir-clone-value (& value))
-          0
-          (U64))
+        (match (lower-emit-word state (& value) 0 (& (U64)))
           [(Expr ptr-state ptr _)
-            (match (lower-emit-word ptr-state value 1 (I64))
+            (match (lower-emit-word ptr-state value 1 (& (I64)))
               [(Expr len-state len _) (Fields len-state ptr len)])])
         (lower-string-fields state value))]))
 
-(define (lower-str-ref-type? [ctx : tc_core.TcContext] [ty : ast.AstType]) : bool
+(define (lower-str-ref-type? [ctx : tc_core.TcContext] [ty : (& ast.AstType)]) : bool
   (match (tc_core.tc-type-strip-region (lower-resolve-type-head ctx ty))
     [(Ref _ inner)
       (match (tc_core.tc-type-strip-region
-        (lower-resolve-type-head ctx (tc_core.tc-context-type-get ctx inner)))
+        (lower-resolve-type-head
+          ctx
+          (& (tc_core.tc-context-type-get ctx inner))))
         [(Str) true]
         [_ false])]
     [_ false]))
 
-(define (lower-bytes-ref-type? [ctx : tc_core.TcContext] [ty : ast.AstType]) : bool
+(define (lower-bytes-ref-type? [ctx : tc_core.TcContext] [ty : (& ast.AstType)]) : bool
   (match (tc_core.tc-type-strip-region (lower-resolve-type-head ctx ty))
     [(or (Ref _ inner) (MutRef _ inner))
       (match (tc_core.tc-type-strip-region
-        (lower-resolve-type-head ctx (tc_core.tc-context-type-get ctx inner)))
+        (lower-resolve-type-head
+          ctx
+          (& (tc_core.tc-context-type-get ctx inner))))
         [(Bytes) true]
         [_ false])]
     [_ false]))
@@ -18096,7 +18099,9 @@
       (= source-id cbi.compiler-builtin-id-string-append)
       (= source-id cbi.compiler-builtin-id-string-concat))
     (or
-      (lower-builtin-call-available-id? ctx env type-env name-id)
+      (lower-builtin-call-available-id?
+        (LowerExprScope ctx env type-env)
+        name-id)
       (and
         (tc_core.tc-stdlib-string-helper-visible-or-wrapper-id?
           ctx
@@ -18277,11 +18282,16 @@
     [(= count 5) cbi.compiler-builtin-id-tl-string-concat5]
     [else cbi.compiler-builtin-id-tl-string-concat]))
 
+;; The checked module and paired local environments used while lowering an
+;; expression. Each field is a Copy handle. Emission state advances separately.
+(defstruct LowerExprScope
+  (ctx tc_core.TcContext)
+  (env sym_i64_env.SymI64Env)
+  (type-env tc_core.TcTypeEnv))
+
 (define (lower-string-concat-values-at!
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [exprs : (& exprs ast.AstExprList)]
   [index : i64]
   [end : i64]
@@ -18291,15 +18301,24 @@
     (Ok state count)
     (let
       [expr : ast.AstExpr
-        (tc_core.tc-context-expr-get ctx (ast.ast-expr-list-get exprs index 0))]
+        (tc_core.tc-context-expr-get
+          scope.ctx
+          (ast.ast-expr-list-get exprs index 0))]
       [lowered
         (try
-          (lower-expr ctx state env type-env (lower-global-shared-view expr)))]
+          (lower-expr
+            scope.ctx
+            state
+            scope.env
+            scope.type-env
+            (lower-global-shared-view expr)))]
       (match lowered
         [(Expr expr-state value expr-ty)
-          (if (lower-string-handle-type? ctx (ast.clone-ast-type (& expr-ty)))
+          (if (lower-string-handle-type?
+            scope.ctx
+            (ast.clone-ast-type (& expr-ty)))
             (match (lower-string-fields-for-type
-              ctx
+              scope.ctx
               expr-state
               value
               (& expr-ty))
@@ -18307,10 +18326,8 @@
                 (ir.compiler-ir-value-builder-push! builder ptr)
                 (ir.compiler-ir-value-builder-push! builder len)
                 (lower-string-concat-values-at!
-                  ctx
+                  scope
                   field-state
-                  env
-                  type-env
                   exprs
                   (+ index 1)
                   end
@@ -18319,7 +18336,7 @@
             (Err
               (box
                 (lower-diagnostic-at-expr
-                  ctx
+                  scope.ctx
                   expr
                   "lower: string-concat requires String"))))]))))
 
@@ -18346,10 +18363,8 @@
           (String))])))
 
 (define (lower-string-concat-exprs-batched-group
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [exprs : (& exprs ast.AstExprList)]
   [index : i64]
   [end : i64]
@@ -18362,10 +18377,8 @@
     [_prefix : unit
       (ir.compiler-ir-value-builder-append-seq! (&mut builder) (& prefix))]
     (match (lower-string-concat-values-at!
-      ctx
+      scope
       state
-      env
-      type-env
       exprs
       index
       end
@@ -18378,20 +18391,16 @@
           value-count)
           [(Expr call-state call-value _)
             (lower-string-concat-exprs-batched
-              ctx
+              scope
               call-state
-              env
-              type-env
               exprs
               end
               (Some call-value))])]
       [(Err message) (Err message)])))
 
 (define (lower-string-concat-exprs-batched
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [exprs : (& exprs ast.AstExprList)]
   [index : i64]
   [carry : LowerMaybeIrValue]) : ResultLowerExpr
@@ -18411,17 +18420,19 @@
                 5
                 remaining)]
             (lower-string-concat-exprs-batched-group
-              ctx
+              scope
               state
-              env
-              type-env
               exprs
               index
               (+ index take)
               (ir.compiler-ir-value-seq-empty)
               0))]
         [(Some value)
-          (match (lower-string-fields-for-type ctx state value (& (String)))
+          (match (lower-string-fields-for-type
+            scope.ctx
+            state
+            value
+            (& (String)))
             [(Fields carry-state ptr len)
               (let
                 [take : i64
@@ -18429,10 +18440,8 @@
                     4
                     remaining)]
                 (lower-string-concat-exprs-batched-group
-                  ctx
+                  scope
                   carry-state
-                  env
-                  type-env
                   exprs
                   index
                   (+ index take)
@@ -18440,10 +18449,8 @@
                   1))])]))))
 
 (define (lower-string-concat-exprs
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [exprs : ast.AstExprList]) : ResultLowerExpr
   (begin
     (cfg
@@ -18451,7 +18458,7 @@
       (compiler-lower-profile-string-concat-note-tree!
         (lower-state-owner state)
         exprs.len))
-    (lower-string-concat-exprs-batched ctx state env type-env (& exprs) 0 (No))))
+    (lower-string-concat-exprs-batched scope state (& exprs) 0 (No))))
 
 (define (lower-supported-reference-referent-type?
   [ctx : tc_core.TcContext]
@@ -18520,10 +18527,11 @@
 
 (define (lower-borrow-place-value-reference?
   [ctx : tc_core.TcContext]
-  [ty : ast.AstType]) : bool
+  [ty : (& ast.AstType)]) : bool
   (let
     [resolved : ast.AstType
-      (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx ty))]
+      (tc_core.tc-type-strip-region
+        (tc_core.tc-resolve-type ctx (ast.clone-ast-type ty)))]
     (if (lower-type-register-resident? ctx resolved)
       false
       (match resolved
@@ -18537,10 +18545,11 @@
 ;; descriptors are memory-class too and reuse their descriptor address directly.
 (define (lower-ptr-addr-of-storage-value-reference?
   [ctx : tc_core.TcContext]
-  [ty : ast.AstType]) : bool
+  [ty : (& ast.AstType)]) : bool
   (let
     [resolved : ast.AstType
-      (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx ty))]
+      (tc_core.tc-type-strip-region
+        (tc_core.tc-resolve-type ctx (ast.clone-ast-type ty)))]
     (if (lower-type-register-resident? ctx resolved)
       false
       (match resolved
@@ -18775,7 +18784,15 @@
 (define (lower-supported-reference-type?
   [ctx : tc_core.TcContext]
   [ty : ast.AstType]) : bool
-  (lower-supported-reference-type-with-stack? ctx ty (lower-id-set-empty)))
+  (lower-supported-reference-type-borrowed? ctx ty))
+
+(define (lower-supported-reference-type-borrowed?
+  [ctx : tc_core.TcContext]
+  [ty : (& ast.AstType)]) : bool
+  (lower-supported-reference-type-with-stack?
+    ctx
+    (ast.clone-ast-type ty)
+    (lower-id-set-empty)))
 
 (define (lower-borrowable-place-expr? [expr : (& ast.AstExpr)]) : bool
   (match expr
@@ -18792,7 +18809,7 @@
   [inner : ast.AstExpr]
   [origin : ast.AstExpr]
   [expr-ty : ast.AstType]) : ResultLowerExpr
-  (if (lower-str-ref-type? ctx (ast.clone-ast-type (& expr-ty)))
+  (if (lower-str-ref-type? ctx (& expr-ty))
     (match (lower-expr-result-type-or-check
       ctx
       env
@@ -18805,7 +18822,7 @@
         (let
           [unwrapped : ast.AstExpr (ast.ast-expr-unspan (& inner))]
           (cond
-            [(lower-str-ref-type? ctx (ast.clone-ast-type (& inner-ty)))
+            [(lower-str-ref-type? ctx (& inner-ty))
               (let
                 [lowered (try (lower-expr ctx state env type-env inner))]
                 (match lowered
@@ -18827,8 +18844,8 @@
                     [lit-val : ir.CompilerIrValue
                       (lower-literal-value-with-type
                         (tc_core.tc-context-source-names ctx)
-                        (ast.AstLiteral.String text-id)
-                        (ast.AstType.String))]
+                        (& (ast.AstLiteral.String text-id))
+                        (& (ast.AstType.String)))]
                     (match lit-val
                       [(ir.CompilerIrValue.String text)
                         (lower-materialize-at-expr
@@ -18873,13 +18890,13 @@
 (define (lower-borrow-copy-to-inline-storage
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [value : ir.CompilerIrValue]
-  [referent-ty : ast.AstType]
-  [result-ty : ast.AstType]) : LowerExpr
+  [value : (& ir.CompilerIrValue)]
+  [referent-ty : (& ast.AstType)]
+  [result-ty : (& ast.AstType)]) : LowerExpr
   (let
     [resolved-raw : ast.AstType
       (tc_core.tc-type-without-regions
-        (tc_core.tc-resolve-type ctx referent-ty))]
+        (tc_core.tc-resolve-type ctx (ast.clone-ast-type referent-ty)))]
     [resolved : ast.AstType
       (match (& resolved-raw)
         [(Str) (ast.AstType.String)]
@@ -18899,36 +18916,38 @@
               base-state
               base
               0
-              value
+              (ir.compiler-ir-clone-value value)
               resolved
               size)
             base-state)
           base
-          result-ty)])))
+          (ast.clone-ast-type result-ty))])))
 
 (define (lower-borrow-place-slot-reference
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [slot : ir.CompilerIrValue]
-  [stored-ty : ast.AstType]
+  [stored-ty : (& ast.AstType)]
   [result-ty : ast.AstType]
   [load-value-reference : bool]) : LowerExpr
   (if (and
     load-value-reference
     (match (tc_core.tc-type-strip-region
-      (tc_core.tc-resolve-type ctx (ast.clone-ast-type (& stored-ty))))
+      (tc_core.tc-resolve-type ctx (ast.clone-ast-type stored-ty)))
       [(or (Ref _ _) (MutRef _ _)) true]
       [_
         (lower-borrow-place-value-reference?
           ctx
-          (tc_core.tc-borrow-referent-type (ast.clone-ast-type (& stored-ty))))]))
-    (if (lower-type-register-group? ctx (& stored-ty))
+          (& (tc_core.tc-borrow-referent-type (ast.clone-ast-type stored-ty))))]))
+    (if (lower-type-register-group? ctx stored-ty)
       (match (lower-load-inline-value-at-offset ctx state slot 0 stored-ty)
         [(Expr loaded value _) (Expr loaded value result-ty)])
       (match (lower-state-alloc-var state)
         [(Alloc allocated var-id)
           (Expr
-            (lower-state-emit allocated (Load var-id slot stored-ty))
+            (lower-state-emit
+              allocated
+              (Load var-id slot (ast.clone-ast-type stored-ty)))
             (Var var-id)
             result-ty)]))
     (Expr state slot result-ty)))
@@ -18981,9 +19000,7 @@
     (if (csym.compiler-symbols-handle-found? id)
       (if (or
         (lower-state-view-place? state id)
-        (lower-borrow-place-value-reference?
-          ctx
-          (lower-global-shared-view referent-ty)))
+        (lower-borrow-place-value-reference? ctx (& referent-ty)))
         (Ok (Expr state (Var id) result-ty))
         (match (tc_core.tc-type-strip-region
           (tc_core.tc-resolve-type ctx (lower-global-shared-view result-ty)))
@@ -19019,7 +19036,7 @@
                     (lower-borrow-copy-to-inline-storage
                       ctx
                       state
-                      (Var id)
+                      (& (Var id))
                       value-ty
                       result-ty))])
               ;; An auto-borrowed deferred Copy binding copies its value as
@@ -19027,9 +19044,9 @@
               (match (lower-load-inline-value-at-offset
                 ctx
                 state
-                (ir.CompilerIrValue.Var id)
+                (& (ir.CompilerIrValue.Var id))
                 0
-                (lower-global-shared-view value-ty))
+                (& value-ty))
                 [(LowerExpr.Expr read-state value _)
                   (ResultLowerExpr.Ok
                     (lower-borrow-copy-to-inline-storage
@@ -19068,10 +19085,7 @@
         [_
           (if (and
             (tc_core.tc-type-contains-reference? (& place-ty))
-            (not
-              (lower-supported-reference-type?
-                ctx
-                (lower-global-shared-view place-ty))))
+            (not (lower-supported-reference-type-borrowed? ctx (& place-ty))))
             (Err
               (box
                 (lower-diagnostic-at-expr
@@ -19107,9 +19121,7 @@
               (or
                 (and
                   (lower-struct-repr-c-id? ctx struct-id)
-                  (lower-repr-c-inline-field?
-                    ctx
-                    (lower-global-shared-view field-ty)))
+                  (lower-repr-c-inline-field? ctx (& field-ty)))
                 (and
                   (lower-type-inline-storage? ctx field-ty)
                   (not (lower-type-register-resident? ctx field-ty)))))]
@@ -19141,8 +19153,8 @@
       ctx
       state
       receiver-value
-      (Struct struct-id)
-      (lower-global-shared-view result-ty))
+      (& (Struct struct-id))
+      (& result-ty))
       [(Expr mat-state mat-ptr _)
         (lower-borrow-struct-field-address-from-memory
           ctx
@@ -19164,10 +19176,8 @@
       result-ty)))
 
 (define (lower-borrow-struct-field-address
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [receiver : ast.AstExpr]
   [field : String]
   [origin : ast.AstExpr]
@@ -19182,15 +19192,15 @@
       true]
     [(Var name)
       (or
-        (not (sym_i64_env.sym-i64-contains-id env name))
+        (not (sym_i64_env.sym-i64-contains-id scope.env name))
         (lower-state-view-place?
           state
-          (sym_i64_env.sym-i64-lookup-id-or env name -1)))]
+          (sym_i64_env.sym-i64-lookup-id-or scope.env name -1)))]
     [_ false])
     (match (lower-expr-result-type-or-check
-      ctx
-      env
-      type-env
+      scope.ctx
+      scope.env
+      scope.type-env
       (lower-state-type-cache state)
       (lower-state-function-state state)
       receiver)
@@ -19198,7 +19208,7 @@
         (let
           [resolved : ast.AstType
             (tc_core.tc-type-strip-region
-              (tc_core.tc-resolve-type ctx receiver-ty))]
+              (tc_core.tc-resolve-type scope.ctx receiver-ty))]
           (match (& resolved)
             [(or (Struct name) (StructArgs name _))
               (let
@@ -19206,22 +19216,22 @@
                   (match (& result-ty)
                     [(MutRef lifetime _)
                       (ast.ast-ty-mut-ref-with-pools
-                        (tc_core.tc-context-pools ctx)
+                        (tc_core.tc-context-pools scope.ctx)
                         lifetime
                         (& resolved))]
                     [(Ref lifetime _)
                       (ast.ast-ty-ref-with-pools
-                        (tc_core.tc-context-pools ctx)
+                        (tc_core.tc-context-pools scope.ctx)
                         lifetime
                         (& resolved))]
                     [_ (ast.clone-ast-type (& result-ty))])]
                 [borrowed
                   (try
                     (lower-borrow-place-address
-                      ctx
+                      scope.ctx
                       state
-                      env
-                      type-env
+                      scope.env
+                      scope.type-env
                       receiver
                       (lower-clone-ast-expr (& origin))
                       borrow-ty))]
@@ -19229,7 +19239,7 @@
                   [(Expr borrowed-state base _)
                     (return
                       (lower-borrow-struct-field-address-from-memory
-                        ctx
+                        scope.ctx
                         borrowed-state
                         base
                         name
@@ -19241,14 +19251,15 @@
       [(Err _) unit])
     unit)
   (let
-    [lowered : LowerExpr (try (lower-expr ctx state env type-env receiver))]
+    [lowered : LowerExpr
+      (try (lower-expr scope.ctx state scope.env scope.type-env receiver))]
     (match lowered
       [(Expr receiver-state receiver-value receiver-ty)
         (match (tc_core.tc-type-strip-region
-          (tc_core.tc-resolve-type ctx receiver-ty))
+          (tc_core.tc-resolve-type scope.ctx receiver-ty))
           [(or (Struct struct-name) (StructArgs struct-name _))
             (lower-borrow-struct-field-address-named
-              ctx
+              scope.ctx
               receiver-state
               receiver-value
               struct-name
@@ -19259,11 +19270,11 @@
           [(or (Ref _ referent-ty) (MutRef _ referent-ty))
             (match (tc_core.tc-type-strip-region
               (tc_core.tc-resolve-type
-                ctx
-                (tc_core.tc-context-type-get ctx referent-ty)))
+                scope.ctx
+                (tc_core.tc-context-type-get scope.ctx referent-ty)))
               [(or (Struct struct-name) (StructArgs struct-name _))
                 (lower-borrow-struct-field-address-from-memory
-                  ctx
+                  scope.ctx
                   receiver-state
                   receiver-value
                   struct-name
@@ -19275,35 +19286,34 @@
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "lower: field projection borrow requires struct place")))])]
           [_
             (Err
               (box
                 (lower-diagnostic-at-expr
-                  ctx
+                  scope.ctx
                   origin
                   "lower: field projection borrow requires struct place")))])])))
 
 (define (lower-borrow-tuple-field-address
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [tuple-expr : ast.AstExpr]
   [index : i64]
   [origin : ast.AstExpr]
   [result-ty : ast.AstType]) : ResultLowerExpr
   (let
-    [lowered : LowerExpr (try (lower-expr ctx state env type-env tuple-expr))]
+    [lowered : LowerExpr
+      (try (lower-expr scope.ctx state scope.env scope.type-env tuple-expr))]
     (match lowered
       [(Expr tuple-state tuple-value tuple-ty)
         (let
           [info : LowerFieldInfo
             (try
               (lower-tuple-receiver-elem-info
-                ctx
+                scope.ctx
                 tuple-ty
                 index
                 origin
@@ -19314,18 +19324,16 @@
                 [(Expr ptr-state ptr _)
                   (Ok
                     (lower-borrow-place-slot-reference
-                      ctx
+                      scope.ctx
                       ptr-state
                       ptr
-                      (lower-global-shared-view field-ty)
+                      (& field-ty)
                       result-ty
-                      (not (lower-type-inline-storage? ctx field-ty))))])]))])))
+                      (not (lower-type-inline-storage? scope.ctx field-ty))))])]))])))
 
 (define (lower-borrow-array-element-address
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [arr : ast.AstExpr]
   [index : ast.AstExpr]
   [origin : ast.AstExpr]
@@ -19334,9 +19342,9 @@
   ;; is borrowed as a reference to the slot, just like `replace!` addresses it.
   [load-handle? : bool]) : ResultLowerExpr
   (match (lower-expr-result-type-or-check
-    ctx
-    env
-    type-env
+    scope.ctx
+    scope.env
+    scope.type-env
     (lower-state-type-cache state)
     (lower-state-function-state state)
     arr)
@@ -19348,187 +19356,192 @@
       (let
         [container-ty : ast.AstType
           (match (tc_core.tc-type-strip-region
-            (tc_core.tc-resolve-type ctx (lower-global-shared-view arr-ty)))
+            (tc_core.tc-resolve-type
+              scope.ctx
+              (lower-global-shared-view arr-ty)))
             [(or (Ref _ referent-ty) (MutRef _ referent-ty))
-              (tc_core.tc-context-type-get ctx referent-ty)]
+              (tc_core.tc-context-type-get scope.ctx referent-ty)]
             [_ (owned_view.compiler-owned-shared-view arr-ty)])]
         (match (tc_core.tc-type-strip-region
-          (tc_core.tc-resolve-type ctx (lower-global-shared-view container-ty)))
+          (tc_core.tc-resolve-type
+            scope.ctx
+            (lower-global-shared-view container-ty)))
           [(Slice elem-ty)
             (let
               [elem-type : ast.AstType
                 (tc_core.tc-type-without-regions
-                  (tc_core.tc-context-type-get ctx elem-ty))]
+                  (tc_core.tc-context-type-get scope.ctx elem-ty))]
               [arr-lowered : LowerExpr
-                (try (lower-expr ctx state env type-env arr))]
+                (try (lower-expr scope.ctx state scope.env scope.type-env arr))]
               (match arr-lowered
                 [(Expr arr-state arr-value _)
                   (match (lower-index-result-type-or-check
-                    ctx
-                    env
-                    type-env
+                    scope
                     (lower-state-type-cache arr-state)
                     (lower-state-function-state arr-state)
-                    (lower-global-shared-view index))
+                    (& index))
                     [(Ok idx-ty)
                       (let
                         [idx-lowered
                           (try
                             (lower-expr-expected
-                              ctx
+                              scope.ctx
                               arr-state
-                              env
-                              type-env
-                              (lower-global-shared-view index)
+                              scope.env
+                              scope.type-env
+                              (& index)
                               idx-ty
                               index))]
                         (match idx-lowered
                           [(Expr idx-state idx-value idx-value-ty)
                             (match (lower-slice-element-addr
-                              ctx
+                              scope.ctx
                               idx-state
                               arr-value
                               arr-ty
                               idx-value
                               idx-value-ty
-                              (lower-global-shared-view elem-type))
+                              (& elem-type))
                               [(Expr addr-state elem-ptr _)
                                 (Ok
                                   (lower-borrow-place-slot-reference
-                                    ctx
+                                    scope.ctx
                                     (lower-state-record-latest-bounds-check-at-expr
-                                      ctx
+                                      scope.ctx
                                       addr-state
                                       origin)
                                     elem-ptr
-                                    (lower-global-shared-view elem-type)
+                                    (& elem-type)
                                     result-ty
                                     (and
                                       load-handle?
-                                      (lower-owned-handle-type? ctx elem-type))))])]))]
+                                      (lower-owned-handle-type?
+                                        scope.ctx
+                                        elem-type))))])]))]
                     [(Err message)
-                      (Err (box (lower-diagnostic-at-expr ctx index message)))])]))]
+                      (Err
+                        (box (lower-diagnostic-at-expr scope.ctx index message)))])]))]
           [(DynArray elem-ty)
             (let
               [elem-type : ast.AstType
                 (tc_core.tc-type-without-regions
-                  (tc_core.tc-context-type-get ctx elem-ty))]
+                  (tc_core.tc-context-type-get scope.ctx elem-ty))]
               [arr-lowered : LowerExpr
-                (try (lower-expr ctx state env type-env arr))]
+                (try (lower-expr scope.ctx state scope.env scope.type-env arr))]
               (match arr-lowered
                 [(Expr arr-state arr-value _)
                   (match (lower-index-result-type-or-check
-                    ctx
-                    env
-                    type-env
+                    scope
                     (lower-state-type-cache arr-state)
                     (lower-state-function-state arr-state)
-                    (lower-global-shared-view index))
+                    (& index))
                     [(Ok idx-ty)
                       (let
                         [idx-lowered
                           (try
                             (lower-expr-expected
-                              ctx
+                              scope.ctx
                               arr-state
-                              env
-                              type-env
-                              (lower-global-shared-view index)
+                              scope.env
+                              scope.type-env
+                              (& index)
                               idx-ty
                               index))]
                         (match idx-lowered
                           [(Expr idx-state idx-value idx-value-ty)
                             (match (lower-array-element-addr
-                              ctx
+                              scope.ctx
                               idx-state
                               arr-value
                               idx-value
                               idx-value-ty
-                              (lower-global-shared-view elem-type))
+                              (& elem-type))
                               [(Expr addr-state elem-ptr _)
                                 (Ok
                                   (lower-borrow-place-slot-reference
-                                    ctx
+                                    scope.ctx
                                     (lower-state-record-latest-bounds-check-at-expr
-                                      ctx
+                                      scope.ctx
                                       addr-state
                                       origin)
                                     elem-ptr
-                                    (lower-global-shared-view elem-type)
+                                    (& elem-type)
                                     result-ty
                                     (and
                                       load-handle?
-                                      (lower-owned-handle-type? ctx elem-type))))])]))]
+                                      (lower-owned-handle-type?
+                                        scope.ctx
+                                        elem-type))))])]))]
                     [(Err message)
-                      (Err (box (lower-diagnostic-at-expr ctx index message)))])]))]
+                      (Err
+                        (box (lower-diagnostic-at-expr scope.ctx index message)))])]))]
           [(Array elem-ty elem-count)
             (let
               [fixed-elem-ty : ast.AstType
                 (tc_core.tc-type-without-regions
-                  (tc_core.tc-context-type-get ctx elem-ty))]
+                  (tc_core.tc-context-type-get scope.ctx elem-ty))]
               [arr-lowered : LowerExpr
-                (try (lower-expr ctx state env type-env arr))]
+                (try (lower-expr scope.ctx state scope.env scope.type-env arr))]
               (match arr-lowered
                 [(Expr arr-state arr-value _)
                   (match (lower-index-result-type-or-check
-                    ctx
-                    env
-                    type-env
+                    scope
                     (lower-state-type-cache arr-state)
                     (lower-state-function-state arr-state)
-                    (lower-global-shared-view index))
+                    (& index))
                     [(Ok idx-ty)
                       (let
                         [idx-lowered
                           (try
                             (lower-expr-expected
-                              ctx
+                              scope.ctx
                               arr-state
-                              env
-                              type-env
-                              (lower-global-shared-view index)
+                              scope.env
+                              scope.type-env
+                              (& index)
                               idx-ty
                               index))]
                         (match idx-lowered
                           [(Expr idx-state idx-value idx-value-ty)
                             (match (lower-fixed-array-element-addr
-                              ctx
+                              scope.ctx
                               idx-state
                               arr-value
                               idx-value
                               idx-value-ty
-                              (lower-global-shared-view fixed-elem-ty)
+                              (& fixed-elem-ty)
                               elem-count)
                               [(Expr addr-state elem-ptr _)
                                 (Ok
                                   (lower-borrow-place-slot-reference
-                                    ctx
+                                    scope.ctx
                                     (lower-state-record-latest-bounds-check-at-expr
-                                      ctx
+                                      scope.ctx
                                       addr-state
                                       origin)
                                     elem-ptr
-                                    (lower-global-shared-view fixed-elem-ty)
+                                    (& fixed-elem-ty)
                                     result-ty
                                     (and
                                       load-handle?
                                       (lower-owned-handle-type?
-                                        ctx
+                                        scope.ctx
                                         fixed-elem-ty))))])]))]
                     [(Err message)
-                      (Err (box (lower-diagnostic-at-expr ctx index message)))])]))]
+                      (Err
+                        (box (lower-diagnostic-at-expr scope.ctx index message)))])]))]
           [_
             (Err
               (box
                 (lower-diagnostic-at-expr
-                  ctx
+                  scope.ctx
                   origin
                   (str_cat.str-cat
                     "lower: array-ref borrow requires array place, got "
                     (tc_core.tc-type-render
                       (tc_core.tc-type-strip-region
-                        (tc_core.tc-resolve-type ctx container-ty)))))))]))]
-    [(Err message) (Err (box (lower-diagnostic-at-expr ctx arr message)))]))
+                        (tc_core.tc-resolve-type scope.ctx container-ty)))))))]))]
+    [(Err message) (Err (box (lower-diagnostic-at-expr scope.ctx arr message)))]))
 
 (define (lower-borrow-place-address
   [ctx : tc_core.TcContext]
@@ -19558,10 +19571,8 @@
       (let
         [receiver : ast.AstExpr (lower-context-expr-get ctx receiver-box)]
         (lower-borrow-struct-field-address
-          ctx
+          (LowerExprScope ctx env type-env)
           state
-          env
-          type-env
           receiver
           (tc_core.tc-env-key-name-text field)
           origin
@@ -19570,10 +19581,8 @@
       (let
         [tuple-expr : ast.AstExpr (lower-context-expr-get ctx tuple-expr-box)]
         (lower-borrow-tuple-field-address
-          ctx
+          (LowerExprScope ctx env type-env)
           state
-          env
-          type-env
           tuple-expr
           index
           origin
@@ -19583,10 +19592,8 @@
         [arr : ast.AstExpr (lower-context-expr-get ctx arr-box)]
         [index : ast.AstExpr (lower-context-expr-get ctx index-box)]
         (lower-borrow-array-element-address
-          ctx
+          (LowerExprScope ctx env type-env)
           state
-          env
-          type-env
           arr
           index
           origin
@@ -19596,10 +19603,8 @@
       (let
         [box-expr : ast.AstExpr (lower-context-expr-get ctx box-box)]
         (lower-borrow-box-place-address
-          ctx
+          (LowerExprScope ctx env type-env)
           state
-          env
-          type-env
           box-expr
           origin
           result-ty))]
@@ -19607,10 +19612,8 @@
       (let
         [receiver : ast.AstExpr (lower-context-expr-get ctx receiver-box)]
         (lower-borrow-box-place-address
-          ctx
+          (LowerExprScope ctx env type-env)
           state
-          env
-          type-env
           receiver
           origin
           result-ty))]
@@ -19625,17 +19628,15 @@
 ;; A borrow of a deref place (BoxGet/BoxTake). Both references and boxes hold
 ;; the address of their payload storage, so the reborrow is that address.
 (define (lower-borrow-box-place-address
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [receiver : ast.AstExpr]
   [origin : ast.AstExpr]
   [result-ty : ast.AstType]) : ResultLowerExpr
   (match (lower-expr-result-type-or-check
-    ctx
-    env
-    type-env
+    scope.ctx
+    scope.env
+    scope.type-env
     (lower-state-type-cache state)
     (lower-state-function-state state)
     receiver)
@@ -19643,69 +19644,100 @@
       (let
         [payload-ty : ast.AstType
           (match (tc_core.tc-type-strip-region
-            (tc_core.tc-resolve-type ctx receiver-ty))
-            [(Box payload) (tc_core.tc-context-type-get ctx payload)]
+            (tc_core.tc-resolve-type scope.ctx receiver-ty))
+            [(Box payload) (tc_core.tc-context-type-get scope.ctx payload)]
             [_ (Unit)])]
         [lowered : LowerExpr
           (try
             (lower-box-storage-address
-              ctx
+              scope
               state
-              env
-              type-env
               receiver
               origin
-              (lower-global-shared-view result-ty)
+              (& result-ty)
               true))]
         (match lowered
           [(Expr storage-state storage _)
             (Ok
               (lower-borrow-place-slot-reference
-                ctx
+                scope.ctx
                 storage-state
                 storage
-                (tc_core.tc-type-without-regions payload-ty)
+                (& (tc_core.tc-type-without-regions payload-ty))
                 result-ty
                 false))]))]
-    [(Err message) (Err (box (lower-diagnostic-at-expr ctx receiver message)))]))
+    [(Err message)
+      (Err (box (lower-diagnostic-at-expr scope.ctx receiver message)))]))
 
 (define (lower-borrow-expr
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [inner : ast.AstExpr]
   [origin : ast.AstExpr]
   [expr-ty : ast.AstType]) : ResultLowerExpr
-  (if (lower-str-ref-type? ctx (lower-global-shared-view expr-ty))
-    (lower-borrowed-str-expr ctx state env type-env inner origin expr-ty)
+  (if (lower-str-ref-type? scope.ctx (& expr-ty))
+    (lower-borrowed-str-expr
+      scope.ctx
+      state
+      scope.env
+      scope.type-env
+      inner
+      origin
+      expr-ty)
     (match (tc_core.tc-type-strip-region
-      (tc_core.tc-resolve-type ctx (lower-global-shared-view expr-ty)))
+      (tc_core.tc-resolve-type scope.ctx (lower-global-shared-view expr-ty)))
       [(or (Ref _ referent-ty) (MutRef _ referent-ty))
         (if (lower-supported-reference-referent-type?
-          ctx
-          (tc_core.tc-context-type-get ctx referent-ty))
+          scope.ctx
+          (tc_core.tc-context-type-get scope.ctx referent-ty))
           (lower-borrow-place-address
-            ctx
+            scope.ctx
             state
-            env
-            type-env
+            scope.env
+            scope.type-env
             inner
             origin
             expr-ty)
           (Err
             (box
               (lower-diagnostic-at-expr
-                ctx
+                scope.ctx
                 origin
                 (lower-reference-support-message)))))]
       [_
         (Err
           (box
             (lower-diagnostic-at-expr
-              ctx
+              scope.ctx
               origin
               (lower-reference-support-message))))])))
+
+(define (lower-store-inline-layout-value
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [base : (& ir.CompilerIrValue)]
+  [values : (& ir.CompilerIrValueSeq)]
+  [index : i64]
+  [ty : ast.AstType]
+  [offset : i64]) : ResultLowerState
+  (match (tc_core.tc-inline-aggregate-type-layout
+    ctx
+    (lower-global-shared-view ty))
+    [(Ok info)
+      (let
+        [size : i64 (tc_core.tc-layout-info-size info)]
+        (Ok
+          (if (<= size 0)
+            state
+            (lower-store-checked-value-at-offset
+              ctx
+              state
+              base
+              offset
+              (ir.compiler-ir-value-seq-ref values index)
+              ty
+              size))))]
+    [(Err message) (Err (box (lower-diagnostic message)))]))
 
 (define (lower-store-inline-struct-values
   [ctx : tc_core.TcContext]
@@ -19714,74 +19746,47 @@
   [values : ir.CompilerIrValueSeq]
   [fields : ast.AstFieldDefList]
   [layout : tc_core.TcInlineAggregateLayout]) : ResultLowerState
-  (lower-store-inline-struct-values-at
-    ctx
-    state
-    base
-    values
-    (& fields)
-    0
-    layout))
-
-(define (lower-store-inline-struct-values-at
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [base : ir.CompilerIrValue]
-  [values : ir.CompilerIrValueSeq]
-  [fields : (& fields ast.AstFieldDefList)]
-  [field-index : i64]
-  [layout : tc_core.TcInlineAggregateLayout]) : ResultLowerState
-  (if (>= field-index values.len)
-    (if (>= field-index fields.len)
-      (Ok state)
-      (Err (box (lower-diagnostic "lower: constructor arity mismatch"))))
-    (if (>= field-index fields.len)
-      (Err (box (lower-diagnostic "lower: constructor arity mismatch")))
-      (match (ast.ast-field-def-list-get
-        fields
-        field-index
-        (ast.ast-field-def-fallback))
-        [(Def name ty _ _)
-          (let
-            [name-id : i64 (ci.intern-syntax-id-value name)]
-            [name-str : String (tc_core.tc-env-key-name-text name-id)]
-            [resolved : ast.AstType (tc_core.tc-resolve-type ctx ty)]
-            [offset : i64
-              (tc_core.tc-inline-aggregate-layout-field-offset-id
-                (lower-global-shared-view layout)
-                name-id)]
-            (if (< offset 0)
+  (for [index (iterator.range 0 values.len)]
+    (when
+      (>= index fields.len)
+      (return
+        (Err (box (lower-diagnostic "lower: constructor arity mismatch")))))
+    (match (ast.ast-field-def-list-get
+      (& fields)
+      index
+      (ast.ast-field-def-fallback))
+      [(Def name ty _ _)
+        (let
+          [name-id : i64 (ci.intern-syntax-id-value name)]
+          [name-str : String (tc_core.tc-env-key-name-text name-id)]
+          [resolved : ast.AstType (tc_core.tc-resolve-type ctx ty)]
+          [offset : i64
+            (tc_core.tc-inline-aggregate-layout-field-offset-id
+              (lower-global-shared-view layout)
+              name-id)]
+          (when
+            (< offset 0)
+            (return
               (Err
                 (box
                   (lower-diagnostic
                     (str_cat.str-cat
                       "lower: inline struct layout missing field "
-                      name-str))))
-              (match (tc_core.tc-inline-aggregate-type-layout
+                      name-str))))))
+          (set!
+            state
+            (try
+              (lower-store-inline-layout-value
                 ctx
-                (lower-global-shared-view resolved))
-                [(Ok info)
-                  (let
-                    [stored-state : LowerState
-                      (if (<= (tc_core.tc-layout-info-size info) 0)
-                        state
-                        (lower-store-checked-value-at-offset
-                          ctx
-                          state
-                          (lower-global-shared-view base)
-                          offset
-                          (ir.compiler-ir-value-seq-ref values field-index)
-                          resolved
-                          (tc_core.tc-layout-info-size info)))]
-                    (lower-store-inline-struct-values-at
-                      ctx
-                      stored-state
-                      base
-                      values
-                      fields
-                      (+ field-index 1)
-                      layout))]
-                [(Err message) (Err (box (lower-diagnostic message)))])))]))))
+                state
+                base
+                values
+                index
+                resolved
+                offset))))]))
+  (if (>= values.len fields.len)
+    (Ok state)
+    (Err (box (lower-diagnostic "lower: constructor arity mismatch")))))
 
 (define (lower-store-inline-payload-values
   [ctx : tc_core.TcContext]
@@ -19793,83 +19798,56 @@
   [variant-name : String]
   [variant-name-id : i64]
   [index : i64]) : ResultLowerState
-  (lower-store-inline-payload-values-at
-    ctx
-    state
-    base
-    values
-    (& types)
-    layout
-    variant-name
-    variant-name-id
-    index))
-
-(define (lower-store-inline-payload-values-at
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [base : ir.CompilerIrValue]
-  [values : ir.CompilerIrValueSeq]
-  [types : (& types ast.AstTypeList)]
-  [layout : tc_core.TcInlineAggregateLayout]
-  [variant-name : String]
-  [variant-name-id : i64]
-  [index : i64]) : ResultLowerState
-  (if (>= index values.len)
-    (if (>= index (ast.ast-type-list-len types))
-      (Ok state)
-      (Err (box (lower-diagnostic "lower: constructor arity mismatch"))))
-    (if (>= index (ast.ast-type-list-len types))
-      (Err (box (lower-diagnostic "lower: constructor arity mismatch")))
+  (let
+    [count : i64 (ast.ast-type-list-len (& types))]
+    (while (< index values.len)
+      (when
+        (>= index count)
+        (return
+          (Err (box (lower-diagnostic "lower: constructor arity mismatch")))))
       (let
         [ty : ast.AstType
           (tc_core.tc-context-type-get
             ctx
-            (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))]
+            (ast.ast-type-list-get (& types) index (ast.ast-type-id-fallback)))]
         [resolved : ast.AstType (tc_core.tc-resolve-type ctx ty)]
         [offset : i64
           (tc_core.tc-inline-aggregate-layout-variant-payload-offset-id
             (lower-global-shared-view layout)
             variant-name-id
             index)]
-        (if (< offset 0)
-          (Err
-            (box
-              (lower-diagnostic
-                (str_cat.str-cat
-                  "lower: inline enum layout missing payload for "
-                  variant-name))))
-          (match (tc_core.tc-inline-aggregate-type-layout
-            ctx
-            (lower-global-shared-view resolved))
-            [(Ok info)
-              (lower-store-inline-payload-values-at
-                ctx
-                (if (<= (tc_core.tc-layout-info-size info) 0)
-                  state
-                  (lower-store-checked-value-at-offset
-                    ctx
-                    state
-                    (lower-global-shared-view base)
-                    offset
-                    (ir.compiler-ir-value-seq-ref values index)
-                    resolved
-                    (tc_core.tc-layout-info-size info)))
-                base
-                values
-                types
-                layout
-                variant-name
-                variant-name-id
-                (+ index 1))]
-            [(Err message) (Err (box (lower-diagnostic message)))]))))))
+        (when
+          (< offset 0)
+          (return
+            (Err
+              (box
+                (lower-diagnostic
+                  (str_cat.str-cat
+                    "lower: inline enum layout missing payload for "
+                    (string.copy (& variant-name))))))))
+        (set!
+          state
+          (try
+            (lower-store-inline-layout-value
+              ctx
+              state
+              base
+              values
+              index
+              resolved
+              offset))))
+      (+= index 1))
+    (if (>= index count)
+      (Ok state)
+      (Err (box (lower-diagnostic "lower: constructor arity mismatch"))))))
 
 (define (lower-literal-payload-supported? [lit : (& ast.AstLiteral)]) : bool
   (match lit
     [(or (Int _ _) (Bool _) (Char _) (String _)) true]
     [_ false]))
 
-(define (lower-enum-type-name-or-empty [ty : ast.AstType]) : String
-  (match (tc_core.tc-type-strip-region ty)
+(define (lower-enum-type-name-or-empty [ty : (& ast.AstType)]) : String
+  (match (tc_core.tc-type-strip-region (ast.clone-ast-type ty))
     [(or (Enum enum-name) (EnumArgs enum-name _) (Var enum-name)
          (VarArgs enum-name _))
       (tc_core.tc-nominal-name-id-display enum-name)]
@@ -19972,10 +19950,10 @@
 
 (define (lower-variant-handle-for-scrut-id-or
   [ctx : tc_core.TcContext]
-  [scrut-ty : ast.AstType]
+  [scrut-ty : (& ast.AstType)]
   [variant-name-id : i64]
   [fallback : i64]) : i64
-  (match (tc_core.tc-type-strip-region scrut-ty)
+  (match (tc_core.tc-type-strip-region (ast.clone-ast-type scrut-ty))
     [(or (Enum enum-name-id) (EnumArgs enum-name-id _) (Var enum-name-id)
          (VarArgs enum-name-id _))
       (tc_core.tc-source-variant-handle-for-enum-id-or
@@ -20014,9 +19992,9 @@
     [(option_i64.Some name-id) name-id]
     [(option_i64.None) fallback]))
 
-(define (lower-type-debug-kind [ty : ast.AstType])
+(define (lower-type-debug-kind [ty : (& ast.AstType)])
   (:cold) : String
-  (match (tc_core.tc-type-strip-region ty)
+  (match (tc_core.tc-type-strip-region (ast.clone-ast-type ty))
     [(Enum _) "enum"]
     [(EnumArgs _ _) "enum-args"]
     [(Struct _) "struct"]
@@ -20042,11 +20020,11 @@
       " in module "
       (tc_core.tc-context-module ctx)
       " raw "
-      (lower-type-debug-kind (lower-global-shared-view scrut-ty))
+      (lower-type-debug-kind (& scrut-ty))
       " "
       (tc_core.tc-type-render scrut-ty)
       " resolved "
-      (lower-type-debug-kind (lower-global-shared-view resolved))
+      (lower-type-debug-kind (& resolved))
       " "
       (tc_core.tc-type-render resolved))))
 
@@ -20122,7 +20100,7 @@
           (lower-literal-value-with-type
             (tc_core.tc-context-source-names ctx)
             lit
-            (ast.clone-ast-type (& resolved)))
+            (& resolved))
           (& (String)))
         (Err
           (box
@@ -20142,7 +20120,7 @@
                   (lower-literal-value-with-type
                     (tc_core.tc-context-source-names ctx)
                     lit
-                    (lower-global-shared-view resolved))
+                    (& resolved))
                   resolved))
               (Var eq-var)
               (Bool)))])]))
@@ -20275,25 +20253,16 @@
               "lower: box pattern expects exactly one inner pattern"))))]
     [_ (Err (box (lower-diagnostic "lower: box pattern requires Box type")))]))
 
-(define (lower-bind-box-variant-payload
+(define (lower-bind-box-payload
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
-  [base : ir.CompilerIrValue]
+  [base : (& ir.CompilerIrValue)]
   [nested-args : ast.AstPatternList]
   [resolved : ast.AstType]
-  [mode : CompilerLowerMode]
   [enum-id : i64]
-  [enum-name : String]
-  [variant-name : String]
-  [variant-name-id : i64]
-  [rest-patterns : ast.AstPatternList]
-  [rest-types : ast.AstTypeList]
   [offset : i64]
-  [next-index : i64]
-  [next-cursor : i64]
-  [fail-label : i64]
   [scrut-reg-group? : bool]) : ResultLowerEnv
   (match (tc_core.tc-type-strip-region
     (tc_core.tc-resolve-type ctx (lower-global-shared-view resolved)))
@@ -20301,74 +20270,45 @@
       (match (lower-bind-payload-value
         ctx
         state
-        (lower-global-shared-view base)
+        base
         enum-id
         offset
-        (lower-global-shared-view resolved)
+        (& resolved)
         scrut-reg-group?)
         [(Expr field-state field-value _)
-          (match (lower-bind-box-pattern
+          (lower-bind-box-pattern
             ctx
             field-state
             env
             type-env
             field-value
             resolved
-            nested-args)
-            [(Ok box-state box-env box-type-env)
-              (lower-bind-variant-payloads
-                ctx
-                box-state
-                box-env
-                box-type-env
-                (Owned)
-                base
-                rest-patterns
-                rest-types
-                mode
-                enum-id
-                enum-name
-                variant-name
-                variant-name-id
-                next-index
-                next-cursor
-                fail-label
-                scrut-reg-group?)]
-            [(Err message) (Err message)])])]
+            nested-args)])]
     [_ (Err (box (lower-diagnostic "lower: box pattern requires Box payload")))]))
 
-(define (lower-bind-struct-variant-payload
+(define (lower-bind-struct-payload
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [bind-mode : LowerBindMode]
-  [base : ir.CompilerIrValue]
+  [base : (& ir.CompilerIrValue)]
   [pattern : ast.AstPattern]
   [resolved : ast.AstType]
-  [mode : CompilerLowerMode]
   [enum-id : i64]
-  [enum-name : String]
-  [variant-name : String]
-  [variant-name-id : i64]
-  [rest-patterns : ast.AstPatternList]
-  [rest-types : ast.AstTypeList]
   [offset : i64]
-  [next-index : i64]
-  [next-cursor : i64]
-  [fail-label : i64]
   [scrut-reg-group? : bool]) : ResultLowerEnv
   (match (lower-bind-payload-aggregate
     ctx
     state
     bind-mode
-    (lower-global-shared-view base)
+    base
     enum-id
     offset
-    (lower-global-shared-view resolved)
+    (& resolved)
     scrut-reg-group?)
     [(Expr field-state field-value _)
-      (match (lower-bind-element-pattern
+      (lower-bind-element-pattern
         ctx
         field-state
         env
@@ -20376,27 +20316,7 @@
         bind-mode
         field-value
         pattern
-        resolved)
-        [(Ok struct-state struct-env struct-type-env)
-          (lower-bind-variant-payloads
-            ctx
-            struct-state
-            struct-env
-            struct-type-env
-            bind-mode
-            base
-            rest-patterns
-            rest-types
-            mode
-            enum-id
-            enum-name
-            variant-name
-            variant-name-id
-            next-index
-            next-cursor
-            fail-label
-            scrut-reg-group?)]
-        [(Err message) (Err message)])]))
+        resolved)]))
 
 ;; Owned patterns load each part; patterns matched through a shared reference
 ;; copy Copy parts and borrow the remaining parts with the scrutinee lifetime.
@@ -20409,10 +20329,10 @@
 (define (lower-bind-payload-value
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [base : ir.CompilerIrValue]
+  [base : (& ir.CompilerIrValue)]
   [enum-id : i64]
   [offset : i64]
-  [resolved : ast.AstType]
+  [resolved : (& ast.AstType)]
   [scrut-reg-group? : bool]) : LowerExpr
   (if scrut-reg-group?
     (lower-read-register-group-payload
@@ -20446,7 +20366,7 @@
         base
         enum-id
         offset
-        (lower-global-shared-view resolved)
+        (& resolved)
         scrut-reg-group?)
         [(LowerExpr.Expr load-state value _)
           (LowerExpr.Expr load-state value resolved)])]
@@ -20469,7 +20389,7 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [bind-mode : LowerBindMode]
-  [base : ir.CompilerIrValue]
+  [base : (& ir.CompilerIrValue)]
   [enum-id : i64]
   [offset : i64]
   [resolved : ast.AstType]
@@ -20493,7 +20413,7 @@
                 ptr-state
                 (ir.CompilerIrInstr.Gep
                   ptr-id
-                  base
+                  (ir.compiler-ir-clone-value base)
                   (ir.CompilerIrValue.I64 offset)
                   (ast.AstType.U8)))
               ptr-id
@@ -20504,7 +20424,7 @@
         ctx
         state
         bind-mode
-        base
+        (ir.compiler-ir-clone-value base)
         enum-id
         offset
         resolved
@@ -20748,15 +20668,15 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [bind-mode : LowerBindMode]
-  [base : ir.CompilerIrValue]
+  [base : (& ir.CompilerIrValue)]
   [enum-id : i64]
   [offset : i64]
-  [resolved : ast.AstType]
+  [resolved : (& ast.AstType)]
   [scrut-reg-group? : bool]) : LowerExpr
   (match bind-mode
     [(Owned)
       (when
-        (lower-register-view-pattern? ctx state (& resolved))
+        (lower-register-view-pattern? ctx state resolved)
         (return (lower-gep-byte state base offset)))
       (lower-bind-payload-value
         ctx
@@ -20768,34 +20688,33 @@
         scrut-reg-group?)]
     [(Borrowed _) (lower-gep-byte state base offset)]))
 
+(defstruct LowerPayloadContext
+  (mode CompilerLowerMode)
+  (enum-id i64)
+  (variant-name-id i64)
+  (fail-label i64)
+  ;; Classify the scrutinee once. Borrowed scrutinees are always memory-backed.
+  (scrut-reg-group? bool))
+
+(defstruct LowerPayloadPosition
+  (index i64)
+  (cursor i64))
+
 (define (lower-bind-variant-payloads
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [bind-mode : LowerBindMode]
   [base : ir.CompilerIrValue]
   [patterns : ast.AstPatternList]
   [types : ast.AstTypeList]
-  [mode : CompilerLowerMode]
-  [enum-id : i64]
+  [payload : LowerPayloadContext]
   [enum-name : String]
   [variant-name : String]
-  [variant-name-id : i64]
-  [index : i64]
-  [cursor : i64]
-  [fail-label : i64]
-  ;; Whether the scrutinee enum is a 2-word register-group value, computed
-  ;; ONCE by the caller and threaded here. Recomputing it per payload field (a full
-  ;; transient layout rebuild) at every binding site across the whole compiler was
-  ;; heavy enough to overflow the per-function scratch arena into a second chunk
-  ;; and trip its rewind, corrupting later lowering. Always false when borrowed:
-  ;; a borrowed scrutinee is matched behind a pointer.
-  [scrut-reg-group? : bool]) : ResultLowerEnv
+  [position : LowerPayloadPosition]) : ResultLowerEnv
   (if (ast.ast-pattern-list-empty? (& patterns))
     (if (ast.ast-type-list-empty? (& types))
-      (Ok state env type-env)
-      (Err
+      (ResultLowerEnv.Ok state scope.env scope.type-env)
+      (ResultLowerEnv.Err
         (box (lower-diagnostic "lower: enum payload pattern arity mismatch"))))
     (let
       [pattern : ast.AstPattern
@@ -20803,301 +20722,181 @@
       [rest-patterns : ast.AstPatternList
         (ast.ast-pattern-list-tail (& patterns))]
       (if (ast.ast-type-list-empty? (& types))
-        (Err
+        (ResultLowerEnv.Err
           (box (lower-diagnostic "lower: enum payload pattern arity mismatch")))
         (let
           [ty-id : i64
             (ast.ast-type-list-get (& types) 0 (ast.ast-type-id-fallback))]
           [rest-types : ast.AstTypeList (ast.ast-type-list-slice types 1)]
-          [ty : ast.AstType (tc_core.tc-context-type-get ctx ty-id)]
+          [ty : ast.AstType (tc_core.tc-context-type-get scope.ctx ty-id)]
           [field-ctx : tc_core.TcContext
             (tc_core.tc-context-with-owner-name-module
-              ctx
-              (lower-variant-owner-id-for-enum ctx enum-id variant-name-id))]
+              scope.ctx
+              (lower-variant-owner-id-for-enum
+                scope.ctx
+                payload.enum-id
+                payload.variant-name-id))]
           [resolved : ast.AstType (tc_core.tc-resolve-type field-ctx ty)]
           [default-offset : i64
-            (lower-align-up cursor (lower-type-align ctx resolved))]
+            (lower-align-up
+              position.cursor
+              (lower-type-align scope.ctx resolved))]
           [offset : i64
             (lower-variant-payload-offset
-              ctx
-              enum-id
+              scope.ctx
+              payload.enum-id
               enum-name
               (lower-global-shared-view variant-name)
-              variant-name-id
-              index
-              cursor
+              payload.variant-name-id
+              position.index
+              position.cursor
               resolved)]
-          [next-cursor : i64 (+ default-offset (lower-type-size ctx resolved))]
-          [next-index : i64 (+ index 1)]
+          [next-cursor : i64
+            (+ default-offset (lower-type-size scope.ctx resolved))]
+          [next-index : i64 (+ position.index 1)]
           (if (< offset 0)
-            (Err
+            (ResultLowerEnv.Err
               (box
                 (lower-diagnostic
                   (str_cat.str-cat
                     "lower: inline enum layout missing payload for "
                     variant-name))))
-            (match (lower-global-shared-view pattern)
-              [(Wildcard)
-                (lower-bind-variant-payloads
-                  ctx
-                  state
-                  env
-                  type-env
-                  bind-mode
-                  base
-                  rest-patterns
-                  rest-types
-                  mode
-                  enum-id
-                  enum-name
-                  variant-name
-                  variant-name-id
-                  next-index
-                  next-cursor
-                  fail-label
-                  scrut-reg-group?)]
+            (match (match (lower-global-shared-view pattern)
+              [(Wildcard) (ResultLowerEnv.Ok state scope.env scope.type-env)]
               [(or (Binding name) (Var name _))
                 (match (lower-bind-payload-name
-                  ctx
+                  scope.ctx
                   state
                   bind-mode
-                  (lower-global-shared-view base)
-                  enum-id
+                  (& base)
+                  payload.enum-id
                   offset
                   resolved
-                  scrut-reg-group?
+                  payload.scrut-reg-group?
                   name)
                   [(Expr bound-state bound-value bound-ty)
                     (match bound-value
                       [(Var field-var)
-                        (match (lower-bind-owned-pattern-name
-                          ctx
+                        (lower-bind-owned-pattern-name
+                          scope.ctx
                           bound-state
-                          env
-                          type-env
+                          scope.env
+                          scope.type-env
                           name
                           field-var
-                          bound-ty)
-                          [(ResultLowerEnv.Ok
-                              named-state
-                              named-env
-                              named-type-env)
-                            (lower-bind-variant-payloads
-                              ctx
-                              named-state
-                              named-env
-                              named-type-env
-                              bind-mode
-                              base
-                              rest-patterns
-                              rest-types
-                              mode
-                              enum-id
-                              enum-name
-                              variant-name
-                              variant-name-id
-                              next-index
-                              next-cursor
-                              fail-label
-                              scrut-reg-group?)]
-                          [(ResultLowerEnv.Err message)
-                            (ResultLowerEnv.Err message)])]
+                          bound-ty)]
                       [_
-                        (Err
+                        (ResultLowerEnv.Err
                           (box
                             (lower-diagnostic
                               (lower-bind-payload-name-failure bind-mode))))])])]
               [(Tuple patterns-box)
                 (match (lower-bind-payload-aggregate
-                  ctx
+                  scope.ctx
                   state
                   bind-mode
-                  (lower-global-shared-view base)
-                  enum-id
+                  (& base)
+                  payload.enum-id
                   offset
-                  (lower-global-shared-view resolved)
-                  scrut-reg-group?)
+                  (& resolved)
+                  payload.scrut-reg-group?)
                   [(Expr field-state field-value _)
-                    (match (lower-bind-tuple-pattern
-                      ctx
+                    (lower-bind-tuple-pattern
+                      scope.ctx
                       field-state
-                      env
-                      type-env
+                      scope.env
+                      scope.type-env
                       bind-mode
                       field-value
                       resolved
-                      (deref patterns-box))
-                      [(Ok tuple-state tuple-env tuple-type-env)
-                        (lower-bind-variant-payloads
-                          ctx
-                          tuple-state
-                          tuple-env
-                          tuple-type-env
-                          bind-mode
-                          base
-                          rest-patterns
-                          rest-types
-                          mode
-                          enum-id
-                          enum-name
-                          variant-name
-                          variant-name-id
-                          next-index
-                          next-cursor
-                          fail-label
-                          scrut-reg-group?)]
-                      [(Err message) (Err message)])])]
+                      (deref patterns-box))])]
               [(Array patterns-box)
                 (match (lower-bind-payload-aggregate
-                  ctx
+                  scope.ctx
                   state
                   bind-mode
-                  (lower-global-shared-view base)
-                  enum-id
+                  (& base)
+                  payload.enum-id
                   offset
-                  (lower-global-shared-view resolved)
-                  scrut-reg-group?)
+                  (& resolved)
+                  payload.scrut-reg-group?)
                   [(Expr field-state field-value _)
-                    (match (lower-bind-array-pattern
-                      ctx
+                    (lower-bind-array-pattern
+                      scope.ctx
                       field-state
-                      env
-                      type-env
+                      scope.env
+                      scope.type-env
                       bind-mode
                       field-value
                       resolved
-                      (deref patterns-box))
-                      [(Ok array-state array-env array-type-env)
-                        (lower-bind-variant-payloads
-                          ctx
-                          array-state
-                          array-env
-                          array-type-env
-                          bind-mode
-                          base
-                          rest-patterns
-                          rest-types
-                          mode
-                          enum-id
-                          enum-name
-                          variant-name
-                          variant-name-id
-                          next-index
-                          next-cursor
-                          fail-label
-                          scrut-reg-group?)]
-                      [(Err message) (Err message)])])]
+                      (deref patterns-box))])]
               ;; A borrowed Slice payload is a two-word view, read by value
               ;; even through a borrowed enum; its slice pattern tests the
               ;; length and branches to `fail-label` like a nested variant.
               [(Slice items-box has-rest)
                 (match (lower-bind-payload-value
-                  ctx
+                  scope.ctx
                   state
-                  (lower-global-shared-view base)
-                  enum-id
+                  (& base)
+                  payload.enum-id
                   offset
-                  (lower-global-shared-view resolved)
-                  scrut-reg-group?)
+                  (& resolved)
+                  payload.scrut-reg-group?)
                   [(Expr view-state view-value _)
-                    (match (lower-bind-slice-pattern
-                      ctx
+                    (lower-bind-slice-pattern
+                      scope.ctx
                       view-state
-                      env
-                      type-env
+                      scope.env
+                      scope.type-env
                       view-value
                       (lower-global-shared-view resolved)
                       (deref items-box)
                       has-rest
-                      mode
-                      fail-label
-                      true)
-                      [(Ok slice-state slice-env slice-type-env)
-                        (lower-bind-variant-payloads
-                          ctx
-                          slice-state
-                          slice-env
-                          slice-type-env
-                          bind-mode
-                          base
-                          rest-patterns
-                          rest-types
-                          mode
-                          enum-id
-                          enum-name
-                          variant-name
-                          variant-name-id
-                          next-index
-                          next-cursor
-                          fail-label
-                          scrut-reg-group?)]
-                      [(Err message) (Err message)])])]
+                      payload.mode
+                      payload.fail-label
+                      true)])]
               [(Fields entries-box)
                 (match (lower-bind-payload-aggregate
-                  ctx
+                  scope.ctx
                   state
                   bind-mode
-                  (lower-global-shared-view base)
-                  enum-id
+                  (& base)
+                  payload.enum-id
                   offset
-                  (lower-global-shared-view resolved)
-                  scrut-reg-group?)
+                  (& resolved)
+                  payload.scrut-reg-group?)
                   [(LowerExpr.Expr field-state field-value _)
-                    (match (lower-bind-fields-pattern
-                      ctx
+                    (lower-bind-fields-pattern
+                      scope.ctx
                       field-state
-                      env
-                      type-env
+                      scope.env
+                      scope.type-env
                       bind-mode
                       field-value
                       resolved
-                      (deref entries-box))
-                      [(ResultLowerEnv.Ok
-                          fields-state
-                          fields-env
-                          fields-type-env)
-                        (lower-bind-variant-payloads
-                          ctx
-                          fields-state
-                          fields-env
-                          fields-type-env
-                          bind-mode
-                          base
-                          rest-patterns
-                          rest-types
-                          mode
-                          enum-id
-                          enum-name
-                          variant-name
-                          variant-name-id
-                          next-index
-                          next-cursor
-                          fail-label
-                          scrut-reg-group?)]
-                      [(ResultLowerEnv.Err message)
-                        (ResultLowerEnv.Err message)])])]
+                      (deref entries-box))])]
               [(Literal lit)
                 (if (lower-literal-payload-supported? lit)
-                  (match (if scrut-reg-group?
+                  (match (if payload.scrut-reg-group?
                     (lower-read-register-group-payload
-                      ctx
+                      scope.ctx
                       state
-                      (lower-global-shared-view base)
-                      (Enum enum-id)
+                      (& base)
+                      (Enum payload.enum-id)
                       offset
-                      (lower-global-shared-view resolved))
+                      (& resolved))
                     (lower-load-inline-value-at-offset
-                      ctx
+                      scope.ctx
                       state
-                      (ir.compiler-ir-clone-value (& base))
+                      (& base)
                       offset
-                      (lower-global-shared-view resolved)))
+                      (& resolved)))
                     [(Expr load-state field-value _)
                       (let
                         [lowered-eq
                           (try
                             (lower-literal-payload-eq
-                              ctx
+                              scope.ctx
                               load-state
                               field-value
                               lit
@@ -21108,29 +20907,18 @@
                               eq-state
                               "payload_ok")
                               [(Label ok-state ok-label)
-                                (lower-bind-variant-payloads
-                                  ctx
+                                (Ok
                                   (lower-state-finish-block
                                     (lower-state-emit
                                       ok-state
-                                      (Branch eq-value ok-label fail-label))
+                                      (Branch
+                                        eq-value
+                                        ok-label
+                                        payload.fail-label))
                                     ok-label)
-                                  env
-                                  type-env
-                                  bind-mode
-                                  base
-                                  rest-patterns
-                                  rest-types
-                                  mode
-                                  enum-id
-                                  enum-name
-                                  variant-name
-                                  variant-name-id
-                                  next-index
-                                  next-cursor
-                                  fail-label
-                                  scrut-reg-group?)])]))])
-                  (Err
+                                  scope.env
+                                  scope.type-env)])]))])
+                  (ResultLowerEnv.Err
                     (box
                       (lower-diagnostic
                         "lower: unsupported enum payload literal pattern type"))))]
@@ -21150,63 +20938,45 @@
                       [(Borrowed _) false])]
                   (cond
                     [(and owned? (lower-box-pattern-name? nested-name))
-                      (lower-bind-box-variant-payload
-                        ctx
+                      (lower-bind-box-payload
+                        scope.ctx
                         state
-                        env
-                        type-env
+                        scope.env
+                        scope.type-env
                         base
                         nested-args
                         resolved
-                        mode
-                        enum-id
-                        enum-name
-                        variant-name
-                        variant-name-id
-                        rest-patterns
-                        rest-types
+                        payload.enum-id
                         offset
-                        next-index
-                        next-cursor
-                        fail-label
-                        scrut-reg-group?)]
+                        payload.scrut-reg-group?)]
                     [(lower-struct-pattern-for-type?
-                        ctx
+                        scope.ctx
                         (lower-global-shared-view resolved)
                         nested-name)
-                      (lower-bind-struct-variant-payload
-                        ctx
+                      (lower-bind-struct-payload
+                        scope.ctx
                         state
-                        env
-                        type-env
+                        scope.env
+                        scope.type-env
                         bind-mode
                         base
                         pattern
                         resolved
-                        mode
-                        enum-id
-                        enum-name
-                        variant-name
-                        variant-name-id
-                        rest-patterns
-                        rest-types
+                        payload.enum-id
                         offset
-                        next-index
-                        next-cursor
-                        fail-label
-                        scrut-reg-group?)]
+                        payload.scrut-reg-group?)]
                     [else
                       (let
-                        [symbols : (& ctx csym.CompilerSymbols)
-                          (tc_core.tc-context-symbols ctx)]
+                        [symbols : (& scope csym.CompilerSymbols)
+                          (tc_core.tc-context-symbols scope.ctx)]
                         [handle : i64
                           (lower-variant-handle-for-scrut-id-or
-                            ctx
-                            (lower-global-shared-view resolved)
+                            scope.ctx
+                            (& resolved)
                             nested-name
                             (csym.compiler-symbols-missing-handle))]
                         (if (not (csym.compiler-symbols-handle-found? handle))
-                          (Err
+                          (ResultLowerEnv.Err
                             (box
                               (lower-diagnostic
                                 (str_cat.str-cat
@@ -21216,13 +20986,14 @@
                             symbols
                             handle)
                             [(Err message)
-                              (Err (box (lower-diagnostic message)))]
+                              (ResultLowerEnv.Err
+                                (box (lower-diagnostic message)))]
                             [(Ok nested-fields)
                               (let
                                 [field-words : i64
-                                  (lower-type-register-words
-                                    ctx
-                                    (lower-global-shared-view resolved))]
+                                  (lower-type-register-words-borrowed
+                                    scope.ctx
+                                    (& resolved))]
                                 ;; A borrowed match or mutable view match reads
                                 ;; its scrutinee behind a pointer, and so does
                                 ;; the payload walk below. A two-word
@@ -21241,11 +21012,11 @@
                                 (match (if field-in-place?
                                   (lower-gep-byte state field-base offset)
                                   (lower-load-inline-value-at-offset
-                                    ctx
+                                    scope.ctx
                                     state
                                     field-base
                                     offset
-                                    (lower-global-shared-view resolved)))
+                                    (& resolved)))
                                   [(Expr field-state field-value _)
                                     ;; For a register-resident enum field the
                                     ;; loaded value IS the tag word; for a memory
@@ -21265,7 +21036,7 @@
                                         field-state
                                         field-value
                                         0
-                                        (I64)))
+                                        (& (I64))))
                                       [(Expr tag-state tag-value _)
                                         (match (lower-state-alloc-var tag-state)
                                           [(Alloc eq-alloc eq-var)
@@ -21282,71 +21053,54 @@
                                                   (I64)))
                                               "payload_ok")
                                               [(Label ok-state ok-label)
-                                                (match (lower-bind-variant-payloads
-                                                  ctx
+                                                (lower-bind-variant-payloads
+                                                  scope
                                                   (lower-state-finish-block
                                                     (lower-state-emit
                                                       ok-state
                                                       (Branch
                                                         (Var eq-var)
                                                         ok-label
-                                                        fail-label))
+                                                        payload.fail-label))
                                                     ok-label)
-                                                  env
-                                                  type-env
                                                   bind-mode
                                                   field-value
                                                   nested-args
                                                   nested-fields
-                                                  mode
-                                                  (lower-enum-type-name-id-or
-                                                    resolved
-                                                    -1)
+                                                  (LowerPayloadContext
+                                                    payload.mode
+                                                    (lower-enum-type-name-id-or
+                                                      resolved
+                                                      -1)
+                                                    (lower-variant-handle-name-id-or
+                                                      scope.ctx
+                                                      handle
+                                                      nested-name)
+                                                    payload.fail-label
+                                                    (and
+                                                      (not field-in-place?)
+                                                      (= field-words 2)))
                                                   (lower-enum-type-name-or-empty
-                                                    (lower-global-shared-view
-                                                      resolved))
+                                                    (& resolved))
                                                   nested-name-str
-                                                  (lower-variant-handle-name-id-or
-                                                    ctx
-                                                    handle
-                                                    nested-name)
-                                                  0
-                                                  8
-                                                  fail-label
-                                                  ;; An owned two-word field is
-                                                  ;; read as a register group;
-                                                  ;; borrowed and view-match
-                                                  ;; ones are read in place.
-                                                  (and
-                                                    (not field-in-place?)
-                                                    (= field-words 2)))
-                                                  [(Ok
-                                                      nested-state
-                                                      nested-env
-                                                      nested-type-env)
-                                                    (lower-bind-variant-payloads
-                                                      ctx
-                                                      nested-state
-                                                      nested-env
-                                                      nested-type-env
-                                                      bind-mode
-                                                      base
-                                                      rest-patterns
-                                                      rest-types
-                                                      mode
-                                                      enum-id
-                                                      enum-name
-                                                      variant-name
-                                                      variant-name-id
-                                                      next-index
-                                                      next-cursor
-                                                      fail-label
-                                                      scrut-reg-group?)]
-                                                  [(Err message) (Err message)])])])])]))])))]))]
+                                                  (LowerPayloadPosition 0 8))])])])]))])))]))]
               [_
-                (Err
+                (ResultLowerEnv.Err
                   (box
-                    (lower-diagnostic "lower: unsupported enum payload pattern")))])))))))
+                    (lower-diagnostic "lower: unsupported enum payload pattern")))])
+              [(ResultLowerEnv.Ok next-state next-env next-type-env)
+                (lower-bind-variant-payloads
+                  (LowerExprScope scope.ctx next-env next-type-env)
+                  next-state
+                  bind-mode
+                  base
+                  rest-patterns
+                  rest-types
+                  payload
+                  enum-name
+                  variant-name
+                  (LowerPayloadPosition next-index next-cursor))]
+              [(Err message) (ResultLowerEnv.Err message)])))))))
 
 ;; The element patterns of a slice pattern, without its rest item.
 (define (lower-slice-pattern-elements
@@ -21362,21 +21116,22 @@
 
 ;; Binds a name to the address of element `index`, typed `ref-ty`.
 (define (lower-bind-slice-element-address
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [data-ptr : ir.CompilerIrValue]
+  [data-ptr : (& ir.CompilerIrValue)]
   [index : i64]
   [elem-ty : (& ast.AstType)]
   [name : i64]
   [ref-ty : ast.AstType]) : ResultLowerEnv
-  (match (lower-gep-byte state data-ptr (* index (lower-type-size ctx elem-ty)))
+  (match (lower-gep-byte
+    state
+    data-ptr
+    (* index (lower-type-size scope.ctx elem-ty)))
     [(Expr addr-state (Var addr-var) _)
       (Ok
         addr-state
-        (sym_i64_env.sym-i64-bind-id env name addr-var)
-        (tc_core.tc-bind-id type-env name ref-ty))]
+        (sym_i64_env.sym-i64-bind-id scope.env name addr-var)
+        (tc_core.tc-bind-id scope.type-env name ref-ty))]
     [_
       (Err
         (box (lower-diagnostic "lower: internal slice element address failed")))]))
@@ -21384,10 +21139,8 @@
 ;; A mutable view binds each non-Copy element named by the pattern as a `&mut`
 ;; reference to its storage; typecheck admits only names and `_` there.
 (define (lower-bind-slice-mut-elements-at
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [data-ptr : ir.CompilerIrValue]
   [items : (& items ast.AstPatternList)]
   [count : i64]
@@ -21395,7 +21148,7 @@
   [elem-ty : ast.AstType]
   [index : i64]) : ResultLowerEnv
   (if (>= index count)
-    (Ok state env type-env)
+    (Ok state scope.env scope.type-env)
     (let
       [name : i64
         (match (ast.ast-pattern-list-get items index (ast.ast-pattern-fallback))
@@ -21405,10 +21158,8 @@
       (cond
         [(= name -1)
           (lower-bind-slice-mut-elements-at
-            ctx
+            scope
             state
-            env
-            type-env
             data-ptr
             items
             count
@@ -21422,11 +21173,9 @@
                 "lower: unsupported mutable slice element pattern")))]
         [else
           (match (lower-bind-slice-element-address
-            ctx
+            scope
             state
-            env
-            type-env
-            (lower-global-shared-view data-ptr)
+            (& data-ptr)
             index
             elem-ty
             name
@@ -21437,10 +21186,8 @@
                   (lower-global-shared-view elem-ty)))))
             [(Ok next-state next-env next-type-env)
               (lower-bind-slice-mut-elements-at
-                ctx
+                (LowerExprScope scope.ctx next-env next-type-env)
                 next-state
-                next-env
-                next-type-env
                 data-ptr
                 items
                 count
@@ -21452,10 +21199,8 @@
 ;; Binds `rest` to the view past the first `count` elements: the data pointer
 ;; advanced by `count` elements and the length less `count`, with no copy.
 (define (lower-bind-slice-rest
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [data-ptr : ir.CompilerIrValue]
   [len : ir.CompilerIrValue]
   [count : i64]
@@ -21468,29 +21213,34 @@
       (match rest
         [(or (Binding name) (Var name _)) name]
         [_ -1])]
-    [offset : i64 (* count (lower-type-size ctx elem-ty))]
+    [offset : i64 (* count (lower-type-size scope.ctx elem-ty))]
     (if (< name 0)
-      (Ok state env type-env)
+      (Ok state scope.env scope.type-env)
       (match (if (= offset 0)
         (Expr state data-ptr (U64))
         (lower-gep-byte state data-ptr offset))
         [(Expr ptr-state rest-ptr _)
           (match (if (= count 0)
             (Expr ptr-state len (I64))
-            (lower-emit-binop ptr-state Sub len (I64 count) (I64)))
+            (lower-emit-binop-borrowed
+              ptr-state
+              Sub
+              len
+              (& (I64 count))
+              (& (I64))))
             [(Expr len-state rest-len _)
               (match (lower-slice-view-pack
                 len-state
                 rest-ptr
                 rest-len
-                (lower-global-shared-view rest-ty))
+                (& rest-ty))
                 [(Expr pack-state (Var rest-var) _)
                   (Ok
                     (if external-storage
                       (lower-state-mark-tail-storage pack-state rest-var)
                       pack-state)
-                    (sym_i64_env.sym-i64-bind-id env name rest-var)
-                    (tc_core.tc-bind-id type-env name rest-ty))]
+                    (sym_i64_env.sym-i64-bind-id scope.env name rest-var)
+                    (tc_core.tc-bind-id scope.type-env name rest-ty))]
                 [_
                   (Err
                     (box
@@ -21501,18 +21251,18 @@
 ;; `len >= count` with a rest binding, branching to `fail-label` when false.
 (define (lower-slice-length-test
   [state : LowerState]
-  [len : ir.CompilerIrValue]
+  [len : (& ir.CompilerIrValue)]
   [count : i64]
   [has-rest : bool]
   [fail-label : i64]) : LowerState
-  (match (lower-emit-binop
+  (match (lower-emit-binop-borrowed
     state
     (if has-rest
       Ge
       Eq)
     len
-    (I64 count)
-    (I64))
+    (& (I64 count))
+    (& (I64)))
     [(Expr cmp-state len-ok _)
       (match (lower-state-fresh-label cmp-state "slice_len_ok")
         [(Label label-state ok-label)
@@ -21524,61 +21274,50 @@
 ;; other elements by reference through the payload binder: its sequential
 ;; layout (an empty enum name) places element i at i * size.
 (define (lower-bind-slice-elements
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [data-ptr : ir.CompilerIrValue]
+  [data-ptr : (& ir.CompilerIrValue)]
   [items : (& items ast.AstPatternList)]
   [count : i64]
   [lifetime : i64]
   [mutable : bool]
-  [elem-ty : ast.AstType]
+  [elem-ty : (& ast.AstType)]
   [mode : CompilerLowerMode]
   [fail-label : i64]) : ResultLowerEnv
   (let
     [copyable : bool
-      (tc_core.tc-type-copyable? ctx (lower-global-shared-view elem-ty))]
+      (tc_core.tc-type-copyable? scope.ctx (ast.clone-ast-type elem-ty))]
     (if (and mutable (not copyable))
       (lower-bind-slice-mut-elements-at
-        ctx
+        scope
         state
-        env
-        type-env
-        data-ptr
+        (ir.compiler-ir-clone-value data-ptr)
         items
         count
         lifetime
-        elem-ty
+        (ast.clone-ast-type elem-ty)
         0)
       (let
         [elem-id : i64
           (ast.ast-node-pool-context-type-push
-            (tc_core.tc-context-pools ctx)
-            (lower-global-shared-view elem-ty))]
+            (tc_core.tc-context-pools scope.ctx)
+            (ast.clone-ast-type elem-ty))]
         [types : ast.AstTypeList (ast.ast-type-list-with-capacity count)]
         (for [index (iterator.range 0 count)]
           (ast.ast-type-list-push (&mut types) elem-id))
         (lower-bind-variant-payloads
-          ctx
+          scope
           state
-          env
-          type-env
           (if copyable
             (Owned)
             (Borrowed lifetime))
-          data-ptr
+          (ir.compiler-ir-clone-value data-ptr)
           (lower-slice-pattern-elements items count)
           types
-          mode
-          -1
+          (LowerPayloadContext mode -1 -1 fail-label false)
           ""
           "slice"
-          -1
-          0
-          0
-          fail-label
-          false)))))
+          (LowerPayloadPosition 0 0))))))
 
 ;; Tests and binds `(slice p1 ... pk [& rest])` against a borrowed view
 ;; (SPEC 5.13): one length comparison, then the element loads, and `rest` as a
@@ -21613,42 +21352,38 @@
             state
             scrut-value
             scrut-ty
-            (lower-global-shared-view elem-ty)
+            (& elem-ty)
             array-length)
           (lower-slice-view-reference-slice-fields
             ctx
             state
             scrut-value
             scrut-ty
-            (lower-global-shared-view elem-ty)))
+            (& elem-ty)))
           [(Ok (Fields fields-state data-ptr len _))
             (match (lower-bind-slice-elements
-              ctx
+              (LowerExprScope ctx env type-env)
               (if (and test? (< array-length 0))
                 (lower-slice-length-test
                   fields-state
-                  (lower-global-shared-view len)
+                  (& len)
                   count
                   has-rest
                   fail-label)
                 fields-state)
-              env
-              type-env
-              (lower-global-shared-view data-ptr)
+              (& data-ptr)
               (& items)
               count
               lifetime
               mutable
-              (lower-global-shared-view elem-ty)
+              (& elem-ty)
               mode
               fail-label)
               [(Ok elements-state elements-env elements-type-env)
                 (if has-rest
                   (lower-bind-slice-rest
-                    ctx
+                    (LowerExprScope ctx elements-env elements-type-env)
                     elements-state
-                    elements-env
-                    elements-type-env
                     data-ptr
                     len
                     count
@@ -21685,12 +21420,10 @@
   [field-ty : ast.AstType]
   [ref-ty : ast.AstType]) : LowerExpr
   (if (or
-    (lower-str-ref-type? ctx (lower-global-shared-view field-ty))
+    (lower-str-ref-type? ctx (& field-ty))
     (and
       (not (lower-type-inline-storage? ctx field-ty))
-      (lower-borrow-place-value-reference?
-        ctx
-        (lower-global-shared-view field-ty))))
+      (lower-borrow-place-value-reference? ctx (& field-ty))))
     (let
       [loaded : LowerExpr (lower-load-at-offset state base offset field-ty)]
       (match loaded
@@ -21701,7 +21434,7 @@
           ctx
           ptr-state
           ptr
-          (lower-global-shared-view field-ty)
+          (& field-ty)
           ref-ty
           (lower-owned-handle-type? ctx field-ty))])))
 
@@ -21712,13 +21445,8 @@
   [state : LowerState]
   [base : ir.CompilerIrValue]
   [offset : i64]
-  [ty : ast.AstType]) : LowerExpr
-  (match (lower-load-inline-value-at-offset
-    ctx
-    state
-    base
-    offset
-    (lower-global-shared-view ty))
+  [ty : (& ast.AstType)]) : LowerExpr
+  (match (lower-load-inline-value-at-offset ctx state base offset ty)
     [(LowerExpr.Expr load-state value _)
       (if (and
         (lower-type-inline-storage? ctx ty)
@@ -21735,14 +21463,14 @@
               (LowerExpr.Expr
                 (lower-copy-bytes-compact
                   copy-state
-                  (lower-global-shared-view copy-value)
+                  (& copy-value)
                   0
                   value
                   0
                   size)
                 copy-value
-                ty)]))
-        (LowerExpr.Expr load-state value ty))]))
+                (ast.clone-ast-type ty))]))
+        (LowerExpr.Expr load-state value (ast.clone-ast-type ty)))]))
 
 ;; What a name pattern binds to a part matched through a shared reference, typed
 ;; by `tc-borrowed-binding-type`: a Copy part's value, a `(Box T)` part's boxed
@@ -21781,7 +21509,7 @@
             state
             base
             offset
-            (lower-global-shared-view resolved))
+            (& resolved))
             [(LowerExpr.Expr copy-state value _)
               (LowerExpr.Expr copy-state value bound-ty)])
           (lower-borrowed-payload-ref-expr
@@ -21815,23 +21543,21 @@
   (match borrow-lifetime
     [(No)
       (lower-bind-variant-payloads
-        ctx
+        (LowerExprScope ctx env type-env)
         state
-        env
-        type-env
         (Owned)
         base
         patterns
         types
-        mode
-        enum-id
+        (LowerPayloadContext
+          mode
+          enum-id
+          variant-name-id
+          fail-label
+          scrut-reg-group?)
         enum-name
         variant-name
-        variant-name-id
-        index
-        cursor
-        fail-label
-        scrut-reg-group?)]
+        (LowerPayloadPosition index cursor))]
     [(Some lifetime)
       ;; A borrowed scrutinee is always memory-backed (matched behind a pointer),
       ;; never a 2-word register-group value, so the register-group path does not
@@ -21842,23 +21568,21 @@
         (let
           [bound : ResultLowerEnv
             (lower-bind-variant-payloads
-              ctx
+              (LowerExprScope ctx env type-env)
               state
-              env
-              type-env
               (Borrowed lifetime)
               base
               patterns
               types
-              mode
-              enum-id
+              (LowerPayloadContext
+                mode
+                enum-id
+                variant-name-id
+                fail-label
+                false)
               enum-name
               variant-name
-              variant-name-id
-              index
-              cursor
-              fail-label
-              false)]
+              (LowerPayloadPosition index cursor))]
           (lower-state-set-deferred-arm-body! state outer-arm-body)
           bound))]))
 
@@ -22014,7 +21738,7 @@
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [name-id : i64]
-  [ty : ast.AstType]) : ResultLowerExpr
+  [ty : (& ast.AstType)]) : ResultLowerExpr
   (let
     [id : i64
       (sym_i64_env.sym-i64-lookup-id-or
@@ -22022,8 +21746,12 @@
         name-id
         (csym.compiler-symbols-missing-handle))]
     (if (csym.compiler-symbols-handle-found? id)
-      (Ok (Expr state (Var id) ty))
-      (Ok (Expr state (Global (lower-resolve-name-symbol-id state name-id)) ty)))))
+      (Ok (Expr state (Var id) (ast.clone-ast-type ty)))
+      (Ok
+        (Expr
+          state
+          (Global (lower-resolve-name-symbol-id state name-id))
+          (ast.clone-ast-type ty))))))
 
 ;; Read an address-backed pattern binding at its current value.
 (define (lower-pattern-place-read
@@ -22034,9 +21762,9 @@
   (match (lower-load-inline-value-at-offset
     ctx
     state
-    (ir.CompilerIrValue.Var local-id)
+    (& (ir.CompilerIrValue.Var local-id))
     0
-    (lower-global-shared-view ty))
+    (& ty))
     [(LowerExpr.Expr load-state value _) (LowerExpr.Expr load-state value ty)]))
 
 (define (lower-register-address-taken-local-read
@@ -22053,7 +21781,7 @@
           ctx
           (lower-state-emit addr-state (AddrOf addr-var local-id 0))
           (Var addr-var)
-          (lower-global-shared-view ty))
+          (& ty))
           [(Expr load-state loaded _) (Ok (Expr load-state loaded ty))])])
     (Ok (Expr state (Var local-id) ty))))
 
@@ -22103,8 +21831,8 @@
 (define (lower-disarm-move-aware-resource-expr
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
-  [expr : ast.AstExpr]) : LowerState
-  (match (ast.ast-expr-unspan (& expr))
+  [expr : (& ast.AstExpr)]) : LowerState
+  (match (ast.ast-expr-unspan expr)
     [(Var name) (lower-disarm-move-aware-resource-name state env name)]
     [_ state]))
 
@@ -22113,8 +21841,8 @@
     [(CFunc _ _) true]
     [_ false]))
 
-(define (lower-function-type? [ty : ast.AstType]) : bool
-  (match (tc_core.tc-type-strip-region ty)
+(define (lower-function-type? [ty : (& ast.AstType)]) : bool
+  (match (tc_core.tc-type-strip-region (ast.clone-ast-type ty))
     [(or (CFunc _ _) (Func _ _)) true]
     [_ false]))
 
@@ -22348,8 +22076,7 @@
         ctx
         (lower-hygiene-root-source-id ctx name-id))
       (let
-        [lowered
-          (try (lower-var-id state env name-id (lower-global-shared-view ty)))]
+        [lowered (try (lower-var-id state env name-id (& ty)))]
         (match lowered
           [(Expr value-state value _)
             (match (lower-state-alloc-var value-state)
@@ -22362,7 +22089,7 @@
                     (Var var-id)
                     ty))])]))]
     [(and
-        (lower-function-type? (lower-global-shared-view ty))
+        (lower-function-type? (& ty))
         (lower-symbol-function-value-id?
           ctx
           (lower-hygiene-root-source-id ctx name-id)))
@@ -22389,7 +22116,7 @@
 (define (lower-lambda-ret-type
   [ctx : tc_core.TcContext]
   [type-env : tc_core.TcTypeEnv]
-  [lambda-expr : ast.AstExpr]
+  [lambda-expr : (& ast.AstExpr)]
   [maybe-ret : ast.AstMaybeType]) : tc_core.ResultTcType
   (match maybe-ret
     [(Some ty) (Ok (tc_core.tc-resolve-type ctx ty))]
@@ -22399,10 +22126,7 @@
           (try
             (lower-query-with-visible-lifetimes
               type-env
-              (tc_core.tc-expr
-                ctx
-                type-env
-                (lower-global-shared-view lambda-expr))))]
+              (tc_core.tc-expr ctx type-env (lower-clone-ast-expr lambda-expr))))]
         (match (tc_core.tc-type-strip-region ty)
           [(Func _ ret) (Ok (tc_core.tc-context-type-get ctx ret))]
           [_ (Err "lower: lambda did not typecheck as a function")]))]))
@@ -22447,7 +22171,7 @@
 
 (define (lower-supported-capture-type?
   [ctx : tc_core.TcContext]
-  [ty : ast.AstType]) : bool
+  [ty : (& ast.AstType)]) : bool
   (match (tc_core.tc-type-strip-region (lower-resolve-type-head ctx ty))
     [(or (I64) (U64) (F64) (I32) (U32) (F32) (I16) (U16) (I8) (U8) (Bool) (Char)
          (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _) (CFunc _ _) (Func _ _)
@@ -22463,12 +22187,12 @@
       cursor)
     8))
 
-(define (lower-capture-slot-type [ty : ast.AstType]) : ast.AstType
-  (match (tc_core.tc-type-strip-region (lower-global-shared-view ty))
+(define (lower-capture-slot-type [ty : (& ast.AstType)]) : ast.AstType
+  (match (tc_core.tc-type-strip-region (ast.clone-ast-type ty))
     [(or (Func _ _) (Tuple _) (Array _ _) (Enum _) (EnumArgs _ _) (Struct _)
          (StructArgs _ _) (DynArray _))
       (U64)]
-    [_ ty]))
+    [_ (ast.clone-ast-type ty)]))
 
 (define (lower-fixed-array-storage-size
   [ctx : tc_core.TcContext]
@@ -22484,61 +22208,58 @@
       8)))
 
 (define (lower-capture-snapshot-value
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [value : ir.CompilerIrValue]
-  [ty : ast.AstType]) : ResultLowerExpr
-  (match (tc_core.tc-resolve-type ctx (lower-global-shared-view ty))
-    [(String) (lower-capture-snapshot-string-value ctx state value)]
+  [ty : (& ast.AstType)]) : ResultLowerExpr
+  (match (tc_core.tc-resolve-type scope.ctx (ast.clone-ast-type ty))
+    [(String) (lower-capture-snapshot-string-value scope.ctx state value)]
     [(DynArray elem-ty)
       (lower-capture-snapshot-dynarray-value
-        ctx
+        scope.ctx
         state
         value
         (tc_core.tc-type-without-regions
-          (tc_core.tc-context-type-get ctx elem-ty))
-        ty)]
+          (tc_core.tc-context-type-get scope.ctx elem-ty))
+        (ast.clone-ast-type ty))]
     [(Tuple elem-tys)
-      (lower-copy-tuple-value ctx state env type-env value (deref elem-tys) ty)]
+      (lower-copy-tuple-value
+        scope
+        state
+        value
+        (deref elem-tys)
+        (ast.clone-ast-type ty))]
     [(Array elem-ty count)
       (lower-copy-fixed-array-value
-        ctx
+        scope
         state
-        env
-        type-env
         value
         (tc_core.tc-type-without-regions
-          (tc_core.tc-context-type-get ctx elem-ty))
+          (tc_core.tc-context-type-get scope.ctx elem-ty))
         count
-        ty)]
+        (ast.clone-ast-type ty))]
     ;; A register-resident aggregate is word-class POD held in a register;
     ;; its capture snapshot is the value itself (nothing on the heap to copy).
     [(or (Struct name) (StructArgs name _))
-      (if (lower-type-register-resident? ctx ty)
-        (Ok (Expr state value ty))
+      (if (lower-type-register-resident? scope.ctx ty)
+        (Ok (Expr state value (ast.clone-ast-type ty)))
         (lower-capture-snapshot-struct-value
-          ctx
+          scope
           state
-          env
-          type-env
           value
           (tc_core.tc-nominal-name-id-display name)
-          ty))]
+          (ast.clone-ast-type ty)))]
     [(or (Enum name) (EnumArgs name _))
-      (if (lower-type-register-resident? ctx ty)
-        (Ok (Expr state value ty))
+      (if (lower-type-register-resident? scope.ctx ty)
+        (Ok (Expr state value (ast.clone-ast-type ty)))
         (lower-capture-snapshot-enum-value
-          ctx
+          scope
           state
-          env
-          type-env
           value
           name
           (tc_core.tc-nominal-name-id-display name)
-          ty))]
-    [_ (Ok (Expr state value ty))]))
+          (ast.clone-ast-type ty)))]
+    [_ (Ok (Expr state value (ast.clone-ast-type ty)))]))
 
 (define (lower-capture-snapshot-string-value
   [ctx : tc_core.TcContext]
@@ -22553,12 +22274,18 @@
   [state : LowerState]
   [old-buf : ir.CompilerIrValue]
   [new-buf : ir.CompilerIrValue]
-  [len : ir.CompilerIrValue]
+  [len : (& ir.CompilerIrValue)]
   [elem-ty : ast.AstType]
   [elem-size : i64]) : LowerState
   (if (= elem-size 0)
     state
-    (lower-array-push-copy-loop ctx state old-buf new-buf len elem-ty)))
+    (lower-array-push-copy-loop
+      ctx
+      state
+      old-buf
+      new-buf
+      (ir.compiler-ir-clone-value len)
+      elem-ty)))
 
 (define (lower-capture-snapshot-dynarray-finish
   [ctx : tc_core.TcContext]
@@ -22578,7 +22305,7 @@
             arr-state
             old-buf
             (Var buf-var)
-            (lower-global-shared-view len)
+            (& len)
             elem-ty
             elem-size)]
         (Ok
@@ -22588,7 +22315,7 @@
                 copied-state
                 arr-value
                 0
-                (Var buf-var)
+                (& (Var buf-var))
                 (U64))
               arr-value
               8
@@ -22603,20 +22330,20 @@
   [value : ir.CompilerIrValue]
   [elem-ty : ast.AstType]
   [result-ty : ast.AstType]) : ResultLowerExpr
-  (match (lower-load-at-offset state value 8 (I64))
+  (match (lower-load-at-offset state value 8 (& (I64)))
     [(Expr len-state len _)
-      (match (lower-load-at-offset len-state value 0 (U64))
+      (match (lower-load-at-offset len-state value 0 (& (U64)))
         [(Expr ptr-state old-buf _)
           (let
             [elem-size : i64 (lower-type-size ctx elem-ty)]
             (match (if (= elem-size 0)
               (Expr ptr-state (I64 1) (I64))
-              (lower-emit-binop
+              (lower-emit-binop-borrowed
                 ptr-state
                 Mul
-                (lower-global-shared-view len)
-                (I64 elem-size)
-                (I64)))
+                (& len)
+                (& (I64 elem-size))
+                (& (I64))))
               [(Expr byte-state byte-count _)
                 (match (lower-state-alloc-var byte-state)
                   [(Alloc buf-alloc buf-var)
@@ -22639,21 +22366,24 @@
 ;; Deep copy of a tuple or fixed array into fresh heap storage for the snapshot
 ;; a capturing lambda takes of a captured value.
 (define (lower-copy-type-list
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [src : ir.CompilerIrValue]
+  [src : (& ir.CompilerIrValue)]
   [dst : (& ir.CompilerIrValue)]
   [types : ast.AstTypeList]
   [cursor : i64]) : ResultLowerState
-  (lower-copy-type-list-at ctx state env type-env src dst (& types) cursor 0))
+  (lower-copy-type-list-at
+    scope
+    state
+    (ir.compiler-ir-clone-value src)
+    dst
+    (& types)
+    cursor
+    0))
 
 (define (lower-copy-type-list-at
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [src : ir.CompilerIrValue]
   [dst : (& ir.CompilerIrValue)]
   [types : (& types ast.AstTypeList)]
@@ -22664,54 +22394,49 @@
     (let
       [ty : ast.AstType
         (tc_core.tc-context-type-get
-          ctx
+          scope.ctx
           (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))]
       [resolved : ast.AstType
-        (tc_core.tc-type-without-regions (tc_core.tc-resolve-type ctx ty))]
-      [offset : i64 (lower-align-up cursor (lower-type-align ctx resolved))]
-      [size : i64 (lower-type-size ctx resolved)]
+        (tc_core.tc-type-without-regions (tc_core.tc-resolve-type scope.ctx ty))]
+      [offset : i64
+        (lower-align-up cursor (lower-type-align scope.ctx resolved))]
+      [size : i64 (lower-type-size scope.ctx resolved)]
       (if (> size 0)
         (match (lower-load-inline-value-at-offset
-          ctx
+          scope.ctx
           state
-          (lower-global-shared-view src)
+          (& src)
           offset
-          (lower-global-shared-view resolved))
+          (& resolved))
           [(Expr load-state field-value _)
             (let
               [copied
                 (try
                   (lower-capture-snapshot-value
-                    ctx
+                    scope
                     load-state
-                    env
-                    type-env
                     field-value
-                    (lower-global-shared-view resolved)))]
+                    (& resolved)))]
               (match copied
                 [(Expr copy-state copy-value _)
                   (lower-copy-type-list-at
-                    ctx
+                    scope
                     (lower-store-inline-value-at-offset
-                      ctx
+                      scope.ctx
                       copy-state
                       dst
                       offset
                       copy-value
                       resolved
                       size)
-                    env
-                    type-env
                     src
                     dst
                     types
                     (+ offset size)
                     (+ index 1))]))])
         (lower-copy-type-list-at
-          ctx
+          scope
           state
-          env
-          type-env
           src
           dst
           types
@@ -22719,38 +22444,25 @@
           (+ index 1))))))
 
 (define (lower-copy-tuple-value
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [value : ir.CompilerIrValue]
   [elem-tys : ast.AstTypeList]
   [result-ty : ast.AstType]) : ResultLowerExpr
   (match (lower-reserve-heap-storage
     state
-    (lower-type-list-storage-size ctx elem-tys)
+    (lower-type-list-storage-size scope.ctx elem-tys)
     result-ty
     (lower-tl-alloc-symbol))
     [(Expr dst-state dst _)
       (let
         [done-state
-          (try
-            (lower-copy-type-list
-              ctx
-              dst-state
-              env
-              type-env
-              value
-              dst
-              elem-tys
-              0))]
+          (try (lower-copy-type-list scope dst-state value dst elem-tys 0))]
         (Ok (Expr done-state dst result-ty)))]))
 
 (define (lower-copy-fixed-array-elems
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [src : ir.CompilerIrValue]
   [dst : (& ir.CompilerIrValue)]
   [elem-ty : ast.AstType]
@@ -22763,36 +22475,32 @@
       [offset : i64 (* index elem-size)]
       (if (> elem-size 0)
         (match (lower-load-inline-value-at-offset
-          ctx
+          scope.ctx
           state
-          (lower-global-shared-view src)
+          (& src)
           offset
-          (lower-global-shared-view elem-ty))
+          (& elem-ty))
           [(Expr load-state elem-value _)
             (let
               [copied
                 (try
                   (lower-capture-snapshot-value
-                    ctx
+                    scope
                     load-state
-                    env
-                    type-env
                     elem-value
-                    (lower-global-shared-view elem-ty)))]
+                    (& elem-ty)))]
               (match copied
                 [(Expr copy-state copy-value _)
                   (lower-copy-fixed-array-elems
-                    ctx
+                    scope
                     (lower-store-inline-value-at-offset
-                      ctx
+                      scope.ctx
                       copy-state
                       dst
                       offset
                       copy-value
-                      (lower-global-shared-view elem-ty)
+                      (& elem-ty)
                       elem-size)
-                    env
-                    type-env
                     src
                     dst
                     elem-ty
@@ -22800,10 +22508,8 @@
                     (+ index 1)
                     count)]))])
         (lower-copy-fixed-array-elems
-          ctx
+          scope
           state
-          env
-          type-env
           src
           dst
           elem-ty
@@ -22812,19 +22518,17 @@
           count)))))
 
 (define (lower-copy-fixed-array-value
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [value : ir.CompilerIrValue]
   [elem-ty : ast.AstType]
   [count : i64]
   [result-ty : ast.AstType]) : ResultLowerExpr
   (let
-    [elem-size : i64 (lower-type-size ctx elem-ty)]
+    [elem-size : i64 (lower-type-size scope.ctx elem-ty)]
     (match (lower-reserve-heap-storage
       state
-      (lower-fixed-array-storage-size ctx elem-ty count)
+      (lower-fixed-array-storage-size scope.ctx elem-ty count)
       result-ty
       (lower-tl-alloc-symbol))
       [(Expr dst-state dst _)
@@ -22832,10 +22536,8 @@
           [done-state
             (try
               (lower-copy-fixed-array-elems
-                ctx
+                scope
                 dst-state
-                env
-                type-env
                 value
                 dst
                 elem-ty
@@ -22845,29 +22547,29 @@
           (Ok (Expr done-state dst result-ty)))])))
 
 (define (lower-capture-snapshot-struct-value
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [value : ir.CompilerIrValue]
   [struct-name : String]
   [result-ty : ast.AstType]) : ResultLowerExpr
-  (if (lower-struct-repr-c-id? ctx (lower-struct-type-name-id-or result-ty -1))
+  (if (lower-struct-repr-c-id?
+    scope.ctx
+    (lower-struct-type-name-id-or result-ty -1))
     (Err
       (box
         (lower-diagnostic
           "lower: repr-c aggregate lambda captures need repr-c snapshot lowering")))
     (match (lower-struct-fields-id
-      ctx
+      scope.ctx
       (lower-struct-type-name-id-or result-ty -1)
       struct-name)
       [(Ok fields)
         (let
           [field-types : ast.AstTypeList
-            (tc_core.tc-field-type-list ctx fields)]
+            (tc_core.tc-field-type-list scope.ctx fields)]
           (match (lower-reserve-heap-storage
             state
-            (lower-type-list-storage-size ctx field-types)
+            (lower-type-list-storage-size scope.ctx field-types)
             result-ty
             (lower-tl-alloc-symbol))
             [(Expr dst-state dst _)
@@ -22875,10 +22577,8 @@
                 [done-state
                   (try
                     (lower-copy-type-list
-                      ctx
+                      scope
                       dst-state
-                      env
-                      type-env
                       value
                       dst
                       field-types
@@ -22887,10 +22587,8 @@
       [(Err message) (Err (box (lower-diagnostic message)))])))
 
 (define (lower-capture-snapshot-enum-variants
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [src : ir.CompilerIrValue]
   [dst : (& ir.CompilerIrValue)]
   [tag : ir.CompilerIrValue]
@@ -22936,21 +22634,17 @@
                           [copied-state
                             (try
                               (lower-copy-type-list
-                                ctx
+                                scope
                                 branch-state
-                                env
-                                type-env
-                                (lower-global-shared-view src)
+                                (& src)
                                 dst
                                 fields
                                 8))]
                           (lower-capture-snapshot-enum-variants
-                            ctx
+                            scope
                             (lower-state-finish-block
                               (lower-state-emit copied-state (Jump done-label))
                               next-label)
-                            env
-                            type-env
                             src
                             dst
                             tag
@@ -22959,26 +22653,24 @@
                             done-label))]))])])]))))
 
 (define (lower-capture-snapshot-enum-value
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [value : ir.CompilerIrValue]
   [enum-name-id : i64]
   [enum-name : String]
   [result-ty : ast.AstType]) : ResultLowerExpr
   (match (tc_core.tc-context-enum-variants-id
-    ctx
+    scope.ctx
     enum-name-id
     (lower-global-shared-view enum-name))
     [(Ok variants)
       (match (lower-reserve-heap-storage
         state
-        (lower-enum-storage-size ctx enum-name-id enum-name)
+        (lower-enum-storage-size scope.ctx enum-name-id enum-name)
         result-ty
         (lower-tl-alloc-symbol))
         [(Expr dst-state dst _)
-          (match (lower-load-at-offset dst-state value 0 (I64))
+          (match (lower-load-at-offset dst-state value 0 (& (I64)))
             [(Expr tag-state tag _)
               (match (lower-state-fresh-label tag-state "capture_enum_done")
                 [(Label done-state done-label)
@@ -22986,15 +22678,8 @@
                     [final-state
                       (try
                         (lower-capture-snapshot-enum-variants
-                          ctx
-                          (lower-store-at-offset
-                            done-state
-                            dst
-                            0
-                            (lower-global-shared-view tag)
-                            (I64))
-                          env
-                          type-env
+                          scope
+                          (lower-store-at-offset done-state dst 0 (& tag) (I64))
                           value
                           dst
                           tag
@@ -23045,13 +22730,10 @@
                 [capture-ty : ast.AstType
                   (tc_core.tc-type-without-regions
                     (tc_core.tc-resolve-type ctx found-ty))]
-                (if (lower-supported-capture-type?
-                  ctx
-                  (lower-global-shared-view capture-ty))
+                (if (lower-supported-capture-type? ctx (& capture-ty))
                   (let
                     [slot-ty : ast.AstType
-                      (lower-capture-slot-type
-                        (lower-global-shared-view capture-ty))]
+                      (lower-capture-slot-type (& capture-ty))]
                     [offset : i64
                       (lower-align-up cursor (lower-type-align ctx slot-ty))]
                     ;; A register-group capture occupies 16 bytes inline (two
@@ -23098,10 +22780,8 @@
     origin))
 
 (define (lower-store-captures-from-index
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [env-value : ir.CompilerIrValue]
   [items : (__tl_dyn-array LowerCapture)]
   [index : i64]) : ResultLowerState
@@ -23116,25 +22796,20 @@
             [snap
               (try
                 (lower-capture-snapshot-value
-                  ctx
+                  scope
                   state
-                  env
-                  type-env
                   (Var var-id)
-                  (lower-global-shared-view capture-ty)))]
+                  (& capture-ty)))]
             (match snap
               [(Expr snap-state snap-value _)
                 (lower-store-captures-from-index
-                  ctx
-                  (if (lower-type-register-group? ctx capture-ty)
+                  scope
+                  (if (lower-type-register-group? scope.ctx capture-ty)
                     ;; A captured 2-word group stores both words.
-                    (match (lower-gep-byte
-                      snap-state
-                      (lower-global-shared-view env-value)
-                      offset)
+                    (match (lower-gep-byte snap-state (& env-value) offset)
                       [(Expr gep-state ptr _)
                         (lower-store-group-at-ptr
-                          ctx
+                          scope.ctx
                           gep-state
                           ptr
                           snap-value
@@ -23145,25 +22820,19 @@
                       offset
                       snap-value
                       (lower-capture-slot-type capture-ty)))
-                  env
-                  type-env
                   env-value
                   items
                   (- index 1))]))]))))
 
 (define (lower-store-captures
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [env-value : ir.CompilerIrValue]
+  [env-value : (& ir.CompilerIrValue)]
   [captures : LowerCaptureList]) : ResultLowerState
   (lower-store-captures-from-index
-    ctx
+    scope
     state
-    env
-    type-env
-    env-value
+    (ir.compiler-ir-clone-value env-value)
     captures.items
     (- captures.count 1)))
 
@@ -23180,7 +22849,7 @@
             desc-state
             desc-value
             0
-            (GlobalAddr lambda-name)
+            (& (GlobalAddr lambda-name))
             (U64))
           desc-value
           8
@@ -23190,10 +22859,8 @@
         expr-ty)]))
 
 (define (lower-capturing-lambda-value
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [lambda-name : i64]
   [captures : LowerCaptureList]
   [capture-size : i64]
@@ -23204,14 +22871,7 @@
     [(Expr env-state env-value _)
       (let
         [captured-state
-          (try
-            (lower-store-captures
-              ctx
-              env-state
-              env
-              type-env
-              (lower-global-shared-view env-value)
-              captures))]
+          (try (lower-store-captures scope env-state (& env-value) captures))]
         (match (lower-store-capturing-lambda-descriptor
           captured-state
           lambda-name
@@ -23237,21 +22897,14 @@
         [(Capture name-id _ capture-ty offset)
           (match (if (lower-type-register-group? ctx capture-ty)
             ;; A captured 2-word group loads both words and repacks.
-            (match (lower-gep-byte
-              state
-              (lower-global-shared-view env-value)
-              offset)
+            (match (lower-gep-byte state (& env-value) offset)
               [(Expr gep-state ptr _)
-                (lower-load-group-from-ptr
-                  ctx
-                  gep-state
-                  ptr
-                  (lower-global-shared-view capture-ty))])
+                (lower-load-group-from-ptr ctx gep-state ptr (& capture-ty))])
             (lower-load-at-offset
               state
               env-value
               offset
-              (lower-capture-slot-type capture-ty)))
+              (& (lower-capture-slot-type capture-ty))))
             [(Expr loaded-state loaded-value _)
               (match loaded-value
                 [(Var loaded-var)
@@ -23311,13 +22964,10 @@
   [spans : ir.CompilerSourceSpans]
   [names : LowerNameCache]
   [mode : CompilerLowerMode]) : ResultLowerFunction
-  (lower-function-state-scan-body-proofs!
-    ctx
-    function-state
-    (lower-global-shared-view body))
+  (lower-function-state-scan-borrowed-body-proofs! ctx function-state (& body))
   (if (or
     (lower-param-list-contains-unsupported-reference? ctx params)
-    (not (lower-supported-reference-type? ctx (lower-global-shared-view ret))))
+    (not (lower-supported-reference-type-borrowed? ctx (& ret))))
     (ResultLowerFunction.Err
       (box (lower-diagnostic (lower-reference-support-message))))
     (let
@@ -23330,7 +22980,7 @@
           mode
           names
           logical-name
-          (lower-global-shared-view ret-ty))]
+          (& ret-ty))]
       [ret-slot : LowerReturnSlot (lower-function-return-slot (& ret-class) 1)]
       [sret? : bool (>= ret-slot.sret-var 0)]
       [source-start : i64 ret-slot.source-start]
@@ -23377,7 +23027,7 @@
           [ret-ir-ty : ast.AstType
             (lower-internal-return-physical-type-from-class
               ctx
-              (lower-global-shared-view ret-ty)
+              (& ret-ty)
               ret-class)]
           (match (lower-load-captures
             ctx
@@ -23504,11 +23154,7 @@
   [written : tc_core.TcBodyParamWriteFact]
   [origin : ast.AstExpr]
   [expr-ty : ast.AstType]) : ResultLowerExpr
-  (match (lower-lambda-ret-type
-    ctx
-    type-env
-    (lower-global-shared-view origin)
-    maybe-ret)
+  (match (lower-lambda-ret-type ctx type-env (& origin) maybe-ret)
     [(Err message) (Err (box (lower-diagnostic-at-expr ctx origin message)))]
     [(Ok ret-ty)
       (match (lower-state-fresh-lambda-name state)
@@ -23539,30 +23185,25 @@
             [(Err message) (Err message)])])]))
 
 (define (lower-lambda-capturing
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [params : ast.AstParamList]
   [maybe-ret : ast.AstMaybeType]
   [body : ast.AstExpr]
   [written : tc_core.TcBodyParamWriteFact]
   [origin : ast.AstExpr]
   [expr-ty : ast.AstType]) : ResultLowerExpr
-  (match (lower-lambda-ret-type
-    ctx
-    type-env
-    (lower-global-shared-view origin)
-    maybe-ret)
-    [(Err message) (Err (box (lower-diagnostic-at-expr ctx origin message)))]
+  (match (lower-lambda-ret-type scope.ctx scope.type-env (& origin) maybe-ret)
+    [(Err message)
+      (Err (box (lower-diagnostic-at-expr scope.ctx origin message)))]
     [(Ok ret-ty)
       (let
         [plan
           (try
             (lower-capture-plan
-              ctx
-              env
-              type-env
+              scope.ctx
+              scope.env
+              scope.type-env
               (lower-global-shared-view params)
               (lower-global-shared-view body)
               origin))]
@@ -23571,8 +23212,8 @@
             (match (lower-state-fresh-lambda-name state)
               [(Name named-state lambda-name)
                 (match (lower-function-with-captures
-                  ctx
-                  type-env
+                  scope.ctx
+                  scope.type-env
                   (lower-state-type-cache named-state)
                   (compiler-lower-function-state-new
                     (lower-state-owner named-state))
@@ -23590,13 +23231,11 @@
                       [lowered
                         (try
                           (lower-capturing-lambda-value
-                            ctx
+                            scope
                             (lower-state-add-functions
                               named-state
                               lambda-functions
                               lambda-spans)
-                            env
-                            type-env
                             lambda-name
                             captures
                             capture-size
@@ -23607,47 +23246,43 @@
                   [(Err message) (Err message)])])]))]))
 
 (define (lower-lambda
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [params : ast.AstParamList]
   [maybe-ret : ast.AstMaybeType]
   [body : ast.AstExpr]
   [body-box : i64]
   [origin : ast.AstExpr]
-  [expr-ty : ast.AstType]) : ResultLowerExpr
+  [expr-ty : (& ast.AstType)]) : ResultLowerExpr
   (let
     [written : tc_core.TcBodyParamWriteFact
       (tc_core.tc-body-param-write-fact
-        (tc_core.tc-context-body-state ctx)
+        (tc_core.tc-context-body-state scope.ctx)
         body-box)]
     (if (lower-lambda-captures-env?
-      (tc_core.tc-context-expr-bases ctx)
-      env
+      (tc_core.tc-context-expr-bases scope.ctx)
+      scope.env
       (lower-global-shared-view body)
       (tc_core.tc-param-bound-names (lower-global-shared-view params)))
       (lower-lambda-capturing
-        ctx
+        scope
         state
-        env
-        type-env
         params
         maybe-ret
         body
         written
         origin
-        expr-ty)
+        (ast.clone-ast-type expr-ty))
       (lower-lambda-noncapturing
-        ctx
+        scope.ctx
         state
-        type-env
+        scope.type-env
         params
         maybe-ret
         body
         written
         origin
-        expr-ty))))
+        (ast.clone-ast-type expr-ty)))))
 
 (define (lower-return-maybe [value : ir.CompilerIrValue] [ty : ast.AstType]) : ir.CompilerIrMaybeValue
   (match ty
@@ -23820,52 +23455,49 @@
     [_ (Err "lower: resource cleanup must be a direct function name")]))
 
 (define (lower-emit-cleanup-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [hidden-name-id : i64]
   [cleanup-name-id : i64]) : ResultLowerState
   (let
     [resource-id : i64
       (sym_i64_env.sym-i64-lookup-id-or
-        env
+        scope.env
         hidden-name-id
         (csym.compiler-symbols-missing-handle))]
     (if (csym.compiler-symbols-handle-found? resource-id)
       (let
         [cleanup-local-id : i64
           (sym_i64_env.sym-i64-lookup-id-or
-            env
+            scope.env
             cleanup-name-id
             (csym.compiler-symbols-missing-handle))]
         (if (csym.compiler-symbols-handle-found? cleanup-local-id)
-          (match (tc_core.tc-lookup-id type-env cleanup-name-id)
+          (match (tc_core.tc-lookup-id scope.type-env cleanup-name-id)
             [(Ok fn-ty)
-              (if (lower-function-type? (ast.clone-ast-type (& fn-ty)))
+              (if (lower-function-type? (& fn-ty))
                 (let
                   [arg-id : i64
                     (ast.ast-node-pool-context-expr-push
-                      (tc_core.tc-context-pools ctx)
+                      (tc_core.tc-context-pools scope.ctx)
                       (Var hidden-name-id))]
                   [args : ast.AstExprList
                     (ast.ast-expr-cons arg-id (& (ast.ast-expr-list-new)))]
-                  (match (lower-indirect-call
-                    ctx
-                    state
-                    env
-                    type-env
-                    fn-ty
-                    (Var cleanup-local-id)
-                    cleanup-name-id
-                    (lower-state-next-var state)
-                    args
-                    (Unit)
-                    (Literal (Unit)))
-                    [(Ok lowered)
-                      (match lowered
-                        [(Expr call-state _ _) (Ok call-state)])]
-                    [(Err message) (Err message)]))
+                  [lowered
+                    (try
+                      (lower-indirect-call
+                        scope
+                        state
+                        fn-ty
+                        (Var cleanup-local-id)
+                        (LowerIndirectCallSite
+                          cleanup-name-id
+                          (lower-state-next-var state))
+                        args
+                        (Unit)
+                        (Literal (Unit))))]
+                  (match lowered
+                    [(Expr call-state _ _) (Ok call-state)]))
                 (Err
                   (box
                     (lower-diagnostic
@@ -23875,7 +23507,10 @@
             [(Alloc allocated var-id)
               (let
                 [call-name : i64
-                  (lower-resolve-call-name-id allocated env cleanup-name-id)]
+                  (lower-resolve-call-name-id
+                    allocated
+                    scope.env
+                    cleanup-name-id)]
                 (Ok
                   (lower-state-emit
                     allocated
@@ -23883,17 +23518,15 @@
       (Err (box (lower-diagnostic "lower: missing resource cleanup binding"))))))
 
 (define (lower-emit-cleanup-call-if-live
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [hidden-name-id : i64]
   [cleanup-name-id : i64]
   [live-name-id : i64]) : ResultLowerState
   (let
     [live-id : i64
       (sym_i64_env.sym-i64-lookup-id-or
-        env
+        scope.env
         live-name-id
         (csym.compiler-symbols-missing-handle))]
     (if (not (csym.compiler-symbols-handle-found? live-id))
@@ -23912,10 +23545,8 @@
                 [called-state
                   (try
                     (lower-emit-cleanup-call
-                      ctx
+                      scope
                       cleanup-state
-                      env
-                      type-env
                       hidden-name-id
                       cleanup-name-id))]
                 (Ok
@@ -24014,10 +23645,8 @@
       (+ count 1))))
 
 (define (lower-emit-cleanup-stack-at
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [hidden-name-ids : (__tl_dyn-array i64)]
   [cleanup-name-ids : (__tl_dyn-array i64)]
   [live-name-ids : (__tl_dyn-array i64)]
@@ -24030,51 +23659,39 @@
         (try
           (if (= live-name-id 0)
             (lower-emit-cleanup-call
-              ctx
+              scope
               state
-              env
-              type-env
               (array-ref hidden-name-ids index)
               (array-ref cleanup-name-ids index))
             (lower-emit-cleanup-call-if-live
-              ctx
+              scope
               state
-              env
-              type-env
               (array-ref hidden-name-ids index)
               (array-ref cleanup-name-ids index)
               live-name-id)))]
       (lower-emit-cleanup-stack-at
-        ctx
+        scope
         next-state
-        env
-        type-env
         hidden-name-ids
         cleanup-name-ids
         live-name-ids
         (- index 1)))))
 
 (define (lower-emit-cleanup-stack
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [cleanups : LowerCleanupStack]) : ResultLowerState
   (lower-emit-cleanup-stack-at
-    ctx
+    scope
     state
-    env
-    type-env
     cleanups.hidden-name-ids
     cleanups.cleanup-name-ids
     cleanups.live-name-ids
     (- cleanups.count 1)))
 
 (define (lower-emit-cleanup-marker-tuple
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [types : ast.AstTypeList]) : ResultLowerState
   (if (or
     (= (ast.ast-type-list-len (& types)) 2)
@@ -24082,33 +23699,25 @@
     (let
       [hidden-ty : ast.AstType
         (tc_core.tc-context-type-get
-          ctx
+          scope.ctx
           (ast.ast-type-list-get (& types) 0 (ast.ast-type-id-fallback)))]
       [cleanup-ty : ast.AstType
         (tc_core.tc-context-type-get
-          ctx
+          scope.ctx
           (ast.ast-type-list-get (& types) 1 (ast.ast-type-id-fallback)))]
       (match hidden-ty
         [(Var hidden-name)
           (match cleanup-ty
             [(Var cleanup-name)
               (if (= (ast.ast-type-list-len (& types)) 2)
-                (lower-emit-cleanup-call
-                  ctx
-                  state
-                  env
-                  type-env
-                  hidden-name
-                  cleanup-name)
+                (lower-emit-cleanup-call scope state hidden-name cleanup-name)
                 (match (tc_core.tc-context-type-get
-                  ctx
+                  scope.ctx
                   (ast.ast-type-list-get (& types) 2 (ast.ast-type-id-fallback)))
                   [(Var live-name)
                     (lower-emit-cleanup-call-if-live
-                      ctx
+                      scope
                       state
-                      env
-                      type-env
                       hidden-name
                       cleanup-name
                       live-name)]
@@ -24202,10 +23811,8 @@
               (match ty
                 [(Tuple types)
                   (match (lower-emit-cleanup-marker-tuple
-                    ctx
+                    (LowerExprScope ctx env rest-env)
                     cur-state
-                    env
-                    rest-env
                     (deref types))
                     [(Ok next-state) (set! cur-state next-state)]
                     [(Err message)
@@ -24237,19 +23844,15 @@
             (set! cur-env rest-env))]))
     result))
 
-(define (lower-emit-active-exits
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]) : ResultLowerState
+(define (lower-emit-active-exits [scope : LowerExprScope] [state : LowerState]) : ResultLowerState
   (lower-emit-active-exits-with
-    ctx
+    scope.ctx
     (cis.intern-lower-private-identity-raw (lower-cleanup-marker-id state))
     (cis.intern-lower-private-identity-raw (lower-region-reset-marker-id state))
     (tc_core.tc-hygiene-global-boundary-id)
     state
-    env
-    type-env))
+    scope.env
+    scope.type-env))
 
 (define (lower-loop-target-type
   [break-label-id : i64]
@@ -24349,24 +23952,20 @@
     [(No) (lower-loop-target-missing ctx origin form)]))
 
 (define (lower-emit-active-loop-exits
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]) : ResultLowerState
+  [scope : LowerExprScope]
+  [state : LowerState]) : ResultLowerState
   (lower-emit-active-exits-with
-    ctx
+    scope.ctx
     (cis.intern-lower-private-identity-raw (lower-cleanup-marker-id state))
     (cis.intern-lower-private-identity-raw (lower-region-reset-marker-id state))
     (tc_core.tc-loop-target-id)
     state
-    env
-    type-env))
+    scope.env
+    scope.type-env))
 
 (define (lower-loop-control-form
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [origin : ast.AstExpr]
   [form : String]) : ResultLowerExpr
   (let
@@ -24374,19 +23973,18 @@
       (try
         (lower-current-loop-target
           state
-          ctx
+          scope.ctx
           (lower-global-shared-view origin)
-          type-env
+          scope.type-env
           (lower-global-shared-view form)))]
     (match target
       [(Target break-label continue-label)
         (let
-          [exit-state
-            (try (lower-emit-active-loop-exits ctx state env type-env))]
+          [exit-state (try (lower-emit-active-loop-exits scope state))]
           (Ok
             (Expr
               (lower-state-emit-at-expr
-                ctx
+                scope.ctx
                 exit-state
                 (Jump
                   (if (string.eq form "break")
@@ -24397,24 +23995,22 @@
               (Never))))])))
 
 (define (lower-return-form
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [value : ast.AstExpr]
   [origin : ast.AstExpr]) : ResultLowerExpr
-  (match (tc_core.tc-current-return-type type-env)
+  (match (tc_core.tc-current-return-type scope.type-env)
     [(Ok return-ty)
       (let
         [lowered
           (try
             (lower-expr-expected
-              ctx
+              scope.ctx
               state
-              env
-              type-env
-              (lower-global-shared-view value)
-              (lower-global-shared-view return-ty)
+              scope.env
+              scope.type-env
+              (& value)
+              (& return-ty)
               value))]
         (match lowered
           [(Expr value-state value-ir _)
@@ -24422,21 +24018,20 @@
               [return-copy
                 (try
                   (lower-prepare-internal-return-value
-                    ctx
+                    scope.ctx
                     value-state
-                    env
+                    scope.env
                     value-ir
-                    (lower-global-shared-view return-ty)))]
+                    (& return-ty)))]
               (match return-copy
                 [(Expr return-state return-value _)
                   (let
                     [cleanup-state : LowerState
-                      (try
-                        (lower-emit-active-exits ctx return-state env type-env))]
+                      (try (lower-emit-active-exits scope return-state))]
                     (Ok
                       (Expr
                         (lower-state-emit-at-expr
-                          ctx
+                          scope.ctx
                           cleanup-state
                           (Return (lower-return-maybe return-value return-ty))
                           origin)
@@ -24446,14 +24041,14 @@
       (Err
         (box
           (lower-diagnostic-at-expr
-            ctx
+            scope.ctx
             origin
             "typecheck: return requires enclosing function")))]))
 
 (define (lower-load-single-payload
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [base : ir.CompilerIrValue]
+  [base : (& ir.CompilerIrValue)]
   [ty : ast.AstType]) : LowerExpr
   (let
     [resolved : ast.AstType
@@ -24490,15 +24085,12 @@
 
 ;; Run the active exits, then return the already-built result value.
 (define (lower-return-after-exits
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [value : ir.CompilerIrValue]
   [ret-ty : ast.AstType]) : ResultLowerState
   (let
-    [exit-state : LowerState
-      (try (lower-emit-active-exits ctx state env type-env))]
+    [exit-state : LowerState (try (lower-emit-active-exits scope state))]
     (Ok
       (lower-state-emit exit-state (Return (lower-return-maybe value ret-ty))))))
 
@@ -24509,10 +24101,8 @@
 ;; is complete before the active exits run, so no scope reset can clobber the
 ;; payload it is copied from.
 (define (lower-return-result-err
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [return-info : tc_core.TcResultInfo]
   [payload : ir.CompilerIrValue]) : ResultLowerState
   (let
@@ -24527,23 +24117,23 @@
         (tc_core.tc-env-key-name-text err-id))]
     [handle : i64
       (lower-result-info-variant-handle-or
-        ctx
+        scope.ctx
         return-info
         err-id
         (csym.compiler-symbols-missing-handle))]
     [ret-ty : ast.AstType (Enum enum-id)]
-    [sret-var : i64 (lower-current-sret-var state env)]
+    [sret-var : i64 (lower-current-sret-var state scope.env)]
     (if (csym.compiler-symbols-handle-found? handle)
       (match (csym.compiler-registries-variant-fields-indexed
-        (tc_core.tc-context-symbols ctx)
+        (tc_core.tc-context-symbols scope.ctx)
         handle)
         [(Ok fields)
           (let
             [field-types : ast.AstTypeList
               (lower-variant-payload-fields-for-handle
-                ctx
+                scope.ctx
                 handle
-                (lower-global-shared-view ret-ty)
+                (& ret-ty)
                 fields)]
             ;; An option family's absence variant carries no payload.
             [values : ir.CompilerIrValueSeq
@@ -24552,12 +24142,12 @@
                 (ir.compiler-ir-value-seq1 payload))]
             (if (and
               (>= sret-var 0)
-              (lower-inline-aggregate-abi-copy-needed? ctx ret-ty))
+              (lower-inline-aggregate-abi-copy-needed? scope.ctx ret-ty))
               (let
                 [built : LowerState
                   (try
                     (lower-construct-enum-inline-into-from-values
-                      ctx
+                      scope.ctx
                       state
                       (Var sret-var)
                       err-name
@@ -24566,18 +24156,12 @@
                       field-types
                       enum-id
                       enum-name))]
-                (lower-return-after-exits
-                  ctx
-                  built
-                  env
-                  type-env
-                  (Var sret-var)
-                  ret-ty))
+                (lower-return-after-exits scope built (Var sret-var) ret-ty))
               (let
                 [built
                   (try
                     (lower-construct-enum-inline-from-values
-                      ctx
+                      scope.ctx
                       state
                       err-name
                       handle
@@ -24591,18 +24175,16 @@
                       [prepared
                         (try
                           (lower-prepare-internal-return-value
-                            ctx
+                            scope.ctx
                             built-state
-                            env
+                            scope.env
                             value
-                            (lower-global-shared-view ret-ty)))]
+                            (& ret-ty)))]
                       (match prepared
                         [(Expr ret-state ret-value _)
                           (lower-return-after-exits
-                            ctx
+                            scope
                             ret-state
-                            env
-                            type-env
                             ret-value
                             ret-ty)]))]))))]
         [(Err message) (Err (box (lower-diagnostic message)))])
@@ -24626,20 +24208,14 @@
           (let
             [spilled
               (try
-                (lower-copy-inline-aggregate-to-inline
-                  ctx
-                  state
-                  value
-                  (lower-global-shared-view ty)))]
+                (lower-copy-inline-aggregate-to-inline ctx state value (& ty)))]
             (match spilled
               [(Expr spill-state slot _) (Ok (Expr spill-state slot ty))]))
           (Ok expr))])))
 
 (define (lower-try-finish
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [result-value : ir.CompilerIrValue]
   [operand-info : tc_core.TcResultInfo]
   [return-info : tc_core.TcResultInfo]
@@ -24648,25 +24224,23 @@
   (let
     [err-start : LowerState (lower-state-finish-block state err-label)]
     (match (lower-load-single-payload
-      ctx
+      scope.ctx
       err-start
-      (lower-global-shared-view result-value)
+      (& result-value)
       (tc_core.tc-result-info-err-type (lower-global-shared-view operand-info)))
       [(Expr err-payload-state err-payload _)
         (let
           [returned-state : LowerState
             (try
               (lower-return-result-err
-                ctx
+                scope
                 err-payload-state
-                env
-                type-env
                 return-info
                 err-payload))]
           [ok-start : LowerState
             (lower-state-finish-block returned-state ok-label)]
           (match (lower-load-single-payload
-            ctx
+            scope.ctx
             ok-start
             result-value
             (tc_core.tc-result-info-ok-type operand-info))
@@ -24674,10 +24248,8 @@
               (Ok (Expr ok-state ok-payload ok-ty))]))])))
 
 (define (lower-try-with-info
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [result-value : ir.CompilerIrValue]
   [operand-info : tc_core.TcResultInfo]
   [return-info : tc_core.TcResultInfo]
@@ -24693,12 +24265,12 @@
         (tc_core.tc-env-key-name-text ok-id))]
     [ok-handle : i64
       (lower-result-info-variant-handle-or
-        ctx
+        scope.ctx
         (lower-global-shared-view operand-info)
         ok-id
         (csym.compiler-symbols-missing-handle))]
     (if (csym.compiler-symbols-handle-found? ok-handle)
-      (match (lower-load-at-offset state result-value 0 (I64))
+      (match (lower-load-at-offset state result-value 0 (& (I64)))
         [(Expr tag-state tag-value _)
           (match (lower-state-alloc-var tag-state)
             [(Alloc eq-alloc eq-var)
@@ -24709,7 +24281,7 @@
                       (let
                         [eq-state : LowerState
                           (lower-state-emit-at-expr
-                            ctx
+                            scope.ctx
                             err-label-state
                             (BinOp
                               eq-var
@@ -24721,12 +24293,10 @@
                               (I64))
                             origin)]
                         (lower-try-finish
-                          ctx
+                          scope
                           (lower-state-emit
                             eq-state
                             (Branch (Var eq-var) ok-label err-label))
-                          env
-                          type-env
                           result-value
                           operand-info
                           return-info
@@ -24735,38 +24305,34 @@
       (Err
         (box
           (lower-diagnostic-at-expr
-            ctx
+            scope.ctx
             origin
             (str_cat.str-cat "lower: unknown variant " ok-name)))))))
 
 (define (lower-try
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [inner : ast.AstExpr]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (let
     [lowered : LowerExpr
       (try
         (lower-try-spill-resident-operand
-          ctx
-          (lower-expr ctx state env type-env inner)))]
+          scope.ctx
+          (lower-expr scope.ctx state scope.env scope.type-env inner)))]
     (match lowered
       [(Expr result-state result-value result-ty)
-        (match (tc_core.tc-current-return-type type-env)
+        (match (tc_core.tc-current-return-type scope.type-env)
           [(Ok return-ty)
             (match (tc_core.tc-try-query
-              ctx
+              scope.ctx
               result-ty
               return-ty
               TcTryEarlyExitAllowed)
               [(TcTryQueryCompatible operand-info return-info)
                 (lower-try-with-info
-                  ctx
+                  scope
                   result-state
-                  env
-                  type-env
                   result-value
                   operand-info
                   return-info
@@ -24775,14 +24341,14 @@
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       (tc_core.tc-try-incompatibility-message reason))))])]
           [(Err _)
             (Err
               (box
                 (lower-diagnostic-at-expr
-                  ctx
+                  scope.ctx
                   origin
                   "typecheck: try requires enclosing Result-like function")))])])))
 
@@ -24965,13 +24531,12 @@
           true)))))
 
 (define (lower-builtin-call-available-id?
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
+  [scope : LowerExprScope]
   [name-id : i64]) : bool
   (and
-    (not (sym_i64_env.sym-i64-contains-id env name-id))
-    (not (lower-top-level-builtin-shadowed-id? ctx type-env name-id))))
+    (not (sym_i64_env.sym-i64-contains-id scope.env name-id))
+    (not
+      (lower-top-level-builtin-shadowed-id? scope.ctx scope.type-env name-id))))
 
 (define (lower-top-level-builtin-available-id?
   [ctx : tc_core.TcContext]
@@ -25055,17 +24620,15 @@
       (box (lower-diagnostic "lower: tls-current-arena expects no arguments")))))
 
 (define (lower-tls-current-arena-set-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]) : ResultLowerExpr
   (if (= args.len 1)
     (let
       [arg : ast.AstExpr
-        (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0))]
-      [lowered (try (lower-expr ctx state env type-env arg))]
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get (& args) 0 0))]
+      [lowered (try (lower-expr scope.ctx state scope.env scope.type-env arg))]
       (match lowered
         [(Expr arg-state arg-value arg-ty)
           (match (lower-cast-value arg-state arg-value arg-ty (I64))
@@ -25081,16 +24644,14 @@
           "lower: tls-current-arena-set! expects exactly one argument")))))
 
 (define (lower-tls-current-arena-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [name-id : i64]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]) : ResultLowerExpr
   (if (cbi.compiler-builtin-lower-tls-current-arena-read-id? name-id)
     (lower-tls-current-arena-read-call state args result-ty)
-    (lower-tls-current-arena-set-call ctx state env type-env args result-ty)))
+    (lower-tls-current-arena-set-call scope state args result-ty)))
 
 (define (lower-float-sqrt-call
   [ctx : tc_core.TcContext]
@@ -25106,14 +24667,7 @@
         (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0))]
       [lowered
         (try
-          (lower-expr-expected
-            ctx
-            state
-            env
-            type-env
-            (lower-global-shared-view arg)
-            (lower-global-shared-view result-ty)
-            arg))]
+          (lower-expr-expected ctx state env type-env (& arg) (& result-ty) arg))]
       (match lowered
         [(Expr arg-state arg-value _)
           (match (lower-state-alloc-var arg-state)
@@ -25144,9 +24698,7 @@
   [to-ty : ast.AstType]) : LowerMaybeIrValue
   (match lit
     [(Float text)
-      (if (lower-literal-float-to-bits?
-        (lower-global-shared-view from-ty)
-        to-ty)
+      (if (lower-literal-float-to-bits? (& from-ty) to-ty)
         (Some (I64 (cast (lower-float-literal-bits text from-ty) : i64)))
         (No))]
     [_ (No)]))
@@ -25168,13 +24720,13 @@
 
 (define (lower-float-bitcast-literal-value
   [ctx : tc_core.TcContext]
-  [expr : ast.AstExpr]
+  [expr : (& ast.AstExpr)]
   [to-ty : ast.AstType]) : LowerMaybeIrValue
-  (match expr
+  (match (lower-clone-ast-expr expr)
     [(Spanned inner-box _)
       (lower-float-bitcast-literal-value
         ctx
-        (lower-context-expr-get ctx inner-box)
+        (& (lower-context-expr-get ctx inner-box))
         to-ty)]
     [(or (Ann inner-box from-ty-id) (Cast inner-box from-ty-id))
       (lower-float-bitcast-inner-literal-value
@@ -25198,7 +24750,7 @@
   (if (= args.len 1)
     (match (lower-float-bitcast-literal-value
       ctx
-      (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0))
+      (& (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0)))
       result-ty)
       [(Some _) true]
       [(No) false])
@@ -25218,7 +24770,7 @@
         (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0))]
       (match (lower-float-bitcast-literal-value
         ctx
-        (lower-global-shared-view arg)
+        (& arg)
         (lower-global-shared-view result-ty))
         [(Some value)
           ;; Mirror ordinary integer literal lowering: one integer `Mov`, no
@@ -25259,24 +24811,22 @@
 ;; word1 is the compile-time fixed length.  This helper is called only after
 ;; the typechecker has accepted the closed call-only unsize predicate.
 (define (lower-call-array-ref-to-slice-pack
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [arg : ast.AstExpr]
   [expected : ast.AstType]
   [actual : ast.AstType]) : ResultLowerExpr
   (let
     [actual-resolved : ast.AstType
       (tc_core.tc-type-strip-region
-        (tc_core.tc-resolve-type ctx (lower-global-shared-view actual)))]
+        (tc_core.tc-resolve-type scope.ctx (lower-global-shared-view actual)))]
     [array-len : i64
       (match actual-resolved
         [(or (Ref _ inner) (MutRef _ inner))
           (match (tc_core.tc-type-strip-region
             (tc_core.tc-resolve-type
-              ctx
-              (tc_core.tc-context-type-get ctx inner)))
+              scope.ctx
+              (tc_core.tc-context-type-get scope.ctx inner)))
             [(Array _ count) count]
             [_ -1])]
         [_ -1])]
@@ -25284,19 +24834,19 @@
       (Err
         (box
           (lower-diagnostic-at-expr
-            ctx
+            scope.ctx
             arg
             "lower: Slice unsize requires fixed-array reference")))
       (let
         [lowered
           (try
             (lower-expr-expected
-              ctx
+              scope.ctx
               state
-              env
-              type-env
-              (lower-global-shared-view arg)
-              (tc_core.tc-type-without-regions actual)
+              scope.env
+              scope.type-env
+              (& arg)
+              (& (tc_core.tc-type-without-regions actual))
               arg))]
         (match lowered
           [(Expr arg-state value value-ty)
@@ -25306,7 +24856,7 @@
                   (lower-emit-pack
                     cast-state
                     (ir.compiler-ir-value-seq2 ptr (I64 array-len))
-                    (tc_core.tc-type-without-regions expected)))])])))))
+                    (& (tc_core.tc-type-without-regions expected))))])])))))
 
 ;; An operand naming source storage is not a value snapshot. Materialize each
 ;; earlier by-value operand before evaluating the remaining arguments. Inline
@@ -25316,15 +24866,23 @@
 (define (lower-snapshot-argument
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [value : ir.CompilerIrValue]
-  [ty : ast.AstType]
+  [value : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]
   [later-arguments? : bool]) : ResultLowerExpr
   (if (not later-arguments?)
-    (ResultLowerExpr.Ok (LowerExpr.Expr state value ty))
+    (ResultLowerExpr.Ok
+      (LowerExpr.Expr
+        state
+        (ir.compiler-ir-clone-value value)
+        (ast.clone-ast-type ty)))
     (if (lower-inline-aggregate-abi-copy-needed? ctx ty)
-      (lower-copy-inline-aggregate-to-inline ctx state value ty)
+      (lower-copy-inline-aggregate-to-inline
+        ctx
+        state
+        (ir.compiler-ir-clone-value value)
+        ty)
       (ResultLowerExpr.Ok
-        (match (& value)
+        (match value
           ;; A global or runtime-global operand is a deferred read of mutable
           ;; storage, exactly like a local variable: snapshot its current value
           ;; so a later operand's write (directly or through a call) is not
@@ -25335,7 +24893,11 @@
             (lower-snapshot-one-word ctx state value ty)]
           [(ir.CompilerIrValue.RuntimeGlobal _)
             (lower-snapshot-one-word ctx state value ty)]
-          [_ (LowerExpr.Expr state value ty)])))))
+          [_
+            (LowerExpr.Expr
+              state
+              (ir.compiler-ir-clone-value value)
+              (ast.clone-ast-type ty))])))))
 
 ;; The caller half of the by-value parameter contract. A callee that never
 ;; writes a memory-class parameter reads it straight from the caller's storage
@@ -25352,8 +24914,8 @@
 (define (lower-call-argument-unstable?
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [value : ir.CompilerIrValue]
-  [ty : ast.AstType]) : bool
+  [value : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]) : bool
   (and
     (lower-inline-aggregate-abi-copy-needed? ctx ty)
     (not
@@ -25461,8 +25023,8 @@
 (define (lower-operand-storage-immutable?
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [value : ir.CompilerIrValue]
-  [ty : ast.AstType]) : bool
+  [value : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]) : bool
   (and
     (lower-inline-aggregate-abi-copy-needed? ctx ty)
     (compiler-lower-function-state-raw-address-free?
@@ -25486,8 +25048,8 @@
 (define (lower-snapshot-one-word
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [value : ir.CompilerIrValue]
-  [ty : ast.AstType]) : LowerExpr
+  [value : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]) : LowerExpr
   (match (lower-state-alloc-var state)
     [(LowerAlloc.Alloc allocated snapshot)
       (LowerExpr.Expr
@@ -25495,10 +25057,10 @@
           allocated
           (ir.CompilerIrInstr.Mov
             snapshot
-            value
+            (ir.compiler-ir-clone-value value)
             (lower-one-word-register-storage-type ctx ty)))
         (ir.CompilerIrValue.Var snapshot)
-        ty)]))
+        (ast.clone-ast-type ty))]))
 
 ;; --- Argument snapshot evidence (#8433, #7900) ---------------------------
 ;; A non-final by-value operand needs an independent snapshot only when
@@ -26125,12 +25687,15 @@
   (names lower_i64_i64_map.Map)
   (loop-set-values lower_i64_i64_map.Map))
 
+(define (lower-proof-expr-children [expr : (& ast.AstExpr)]) : ast.AstExprList
+  (ast.ast-expr-child-ids (lower-clone-ast-expr expr)))
+
 ;; Exposure follows the standalone pre-check: -1 below a boundary, 0
 ;; outside a repeating region and 1 inside one. Syntactic loop membership
 ;; also covers nested-function and quoted descendants, and excludes SPMD.
 (define (lower-body-proof-node!
   [ctx : tc_core.TcContext]
-  [expr : ast.AstExpr]
+  [expr : (& ast.AstExpr)]
   [exposure : i64]
   [inside-loop? : bool]
   [write-mode : LowerBodyWriteMode]
@@ -26149,7 +25714,7 @@
     [child-writes : LowerBodyWriteMode (ScanWrites)]
     [read-first-child? : bool false]
     [scan-own? : bool false]
-    (match (& expr)
+    (match expr
       [(ast.AstExpr.Set _ value)
         (when
           inside-loop?
@@ -26191,12 +25756,12 @@
         (set! child-writes (CountMentions))
         (set! read-first-child? false)
         (unless
-          (lower-written-roots-note-mention! ctx (& expr) (&mut scan.names))
+          (lower-written-roots-note-mention! ctx expr (&mut scan.names))
           (return false))]
       [(ReadPointer)
         ;; An address taken as the pointer operand of ptr-read, including
         ;; through these wrappers, does not make its place written.
-        (match (& expr)
+        (match expr
           [(ast.AstExpr.PtrAddrOf _) unit]
           [(or (ast.AstExpr.Spanned _ _) (ast.AstExpr.Ann _ _)
                (ast.AstExpr.PtrCast _ _) (ast.AstExpr.PtrOffset _ _))
@@ -26212,12 +25777,12 @@
       (unless
         (lower-written-roots-note-own!
           ctx
-          (& expr)
+          expr
           (&mut scan.names)
           (&mut scan.write-budget))
         (return false)))
     (let
-      [children : ast.AstExprList (ast.ast-expr-child-ids expr)]
+      [children : ast.AstExprList (lower-proof-expr-children expr)]
       (for [index (iterator.range 0 children.len)]
         (let
           [id : i64 (ast.ast-expr-list-get (& children) index -1)]
@@ -26226,7 +25791,7 @@
             (unless
               (lower-body-proof-node!
                 ctx
-                (lower-context-expr-get ctx id)
+                (& (lower-context-expr-get ctx id))
                 child-exposure
                 child-loop?
                 (if (and read-first-child? (= index 0))
@@ -26242,6 +25807,12 @@
   [ctx : tc_core.TcContext]
   [function-state : CompilerLowerFunctionState]
   [body : ast.AstExpr]) : unit
+  (lower-function-state-scan-borrowed-body-proofs! ctx function-state body))
+
+(define (lower-function-state-scan-borrowed-body-proofs!
+  [ctx : tc_core.TcContext]
+  [function-state : CompilerLowerFunctionState]
+  [body : (& ast.AstExpr)]) : unit
   (let
     [scan : LowerBodyProofScan
       (LowerBodyProofScan
@@ -26253,14 +25824,7 @@
         (lower_i64_i64_map.with-capacity 16)
         (lower_i64_i64_map.with-capacity 8))]
     [complete : bool
-      (lower-body-proof-node!
-        ctx
-        (lower-global-shared-view body)
-        0
-        false
-        (ScanWrites)
-        true
-        (&mut scan))]
+      (lower-body-proof-node! ctx body 0 false (ScanWrites) true (&mut scan))]
     ;; If the shared walk stopped before completing the pre-check, the
     ;; census must consult the standalone traversal.
     (unsafe
@@ -26280,7 +25844,7 @@
             (-
               lower-written-roots-scan-budget
               (/ lower-raw-address-scan-budget 2))))
-        (lower-body-raw-address-free? ctx (lower-global-shared-view body))))
+        (lower-body-raw-address-free? ctx (lower-clone-ast-expr body))))
     (match scan
       [(LowerBodyProofScan _ _ _ _ _ names values)
         (compiler-lower-function-state-written-roots-set!
@@ -26370,17 +25934,22 @@
               (&mut mention-budget))))))))
 
 (define (lower-call-arg-normal-basic
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [arg : ast.AstExpr]
   [effective-arg : ast.AstExpr]
   [arg-ty : ast.AstType]) : ResultLowerCallArg
   (let
     [lowered : LowerExpr
       (try
-        (lower-expr-expected ctx state env type-env effective-arg arg-ty arg))]
+        (lower-expr-expected
+          scope.ctx
+          state
+          scope.env
+          scope.type-env
+          effective-arg
+          arg-ty
+          arg))]
     (match lowered
       [(Expr arg-state value _) (Ok (Arg arg-state value (No)))])))
 
@@ -26419,66 +25988,53 @@
     [_ (tc_core.tc-call-arg-expr-type ctx type-env effective-arg)]))
 
 (define (lower-call-arg-normal-as
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [arg : ast.AstExpr]
   [effective-arg : ast.AstExpr]
   [arg-ty : ast.AstType]) : ResultLowerCallArg
   (let
     [disarmed-state : LowerState
-      (lower-disarm-move-aware-resource-expr
-        state
-        env
-        (lower-global-shared-view effective-arg))]
+      (lower-disarm-move-aware-resource-expr state scope.env (& effective-arg))]
     (if (tc_core.tc-call-slice-ref-formal?
-      ctx
+      scope.ctx
       (lower-global-shared-view arg-ty))
       (match (lower-call-slice-formal-actual-type
-        ctx
-        type-env
+        scope.ctx
+        scope.type-env
         (lower-global-shared-view effective-arg))
         [(Ok actual-ty)
           (if (tc_core.tc-call-array-ref-to-slice-ref-shape?
-            ctx
+            scope.ctx
             (lower-global-shared-view arg-ty)
             (lower-global-shared-view actual-ty))
             (let
               [packed
                 (try
                   (lower-call-array-ref-to-slice-pack
-                    ctx
+                    scope
                     disarmed-state
-                    env
-                    type-env
                     effective-arg
                     arg-ty
                     actual-ty))]
               (match packed
                 [(Expr packed-state value _) (Ok (Arg packed-state value (No)))]))
             (lower-call-arg-normal-basic
-              ctx
+              scope
               disarmed-state
-              env
-              type-env
               arg
               effective-arg
               arg-ty))]
         [(Err _)
           (lower-call-arg-normal-basic
-            ctx
+            scope
             disarmed-state
-            env
-            type-env
             arg
             effective-arg
             arg-ty)])
       (lower-call-arg-normal-basic
-        ctx
+        scope
         disarmed-state
-        env
-        type-env
         arg
         effective-arg
         arg-ty))))
@@ -26487,40 +26043,37 @@
 ;; register-resident root needs call-scoped copy/writeback. Memory-backed
 ;; roots use the ordinary recursive borrow-place path.
 (define (lower-call-arg-field-place
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
+  [scope : LowerExprScope]
   [place : ast.AstExpr]) : LowerMaybeArgFieldPlace
   (match (ast.ast-expr-unspan (& place))
     [(Ann inner _)
       (lower-call-arg-field-place
-        ctx
-        env
-        type-env
-        (lower-context-expr-get ctx inner))]
+        scope
+        (lower-context-expr-get scope.ctx inner))]
     [(Var name)
-      (if (tc_core.tc-dotted-local-field-name-id? ctx type-env name)
-        (match (tc_core.tc-dotted-local-field-expr-id ctx type-env name)
+      (if (tc_core.tc-dotted-local-field-name-id? scope.ctx scope.type-env name)
+        (match (tc_core.tc-dotted-local-field-expr-id
+          scope.ctx
+          scope.type-env
+          name)
           [(Ok id)
             (lower-call-arg-field-place
-              ctx
-              env
-              type-env
-              (lower-context-expr-get ctx id))]
+              scope
+              (lower-context-expr-get scope.ctx id))]
           [(Err _) (No)])
         (let
           [local-id : i64
             (sym_i64_env.sym-i64-lookup-id-or
-              env
+              scope.env
               name
               (csym.compiler-symbols-missing-handle))]
           (if (csym.compiler-symbols-handle-found? local-id)
-            (match (tc_core.tc-lookup-id type-env name)
+            (match (tc_core.tc-lookup-id scope.type-env name)
               [(Ok ty)
                 (let
                   [resolved : ast.AstType
                     (tc_core.tc-type-without-regions
-                      (tc_core.tc-resolve-type ctx ty))]
+                      (tc_core.tc-resolve-type scope.ctx ty))]
                   (match (& resolved)
                     [(or (Struct _) (StructArgs _ _))
                       (Some
@@ -26534,16 +26087,14 @@
             (No))))]
     [(StructGet receiver field)
       (match (lower-call-arg-field-place
-        ctx
-        env
-        type-env
-        (lower-context-expr-get ctx receiver))
+        scope
+        (lower-context-expr-get scope.ctx receiver))
         [(Some parent)
           (match (tc_core.tc-type-strip-region
-            (tc_core.tc-resolve-type ctx parent.ty))
+            (tc_core.tc-resolve-type scope.ctx parent.ty))
             [(or (Struct name) (StructArgs name _))
               (match (lower-struct-field-info
-                ctx
+                scope.ctx
                 name
                 (tc_core.tc-nominal-name-id-display name)
                 (tc_core.tc-env-key-name-text field))
@@ -26560,10 +26111,8 @@
     [_ (No)]))
 
 (define (lower-call-arg-mut-borrow-place-as
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [arg : ast.AstExpr]
   [effective-arg : ast.AstExpr]
   [arg-ty : ast.AstType]
@@ -26571,49 +26120,47 @@
   (match (ast.ast-expr-unspan (& place))
     [(Ann inner _)
       (lower-call-arg-mut-borrow-place-as
-        ctx
+        scope
         state
-        env
-        type-env
         arg
         effective-arg
         arg-ty
-        (lower-context-expr-get ctx inner))]
+        (lower-context-expr-get scope.ctx inner))]
     [(Var name)
-      (if (tc_core.tc-dotted-local-field-name-id? ctx type-env name)
-        (match (tc_core.tc-dotted-local-field-expr-id ctx type-env name)
+      (if (tc_core.tc-dotted-local-field-name-id? scope.ctx scope.type-env name)
+        (match (tc_core.tc-dotted-local-field-expr-id
+          scope.ctx
+          scope.type-env
+          name)
           [(Ok id)
             (lower-call-arg-mut-borrow-place-as
-              ctx
+              scope
               state
-              env
-              type-env
               arg
               effective-arg
               arg-ty
-              (lower-context-expr-get ctx id))]
-          [(Err message) (Err (box (lower-diagnostic-at-expr ctx arg message)))])
+              (lower-context-expr-get scope.ctx id))]
+          [(Err message)
+            (Err (box (lower-diagnostic-at-expr scope.ctx arg message)))])
         (lower-call-arg-mut-borrow-var-as
-          ctx
+          scope
           state
-          env
-          type-env
           arg
           effective-arg
           arg-ty
           name))]
     [(StructGet _ _)
-      (match (lower-call-arg-field-place ctx env type-env place)
+      (match (lower-call-arg-field-place scope place)
         [(Some field)
           (cond
             [(and
-                (lower-type-register-resident? ctx (& field.root-ty))
+                (lower-type-register-resident? scope.ctx (& field.root-ty))
                 (not (lower-state-view-place? state field.local-id)))
               (match (lower-borrow-copy-to-inline-storage
-                ctx
+                scope.ctx
                 state
-                (Var field.local-id)
-                (ast.clone-ast-type (& field.root-ty))
+                (& (Var field.local-id))
+                (& field.root-ty)
                 arg-ty)
                 [(Expr copied storage _)
                   (match (lower-gep-byte copied storage field.offset)
@@ -26624,40 +26171,22 @@
                           (ir.compiler-ir-clone-value (& pointer))
                           (Some (FieldWriteback field pointer arg))))])])]
             [else
-              (lower-call-arg-normal-as
-                ctx
-                state
-                env
-                type-env
-                arg
-                effective-arg
-                arg-ty)])]
-        [(No)
-          (lower-call-arg-normal-as
-            ctx
-            state
-            env
-            type-env
-            arg
-            effective-arg
-            arg-ty)])]
-    [_
-      (lower-call-arg-normal-as ctx state env type-env arg effective-arg arg-ty)]))
+              (lower-call-arg-normal-as scope state arg effective-arg arg-ty)])]
+        [(No) (lower-call-arg-normal-as scope state arg effective-arg arg-ty)])]
+    [_ (lower-call-arg-normal-as scope state arg effective-arg arg-ty)]))
 
 (define (lower-call-arg-mut-borrow-var-as
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [arg : ast.AstExpr]
   [effective-arg : ast.AstExpr]
   [arg-ty : ast.AstType]
   [name-id : i64]) : ResultLowerCallArg
   (match (lower-lookup-type-id
-    ctx
+    scope.ctx
     (lower-state-type-cache state)
-    env
-    type-env
+    scope.env
+    scope.type-env
     name-id)
     [(Ok place-ty)
       (let
@@ -26665,7 +26194,9 @@
           (tc_core.tc-borrow-referent-type (lower-global-shared-view place-ty))]
         [referent-ir-ty : ast.AstType
           (tc_core.tc-type-without-regions
-            (tc_core.tc-resolve-type ctx (lower-global-shared-view place-ty)))]
+            (tc_core.tc-resolve-type
+              scope.ctx
+              (lower-global-shared-view place-ty)))]
         ;; Exactly the places `lower-borrow-var-address` cannot borrow
         ;; mutably take the writeback: a reference variable is reborrowed, a
         ;; memory-class value lends its storage, and an unsupported reference
@@ -26673,36 +26204,31 @@
         ;; names a lifetime, such as a branded arena, is copied in and out.
         (if (or
           (match (tc_core.tc-type-strip-region
-            (tc_core.tc-resolve-type ctx (lower-global-shared-view place-ty)))
+            (tc_core.tc-resolve-type
+              scope.ctx
+              (lower-global-shared-view place-ty)))
             [(or (Ref _ _) (MutRef _ _)) true]
             [_ false])
           (and
             (tc_core.tc-type-contains-reference? (& place-ty))
-            (not (lower-supported-reference-type? ctx place-ty)))
+            (not (lower-supported-reference-type-borrowed? scope.ctx place-ty)))
           (lower-state-view-place?
             state
-            (sym_i64_env.sym-i64-lookup-id-or env name-id -1))
-          (lower-borrow-place-value-reference? ctx referent-ty))
-          (lower-call-arg-normal-as
-            ctx
-            state
-            env
-            type-env
-            arg
-            effective-arg
-            arg-ty)
+            (sym_i64_env.sym-i64-lookup-id-or scope.env name-id -1))
+          (lower-borrow-place-value-reference? scope.ctx referent-ty))
+          (lower-call-arg-normal-as scope state arg effective-arg arg-ty)
           (let
             [local-id : i64
               (sym_i64_env.sym-i64-lookup-id-or
-                env
+                scope.env
                 name-id
                 (csym.compiler-symbols-missing-handle))]
             (if (csym.compiler-symbols-handle-found? local-id)
               (match (lower-borrow-copy-to-inline-storage
-                ctx
+                scope.ctx
                 state
-                (Var local-id)
-                (lower-global-shared-view referent-ir-ty)
+                (& (Var local-id))
+                (& referent-ir-ty)
                 arg-ty)
                 [(Expr arg-state storage _)
                   (Ok
@@ -26710,16 +26236,8 @@
                       arg-state
                       (lower-global-shared-view storage)
                       (Some (Writeback local-id storage referent-ir-ty arg))))])
-              (lower-call-arg-normal-as
-                ctx
-                state
-                env
-                type-env
-                arg
-                effective-arg
-                arg-ty)))))]
-    [(Err _)
-      (lower-call-arg-normal-as ctx state env type-env arg effective-arg arg-ty)]))
+              (lower-call-arg-normal-as scope state arg effective-arg arg-ty)))))]
+    [(Err _) (lower-call-arg-normal-as scope state arg effective-arg arg-ty)]))
 
 ;; Whether any call argument borrows a temporary (section 3.10).
 (define (lower-call-args-borrow-temporary?
@@ -26757,59 +26275,57 @@
 ;; `Slice` formal is packed with its length. A cleanup-owning value is cleaned
 ;; after the call returns.
 (define (lower-call-arg-temporary-borrow
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [arg : ast.AstExpr]
   [arg-ty : ast.AstType]) : ResultLowerCallArg
   (let
     [operand : ast.AstExpr
       (lower-context-expr-get
-        ctx
+        scope.ctx
         (tc_core.tc-call-temporary-borrow-operand-id
-          (tc_core.tc-context-expr-bases ctx)
+          (tc_core.tc-context-expr-bases scope.ctx)
           (lower-global-shared-view arg)))]
     [hint : ast.AstMaybeType
       (tc_core.tc-call-temporary-referent-hint
-        ctx
+        scope.ctx
         (lower-global-shared-view arg-ty)
         (lower-global-shared-view operand))]
     [lowered : ResultLowerExpr
       (match hint
         [(ast.AstMaybeType.Some hint-ty)
           (lower-expr-expected
-            ctx
+            scope.ctx
             state
-            env
-            type-env
-            (lower-global-shared-view operand)
-            (tc_core.tc-type-without-regions
-              (tc_core.tc-resolve-type ctx hint-ty))
+            scope.env
+            scope.type-env
+            (& operand)
+            (&
+              (tc_core.tc-type-without-regions
+                (tc_core.tc-resolve-type scope.ctx hint-ty)))
             operand)]
-        [(ast.AstMaybeType.No) (lower-expr ctx state env type-env operand)])]
+        [(ast.AstMaybeType.No)
+          (lower-expr scope.ctx state scope.env scope.type-env operand)])]
     [lowered-operand (try lowered)]
     (match lowered-operand
       [(LowerExpr.Expr value-state value value-ty)
         (let
           [resolved-ty : ast.AstType
             (tc_core.tc-type-without-regions
-              (tc_core.tc-resolve-type ctx value-ty))]
+              (tc_core.tc-resolve-type scope.ctx value-ty))]
           [copied : bool
             (not
               (or
-                (lower-str-ref-type? ctx (ast.clone-ast-type (& resolved-ty)))
-                (lower-borrow-place-value-reference?
-                  ctx
-                  (lower-global-shared-view resolved-ty))))]
+                (lower-str-ref-type? scope.ctx (& resolved-ty))
+                (lower-borrow-place-value-reference? scope.ctx (& resolved-ty))))]
           [stored : LowerExpr
             (if copied
               (lower-borrow-copy-to-inline-storage
-                ctx
+                scope.ctx
                 value-state
-                (lower-global-shared-view value)
-                (lower-global-shared-view resolved-ty)
-                (lower-global-shared-view arg-ty))
+                (& value)
+                (& resolved-ty)
+                (& arg-ty))
               (LowerExpr.Expr
                 value-state
                 (lower-global-shared-view value)
@@ -26822,15 +26338,15 @@
                     (lower-global-shared-view resolved-ty))
                     [(ast.AstType.Array _ count)
                       (if (tc_core.tc-call-slice-ref-formal?
-                        ctx
+                        scope.ctx
                         (lower-global-shared-view arg-ty))
                         (match (lower-emit-cast
                           stored-state
-                          (lower-global-shared-view reference)
+                          (& reference)
                           ;; Until packed, this is the array's one-word
                           ;; reference, not the two-word Slice formal.
                           (ast.ast-ty-ref-with-pools
-                            (tc_core.tc-context-pools ctx)
+                            (tc_core.tc-context-pools scope.ctx)
                             (tc_core.tc-call-temporary-lifetime-id)
                             (& resolved-ty))
                           (ast.AstType.U64))
@@ -26840,7 +26356,7 @@
                               (ir.compiler-ir-value-seq2
                                 ptr
                                 (ir.CompilerIrValue.I64 count))
-                              (lower-global-shared-view arg-ty))])
+                              (& arg-ty))])
                         (LowerExpr.Expr
                           stored-state
                           (lower-global-shared-view reference)
@@ -26853,12 +26369,12 @@
                 (match passed
                   [(LowerExpr.Expr passed-state passed-value _)
                     (if (tc_core.tc-cleanup-owning-aggregate-type?
-                      ctx
+                      scope.ctx
                       (lower-global-shared-view resolved-ty))
                       (match (lower-cleanup-symbol-for-type
-                        ctx
+                        scope.ctx
                         passed-state
-                        env
+                        scope.env
                         (lower-global-shared-view resolved-ty))
                         [(tc_core.ResultTcNameId.Ok cleanup-symbol)
                           (ResultLowerCallArg.Ok
@@ -26874,7 +26390,8 @@
                                   arg))))]
                         [(tc_core.ResultTcNameId.Err message)
                           (ResultLowerCallArg.Err
-                            (box (lower-diagnostic-at-expr ctx arg message)))])
+                            (box
+                              (lower-diagnostic-at-expr scope.ctx arg message)))])
                       (ResultLowerCallArg.Ok
                         (LowerCallArg.Arg
                           passed-state
@@ -26882,10 +26399,8 @@
                           (LowerMaybeArgWriteback.No))))]))]))])))
 
 (define (lower-call-arg-as
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [arg-id : i64]
   [arg : ast.AstExpr]
   [expected : ast.AstType]
@@ -26896,49 +26411,35 @@
       [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)) true]
       [_ false])
     (tc_core.tc-call-temporary-borrow-arg?
-      (tc_core.tc-context-expr-bases ctx)
+      (tc_core.tc-context-expr-bases scope.ctx)
       (lower-global-shared-view arg)))
-    (lower-call-arg-temporary-borrow ctx state env type-env arg arg-ty)
+    (lower-call-arg-temporary-borrow scope state arg arg-ty)
     (match (tc_core.tc-call-effective-arg-expr
-      ctx
-      type-env
+      scope.ctx
+      scope.type-env
       arg-id
       (lower-global-shared-view arg)
       expected)
       [(Ok effective-arg)
         (match (tc_core.tc-type-strip-region
-          (tc_core.tc-resolve-type ctx (lower-global-shared-view arg-ty)))
+          (tc_core.tc-resolve-type scope.ctx (lower-global-shared-view arg-ty)))
           [(MutRef _ _)
-            (match (lower-call-explicit-mut-borrow-place ctx effective-arg)
+            (match (lower-call-explicit-mut-borrow-place
+              scope.ctx
+              effective-arg)
               [(Some place)
                 (lower-call-arg-mut-borrow-place-as
-                  ctx
+                  scope
                   state
-                  env
-                  type-env
                   arg
                   effective-arg
                   arg-ty
                   place)]
               [(No)
-                (lower-call-arg-normal-as
-                  ctx
-                  state
-                  env
-                  type-env
-                  arg
-                  effective-arg
-                  arg-ty)])]
-          [_
-            (lower-call-arg-normal-as
-              ctx
-              state
-              env
-              type-env
-              arg
-              effective-arg
-              arg-ty)])]
-      [(Err message) (Err (box (lower-diagnostic-at-expr ctx arg message)))])))
+                (lower-call-arg-normal-as scope state arg effective-arg arg-ty)])]
+          [_ (lower-call-arg-normal-as scope state arg effective-arg arg-ty)])]
+      [(Err message)
+        (Err (box (lower-diagnostic-at-expr scope.ctx arg message)))])))
 
 ;; Arguments lower left-to-right, so append each writeback before recurring.
 ;; This preserves post-call writeback order without a prepend/copy pass.
@@ -26950,29 +26451,77 @@
     [(Some writeback) (lower_arg_writeback_vec.push-ref! writebacks writeback)]))
 
 (define (lower-call-args-as
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [args : (& args ast.AstExprList)]
   [types : ast.AstTypeList]) : ResultLowerCallArgs
   (lower-call-args-as-at
-    ctx
+    scope
     state
-    env
-    type-env
     (& args)
     (& types)
     0
     (lower_arg_writeback_vec.new)))
 
+(defenum LowerSnapshotMode
+  (Call)
+  (ExistingDestination)
+  (FreshDestination))
+
+(defstruct LowerOperandSnapshot
+  (mode LowerSnapshotMode)
+  (index i64)
+  (first-var i64)
+  (borrowed-place? bool))
+
+(define (lower-snapshot-call-operand
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [args : (& ast.AstExprList)]
+  [value : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]
+  [operand : LowerOperandSnapshot]) : ResultLowerExpr
+  (let
+    [existing-destination? : bool
+      (match operand.mode
+        [(ExistingDestination) true]
+        [_ false])]
+    [ordinary-call? : bool
+      (match operand.mode
+        [(Call) true]
+        [_ false])]
+    ;; A memory aggregate can alias a constructor's existing destination
+    ;; even when it is the final operand. Fresh storage only needs the
+    ;; ordinary evaluation-order proof.
+    [snapshot? : bool
+      (and
+        (not (lower-fresh-operand-value? scope.ctx value ty operand.first-var))
+        (or
+          (and
+            existing-destination?
+            (lower-inline-aggregate-abi-copy-needed? scope.ctx ty))
+          (and
+            (or
+              existing-destination?
+              (not (lower-operand-storage-immutable? scope.ctx state value ty)))
+            (not operand.borrowed-place?)
+            (lower-argument-snapshot-needed?
+              scope.ctx
+              state
+              scope.env
+              scope.type-env
+              args
+              operand.index))
+          (and
+            ordinary-call?
+            (lower-call-argument-unstable? scope.ctx state value ty))))]
+    (lower-snapshot-argument scope.ctx state value ty snapshot?)))
+
 ;; `writes` is the `lower-call-arg-snapshot` status of the arguments from
 ;; `index` on.
 (define (lower-call-args-as-at
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [args : (& args ast.AstExprList)]
   [types : (& types ast.AstTypeList)]
   [index : i64]
@@ -26991,31 +26540,32 @@
       (let
         [arg-id : i64
           (lower-context-expr-transparent-id
-            ctx
+            scope.ctx
             (ast.ast-expr-list-get args index 0))]
-        [arg : ast.AstExpr (tc_core.tc-context-expr-get ctx arg-id)]
+        [arg : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx arg-id)]
         [expected-id : i64
           (ast.ast-type-list-get types index (ast.ast-type-id-fallback))]
-        [expected : ast.AstType (tc_core.tc-context-type-get ctx expected-id)]
+        [expected : ast.AstType
+          (tc_core.tc-context-type-get scope.ctx expected-id)]
         [arg-ty : ast.AstType
           (tc_core.tc-type-without-regions
             (tc_core.tc-type-strip-invalidate
-              (tc_core.tc-resolve-type ctx (lower-global-shared-view expected))))]
+              (tc_core.tc-resolve-type
+                scope.ctx
+                (lower-global-shared-view expected))))]
         [first-var : i64 (lower-state-next-var state)]
         [borrowed-place? : bool
           (lower-borrowed-place-operand?
-            ctx
-            env
-            type-env
+            scope.ctx
+            scope.env
+            scope.type-env
             (lower-state-type-cache state)
             (lower-state-function-state state)
             arg-id
             (& arg-ty))]
         (match (lower-call-arg-as
-          ctx
+          scope
           state
-          env
-          type-env
           arg-id
           arg
           expected
@@ -27023,35 +26573,13 @@
           [(ResultLowerCallArg.Ok lowered-arg)
             (match lowered-arg
               [(LowerCallArg.Arg arg-state value maybe-writeback)
-                (match (lower-snapshot-argument
-                  ctx
+                (match (lower-snapshot-call-operand
+                  scope
                   arg-state
-                  (lower-global-shared-view value)
-                  (lower-global-shared-view arg-ty)
-                  (and
-                    (not
-                      (lower-fresh-operand-value?
-                        ctx
-                        (& value)
-                        (& arg-ty)
-                        first-var))
-                    (or
-                      (and
-                        (not
-                          (lower-operand-storage-immutable?
-                            ctx
-                            arg-state
-                            (lower-global-shared-view value)
-                            (lower-global-shared-view arg-ty)))
-                        (not borrowed-place?)
-                        (lower-argument-snapshot-needed?
-                          ctx
-                          arg-state
-                          env
-                          type-env
-                          args
-                          index))
-                      (lower-call-argument-unstable? ctx arg-state value arg-ty))))
+                  args
+                  value
+                  arg-ty
+                  (LowerOperandSnapshot (Call) index first-var borrowed-place?))
                   [(ResultLowerExpr.Ok
                       (LowerExpr.Expr snapshot-state snapshot-value _))
                     (let
@@ -27060,10 +26588,8 @@
                         (&mut next-writebacks)
                         maybe-writeback)
                       (match (lower-call-args-as-at
-                        ctx
+                        scope
                         snapshot-state
-                        env
-                        type-env
                         args
                         types
                         (+ index 1)
@@ -27097,7 +26623,7 @@
         state
         storage
         0
-        (lower-global-shared-view referent-ty))
+        (& referent-ty))
         [(LowerExpr.Expr load-state loaded _)
           (lower-state-emit-at-expr
             ctx
@@ -27115,7 +26641,7 @@
           state
           storage
           0
-          (ast.clone-ast-type (& field.ty)))
+          (& field.ty))
           [(LowerExpr.Expr loaded value _)
             ;; Materialize the current root after later argument evaluation
             ;; and earlier writebacks. Copying the original whole root back
@@ -27123,9 +26649,9 @@
             (match (lower-borrow-copy-to-inline-storage
               ctx
               loaded
-              (Var field.local-id)
-              (ast.clone-ast-type (& field.root-ty))
-              (ast.clone-ast-type (& field.root-ty)))
+              (& (Var field.local-id))
+              (& field.root-ty)
+              (& field.root-ty))
               [(LowerExpr.Expr copied root-storage _)
                 (match (lower-load-inline-value-at-offset
                   ctx
@@ -27135,11 +26661,11 @@
                     (& root-storage)
                     field.offset
                     value
-                    (ast.clone-ast-type (& field.ty))
+                    (& field.ty)
                     (lower-type-size ctx (& field.ty)))
                   root-storage
                   0
-                  (ast.clone-ast-type (& field.root-ty)))
+                  (& field.root-ty))
                   [(LowerExpr.Expr merged root _)
                     (lower-state-emit-at-expr
                       ctx
@@ -27151,12 +26677,7 @@
                       origin)])])]))]
     [(LowerArgWriteback.Cleanup value value-ty copied cleanup-symbol origin)
       (match (if copied
-        (lower-load-inline-value-at-offset
-          ctx
-          state
-          value
-          0
-          (lower-global-shared-view value-ty))
+        (lower-load-inline-value-at-offset ctx state value 0 (& value-ty))
         (LowerExpr.Expr state value value-ty))
         [(LowerExpr.Expr load-state current _)
           (match (lower-state-alloc-var load-state)
@@ -27345,8 +26866,8 @@
 (define (lower-operand-snapshot-type?
   [ctx : tc_core.TcContext]
   [tail : (& tail LowerSnapshotTail)]
-  [ty : ast.AstType]) : bool
-  (match (& ty)
+  [ty : (& ast.AstType)]) : bool
+  (match ty
     [(or (Unit) (Never)) false]
     [(or (Ref _ _) (MutRef _ _))
       (match tail
@@ -27409,21 +26930,12 @@
               [(>= var-id first-var) writes]
               [(lower-state-address-taken-var? state var-id)
                 (if (or
-                  (not
-                    (lower-operand-snapshot-type?
-                      ctx
-                      tail
-                      (lower-global-shared-view ty)))
+                  (not (lower-operand-snapshot-type? ctx tail (& ty)))
                   (lower-snapshot-tail-reads-only? ctx tail))
                   writes
                   2)]
               [(= writes 0) 0]
-              [(not
-                  (lower-operand-snapshot-type?
-                    ctx
-                    tail
-                    (lower-global-shared-view ty)))
-                writes]
+              [(not (lower-operand-snapshot-type? ctx tail (& ty))) writes]
               [else
                 (lower-snapshot-tail-write-code
                   ctx
@@ -27436,10 +26948,7 @@
               (match tail
                 [(Operand _) true]
                 [_ false])
-              (lower-operand-snapshot-type?
-                ctx
-                tail
-                (lower-global-shared-view ty))
+              (lower-operand-snapshot-type? ctx tail (& ty))
               (not (lower-snapshot-tail-reads-only? ctx tail)))
               2
               writes)]
@@ -27469,40 +26978,41 @@
   [type-env : tc_core.TcTypeEnv]
   [args : (& args ast.AstExprList)]
   [types : ast.AstTypeList]) : ResultLowerArgs
-  (lower-args-as-at ctx state env type-env (& args) (& types) 0 false false))
+  (lower-args-as-at
+    (LowerExprScope ctx env type-env)
+    state
+    (& args)
+    (& types)
+    0
+    false
+    false))
 
 ;; Every constructor operand must be a value before destination writes start.
 ;; The last memory aggregate may alias an earlier destination field too; a
 ;; shallow snapshot transfers its representation without cloning owned handles.
 (define (lower-constructor-args-as
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [args : (& args ast.AstExprList)]
   [types : ast.AstTypeList]) : ResultLowerArgs
-  (lower-args-as-at ctx state env type-env (& args) (& types) 0 true false))
+  (lower-args-as-at scope state (& args) (& types) 0 true false))
 
 ;; A constructor whose destination is reserved after its operands are
 ;; evaluated: no operand can alias that fresh storage, so an operand needs a
 ;; snapshot only when a later operand could change its storage first (the
 ;; evaluation-order proof). There is no callee, so no call stability applies.
 (define (lower-fresh-constructor-args-as
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [args : (& args ast.AstExprList)]
   [types : ast.AstTypeList]) : ResultLowerArgs
-  (lower-args-as-at ctx state env type-env (& args) (& types) 0 true true))
+  (lower-args-as-at scope state (& args) (& types) 0 true true))
 
 ;; `writes` is the `lower-operand-snapshot` status of the arguments from
 ;; `index` on.
 (define (lower-args-as-at
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [args : (& args ast.AstExprList)]
   [types : (& types ast.AstTypeList)]
   [index : i64]
@@ -27519,106 +27029,69 @@
       (let
         [arg-id : i64
           (lower-context-expr-transparent-id
-            ctx
+            scope.ctx
             (ast.ast-expr-list-get args index 0))]
-        [arg : ast.AstExpr (tc_core.tc-context-expr-get ctx arg-id)]
+        [arg : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx arg-id)]
         [expected-id : i64
           (ast.ast-type-list-get types index (ast.ast-type-id-fallback))]
-        [expected : ast.AstType (tc_core.tc-context-type-get ctx expected-id)]
+        [expected : ast.AstType
+          (tc_core.tc-context-type-get scope.ctx expected-id)]
         [arg-ty : ast.AstType
           (tc_core.tc-type-without-regions
-            (tc_core.tc-resolve-type ctx (lower-global-shared-view expected)))]
+            (tc_core.tc-resolve-type
+              scope.ctx
+              (lower-global-shared-view expected)))]
         [first-var : i64 (lower-state-next-var state)]
         [borrowed-place? : bool
           (lower-borrowed-place-operand?
-            ctx
-            env
-            type-env
+            scope.ctx
+            scope.env
+            scope.type-env
             (lower-state-type-cache state)
             (lower-state-function-state state)
             arg-id
             (& arg-ty))]
         (match (tc_core.tc-call-effective-arg-expr
-          ctx
-          type-env
+          scope.ctx
+          scope.type-env
           arg-id
           (lower-global-shared-view arg)
           expected)
           [(tc_core.ResultTcExpr.Ok effective-arg)
             (match (lower-expr-expected
-              ctx
+              scope.ctx
               (lower-disarm-move-aware-resource-expr
                 state
-                env
-                (lower-global-shared-view effective-arg))
-              env
-              type-env
+                scope.env
+                (& effective-arg))
+              scope.env
+              scope.type-env
               effective-arg
               arg-ty
               arg)
               [(ResultLowerExpr.Ok lowered)
                 (match lowered
                   [(LowerExpr.Expr arg-state value value-ty)
-                    (match (lower-snapshot-argument
-                      ctx
+                    (match (lower-snapshot-call-operand
+                      scope
                       arg-state
-                      (lower-global-shared-view value)
-                      (lower-global-shared-view value-ty)
-                      (and
-                        (not
-                          (lower-fresh-operand-value?
-                            ctx
-                            (& value)
-                            (& value-ty)
-                            first-var))
-                        (if (and snapshot-final? (not fresh-destination?))
-                          (or
-                            ;; A memory-class operand may alias the existing
-                            ;; destination it is stored into. A register value
-                            ;; cannot be changed by the destination's stores, so
-                            ;; it keeps only the evaluation-order proof.
-                            (lower-inline-aggregate-abi-copy-needed?
-                              ctx
-                              value-ty)
-                            (and
-                              (not borrowed-place?)
-                              (lower-argument-snapshot-needed?
-                                ctx
-                                arg-state
-                                env
-                                type-env
-                                args
-                                index)))
-                          (or
-                            (and
-                              (not
-                                (lower-operand-storage-immutable?
-                                  ctx
-                                  arg-state
-                                  (lower-global-shared-view value)
-                                  (lower-global-shared-view value-ty)))
-                              (not borrowed-place?)
-                              (lower-argument-snapshot-needed?
-                                ctx
-                                arg-state
-                                env
-                                type-env
-                                args
-                                index))
-                            (and
-                              (not snapshot-final?)
-                              (lower-call-argument-unstable?
-                                ctx
-                                arg-state
-                                (lower-global-shared-view value)
-                                value-ty))))))
+                      args
+                      value
+                      value-ty
+                      (LowerOperandSnapshot
+                        (if snapshot-final?
+                          (if fresh-destination?
+                            (FreshDestination)
+                            (ExistingDestination))
+                          (Call))
+                        index
+                        first-var
+                        borrowed-place?))
                       [(ResultLowerExpr.Ok
                           (LowerExpr.Expr snapshot-state snapshot-value _))
                         (match (lower-args-as-at
-                          ctx
+                          scope
                           snapshot-state
-                          env
-                          type-env
                           args
                           types
                           (+ index 1)
@@ -27637,7 +27110,7 @@
               [(ResultLowerExpr.Err message) (ResultLowerArgs.Err message)])]
           [(tc_core.ResultTcExpr.Err message)
             (ResultLowerArgs.Err
-              (box (lower-diagnostic-at-expr ctx arg message)))])))))
+              (box (lower-diagnostic-at-expr scope.ctx arg message)))])))))
 
 ;; Mutable-reference formals need call-aware lowering for writebacks, while
 ;; borrowed Slice formals need it for the closed call-local unsize path.
@@ -27679,7 +27152,7 @@
   (if (or
     (lower-call-type-list-needs-call-aware-args? ctx types)
     (lower-call-args-borrow-temporary? ctx args))
-    (lower-call-args-as ctx state env type-env args types)
+    (lower-call-args-as (LowerExprScope ctx env type-env) state args types)
     (match (lower-args-as ctx state env type-env args types)
       [(ResultLowerArgs.Ok args-state values)
         (ResultLowerCallArgs.Ok args-state values (LowerArgWritebacks.None))]
@@ -27870,7 +27343,9 @@
                         base-state
                         base
                         0
-                        (I64 (csym.compiler-registry-handle-child-index handle))
+                        (&
+                          (I64
+                            (csym.compiler-registry-handle-child-index handle)))
                         (I64))]
                     [done-state
                       (try
@@ -27921,7 +27396,7 @@
                 state
                 dst
                 0
-                (I64 (csym.compiler-registry-handle-child-index handle))
+                (& (I64 (csym.compiler-registry-handle-child-index handle)))
                 (I64))]
             (lower-store-inline-payload-values
               ctx
@@ -27959,7 +27434,7 @@
 (define (lower-variant-payload-fields-for-handle
   [ctx : tc_core.TcContext]
   [handle : i64]
-  [resolved-scrut-ty : ast.AstType]
+  [resolved-scrut-ty : (& ast.AstType)]
   [fields : ast.AstTypeList]) : ast.AstTypeList
   ;; A variant handle encodes both the enum declaration and the variant index.
   ;; Construction and matching must resolve payload annotations in the enum's
@@ -27973,7 +27448,7 @@
       field-ctx
       (lower-enum-constructor-fields-for-result
         field-ctx
-        resolved-scrut-ty
+        (ast.clone-ast-type resolved-scrut-ty)
         fields))))
 
 (define (lower-construct-enum-with-name
@@ -27995,13 +27470,11 @@
             (lower-variant-payload-fields-for-handle
               ctx
               handle
-              (lower-global-shared-view enum-ty)
+              (& enum-ty)
               fields)]
           (match (lower-fresh-constructor-args-as
-            ctx
+            (LowerExprScope ctx env type-env)
             state
-            env
-            type-env
             args
             (lower-global-shared-view resolved-fields))
             [(Ok args-state values)
@@ -28071,24 +27544,18 @@
             (lower-variant-payload-fields-for-handle
               ctx
               handle
-              (lower-global-shared-view enum-ty)
+              (& enum-ty)
               fields)]
-          (match (if (lower-store-destination-result-slot?
-            state
-            (lower-global-shared-view dst))
+          (match (if (lower-store-destination-result-slot? state (& dst))
             ;; Building straight into the result slot: no operand aliases it.
             (lower-fresh-constructor-args-as
-              ctx
+              (LowerExprScope ctx env type-env)
               state
-              env
-              type-env
               args
               (lower-global-shared-view resolved-fields))
             (lower-constructor-args-as
-              ctx
+              (LowerExprScope ctx env type-env)
               state
-              env
-              type-env
               args
               (lower-global-shared-view resolved-fields)))
             [(Ok args-state values)
@@ -28221,14 +27688,8 @@
         (tc_core.tc-context-with-nominal-owner-handle-module ctx struct-handle)
         (lower-context-with-nominal-owner-module-id ctx struct-id))]
     (match (if (csym.compiler-symbols-handle-found? struct-handle)
-      (lower-struct-fields-at-handle
-        field-ctx
-        struct-handle
-        (lower-global-shared-view struct-name))
-      (lower-struct-fields-id
-        field-ctx
-        struct-id
-        (lower-global-shared-view struct-name)))
+      (lower-struct-fields-at-handle field-ctx struct-handle (& struct-name))
+      (lower-struct-fields-id field-ctx struct-id (& struct-name)))
       [(Ok fields)
         (let
           [struct-ty : ast.AstType
@@ -28242,10 +27703,8 @@
                 (lower-global-shared-view struct-ty)
                 (lower-global-shared-view fields)))]
           (match (lower-fresh-constructor-args-as
-            ctx
+            (LowerExprScope ctx env type-env)
             state
-            env
-            type-env
             args
             field-types)
             [(Ok args-state values)
@@ -28282,14 +27741,8 @@
         (tc_core.tc-context-with-nominal-owner-handle-module ctx struct-handle)
         (lower-context-with-nominal-owner-module-id ctx struct-id))]
     (match (if (csym.compiler-symbols-handle-found? struct-handle)
-      (lower-struct-fields-at-handle
-        field-ctx
-        struct-handle
-        (lower-global-shared-view struct-name))
-      (lower-struct-fields-id
-        field-ctx
-        struct-id
-        (lower-global-shared-view struct-name)))
+      (lower-struct-fields-at-handle field-ctx struct-handle (& struct-name))
+      (lower-struct-fields-id field-ctx struct-id (& struct-name)))
       [(Ok fields)
         (let
           [struct-ty : ast.AstType
@@ -28302,18 +27755,18 @@
                 field-ctx
                 struct-ty
                 (lower-global-shared-view fields)))]
-          (match (if (lower-store-destination-result-slot?
-            state
-            (lower-global-shared-view dst))
+          (match (if (lower-store-destination-result-slot? state (& dst))
             ;; Building straight into the result slot: no operand aliases it.
             (lower-fresh-constructor-args-as
-              ctx
+              (LowerExprScope ctx env type-env)
               state
-              env
-              type-env
               args
               (lower-global-shared-view field-types))
-            (lower-constructor-args-as ctx state env type-env args field-types))
+            (lower-constructor-args-as
+              (LowerExprScope ctx env type-env)
+              state
+              args
+              field-types))
             [(Ok args-state values)
               (let
                 [address
@@ -28357,7 +27810,7 @@
                         filled
                         (& base)
                         (* slot 8)
-                        (I64 0)
+                        (& (I64 0))
                         (U64))))
                   filled)]
               [else
@@ -28373,8 +27826,8 @@
                   [(Expr filled _ _) filled])])]
           (Ok (Expr zeroed base array-ty)))])))
 
-(define (lower-nullary-variant-result-type? [ty : ast.AstType]) : bool
-  (match (tc_core.tc-type-strip-region ty)
+(define (lower-nullary-variant-result-type? [ty : (& ast.AstType)]) : bool
+  (match (tc_core.tc-type-strip-region (ast.clone-ast-type ty))
     [(or (Enum _) (EnumArgs _ _)) true]
     [_ false]))
 
@@ -28387,21 +27840,21 @@
   [raw-name-id : i64]
   [lookup-name-id : i64]
   [expr-ty : ast.AstType]) : ResultLowerExpr
-  (if (lower-nullary-variant-result-type? (lower-global-shared-view expr-ty))
+  (if (lower-nullary-variant-result-type? (& expr-ty))
     (let
       [lookup-name : String
         (lower-variant-constructor-lookup-name
           ctx
           (lower-global-shared-view name)
           raw-name-id
-          (lower-global-shared-view expr-ty))]
+          (& expr-ty))]
       [symbols : (& ctx csym.CompilerSymbols) (tc_core.tc-context-symbols ctx)]
       [handle : i64
         (lower-variant-constructor-handle-id-or
           ctx
           name
           raw-name-id
-          (lower-global-shared-view expr-ty)
+          (& expr-ty)
           (csym.compiler-symbols-missing-handle))]
       (if (csym.compiler-symbols-handle-found? handle)
         (match (csym.compiler-registries-variant-fields-indexed symbols handle)
@@ -28447,11 +27900,7 @@
         (match v
           [(Global name)
             (if (lower-type-register-group? ctx t)
-              (match (lower-load-group-from-ptr
-                ctx
-                s
-                (GlobalAddr name)
-                (lower-global-shared-view t))
+              (match (lower-load-group-from-ptr ctx s (GlobalAddr name) (& t))
                 [(Expr ls lv _) (Ok (Expr ls lv t))])
               (Ok lowered))]
           [_ (Ok lowered)])])))
@@ -28462,7 +27911,7 @@
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [name-id : i64]
-  [expr-ty : ast.AstType]) : ResultLowerExpr
+  [expr-ty : (& ast.AstType)]) : ResultLowerExpr
   ;; Mirror lower-var-or-nullary-variant -- a register-group GLOBAL read
   ;; yields CompilerIrValue.Global and must be materialized into a group VALUE (load both
   ;; words) before any CompilerIrInstr.Word/struct-get/match extraction; main's interned
@@ -28470,7 +27919,12 @@
   (lower-materialize-group-global
     ctx
     (if (sym_i64_env.sym-i64-contains-id env name-id)
-      (lower-var-id-storage-aware ctx state env name-id expr-ty)
+      (lower-var-id-storage-aware
+        ctx
+        state
+        env
+        name-id
+        (ast.clone-ast-type expr-ty))
       (let
         [name : String
           (lower-context-intern-str
@@ -28505,33 +27959,31 @@
               lookup-name
               name-id
               (lower-hygiene-root-lookup-id ctx env name-id lookup-name-id)
-              expr-ty)]
+              (ast.clone-ast-type expr-ty))]
           [(Err message) (Err (box (lower-diagnostic message)))])))))
 
 (define (lower-bare-length-call? [name-id : i64] [arg-count : i64]) : bool
   (and (= name-id cbi.compiler-builtin-id-length) (= arg-count 1)))
 
 (define (lower-call-result-type-fast
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
+  [scope : LowerExprScope]
   [type-cache : LowerTypeCache]
   [_function-state : CompilerLowerFunctionState]
-  [func : ast.AstExpr]
-  [args : ast.AstExprList]) : tc_core.ResultTcType
-  (match (ast.ast-expr-unspan (& func))
+  [func : (& ast.AstExpr)]
+  [args : (& ast.AstExprList)]) : tc_core.ResultTcType
+  (match (ast.ast-expr-unspan func)
     [(Var name)
       (let
         [source-id : i64
           (tc_core.macro-hygiene-global-source-name-id-or
-            (tc_core.tc-context-structural-session ctx)
+            (tc_core.tc-context-structural-session scope.ctx)
             name
             name)]
         (match (lower-lookup-type-id
-          ctx
+          scope.ctx
           (lower-global-shared-view type-cache)
-          env
-          type-env
+          scope.env
+          scope.type-env
           name)
           [(Ok fn-ty)
             ;; The receiver, rather than the binding's signature, can select
@@ -28539,17 +27991,19 @@
             (if (lower-bare-length-call? name args.len)
               (Err "lower: length result type depends on the receiver")
               (match (tc_core.tc-type-strip-region
-                (tc_core.tc-resolve-type ctx (lower-global-shared-view fn-ty)))
+                (tc_core.tc-resolve-type
+                  scope.ctx
+                  (lower-global-shared-view fn-ty)))
                 [(Func _ ret)
                   (Ok
                     (tc_core.tc-type-without-regions
                       (tc_core.tc-resolve-type
-                        ctx
-                        (tc_core.tc-context-type-get ctx ret))))]
+                        scope.ctx
+                        (tc_core.tc-context-type-get scope.ctx ret))))]
                 [(Enum _) (Ok (tc_core.tc-type-without-regions fn-ty))]
                 [_ (Err "lower: call result type is not fast-pathable")]))]
           [(Err message)
-            (if (lower-builtin-call-available-id? ctx env type-env source-id)
+            (if (lower-builtin-call-available-id? scope source-id)
               (cond
                 [(cbi.compiler-builtin-lower-length-call-id? source-id)
                   (Ok (I64))]
@@ -28561,14 +28015,14 @@
       (match (__tl-box-place lambda-box)
         [(Lambda params maybe-ret body-box)
           (let
-            [body : ast.AstExpr (lower-context-expr-get ctx body-box)]
+            [body : ast.AstExpr (lower-context-expr-get scope.ctx body-box)]
             [fn-ty : ast.AstType
               (try
                 (lower-query-with-visible-lifetimes
-                  type-env
+                  scope.type-env
                   (tc_core.tc-lambda-expr-allow-ref-captures
-                    ctx
-                    type-env
+                    scope.ctx
+                    scope.type-env
                     (lower-global-shared-view params)
                     (lower-global-shared-view maybe-ret)
                     (lower-global-shared-view body))))]
@@ -28577,8 +28031,8 @@
                 (Ok
                   (tc_core.tc-type-without-regions
                     (tc_core.tc-resolve-type
-                      ctx
-                      (tc_core.tc-context-type-get ctx ret))))]
+                      scope.ctx
+                      (tc_core.tc-context-type-get scope.ctx ret))))]
               [_ (Err "lower: call result type is not fast-pathable")]))])]
     [_ (Err "lower: call result type is not fast-pathable")]))
 
@@ -28786,9 +28240,7 @@
                 (tc_core.tc-unop-type op actual-ty))]))])))
 
 (define (lower-if-result-type-fast
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
+  [scope : LowerExprScope]
   [type-cache : LowerTypeCache]
   [function-state : CompilerLowerFunctionState]
   [then-branch : ast.AstExpr]
@@ -28797,80 +28249,77 @@
     [then-ty
       (try
         (lower-expr-result-type-fast
-          ctx
-          env
-          type-env
+          scope
           (lower-global-shared-view type-cache)
           function-state
-          (lower-global-shared-view then-branch)))]
+          (& then-branch)))]
     [else-ty
       (try
         (lower-expr-result-type-fast
-          ctx
-          env
-          type-env
+          scope
           type-cache
           function-state
-          (lower-global-shared-view else-branch)))]
+          (& else-branch)))]
     (match (tc_core.tc-merge-branch-type
-      ctx
-      type-env
+      scope.ctx
+      scope.type-env
       (lower-global-shared-view then-ty)
       (lower-global-shared-view else-ty))
       [(Ok merged) (Ok merged)]
       [(Err message)
         (if (and
           (tc_core.tc-integer-literal-expr?
-            ctx
+            scope.ctx
             (lower-global-shared-view then-branch))
           (tc_core.tc-integer-type? (lower-global-shared-view else-ty)))
           (let
             [contextual-then
               (try
                 (tc_core.tc-integer-literal-expr-with-expected
-                  ctx
+                  scope.ctx
                   then-branch
                   (lower-global-shared-view else-ty)))]
-            (tc_core.tc-merge-branch-type ctx type-env contextual-then else-ty))
+            (tc_core.tc-merge-branch-type
+              scope.ctx
+              scope.type-env
+              contextual-then
+              else-ty))
           (if (and
             (tc_core.tc-integer-literal-expr?
-              ctx
+              scope.ctx
               (lower-global-shared-view else-branch))
             (tc_core.tc-integer-type? (lower-global-shared-view then-ty)))
             (let
               [contextual-else
                 (try
                   (tc_core.tc-integer-literal-expr-with-expected
-                    ctx
+                    scope.ctx
                     else-branch
                     (lower-global-shared-view then-ty)))]
               (tc_core.tc-merge-branch-type
-                ctx
-                type-env
+                scope.ctx
+                scope.type-env
                 then-ty
                 contextual-else))
             (Err message)))])))
 
 (define (lower-expr-list-result-type-fast
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
+  [scope : LowerExprScope]
   [type-cache : LowerTypeCache]
   [function-state : CompilerLowerFunctionState]
-  [exprs : ast.AstExprList]) : tc_core.ResultTcType
+  [exprs : (& ast.AstExprList)]) : tc_core.ResultTcType
   (let
     [len : i64 exprs.len]
     (if (= len 0)
       (Ok (Unit))
       (lower-expr-result-type-fast
-        ctx
-        env
-        type-env
+        scope
         type-cache
         function-state
-        (lower-context-expr-get
-          ctx
-          (ast.ast-expr-list-get (& exprs) (- len 1) 0))))))
+        (&
+          (lower-context-expr-get
+            scope.ctx
+            (ast.ast-expr-list-get exprs (- len 1) 0)))))))
 
 (define (lower-pattern-list-bind-local-names
   [env : sym_i64_env.SymI64Env]
@@ -28939,28 +28388,31 @@
     [_ (lower-pattern-bind-local-names env pattern)]))
 
 (define (lower-match-arm-result-type-fast
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
+  [scope : LowerExprScope]
   [type-cache : LowerTypeCache]
   [function-state : CompilerLowerFunctionState]
-  [scrut-ty : ast.AstType]
+  [scrut-ty : (& ast.AstType)]
   [arm : ast.AstMatchArm]) : tc_core.ResultTcType
   (match arm
     [(Arm pattern body-box)
       (let
-        [body : ast.AstExpr (lower-context-expr-get ctx body-box)]
+        [body : ast.AstExpr (lower-context-expr-get scope.ctx body-box)]
         [arm-type-env
           (try
             (tc_core.tc-bind-match-pattern
-              ctx
-              type-env
-              (lower-global-shared-view scrut-ty)
+              scope.ctx
+              scope.type-env
+              (ast.clone-ast-type scrut-ty)
               (lower-global-shared-view pattern)))]
         (lower-expr-result-type-fast
-          ctx
-          (lower-match-pattern-bind-local-names ctx env scrut-ty pattern)
-          arm-type-env
+          (LowerExprScope
+            scope.ctx
+            (lower-match-pattern-bind-local-names
+              scope.ctx
+              scope.env
+              (ast.clone-ast-type scrut-ty)
+              pattern)
+            arm-type-env)
           type-cache
           function-state
           body))]))
@@ -28981,12 +28433,10 @@
       [got
         (try
           (lower-match-arm-result-type-fast
-            ctx
-            env
-            type-env
+            (LowerExprScope ctx env type-env)
             (lower-global-shared-view type-cache)
             function-state
-            (lower-global-shared-view scrut-ty)
+            (& scrut-ty)
             (ast.ast-match-arm-list-get arms index (ast.ast-match-arm-fallback))))]
       [merged : ast.AstType
         (try (tc_core.tc-merge-branch-type ctx type-env want got))]
@@ -29002,20 +28452,16 @@
         merged))))
 
 (define (lower-match-result-type-fast
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
+  [scope : LowerExprScope]
   [type-cache : LowerTypeCache]
   [function-state : CompilerLowerFunctionState]
-  [scrutinee : ast.AstExpr]
+  [scrutinee : (& ast.AstExpr)]
   [arms : (& arms ast.AstMatchArmList)]) : tc_core.ResultTcType
   (let
     [scrut-ty
       (try
         (lower-expr-result-type-fast
-          ctx
-          env
-          type-env
+          scope
           (lower-global-shared-view type-cache)
           function-state
           scrutinee))]
@@ -29025,20 +28471,18 @@
         [first-ty
           (try
             (lower-match-arm-result-type-fast
-              ctx
-              env
-              type-env
+              scope
               (lower-global-shared-view type-cache)
               function-state
-              (lower-global-shared-view scrut-ty)
+              (& scrut-ty)
               (ast.ast-match-arm-list-get
                 (& arms)
                 0
                 (ast.ast-match-arm-fallback))))]
         (lower-match-rest-result-types-fast-at
-          ctx
-          env
-          type-env
+          scope.ctx
+          scope.env
+          scope.type-env
           type-cache
           function-state
           scrut-ty
@@ -29132,8 +28576,8 @@
 
 (define (lower-let-bindings-local-env
   [env : sym_i64_env.SymI64Env]
-  [bindings : ast.AstLetBindingList]) : sym_i64_env.SymI64Env
-  (lower-let-bindings-local-env-at env (& bindings) 0))
+  [bindings : (& ast.AstLetBindingList)]) : sym_i64_env.SymI64Env
+  (lower-let-bindings-local-env-at env bindings 0))
 
 (define (lower-let-bindings-local-env-at
   [env : sym_i64_env.SymI64Env]
@@ -29161,84 +28605,58 @@
       (tc_core.tc-project-from-region-container container-ty projected-ty))))
 
 (define (lower-index-result-type-fast
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
+  [scope : LowerExprScope]
   [type-cache : LowerTypeCache]
   [function-state : CompilerLowerFunctionState]
-  [index : ast.AstExpr]) : tc_core.ResultTcType
+  [index : (& ast.AstExpr)]) : tc_core.ResultTcType
   ;; The type checker contextually adopts i64 for a bare integer index. Do not
   ;; let the syntax-only result cache reintroduce the default i32 type and a
   ;; narrowing/sign-extension pair after that checked decision.
-  (if (tc_core.tc-integer-literal-expr? ctx (lower-global-shared-view index))
+  (if (tc_core.tc-integer-literal-expr? scope.ctx (lower-clone-ast-expr index))
     (Ok (I64))
     (let
       [index-ty : ast.AstType
         (try
-          (lower-expr-result-type-fast
-            ctx
-            env
-            type-env
-            type-cache
-            function-state
-            index))]
+          (lower-expr-result-type-fast scope type-cache function-state index))]
       (if (tc_core.tc-integer-type? (lower-global-shared-view index-ty))
         (Ok index-ty)
         (Err "lower: index result type is not fast-pathable")))))
 
 (define (lower-unary-result-type-fast
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
+  [scope : LowerExprScope]
   [type-cache : LowerTypeCache]
   [function-state : CompilerLowerFunctionState]
   [op : ast.AstUnOp]
   [inner : ast.AstExpr]) : tc_core.ResultTcType
   (let
     [inner-ty : ast.AstType
-      (try
-        (lower-expr-result-type-fast
-          ctx
-          env
-          type-env
-          type-cache
-          function-state
-          inner))]
+      (try (lower-expr-result-type-fast scope type-cache function-state inner))]
     [result-ty : ast.AstType (try (tc_core.tc-unop-type op inner-ty))]
     (Ok
-      (tc_core.tc-type-without-regions (tc_core.tc-resolve-type ctx result-ty)))))
+      (tc_core.tc-type-without-regions
+        (tc_core.tc-resolve-type scope.ctx result-ty)))))
 
 (define (lower-tuple-ref-result-type-fast
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
+  [scope : LowerExprScope]
   [type-cache : LowerTypeCache]
   [function-state : CompilerLowerFunctionState]
-  [tuple-expr : ast.AstExpr]
+  [tuple-expr : (& ast.AstExpr)]
   [index : i64]) : tc_core.ResultTcType
   (let
     [tuple-ty : ast.AstType
       (try
-        (lower-expr-result-type-fast
-          ctx
-          env
-          type-env
-          type-cache
-          function-state
-          tuple-expr))]
+        (lower-expr-result-type-fast scope type-cache function-state tuple-expr))]
     (match (tc_core.tc-type-strip-region
-      (tc_core.tc-resolve-type ctx (lower-global-shared-view tuple-ty)))
+      (tc_core.tc-resolve-type scope.ctx (lower-global-shared-view tuple-ty)))
       [(Tuple elem-tys)
         (let
           [elem-ty : ast.AstType
             (try (tc_core.tc-type-list-ref (deref elem-tys) index))]
-          (Ok (lower-projected-result-type-fast ctx tuple-ty elem-ty)))]
+          (Ok (lower-projected-result-type-fast scope.ctx tuple-ty elem-ty)))]
       [_ (Err "lower: tuple-ref result type is not fast-pathable")])))
 
 (define (lower-array-ref-result-type-fast
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
+  [scope : LowerExprScope]
   [type-cache : LowerTypeCache]
   [function-state : CompilerLowerFunctionState]
   [array-expr : ast.AstExpr]
@@ -29247,41 +28665,31 @@
     [_
       (try
         (lower-index-result-type-fast
-          ctx
-          env
-          type-env
+          scope
           (lower-global-shared-view type-cache)
           function-state
           index))]
     [array-ty : ast.AstType
       (try
-        (lower-expr-result-type-fast
-          ctx
-          env
-          type-env
-          type-cache
-          function-state
-          array-expr))]
+        (lower-expr-result-type-fast scope type-cache function-state array-expr))]
     (match (tc_core.tc-type-strip-region
-      (tc_core.tc-resolve-type ctx (lower-global-shared-view array-ty)))
+      (tc_core.tc-resolve-type scope.ctx (lower-global-shared-view array-ty)))
       [(Array elem-ty _)
         (Ok
           (lower-projected-result-type-fast
-            ctx
+            scope.ctx
             array-ty
-            (tc_core.tc-context-type-get ctx elem-ty)))]
+            (tc_core.tc-context-type-get scope.ctx elem-ty)))]
       [(DynArray elem-ty)
         (Ok
           (lower-projected-result-type-fast
-            ctx
+            scope.ctx
             array-ty
-            (tc_core.tc-context-type-get ctx elem-ty)))]
+            (tc_core.tc-context-type-get scope.ctx elem-ty)))]
       [_ (Err "lower: array-ref result type is not fast-pathable")])))
 
 (define (lower-string-ref-result-type-fast
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
+  [scope : LowerExprScope]
   [type-cache : LowerTypeCache]
   [function-state : CompilerLowerFunctionState]
   [str : ast.AstExpr]
@@ -29290,87 +28698,62 @@
     [_
       (try
         (lower-index-result-type-fast
-          ctx
-          env
-          type-env
+          scope
           (lower-global-shared-view type-cache)
           function-state
           index))]
     [str-ty : ast.AstType
-      (try
-        (lower-expr-result-type-fast
-          ctx
-          env
-          type-env
-          type-cache
-          function-state
-          str))]
-    (if (lower-string-handle-type? ctx str-ty)
+      (try (lower-expr-result-type-fast scope type-cache function-state str))]
+    (if (lower-string-handle-type? scope.ctx str-ty)
       (Ok (Char))
       (Err "lower: string-ref result type is not fast-pathable"))))
 
 (define (lower-struct-get-result-type-fast
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
+  [scope : LowerExprScope]
   [type-cache : LowerTypeCache]
   [function-state : CompilerLowerFunctionState]
-  [receiver : ast.AstExpr]
+  [receiver : (& ast.AstExpr)]
   [field : i64]) : tc_core.ResultTcType
   (let
     [receiver-ty : ast.AstType
       (try
-        (lower-expr-result-type-fast
-          ctx
-          env
-          type-env
-          type-cache
-          function-state
-          receiver))]
+        (lower-expr-result-type-fast scope type-cache function-state receiver))]
     (match (tc_core.tc-type-strip-region
-      (tc_core.tc-resolve-type ctx (lower-global-shared-view receiver-ty)))
+      (tc_core.tc-resolve-type scope.ctx (lower-global-shared-view receiver-ty)))
       [(Struct struct-name)
         (let
           [field-ty : ast.AstType
-            (try (tc_core.tc-struct-field-type-id ctx struct-name field))]
-          (Ok (lower-projected-result-type-fast ctx receiver-ty field-ty)))]
+            (try (tc_core.tc-struct-field-type-id scope.ctx struct-name field))]
+          (Ok (lower-projected-result-type-fast scope.ctx receiver-ty field-ty)))]
       [(StructArgs struct-name lifetimes)
         (let
           [field-ty : ast.AstType
             (try
               (tc_core.tc-struct-field-type-with-args-id
-                ctx
+                scope.ctx
                 struct-name
                 (deref lifetimes)
                 field))]
-          (Ok (lower-projected-result-type-fast ctx receiver-ty field-ty)))]
+          (Ok (lower-projected-result-type-fast scope.ctx receiver-ty field-ty)))]
       [_ (Err "lower: field projection result type is not fast-pathable")])))
 
 (define (lower-box-get-result-type-fast
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
+  [scope : LowerExprScope]
   [type-cache : LowerTypeCache]
   [function-state : CompilerLowerFunctionState]
-  [box-expr : ast.AstExpr]) : tc_core.ResultTcType
+  [box-expr : (& ast.AstExpr)]) : tc_core.ResultTcType
   (let
     [box-ty : ast.AstType
       (try
-        (lower-expr-result-type-fast
-          ctx
-          env
-          type-env
-          type-cache
-          function-state
-          box-expr))]
+        (lower-expr-result-type-fast scope type-cache function-state box-expr))]
     (match (tc_core.tc-type-strip-region
-      (tc_core.tc-resolve-type ctx (lower-global-shared-view box-ty)))
+      (tc_core.tc-resolve-type scope.ctx (lower-global-shared-view box-ty)))
       [(Box inner-ty)
         (Ok
           (lower-projected-result-type-fast
-            ctx
+            scope.ctx
             box-ty
-            (tc_core.tc-context-type-get ctx inner-ty)))]
+            (tc_core.tc-context-type-get scope.ctx inner-ty)))]
       [_ (Err "lower: deref result type is not fast-pathable")])))
 
 ;; Compile-time: memoize lower-expr-result-type-fast by AST node id.
@@ -29384,12 +28767,10 @@
 ;; function can evict slots, but the enclosing generation then misses instead
 ;; of reading the nested function's scratch-owned type.
 (define (lower-expr-result-type-fast
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
+  [scope : LowerExprScope]
   [type-cache : LowerTypeCache]
   [function-state : CompilerLowerFunctionState]
-  [expr : ast.AstExpr]) : tc_core.ResultTcType
+  [expr : (& ast.AstExpr)]) : tc_core.ResultTcType
   (match expr
     [(Spanned inner-box _)
       (let
@@ -29407,12 +28788,10 @@
             [ty
               (try
                 (lower-expr-result-type-fast
-                  ctx
-                  env
-                  type-env
+                  scope
                   type-cache
                   function-state
-                  (lower-context-expr-get ctx inner-box)))]
+                  (& (lower-context-expr-get scope.ctx inner-box))))]
             (set! (array-ref storage.rtf-generations slot) generation)
             (set! (array-ref storage.rtf-ids slot) inner-box)
             (set!
@@ -29421,18 +28800,23 @@
             (Ok ty))))]
     [(MacroExpansion inner-box _ _)
       (lower-expr-result-type-fast
-        ctx
-        env
-        type-env
+        scope
         type-cache
         function-state
-        (lower-context-expr-get ctx inner-box))]
-    [(Literal lit) (Ok (tc_core.tc-literal-type lit))]
+        (& (lower-context-expr-get scope.ctx inner-box)))]
+    [(Literal lit) (Ok (tc_core.tc-literal-type (ast.clone-ast-literal lit)))]
     [(BinaryData _) (Ok (ast.ast-ty-dyn-array (& (U8))))]
     [(or (SpmdProgramIndex) (SpmdProgramCount)) (Ok (I64))]
     [(Var name)
       (let
-        [expr-ty (try (lower-lookup-type-id ctx type-cache env type-env name))]
+        [expr-ty
+          (try
+            (lower-lookup-type-id
+              scope.ctx
+              type-cache
+              scope.env
+              scope.type-env
+              name))]
         (Ok (tc_core.tc-type-without-regions expr-ty)))]
     ;; These raw-pointer operations have explicit result types. The checker
     ;; has already verified the operand and the enclosing unsafe context.
@@ -29443,148 +28827,132 @@
          (IntToPtr _ ty-id))
       (Ok
         (tc_core.tc-type-without-regions
-          (tc_core.tc-resolve-type ctx (tc_core.tc-context-type-get ctx ty-id))))]
+          (tc_core.tc-resolve-type
+            scope.ctx
+            (tc_core.tc-context-type-get scope.ctx ty-id))))]
     [(Unary op inner-box)
       (let
-        [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-unary-result-type-fast
-          ctx
-          env
-          type-env
-          type-cache
-          function-state
-          op
-          inner))]
+        [inner : ast.AstExpr (lower-context-expr-get scope.ctx inner-box)]
+        (lower-unary-result-type-fast scope type-cache function-state op inner))]
     [(Call func-box args)
       (let
-        [func : ast.AstExpr (lower-context-expr-get ctx func-box)]
-        (lower-call-result-type-fast
-          ctx
-          env
-          type-env
-          type-cache
-          function-state
-          func
-          args))]
+        [func : ast.AstExpr (lower-context-expr-get scope.ctx func-box)]
+        (lower-call-result-type-fast scope type-cache function-state func args))]
     [(Binary op left-box right-box)
-      (lower-binary-result-type-fast ctx type-env left-box right-box op)]
+      (lower-binary-result-type-fast
+        scope.ctx
+        scope.type-env
+        left-box
+        right-box
+        op)]
     [(If _ then-branch-box else-branch-box)
       (let
-        [then-branch : ast.AstExpr (lower-context-expr-get ctx then-branch-box)]
-        [else-branch : ast.AstExpr (lower-context-expr-get ctx else-branch-box)]
+        [then-branch : ast.AstExpr
+          (lower-context-expr-get scope.ctx then-branch-box)]
+        [else-branch : ast.AstExpr
+          (lower-context-expr-get scope.ctx else-branch-box)]
         (lower-if-result-type-fast
-          ctx
-          env
-          type-env
+          scope
           type-cache
           function-state
           then-branch
           else-branch))]
     [(Begin exprs)
-      (lower-expr-list-result-type-fast
-        ctx
-        env
-        type-env
-        type-cache
-        function-state
-        exprs)]
+      (lower-expr-list-result-type-fast scope type-cache function-state exprs)]
     [(Unsafe exprs)
       (lower-expr-list-result-type-fast
-        ctx
-        env
-        (tc_core.tc-enter-unsafe type-env)
+        (LowerExprScope
+          scope.ctx
+          scope.env
+          (tc_core.tc-enter-unsafe scope.type-env))
         type-cache
         function-state
         exprs)]
     [(Match match-box)
-      (match (__tl-box-place match-box)
+      (match (& (deref match-box))
         [(Match scrutinee-box arms)
           (let
-            [scrutinee : ast.AstExpr (lower-context-expr-get ctx scrutinee-box)]
+            [scrutinee : ast.AstExpr
+              (lower-context-expr-get scope.ctx scrutinee-box)]
             (lower-match-result-type-fast
-              ctx
-              env
-              type-env
+              scope
               type-cache
               function-state
               scrutinee
               arms))])]
     [(Let let-box)
-      (match (__tl-box-place let-box)
+      (match (& (deref let-box))
         [(Let bindings body-box)
           (let
-            [body : ast.AstExpr (lower-context-expr-get ctx body-box)]
+            [body : ast.AstExpr (lower-context-expr-get scope.ctx body-box)]
             [body-type-env
               (try
-                (lower-let-bindings-source-env ctx type-env bindings body-box))]
+                (lower-let-bindings-source-env
+                  scope.ctx
+                  scope.type-env
+                  bindings
+                  body-box))]
             (lower-expr-result-type-fast
-              ctx
-              (lower-let-bindings-local-env env bindings)
-              body-type-env
+              (LowerExprScope
+                scope.ctx
+                (lower-let-bindings-local-env scope.env bindings)
+                body-type-env)
               type-cache
               function-state
               body))])]
     [(TupleRef tuple-expr-box index)
       (let
-        [tuple-expr : ast.AstExpr (lower-context-expr-get ctx tuple-expr-box)]
+        [tuple-expr : ast.AstExpr
+          (lower-context-expr-get scope.ctx tuple-expr-box)]
         (lower-tuple-ref-result-type-fast
-          ctx
-          env
-          type-env
+          scope
           type-cache
           function-state
           tuple-expr
           index))]
     [(ArrayRef array-expr-box index-box)
       (let
-        [array-expr : ast.AstExpr (lower-context-expr-get ctx array-expr-box)]
-        [index : ast.AstExpr (lower-context-expr-get ctx index-box)]
+        [array-expr : ast.AstExpr
+          (lower-context-expr-get scope.ctx array-expr-box)]
+        [index : ast.AstExpr (lower-context-expr-get scope.ctx index-box)]
         (lower-array-ref-result-type-fast
-          ctx
-          env
-          type-env
+          scope
           type-cache
           function-state
           array-expr
           index))]
     [(StringRef str-box index-box)
       (let
-        [str : ast.AstExpr (lower-context-expr-get ctx str-box)]
-        [index : ast.AstExpr (lower-context-expr-get ctx index-box)]
+        [str : ast.AstExpr (lower-context-expr-get scope.ctx str-box)]
+        [index : ast.AstExpr (lower-context-expr-get scope.ctx index-box)]
         (lower-string-ref-result-type-fast
-          ctx
-          env
-          type-env
+          scope
           type-cache
           function-state
           str
           index))]
     [(StructGet receiver-box field)
       (let
-        [receiver : ast.AstExpr (lower-context-expr-get ctx receiver-box)]
+        [receiver : ast.AstExpr (lower-context-expr-get scope.ctx receiver-box)]
         (lower-struct-get-result-type-fast
-          ctx
-          env
-          type-env
+          scope
           type-cache
           function-state
           receiver
           field))]
     [(or (BoxGet box-expr-box) (BoxTake box-expr-box))
       (let
-        [box-expr : ast.AstExpr (lower-context-expr-get ctx box-expr-box)]
+        [box-expr : ast.AstExpr (lower-context-expr-get scope.ctx box-expr-box)]
         (lower-box-get-result-type-fast
-          ctx
-          env
-          type-env
+          scope
           type-cache
           function-state
           box-expr))]
     [(Replace place-box _)
       (tc_core.tc-replace-place-value-type
-        ctx
-        type-env
-        (lower-context-expr-get ctx place-box))]
+        scope.ctx
+        scope.type-env
+        (lower-context-expr-get scope.ctx place-box))]
     [(or (Set _ _) (StructSet _ _ _) (BoxSet _ _) (While _ _) (ArraySet _ _ _)
          (ArrayPush _ _))
       (Ok (Unit))]
@@ -29601,12 +28969,10 @@
   (let
     [expr : ast.AstExpr (owned_view.compiler-owned-reference-shared-view expr)]
     (match (lower-expr-result-type-fast
-      ctx
-      env
-      type-env
+      (LowerExprScope ctx env type-env)
       type-cache
       function-state
-      (lower-global-shared-view expr))
+      (& expr))
       [(Ok expr-ty) (Ok expr-ty)]
       [(Err _)
         (lower-query-with-visible-lifetimes
@@ -29614,73 +28980,63 @@
           (tc_core.tc-expr ctx type-env (lower-global-shared-view expr)))])))
 
 (define (lower-index-result-type-or-check
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
+  [scope : LowerExprScope]
   [type-cache : LowerTypeCache]
   [function-state : CompilerLowerFunctionState]
-  [index : ast.AstExpr]) : tc_core.ResultTcType
-  (match (lower-index-result-type-fast
-    ctx
-    env
-    type-env
-    type-cache
-    function-state
-    (lower-global-shared-view index))
+  [index : (& ast.AstExpr)]) : tc_core.ResultTcType
+  (match (lower-index-result-type-fast scope type-cache function-state index)
     [(Ok index-ty) (Ok index-ty)]
     [(Err _)
       (let
         [index-ty : ast.AstType
           (try
             (lower-query-with-visible-lifetimes
-              type-env
+              scope.type-env
               (tc_core.tc-expr-with-expected-or-actual
-                ctx
-                type-env
-                (lower-global-shared-view index)
+                scope.ctx
+                scope.type-env
+                (lower-clone-ast-expr index)
                 (I64))))]
         (if (tc_core.tc-integer-type? (lower-global-shared-view index-ty))
           (Ok
             (tc_core.tc-type-without-regions
-              (tc_core.tc-resolve-type ctx index-ty)))
+              (tc_core.tc-resolve-type scope.ctx index-ty)))
           (Err "lower: index result type is not fast-pathable")))]))
 
 (define (lower-ptr-addr-of-local-address
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [name : i64]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (let
     [local-id : i64
       (sym_i64_env.sym-i64-lookup-id-or
-        env
+        scope.env
         name
         (csym.compiler-symbols-missing-handle))]
     (if (csym.compiler-symbols-handle-found? local-id)
       (match (lower-lookup-type-id
-        ctx
+        scope.ctx
         (lower-state-type-cache state)
-        env
-        type-env
+        scope.env
+        scope.type-env
         name)
         [(Ok place-ty)
           (if (lower-ptr-addr-of-storage-value-reference?
-            ctx
-            (lower-global-shared-view place-ty))
+            scope.ctx
+            (& place-ty))
             (Ok
               (Expr
                 state
                 (Var local-id)
                 (tc_core.tc-type-without-regions
-                  (tc_core.tc-resolve-type ctx place-ty))))
+                  (tc_core.tc-resolve-type scope.ctx place-ty))))
             (match (lower-state-alloc-var state)
               [(Alloc allocated var-id)
                 (let
                   [addr-state : LowerState
                     (lower-state-emit-at-expr
-                      ctx
+                      scope.ctx
                       allocated
                       (AddrOf var-id local-id 0)
                       origin)]
@@ -29688,29 +29044,29 @@
                     (lower-state-address-taken-mark addr-state local-id)]
                   [addr-ty : ast.AstType
                     (tc_core.tc-type-without-regions
-                      (tc_core.tc-resolve-type ctx place-ty))]
+                      (tc_core.tc-resolve-type scope.ctx place-ty))]
                   (Ok (Expr marked-state (Var var-id) addr-ty)))]))]
         [(Err message)
-          (Err (box (lower-diagnostic-at-expr ctx origin message)))])
+          (Err (box (lower-diagnostic-at-expr scope.ctx origin message)))])
       (match (lower-lookup-type-id
-        ctx
+        scope.ctx
         (lower-state-type-cache state)
-        env
-        type-env
+        scope.env
+        scope.type-env
         name)
         [(Ok place-ty)
           (Ok
             (Expr
               state
               (if (lower-ptr-addr-of-storage-value-reference?
-                ctx
-                (lower-global-shared-view place-ty))
+                scope.ctx
+                (& place-ty))
                 (Global (lower-resolve-name-symbol-id state name))
                 (GlobalAddr (lower-resolve-name-symbol-id state name)))
               (tc_core.tc-type-without-regions
-                (tc_core.tc-resolve-type ctx place-ty))))]
+                (tc_core.tc-resolve-type scope.ctx place-ty))))]
         [(Err message)
-          (Err (box (lower-diagnostic-at-expr ctx origin message)))]))))
+          (Err (box (lower-diagnostic-at-expr scope.ctx origin message)))]))))
 
 (define (lower-integer-expr-with-expected-or-actual
   [ctx : tc_core.TcContext]
@@ -29733,14 +29089,7 @@
           (tc_core.tc-type-without-regions
             (tc_core.tc-resolve-type ctx expr-ty))]
         (if (tc_core.tc-integer-type? (lower-global-shared-view resolved-ty))
-          (lower-expr-expected
-            ctx
-            state
-            env
-            type-env
-            (lower-global-shared-view expr)
-            resolved-ty
-            expr)
+          (lower-expr-expected ctx state env type-env (& expr) resolved-ty expr)
           (Err (box (lower-diagnostic-at-expr ctx expr non-integer-message)))))]
     [(Err message) (Err (box (lower-diagnostic-at-expr ctx expr message)))]))
 
@@ -29916,25 +29265,22 @@
     [(Err message) (Err (box (lower-diagnostic message)))]))
 
 (define (lower-expr-typechecked
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [expr : ast.AstExpr]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (match (lower-query-with-visible-lifetimes
-    type-env
-    (tc_core.tc-expr ctx type-env (lower-global-shared-view expr)))
+    scope.type-env
+    (tc_core.tc-expr scope.ctx scope.type-env (lower-global-shared-view expr)))
     [(Ok expr-ty)
       (lower-expr-with-type
-        ctx
+        scope
         state
-        env
-        type-env
         expr
         origin
         (tc_core.tc-type-without-regions expr-ty))]
-    [(Err message) (Err (box (lower-diagnostic-at-expr ctx origin message)))]))
+    [(Err message)
+      (Err (box (lower-diagnostic-at-expr scope.ctx origin message)))]))
 
 (define (lower-cast-source-expr
   [ctx : tc_core.TcContext]
@@ -29944,166 +29290,110 @@
   [expr : ast.AstExpr]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (if (tc_core.tc-integer-literal-expr? ctx (lower-global-shared-view expr))
-    (lower-expr-with-type ctx state env type-env expr origin (I64))
+    (lower-expr-with-type
+      (LowerExprScope ctx env type-env)
+      state
+      expr
+      origin
+      (I64))
     (lower-expr ctx state env type-env expr)))
 
 ;; Lowering runs after full-program typecheck. For result types that are
 ;; syntactically available, avoid re-running recursive expression typecheck;
 ;; the fallback below keeps the typecheck path for anything ambiguous.
 (define (lower-expr-origin
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [expr : ast.AstExpr]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (match (lower-global-shared-view expr)
     [(or (Spanned inner-box _) (MacroExpansion inner-box _ _))
-      (let
-        [_scope : unit (lower-exposure-enter-scope! state env inner-box)]
-        [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-expr-origin ctx state env type-env inner origin))]
-    [(Literal lit)
-      (lower-expr-with-type
-        ctx
+      (lower-expr-origin
+        scope
         state
-        env
-        type-env
-        expr
-        origin
-        (tc_core.tc-literal-type lit))]
-    [(BinaryData _)
-      (lower-expr-with-type
-        ctx
-        state
-        env
-        type-env
-        expr
-        origin
-        (ast.ast-ty-dyn-array (& (U8))))]
+        (lower-expr-enter-wrapper scope.ctx state scope.env inner-box)
+        origin)]
     [(Var name)
-      (if (tc_core.tc-dotted-local-field-name-id? ctx type-env name)
-        (match (tc_core.tc-dotted-local-field-expr-id ctx type-env name)
+      (if (tc_core.tc-dotted-local-field-name-id? scope.ctx scope.type-env name)
+        (match (tc_core.tc-dotted-local-field-expr-id
+          scope.ctx
+          scope.type-env
+          name)
           [(Ok virtual-id)
             (lower-expr-origin
-              ctx
+              scope
               state
-              env
-              type-env
-              (lower-context-expr-get ctx virtual-id)
+              (lower-context-expr-get scope.ctx virtual-id)
               origin)]
           [(Err message)
-            (Err (box (lower-diagnostic-at-expr ctx origin message)))])
+            (Err (box (lower-diagnostic-at-expr scope.ctx origin message)))])
         (match (lower-lookup-type-id
-          ctx
+          scope.ctx
           (lower-state-type-cache state)
-          env
-          type-env
+          scope.env
+          scope.type-env
           name)
           [(Ok expr-ty)
             (lower-expr-with-type
-              ctx
+              scope
               state
-              env
-              type-env
               expr
               origin
               (tc_core.tc-type-without-regions expr-ty))]
           [(Err message)
-            (Err (box (lower-diagnostic-at-expr ctx origin message)))]))]
+            (Err (box (lower-diagnostic-at-expr scope.ctx origin message)))]))]
     [(or (Ann _ ty-id) (Cast _ ty-id))
       (lower-expr-with-type
-        ctx
+        scope
         state
-        env
-        type-env
         expr
         origin
         (tc_core.tc-type-without-regions
-          (tc_core.tc-resolve-type ctx (tc_core.tc-context-type-get ctx ty-id))))]
-    [(Binary op left-box right-box)
-      (match (lower-binary-result-type-fast ctx type-env left-box right-box op)
-        [(Ok expr-ty)
-          (lower-expr-with-type ctx state env type-env expr origin expr-ty)]
-        [(Err _) (lower-expr-typechecked ctx state env type-env expr origin)])]
+          (tc_core.tc-resolve-type
+            scope.ctx
+            (tc_core.tc-context-type-get scope.ctx ty-id))))]
     [(Call func-box args)
       (let
-        [func : ast.AstExpr (lower-context-expr-get ctx func-box)]
+        [func : ast.AstExpr (lower-context-expr-get scope.ctx func-box)]
         (match (lower-call-result-type-fast
-          ctx
-          env
-          type-env
+          scope
           (lower-state-type-cache state)
           (lower-state-function-state (lower-state-clone state))
           func
           args)
-          [(Ok expr-ty)
-            (lower-expr-with-type ctx state env type-env expr origin expr-ty)]
-          [(Err _) (lower-expr-typechecked ctx state env type-env expr origin)]))]
+          [(Ok expr-ty) (lower-expr-with-type scope state expr origin expr-ty)]
+          [(Err _) (lower-expr-typechecked scope state expr origin)]))]
     [(Let let-box)
       (match (__tl-box-place let-box)
         [(Let bindings body-box)
           (let
-            [body : ast.AstExpr (lower-context-expr-get ctx body-box)]
-            (match (lower-let-bindings ctx state env type-env bindings body-box)
-              [(Ok binding-state body-env body-type-env)
-                (lower-expr ctx binding-state body-env body-type-env body)]
-              [(Err message) (Err message)]))])]
-    [(Begin exprs) (lower-begin ctx state env type-env exprs)]
-    [(Unsafe exprs)
-      (lower-begin ctx state env (tc_core.tc-enter-unsafe type-env) exprs)]
-    [(If cond-box then-branch-box else-branch-box)
-      (let
-        [cond : ast.AstExpr (lower-context-expr-get ctx cond-box)]
-        [then-branch : ast.AstExpr (lower-context-expr-get ctx then-branch-box)]
-        [else-branch : ast.AstExpr (lower-context-expr-get ctx else-branch-box)]
-        (match (lower-if-result-type-fast
-          ctx
-          env
-          type-env
-          (lower-state-type-cache state)
-          (lower-state-function-state state)
-          (lower-global-shared-view then-branch)
-          (lower-global-shared-view else-branch))
-          [(Ok expr-ty)
-            (lower-if
-              ctx
+            [body : ast.AstExpr (lower-context-expr-get scope.ctx body-box)]
+            (match (lower-let-bindings
+              scope.ctx
               state
-              env
-              type-env
-              cond
-              then-branch
-              else-branch
-              expr-ty)]
-          [(Err _) (lower-expr-typechecked ctx state env type-env expr origin)]))]
-    [(Match match-box)
-      (match (__tl-box-place match-box)
-        [(Match scrutinee-box arms)
-          (let
-            [scrutinee : ast.AstExpr (lower-context-expr-get ctx scrutinee-box)]
-            (match (lower-match-result-type-fast
-              ctx
-              env
-              type-env
-              (lower-state-type-cache state)
-              (lower-state-function-state state)
-              (lower-global-shared-view scrutinee)
-              arms)
-              [(Ok expr-ty)
-                (lower-match ctx state env type-env scrutinee-box arms expr-ty)]
-              [(Err _)
-                (lower-expr-typechecked ctx state env type-env expr origin)]))])]
+              scope.env
+              scope.type-env
+              bindings
+              body-box)
+              [(Ok binding-state body-env body-type-env)
+                (lower-expr scope.ctx binding-state body-env body-type-env body)]
+              [(Err message) (Err message)]))])]
+    [(Begin exprs) (lower-begin scope.ctx state scope.env scope.type-env exprs)]
+    [(Unsafe exprs)
+      (lower-begin
+        scope.ctx
+        state
+        scope.env
+        (tc_core.tc-enter-unsafe scope.type-env)
+        exprs)]
     [_
       (match (lower-expr-result-type-fast
-        ctx
-        env
-        type-env
+        scope
         (lower-state-type-cache state)
         (lower-state-function-state state)
-        (lower-global-shared-view expr))
-        [(Ok expr-ty)
-          (lower-expr-with-type ctx state env type-env expr origin expr-ty)]
-        [(Err _) (lower-expr-typechecked ctx state env type-env expr origin)])]))
+        (& expr))
+        [(Ok expr-ty) (lower-expr-with-type scope state expr origin expr-ty)]
+        [(Err _) (lower-expr-typechecked scope state expr origin)])]))
 
 (define (lower-expr
   [ctx : tc_core.TcContext]
@@ -30112,10 +29402,8 @@
   [type-env : tc_core.TcTypeEnv]
   [expr : ast.AstExpr]) : ResultLowerExpr
   (lower-expr-origin
-    ctx
+    (LowerExprScope ctx env type-env)
     state
-    env
-    type-env
     (lower-global-shared-view expr)
     expr))
 
@@ -30144,12 +29432,12 @@
         [(Expr value-state value _)
           ;; A comparison carries its operand type: the nullable CFunc word is
           ;; compared as I64 against the I64 zero literal (Refs #9670).
-          (match (lower-emit-binop
+          (match (lower-emit-binop-borrowed
             value-state
             Eq
-            (lower-global-shared-view value)
-            (I64 0)
-            (I64))
+            (& value)
+            (& (I64 0))
+            (& (I64)))
             [(Expr condition-state condition _)
               (match (lower-state-fresh-label condition-state "c_fn_null")
                 [(Label fail-state fail-label)
@@ -30223,7 +29511,7 @@
                     state
                     env
                     type-env
-                    (lower-global-shared-view inner)
+                    (& inner)
                     operand-ty
                     inner)]))]
           (match lowered
@@ -30315,164 +29603,156 @@
                   [result-ty : ast.AstType
                     (lower-float-without-region tagged-result)]
                   [first-var : i64 (lower-state-next-var state)]
-                  (match (lower-expr-expected
-                    ctx
-                    state
-                    env
-                    type-env
-                    (lower-global-shared-view left)
-                    (lower-global-shared-view left-ty)
-                    left)
-                    [(ResultLowerExpr.Ok left-lowered)
-                      (match left-lowered
-                        [(LowerExpr.Expr left-state left-value left-value-ty)
-                          (let
-                            [left-fresh? : bool
-                              (lower-fresh-operand-value?
-                                ctx
-                                (& left-value)
-                                (& left-value-ty)
-                                first-var)]
-                            (match (try
-                              (lower-snapshot-argument
+                  [left-lowered
+                    (try
+                      (lower-expr-expected
+                        ctx
+                        state
+                        env
+                        type-env
+                        (& left)
+                        (& left-ty)
+                        left))]
+                  (match left-lowered
+                    [(LowerExpr.Expr left-state left-value left-value-ty)
+                      (let
+                        [left-fresh? : bool
+                          (lower-fresh-operand-value?
+                            ctx
+                            (& left-value)
+                            (& left-value-ty)
+                            first-var)]
+                        (match (try
+                          (lower-snapshot-argument
+                            ctx
+                            left-state
+                            left-value
+                            left-value-ty
+                            (and
+                              (not left-fresh?)
+                              (lower-operand-snapshot-needed?
                                 ctx
                                 left-state
-                                left-value
-                                left-value-ty
-                                (and
-                                  (not left-fresh?)
-                                  (lower-operand-snapshot-needed?
+                                env
+                                type-env
+                                left-box
+                                right-box))))
+                          [(LowerExpr.Expr snapshot-state snapshot-value _)
+                            (let
+                              [right-lowered
+                                (try
+                                  (lower-expr-expected
                                     ctx
-                                    left-state
+                                    snapshot-state
                                     env
                                     type-env
-                                    left-box
-                                    right-box))))
-                              [(LowerExpr.Expr snapshot-state snapshot-value _)
-                                (match (lower-expr-expected
-                                  ctx
-                                  snapshot-state
-                                  env
-                                  type-env
-                                  (lower-global-shared-view right)
-                                  (lower-global-shared-view right-ty)
-                                  right)
-                                  [(ResultLowerExpr.Ok right-lowered)
-                                    (match right-lowered
-                                      [(LowerExpr.Expr
-                                        right-state
-                                        right-value
-                                        right-value-ty)
-                                        ;; Unit has one value and no machine-width operand.
-                                        ;; Exits retain the ordinary dead-block lowering path.
-                                        (when
-                                          (and
-                                            (lower-binop-group-eq? op)
-                                            (match (tc_core.tc-type-strip-region
-                                              (tc_core.tc-resolve-type
-                                                ctx
-                                                right-value-ty))
-                                              [(Unit) true]
+                                    (& right)
+                                    (& right-ty)
+                                    right))]
+                              (match right-lowered
+                                [(LowerExpr.Expr
+                                  right-state
+                                  right-value
+                                  right-value-ty)
+                                  ;; Unit has one value and no machine-width operand.
+                                  ;; Exits retain the ordinary dead-block lowering path.
+                                  (when
+                                    (and
+                                      (lower-binop-group-eq? op)
+                                      (match (tc_core.tc-type-strip-region
+                                        (tc_core.tc-resolve-type
+                                          ctx
+                                          right-value-ty))
+                                        [(Unit) true]
+                                        [_ false]))
+                                    (return
+                                      (Ok
+                                        (Expr
+                                          right-state
+                                          (Bool
+                                            (match op
+                                              [(Eq) true]
                                               [_ false]))
-                                          (return
-                                            (Ok
-                                              (Expr
-                                                right-state
-                                                (Bool
-                                                  (match op
-                                                    [(Eq) true]
-                                                    [_ false]))
-                                                result-ty))))
-                                        (when
-                                          (and
-                                            (lower-binop-group-eq? op)
-                                            (lower-string-handle-type?
-                                              ctx
-                                              (ast.clone-ast-type (& left-ty))))
-                                          (return
-                                            (match (lower-string-payload-literal-eq
-                                              ctx
-                                              right-state
-                                              snapshot-value
-                                              (& left-ty)
-                                              right-value
-                                              (& right-ty))
-                                              [(Ok (Expr eq-state eq-value _))
-                                                (match op
-                                                  [(Eq)
-                                                    (ResultLowerExpr.Ok
-                                                      (LowerExpr.Expr
-                                                        eq-state
-                                                        eq-value
-                                                        result-ty))]
-                                                  [_
-                                                    (match (lower-state-alloc-var
-                                                      eq-state)
-                                                      [(LowerAlloc.Alloc
-                                                          allocated
-                                                          var-id)
-                                                        (ResultLowerExpr.Ok
-                                                          (LowerExpr.Expr
-                                                            (lower-state-emit
-                                                              allocated
-                                                              (ir.CompilerIrInstr.BinOp
-                                                                var-id
-                                                                (ir.CompilerIrBinOp.Eq)
-                                                                eq-value
-                                                                (ir.CompilerIrValue.Bool
-                                                                  false)
-                                                                (ast.AstType.Bool)))
-                                                            (ir.CompilerIrValue.Var
-                                                              var-id)
-                                                            result-ty))])])]
-                                              [(Err message)
-                                                (ResultLowerExpr.Err message)])))
-                                        (if (and
-                                          (lower-binop-group-eq? op)
-                                          (lower-type-register-group?
-                                            ctx
-                                            left-ty))
-                                          (lower-group-equality
-                                            ctx
-                                            right-state
-                                            op
-                                            snapshot-value
-                                            right-value
-                                            left-ty
-                                            result-ty
-                                            origin)
-                                          (match (lower-state-alloc-var
-                                            right-state)
-                                            [(LowerAlloc.Alloc allocated var-id)
+                                          result-ty))))
+                                  (when
+                                    (and
+                                      (lower-binop-group-eq? op)
+                                      (lower-string-handle-type?
+                                        ctx
+                                        (ast.clone-ast-type (& left-ty))))
+                                    (return
+                                      (match (lower-string-payload-literal-eq
+                                        ctx
+                                        right-state
+                                        snapshot-value
+                                        (& left-ty)
+                                        right-value
+                                        (& right-ty))
+                                        [(Ok (Expr eq-state eq-value _))
+                                          (match op
+                                            [(Eq)
                                               (ResultLowerExpr.Ok
                                                 (LowerExpr.Expr
-                                                  (lower-state-emit-at-expr
-                                                    ctx
+                                                  eq-state
+                                                  eq-value
+                                                  result-ty))]
+                                            [_
+                                              (match (lower-state-alloc-var
+                                                eq-state)
+                                                [(LowerAlloc.Alloc
                                                     allocated
-                                                    (ir.CompilerIrInstr.BinOp
-                                                      var-id
-                                                      (lower-binop
-                                                        op
-                                                        (lower-global-shared-view
-                                                          right-ty))
-                                                      snapshot-value
-                                                      right-value
-                                                      (if (ir.compiler-ir-binop-compare?
-                                                        (&
-                                                          (lower-binop
-                                                            op
-                                                            right-ty)))
-                                                        left-ty
-                                                        (owned_view.compiler-owned-shared-view
-                                                          result-ty)))
-                                                    origin)
-                                                  (ir.CompilerIrValue.Var
                                                     var-id)
-                                                  result-ty))]))])]
-                                  [(ResultLowerExpr.Err message)
-                                    (ResultLowerExpr.Err message)])]))])]
-                    [(ResultLowerExpr.Err message)
-                      (ResultLowerExpr.Err message)]))])]
+                                                  (ResultLowerExpr.Ok
+                                                    (LowerExpr.Expr
+                                                      (lower-state-emit
+                                                        allocated
+                                                        (ir.CompilerIrInstr.BinOp
+                                                          var-id
+                                                          (ir.CompilerIrBinOp.Eq)
+                                                          eq-value
+                                                          (ir.CompilerIrValue.Bool
+                                                            false)
+                                                          (ast.AstType.Bool)))
+                                                      (ir.CompilerIrValue.Var
+                                                        var-id)
+                                                      result-ty))])])]
+                                        [(Err message)
+                                          (ResultLowerExpr.Err message)])))
+                                  (if (and
+                                    (lower-binop-group-eq? op)
+                                    (lower-type-register-group? ctx left-ty))
+                                    (lower-group-equality
+                                      ctx
+                                      right-state
+                                      op
+                                      snapshot-value
+                                      right-value
+                                      left-ty
+                                      result-ty
+                                      origin)
+                                    (match (lower-state-alloc-var right-state)
+                                      [(LowerAlloc.Alloc allocated var-id)
+                                        (ResultLowerExpr.Ok
+                                          (LowerExpr.Expr
+                                            (lower-state-emit-at-expr
+                                              ctx
+                                              allocated
+                                              (ir.CompilerIrInstr.BinOp
+                                                var-id
+                                                (lower-binop
+                                                  op
+                                                  (lower-global-shared-view
+                                                    right-ty))
+                                                snapshot-value
+                                                right-value
+                                                (if (ir.compiler-ir-binop-compare?
+                                                  (& (lower-binop op right-ty)))
+                                                  left-ty
+                                                  (owned_view.compiler-owned-shared-view
+                                                    result-ty)))
+                                              origin)
+                                            (ir.CompilerIrValue.Var var-id)
+                                            result-ty))]))]))]))]))])]
           [(tc_core.ResultTcBinOpTypes.Err message)
             (ResultLowerExpr.Err
               (box (lower-diagnostic-at-expr ctx origin message)))])])))
@@ -30703,38 +29983,65 @@
             origin
             "lower: expected source SPMD form")))]))
 
-(define (lower-expr-with-type
+;; Literal materialization shares the value conversion for inferred and exact
+;; types. The exact type can select a borrowed string descriptor.
+(define (lower-expr-literal
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [lit : (& ast.AstLiteral)]
+  [ty : ast.AstType]
+  [origin : ast.AstExpr]
+  [contextual? : bool]) : ResultLowerExpr
+  (let
+    [value : ir.CompilerIrValue
+      (lower-literal-value-with-type
+        (tc_core.tc-context-source-names ctx)
+        lit
+        ty)]
+    (if (and contextual? (lower-str-ref-type? ctx ty))
+      (match value
+        [(ir.CompilerIrValue.String text)
+          (lower-materialize-at-expr
+            ctx
+            state
+            (ir.CompilerIrValue.StrDesc text)
+            ty
+            origin)]
+        [_ (lower-materialize-at-expr ctx state value ty origin)])
+      (lower-materialize-at-expr ctx state value ty origin))))
+
+(define (lower-expr-enter-wrapper
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
+  [inner : i64]) : ast.AstExpr
+  (lower-exposure-enter-scope! state env inner)
+  (lower-context-expr-get ctx inner))
+
+(define (lower-expr-with-type
+  [scope : LowerExprScope]
+  [state : LowerState]
   [expr : ast.AstExpr]
   [origin : ast.AstExpr]
   [expr-ty : ast.AstType]) : ResultLowerExpr
   (match expr
     [(or (Spanned inner-box _) (MacroExpansion inner-box _ _))
-      (let
-        [_scope : unit (lower-exposure-enter-scope! state env inner-box)]
-        [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-expr-with-type ctx state env type-env inner origin expr-ty))]
-    [(Literal lit)
-      (lower-materialize-at-expr
-        ctx
+      (lower-expr-with-type
+        scope
         state
-        (lower-literal-value-with-type
-          (tc_core.tc-context-source-names ctx)
-          lit
-          (lower-global-shared-view expr-ty))
-        expr-ty
-        origin)]
+        (lower-expr-enter-wrapper scope.ctx state scope.env inner-box)
+        origin
+        expr-ty)]
+    [(Literal lit)
+      (lower-expr-literal scope.ctx state lit expr-ty origin false)]
     [(BinaryData bytes)
-      (lower-materialize-at-expr ctx state (Bytes bytes) expr-ty origin)]
+      (lower-materialize-at-expr scope.ctx state (Bytes bytes) expr-ty origin)]
     [(SpmdProgramIndex)
       (let
         [data (lower-state-box state)]
         [slot (deref data).serialized-lane]
         (lower-materialize-at-expr
-          ctx
+          scope.ctx
           state
           (if (< slot 0)
             (I64 0)
@@ -30745,61 +30052,83 @@
       (let
         [data (lower-state-box state)]
         (lower-materialize-at-expr
-          ctx
+          scope.ctx
           state
           (I64 (deref data).serialized-width)
           expr-ty
           origin))]
     [(Var name)
-      (if (tc_core.tc-dotted-local-field-name-id? ctx type-env name)
-        (match (tc_core.tc-dotted-local-field-expr-id ctx type-env name)
+      (if (tc_core.tc-dotted-local-field-name-id? scope.ctx scope.type-env name)
+        (match (tc_core.tc-dotted-local-field-expr-id
+          scope.ctx
+          scope.type-env
+          name)
           [(Ok virtual-id)
             (lower-expr-with-type
-              ctx
+              scope
               state
-              env
-              type-env
-              (lower-context-expr-get ctx virtual-id)
+              (lower-context-expr-get scope.ctx virtual-id)
               origin
               expr-ty)]
           [(Err message)
-            (Err (box (lower-diagnostic-at-expr ctx origin message)))])
-        (lower-var-or-nullary-variant-id ctx state env type-env name expr-ty))]
+            (Err (box (lower-diagnostic-at-expr scope.ctx origin message)))])
+        (lower-var-or-nullary-variant-id
+          scope.ctx
+          state
+          scope.env
+          scope.type-env
+          name
+          expr-ty))]
     [(Ann inner-box _)
       (let
-        [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
+        [inner : ast.AstExpr (lower-context-expr-get scope.ctx inner-box)]
         [lowered
           (try
             (lower-expr-expected
-              ctx
+              scope.ctx
               state
-              env
-              type-env
+              scope.env
+              scope.type-env
               inner
-              (lower-global-shared-view expr-ty)
+              (& expr-ty)
               origin))]
         (match lowered
           [(Expr inner-state value _) (Ok (Expr inner-state value expr-ty))]))]
     [(Cast inner-box _)
       (let
-        [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
+        [inner : ast.AstExpr (lower-context-expr-get scope.ctx inner-box)]
         [lowered : LowerExpr
-          (try (lower-cast-source-expr ctx state env type-env inner origin))]
+          (try
+            (lower-cast-source-expr
+              scope.ctx
+              state
+              scope.env
+              scope.type-env
+              inner
+              origin))]
         (match lowered
           [(Expr inner-state value inner-ty)
             (Ok (lower-cast-value inner-state value inner-ty expr-ty))]))]
     [(Borrow _ _ inner-box)
       (let
-        [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-borrow-expr ctx state env type-env inner origin expr-ty))]
+        [inner : ast.AstExpr (lower-context-expr-get scope.ctx inner-box)]
+        (lower-borrow-expr scope state inner origin expr-ty))]
     [(Unary op inner-box)
-      (lower-unary-expr ctx state env type-env op inner-box origin expr-ty)]
+      (lower-unary-expr
+        scope.ctx
+        state
+        scope.env
+        scope.type-env
+        op
+        inner-box
+        origin
+        expr-ty)]
     [(Binary op left-box right-box)
       (lower-binary-expr
-        ctx
+        scope.ctx
         state
-        env
-        type-env
+        scope.env
+        scope.type-env
         op
         left-box
         right-box
@@ -30807,18 +30136,24 @@
         expr-ty)]
     [(Call func-box args)
       (let
-        [func : ast.AstExpr (lower-context-expr-get ctx func-box)]
-        (lower-call ctx state env type-env func args expr-ty origin))]
+        [func : ast.AstExpr (lower-context-expr-get scope.ctx func-box)]
+        (lower-call
+          scope.ctx
+          state
+          scope.env
+          scope.type-env
+          func
+          args
+          expr-ty
+          origin))]
     [(Lambda lambda-box)
       (match (__tl-box-place lambda-box)
         [(Lambda params maybe-ret body-box)
           (let
-            [body : ast.AstExpr (lower-context-expr-get ctx body-box)]
+            [body : ast.AstExpr (lower-context-expr-get scope.ctx body-box)]
             (lower-lambda
-              ctx
+              scope
               state
-              env
-              type-env
               params
               maybe-ret
               body
@@ -30829,231 +30164,244 @@
       (match (__tl-box-place let-box)
         [(Let bindings body-box)
           (let
-            [body : ast.AstExpr (lower-context-expr-get ctx body-box)]
-            (match (lower-let-bindings ctx state env type-env bindings body-box)
+            [body : ast.AstExpr (lower-context-expr-get scope.ctx body-box)]
+            (match (lower-let-bindings
+              scope.ctx
+              state
+              scope.env
+              scope.type-env
+              bindings
+              body-box)
               [(Ok binding-state body-env body-type-env)
                 (lower-expr-expected
-                  ctx
+                  scope.ctx
                   binding-state
                   body-env
                   body-type-env
-                  (lower-global-shared-view body)
+                  (& body)
                   expr-ty
                   body)]
               [(Err message) (Err message)]))])]
-    [(Begin exprs) (lower-begin-expected ctx state env type-env exprs expr-ty)]
+    [(Begin exprs) (lower-begin-expected scope state exprs expr-ty)]
     [(Unsafe exprs)
       (lower-begin-expected
-        ctx
+        (LowerExprScope
+          scope.ctx
+          scope.env
+          (tc_core.tc-enter-unsafe scope.type-env))
         state
-        env
-        (tc_core.tc-enter-unsafe type-env)
         exprs
         expr-ty)]
     [(Set name value-box)
       (let
         [name-id : i64 name]
-        [value : ast.AstExpr (lower-context-expr-get ctx value-box)]
+        [value : ast.AstExpr (lower-context-expr-get scope.ctx value-box)]
         [name-text : String (tc_core.tc-env-key-name-text name)]
-        (if (tc_core.tc-dotted-local-field-name-id? ctx type-env name)
+        (if (tc_core.tc-dotted-local-field-name-id?
+          scope.ctx
+          scope.type-env
+          name)
           (match (tc_core.tc-dotted-local-field-set-expr-id
-            ctx
-            (tc_core.tc-context-expr-bases ctx)
-            type-env
+            scope.ctx
+            (tc_core.tc-context-expr-bases scope.ctx)
+            scope.type-env
             name
             value-box)
             [(Ok virtual-id)
               (lower-expr-with-type
-                ctx
+                scope
                 state
-                env
-                type-env
-                (lower-context-expr-get ctx virtual-id)
+                (lower-context-expr-get scope.ctx virtual-id)
                 origin
                 expr-ty)]
             [(Err message)
-              (Err (box (lower-diagnostic-at-expr ctx origin message)))])
+              (Err (box (lower-diagnostic-at-expr scope.ctx origin message)))])
           (match (lower-lookup-type-id
-            ctx
+            scope.ctx
             (lower-state-type-cache state)
-            env
-            type-env
+            scope.env
+            scope.type-env
             name-id)
             [(Ok store-ty)
               (let
                 [target-ty : ast.AstType
                   (tc_core.tc-type-without-regions
-                    (tc_core.tc-resolve-type ctx store-ty))]
+                    (tc_core.tc-resolve-type scope.ctx store-ty))]
                 [target-ir-ty : ast.AstType
-                  (lower-one-word-register-storage-type ctx target-ty)]
+                  (lower-one-word-register-storage-type scope.ctx target-ty)]
                 [rhs-mark : i64 (lower-state-next-var state)]
-                (match (lower-expr-expected
-                  ctx
-                  state
-                  env
-                  type-env
-                  (lower-global-shared-view value)
-                  (lower-global-shared-view target-ty)
-                  value)
-                  [(ResultLowerExpr.Ok lowered)
-                    (match lowered
-                      [(LowerExpr.Expr value-state value-ir _)
+                [lowered
+                  (try
+                    (lower-expr-expected
+                      scope.ctx
+                      state
+                      scope.env
+                      scope.type-env
+                      (& value)
+                      (& target-ty)
+                      value))]
+                (match lowered
+                  [(LowerExpr.Expr value-state value-ir _)
+                    (let
+                      [id : i64
+                        (sym_i64_env.sym-i64-lookup-id-or
+                          scope.env
+                          name-id
+                          (csym.compiler-symbols-missing-handle))]
+                      (if (csym.compiler-symbols-handle-found? id)
                         (let
-                          [id : i64
-                            (sym_i64_env.sym-i64-lookup-id-or
-                              env
-                              name-id
-                              (csym.compiler-symbols-missing-handle))]
-                          (if (csym.compiler-symbols-handle-found? id)
-                            (match (if (lower-local-assignment-direct?
-                              ctx
-                              value-state
-                              (lower-global-shared-view value-ir)
-                              (lower-global-shared-view target-ty))
-                              ;; Two complete values of one aggregate type
-                              ;; cannot partially overlap, and a
-                              ;; self-assignment copies each word onto itself,
-                              ;; so the value's bytes go straight to the home.
-                              (ResultLowerExpr.Ok
-                                (LowerExpr.Expr
+                          [assignment
+                            (try
+                              (if (lower-local-assignment-direct?
+                                scope.ctx
+                                value-state
+                                (& value-ir)
+                                (& target-ty))
+                                ;; Two complete values of one aggregate type
+                                ;; cannot partially overlap, and a
+                                ;; self-assignment copies each word onto itself,
+                                ;; so the value's bytes go straight to the home.
+                                (ResultLowerExpr.Ok
+                                  (LowerExpr.Expr
+                                    value-state
+                                    value-ir
+                                    (lower-global-shared-view target-ty)))
+                                (lower-local-storage-value
+                                  scope.ctx
                                   value-state
                                   value-ir
-                                  (lower-global-shared-view target-ty)))
-                              (lower-local-storage-value
-                                ctx
-                                value-state
-                                value-ir
-                                (lower-global-shared-view target-ty)))
-                              [(ResultLowerExpr.Ok assignment)
-                                (match assignment
-                                  [(LowerExpr.Expr
+                                  (& target-ty))))]
+                          (match assignment
+                            [(LowerExpr.Expr assign-value-state assign-ir _)
+                              (let
+                                [assign-state
+                                  : LowerState
+                                  ;; A rebound frame-sensitive binding may point at
+                                  ;; current-frame storage, so its var id no
+                                  ;; longer proves tail-call forwarding is safe.
+                                  (if (and
+                                    (lower-state-tail-storage-contains?
                                       assign-value-state
-                                      assign-ir
-                                      _)
-                                    (let
-                                      [assign-state
-                                        : LowerState
-                                        ;; A rebound frame-sensitive binding may point at
-                                        ;; current-frame storage, so its var id no
-                                        ;; longer proves tail-call forwarding is safe.
-                                        (if (and
-                                          (lower-state-tail-storage-contains?
-                                            assign-value-state
-                                            id)
-                                          (lower-tail-call-frame-sensitive-type?
-                                            ctx
-                                            (lower-global-shared-view target-ty)))
-                                          (lower-state-invalidate-tail-storage
-                                            assign-value-state)
-                                          assign-value-state)]
-                                      (ResultLowerExpr.Ok
-                                        (LowerExpr.Expr
-                                          (if (lower-inline-aggregate-abi-copy-needed?
-                                            ctx
-                                            target-ty)
-                                            (if (and
-                                              (not
-                                                (lower-state-home-pinned?
-                                                  assign-state
-                                                  id))
-                                              (lower-local-assignment-rebind?
-                                                assign-state
-                                                value-box
-                                                (lower-global-shared-view
-                                                  assign-ir)
-                                                rhs-mark))
-                                              ;; The value sits in fresh storage
-                                              ;; this assignment produced; the
-                                              ;; binding takes it as its new
-                                              ;; home instead of copying it,
-                                              ;; unless a pending store place
-                                              ;; still points into the old home.
-                                              (begin
-                                                (lower-state-storage-derive!
-                                                  assign-state
-                                                  id
-                                                  (lower-global-shared-view
-                                                    assign-ir))
-                                                (lower-state-storage-root-name-note!
-                                                  assign-state
-                                                  (lower-state-storage-root
-                                                    assign-state
-                                                    id)
-                                                  name-id)
-                                                (lower-state-emit-at-expr
-                                                  ctx
-                                                  assign-state
-                                                  (ir.CompilerIrInstr.Mov
-                                                    id
-                                                    assign-ir
-                                                    target-ir-ty)
-                                                  origin))
-                                              ;; The binding keeps its home;
-                                              ;; assignment changes its bytes.
-                                              (lower-copy-bytes
-                                                assign-state
-                                                (ir.CompilerIrValue.Var id)
-                                                0
-                                                assign-ir
-                                                0
-                                                (lower-type-size ctx target-ty)))
-                                            (lower-state-emit-at-expr
-                                              ctx
+                                      id)
+                                    (lower-tail-call-frame-sensitive-type?
+                                      scope.ctx
+                                      (lower-global-shared-view target-ty)))
+                                    (lower-state-invalidate-tail-storage
+                                      assign-value-state)
+                                    assign-value-state)]
+                                (ResultLowerExpr.Ok
+                                  (LowerExpr.Expr
+                                    (if (lower-inline-aggregate-abi-copy-needed?
+                                      scope.ctx
+                                      target-ty)
+                                      (if (and
+                                        (not
+                                          (lower-state-home-pinned?
+                                            assign-state
+                                            id))
+                                        (lower-local-assignment-rebind?
+                                          assign-state
+                                          value-box
+                                          (& assign-ir)
+                                          rhs-mark))
+                                        ;; The value sits in fresh storage
+                                        ;; this assignment produced; the
+                                        ;; binding takes it as its new
+                                        ;; home instead of copying it,
+                                        ;; unless a pending store place
+                                        ;; still points into the old home.
+                                        (begin
+                                          (lower-state-storage-derive!
+                                            assign-state
+                                            id
+                                            (lower-global-shared-view assign-ir))
+                                          (lower-state-storage-root-name-note!
+                                            assign-state
+                                            (lower-state-storage-root
                                               assign-state
-                                              (ir.CompilerIrInstr.Mov
-                                                id
-                                                assign-ir
-                                                target-ir-ty)
-                                              origin))
-                                          ir.CompilerIrValue.Unit
-                                          expr-ty)))])]
-                              [(ResultLowerExpr.Err message)
-                                (ResultLowerExpr.Err message)])
-                            (lower-global-storage-assignment
-                              ctx
-                              value-state
-                              name-id
-                              value-ir
-                              target-ty
-                              origin
-                              expr-ty)))])]
-                  [(ResultLowerExpr.Err message) (ResultLowerExpr.Err message)]))]
+                                              id)
+                                            name-id)
+                                          (lower-state-emit-at-expr
+                                            scope.ctx
+                                            assign-state
+                                            (ir.CompilerIrInstr.Mov
+                                              id
+                                              assign-ir
+                                              target-ir-ty)
+                                            origin))
+                                        ;; The binding keeps its home;
+                                        ;; assignment changes its bytes.
+                                        (lower-copy-bytes
+                                          assign-state
+                                          (& (ir.CompilerIrValue.Var id))
+                                          0
+                                          assign-ir
+                                          0
+                                          (lower-type-size scope.ctx target-ty)))
+                                      (lower-state-emit-at-expr
+                                        scope.ctx
+                                        assign-state
+                                        (ir.CompilerIrInstr.Mov
+                                          id
+                                          assign-ir
+                                          target-ir-ty)
+                                        origin))
+                                    ir.CompilerIrValue.Unit
+                                    expr-ty)))]))
+                        (lower-global-storage-assignment
+                          scope.ctx
+                          value-state
+                          name-id
+                          value-ir
+                          target-ty
+                          origin
+                          expr-ty)))]))]
             [(Err _)
               (Err
                 (box
                   (lower-diagnostic-at-expr
-                    ctx
+                    scope.ctx
                     origin
                     (str_cat.str-cat
                       "lower: assignment to unknown local "
                       name-text))))])))]
     [(If cond-box then-branch-box else-branch-box)
       (let
-        [cond : ast.AstExpr (lower-context-expr-get ctx cond-box)]
-        [then-branch : ast.AstExpr (lower-context-expr-get ctx then-branch-box)]
-        [else-branch : ast.AstExpr (lower-context-expr-get ctx else-branch-box)]
-        (lower-if ctx state env type-env cond then-branch else-branch expr-ty))]
+        [cond : ast.AstExpr (lower-context-expr-get scope.ctx cond-box)]
+        [then-branch : ast.AstExpr
+          (lower-context-expr-get scope.ctx then-branch-box)]
+        [else-branch : ast.AstExpr
+          (lower-context-expr-get scope.ctx else-branch-box)]
+        (lower-if
+          scope.ctx
+          state
+          scope.env
+          scope.type-env
+          cond
+          then-branch
+          else-branch
+          expr-ty))]
     [(While cond-box body-box)
       (let
-        [cond : ast.AstExpr (lower-context-expr-get ctx cond-box)]
+        [cond : ast.AstExpr (lower-context-expr-get scope.ctx cond-box)]
         [body : ast.AstExpr (Begin body-box)]
-        (lower-while ctx state env type-env cond body))]
+        (lower-while scope.ctx state scope.env scope.type-env cond body))]
     [(ForOwnedState payload)
       (lower-for-owned-state
-        ctx
+        scope.ctx
         state
-        env
-        type-env
+        scope.env
+        scope.type-env
         (ast.ast-for-owned-state-source-name (& payload))
         (ast.ast-for-owned-state-index-name (& payload))
         (ast.ast-for-owned-state-source (& payload))
         (ast.ast-for-owned-state-body (& payload)))]
     [(ForOwnedStep payload)
       (lower-for-owned-step
-        ctx
+        scope.ctx
         state
-        env
-        type-env
+        scope.env
+        scope.type-env
         (ast.ast-for-owned-step-source-name (& payload))
         (ast.ast-for-owned-step-index-name (& payload))
         (ast.ast-for-owned-step-binding-name (& payload))
@@ -31061,191 +30409,211 @@
         (ast.ast-for-owned-step-body (& payload)))]
     [(Foreach fe-box)
       (lower-spmd-expr-with-type
-        ctx
+        scope.ctx
         state
-        env
-        type-env
+        scope.env
+        scope.type-env
         (ast.AstExpr.Foreach fe-box)
         origin
         expr-ty)]
     [(SpmdReduce reduce-box)
       (lower-spmd-expr-with-type
-        ctx
+        scope.ctx
         state
-        env
-        type-env
+        scope.env
+        scope.type-env
         (ast.AstExpr.SpmdReduce reduce-box)
         origin
         expr-ty)]
     [(SpmdScan scan-box)
       (lower-spmd-expr-with-type
-        ctx
+        scope.ctx
         state
-        env
-        type-env
+        scope.env
+        scope.type-env
         (ast.AstExpr.SpmdScan scan-box)
         origin
         expr-ty)]
     [(SpmdCompact compact-box)
       (lower-spmd-expr-with-type
-        ctx
+        scope.ctx
         state
-        env
-        type-env
+        scope.env
+        scope.type-env
         (ast.AstExpr.SpmdCompact compact-box)
         origin
         expr-ty)]
     [(SpmdBroadcast value-box lane-box)
       (lower-spmd-expr-with-type
-        ctx
+        scope.ctx
         state
-        env
-        type-env
+        scope.env
+        scope.type-env
         (ast.AstExpr.SpmdBroadcast value-box lane-box)
         origin
         expr-ty)]
     [(SpmdShuffle value-box lane-box)
       (lower-spmd-expr-with-type
-        ctx
+        scope.ctx
         state
-        env
-        type-env
+        scope.env
+        scope.type-env
         (ast.AstExpr.SpmdShuffle value-box lane-box)
         origin
         expr-ty)]
     [(Match match-box)
       (match (__tl-box-place match-box)
         [(Match scrutinee-box arms)
-          (lower-match ctx state env type-env scrutinee-box arms expr-ty)])]
+          (lower-match
+            scope.ctx
+            state
+            scope.env
+            scope.type-env
+            scrutinee-box
+            arms
+            expr-ty)])]
     [(StringRef str-box index-box)
       (let
-        [str : ast.AstExpr (lower-context-expr-get ctx str-box)]
-        [index : ast.AstExpr (lower-context-expr-get ctx index-box)]
-        (lower-string-ref ctx state env type-env str index origin))]
+        [str : ast.AstExpr (lower-context-expr-get scope.ctx str-box)]
+        [index : ast.AstExpr (lower-context-expr-get scope.ctx index-box)]
+        (lower-string-ref scope state str index origin))]
     [(StructGet receiver-box field)
       (let
-        [receiver : ast.AstExpr (lower-context-expr-get ctx receiver-box)]
-        (lower-field-get ctx state env type-env receiver field expr-ty))]
+        [receiver : ast.AstExpr (lower-context-expr-get scope.ctx receiver-box)]
+        (lower-field-get
+          scope.ctx
+          state
+          scope.env
+          scope.type-env
+          receiver
+          field
+          expr-ty))]
     [(StructSet receiver-box field value-box)
       (let
-        [receiver : ast.AstExpr (lower-context-expr-get ctx receiver-box)]
-        [value : ast.AstExpr (lower-context-expr-get ctx value-box)]
+        [receiver : ast.AstExpr (lower-context-expr-get scope.ctx receiver-box)]
+        [value : ast.AstExpr (lower-context-expr-get scope.ctx value-box)]
         (lower-struct-set
-          ctx
+          scope.ctx
           state
-          env
-          type-env
+          scope.env
+          scope.type-env
           receiver
           field
           value
           value-box
           origin))]
-    [(FixedMakeArray _ _) (lower-fixed-make-array ctx state (& expr-ty))]
+    [(FixedMakeArray _ _) (lower-fixed-make-array scope.ctx state (& expr-ty))]
     [(MakeArray elem-ty-id len-box)
       (let
-        [len : ast.AstExpr (lower-context-expr-get ctx len-box)]
+        [len : ast.AstExpr (lower-context-expr-get scope.ctx len-box)]
         (lower-make-array
-          ctx
+          scope.ctx
           state
-          env
-          type-env
-          (tc_core.tc-context-type-get ctx elem-ty-id)
+          scope.env
+          scope.type-env
+          (tc_core.tc-context-type-get scope.ctx elem-ty-id)
           len))]
-    [(Array values)
-      (lower-array-literal ctx state env type-env values expr-ty origin)]
+    [(Array values) (lower-array-literal scope state values expr-ty origin)]
     [(DynArray values)
-      (lower-dyn-array-literal ctx state env type-env values expr-ty origin)]
+      (lower-dyn-array-literal
+        scope.ctx
+        state
+        scope.env
+        scope.type-env
+        values
+        expr-ty
+        origin)]
     [(ArrayRef arr-box index-box)
       (let
-        [arr : ast.AstExpr (lower-context-expr-get ctx arr-box)]
-        [index : ast.AstExpr (lower-context-expr-get ctx index-box)]
-        (lower-array-ref ctx state env type-env arr index))]
+        [arr : ast.AstExpr (lower-context-expr-get scope.ctx arr-box)]
+        [index : ast.AstExpr (lower-context-expr-get scope.ctx index-box)]
+        (lower-array-ref scope state arr index))]
     [(ArraySet arr-box index-box value-box)
-      (lower-array-set ctx state env type-env arr-box index-box value-box)]
+      (lower-array-set scope state arr-box index-box value-box)]
     [(ArrayTake arr-box live-box index-box)
       (let
-        [arr : ast.AstExpr (lower-context-expr-get ctx arr-box)]
-        [live : ast.AstExpr (lower-context-expr-get ctx live-box)]
-        [index : ast.AstExpr (lower-context-expr-get ctx index-box)]
-        (lower-array-take ctx state env type-env arr live index expr-ty))]
+        [arr : ast.AstExpr (lower-context-expr-get scope.ctx arr-box)]
+        [live : ast.AstExpr (lower-context-expr-get scope.ctx live-box)]
+        [index : ast.AstExpr (lower-context-expr-get scope.ctx index-box)]
+        (lower-array-take scope state arr live index expr-ty))]
     [(Replace place-box replacement-box)
       (let
-        [place : ast.AstExpr (lower-context-expr-get ctx place-box)]
-        [replacement : ast.AstExpr (lower-context-expr-get ctx replacement-box)]
-        (lower-replace ctx state env type-env place replacement expr-ty origin))]
+        [place : ast.AstExpr (lower-context-expr-get scope.ctx place-box)]
+        [replacement : ast.AstExpr
+          (lower-context-expr-get scope.ctx replacement-box)]
+        (lower-replace scope state place replacement expr-ty origin))]
     [(ArrayPush arr-box value-box)
       (let
-        [arr : ast.AstExpr (lower-context-expr-get ctx arr-box)]
-        [value : ast.AstExpr (lower-context-expr-get ctx value-box)]
-        (lower-array-push ctx state env type-env arr value origin))]
-    [(Tuple values) (lower-tuple ctx state env type-env values expr-ty origin)]
+        [arr : ast.AstExpr (lower-context-expr-get scope.ctx arr-box)]
+        [value : ast.AstExpr (lower-context-expr-get scope.ctx value-box)]
+        (lower-array-push scope state arr value origin))]
+    [(Tuple values)
+      (lower-tuple
+        scope.ctx
+        state
+        scope.env
+        scope.type-env
+        values
+        expr-ty
+        origin)]
     [(TupleRef tuple-expr-box index)
       (let
-        [tuple-expr : ast.AstExpr (lower-context-expr-get ctx tuple-expr-box)]
-        (lower-tuple-ref ctx state env type-env tuple-expr index expr-ty))]
-    [(WithRegion region body)
-      (lower-with-arena ctx state env type-env region body)]
+        [tuple-expr : ast.AstExpr
+          (lower-context-expr-get scope.ctx tuple-expr-box)]
+        (lower-tuple-ref scope state tuple-expr index expr-ty))]
+    [(WithRegion region body) (lower-with-arena scope state region body)]
     [(WithEscape scratch-box body)
       (let
-        [scratch : ast.AstExpr (lower-context-expr-get ctx scratch-box)]
-        (lower-with-escape ctx state env type-env scratch body -1 expr-ty))]
-    [(WithScratch body)
-      (lower-with-scratch ctx state env type-env body -1 expr-ty)]
+        [scratch : ast.AstExpr (lower-context-expr-get scope.ctx scratch-box)]
+        (lower-with-escape scope state scratch body -1 expr-ty))]
+    [(WithScratch body) (lower-with-scratch scope state body -1 expr-ty)]
     [(CloneOut form-box step-box)
-      (match (tc_core.tc-clone-out-form ctx form-box)
+      (match (tc_core.tc-clone-out-form scope.ctx form-box)
         [(WithEscape scratch-box body)
           (let
-            [scratch : ast.AstExpr (lower-context-expr-get ctx scratch-box)]
-            (lower-with-escape
-              ctx
-              state
-              env
-              type-env
-              scratch
-              body
-              step-box
-              expr-ty))]
+            [scratch : ast.AstExpr
+              (lower-context-expr-get scope.ctx scratch-box)]
+            (lower-with-escape scope state scratch body step-box expr-ty))]
         [(WithScratch body)
-          (lower-with-scratch ctx state env type-env body step-box expr-ty)]
+          (lower-with-scratch scope state body step-box expr-ty)]
         [_
           (Err
             (box
               (lower-diagnostic "lower: clone-out step without a scratch form")))])]
     [(InArena arena-box body)
-      (lower-in-arena ctx state env type-env arena-box body)]
+      (lower-in-arena scope.ctx state scope.env scope.type-env arena-box body)]
     [(WithResource wr-box)
       (match (__tl-box-place wr-box)
         [(WithResource bindings body)
-          (lower-with-resource ctx state env type-env bindings body)])]
+          (lower-with-resource scope state bindings body)])]
     [(Box inner-box)
       (let
-        [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-box ctx state env type-env inner expr-ty))]
+        [inner : ast.AstExpr (lower-context-expr-get scope.ctx inner-box)]
+        (lower-box scope.ctx state scope.env scope.type-env inner expr-ty))]
     [(or (BoxGet inner-box) (BoxTake inner-box))
       (let
-        [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-box-get ctx state env type-env inner expr-ty))]
+        [inner : ast.AstExpr (lower-context-expr-get scope.ctx inner-box)]
+        (lower-box-get scope state inner expr-ty))]
     [(BoxSet inner-box value-box)
       (let
-        [value : ast.AstExpr (lower-context-expr-get ctx value-box)]
-        (lower-box-set ctx state env type-env inner-box value value-box origin))]
+        [value : ast.AstExpr (lower-context-expr-get scope.ctx value-box)]
+        (lower-box-set scope state inner-box value value-box origin))]
     [(Try inner-box)
       (let
-        [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-try ctx state env type-env inner origin))]
+        [inner : ast.AstExpr (lower-context-expr-get scope.ctx inner-box)]
+        (lower-try scope state inner origin))]
     [(Return value-box)
       (let
-        [value : ast.AstExpr (lower-context-expr-get ctx value-box)]
-        (lower-return-form ctx state env type-env value origin))]
-    [(Break) (lower-loop-control-form ctx state env type-env origin "break")]
-    [(Continue)
-      (lower-loop-control-form ctx state env type-env origin "continue")]
+        [value : ast.AstExpr (lower-context-expr-get scope.ctx value-box)]
+        (lower-return-form scope state value origin))]
+    [(Break) (lower-loop-control-form scope state origin "break")]
+    [(Continue) (lower-loop-control-form scope state origin "continue")]
     [(Comptime inner-box)
       (let
-        [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
+        [inner : ast.AstExpr (lower-context-expr-get scope.ctx inner-box)]
         [ctfe-env : ctfe.CtfeEnv
           (tc_core.tc-ctfe-env-for-comptime
-            ctx
+            scope.ctx
             (lower-global-shared-view inner))]
         (match (ctfe.compiler-ctfe-eval
           (& inner)
@@ -31257,226 +30625,236 @@
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       (str_cat.str-cat
                         "type value "
                         (tc_core.tc-type-render
-                          (tc_core.tc-resolve-type ctx ty))
+                          (tc_core.tc-resolve-type scope.ctx ty))
                         " is compile-time only"))))]
               [(or (String _ _) (Name _ _))
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "String value is compile-time only")))]
               [(Expr _ _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "Expr value is compile-time only")))]
               [(ExprList _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "ExprList value is compile-time only")))]
               [(ExprClause _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "ExprClause value is compile-time only")))]
               [(ExprClauseList _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "ExprClauseList value is compile-time only")))]
               [(ExprBindingClause _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "ExprBindingClause value is compile-time only")))]
               [(ExprBindingClauseList _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "ExprBindingClauseList value is compile-time only")))]
               [(Pattern _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "Pattern value is compile-time only")))]
               [(PatternList _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "PatternList value is compile-time only")))]
               [(MatchArm _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "MatchArm value is compile-time only")))]
               [(MatchArmList _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "MatchArmList value is compile-time only")))]
               [(LetBinding _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "LetBinding value is compile-time only")))]
               [(LetBindingList _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "LetBindingList value is compile-time only")))]
               [(TypeInfo _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "TypeInfo value is compile-time only")))]
               [(TypeInfoBox _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "TypeInfo box value is compile-time only")))]
               [(TypeInfoList _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "TypeInfoList value is compile-time only")))]
               [(TypeField _ _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "TypeField value is compile-time only")))]
               [(TypeFieldList _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "TypeFieldList value is compile-time only")))]
               [(TypeVariantPayload _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "TypeVariantPayload value is compile-time only")))]
               [(TypeVariantPayloadList _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "TypeVariantPayloadList value is compile-time only")))]
               [(TypeVariant _ _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "TypeVariant value is compile-time only")))]
               [(TypeVariantList _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       origin
                       "TypeVariantList value is compile-time only")))]
               [_
                 (lower-materialize
                   state
                   (lower-literal-value-with-type
-                    (tc_core.tc-context-source-names ctx)
-                    (ctfe.ctfe-value-to-literal-for-type (& value) (& expr-ty))
-                    (lower-global-shared-view expr-ty))
+                    (tc_core.tc-context-source-names scope.ctx)
+                    (&
+                      (ctfe.ctfe-value-to-literal-for-type
+                        (& value)
+                        (& expr-ty)))
+                    (& expr-ty))
                   expr-ty)])]
           [(Err diag) (Err diag)]))]
     [(or (Quote _) (Quasiquote _))
       (Err
         (box
           (lower-diagnostic-at-expr
-            ctx
+            scope.ctx
             origin
             "Expr value is compile-time only")))]
     [(Unquote _)
       (Err
         (box
           (lower-diagnostic-at-expr
-            ctx
+            scope.ctx
             origin
             "unquote is only valid inside quasiquote")))]
     [(UnquoteSplicing _)
       (Err
         (box
           (lower-diagnostic-at-expr
-            ctx
+            scope.ctx
             origin
             "unquote-splicing is only valid inside quasiquote")))]
     [(TypeLiteral ty-id)
       (Err
         (box
           (lower-diagnostic-at-expr
-            ctx
+            scope.ctx
             origin
             (str_cat.str-cat
               "type value "
               (tc_core.tc-type-render
                 (tc_core.tc-resolve-type
-                  ctx
-                  (tc_core.tc-context-type-get ctx ty-id)))
+                  scope.ctx
+                  (tc_core.tc-context-type-get scope.ctx ty-id)))
               " is compile-time only"))))]
     [(PtrNull _) (lower-ptr-null-expr state expr-ty)]
     [(PtrNullCheck inner-box)
       (let
-        [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        [lowered : LowerExpr (try (lower-expr ctx state env type-env inner))]
+        [inner : ast.AstExpr (lower-context-expr-get scope.ctx inner-box)]
+        [lowered : LowerExpr
+          (try (lower-expr scope.ctx state scope.env scope.type-env inner))]
         (match lowered
           [(Expr inner-state inner-value _)
             ;; The pointer word is compared as I64 against the I64 zero
             ;; literal; the BinOp field is the operand type (Refs #9670).
-            (Ok (lower-emit-binop inner-state Eq inner-value (I64 0) (I64)))]))]
+            (Ok
+              (lower-emit-binop-borrowed
+                inner-state
+                Eq
+                inner-value
+                (& (I64 0))
+                (& (I64))))]))]
     [(PtrAddrOf place-box)
       (let
-        [place : ast.AstExpr (lower-context-expr-get ctx place-box)]
+        [place : ast.AstExpr (lower-context-expr-get scope.ctx place-box)]
         (match (tc_core.tc-ptr-addr-of-place
-          ctx
-          type-env
+          scope.ctx
+          scope.type-env
           (lower-global-shared-view place))
           [(Ok _)
             (let
@@ -31484,49 +30862,36 @@
                 (try
                   (match (ast.ast-expr-unspan (& place))
                     [(Var name)
-                      (lower-ptr-addr-of-local-address
-                        ctx
-                        state
-                        env
-                        type-env
-                        name
-                        origin)]
-                    [_
-                      (lower-mutable-place-address
-                        ctx
-                        state
-                        env
-                        type-env
-                        place
-                        origin)]))]
+                      (lower-ptr-addr-of-local-address scope state name origin)]
+                    [_ (lower-mutable-place-address scope state place origin)]))]
               (match lowered
                 [(Expr addr-state addr-value _)
                   (Ok (Expr addr-state addr-value expr-ty))]))]
           [(Err message)
-            (Err (box (lower-diagnostic-at-expr ctx origin message)))]))]
+            (Err (box (lower-diagnostic-at-expr scope.ctx origin message)))]))]
     [(ast.AstExpr.PtrRead ptr-box)
       (let
-        [ptr : ast.AstExpr (lower-context-expr-get ctx ptr-box)]
+        [ptr : ast.AstExpr (lower-context-expr-get scope.ctx ptr-box)]
         [item-id : i64
           (lower-word-view-item
-            ctx
-            type-env
+            scope.ctx
+            scope.type-env
             (lower-global-shared-view ptr)
             (lower-global-shared-view expr-ty))]
         (if (>= item-id 0)
           (match (try
             (lower-expr
-              ctx
+              scope.ctx
               state
-              env
-              type-env
-              (lower-context-expr-get ctx item-id)))
+              scope.env
+              scope.type-env
+              (lower-context-expr-get scope.ctx item-id)))
             [(LowerExpr.Expr item-state item-value item-ty)
               (ResultLowerExpr.Ok
                 (lower-emit-cast item-state item-value item-ty expr-ty))])
-          (match (try (lower-expr ctx state env type-env ptr))
+          (match (try (lower-expr scope.ctx state scope.env scope.type-env ptr))
             [(LowerExpr.Expr ptr-state ptr-value _)
-              (if (lower-inline-aggregate-abi-copy-needed? ctx expr-ty)
+              (if (lower-inline-aggregate-abi-copy-needed? scope.ctx expr-ty)
                 ;; A memory-class read is a view of the designated storage: a
                 ;; distinct var that keeps the storage's root and is marked as
                 ;; a raw view (see `lower-state-storage-raw-view-note!`).
@@ -31544,15 +30909,22 @@
                           (ir.CompilerIrInstr.Mov
                             view-var
                             ptr-value
-                            (lower-one-word-register-storage-type ctx expr-ty)))
+                            (lower-one-word-register-storage-type
+                              scope.ctx
+                              expr-ty)))
                         (ir.CompilerIrValue.Var view-var)
                         expr-ty))])
-                (lower-array-elem-ref-result ctx ptr-state ptr-value expr-ty))])))]
+                (lower-array-elem-ref-result
+                  scope.ctx
+                  ptr-state
+                  ptr-value
+                  expr-ty))])))]
     [(PtrWrite ptr-box value-box)
       (let
-        [ptr : ast.AstExpr (lower-context-expr-get ctx ptr-box)]
-        [value : ast.AstExpr (lower-context-expr-get ctx value-box)]
-        [ptr-lowered : LowerExpr (try (lower-expr ctx state env type-env ptr))]
+        [ptr : ast.AstExpr (lower-context-expr-get scope.ctx ptr-box)]
+        [value : ast.AstExpr (lower-context-expr-get scope.ctx value-box)]
+        [ptr-lowered : LowerExpr
+          (try (lower-expr scope.ctx state scope.env scope.type-env ptr))]
         (match ptr-lowered
           [(Expr ptr-state ptr-value ptr-ty)
             ;; Preserve left-to-right evaluation: the value expression may
@@ -31567,22 +30939,21 @@
                       (Mov
                         ptr-var
                         ptr-value
-                        (lower-raw-pointer-ir-type
-                          (lower-global-shared-view ptr-ty))))]
+                        (lower-raw-pointer-ir-type (& ptr-ty))))]
                   (match (tc_core.tc-mut-pointer-elem
-                    (tc_core.tc-resolve-type ctx ptr-ty)
+                    (tc_core.tc-resolve-type scope.ctx ptr-ty)
                     "lower: ptr-write! requires MutPtr pointer operand")
                     [(Ok elem-ty)
                       (let
                         [value-lowered
                           (try
                             (lower-expr-expected
-                              ctx
+                              scope.ctx
                               ptr-home-state
-                              env
-                              type-env
-                              (lower-global-shared-view value)
-                              (tc_core.tc-type-without-regions elem-ty)
+                              scope.env
+                              scope.type-env
+                              (& value)
+                              (& (tc_core.tc-type-without-regions elem-ty))
                               value))]
                         (match value-lowered
                           [(Expr value-state value-ir value-ty)
@@ -31597,38 +30968,47 @@
                                 ;; the first word. Two-word register
                                 ;; groups likewise need both words.
                                 (if (and
-                                  (lower-type-inline-storage? ctx value-ty)
+                                  (lower-type-inline-storage?
+                                    scope.ctx
+                                    value-ty)
                                   (not
-                                    (lower-type-register-resident? ctx value-ty)))
+                                    (lower-type-register-resident?
+                                      scope.ctx
+                                      value-ty)))
                                   (lower-copy-bytes
                                     value-state
-                                    (Var ptr-var)
+                                    (& (Var ptr-var))
                                     0
                                     value-ir
                                     0
-                                    (lower-type-size ctx value-ty))
-                                  (if (lower-type-register-group? ctx value-ty)
+                                    (lower-type-size scope.ctx value-ty))
+                                  (if (lower-type-register-group?
+                                    scope.ctx
+                                    value-ty)
                                     (lower-store-group-at-ptr
-                                      ctx
+                                      scope.ctx
                                       value-state
                                       (Var ptr-var)
                                       value-ir
                                       value-ty)
                                     (lower-state-emit-at-expr
-                                      ctx
+                                      scope.ctx
                                       value-state
                                       (StorePtr (Var ptr-var) value-ir value-ty)
                                       origin)))
                                 Unit
                                 expr-ty))]))]
                     [(Err message)
-                      (Err (box (lower-diagnostic-at-expr ctx origin message)))]))])]))]
+                      (Err
+                        (box
+                          (lower-diagnostic-at-expr scope.ctx origin message)))]))])]))]
     [(PtrOffset ptr-box offset-box)
       (let
-        [ptr : ast.AstExpr (lower-context-expr-get ctx ptr-box)]
-        [offset : ast.AstExpr (lower-context-expr-get ctx offset-box)]
+        [ptr : ast.AstExpr (lower-context-expr-get scope.ctx ptr-box)]
+        [offset : ast.AstExpr (lower-context-expr-get scope.ctx offset-box)]
         [first-var : i64 (lower-state-next-var state)]
-        [ptr-lowered : LowerExpr (try (lower-expr ctx state env type-env ptr))]
+        [ptr-lowered : LowerExpr
+          (try (lower-expr scope.ctx state scope.env scope.type-env ptr))]
         ;; The base is retained only when the offset can change it.
         [ptr-snapshot : LowerExpr
           (match ptr-lowered
@@ -31638,20 +31018,20 @@
                   (and
                     (not
                       (lower-fresh-operand-value?
-                        ctx
+                        scope.ctx
                         (& ptr-value)
                         (& ptr-ty)
                         first-var))
                     (lower-operand-snapshot-needed?
-                      ctx
+                      scope.ctx
                       ptr-state
-                      env
-                      type-env
+                      scope.env
+                      scope.type-env
                       ptr-box
                       offset-box))]
                 (try
                   (lower-snapshot-argument
-                    ctx
+                    scope.ctx
                     ptr-state
                     ptr-value
                     ptr-ty
@@ -31662,88 +31042,90 @@
               [offset-lowered
                 (try
                   (lower-expr-expected
-                    ctx
+                    scope.ctx
                     ptr-state
-                    env
-                    type-env
-                    (lower-global-shared-view offset)
-                    (I64)
+                    scope.env
+                    scope.type-env
+                    (& offset)
+                    (& (I64))
                     offset))]
               (match offset-lowered
                 [(Expr offset-state offset-value _)
                   (match (tc_core.tc-type-strip-region
-                    (tc_core.tc-resolve-type ctx ptr-ty))
+                    (tc_core.tc-resolve-type scope.ctx ptr-ty))
                     [(or (Ptr elem-ty) (MutPtr elem-ty))
                       (match (lower-emit-elem-addr-gep
-                        ctx
+                        scope.ctx
                         offset-state
                         ptr-value
                         offset-value
-                        (tc_core.tc-context-type-get ctx elem-ty))
+                        (& (tc_core.tc-context-type-get scope.ctx elem-ty)))
                         [(Expr gep-state gep-value _)
                           (Ok (Expr gep-state gep-value expr-ty))])]
                     [_
                       (Err
                         (box
                           (lower-diagnostic-at-expr
-                            ctx
+                            scope.ctx
                             origin
                             "lower: ptr-offset requires raw pointer")))])]))]))]
     [(or (PtrCast ptr-box _) (PtrToInt ptr-box))
       (let
-        [ptr : ast.AstExpr (lower-context-expr-get ctx ptr-box)]
-        [lowered : LowerExpr (try (lower-expr ctx state env type-env ptr))]
+        [ptr : ast.AstExpr (lower-context-expr-get scope.ctx ptr-box)]
+        [lowered : LowerExpr
+          (try (lower-expr scope.ctx state scope.env scope.type-env ptr))]
         (match lowered
           [(Expr ptr-state ptr-value ptr-ty)
             (Ok (lower-cast-value ptr-state ptr-value ptr-ty expr-ty))]))]
     [(IntToPtr value-box _)
       (let
-        [value : ast.AstExpr (lower-context-expr-get ctx value-box)]
-        [lowered : LowerExpr (try (lower-expr ctx state env type-env value))]
+        [value : ast.AstExpr (lower-context-expr-get scope.ctx value-box)]
+        [lowered : LowerExpr
+          (try (lower-expr scope.ctx state scope.env scope.type-env value))]
         (match lowered
           [(Expr value-state value-ir value-ty)
             (Ok (lower-cast-value value-state value-ir value-ty expr-ty))]))]
     [(StringData str-box)
       (let
-        [str : ast.AstExpr (lower-context-expr-get ctx str-box)]
-        (lower-string-data ctx state env type-env str expr-ty))]
+        [str : ast.AstExpr (lower-context-expr-get scope.ctx str-box)]
+        (lower-string-data scope state str expr-ty))]
     [(StringFromBytes ptr-box len-box)
       (let
-        [ptr : ast.AstExpr (lower-context-expr-get ctx ptr-box)]
-        [len : ast.AstExpr (lower-context-expr-get ctx len-box)]
-        (lower-string-from-bytes ctx state env type-env ptr len))]
+        [ptr : ast.AstExpr (lower-context-expr-get scope.ctx ptr-box)]
+        [len : ast.AstExpr (lower-context-expr-get scope.ctx len-box)]
+        (lower-string-from-bytes scope state ptr len))]
     [(ArrayData array-box)
       (let
-        [array : ast.AstExpr (lower-context-expr-get ctx array-box)]
-        (lower-array-data ctx state env type-env array expr-ty))]
+        [array : ast.AstExpr (lower-context-expr-get scope.ctx array-box)]
+        (lower-array-data scope state array expr-ty))]
     [(ProgramArgc) (lower-entry-load state 0 expr-ty)]
     [(ProgramArgv) (lower-entry-load state 1 expr-ty)]
     [(ProgramEnvp) (lower-entry-load state 2 expr-ty)]
     [(CpuIdEax leaf-box subleaf-box)
       (let
-        [leaf : ast.AstExpr (lower-context-expr-get ctx leaf-box)]
-        [subleaf : ast.AstExpr (lower-context-expr-get ctx subleaf-box)]
-        (lower-cpuid-like ctx state env type-env leaf subleaf 0))]
+        [leaf : ast.AstExpr (lower-context-expr-get scope.ctx leaf-box)]
+        [subleaf : ast.AstExpr (lower-context-expr-get scope.ctx subleaf-box)]
+        (lower-cpuid-like scope state leaf subleaf 0))]
     [(CpuIdEbx leaf-box subleaf-box)
       (let
-        [leaf : ast.AstExpr (lower-context-expr-get ctx leaf-box)]
-        [subleaf : ast.AstExpr (lower-context-expr-get ctx subleaf-box)]
-        (lower-cpuid-like ctx state env type-env leaf subleaf 1))]
+        [leaf : ast.AstExpr (lower-context-expr-get scope.ctx leaf-box)]
+        [subleaf : ast.AstExpr (lower-context-expr-get scope.ctx subleaf-box)]
+        (lower-cpuid-like scope state leaf subleaf 1))]
     [(CpuIdEcx leaf-box subleaf-box)
       (let
-        [leaf : ast.AstExpr (lower-context-expr-get ctx leaf-box)]
-        [subleaf : ast.AstExpr (lower-context-expr-get ctx subleaf-box)]
-        (lower-cpuid-like ctx state env type-env leaf subleaf 2))]
+        [leaf : ast.AstExpr (lower-context-expr-get scope.ctx leaf-box)]
+        [subleaf : ast.AstExpr (lower-context-expr-get scope.ctx subleaf-box)]
+        (lower-cpuid-like scope state leaf subleaf 2))]
     [(CpuIdEdx leaf-box subleaf-box)
       (let
-        [leaf : ast.AstExpr (lower-context-expr-get ctx leaf-box)]
-        [subleaf : ast.AstExpr (lower-context-expr-get ctx subleaf-box)]
-        (lower-cpuid-like ctx state env type-env leaf subleaf 3))]
+        [leaf : ast.AstExpr (lower-context-expr-get scope.ctx leaf-box)]
+        [subleaf : ast.AstExpr (lower-context-expr-get scope.ctx subleaf-box)]
+        (lower-cpuid-like scope state leaf subleaf 3))]
     [(Xgetbv index-box)
       (let
-        [index : ast.AstExpr (lower-context-expr-get ctx index-box)]
-        (lower-xgetbv ctx state env type-env index))]
-    [(Syscall args) (lower-syscall ctx state env type-env args)]
+        [index : ast.AstExpr (lower-context-expr-get scope.ctx index-box)]
+        (lower-xgetbv scope.ctx state scope.env scope.type-env index))]
+    [(Syscall args) (lower-syscall scope state args)]
     [(ForeachActive lane body-box)
       (let
         [slot (deref (lower-state-box state)).serialized-lane]
@@ -31751,61 +31133,62 @@
           (>= slot 0)
           (return
             (lower-expr
-              ctx
+              scope.ctx
               state
-              (sym_i64_env.sym-i64-bind-id env lane slot)
-              (tc_core.tc-bind-id type-env lane (I64))
-              (lower-context-expr-get ctx body-box)))))
+              (sym_i64_env.sym-i64-bind-id scope.env lane slot)
+              (tc_core.tc-bind-id scope.type-env lane (I64))
+              (lower-context-expr-get scope.ctx body-box)))))
       (when
         (lower-mode-simd? (lower-state-mode state))
         (return
           (Err
             (box
               (lower-diagnostic-at-expr
-                ctx
+                scope.ctx
                 origin
                 "lower: foreach-active requires a native enclosing gang")))))
       (lower-scalar-foreach-active
-        ctx
+        scope.ctx
         state
-        env
-        type-env
+        scope.env
+        scope.type-env
         lane
-        (lower-context-expr-get ctx body-box))]
+        (lower-context-expr-get scope.ctx body-box))]
     [(LaneValue value-box)
       (let
-        [value : ast.AstExpr (lower-context-expr-get ctx value-box)]
+        [value : ast.AstExpr (lower-context-expr-get scope.ctx value-box)]
         (lower-expr-expected
-          ctx
+          scope.ctx
           state
-          env
-          type-env
-          (lower-global-shared-view value)
+          scope.env
+          scope.type-env
+          (& value)
           expr-ty
           value))]
     [_
       (Err
         (box
-          (lower-diagnostic-at-expr ctx origin "lower: unsupported expression")))]))
+          (lower-diagnostic-at-expr
+            scope.ctx
+            origin
+            "lower: unsupported expression")))]))
 
 (define (lower-expr-with-type-and-coerce
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [expr : ast.AstExpr]
   [origin : ast.AstExpr]
   [expr-ty : ast.AstType]
   [expected-ty : ast.AstType]) : ResultLowerExpr
   (let
     [lowered : LowerExpr
-      (try (lower-expr-with-type ctx state env type-env expr origin expr-ty))]
+      (try (lower-expr-with-type scope state expr origin expr-ty))]
     (match lowered
       [(Expr next-state value actual-ty)
         (if (and
           (not (tc_core.tc-never-type? (lower-global-shared-view actual-ty)))
-          (lower-str-ref-type? ctx (ast.clone-ast-type (& expected-ty)))
-          (not (lower-str-ref-type? ctx (ast.clone-ast-type (& actual-ty)))))
+          (lower-str-ref-type? scope.ctx (& expected-ty))
+          (not (lower-str-ref-type? scope.ctx (& actual-ty))))
           (match (& value)
             [(ir.CompilerIrValue.String text)
               (lower-materialize
@@ -31815,7 +31198,7 @@
             [_
               (Ok
                 (lower-borrow-copy-to-inline-storage
-                  ctx
+                  scope.ctx
                   next-state
                   value
                   actual-ty
@@ -31823,191 +31206,147 @@
           (Ok (lower-coerce-value next-state value actual-ty expected-ty)))])))
 
 (define (lower-expr-and-coerce
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [expr : ast.AstExpr]
   [expected-ty : ast.AstType]) : ResultLowerExpr
   (match (lower-query-with-visible-lifetimes
-    type-env
+    scope.type-env
     (tc_core.tc-expr-with-expected-or-actual
-      ctx
-      type-env
+      scope.ctx
+      scope.type-env
       (lower-global-shared-view expr)
       (lower-global-shared-view expected-ty)))
     [(Ok actual-ty)
       (lower-expr-with-type-and-coerce
-        ctx
+        scope
         state
-        env
-        type-env
         (lower-global-shared-view expr)
         expr
         (tc_core.tc-type-without-regions
-          (tc_core.tc-resolve-type ctx actual-ty))
+          (tc_core.tc-resolve-type scope.ctx actual-ty))
         expected-ty)]
-    [(Err message) (Err (box (lower-diagnostic-at-expr ctx expr message)))]))
+    [(Err message)
+      (Err (box (lower-diagnostic-at-expr scope.ctx expr message)))]))
+
+;; The expected enum type supplies constructor resolution. For an ordinary
+;; named call, reuse its declared return only when it agrees with the expected
+;; type. All other forms go through contextual checking.
+(define (lower-contextual-call-type
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [func-id : i64]
+  [expected-ty : (& ast.AstType)]) : ast.AstMaybeType
+  (let
+    [func : ast.AstExpr (lower-context-expr-get scope.ctx func-id)]
+    [expected : ast.AstType
+      (tc_core.tc-type-without-regions
+        (tc_core.tc-resolve-type scope.ctx (ast.clone-ast-type expected-ty)))]
+    (if (match (tc_core.tc-type-strip-region
+      (lower-global-shared-view expected))
+      [(or (Enum _) (EnumArgs _ _)) true]
+      [_ false])
+      (Some expected)
+      (match (ast.ast-expr-unspan (& func))
+        [(Var name)
+          (match (lower-lookup-type-id
+            scope.ctx
+            (lower-state-type-cache state)
+            scope.env
+            scope.type-env
+            name)
+            [(Ok fn-ty)
+              (match (tc_core.tc-type-strip-region
+                (tc_core.tc-resolve-type scope.ctx fn-ty))
+                [(Func _ ret-ty)
+                  (let
+                    [actual : ast.AstType
+                      (tc_core.tc-type-without-regions
+                        (tc_core.tc-resolve-type
+                          scope.ctx
+                          (tc_core.tc-context-type-get scope.ctx ret-ty)))]
+                    (if (tc_core.tc-type-eq
+                      (lower-global-shared-view actual)
+                      expected)
+                      (Some actual)
+                      (No)))]
+                [_ (No)])]
+            [(Err _) (No)])]
+        [_ (No)]))))
 
 (define (lower-expr-expected
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
-  [expr : ast.AstExpr]
-  [expected-ty : ast.AstType]
-  [origin : ast.AstExpr]) : ResultLowerExpr
-  (match (lower-global-shared-view expr)
+  [expr : (& ast.AstExpr)]
+  [expected-ty : (& ast.AstType)]
+  [origin : (& ast.AstExpr)]) : ResultLowerExpr
+  (match expr
     [(or (Spanned inner-box _) (MacroExpansion inner-box _ _))
-      (lower-exposure-enter-scope! state env inner-box)
       (lower-expr-expected
         ctx
         state
         env
         type-env
-        (lower-context-expr-get ctx inner-box)
+        (& (lower-expr-enter-wrapper ctx state env inner-box))
         expected-ty
         origin)]
     [(Literal lit)
-      (let
-        [lit-val : ir.CompilerIrValue
-          (lower-literal-value-with-type
-            (tc_core.tc-context-source-names ctx)
-            lit
-            (lower-global-shared-view expected-ty))]
-        (if (and
-          (lower-str-ref-type? ctx (ast.clone-ast-type (& expected-ty)))
-          (match (& lit-val)
-            [(ir.CompilerIrValue.String _) true]
-            [_ false]))
-          (match lit-val
-            [(ir.CompilerIrValue.String text)
-              (lower-materialize-at-expr
-                ctx
-                state
-                (ir.CompilerIrValue.StrDesc text)
-                expected-ty
-                origin)]
-            [_ (lower-materialize-at-expr ctx state lit-val expected-ty origin)])
-          (lower-materialize-at-expr ctx state lit-val expected-ty origin)))]
+      (lower-expr-literal
+        ctx
+        state
+        lit
+        (ast.clone-ast-type expected-ty)
+        (lower-clone-ast-expr origin)
+        true)]
     ;; These forms were checked with this expected type. Recurse into their
     ;; lowering instead of checking scoped stores again in a reconstructed env.
     [(or (Unary _ _) (Binary _ _ _) (Let _) (Begin _) (Unsafe _)
          (WithRegion _ _) (Return _) (Array _) (DynArray _) (Tuple _)
          (Borrow _ _ _))
       (lower-expr-with-type-and-coerce
-        ctx
+        (LowerExprScope ctx env type-env)
         state
-        env
-        type-env
-        expr
-        origin
-        (lower-global-shared-view expected-ty)
-        expected-ty)]
-    [(If cond-box then-branch-box else-branch-box)
-      (let
-        [cond : ast.AstExpr (lower-context-expr-get ctx cond-box)]
-        [then-branch : ast.AstExpr (lower-context-expr-get ctx then-branch-box)]
-        [else-branch : ast.AstExpr (lower-context-expr-get ctx else-branch-box)]
-        (lower-if
-          ctx
-          state
-          env
-          type-env
-          cond
-          then-branch
-          else-branch
-          expected-ty))]
-    [(Match match-box)
-      (match (__tl-box-place match-box)
-        [(Match scrutinee-box arms)
-          (lower-match ctx state env type-env scrutinee-box arms expected-ty)])]
-    [(Box inner-box)
-      (let
-        [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-box ctx state env type-env inner expected-ty))]
-    [(or (BoxGet inner-box) (BoxTake inner-box))
-      (let
-        [inner : ast.AstExpr (lower-context-expr-get ctx inner-box)]
-        (lower-box-get ctx state env type-env inner expected-ty))]
+        (lower-clone-ast-expr expr)
+        (lower-clone-ast-expr origin)
+        (ast.clone-ast-type expected-ty)
+        (ast.clone-ast-type expected-ty))]
+    [(or (If _ _ _) (Match _) (Box _) (BoxGet _) (BoxTake _))
+      (lower-expr-with-type
+        (LowerExprScope ctx env type-env)
+        state
+        (lower-clone-ast-expr expr)
+        (lower-clone-ast-expr origin)
+        (ast.clone-ast-type expected-ty))]
     [(Call func-box _)
       (let
-        [func : ast.AstExpr (lower-context-expr-get ctx func-box)]
-        [expected-resolved : ast.AstType
-          (tc_core.tc-type-without-regions
-            (tc_core.tc-resolve-type ctx (lower-global-shared-view expected-ty)))]
-        (if (match (tc_core.tc-type-strip-region
-          (lower-global-shared-view expected-resolved))
-          [(or (Enum _) (EnumArgs _ _)) true]
-          [_ false])
-          (lower-expr-with-type-and-coerce
-            ctx
-            state
-            env
-            type-env
-            expr
-            origin
-            expected-resolved
-            expected-ty)
-          (match (ast.ast-expr-unspan (& func))
-            [(Var name)
-              (match (lower-lookup-type-id
-                ctx
-                (lower-state-type-cache state)
-                env
-                type-env
-                name)
-                [(Ok fn-ty)
-                  (match (tc_core.tc-type-strip-region
-                    (tc_core.tc-resolve-type ctx fn-ty))
-                    [(Func _ ret-ty)
-                      (let
-                        [actual-ty : ast.AstType
-                          (tc_core.tc-type-without-regions
-                            (tc_core.tc-resolve-type
-                              ctx
-                              (tc_core.tc-context-type-get ctx ret-ty)))]
-                        (if (tc_core.tc-type-eq
-                          (lower-global-shared-view actual-ty)
-                          expected-resolved)
-                          (lower-expr-with-type-and-coerce
-                            ctx
-                            state
-                            env
-                            type-env
-                            expr
-                            origin
-                            actual-ty
-                            expected-ty)
-                          (lower-expr-and-coerce
-                            ctx
-                            state
-                            env
-                            type-env
-                            expr
-                            expected-ty)))]
-                    [_
-                      (lower-expr-and-coerce
-                        ctx
-                        state
-                        env
-                        type-env
-                        expr
-                        expected-ty)])]
-                [(Err _)
-                  (lower-expr-and-coerce
-                    ctx
-                    state
-                    env
-                    type-env
-                    expr
-                    expected-ty)])]
-            [_ (lower-expr-and-coerce ctx state env type-env expr expected-ty)])))]
-    [_ (lower-expr-and-coerce ctx state env type-env expr expected-ty)]))
+        [scope : LowerExprScope (LowerExprScope ctx env type-env)]
+        (match (lower-contextual-call-type scope state func-box expected-ty)
+          [(Some actual-ty)
+            (lower-expr-with-type-and-coerce
+              scope
+              state
+              (lower-clone-ast-expr expr)
+              (lower-clone-ast-expr origin)
+              actual-ty
+              (ast.clone-ast-type expected-ty))]
+          [(No)
+            (lower-expr-and-coerce
+              scope
+              state
+              (lower-clone-ast-expr expr)
+              (ast.clone-ast-type expected-ty))]))]
+    [_
+      (lower-expr-and-coerce
+        (LowerExprScope ctx env type-env)
+        state
+        (lower-clone-ast-expr expr)
+        (ast.clone-ast-type expected-ty))]))
 
 (define (lower-owned-handle-type?
   [_ctx : tc_core.TcContext]
-  [_ty : ast.AstType]) : bool
+  [_ty : (& ast.AstType)]) : bool
   false)
 
 (define (lower-struct-get-named
@@ -32043,9 +31382,10 @@
               state
               receiver-value
               (/ offset 8)
-              (let
-                [ty (ast.AstType.Struct struct-id)]
-                (lower-register-word-type ctx ty (/ offset 8))))
+              (&
+                (let
+                  [ty (ast.AstType.Struct struct-id)]
+                  (lower-register-word-type ctx ty (/ offset 8)))))
               [(Expr w-state w-value _)
                 (match (lower-extract-word-field
                   ctx
@@ -32104,9 +31444,7 @@
             (or
               (and
                 (lower-struct-repr-c-id? ctx struct-id)
-                (lower-repr-c-inline-field?
-                  ctx
-                  (lower-global-shared-view field-ty)))
+                (lower-repr-c-inline-field? ctx (& field-ty)))
               (lower-type-inline-storage? ctx field-ty)))
           (Ok (Expr ptr-state ptr result-ty))]
         [(lower-type-register-group? ctx field-ty)
@@ -32143,15 +31481,14 @@
   [receiver : ast.AstExpr]
   [field : i64]
   [result-ty : ast.AstType]) : ResultLowerExpr
-  (if (lower-raw-deref-place?
-    ctx
-    state
-    env
-    type-env
-    (lower-global-shared-view receiver))
+  (if (lower-raw-deref-place? ctx state env type-env (& receiver))
     (let
       [lowered : LowerExpr
-        (try (lower-raw-deref-place-address ctx state env type-env receiver))]
+        (try
+          (lower-raw-deref-place-address
+            (LowerExprScope ctx env type-env)
+            state
+            receiver))]
       (match lowered
         [(Expr place-state base receiver-ty)
           (match (tc_core.tc-type-strip-region
@@ -32178,7 +31515,7 @@
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
-  [place : ast.AstExpr]) : bool
+  [place : (& ast.AstExpr)]) : bool
   (match place
     [(or (Spanned inner-box _) (StructGet inner-box _))
       (lower-raw-deref-place?
@@ -32186,7 +31523,7 @@
         state
         env
         type-env
-        (lower-context-expr-get ctx inner-box))]
+        (& (lower-context-expr-get ctx inner-box)))]
     [(BoxTake pointer-box)
       (let
         [pointer : ast.AstExpr (lower-context-expr-get ctx pointer-box)]
@@ -32209,28 +31546,24 @@
 ;; (`lower-raw-deref-place?`): the pointer plus each field's offset, typed as
 ;; the place.
 (define (lower-raw-deref-place-address
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [place : ast.AstExpr]) : ResultLowerExpr
   (match (& place)
     [(Spanned inner-box _)
       (lower-raw-deref-place-address
-        ctx
+        scope
         state
-        env
-        type-env
-        (lower-context-expr-get ctx inner-box))]
+        (lower-context-expr-get scope.ctx inner-box))]
     [(StructGet receiver-box field)
       (let
-        [receiver : ast.AstExpr (lower-context-expr-get ctx receiver-box)]
+        [receiver : ast.AstExpr (lower-context-expr-get scope.ctx receiver-box)]
         [lowered : LowerExpr
-          (try (lower-raw-deref-place-address ctx state env type-env receiver))]
+          (try (lower-raw-deref-place-address scope state receiver))]
         (match lowered
           [(Expr receiver-state base receiver-ty)
             (lower-struct-field-address-from-place
-              ctx
+              scope.ctx
               receiver-state
               base
               receiver-ty
@@ -32238,27 +31571,28 @@
               place)]))]
     [(BoxTake pointer-box)
       (let
-        [pointer : ast.AstExpr (lower-context-expr-get ctx pointer-box)]
-        [lowered : LowerExpr (try (lower-expr ctx state env type-env pointer))]
+        [pointer : ast.AstExpr (lower-context-expr-get scope.ctx pointer-box)]
+        [lowered : LowerExpr
+          (try (lower-expr scope.ctx state scope.env scope.type-env pointer))]
         (match lowered
           [(Expr pointer-state pointer-value pointer-ty)
             (match (tc_core.tc-raw-pointer-elem
               (tc_core.tc-type-strip-region
-                (tc_core.tc-resolve-type ctx pointer-ty))
+                (tc_core.tc-resolve-type scope.ctx pointer-ty))
               "lower: raw-pointer field place requires a raw pointer")
               [(Ok elem-ty)
                 (Ok
                   (Expr
                     pointer-state
                     pointer-value
-                    (tc_core.tc-resolve-type ctx elem-ty)))]
+                    (tc_core.tc-resolve-type scope.ctx elem-ty)))]
               [(Err message)
-                (Err (box (lower-diagnostic-at-expr ctx place message)))])]))]
+                (Err (box (lower-diagnostic-at-expr scope.ctx place message)))])]))]
     [_
       (Err
         (box
           (lower-diagnostic-at-expr
-            ctx
+            scope.ctx
             place
             "lower: expected a field place rooted at a raw-pointer deref")))]))
 
@@ -32456,19 +31790,20 @@
   [inner : ast.AstExpr]
   [expected-inner-ty : ast.AstType]
   [result-ty : ast.AstType]) : ResultLowerExpr
-  (match (lower-expr-expected
-    ctx
-    state
-    env
-    type-env
-    (lower-global-shared-view inner)
-    (tc_core.tc-type-without-regions expected-inner-ty)
-    inner)
-    [(ResultLowerExpr.Ok lowered)
-      (match lowered
-        [(LowerExpr.Expr inner-state inner-value inner-ty)
-          (lower-box-hold-value ctx inner-state inner-value inner-ty result-ty)])]
-    [(ResultLowerExpr.Err message) (ResultLowerExpr.Err message)]))
+  (let
+    [lowered
+      (try
+        (lower-expr-expected
+          ctx
+          state
+          env
+          type-env
+          (& inner)
+          (& (tc_core.tc-type-without-regions expected-inner-ty))
+          inner))]
+    (match lowered
+      [(LowerExpr.Expr inner-state inner-value inner-ty)
+        (lower-box-hold-value ctx inner-state inner-value inner-ty result-ty)])))
 
 ;; Store an already-lowered value in fresh heap storage and return the box.
 ;; `make-array`'s zero element for `(Box T)` reaches this without an inner
@@ -32494,13 +31829,7 @@
           [(ResultLowerSize.Ok size)
             (ResultLowerExpr.Ok
               (LowerExpr.Expr
-                (lower-copy-bytes
-                  base-state
-                  (lower-global-shared-view base)
-                  0
-                  inner-value
-                  0
-                  size)
+                (lower-copy-bytes base-state (& base) 0 inner-value 0 size)
                 base
                 result-ty))]
           [(ResultLowerSize.Err message)
@@ -32538,7 +31867,7 @@
           state
           env
           type-env
-          (lower-global-shared-view receiver)
+          (& receiver)
           receiver-ty
           receiver))]
     (match lowered
@@ -32554,37 +31883,37 @@
 ;; Lower a Box/reference projection: both handles are pointers to the projected
 ;; value's storage, so the load shape is identical after receiver validation.
 (define (lower-box-get
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [inner : ast.AstExpr]
   [result-ty : ast.AstType]) : ResultLowerExpr
   (match (lower-expr-result-type-or-check
-    ctx
-    env
-    type-env
+    scope.ctx
+    scope.env
+    scope.type-env
     (lower-state-type-cache state)
     (lower-state-function-state state)
     inner)
     [(Ok receiver-ty)
       (match (tc_core.tc-type-strip-region
-        (tc_core.tc-resolve-type ctx (lower-global-shared-view receiver-ty)))
+        (tc_core.tc-resolve-type
+          scope.ctx
+          (lower-global-shared-view receiver-ty)))
         [(Box _)
           (lower-deref-from-expected-receiver
-            ctx
+            scope.ctx
             state
-            env
-            type-env
+            scope.env
+            scope.type-env
             inner
             (ast.ast-ty-box (& result-ty))
             result-ty)]
         [(or (Ref _ _) (MutRef _ _))
           (lower-deref-from-expected-receiver
-            ctx
+            scope.ctx
             state
-            env
-            type-env
+            scope.env
+            scope.type-env
             inner
             receiver-ty
             result-ty)]
@@ -32592,66 +31921,78 @@
           (Err
             (box
               (lower-diagnostic-at-expr
-                ctx
+                scope.ctx
                 inner
                 "lower: deref requires Box or reference type")))])]
-    [(Err message) (Err (box (lower-diagnostic-at-expr ctx inner message)))]))
+    [(Err message)
+      (Err (box (lower-diagnostic-at-expr scope.ctx inner message)))]))
 
 (define (lower-box-storage-address
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [box-expr : ast.AstExpr]
   [origin : ast.AstExpr]
-  [result-ty : ast.AstType]
+  [result-ty : (& ast.AstType)]
   [allow-shared : bool]) : ResultLowerExpr
   (match (lower-expr-result-type-or-check
-    ctx
-    env
-    type-env
+    scope.ctx
+    scope.env
+    scope.type-env
     (lower-state-type-cache state)
     (lower-state-function-state state)
     box-expr)
     [(Ok box-ty)
-      (match (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx box-ty))
+      (match (tc_core.tc-type-strip-region
+        (tc_core.tc-resolve-type scope.ctx box-ty))
         [(Box _)
           (let
             [lowered : LowerExpr
-              (try (lower-expr ctx state env type-env box-expr))]
+              (try
+                (lower-expr scope.ctx state scope.env scope.type-env box-expr))]
             (match lowered
               [(Expr box-state box-value _)
-                (Ok (Expr box-state box-value result-ty))]))]
+                (Ok (Expr box-state box-value (ast.clone-ast-type result-ty)))]))]
         ;; The raw pointer is the address of its pointee.
         [(or (MutRef _ _) (MutPtr _))
           (let
             [lowered : LowerExpr
-              (try (lower-expr ctx state env type-env box-expr))]
+              (try
+                (lower-expr scope.ctx state scope.env scope.type-env box-expr))]
             (match lowered
               [(Expr receiver-state receiver-value _)
-                (Ok (Expr receiver-state receiver-value result-ty))]))]
+                (Ok
+                  (Expr
+                    receiver-state
+                    receiver-value
+                    (ast.clone-ast-type result-ty)))]))]
         [(or (Ref _ _) (Ptr _))
           (if allow-shared
             (let
               [lowered : LowerExpr
-                (try (lower-expr ctx state env type-env box-expr))]
+                (try
+                  (lower-expr scope.ctx state scope.env scope.type-env box-expr))]
               (match lowered
                 [(Expr receiver-state receiver-value _)
-                  (Ok (Expr receiver-state receiver-value result-ty))]))
+                  (Ok
+                    (Expr
+                      receiver-state
+                      receiver-value
+                      (ast.clone-ast-type result-ty)))]))
             (Err
               (box
                 (lower-diagnostic-at-expr
-                  ctx
+                  scope.ctx
                   origin
                   "lower: deref mutation requires mutable access"))))]
         [_
           (Err
             (box
               (lower-diagnostic-at-expr
-                ctx
+                scope.ctx
                 origin
                 "lower: deref requires Box or reference type")))])]
-    [(Err message) (Err (box (lower-diagnostic-at-expr ctx box-expr message)))]))
+    [(Err message)
+      (Err (box (lower-diagnostic-at-expr scope.ctx box-expr message)))]))
 
 ;; Locate the byte offset and resolved type of tuple element `target` within the
 ;; element-type list, laying fields out exactly like a struct over those types
@@ -32680,80 +32021,54 @@
 ;; threading the lowering state. Mirrors the per-field store loop of `lower-box`
 ;; generalized over the element-type list.
 (define (lower-tuple-store-elems
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [base : (& ir.CompilerIrValue)]
-  [values : ast.AstExprList]
-  [types : ast.AstTypeList]
-  [cursor : i64]) : ResultLowerState
-  (lower-tuple-store-elems-at
-    ctx
-    state
-    env
-    type-env
-    base
-    (& values)
-    (& types)
-    0
-    cursor))
-
-(define (lower-tuple-store-elems-at
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [base : (& ir.CompilerIrValue)]
-  [values : (& values ast.AstExprList)]
-  [types : (& types ast.AstTypeList)]
-  [index : i64]
-  [cursor : i64]) : ResultLowerState
-  (if (>= index values.len)
-    (Ok state)
-    (if (>= index (ast.ast-type-list-len types))
-      (Err (box (lower-diagnostic "lower: tuple arity mismatch")))
+  [values : (& ast.AstExprList)]
+  [types : (& ast.AstTypeList)]) : ResultLowerState
+  (let
+    [cursor : i64 0]
+    (for [index (iterator.range 0 values.len)]
+      (when
+        (>= index (ast.ast-type-list-len types))
+        (return (Err (box (lower-diagnostic "lower: tuple arity mismatch")))))
       (let
         [value : ast.AstExpr
-          (lower-context-expr-get ctx (ast.ast-expr-list-get values index 0))]
+          (lower-context-expr-get
+            scope.ctx
+            (ast.ast-expr-list-get values index 0))]
         [ty : ast.AstType
           (tc_core.tc-context-type-get
-            ctx
+            scope.ctx
             (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))]
-        [resolved : ast.AstType (tc_core.tc-resolve-type ctx ty)]
-        [offset : i64 (lower-align-up cursor (lower-type-align ctx resolved))]
-        [size : i64 (lower-type-size ctx resolved)]
-        [lowered
-          (try
-            (lower-expr-expected
-              ctx
-              state
-              env
-              type-env
-              (lower-global-shared-view value)
-              (lower-global-shared-view resolved)
-              value))]
-        (match lowered
+        [resolved : ast.AstType (tc_core.tc-resolve-type scope.ctx ty)]
+        [offset : i64
+          (lower-align-up cursor (lower-type-align scope.ctx resolved))]
+        [size : i64 (lower-type-size scope.ctx resolved)]
+        (match (try
+          (lower-expr-expected
+            scope.ctx
+            state
+            scope.env
+            scope.type-env
+            value
+            resolved
+            value))
           [(Expr elem-state elem-value _)
-            (lower-tuple-store-elems-at
-              ctx
+            (set!
+              state
               (if (> size 0)
                 (lower-store-inline-value-at-offset
-                  ctx
+                  scope.ctx
                   elem-state
                   base
                   offset
                   elem-value
                   resolved
                   size)
-                elem-state)
-              env
-              type-env
-              base
-              values
-              types
-              (+ index 1)
-              (+ offset size))])))))
+                elem-state))
+            (set! cursor (+ offset size))])))
+    (Ok state)))
 
 ;; Lower `(tuple v0 v1 ...)`: reserve struct-shaped aggregate storage for the
 ;; element types, store each element at its field offset, and return the storage
@@ -32781,14 +32096,11 @@
             [final-state
               (try
                 (lower-tuple-store-elems
-                  ctx
+                  (LowerExprScope ctx env type-env)
                   base-state
-                  env
-                  type-env
                   base
                   values
-                  (deref elem-tys)
-                  0))]
+                  (& (deref elem-tys))))]
             (Ok (Expr final-state base result-ty)))])]
     [_
       (Err
@@ -32801,127 +32113,111 @@
 ;; Evaluate each fixed-array-literal element (preserving side effects even for
 ;; zero-sized elements) and store the sized ones at `index * elem-size` into the
 ;; reserved inline storage, threading the lowering state. Mirrors
-;; `lower-tuple-store-elems`, specialized to a single homogeneous element type.
-(define (lower-array-literal-store-elems
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [base : ir.CompilerIrValue]
-  [values : ast.AstExprList]
-  [elem-ty : ast.AstType]
-  [elem-size : i64]
-  [offset : i64]) : ResultLowerState
-  (lower-array-literal-store-elems-at
-    ctx
-    state
-    env
-    type-env
-    base
-    (& values)
-    0
-    elem-ty
-    elem-size
-    offset))
+(defstruct LowerArrayLiteralStore
+  (ctx tc_core.TcContext)
+  (env sym_i64_env.SymI64Env)
+  (type-env tc_core.TcTypeEnv)
+  (elem-size i64)
+  (dynamic? bool))
 
-(define (lower-array-literal-store-elems-at
-  [ctx : tc_core.TcContext]
+(define (lower-array-literal-store-element
+  [store : LowerArrayLiteralStore]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [base : ir.CompilerIrValue]
-  [values : (& values ast.AstExprList)]
-  [value-index : i64]
-  [elem-ty : ast.AstType]
-  [elem-size : i64]
-  [offset : i64]) : ResultLowerState
-  (if (>= value-index values.len)
-    (Ok state)
+  [base : (& ir.CompilerIrValue)]
+  [index : i64]
+  [value : (& ast.AstExpr)]
+  [elem-ty : (& ast.AstType)]) : ResultLowerState
+  (let
+    [offset : i64 (* index store.elem-size)]
+    ;; A dynamic buffer uses its element GEP before lowering the value.
+    ;; A fixed array can build directly at the byte offset or emit the GEP
+    ;; later as part of its ordinary value store.
+    [address : LowerExpr
+      (if (and store.dynamic? (> store.elem-size 0))
+        (lower-emit-elem-addr-gep store.ctx state base (& (I64 index)) elem-ty)
+        (Expr state (ir.compiler-ir-clone-value base) (U64)))]
+    (match address
+      [(Expr addressed pointer _)
+        (match (cond
+          [(<= store.elem-size 0) (LowerMaybeDirectStore.No)]
+          [store.dynamic?
+            (lower-direct-store-rhs-into
+              store.ctx
+              addressed
+              store.env
+              store.type-env
+              (LowerStoreDestination.FixedAddress
+                (ir.compiler-ir-clone-value (& pointer)))
+              value
+              elem-ty
+              value)]
+          [else
+            (lower-direct-store-rhs-at-offset
+              store.ctx
+              addressed
+              store.env
+              store.type-env
+              (ir.compiler-ir-clone-value base)
+              offset
+              value
+              elem-ty
+              value)])
+          [(Store stored) (Ok stored)]
+          [(Err message) (Err message)]
+          [(No)
+            (match (try
+              (lower-expr-expected
+                store.ctx
+                addressed
+                store.env
+                store.type-env
+                value
+                elem-ty
+                value))
+              [(Expr evaluated rhs _)
+                (Ok
+                  (cond
+                    [(<= store.elem-size 0) evaluated]
+                    [store.dynamic?
+                      (lower-array-elem-store-state
+                        store.ctx
+                        evaluated
+                        pointer
+                        rhs
+                        (ast.clone-ast-type elem-ty))]
+                    [else
+                      (lower-store-inline-value-at-offset
+                        store.ctx
+                        evaluated
+                        base
+                        offset
+                        rhs
+                        elem-ty
+                        store.elem-size)]))])])])))
+
+(define (lower-array-literal-store-elems
+  [store : LowerArrayLiteralStore]
+  [state : LowerState]
+  [base : (& ir.CompilerIrValue)]
+  [values : (& ast.AstExprList)]
+  [elem-ty : (& ast.AstType)]) : ResultLowerState
+  (for [index (iterator.range 0 values.len)]
     (let
       [value : ast.AstExpr
         (lower-context-expr-get
-          ctx
-          (ast.ast-expr-list-get values value-index 0))]
-      (if (> elem-size 0)
-        (match (lower-direct-store-rhs-at-offset
-          ctx
-          state
-          env
-          type-env
-          (lower-global-shared-view base)
-          offset
-          (lower-global-shared-view value)
-          (lower-global-shared-view elem-ty)
-          (lower-global-shared-view value))
-          [(Store elem-state)
-            (lower-array-literal-store-elems-at
-              ctx
-              elem-state
-              env
-              type-env
-              base
-              values
-              (+ value-index 1)
-              elem-ty
-              elem-size
-              (+ offset elem-size))]
-          [(Err message) (Err message)]
-          [(No)
-            (let
-              [lowered
-                (try
-                  (lower-expr-expected
-                    ctx
-                    state
-                    env
-                    type-env
-                    (lower-global-shared-view value)
-                    (lower-global-shared-view elem-ty)
-                    value))]
-              (match lowered
-                [(Expr elem-state elem-value _)
-                  (lower-array-literal-store-elems-at
-                    ctx
-                    (lower-store-inline-value-at-offset
-                      ctx
-                      elem-state
-                      base
-                      offset
-                      elem-value
-                      (lower-global-shared-view elem-ty)
-                      elem-size)
-                    env
-                    type-env
-                    base
-                    values
-                    (+ value-index 1)
-                    elem-ty
-                    elem-size
-                    (+ offset elem-size))]))])
-        (let
-          [lowered
-            (try
-              (lower-expr-expected
-                ctx
-                state
-                env
-                type-env
-                (lower-global-shared-view value)
-                (lower-global-shared-view elem-ty)
-                value))]
-          (match lowered
-            [(Expr elem-state _ _)
-              (lower-array-literal-store-elems-at
-                ctx
-                elem-state
-                env
-                type-env
-                base
-                values
-                (+ value-index 1)
-                elem-ty
-                elem-size
-                (+ offset elem-size))]))))))
+          store.ctx
+          (ast.ast-expr-list-get values index 0))]
+      (set!
+        state
+        (try
+          (lower-array-literal-store-element
+            store
+            state
+            base
+            index
+            value
+            elem-ty)))))
+  (Ok state))
 
 ;; Lower `(array v0 v1 ...)`: reserve inline storage for `count` elements of the
 ;; element type, store each element at `index * elem-size`, and return the
@@ -32929,168 +32225,49 @@
 ;; shaped (a pointer to inline storage), matching `array-ref`/`array-set!`, which
 ;; index off the same base. Mirrors `src/lower.rs` `lower_array_literal`.
 (define (lower-array-literal
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [values : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
-  (match (tc_core.tc-resolve-type ctx (lower-global-shared-view result-ty))
+  (match (tc_core.tc-resolve-type
+    scope.ctx
+    (lower-global-shared-view result-ty))
     [(Array elem-ty count)
       (let
         [resolved-elem : ast.AstType
           (tc_core.tc-resolve-type
-            ctx
-            (tc_core.tc-context-type-get ctx elem-ty))]
+            scope.ctx
+            (tc_core.tc-context-type-get scope.ctx elem-ty))]
         [elem-size : i64
           (let
-            [ty (tc_core.tc-context-type-get ctx elem-ty)]
-            (lower-type-size ctx ty))]
-        [storage-size : i64 (lower-type-size ctx result-ty)]
+            [ty (tc_core.tc-context-type-get scope.ctx elem-ty)]
+            (lower-type-size scope.ctx ty))]
+        [storage-size : i64 (lower-type-size scope.ctx result-ty)]
         (match (lower-reserve-inline-storage state storage-size result-ty)
           [(Expr base-state base _)
             (let
               [final-state
                 (try
                   (lower-array-literal-store-elems
-                    ctx
+                    (LowerArrayLiteralStore
+                      scope.ctx
+                      scope.env
+                      scope.type-env
+                      elem-size
+                      false)
                     base-state
-                    env
-                    type-env
-                    (lower-global-shared-view base)
+                    (& base)
                     values
-                    resolved-elem
-                    elem-size
-                    0))]
+                    resolved-elem))]
               (Ok (Expr final-state base result-ty)))]))]
     [_
       (Err
         (box
           (lower-diagnostic-at-expr
-            ctx
+            scope.ctx
             origin
             "lower: array literal requires fixed-array type")))]))
-
-(define (lower-dyn-array-literal-store-elems-at
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [buf-value : ir.CompilerIrValue]
-  [values : (& values ast.AstExprList)]
-  [value-index : i64]
-  [elem-ty : ast.AstType]
-  [elem-size : i64]) : ResultLowerState
-  (if (>= value-index values.len)
-    (Ok state)
-    (let
-      [value : ast.AstExpr
-        (lower-context-expr-get
-          ctx
-          (ast.ast-expr-list-get values value-index 0))]
-      (if (> elem-size 0)
-        (match (lower-emit-elem-addr-gep
-          ctx
-          state
-          (lower-global-shared-view buf-value)
-          (I64 value-index)
-          (lower-global-shared-view elem-ty))
-          [(Expr addr-state elem-ptr _)
-            (match (lower-direct-store-rhs-into
-              ctx
-              addr-state
-              env
-              type-env
-              (LowerStoreDestination.FixedAddress
-                (lower-global-shared-view elem-ptr))
-              (lower-global-shared-view value)
-              (lower-global-shared-view elem-ty)
-              (lower-global-shared-view value))
-              [(Store elem-state)
-                (lower-dyn-array-literal-store-elems-at
-                  ctx
-                  elem-state
-                  env
-                  type-env
-                  buf-value
-                  values
-                  (+ value-index 1)
-                  elem-ty
-                  elem-size)]
-              [(Err message) (Err message)]
-              [(No)
-                (let
-                  [lowered
-                    (try
-                      (lower-expr-expected
-                        ctx
-                        addr-state
-                        env
-                        type-env
-                        (lower-global-shared-view value)
-                        (lower-global-shared-view elem-ty)
-                        value))]
-                  (match lowered
-                    [(Expr elem-state elem-value _)
-                      (lower-dyn-array-literal-store-elems-at
-                        ctx
-                        (lower-array-elem-store-state
-                          ctx
-                          elem-state
-                          elem-ptr
-                          elem-value
-                          (lower-global-shared-view elem-ty))
-                        env
-                        type-env
-                        buf-value
-                        values
-                        (+ value-index 1)
-                        elem-ty
-                        elem-size)]))])])
-        (let
-          [lowered
-            (try
-              (lower-expr-expected
-                ctx
-                state
-                env
-                type-env
-                (lower-global-shared-view value)
-                (lower-global-shared-view elem-ty)
-                value))]
-          (match lowered
-            [(Expr elem-state _ _)
-              (lower-dyn-array-literal-store-elems-at
-                ctx
-                elem-state
-                env
-                type-env
-                buf-value
-                values
-                (+ value-index 1)
-                elem-ty
-                elem-size)]))))))
-
-(define (lower-dyn-array-literal-store-elems
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [buf-value : ir.CompilerIrValue]
-  [values : ast.AstExprList]
-  [elem-ty : ast.AstType]
-  [elem-size : i64]) : ResultLowerState
-  (lower-dyn-array-literal-store-elems-at
-    ctx
-    state
-    env
-    type-env
-    buf-value
-    (& values)
-    0
-    elem-ty
-    elem-size))
 
 (define (lower-dyn-array-literal
   [ctx : tc_core.TcContext]
@@ -33127,15 +32304,12 @@
                       (U64)))]
                 [final-state : LowerState
                   (try
-                    (lower-dyn-array-literal-store-elems
-                      ctx
+                    (lower-array-literal-store-elems
+                      (LowerArrayLiteralStore ctx env type-env elem-size true)
                       alloc-state
-                      env
-                      type-env
-                      (Var buf-var)
+                      (& (Var buf-var))
                       values
-                      resolved-elem
-                      elem-size))]
+                      resolved-elem))]
                 (lower-make-array-store-fat
                   final-state
                   arr-ty
@@ -33174,10 +32348,8 @@
 ;; element `i`'s offset, and load it (returning the unit value for a zero-sized
 ;; element, which was never stored).
 (define (lower-tuple-ref
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [tuple-expr : ast.AstExpr]
   [index : i64]
   [result-ty : ast.AstType]) : ResultLowerExpr
@@ -33185,10 +32357,10 @@
     [lowered
       (try
         (lower-expr
-          ctx
+          scope.ctx
           state
-          env
-          type-env
+          scope.env
+          scope.type-env
           (lower-global-shared-view tuple-expr)))]
     (match lowered
       [(Expr tuple-state tuple-value tuple-ty)
@@ -33196,16 +32368,16 @@
           [info : LowerFieldInfo
             (try
               (lower-tuple-receiver-elem-info
-                ctx
+                scope.ctx
                 tuple-ty
                 index
                 tuple-expr
                 "lower: tuple-ref requires tuple"))]
           (match info
             [(Info offset elem-ty)
-              (if (> (lower-type-size ctx elem-ty) 0)
+              (if (> (lower-type-size scope.ctx elem-ty) 0)
                 (match (lower-load-inline-value-at-offset
-                  ctx
+                  scope.ctx
                   tuple-state
                   tuple-value
                   offset
@@ -33241,11 +32413,7 @@
   [index-value : ir.CompilerIrValue]) : ResultLowerExpr
   (match (lower-string-fields-for-type ctx state str-value str-ty)
     [(Fields fields-state data-ptr str-len)
-      (match (lower-cast-value
-        fields-state
-        (lower-global-shared-view index-value)
-        (I64)
-        (U64))
+      (match (lower-cast-value fields-state (& index-value) (I64) (U64))
         [(Expr index-u-state index-u _)
           (match (lower-cast-value index-u-state str-len (I64) (U64))
             [(Expr len-u-state len-u _)
@@ -33259,27 +32427,33 @@
                     index-value)])])])]))
 
 (define (lower-string-ref
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [str : ast.AstExpr]
   [index : ast.AstExpr]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (let
     [lowered-str
-      (try (lower-expr ctx state env type-env (lower-global-shared-view str)))]
+      (try
+        (lower-expr
+          scope.ctx
+          state
+          scope.env
+          scope.type-env
+          (lower-global-shared-view str)))]
     (match lowered-str
       [(Expr str-state str-value str-ty)
-        (if (lower-string-handle-type? ctx (ast.clone-ast-type (& str-ty)))
+        (if (lower-string-handle-type?
+          scope.ctx
+          (ast.clone-ast-type (& str-ty)))
           (let
             [lowered-index : LowerExpr
               (try
                 (lower-integer-expr-with-expected-or-actual
-                  ctx
+                  scope.ctx
                   str-state
-                  env
-                  type-env
+                  scope.env
+                  scope.type-env
                   index
                   (I64)
                   "lower: string index must be integer"))]
@@ -33291,7 +32465,7 @@
                       [loaded : LowerExpr
                         (try
                           (lower-string-ref-load
-                            ctx
+                            scope.ctx
                             index-i-state
                             str-value
                             (& str-ty)
@@ -33301,7 +32475,7 @@
                           (Ok
                             (Expr
                               (lower-state-record-latest-bounds-check-named-at-expr
-                                ctx
+                                scope.ctx
                                 loaded-state
                                 "str_bounds_ok"
                                 origin)
@@ -33310,7 +32484,7 @@
           (Err
             (box
               (lower-diagnostic-at-expr
-                ctx
+                scope.ctx
                 str
                 "lower: string-ref requires String"))))])))
 
@@ -33318,13 +32492,14 @@
   [state : LowerState]
   [source-value : ir.CompilerIrValue]
   [source-ty : ast.AstType]
-  [elem-ty : ast.AstType]
+  [elem-ty : (& ast.AstType)]
   [count : i64]) : ResultLowerSliceViewSourceFields
   ;; Fixed arrays and references to fixed arrays are represented as a raw
   ;; pointer to their inline storage.  Cast that pointer to the ABI's U64 word
   ;; and carry the compile-time element count as an I64 value.
   (match (lower-cast-value state source-value source-ty (U64))
-    [(Expr ptr-state ptr _) (Ok (Fields ptr-state ptr (I64 count) elem-ty))]))
+    [(Expr ptr-state ptr _)
+      (Ok (Fields ptr-state ptr (I64 count) (ast.clone-ast-type elem-ty)))]))
 
 (define (lower-slice-view-dynamic-source-fields
   [state : LowerState]
@@ -33332,9 +32507,9 @@
   [elem-ty : ast.AstType]) : ResultLowerSliceViewSourceFields
   ;; Dynamic arrays (and references to them) point at a two-word descriptor:
   ;; data pointer at byte offset 0, signed length at byte offset 8.
-  (match (lower-load-at-offset state source-value 0 (U64))
+  (match (lower-load-at-offset state source-value 0 (& (U64)))
     [(Expr ptr-state ptr _)
-      (match (lower-load-at-offset ptr-state source-value 8 (I64))
+      (match (lower-load-at-offset ptr-state source-value 8 (& (I64)))
         [(Expr len-state len _) (Ok (Fields len-state ptr len elem-ty))])]))
 
 (define (lower-slice-view-reference-slice-fields
@@ -33342,21 +32517,22 @@
   [state : LowerState]
   [source-value : ir.CompilerIrValue]
   [source-ty : ast.AstType]
-  [elem-ty : ast.AstType]) : ResultLowerSliceViewSourceFields
+  [elem-ty : (& ast.AstType)]) : ResultLowerSliceViewSourceFields
   ;; A borrowed Slice is already a two-word register group.  Extracting both
   ;; words preserves the source value without touching a descriptor.
   (match (lower-emit-word
     state
-    (lower-global-shared-view source-value)
+    (& source-value)
     0
-    (lower-register-word-type ctx source-ty 0))
+    (& (lower-register-word-type ctx source-ty 0)))
     [(Expr ptr-state ptr _)
       (match (lower-emit-word
         ptr-state
         source-value
         1
-        (lower-register-word-type ctx source-ty 1))
-        [(Expr len-state len _) (Ok (Fields len-state ptr len elem-ty))])]))
+        (& (lower-register-word-type ctx source-ty 1)))
+        [(Expr len-state len _)
+          (Ok (Fields len-state ptr len (ast.clone-ast-type elem-ty)))])]))
 
 (define (lower-slice-view-invalid-source
   [ctx : tc_core.TcContext]
@@ -33381,7 +32557,7 @@
         source-state
         source-value
         source-ty
-        (tc_core.tc-context-type-get ctx elem)
+        (& (tc_core.tc-context-type-get ctx elem))
         count)]
     [(DynArray elem)
       (lower-slice-view-dynamic-source-fields
@@ -33394,7 +32570,7 @@
         source-state
         source-value
         source-ty
-        (tc_core.tc-context-type-get ctx elem))]
+        (& (tc_core.tc-context-type-get ctx elem)))]
     ;; A `str` reference points at its `{data_ptr, length}` record, laid out
     ;; like a dynamic-array descriptor; `bytes` is a two-word view like Slice.
     [(Str)
@@ -33405,7 +32581,7 @@
         source-state
         source-value
         source-ty
-        (U8))]
+        (& (U8)))]
     [_ (lower-slice-view-invalid-source ctx source)]))
 
 (define (lower-slice-view-source-fields
@@ -33430,7 +32606,7 @@
                 source-state
                 source-value
                 source-ty
-                (tc_core.tc-context-type-get ctx elem)
+                (& (tc_core.tc-context-type-get ctx elem))
                 count)]
             [(DynArray elem)
               (lower-slice-view-dynamic-source-fields
@@ -33454,8 +32630,12 @@
   [state : LowerState]
   [ptr : ir.CompilerIrValue]
   [len-value : ir.CompilerIrValue]
-  [result-ty : ast.AstType]) : LowerExpr
+  [result-ty : (& ast.AstType)]) : LowerExpr
   (lower-emit-pack state (ir.compiler-ir-value-seq2 ptr len-value) result-ty))
+
+(defstruct LowerSliceViewBranches
+  (fail-label i64)
+  (copy-label i64))
 
 (define (lower-slice-view-finish-after-len-check
   [ctx : tc_core.TcContext]
@@ -33464,20 +32644,23 @@
   [start-value : ir.CompilerIrValue]
   [len-value : ir.CompilerIrValue]
   [len-ok-var : i64]
-  [fail-label : i64]
-  [copy-label : i64]
+  [branches : LowerSliceViewBranches]
   [elem-ty : ast.AstType]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (let
     [fail-start : LowerState
       (lower-state-finish-block
-        (lower-state-emit state (Branch (Var len-ok-var) copy-label fail-label))
-        fail-label)]
+        (lower-state-emit
+          state
+          (Branch (Var len-ok-var) branches.copy-label branches.fail-label))
+        branches.fail-label)]
     [copy-start : LowerState
       (lower-state-finish-block
-        (lower-state-emit (lower-oob-abort fail-start) (Jump copy-label))
-        copy-label)]
+        (lower-state-emit
+          (lower-oob-abort fail-start)
+          (Jump branches.copy-label))
+        branches.copy-label)]
     [checked-start : LowerState
       (lower-state-record-latest-bounds-check-named-at-expr
         ctx
@@ -33502,28 +32685,18 @@
   [src-len : ir.CompilerIrValue]
   [start-value : ir.CompilerIrValue]
   [len-value : ir.CompilerIrValue]
-  [fail-label : i64]
-  [copy-label : i64]
+  [branches : LowerSliceViewBranches]
   [elem-ty : ast.AstType]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
   ;; Once start <= source length holds, subtract in signed space and compare
   ;; the requested length as unsigned.  This avoids overflow from `start+len`
   ;; while still rejecting negative inputs through the unsigned comparisons.
-  (match (lower-emit-binop
-    state
-    Sub
-    src-len
-    (lower-global-shared-view start-value)
-    (I64))
+  (match (lower-emit-binop-borrowed state Sub src-len (& start-value) (& (I64)))
     [(Expr rem-state remaining _)
       (match (lower-cast-value rem-state remaining (I64) (U64))
         [(Expr rem-u-state remaining-u _)
-          (match (lower-cast-value
-            rem-u-state
-            (lower-global-shared-view len-value)
-            (I64)
-            (U64))
+          (match (lower-cast-value rem-u-state (& len-value) (I64) (U64))
             [(Expr len-u-state len-u _)
               (match (lower-state-alloc-var len-u-state)
                 [(Alloc len-ok-alloc len-ok-var)
@@ -33536,8 +32709,7 @@
                     start-value
                     len-value
                     len-ok-var
-                    fail-label
-                    copy-label
+                    branches
                     elem-ty
                     result-ty
                     origin)])])])]))
@@ -33551,8 +32723,8 @@
 
 (define (lower-range-start-checked
   [state : LowerState]
-  [src-len : ir.CompilerIrValue]
-  [start-value : ir.CompilerIrValue]
+  [src-len : (& ir.CompilerIrValue)]
+  [start-value : (& ir.CompilerIrValue)]
   [prefix : String]) : LowerRangeStart
   (match (lower-cast-value state start-value (I64) (U64))
     [(Expr start-u-state start-u _)
@@ -33605,8 +32777,8 @@
   [origin : ast.AstExpr]) : ResultLowerExpr
   (match (lower-range-start-checked
     state
-    (lower-global-shared-view src-len)
-    (lower-global-shared-view start-value)
+    (& src-len)
+    (& start-value)
     "slice_view")
     [(Checked rem-start fail-label copy-label)
       (lower-slice-view-check-len
@@ -33616,8 +32788,7 @@
         src-len
         start-value
         len-value
-        fail-label
-        copy-label
+        (LowerSliceViewBranches fail-label copy-label)
         elem-ty
         result-ty
         origin)]))
@@ -33717,17 +32888,9 @@
   [remaining : ir.CompilerIrValue]
   [half-ty : ast.AstType]
   [result-ty : ast.AstType]) : ResultLowerExpr
-  (match (lower-slice-view-pack
-    state
-    src-ptr
-    mid
-    (lower-global-shared-view half-ty))
+  (match (lower-slice-view-pack state src-ptr mid (& half-ty))
     [(Expr left-state left-value _)
-      (match (lower-slice-view-pack
-        left-state
-        right-ptr
-        remaining
-        (lower-global-shared-view half-ty))
+      (match (lower-slice-view-pack left-state right-ptr remaining (& half-ty))
         [(Expr right-state right-value _)
           (match (lower-reserve-inline-storage
             right-state
@@ -33743,7 +32906,7 @@
                     tuple-ptr
                     0
                     left-value
-                    (lower-global-shared-view half-ty)
+                    (& half-ty)
                     half-size)]
                 [with-right : LowerState
                   (lower-store-inline-value-at-offset
@@ -33782,12 +32945,7 @@
           ok-label)
         "slice_split_at_ok"
         origin)]
-    (match (lower-emit-binop
-      ok-start
-      Sub
-      src-len
-      (lower-global-shared-view mid)
-      (I64))
+    (match (lower-emit-binop-borrowed ok-start Sub src-len (& mid) (& (I64)))
       [(Expr remaining-state remaining _)
         (if (= (lower-type-size ctx elem-ty) 0)
           (lower-slice-split-pack-result
@@ -33802,8 +32960,8 @@
           (match (lower-emit-elem-addr-gep
             ctx
             remaining-state
-            (lower-global-shared-view src-ptr)
-            (lower-global-shared-view mid)
+            (& src-ptr)
+            (& mid)
             elem-ty)
             [(Expr ptr-state right-ptr _)
               (lower-slice-split-pack-result
@@ -33829,13 +32987,9 @@
   ;; One unsigned comparison simultaneously rejects negative mids and values
   ;; above the non-negative Slice length. Pointer arithmetic happens only in
   ;; the success block.
-  (match (lower-cast-value state (lower-global-shared-view mid) (I64) (U64))
+  (match (lower-cast-value state (& mid) (I64) (U64))
     [(Expr mid-u-state mid-u _)
-      (match (lower-cast-value
-        mid-u-state
-        (lower-global-shared-view src-len)
-        (I64)
-        (U64))
+      (match (lower-cast-value mid-u-state (& src-len) (I64) (U64))
         [(Expr len-u-state len-u _)
           (match (lower-state-alloc-var len-u-state)
             [(Alloc cmp-state mid-ok-var)
@@ -33977,13 +33131,9 @@
               src-len
               (lower-global-shared-view start-value)
               (I64)))]
-        (match (lower-cast-value rem-state (Var rem-var) (I64) (U64))
+        (match (lower-cast-value rem-state (& (Var rem-var)) (I64) (U64))
           [(Expr rem-u-state rem-u _)
-            (match (lower-cast-value
-              rem-u-state
-              (lower-global-shared-view len-value)
-              (I64)
-              (U64))
+            (match (lower-cast-value rem-u-state (& len-value) (I64) (U64))
               [(Expr len-u-state len-u _)
                 (match (lower-state-alloc-var len-u-state)
                   [(Alloc len-ok-alloc len-ok-var)
@@ -34007,11 +33157,7 @@
   [src-len : ir.CompilerIrValue]
   [start-value : ir.CompilerIrValue]
   [len-value : ir.CompilerIrValue]) : ResultLowerExpr
-  (match (lower-range-start-checked
-    state
-    (lower-global-shared-view src-len)
-    (lower-global-shared-view start-value)
-    "substr")
+  (match (lower-range-start-checked state (& src-len) (& start-value) "substr")
     [(Checked rem-start fail-label copy-label)
       (lower-substring-check-len
         rem-start
@@ -34094,10 +33240,8 @@
                 "lower: substring requires String"))))])))
 
 (define (lower-string-concat
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [source-id : i64]
   [name : String]
   [args : ast.AstExprList]
@@ -34105,23 +33249,19 @@
   [origin : ast.AstExpr]) : ResultLowerExpr
   (let
     [exprs : ast.AstExprList
-      (lower-string-concat-exprs-all ctx env state type-env args)]
+      (lower-string-concat-exprs-all
+        scope.ctx
+        scope.env
+        state
+        scope.type-env
+        args)]
     ;; A single public stdlib wrapper call already has compact, stable codegen.
     ;; Keep it on the ordinary direct-call path; only a nested public tree needs
     ;; the fused runtime batches. Legacy intrinsics have always used the runtime
     ;; path, including their two-leaf form.
     (if (and (lower-string-concat-public-target? name) (= exprs.len 2))
-      (lower-direct-call-id
-        ctx
-        state
-        env
-        type-env
-        source-id
-        name
-        args
-        result-ty
-        origin)
-      (lower-string-concat-exprs ctx state env type-env exprs))))
+      (lower-direct-call-id scope state source-id name args result-ty origin)
+      (lower-string-concat-exprs scope state exprs))))
 
 (define (lower-c-abi-runtime-handle-extern? [name : String]) : bool
   (or
@@ -34785,14 +33925,24 @@
 (define (lower-c-abi-aggregate-class
   [ctx : tc_core.TcContext]
   [mode : CompilerLowerMode]
-  [ty : ast.AstType]) : LowerCAbiAggregate
-  (lower-c-abi-aggregate-class-with-flags ctx mode ty false true))
+  [ty : (& ast.AstType)]) : LowerCAbiAggregate
+  (lower-c-abi-aggregate-class-with-flags
+    ctx
+    mode
+    (ast.clone-ast-type ty)
+    false
+    true))
 
 (define (lower-c-abi-return-aggregate-class
   [ctx : tc_core.TcContext]
   [mode : CompilerLowerMode]
-  [ty : ast.AstType]) : LowerCAbiAggregate
-  (lower-c-abi-aggregate-class-with-flags ctx mode ty true false))
+  [ty : (& ast.AstType)]) : LowerCAbiAggregate
+  (lower-c-abi-aggregate-class-with-flags
+    ctx
+    mode
+    (ast.clone-ast-type ty)
+    true
+    false))
 
 ;; Record the physical C parameter list using the classifier that emits those
 ;; arguments. A memory argument has the existing pointer/size/Unit carrier;
@@ -34810,10 +33960,7 @@
           (tc_core.tc-context-type-get
             ctx
             (ast.ast-type-list-get source i (ast.ast-type-id-fallback)))]
-        (match (lower-c-abi-aggregate-class
-          ctx
-          mode
-          (lower-global-shared-view ty))
+        (match (lower-c-abi-aggregate-class ctx mode (& ty))
           [(LowerCAbiAggregate.No)
             (ast.ast-type-list-push
               physical
@@ -34868,10 +34015,7 @@
         [(ast.AstType.Func source result-id)
           (let
             [output : ast.AstType (tc_core.tc-context-type-get ctx result-id)]
-            (match (lower-c-abi-return-aggregate-class
-              ctx
-              mode
-              (lower-global-shared-view output))
+            (match (lower-c-abi-return-aggregate-class ctx mode (& output))
               [(LowerCAbiAggregate.Sret bytes)
                 (let
                   [physical : ast.AstTypeList (ast.ast-type-list-new)]
@@ -34912,7 +34056,7 @@
               (match (lower-internal-return-class
                 ctx
                 mode
-                (tc_core.tc-context-type-get ctx result-id))
+                (& (tc_core.tc-context-type-get ctx result-id)))
                 [(Sret _) true]
                 [_ false])]
             (if sret?
@@ -35192,7 +34336,7 @@
 ;; return paths agree on the same source-level gate.
 (define (lower-internal-structural-type?
   [ctx : tc_core.TcContext]
-  [ty : ast.AstType]) : bool
+  [ty : (& ast.AstType)]) : bool
   (match (tc_core.tc-type-strip-region (lower-resolve-type-head ctx ty))
     [(or (Tuple _) (Array _ _)) true]
     [_ false]))
@@ -35200,8 +34344,8 @@
 ;; Call sites pass a type list resolved by the type checker already. Keep this
 ;; root-only check free of another per-element type resolution on the scalar
 ;; fast path; regions are transparent for the ABI gate.
-(define (lower-internal-structural-resolved-type? [ty : ast.AstType]) : bool
-  (match (tc_core.tc-type-strip-region ty)
+(define (lower-internal-structural-resolved-type? [ty : (& ast.AstType)]) : bool
+  (match (tc_core.tc-type-strip-region (ast.clone-ast-type ty))
     [(or (Tuple _) (Array _ _)) true]
     [_ false]))
 
@@ -35277,7 +34421,7 @@
 ;; tuples/arrays and mixed integer/SSE groups.
 (define (lower-internal-transport-type
   [ctx : tc_core.TcContext]
-  [resolved : ast.AstType]
+  [resolved : (& ast.AstType)]
   [classification : LowerCAbiAggregate]) : ast.AstType
   (match classification
     [(Integer scalar-ty _) scalar-ty]
@@ -35287,7 +34431,8 @@
           [(Slot scalar-ty _) scalar-ty])
         (let
           [mask : i64 (lower-internal-group-mask-from-slots slots)]
-          [key : String (lower-internal-aggregate-key ctx resolved)]
+          [key : String
+            (lower-internal-aggregate-key ctx (ast.clone-ast-type resolved))]
           [encoded : String
             (str_cat.str-cat
               "__tl_internal_abi_group_m"
@@ -35297,7 +34442,8 @@
           (Struct (lower-derived-symbol-id encoded))))]
     [(Memory size)
       (let
-        [key : String (lower-internal-aggregate-key ctx resolved)]
+        [key : String
+          (lower-internal-aggregate-key ctx (ast.clone-ast-type resolved))]
         [encoded : String
           (str_cat.str-cat
             "__tl_internal_abi_mem_s"
@@ -35312,23 +34458,23 @@
   [ctx : tc_core.TcContext]
   [mode : CompilerLowerMode]
   [ty : ast.AstType]) : LowerCAbiAggregate
-  (if (lower-internal-structural-type? ctx (lower-global-shared-view ty))
+  (if (lower-internal-structural-type? ctx (& ty))
     (lower-internal-aggregate-class ctx mode ty)
     (No)))
 
 (define (lower-internal-return-class
   [ctx : tc_core.TcContext]
   [mode : CompilerLowerMode]
-  [ty : ast.AstType]) : LowerCAbiAggregate
+  [ty : (& ast.AstType)]) : LowerCAbiAggregate
   (cond
-    [(lower-internal-structural-type? ctx (lower-global-shared-view ty))
-      (lower-internal-return-aggregate-class ctx mode ty)]
+    [(lower-internal-structural-type? ctx ty)
+      (lower-internal-return-aggregate-class ctx mode (ast.clone-ast-type ty))]
     ;; A memory-class struct, enum, or dynamic array shares the structural
     ;; hidden-result convention: a leading caller-owned pointer, returned as
     ;; `u64`.
     [(and
-        (lower-type-memory-sret-target? ctx (& ty))
-        (lower-inline-aggregate-abi-copy-needed? ctx (& ty)))
+        (lower-type-memory-sret-target? ctx ty)
+        (lower-inline-aggregate-abi-copy-needed? ctx ty))
       (match (lower-inline-aggregate-copy-size ctx ty)
         [(Ok size) (Sret size)]
         [(Err message) (Unsupported message)])]
@@ -35344,15 +34490,15 @@
         (tc_core.tc-type-strip-invalidate (tc_core.tc-resolve-type ctx ty)))]
     (lower-internal-transport-type
       ctx
-      (lower-global-shared-view resolved)
-      (lower-internal-param-class ctx mode resolved))))
+      (& resolved)
+      (lower-internal-param-class ctx mode (ast.clone-ast-type (& resolved))))))
 
 (define (lower-internal-return-physical-type-from-class
   [ctx : tc_core.TcContext]
-  [resolved : ast.AstType]
+  [resolved : (& ast.AstType)]
   [classification : LowerCAbiAggregate]) : ast.AstType
   (match (& classification)
-    [(No) (lower-one-word-register-storage-type ctx (& resolved))]
+    [(No) (lower-one-word-register-storage-type ctx resolved)]
     [(Unsupported _) (ast.AstType.U64)]
     [_ (lower-internal-transport-type ctx resolved classification)]))
 
@@ -35363,10 +34509,9 @@
   (let
     [resolved : ast.AstType
       (tc_core.tc-type-without-regions (tc_core.tc-resolve-type ctx ty))]
-    (lower-internal-return-physical-type-from-class
-      ctx
-      resolved
-      (lower-internal-return-class ctx mode (lower-global-shared-view resolved)))))
+    [classification : LowerCAbiAggregate
+      (lower-internal-return-class ctx mode resolved)]
+    (lower-internal-return-physical-type-from-class ctx resolved classification)))
 
 ;; A package declaration describes the physical signature of the same internal
 ;; body. In particular, a one-word floating struct uses SSE and hidden result
@@ -35383,7 +34528,7 @@
           (match (lower-internal-return-class
             ctx
             mode
-            (tc_core.tc-context-type-get ctx ret-id))
+            (& (tc_core.tc-context-type-get ctx ret-id)))
             [(Sret _) true]
             [_ false])]
         [params : ast.AstTypeList (ast.ast-type-list-new)]
@@ -35422,7 +34567,7 @@
   (let
     [storage-ty : ast.AstType (lower-one-word-register-storage-type ctx agg-ty)]
     (if (and
-      (lower-register-word-sse-type? (lower-global-shared-view storage-ty))
+      (lower-register-word-sse-type? (& storage-ty))
       (not
         (tc_core.tc-type-eq
           (lower-global-shared-view storage-ty)
@@ -35439,7 +34584,7 @@
   (let
     [storage-ty : ast.AstType (lower-one-word-register-storage-type ctx agg-ty)]
     (if (and
-      (lower-register-word-sse-type? (lower-global-shared-view storage-ty))
+      (lower-register-word-sse-type? (& storage-ty))
       (not
         (tc_core.tc-type-eq
           (lower-global-shared-view scalar-ty)
@@ -35449,19 +34594,15 @@
       (Expr state value agg-ty))))
 
 (define (lower-c-abi-args-as
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [args : ast.AstExprList]
   [types : ast.AstTypeList]) : ResultLowerArgs
-  (lower-c-abi-args-as-at ctx state env type-env (& args) (& types) 0 -1))
+  (lower-c-abi-args-as-at scope state (& args) (& types) 0 -1))
 
 (define (lower-c-abi-args-as-at
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [args : (& args ast.AstExprList)]
   [types : (& types ast.AstTypeList)]
   [index : i64]
@@ -35474,29 +34615,32 @@
       (Err (box (lower-diagnostic "lower: constructor arity mismatch")))
       (let
         [arg : ast.AstExpr
-          (lower-context-expr-get ctx (ast.ast-expr-list-get args index 0))]
+          (lower-context-expr-get
+            scope.ctx
+            (ast.ast-expr-list-get args index 0))]
         [expected-id : i64
           (ast.ast-type-list-get types index (ast.ast-type-id-fallback))]
-        [expected : ast.AstType (tc_core.tc-context-type-get ctx expected-id)]
+        [expected : ast.AstType
+          (tc_core.tc-context-type-get scope.ctx expected-id)]
         [arg-ty : ast.AstType
           (tc_core.tc-type-without-regions
-            (tc_core.tc-resolve-type ctx expected))]
+            (tc_core.tc-resolve-type scope.ctx expected))]
         [first-var : i64 (lower-state-next-var state)]
         [lowered
           (try
             (lower-expr-expected
-              ctx
+              scope.ctx
               state
-              env
-              type-env
-              (lower-global-shared-view arg)
-              (lower-global-shared-view arg-ty)
-              (lower-global-shared-view arg)))]
+              scope.env
+              scope.type-env
+              (& arg)
+              (& arg-ty)
+              (& arg)))]
         [snapshot : LowerCallArgSnapshot
           (match lowered
             [(Expr lowered-state lowered-value _)
               (lower-operand-snapshot
-                ctx
+                scope.ctx
                 lowered-state
                 (ast.ast-expr-list-get args index 0)
                 (&
@@ -35510,15 +34654,13 @@
         (match snapshot
           [(Snapshot arg-state value later-writes)
             (match (lower-c-abi-aggregate-class
-              ctx
+              scope.ctx
               (lower-state-mode arg-state)
-              (lower-global-shared-view arg-ty))
+              (& arg-ty))
               [(No)
                 (match (lower-c-abi-args-as-at
-                  ctx
+                  scope
                   arg-state
-                  env
-                  type-env
                   args
                   types
                   (+ index 1)
@@ -35540,9 +34682,9 @@
                 ;; that chose the value representation -- not on `size`,
                 ;; since mixed sub-word float structs can still be
                 ;; memory-backed at 8 bytes.
-                (match (if (lower-type-register-resident? ctx arg-ty)
+                (match (if (lower-type-register-resident? scope.ctx arg-ty)
                   (lower-c-abi-register-resident-to-scalar
-                    ctx
+                    scope.ctx
                     arg-state
                     value
                     arg-ty
@@ -35550,10 +34692,8 @@
                   (lower-load-at-offset arg-state value 0 scalar-ty))
                   [(Expr scalar-state scalar-value _)
                     (match (lower-c-abi-args-as-at
-                      ctx
+                      scope
                       scalar-state
-                      env
-                      type-env
                       args
                       types
                       (+ index 1)
@@ -35567,17 +34707,15 @@
                       [(Err message) (Err message)])])]
               [(Register slots _)
                 (match (lower-c-abi-register-arg-slot-values
-                  ctx
+                  scope.ctx
                   arg-state
                   value
                   arg-ty
                   slots)
                   [(Ok slot-state slot-values)
                     (match (lower-c-abi-args-as-at
-                      ctx
+                      scope
                       slot-state
-                      env
-                      type-env
                       args
                       types
                       (+ index 1)
@@ -35591,10 +34729,8 @@
               [(Memory size)
                 ;; The backend consumes size/unit markers and copies the aggregate to %rsp.
                 (match (lower-c-abi-args-as-at
-                  ctx
+                  scope
                   arg-state
-                  env
-                  type-env
                   args
                   types
                   (+ index 1)
@@ -35615,7 +34751,7 @@
                   [copied
                     (try
                       (lower-copy-inline-aggregate-to-inline-as
-                        ctx
+                        scope.ctx
                         arg-state
                         value
                         arg-ty
@@ -35623,10 +34759,8 @@
                   (match copied
                     [(Expr copy-state copy-value _)
                       (match (lower-c-abi-args-as-at
-                        ctx
+                        scope
                         copy-state
-                        env
-                        type-env
                         args
                         types
                         (+ index 1)
@@ -35639,12 +34773,12 @@
                               (& rest-values)))]
                         [(Err message) (Err message)])]))]
               [(Unsupported message)
-                (Err (box (lower-diagnostic-at-expr ctx arg message)))]
+                (Err (box (lower-diagnostic-at-expr scope.ctx arg message)))]
               [(Sret _)
                 (Err
                   (box
                     (lower-diagnostic-at-expr
-                      ctx
+                      scope.ctx
                       arg
                       (lower-c-abi-unsupported-message
                         (lower-state-mode arg-state)
@@ -35663,11 +34797,7 @@
       [(Slot scalar-ty offset)
         (match (if (lower-type-register-resident? ctx arg-ty)
           (if (lower-type-register-group? ctx arg-ty)
-            (lower-emit-word
-              state
-              (lower-global-shared-view value)
-              (/ offset 8)
-              scalar-ty)
+            (lower-emit-word state (& value) (/ offset 8) scalar-ty)
             (Expr state (lower-global-shared-view value) scalar-ty))
           (lower-load-at-offset state value offset scalar-ty))
           [(Expr slot-state slot-value _)
@@ -35820,22 +34950,20 @@
       (Err (box (lower-diagnostic-at-expr ctx origin message)))]))
 
 (define (lower-direct-c-abi-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [name-id : i64]
   [name : String]
   [args : ast.AstExprList]
   [param-types : ast.AstTypeList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
-  (match (lower-c-abi-args-as ctx state env type-env args param-types)
+  (match (lower-c-abi-args-as scope state args param-types)
     [(Ok args-state values)
       (lower-c-abi-call-values
-        ctx
+        scope.ctx
         args-state
-        (Direct env name-id name)
+        (Direct scope.env name-id name)
         values
         result-ty
         origin)]
@@ -35856,18 +34984,18 @@
   [c-abi? : bool]
   [dst : i64]
   [args : ir.CompilerIrCallArgs]
-  [ty : ast.AstType]) : ir.CompilerIrInstr
+  [ty : (& ast.AstType)]) : ir.CompilerIrInstr
   (match target
     [(Direct env source-id name)
       (Call
         dst
         (lower-resolve-call-name-id-with-display state env source-id name)
         args
-        ty)]
+        (ast.clone-ast-type ty))]
     [(Indirect func-value)
       (if c-abi?
-        (CallIndirectC dst func-value args ty)
-        (CallIndirect dst func-value args ty))]))
+        (CallIndirectC dst func-value args (ast.clone-ast-type ty))
+        (CallIndirect dst func-value args (ast.clone-ast-type ty)))]))
 
 (define (lower-call-target-store-result-instr
   [state : LowerState]
@@ -35895,7 +35023,7 @@
   (match (lower-c-abi-return-aggregate-class
     ctx
     (lower-state-mode state)
-    (lower-global-shared-view result-ty))
+    (& result-ty))
     [(Unsupported message)
       (Err (box (lower-diagnostic-at-expr ctx origin message)))]
     [(No)
@@ -35909,7 +35037,7 @@
                 true
                 var-id
                 (ir.compiler-ir-call-args-from-seq (& values))
-                (lower-global-shared-view result-ty))]
+                (& result-ty))]
             (lower-c-abi-finish-call-result
               ctx
               (lower-state-emit-at-expr
@@ -35932,7 +35060,7 @@
                 true
                 var-id
                 (ir.compiler-ir-call-args-from-seq (& values))
-                (lower-global-shared-view scalar-ty))]
+                (& scalar-ty))]
             (lower-c-abi-finish-call-result
               ctx
               (lower-state-emit-at-expr
@@ -36031,7 +35159,7 @@
                     (ir.compiler-ir-call-args-sret-from-seq
                       (& (ir.compiler-ir-value-seq-prepend (& base) (& values)))
                       0)
-                    (U64))]
+                    (& (U64)))]
                 (lower-c-abi-finish-call-result
                   ctx
                   (lower-state-emit-at-expr
@@ -36045,10 +35173,8 @@
                   origin))])])]))
 
 (define (lower-extern-value-c-abi-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [name-id : i64]
   [args : ast.AstExprList]
   [param-types : ast.AstTypeList]
@@ -36056,8 +35182,7 @@
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (let
-    [lowered-func
-      (try (lower-var-id state env name-id (lower-global-shared-view fn-ty)))]
+    [lowered-func (try (lower-var-id state scope.env name-id (& fn-ty)))]
     (match lowered-func
       [(Expr func-state func-value _)
         (match (lower-state-alloc-var func-state)
@@ -36065,20 +35190,14 @@
             (let
               [loaded-state : LowerState
                 (lower-state-emit-at-expr
-                  ctx
+                  scope.ctx
                   allocated
                   (Mov func-var func-value fn-ty)
                   (lower-global-shared-view origin))]
-              (match (lower-c-abi-args-as
-                ctx
-                loaded-state
-                env
-                type-env
-                args
-                param-types)
+              (match (lower-c-abi-args-as scope loaded-state args param-types)
                 [(Ok args-state values)
                   (lower-c-abi-call-values
-                    ctx
+                    scope.ctx
                     args-state
                     (Indirect (Var func-var))
                     values
@@ -36104,12 +35223,10 @@
   [origin : ast.AstExpr]) : ResultLowerExpr
   (match (lower-reserve-inline-storage state size result-ty)
     [(Expr slot-state slot-ptr _)
-      (match (if (lower-internal-structural-type?
-        ctx
-        (lower-global-shared-view result-ty))
+      (match (if (lower-internal-structural-type? ctx (& result-ty))
         (lower-cast-value
           slot-state
-          (lower-global-shared-view slot-ptr)
+          (& slot-ptr)
           (lower-global-shared-view result-ty)
           (U64))
         (Expr slot-state (lower-global-shared-view slot-ptr) (U64)))
@@ -36129,7 +35246,7 @@
                       (ir.compiler-ir-call-args-sret-from-seq
                         (& (lower-value-seq-prepend-one sret-pointer values))
                         0)
-                      (U64))
+                      (& (U64)))
                     origin)
                   slot-ptr
                   result-ty))])])]))
@@ -36144,13 +35261,14 @@
   [mode : CompilerLowerMode]
   [names : (& LowerNameCache)]
   [symbol : i64]
-  [result-ty : ast.AstType]) : LowerCAbiAggregate
+  [result-ty : (& ast.AstType)]) : LowerCAbiAggregate
   ;; Startup code calls a global initializer: a memory-class result goes
   ;; through the leading sret pointer, which names the global's own inline
   ;; cell; every other result returns the value its word cell stores.
   (if (lower-global-init-function-symbol? names symbol)
     (let
-      [size : i64 (lower-global-init-sret-size ctx result-ty)]
+      [size : i64
+        (lower-global-init-sret-size ctx (ast.clone-ast-type result-ty))]
       (if (> size 0)
         (Sret size)
         (No)))
@@ -36176,7 +35294,7 @@
           (ir.compiler-ir-value-seq2
             (ir.compiler-ir-value-seq-ref slot-values 0)
             (ir.compiler-ir-value-seq-ref slot-values 1))
-          (lower-internal-transport-type ctx source-ty classification))
+          (& (lower-internal-transport-type ctx source-ty classification)))
           [(Expr packed-state packed-value _)
             (Ok packed-state (ir.compiler-ir-value-seq1 packed-value))])
         (Err (box (lower-diagnostic "lower: structural register group arity"))))]
@@ -36223,13 +35341,7 @@
         [(Expr copy-state copy-ptr _)
           (let
             [copied : LowerState
-              (lower-copy-bytes
-                copy-state
-                (lower-global-shared-view copy-ptr)
-                0
-                value
-                0
-                size)]
+              (lower-copy-bytes copy-state (& copy-ptr) 0 value 0 size)]
             (match (lower-cast-value copied copy-ptr source-ty (U64))
               [(Expr cast-state pointer _)
                 (Ok cast-state (ir.compiler-ir-value-seq1 pointer))]))])]
@@ -36302,19 +35414,11 @@
   [storage-state : LowerState]) : ResultLowerExpr
   (match (lower-c-abi-slot-list-ref slots 0)
     [(Slot first-ty first-offset)
-      (match (lower-emit-word
-        storage-state
-        (lower-global-shared-view call-value)
-        0
-        (lower-global-shared-view first-ty))
+      (match (lower-emit-word storage-state (& call-value) 0 (& first-ty))
         [(Expr first-state first-value _)
           (match (lower-c-abi-slot-list-ref slots 1)
             [(Slot second-ty second-offset)
-              (match (lower-emit-word
-                first-state
-                call-value
-                1
-                (lower-global-shared-view second-ty))
+              (match (lower-emit-word first-state call-value 1 (& second-ty))
                 [(Expr second-state second-value _)
                   (let
                     [with0 : LowerState
@@ -36388,10 +35492,7 @@
   (let
     [mode : CompilerLowerMode (lower-state-mode state)]
     [result-class : LowerCAbiAggregate
-      (lower-internal-return-class
-        ctx
-        mode
-        (lower-global-shared-view result-ty))]
+      (lower-internal-return-class ctx mode (& result-ty))]
     (match (lower-internal-call-args
       ctx
       mode
@@ -36427,7 +35528,7 @@
                   [physical-ret : ast.AstType
                     (lower-internal-transport-type
                       ctx
-                      (lower-global-shared-view result-ty)
+                      (& result-ty)
                       (lower-global-shared-view result-class))]
                   [call-state : LowerState
                     (lower-state-emit-at-expr
@@ -36483,16 +35584,14 @@
     [(Err message) (Err message)]))
 
 (define (lower-bytes-view-from-parts-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (lower-bytes-view-from-parts-values
-    ctx
-    (lower-args ctx state env type-env args)
+    scope.ctx
+    (lower-args scope.ctx state scope.env scope.type-env args)
     result-ty
     origin))
 
@@ -36634,168 +35733,154 @@
     raw-name
     resolved-id))
 
+(defstruct LowerCallNames
+  (source-id i64)
+  (lookup-id i64))
+
 (define (lower-direct-call-id-with-lookup-id
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [source-id : i64]
-  [lookup-id : i64]
+  [names : LowerCallNames]
   [name : String]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (if (lower-bytes-view-from-parts-name? (lower-global-shared-view name))
-    (lower-bytes-view-from-parts-call
-      ctx
-      state
-      env
-      type-env
-      args
-      result-ty
-      origin)
+    (lower-bytes-view-from-parts-call scope state args result-ty origin)
     (match (lower-lookup-type-id
-      ctx
+      scope.ctx
       (lower-state-type-cache state)
-      env
-      type-env
-      lookup-id)
+      scope.env
+      scope.type-env
+      names.lookup-id)
       [(Ok fn-ty)
         (match (tc_core.tc-type-strip-region
-          (tc_core.tc-resolve-type ctx (lower-global-shared-view fn-ty)))
+          (tc_core.tc-resolve-type scope.ctx (lower-global-shared-view fn-ty)))
           [(CFunc _ _)
             (let
               [first-var : i64 (lower-state-next-var state)]
               [lowered
                 (try
                   (lower-var-or-nullary-variant-id
-                    ctx
+                    scope.ctx
                     state
-                    env
-                    type-env
-                    source-id
-                    (lower-global-shared-view fn-ty)))]
+                    scope.env
+                    scope.type-env
+                    names.source-id
+                    (& fn-ty)))]
               (match lowered
                 [(Expr value-state value _)
                   (lower-indirect-c-abi-call
-                    ctx
+                    scope
                     value-state
-                    env
-                    type-env
                     fn-ty
                     value
-                    source-id
-                    first-var
+                    (LowerIndirectCallSite names.source-id first-var)
                     args
                     result-ty
                     origin)]))]
           [(Func param-types declared-result)
             (let
               [call-result-ty : ast.AstType
-                (lower-call-declared-result-type ctx declared-result result-ty)]
+                (lower-call-declared-result-type
+                  scope.ctx
+                  declared-result
+                  result-ty)]
               (match (lower-direct-call-param-types
-                ctx
-                type-env
-                source-id
+                scope.ctx
+                scope.type-env
+                names.source-id
                 (lower-global-shared-view args)
-                (tc_core.tc-resolve-type-list ctx (deref param-types)))
+                (tc_core.tc-resolve-type-list scope.ctx (deref param-types)))
                 [(Ok call-param-types)
                   (if (lower-c-abi-extern-call?
-                    ctx
+                    scope.ctx
                     state
-                    env
-                    (if (>= lookup-id 0)
-                      lookup-id
-                      source-id)
+                    scope.env
+                    (if (>= names.lookup-id 0)
+                      names.lookup-id
+                      names.source-id)
                     (lower-global-shared-view name))
                     (lower-direct-c-abi-call
-                      ctx
+                      scope
                       state
-                      env
-                      type-env
-                      (if (>= lookup-id 0)
-                        lookup-id
-                        source-id)
+                      (if (>= names.lookup-id 0)
+                        names.lookup-id
+                        names.source-id)
                       name
                       args
                       call-param-types
                       call-result-ty
                       origin)
                     (if (lower-c-abi-extern-value-call?
-                      ctx
+                      scope.ctx
                       state
-                      env
-                      (if (>= lookup-id 0)
-                        lookup-id
-                        source-id)
+                      scope.env
+                      (if (>= names.lookup-id 0)
+                        names.lookup-id
+                        names.source-id)
                       (lower-global-shared-view name))
                       (lower-extern-value-c-abi-call
-                        ctx
+                        scope
                         state
-                        env
-                        type-env
-                        (if (>= lookup-id 0)
-                          lookup-id
-                          source-id)
+                        (if (>= names.lookup-id 0)
+                          names.lookup-id
+                          names.source-id)
                         args
                         call-param-types
                         (tc_core.tc-type-strip-region
-                          (tc_core.tc-resolve-type ctx fn-ty))
+                          (tc_core.tc-resolve-type scope.ctx fn-ty))
                         call-result-ty
                         origin)
                       (lower-direct-call-from-call-args
-                        ctx
+                        scope.ctx
                         (lower-call-args-as-needed
-                          ctx
+                          scope.ctx
                           state
-                          env
-                          type-env
+                          scope.env
+                          scope.type-env
                           args
                           (lower-global-shared-view call-param-types))
-                        env
-                        source-id
+                        scope.env
+                        names.source-id
                         name
                         call-param-types
                         call-result-ty
                         origin)))]
                 [(Err message)
-                  (Err (box (lower-diagnostic-at-expr ctx origin message)))]))]
+                  (Err
+                    (box (lower-diagnostic-at-expr scope.ctx origin message)))]))]
           [_
             (lower-direct-call-from-args
-              ctx
-              (lower-args ctx state env type-env args)
-              env
-              source-id
+              scope.ctx
+              (lower-args scope.ctx state scope.env scope.type-env args)
+              scope.env
+              names.source-id
               name
               result-ty
               origin)])]
       [(Err _)
         (lower-direct-call-from-args
-          ctx
-          (lower-args ctx state env type-env args)
-          env
-          source-id
+          scope.ctx
+          (lower-args scope.ctx state scope.env scope.type-env args)
+          scope.env
+          names.source-id
           name
           result-ty
           origin)])))
 
 (define (lower-direct-call-id
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [source-id : i64]
   [name : String]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (lower-direct-call-id-with-lookup-id
-    ctx
+    scope
     state
-    env
-    type-env
-    source-id
-    source-id
+    (LowerCallNames source-id source-id)
     name
     args
     result-ty
@@ -36811,7 +35896,7 @@
   (match (lower-internal-return-class
     ctx
     (lower-state-mode state)
-    (lower-global-shared-view result-ty))
+    (& result-ty))
     [(Sret size)
       (lower-call-sret-values ctx state target values result-ty size origin)]
     [(Unsupported message)
@@ -36855,56 +35940,54 @@
     [_ (lower-args ctx state env type-env args)]))
 
 (define (lower-indirect-call-args-with-writebacks
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [args : ast.AstExprList]
   [func-ty : ast.AstType]) : ResultLowerCallArgs
-  (match (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx func-ty))
+  (match (tc_core.tc-type-strip-region
+    (tc_core.tc-resolve-type scope.ctx func-ty))
     [(Func param-types _)
       (lower-call-args-as-needed
-        ctx
+        scope.ctx
         state
-        env
-        type-env
+        scope.env
+        scope.type-env
         args
-        (tc_core.tc-resolve-type-list ctx (deref param-types)))]
+        (tc_core.tc-resolve-type-list scope.ctx (deref param-types)))]
     [_
-      (match (lower-args ctx state env type-env args)
+      (match (lower-args scope.ctx state scope.env scope.type-env args)
         [(Ok args-state values) (Ok args-state values (None))]
         [(Err message) (Err message)])]))
 
 ;; `callee-name` and `first-var` describe the callee expression for
 ;; `lower-capture-callable`: its place root name, and the next var before it
 ;; was lowered.
+(defstruct LowerIndirectCallSite
+  (callee-name i64)
+  (first-var i64))
+
 (define (lower-indirect-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [func-ty : ast.AstType]
   [func-value : ir.CompilerIrValue]
-  [callee-name : i64]
-  [first-var : i64]
+  [site : LowerIndirectCallSite]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (match (try
     (lower-capture-callable
-      ctx
+      scope.ctx
       state
-      callee-name
-      first-var
+      site.callee-name
+      site.first-var
       func-value
       func-ty
       (& args)))
     [(LowerExpr.Expr captured-state captured-value captured-ty)
       (lower-indirect-call-captured
-        ctx
+        scope
         captured-state
-        env
-        type-env
         captured-ty
         captured-value
         args
@@ -36912,10 +35995,8 @@
         origin)]))
 
 (define (lower-indirect-call-captured
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [func-ty : ast.AstType]
   [func-value : ir.CompilerIrValue]
   [args : ast.AstExprList]
@@ -36923,90 +36004,92 @@
   [origin : ast.AstExpr]) : ResultLowerExpr
   (if (lower-c-function-type? (lower-global-shared-view func-ty))
     (lower-indirect-c-abi-call-captured
-      ctx
+      scope
       state
-      env
-      type-env
       func-ty
       func-value
       args
       result-ty
       origin)
     (match (lower-indirect-call-args-with-writebacks
-      ctx
+      scope
       state
-      env
-      type-env
       args
       (lower-global-shared-view func-ty))
       [(ResultLowerCallArgs.Ok args-state values writebacks)
         (match (tc_core.tc-type-strip-region
-          (tc_core.tc-resolve-type ctx func-ty))
+          (tc_core.tc-resolve-type scope.ctx func-ty))
           [(ast.AstType.Func param-types declared-result)
-            (match (lower-internal-call-values
-              ctx
-              args-state
-              (LowerCallTarget.Indirect func-value)
-              values
-              (tc_core.tc-resolve-type-list ctx (deref param-types))
-              (lower-call-declared-result-type ctx declared-result result-ty)
-              origin)
-              [(ResultLowerExpr.Ok lowered)
-                (match lowered
-                  [(LowerExpr.Expr call-state call-value call-ty)
-                    (ResultLowerExpr.Ok
-                      (LowerExpr.Expr
-                        (lower-apply-arg-writebacks ctx call-state writebacks)
-                        call-value
-                        call-ty))])]
-              [(ResultLowerExpr.Err message) (ResultLowerExpr.Err message)])]
+            (let
+              [lowered
+                (try
+                  (lower-internal-call-values
+                    scope.ctx
+                    args-state
+                    (LowerCallTarget.Indirect func-value)
+                    values
+                    (tc_core.tc-resolve-type-list scope.ctx (deref param-types))
+                    (lower-call-declared-result-type
+                      scope.ctx
+                      declared-result
+                      result-ty)
+                    origin))]
+              (match lowered
+                [(LowerExpr.Expr call-state call-value call-ty)
+                  (ResultLowerExpr.Ok
+                    (LowerExpr.Expr
+                      (lower-apply-arg-writebacks
+                        scope.ctx
+                        call-state
+                        writebacks)
+                      call-value
+                      call-ty))]))]
           [_
-            (match (lower-call-values
-              ctx
-              args-state
-              (LowerCallTarget.Indirect func-value)
-              values
-              result-ty
-              origin)
-              [(ResultLowerExpr.Ok lowered)
-                (match lowered
-                  [(LowerExpr.Expr call-state call-value call-ty)
-                    (ResultLowerExpr.Ok
-                      (LowerExpr.Expr
-                        (lower-apply-arg-writebacks ctx call-state writebacks)
-                        call-value
-                        call-ty))])]
-              [(ResultLowerExpr.Err message) (ResultLowerExpr.Err message)])])]
+            (let
+              [lowered
+                (try
+                  (lower-call-values
+                    scope.ctx
+                    args-state
+                    (LowerCallTarget.Indirect func-value)
+                    values
+                    result-ty
+                    origin))]
+              (match lowered
+                [(LowerExpr.Expr call-state call-value call-ty)
+                  (ResultLowerExpr.Ok
+                    (LowerExpr.Expr
+                      (lower-apply-arg-writebacks
+                        scope.ctx
+                        call-state
+                        writebacks)
+                      call-value
+                      call-ty))]))])]
       [(ResultLowerCallArgs.Err message) (ResultLowerExpr.Err message)])))
 
 ;; A C function-pointer callee, captured as `lower-indirect-call` captures one.
 (define (lower-indirect-c-abi-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [func-ty : ast.AstType]
   [func-value : ir.CompilerIrValue]
-  [callee-name : i64]
-  [first-var : i64]
+  [site : LowerIndirectCallSite]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (match (try
     (lower-capture-callable
-      ctx
+      scope.ctx
       state
-      callee-name
-      first-var
+      site.callee-name
+      site.first-var
       func-value
       func-ty
       (& args)))
     [(LowerExpr.Expr captured-state captured-value captured-ty)
       (lower-indirect-c-abi-call-captured
-        ctx
+        scope
         captured-state
-        env
-        type-env
         captured-ty
         captured-value
         args
@@ -37014,28 +36097,24 @@
         origin)]))
 
 (define (lower-indirect-c-abi-call-captured
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [func-ty : ast.AstType]
   [func-value : ir.CompilerIrValue]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (match (tc_core.tc-type-strip-region
-    (tc_core.tc-resolve-type ctx (lower-global-shared-view func-ty)))
+    (tc_core.tc-resolve-type scope.ctx (lower-global-shared-view func-ty)))
     [(ast.AstType.CFunc signature _)
       (let
         [signature-type : ast.AstType
-          (tc_core.tc-context-type-get ctx signature)]
+          (tc_core.tc-context-type-get scope.ctx signature)]
         (match (& signature-type)
           [(ast.AstType.Func _ _)
             (lower-indirect-c-abi-call-captured
-              ctx
+              scope
               state
-              env
-              type-env
               signature-type
               func-value
               args
@@ -37045,33 +36124,32 @@
             (ResultLowerExpr.Err
               (box
                 (lower-diagnostic-at-expr
-                  ctx
+                  scope.ctx
                   origin
                   "lower: invalid C function signature")))]))]
     [(ast.AstType.Func param-types declared-result)
       (match (lower-c-abi-args-as
-        ctx
+        scope
         state
-        env
-        type-env
         args
-        (tc_core.tc-resolve-type-list ctx (deref param-types)))
+        (tc_core.tc-resolve-type-list scope.ctx (deref param-types)))
         [(ResultLowerArgs.Ok args-state values)
           (lower-c-abi-call-values
-            ctx
+            scope.ctx
             args-state
             (LowerCallTarget.Indirect func-value)
             values
-            (lower-call-declared-result-type ctx declared-result result-ty)
+            (lower-call-declared-result-type
+              scope.ctx
+              declared-result
+              result-ty)
             origin)]
         [(ResultLowerArgs.Err message) (ResultLowerExpr.Err message)])]
     [_
       ;; The calling dispatcher already selected the callable.
       (lower-indirect-call-captured
-        ctx
+        scope
         state
-        env
-        type-env
         func-ty
         func-value
         args
@@ -37079,10 +36157,8 @@
         origin)]))
 
 (define (lower-substring-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [source-id : i64]
   [name : String]
   [args : ast.AstExprList]
@@ -37091,86 +36167,37 @@
   (if (= args.len 3)
     (let
       [str : ast.AstExpr
-        (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0))]
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get (& args) 0 0))]
       [start : ast.AstExpr
-        (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 1 0))]
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get (& args) 1 0))]
       [len : ast.AstExpr
-        (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 2 0))]
-      (lower-substring ctx state env type-env str start len))
-    (lower-direct-call-id
-      ctx
-      state
-      env
-      type-env
-      source-id
-      name
-      args
-      result-ty
-      origin)))
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get (& args) 2 0))]
+      (lower-substring scope.ctx state scope.env scope.type-env str start len))
+    (lower-direct-call-id scope state source-id name args result-ty origin)))
 
 (define (lower-string-concat-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [source-id : i64]
   [name : String]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (if (= args.len 2)
-    (lower-string-concat
-      ctx
-      state
-      env
-      type-env
-      source-id
-      name
-      args
-      result-ty
-      origin)
-    (lower-direct-call-id
-      ctx
-      state
-      env
-      type-env
-      source-id
-      name
-      args
-      result-ty
-      origin)))
+    (lower-string-concat scope state source-id name args result-ty origin)
+    (lower-direct-call-id scope state source-id name args result-ty origin)))
 
 (define (lower-string-runtime-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [source-id : i64]
   [name : String]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (if (or (string.eq name "substring") (string.eq name "string-slice"))
-    (lower-substring-call
-      ctx
-      state
-      env
-      type-env
-      source-id
-      name
-      args
-      result-ty
-      origin)
-    (lower-string-concat-call
-      ctx
-      state
-      env
-      type-env
-      source-id
-      name
-      args
-      result-ty
-      origin)))
+    (lower-substring-call scope state source-id name args result-ty origin)
+    (lower-string-concat-call scope state source-id name args result-ty origin)))
 
 (define (lower-runtime-call-values
   [state : LowerState]
@@ -37211,22 +36238,29 @@
         done-label)]
     (Expr done-start (Var result-var) result-ty)))
 
+(defstruct LowerStringEqLoop
+  (header-label i64)
+  (true-label i64)
+  (false-label i64)
+  (done-label i64)
+  (result-var i64)
+  (index-var i64))
+
 (define (lower-inline-string-eq-body
   [state : LowerState]
-  [header-label : i64]
-  [true-label : i64]
-  [false-label : i64]
-  [done-label : i64]
-  [result-var : i64]
-  [index-var : i64]
+  [loop : LowerStringEqLoop]
   [left-ptr : ir.CompilerIrValue]
   [right-ptr : ir.CompilerIrValue]
   [result-ty : ast.AstType]) : LowerExpr
-  (match (lower-emit-gep state left-ptr (Var index-var) (U8))
+  (match (lower-emit-gep state left-ptr (Var loop.index-var) (U8))
     [(Expr left-gep-state left-addr _)
       (match (lower-emit-load left-gep-state left-addr (U8))
         [(Expr left-load-state left-byte _)
-          (match (lower-emit-gep left-load-state right-ptr (Var index-var) (U8))
+          (match (lower-emit-gep
+            left-load-state
+            right-ptr
+            (Var loop.index-var)
+            (U8))
             [(Expr right-gep-state right-addr _)
               (match (lower-emit-load right-gep-state right-addr (U8))
                 [(Expr right-load-state right-byte _)
@@ -37238,35 +36272,35 @@
                         (U8)
                         (I64))
                         [(Expr right-cast-state right-i64 _)
-                          (match (lower-emit-binop
+                          (match (lower-emit-binop-borrowed
                             right-cast-state
                             Eq
                             left-i64
                             right-i64
-                            (I64))
+                            (& (I64)))
                             [(Expr byte-eq-state byte-eq _)
-                              (match (lower-emit-binop
+                              (match (lower-emit-binop-borrowed
                                 byte-eq-state
                                 Add
-                                (Var index-var)
-                                (I64 1)
-                                (I64))
+                                (& (Var loop.index-var))
+                                (& (I64 1))
+                                (& (I64)))
                                 [(Expr inc-state next-index _)
                                   (lower-inline-string-eq-finish
                                     (lower-state-finish-block
                                       (lower-state-emit
                                         (lower-state-emit
                                           inc-state
-                                          (Mov index-var next-index (I64)))
+                                          (Mov loop.index-var next-index (I64)))
                                         (Branch
                                           byte-eq
-                                          header-label
-                                          false-label))
-                                      true-label)
-                                    true-label
-                                    false-label
-                                    done-label
-                                    result-var
+                                          loop.header-label
+                                          loop.false-label))
+                                      loop.true-label)
+                                    loop.true-label
+                                    loop.false-label
+                                    loop.done-label
+                                    loop.result-var
                                     result-ty)])])])])])])])]))
 
 (define (lower-inline-string-eq-fields
@@ -37294,16 +36328,16 @@
                         [(Alloc result-alloc result-var)
                           (match (lower-state-alloc-var result-alloc)
                             [(Alloc index-alloc index-var)
-                              (match (lower-emit-binop
+                              (match (lower-emit-binop-borrowed
                                 (lower-state-emit
                                   (lower-state-emit
                                     index-alloc
                                     (Mov result-var (Bool false) (Bool)))
                                   (Mov index-var (I64 0) (I64)))
                                 Eq
-                                (lower-global-shared-view left-len)
+                                (& left-len)
                                 right-len
-                                (I64))
+                                (& (I64)))
                                 [(Expr len-state len-ok _)
                                   (let
                                     [header-start : LowerState
@@ -37315,12 +36349,12 @@
                                             header-label
                                             false-label))
                                         header-label)]
-                                    (match (lower-emit-binop
+                                    (match (lower-emit-binop-borrowed
                                       header-start
                                       Lt
-                                      (Var index-var)
+                                      (& (Var index-var))
                                       left-len
-                                      (I64))
+                                      (& (I64)))
                                       [(Expr cond-state cond-value _)
                                         (lower-inline-string-eq-body
                                           (lower-state-finish-block
@@ -37331,12 +36365,13 @@
                                                 body-label
                                                 true-label))
                                             body-label)
-                                          header-label
-                                          true-label
-                                          false-label
-                                          done-label
-                                          result-var
-                                          index-var
+                                          (LowerStringEqLoop
+                                            header-label
+                                            true-label
+                                            false-label
+                                            done-label
+                                            result-var
+                                            index-var)
                                           left-ptr
                                           right-ptr
                                           result-ty)]))])])])])])])])]))
@@ -37355,7 +36390,12 @@
           state
           (Branch (Var negative-var) negate-label done-label))
         negate-label)]
-    (match (lower-emit-binop negate-start Sub (I64 0) (Var value-var) (I64))
+    (match (lower-emit-binop-borrowed
+      negate-start
+      Sub
+      (& (I64 0))
+      (& (Var value-var))
+      (& (I64)))
       [(Expr neg-state neg-value _)
         (let
           [done-start : LowerState
@@ -37366,50 +36406,53 @@
               done-label)]
           (Expr done-start (Var value-var) result-ty))])))
 
+(defstruct LowerStringIntLoop
+  (header-label i64)
+  (apply-label i64)
+  (negate-label i64)
+  (done-label i64)
+  (value-var i64)
+  (index-var i64)
+  (negative-var i64))
+
 (define (lower-inline-string-to-int-body
   [state : LowerState]
   [ptr : ir.CompilerIrValue]
-  [header-label : i64]
-  [apply-label : i64]
-  [negate-label : i64]
-  [done-label : i64]
-  [value-var : i64]
-  [index-var : i64]
-  [negative-var : i64]
+  [loop : LowerStringIntLoop]
   [result-ty : ast.AstType]) : LowerExpr
-  (match (lower-emit-gep state ptr (Var index-var) (U8))
+  (match (lower-emit-gep state ptr (Var loop.index-var) (U8))
     [(Expr byte-gep-state byte-addr _)
       (match (lower-emit-load byte-gep-state byte-addr (U8))
         [(Expr byte-load-state byte-value _)
           (match (lower-emit-cast byte-load-state byte-value (U8) (I64))
             [(Expr byte-cast-state byte-i64 _)
-              (match (lower-emit-binop
+              (match (lower-emit-binop-borrowed
                 byte-cast-state
                 Sub
                 byte-i64
-                (I64 48)
-                (I64))
+                (& (I64 48))
+                (& (I64)))
                 [(Expr digit-state digit _)
-                  (match (lower-emit-binop
+                  (match (lower-emit-binop-borrowed
                     digit-state
                     Mul
-                    (Var value-var)
-                    (I64 10)
-                    (I64))
+                    (& (Var loop.value-var))
+                    (& (I64 10))
+                    (& (I64)))
                     [(Expr scaled-state scaled _)
-                      (match (lower-emit-binop
+                      (match (lower-emit-binop-borrowed
                         scaled-state
                         Add
                         scaled
                         digit
-                        (I64))
+                        (& (I64)))
                         [(Expr next-state next-value _)
-                          (match (lower-emit-binop
+                          (match (lower-emit-binop-borrowed
                             next-state
                             Add
-                            (Var index-var)
-                            (I64 1)
-                            (I64))
+                            (& (Var loop.index-var))
+                            (& (I64 1))
+                            (& (I64)))
                             [(Expr inc-state next-index _)
                               (lower-inline-string-to-int-negate
                                 (lower-state-finish-block
@@ -37417,14 +36460,14 @@
                                     (lower-state-emit
                                       (lower-state-emit
                                         inc-state
-                                        (Mov value-var next-value (I64)))
-                                      (Mov index-var next-index (I64)))
-                                    (Jump header-label))
-                                  apply-label)
-                                negate-label
-                                done-label
-                                value-var
-                                negative-var
+                                        (Mov loop.value-var next-value (I64)))
+                                      (Mov loop.index-var next-index (I64)))
+                                    (Jump loop.header-label))
+                                  loop.apply-label)
+                                loop.negate-label
+                                loop.done-label
+                                loop.value-var
+                                loop.negative-var
                                 result-ty)])])])])])])]))
 
 (define (lower-inline-string-to-int-loop
@@ -37432,30 +36475,23 @@
   [ptr : ir.CompilerIrValue]
   [len : ir.CompilerIrValue]
   [body-label : i64]
-  [apply-label : i64]
-  [header-label : i64]
-  [negate-label : i64]
-  [done-label : i64]
-  [value-var : i64]
-  [index-var : i64]
-  [negative-var : i64]
+  [loop : LowerStringIntLoop]
   [result-ty : ast.AstType]) : LowerExpr
-  (match (lower-emit-binop state Lt (Var index-var) len (I64))
+  (match (lower-emit-binop-borrowed
+    state
+    Lt
+    (& (Var loop.index-var))
+    len
+    (& (I64)))
     [(Expr cond-state cond-value _)
       (lower-inline-string-to-int-body
         (lower-state-finish-block
           (lower-state-emit
             cond-state
-            (Branch cond-value body-label apply-label))
+            (Branch cond-value body-label loop.apply-label))
           body-label)
         ptr
-        header-label
-        apply-label
-        negate-label
-        done-label
-        value-var
-        index-var
-        negative-var
+        loop
         result-ty)]))
 
 (define (lower-inline-string-to-int-sign
@@ -37463,34 +36499,28 @@
   [ptr : ir.CompilerIrValue]
   [len : ir.CompilerIrValue]
   [minus-label : i64]
-  [header-label : i64]
+  [loop : LowerStringIntLoop]
   [body-label : i64]
-  [apply-label : i64]
-  [negate-label : i64]
-  [done-label : i64]
-  [value-var : i64]
-  [index-var : i64]
-  [negative-var : i64]
   [result-ty : ast.AstType]) : LowerExpr
-  (match (lower-emit-gep state (lower-global-shared-view ptr) (I64 0) (U8))
+  (match (lower-emit-gep state (& ptr) (I64 0) (U8))
     [(Expr first-gep-state first-addr _)
       (match (lower-emit-load first-gep-state first-addr (U8))
         [(Expr first-load-state first-byte _)
           (match (lower-emit-cast first-load-state first-byte (U8) (I64))
             [(Expr first-cast-state first-i64 _)
-              (match (lower-emit-binop
+              (match (lower-emit-binop-borrowed
                 first-cast-state
                 Eq
                 first-i64
-                (I64 45)
-                (I64))
+                (& (I64 45))
+                (& (I64)))
                 [(Expr minus-test-state minus? _)
                   (let
                     [minus-start : LowerState
                       (lower-state-finish-block
                         (lower-state-emit
                           minus-test-state
-                          (Branch minus? minus-label header-label))
+                          (Branch minus? minus-label loop.header-label))
                         minus-label)]
                     [header-start : LowerState
                       (lower-state-finish-block
@@ -37498,22 +36528,16 @@
                           (lower-state-emit
                             (lower-state-emit
                               minus-start
-                              (Mov negative-var (Bool true) (Bool)))
-                            (Mov index-var (I64 1) (I64)))
-                          (Jump header-label))
-                        header-label)]
+                              (Mov loop.negative-var (Bool true) (Bool)))
+                            (Mov loop.index-var (I64 1) (I64)))
+                          (Jump loop.header-label))
+                        loop.header-label)]
                     (lower-inline-string-to-int-loop
                       header-start
                       ptr
                       len
                       body-label
-                      apply-label
-                      header-label
-                      negate-label
-                      done-label
-                      value-var
-                      index-var
-                      negative-var
+                      loop
                       result-ty))])])])]))
 
 (define (lower-inline-string-to-int-fields
@@ -37551,7 +36575,7 @@
                                     [(Alloc index-alloc index-var)
                                       (match (lower-state-alloc-var index-alloc)
                                         [(Alloc negative-alloc negative-var)
-                                          (match (lower-emit-binop
+                                          (match (lower-emit-binop-borrowed
                                             (lower-state-emit
                                               (lower-state-emit
                                                 (lower-state-emit
@@ -37563,9 +36587,9 @@
                                                 (Bool false)
                                                 (Bool)))
                                             Gt
-                                            (lower-global-shared-view len)
-                                            (I64 0)
-                                            (I64))
+                                            (& len)
+                                            (& (I64 0))
+                                            (& (I64)))
                                             [(Expr nonempty-state nonempty _)
                                               (lower-inline-string-to-int-sign
                                                 (lower-state-finish-block
@@ -37579,21 +36603,20 @@
                                                 ptr
                                                 len
                                                 minus-label
-                                                header-label
+                                                (LowerStringIntLoop
+                                                  header-label
+                                                  apply-label
+                                                  negate-label
+                                                  done-label
+                                                  value-var
+                                                  index-var
+                                                  negative-var)
                                                 body-label
-                                                apply-label
-                                                negate-label
-                                                done-label
-                                                value-var
-                                                index-var
-                                                negative-var
                                                 result-ty)])])])])])])])])])])]))
 
 (define (lower-string-to-int-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
@@ -37601,17 +36624,21 @@
     (let
       [arg : ast.AstExpr
         (lower-unwrap-borrowed-string-arg
-          ctx
+          scope.ctx
           state
-          env
-          type-env
-          (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0)))]
-      [lowered (try (lower-expr ctx state env type-env arg))]
+          scope.env
+          scope.type-env
+          (lower-context-expr-get
+            scope.ctx
+            (ast.ast-expr-list-get (& args) 0 0)))]
+      [lowered (try (lower-expr scope.ctx state scope.env scope.type-env arg))]
       (match lowered
         [(Expr arg-state arg-value arg-ty)
-          (if (lower-string-handle-type? ctx (ast.clone-ast-type (& arg-ty)))
+          (if (lower-string-handle-type?
+            scope.ctx
+            (ast.clone-ast-type (& arg-ty)))
             (match (lower-string-fields-for-type
-              ctx
+              scope.ctx
               arg-state
               arg-value
               (& arg-ty))
@@ -37625,16 +36652,14 @@
             (Err
               (box
                 (lower-diagnostic-at-expr
-                  ctx
+                  scope.ctx
                   (lower-context-expr-get
-                    ctx
+                    scope.ctx
                     (ast.ast-expr-list-get (& args) 0 0))
                   "lower: string.>int requires String"))))]))
     (lower-direct-call-id
-      ctx
+      scope
       state
-      env
-      type-env
       cbi.compiler-builtin-id-tl-private-string-to-int
       "__tl_string_to_int"
       args
@@ -37642,34 +36667,35 @@
       origin)))
 
 (define (lower-string-eq-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (if (= args.len 2)
     (let
       [left : ast.AstExpr
-        (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0))]
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get (& args) 0 0))]
       [right : ast.AstExpr
-        (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 1 0))]
-      [lowered-left (try (lower-expr ctx state env type-env left))]
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get (& args) 1 0))]
+      [lowered-left
+        (try (lower-expr scope.ctx state scope.env scope.type-env left))]
       (match lowered-left
         [(Expr left-state left-value left-ty)
           (let
-            [lowered-right (try (lower-expr ctx left-state env type-env right))]
+            [lowered-right
+              (try
+                (lower-expr scope.ctx left-state scope.env scope.type-env right))]
             (match lowered-right
               [(Expr right-state right-value right-ty)
                 (match (lower-string-fields-for-type
-                  ctx
+                  scope.ctx
                   right-state
                   left-value
                   (& left-ty))
                   [(Fields left-fields-state left-ptr left-len)
                     (match (lower-string-fields-for-type
-                      ctx
+                      scope.ctx
                       left-fields-state
                       right-value
                       (& right-ty))
@@ -37683,10 +36709,8 @@
                             right-len
                             result-ty))])])]))]))
     (lower-direct-call-id
-      ctx
+      scope
       state
-      env
-      type-env
       cbi.compiler-builtin-id-tl-private-string-eq
       "__tl_string_eq"
       args
@@ -37694,35 +36718,27 @@
       origin)))
 
 (define (lower-bootstrap-runtime-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [source-id : i64]
   [name : String]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (if (lower-string-eq-helper-call-id?
-    ctx
-    env
+    scope.ctx
+    scope.env
     state
-    type-env
+    scope.type-env
     source-id
     source-id)
-    (lower-string-eq-call ctx state env type-env args result-ty origin)
-    (if (lower-private-string-to-int-helper-call-id? ctx type-env source-id)
-      (lower-string-to-int-call ctx state env type-env args result-ty origin)
-      (lower-direct-call-id
-        ctx
-        state
-        env
-        type-env
-        source-id
-        name
-        args
-        result-ty
-        origin))))
+    (lower-string-eq-call scope state args result-ty origin)
+    (if (lower-private-string-to-int-helper-call-id?
+      scope.ctx
+      scope.type-env
+      source-id)
+      (lower-string-to-int-call scope state args result-ty origin)
+      (lower-direct-call-id scope state source-id name args result-ty origin))))
 
 ;; The spellings typecheck types as the `__tl_string_eq` builtin
 ;; (`tc-string-eq-helper-call-id?`, asked through the visibility test it is
@@ -37785,10 +36801,8 @@
 ;; bounds-checked String byte index, like the parser-owned `AstExpr.StringRef`
 ;; node.
 (define (lower-string-ref-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [source-id : i64]
   [name : String]
   [args : ast.AstExprList]
@@ -37797,20 +36811,11 @@
   (if (= args.len 2)
     (let
       [str : ast.AstExpr
-        (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0))]
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get (& args) 0 0))]
       [index : ast.AstExpr
-        (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 1 0))]
-      (lower-string-ref ctx state env type-env str index origin))
-    (lower-direct-call-id
-      ctx
-      state
-      env
-      type-env
-      source-id
-      name
-      args
-      result-ty
-      origin)))
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get (& args) 1 0))]
+      (lower-string-ref scope state str index origin))
+    (lower-direct-call-id scope state source-id name args result-ty origin)))
 
 (define (lower-module-lookup-name [ctx : tc_core.TcContext] [name : String]) : String
   (let
@@ -37838,14 +36843,14 @@
   [ctx : tc_core.TcContext]
   [name : String]
   [name-id : i64]
-  [result-ty : ast.AstType]) : String
+  [result-ty : (& ast.AstType)]) : String
   (let
     [source-id : i64
       (tc_core.macro-hygiene-global-source-name-id-or
         (tc_core.tc-context-structural-session ctx)
         name-id
         name-id)]
-    (match (tc_core.tc-type-strip-region result-ty)
+    (match (tc_core.tc-type-strip-region (ast.clone-ast-type result-ty))
       [(or (Enum enum-name) (EnumArgs enum-name _))
         (let
           [enum-name-str : String
@@ -37868,7 +36873,7 @@
   [ctx : tc_core.TcContext]
   [_ : String]
   [raw-name-id : i64]
-  [result-ty : ast.AstType]
+  [result-ty : (& ast.AstType)]
   [fallback : i64]) : i64
   (let
     [source-name-id : i64
@@ -37889,7 +36894,7 @@
           fallback)
         fallback)]
     [enum-name-id : i64
-      (match (tc_core.tc-type-strip-region result-ty)
+      (match (tc_core.tc-type-strip-region (ast.clone-ast-type result-ty))
         [(or (Enum name) (EnumArgs name _)) name]
         [_ -1])]
     [variant-name-id : i64
@@ -37999,87 +37004,74 @@
       [else fallback])))
 
 (define (lower-value-define-or-direct-call-id
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [name : String]
-  [raw-name-id : i64]
-  [lookup-name-id : i64]
+  [names : LowerCallNames]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
-  (if (lower-top-level-value-define-lookup-id? ctx lookup-name-id)
+  (if (lower-top-level-value-define-lookup-id? scope.ctx names.lookup-id)
     ;; A top-level value cell remains mutable through `set!`. Even when its
     ;; declared type is callable, the symbol names DATA holding the current
     ;; callable value. Lower the variable read first so calls observe the latest
     ;; stored value; indirect dispatch selects C code or a closure from its type.
     (match (lower-lookup-type-id
-      ctx
+      scope.ctx
       (lower-state-type-cache state)
-      env
-      type-env
-      lookup-name-id)
+      scope.env
+      scope.type-env
+      names.lookup-id)
       [(Ok fn-ty)
         (let
           [first-var : i64 (lower-state-next-var state)]
           [lowered-func
             (try
               (lower-var-or-nullary-variant-id
-                ctx
+                scope.ctx
                 state
-                env
-                type-env
-                raw-name-id
-                (lower-global-shared-view fn-ty)))]
+                scope.env
+                scope.type-env
+                names.source-id
+                (& fn-ty)))]
           (match lowered-func
             [(Expr func-state func-value _)
               (lower-indirect-call
-                ctx
+                scope
                 func-state
-                env
-                type-env
                 fn-ty
                 func-value
-                raw-name-id
-                first-var
+                (LowerIndirectCallSite names.source-id first-var)
                 args
                 result-ty
                 origin)]))]
-      [(Err message) (Err (box (lower-diagnostic-at-expr ctx origin message)))])
+      [(Err message)
+        (Err (box (lower-diagnostic-at-expr scope.ctx origin message)))])
     (lower-direct-call-id-with-lookup-id
-      ctx
+      scope
       state
-      env
-      type-env
-      raw-name-id
-      lookup-name-id
+      names
       name
       args
       result-ty
       origin)))
 
 (define (lower-call-non-builtin
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [name : String]
-  [raw-name-id : i64]
-  [lookup-name-id : i64]
+  [names : LowerCallNames]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (let
-    [resolved-name-id : i64 raw-name-id]
+    [resolved-name-id : i64 names.source-id]
     (if (and
       (>= resolved-name-id 0)
-      (sym_i64_env.sym-i64-contains-id env resolved-name-id))
+      (sym_i64_env.sym-i64-contains-id scope.env resolved-name-id))
       (lower-direct-call-id
-        ctx
+        scope
         state
-        env
-        type-env
         resolved-name-id
         name
         args
@@ -38089,43 +37081,43 @@
         [source-name : String
           (lower-hygiene-source-name (lower-global-shared-view name))]
         [callable-lookup-id : i64
-          (lower-callable-lookup-id ctx raw-name-id lookup-name-id)]
+          (lower-callable-lookup-id scope.ctx names.source-id names.lookup-id)]
         [function-value : bool
-          (lower-top-level-callable-lookup-id? ctx callable-lookup-id)]
+          (lower-top-level-callable-lookup-id? scope.ctx callable-lookup-id)]
         [variant-name : String
           (lower-variant-constructor-lookup-name
-            ctx
+            scope.ctx
             (lower-global-shared-view source-name)
-            raw-name-id
-            (lower-global-shared-view result-ty))]
+            names.source-id
+            (& result-ty))]
         [struct-name : String
           (match (tc_core.tc-type-strip-region
             (lower-global-shared-view result-ty))
             [(or (Struct resolved-struct) (StructArgs resolved-struct _))
               (if (lower-call-name-matches-nominal?
-                ctx
+                scope.ctx
                 source-name
                 (tc_core.tc-nominal-name-id-display resolved-struct))
                 (tc_core.tc-nominal-name-id-display resolved-struct)
                 (lower-module-lookup-name
-                  ctx
+                  scope.ctx
                   (lower-global-shared-view source-name)))]
             [_
               (lower-module-lookup-name
-                ctx
+                scope.ctx
                 (lower-global-shared-view source-name))])]
         [variant-handle : i64
           (lower-variant-constructor-handle-id-or
-            ctx
+            scope.ctx
             source-name
-            raw-name-id
-            (lower-global-shared-view result-ty)
+            names.source-id
+            (& result-ty)
             (csym.compiler-symbols-missing-handle))]
         [struct-handle : i64
           (lower-struct-constructor-handle-id-or
-            ctx
+            scope.ctx
             state
-            raw-name-id
+            names.source-id
             callable-lookup-id
             result-ty
             (csym.compiler-symbols-missing-handle))]
@@ -38133,37 +37125,37 @@
           (not function-value)
           (csym.compiler-symbols-handle-found? variant-handle))
           (lower-construct-enum-with-handle
-            ctx
+            scope.ctx
             state
-            env
-            type-env
+            scope.env
+            scope.type-env
             variant-name
             variant-handle
             args
             result-ty)
           (if (and
-            (lower-constructor-callee-id? ctx raw-name-id callable-lookup-id)
+            (lower-constructor-callee-id?
+              scope.ctx
+              names.source-id
+              callable-lookup-id)
             (csym.compiler-symbols-handle-found? struct-handle)
             (=
               (csym.compiler-symbol-handle-kind struct-handle)
               (csym.compiler-symbol-kind-defstruct)))
             (lower-construct-struct
-              ctx
+              scope.ctx
               state
-              env
-              type-env
+              scope.env
+              scope.type-env
               struct-name
               struct-handle
               args
               result-ty)
             (lower-value-define-or-direct-call-id
-              ctx
+              scope
               state
-              env
-              type-env
               name
-              raw-name-id
-              callable-lookup-id
+              (LowerCallNames names.source-id callable-lookup-id)
               args
               result-ty
               origin)))))))
@@ -38180,10 +37172,10 @@
 ;; Whether store destination `dst` is this function's whole result slot.
 (define (lower-store-destination-result-slot?
   [state : LowerState]
-  [dst : LowerStoreDestination]) : bool
+  [dst : (& LowerStoreDestination)]) : bool
   (match dst
     [(LowerStoreDestination.FixedAddress address)
-      (lower-state-result-slot? state address)]
+      (lower-state-result-slot? state (ir.compiler-ir-clone-value address))]
     [(LowerStoreDestination.Place _) false]))
 
 (define (lower-store-destination-address
@@ -38197,7 +37189,7 @@
 
 (define (lower-direct-store-target?
   [ctx : tc_core.TcContext]
-  [ty : ast.AstType]) : bool
+  [ty : (& ast.AstType)]) : bool
   (and
     (lower-type-inline-struct-or-enum? ctx ty)
     (not (lower-type-register-resident? ctx ty))))
@@ -38208,66 +37200,64 @@
     [(Err message) (Err message)]))
 
 (define (lower-direct-constructor-call-into
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [dst : LowerStoreDestination]
   [name : String]
   [raw-name-id : i64]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [_origin : ast.AstExpr]) : LowerMaybeDirectStore
-  (if (sym_i64_env.sym-i64-contains-id env raw-name-id)
+  (if (sym_i64_env.sym-i64-contains-id scope.env raw-name-id)
     (No)
     (let
       [source-name : String
         (lower-hygiene-source-name (lower-global-shared-view name))]
       [lookup-name-id : i64
         (match (tc_core.tc-source-name-lookup-key-with-field-check-lookup
-          ctx
-          type-env
+          scope.ctx
+          scope.type-env
           name
           raw-name-id
           true)
           [(Ok _ resolved-id) resolved-id]
           [(Err _) raw-name-id])]
       [callable-lookup-id : i64
-        (lower-callable-lookup-id ctx raw-name-id lookup-name-id)]
+        (lower-callable-lookup-id scope.ctx raw-name-id lookup-name-id)]
       [function-value : bool
-        (lower-top-level-callable-lookup-id? ctx callable-lookup-id)]
+        (lower-top-level-callable-lookup-id? scope.ctx callable-lookup-id)]
       [variant-name : String
         (lower-variant-constructor-lookup-name
-          ctx
+          scope.ctx
           (lower-global-shared-view source-name)
           raw-name-id
-          (lower-global-shared-view result-ty))]
+          (& result-ty))]
       [struct-name : String
         (match (tc_core.tc-type-strip-region
           (lower-global-shared-view result-ty))
           [(or (Struct resolved-struct) (StructArgs resolved-struct _))
             (if (lower-call-name-matches-nominal?
-              ctx
+              scope.ctx
               source-name
               (tc_core.tc-nominal-name-id-display resolved-struct))
               (tc_core.tc-nominal-name-id-display resolved-struct)
               (lower-module-lookup-name
-                ctx
+                scope.ctx
                 (lower-global-shared-view source-name)))]
           [_
             (lower-module-lookup-name
-              ctx
+              scope.ctx
               (lower-global-shared-view source-name))])]
       [variant-handle : i64
         (lower-variant-constructor-handle-id-or
-          ctx
+          scope.ctx
           source-name
           raw-name-id
-          (lower-global-shared-view result-ty)
+          (& result-ty)
           (csym.compiler-symbols-missing-handle))]
       [struct-handle : i64
         (lower-struct-constructor-handle-id-or
-          ctx
+          scope.ctx
           state
           raw-name-id
           callable-lookup-id
@@ -38278,27 +37268,30 @@
         (csym.compiler-symbols-handle-found? variant-handle))
         (lower-direct-store-result
           (lower-construct-enum-with-handle-into
-            ctx
+            scope.ctx
             state
-            env
-            type-env
+            scope.env
+            scope.type-env
             dst
             variant-name
             variant-handle
             args
             result-ty))
         (if (and
-          (lower-constructor-callee-id? ctx raw-name-id callable-lookup-id)
+          (lower-constructor-callee-id?
+            scope.ctx
+            raw-name-id
+            callable-lookup-id)
           (csym.compiler-symbols-handle-found? struct-handle)
           (=
             (csym.compiler-symbol-handle-kind struct-handle)
             (csym.compiler-symbol-kind-defstruct)))
           (lower-direct-store-result
             (lower-construct-struct-into
-              ctx
+              scope.ctx
               state
-              env
-              type-env
+              scope.env
+              scope.type-env
               dst
               struct-name
               struct-handle
@@ -38329,13 +37322,13 @@
           ctx
           (lower-global-shared-view source-name)
           raw-name-id
-          (lower-global-shared-view result-ty))]
+          (& result-ty))]
       [handle : i64
         (lower-variant-constructor-handle-id-or
           ctx
           source-name
           raw-name-id
-          (lower-global-shared-view result-ty)
+          (& result-ty)
           (csym.compiler-symbols-missing-handle))]
       (if (and
         (not function-value)
@@ -38364,10 +37357,10 @@
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [dst : LowerStoreDestination]
-  [value : ast.AstExpr]
-  [result-ty : ast.AstType]
-  [origin : ast.AstExpr]) : LowerMaybeDirectStore
-  (if (lower-direct-store-target? ctx (lower-global-shared-view result-ty))
+  [value : (& ast.AstExpr)]
+  [result-ty : (& ast.AstType)]
+  [origin : (& ast.AstExpr)]) : LowerMaybeDirectStore
+  (if (lower-direct-store-target? ctx result-ty)
     (match value
       [(or (Spanned inner-box _) (Ann inner-box _))
         (let
@@ -38387,10 +37380,8 @@
           (match (ast.ast-expr-unspan (& func))
             [(Var name)
               (lower-direct-constructor-call-into
-                ctx
+                (LowerExprScope ctx env type-env)
                 state
-                env
-                type-env
                 dst
                 (lower-context-intern-str
                   ctx
@@ -38399,9 +37390,9 @@
                     name
                     name))
                 name
-                args
-                result-ty
-                origin)]
+                (ast.clone-ast-expr-list args)
+                (ast.clone-ast-type result-ty)
+                (lower-clone-ast-expr origin))]
             [_ (No)]))]
       [(Var name)
         (if (tc_core.tc-dotted-local-field-name-id? ctx type-env name)
@@ -38419,7 +37410,7 @@
                 name
                 name))
             name
-            result-ty))]
+            (ast.clone-ast-type result-ty)))]
       [_ (No)])
     (No)))
 
@@ -38430,31 +37421,21 @@
   [type-env : tc_core.TcTypeEnv]
   [base : ir.CompilerIrValue]
   [offset : i64]
-  [value : ast.AstExpr]
-  [result-ty : ast.AstType]
-  [origin : ast.AstExpr]) : LowerMaybeDirectStore
-  (if (lower-direct-store-target? ctx (lower-global-shared-view result-ty))
-    (if (= offset 0)
-      (lower-direct-store-rhs-into
-        ctx
-        state
-        env
-        type-env
-        (LowerStoreDestination.FixedAddress base)
-        value
-        result-ty
-        origin)
-      (match (lower-gep-byte state base offset)
-        [(Expr ptr-state ptr _)
-          (lower-direct-store-rhs-into
-            ctx
-            ptr-state
-            env
-            type-env
-            (LowerStoreDestination.FixedAddress ptr)
-            value
-            result-ty
-            origin)]))
+  [value : (& ast.AstExpr)]
+  [result-ty : (& ast.AstType)]
+  [origin : (& ast.AstExpr)]) : LowerMaybeDirectStore
+  (if (lower-direct-store-target? ctx result-ty)
+    (match (lower-offset-addr state base offset)
+      [(Expr ptr-state ptr _)
+        (lower-direct-store-rhs-into
+          ctx
+          ptr-state
+          env
+          type-env
+          (LowerStoreDestination.FixedAddress ptr)
+          value
+          result-ty
+          origin)])
     (No)))
 
 (define (lower-spmd-scalar-arg-varying?
@@ -38558,10 +37539,8 @@
             builder))])))
 
 (define (lower-imported-spmd-scalar-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [index : String]
   [owner : String]
   [version : String]
@@ -38575,36 +37554,38 @@
     [(Func param-types ret-id)
       (let
         [params : ast.AstParamList
-          (lower-imported-spmd-params ctx (deref param-types))]
-        [ret : ast.AstType (tc_core.tc-context-type-get ctx ret-id)]
+          (lower-imported-spmd-params scope.ctx (deref param-types))]
+        [ret : ast.AstType (tc_core.tc-context-type-get scope.ctx ret-id)]
         (if (<=
           (lower-spmd-call-args-lanes
-            ctx
+            scope.ctx
             (lower-state-function-state (lower-state-clone state))
             (CompilerLowerMode.Avx512)
-            env
-            type-env
+            scope.env
+            scope.type-env
             (lower-global-shared-view index)
             (lower-masked-vector-empty-lane-locals)
             args)
           0)
           (No)
           (match (lower-call-args-as-needed
-            ctx
+            scope.ctx
             state
-            env
-            type-env
+            scope.env
+            scope.type-env
             args
-            (tc_core.tc-param-type-list ctx (lower-global-shared-view params)))
+            (tc_core.tc-param-type-list
+              scope.ctx
+              (lower-global-shared-view params)))
             [(Err message) (Err message)]
             [(Ok args-state values writebacks)
               (let
                 [call-args : ir.CompilerIrSpmdCallArgSeq
                   (lower-spmd-call-args-from-values
-                    ctx
+                    scope.ctx
                     (lower-state-function-state args-state)
-                    env
-                    type-env
+                    scope.env
+                    scope.type-env
                     (lower-global-shared-view index)
                     args
                     params
@@ -38613,13 +37594,13 @@
                   (lower-imported-spmd-call-args-code call-args)]
                 [signature : String (lower-spmd-source-signature params ret)]
                 [requested-index-param : i64
-                  (lower-imported-spmd-index-param ctx index args)]
+                  (lower-imported-spmd-index-param scope.ctx index args)]
                 [imported-interns : ci.InternCompatState
                   (compiler-lower-state-interns
                     (lower-state-owner (lower-state-clone args-state)))]
                 (match (lower-imported-spmd-select
                   (& imported-interns)
-                  (tc_core.tc-context-pools ctx)
+                  (tc_core.tc-context-pools scope.ctx)
                   canonical-name
                   (& callables)
                   (string.copy signature)
@@ -38632,7 +37613,7 @@
                   [(Err message) (Err message)]
                   [(Ok specialization)
                     (match (lower-avx512-emit-spmd-call
-                      ctx
+                      scope.ctx
                       args-state
                       (lower-imported-spmd-ir-symbol
                         (&mut imported-interns)
@@ -38660,7 +37641,7 @@
                             (Some
                               (Expr
                                 (lower-apply-arg-writebacks
-                                  ctx
+                                  scope.ctx
                                   call-state
                                   writebacks)
                                 value
@@ -38669,15 +37650,13 @@
       (Err
         (box
           (lower-diagnostic-at-expr
-            ctx
+            scope.ctx
             origin
             "lower: imported SPMD helper does not have function type")))]))
 
 (define (lower-spmd-scalar-call-maybe
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [func : ast.AstExpr]
   [args : (& args ast.AstExprList)]
   [result-ty : ast.AstType]
@@ -38687,10 +37666,10 @@
     [(LowerSpmdScalarCallContext.No) (LowerMaybeSpmdCall.No)]
     [(LowerSpmdScalarCallContext.Some index)
       (match (lower-spmd-inline-helper-lookup
-        ctx
+        scope.ctx
         (lower-state-function-state state)
-        env
-        type-env
+        scope.env
+        scope.type-env
         (lower-id-set-empty)
         (lower-global-shared-view func))
         [(ResultLowerSpmdInlineHelper.Ok helper)
@@ -38698,27 +37677,27 @@
             [(LowerSpmdInlineHelper.Some handle params ret body)
               (if (and
                 (lower-spmd-helper-out-of-line?
-                  ctx
+                  scope.ctx
                   (lower-global-shared-view body))
                 (>
                   (lower-spmd-call-args-lanes
-                    ctx
+                    scope.ctx
                     (lower-state-function-state state)
                     (CompilerLowerMode.Avx512)
-                    env
-                    type-env
+                    scope.env
+                    scope.type-env
                     (lower-global-shared-view index)
                     (lower-masked-vector-empty-lane-locals)
                     args)
                   0))
                 (match (lower-call-args-as-needed
-                  ctx
+                  scope.ctx
                   state
-                  env
-                  type-env
+                  scope.env
+                  scope.type-env
                   args
                   (tc_core.tc-param-type-list
-                    ctx
+                    scope.ctx
                     (lower-global-shared-view params)))
                   [(ResultLowerCallArgs.Ok args-state values writebacks)
                     (match (lower-state-fresh-lambda-name args-state)
@@ -38726,10 +37705,10 @@
                         (let
                           [call-args : ir.CompilerIrSpmdCallArgSeq
                             (lower-spmd-call-args-from-values
-                              ctx
+                              scope.ctx
                               (lower-state-function-state named-state)
-                              env
-                              type-env
+                              scope.env
+                              scope.type-env
                               (lower-global-shared-view index)
                               args
                               params
@@ -38742,11 +37721,11 @@
                           [result-varying : bool
                             (>
                               (lower-spmd-direct-call-result-lanes
-                                ctx
+                                scope.ctx
                                 (lower-state-function-state named-state)
                                 (CompilerLowerMode.Avx512)
-                                env
-                                type-env
+                                scope.env
+                                scope.type-env
                                 index
                                 (lower-masked-vector-empty-lane-locals)
                                 func
@@ -38754,12 +37733,12 @@
                               0)]
                           (match (let
                             [helper-ctx : tc_core.TcContext
-                              (lower-spmd-helper-context ctx handle)]
+                              (lower-spmd-helper-context scope.ctx handle)]
                             (lower-spmd-specialized-helper-function
                               helper-ctx
                               (tc_core.tc-spmd-inline-helper-env
                                 helper-ctx
-                                type-env
+                                scope.type-env
                                 (tc_core.tc-context-module helper-ctx)
                                 (tc_core.tc-context-module-id helper-ctx))
                               (lower-state-type-cache named-state)
@@ -38784,7 +37763,7 @@
                                 [(ir.CompilerIrFunctionAbi.SpmdPrivate
                                     helper-abi)
                                   (match (lower-avx512-emit-spmd-call
-                                    ctx
+                                    scope.ctx
                                     (lower-state-add-functions
                                       named-state
                                       functions
@@ -38805,7 +37784,7 @@
                                           (LowerMaybeSpmdCall.Some
                                             (LowerExpr.Expr
                                               (lower-apply-arg-writebacks
-                                                ctx
+                                                scope.ctx
                                                 call-state
                                                 writebacks)
                                               value
@@ -38816,7 +37795,7 @@
                                   (LowerMaybeSpmdCall.Err
                                     (box
                                       (lower-diagnostic-at-expr
-                                        ctx
+                                        scope.ctx
                                         origin
                                         "lower: generated SPMD helper has no private ABI descriptor")))])]
                             [(ResultLowerFunction.Err message)
@@ -38831,10 +37810,8 @@
                 fn-ty
                 callables)
               (lower-imported-spmd-scalar-call
-                ctx
+                scope
                 state
-                env
-                type-env
                 index
                 owner
                 version
@@ -38852,22 +37829,17 @@
 ;; A call of a named function that no builtin claims: an SPMD scalar call, or
 ;; a direct call of `lowered-name`.
 (define (lower-call-ordinary
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [func : ast.AstExpr]
   [lowered-name : String]
-  [raw-name : i64]
-  [lookup-name-id : i64]
+  [names : LowerCallNames]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (match (lower-spmd-scalar-call-maybe
-    ctx
+    scope
     state
-    env
-    type-env
     func
     args
     (lower-global-shared-view result-ty)
@@ -38876,13 +37848,10 @@
     [(Err message) (Err message)]
     [(No)
       (lower-call-non-builtin
-        ctx
+        scope
         state
-        env
-        type-env
         lowered-name
-        raw-name
-        lookup-name-id
+        names
         args
         result-ty
         origin)]))
@@ -38897,7 +37866,10 @@
   [args : (& args ast.AstExprList)]) : bool
   (if (and
     (lower-bare-length-call? name-id args.len)
-    (not (lower-builtin-call-available-id? ctx env type-env name-id)))
+    (not
+      (lower-builtin-call-available-id?
+        (LowerExprScope ctx env type-env)
+        name-id)))
     (let
       [operand : i64 (ast.ast-expr-list-get args 0 0)]
       (match (lower-query-with-visible-lifetimes
@@ -38939,27 +37911,22 @@
                   [lowered-func
                     (try
                       (lower-lambda
-                        ctx
+                        (LowerExprScope ctx env type-env)
                         state
-                        env
-                        type-env
                         params
                         maybe-ret
                         body
                         body-box
                         func
-                        (lower-global-shared-view fn-ty)))]
+                        (& fn-ty)))]
                   (match lowered-func
                     [(Expr func-state func-value _)
                       (lower-indirect-call
-                        ctx
+                        (LowerExprScope ctx env type-env)
                         func-state
-                        env
-                        type-env
                         fn-ty
                         func-value
-                        -1
-                        first-var
+                        (LowerIndirectCallSite -1 first-var)
                         args
                         result-ty
                         origin)]))]
@@ -38970,10 +37937,8 @@
         (lower-shadowed-array-length-call? ctx env type-env raw-name (& args))
         (return
           (lower-array-length-load
-            ctx
+            (LowerExprScope ctx env type-env)
             state
-            env
-            type-env
             (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0)))))
       ;; Builtins reached from a macro expansion arrive hygiene-renamed
       ;; (`__tl_macro_global$string.string-length`); strip the prefix so the builtin
@@ -39008,16 +37973,13 @@
                   (lower-global-shared-view func)))]
             (match lowered-func
               [(Expr func-state func-value func-ty)
-                (if (lower-function-type? (lower-global-shared-view func-ty))
+                (if (lower-function-type? (& func-ty))
                   (lower-indirect-call
-                    ctx
+                    (LowerExprScope ctx env type-env)
                     func-state
-                    env
-                    type-env
                     func-ty
                     func-value
-                    -1
-                    first-var
+                    (LowerIndirectCallSite -1 first-var)
                     args
                     result-ty
                     origin)
@@ -39036,16 +37998,15 @@
             (if (csym.compiler-symbols-handle-found? local-id)
               (match (tc_core.tc-lookup-id type-env raw-name)
                 [(Ok fn-ty)
-                  (if (lower-function-type? (lower-global-shared-view fn-ty))
+                  (if (lower-function-type? (& fn-ty))
                     (lower-indirect-call
-                      ctx
+                      (LowerExprScope ctx env type-env)
                       state
-                      env
-                      type-env
                       fn-ty
                       (Var local-id)
-                      raw-name
-                      (lower-state-next-var state)
+                      (LowerIndirectCallSite
+                        raw-name
+                        (lower-state-next-var state))
                       args
                       result-ty
                       origin)
@@ -39162,10 +38123,8 @@
                       (cond
                         [(> (string.string-length atomic-symbol) 0)
                           (lower-atomic-call
-                            ctx
+                            (LowerExprScope ctx env type-env)
                             state
-                            env
-                            type-env
                             atomic-symbol
                             args
                             result-ty
@@ -39179,14 +38138,11 @@
                               (tc_core.tc-context-structural-session ctx)
                               raw-name))
                           (lower-call-ordinary
-                            ctx
+                            (LowerExprScope ctx env type-env)
                             state
-                            env
-                            type-env
                             func
                             lowered-name
-                            raw-name
-                            lookup-name-id
+                            (LowerCallNames raw-name lookup-name-id)
                             args
                             result-ty
                             origin)]
@@ -39194,10 +38150,8 @@
                             builtin-available
                             (lower-atomic-pointer-name? name))
                           (lower-atomic-pointer-call
-                            ctx
+                            (LowerExprScope ctx env type-env)
                             state
-                            env
-                            type-env
                             name
                             args
                             result-ty
@@ -39240,10 +38194,8 @@
                             source-id
                             name-id)
                           (lower-string-ref-call
-                            ctx
+                            (LowerExprScope ctx env type-env)
                             state
-                            env
-                            type-env
                             source-id
                             name
                             args
@@ -39255,10 +38207,8 @@
                             source-id
                             name-id)
                           (lower-array-length
-                            ctx
+                            (LowerExprScope ctx env type-env)
                             state
-                            env
-                            type-env
                             cbi.compiler-builtin-id-tl-private-string-length
                             "__tl_string_length"
                             args
@@ -39272,10 +38222,8 @@
                             source-id
                             name-id)
                           (lower-string-eq-call
-                            ctx
+                            (LowerExprScope ctx env type-env)
                             state
-                            env
-                            type-env
                             args
                             result-ty
                             origin)]
@@ -39284,10 +38232,8 @@
                             type-env
                             name-id)
                           (lower-string-to-int-call
-                            ctx
+                            (LowerExprScope ctx env type-env)
                             state
-                            env
-                            type-env
                             args
                             result-ty
                             origin)]
@@ -39301,10 +38247,8 @@
                               source-id
                               name-id))
                           (lower-string-concat-call
-                            ctx
+                            (LowerExprScope ctx env type-env)
                             state
-                            env
-                            type-env
                             source-id
                             name
                             args
@@ -39329,10 +38273,8 @@
                             (cbi.compiler-builtin-lower-string-ref-call-id?
                               name-id))
                           (lower-string-ref-call
-                            ctx
+                            (LowerExprScope ctx env type-env)
                             state
-                            env
-                            type-env
                             source-id
                             name
                             args
@@ -39342,10 +38284,8 @@
                             builtin-available
                             (cbi.compiler-builtin-lower-length-call-id? name-id))
                           (lower-array-length
-                            ctx
+                            (LowerExprScope ctx env type-env)
                             state
-                            env
-                            type-env
                             source-id
                             name
                             args
@@ -39356,10 +38296,8 @@
                             (lower-string-runtime-builtin?
                               (lower-global-shared-view name)))
                           (lower-string-runtime-call
-                            ctx
+                            (LowerExprScope ctx env type-env)
                             state
-                            env
-                            type-env
                             source-id
                             name
                             args
@@ -39388,10 +38326,8 @@
                                 source-id)
                               0))
                           (lower-cpu-query-call
-                            ctx
+                            (LowerExprScope ctx env type-env)
                             state
-                            env
-                            type-env
                             args
                             (tc_core.tc-cpu-query-spelling-kind source-id)
                             origin)]
@@ -39408,10 +38344,8 @@
                                 source-id)
                               0))
                           (lower-process-syscall-call
-                            ctx
+                            (LowerExprScope ctx env type-env)
                             state
-                            env
-                            type-env
                             args
                             (tc_core.tc-process-syscall-spelling-kind source-id)
                             result-ty
@@ -39465,10 +38399,8 @@
                             (cbi.compiler-builtin-lower-tls-current-arena-id?
                               name-id))
                           (lower-tls-current-arena-call
-                            ctx
+                            (LowerExprScope ctx env type-env)
                             state
-                            env
-                            type-env
                             name-id
                             args
                             result-ty)]
@@ -39476,10 +38408,8 @@
                             builtin-available
                             (lower-bootstrap-runtime-builtin-id? name-id))
                           (lower-bootstrap-runtime-call
-                            ctx
+                            (LowerExprScope ctx env type-env)
                             state
-                            env
-                            type-env
                             source-id
                             name
                             args
@@ -39497,14 +38427,11 @@
                                 "lower: comptime-error is compile-time only")))]
                         [else
                           (lower-call-ordinary
-                            ctx
+                            (LowerExprScope ctx env type-env)
                             state
-                            env
-                            type-env
                             func
                             lowered-name
-                            raw-name
-                            lookup-name-id
+                            (LowerCallNames raw-name lookup-name-id)
                             args
                             result-ty
                             origin)]))]
@@ -39523,16 +38450,15 @@
                 [(ast.AstType.Never) true]
                 [_ false])
               (return (Ok (Expr func-state Unit (Never)))))
-            (if (lower-function-type? (lower-global-shared-view func-ty))
+            (if (lower-function-type? (& func-ty))
               (lower-indirect-call
-                ctx
+                (LowerExprScope ctx env type-env)
                 func-state
-                env
-                type-env
                 func-ty
                 func-value
-                (lower-call-arg-place-root-name ctx (& func))
-                first-var
+                (LowerIndirectCallSite
+                  (lower-call-arg-place-root-name ctx (& func))
+                  first-var)
                 args
                 result-ty
                 origin)
@@ -39550,10 +38476,8 @@
 ;; core/private string-length calls are intercepted; other `length` arguments
 ;; fall back to a direct call.
 (define (lower-array-length
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [source-id : i64]
   [name : String]
   [args : ast.AstExprList]
@@ -39562,20 +38486,16 @@
   (if (= args.len 1)
     (let
       [arr : ast.AstExpr
-        (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0))]
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get (& args) 0 0))]
       (match (lower-expr-result-type-fast
-        ctx
-        env
-        type-env
+        scope
         (lower-state-type-cache state)
         (lower-state-function-state state)
-        (lower-global-shared-view arr))
+        (& arr))
         [(Ok arr-ty)
           (lower-array-length-with-type
-            ctx
+            scope
             state
-            env
-            type-env
             source-id
             name
             args
@@ -39585,14 +38505,15 @@
             arr-ty)]
         [(Err _)
           (match (lower-query-with-visible-lifetimes
-            type-env
-            (tc_core.tc-expr ctx type-env (lower-global-shared-view arr)))
+            scope.type-env
+            (tc_core.tc-expr
+              scope.ctx
+              scope.type-env
+              (lower-global-shared-view arr)))
             [(Ok arr-ty)
               (lower-array-length-with-type
-                ctx
+                scope
                 state
-                env
-                type-env
                 source-id
                 name
                 args
@@ -39602,31 +38523,18 @@
                 arr-ty)]
             [(Err _)
               (lower-direct-call-id
-                ctx
+                scope
                 state
-                env
-                type-env
                 source-id
                 name
                 args
                 result-ty
                 origin)])]))
-    (lower-direct-call-id
-      ctx
-      state
-      env
-      type-env
-      source-id
-      name
-      args
-      result-ty
-      origin)))
+    (lower-direct-call-id scope state source-id name args result-ty origin)))
 
 (define (lower-array-length-with-type
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [source-id : i64]
   [name : String]
   [args : ast.AstExprList]
@@ -39635,24 +38543,15 @@
   [arr : ast.AstExpr]
   [arr-ty : ast.AstType]) : ResultLowerExpr
   (match (tc_core.tc-array-length-receiver
-    ctx
+    scope.ctx
     (lower-global-shared-view arr-ty))
-    [(Ok _) (lower-array-length-load ctx state env type-env arr)]
+    [(Ok _) (lower-array-length-load scope state arr)]
     [(Err _)
       (if (and
         (cbi.compiler-builtin-lower-string-length-load-id? source-id)
-        (lower-length-handle-type? ctx arr-ty))
-        (lower-array-length-load ctx state env type-env arr)
-        (lower-direct-call-id
-          ctx
-          state
-          env
-          type-env
-          source-id
-          name
-          args
-          result-ty
-          origin))]))
+        (lower-length-handle-type? scope.ctx arr-ty))
+        (lower-array-length-load scope state arr)
+        (lower-direct-call-id scope state source-id name args result-ty origin))]))
 
 (define (lower-fixed-array-length-or
   [ctx : tc_core.TcContext]
@@ -39710,24 +38609,29 @@
       [_ expr])))
 
 (define (lower-array-length-load
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [arr : ast.AstExpr]) : ResultLowerExpr
   (let
     [target : ast.AstExpr
-      (lower-unwrap-borrowed-string-arg ctx state env type-env arr)]
-    [lowered (try (lower-expr ctx state env type-env target))]
+      (lower-unwrap-borrowed-string-arg
+        scope.ctx
+        state
+        scope.env
+        scope.type-env
+        arr)]
+    [lowered (try (lower-expr scope.ctx state scope.env scope.type-env target))]
     (match lowered
       [(Expr arr-state arr-value arr-ty)
         (let
           [resolved : ast.AstType
             (tc_core.tc-type-strip-region
-              (tc_core.tc-resolve-type ctx (ast.clone-ast-type (& arr-ty))))]
+              (tc_core.tc-resolve-type
+                scope.ctx
+                (ast.clone-ast-type (& arr-ty))))]
           [fixed-count : i64
             (lower-fixed-array-length-or
-              ctx
+              scope.ctx
               (ast.clone-ast-type (& resolved))
               -1)]
           (if (>= fixed-count 0)
@@ -39742,16 +38646,16 @@
                         (I64 (string.string-length (& text)))
                         (I64)))]
                   [_
-                    (match (lower-emit-word arr-state arr-value 1 (I64))
+                    (match (lower-emit-word arr-state arr-value 1 (& (I64)))
                       [(Expr length-state length-value _)
                         (Ok (Expr length-state length-value (I64)))])])]
               [(or (Ref _ inner) (MutRef _ inner))
-                (if (lower-fat-reference? ctx inner)
+                (if (lower-fat-reference? scope.ctx inner)
                   (match (lower-emit-word
                     arr-state
                     arr-value
                     1
-                    (lower-register-word-type ctx arr-ty 1))
+                    (& (lower-register-word-type scope.ctx arr-ty 1)))
                     [(Expr length-state length-value _)
                       (Ok (Expr length-state length-value (I64)))])
                   (lower-array-length-load-descriptor arr-state arr-value))]
@@ -39776,16 +38680,20 @@
                 (I64)))]))]))
 
 (define (lower-string-data
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [str : ast.AstExpr]
   [result-ty : ast.AstType]) : ResultLowerExpr
   (let
     [target : ast.AstExpr
-      (lower-unwrap-borrowed-string-arg ctx state env type-env str)]
-    [lowered : LowerExpr (try (lower-expr ctx state env type-env target))]
+      (lower-unwrap-borrowed-string-arg
+        scope.ctx
+        state
+        scope.env
+        scope.type-env
+        str)]
+    [lowered : LowerExpr
+      (try (lower-expr scope.ctx state scope.env scope.type-env target))]
     (match lowered
       [(Expr str-state str-value str-ty)
         (match (& str-value)
@@ -39798,41 +38706,34 @@
                   str-value)
                 result-ty))]
           [_
-            (match (if (lower-type-register-group? ctx (& str-ty))
+            (match (if (lower-type-register-group? scope.ctx (& str-ty))
               ;; A `String` or `bytes` view is a two-word register group; its
               ;; data pointer is word 0. A `(& r str)` points at `{data_ptr, len}`.
-              (lower-emit-word
-                str-state
-                str-value
-                0
-                (ast.clone-ast-type (& result-ty)))
-              (lower-load-at-offset
-                str-state
-                str-value
-                0
-                (ast.clone-ast-type (& result-ty))))
+              (lower-emit-word str-state str-value 0 (& result-ty))
+              (lower-load-at-offset str-state str-value 0 (& result-ty)))
               [(Expr data-state data-value _)
                 (Ok (Expr data-state data-value result-ty))])])])))
 
 (define (lower-array-data
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [array : ast.AstExpr]
   [result-ty : ast.AstType]) : ResultLowerExpr
   (let
-    [lowered : LowerExpr (try (lower-expr ctx state env type-env array))]
+    [lowered : LowerExpr
+      (try (lower-expr scope.ctx state scope.env scope.type-env array))]
     (match lowered
       [(Expr array-state array-value array-ty)
         (match (tc_core.tc-type-strip-region
-          (tc_core.tc-resolve-type ctx (lower-global-shared-view array-ty)))
+          (tc_core.tc-resolve-type
+            scope.ctx
+            (lower-global-shared-view array-ty)))
           [(DynArray _)
             (match (lower-load-at-offset
               array-state
               array-value
               0
-              (lower-global-shared-view result-ty))
+              (& result-ty))
               [(Expr data-state data-value _)
                 (Ok (Expr data-state data-value result-ty))])]
           [(Array _ _)
@@ -39842,24 +38743,23 @@
               (box (lower-diagnostic "lower: __tl_array-data requires array")))])])))
 
 (define (lower-string-from-bytes
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [ptr : ast.AstExpr]
   [len : ast.AstExpr]) : ResultLowerExpr
   (let
-    [ptr-lowered : LowerExpr (try (lower-expr ctx state env type-env ptr))]
+    [ptr-lowered : LowerExpr
+      (try (lower-expr scope.ctx state scope.env scope.type-env ptr))]
     (match ptr-lowered
       [(Expr ptr-state ptr-value ptr-ty)
         (let
           [len-lowered : LowerExpr
             (try
               (lower-integer-expr-with-expected-or-actual
-                ctx
+                scope.ctx
                 ptr-state
-                env
-                type-env
+                scope.env
+                scope.type-env
                 len
                 (I64)
                 "lower: string-from-bytes length must be integer"))]
@@ -39871,7 +38771,7 @@
                     (lower-emit-pack
                       len-i-state
                       (ir.compiler-ir-value-seq2 ptr-value len-i-value)
-                      (String)))])]))])))
+                      (& (String))))])]))])))
 
 (define (lower-entry-load
   [state : LowerState]
@@ -39889,10 +38789,8 @@
         (Ok (Expr (lower-state-emit allocated instr) (Var var-id) result-ty)))]))
 
 (define (lower-cpuid-like
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [leaf : ast.AstExpr]
   [subleaf : ast.AstExpr]
   [reg-index : i64]) : ResultLowerExpr
@@ -39900,10 +38798,10 @@
     [leaf-lowered : LowerExpr
       (try
         (lower-integer-expr-with-expected-or-actual
-          ctx
+          scope.ctx
           state
-          env
-          type-env
+          scope.env
+          scope.type-env
           leaf
           (I64)
           "lower: cpuid leaf must be integer"))]
@@ -39915,10 +38813,10 @@
               [subleaf-lowered : LowerExpr
                 (try
                   (lower-integer-expr-with-expected-or-actual
-                    ctx
+                    scope.ctx
                     leaf-i-state
-                    env
-                    type-env
+                    scope.env
+                    scope.type-env
                     subleaf
                     (I64)
                     "lower: cpuid subleaf must be integer"))]
@@ -39976,17 +38874,23 @@
 (define (lower-cpuid-store-field
   [state : LowerState]
   [base : (& ir.CompilerIrValue)]
-  [leaf : ir.CompilerIrValue]
-  [subleaf : ir.CompilerIrValue]
+  [leaf : (& ir.CompilerIrValue)]
+  [subleaf : (& ir.CompilerIrValue)]
   [reg-index : i64]
   [offset : i64]) : LowerState
   (match (lower-state-alloc-var state)
     [(Alloc allocated var-id)
       (lower-store-at-offset
-        (lower-state-emit allocated (CpuId var-id leaf subleaf reg-index))
+        (lower-state-emit
+          allocated
+          (CpuId
+            var-id
+            (ir.compiler-ir-clone-value leaf)
+            (ir.compiler-ir-clone-value subleaf)
+            reg-index))
         base
         offset
-        (Var var-id)
+        (& (Var var-id))
         (I32))]))
 
 (define (lower-cpuid-tuple-values
@@ -40006,29 +38910,11 @@
         [(Expr base-state base _)
           (let
             [eax-state : LowerState
-              (lower-cpuid-store-field
-                base-state
-                base
-                (lower-global-shared-view leaf)
-                (lower-global-shared-view subleaf)
-                0
-                0)]
+              (lower-cpuid-store-field base-state base (& leaf) (& subleaf) 0 0)]
             [ebx-state : LowerState
-              (lower-cpuid-store-field
-                eax-state
-                base
-                (lower-global-shared-view leaf)
-                (lower-global-shared-view subleaf)
-                1
-                4)]
+              (lower-cpuid-store-field eax-state base (& leaf) (& subleaf) 1 4)]
             [ecx-state : LowerState
-              (lower-cpuid-store-field
-                ebx-state
-                base
-                (lower-global-shared-view leaf)
-                (lower-global-shared-view subleaf)
-                2
-                8)]
+              (lower-cpuid-store-field ebx-state base (& leaf) (& subleaf) 2 8)]
             [edx-state : LowerState
               (lower-cpuid-store-field ecx-state base leaf subleaf 3 12)]
             (Ok (Expr edx-state base result-ty)))])]
@@ -40097,43 +38983,37 @@
     (Err (box (lower-diagnostic "lower: cpuid expects two arguments")))))
 
 (define (lower-cpu-query-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [args : ast.AstExprList]
   [kind : i64]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (cond
     [(and (= kind 4) (= args.len 1))
       (lower-xgetbv
-        ctx
+        scope.ctx
         state
-        env
-        type-env
-        (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0)))]
+        scope.env
+        scope.type-env
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get (& args) 0 0)))]
     [(and (< kind 4) (= args.len 2))
       (lower-cpuid-like
-        ctx
+        scope
         state
-        env
-        type-env
-        (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0))
-        (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 1 0))
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get (& args) 0 0))
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get (& args) 1 0))
         kind)]
     [else
       (Err
         (box
           (lower-diagnostic-at-expr
-            ctx
+            scope.ctx
             origin
             "lower: wrong number of CPU query arguments")))]))
 
 (define (lower-process-syscall-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [args : ast.AstExprList]
   [kind : i64]
   [result-ty : ast.AstType]
@@ -40141,12 +39021,12 @@
   (cond
     [(and (< kind 3) (= args.len 0)) (lower-entry-load state kind result-ty)]
     [(and (= kind 3) (>= args.len 1) (<= args.len 7))
-      (lower-syscall ctx state env type-env args)]
+      (lower-syscall scope state args)]
     [else
       (Err
         (box
           (lower-diagnostic-at-expr
-            ctx
+            scope.ctx
             origin
             "lower: wrong number of process/syscall arguments")))]))
 
@@ -40222,7 +39102,7 @@
 
 (define (lower-emit-cast
   [state : LowerState]
-  [value : ir.CompilerIrValue]
+  [value : (& ir.CompilerIrValue)]
   [from-ty : ast.AstType]
   [to-ty : ast.AstType]) : LowerExpr
   (match (lower-state-alloc-var state)
@@ -40230,23 +39110,31 @@
       (Expr
         (lower-state-emit
           s
-          (Cast v value from-ty (lower-global-shared-view to-ty)))
+          (Cast
+            v
+            (ir.compiler-ir-clone-value value)
+            from-ty
+            (lower-global-shared-view to-ty)))
         (Var v)
         to-ty)]))
 
 (define (lower-emit-gep
   [state : LowerState]
-  [base : ir.CompilerIrValue]
+  [base : (& ir.CompilerIrValue)]
   [index : ir.CompilerIrValue]
   [gep-ty : ast.AstType]) : LowerExpr
   (match (lower-state-alloc-var state)
     [(Alloc s v)
       ;; A bounds-checked projection stays inside its base's storage.
-      (lower-state-storage-derive! s v (lower-global-shared-view base))
+      (lower-state-storage-derive! s v (ir.compiler-ir-clone-value base))
       (Expr
         (lower-state-emit
           s
-          (Gep v base index (lower-global-shared-view gep-ty)))
+          (Gep
+            v
+            (ir.compiler-ir-clone-value base)
+            index
+            (lower-global-shared-view gep-ty)))
         (Var v)
         gep-ty)]))
 
@@ -40268,18 +39156,29 @@
   [rhs : ir.CompilerIrValue]
   [ty : ast.AstType]) : LowerExpr
   (match (lower-state-alloc-var state)
-    [(Alloc s v)
-      (Expr
-        (lower-state-emit
-          s
-          (BinOp
-            v
-            (lower-global-shared-view op)
-            lhs
-            rhs
-            (lower-global-shared-view ty)))
-        (Var v)
-        (ir.compiler-ir-binop-result-type (& op) ty))]))
+    [(Alloc allocated var)
+      (let
+        [result : ast.AstType
+          (if (ir.compiler-ir-binop-compare? op)
+            (Bool)
+            (ast.clone-ast-type (& ty)))]
+        (Expr
+          (lower-state-emit allocated (BinOp var op lhs rhs ty))
+          (Var var)
+          result))]))
+
+(define (lower-emit-binop-borrowed
+  [state : LowerState]
+  [op : ir.CompilerIrBinOp]
+  [lhs : (& ir.CompilerIrValue)]
+  [rhs : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]) : LowerExpr
+  (lower-emit-binop
+    state
+    op
+    (ir.compiler-ir-clone-value lhs)
+    (ir.compiler-ir-clone-value rhs)
+    (ast.clone-ast-type ty)))
 
 ;; A BoundsCheck is emitted as one unsigned `cmpq length, index`, so a operand
 ;; that is already a width-64 integer needs no materialised `Cast ... : u64`:
@@ -40308,11 +39207,11 @@
 
 (define (lower-emit-bounds-operand
   [state : LowerState]
-  [value : ir.CompilerIrValue]
-  [from-ty : ast.AstType]) : LowerExpr
+  [value : (& ir.CompilerIrValue)]
+  [from-ty : (& ast.AstType)]) : LowerExpr
   (if (lower-bounds-operand-width-64? from-ty)
-    (Expr state value from-ty)
-    (lower-emit-cast state value from-ty (U64))))
+    (Expr state (ir.compiler-ir-clone-value value) (ast.clone-ast-type from-ty))
+    (lower-emit-cast state value (ast.clone-ast-type from-ty) (U64))))
 
 (define (lower-emit-bounds-check
   [state : LowerState]
@@ -40331,19 +39230,23 @@
 (define (lower-emit-elem-addr-gep
   [ctx : tc_core.TcContext]
   [state : LowerState]
-  [base : ir.CompilerIrValue]
-  [idx-off : ir.CompilerIrValue]
-  [elem-ty : ast.AstType]) : LowerExpr
+  [base : (& ir.CompilerIrValue)]
+  [idx-off : (& ir.CompilerIrValue)]
+  [elem-ty : (& ast.AstType)]) : LowerExpr
   (if (lower-type-inline-storage? ctx elem-ty)
-    (match (lower-emit-binop
+    (match (lower-emit-binop-borrowed
       state
       Mul
       idx-off
-      (I64 (lower-type-size ctx elem-ty))
-      (I64))
+      (& (I64 (lower-type-size ctx elem-ty)))
+      (& (I64)))
       [(Expr mul-state byte-off _)
         (lower-emit-gep mul-state base byte-off (U8))])
-    (lower-emit-gep state base idx-off elem-ty)))
+    (lower-emit-gep
+      state
+      base
+      (ir.compiler-ir-clone-value idx-off)
+      (ast.clone-ast-type elem-ty))))
 
 ;; Tail of `lower-array-element-addr`: after the explicit bounds check, load the
 ;; buffer pointer (fat offset 0, a raw U64 address) and Gep it by the index to
@@ -40353,7 +39256,7 @@
   [state : LowerState]
   [arr-value : ir.CompilerIrValue]
   [idx-off : ir.CompilerIrValue]
-  [elem-ty : ast.AstType]) : LowerExpr
+  [elem-ty : (& ast.AstType)]) : LowerExpr
   (match (lower-emit-gep state arr-value (I64 0) (I64))
     [(Expr buf-gep-state buf-gep _)
       (match (lower-emit-load buf-gep-state buf-gep (U64))
@@ -40369,23 +39272,16 @@
   [arr-value : ir.CompilerIrValue]
   [idx-value : ir.CompilerIrValue]
   [idx-ty : ast.AstType]
-  [elem-ty : ast.AstType]) : LowerExpr
-  (match (lower-emit-bounds-operand
-    state
-    (lower-global-shared-view idx-value)
-    (lower-global-shared-view idx-ty))
+  [elem-ty : (& ast.AstType)]) : LowerExpr
+  (match (lower-emit-bounds-operand state (& idx-value) (& idx-ty))
     [(Expr s1 idx-u _)
       (match (lower-emit-cast s1 idx-value idx-ty (I64))
         [(Expr s2 idx-off _)
-          (match (lower-emit-gep
-            s2
-            (lower-global-shared-view arr-value)
-            (I64 1)
-            (I64))
+          (match (lower-emit-gep s2 (& arr-value) (I64 1) (I64))
             [(Expr s3 len-gep _)
               (match (lower-emit-load s3 len-gep (I64))
                 [(Expr s4 len-val _)
-                  (match (lower-emit-bounds-operand s4 len-val (I64))
+                  (match (lower-emit-bounds-operand s4 len-val (& (I64)))
                     [(Expr s5 len-u _)
                       (lower-array-element-addr-finish
                         ctx
@@ -40404,27 +39300,24 @@
   [slice-ty : ast.AstType]
   [idx-value : ir.CompilerIrValue]
   [idx-ty : ast.AstType]
-  [elem-ty : ast.AstType]) : LowerExpr
+  [elem-ty : (& ast.AstType)]) : LowerExpr
   (match (lower-emit-word
     state
-    (lower-global-shared-view slice-value)
+    (& slice-value)
     0
-    (lower-register-word-type ctx slice-ty 0))
+    (& (lower-register-word-type ctx slice-ty 0)))
     [(Expr s0 data-ptr _)
       (match (lower-emit-word
         s0
         slice-value
         1
-        (lower-register-word-type ctx slice-ty 1))
+        (& (lower-register-word-type ctx slice-ty 1)))
         [(Expr s1 length-i64 _)
-          (match (lower-emit-bounds-operand
-            s1
-            (lower-global-shared-view idx-value)
-            (lower-global-shared-view idx-ty))
+          (match (lower-emit-bounds-operand s1 (& idx-value) (& idx-ty))
             [(Expr s2 idx-u _)
               (match (lower-emit-cast s2 idx-value idx-ty (I64))
                 [(Expr s3 idx-off _)
-                  (match (lower-emit-bounds-operand s3 length-i64 (I64))
+                  (match (lower-emit-bounds-operand s3 length-i64 (& (I64)))
                     [(Expr s4 length-u _)
                       (lower-emit-elem-addr-gep
                         ctx
@@ -40648,10 +39541,8 @@
       (box (lower-diagnostic (lower-atomic-pointer-update-arity-message name))))))
 
 (define (lower-atomic-pointer-cas-tail
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [name : (& name str)]
   [ptr : ir.CompilerIrValue]
   [expected : ir.CompilerIrValue]
@@ -40662,21 +39553,21 @@
   (if (= tail.len 1)
     (let
       [new-value : ast.AstExpr
-        (lower-context-expr-get ctx (ast.ast-expr-list-get (& tail) 0 0))]
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get (& tail) 0 0))]
       [new-lowered
         (try
           (lower-expr-expected
-            ctx
+            scope.ctx
             state
-            env
-            type-env
-            (lower-global-shared-view new-value)
-            (lower-global-shared-view elem-ty)
+            scope.env
+            scope.type-env
+            (& new-value)
+            (& elem-ty)
             new-value))]
       (match new-lowered
         [(Expr new-state new-ir _)
           (lower-atomic-pointer-emit-cas
-            ctx
+            scope.ctx
             new-state
             name
             ptr
@@ -40690,10 +39581,8 @@
         (lower-diagnostic "lower: atomic-cas! expects exactly three arguments")))))
 
 (define (lower-atomic-pointer-nonload-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [name : (& name str)]
   [ptr : ir.CompilerIrValue]
   [elem-ty : ast.AstType]
@@ -40703,44 +39592,41 @@
   (if (> tail0.len 0)
     (let
       [value : ast.AstExpr
-        (lower-context-expr-get ctx (ast.ast-expr-list-get (& tail0) 0 0))]
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get (& tail0) 0 0))]
       [tail1 : ast.AstExprList (ast.ast-expr-list-tail-from-ref (& tail0) 1)]
       [value-lowered
         (try
           (lower-expr-expected
-            ctx
+            scope.ctx
             state
-            env
-            type-env
-            (lower-global-shared-view value)
-            (lower-global-shared-view elem-ty)
+            scope.env
+            scope.type-env
+            (& value)
+            (& elem-ty)
             value))]
       (match value-lowered
         [(Expr value-state value-ir value-ty)
           (if (lower-atomic-pointer-cas-name? name)
-            (match (lower-snapshot-argument
-              ctx
-              value-state
-              value-ir
-              value-ty
-              true)
-              [(ResultLowerExpr.Ok
-                  (LowerExpr.Expr snapshot-state snapshot-value _))
+            (match (try
+              (lower-snapshot-argument
+                scope.ctx
+                value-state
+                value-ir
+                value-ty
+                true))
+              [(LowerExpr.Expr snapshot-state snapshot-value _)
                 (lower-atomic-pointer-cas-tail
-                  ctx
+                  scope
                   snapshot-state
-                  env
-                  type-env
                   name
                   ptr
                   snapshot-value
                   elem-ty
                   result-ty
                   origin
-                  tail1)]
-              [(ResultLowerExpr.Err message) (ResultLowerExpr.Err message)])
+                  tail1)])
             (lower-atomic-pointer-update-tail
-              ctx
+              scope.ctx
               value-state
               name
               ptr
@@ -40757,10 +39643,8 @@
             (lower-atomic-pointer-update-arity-message name)))))))
 
 (define (lower-atomic-pointer-call-with-elem
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [name : String]
   [ptr : ast.AstExpr]
   [ptr-ty : ast.AstType]
@@ -40772,11 +39656,11 @@
     [ptr-lowered
       (try
         (lower-expr-expected
-          ctx
+          scope.ctx
           state
-          env
-          type-env
-          (lower-global-shared-view ptr)
+          scope.env
+          scope.type-env
+          (& ptr)
           ptr-ty
           ptr))]
     (match ptr-lowered
@@ -40784,7 +39668,7 @@
         (if (lower-atomic-pointer-load-name? name)
           (if (= tail0.len 0)
             (lower-atomic-pointer-emit-load
-              ctx
+              scope.ctx
               ptr-state
               name
               ptr-ir
@@ -40795,31 +39679,27 @@
               (box
                 (lower-diagnostic
                   (lower-atomic-pointer-load-arity-message name)))))
-          (match (lower-snapshot-argument
-            ctx
-            ptr-state
-            ptr-ir
-            lowered-ptr-ty
-            true)
-            [(ResultLowerExpr.Ok (LowerExpr.Expr snapshot-state snapshot-ptr _))
+          (match (try
+            (lower-snapshot-argument
+              scope.ctx
+              ptr-state
+              ptr-ir
+              lowered-ptr-ty
+              true))
+            [(LowerExpr.Expr snapshot-state snapshot-ptr _)
               (lower-atomic-pointer-nonload-call
-                ctx
+                scope
                 snapshot-state
-                env
-                type-env
                 name
                 snapshot-ptr
                 elem-ty
                 tail0
                 result-ty
-                origin)]
-            [(ResultLowerExpr.Err message) (ResultLowerExpr.Err message)]))])))
+                origin)]))])))
 
 (define (lower-atomic-pointer-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [name : String]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
@@ -40827,22 +39707,23 @@
   (if (> args.len 0)
     (let
       [ptr : ast.AstExpr
-        (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0))]
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get (& args) 0 0))]
       [tail0 : ast.AstExprList (ast.ast-expr-list-tail-from-ref (& args) 1)]
       (match (lower-query-with-visible-lifetimes
-        type-env
-        (tc_core.tc-expr ctx type-env (lower-global-shared-view ptr)))
+        scope.type-env
+        (tc_core.tc-expr
+          scope.ctx
+          scope.type-env
+          (lower-global-shared-view ptr)))
         [(Ok ptr-ty)
           (match (lower-atomic-pointer-elem
-            ctx
+            scope.ctx
             (lower-global-shared-view name)
             (lower-global-shared-view ptr-ty))
             [(Ok elem-ty)
               (lower-atomic-pointer-call-with-elem
-                ctx
+                scope
                 state
-                env
-                type-env
                 name
                 ptr
                 ptr-ty
@@ -40851,8 +39732,9 @@
                 result-ty
                 origin)]
             [(Err message)
-              (Err (box (lower-diagnostic-at-expr ctx ptr message)))])]
-        [(Err message) (Err (box (lower-diagnostic-at-expr ctx ptr message)))]))
+              (Err (box (lower-diagnostic-at-expr scope.ctx ptr message)))])]
+        [(Err message)
+          (Err (box (lower-diagnostic-at-expr scope.ctx ptr message)))]))
     (Err
       (box
         (lower-diagnostic
@@ -40915,33 +39797,36 @@
           result-ty))]))
 
 (define (lower-atomic-storage-array
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [storage : ast.AstExpr]
   [elem-ty : (& ast.AstType)]) : ResultLowerExpr
   (let
     [array-ty : ast.AstType (ast.ast-ty-dyn-array elem-ty)]
     [lowered
       (try
-        (lower-expr ctx state env type-env (lower-global-shared-view storage)))]
+        (lower-expr
+          scope.ctx
+          state
+          scope.env
+          scope.type-env
+          (lower-global-shared-view storage)))]
     (match lowered
       [(Expr storage-state storage-value storage-ty)
         (match (tc_core.tc-type-strip-region
-          (tc_core.tc-resolve-type ctx storage-ty))
+          (tc_core.tc-resolve-type scope.ctx storage-ty))
           [(DynArray _) (Ok (Expr storage-state storage-value array-ty))]
           [(Ref _ referent-ty)
             (let
               [referent : ast.AstType
-                (tc_core.tc-context-type-get ctx referent-ty)]
+                (tc_core.tc-context-type-get scope.ctx referent-ty)]
               (match (tc_core.tc-type-strip-region
                 (tc_core.tc-resolve-type
-                  ctx
+                  scope.ctx
                   (lower-global-shared-view referent)))
                 [(or (Struct struct-name) (StructArgs struct-name _))
                   (lower-struct-get-through-reference
-                    ctx
+                    scope.ctx
                     storage-state
                     storage-value
                     referent
@@ -40953,53 +39838,48 @@
                   (Err
                     (box
                       (lower-diagnostic-at-expr
-                        ctx
+                        scope.ctx
                         storage
                         "lower: atomic storage expects an atomic buffer")))]))]
           [_
             (Err
               (box
                 (lower-diagnostic-at-expr
-                  ctx
+                  scope.ctx
                   storage
                   "lower: atomic storage expects an atomic buffer")))])])))
 
 (define (lower-atomic-array-element-address
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [array : ast.AstExpr]
   [index : ast.AstExpr]
   [elem-ty : ast.AstType]) : ResultLowerExpr
   (let
-    [arr-lowered
-      (try (lower-atomic-storage-array ctx state env type-env array elem-ty))]
+    [arr-lowered (try (lower-atomic-storage-array scope state array elem-ty))]
     (match arr-lowered
       [(Expr arr-state arr-value _)
         (match (lower-index-result-type-or-check
-          ctx
-          env
-          type-env
+          scope
           (lower-state-type-cache arr-state)
           (lower-state-function-state arr-state)
-          (lower-global-shared-view index))
+          (& index))
           [(Ok idx-ty)
             (let
               [idx-lowered
                 (try
                   (lower-expr-expected
-                    ctx
+                    scope.ctx
                     arr-state
-                    env
-                    type-env
-                    (lower-global-shared-view index)
+                    scope.env
+                    scope.type-env
+                    (& index)
                     idx-ty
-                    (lower-global-shared-view index)))]
+                    (& index)))]
               (match idx-lowered
                 [(Expr idx-state idx-value idx-value-ty)
                   (match (lower-array-element-addr
-                    ctx
+                    scope.ctx
                     idx-state
                     arr-value
                     idx-value
@@ -41009,19 +39889,17 @@
                       (Ok
                         (Expr
                           (lower-state-record-latest-bounds-check-at-expr
-                            ctx
+                            scope.ctx
                             addr-state
                             index)
                           elem-ptr
                           elem-ptr-ty))])]))]
           [(Err message)
-            (Err (box (lower-diagnostic-at-expr ctx index message)))])])))
+            (Err (box (lower-diagnostic-at-expr scope.ctx index message)))])])))
 
 (define (lower-atomic-call-load
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [symbol : (& symbol str)]
   [array : ast.AstExpr]
   [index : ast.AstExpr]
@@ -41030,24 +39908,20 @@
   [origin : ast.AstExpr]) : ResultLowerExpr
   (let
     [addr : LowerExpr
-      (try
-        (lower-atomic-array-element-address
-          ctx
-          state
-          env
-          type-env
-          array
-          index
-          elem-ty))]
+      (try (lower-atomic-array-element-address scope state array index elem-ty))]
     (match addr
       [(Expr addr-state ptr _)
-        (lower-atomic-emit-load ctx addr-state ptr symbol result-ty origin)])))
+        (lower-atomic-emit-load
+          scope.ctx
+          addr-state
+          ptr
+          symbol
+          result-ty
+          origin)])))
 
 (define (lower-atomic-call-update
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [symbol : (& symbol str)]
   [array : ast.AstExpr]
   [index : ast.AstExpr]
@@ -41059,10 +39933,8 @@
     [addr
       (try
         (lower-atomic-array-element-address
-          ctx
+          scope
           state
-          env
-          type-env
           array
           index
           (lower-global-shared-view elem-ty)))]
@@ -41072,17 +39944,17 @@
           [value-lowered
             (try
               (lower-expr-expected
-                ctx
+                scope.ctx
                 addr-state
-                env
-                type-env
-                (lower-global-shared-view value)
+                scope.env
+                scope.type-env
+                (& value)
                 elem-ty
                 value))]
           (match value-lowered
             [(Expr value-state value-ir _)
               (lower-atomic-emit-update
-                ctx
+                scope.ctx
                 value-state
                 ptr
                 value-ir
@@ -41091,10 +39963,8 @@
                 origin)]))])))
 
 (define (lower-atomic-call
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [symbol : (& symbol str)]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
@@ -41111,16 +39981,18 @@
               "lower: atomic helper expects at least two arguments")))
         (let
           [array : ast.AstExpr
-            (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0))]
+            (lower-context-expr-get
+              scope.ctx
+              (ast.ast-expr-list-get (& args) 0 0))]
           [index : ast.AstExpr
-            (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 1 0))]
+            (lower-context-expr-get
+              scope.ctx
+              (ast.ast-expr-list-get (& args) 1 0))]
           (if (lower-atomic-load-symbol? symbol)
             (if (= count 2)
               (lower-atomic-call-load
-                ctx
+                scope
                 state
-                env
-                type-env
                 symbol
                 array
                 index
@@ -41132,15 +40004,13 @@
                   (lower-diagnostic "lower: atomic load expects two arguments"))))
             (if (= count 3)
               (lower-atomic-call-update
-                ctx
+                scope
                 state
-                env
-                type-env
                 symbol
                 array
                 index
                 (lower-context-expr-get
-                  ctx
+                  scope.ctx
                   (ast.ast-expr-list-get (& args) 2 0))
                 elem-ty
                 result-ty
@@ -41159,12 +40029,9 @@
   [arr-value : ir.CompilerIrValue]
   [idx-value : ir.CompilerIrValue]
   [idx-ty : ast.AstType]
-  [elem-ty : ast.AstType]
+  [elem-ty : (& ast.AstType)]
   [elem-count : i64]) : LowerExpr
-  (match (lower-emit-bounds-operand
-    state
-    (lower-global-shared-view idx-value)
-    (lower-global-shared-view idx-ty))
+  (match (lower-emit-bounds-operand state (& idx-value) (& idx-ty))
     [(Expr s1 idx-u _)
       (match (lower-emit-cast s1 idx-value idx-ty (I64))
         [(Expr s2 idx-off _)
@@ -41237,12 +40104,12 @@
   [elem-size : i64]) : ResultLowerExpr
   (if (= elem-size 0)
     (lower-make-array-store-fat-value state arr-ty (I64 0) len-i64)
-    (match (lower-emit-binop
+    (match (lower-emit-binop-borrowed
       state
       (Mul)
-      (ir.compiler-ir-clone-value (& len-i64))
-      (I64 elem-size)
-      (I64))
+      (& len-i64)
+      (& (I64 elem-size))
+      (& (I64)))
       [(Expr byte-state byte-count _)
         (match (lower-state-alloc-var byte-state)
           [(Alloc buf-alloc buf-var)
@@ -41293,12 +40160,12 @@
                   [(Label s2 fail-label)
                     (match (lower-state-fresh-label s2 "make_array_len_ok")
                       [(Label s3 alloc-label)
-                        (match (lower-emit-binop
+                        (match (lower-emit-binop-borrowed
                           s3
                           (Le)
-                          (I64 0)
-                          (ir.compiler-ir-clone-value (& len-i64))
-                          (I64))
+                          (& (I64 0))
+                          (& len-i64)
+                          (& (I64)))
                           [(Expr s4 non-negative _)
                             (let
                               [check-start : LowerState
@@ -41314,12 +40181,12 @@
                                 (if (= elem-size 0)
                                   9223372036854775807
                                   (/ 9223372036854775807 elem-size))]
-                              (match (lower-emit-binop
+                              (match (lower-emit-binop-borrowed
                                 check-start
                                 (Le)
-                                (ir.compiler-ir-clone-value (& len-i64))
-                                (I64 max-len)
-                                (I64))
+                                (& len-i64)
+                                (& (I64 max-len))
+                                (& (I64)))
                                 [(Expr s5 within-max _)
                                   (lower-make-array-after-max-check
                                     (lower-state-emit
@@ -41363,31 +40230,27 @@
   [ctx : tc_core.TcContext]
   [addr-state : LowerState]
   [elem-ptr : ir.CompilerIrValue]
-  [elem-ir-ty : ast.AstType]) : ResultLowerExpr
+  [elem-ir-ty : (& ast.AstType)]) : ResultLowerExpr
   ;; A register-resident element is loaded as a word, not returned as the
   ;; element address.
   (if (and
     (lower-type-inline-storage? ctx elem-ir-ty)
     (not (lower-type-register-resident? ctx elem-ir-ty)))
-    (Ok (Expr addr-state elem-ptr elem-ir-ty))
+    (Ok (Expr addr-state elem-ptr (ast.clone-ast-type elem-ir-ty)))
     (if (lower-type-register-group? ctx elem-ir-ty)
-      (match (lower-load-group-from-ptr
-        ctx
-        addr-state
-        elem-ptr
-        (lower-global-shared-view elem-ir-ty))
+      (match (lower-load-group-from-ptr ctx addr-state elem-ptr elem-ir-ty)
         [(Expr load-state load-value _)
-          (Ok (Expr load-state load-value elem-ir-ty))])
+          (Ok (Expr load-state load-value (ast.clone-ast-type elem-ir-ty)))])
       (match (lower-emit-load
         addr-state
         elem-ptr
-        (lower-global-shared-view elem-ir-ty))
+        (ast.clone-ast-type elem-ir-ty))
         [(Expr load-state load-value _)
-          (Ok (Expr load-state load-value elem-ir-ty))]))))
+          (Ok (Expr load-state load-value (ast.clone-ast-type elem-ir-ty)))]))))
 
 (define (lower-array-take-length
   [state : LowerState]
-  [array-value : ir.CompilerIrValue]) : LowerExpr
+  [array-value : (& ir.CompilerIrValue)]) : LowerExpr
   (match (lower-emit-gep state array-value (I64 1) (I64))
     [(Expr gep-state gep-value _) (lower-emit-load gep-state gep-value (I64))]))
 
@@ -41405,7 +40268,7 @@
     result-base
     elem-offset
     value
-    (lower-global-shared-view elem-ty)
+    (& elem-ty)
     (lower-type-size ctx elem-ty)))
 
 ;; Finish a checked dynamic-array extraction once its availability flag is
@@ -41424,15 +40287,13 @@
   [result-base : ir.CompilerIrValue]
   [result-ty : ast.AstType]
   [elem-offset : i64]) : ResultLowerExpr
-  (match (lower-array-take-length state (lower-global-shared-view array-value))
+  (match (lower-array-take-length state (& array-value))
     [(Expr array-len-state array-len _)
-      (match (lower-array-take-length
-        array-len-state
-        (lower-global-shared-view live-value))
+      (match (lower-array-take-length array-len-state (& live-value))
         [(Expr live-len-state live-len _)
           (match (lower-emit-cast
             live-len-state
-            (lower-global-shared-view index-value)
+            (& index-value)
             (lower-global-shared-view index-ty)
             (U64))
             [(Expr index-state index-u _)
@@ -41440,26 +40301,26 @@
                 [(Expr array-len-state2 array-len-u _)
                   (match (lower-emit-cast array-len-state2 live-len (I64) (U64))
                     [(Expr live-len-state2 live-len-u _)
-                      (match (lower-emit-binop
+                      (match (lower-emit-binop-borrowed
                         live-len-state2
                         Lt
-                        (lower-global-shared-view index-u)
+                        (& index-u)
                         array-len-u
-                        (U64))
+                        (& (U64)))
                         [(Expr array-ok-state array-ok _)
-                          (match (lower-emit-binop
+                          (match (lower-emit-binop-borrowed
                             array-ok-state
                             Lt
                             index-u
                             live-len-u
-                            (U64))
+                            (& (U64)))
                             [(Expr live-ok-state live-ok _)
-                              (match (lower-emit-binop
+                              (match (lower-emit-binop-borrowed
                                 live-ok-state
                                 And
                                 array-ok
                                 live-ok
-                                (Bool))
+                                (& (Bool)))
                                 [(Expr bounds-state bounds-ok _)
                                   (match (lower-state-fresh-label
                                     bounds-state
@@ -41491,7 +40352,7 @@
                                                     index-value)
                                                   (lower-global-shared-view
                                                     index-ty)
-                                                  (Bool))
+                                                  (& (Bool)))
                                                   [(Expr
                                                       live-addr-state
                                                       live-ptr
@@ -41504,7 +40365,7 @@
                                                             live-addr-state
                                                             (lower-global-shared-view
                                                               live-ptr)
-                                                            (Bool)))]
+                                                            (& (Bool))))]
                                                       (match live-read
                                                         [(Expr
                                                             live-read-state
@@ -41526,8 +40387,7 @@
                                                               array-value
                                                               index-value
                                                               index-ty
-                                                              (lower-global-shared-view
-                                                                elem-ty))
+                                                              (& elem-ty))
                                                               [(Expr
                                                                   elem-addr-state
                                                                   elem-ptr
@@ -41539,7 +40399,7 @@
                                                                         ctx
                                                                         elem-addr-state
                                                                         elem-ptr
-                                                                        (lower-global-shared-view
+                                                                        (&
                                                                           elem-ty)))]
                                                                   (match value-read
                                                                     [(Expr
@@ -41577,50 +40437,60 @@
                                                                             result-ty)))]))]))]))]))])])])])])])])])])])]))
 
 (define (lower-array-take
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [array : ast.AstExpr]
   [live : ast.AstExpr]
   [index : ast.AstExpr]
   [result-ty : ast.AstType]) : ResultLowerExpr
   (match (lower-expr-result-type-or-check
-    ctx
-    env
-    type-env
+    scope.ctx
+    scope.env
+    scope.type-env
     (lower-state-type-cache state)
     (lower-state-function-state state)
     array)
     [(Ok array-ty)
-      (match (tc_core.tc-array-set-receiver ctx array-ty)
+      (match (tc_core.tc-array-set-receiver scope.ctx array-ty)
         [(Ok receiver)
           (match receiver
             [(TcArrayReceiver container-ty elem-ty)
               (match (tc_core.tc-type-strip-region
-                (tc_core.tc-resolve-type ctx container-ty))
+                (tc_core.tc-resolve-type scope.ctx container-ty))
                 [(DynArray _)
                   (let
                     [elem-ir-ty : ast.AstType
                       (tc_core.tc-type-without-regions
-                        (tc_core.tc-resolve-type ctx elem-ty))]
+                        (tc_core.tc-resolve-type scope.ctx elem-ty))]
                     [array-lowered : LowerExpr
-                      (try (lower-expr ctx state env type-env array))]
+                      (try
+                        (lower-expr
+                          scope.ctx
+                          state
+                          scope.env
+                          scope.type-env
+                          array))]
                     (match array-lowered
                       [(Expr array-state array-value _)
                         (let
                           [live-lowered : LowerExpr
-                            (try (lower-expr ctx array-state env type-env live))]
+                            (try
+                              (lower-expr
+                                scope.ctx
+                                array-state
+                                scope.env
+                                scope.type-env
+                                live))]
                           (match live-lowered
                             [(Expr live-state live-value _)
                               (let
                                 [index-lowered : LowerExpr
                                   (try
                                     (lower-integer-expr-with-expected-or-actual
-                                      ctx
+                                      scope.ctx
                                       live-state
-                                      env
-                                      type-env
+                                      scope.env
+                                      scope.type-env
                                       index
                                       (I64)
                                       "lower: __tl_array-take! index must be integer"))]
@@ -41630,10 +40500,12 @@
                                       [elem-offset : i64
                                         (lower-align-up
                                           1
-                                          (lower-type-align ctx elem-ir-ty))]
+                                          (lower-type-align
+                                            scope.ctx
+                                            elem-ir-ty))]
                                       [result-storage-size : i64
                                         (lower-type-list-storage-size
-                                          ctx
+                                          scope.ctx
                                           (&
                                             (ast.ast-type-cons
                                               (& (Bool))
@@ -41648,12 +40520,12 @@
                                         (lower-tl-alloc-symbol))
                                         [(Expr result-state result-base _)
                                           (lower-array-take-after-result-flag
-                                            ctx
+                                            scope.ctx
                                             (lower-store-at-offset
                                               result-state
                                               result-base
                                               0
-                                              (Bool false)
+                                              (& (Bool false))
                                               (Bool))
                                             array-value
                                             live-value
@@ -41667,11 +40539,13 @@
                   (Err
                     (box
                       (lower-diagnostic-at-expr
-                        ctx
+                        scope.ctx
                         array
                         "lower: __tl_array-take! requires dynamic array storage")))])])]
-        [(Err message) (Err (box (lower-diagnostic-at-expr ctx array message)))])]
-    [(Err message) (Err (box (lower-diagnostic-at-expr ctx array message)))]))
+        [(Err message)
+          (Err (box (lower-diagnostic-at-expr scope.ctx array message)))])]
+    [(Err message)
+      (Err (box (lower-diagnostic-at-expr scope.ctx array message)))]))
 
 ;; Materialize a place's old value before the place is overwritten. Scalar and
 ;; register-group loads are already independent values; an inline memory
@@ -41685,13 +40559,7 @@
   (if (= (lower-type-size ctx value-ty) 0)
     (Ok (Expr state Unit value-ty))
     (let
-      [old
-        (try
-          (lower-array-elem-ref-result
-            ctx
-            state
-            place-ptr
-            (lower-global-shared-view value-ty)))]
+      [old (try (lower-array-elem-ref-result ctx state place-ptr (& value-ty)))]
       (match (lower-global-shared-view old)
         [(Expr old-state old-value _)
           (if (and
@@ -41705,21 +40573,19 @@
             (Ok old))]))))
 
 (define (lower-array-ref
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [arr : ast.AstExpr]
   [index : ast.AstExpr]) : ResultLowerExpr
   (match (lower-expr-result-type-or-check
-    ctx
-    env
-    type-env
+    scope.ctx
+    scope.env
+    scope.type-env
     (lower-state-type-cache state)
     (lower-state-function-state state)
     arr)
     [(Ok arr-ty)
-      (match (tc_core.tc-array-readable-receiver ctx arr-ty)
+      (match (tc_core.tc-array-readable-receiver scope.ctx arr-ty)
         [(Ok receiver)
           (match receiver
             [(TcArrayReceiver container-ty elem-ty)
@@ -41729,70 +40595,68 @@
                 [arr-lowered
                   (try
                     (lower-expr
-                      ctx
+                      scope.ctx
                       state
-                      env
-                      type-env
+                      scope.env
+                      scope.type-env
                       (lower-global-shared-view arr)))]
                 (match arr-lowered
                   [(Expr arr-state arr-value _)
                     (match (lower-index-result-type-or-check
-                      ctx
-                      env
-                      type-env
+                      scope
                       (lower-state-type-cache arr-state)
                       (lower-state-function-state arr-state)
-                      (lower-global-shared-view index))
+                      (& index))
                       [(Ok idx-ty)
                         (let
                           [idx-lowered
                             (try
                               (lower-expr-expected
-                                ctx
+                                scope.ctx
                                 arr-state
-                                env
-                                type-env
-                                (lower-global-shared-view index)
+                                scope.env
+                                scope.type-env
+                                (& index)
                                 idx-ty
-                                (lower-global-shared-view index)))]
+                                (& index)))]
                           (match idx-lowered
                             [(Expr idx-state idx-value idx-value-ty)
                               (match (tc_core.tc-type-strip-region
                                 (tc_core.tc-resolve-type
-                                  ctx
+                                  scope.ctx
                                   (lower-global-shared-view container-ty)))
                                 [(DynArray _)
                                   (match (lower-array-element-addr
-                                    ctx
+                                    scope.ctx
                                     idx-state
                                     arr-value
                                     idx-value
                                     idx-value-ty
-                                    (lower-global-shared-view elem-ir-ty))
+                                    (& elem-ir-ty))
                                     [(Expr addr-state elem-ptr _)
                                       (lower-array-elem-ref-result
-                                        ctx
+                                        scope.ctx
                                         (lower-state-record-latest-bounds-check-at-expr
-                                          ctx
+                                          scope.ctx
                                           addr-state
                                           index)
                                         elem-ptr
                                         elem-ir-ty)])]
                                 [(or (Ref _ inner) (MutRef _ inner))
-                                  (if (lower-fat-reference? ctx inner)
+                                  (if (lower-fat-reference? scope.ctx inner)
                                     (match (lower-slice-element-addr
-                                      ctx
+                                      scope.ctx
                                       idx-state
                                       arr-value
                                       container-ty
                                       idx-value
                                       idx-value-ty
-                                      (lower-global-shared-view elem-ir-ty))
+                                      (& elem-ir-ty))
                                       [(Expr addr-state elem-ptr _)
                                         (lower-array-elem-ref-result
-                                          ctx
+                                          scope.ctx
                                           (lower-state-record-latest-bounds-check-at-expr
-                                            ctx
+                                            scope.ctx
                                             addr-state
                                             index)
                                           elem-ptr
@@ -41800,32 +40664,34 @@
                                     (Err
                                       (box
                                         (lower-diagnostic-at-expr
-                                          ctx
+                                          scope.ctx
                                           arr
                                           "lower: array-ref requires array type"))))]
                                 [(Array _ elem-count)
                                   (match (lower-fixed-array-element-addr
-                                    ctx
+                                    scope.ctx
                                     idx-state
                                     arr-value
                                     idx-value
                                     idx-value-ty
-                                    (lower-global-shared-view elem-ir-ty)
+                                    (& elem-ir-ty)
                                     elem-count)
                                     [(Expr addr-state elem-ptr _)
-                                      (if (= (lower-type-size ctx elem-ir-ty) 0)
+                                      (if (=
+                                        (lower-type-size scope.ctx elem-ir-ty)
+                                        0)
                                         (Ok
                                           (Expr
                                             (lower-state-record-latest-bounds-check-at-expr
-                                              ctx
+                                              scope.ctx
                                               addr-state
                                               index)
                                             Unit
                                             elem-ir-ty))
                                         (lower-array-elem-ref-result
-                                          ctx
+                                          scope.ctx
                                           (lower-state-record-latest-bounds-check-at-expr
-                                            ctx
+                                            scope.ctx
                                             addr-state
                                             index)
                                           elem-ptr
@@ -41834,13 +40700,16 @@
                                   (Err
                                     (box
                                       (lower-diagnostic-at-expr
-                                        ctx
+                                        scope.ctx
                                         arr
                                         "lower: array-ref requires array type")))])]))]
                       [(Err message)
-                        (Err (box (lower-diagnostic-at-expr ctx index message)))])]))])]
-        [(Err message) (Err (box (lower-diagnostic-at-expr ctx arr message)))])]
-    [(Err message) (Err (box (lower-diagnostic-at-expr ctx arr message)))]))
+                        (Err
+                          (box
+                            (lower-diagnostic-at-expr scope.ctx index message)))])]))])]
+        [(Err message)
+          (Err (box (lower-diagnostic-at-expr scope.ctx arr message)))])]
+    [(Err message) (Err (box (lower-diagnostic-at-expr scope.ctx arr message)))]))
 
 ;; `(set! (array-ref arr index) value)` -> bounds-checked typed element store.
 ;; Store a value into an array element slot. A memory aggregate
@@ -41906,54 +40775,53 @@
           place-ty)))))
 
 (define (lower-mutable-var-address-id
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [name : i64]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (match (lower-lookup-type-id
-    ctx
+    scope.ctx
     (lower-state-type-cache state)
-    env
-    type-env
+    scope.env
+    scope.type-env
     name)
     [(Ok place-ty)
       (let
         [resolved : ast.AstType
           (tc_core.tc-type-strip-region
-            (tc_core.tc-resolve-type ctx (lower-global-shared-view place-ty)))]
+            (tc_core.tc-resolve-type
+              scope.ctx
+              (lower-global-shared-view place-ty)))]
         (match resolved
           [(MutRef _ referent-ty)
             (let
-              [lowered (try (lower-var-id state env name place-ty))]
+              [lowered (try (lower-var-id state scope.env name place-ty))]
               (match lowered
                 [(Expr ref-state ref-value _)
                   (Ok
                     (Expr
                       ref-state
                       ref-value
-                      (tc_core.tc-context-type-get ctx referent-ty)))]))]
+                      (tc_core.tc-context-type-get scope.ctx referent-ty)))]))]
           [(Ref _ _)
             (Err
               (box
                 (lower-diagnostic-at-expr
-                  ctx
+                  scope.ctx
                   origin
                   "lower: set! struct field requires mutable struct access")))]
           [_
-            (if (lower-borrow-place-value-reference?
-              ctx
-              (lower-global-shared-view place-ty))
-              (lower-var-id state env name place-ty)
+            (if (lower-borrow-place-value-reference? scope.ctx (& place-ty))
+              (lower-var-id state scope.env name place-ty)
               (lower-mutable-var-storage-address-id
-                ctx
+                scope.ctx
                 state
-                env
+                scope.env
                 name
                 place-ty
                 origin))]))]
-    [(Err message) (Err (box (lower-diagnostic-at-expr ctx origin message)))]))
+    [(Err message)
+      (Err (box (lower-diagnostic-at-expr scope.ctx origin message)))]))
 
 (define (lower-struct-field-address-from-place
   [ctx : tc_core.TcContext]
@@ -42172,9 +41040,9 @@
       (lower-emit-elem-addr-gep
         ctx
         state
-        (lower-global-shared-view place.base)
-        (lower-global-shared-view place.index)
-        (lower-global-shared-view place.ty))
+        (& place.base)
+        (& place.index)
+        (& place.ty))
       (lower-emit-gep state place.base place.offset (ast.AstType.U8)))
       [(LowerExpr.Expr addressed pointer _)
         (LowerExpr.Expr addressed pointer place.ty)])))
@@ -42191,7 +41059,7 @@
   [origin : ast.AstExpr]) : LowerState
   (match (lower-emit-gep
     state
-    (ir.compiler-ir-clone-value (& place.base))
+    (& place.base)
     (ir.CompilerIrValue.I64 1)
     (ast.AstType.I64))
     [(LowerExpr.Expr length-addressed length-ptr _)
@@ -42215,7 +41083,7 @@
   [origin : ast.AstExpr]) : LowerExpr
   (match (lower-emit-gep
     (lower-store-place-dynamic-check ctx state (& place) origin)
-    (ir.compiler-ir-clone-value (& place.base))
+    (& place.base)
     (ir.CompilerIrValue.I64 0)
     (ast.AstType.I64))
     [(LowerExpr.Expr buffer-addressed buffer-ptr _)
@@ -42227,7 +41095,7 @@
               resolved
               buffer
               place.index
-              (ast.clone-ast-type (& place.ty)))
+              (& place.ty))
             (lower-emit-gep resolved buffer place.offset (ast.AstType.U8)))
             [(LowerExpr.Expr addressed pointer _)
               (LowerExpr.Expr addressed pointer place.ty)])])]))
@@ -42248,7 +41116,7 @@
       (if place.element?
         (lower-emit-cast
           state
-          (ir.compiler-ir-clone-value evaluated)
+          evaluated
           (ast.clone-ast-type evaluated-ty)
           (ast.AstType.I64))
         (LowerExpr.Expr
@@ -42268,7 +41136,7 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [place : LowerStorePlace]
-  [origin : ast.AstExpr]) : LowerExpr
+  [origin : (& ast.AstExpr)]) : LowerExpr
   (match (lower-store-place-element-index state (& place))
     [(LowerExpr.Expr indexed index _)
       (let
@@ -42281,7 +41149,7 @@
                   indexed
                   (ir.compiler-ir-clone-value bound)
                   (ir.compiler-ir-clone-value length))
-                (lower-global-shared-view origin))]
+                (lower-clone-ast-expr origin))]
             [_ indexed])]
         (lower-store-place-resolve-address
           ctx
@@ -42339,12 +41207,16 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [place : LowerStorePlace]
-  [origin : ast.AstExpr]) : LowerExpr
+  [origin : (& ast.AstExpr)]) : LowerExpr
   (if (not place.dynamic?)
     (lower-store-place-fixed-address ctx state place)
     (match (& place.dynamic-when)
       [(ir.CompilerIrValue.Bool true)
-        (lower-store-place-dynamic-address ctx state place origin)]
+        (lower-store-place-dynamic-address
+          ctx
+          state
+          place
+          (lower-clone-ast-expr origin))]
       [_
         ;; Mixed fixed/dynamic branches merge captured metadata before the RHS.
         ;; Do not read a fixed pointer as a descriptor on its inactive route.
@@ -42365,7 +41237,7 @@
                             fixed-label))
                         dynamic-label)
                       (lower-global-shared-view place)
-                      origin)
+                      (lower-clone-ast-expr origin))
                       [(LowerExpr.Expr dynamic-state dynamic-pointer _)
                         (let
                           [dynamic-end : i64
@@ -42408,12 +41280,12 @@
     (ResultLowerStorePlace.Ok state place)
     (match (lower-store-place-element-index state (& place))
       [(LowerExpr.Expr indexed index _)
-        (match (lower-emit-binop
+        (match (lower-emit-binop-borrowed
           indexed
           ir.CompilerIrBinOp.Mul
-          (ir.compiler-ir-clone-value (& index))
-          (ir.CompilerIrValue.I64 (lower-type-size ctx place.ty))
-          (ast.AstType.I64))
+          (& index)
+          (& (ir.CompilerIrValue.I64 (lower-type-size ctx place.ty)))
+          (& (ast.AstType.I64)))
           [(LowerExpr.Expr scaled offset _)
             (ResultLowerStorePlace.Ok
               scaled
@@ -42445,19 +41317,19 @@
             (ir.CompilerIrValue.I64 (+ base-bytes offset-bytes))
             (ast.AstType.I64))]
         [_
-          (lower-emit-binop
+          (lower-emit-binop-borrowed
             state
             ir.CompilerIrBinOp.Add
             base
             offset
-            (ast.AstType.I64))])]
+            (& (ast.AstType.I64)))])]
     [_
-      (lower-emit-binop
+      (lower-emit-binop-borrowed
         state
         ir.CompilerIrBinOp.Add
         base
         offset
-        (ast.AstType.I64))]))
+        (& (ast.AstType.I64)))]))
 
 ;; An inline projection reads no element bytes, so the projected place keeps
 ;; the bounds check its element step owes (SPEC 5.10).
@@ -42557,11 +41429,7 @@
             (tc_core.tc-type-without-regions ty))]
         [(ResultLowerFieldInfo.Err error) (ResultLowerStorePlace.Err error)])]
     [(ast.AstType.MutRef _ inner)
-      (match (lower-store-place-address
-        ctx
-        state
-        place
-        (lower-global-shared-view origin))
+      (match (lower-store-place-address ctx state place (& origin))
         [(LowerExpr.Expr address-state address ty)
           (match (lower-emit-load address-state address ty)
             [(LowerExpr.Expr loaded pointer _)
@@ -42601,11 +41469,7 @@
             (tc_core.tc-type-without-regions ty))]
         [(ResultLowerFieldInfo.Err error) (ResultLowerStorePlace.Err error)])]
     [(ast.AstType.MutRef _ inner)
-      (match (lower-store-place-address
-        ctx
-        state
-        place
-        (lower-global-shared-view origin))
+      (match (lower-store-place-address ctx state place (& origin))
         [(LowerExpr.Expr address-state address ty)
           (match (lower-emit-load address-state address ty)
             [(LowerExpr.Expr loaded pointer _)
@@ -42629,60 +41493,62 @@
 ;; that runs after it (`later`, an expression id; -1 when not known) could
 ;; change it; a fresh temporary never can.
 (define (lower-store-index
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [index-id : i64]
   [later : i64]) : ResultLowerExpr
   (let
-    [index : ast.AstExpr (lower-context-expr-get ctx index-id)]
+    [index : ast.AstExpr (lower-context-expr-get scope.ctx index-id)]
     [first-var : i64 (lower-state-next-var state)]
     (match (lower-index-result-type-or-check
-      ctx
-      env
-      type-env
+      scope
       (lower-state-type-cache state)
       (lower-state-function-state state)
-      (lower-global-shared-view index))
+      (& index))
       [(tc_core.ResultTcType.Ok ty)
-        (match (lower-expr-expected
-          ctx
-          state
-          env
-          type-env
-          (lower-global-shared-view index)
-          ty
-          index)
-          [(ResultLowerExpr.Ok (LowerExpr.Expr evaluated value value-ty))
+        (match (try
+          (lower-expr-expected
+            scope.ctx
+            state
+            scope.env
+            scope.type-env
+            (& index)
+            ty
+            index))
+          [(LowerExpr.Expr evaluated value value-ty)
             (let
               [retain? : bool
                 (and
                   (not
                     (lower-fresh-operand-value?
-                      ctx
+                      scope.ctx
                       (& value)
                       (& value-ty)
                       first-var))
                   (or
                     (< later 0)
                     (lower-operand-snapshot-needed?
-                      ctx
+                      scope.ctx
                       evaluated
-                      env
-                      type-env
+                      scope.env
+                      scope.type-env
                       index-id
                       later)))]
-              (lower-snapshot-argument ctx evaluated value value-ty retain?))]
-          [(ResultLowerExpr.Err error) (ResultLowerExpr.Err error)])]
+              (lower-snapshot-argument
+                scope.ctx
+                evaluated
+                value
+                value-ty
+                retain?))])]
       [(tc_core.ResultTcType.Err error)
-        (ResultLowerExpr.Err (box (lower-diagnostic-at-expr ctx index error)))])))
+        (ResultLowerExpr.Err
+          (box (lower-diagnostic-at-expr scope.ctx index error)))])))
 
 (define (lower-store-place-inline-root
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [place : LowerStorePlace]
-  [origin : ast.AstExpr]) : ResultLowerStorePlace
+  [origin : (& ast.AstExpr)]) : ResultLowerStorePlace
   (match (tc_core.tc-type-strip-region
     (tc_core.tc-resolve-type ctx (lower-global-shared-view place.ty)))
     [(ast.AstType.MutRef _ inner)
@@ -42697,23 +41563,19 @@
     [_ (ResultLowerStorePlace.Ok state place)]))
 
 (define (lower-capture-array-store-place
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [arr-id : i64]
   [index-id : i64]
   [origin : ast.AstExpr]
   ;; The expression id that runs after the place (the value), or -1.
   [later : i64]) : ResultLowerStorePlace
   (let
-    [arr : ast.AstExpr (lower-context-expr-get ctx arr-id)]
-    [index : ast.AstExpr (lower-context-expr-get ctx index-id)]
+    [arr : ast.AstExpr (lower-context-expr-get scope.ctx arr-id)]
+    [index : ast.AstExpr (lower-context-expr-get scope.ctx index-id)]
     (lower-capture-array-store-place-of
-      ctx
+      scope
       state
-      env
-      type-env
       arr
       index
       arr-id
@@ -42725,10 +41587,8 @@
 ;; check pending (`LowerPendingBounds`): the store runs it after the value
 ;; unless a later step reads the element first (SPEC 5.10).
 (define (lower-capture-array-store-place-of
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [arr : ast.AstExpr]
   [index : ast.AstExpr]
   [_arr-id : i64]
@@ -42736,9 +41596,9 @@
   [origin : ast.AstExpr]
   [later : i64]) : ResultLowerStorePlace
   (match (lower-expr-result-type-or-check
-    ctx
-    env
-    type-env
+    scope.ctx
+    scope.env
+    scope.type-env
     (lower-state-type-cache state)
     (lower-state-function-state state)
     arr)
@@ -42746,46 +41606,46 @@
       (let
         [container : ast.AstType
           (match (tc_core.tc-type-strip-region
-            (tc_core.tc-resolve-type ctx (lower-global-shared-view receiver-ty)))
+            (tc_core.tc-resolve-type
+              scope.ctx
+              (lower-global-shared-view receiver-ty)))
             [(ast.AstType.MutRef _ inner)
-              (tc_core.tc-context-type-get ctx inner)]
+              (tc_core.tc-context-type-get scope.ctx inner)]
             [_ receiver-ty])]
         (match (tc_core.tc-type-strip-region
-          (tc_core.tc-resolve-type ctx container))
+          (tc_core.tc-resolve-type scope.ctx container))
           [(ast.AstType.DynArray elem)
             (match (if (and
               (>= later 0)
               (lower-stable-local-receiver?
-                ctx
+                scope.ctx
                 (lower-state-function-state state)
-                env
-                type-env
+                scope.env
+                scope.type-env
                 (& arr)
                 index-id
                 later))
               (lower-capture-stable-local-place
-                ctx
+                scope
                 state
-                env
-                type-env
                 (& arr)
-                (ast.ast-expr-clone-node (& origin)))
+                (& (ast.ast-expr-clone-node (& origin))))
               (lower-capture-store-place
-                ctx
+                scope.ctx
                 state
-                env
-                type-env
+                scope.env
+                scope.type-env
                 arr
-                (ast.ast-expr-clone-node (& origin))))
+                (& (ast.ast-expr-clone-node (& origin)))))
               [(ResultLowerStorePlace.Ok captured root)
                 (match (lower-store-place-inline-root
-                  ctx
+                  scope.ctx
                   captured
                   root
-                  (ast.ast-expr-clone-node (& origin)))
+                  (& (ast.ast-expr-clone-node (& origin))))
                   [(ResultLowerStorePlace.Ok rooted receiver)
                     (match (lower-store-place-check-now
-                      ctx
+                      scope.ctx
                       rooted
                       receiver
                       (ast.ast-expr-clone-node (& origin)))
@@ -42794,16 +41654,14 @@
                           (lower-global-shared-view place.ty))
                           (ResultLowerStorePlace.Ok checked place)
                           (match (lower-store-place-address
-                            ctx
+                            scope.ctx
                             checked
                             place
                             origin)
                             [(LowerExpr.Expr addressed descriptor _)
                               (match (lower-store-index
-                                ctx
+                                scope
                                 addressed
-                                env
-                                type-env
                                 index-id
                                 later)
                                 [(ResultLowerExpr.Ok
@@ -42821,7 +41679,9 @@
                                       (ir.CompilerIrValue.I64 0)
                                       (ir.CompilerIrValue.I64 0)
                                       (tc_core.tc-type-without-regions
-                                        (tc_core.tc-context-type-get ctx elem))
+                                        (tc_core.tc-context-type-get
+                                          scope.ctx
+                                          elem))
                                       true
                                       (LowerPendingBounds.Current idx idx-ty)))]
                                 [(ResultLowerExpr.Err error)
@@ -42836,38 +41696,32 @@
             (match (if (and
               (>= later 0)
               (lower-stable-local-receiver?
-                ctx
+                scope.ctx
                 (lower-state-function-state state)
-                env
-                type-env
+                scope.env
+                scope.type-env
                 (& arr)
                 index-id
                 later))
-              (lower-capture-stable-local-place
-                ctx
-                state
-                env
-                type-env
-                (& arr)
-                (lower-global-shared-view origin))
+              (lower-capture-stable-local-place scope state (& arr) (& origin))
               (lower-capture-store-place
-                ctx
+                scope.ctx
                 state
-                env
-                type-env
+                scope.env
+                scope.type-env
                 arr
-                (lower-global-shared-view origin)))
+                (& origin)))
               [(ResultLowerStorePlace.Ok captured root)
                 (match (lower-store-place-inline-root
-                  ctx
+                  scope.ctx
                   captured
                   root
-                  (lower-global-shared-view origin))
+                  (& origin))
                   ;; This step reads its receiver element, so that element
                   ;; is checked now, before the index runs.
                   [(ResultLowerStorePlace.Ok rooted receiver)
                     (match (lower-store-place-check-now
-                      ctx
+                      scope.ctx
                       rooted
                       receiver
                       origin)
@@ -42876,23 +41730,21 @@
                           (lower-global-shared-view place.ty))
                           (ResultLowerStorePlace.Ok checked place)
                           (match (lower-store-index
-                            ctx
+                            scope
                             checked
-                            env
-                            type-env
                             index-id
                             later)
                             [(ResultLowerExpr.Ok
                                 (LowerExpr.Expr indexed idx idx-ty))
                               (lower-store-place-element
-                                ctx
+                                scope.ctx
                                 indexed
                                 place
                                 idx
                                 idx-ty
                                 (ir.CompilerIrValue.I64 count)
                                 (tc_core.tc-type-without-regions
-                                  (tc_core.tc-context-type-get ctx elem)))]
+                                  (tc_core.tc-context-type-get scope.ctx elem)))]
                             [(ResultLowerExpr.Err error)
                               (ResultLowerStorePlace.Err error)]))]
                       [(ResultLowerStorePlace.Err error)
@@ -42903,42 +41755,30 @@
                 (ResultLowerStorePlace.Err error)])]
           [(ast.AstType.Slice elem)
             (lower-capture-slice-store-place
-              ctx
+              scope
               state
-              env
-              type-env
               arr
               index-id
               later
               elem)]
           [_
             (lower-capture-array-element-store-place
-              ctx
+              scope
               state
-              env
-              type-env
               arr
               index
               origin)]))]
     [(tc_core.ResultTcType.Err error)
-      (ResultLowerStorePlace.Err (box (lower-diagnostic-at-expr ctx arr error)))]))
+      (ResultLowerStorePlace.Err
+        (box (lower-diagnostic-at-expr scope.ctx arr error)))]))
 
 (define (lower-capture-array-element-store-place
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [arr : ast.AstExpr]
   [index : ast.AstExpr]
   [origin : ast.AstExpr]) : ResultLowerStorePlace
-  (match (lower-mutable-array-element-address
-    ctx
-    state
-    env
-    type-env
-    arr
-    index
-    origin)
+  (match (lower-mutable-array-element-address scope state arr index origin)
     [(ResultLowerExpr.Ok (LowerExpr.Expr addressed address ty))
       (lower-store-place-fixed addressed address ty)]
     [(ResultLowerExpr.Err error) (ResultLowerStorePlace.Err error)]))
@@ -42959,10 +41799,7 @@
       (box
         (lower-diagnostic
           "lower: an element's receiver still owes its bounds check")))
-    (match (lower-emit-bounds-operand
-      state
-      (lower-global-shared-view index)
-      (lower-global-shared-view index-ty))
+    (match (lower-emit-bounds-operand state (& index) (& index-ty))
       [(LowerExpr.Expr converted unsigned-index _)
         (match (lower-emit-cast converted index index-ty (ast.AstType.I64))
           [(LowerExpr.Expr casted signed-index _)
@@ -42990,34 +41827,35 @@
 ;; An element of a slice. The slice's data pointer and length are read before
 ;; the index runs, so rebinding the slice cannot retarget the store.
 (define (lower-capture-slice-store-place
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [arr : ast.AstExpr]
   [index-id : i64]
   [later : i64]
   [elem : i64]) : ResultLowerStorePlace
-  (match (lower-expr ctx state env type-env arr)
+  (match (lower-expr scope.ctx state scope.env scope.type-env arr)
     [(ResultLowerExpr.Ok (LowerExpr.Expr evaluated slice slice-ty))
       (match (lower-emit-word
         evaluated
-        (lower-global-shared-view slice)
+        (& slice)
         0
-        (lower-register-word-type ctx slice-ty 0))
+        (& (lower-register-word-type scope.ctx slice-ty 0)))
         [(LowerExpr.Expr s0 data-ptr _)
           (match (lower-emit-word
             s0
             slice
             1
-            (lower-register-word-type ctx slice-ty 1))
+            (& (lower-register-word-type scope.ctx slice-ty 1)))
             [(LowerExpr.Expr s1 length-i64 _)
-              (match (lower-emit-bounds-operand s1 length-i64 (ast.AstType.I64))
+              (match (lower-emit-bounds-operand
+                s1
+                length-i64
+                (& (ast.AstType.I64)))
                 [(LowerExpr.Expr s2 length _)
-                  (match (lower-store-index ctx s2 env type-env index-id later)
+                  (match (lower-store-index scope s2 index-id later)
                     [(ResultLowerExpr.Ok (LowerExpr.Expr indexed idx idx-ty))
                       (lower-store-place-element
-                        ctx
+                        scope.ctx
                         indexed
                         ;; The data buffer as a root place: only its address
                         ;; and zero offset are read.
@@ -43034,7 +41872,7 @@
                         idx-ty
                         length
                         (tc_core.tc-type-without-regions
-                          (tc_core.tc-context-type-get ctx elem)))]
+                          (tc_core.tc-context-type-get scope.ctx elem)))]
                     [(ResultLowerExpr.Err error)
                       (ResultLowerStorePlace.Err error)])])])])]
     [(ResultLowerExpr.Err error) (ResultLowerStorePlace.Err error)]))
@@ -43107,10 +41945,8 @@
                       (LowerPendingBounds.None)))])])])]))
 
 (define (lower-capture-store-if-branches
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [left : ast.AstExpr]
   [right : ast.AstExpr]
   [right-label : i64]
@@ -43119,16 +41955,16 @@
   ;; Each branch checks its element and materializes its byte offset in its
   ;; own block, before its jump: the merge phis join only defined addresses.
   (match (lower-capture-store-place
-    ctx
+    scope.ctx
     state
-    env
-    type-env
+    scope.env
+    scope.type-env
     left
-    (lower-global-shared-view origin))
+    (& origin))
     [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)]
     [(ResultLowerStorePlace.Ok left-captured left-element)
       (match (lower-store-place-check-now
-        ctx
+        scope.ctx
         left-captured
         left-element
         (lower-clone-ast-expr (& origin)))
@@ -43137,7 +41973,7 @@
           (let
             [left-end : i64 (lower-state-current-label left-state)]
             (match (lower-capture-store-place
-              ctx
+              scope.ctx
               (lower-state-finish-block
                 (if (tc_core.tc-never-type?
                   (lower-global-shared-view left-place.ty))
@@ -43146,15 +41982,15 @@
                     left-state
                     (ir.CompilerIrInstr.Jump merge-label)))
                 right-label)
-              env
-              type-env
+              scope.env
+              scope.type-env
               right
-              (lower-clone-ast-expr (& origin)))
+              (& origin))
               [(ResultLowerStorePlace.Err error)
                 (ResultLowerStorePlace.Err error)]
               [(ResultLowerStorePlace.Ok right-captured right-element)
                 (match (lower-store-place-check-now
-                  ctx
+                  scope.ctx
                   right-captured
                   right-element
                   origin)
@@ -43186,15 +42022,13 @@
                             right-end))))])]))])]))
 
 (define (lower-capture-store-if
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [condition : ast.AstExpr]
   [left : ast.AstExpr]
   [right : ast.AstExpr]
   [origin : ast.AstExpr]) : ResultLowerStorePlace
-  (match (lower-expr ctx state env type-env condition)
+  (match (lower-expr scope.ctx state scope.env scope.type-env condition)
     [(ResultLowerExpr.Ok (LowerExpr.Expr evaluated flag ty))
       (if (tc_core.tc-never-type? ty)
         (lower-store-place-unreachable evaluated)
@@ -43205,7 +42039,7 @@
                 (match (lower-state-fresh-label s2 "store_join")
                   [(LowerLabel.Label s3 merge-label)
                     (lower-capture-store-if-branches
-                      ctx
+                      scope
                       (lower-state-finish-block
                         (lower-state-emit
                           s3
@@ -43214,8 +42048,6 @@
                             left-label
                             right-label))
                         left-label)
-                      env
-                      type-env
                       left
                       right
                       right-label
@@ -43224,10 +42056,8 @@
     [(ResultLowerExpr.Err error) (ResultLowerStorePlace.Err error)]))
 
 (define (lower-capture-store-begin
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [exprs : (& exprs ast.AstExprList)]
   [index : i64]
   [origin : ast.AstExpr]) : ResultLowerStorePlace
@@ -43235,23 +42065,27 @@
     (ResultLowerStorePlace.Err
       (box
         (lower-diagnostic-at-expr
-          ctx
+          scope.ctx
           origin
           "lower: empty sequence cannot name a destination place")))
     (let
       [expr : ast.AstExpr
-        (lower-context-expr-get ctx (ast.ast-expr-list-get exprs index 0))]
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get exprs index 0))]
       (if (= (+ index 1) exprs.len)
-        (lower-capture-store-place ctx state env type-env expr origin)
-        (match (lower-expr ctx state env type-env expr)
+        (lower-capture-store-place
+          scope.ctx
+          state
+          scope.env
+          scope.type-env
+          expr
+          origin)
+        (match (lower-expr scope.ctx state scope.env scope.type-env expr)
           [(ResultLowerExpr.Ok (LowerExpr.Expr evaluated _ ty))
             (if (tc_core.tc-never-type? ty)
               (lower-store-place-unreachable evaluated)
               (lower-capture-store-begin
-                ctx
+                scope
                 evaluated
-                env
-                type-env
                 exprs
                 (+ index 1)
                 origin))]
@@ -43311,26 +42145,23 @@
             place.ty)))]))
 
 (define (lower-begin-mode
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [body : ast.AstExprList]
   [mode : LowerResultMode]) : ResultLowerExpr
   (match mode
-    [(LowerResultMode.Value) (lower-begin ctx state env type-env body)]
+    [(LowerResultMode.Value)
+      (lower-begin scope.ctx state scope.env scope.type-env body)]
     [(LowerResultMode.Place vars)
       (match (lower-capture-store-begin
-        ctx
+        scope
         state
-        env
-        type-env
         (& body)
         0
         (ast.AstExpr.Begin (lower-global-shared-view body)))
         [(ResultLowerStorePlace.Ok captured place)
           (lower-publish-store-place
-            ctx
+            scope.ctx
             captured
             place
             vars
@@ -43338,10 +42169,8 @@
         [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)])]))
 
 (define (lower-capture-store-scoped-mode
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [place : ast.AstExpr]
   [mode : LowerResultMode]) : ResultLowerExpr
   (match (ast.ast-expr-unspan (& place))
@@ -43349,38 +42178,44 @@
       (match (__tl-box-place match-box)
         [(ast.AstMatch.Match scrutinee arms)
           (match (lower-expr-result-type-or-check
-            ctx
-            env
-            type-env
+            scope.ctx
+            scope.env
+            scope.type-env
             (lower-state-type-cache state)
             (lower-state-function-state state)
             place)
             [(tc_core.ResultTcType.Ok ty)
-              (lower-match-mode ctx state env type-env scrutinee arms ty mode)]
+              (lower-match-mode
+                scope.ctx
+                state
+                scope.env
+                scope.type-env
+                scrutinee
+                arms
+                ty
+                mode)]
             [(tc_core.ResultTcType.Err error)
               (ResultLowerExpr.Err
-                (box (lower-diagnostic-at-expr ctx place error)))])])]
+                (box (lower-diagnostic-at-expr scope.ctx place error)))])])]
     [(ast.AstExpr.WithRegion region body)
-      (lower-with-arena-mode ctx state env type-env region body mode)]
+      (lower-with-arena-mode scope state region body mode)]
     [(ast.AstExpr.InArena arena body)
-      (lower-in-arena-mode ctx state env type-env arena body mode)]
+      (lower-in-arena-mode scope state arena body mode)]
     [(ast.AstExpr.WithResource payload)
       (match (__tl-box-place payload)
         [(ast.AstWithResource.WithResource bindings body)
-          (lower-with-resource-mode ctx state env type-env bindings body mode)])]
+          (lower-with-resource-mode scope state bindings body mode)])]
     [_
       (ResultLowerExpr.Err
         (box
           (lower-diagnostic-at-expr
-            ctx
+            scope.ctx
             place
             "lower: unsupported scoped destination")))]))
 
 (define (lower-capture-store-scoped
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [place : ast.AstExpr]) : ResultLowerStorePlace
   (match (lower-state-alloc-var state)
     [(LowerAlloc.Alloc s1 base)
@@ -43391,10 +42226,8 @@
               (match (lower-state-alloc-var s3)
                 [(LowerAlloc.Alloc s4 dynamic)
                   (match (lower-capture-store-scoped-mode
-                    ctx
+                    scope
                     s4
-                    env
-                    type-env
                     place
                     (LowerResultMode.Place
                       (LowerPlaceVars base index offset dynamic)))
@@ -43419,17 +42252,15 @@
 ;; by their evaluation. Unlike a projection of a live descriptor, that home
 ;; does not move when the RHS mutates an unrelated descriptor or local.
 (define (lower-capture-store-value
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [place : ast.AstExpr]) : ResultLowerStorePlace
-  (match (lower-expr ctx state env type-env place)
+  (match (lower-expr scope.ctx state scope.env scope.type-env place)
     [(ResultLowerExpr.Ok (LowerExpr.Expr evaluated value ty))
       (let
         [resolved : ast.AstType
           (tc_core.tc-type-strip-region
-            (tc_core.tc-resolve-type ctx (lower-global-shared-view ty)))]
+            (tc_core.tc-resolve-type scope.ctx (lower-global-shared-view ty)))]
         (cond
           [(tc_core.tc-never-type? (lower-global-shared-view ty))
             (lower-store-place-unreachable evaluated)]
@@ -43438,8 +42269,8 @@
                 (not
                   (match (tc_core.tc-type-strip-region
                     (tc_core.tc-resolve-type
-                      ctx
-                      (tc_core.tc-context-type-get ctx inner)))
+                      scope.ctx
+                      (tc_core.tc-context-type-get scope.ctx inner)))
                     [(ast.AstType.MutRef _ _) true]
                     [_ false]))]
               [_ false])
@@ -43452,7 +42283,7 @@
                 (lower-store-place-fixed-direct
                   evaluated
                   value
-                  (tc_core.tc-context-type-get ctx inner))]
+                  (tc_core.tc-context-type-get scope.ctx inner))]
               [_ (lower-store-place-fixed evaluated value ty)])]
           [(match (& resolved)
               [(ast.AstType.Ref _ _) true]
@@ -43476,9 +42307,9 @@
                         (ir.CompilerIrInstr.AddrOf address local 0))
                       (ir.CompilerIrValue.Var address)
                       ty)])])]
-          [(lower-type-register-resident? ctx ty)
+          [(lower-type-register-resident? scope.ctx ty)
             (match (lower-copy-inline-aggregate-to-inline
-              ctx
+              scope.ctx
               evaluated
               value
               ty)
@@ -43493,117 +42324,134 @@
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
-  [place : ast.AstExpr]
-  [origin : ast.AstExpr]) : ResultLowerStorePlace
+  [place : (& ast.AstExpr)]
+  [origin : (& ast.AstExpr)]) : ResultLowerStorePlace
   (match (lower-capture-store-place-raw
-    ctx
+    (LowerExprScope ctx env type-env)
     state
-    env
-    type-env
     place
-    (lower-global-shared-view origin))
+    origin)
     [(ResultLowerStorePlace.Ok captured selected)
       (lower-store-place-inline-root ctx captured selected origin)]
     [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)]))
 
 (define (lower-capture-store-place-raw
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [place : ast.AstExpr]
-  [origin : ast.AstExpr]) : ResultLowerStorePlace
-  (match (ast.ast-expr-unspan (& place))
+  [place : (& ast.AstExpr)]
+  [origin : (& ast.AstExpr)]) : ResultLowerStorePlace
+  (match (ast.ast-expr-unspan place)
     [(ast.AstExpr.Return _)
-      (match (lower-expr ctx state env type-env place)
+      (match (lower-expr
+        scope.ctx
+        state
+        scope.env
+        scope.type-env
+        (lower-clone-ast-expr place))
         [(ResultLowerExpr.Ok (LowerExpr.Expr returned _ _))
           (lower-store-place-unreachable returned)]
         [(ResultLowerExpr.Err error) (ResultLowerStorePlace.Err error)])]
     [(ast.AstExpr.Ann inner _)
       (lower-capture-store-place
-        ctx
+        scope.ctx
         state
-        env
-        type-env
-        (lower-context-expr-get ctx inner)
+        scope.env
+        scope.type-env
+        (& (lower-context-expr-get scope.ctx inner))
         origin)]
     [(ast.AstExpr.Begin exprs)
-      (lower-capture-store-begin ctx state env type-env exprs 0 origin)]
-    [(ast.AstExpr.Unsafe exprs)
       (lower-capture-store-begin
-        ctx
+        scope
         state
-        env
-        (tc_core.tc-enter-unsafe type-env)
         exprs
         0
-        origin)]
+        (lower-clone-ast-expr origin))]
+    [(ast.AstExpr.Unsafe exprs)
+      (lower-capture-store-begin
+        (LowerExprScope
+          scope.ctx
+          scope.env
+          (tc_core.tc-enter-unsafe scope.type-env))
+        state
+        exprs
+        0
+        (lower-clone-ast-expr origin))]
     [(ast.AstExpr.Match _)
-      (lower-capture-store-scoped ctx state env type-env place)]
+      (lower-capture-store-scoped scope state (lower-clone-ast-expr place))]
     [(ast.AstExpr.WithRegion _ _)
-      (lower-capture-store-scoped ctx state env type-env place)]
+      (lower-capture-store-scoped scope state (lower-clone-ast-expr place))]
     [(ast.AstExpr.InArena _ _)
-      (lower-capture-store-scoped ctx state env type-env place)]
+      (lower-capture-store-scoped scope state (lower-clone-ast-expr place))]
     [(ast.AstExpr.WithResource _)
-      (lower-capture-store-scoped ctx state env type-env place)]
+      (lower-capture-store-scoped scope state (lower-clone-ast-expr place))]
     [(ast.AstExpr.If condition left right)
       (lower-capture-store-if
-        ctx
+        scope
         state
-        env
-        type-env
-        (lower-context-expr-get ctx condition)
-        (lower-context-expr-get ctx left)
-        (lower-context-expr-get ctx right)
-        origin)]
+        (lower-context-expr-get scope.ctx condition)
+        (lower-context-expr-get scope.ctx left)
+        (lower-context-expr-get scope.ctx right)
+        (lower-clone-ast-expr origin))]
     [(ast.AstExpr.Let bindings-box)
       (match (__tl-box-place bindings-box)
         [(ast.AstLet.Let bindings body)
-          (match (lower-let-bindings ctx state env type-env bindings body)
+          (match (lower-let-bindings
+            scope.ctx
+            state
+            scope.env
+            scope.type-env
+            bindings
+            body)
             [(ResultLowerEnv.Ok bound body-env body-type-env)
               ;; A by-value local keeps its own storage home. Do not replace
               ;; this binding with its initializer's source-place metadata.
               (lower-capture-store-place
-                ctx
+                scope.ctx
                 bound
                 body-env
                 body-type-env
-                (lower-context-expr-get ctx body)
+                (& (lower-context-expr-get scope.ctx body))
                 origin)]
             [(ResultLowerEnv.Err error) (ResultLowerStorePlace.Err error)])])]
     [(ast.AstExpr.Var name)
-      (if (tc_core.tc-dotted-local-field-name-id? ctx type-env name)
-        (match (tc_core.tc-dotted-local-field-expr-id ctx type-env name)
+      (if (tc_core.tc-dotted-local-field-name-id? scope.ctx scope.type-env name)
+        (match (tc_core.tc-dotted-local-field-expr-id
+          scope.ctx
+          scope.type-env
+          name)
           [(tc_core.ResultTcExprId.Ok id)
             (lower-capture-store-place
-              ctx
+              scope.ctx
               state
-              env
-              type-env
-              (lower-context-expr-get ctx id)
+              scope.env
+              scope.type-env
+              (& (lower-context-expr-get scope.ctx id))
               origin)]
           [(tc_core.ResultTcExprId.Err error)
             (ResultLowerStorePlace.Err
-              (box (lower-diagnostic-at-expr ctx origin error)))])
+              (box
+                (lower-diagnostic-at-expr
+                  scope.ctx
+                  (lower-clone-ast-expr origin)
+                  error)))])
         (let
           [inline-global? : bool
             (and
-              (not (sym_i64_env.sym-i64-contains-id env name))
+              (not (sym_i64_env.sym-i64-contains-id scope.env name))
               (match (lower-lookup-type-id
-                ctx
+                scope.ctx
                 (lower-state-type-cache state)
-                env
-                type-env
+                scope.env
+                scope.type-env
                 name)
-                [(Ok var-ty) (lower-borrow-place-value-reference? ctx var-ty)]
+                [(Ok var-ty)
+                  (lower-borrow-place-value-reference? scope.ctx var-ty)]
                 [_ false]))]
           (match (lower-mutable-var-address-id
-            ctx
+            scope
             state
-            env
-            type-env
             name
-            origin)
+            (lower-clone-ast-expr origin))
             [(ResultLowerExpr.Ok (LowerExpr.Expr addressed address ty))
               (if inline-global?
                 (lower-store-place-fixed-direct addressed address ty)
@@ -43611,172 +42459,162 @@
             [(ResultLowerExpr.Err error) (ResultLowerStorePlace.Err error)])))]
     [(ast.AstExpr.StructGet receiver field)
       (match (lower-capture-store-place
-        ctx
+        scope.ctx
         state
-        env
-        type-env
-        (lower-context-expr-get ctx receiver)
-        (lower-global-shared-view origin))
+        scope.env
+        scope.type-env
+        (& (lower-context-expr-get scope.ctx receiver))
+        origin)
         [(ResultLowerStorePlace.Ok captured parent)
           (lower-store-place-field
-            ctx
+            scope.ctx
             captured
             parent
             (tc_core.tc-env-key-name-text field)
-            origin)]
+            (lower-clone-ast-expr origin))]
         [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)])]
     [(ast.AstExpr.TupleRef receiver index)
       (match (lower-capture-store-place
-        ctx
+        scope.ctx
         state
-        env
-        type-env
-        (lower-context-expr-get ctx receiver)
-        (lower-global-shared-view origin))
+        scope.env
+        scope.type-env
+        (& (lower-context-expr-get scope.ctx receiver))
+        origin)
         [(ResultLowerStorePlace.Ok captured parent)
-          (lower-store-place-tuple ctx captured parent index origin)]
+          (lower-store-place-tuple
+            scope.ctx
+            captured
+            parent
+            index
+            (lower-clone-ast-expr origin))]
         [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)])]
     [(ast.AstExpr.ArrayRef arr index)
       (lower-capture-array-store-place
-        ctx
+        scope
         state
-        env
-        type-env
         arr
         index
-        origin
+        (lower-clone-ast-expr origin)
         -1)]
     [(ast.AstExpr.BoxGet _)
-      (match (lower-mutable-place-address ctx state env type-env place origin)
+      (match (lower-mutable-place-address scope state place origin)
         [(ResultLowerExpr.Ok (LowerExpr.Expr addressed address ty))
           (lower-store-place-fixed addressed address ty)]
         [(ResultLowerExpr.Err error) (ResultLowerStorePlace.Err error)])]
     [(ast.AstExpr.BoxTake _)
-      (match (lower-mutable-place-address ctx state env type-env place origin)
+      (match (lower-mutable-place-address scope state place origin)
         [(ResultLowerExpr.Ok (LowerExpr.Expr addressed address ty))
           (lower-store-place-fixed addressed address ty)]
         [(ResultLowerExpr.Err error) (ResultLowerStorePlace.Err error)])]
-    [_ (lower-capture-store-value ctx state env type-env place)]))
+    [_ (lower-capture-store-value scope state (lower-clone-ast-expr place))]))
 
 (define (lower-mutable-array-element-address
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [arr : ast.AstExpr]
   [index : ast.AstExpr]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (match (lower-expr-result-type-or-check
-    ctx
-    env
-    type-env
+    scope.ctx
+    scope.env
+    scope.type-env
     (lower-state-type-cache state)
     (lower-state-function-state state)
     arr)
     [(Ok arr-ty)
-      (match (tc_core.tc-array-set-receiver ctx arr-ty)
+      (match (tc_core.tc-array-set-receiver scope.ctx arr-ty)
         [(Ok receiver)
           (match receiver
             [(TcArrayReceiver container-ty elem-ty)
               ;; The element's own slot: `replace!` reads the old value
               ;; from it and stores the replacement there.
               (lower-borrow-array-element-address
-                ctx
+                scope
                 state
-                env
-                type-env
                 arr
                 index
                 origin
                 (tc_core.tc-type-without-regions elem-ty)
                 false)])]
         [(Err message)
-          (Err (box (lower-diagnostic-at-expr ctx origin message)))])]
-    [(Err message) (Err (box (lower-diagnostic-at-expr ctx arr message)))]))
+          (Err (box (lower-diagnostic-at-expr scope.ctx origin message)))])]
+    [(Err message) (Err (box (lower-diagnostic-at-expr scope.ctx arr message)))]))
 
 (define (lower-mutable-place-address
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [place : ast.AstExpr]
-  [origin : ast.AstExpr]) : ResultLowerExpr
-  (match (ast.ast-expr-unspan (& place))
+  [place : (& ast.AstExpr)]
+  [origin : (& ast.AstExpr)]) : ResultLowerExpr
+  (match (ast.ast-expr-unspan place)
     [(Var name)
-      (if (tc_core.tc-dotted-local-field-name-id? ctx type-env name)
-        (match (tc_core.tc-dotted-local-field-expr-id ctx type-env name)
+      (if (tc_core.tc-dotted-local-field-name-id? scope.ctx scope.type-env name)
+        (match (tc_core.tc-dotted-local-field-expr-id
+          scope.ctx
+          scope.type-env
+          name)
           [(Ok virtual-id)
             (lower-mutable-place-address
-              ctx
+              scope
               state
-              env
-              type-env
-              (lower-context-expr-get ctx virtual-id)
+              (& (lower-context-expr-get scope.ctx virtual-id))
               origin)]
           [(Err message)
-            (Err (box (lower-diagnostic-at-expr ctx origin message)))])
-        (lower-mutable-var-address-id ctx state env type-env name origin))]
+            (Err
+              (box
+                (lower-diagnostic-at-expr
+                  scope.ctx
+                  (lower-clone-ast-expr origin)
+                  message)))])
+        (lower-mutable-var-address-id
+          scope
+          state
+          name
+          (lower-clone-ast-expr origin)))]
     [(StructGet receiver-box field)
       (let
-        [receiver : ast.AstExpr (lower-context-expr-get ctx receiver-box)]
+        [receiver : ast.AstExpr (lower-context-expr-get scope.ctx receiver-box)]
         [lowered
-          (try
-            (lower-mutable-place-address
-              ctx
-              state
-              env
-              type-env
-              receiver
-              (lower-global-shared-view origin)))]
+          (try (lower-mutable-place-address scope state receiver origin))]
         (match lowered
           [(Expr receiver-state receiver-base receiver-ty)
             (lower-struct-field-address-from-place
-              ctx
+              scope.ctx
               receiver-state
               receiver-base
               receiver-ty
               (tc_core.tc-env-key-name-text field)
-              origin)]))]
+              (lower-clone-ast-expr origin))]))]
     [(TupleRef tuple-box index)
       (let
-        [tuple : ast.AstExpr (lower-context-expr-get ctx tuple-box)]
-        [lowered
-          (try
-            (lower-mutable-place-address
-              ctx
-              state
-              env
-              type-env
-              tuple
-              (lower-global-shared-view origin)))]
+        [tuple : ast.AstExpr (lower-context-expr-get scope.ctx tuple-box)]
+        [lowered (try (lower-mutable-place-address scope state tuple origin))]
         (match lowered
           [(Expr tuple-state tuple-base tuple-ty)
             (lower-tuple-field-address-from-place
-              ctx
+              scope.ctx
               tuple-state
               tuple-base
               tuple-ty
               index
-              origin)]))]
+              (lower-clone-ast-expr origin))]))]
     [(ArrayRef arr-box index-box)
       (let
-        [arr : ast.AstExpr (lower-context-expr-get ctx arr-box)]
-        [index : ast.AstExpr (lower-context-expr-get ctx index-box)]
+        [arr : ast.AstExpr (lower-context-expr-get scope.ctx arr-box)]
+        [index : ast.AstExpr (lower-context-expr-get scope.ctx index-box)]
         (lower-mutable-array-element-address
-          ctx
+          scope
           state
-          env
-          type-env
           arr
           index
-          origin))]
+          (lower-clone-ast-expr origin)))]
     [(BoxGet box-box)
       (let
-        [box-expr : ast.AstExpr (lower-context-expr-get ctx box-box)]
+        [box-expr : ast.AstExpr (lower-context-expr-get scope.ctx box-box)]
         (match (lower-expr-result-type-or-check
-          ctx
-          env
-          type-env
+          scope.ctx
+          scope.env
+          scope.type-env
           (lower-state-type-cache state)
           (lower-state-function-state state)
           box-expr)
@@ -43785,7 +42623,7 @@
               [resolved-box-ty : ast.AstType
                 (tc_core.tc-type-strip-region
                   (tc_core.tc-resolve-type
-                    ctx
+                    scope.ctx
                     (lower-global-shared-view box-ty)))]
               [raw-ptr-read? : bool
                 (match (& resolved-box-ty)
@@ -43796,29 +42634,32 @@
                 ;; its offset from the pointer (`tc-raw-deref-whole-message`).
                 [(or (MutPtr elem-ty) (Ptr elem-ty))
                   (tc_core.ResultTcType.Ok
-                    (tc_core.tc-context-type-get ctx elem-ty))]
-                [_ (tc_core.tc-box-set-inner-type ctx box-ty)])
+                    (tc_core.tc-context-type-get scope.ctx elem-ty))]
+                [_ (tc_core.tc-box-set-inner-type scope.ctx box-ty)])
                 [(Ok inner-ty)
                   (lower-box-storage-address
-                    ctx
+                    scope
                     state
-                    env
-                    type-env
                     box-expr
-                    origin
-                    (tc_core.tc-type-without-regions inner-ty)
+                    (lower-clone-ast-expr origin)
+                    (& (tc_core.tc-type-without-regions inner-ty))
                     raw-ptr-read?)]
                 [(Err message)
-                  (Err (box (lower-diagnostic-at-expr ctx origin message)))]))]
+                  (Err
+                    (box
+                      (lower-diagnostic-at-expr
+                        scope.ctx
+                        (lower-clone-ast-expr origin)
+                        message)))]))]
           [(Err message)
-            (Err (box (lower-diagnostic-at-expr ctx box-expr message)))]))]
+            (Err (box (lower-diagnostic-at-expr scope.ctx box-expr message)))]))]
     [(BoxTake receiver-box)
       (let
-        [receiver : ast.AstExpr (lower-context-expr-get ctx receiver-box)]
+        [receiver : ast.AstExpr (lower-context-expr-get scope.ctx receiver-box)]
         (match (lower-expr-result-type-or-check
-          ctx
-          env
-          type-env
+          scope.ctx
+          scope.env
+          scope.type-env
           (lower-state-type-cache state)
           (lower-state-function-state state)
           receiver)
@@ -43827,7 +42668,7 @@
               [resolved-receiver-ty : ast.AstType
                 (tc_core.tc-type-strip-region
                   (tc_core.tc-resolve-type
-                    ctx
+                    scope.ctx
                     (lower-global-shared-view receiver-ty)))]
               [raw-ptr-read? : bool
                 (match (& resolved-receiver-ty)
@@ -43838,28 +42679,31 @@
                 ;; its offset from the pointer (`tc-raw-deref-whole-message`).
                 [(or (MutPtr elem-ty) (Ptr elem-ty))
                   (tc_core.ResultTcType.Ok
-                    (tc_core.tc-context-type-get ctx elem-ty))]
-                [_ (tc_core.tc-box-set-inner-type ctx receiver-ty)])
+                    (tc_core.tc-context-type-get scope.ctx elem-ty))]
+                [_ (tc_core.tc-box-set-inner-type scope.ctx receiver-ty)])
                 [(Ok inner-ty)
                   (lower-box-storage-address
-                    ctx
+                    scope
                     state
-                    env
-                    type-env
                     receiver
-                    origin
-                    (tc_core.tc-type-without-regions inner-ty)
+                    (lower-clone-ast-expr origin)
+                    (& (tc_core.tc-type-without-regions inner-ty))
                     raw-ptr-read?)]
                 [(Err message)
-                  (Err (box (lower-diagnostic-at-expr ctx origin message)))]))]
+                  (Err
+                    (box
+                      (lower-diagnostic-at-expr
+                        scope.ctx
+                        (lower-clone-ast-expr origin)
+                        message)))]))]
           [(Err message)
-            (Err (box (lower-diagnostic-at-expr ctx receiver message)))]))]
+            (Err (box (lower-diagnostic-at-expr scope.ctx receiver message)))]))]
     [_
       (Err
         (box
           (lower-diagnostic-at-expr
-            ctx
-            origin
+            scope.ctx
+            (lower-clone-ast-expr origin)
             "lower: set! target must be a storage place")))]))
 
 (define (lower-struct-field-store-result
@@ -43872,9 +42716,7 @@
     (Ok (Expr state Unit (Unit)))
     (Ok
       (Expr
-        (if (lower-owned-handle-type?
-          ctx
-          (lower-global-shared-view field-ir-ty))
+        (if (lower-owned-handle-type? ctx (& field-ir-ty))
           (lower-store-owned-at-offset state field-ptr 0 value-ir field-ir-ty)
           (lower-store-inline-value-at-offset
             ctx
@@ -43882,10 +42724,58 @@
             field-ptr
             0
             value-ir
-            (lower-global-shared-view field-ir-ty)
+            (& field-ir-ty)
             (lower-type-size ctx field-ir-ty)))
         Unit
         (Unit)))))
+
+(defstruct LowerStoreContext
+  (ctx tc_core.TcContext)
+  (env sym_i64_env.SymI64Env)
+  (type-env tc_core.TcTypeEnv)
+  (array-slot? bool))
+
+(define (lower-store-value-at-address
+  [store : LowerStoreContext]
+  [state : LowerState]
+  [pointer : ir.CompilerIrValue]
+  [rhs : ir.CompilerIrValue]
+  [ty : ast.AstType]) : ResultLowerExpr
+  (if store.array-slot?
+    (Ok
+      (Expr
+        (if (= (lower-type-size store.ctx ty) 0)
+          state
+          (lower-array-elem-store-state store.ctx state pointer rhs ty))
+        Unit
+        (Unit)))
+    (lower-struct-field-store-result store.ctx state pointer rhs ty)))
+
+;; Deferred places resolve the live buffer and pending checks after the RHS.
+;; Fixed scalar elements also lower the RHS first: their address is pure
+;; arithmetic on the captured base and checked index.
+(define (lower-store-rhs-before-address
+  [store : LowerStoreContext]
+  [state : LowerState]
+  [place : LowerStorePlace]
+  [value : (& ast.AstExpr)]
+  [origin : ast.AstExpr]
+  [rhs-origin : (& ast.AstExpr)]) : ResultLowerExpr
+  (match (try
+    (lower-expr-expected
+      store.ctx
+      state
+      store.env
+      store.type-env
+      value
+      place.ty
+      rhs-origin))
+    [(Expr evaluated rhs rhs-ty)
+      (if (tc_core.tc-never-type? rhs-ty)
+        (Ok (Expr evaluated Unit (Never)))
+        (match (lower-store-place-address store.ctx evaluated place origin)
+          [(Expr addressed pointer ty)
+            (lower-store-value-at-address store addressed pointer rhs ty)]))]))
 
 (define (lower-store-expr-into-place-result
   [ctx : tc_core.TcContext]
@@ -43896,304 +42786,118 @@
   [value : ast.AstExpr]
   [origin : ast.AstExpr]
   [array-slot? : bool]) : ResultLowerExpr
-  (cond
-    [(tc_core.tc-never-type? (lower-global-shared-view place.ty))
-      (ResultLowerExpr.Ok
-        (LowerExpr.Expr state ir.CompilerIrValue.Unit (ast.AstType.Never)))]
-    ;; A dynamic place resolves its live buffer, and an element step its pending
-    ;; bounds check, only after the value's effects (SPEC 5.10).
-    [(or place.dynamic? (lower-store-place-pending? (& place)))
-      (lower-store-expr-into-deferred-place-result
-        ctx
-        state
-        env
-        type-env
-        place
-        value
-        origin
-        array-slot?)]
-    ;; A scalar element: its value first, then its address right before the
-    ;; store. The capture already evaluated the index and checked its
-    ;; bounds (SPEC 5.10), and a fixed element address is pure arithmetic
-    ;; on the captured base and index, so only its position moves -- next
-    ;; to the store, where the backend folds it into the store's operand
-    ;; instead of holding it in a register across the value.
-    [(and
-        array-slot?
-        (lower-clone-scalar-type?
-          (&
-            (tc_core.tc-type-strip-region
-              (tc_core.tc-resolve-type ctx (lower-global-shared-view place.ty))))))
-      (match (lower-expr-expected
-        ctx
-        state
-        env
-        type-env
-        (lower-global-shared-view value)
-        (lower-global-shared-view place.ty)
-        (lower-global-shared-view origin))
-        [(ResultLowerExpr.Ok (LowerExpr.Expr evaluated rhs rhs-ty))
-          (if (tc_core.tc-never-type? rhs-ty)
-            (ResultLowerExpr.Ok
-              (LowerExpr.Expr
-                evaluated
-                ir.CompilerIrValue.Unit
-                (ast.AstType.Never)))
-            (match (lower-store-place-address
-              ctx
-              evaluated
-              place
-              (lower-global-shared-view origin))
-              [(LowerExpr.Expr addressed pointer ty)
-                (ResultLowerExpr.Ok
-                  (LowerExpr.Expr
-                    (if (= (lower-type-size ctx ty) 0)
-                      addressed
-                      (lower-array-elem-store-state
-                        ctx
-                        addressed
-                        pointer
-                        rhs
-                        ty))
-                    ir.CompilerIrValue.Unit
-                    (ast.AstType.Unit)))]))]
-        [(ResultLowerExpr.Err error) (ResultLowerExpr.Err error)])]
-    [else
-      (lower-store-expr-into-place-fixed-result
-        ctx
-        state
-        env
-        type-env
-        place
-        value
-        origin
-        array-slot?)]))
-
-;; Construction must finish before a deferred place resolves: its operands may
-;; grow or shorten the reserved array, and a pending bounds check
-;; follows them. A direct constructor keeps the destination deferred until
-;; its operands are evaluated and then builds in place, without an aggregate
-;; copy. Any other value is evaluated first and stored after.
-(define (lower-store-expr-into-deferred-place-result
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [place : LowerStorePlace]
-  [value : ast.AstExpr]
-  [origin : ast.AstExpr]
-  [array-slot? : bool]) : ResultLowerExpr
-  (match (if (> (lower-type-size ctx place.ty) 0)
-    (lower-direct-store-rhs-into
-      ctx
-      (lower-state-clone state)
-      env
-      type-env
-      (LowerStoreDestination.Place
-        (box
-          (LowerDeferredStore
-            (lower-global-shared-view place)
-            (lower-global-shared-view origin))))
-      (lower-global-shared-view value)
-      (lower-global-shared-view place.ty)
-      (lower-global-shared-view origin))
-    (LowerMaybeDirectStore.No))
-    [(LowerMaybeDirectStore.Store stored)
-      (ResultLowerExpr.Ok
-        (LowerExpr.Expr stored ir.CompilerIrValue.Unit (ast.AstType.Unit)))]
-    [(LowerMaybeDirectStore.Err error) (ResultLowerExpr.Err error)]
-    [(LowerMaybeDirectStore.No)
-      (match (lower-expr-expected
-        ctx
-        state
-        env
-        type-env
-        (lower-global-shared-view value)
-        (lower-global-shared-view place.ty)
-        value)
-        [(ResultLowerExpr.Ok (LowerExpr.Expr evaluated rhs rhs-ty))
-          (if (tc_core.tc-never-type? rhs-ty)
-            (ResultLowerExpr.Ok
-              (LowerExpr.Expr
-                evaluated
-                ir.CompilerIrValue.Unit
-                (ast.AstType.Never)))
-            (match (lower-store-place-address ctx evaluated place origin)
-              [(LowerExpr.Expr addressed pointer ty)
-                (if array-slot?
-                  (ResultLowerExpr.Ok
-                    (LowerExpr.Expr
-                      (if (= (lower-type-size ctx ty) 0)
-                        addressed
-                        (lower-array-elem-store-state
-                          ctx
-                          addressed
-                          pointer
-                          rhs
-                          ty))
-                      ir.CompilerIrValue.Unit
-                      (ast.AstType.Unit)))
-                  (lower-struct-field-store-result ctx addressed pointer rhs ty))]))]
-        [(ResultLowerExpr.Err error) (ResultLowerExpr.Err error)])]))
-
-(define (lower-store-expr-into-place-fixed-result
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [place : LowerStorePlace]
-  [value : ast.AstExpr]
-  [origin : ast.AstExpr]
-  [array-slot? : bool]) : ResultLowerExpr
-  (match (lower-store-place-address
-    ctx
-    state
-    place
-    (lower-global-shared-view origin))
-    [(LowerExpr.Expr addressed pointer ty)
-      (if array-slot?
-        (lower-array-store-expr-into-address-result
-          ctx
-          addressed
-          env
-          type-env
-          pointer
-          value
-          ty
-          origin)
-        (lower-store-expr-into-address-result
-          ctx
-          addressed
-          env
-          type-env
-          pointer
-          value
-          ty
-          origin))]))
-
-(define (lower-array-store-expr-into-address-result
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [pointer : ir.CompilerIrValue]
-  [value : ast.AstExpr]
-  [ty : ast.AstType]
-  [origin : ast.AstExpr]) : ResultLowerExpr
-  (match (if (> (lower-type-size ctx ty) 0)
-    (lower-direct-store-rhs-into
-      ctx
-      (lower-state-clone state)
-      env
-      type-env
-      (LowerStoreDestination.FixedAddress (lower-global-shared-view pointer))
-      (lower-global-shared-view value)
-      (lower-global-shared-view ty)
-      (lower-global-shared-view origin))
-    (LowerMaybeDirectStore.No))
-    [(LowerMaybeDirectStore.Store stored)
-      (ResultLowerExpr.Ok
-        (LowerExpr.Expr stored ir.CompilerIrValue.Unit (ast.AstType.Unit)))]
-    [(LowerMaybeDirectStore.Err error) (ResultLowerExpr.Err error)]
-    [(LowerMaybeDirectStore.No)
-      (match (lower-expr-expected
-        ctx
-        state
-        env
-        type-env
-        value
-        (lower-global-shared-view ty)
-        origin)
-        [(ResultLowerExpr.Ok (LowerExpr.Expr evaluated rhs _))
-          (ResultLowerExpr.Ok
-            (LowerExpr.Expr
-              (if (= (lower-type-size ctx ty) 0)
-                evaluated
-                (lower-array-elem-store-state ctx evaluated pointer rhs ty))
-              ir.CompilerIrValue.Unit
-              (ast.AstType.Unit)))]
-        [(ResultLowerExpr.Err error) (ResultLowerExpr.Err error)])]))
-
-(define (lower-store-expr-into-address-result
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [dst : ir.CompilerIrValue]
-  [value : ast.AstExpr]
-  [value-ty : ast.AstType]
-  [origin : ast.AstExpr]) : ResultLowerExpr
-  (if (> (lower-type-size ctx value-ty) 0)
-    (match (lower-direct-store-rhs-into
-      ctx
-      state
-      env
-      type-env
-      (LowerStoreDestination.FixedAddress (lower-global-shared-view dst))
-      (lower-global-shared-view value)
-      (lower-global-shared-view value-ty)
-      (lower-global-shared-view origin))
-      [(Store done-state) (Ok (Expr done-state Unit (Unit)))]
-      [(Err message) (Err message)]
-      [(No)
-        (let
-          [value-lowered
-            (try
-              (lower-expr-expected
-                ctx
-                state
-                env
-                type-env
-                value
-                (lower-global-shared-view value-ty)
-                origin))]
-          (match value-lowered
-            [(Expr value-state value-ir _)
-              (lower-struct-field-store-result
-                ctx
-                value-state
-                dst
-                value-ir
-                value-ty)]))])
-    (let
-      [value-lowered
-        (try
-          (lower-expr-expected
+  (let
+    [store : LowerStoreContext (LowerStoreContext ctx env type-env array-slot?)]
+    (cond
+      [(tc_core.tc-never-type? (lower-global-shared-view place.ty))
+        (Ok (Expr state Unit (Never)))]
+      [(or place.dynamic? (lower-store-place-pending? (& place)))
+        ;; The constructor evaluates its operands before resolving the place.
+        ;; If it cannot build in place, evaluate the RHS before addressing it.
+        (match (if (> (lower-type-size ctx place.ty) 0)
+          (lower-direct-store-rhs-into
             ctx
-            state
+            (lower-state-clone state)
             env
             type-env
+            (LowerStoreDestination.Place
+              (box
+                (LowerDeferredStore
+                  (lower-global-shared-view place)
+                  (lower-global-shared-view origin))))
             value
-            (lower-global-shared-view value-ty)
-            origin))]
-      (match value-lowered
-        [(Expr value-state value-ir _)
-          (lower-struct-field-store-result
-            ctx
-            value-state
-            dst
-            value-ir
-            value-ty)]))))
+            place.ty
+            origin)
+          (LowerMaybeDirectStore.No))
+          [(Store stored) (Ok (Expr stored Unit (Unit)))]
+          [(Err error) (Err error)]
+          [(No)
+            (lower-store-rhs-before-address
+              store
+              state
+              place
+              value
+              origin
+              value)])]
+      [(and
+          array-slot?
+          (lower-clone-scalar-type?
+            (&
+              (tc_core.tc-type-strip-region
+                (tc_core.tc-resolve-type
+                  ctx
+                  (lower-global-shared-view place.ty))))))
+        (lower-store-rhs-before-address
+          store
+          state
+          place
+          value
+          (lower-clone-ast-expr (& origin))
+          origin)]
+      [else
+        (match (lower-store-place-address ctx state place (& origin))
+          [(Expr addressed pointer ty)
+            (lower-store-expr-into-address-result
+              store
+              addressed
+              pointer
+              value
+              ty
+              origin)])])))
+
+(define (lower-store-expr-into-address-result
+  [store : LowerStoreContext]
+  [state : LowerState]
+  [pointer : ir.CompilerIrValue]
+  [value : (& ast.AstExpr)]
+  [ty : ast.AstType]
+  [origin : (& ast.AstExpr)]) : ResultLowerExpr
+  (match (if (> (lower-type-size store.ctx ty) 0)
+    (lower-direct-store-rhs-into
+      store.ctx
+      (if store.array-slot?
+        (lower-state-clone state)
+        state)
+      store.env
+      store.type-env
+      (LowerStoreDestination.FixedAddress
+        (ir.compiler-ir-clone-value (& pointer)))
+      value
+      ty
+      origin)
+    (LowerMaybeDirectStore.No))
+    [(Store stored) (Ok (Expr stored Unit (Unit)))]
+    [(Err error) (Err error)]
+    [(No)
+      (match (try
+        (lower-expr-expected
+          store.ctx
+          state
+          store.env
+          store.type-env
+          value
+          ty
+          origin))
+        [(Expr evaluated rhs _)
+          (lower-store-value-at-address store evaluated pointer rhs ty)])]))
 
 (define (lower-box-set
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [box-expr-box : i64]
   [value : ast.AstExpr]
   [value-box : i64]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (match (lower-expr-result-type-or-check
-    ctx
-    env
-    type-env
+    scope.ctx
+    scope.env
+    scope.type-env
     (lower-state-type-cache state)
     (lower-state-function-state state)
-    (& (lower-context-expr-get ctx box-expr-box)))
+    (& (lower-context-expr-get scope.ctx box-expr-box)))
     [(Ok box-ty)
       (match (tc_core.tc-box-set-inner-type
-        ctx
+        scope.ctx
         (lower-global-shared-view box-ty))
         [(Ok inner-ty)
           (let
@@ -44203,18 +42907,16 @@
             [place-lowered
               (try
                 (lower-box-storage-address
-                  ctx
+                  scope
                   state
-                  env
-                  type-env
-                  (lower-context-expr-get ctx box-expr-box)
+                  (lower-context-expr-get scope.ctx box-expr-box)
                   origin
-                  (lower-global-shared-view inner-ir-ty)
+                  (& inner-ir-ty)
                   false))]
             (match place-lowered
               [(Expr place-state box-ptr _)
                 (match (lower-operand-snapshot
-                  ctx
+                  scope.ctx
                   place-state
                   box-expr-box
                   (& (LowerSnapshotTail.Operand value-box))
@@ -44224,109 +42926,100 @@
                   (U64))
                   [(Snapshot captured-state captured-ptr _)
                     (lower-store-expr-into-address-result
-                      ctx
+                      (LowerStoreContext
+                        scope.ctx
+                        scope.env
+                        scope.type-env
+                        false)
                       captured-state
-                      env
-                      type-env
                       captured-ptr
-                      (lower-global-shared-view value)
+                      (& value)
                       inner-ir-ty
                       value)])]))]
         [(Err message)
-          (Err (box (lower-diagnostic-at-expr ctx origin message)))])]
+          (Err (box (lower-diagnostic-at-expr scope.ctx origin message)))])]
     [(Err message)
       (Err
         (box
           (lower-diagnostic-at-expr
-            ctx
-            (lower-context-expr-get ctx box-expr-box)
+            scope.ctx
+            (lower-context-expr-get scope.ctx box-expr-box)
             message)))]))
 
 (define (lower-refresh-register-resident-root-after-store
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [place : ast.AstExpr]
   [origin : ast.AstExpr]) : ResultLowerState
   (match (tc_core.tc-move-root-projection-var-id
-    (tc_core.tc-context-expr-bases ctx)
+    (tc_core.tc-context-expr-bases scope.ctx)
     place)
     [(Some root-id)
       (let
         [local-id : i64
           (sym_i64_env.sym-i64-lookup-id-or
-            env
+            scope.env
             root-id
             (csym.compiler-symbols-missing-handle))]
         (if (and
           (csym.compiler-symbols-handle-found? local-id)
           (not (lower-state-view-place? state local-id)))
-          (match (tc_core.tc-lookup-id type-env root-id)
+          (match (tc_core.tc-lookup-id scope.type-env root-id)
             [(Ok root-ty)
               (let
                 [resolved : ast.AstType
                   (tc_core.tc-type-without-regions
-                    (tc_core.tc-resolve-type ctx root-ty))]
-                (if (lower-type-register-resident? ctx resolved)
+                    (tc_core.tc-resolve-type scope.ctx root-ty))]
+                (if (lower-type-register-resident? scope.ctx resolved)
                   (match (lower-state-alloc-var state)
                     [(Alloc addr-alloc addr-var)
                       (match (lower-load-register-resident-from-ptr
-                        ctx
+                        scope.ctx
                         (lower-state-emit-at-expr
-                          ctx
+                          scope.ctx
                           addr-alloc
                           (AddrOf addr-var local-id 0)
                           (lower-global-shared-view origin))
                         (Var addr-var)
-                        (lower-global-shared-view resolved))
+                        (& resolved))
                         [(Expr load-state loaded _)
                           (Ok
                             (lower-state-emit-at-expr
-                              ctx
+                              scope.ctx
                               load-state
                               (Mov local-id loaded resolved)
                               origin))])])
                   (Ok state)))]
             [(Err message)
-              (Err (box (lower-diagnostic-at-expr ctx origin message)))])
+              (Err (box (lower-diagnostic-at-expr scope.ctx origin message)))])
           (Ok state)))]
     [(No) (Ok state)]))
 
 (define (lower-replace
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [place : ast.AstExpr]
   [replacement : ast.AstExpr]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (let
     [addressed
-      (try
-        (lower-mutable-place-address
-          ctx
-          state
-          env
-          type-env
-          (lower-global-shared-view place)
-          (lower-global-shared-view origin)))]
+      (try (lower-mutable-place-address scope state (& place) (& origin)))]
     (match addressed
       [(Expr place-state place-ptr place-ty)
         (let
           [value-ty : ast.AstType
             (tc_core.tc-type-without-regions
-              (tc_core.tc-resolve-type ctx place-ty))]
+              (tc_core.tc-resolve-type scope.ctx place-ty))]
           [lowered-replacement
             (try
               (lower-expr-expected
-                ctx
+                scope.ctx
                 place-state
-                env
-                type-env
-                (lower-global-shared-view replacement)
-                (lower-global-shared-view value-ty)
+                scope.env
+                scope.type-env
+                (& replacement)
+                (& value-ty)
                 replacement))]
           (match lowered-replacement
             [(Expr replacement-state replacement-value _)
@@ -44334,7 +43027,7 @@
                 [old
                   (try
                     (lower-place-old-value
-                      ctx
+                      scope.ctx
                       replacement-state
                       (lower-global-shared-view place-ptr)
                       (lower-global-shared-view value-ty)))]
@@ -44342,10 +43035,10 @@
                   [(Expr old-state old-value _)
                     (let
                       [stored-state : LowerState
-                        (if (= (lower-type-size ctx value-ty) 0)
+                        (if (= (lower-type-size scope.ctx value-ty) 0)
                           old-state
                           (lower-array-elem-store-state
-                            ctx
+                            scope.ctx
                             old-state
                             place-ptr
                             replacement-value
@@ -44353,10 +43046,8 @@
                       [refreshed : LowerState
                         (try
                           (lower-refresh-register-resident-root-after-store
-                            ctx
+                            scope
                             stored-state
-                            env
-                            type-env
                             place
                             origin))]
                       (Ok (Expr refreshed old-value result-ty)))]))]))])))
@@ -44365,101 +43056,87 @@
 ;; The receiver's binding stays pinned to the home `place` points into until
 ;; the store lands (`lower-state-home-pinned?`).
 (define (lower-store-expr-into-receiver-place-result
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [place : LowerStorePlace]
   [receiver : ast.AstExpr]
   [value : ast.AstExpr]
   [origin : ast.AstExpr]
   [array-slot? : bool]) : ResultLowerExpr
   (let
-    [home : i64 (lower-store-receiver-home-var ctx env receiver)]
+    [home : i64 (lower-store-receiver-home-var scope.ctx scope.env receiver)]
     [pins : i64 (lower-state-home-pin-count state home)]
     (lower-state-home-pin-set! state home (+ pins 1))
-    (match (lower-store-expr-into-place-result
-      ctx
-      state
-      env
-      type-env
-      place
-      value
-      origin
-      array-slot?)
-      [(ResultLowerExpr.Ok (LowerExpr.Expr stored stored-value stored-ty))
+    (match (try
+      (lower-store-expr-into-place-result
+        scope.ctx
+        state
+        scope.env
+        scope.type-env
+        place
+        value
+        origin
+        array-slot?))
+      [(LowerExpr.Expr stored stored-value stored-ty)
         (lower-state-home-pin-set! stored home pins)
-        (ResultLowerExpr.Ok (LowerExpr.Expr stored stored-value stored-ty))]
-      [(ResultLowerExpr.Err error) (ResultLowerExpr.Err error)])))
+        (ResultLowerExpr.Ok (LowerExpr.Expr stored stored-value stored-ty))])))
 
 (define (lower-store-projected-result
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [place : LowerStorePlace]
   [receiver : ast.AstExpr]
   [value : ast.AstExpr]
   [origin : ast.AstExpr]) : ResultLowerExpr
-  (match (lower-store-expr-into-receiver-place-result
-    ctx
-    state
-    env
-    type-env
-    place
-    (lower-global-shared-view receiver)
-    value
-    (lower-global-shared-view origin)
-    false)
-    [(ResultLowerExpr.Ok (LowerExpr.Expr stored _ _))
-      (match (lower-refresh-register-resident-root-after-store
-        ctx
-        stored
-        env
-        type-env
-        receiver
-        origin)
-        [(ResultLowerState.Ok refreshed)
-          (ResultLowerExpr.Ok
-            (LowerExpr.Expr
-              refreshed
-              ir.CompilerIrValue.Unit
-              (ast.AstType.Unit)))]
-        [(ResultLowerState.Err error) (ResultLowerExpr.Err error)])]
-    [(ResultLowerExpr.Err error) (ResultLowerExpr.Err error)]))
+  (match (try
+    (lower-store-expr-into-receiver-place-result
+      scope
+      state
+      place
+      (lower-global-shared-view receiver)
+      value
+      (lower-global-shared-view origin)
+      false))
+    [(LowerExpr.Expr stored _ _)
+      (let
+        [refreshed
+          (try
+            (lower-refresh-register-resident-root-after-store
+              scope
+              stored
+              receiver
+              origin))]
+        (ResultLowerExpr.Ok
+          (LowerExpr.Expr refreshed ir.CompilerIrValue.Unit (ast.AstType.Unit))))]))
 
 (define (lower-tuple-set
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [receiver : ast.AstExpr]
   [receiver-ty : ast.AstType]
   [index : i64]
   [value : ast.AstExpr]
   [origin : ast.AstExpr]) : ResultLowerExpr
-  (match (tc_core.tc-tuple-set-element-type ctx receiver-ty index)
+  (match (tc_core.tc-tuple-set-element-type scope.ctx receiver-ty index)
     [(tc_core.ResultTcType.Ok _)
       (match (lower-capture-store-place
-        ctx
+        scope.ctx
         state
-        env
-        type-env
-        (lower-global-shared-view receiver)
-        (lower-global-shared-view origin))
+        scope.env
+        scope.type-env
+        (& receiver)
+        (& origin))
         [(ResultLowerStorePlace.Ok captured parent)
           (match (lower-store-place-tuple
-            ctx
+            scope.ctx
             captured
             parent
             index
             (lower-global-shared-view origin))
             [(ResultLowerStorePlace.Ok projected place)
               (lower-store-projected-result
-                ctx
+                scope
                 projected
-                env
-                type-env
                 place
                 receiver
                 value
@@ -44467,7 +43144,8 @@
             [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)])]
         [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)])]
     [(tc_core.ResultTcType.Err error)
-      (ResultLowerExpr.Err (box (lower-diagnostic-at-expr ctx origin error)))]))
+      (ResultLowerExpr.Err
+        (box (lower-diagnostic-at-expr scope.ctx origin error)))]))
 
 ;; A store's receiver that is a plain local which no operand evaluated after
 ;; it (`first-later` and `second-later`, expression ids or -1) can write
@@ -44509,24 +43187,20 @@
 ;; The place of a stable local (`lower-struct-set-stable-local?`): its own
 ;; address, without the fresh copy `lower-store-place-fixed` makes.
 (define (lower-capture-stable-local-place
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [receiver : (& receiver ast.AstExpr)]
-  [origin : ast.AstExpr]) : ResultLowerStorePlace
+  [origin : (& ast.AstExpr)]) : ResultLowerStorePlace
   (match (ast.ast-expr-unspan receiver)
     [(ast.AstExpr.Var name)
       (match (lower-mutable-var-address-id
-        ctx
+        scope
         state
-        env
-        type-env
         name
-        (lower-global-shared-view origin))
+        (lower-clone-ast-expr origin))
         [(ResultLowerExpr.Ok (LowerExpr.Expr addressed address ty))
           (lower-store-place-inline-root
-            ctx
+            scope.ctx
             addressed
             (LowerStorePlace
               false
@@ -44556,12 +43230,7 @@
   [origin : ast.AstExpr]) : ResultLowerExpr
   ;; A store through a raw pointer's pointee writes at the pointer's address
   ;; (#8564); every other place is captured in evaluation order.
-  (if (lower-raw-deref-place?
-    ctx
-    state
-    env
-    type-env
-    (lower-global-shared-view receiver))
+  (if (lower-raw-deref-place? ctx state env type-env (& receiver))
     (lower-struct-set-through-raw-pointer
       ctx
       state
@@ -44581,10 +43250,8 @@
       [(tc_core.ResultTcType.Ok receiver-ty)
         (if (ast.ast-tuple-set-field-id? field-id)
           (lower-tuple-set
-            ctx
+            (LowerExprScope ctx env type-env)
             state
-            env
-            type-env
             receiver
             receiver-ty
             (ast.ast-tuple-set-index-from-field-id field-id)
@@ -44601,19 +43268,17 @@
                 value-box
                 -1)
                 (lower-capture-stable-local-place
-                  ctx
+                  (LowerExprScope ctx env type-env)
                   state
-                  env
-                  type-env
                   (& receiver)
-                  (lower-global-shared-view origin))
+                  (& origin))
                 (lower-capture-store-place
                   ctx
                   state
                   env
                   type-env
-                  (lower-global-shared-view receiver)
-                  (lower-global-shared-view origin)))
+                  (& receiver)
+                  (& origin)))
                 [(ResultLowerStorePlace.Ok captured parent)
                   (match (lower-store-place-field
                     ctx
@@ -44623,10 +43288,8 @@
                     (lower-global-shared-view origin))
                     [(ResultLowerStorePlace.Ok projected place)
                       (lower-store-projected-result
-                        ctx
+                        (LowerExprScope ctx env type-env)
                         projected
-                        env
-                        type-env
                         place
                         receiver
                         value
@@ -44668,10 +43331,8 @@
     [(Ok receiver-ty)
       (if (ast.ast-tuple-set-field-id? field-id)
         (lower-tuple-set
-          ctx
+          (LowerExprScope ctx env type-env)
           state
-          env
-          type-env
           receiver
           receiver-ty
           (ast.ast-tuple-set-index-from-field-id field-id)
@@ -44686,12 +43347,10 @@
               [place-lowered
                 (try
                   (lower-mutable-place-address
-                    ctx
+                    (LowerExprScope ctx env type-env)
                     state
-                    env
-                    type-env
-                    (lower-global-shared-view receiver)
-                    (lower-global-shared-view origin)))]
+                    (& receiver)
+                    (& origin)))]
               (match place-lowered
                 [(Expr place-state place-ptr place-ty)
                   (let
@@ -44710,12 +43369,10 @@
                           [stored
                             (try
                               (lower-store-expr-into-address-result
-                                ctx
+                                (LowerStoreContext ctx env type-env false)
                                 field-state
-                                env
-                                type-env
                                 field-ptr
-                                (lower-global-shared-view value)
+                                (& value)
                                 field-ir-ty
                                 value))]
                           (match stored
@@ -44724,10 +43381,8 @@
                                 [refreshed-state : LowerState
                                   (try
                                     (lower-refresh-register-resident-root-after-store
-                                      ctx
+                                      (LowerExprScope ctx env type-env)
                                       store-state
-                                      env
-                                      type-env
                                       receiver
                                       origin))]
                                 (Ok (Expr refreshed-state Unit (Unit))))]))]))]))]
@@ -44736,32 +43391,26 @@
     [(Err message) (Err (box (lower-diagnostic-at-expr ctx receiver message)))]))
 
 (define (lower-array-set
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [arr-box : i64]
   [index-box : i64]
   [value-box : i64]) : ResultLowerExpr
   (match (lower-capture-array-store-place
-    ctx
+    scope
     state
-    env
-    type-env
     arr-box
     index-box
-    (lower-context-expr-get ctx index-box)
+    (lower-context-expr-get scope.ctx index-box)
     value-box)
     [(ResultLowerStorePlace.Ok captured place)
       (lower-store-expr-into-receiver-place-result
-        ctx
+        scope
         captured
-        env
-        type-env
         place
-        (lower-context-expr-get ctx arr-box)
-        (lower-context-expr-get ctx value-box)
-        (lower-context-expr-get ctx index-box)
+        (lower-context-expr-get scope.ctx arr-box)
+        (lower-context-expr-get scope.ctx value-box)
+        (lower-context-expr-get scope.ctx index-box)
         true)]
     [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)]))
 
@@ -44813,22 +43462,22 @@
                             ctx
                             body-start
                             old-buf
-                            (Var index-var)
-                            (lower-global-shared-view elem-ty))
+                            (& (Var index-var))
+                            (& elem-ty))
                             [(Expr src-gep-state src-ptr _)
                               (match (lower-load-inline-value-at-offset
                                 ctx
                                 src-gep-state
                                 src-ptr
                                 0
-                                (lower-global-shared-view elem-ty))
+                                (& elem-ty))
                                 [(Expr load-state elem-value _)
                                   (match (lower-emit-elem-addr-gep
                                     ctx
                                     load-state
                                     new-buf
-                                    (Var index-var)
-                                    (lower-global-shared-view elem-ty))
+                                    (& (Var index-var))
+                                    (& elem-ty))
                                     [(Expr dst-gep-state dst-ptr _)
                                       (match (lower-state-alloc-var
                                         (lower-array-elem-store-state
@@ -44875,9 +43524,9 @@
       (lower-global-shared-view new-buf)
       (lower-global-shared-view old-len)
       (lower-global-shared-view elem-ty))
-    (lower-global-shared-view new-buf)
+    (& new-buf)
     old-len
-    (lower-global-shared-view elem-ty))
+    (& elem-ty))
     [(Expr tail-gep-state tail-ptr _)
       (Expr
         (lower-store-at-offset
@@ -44908,19 +43557,14 @@
   [elem-size : i64]
   [elem-ty : ast.AstType]
   [value-ir : ir.CompilerIrValue]) : LowerExpr
-  (match (lower-emit-binop
-    state
-    Add
-    (lower-global-shared-view old-len)
-    (I64 1)
-    (I64))
+  (match (lower-emit-binop-borrowed state Add (& old-len) (& (I64 1)) (& (I64)))
     [(Expr len-state new-len _)
-      (match (lower-emit-binop
+      (match (lower-emit-binop-borrowed
         len-state
         Mul
-        (lower-global-shared-view new-len)
-        (I64 elem-size)
-        (I64))
+        (& new-len)
+        (& (I64 elem-size))
+        (& (I64)))
         [(Expr byte-state byte-count _)
           (match (lower-state-alloc-var byte-state)
             [(Alloc buf-alloc buf-var)
@@ -44970,9 +43614,9 @@
   [arr-value : ir.CompilerIrValue]
   [elem-ty : ast.AstType]
   [value-ir : ir.CompilerIrValue]) : LowerExpr
-  (match (lower-load-at-offset state arr-value 8 (I64))
+  (match (lower-load-at-offset state arr-value 8 (& (I64)))
     [(Expr len-state old-len _)
-      (match (lower-load-at-offset len-state arr-value 0 (U64))
+      (match (lower-load-at-offset len-state arr-value 0 (& (U64)))
         [(Expr buf-state old-buf _)
           (let
             [elem-size : i64 (lower-type-size ctx elem-ty)]
@@ -44986,12 +43630,12 @@
                   alloc-label-state
                   "array_push_fail")
                   [(Label fail-label-state fail-label)
-                    (match (lower-emit-binop
+                    (match (lower-emit-binop-borrowed
                       fail-label-state
                       Le
-                      (lower-global-shared-view old-len)
-                      (I64 max-old-len)
-                      (I64))
+                      (& old-len)
+                      (& (I64 max-old-len))
+                      (& (I64)))
                       [(Expr check-state within-max _)
                         (lower-array-push-after-max-check
                           ctx
@@ -45018,11 +43662,7 @@
   (match (tc_core.tc-type-strip-region
     (tc_core.tc-resolve-type ctx (ast.clone-ast-type (& place.ty))))
     [(ast.AstType.MutRef _ _)
-      (match (lower-store-place-inline-root
-        ctx
-        state
-        place
-        (lower-clone-ast-expr (& origin)))
+      (match (lower-store-place-inline-root ctx state place (& origin))
         [(ResultLowerStorePlace.Ok next-state next-place)
           (lower-store-place-unwrap-mut-refs ctx next-state next-place origin)]
         [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)])]
@@ -45032,22 +43672,20 @@
 ;; arena, copy old elements, append `value`, and update the inline 16B `{ptr, len}`
 ;; descriptor at the captured mutable place.
 (define (lower-array-push
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [arr : ast.AstExpr]
   [value : ast.AstExpr]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (match (lower-expr-result-type-or-check
-    ctx
-    env
-    type-env
+    scope.ctx
+    scope.env
+    scope.type-env
     (lower-state-type-cache state)
     (lower-state-function-state state)
     arr)
     [(Ok arr-ty)
-      (match (tc_core.tc-array-push-receiver ctx arr-ty)
+      (match (tc_core.tc-array-push-receiver scope.ctx arr-ty)
         [(Ok receiver)
           (match receiver
             [(TcArrayReceiver _ elem-ty)
@@ -45055,15 +43693,15 @@
                 [elem-ir-ty : ast.AstType
                   (tc_core.tc-type-without-regions elem-ty)]
                 (match (lower-capture-store-place
-                  ctx
+                  scope.ctx
                   state
-                  env
-                  type-env
+                  scope.env
+                  scope.type-env
                   arr
-                  (lower-clone-ast-expr (& origin)))
+                  (& origin))
                   [(ResultLowerStorePlace.Ok captured-state captured-place)
                     (match (lower-store-place-unwrap-mut-refs
-                      ctx
+                      scope.ctx
                       captured-state
                       captured-place
                       (lower-clone-ast-expr (& origin)))
@@ -45075,59 +43713,56 @@
                             [value-lowered
                               (try
                                 (lower-expr-expected
-                                  ctx
+                                  scope.ctx
                                   place-state
-                                  env
-                                  type-env
-                                  (lower-global-shared-view value)
-                                  (lower-global-shared-view elem-ir-ty)
+                                  scope.env
+                                  scope.type-env
+                                  (& value)
+                                  (& elem-ir-ty)
                                   value))]
                             (match value-lowered
                               [(Expr value-state value-ir value-ty)
                                 (if (tc_core.tc-never-type? value-ty)
                                   (Ok (Expr value-state Unit (Never)))
                                   (match (lower-store-place-address
-                                    ctx
+                                    scope.ctx
                                     value-state
                                     place
                                     origin)
                                     [(Expr addr-state place-ptr _)
                                       (Ok
                                         (lower-array-push-from-values
-                                          ctx
+                                          scope.ctx
                                           addr-state
                                           place-ptr
                                           elem-ir-ty
                                           value-ir))]))])))]
                       [(ResultLowerStorePlace.Err error) (Err error)])]
                   [(ResultLowerStorePlace.Err error) (Err error)]))])]
-        [(Err message) (Err (box (lower-diagnostic-at-expr ctx arr message)))])]
-    [(Err message) (Err (box (lower-diagnostic-at-expr ctx arr message)))]))
+        [(Err message)
+          (Err (box (lower-diagnostic-at-expr scope.ctx arr message)))])]
+    [(Err message) (Err (box (lower-diagnostic-at-expr scope.ctx arr message)))]))
 
 ;; Lower each syscall operand and widen it to i64 (the kernel reads the full
 ;; 64-bit registers). Mirrors `lower-args` but inserts the cast.
 (define (lower-syscall-args
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [args : ast.AstExprList]) : ResultLowerArgs
-  (lower-syscall-args-at ctx state env type-env (& args) 0))
+  (lower-syscall-args-at scope state (& args) 0))
 
 (define (lower-syscall-args-at
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [args : (& args ast.AstExprList)]
   [index : i64]) : ResultLowerArgs
   (if (>= index args.len)
     (ResultLowerArgs.Ok state (ir.compiler-ir-value-seq-empty))
     (let
       [arg : ast.AstExpr
-        (lower-context-expr-get ctx (ast.ast-expr-list-get args index 0))]
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get args index 0))]
       [first-var : i64 (lower-state-next-var state)]
-      (match (lower-expr ctx state env type-env arg)
+      (match (lower-expr scope.ctx state scope.env scope.type-env arg)
         [(ResultLowerExpr.Ok lowered)
           (match lowered
             [(LowerExpr.Expr arg-state value value-ty)
@@ -45142,19 +43777,19 @@
                       (and
                         (not
                           (lower-fresh-operand-value?
-                            ctx
+                            scope.ctx
                             (& cast-value)
                             (& cast-ty)
                             first-var))
                         (lower-argument-snapshot-needed?
-                          ctx
+                          scope.ctx
                           cast-state
-                          env
-                          type-env
+                          scope.env
+                          scope.type-env
                           args
                           index))]
                     (match (lower-snapshot-argument
-                      ctx
+                      scope.ctx
                       cast-state
                       cast-value
                       cast-ty
@@ -45162,10 +43797,8 @@
                       [(ResultLowerExpr.Ok
                           (LowerExpr.Expr snapshot-state snapshot-value _))
                         (match (lower-syscall-args-at
-                          ctx
+                          scope
                           snapshot-state
-                          env
-                          type-env
                           args
                           (+ index 1))
                           [(ResultLowerArgs.Ok rest-state rest-values)
@@ -45181,12 +43814,10 @@
         [(ResultLowerExpr.Err message) (ResultLowerArgs.Err message)]))))
 
 (define (lower-syscall
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [args : ast.AstExprList]) : ResultLowerExpr
-  (match (lower-syscall-args ctx state env type-env args)
+  (match (lower-syscall-args scope state args)
     [(Ok args-state values)
       (match (lower-state-alloc-var args-state)
         [(Alloc allocated var-id)
@@ -45205,41 +43836,37 @@
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [args : ast.AstExprList]) : ResultLowerArgs
-  (lower-args-at ctx state env type-env (& args) 0))
+  (lower-args-at (LowerExprScope ctx env type-env) state (& args) 0))
 
 (define (lower-args-at
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [args : (& args ast.AstExprList)]
   [index : i64]) : ResultLowerArgs
   (if (>= index args.len)
     (ResultLowerArgs.Ok state (ir.compiler-ir-value-seq-empty))
     (let
       [arg : ast.AstExpr
-        (lower-context-expr-get ctx (ast.ast-expr-list-get args index 0))]
-      (match (lower-expr ctx state env type-env arg)
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get args index 0))]
+      (match (lower-expr scope.ctx state scope.env scope.type-env arg)
         [(ResultLowerExpr.Ok lowered)
           (match lowered
             [(LowerExpr.Expr arg-state value value-ty)
               (match (lower-snapshot-argument
-                ctx
+                scope.ctx
                 arg-state
-                (lower-global-shared-view value)
-                (lower-global-shared-view value-ty)
+                (& value)
+                (& value-ty)
                 (or
                   (< (+ index 1) args.len)
-                  (lower-call-argument-unstable? ctx arg-state value value-ty)))
+                  (lower-call-argument-unstable?
+                    scope.ctx
+                    arg-state
+                    value
+                    value-ty)))
                 [(ResultLowerExpr.Ok
                     (LowerExpr.Expr snapshot-state snapshot-value _))
-                  (match (lower-args-at
-                    ctx
-                    snapshot-state
-                    env
-                    type-env
-                    args
-                    (+ index 1))
+                  (match (lower-args-at scope snapshot-state args (+ index 1))
                     [(ResultLowerArgs.Ok rest-state rest-values)
                       (ResultLowerArgs.Ok
                         rest-state
@@ -45326,10 +43953,8 @@
             (set!
               written
               (lower-alias-scan
-                ctx
-                type-env
+                (LowerAliasProof ctx type-env name)
                 init-box
-                name
                 written
                 false
                 (&mut budget)))])
@@ -45338,261 +43963,193 @@
         (>= written 0)
         (>=
           (lower-alias-scan
-            ctx
-            type-env
+            (LowerAliasProof ctx type-env name)
             body-id
-            name
             written
             false
             (&mut budget))
           0)))))
 
-;; -1 when the binding cannot share its source; otherwise whether a write of
-;; memory may have run (1) or not (0) once `expr-id` is evaluated from state
-;; `written`. Inside a call's operands (`in-call?`) every mention refuses.
+(defstruct LowerAliasProof
+  (ctx tc_core.TcContext)
+  (type-env tc_core.TcTypeEnv)
+  (name i64))
+
+;; -1 means sharing is unsafe or unproven. Otherwise the result records
+;; whether memory may have been written by the time the expression completes.
 (define (lower-alias-scan
-  [ctx : tc_core.TcContext]
-  [type-env : tc_core.TcTypeEnv]
+  [proof : LowerAliasProof]
   [expr-id : i64]
-  [name : i64]
   [written : i64]
   [in-call? : bool]
   [budget : (&mut budget i64)]) : i64
-  (cond
-    [(< written 0) written]
-    [(< expr-id 0) written]
-    [(<= (deref budget) 0) -1]
-    [else
-      (set! (deref budget) (- (deref budget) 1))
-      (let
-        [expr : ast.AstExpr (lower-context-expr-get ctx expr-id)]
-        (match (& expr)
-          [(ast.AstExpr.Var n)
-            (if (lower-snapshot-name-may-denote-root? ctx type-env n name)
+  (when (or (< written 0) (< expr-id 0)) (return written))
+  (when (<= (deref budget) 0) (return -1))
+  (set! (deref budget) (- (deref budget) 1))
+  (let
+    [expr : ast.AstExpr (lower-context-expr-get proof.ctx expr-id)]
+    [children-in-call? : bool in-call?]
+    [writes? : bool false]
+    [captures? : bool false]
+    (match (& expr)
+      [(ast.AstExpr.Var name)
+        (return
+          (if (lower-snapshot-name-may-denote-root?
+            proof.ctx
+            proof.type-env
+            name
+            proof.name)
+            -1
+            written))]
+      [(or (ast.AstExpr.StructGet _ _) (ast.AstExpr.TupleRef _ _))
+        (when
+          (lower-snapshot-place-roots-at?
+            proof.ctx
+            proof.type-env
+            expr-id
+            proof.name)
+          (return
+            (if (or in-call? (= written 1))
               -1
-              written)]
-          [(or (ast.AstExpr.StructGet _ _) (ast.AstExpr.TupleRef _ _))
-            (if (lower-snapshot-place-roots-at? ctx type-env expr-id name)
-              (if (or in-call? (= written 1))
+              written)))]
+      ;; An element of the binding is loaded after its index runs.
+      [(ast.AstExpr.ArrayRef _ index)
+        (when
+          (lower-snapshot-place-roots-at?
+            proof.ctx
+            proof.type-env
+            expr-id
+            proof.name)
+          (let
+            [after : i64 (lower-alias-scan proof index written in-call? budget)]
+            (return
+              (if (or in-call? (not (= after 0)))
                 -1
-                written)
-              (lower-alias-scan-children
-                ctx
-                type-env
-                (&
-                  (ast.ast-expr-child-ids (lower-context-expr-get ctx expr-id)))
-                name
-                written
-                in-call?
-                budget))]
-          ;; An element of the binding is loaded after its index runs.
-          [(ast.AstExpr.ArrayRef _ index-box)
-            (if (lower-snapshot-place-roots-at? ctx type-env expr-id name)
-              (let
-                [after : i64
-                  (lower-alias-scan
-                    ctx
-                    type-env
-                    index-box
-                    name
-                    written
-                    in-call?
-                    budget)]
-                (if (or in-call? (not (= after 0)))
-                  -1
-                  after))
-              (lower-alias-scan-children
-                ctx
-                type-env
-                (&
-                  (ast.ast-expr-child-ids (lower-context-expr-get ctx expr-id)))
-                name
-                written
-                in-call?
-                budget))]
-          [(ast.AstExpr.Set target value-box)
-            (if (lower-snapshot-name-may-denote-root? ctx type-env target name)
-              -1
-              (lower-alias-scan-written
-                (lower-alias-scan
-                  ctx
-                  type-env
-                  value-box
-                  name
-                  written
-                  in-call?
-                  budget)))]
-          [(or (ast.AstExpr.Replace place-box _)
-               (ast.AstExpr.StructSet place-box _ _)
-               (ast.AstExpr.ArraySet place-box _ _)
-               (ast.AstExpr.ArrayTake place-box _ _)
-               (ast.AstExpr.ArrayPush place-box _)
-               (ast.AstExpr.BoxSet place-box _) (ast.AstExpr.BoxTake place-box)
-               (ast.AstExpr.PtrAddrOf place-box)
-               (ast.AstExpr.Borrow _ _ place-box))
-            (if (lower-snapshot-place-roots-at? ctx type-env place-box name)
-              -1
-              (lower-alias-scan-written
-                (lower-alias-scan-children
-                  ctx
-                  type-env
-                  (&
-                    (ast.ast-expr-child-ids
-                      (lower-context-expr-get ctx expr-id)))
-                  name
-                  written
-                  in-call?
-                  budget)))]
-          [(or (ast.AstExpr.PtrWrite _ _) (ast.AstExpr.Call _ _)
-               (ast.AstExpr.Syscall _))
+                after))))]
+      [(ast.AstExpr.Set target value)
+        (return
+          (if (lower-snapshot-name-may-denote-root?
+            proof.ctx
+            proof.type-env
+            target
+            proof.name)
+            -1
             (lower-alias-scan-written
-              (lower-alias-scan-children
-                ctx
-                type-env
-                (&
-                  (ast.ast-expr-child-ids (lower-context-expr-get ctx expr-id)))
-                name
-                written
-                true
-                budget))]
-          [(ast.AstExpr.If condition left right)
-            (let
-              [after : i64
-                (lower-alias-scan
-                  ctx
-                  type-env
-                  condition
-                  name
-                  written
-                  in-call?
-                  budget)]
-              (lower-alias-scan-join
-                (lower-alias-scan ctx type-env left name after in-call? budget)
-                (lower-alias-scan ctx type-env right name after in-call? budget)))]
-          ;; The scrutinee, then each arm from the state it left.
-          [(ast.AstExpr.Match _)
-            (let
-              [children : ast.AstExprList
-                (ast.ast-expr-child-ids (lower-context-expr-get ctx expr-id))]
-              [after : i64
-                (lower-alias-scan
-                  ctx
-                  type-env
-                  (ast.ast-expr-list-get (& children) 0 -1)
-                  name
-                  written
-                  in-call?
-                  budget)]
-              [joined : i64 after]
-              [at : i64 1]
-              (while (and (>= joined 0) (< at children.len))
-                (set!
-                  joined
-                  (lower-alias-scan-join
-                    joined
-                    (lower-alias-scan
-                      ctx
-                      type-env
-                      (ast.ast-expr-list-get (& children) at -1)
-                      name
-                      after
-                      in-call?
-                      budget)))
-                (+= at 1))
-              joined)]
-          ;; A second pass sees the reads of the next iteration after the
-          ;; writes of this one.
-          [(ast.AstExpr.While _ _)
-            (let
-              [children : ast.AstExprList
-                (ast.ast-expr-child-ids (lower-global-shared-view expr))]
-              [before : i64 (deref budget)]
-              [once : i64
-                (lower-alias-scan-children
-                  ctx
-                  type-env
-                  (& children)
-                  name
-                  written
-                  in-call?
-                  budget)]
-              (cond
-                [(< once 0) once]
-                ;; Repeating with the same state consumes the same budget.
-                [(= once written)
-                  (let
-                    [spent : i64 (- before (deref budget))]
-                    (if (>= (deref budget) spent)
-                      (begin
-                        (set! (deref budget) (- (deref budget) spent))
-                        once)
-                      (begin
-                        (set! (deref budget) 0)
-                        -1)))]
-                [else
-                  (lower-alias-scan-children
-                    ctx
-                    type-env
-                    (& children)
-                    name
-                    once
-                    in-call?
-                    budget)]))]
-          ;; A closure captures by value when it is made: a mention is a read
-          ;; whose later use this walk cannot place.
-          [(ast.AstExpr.Lambda _)
-            (if (<
-              (lower-alias-scan-children
-                ctx
-                type-env
-                (&
-                  (ast.ast-expr-child-ids (lower-context-expr-get ctx expr-id)))
-                name
-                written
-                true
-                budget)
-              0)
-              -1
-              written)]
-          [(or (ast.AstExpr.Foreach _) (ast.AstExpr.SpmdReduce _)
-               (ast.AstExpr.SpmdScan _) (ast.AstExpr.SpmdCompact _)
-               (ast.AstExpr.WithResource _) (ast.AstExpr.ForOwnedState _)
-               (ast.AstExpr.ForOwnedStep _))
-            -1]
-          [_
-            (lower-alias-scan-children
-              ctx
-              type-env
-              (& (ast.ast-expr-child-ids (lower-context-expr-get ctx expr-id)))
-              name
+              (lower-alias-scan proof value written in-call? budget))))]
+      [(or (ast.AstExpr.Replace place _) (ast.AstExpr.StructSet place _ _)
+           (ast.AstExpr.ArraySet place _ _) (ast.AstExpr.ArrayTake place _ _)
+           (ast.AstExpr.ArrayPush place _) (ast.AstExpr.BoxSet place _)
+           (ast.AstExpr.BoxTake place) (ast.AstExpr.PtrAddrOf place)
+           (ast.AstExpr.Borrow _ _ place))
+        (when
+          (lower-snapshot-place-roots-at?
+            proof.ctx
+            proof.type-env
+            place
+            proof.name)
+          (return -1))
+        (set! writes? true)]
+      [(or (ast.AstExpr.PtrWrite _ _) (ast.AstExpr.Call _ _)
+           (ast.AstExpr.Syscall _))
+        (set! children-in-call? true)
+        (set! writes? true)]
+      [(ast.AstExpr.If condition left right)
+        (let
+          [after : i64
+            (lower-alias-scan proof condition written in-call? budget)]
+          (return
+            (lower-alias-scan-join
+              (lower-alias-scan proof left after in-call? budget)
+              (lower-alias-scan proof right after in-call? budget))))]
+      ;; The scrutinee runs once. Each arm starts from the resulting state.
+      [(ast.AstExpr.Match _)
+        (let
+          [children : ast.AstExprList (lower-proof-expr-children expr)]
+          [after : i64
+            (lower-alias-scan
+              proof
+              (ast.ast-expr-list-get (& children) 0 -1)
               written
               in-call?
-              budget)]))]))
+              budget)]
+          [joined : i64 after]
+          [at : i64 1]
+          (while (and (>= joined 0) (< at children.len))
+            (set!
+              joined
+              (lower-alias-scan-join
+                joined
+                (lower-alias-scan
+                  proof
+                  (ast.ast-expr-list-get (& children) at -1)
+                  after
+                  in-call?
+                  budget)))
+            (+= at 1))
+          (return joined))]
+      ;; Reads in the next iteration can see writes from this one.
+      [(ast.AstExpr.While _ _)
+        (let
+          [children : ast.AstExprList (lower-proof-expr-children expr)]
+          [before : i64 (deref budget)]
+          [once : i64
+            (lower-alias-scan-children proof children written in-call? budget)]
+          (return
+            (cond
+              [(< once 0) once]
+              [(= once written)
+                (let
+                  [spent : i64 (- before (deref budget))]
+                  (if (>= (deref budget) spent)
+                    (begin
+                      (set! (deref budget) (- (deref budget) spent))
+                      once)
+                    (begin
+                      (set! (deref budget) 0)
+                      -1)))]
+              [else
+                (lower-alias-scan-children proof children once in-call? budget)])))]
+      ;; A closure captures by value. Its body only tells us which names it
+      ;; captures, so every mention refuses the alias.
+      [(ast.AstExpr.Lambda _)
+        (set! children-in-call? true)
+        (set! captures? true)]
+      [(or (ast.AstExpr.Foreach _) (ast.AstExpr.SpmdReduce _)
+           (ast.AstExpr.SpmdScan _) (ast.AstExpr.SpmdCompact _)
+           (ast.AstExpr.WithResource _) (ast.AstExpr.ForOwnedState _)
+           (ast.AstExpr.ForOwnedStep _))
+        (return -1)]
+      [_ unit])
+    (let
+      [children : ast.AstExprList (lower-proof-expr-children expr)]
+      [after : i64
+        (lower-alias-scan-children
+          proof
+          children
+          written
+          children-in-call?
+          budget)]
+      (cond [(< after 0) after] [captures? written] [writes? 1] [else after]))))
 
 (define (lower-alias-scan-children
-  [ctx : tc_core.TcContext]
-  [type-env : tc_core.TcTypeEnv]
+  [proof : LowerAliasProof]
   [children : (& children ast.AstExprList)]
-  [name : i64]
   [written : i64]
   [in-call? : bool]
   [budget : (&mut budget i64)]) : i64
   (let
-    [state : i64 written]
     [at : i64 0]
-    (while (and (>= state 0) (< at children.len))
+    (while (and (>= written 0) (< at children.len))
       (set!
-        state
+        written
         (lower-alias-scan
-          ctx
-          type-env
+          proof
           (ast.ast-expr-list-get children at -1)
-          name
-          state
+          written
           in-call?
           budget))
       (+= at 1))
-    state))
+    written))
 
 ;; After a form that may write memory.
 (define (lower-alias-scan-written [state : i64]) : i64
@@ -45720,16 +44277,14 @@
                     [lowered
                       (try
                         (lower-lambda
-                          ctx
+                          (LowerExprScope ctx env type-env)
                           state
-                          env
-                          type-env
                           params
                           lambda-ret
                           body
                           body-box
                           init
-                          (lower-global-shared-view expected-ty)))]
+                          (& expected-ty)))]
                     (match lowered
                       [(Expr next-state value actual-ty)
                         (ResultLowerExpr.Ok
@@ -45744,17 +44299,19 @@
                 state
                 env
                 type-env
-                (lower-global-shared-view init)
-                (tc_core.tc-type-without-regions
-                  (tc_core.tc-resolve-type ctx ty))
+                (& init)
+                (&
+                  (tc_core.tc-type-without-regions
+                    (tc_core.tc-resolve-type ctx ty)))
                 init)])
           (lower-expr-expected
             ctx
             state
             env
             type-env
-            (lower-global-shared-view init)
-            (tc_core.tc-type-without-regions (tc_core.tc-resolve-type ctx ty))
+            (& init)
+            (&
+              (tc_core.tc-type-without-regions (tc_core.tc-resolve-type ctx ty)))
             init))]
       [(No)
         (if (tc_core.tc-ref-capturing-lambda-init?
@@ -45777,10 +44334,8 @@
                         (lower-global-shared-view body)))
                       [(Ok lambda-ty)
                         (lower-lambda
-                          ctx
+                          (LowerExprScope ctx env type-env)
                           state
-                          env
-                          type-env
                           params
                           lambda-ret
                           body
@@ -45880,18 +44435,21 @@
   [type-env : tc_core.TcTypeEnv]
   [bindings : ast.AstLetBindingList]
   [body-id : i64]) : ResultLowerEnv
-  (lower-let-bindings-at ctx state env type-env (& bindings) 0 body-id))
+  (lower-let-bindings-at
+    (LowerExprScope ctx env type-env)
+    state
+    (& bindings)
+    0
+    body-id))
 
 (define (lower-let-bindings-at
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [bindings : (& bindings ast.AstLetBindingList)]
   [index : i64]
   [body-id : i64]) : ResultLowerEnv
   (if (>= index (ast.ast-let-binding-list-len bindings))
-    (ResultLowerEnv.Ok state env type-env)
+    (ResultLowerEnv.Ok state scope.env scope.type-env)
     (match (ast.ast-let-binding-list-get
       bindings
       index
@@ -45899,22 +44457,22 @@
       [(ast.AstLetBinding.Binding name maybe-ty init-box)
         (let
           [name-id : i64 name]
-          [init : ast.AstExpr (lower-context-expr-get ctx init-box)]
+          [init : ast.AstExpr (lower-context-expr-get scope.ctx init-box)]
           [init-mark : i64 (lower-state-next-var state)]
           [source-result : tc_core.ResultTcType
             (lower-let-binding-source-type
-              ctx
-              type-env
+              scope.ctx
+              scope.type-env
               body-id
               index
               name-id
               (lower-global-shared-view maybe-ty)
               init-box)]
           (match (lower-let-init
-            ctx
+            scope.ctx
             state
-            env
-            type-env
+            scope.env
+            scope.type-env
             (lower-global-shared-view maybe-ty)
             (lower-global-shared-view init)
             init-box
@@ -45928,30 +44486,38 @@
                 [(LowerExpr.Expr init-state init-value init-ty)
                   (let
                     [binding-ty : ast.AstType
-                      (lower-let-binding-type ctx maybe-ty init-ty)]
+                      (lower-let-binding-type scope.ctx maybe-ty init-ty)]
                     [source-ty : ast.AstType
                       (match source-result
                         [(Ok ty) ty]
                         [(Err message)
                           (return
                             (ResultLowerEnv.Err
-                              (box (lower-diagnostic-at-expr ctx init message))))])]
+                              (box
+                                (lower-diagnostic-at-expr
+                                  scope.ctx
+                                  init
+                                  message))))])]
                     [_debug-type : unit
                       (lower-debug-type-root!
                         (lower-state-owner init-state)
-                        ctx
+                        scope.ctx
                         (lower-global-shared-view binding-ty))]
                     [binding-ir-ty : ast.AstType
-                      (lower-one-word-register-storage-type ctx binding-ty)]
+                      (lower-one-word-register-storage-type
+                        scope.ctx
+                        binding-ty)]
                     [memory-class? : bool
-                      (lower-inline-aggregate-abi-copy-needed? ctx binding-ty)]
+                      (lower-inline-aggregate-abi-copy-needed?
+                        scope.ctx
+                        binding-ty)]
                     (match (lower-state-alloc-var init-state)
                       [(LowerAlloc.Alloc allocated var-id)
                         (let
                           [next-type-env : tc_core.TcTypeEnv
                             (tc_core.tc-bind-initialized-value-id
-                              ctx
-                              type-env
+                              scope.ctx
+                              scope.type-env
                               name-id
                               source-ty
                               init)]
@@ -46001,24 +44567,31 @@
                                       unit))
                                   unit)))
                             unit)
-                          (lower-let-bindings-at
-                            ctx
-                            (lower-state-emit
-                              (lower-exposure-seed
-                                allocated
-                                (+ index 1)
-                                body-id
-                                name-id
-                                var-id)
-                              (ir.CompilerIrInstr.Mov
-                                var-id
-                                init-value
-                                binding-ir-ty))
-                            (sym_i64_env.sym-i64-bind-id env name-id var-id)
-                            next-type-env
-                            bindings
-                            (+ index 1)
-                            body-id))]))])]
+                          (let
+                            [argument-state : LowerState
+                              (lower-state-emit
+                                (lower-exposure-seed
+                                  allocated
+                                  (+ index 1)
+                                  body-id
+                                  name-id
+                                  var-id)
+                                (ir.CompilerIrInstr.Mov
+                                  var-id
+                                  init-value
+                                  binding-ir-ty))]
+                            (lower-let-bindings-at
+                              (LowerExprScope
+                                scope.ctx
+                                (sym_i64_env.sym-i64-bind-id
+                                  scope.env
+                                  name-id
+                                  var-id)
+                                next-type-env)
+                              argument-state
+                              bindings
+                              (+ index 1)
+                              body-id)))]))])]
             [(ResultLowerExpr.Err message) (ResultLowerEnv.Err message)]))])))
 
 (define (lower-resource-bindings
@@ -46049,7 +44622,7 @@
       (Ok (Binding state bound-env bound-type-env cleanup-name-id))
       (match (tc_core.tc-lookup-id outer-type-env cleanup-name-id)
         [(Ok fn-ty)
-          (if (lower-function-type? (ast.clone-ast-type (& fn-ty)))
+          (if (lower-function-type? (& fn-ty))
             (match (lower-state-alloc-var state)
               [(Alloc allocated cleanup-var-id)
                 (let
@@ -46112,8 +44685,8 @@
                       state
                       env
                       type-env
-                      (lower-global-shared-view init)
-                      (tc_core.tc-type-without-regions expected-init-ty)
+                      (& init)
+                      (& (tc_core.tc-type-without-regions expected-init-ty))
                       init))]
                 (match lowered
                   [(Expr init-state init-value init-ty)
@@ -46241,26 +44814,15 @@
               (Err (box (lower-diagnostic-at-expr ctx cleanup message)))]))])))
 
 (define (lower-with-resource
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [bindings : ast.AstResourceBindingList]
   [body : ast.AstExprList]) : ResultLowerExpr
-  (lower-with-resource-mode
-    ctx
-    state
-    env
-    type-env
-    bindings
-    body
-    (LowerResultMode.Value)))
+  (lower-with-resource-mode scope state bindings body (LowerResultMode.Value)))
 
 (define (lower-with-resource-mode
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [bindings : ast.AstResourceBindingList]
   [body : ast.AstExprList]
   [mode : LowerResultMode]) : ResultLowerExpr
@@ -46268,10 +44830,10 @@
     [lowered-bindings : LowerResourceBindings
       (try
         (lower-resource-bindings
-          ctx
+          scope.ctx
           state
-          env
-          type-env
+          scope.env
+          scope.type-env
           bindings
           (lower-cleanup-stack-empty)))]
     (match lowered-bindings
@@ -46284,10 +44846,8 @@
           [lowered-body : LowerExpr
             (try
               (lower-begin-mode
-                ctx
+                (LowerExprScope scope.ctx body-env body-type-env)
                 binding-state
-                body-env
-                body-type-env
                 body
                 mode))]
           (match lowered-body
@@ -46298,10 +44858,8 @@
                   [cleanup-state : LowerState
                     (try
                       (lower-emit-cleanup-stack
-                        ctx
+                        (LowerExprScope scope.ctx body-env body-type-env)
                         body-state
-                        body-env
-                        body-type-env
                         cleanups))]
                   (ResultLowerExpr.Ok
                     (LowerExpr.Expr cleanup-state value body-ty))))]))]
@@ -46319,101 +44877,56 @@
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [exprs : ast.AstExprList]) : ResultLowerExpr
-  (lower-begin-at ctx state env type-env (& exprs) 0))
-
-(define (lower-begin-at
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [exprs : (& exprs ast.AstExprList)]
-  [index : i64]) : ResultLowerExpr
-  (let
-    [len : i64 exprs.len]
-    (if (>= index len)
-      (Ok (Expr state Unit (Unit)))
-      (let
-        [expr : ast.AstExpr
-          (lower-context-expr-get ctx (ast.ast-expr-list-get exprs index 0))]
-        (if (= (+ index 1) len)
-          (lower-expr ctx state env type-env expr)
-          (let
-            [lowered : LowerExpr (try (lower-expr ctx state env type-env expr))]
-            (match lowered
-              [(Expr next-state _ expr-ty)
-                (if (tc_core.tc-never-type? expr-ty)
-                  (Ok (Expr next-state Unit (Never)))
-                  (lower-begin-at ctx next-state env type-env exprs (+ index 1)))])))))))
+  (lower-begin-sequence (LowerExprScope ctx env type-env) state exprs (No)))
 
 (define (lower-begin-expected
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [exprs : ast.AstExprList]
   [expected-ty : ast.AstType]) : ResultLowerExpr
-  (lower-begin-expected-at ctx state env type-env (& exprs) 0 expected-ty))
+  (lower-begin-sequence scope state exprs (Some expected-ty)))
 
-(define (lower-begin-expected-at
-  [ctx : tc_core.TcContext]
+(define (lower-begin-sequence
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [exprs : (& exprs ast.AstExprList)]
-  [index : i64]
-  [expected-ty : ast.AstType]) : ResultLowerExpr
-  (let
-    [len : i64 exprs.len]
-    (if (>= index len)
-      (Ok (Expr state Unit (Unit)))
-      (let
-        [expr : ast.AstExpr
-          (lower-context-expr-get ctx (ast.ast-expr-list-get exprs index 0))]
-        (if (= (+ index 1) len)
-          (lower-expr-expected
-            ctx
-            state
-            env
-            type-env
-            (lower-global-shared-view expr)
-            expected-ty
-            expr)
-          (let
-            [lowered : LowerExpr (try (lower-expr ctx state env type-env expr))]
-            (match lowered
-              [(Expr next-state _ expr-ty)
-                (if (tc_core.tc-never-type? expr-ty)
-                  (Ok (Expr next-state Unit (Never)))
-                  (lower-begin-expected-at
-                    ctx
-                    next-state
-                    env
-                    type-env
-                    exprs
-                    (+ index 1)
-                    expected-ty))])))))))
+  [exprs : (& ast.AstExprList)]
+  [expected : ast.AstMaybeType]) : ResultLowerExpr
+  (for [index (iterator.range 0 exprs.len)]
+    (let
+      [expr : ast.AstExpr
+        (lower-context-expr-get scope.ctx (ast.ast-expr-list-get exprs index 0))]
+      (when
+        (= (+ index 1) exprs.len)
+        (return
+          (match (& expected)
+            [(Some ty)
+              (lower-expr-expected
+                scope.ctx
+                state
+                scope.env
+                scope.type-env
+                expr
+                ty
+                expr)]
+            [(No) (lower-expr scope.ctx state scope.env scope.type-env expr)])))
+      (match (try (lower-expr scope.ctx state scope.env scope.type-env expr))
+        [(Expr next-state _ expr-ty)
+          (when
+            (tc_core.tc-never-type? expr-ty)
+            (return (Ok (Expr next-state Unit (Never)))))
+          (set! state next-state)])))
+  (Ok (Expr state Unit (Unit))))
 
 (define (lower-with-arena
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [region : i64]
   [body : ast.AstExprList]) : ResultLowerExpr
-  (lower-with-arena-mode
-    ctx
-    state
-    env
-    type-env
-    region
-    body
-    (LowerResultMode.Value)))
+  (lower-with-arena-mode scope state region body (LowerResultMode.Value)))
 
 (define (lower-with-arena-mode
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [region : i64]
   [body : ast.AstExprList]
   [mode : LowerResultMode]) : ResultLowerExpr
@@ -46432,19 +44945,17 @@
               (ir.CompilerIrCallArgs.Nil)
               (ast.AstType.U64)))]
         [region-env : sym_i64_env.SymI64Env
-          (sym_i64_env.sym-i64-bind-id env hidden-name-id mark-var)]
+          (sym_i64_env.sym-i64-bind-id scope.env hidden-name-id mark-var)]
         [region-type-env : tc_core.TcTypeEnv
           (lower-type-env-push-region-reset
             marked-state
-            (tc_core.tc-push-region type-env region)
+            (tc_core.tc-push-region scope.type-env region)
             hidden-name-id)]
         [lowered : LowerExpr
           (try
             (lower-begin-mode
-              ctx
+              (LowerExprScope scope.ctx region-env region-type-env)
               marked-state
-              region-env
-              region-type-env
               body
               mode))]
         (match lowered
@@ -46529,26 +45040,22 @@
   [arena-id : i64]
   [body : ast.AstExprList]) : ResultLowerExpr
   (lower-in-arena-mode
-    ctx
+    (LowerExprScope ctx env type-env)
     state
-    env
-    type-env
     arena-id
     body
     (LowerResultMode.Value)))
 
 (define (lower-in-arena-mode
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [arena-id : i64]
   [body : ast.AstExprList]
   [mode : LowerResultMode]) : ResultLowerExpr
   (match (lower-state-alloc-var state)
     [(LowerAlloc.Alloc saved-allocated saved-var)
       (let
-        [arena : ast.AstExpr (lower-context-expr-get ctx arena-id)]
+        [arena : ast.AstExpr (lower-context-expr-get scope.ctx arena-id)]
         [saved-state : LowerState
           (lower-state-emit
             saved-allocated
@@ -46559,20 +45066,20 @@
               (ast.AstType.I64)))]
         [source-arena-ty : ast.AstType
           (match (lower-query-with-visible-lifetimes
-            type-env
-            (tc_core.tc-expr-id ctx type-env arena-id))
+            scope.type-env
+            (tc_core.tc-expr-id scope.ctx scope.type-env arena-id))
             [(tc_core.ResultTcType.Ok ty) ty]
             [(tc_core.ResultTcType.Err message)
               (return
                 (ResultLowerExpr.Err
-                  (box (lower-diagnostic-at-expr ctx arena message))))])]
+                  (box (lower-diagnostic-at-expr scope.ctx arena message))))])]
         [arena-lowered : LowerExpr
           (try
             (lower-arena-handle
-              ctx
+              scope.ctx
               saved-state
-              env
-              type-env
+              scope.env
+              scope.type-env
               (lower-global-shared-view arena)
               true
               "in-arena"))]
@@ -46593,23 +45100,24 @@
                       (cis.intern-lower-private-identity-raw
                         (lower-arena-restore-hidden-name-id set-state saved-var))]
                     [body-env : sym_i64_env.SymI64Env
-                      (sym_i64_env.sym-i64-bind-id env hidden-name-id saved-var)]
+                      (sym_i64_env.sym-i64-bind-id
+                        scope.env
+                        hidden-name-id
+                        saved-var)]
                     [body-type-env : tc_core.TcTypeEnv
                       (lower-type-env-push-arena-restore
                         set-state
                         (tc_core.tc-in-arena-body-env
-                          ctx
-                          type-env
+                          scope.ctx
+                          scope.type-env
                           (lower-global-shared-view arena)
                           source-arena-ty)
                         hidden-name-id)]
                     [body-lowered : LowerExpr
                       (try
                         (lower-begin-mode
-                          ctx
+                          (LowerExprScope scope.ctx body-env body-type-env)
                           set-state
-                          body-env
-                          body-type-env
                           body
                           mode))]
                     (match body-lowered
@@ -46726,9 +45234,9 @@
           bound-state
           (sym_i64_env.sym-i64-bind-id env result-name var-id)
           (tc_core.tc-bind-id type-env result-name body-ty)
-          (lower-context-expr-get ctx step)
+          (& (lower-context-expr-get ctx step))
           expected-ty
-          (lower-context-expr-get ctx step))]
+          (& (lower-context-expr-get ctx step)))]
       [(ResultLowerExpr.Ok _)
         (ResultLowerExpr.Err
           (box
@@ -46736,15 +45244,16 @@
               "lower: clone-out result did not materialize a variable")))]
       [(ResultLowerExpr.Err message) (ResultLowerExpr.Err message)])))
 
+(defstruct LowerScratchCloneSite
+  (result-name i64)
+  (step i64))
+
 (define (lower-with-escape-clone
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [scratch-head-value : ir.CompilerIrValue]
   [mark-value : ir.CompilerIrValue]
-  [result-name : i64]
-  [step : i64]
+  [site : LowerScratchCloneSite]
   [body-value : ir.CompilerIrValue]
   [body-ty : ast.AstType]
   [expected-ty : ast.AstType]) : ResultLowerExpr
@@ -46752,12 +45261,12 @@
     [escaped-lowered : LowerExpr
       (try
         (lower-clone-out-step
-          ctx
+          scope.ctx
           state
-          env
-          type-env
-          result-name
-          step
+          scope.env
+          scope.type-env
+          site.result-name
+          site.step
           body-value
           body-ty
           expected-ty))]
@@ -46771,10 +45280,8 @@
           escaped-ty)])))
 
 (define (lower-with-escape-body
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [enclosing-var : i64]
   [mark-var : i64]
   [body : ast.AstExprList]
@@ -46791,7 +45298,7 @@
         (lower-region-hidden-name-id state mark-var))]
     [body-env : sym_i64_env.SymI64Env
       (sym_i64_env.sym-i64-bind-id
-        (sym_i64_env.sym-i64-bind-id env saved-name enclosing-var)
+        (sym_i64_env.sym-i64-bind-id scope.env saved-name enclosing-var)
         mark-name
         mark-var)]
     [region-type-env : tc_core.TcTypeEnv
@@ -46799,16 +45306,14 @@
         state
         (lower-type-env-push-arena-restore
           state
-          (tc_core.tc-push-region type-env result-region)
+          (tc_core.tc-push-region scope.type-env result-region)
           saved-name)
         mark-name)]
     [body-lowered : LowerExpr
       (try
         (lower-begin-expected
-          ctx
+          (LowerExprScope scope.ctx body-env region-type-env)
           state
-          body-env
-          region-type-env
           body
           (tc_core.tc-type-without-regions (ast.clone-ast-type (& expected-ty)))))]
     (match body-lowered
@@ -46837,27 +45342,25 @@
                 (match restore-enclosing-lowered
                   [(Expr restore-state _ _)
                     (lower-with-escape-clone
-                      ctx
+                      (LowerExprScope
+                        scope.ctx
+                        scope.env
+                        (tc_core.tc-bind-id
+                          scope.type-env
+                          result-region
+                          ast.AstType.Unit))
                       restore-state
-                      env
                       ;; The scratch region stays visible to the step.
-                      (tc_core.tc-bind-id
-                        type-env
-                        result-region
-                        ast.AstType.Unit)
                       scratch-head-value
                       (Var mark-var)
-                      result-name
-                      step
+                      (LowerScratchCloneSite result-name step)
                       body-value
                       body-ty
                       expected-ty)]))]))])))
 
 (define (lower-with-escape
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [scratch : ast.AstExpr]
   [body : ast.AstExprList]
   [step : i64]
@@ -46876,10 +45379,10 @@
           [scratch-lowered : LowerExpr
             (try
               (lower-arena-handle
-                ctx
+                scope.ctx
                 enclosing-state
-                env
-                type-env
+                scope.env
+                scope.type-env
                 scratch
                 false
                 "with-escape"))]
@@ -46906,10 +45409,8 @@
                       (match mark-lowered
                         [(Expr mark-state (Var mark-var) _)
                           (lower-with-escape-body
-                            ctx
+                            scope
                             mark-state
-                            env
-                            type-env
                             enclosing-var
                             mark-var
                             body
@@ -46969,13 +45470,10 @@
                 escaped-ty)]))])))
 
 (define (lower-with-scratch-clone
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [scratch-head-value : ir.CompilerIrValue]
-  [result-name : i64]
-  [step : i64]
+  [site : LowerScratchCloneSite]
   [body-value : ir.CompilerIrValue]
   [body-ty : ast.AstType]
   [expected-ty : ast.AstType]) : ResultLowerExpr
@@ -46983,12 +45481,12 @@
     [escaped-lowered : LowerExpr
       (try
         (lower-clone-out-step
-          ctx
+          scope.ctx
           state
-          env
-          type-env
-          result-name
-          step
+          scope.env
+          scope.type-env
+          site.result-name
+          site.step
           body-value
           body-ty
           expected-ty))]
@@ -47001,10 +45499,8 @@
           escaped-ty)])))
 
 (define (lower-with-scratch-body
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [enclosing-var : i64]
   [body : ast.AstExprList]
   [step : i64]
@@ -47016,19 +45512,17 @@
       (cis.intern-lower-private-identity-raw
         (lower-arena-restore-hidden-name-id state enclosing-var))]
     [body-env : sym_i64_env.SymI64Env
-      (sym_i64_env.sym-i64-bind-id env saved-name enclosing-var)]
+      (sym_i64_env.sym-i64-bind-id scope.env saved-name enclosing-var)]
     [region-type-env : tc_core.TcTypeEnv
       (lower-type-env-push-scratch-exit
         state
-        (tc_core.tc-push-region type-env result-region)
+        (tc_core.tc-push-region scope.type-env result-region)
         saved-name)]
     [body-lowered : LowerExpr
       (try
         (lower-begin-expected
-          ctx
+          (LowerExprScope scope.ctx body-env region-type-env)
           state
-          body-env
-          region-type-env
           body
           (tc_core.tc-type-without-regions (ast.clone-ast-type (& expected-ty)))))]
     (match body-lowered
@@ -47057,26 +45551,24 @@
                 (match restore-enclosing-lowered
                   [(Expr restore-state _ _)
                     (lower-with-scratch-clone
-                      ctx
+                      (LowerExprScope
+                        scope.ctx
+                        scope.env
+                        (tc_core.tc-bind-id
+                          scope.type-env
+                          result-region
+                          ast.AstType.Unit))
                       restore-state
-                      env
                       ;; The scratch region stays visible to the step.
-                      (tc_core.tc-bind-id
-                        type-env
-                        result-region
-                        ast.AstType.Unit)
                       scratch-head-value
-                      result-name
-                      step
+                      (LowerScratchCloneSite result-name step)
                       body-value
                       body-ty
                       expected-ty)]))]))])))
 
 (define (lower-with-scratch
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [body : ast.AstExprList]
   [step : i64]
   [expected-ty : ast.AstType]) : ResultLowerExpr
@@ -47111,10 +45603,8 @@
                 (match set-scratch-lowered
                   [(Expr set-scratch-state _ _)
                     (lower-with-scratch-body
-                      ctx
+                      scope
                       set-scratch-state
-                      env
-                      type-env
                       enclosing-var
                       body
                       step
@@ -47198,46 +45688,45 @@
         merge-label
         expr-ty))))
 
+(defstruct LowerIfMerge
+  (then-end-label i64)
+  (merge-label i64))
+
 (define (lower-if-else
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [else-start : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [else-branch : ast.AstExpr]
   [then-value : ir.CompilerIrValue]
   [then-ty : ast.AstType]
-  [then-end-label : i64]
-  [merge-label : i64]
+  [merge : LowerIfMerge]
   [expr-ty : ast.AstType]) : ResultLowerExpr
   (let
     [else-lowered
       (try
         (lower-expr-expected
-          ctx
+          scope.ctx
           else-start
-          env
-          type-env
-          (lower-global-shared-view else-branch)
-          (lower-global-shared-view expr-ty)
+          scope.env
+          scope.type-env
+          (& else-branch)
+          (& expr-ty)
           else-branch))]
     (match else-lowered
       [(Expr else-state else-value else-ty)
         (lower-if-finish
-          ctx
+          scope.ctx
           then-value
           then-ty
-          then-end-label
+          merge.then-end-label
           else-state
           else-value
           else-ty
-          merge-label
+          merge.merge-label
           expr-ty)])))
 
 (define (lower-if-then
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [then-start : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
   [then-branch : ast.AstExpr]
   [else-branch : ast.AstExpr]
   [else-label : i64]
@@ -47247,12 +45736,12 @@
     [then-lowered
       (try
         (lower-expr-expected
-          ctx
+          scope.ctx
           then-start
-          env
-          type-env
-          (lower-global-shared-view then-branch)
-          (lower-global-shared-view expr-ty)
+          scope.env
+          scope.type-env
+          (& then-branch)
+          (& expr-ty)
           then-branch))]
     (match then-lowered
       [(Expr then-state then-value then-ty)
@@ -47265,15 +45754,12 @@
                 (lower-state-emit then-state (Jump merge-label))
                 else-label))]
           (lower-if-else
-            ctx
+            scope
             else-start
-            env
-            type-env
             else-branch
             then-value
             then-ty
-            then-end-label
-            merge-label
+            (LowerIfMerge then-end-label merge-label)
             expr-ty))])))
 
 (define (lower-if
@@ -47303,10 +45789,8 @@
                             merge-label-state
                             (Branch cond-value then-label else-label))]
                         (lower-if-then
-                          ctx
+                          (LowerExprScope ctx env type-env)
                           (lower-state-finish-block branch-state then-label)
-                          env
-                          type-env
                           then-branch
                           else-branch
                           else-label
@@ -48462,8 +46946,8 @@
       state
       env
       type-env
-      (lower-global-shared-view bound)
-      (I64)
+      (& bound)
+      (& (I64))
       bound)
       [(Err diagnostic) (Err diagnostic)]
       [(Ok lowered)
@@ -49005,15 +47489,15 @@
           (match (lower-emit-elem-addr-gep
             ctx
             s
-            (Var (array-ref ptr-vars item-index))
-            (Var (array-ref group-cur (array-ref group-of item-index)))
-            (tc_core.tc-context-type-get ctx elem-id))
+            (& (Var (array-ref ptr-vars item-index)))
+            (& (Var (array-ref group-cur (array-ref group-of item-index))))
+            (& (tc_core.tc-context-type-get ctx elem-id)))
             [(Expr ptr-state view-ptr _)
               (match (lower-slice-view-pack
                 ptr-state
                 view-ptr
                 (Var x-span-var)
-                (lower-row-origin-view-ty item.write slice))
+                (& (lower-row-origin-view-ty item.write slice)))
                 [(Expr view-state view-value _)
                   (set! s view-state)
                   (let
@@ -49431,15 +47915,7 @@
   (lower-spmd-select! state (SpecifiedScalar) (ScalarCrossLane) 1)
   (let
     [lane-lowered
-      (try
-        (lower-expr-expected
-          ctx
-          state
-          env
-          type-env
-          (lower-global-shared-view lane)
-          (I64)
-          lane))]
+      (try (lower-expr-expected ctx state env type-env (& lane) (& (I64)) lane))]
     (match lane-lowered
       [(Expr lane-state lane-value _)
         (lower-expr
@@ -49482,14 +47958,7 @@
       (let
         [lane-lowered
           (try
-            (lower-expr-expected
-              ctx
-              state
-              env
-              type-env
-              (lower-global-shared-view lane)
-              (I64)
-              lane))]
+            (lower-expr-expected ctx state env type-env (& lane) (& (I64)) lane))]
         (match lane-lowered
           [(Expr lane-state lane-value _)
             (lower-expr
@@ -54633,7 +53102,11 @@
 
 (define (lower-sequence-len-value [state : LowerState] [sequence-var : i64]) : LowerExpr
   (if (lower-sequence-var-slice? sequence-var)
-    (lower-emit-word state (lower-sequence-ir-value sequence-var) 1 (I64))
+    (lower-emit-word
+      state
+      (& (lower-sequence-ir-value sequence-var))
+      1
+      (& (I64)))
     (lower-array-len-value state (lower-sequence-ir-value sequence-var))))
 
 (define (lower-sequence-data-pointer-value
@@ -54643,7 +53116,11 @@
     [(Some data-ptr) (Expr state data-ptr (U64))]
     [(No)
       (if (lower-sequence-var-slice? sequence-var)
-        (lower-emit-word state (lower-sequence-ir-value sequence-var) 0 (U64))
+        (lower-emit-word
+          state
+          (& (lower-sequence-ir-value sequence-var))
+          0
+          (& (U64)))
         (lower-array-data-pointer-value
           state
           (lower-sequence-ir-value sequence-var)))]))
@@ -54662,15 +53139,15 @@
           [(Expr len-state length-i64 _)
             (match (lower-emit-bounds-operand
               len-state
-              (lower-global-shared-view idx-value)
-              (lower-global-shared-view idx-ty))
+              (& idx-value)
+              (& idx-ty))
               [(Expr index-state idx-u _)
                 (match (lower-emit-cast index-state idx-value idx-ty (I64))
                   [(Expr cast-state idx-off _)
                     (match (lower-emit-bounds-operand
                       cast-state
                       length-i64
-                      (I64))
+                      (& (I64)))
                       [(Expr bounds-state length-u _)
                         (lower-emit-elem-addr-gep
                           ctx
@@ -54776,11 +53253,7 @@
         ;; The vector-loop range guard has already proved this contiguous
         ;; index lane is in bounds. Address it directly so gather validation
         ;; performs only the semantically required source-index check.
-        (match (lower-emit-gep
-          lane-state
-          (lower-global-shared-view indexes-data)
-          logical-index
-          (I64))
+        (match (lower-emit-gep lane-state (& indexes-data) logical-index (I64))
           [(Expr addr-state index-ptr _)
             (match (lower-emit-load addr-state index-ptr (I64))
               [(Expr index-state gathered-index _)
@@ -54809,11 +53282,7 @@
       (Expr state (Var base-index-var) (I64))
       (lower-emit-binop state Add (Var base-index-var) (I64 lane) (I64)))
       [(Expr logical-state logical-index _)
-        (match (lower-emit-gep
-          logical-state
-          (lower-global-shared-view offsets-data)
-          (I64 lane)
-          (I64))
+        (match (lower-emit-gep logical-state (& offsets-data) (I64 lane) (I64))
           [(Expr addr-state offset-ptr _)
             (match (lower-emit-load addr-state offset-ptr (I64))
               [(Expr offset-state offset _)
@@ -55048,7 +53517,7 @@
       [(Expr next-s value _)
         (set! s next-s)
         (set! width value)])
-    (match (if (lower-type-signed? (lower-global-shared-view count-ty))
+    (match (if (lower-type-signed? (& count-ty))
       (lower-emit-vector-compare
         s
         (Lt)
@@ -55976,8 +54445,8 @@
           state
           index-env
           index-type-env
-          (lower-global-shared-view value)
-          (lower-global-shared-view elem-ty)
+          (& value)
+          (& elem-ty)
           value))]
     (match value-lowered
       [(Expr value-state value-ir _)
@@ -56298,14 +54767,7 @@
       (let
         [init-lowered
           (try
-            (lower-expr-expected
-              ctx
-              state
-              env
-              type-env
-              (lower-global-shared-view init)
-              prefix-ty
-              init))]
+            (lower-expr-expected ctx state env type-env (& init) prefix-ty init))]
         (match init-lowered
           [(Expr init-state init-value _)
             (let
@@ -56380,7 +54842,7 @@
             [(ArrayData _)
               (match (lower-emit-gep
                 s
-                (ir.compiler-ir-clone-value (& (array-ref cache.values i)))
+                (& (ir.compiler-ir-clone-value (& (array-ref cache.values i))))
                 (Var index-var)
                 (ast.clone-ast-type (& elem-ty)))
                 [(Expr next address _)
@@ -57195,8 +55657,8 @@
               state
               env
               type-env
-              (lower-global-shared-view init)
-              (lower-global-shared-view elem-ty)
+              (& init)
+              (& elem-ty)
               init))]
         (match init-lowered
           [(Expr init-state init-value _)
@@ -57249,8 +55711,8 @@
               state
               env
               type-env
-              (lower-global-shared-view init)
-              (lower-global-shared-view elem-ty)
+              (& init)
+              (& elem-ty)
               init))]
         (match init-lowered
           [(Expr init-state init-value _)
@@ -57381,9 +55843,9 @@
   [state : LowerState]
   [lane : ir.CompilerIrValue]
   [active-lanes : ir.CompilerIrValue]) : LowerState
-  (match (lower-emit-bounds-operand state lane (I64))
+  (match (lower-emit-bounds-operand state lane (& (I64)))
     [(Expr lane-state lane-u _)
-      (match (lower-emit-bounds-operand lane-state active-lanes (I64))
+      (match (lower-emit-bounds-operand lane-state active-lanes (& (I64)))
         [(Expr count-state count-u _)
           (lower-emit-bounds-check count-state lane-u count-u)])]))
 
@@ -59327,7 +57789,7 @@
                       (lower-built-value
                         (lower-emit-cast
                           state
-                          (Var var-id)
+                          (& (Var var-id))
                           (Bool)
                           (ast.clone-ast-type (& word-ty))))]
                     [value
@@ -59641,7 +58103,7 @@
                               data-state
                               data-ptr
                               idx-value
-                              (lower-global-shared-view resolved))
+                              (& resolved))
                               [(Expr base-state base _)
                                 (Ok (Source base-state base resolved))])])])]
                   [(Err message) (Err message)])
@@ -60991,11 +59453,7 @@
                       join-label-state
                       (Branch active load-label join-label))
                     load-label)]
-                (match (lower-load-at-offset
-                  load-state
-                  base
-                  offset
-                  (lower-global-shared-view ty))
+                (match (lower-load-at-offset load-state base offset (& ty))
                   [(Expr loaded-state loaded _)
                     (Expr
                       (lower-state-finish-block
@@ -61311,7 +59769,7 @@
           [handle : i64
             (lower-variant-handle-for-scrut-id-or
               ctx
-              (lower-global-shared-view enum-ty)
+              (& enum-ty)
               name
               (csym.compiler-symbols-missing-handle))]
           (if (csym.compiler-symbols-handle-found? handle)
@@ -61335,7 +59793,7 @@
           [handle : i64
             (lower-variant-handle-for-scrut-id-or
               ctx
-              (lower-global-shared-view enum-ty)
+              (& enum-ty)
               name
               (csym.compiler-symbols-missing-handle))]
           (if (csym.compiler-symbols-handle-found? handle)
@@ -61420,8 +59878,7 @@
         [default-offset : i64
           (lower-align-up cursor (lower-type-align ctx field-ty))]
         [enum-id : i64 (lower-enum-type-name-id-or enum-ty -1)]
-        [enum-name : String
-          (lower-enum-type-name-or-empty (lower-global-shared-view enum-ty))]
+        [enum-name : String (lower-enum-type-name-or-empty (& enum-ty))]
         [variant-name : String (tc_core.tc-env-key-name-text variant-name-id)]
         [field-offset : i64
           (lower-variant-payload-offset
@@ -61521,7 +59978,7 @@
         [handle : i64
           (lower-variant-handle-for-scrut-id-or
             ctx
-            (lower-global-shared-view enum-ty)
+            (& enum-ty)
             name
             (csym.compiler-symbols-missing-handle))]
         (if (csym.compiler-symbols-handle-found? handle)
@@ -61536,7 +59993,7 @@
                   (lower-variant-payload-fields-for-handle
                     ctx
                     handle
-                    (lower-global-shared-view enum-ty)
+                    (& enum-ty)
                     raw-fields)]
                 (lower-avx2-enum-bind-payloads
                   ctx
@@ -61777,7 +60234,9 @@
         (lower-literal-value-with-type
           (tc_core.tc-context-source-names ctx)
           lit
-          (tc_core.tc-type-without-regions (lower-global-shared-view scrut-ty)))
+          (&
+            (tc_core.tc-type-without-regions
+              (lower-global-shared-view scrut-ty))))
         lanes
         (tc_core.tc-type-without-regions (lower-global-shared-view scrut-ty)))
         [(Expr lit-state lit-value _)
@@ -62294,8 +60753,8 @@
                         state
                         env
                         type-env
-                        (lower-global-shared-view arg)
-                        (lower-global-shared-view resolved-ty)
+                        (& arg)
+                        (& resolved-ty)
                         arg)))]
                 (match lowered
                   [(Expr arg-state arg-value _)
@@ -64895,8 +63354,8 @@
                 state
                 (lower-literal-value-with-type
                   (tc_core.tc-context-source-names ctx)
-                  (lower-global-shared-view lit)
-                  (tc_core.tc-literal-type (lower-global-shared-view lit)))
+                  (& lit)
+                  (& (tc_core.tc-literal-type (lower-global-shared-view lit))))
                 lanes
                 (tc_core.tc-literal-type lit)))])]
       [(ForeachActive lane body-box)
@@ -65274,8 +63733,9 @@
                 (lower-literal-value-with-type
                   (tc_core.tc-context-source-names ctx)
                   lit
-                  (tc_core.tc-type-without-regions
-                    (lower-global-shared-view expected-ty)))
+                  (&
+                    (tc_core.tc-type-without-regions
+                      (lower-global-shared-view expected-ty))))
                 lanes
                 (tc_core.tc-type-without-regions expected-ty)))])]
       [(If cond-box then-box else-box)
@@ -67012,7 +65472,7 @@
                           ptr-state
                           ptr
                           (I64 count)
-                          (lower-global-shared-view view-ty))
+                          (& view-ty))
                           [(Expr view-state view-value _)
                             (match view-value
                               [(Var view-var)
@@ -67899,9 +66359,9 @@
           (match (lower-emit-elem-addr-gep
             ctx
             s
-            (Var (array-ref ptr-vars item-index))
-            (Var origin-var)
-            (tc_core.tc-context-type-get ctx elem-id))
+            (& (Var (array-ref ptr-vars item-index)))
+            (& (Var origin-var))
+            (& (tc_core.tc-context-type-get ctx elem-id)))
             [(Expr ptr-state view-ptr _)
               (set! s ptr-state)
               (match (lower-slice-view-pack
@@ -67914,7 +66374,7 @@
                     (Var (array-ref len-vars item-index))
                     (Var origin-var)
                     (I64)))
-                (lower-global-shared-view view-ty))
+                (& view-ty))
                 [(Expr view-state view-value _)
                   (set! s view-state)
                   (let
@@ -68487,7 +66947,7 @@
                   (lower-built-value
                     (lower-emit-gep
                       s
-                      (lower-ir-copy-value (& ptr))
+                      (& (lower-ir-copy-value (& ptr)))
                       (I64 i)
                       (U64)))]
                 [word (lower-built-value (lower-emit-load s addr (U64)))]
@@ -68646,7 +67106,7 @@
                 (lower-built-value
                   (lower-emit-gep
                     s
-                    (lower-ir-copy-value (& capture.home))
+                    (& (lower-ir-copy-value (& capture.home)))
                     (Var lane-var)
                     (ast.clone-ast-type (& capture.ty))))]
               (lower-state-emit
@@ -68988,8 +67448,8 @@
               (lower-state-emit lane-state (Mov lane-var (I64 0) (I64)))
               (sym_i64_env.sym-i64-bind-id env lane lane-var)
               (tc_core.tc-bind-id type-env lane (I64))
-              (lower-global-shared-view body)
-              (Unit)
+              (& body)
+              (& (Unit))
               body))]
         (match lowered
           [(Expr body-state _ _) (Ok (Expr body-state Unit (Unit)))]))]))
@@ -69013,8 +67473,8 @@
           state
           env
           type-env
-          (lower-global-shared-view start)
-          (lower-global-shared-view index-ty)
+          (& start)
+          (& index-ty)
           start))]
     (match start-lowered
       [(Expr start-state start-value _)
@@ -69026,8 +67486,8 @@
                 start-state
                 env
                 type-env
-                (lower-global-shared-view end)
-                (lower-global-shared-view index-ty)
+                (& end)
+                (& index-ty)
                 end))]
           (match end-lowered
             [(Expr end-state end-value _)
@@ -69160,7 +67620,7 @@
                   ctx
                   place-state
                   place-value
-                  (lower-global-shared-view enum-ty))
+                  (& enum-ty))
                 (ResultLowerExpr.Ok
                   (Expr
                     place-state
@@ -69401,7 +67861,7 @@
         ctx
         state
         (ir.CompilerIrValue.Var var-id)
-        (lower-global-shared-view ty))
+        (& ty))
         [(ResultLowerExpr.Ok (LowerExpr.Expr copy-state copy-value _))
           (match copy-value
             [(ir.CompilerIrValue.Var copy-var)
@@ -69704,7 +68164,7 @@
   (match (lower-struct-fields-id
     ctx
     (lower-struct-type-name-id-or scrut-ty -1)
-    (lower-global-shared-view struct-name))
+    (& struct-name))
     [(Ok fields)
       (match (tc_core.tc-struct-pattern-field-types-for-scrut
         ctx
@@ -70186,7 +68646,7 @@
   (match (lower-struct-fields-id
     ctx
     (lower-struct-type-name-id-or scrut-ty -1)
-    (lower-global-shared-view struct-name))
+    (& struct-name))
     [(Ok fields)
       (match (tc_core.tc-struct-pattern-field-types-for-scrut
         ctx
@@ -70719,8 +69179,8 @@
         state
         env
         type-env
-        (lower-global-shared-view body)
-        (lower-clone-ast-expr (& body)))
+        (& body)
+        (& (lower-clone-ast-expr (& body))))
         [(ResultLowerStorePlace.Ok captured place)
           (match (lower-publish-store-place
             ctx
@@ -70753,8 +69213,8 @@
               state
               env
               type-env
-              (lower-global-shared-view body)
-              (lower-global-shared-view expr-ty)
+              (& body)
+              (& expr-ty)
               body))]
         (match body-lowered
           [(Expr body-state body-value body-ty)
@@ -72415,8 +70875,7 @@
                   [enum-id : i64
                     (lower-enum-type-name-id-or resolved-scrut-ty -1)]
                   [enum-name : String
-                    (lower-enum-type-name-or-empty
-                      (lower-global-shared-view resolved-scrut-ty))]
+                    (lower-enum-type-name-or-empty (& resolved-scrut-ty))]
                   [args : ast.AstPatternList (deref args-box)]
                   [field-ctx : tc_core.TcContext
                     (tc_core.tc-context-with-owner-name-module
@@ -72732,7 +71191,7 @@
       (lower-type-register-words ctx (lower-global-shared-view scrut-ty))]
     (if (and (> scrut-words 0) (not force-memory))
       (if (= scrut-words 2)
-        (match (lower-emit-word state (Var scrut-var) 0 (I64))
+        (match (lower-emit-word state (& (Var scrut-var)) 0 (& (I64)))
           [(Expr tag-state tag-value _)
             (match tag-value
               [(Var tag-var)
@@ -72768,7 +71227,7 @@
           false))
       (match (let
         [base (ir.CompilerIrValue.Var scrut-var)]
-        (lower-load-at-offset state base 0 (I64)))
+        (lower-load-at-offset state base 0 (& (I64))))
         [(Expr tag-state tag-value _)
           (match tag-value
             [(Var tag-var)
@@ -73079,7 +71538,7 @@
     fields
     (lower-state-mode body-start)
     (lower-enum-type-name-id-or scrut-ty -1)
-    (lower-enum-type-name-or-empty (lower-global-shared-view scrut-ty))
+    (lower-enum-type-name-or-empty (& scrut-ty))
     variant-name
     variant-name-id
     0
@@ -73475,14 +71934,7 @@
   (let
     [lowered
       (try
-        (lower-expr-expected
-          ctx
-          state
-          env
-          type-env
-          (lower-global-shared-view expr)
-          (lower-global-shared-view ret-ty)
-          expr))]
+        (lower-expr-expected ctx state env type-env (& expr) (& ret-ty) expr))]
     (match lowered
       [(Expr body-state value expr-ty)
         (if (tc_core.tc-never-type? expr-ty)
@@ -73495,7 +71947,7 @@
                   body-state
                   env
                   value
-                  (lower-global-shared-view ret-ty)))]
+                  (& ret-ty)))]
             (match return-copy
               [(Expr return-state return-value _)
                 (Ok
@@ -73721,7 +72173,7 @@
         ctx
         (lower-global-shared-view source-name)
         raw-name-id
-        (lower-global-shared-view ret-ty))]
+        (& ret-ty))]
     [struct-name : String
       (match (tc_core.tc-type-strip-region (lower-global-shared-view ret-ty))
         [(or (ast.AstType.Struct resolved-struct)
@@ -73741,7 +72193,7 @@
         ctx
         source-name
         raw-name-id
-        (lower-global-shared-view ret-ty)
+        (& ret-ty)
         (csym.compiler-symbols-missing-handle))]
     (if (csym.compiler-symbols-handle-found? variant-handle)
       (match slot
@@ -74065,10 +72517,10 @@
             (let
               [w0-sse : bool
                 (lower-register-word-sse-type?
-                  (lower-register-word-type ctx (& ty) 0))]
+                  (& (lower-register-word-type ctx (& ty) 0)))]
               [w1-sse : bool
                 (lower-register-word-sse-type?
-                  (lower-register-word-type ctx (& ty) 1))]
+                  (& (lower-register-word-type ctx (& ty) 1)))]
               [next-int : i64
                 (+
                   int-idx
@@ -74485,7 +72937,7 @@
   (or
     ;; Structural ABI values use explicit materialization/call transforms;
     ;; tail forwarding must not bypass those steps, even with a leading sret.
-    (lower-internal-structural-type? ctx (lower-global-shared-view ret-ty))
+    (lower-internal-structural-type? ctx (& ret-ty))
     ;; Aggregate returns do not make frame reuse unsafe when the current
     ;; function has the caller-owned sret slot to forward to the callee.
     (and (< sret-var 0) (lower-inline-aggregate-abi-copy-needed? ctx ret-ty))
@@ -74784,7 +73236,7 @@
         ctx
         (lower-global-shared-view variant-name)
         variant-name-id
-        (lower-global-shared-view resolved-scrut-ty)
+        (& resolved-scrut-ty)
         (csym.compiler-symbols-missing-handle))]
     (if (csym.compiler-symbols-handle-found? handle)
       (match (csym.compiler-registries-variant-fields-indexed symbols handle)
@@ -75897,7 +74349,7 @@
           mode
           names
           logical-name
-          (lower-global-shared-view ret-ty))]
+          (& ret-ty))]
       ;; A global initializer's result pointer is the global's own cell, which
       ;; `Global g` also reaches, so it does not carry the exclusive hidden
       ;; result name the optimizer keys on.
@@ -75972,7 +74424,7 @@
           [ret-ir-ty : ast.AstType
             (lower-internal-return-physical-type-from-class
               ctx
-              (lower-global-shared-view ret-ty)
+              (& ret-ty)
               ret-class)]
           (if (lower-supported-function-return-type?
             ctx
@@ -78242,10 +76694,7 @@
         [clean-param-types : ast.AstTypeList
           (lower-dispatch-type-list-without-regions ctx (deref param-types))]
         [ret-class : LowerCAbiAggregate
-          (lower-internal-return-class
-            ctx
-            mode
-            (lower-global-shared-view ret-ty))]
+          (lower-internal-return-class ctx mode (& ret-ty))]
         [ret-slot : LowerReturnSlot
           (lower-function-return-slot (& ret-class) 0)]
         [leading-sret? : bool (>= ret-slot.sret-var 0)]

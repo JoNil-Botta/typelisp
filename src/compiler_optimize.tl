@@ -97362,13 +97362,14 @@
         (owned_view.compiler-owned-reference-shared-view func)
         false)]
     [next : OptPassState
-      (optimize-function-round-with-summaries pools state summaries)]
+      (optimize-function-round-with-summaries pools state summaries false)]
     next.func))
 
 (define (optimize-function-round-with-summaries
   [pools : ast.AstNodePoolContext]
   [state : OptPassState]
-  [summaries : OptProgramSummaries]) : OptPassState
+  [summaries : OptProgramSummaries]
+  [cold-speed? : bool]) : OptPassState
   (let
     [type-segment-bases : i64 state.type-segment-bases]
     [load-cse-profile : profile_state.CompilerProfileMetrics
@@ -98175,17 +98176,19 @@
     ;; backend's memory-operand fold requires: running below it would separate
     ;; pairs it had just made adjacent.
     [s
-      (opt-stage
-        "guard_sink"
-        (if (opt-pass-verify-entry! "guard_sink" (&mut s))
-          (opt-pass-with-verified-instructions
-            (opt-guard-sink-function-pass
-              (& summaries.global-cell)
-              (& (opt-pass-ctx (& s)))
-              true
-              (opt-pass-func s))
-            s)
-          s))]
+      (if cold-speed?
+        s
+        (opt-stage
+          "guard_sink"
+          (if (opt-pass-verify-entry! "guard_sink" (&mut s))
+            (opt-pass-with-verified-instructions
+              (opt-guard-sink-function-pass
+                (& summaries.global-cell)
+                (& (opt-pass-ctx (& s)))
+                true
+                (opt-pass-func s))
+              s)
+            s)))]
     ;; BCE versioning runs after the early bool-branch pass and may be the
     ;; final CFG rewrite at the two-iteration fixpoint cap. Lower its
     ;; materialized And guards here, after the passes that consume a single
@@ -98465,7 +98468,8 @@
         type-segment-bases
         func
         remaining
-        summaries)]
+        summaries
+        false)]
     (Result state.func state.changed?)))
 
 (define (optimize-function-fixed-state
@@ -98473,7 +98477,8 @@
   [type-segment-bases : i64]
   [func : ir.CompilerIrFunction]
   [remaining : i64]
-  [summaries : (& OptProgramSummaries)]) : OptPassState
+  [summaries : (& OptProgramSummaries)]
+  [cold-speed? : bool]) : OptPassState
   (let
     [summary : OptProgramSummaries
       (owned_view.compiler-owned-reference-shared-view summaries)]
@@ -98494,7 +98499,8 @@
           (optimize-function-round-with-summaries
             pools
             s
-            (compiler-opt-global-shared-view summary)))
+            (compiler-opt-global-shared-view summary)
+            cold-speed?))
         (when
           (opt-function-eq type-segment-bases (& before) (& s.func))
           (set! s.changed? changed?)
@@ -99965,14 +99971,18 @@
           (match (& func)
             [(Function _ _ _ _ _ _ cold?) cold?])]
         [size-opt? : bool (or (opt_level.opt-level-size? level) func-cold?)]
+        [cold-speed? : bool (and func-cold? (opt_level.opt-level-speed? level))]
         [_size : unit (set! summaries.optimize-for-size size-opt?)]
         [s : OptPassState
           (optimize-function-fixed-state
             pools
             type-segment-bases
             func
-            (optimize-function-max-iterations)
-            (& summaries))]
+            (if cold-speed?
+              1
+              (optimize-function-max-iterations))
+            (& summaries)
+            cold-speed?)]
         [_late-addr-taken : unit (opt-function-addr-taken-invalidate!)]
         ;; IT-2 rides the same below-the-fixpoint slot, immediately below
         ;; GAP-1's sweep: that sweep is the last thing that can still decide a

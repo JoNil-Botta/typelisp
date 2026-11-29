@@ -198,8 +198,11 @@
 ;; reference lives no longer than that reference (#8449). Library code that the
 ;; bootstrap seed must also build selects its form with it (as Rust's
 ;; `cfg(bootstrap)` does); drop it and those forms once the seed has the rule.
+(define (compiler-cfg-reborrow-bound-name) : String
+  "compiler-reborrow-bound")
+
 (define (compiler-cfg-builtin? [name-id : i64]) : bool
-  (= name-id (ci.intern "compiler-reborrow-bound")))
+  (= name-id (ci.intern (compiler-cfg-reborrow-bound-name))))
 
 (define (compiler-cfg-enabled?
   [dispatch : sym_i64_env.SymI64Env]

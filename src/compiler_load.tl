@@ -15519,7 +15519,7 @@
         "opt-level"
         false
         false
-        false
+        true
         true
         true
         false
@@ -15534,8 +15534,10 @@
         false
         false
         false)]
+    ;; The closed-executable-image predicate also selects machine outlining
+    ;; on applicable emission routes.
     [(Cfg)
-      (ResolvedCompilerEffects "cfgs" false true false false false false false)]
+      (ResolvedCompilerEffects "cfgs" false true false false true false false)]
     [(Debug)
       (ResolvedCompilerEffects "debug" false true true true true false false)]
     [(Profile)

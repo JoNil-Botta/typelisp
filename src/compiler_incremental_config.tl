@@ -6,12 +6,17 @@
 ;; sysroot, selected TLI and package/tool contents are typed dependencies.
 ;; Jobs, cache controls, lock/update policy, working/staging/output paths and
 ;; presentation preferences are invocation controls owned outside the query.
+(import build_run_core as build_run)
+(import compile_cli_core as compile_cli)
 (import compiler_cfg_core as cfg_core)
+(import compiler_driver_core as driver)
 (import compiler_incremental_binary as binary)
 (import compiler_incremental_identity as identity)
 (import compiler_load as load)
 (import compiler_opt_level as opt)
 (import compiler_target_cfg_core as target_cfg)
+(import compiler_tli_compact_ir as compact_ir)
+(import sym_i64_env)
 (import cli_option_core as cli)
 (import tlci_core as tlci)
 (import stdlib.byte_buf_core)
@@ -46,15 +51,54 @@
   (Frontend cfg_core.CompilerCfgSnapshot)
   (Catalog target_cfg.CompilerTargetCfg bool)
   (Transformer target_cfg.CompilerTargetCfg bool CompilerIncrementalDebugPaths)
-  (RuntimeLower CompilerIncrementalRuntimeMode)
+  (RuntimeLower CompilerIncrementalRuntimeMode bool)
   (RuntimeOptimize)
   (RuntimeBackend
     CompilerIncrementalRuntimeMode
     bool
+    bool
     CompilerIncrementalDebugPaths))
+
+(define (compiler-incremental-runtime-backend-context
+  [config : (& load.ResolvedCompilerConfig)]
+  [mode : CompilerIncrementalRuntimeMode]
+  [shared-object-code-model? : bool]
+  [cfgs : sym_i64_env.SymI64Env]
+  [paths : CompilerIncrementalDebugPaths]) : CompilerIncrementalConfigContext
+  (let
+    [emit-entry : bool
+      (match (& mode.entry)
+        [(NoEntry) false]
+        [_ true])]
+    [crt-entry : bool
+      (match (& mode.entry)
+        [(CrtEntry) true]
+        [_ false])]
+    [level : i64 config.values.opt-level]
+    [closed-image? : bool
+      (driver.compiler-driver-closed-executable-image?
+        (build_run.source-tool-backend-target
+          (target_cfg.clone-compiler-target-cfg (& config.values.target)))
+        level
+        cfgs
+        emit-entry)]
+    (RuntimeBackend
+      mode
+      shared-object-code-model?
+      (driver.compiler-driver-machine-outlining?
+        closed-image?
+        level
+        emit-entry
+        crt-entry
+        config.values.debug)
+      paths)))
 
 (defenum CompilerIncrementalConfigIneligible
   (MissingPhaseInputs)
+  (MissingConfigurationProjection)
+  (MissingSemanticInputs)
+  (DifferentReuseKey)
+  (InvalidReuseKey)
   (InvalidEffectiveConfiguration)
   (UnresolvedDebugPaths)
   (ProjectionLimit)
@@ -93,6 +137,14 @@
   (trace-passes? bool)
   (profile-allocations? bool)
   (prefix-cache-stats? bool))
+
+(define (compiler-incremental-compile-observations
+  [request : (& compile_cli.CompileCliRequest)]) : CompilerIncrementalObservations
+  (CompilerIncrementalObservations
+    request.verify-ir
+    request.trace-passes
+    request.allocation-profile
+    request.prefix-cache-stats))
 
 (defenum CompilerIncrementalObservationAdmission
   (Available)
@@ -259,6 +311,7 @@
   (let
     [bindings : cfg_map.Map (cfg_map.with-capacity cfgs.len)]
     [names : svec.Vec (svec.with-capacity cfgs.len)]
+    [builtin-name : String (cfg_core.compiler-cfg-reborrow-bound-name)]
     [material-size : i64 4]
     (for [index (iterator.range 0 cfgs.len)]
       (let
@@ -269,10 +322,18 @@
         [name : String (string.copy (& (array-ref cfgs.slots index)))]
         (unless
           (cfg_map.contains-borrowed? (& bindings) (& name))
-          (+= material-size (+ 12 (string.string-length (& name))))
-          (when (> material-size config-max-material-bytes) (return false))
           (cfg_map.insert-ref! (&mut bindings) (string.copy (& name)) index)
-          (svec.push-ref! (&mut names) name))))
+          ;; An ordinary explicit builtin binding is redundant, but
+          ;; analysis union remains distinct from ordinary enablement.
+          (unless
+            (and
+              (string.eq (& name) (& builtin-name))
+              (!=
+                (array-ref cfgs.values index)
+                (cfg_core.compiler-cfg-union-value)))
+            (+= material-size (+ 12 (string.string-length (& name))))
+            (when (> material-size config-max-material-bytes) (return false))
+            (svec.push-ref! (&mut names) name)))))
     (unless
       (and
         (config-has-target-cfgs?
@@ -335,7 +396,8 @@
   [out : (&mut byte_buf_core.ByteBufBuilder)]
   [values : (& load.ResolvedCompilerValues)]
   [mode : (& CompilerIncrementalRuntimeMode)]
-  [closed-image? : bool]
+  [shared-object-code-model? : bool]
+  [machine-outlining? : bool]
   [paths : (& CompilerIncrementalDebugPaths)]
   [limits : (& identity.CompilerIncrementalIdentityLimits)]) : CompilerIncrementalConfigWrite
   (config-push-target! out (& values.target))
@@ -344,7 +406,8 @@
   (config-push-flag! out (opt.opt-level-full? values.opt-level))
   (config-push-flag! out (opt.opt-level-size? values.opt-level))
   (config-push-flag! out values.debug)
-  (config-push-flag! out closed-image?)
+  (config-push-flag! out shared-object-code-model?)
+  (config-push-flag! out machine-outlining?)
   (config-write-debug-paths! out paths limits))
 
 (define (config-write!
@@ -406,11 +469,16 @@
         [_ (Ineligible (MissingPhaseInputs))])]
     [(Lower)
       (match context
-        [(RuntimeLower mode)
+        [(RuntimeLower mode has-hydrated-modules?)
           (config-push-target! out (& config.values.target))
           (config-push-backend! out (& config.values.backend-mode))
           (config-push-runtime-mode! out mode)
           (config-push-flag! out config.values.debug)
+          (binary.compiler-incremental-binary-push-u8!
+            out
+            (compact_ir.tli-compact-ir-hydration-policy
+              has-hydrated-modules?
+              config.values.opt-level))
           (Written)]
         [_ (Ineligible (MissingPhaseInputs))])]
     [(or (Optimize) (IrSummary) (IrDump _))
@@ -424,12 +492,17 @@
         [_ (Ineligible (MissingPhaseInputs))])]
     [(or (Assembly) (Object))
       (match context
-        [(RuntimeBackend mode closed-image? paths)
+        [(RuntimeBackend
+            mode
+            shared-object-code-model?
+            machine-outlining?
+            paths)
           (config-backend!
             out
             (& config.values)
             mode
-            closed-image?
+            shared-object-code-model?
+            machine-outlining?
             paths
             limits)]
         [_ (Ineligible (MissingPhaseInputs))])]
@@ -461,3 +534,84 @@
             limits)
             [(Ok child) (Ok (ConfigurationProjection child))]
             [(Err _) (Err (ProjectionLimit))]))])))
+
+;; The phase input is the preceding semantic result, serialized as a
+;; single named child. Additional imports and facts keep their own records.
+(define (compiler-incremental-phase-child-name
+  [kind : (& identity.CompilerIncrementalQueryKind)]) : String
+  (match kind
+    [(SourceDiscovery) ""]
+    [(Parse) "discovery"]
+    [(MacroExpansion) "parse"]
+    [(Comptime) "macro-expansion"]
+    [(Typecheck) "comptime"]
+    [(TlciCatalog) "frontend"]
+    [(HostTransformer) "transformer"]
+    [(Lower) "frontend"]
+    [(or (Optimize) (IrDump _)) "lower"]
+    [(or (IrSummary) (Assembly) (Object)) "optimize"]
+    [(NativeLink) ""]))
+
+(define (config-reuse-input-admission
+  [query : (& identity.CompilerIncrementalDecodedQuery)]) : CompilerIncrementalObservationAdmission
+  (when
+    (match (& query.kind)
+      [(NativeLink) true]
+      [_ false])
+    (return (Recompute (NativeLinkProjection))))
+  (let
+    [phase-child : String
+      (compiler-incremental-phase-child-name (& query.kind))]
+    [projection? : bool false]
+    [phase-child? : bool false]
+    [source? : bool false]
+    [logical-name? : bool false]
+    (for [index (iterator.range 0 (array-length query.inputs))]
+      (match (& (array-ref query.inputs index))
+        [(ConfigurationProjection _) (set! projection? true)]
+        [(SourceContent _ _) (set! source? true)]
+        [(LogicalName _ _) (set! logical-name? true)]
+        [(OrderedChild name ordinal child)
+          (when
+            (and
+              (= ordinal 0)
+              (string.eq name (& phase-child))
+              (string.eq
+                (& child.domain)
+                (& identity.compiler-incremental-semantic-output-domain)))
+            (set! phase-child? true))]
+        [_ unit]))
+    (cond
+      [(not projection?) (Recompute (MissingConfigurationProjection))]
+      [(not
+          (if (string.eq (& phase-child) "")
+            (and source? logical-name?)
+            phase-child?))
+        (Recompute (MissingSemanticInputs))]
+      [else (Available)])))
+
+;; Compiler consumers use this admission boundary after finding a candidate.
+;; The generic transcript codec also serves structural graph and trace fixtures
+;; and permits queries whose phase inputs have not yet been provided.
+(define (compiler-incremental-reuse-admission
+  [requested : (& identity.CompilerIncrementalIdentity)]
+  [cached : (& identity.CompilerIncrementalIdentity)]
+  [required : (& CompilerIncrementalObservations)]
+  [available : (& CompilerIncrementalObservations)]
+  [limits : (& identity.CompilerIncrementalIdentityLimits)]) : CompilerIncrementalObservationAdmission
+  (match (identity.compiler-incremental-identity-compare
+    requested
+    cached
+    limits)
+    [(Miss _) (Recompute (DifferentReuseKey))]
+    [(Corrupt _) (Recompute (InvalidReuseKey))]
+    [(Hit)
+      (match (identity.compiler-incremental-decode-identity-metadata
+        requested
+        limits)
+        [(Err _) (Recompute (InvalidReuseKey))]
+        [(Ok query)
+          (match (config-reuse-input-admission (& query))
+            [(Recompute reason) (Recompute reason)]
+            [(Available)
+              (compiler-incremental-observation-admission required available)])])]))

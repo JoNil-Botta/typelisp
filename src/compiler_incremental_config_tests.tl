@@ -1,4 +1,6 @@
 (import cli_option_core as cli)
+(import compile_cli_core as compile_cli)
+(import sym_i64_env)
 (import compiler_ast_types as ast)
 (import test_cli_core as test_cli)
 (import compiler_cfg_core as cfg_core)
@@ -28,12 +30,26 @@
     (set! options.has-backend-mode true)
     options))
 
+(define (config-cfg-env [config : (& load.ResolvedCompilerConfig)]) : sym_i64_env.SymI64Env
+  (load.compiler-pkg-graph-cfgs
+    (target_cfg.clone-compiler-target-cfg (& config.values.target))
+    (& config.values.cfgs)
+    config.values.debug))
+
 (define (config-effective-cfgs [config : (& load.ResolvedCompilerConfig)]) : cfg_core.CompilerCfgSnapshot
-  (cfg_core.compiler-cfg-snapshot-from-env
-    (load.compiler-pkg-graph-cfgs
-      (target_cfg.clone-compiler-target-cfg (& config.values.target))
-      (& config.values.cfgs)
-      config.values.debug)))
+  (cfg_core.compiler-cfg-snapshot-from-env (config-cfg-env config)))
+
+(define (config-backend-context
+  [config : (& load.ResolvedCompilerConfig)]
+  [mode : projection.CompilerIncrementalRuntimeMode]
+  [shared-object? : bool]
+  [paths : projection.CompilerIncrementalDebugPaths]) : projection.CompilerIncrementalConfigContext
+  (projection.compiler-incremental-runtime-backend-context
+    config
+    mode
+    shared-object?
+    (config-cfg-env config)
+    paths))
 
 (define (config-mode) : projection.CompilerIncrementalRuntimeMode
   (projection.CompilerIncrementalRuntimeMode (FreestandingEntry) false))
@@ -47,9 +63,10 @@
       (Frontend (config-effective-cfgs config))]
     [(TlciCatalog) (Catalog Linux true)]
     [(HostTransformer) (Transformer Linux false (Unmapped))]
-    [(Lower) (RuntimeLower (config-mode))]
+    [(Lower) (RuntimeLower (config-mode) true)]
     [(or (Optimize) (IrSummary) (IrDump _)) (RuntimeOptimize)]
-    [(or (Assembly) (Object)) (RuntimeBackend (config-mode) false (Unmapped))]
+    [(or (Assembly) (Object))
+      (config-backend-context config (config-mode) false (Unmapped))]
     [(NativeLink) (Discovery)]))
 
 (define (config-fixture-child [domain : String] [length : i64]) : identity.CompilerIncrementalChildIdentity
@@ -73,25 +90,38 @@
         0
         (config-fixture-child "typelisp.phase-input" 5)))
     (set! (array-ref inputs 1) input)
-    (match (identity.compiler-incremental-identity-encode
-      (identity.CompilerIncrementalQuery
-        kind
-        (Available (config-fixture-child "typelisp.compiler-build" 4))
-        inputs)
-      (& (identity.compiler-incremental-identity-default-limits)))
-      [(Ok encoded) encoded]
-      [(Err error) (io.panic error.message)])))
+    (config-query-from-inputs kind inputs)))
+
+(define (config-query-from-inputs
+  [kind : identity.CompilerIncrementalQueryKind]
+  [inputs : (__tl_dyn-array identity.CompilerIncrementalInput)]) : identity.CompilerIncrementalIdentity
+  (match (identity.compiler-incremental-identity-encode
+    (identity.CompilerIncrementalQuery
+      kind
+      (Available (config-fixture-child "typelisp.compiler-build" 4))
+      inputs)
+    (& (identity.compiler-incremental-identity-default-limits)))
+    [(Ok encoded) encoded]
+    [(Err error) (io.panic error.message)]))
 
 (define (config-encode-with
   [kind : identity.CompilerIncrementalQueryKind]
   [config : (& load.ResolvedCompilerConfig)]
   [context : (& projection.CompilerIncrementalConfigContext)]) : identity.CompilerIncrementalIdentity
+  (let
+    [input (config-projection (& kind) config context)]
+    (config-query kind input)))
+
+(define (config-projection
+  [kind : (& identity.CompilerIncrementalQueryKind)]
+  [config : (& load.ResolvedCompilerConfig)]
+  [context : (& projection.CompilerIncrementalConfigContext)]) : identity.CompilerIncrementalInput
   (match (projection.compiler-incremental-config-input
     config
-    (& kind)
+    kind
     context
     (& (identity.compiler-incremental-identity-default-limits)))
-    [(Ok input) (config-query kind input)]
+    [(Ok input) input]
     [(Err _) (io.panic "fixture projection was ineligible")]))
 
 (define (config-encode
@@ -137,10 +167,10 @@
   (match field
     [(Target) (set! config.values.target Windows)]
     [(BackendMode) (set! config.values.backend-mode Avx512)]
-    [(OptLevel) (set! config.values.opt-level 2)]
+    [(OptLevel) (set! config.values.opt-level 1)]
     [(StdlibRoots)
       (svec.push-ref! (&mut config.values.stdlib-roots) "another-stdlib")]
-    [(Cfg) (svec.push-ref! (&mut config.values.cfgs) "another-feature")]
+    [(Cfg) (svec.push-ref! (&mut config.values.cfgs) "closed-executable-image")]
     [(Debug) (set! config.values.debug true)]
     [(Profile) (set! config.values.profile Release)]))
 
@@ -167,8 +197,9 @@
   incremental-resolved-config-mutation-matrix
   (let
     [fields : (Array load.ResolvedCompilerField 7)
-      (array Target BackendMode OptLevel StdlibRoots Cfg Debug Profile)]
+      (array Target BackendMode OptLevel StdlibRoots Debug Profile Cfg)]
     [options : cli.CliCompileOptions (config-options)]
+    [_ : unit (set! options.opt-level 2)]
     [base : load.ResolvedCompilerConfig
       (load.compiler-resolve-source-config (& options))]
     (config-require
@@ -214,8 +245,8 @@
       (config-assert-query-difference
         (& (config-encode (config-query-kind index) (& base)))
         (& (config-encode (config-query-kind index) (& changed)))
-        (or (= index 8) (>= index 11))
-        "opt 0 to opt 1 changes only the optimizer family"))
+        (or (= index 7) (= index 8) (>= index 11))
+        "opt 0 to opt 1 changes imported startup planning and optimization"))
     (set! changed.values.backend-mode Scalar)
     (config-assert-query-difference
       (& (config-encode (TlciCatalog) (& base)))
@@ -269,7 +300,11 @@
           [backend? : bool (or (= index 9) (= index 10))]
           [context : projection.CompilerIncrementalConfigContext
             (if backend?
-              (RuntimeBackend (config-mode) false (Remapped "." "src"))
+              (config-backend-context
+                (& remapped)
+                (config-mode)
+                false
+                (Remapped "." "src"))
               (config-context (& (config-query-kind index)) (& remapped)))]
           (config-assert-query-difference
             (& (config-encode (config-query-kind index) (& base)))
@@ -288,7 +323,8 @@
           (& base)
           (&
             (projection.RuntimeLower
-              (projection.CompilerIncrementalRuntimeMode (NoEntry) true)))))
+              (projection.CompilerIncrementalRuntimeMode (NoEntry) true)
+              true))))
       true
       "entry and PIC are lowering inputs")))
 
@@ -357,56 +393,6 @@
       false
       "a shadowed cfg binding contributes no identity material")))
 
-(test
-  incremental-config-observation-admission
-  (let
-    [none : projection.CompilerIncrementalObservations
-      (projection.CompilerIncrementalObservations false false false false)]
-    [required : projection.CompilerIncrementalObservations
-      (projection.CompilerIncrementalObservations false false false false)]
-    (set! required.verify-ir? true)
-    (config-require
-      (match (projection.compiler-incremental-observation-admission
-        (& required)
-        (& none))
-        [(Recompute (VerifyIrRequired)) true]
-        [_ false])
-      "verification needs its own reusable capability")
-    (set! required.verify-ir? false)
-    (set! required.trace-passes? true)
-    (config-require
-      (match (projection.compiler-incremental-observation-admission
-        (& required)
-        (& none))
-        [(Recompute (PassTraceRequired)) true]
-        [_ false])
-      "pass tracing needs its own reusable capability")
-    (set! required.trace-passes? false)
-    (set! required.profile-allocations? true)
-    (config-require
-      (match (projection.compiler-incremental-observation-admission
-        (& required)
-        (& none))
-        [(Recompute (AllocationProfileRequired)) true]
-        [_ false])
-      "allocation profiling needs its own reusable capability")
-    (set! required.profile-allocations? false)
-    (set! required.prefix-cache-stats? true)
-    (config-require
-      (match (projection.compiler-incremental-observation-admission
-        (& required)
-        (& none))
-        [(Recompute (PrefixCacheStatsRequired)) true]
-        [_ false])
-      "prefix-cache stats need their own reusable capability")
-    (config-require
-      (match (projection.compiler-incremental-observation-admission
-        (& required)
-        (& required))
-        [(Available) true]
-        [_ false])
-      "admission accepts an available observation")))
-
 (define (config-request-inequality
   [left : (& identity.CompilerIncrementalIdentity)]
   [right : (& identity.CompilerIncrementalIdentity)]) : bool
@@ -472,7 +458,8 @@
         (& config)
         (& (Assembly))
         (&
-          (projection.RuntimeBackend
+          (config-backend-context
+            (& config)
             (config-mode)
             false
             (Remapped "/private/checkout" "src")))
@@ -702,3 +689,367 @@
           (& (config-encode (config-query-kind index) (& after)))
           false
           "machine-local preferences leave reusable compiler identities unchanged")))))
+
+(test
+  incremental-config-imported-ir-hydration
+  (let
+    [config : load.ResolvedCompilerConfig
+      (load.compiler-resolve-source-config (& (config-options)))]
+    [no-imports : projection.CompilerIncrementalConfigContext
+      (RuntimeLower (config-mode) false)]
+    [selected-imports : projection.CompilerIncrementalConfigContext
+      (RuntimeLower (config-mode) true)]
+    [_ : unit (set! config.values.opt-level 1)]
+    [o1 (config-encode-with (Lower) (& config) (& selected-imports))]
+    [no-imports-o1 (config-encode-with (Lower) (& config) (& no-imports))]
+    (set! config.values.opt-level 2)
+    (let
+      [o2 (config-encode-with (Lower) (& config) (& selected-imports))]
+      (config-assert-query-difference
+        (& o1)
+        (& o2)
+        true
+        "O2 can add referenced imported HAS_IR bodies to Lower")
+      (config-assert-query-difference
+        (& no-imports-o1)
+        (& (config-encode-with (Lower) (& config) (& no-imports)))
+        false
+        "without hydrated modules O1 and O2 lower with the same policy")
+      (set! config.values.opt-level 3)
+      (config-assert-query-difference
+        (& o2)
+        (& (config-encode-with (Lower) (& config) (& selected-imports)))
+        false
+        "O2 and Os use the same imported body hydration policy"))))
+
+(test
+  incremental-config-backend-code-model
+  (let
+    [config : load.ResolvedCompilerConfig
+      (load.compiler-resolve-source-config (& (config-options)))]
+    [normal
+      (config-backend-context
+        (& config)
+        (projection.CompilerIncrementalRuntimeMode (NoEntry) false)
+        false
+        (Unmapped))]
+    [shared
+      (config-backend-context
+        (& config)
+        (projection.CompilerIncrementalRuntimeMode (NoEntry) false)
+        true
+        (Unmapped))]
+    (for [index (iterator.range 9 11)]
+      (config-assert-query-difference
+        (& (config-encode-with (config-query-kind index) (& config) (& normal)))
+        (& (config-encode-with (config-query-kind index) (& config) (& shared)))
+        true
+        "Linux no-entry emission changes with the shared-object relocation model"))))
+
+(define (config-assert-outlining-effect
+  [base : (& load.ResolvedCompilerConfig)]
+  [enabled : (& load.ResolvedCompilerConfig)]
+  [entry : projection.CompilerIncrementalEntry]
+  [expected? : bool]) : unit
+  (let
+    [before
+      (config-backend-context
+        base
+        (projection.CompilerIncrementalRuntimeMode entry false)
+        false
+        (Unmapped))]
+    [after
+      (config-backend-context
+        enabled
+        (projection.CompilerIncrementalRuntimeMode entry false)
+        false
+        (Unmapped))]
+    (for [index (iterator.range 9 11)]
+      (config-assert-query-difference
+        (& (config-encode-with (config-query-kind index) base (& before)))
+        (& (config-encode-with (config-query-kind index) enabled (& after)))
+        expected?
+        "closed-image CFG follows the resolved machine outlining flag"))))
+
+(test
+  incremental-config-machine-outlining
+  (let
+    [options (config-options)]
+    [base (load.compiler-resolve-source-config (& options))]
+    [enabled (load.compiler-resolve-source-config (& options))]
+    (svec.push-ref! (&mut enabled.values.cfgs) "closed-executable-image")
+    (set! base.values.opt-level 2)
+    (set! enabled.values.opt-level 2)
+    (config-assert-outlining-effect
+      (& base)
+      (& enabled)
+      (FreestandingEntry)
+      true)
+    (config-assert-outlining-effect (& base) (& enabled) (NoEntry) false)
+    (config-assert-outlining-effect (& base) (& enabled) (CrtEntry) false)
+    (set! base.values.debug true)
+    (set! enabled.values.debug true)
+    (config-assert-outlining-effect
+      (& base)
+      (& enabled)
+      (FreestandingEntry)
+      false)
+    (set! base.values.debug false)
+    (set! enabled.values.debug false)
+    (set! base.values.opt-level 1)
+    (set! enabled.values.opt-level 1)
+    (config-assert-outlining-effect
+      (& base)
+      (& enabled)
+      (FreestandingEntry)
+      false)
+    (set! base.values.opt-level 3)
+    (set! enabled.values.opt-level 3)
+    (config-assert-outlining-effect
+      (& base)
+      (& enabled)
+      (FreestandingEntry)
+      true)
+    (set! base.values.target Windows)
+    (set! enabled.values.target Windows)
+    (config-assert-outlining-effect
+      (& base)
+      (& enabled)
+      (FreestandingEntry)
+      false)
+    (set! base.values.opt-level 2)
+    (set! enabled.values.opt-level 2)
+    (config-assert-outlining-effect
+      (& base)
+      (& enabled)
+      (FreestandingEntry)
+      true)))
+
+(test
+  incremental-config-builtin-cfg
+  (let
+    [options (config-options)]
+    [base (load.compiler-resolve-source-config (& options))]
+    [_ : unit (svec.push-ref! (&mut options.cfgs) "compiler-reborrow-bound")]
+    [explicit (load.compiler-resolve-source-config (& options))]
+    [union-env
+      (cfg_core.compiler-cfg-bind
+        (config-cfg-env (& explicit))
+        "compiler-reborrow-bound"
+        (cfg_core.compiler-cfg-union-value))]
+    [union-context : projection.CompilerIncrementalConfigContext
+      (Frontend (cfg_core.compiler-cfg-snapshot-from-env union-env))]
+    [shadowed-context : projection.CompilerIncrementalConfigContext
+      (Frontend
+        (cfg_core.compiler-cfg-snapshot-from-env
+          (cfg_core.compiler-cfg-bind union-env "compiler-reborrow-bound" 1)))]
+    [implicit-key (config-encode (Typecheck) (& base))]
+    (config-assert-query-difference
+      (& implicit-key)
+      (& (config-encode (Typecheck) (& explicit)))
+      false
+      "explicit builtin enablement equals the implicit default")
+    (config-assert-query-difference
+      (& implicit-key)
+      (& (config-encode-with (Typecheck) (& explicit) (& union-context)))
+      true
+      "an effective builtin union binding changes analysis")
+    (config-assert-query-difference
+      (& implicit-key)
+      (& (config-encode-with (Typecheck) (& explicit) (& shadowed-context)))
+      false
+      "a shadowed union binding does not affect the builtin")))
+
+(define (config-expected-child-name [index : i64]) : String
+  (match index
+    [1 "discovery"]
+    [2 "parse"]
+    [3 "macro-expansion"]
+    [4 "comptime"]
+    [(or 5 7) "frontend"]
+    [6 "transformer"]
+    [(or 8 12) "lower"]
+    [_ "optimize"]))
+
+(define (config-reuse-key
+  [index : i64]
+  [config : (& load.ResolvedCompilerConfig)]
+  [projection? : bool]
+  [semantic? : bool]) : identity.CompilerIncrementalIdentity
+  (let
+    [kind (config-query-kind index)]
+    [child-count : i64
+      (if semantic?
+        (if (= index 0)
+          2
+          1)
+        0)]
+    [inputs
+      (__tl_make-array
+        identity.CompilerIncrementalInput
+        (+
+          child-count
+          (if projection?
+            1
+            0)))]
+    (when
+      semantic?
+      (if (= index 0)
+        (begin
+          (set! (array-ref inputs 0) (LogicalName "example" ""))
+          (set!
+            (array-ref inputs 1)
+            (SourceContent
+              "example.tl"
+              (identity.CompilerIncrementalContentIdentity
+                "typelisp.source-content"
+                1
+                4
+                (sha256.Sha256Digest (make-array u8 32))))))
+        (set!
+          (array-ref inputs 0)
+          (OrderedChild
+            (config-expected-child-name index)
+            0
+            (config-fixture-child "typelisp.semantic-output" 5)))))
+    (when
+      projection?
+      (set!
+        (array-ref inputs child-count)
+        (config-projection (& kind) config (& (config-context (& kind) config)))))
+    (config-query-from-inputs kind inputs)))
+
+(define (config-admit
+  [requested : (& identity.CompilerIncrementalIdentity)]
+  [cached : (& identity.CompilerIncrementalIdentity)]
+  [required : (& projection.CompilerIncrementalObservations)]
+  [available : (& projection.CompilerIncrementalObservations)]) : projection.CompilerIncrementalObservationAdmission
+  (projection.compiler-incremental-reuse-admission
+    requested
+    cached
+    required
+    available
+    (& (identity.compiler-incremental-identity-default-limits))))
+
+(test
+  incremental-config-reuse-requires-family-inputs
+  (let
+    [config (load.compiler-resolve-source-config (& (config-options)))]
+    [none (projection.CompilerIncrementalObservations false false false false)]
+    [build-only (config-reuse-key 7 (& config) false false)]
+    (config-require
+      (match (config-admit (& build-only) (& build-only) (& none) (& none))
+        [(Recompute (MissingConfigurationProjection)) true]
+        [_ false])
+      "a compiler-build-only Lower hit is ineligible")
+    (for [index (iterator.range 0 13)]
+      (let
+        [complete (config-reuse-key index (& config) true true)]
+        [no-projection (config-reuse-key index (& config) false true)]
+        [no-child (config-reuse-key index (& config) true false)]
+        [wrong-child (config-encode (config-query-kind index) (& config))]
+        (config-require
+          (match (config-admit (& complete) (& complete) (& none) (& none))
+            [(Available) true]
+            [_ false])
+          "the family projection and its semantic input admit a hit")
+        (config-require
+          (match (config-admit
+            (& no-projection)
+            (& no-projection)
+            (& none)
+            (& none))
+            [(Recompute (MissingConfigurationProjection)) true]
+            [_ false])
+          "every compiler family requires its own projection")
+        (config-require
+          (match (config-admit (& no-child) (& no-child) (& none) (& none))
+            [(Recompute (MissingSemanticInputs)) true]
+            [_ false])
+          "every family including TLCI catalog requires its semantic input")
+        (config-require
+          (match (config-admit
+            (& wrong-child)
+            (& wrong-child)
+            (& none)
+            (& none))
+            [(Recompute (MissingSemanticInputs)) true]
+            [_ false])
+          "an unrelated child cannot stand in for the required semantic input")))))
+
+(define (config-parse-compile-request [batch? : bool] [flag : (& str)]) : compile_cli.CompileCliRequest
+  (let
+    [framed (svec.new)]
+    [request : compile_cli.CompileCliRequest (compile_cli.compile-cli-request)]
+    (svec.push-ref! (&mut framed) "typelisp")
+    (svec.push-ref! (&mut framed) "compile")
+    (if batch?
+      (begin
+        (svec.push-ref! (&mut framed) "--batch")
+        (svec.push-ref! (&mut framed) "inputs.txt"))
+      (svec.push-ref! (&mut framed) "example.tl"))
+    (unless
+      (string.eq flag "")
+      (svec.push-ref! (&mut framed) (string.copy flag)))
+    (let
+      [args : cli.CliArgs (cli.cli-args "compile" "" 2 (svec.len (& framed)))]
+      (set! args.framed framed)
+      (match (compile_cli.compile-cli-dispatch args (&mut request))
+        [(Run _) (config-require (not batch?) "expected single compile")]
+        [(Batch _) (config-require batch? "expected batch compile")]
+        [(Error message) (io.panic message)]
+        [_ (io.panic "expected compile request")])
+      request)))
+
+(test
+  incremental-config-observation-admission
+  (let
+    [config (load.compiler-resolve-source-config (& (config-options)))]
+    [hit (config-reuse-key 9 (& config) true true)]
+    [none (projection.CompilerIncrementalObservations false false false false)]
+    [flags : (Array String 4)
+      (array
+        "--verify-ir"
+        "--trace-passes"
+        "--profile-allocations"
+        "--prefix-cache-stats")]
+    (for [route (iterator.range 0 2)]
+      (let
+        [batch? : bool (= route 1)]
+        [baseline
+          (projection.compiler-incremental-compile-observations
+            (& (config-parse-compile-request batch? "")))]
+        (config-require
+          (match (config-admit (& hit) (& hit) (& baseline) (& none))
+            [(Available) true]
+            [_ false])
+          "an ordinary compile admits an uninstrumented hit")
+        (for [index (iterator.range 0 (array-length flags))]
+          (unless
+            (or (and batch? (= index 1)) (and (not batch?) (= index 3)))
+            (let
+              [required
+                (projection.compiler-incremental-compile-observations
+                  (&
+                    (config-parse-compile-request
+                      batch?
+                      (& (array-ref flags index)))))]
+              [payload
+                (projection.CompilerIncrementalObservations
+                  (= index 0)
+                  (= index 1)
+                  (= index 2)
+                  (= index 3))]
+              (config-require
+                (match (config-admit (& hit) (& hit) (& required) (& none))
+                  [(Recompute (VerifyIrRequired)) (= index 0)]
+                  [(Recompute (PassTraceRequired)) (= index 1)]
+                  [(Recompute (AllocationProfileRequired)) (= index 2)]
+                  [(Recompute (PrefixCacheStatsRequired)) (= index 3)]
+                  [_ false])
+                "a parsed observation flag returns its exact missing-capability reason")
+              (config-require
+                (match (config-admit (& hit) (& hit) (& required) (& payload))
+                  [(Available) true]
+                  [_ false])
+                "the same semantic hit can reproduce the requested observation"))))))))

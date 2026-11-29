@@ -578,6 +578,9 @@ Inline stdlib coverage:
   handle field-count constants. Native blocking send/recv, generated
   `(sync.channel T)` module use, duplicate module identity, and mutex behavior
   remain in `sync_api.tl`.
+- `sync_channel_faults_inline.tl` owns the channel fault-injection inline
+  tests. The fault hooks in `sync.tl` exist only under `cfg test`, so the tests
+  need the source stdlib and live here, not under `tests/inline/`.
 - `thread.tl` owns inline tests for worker-count shape, deterministic affinity
   helper math, and invalid semaphore creation. Native spawn/join behavior
   remains in `thread_api.tl`.

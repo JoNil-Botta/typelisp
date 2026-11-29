@@ -318,6 +318,12 @@
                 at
                 destination
                 ty
-                addend))]))
+                addend)
+              (let
+                [s : (&mut img layout.Section)
+                  (&mut (array-ref image.items.slots id))]
+                (set!
+                  (array-ref s.relocations.slots (- s.relocations.len 1)).branch
+                  branch)))]))
       (+= i 1))
     (Ok unit)))

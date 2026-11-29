@@ -450,6 +450,31 @@ FIELDS
     } | ci_compiler_artifact_sha256_stdin
 )
 
+cica_bootstrap_assembly_proof() (
+    cd "$CICA_ROOT/target/bootstrap-fixpoint"
+    _bap_mode=$2
+    case "$1" in
+        stage3) set -- stage2.s stage3.s ;;
+        stage4) set -- stage3.s stage4.s ;;
+        *) cica_fail 'unexpected bootstrap assembly proof stage' ;;
+    esac
+    if [ "$_bap_mode" = full ]; then set -- "$@" stage3-embedded.s; fi
+    for _bap_name do
+        cica_file "$CICA_ROOT" "target/bootstrap-fixpoint/$_bap_name" regular >/dev/null
+    done
+    sha256sum -- "$@" > "$CICA_SCRATCH/bootstrap-asm-hashes"
+    wc -c -- "$@" > "$CICA_SCRATCH/bootstrap-asm-sizes"
+    while IFS= read -r _bap_line; do
+        cica_hash_line "$_bap_line"
+        printf '%s\t%s\n' "$CICA_PARSED_PATH" "$CICA_PARSED_HASH"
+    done < "$CICA_SCRATCH/bootstrap-asm-hashes" > "$CICA_SCRATCH/bootstrap-asm-entries"
+    cica_jq -nS --argjson count "$#" --rawfile hashes "$CICA_SCRATCH/bootstrap-asm-entries" --rawfile sizes "$CICA_SCRATCH/bootstrap-asm-sizes" '
+      ($sizes|split("\n")|map(select(length>0)|capture("^ *(?<n>[0-9]+) (?<p>.*)$"))|
+        map({key:.p,value:(.n|tonumber)})|from_entries) as $size |
+      ($hashes|split("\n")[:-1]|map(split("\t")|{key:.[0],value:{sha256:.[1],bytes:$size[.[0]]}})|from_entries) |
+      if length==$count and all(.[]; .bytes|type=="number" and .>0) then . else error("invalid assembly proof files") end'
+)
+
 cica_publish() {
     _role=$1; shift
     cica_state
@@ -472,25 +497,30 @@ cica_publish() {
         _ext=; [ "$CICA_HOST" != windows ] || _ext=.exe
         _producer=$CICA_ROOT/target/bootstrap-fixpoint/$_input$_ext
         _rec=$_draft/records/$_stage.json
+        _disk_rec=$_draft/records/stage3.json
         cica_json "$_rec"
         [ "$(cica_identity "$_producer")" = "$_tree" ] && \
           [ "$(cica_sha "$_producer")" = "$(cica_jq -r .producer_sha256 "$_rec")" ] || cica_fail 'bootstrap producer changed'
+        if [ "$_stage" = stage4 ]; then
+            cica_json "$_disk_rec"
+            _stage2=$CICA_ROOT/target/bootstrap-fixpoint/stage2$_ext
+            [ "$(cica_identity "$_stage2")" = "$_tree" ] && \
+              [ "$(cica_sha "$_stage2")" = "$(cica_jq -r .producer_sha256 "$_disk_rec")" ] || cica_fail 'stage2 disk producer changed'
+        fi
+        _parity_mode=$(ci_bootstrap_parity_mode \
+            "$(cica_jq -r .scope "$_draft/context.json")" "$(cica_jq -r .lane "$_draft/context.json")")
         [ "$(cica_identity "$_selected")" = "$_tree" ] && [ "$(cica_identity "$_previous")" = "$_tree" ] || cica_fail 'output identity changed'
         cica_binary "$_selected"; cica_binary "$_previous"
         cica_copy "$_selected" "$_dir/payload/compiler"
         cica_copy "$_previous" "$_dir/payload/previous-stage"
-        for _name in stage3.s stage3-embedded.s "$_input.s" "$_stage.s"; do
-            cica_jq -cn --arg p "$_name" --arg h "$(cica_sha "$CICA_ROOT/target/bootstrap-fixpoint/$_name")" \
-              --argjson n "$(wc -c < "$CICA_ROOT/target/bootstrap-fixpoint/$_name")" '{key:$p,value:{sha256:$h,bytes:$n}}'
-        done > "$CICA_SCRATCH/proofs"
-        cica_jq -sS from_entries "$CICA_SCRATCH/proofs" > "$CICA_SCRATCH/proof-base.json"
+        cica_bootstrap_assembly_proof "$_stage" "$_parity_mode" > "$CICA_SCRATCH/proof-base.json"
         cica_generated > "$CICA_SCRATCH/generated-paths"
         while IFS= read -r _p; do cica_copy "$CICA_ROOT/$_p" "$_dir/generated/$_p"; done < "$CICA_SCRATCH/generated-paths"
         [ "$(cat "$_dir/generated/target/build-stage0/git-hash.txt")" = "$_commit" ] && \
           [ "$(cat "$_dir/generated/target/build-stage0/tree-hash.txt")" = "$_tree" ] || cica_fail 'generated stamp changed'
         cica_jq -S --arg stage "$_stage" --argjson pair "$_pair" --arg out "$_tree" --arg seed "$(cica_sha "$_seed")" \
-          --arg si "$(cica_identity "$_seed")" --slurpfile r "$_rec" \
-          '.+{selected_stage:$stage,fixpoint_pair:$pair,output_identity:$out,seed:{sha256:$seed,identity:$si},compile_receipt:$r[0].compiled_output,input_producer_sha256:$r[0].producer_sha256}' \
+          --arg si "$(cica_identity "$_seed")" --arg parity "$_parity_mode" --slurpfile r "$_rec" --slurpfile disk "$_disk_rec" \
+          '.+{selected_stage:$stage,fixpoint_pair:$pair,output_identity:$out,seed:{sha256:$seed,identity:$si},compile_receipt:$r[0].compiled_output,input_producer_sha256:$r[0].producer_sha256,parity_mode:$parity,stage3_disk_record:$disk[0]}' \
           "$CICA_SCRATCH/proof-base.json" > "$CICA_SCRATCH/proof.json"
     else
         _reference=$1 _producer=$2 _rec=$_draft/records/reference.json
@@ -750,17 +780,33 @@ cica_verify() {
            $r.producer_version==$e.producer_version and $r.variables_sha256==$e.variables_sha256 and $r.wrapper==$e.resource_wrapper)' "$_m" >/dev/null || cica_fail 'environment/generated/recipe substitution'
         if [ "$_role" = bootstrap-converged ]; then
             cica_binary "$_base/payload/compiler"; cica_binary "$_base/payload/previous-stage"
-            cica_jq -e --slurpfile c "$CICA_SCRATCH/context.json" '
+            _parity_mode=$(ci_bootstrap_parity_mode "$_mode" "$(cica_jq -r .lane "$CICA_SCRATCH/context.json")")
+            cica_jq -e --arg parity "$_parity_mode" --slurpfile c "$CICA_SCRATCH/context.json" '
               def assembly_proof: type=="object" and (.sha256|type=="string" and test("^[0-9a-f]{64}$")) and (.bytes|type=="number" and .>0 and floor==.);
-              .proof as $p |
+              .proof as $p | $p.stage3_disk_record as $disk |
               ($p.selected_stage=="stage3" or $p.selected_stage=="stage4") and $p.output_identity==$c[0].tree and
               ($p.seed.sha256|test("^[0-9a-f]{64}$")) and ($p.seed.identity|test("^[0-9a-f]{40}$")) and
               $p.fixpoint_pair==(if $p.selected_stage=="stage3" then ["stage2.s","stage3.s"] else ["stage3.s","stage4.s"] end) and
-              ([$p.fixpoint_pair[],"stage3.s","stage3-embedded.s"]|all(.[]; $p[.]|assembly_proof)) and
+              ($p.fixpoint_pair|all(.[]; $p[.]|assembly_proof)) and
+              $p.parity_mode==$parity and
+              (if $parity=="full" then
+                ($p["stage3-embedded.s"]|assembly_proof) and
+                $p["stage3.s"].sha256==$p["stage3-embedded.s"].sha256 and $p["stage3.s"].bytes==$p["stage3-embedded.s"].bytes
+               else $p|has("stage3-embedded.s")|not end) and
+              ($disk.producer_sha256|test("^[0-9a-f]{64}$")) and $disk.producer_identity==$c[0].tree and
+              $disk.producer_version==("typelisp "+$c[0].commit+" built unknown") and
+              ($disk.variables_sha256|test("^[0-9a-f]{64}$")) and ($disk.wrapper|type=="array") and
+              $disk.argv[0]==("{root}/target/bootstrap-fixpoint/stage2"+(if $c[0].host=="windows" then ".exe" else "" end)) and
+              $disk.compiled_output==($p["stage3.s"]+{path:"{root}/target/bootstrap-fixpoint/stage3.s"}) and
+              ($p.selected_stage!="stage3" or $disk==$p.invocation_record) and
               ($p.compile_receipt|assembly_proof) and $p.compile_receipt==$p.invocation_record.compiled_output and
-              $p[$p.fixpoint_pair[0]].sha256==$p[$p.fixpoint_pair[1]].sha256 and $p["stage3.s"].sha256==$p["stage3-embedded.s"].sha256 and
+              $p[$p.fixpoint_pair[0]]==$p[$p.fixpoint_pair[1]] and
               $p.compile_receipt.sha256==$p[$p.selected_stage+".s"].sha256 and $p.compile_receipt.bytes==$p[$p.selected_stage+".s"].bytes and
               $p.compile_receipt.path==("{root}/target/bootstrap-fixpoint/"+$p.selected_stage+".s")' "$_m" >/dev/null || cica_fail 'fixpoint/parity proof incomplete'
+            if [ "$(cica_jq -r .proof.selected_stage "$_m")" = stage4 ]; then
+                cica_jq -S .proof.stage3_disk_record "$_m" > "$CICA_SCRATCH/stage3-disk.json"
+                cica_flags bootstrap-converged "$CICA_SCRATCH/stage3-disk.json"
+            fi
             [ "$(cat "$_base/generated/target/build-stage0/git-hash.txt")" = "$(cica_jq -r .commit "$CICA_SCRATCH/context.json")" ] && \
               [ "$(cat "$_base/generated/target/build-stage0/tree-hash.txt")" = "$(cica_jq -r .tree "$CICA_SCRATCH/context.json")" ] || cica_fail 'generated stamps differ'
         else

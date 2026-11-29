@@ -1179,6 +1179,7 @@
   [type-segment-bases : i64]
   [ty : compiler_ast_types.AstType]
   [value : compiler_ir_types.CompilerIrValue]
+  [symbol : (& str)]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
   (match value
     ;; A register-group global stores its value inline (16 bytes), so its
@@ -1208,13 +1209,17 @@
     ;; through another's), and padded to 8 bytes so the next global stays
     ;; aligned. The cell keeps the pointer every `(Array T N)` value is.
     [(StaticArray bytes)
-      (Ok
-        (text_buf.render
-          (text_buf.append
-            (compiler-backend-emit-byte-directives-into
-              bytes
-              (text_buf.append (text_buf.empty) "    .quad .+8\n"))
-            "    .balign 8\n")))]
+      (let
+        [payload (str_cat.str-cat ".L_tl_array_data_" (string.copy symbol))]
+        (Ok
+          (text_buf.render
+            (text_buf.append
+              (compiler-backend-emit-byte-directives-into
+                bytes
+                (text_buf.append
+                  (text_buf.empty)
+                  (str_cat.str-cat "    .quad " payload "\n" payload ":\n")))
+              "    .balign 8\n"))))]
     [(or (Global name) (GlobalAddr name))
       (Ok
         (str_cat.str-cat
@@ -1364,6 +1369,7 @@
                     type-segment-bases
                     ty
                     value
+                    (& symbol)
                     program-index)))]
             (Ok
               (str_cat.str-cat

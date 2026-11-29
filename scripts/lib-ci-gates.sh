@@ -8,6 +8,14 @@
 # File lists stream over stdin into a single awk process so Windows MSYS2
 # never spawns per-file subshells or hits ARG_MAX.
 
+# Only hosted sibling lanes defer embedded parity to the host aggregate.
+ci_bootstrap_parity_mode() {
+    case "$1:$2" in
+        github:linux-2 | github:windows-2) printf '%s\n' sibling ;;
+        *) printf '%s\n' full ;;
+    esac
+}
+
 # ci_tsv_list_dir DIR LABEL
 # Validate DIR and print each DIR/*.tsv regular file in LC_ALL=C sorted order.
 # Atomic on error: emits nothing to stdout if any entry is invalid or DIR is empty.

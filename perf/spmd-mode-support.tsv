@@ -23,3 +23,6 @@ spmd_mask	avx2	supported	-
 spmd_foreach_2d	scalar	supported	-
 spmd_foreach_2d	sse2	supported	-
 spmd_foreach_2d	avx2	supported	-
+spmd_image_conv	scalar	supported	-
+spmd_image_conv	sse2	supported	-
+spmd_image_conv	avx2	supported	-

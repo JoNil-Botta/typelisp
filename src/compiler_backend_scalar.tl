@@ -10939,7 +10939,7 @@
         exclude
         exclude-n
         "%xmm2"
-        true
+        be_operand.CompilerBackendXmmStaging.ScalarCompute
         backend-state)]
     [rhs-operand : String
       (compiler-backend-float-direct-rhs-operand
@@ -11093,7 +11093,7 @@
           xmm-exclude
           xmm-exclude-n
           "%xmm2"
-          true
+          be_operand.CompilerBackendXmmStaging.ScalarCompute
           backend-state)]
       [rhs-operand : String
         (compiler-backend-float-direct-rhs-operand
@@ -11133,7 +11133,7 @@
               rhs-temp-exclude
               1
               "%xmm3"
-              true
+              be_operand.CompilerBackendXmmStaging.ScalarCompute
               backend-state)]
           [rhs-asm
             (try
@@ -11200,7 +11200,7 @@
             exclude
             exclude-n
             "%xmm2"
-            true
+            be_operand.CompilerBackendXmmStaging.ScalarCompute
             backend-state)]
         [rhs-operand : String
           (compiler-backend-float-direct-rhs-operand
@@ -11220,7 +11220,7 @@
                 rhs-temp-exclude
                 1
                 "%xmm3"
-                true
+                be_operand.CompilerBackendXmmStaging.ScalarCompute
                 backend-state)]
             [rhs-asm
               (try
@@ -15192,7 +15192,7 @@
                   (string.copy (& right-operand)))
                 1
                 "%xmm2"
-                true
+                be_operand.CompilerBackendXmmStaging.ScalarCompute
                 backend-state)
               left-home)]
           [load : String

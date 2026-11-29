@@ -1,0 +1,4 @@
+path	required	advisory	reason
+tests/fixtures/process_runtime_windows.tl	stage2-stdlib-modules-and-fixtures	@corpus	Native synchronous process and fault-injection fixture.
+scripts/verify-process-runtime-windows.sh	stage2-stdlib-modules-and-fixtures	@corpus	Windows-native synchronous process checks for the stdlib verifier.
+scripts/verify-stdlib.sh	stage2-stdlib-modules-and-fixtures	@corpus	Direct stdlib gate implementation.

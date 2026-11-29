@@ -1,0 +1,3 @@
+path	required	advisory	reason
+benchmarks/regex_pikevm/*	linux-instruction-count-baseline,stage2-benchmark-comparison-correctness,stage2-optimization-corpus-correctness,stage2-optimization-corpus-opt2-runtime-correctness	-	C77 Wave 2 realistic-kernel benchmark pair in instruction-main.
+benchmarks/proto_wire_codec/*	linux-instruction-count-baseline,stage2-benchmark-comparison-correctness,stage2-optimization-corpus-correctness,stage2-optimization-corpus-opt2-runtime-correctness	-	C77 Wave 2 realistic-kernel benchmark pair in instruction-main.

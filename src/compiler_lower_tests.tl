@@ -17510,6 +17510,7 @@
       (= (lower_i64_i64_map.len (& alias-ids)) 0)
       (lower.compiler-lower-state-alias-overlay-valid lower-state)
       (= (array-length alias-memo) 0)
+      (= (lower.compiler-lower-state-canonical-path-memo-arena lower-state) 0)
       (= (lower.compiler-lower-state-canonical-path-count lower-state) 0)
       (string.eq (lower.lower-canonical-path-recent-current lower-state) "")
       (string.eq (lower.lower-canonical-path-prior-current lower-state) "")

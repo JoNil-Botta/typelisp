@@ -6167,8 +6167,7 @@
           lower-mode)
           [(Err diag-box)
             (tc_core.tc-checked-let-binding-facts-finish! let-facts)
-            (lower.compiler-lower-arena-state-release!
-              (lower.compiler-lower-state-arenas lower-state))
+            (lower.compiler-lower-state-release-arenas! lower-state)
             (BuildPackageLibCode.Failed
               (compiler_driver_core.compiler-driver-render-source-diagnostic
                 (deref diag-box)))]
@@ -6193,8 +6192,7 @@
                   (be_facts.compiler-backend-target-windows? target)
                   request.resolved.values.opt-level
                   false)]
-              (lower.compiler-lower-arena-state-release!
-                (lower.compiler-lower-state-arenas lower-owner))
+              (lower.compiler-lower-state-release-arenas! lower-owner)
               (match part-result
                 [(Err message) (BuildPackageLibCode.Failed message)]
                 [(Ok emitted) (BuildPackageLibCode.Emitted emitted)]))])))))

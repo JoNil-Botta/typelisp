@@ -41,7 +41,6 @@
 (import compiler_intern_state as cis)
 (import compiler_ast_types as ast)
 (import compiler_owned_view as owned_view)
-(import stdlib.runtime)
 
 ;; The inliner's measured-plan check (opt-inline-checked-*) reads one register
 ;; allocation plan per candidate to price the caller's prologue and spill
@@ -1123,25 +1122,139 @@
   (NoConst)
   (SomeConst ir.CompilerIrValue ast.AstType))
 
-;; The const env is threaded linearly through a single block's fold/strength
-;; passes (each block starts fresh at `OptConstEnv.Nil`); it is never forked or
-;; reused across blocks. So bind/unbind only ever extend the most recent env.
-;; We exploit that: the newest entry for a var always shadows older ones, so
-;; `bind` and `unbind` just PREPEND (O(1)) instead of rebuilding the whole list
-;; to remove the prior entry, which would make folding a single large block
-;; O(n^2) in both time and allocation (a function that is one giant `str-cat`
-;; lowers to a long `string-append` call chain, and each call unbinds its dst).
-;; `OptConstEnv.Shadow` records "this var is no longer a known constant" so
-;; lookup stops at it.
+;; Sparse pages keep dense variable slots proportional to the IDs a block
+;; actually touches. Generation zero is reserved for unwritten slots.
+(defstruct OptStampedSlot
+  (generation i64)
+  (row i64))
+
+(import (vector.vector OptStampedSlot core) as opt_stamped_slot_vec)
+
+(defstruct OptStampedSlots
+  (pages opt_i64_i64_map.Map)
+  (slots opt_stamped_slot_vec.Vec)
+  (generation i64)
+  (first-page i64))
+
+(define opt-empty-stamped-slots : (__tl_dyn-array OptStampedSlots)
+  (__tl_make-array OptStampedSlots 1))
+
+(define (opt-stamped-slots-new) : OptStampedSlots
+  (let
+    [slots : OptStampedSlots
+      (unsafe
+        (ptr-read (__tl_array-data opt-empty-stamped-slots)))]
+    (set! slots.generation 1)
+    slots))
+
+(define (opt-stamped-page-base [slots : (& OptStampedSlots)] [page : i64]) : i64
+  (cond
+    [(= slots.slots.len 0) -1]
+    [(= page slots.first-page) 0]
+    [(= slots.pages.len 0) -1]
+    [else (opt_i64_i64_map.get-value-or (& slots.pages) page -1)]))
+
+(define (opt-stamped-slot-get [slots : (& OptStampedSlots)] [var : i64]) : i64
+  (let
+    [base : i64 (opt-stamped-page-base slots (shr var 4))]
+    (when (< base 0) (return -1))
+    (let
+      [index : i64 (+ base (bit-and var 15))]
+      (if (= (array-ref slots.slots.slots index).generation slots.generation)
+        (array-ref slots.slots.slots index).row
+        -1))))
+
+(define (opt-stamped-slot-set!
+  [slots : (&mut OptStampedSlots)]
+  [var : i64]
+  [row : i64]) : unit
+  (let
+    [page : i64 (shr var 4)]
+    [base : i64 (opt-stamped-page-base (& slots) page)]
+    (when
+      (< base 0)
+      (when (< row 0) (return unit))
+      (set! base slots.slots.len)
+      (if (= base 0)
+        (begin
+          (set! slots.first-page page)
+          (set! slots.slots (opt_stamped_slot_vec.with-capacity 16)))
+        (begin
+          (opt_i64_i64_map.insert-ref! (&mut slots.pages) page base)
+          (when
+            (= base (array-length slots.slots.slots))
+            (opt_stamped_slot_vec.grow (&mut slots.slots)))))
+      ;; Pages never shrink. Unwritten slots are already zeroed by allocation.
+      (+= slots.slots.len 16))
+    (set!
+      (array-ref slots.slots.slots (+ base (bit-and var 15)))
+      (OptStampedSlot slots.generation row))))
+
+(define (opt-stamped-slots-clear! [slots : (&mut OptStampedSlots)]) : unit
+  (if (= slots.generation 9223372036854775807)
+    (begin
+      (for [index (iterator.range 0 slots.slots.len)]
+        (set! (array-ref slots.slots.slots index).generation 0))
+      (set! slots.generation 1))
+    (+= slots.generation 1)))
+
+(import (vector.vector OptKnownConst core) as opt_known_const_vec)
+
+(defstruct OptConstTable
+  (rows opt_known_const_vec.Vec)
+  (index OptStampedSlots))
+
+;; The block driver discards the pending fact for an address-taken destination
+;; after the instruction. Only that fact uses Cons; its rest is always Dense.
 (defenum OptConstEnv
   (Nil)
   (Cons i64 ir.CompilerIrValue ast.AstType (Box OptConstEnv))
-  (Shadow i64 (Box OptConstEnv)))
+  (Dense OptConstTable))
+
+(define (opt-const-table-new) : OptConstTable
+  (OptConstTable (opt_known_const_vec.with-capacity 1) (opt-stamped-slots-new)))
+
+(define (opt-const-table-bind!
+  [table : (&mut OptConstTable)]
+  [var : i64]
+  [fact : OptKnownConst]) : unit
+  (let
+    [found : i64 (opt-stamped-slot-get (& table.index) var)]
+    (if (< found 0)
+      (begin
+        (opt-stamped-slot-set! (&mut table.index) var table.rows.len)
+        (opt_known_const_vec.push-ref! (&mut table.rows) fact))
+      (set! (array-ref table.rows.slots found) fact))))
+
+(define (opt-const-table-take [env : (&mut OptConstEnv)]) : OptConstTable
+  (match (replace! (deref env) (Nil))
+    [(Nil) (opt-const-table-new)]
+    [(Dense table) table]
+    [(Cons var value ty rest)
+      (let
+        [prior : OptConstEnv (deref rest)]
+        [table : OptConstTable (opt-const-table-take (&mut prior))]
+        (opt-const-table-bind! (&mut table) var (SomeConst value ty))
+        table)]))
+
+(define (opt-const-clear! [env : (&mut OptConstEnv)]) : unit
+  (match (replace! (deref env) (Nil))
+    [(Dense table)
+      (when
+        (> table.rows.len 0)
+        (set! table.rows.len 0)
+        (opt-stamped-slots-clear! (&mut table.index)))
+      (set! (deref env) (Dense table))]
+    [_ unit]))
 
 (define (opt-const-unbind! [env : (&mut OptConstEnv)] [var : i64]) : unit
-  (let
-    [rest (replace! (deref env) (Nil))]
-    (set! (deref env) (Shadow var (box rest)))))
+  (match (& (deref env))
+    [(Nil) unit]
+    [_
+      (let
+        [table : OptConstTable (opt-const-table-take env)]
+        (opt-stamped-slot-set! (&mut table.index) var -1)
+        (set! (deref env) (Dense table)))]))
 
 (define (opt-const-bind!
   [env : (&mut OptConstEnv)]
@@ -1149,26 +1262,38 @@
   [value : (& ir.CompilerIrValue)]
   [ty : (& ast.AstType)]) : unit
   (let
-    [rest (replace! (deref env) (Nil))]
-    (set!
-      (deref env)
-      (Cons
-        var
-        (ir.compiler-ir-clone-value value)
-        (ast.clone-ast-type ty)
-        (box rest)))))
+    [table : OptConstTable (opt-const-table-take env)]
+    [owned-value : ir.CompilerIrValue (ir.compiler-ir-clone-value value)]
+    [owned-type : ast.AstType (ast.clone-ast-type ty)]
+    (if (opt-addr-taken-var? (& opt-function-addr-taken.marks) var)
+      (set! (deref env) (Cons var owned-value owned-type (box (Dense table))))
+      (begin
+        (opt-const-table-bind!
+          (&mut table)
+          var
+          (SomeConst owned-value owned-type))
+        (set! (deref env) (Dense table))))))
+
+(define (opt-const-table-lookup [table : (& OptConstTable)] [var : i64]) : OptKnownConst
+  (let
+    [row : i64 (opt-stamped-slot-get (& table.index) var)]
+    (if (< row 0)
+      (NoConst)
+      (match (& (array-ref table.rows.slots row))
+        [(SomeConst value ty)
+          (SomeConst (ir.compiler-ir-clone-value value) (ast.clone-ast-type ty))]
+        [(NoConst) (NoConst)]))))
 
 (define (opt-const-lookup [env : (& OptConstEnv)] [var : i64]) : OptKnownConst
   (match env
     [(Nil) (NoConst)]
-    [(Cons id value ty rest)
-      (if (= id var)
+    [(Dense table) (opt-const-table-lookup table var)]
+    [(Cons pending value ty rest)
+      (if (= var pending)
         (SomeConst (ir.compiler-ir-clone-value value) (ast.clone-ast-type ty))
-        (opt-const-lookup rest var))]
-    [(Shadow id rest)
-      (if (= id var)
-        (NoConst)
-        (opt-const-lookup rest var))]))
+        (match rest
+          [(Dense table) (opt-const-table-lookup table var)]
+          [_ (NoConst)]))]))
 
 (define (opt-integer-type? [ty : (& ty ast.AstType)]) : bool
   (match ty
@@ -2622,7 +2747,7 @@
       (opt-const-unbind! env dst)
       (MaskBinOp dst (opt-fold-mask-binop-op op lhs rhs) lhs rhs lanes)]
     [(or (StorePtr _ _ _) (StoreOwned _ _ _) (CopyBytes _ _ _))
-      (set! (deref env) (Nil))
+      (opt-const-clear! env)
       instr]
     [(or (Pack _ _ _) (Word _ _ _ _)) instr]
     [_
@@ -5943,7 +6068,102 @@
 ;; missed -- so entry order never decides a lookup.
 (import (vector.vector OptExprKey core) as opt_expr_key_vec)
 
+;; Each row owns three reverse links. Splicing out a row unlinks its other
+;; variables too, so a later definition never walks dead dependents.
+(define opt-no-reverse-var : i64
+  -9223372036854775808)
+
+(defstruct OptReverseLink
+  (var i64)
+  (previous i64)
+  (next i64))
+
+(import (vector.vector OptReverseLink core) as opt_reverse_link_vec)
+
+(defstruct OptReverseRows
+  (heads OptStampedSlots)
+  (links opt_reverse_link_vec.Vec))
+
+(define opt-empty-reverse-links : (__tl_dyn-array OptReverseLink)
+  (__tl_make-array OptReverseLink 0))
+
+(define (opt-reverse-rows-new) : OptReverseRows
+  (OptReverseRows
+    (opt-stamped-slots-new)
+    (opt_reverse_link_vec.Vec
+      (unsafe
+        (ptr-read (ptr-addr-of opt-empty-reverse-links)))
+      0)))
+
+(define (opt-reverse-rows-clear! [index : (&mut OptReverseRows)]) : unit
+  (set! index.links.len 0)
+  (opt-stamped-slots-clear! (&mut index.heads)))
+
+(define (opt-reverse-row-head [index : (& OptReverseRows)] [var : i64]) : i64
+  (let
+    [link : i64 (opt-stamped-slot-get (& index.heads) var)]
+    (if (< link 0)
+      -1
+      (/ link 3))))
+
+(define (opt-reverse-link!
+  [index : (&mut OptReverseRows)]
+  [at : i64]
+  [var : i64]) : unit
+  (let
+    [head : i64
+      (if (= var opt-no-reverse-var)
+        -1
+        (opt-stamped-slot-get (& index.heads) var))]
+    (while (< index.links.len at)
+      (opt_reverse_link_vec.push-ref!
+        (&mut index.links)
+        (OptReverseLink opt-no-reverse-var -1 -1)))
+    (if (= index.links.len at)
+      (opt_reverse_link_vec.push-ref!
+        (&mut index.links)
+        (OptReverseLink var -1 head))
+      (set! (array-ref index.links.slots at) (OptReverseLink var -1 head)))
+    (when (>= head 0) (set! (array-ref index.links.slots head).previous at))
+    (when
+      (!= var opt-no-reverse-var)
+      (opt-stamped-slot-set! (&mut index.heads) var at))))
+
+(define (opt-reverse-row-link!
+  [index : (&mut OptReverseRows)]
+  [row : i64]
+  [first : i64]
+  [second : i64]
+  [third : i64]) : unit
+  (let
+    [at : i64 (* row 3)]
+    (opt-reverse-link! index at first)
+    (opt-reverse-link! index (+ at 1) second)
+    (opt-reverse-link! index (+ at 2) third)))
+
+(define (opt-reverse-row-unlink! [index : (&mut OptReverseRows)] [row : i64]) : unit
+  (for [at (iterator.range (* row 3) (+ (* row 3) 3))]
+    (let
+      [var : i64 (array-ref index.links.slots at).var]
+      [previous : i64 (array-ref index.links.slots at).previous]
+      [next : i64 (array-ref index.links.slots at).next]
+      (when
+        (!= var opt-no-reverse-var)
+        (if (>= previous 0)
+          (set! (array-ref index.links.slots previous).next next)
+          (opt-stamped-slot-set! (&mut index.heads) var next))
+        (when
+          (>= next 0)
+          (set! (array-ref index.links.slots next).previous previous))
+        (set! (array-ref index.links.slots at).var opt-no-reverse-var)))))
+
+(define (opt-reverse-value-var [value : (& ir.CompilerIrValue)]) : i64
+  (match value
+    [(Var id) id]
+    [_ opt-no-reverse-var]))
+
 (defstruct OptExprLink
+  (live-index i64)
   (hash i64)
   (previous i64)
   (next i64))
@@ -5955,6 +6175,8 @@
   (vars opt_dense_i64_vec.Vec)
   (live opt_dense_i64_vec.Vec)
   (links opt_expr_link_vec.Vec)
+  (reverse OptReverseRows)
+  (reverse-indexed? bool)
   (heads (__tl_dyn-array i64))
   (stamps (__tl_dyn-array i64))
   (generation i64)
@@ -5978,6 +6200,8 @@
           (opt_dense_i64_vec.with-capacity capacity)
           (opt_dense_i64_vec.with-capacity capacity)
           (opt_expr_link_vec.with-capacity capacity)
+          (opt-reverse-rows-new)
+          false
           (__tl_make-array i64 buckets)
           (__tl_make-array i64 buckets)
           1
@@ -5998,6 +6222,10 @@
           (set! content.vars.len 0)
           (set! content.live.len 0)
           (set! content.links.len 0)
+          (when
+            content.reverse-indexed?
+            (opt-reverse-rows-clear! (&mut content.reverse))
+            (set! content.reverse-indexed? false))
           (set! content.indexed false)
           (if (= content.generation 9223372036854775807)
             (begin
@@ -6030,10 +6258,12 @@
 ;; `opt-expr-table-keep!`.
 (defstruct OptBlockExprTables
   (exprs OptExprTable)
-  (words OptExprTable))
+  (words OptExprTable)
+  (fold OptConstEnv)
+  (strength OptConstEnv))
 
 (define (opt-block-expr-tables-new) : OptBlockExprTables
-  (OptBlockExprTables (opt-expr-table-new) (opt-expr-table-new)))
+  (OptBlockExprTables (opt-expr-table-new) (opt-expr-table-new) (Nil) (Nil)))
 
 ;; A stamp makes ordinary clears independent of the largest earlier block.
 ;; Bucket counts are powers of two; only entries from the current generation
@@ -6098,6 +6328,54 @@
       (opt-expr-index-link! content position key-hash)
       (set! content.indexed true))))
 
+(define (opt-expr-reverse-link!
+  [index : (&mut OptReverseRows)]
+  [row : i64]
+  [dst : i64]
+  [key : (& OptExprKey)]) : unit
+  (match key
+    [(or (UnKey _ v _) (XgetbvKey v) (WordKey v _ _) (SplatKey v _ _))
+      (opt-reverse-row-link!
+        index
+        row
+        dst
+        (opt-reverse-value-var v)
+        opt-no-reverse-var)]
+    [(or (BinKey _ lhs rhs _) (CpuIdKey lhs rhs _) (VectorBinKey _ lhs rhs _ _)
+         (VectorCompareKey _ lhs rhs _ _))
+      (opt-reverse-row-link!
+        index
+        row
+        dst
+        (opt-reverse-value-var lhs)
+        (opt-reverse-value-var rhs))]))
+
+;; Most expression tables have only a few live entries. Keep their
+;; invalidation work bounded and build the reverse links on first promotion.
+(define opt-expr-reverse-small-limit : i64
+  4)
+
+(define (opt-expr-reverse-update!
+  [content : (&mut OptExprState)]
+  [position : i64]) : unit
+  (if content.reverse-indexed?
+    (opt-expr-reverse-link!
+      (&mut content.reverse)
+      position
+      (array-ref content.vars.slots position)
+      (& (array-ref content.keys.slots position)))
+    (when
+      (> content.live.len opt-expr-reverse-small-limit)
+      (for [index (iterator.range 0 content.live.len)]
+        (let
+          [row : i64 (array-ref content.live.slots index)]
+          (opt-expr-reverse-link!
+            (&mut content.reverse)
+            row
+            (array-ref content.vars.slots row)
+            (& (array-ref content.keys.slots row)))))
+      (set! content.reverse-indexed? true))))
+
 (define (opt-expr-table-add
   [type-segment-bases : i64]
   [table : (& table OptExprTable)]
@@ -6125,7 +6403,8 @@
         (opt_dense_i64_vec.push-ref! (&mut content.live) position)
         (opt_expr_link_vec.push-ref!
           (&mut content.links)
-          (OptExprLink key-hash -1 -1))
+          (OptExprLink (- content.live.len 1) key-hash -1 -1))
+        (opt-expr-reverse-update! content position)
         (when content.indexed (opt-expr-index-link! content position key-hash)))
       (Dense state)]))
 
@@ -7436,7 +7715,7 @@
     [(Var id) (= id var)]
     [_ false]))
 
-(define (opt-key-uses-var? [key : (& key OptExprKey)] [var : i64]) : bool
+(define (opt-expr-key-mentions-var? [key : (& OptExprKey)] [var : i64]) : bool
   (match key
     [(or (UnKey _ v _) (XgetbvKey v) (WordKey v _ _) (SplatKey v _ _))
       (opt-value-is-var? v var)]
@@ -7444,32 +7723,43 @@
          (VectorCompareKey _ lhs rhs _ _))
       (or (opt-value-is-var? lhs var) (opt-value-is-var? rhs var))]))
 
-;; Drop every entry whose key references `var` (a stale operand) or whose result
-;; is `var` (a stale definition): `live` keeps the survivors' positions, in
-;; order, and the keys themselves stay where they are.
+(define (opt-expr-remove-row! [content : (&mut OptExprState)] [row : i64]) : unit
+  (let
+    [index : i64 (array-ref content.links.slots row).live-index]
+    [last : i64 (array-ref content.live.slots (- content.live.len 1))]
+    (when content.indexed (opt-expr-table-unlink! content row))
+    (when
+      content.reverse-indexed?
+      (opt-reverse-row-unlink! (&mut content.reverse) row))
+    (set! (array-ref content.live.slots index) last)
+    (set! (array-ref content.links.slots last).live-index index)
+    (-= content.live.len 1)))
+
+(define (opt-expr-invalidate-var! [content : (&mut OptExprState)] [var : i64]) : unit
+  (if content.reverse-indexed?
+    (let
+      [row : i64 (opt-reverse-row-head (& content.reverse) var)]
+      (while (>= row 0)
+        (opt-expr-remove-row! content row)
+        (set! row (opt-reverse-row-head (& content.reverse) var))))
+    (let
+      [index : i64 0]
+      (while (< index content.live.len)
+        (let
+          [row : i64 (array-ref content.live.slots index)]
+          (if (or
+            (= (array-ref content.vars.slots row) var)
+            (opt-expr-key-mentions-var?
+              (& (array-ref content.keys.slots row))
+              var))
+            (opt-expr-remove-row! content row)
+            (+= index 1)))))))
+
 (define (opt-expr-invalidate-var [table : (& table OptExprTable)] [var : i64]) : OptExprTable
   (match (owned_view.compiler-owned-reference-shared-view table)
     [(Empty) (Empty)]
     [(Dense state)
-      (let
-        [content : (&mut state OptExprState) (&mut (__tl-box-place state))]
-        [count : i64 (opt_dense_i64_vec.len (& content.live))]
-        [write : i64 0]
-        (unless
-          (= count 0)
-          (for [read (iterator.range 0 count)]
-            (let
-              [position : i64 (array-ref content.live.slots read)]
-              (if (or
-                (= (array-ref content.vars.slots position) var)
-                (opt-key-uses-var?
-                  (& (array-ref content.keys.slots position))
-                  var))
-                (when content.indexed (opt-expr-table-unlink! content position))
-                (begin
-                  (set! (array-ref content.live.slots write) position)
-                  (+= write 1)))))
-          (set! content.live.len write)))
+      (opt-expr-invalidate-var! (&mut (__tl-box-place state)) var)
       (Dense state)]))
 
 (defenum OptCseResult
@@ -7602,98 +7892,216 @@
 ;; the non-SSA IR never triggers a stale rewrite.
 (defenum OptCopyEntry
   (Copy i64 ir.CompilerIrValue)
-  (PackWord i64 i64 ir.CompilerIrValue))
+  (PackWord i64 i64 ir.CompilerIrValue)
+  (Dead))
 
-;; Snapshots keep slots[0..len) immutable. A lineage's arena-allocated top
-;; cell is live whenever capacity is nonzero; zeroed empty snapshots never
-;; read it. Push appends only at that top, otherwise it copies the live prefix.
-;; Entry values belong to compiler arenas and have no cleanup, so growth and
-;; invalidation may shallow-copy their inline storage into a fresh typed array.
+;; Full hashes map to row chains. Exact equality remains the caller's job.
+(defstruct OptHashedRow
+  (key i64)
+  (previous i64)
+  (next i64))
+
+(import (vector.vector OptHashedRow core) as opt_hashed_row_vec)
+
+(defstruct OptHashedRows
+  (heads opt_i64_i64_map.Map)
+  (links opt_hashed_row_vec.Vec))
+
+(define (opt-hashed-rows-new) : OptHashedRows
+  (OptHashedRows
+    (opt_i64_i64_map.with-capacity 1)
+    (opt_hashed_row_vec.with-capacity 1)))
+
+(define (opt-hashed-row-head [index : (& OptHashedRows)] [key : i64]) : i64
+  (opt_i64_i64_map.get-value-or (& index.heads) key -1))
+
+(define (opt-hashed-row-next [index : (& OptHashedRows)] [row : i64]) : i64
+  (array-ref index.links.slots row).next)
+
+(define (opt-hashed-row-link!
+  [index : (&mut OptHashedRows)]
+  [row : i64]
+  [key : i64]) : unit
+  (let
+    [head : i64 (opt-hashed-row-head (& index) key)]
+    (while (<= index.links.len row)
+      (opt_hashed_row_vec.push-ref! (&mut index.links) (OptHashedRow 0 -1 -1)))
+    (set! (array-ref index.links.slots row) (OptHashedRow key -1 head))
+    (when (>= head 0) (set! (array-ref index.links.slots head).previous row))
+    (opt_i64_i64_map.insert-ref! (&mut index.heads) key row)))
+
+;; Updating the head in place keeps base-map slots stable while filtering a
+;; store. Inserting an existing key can grow the map before it probes the key.
+(define (opt-hashed-row-unlink! [index : (&mut OptHashedRows)] [row : i64]) : unit
+  (let
+    [key : i64 (array-ref index.links.slots row).key]
+    [previous : i64 (array-ref index.links.slots row).previous]
+    [next : i64 (array-ref index.links.slots row).next]
+    (if (>= previous 0)
+      (set! (array-ref index.links.slots previous).next next)
+      (if (>= next 0)
+        (opt_i64_i64_map.mut-entry-set!
+          (opt_i64_i64_map.get-mut-entry (&mut index.heads) key)
+          next)
+        (let
+          [_removed (opt_i64_i64_map.remove-ref! (&mut index.heads) key)]
+          unit)))
+    (when
+      (>= next 0)
+      (set! (array-ref index.links.slots next).previous previous))))
+
+(defstruct OptCopyIndex
+  (top i64)
+  (indexed? bool)
+  (destinations OptStampedSlots)
+  (previous opt_dense_i64_vec.Vec)
+  (packs OptHashedRows)
+  (reverse OptReverseRows))
+
+(defenum OptMaybeCopyIndex
+  (NoIndex)
+  (Indexed (Box OptCopyIndex)))
+
+;; A snapshot owns its length. Its lineage shares an append-only prefix and
+;; indexes that can look back from the current top to that prefix. A fork
+;; rebuilds the prefix once. The local pass owns its lineage and can unlink
+;; dead rows immediately.
 (defstruct OptCopyEnv
   (slots (__tl_dyn-array OptCopyEntry))
   (len i64)
-  (top (MutPtr i64)))
+  (index OptMaybeCopyIndex)
+  (local? bool))
 
 (define opt-copy-env-empty-slots : (__tl_dyn-array OptCopyEntry)
   (__tl_make-array OptCopyEntry 0))
-(define opt-copy-env-empty-top : (MutPtr i64)
-  (unsafe
-    (ptr-cast (__tl_array-data (__tl_make-array i64 1)) : (MutPtr i64))))
 
 (define (opt-copy-env-empty) : OptCopyEnv
   (OptCopyEnv
     (unsafe
       (ptr-read (ptr-addr-of opt-copy-env-empty-slots)))
     0
-    opt-copy-env-empty-top))
+    (NoIndex)
+    false))
+
+(define opt-copy-small-limit : i64
+  8)
+(define opt-copy-empty-index : (__tl_dyn-array OptCopyIndex)
+  (__tl_make-array OptCopyIndex 1))
 
 (define (opt-copy-env-with-capacity [capacity : i64]) : OptCopyEnv
-  (let
-    [top : (MutPtr i64)
-      (unsafe
-        (ptr-cast (__tl_array-data (__tl_make-array i64 1)) : (MutPtr i64)))]
-    (unsafe
-      (ptr-write! top 0))
-    (OptCopyEnv
-      (__tl_make-array
-        OptCopyEntry
-        (if (< capacity 1)
-          1
-          capacity))
-      0
-      top)))
+  (OptCopyEnv
+    (__tl_make-array
+      OptCopyEntry
+      (if (< capacity 1)
+        1
+        capacity))
+    0
+    (Indexed
+      (box
+        (unsafe
+          (ptr-read (__tl_array-data opt-copy-empty-index)))))
+    false))
 
-(define (opt-copy-env-empty? [s : (& s OptCopyEnv)]) : bool
+(define (opt-copy-env-empty? [s : (& OptCopyEnv)]) : bool
   (= s.len 0))
+
+(define (opt-copy-pack-hash [group : i64] [word : i64]) : i64
+  (hash.combine (hash.i64 group) (hash.i64 word)))
+
+(define (opt-copy-index-add!
+  [index : (&mut OptCopyIndex)]
+  [row : i64]
+  [entry : (& OptCopyEntry)]) : unit
+  (when
+    (>= row index.previous.len)
+    (opt_dense_i64_vec.push-ref! (&mut index.previous) -1))
+  (match entry
+    [(Copy dst value)
+      (set!
+        (array-ref index.previous.slots row)
+        (opt-stamped-slot-get (& index.destinations) dst))
+      (opt-stamped-slot-set! (&mut index.destinations) dst row)
+      (opt-reverse-row-link!
+        (&mut index.reverse)
+        row
+        dst
+        (opt-reverse-value-var value)
+        opt-no-reverse-var)]
+    [(PackWord group word value)
+      (opt-hashed-row-link!
+        (&mut index.packs)
+        row
+        (opt-copy-pack-hash group word))
+      (opt-reverse-row-link!
+        (&mut index.reverse)
+        row
+        group
+        (opt-reverse-value-var value)
+        opt-no-reverse-var)]
+    [(Dead) unit])
+  (set! index.top (+ row 1)))
+
+(define (opt-copy-index-remove!
+  [index : (&mut OptCopyIndex)]
+  [row : i64]
+  [entry : (& OptCopyEntry)]) : unit
+  (match entry
+    [(Copy dst _)
+      (opt-stamped-slot-set!
+        (&mut index.destinations)
+        dst
+        (array-ref index.previous.slots row))]
+    [(PackWord _ _ _) (opt-hashed-row-unlink! (&mut index.packs) row)]
+    [(Dead) (return unit)])
+  (opt-reverse-row-unlink! (&mut index.reverse) row))
+
+(define (opt-copy-index-start!
+  [index : (&mut OptCopyIndex)]
+  [env : (& OptCopyEnv)]) : unit
+  (set! index.destinations (opt-stamped-slots-new))
+  (set!
+    index.previous
+    (opt_dense_i64_vec.with-capacity (array-length env.slots)))
+  (set! index.packs (opt-hashed-rows-new))
+  (set! index.reverse (opt-reverse-rows-new))
+  (for [row (iterator.range 0 env.len)]
+    (opt-copy-index-add! index row (& (array-ref env.slots row))))
+  (set! index.indexed? true))
 
 (define (opt-copy-env-push [s : OptCopyEnv] [value : OptCopyEntry]) : OptCopyEnv
   (let
     [n : i64 s.len]
-    [slots : (__tl_dyn-array OptCopyEntry) s.slots]
-    [top : (MutPtr i64) s.top]
-    (if (and
-      (< n (array-length slots))
-      (=
-        (unsafe
-          (ptr-read top))
-        n))
-      (begin
-        (set! (array-ref slots n) value)
-        (unsafe
-          (ptr-write! top (+ n 1)))
-        (OptCopyEnv slots (+ n 1) top))
-      (opt-copy-env-push-copy (& slots) n value))))
+    [index-owned (replace! s.index (NoIndex))]
+    (match index-owned
+      [(Indexed state)
+        (let
+          [index (&mut (__tl-box-place state))]
+          (when
+            (and (< n (array-length s.slots)) (= n index.top))
+            (when
+              (and (not index.indexed?) (>= n opt-copy-small-limit))
+              (opt-copy-index-start! index (& s)))
+            (if index.indexed?
+              (opt-copy-index-add! index n (& value))
+              (set! index.top (+ n 1)))
+            (set! (array-ref s.slots n) value)
+            (set! s.len (+ n 1))
+            (set! s.index (Indexed state))
+            (return s)))]
+      [(NoIndex) unit])
+    (let
+      [fresh (opt-copy-env-with-capacity (opt-dense-next-capacity n))]
+      (set! fresh.local? s.local?)
+      (for [row (iterator.range 0 n)]
+        (set!
+          fresh
+          (opt-copy-env-push
+            fresh
+            (unsafe
+              (ptr-read (ptr-offset (__tl_array-data s.slots) row))))))
+      (opt-copy-env-push fresh value))))
 
-(define (opt-copy-env-push-copy
-  [slots : (& (__tl_dyn-array OptCopyEntry))]
-  [n : i64]
-  [value : OptCopyEntry]) : OptCopyEnv
-  (let
-    [fresh : (__tl_dyn-array OptCopyEntry)
-      (__tl_make-array
-        OptCopyEntry
-        (if (< n 2)
-          4
-          (* 2 n)))]
-    [fresh-top : (MutPtr i64)
-      (unsafe
-        (ptr-cast (__tl_array-data (__tl_make-array i64 1)) : (MutPtr i64)))]
-    (unsafe
-      (runtime.runtime-copy-bytes!
-        (ptr-cast (__tl_array-data fresh) : (MutPtr u8))
-        (ptr-cast
-          (__tl_array-data
-            (owned_view.compiler-owned-reference-shared-view slots))
-          : (Ptr u8))
-        (* n (comptime (size-of (type OptCopyEntry))))))
-    (set! (array-ref fresh n) value)
-    (unsafe
-      (ptr-write! fresh-top (+ n 1)))
-    (OptCopyEnv fresh (+ n 1) fresh-top)))
-
-;; Truncation declares every longer snapshot of this lineage dead. Callers
-;; clear only a consumed block-local environment; retained GVN/phi snapshots
-;; use ordinary pushes, which preserve their live prefixes.
+;; The caller declares any longer snapshot of this lineage dead.
 (define (opt-copy-env-truncate [s : OptCopyEnv] [mark : i64]) : OptCopyEnv
   (let
     [n : i64
@@ -7702,77 +8110,169 @@
         (if (> mark s.len)
           s.len
           mark))]
-    [slots : (__tl_dyn-array OptCopyEntry) s.slots]
-    [top : (MutPtr i64) s.top]
-    (if (> (array-length slots) 0)
-      (unsafe
-        (ptr-write! top n))
-      unit)
-    (OptCopyEnv slots n top)))
+    (match (replace! s.index (NoIndex))
+      [(Indexed state)
+        (let
+          [index (&mut (__tl-box-place state))]
+          (when
+            index.indexed?
+            (while (> index.top n)
+              (-= index.top 1)
+              (opt-copy-index-remove!
+                index
+                index.top
+                (& (array-ref s.slots index.top))))
+            (set! index.previous.len n)
+            (when
+              (> index.reverse.links.len (* n 3))
+              (set! index.reverse.links.len (* n 3)))
+            (when (> index.packs.links.len n) (set! index.packs.links.len n)))
+          (set! index.top n))
+        (set! s.index (Indexed state))]
+      [(NoIndex) unit])
+    (set! s.len n)
+    s))
 
-(define (opt-copy-lookup [env : (& env OptCopyEnv)] [var : i64]) : ir.CompilerIrMaybeValue
+(define (opt-copy-small-lookup
+  [env : (& OptCopyEnv)]
+  [group : i64]
+  [word : i64]
+  [pack? : bool]) : ir.CompilerIrMaybeValue
   (let
-    [index : i64 (- env.len 1)]
-    (while (>= index 0)
-      (match (& (array-ref env.slots index))
-        [(Copy id value)
-          (when (= id var) (return (Some (ir.compiler-ir-clone-value value))))]
-        [(PackWord _ _ _) unit])
-      (-= index 1))
+    [row : i64 (- env.len 1)]
+    (while (>= row 0)
+      (match (& (array-ref env.slots row))
+        [(Copy dst value)
+          (when
+            (and (not pack?) (= dst group))
+            (return (Some (ir.compiler-ir-clone-value value))))]
+        [(PackWord g w value)
+          (when
+            (and pack? (= g group) (= w word))
+            (return (Some (ir.compiler-ir-clone-value value))))]
+        [(Dead) unit])
+      (-= row 1))
     (No)))
+
+(define (opt-copy-lookup [env : (& OptCopyEnv)] [var : i64]) : ir.CompilerIrMaybeValue
+  (when
+    (<= env.len opt-copy-small-limit)
+    (return (opt-copy-small-lookup env var 0 false)))
+  (match (& env.index)
+    [(NoIndex) (No)]
+    [(Indexed state)
+      (let
+        [row : i64 (opt-stamped-slot-get (& (deref state).destinations) var)]
+        (while (>= row env.len)
+          (set! row (array-ref (deref state).previous.slots row)))
+        (if (< row 0)
+          (No)
+          (match (& (array-ref env.slots row))
+            [(Copy _ value) (Some (ir.compiler-ir-clone-value value))]
+            [_ (No)])))]))
 
 (define (opt-copy-pack-word-lookup
-  [env : (& env OptCopyEnv)]
+  [env : (& OptCopyEnv)]
   [group : i64]
-  [index : i64]) : ir.CompilerIrMaybeValue
-  (let
-    [at : i64 (- env.len 1)]
-    (while (>= at 0)
-      (match (& (array-ref env.slots at))
-        [(Copy _ _) unit]
-        [(PackWord found-group found-index value)
+  [word : i64]) : ir.CompilerIrMaybeValue
+  (when
+    (<= env.len opt-copy-small-limit)
+    (return (opt-copy-small-lookup env group word true)))
+  (match (& env.index)
+    [(NoIndex) (No)]
+    [(Indexed state)
+      (let
+        [row : i64
+          (opt-hashed-row-head
+            (& (deref state).packs)
+            (opt-copy-pack-hash group word))]
+        (while (>= row 0)
           (when
-            (and (= found-group group) (= found-index index))
-            (return (Some (ir.compiler-ir-clone-value value))))])
-      (-= at 1))
-    (No)))
+            (< row env.len)
+            (match (& (array-ref env.slots row))
+              [(PackWord g w value)
+                (when
+                  (and (= g group) (= w word))
+                  (return (Some (ir.compiler-ir-clone-value value))))]
+              [_ unit]))
+          (set! row (opt-hashed-row-next (& (deref state).packs) row)))
+        (No))]))
 
-;; Drop the mapping for `var` and any mapping whose replacement is `CompilerIrValue.Var
-;; var`, so redefining either a copied destination or a copied source clears the
-;; stale copy fact.
-(define (opt-copy-entry-mentions-var?
-  [entry : (& entry OptCopyEntry)]
-  [var : i64]) : bool
+(define (opt-copy-entry-mentions-var? [entry : (& OptCopyEntry)] [var : i64]) : bool
   (match entry
     [(Copy id value) (or (= id var) (opt-value-is-var? value var))]
-    [(PackWord group _ value) (or (= group var) (opt-value-is-var? value var))]))
+    [(PackWord group _ value) (or (= group var) (opt-value-is-var? value var))]
+    [(Dead) false]))
+
+(define (opt-copy-snapshot-mentions-var?
+  [index : (& OptReverseRows)]
+  [count : i64]
+  [var : i64]) : bool
+  (let
+    [link : i64 (opt-stamped-slot-get (& index.heads) var)]
+    (while (and (>= link 0) (>= (/ link 3) count))
+      (set! link (array-ref index.links.slots link).next))
+    (>= link 0)))
+
+(define (opt-copy-env-without-var [env : (& env OptCopyEnv)] [var : i64]) : OptCopyEnv
+  (let
+    [kept : OptCopyEnv (opt-copy-env-with-capacity env.len)]
+    (for [row (iterator.range 0 env.len)]
+      (unless
+        (opt-copy-entry-mentions-var? (& (array-ref env.slots row)) var)
+        (set!
+          kept
+          (opt-copy-env-push
+            kept
+            (unsafe
+              (ptr-read
+                (ptr-offset
+                  (ptr-cast (__tl_array-data env.slots) : (Ptr OptCopyEntry))
+                  row)))))))
+    kept))
+
+(define (opt-copy-invalidate-small! [env : (&mut OptCopyEnv)] [var : i64]) : i64
+  (let
+    [write : i64 0]
+    (for [row (iterator.range 0 env.len)]
+      (unless
+        (opt-copy-entry-mentions-var? (& (array-ref env.slots row)) var)
+        (when
+          (< write row)
+          (set!
+            (array-ref env.slots write)
+            (unsafe
+              (ptr-read (ptr-offset (__tl_array-data env.slots) row)))))
+        (+= write 1)))
+    (set! env.len write)
+    write))
 
 (define (opt-copy-invalidate-var [env : OptCopyEnv] [var : i64]) : OptCopyEnv
-  (let
-    [count : i64 env.len]
-    [first : i64 0]
-    (while (and
-      (< first count)
-      (not (opt-copy-entry-mentions-var? (& (array-ref env.slots first)) var)))
-      (+= first 1))
-    (if (>= first count)
-      env
+  (when (= env.len 0) (return env))
+  (match (replace! env.index (NoIndex))
+    [(NoIndex) env]
+    [(Indexed state)
       (let
-        [kept : OptCopyEnv (opt-copy-env-with-capacity count)]
-        (for [index (iterator.range 0 count)]
-          (unless
-            (and
-              (>= index first)
-              (opt-copy-entry-mentions-var? (& (array-ref env.slots index)) var))
-            (set!
-              kept
-              (opt-copy-env-push
-                kept
-                ;; The old slots can still be visible to retained snapshots.
-                (unsafe
-                  (ptr-read (ptr-offset (__tl_array-data env.slots) index)))))
-            unit))
-        kept))))
+        [index (&mut (__tl-box-place state))]
+        (if env.local?
+          (if index.indexed?
+            (let
+              [row : i64 (opt-reverse-row-head (& index.reverse) var)]
+              (while (>= row 0)
+                (opt-copy-index-remove! index row (& (array-ref env.slots row)))
+                (set! (array-ref env.slots row) (Dead))
+                (set! row (opt-reverse-row-head (& index.reverse) var))))
+            (set! index.top (opt-copy-invalidate-small! (&mut env) var)))
+          (if index.indexed?
+            (when
+              (opt-copy-snapshot-mentions-var? (& index.reverse) env.len var)
+              (return (opt-copy-env-without-var (& env) var)))
+            (for [row (iterator.range 0 env.len)]
+              (when
+                (opt-copy-entry-mentions-var? (& (array-ref env.slots row)) var)
+                (return (opt-copy-env-without-var (& env) var))))))
+        (set! env.index (Indexed state))
+        env)]))
 
 ;; Only var copies and unambiguous scalar literals are safe to propagate in this
 ;; slice; F64/String/global sources stay put until their backend paths exist.
@@ -8063,6 +8563,7 @@
         rw
         (& env)
         (owned_view.compiler-owned-reference-shared-view instr))]
+    (when (= env.len 0) (set! env.local? true))
     (Result (opt-copy-update-env env rewritten) rewritten)))
 
 ;; --- block-local redundant bounds-check elimination -------------------------
@@ -57502,13 +58003,15 @@
 (define (opt-fold-strength-cse-rewrite!
   [type-segment-bases : i64]
   [exprs : (&mut exprs OptExprTable)]
+  [fold-state : (&mut OptConstEnv)]
+  [strength-state : (&mut OptConstEnv)]
   [instrs : (&mut ir.CompilerIrInstrSeq)]) : i64
   (let
     [store-count : i64 0]
-    [fold-state : OptConstEnv (Nil)]
-    [strength-state : OptConstEnv (Nil)]
     [cse-state : OptExprTable (opt-expr-table-clear exprs)]
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
+    (opt-const-clear! fold-state)
+    (opt-const-clear! strength-state)
     (for [index (iterator.range 0 count)]
       (let
         [rmw? : bool
@@ -57520,11 +58023,11 @@
         [folded : ir.CompilerIrInstr
           (opt-fold-instr!
             type-segment-bases
-            (&mut fold-state)
+            fold-state
             (ir.compiler-ir-instr-seq-ref instrs index)
             rmw?)]
         [strengthened : ir.CompilerIrInstr
-          (opt-strength-instr! (&mut strength-state) folded)]
+          (opt-strength-instr! strength-state folded)]
         (match (opt-cse-instr
           type-segment-bases
           (replace! cse-state (Empty))
@@ -57537,8 +58040,8 @@
             (ir.compiler-ir-instr-seq-set! instrs index rewritten)
             (when
               (> (opt-addr-taken-count) 0)
-              (opt-const-forget-addr-taken! (&mut fold-state))
-              (opt-const-forget-addr-taken! (&mut strength-state)))
+              (opt-const-forget-addr-taken! fold-state)
+              (opt-const-forget-addr-taken! strength-state))
             (set! cse-state next-cse)])))
     (opt-expr-table-keep! exprs cse-state)
     store-count))
@@ -57547,7 +58050,12 @@
   [type-segment-bases : i64]
   [exprs : (&mut exprs OptExprTable)]
   [instrs : ir.CompilerIrInstrSeq]) : i64
-  (opt-fold-strength-cse-rewrite! type-segment-bases exprs (&mut instrs)))
+  (opt-fold-strength-cse-rewrite!
+    type-segment-bases
+    exprs
+    (&mut (Nil))
+    (&mut (Nil))
+    (&mut instrs)))
 
 ;; Native Slice parameters are two-word register groups passed by value. Their
 ;; data/length words cannot change when a body store mutates one of the buffers,
@@ -58056,6 +58564,8 @@
             (opt-fold-strength-cse-rewrite!
               options.type-segment-bases
               (&mut tables.exprs)
+              (&mut tables.fold)
+              (&mut tables.strength)
               (&mut work))
             (opt-block-store-count (& work)))]
         (set!
@@ -126204,21 +126714,56 @@
   (value ir.CompilerIrValue)
   (epoch i64))
 
-;; Dense load table ordered oldest-at-0, newest-at-(len - 1). Lookups and
-;; transfers walk newest-first; compaction walks oldest-first and keeps exact
-;; relative order.
-(defstruct OptLoadTable
-  (slots (__tl_dyn-array OptLoadEntry))
-  (len i64))
+(import (vector.vector OptLoadEntry core) as opt_load_entry_vec)
 
-(define opt-load-table-empty-slots : (__tl_dyn-array OptLoadEntry)
-  (__tl_make-array OptLoadEntry 0))
+(defstruct OptLoadOrder
+  (older i64)
+  (newer i64)
+  (narrow? bool))
+
+(import (vector.vector OptLoadOrder core) as opt_load_order_vec)
+
+(defstruct OptLoadIndexes
+  (keys OptHashedRows)
+  (values OptHashedRows)
+  (reverse OptReverseRows)
+  (bases OptHashedRows)
+  (locations OptHashedRows)
+  (slow OptHashedRows))
+
+(defenum OptMaybeLoadIndexes
+  (NoIndex)
+  (Indexed (Box OptLoadIndexes)))
+
+;; Small tables share the same ordered rows and need no secondary storage.
+;; Promote once per table. Later removals keep the indexes for reuse.
+(define opt-load-small-limit : i64
+  8)
+
+;; Rows keep their IDs while live. Order is separate from the lookup indexes:
+;; copies and join phi admission visit newest first, joins keep the left order.
+(defstruct OptLoadTable
+  (rows opt_load_entry_vec.Vec)
+  (order opt_load_order_vec.Vec)
+  (len i64)
+  (oldest i64)
+  (newest i64)
+  (free i64)
+  (max-epoch i64)
+  (index OptMaybeLoadIndexes))
+
+(define opt-load-empty-table : (__tl_dyn-array OptLoadTable)
+  (__tl_make-array OptLoadTable 1))
 
 (define (opt-load-table-empty) : OptLoadTable
-  (OptLoadTable
-    (unsafe
-      (ptr-read (ptr-addr-of opt-load-table-empty-slots)))
-    0))
+  (let
+    [table : OptLoadTable
+      (unsafe
+        (ptr-read (__tl_array-data opt-load-empty-table)))]
+    (set! table.oldest -1)
+    (set! table.newest -1)
+    (set! table.free -1)
+    table))
 
 ;; Resolved global-based addresses: var -> (global symbol, byte offset,
 ;; value-base?), in a bounded dense table.
@@ -126570,66 +127115,313 @@
             [(No) (Raw (ir.compiler-ir-clone-value addr) ty false)])])]
     [_ (Raw (ir.compiler-ir-clone-value addr) ty false)]))
 
-(define (opt-load-table-clone [table : (& OptLoadTable)]) : OptLoadTable
+(define (opt-load-key-type-hash [bases : i64] [key : (& OptLoadKey)]) : i64
+  (match key
+    [(or (Raw _ ty _) (Field _ _ ty _) (ScaledField _ _ _ ty _)
+         (GlobalField _ _ ty _))
+      (opt-type-hash bases ty)]))
+
+(define (opt-load-key-hash [bases : i64] [key : (& OptLoadKey)]) : i64
+  (hash.combine
+    (opt-load-key-type-hash bases key)
+    (match key
+      [(Raw addr _ element?)
+        (hash.combine
+          1
+          (hash.combine (opt-value-hash addr) (hash.bool element?)))]
+      [(Field base off _ header?)
+        (hash.combine
+          2
+          (hash.combine (opt-copy-pack-hash base off) (hash.bool header?)))]
+      [(ScaledField base index scale _ header?)
+        (hash.combine
+          3
+          (hash.combine
+            (opt-copy-pack-hash base index)
+            (hash.combine (hash.i64 scale) (hash.bool header?))))]
+      [(GlobalField global off _ value?)
+        (hash.combine
+          4
+          (hash.combine (opt-copy-pack-hash global off) (hash.bool value?)))])))
+
+(define (opt-load-key-base [key : (& OptLoadKey)]) : i64
+  (match key
+    [(or (Field base _ _ _) (ScaledField base _ _ _ _)) base]
+    [(Raw addr _ _) (opt-reverse-value-var addr)]
+    [(GlobalField _ _ _ _) opt-no-reverse-var]))
+
+(define (opt-load-table-older [table : (& OptLoadTable)] [row : i64]) : i64
+  (array-ref table.order.slots row).older)
+
+(define (opt-load-table-newer [table : (& OptLoadTable)] [row : i64]) : i64
+  (array-ref table.order.slots row).newer)
+
+(define (opt-load-row-index!
+  [bases : i64]
+  [index : (&mut OptLoadIndexes)]
+  [row : i64]
+  [entry : (& OptLoadEntry)]) : bool
   (let
-    [len : i64 table.len]
-    (if (= len 0)
-      (opt-load-table-empty)
-      (let
-        [out : (__tl_dyn-array OptLoadEntry) (__tl_make-array OptLoadEntry len)]
-        (for [index (iterator.range 0 len)]
-          (set!
-            (array-ref out index)
-            (opt-load-entry-clone (& (array-ref table.slots index)))))
-        (OptLoadTable out len)))))
+    [base : i64 (opt-load-key-base (& entry.key))]
+    [narrow? : bool
+      (match (& entry.key)
+        [(Field _ off ty _)
+          (and
+            (<= off 9223372036854775791)
+            (> (opt-load-loc-type-size bases ty) 0))]
+        [_ false])]
+    (opt-hashed-row-link!
+      (&mut index.keys)
+      row
+      (opt-load-key-hash bases (& entry.key)))
+    (opt-hashed-row-link!
+      (&mut index.values)
+      row
+      (hash.combine
+        (opt-value-hash (& entry.value))
+        (opt-load-key-type-hash bases (& entry.key))))
+    (opt-reverse-row-link!
+      (&mut index.reverse)
+      row
+      base
+      (match (& entry.key)
+        [(ScaledField _ index _ _ _) index]
+        [_ opt-no-reverse-var])
+      (opt-reverse-value-var (& entry.value)))
+    (opt-hashed-row-link! (&mut index.bases) row base)
+    (if narrow?
+      (match (& entry.key)
+        [(Field _ off _ _)
+          (opt-hashed-row-link!
+            (&mut index.locations)
+            row
+            (opt-copy-pack-hash base off))]
+        [_ unit])
+      (opt-hashed-row-link! (&mut index.slow) row base))
+    narrow?))
+
+(define (opt-load-table-promote! [bases : i64] [table : (&mut OptLoadTable)]) : unit
+  (let
+    [index : OptLoadIndexes
+      (OptLoadIndexes
+        (opt-hashed-rows-new)
+        (opt-hashed-rows-new)
+        (opt-reverse-rows-new)
+        (opt-hashed-rows-new)
+        (opt-hashed-rows-new)
+        (opt-hashed-rows-new))]
+    [row : i64 table.oldest]
+    (while (>= row 0)
+      (set!
+        (array-ref table.order.slots row).narrow?
+        (opt-load-row-index!
+          bases
+          (&mut index)
+          row
+          (& (array-ref table.rows.slots row))))
+      (set! row (opt-load-table-newer (& table) row)))
+    (set! table.index (Indexed (box index)))))
+
+(define (opt-load-table-add!
+  [bases : i64]
+  [table : (&mut OptLoadTable)]
+  [entry : OptLoadEntry]) : unit
+  (let
+    [row : i64
+      (if (>= table.free 0)
+        table.free
+        table.rows.len)]
+    [order : OptLoadOrder (OptLoadOrder table.newest -1 false)]
+    (when (> entry.epoch table.max-epoch) (set! table.max-epoch entry.epoch))
+    (if (>= table.free 0)
+      (begin
+        (set! table.free (opt-load-table-newer (& table) row))
+        (set! (array-ref table.rows.slots row) entry)
+        (set! (array-ref table.order.slots row) order))
+      (begin
+        (opt_load_entry_vec.push-ref! (&mut table.rows) entry)
+        (opt_load_order_vec.push-ref! (&mut table.order) order)))
+    (if (>= table.newest 0)
+      (set! (array-ref table.order.slots table.newest).newer row)
+      (set! table.oldest row))
+    (set! table.newest row)
+    (+= table.len 1)
+    (match (replace! table.index (NoIndex))
+      [(Indexed state)
+        (set!
+          (array-ref table.order.slots row).narrow?
+          (opt-load-row-index!
+            bases
+            (&mut (__tl-box-place state))
+            row
+            (& (array-ref table.rows.slots row))))
+        (set! table.index (Indexed state))]
+      [(NoIndex)
+        (when
+          (> table.len opt-load-small-limit)
+          (opt-load-table-promote! bases table))])))
+
+(define (opt-load-row-unindex!
+  [index : (&mut OptLoadIndexes)]
+  [row : i64]
+  [narrow? : bool]) : unit
+  (opt-hashed-row-unlink! (&mut index.keys) row)
+  (opt-hashed-row-unlink! (&mut index.values) row)
+  (opt-reverse-row-unlink! (&mut index.reverse) row)
+  (opt-hashed-row-unlink! (&mut index.bases) row)
+  (if narrow?
+    (opt-hashed-row-unlink! (&mut index.locations) row)
+    (opt-hashed-row-unlink! (&mut index.slow) row)))
+
+(define (opt-load-table-remove! [table : (&mut OptLoadTable)] [row : i64]) : unit
+  (let
+    [older : i64 (opt-load-table-older (& table) row)]
+    [newer : i64 (opt-load-table-newer (& table) row)]
+    (match (replace! table.index (NoIndex))
+      [(Indexed state)
+        (opt-load-row-unindex!
+          (&mut (__tl-box-place state))
+          row
+          (array-ref table.order.slots row).narrow?)
+        (set! table.index (Indexed state))]
+      [(NoIndex) unit])
+    (if (>= older 0)
+      (set! (array-ref table.order.slots older).newer newer)
+      (set! table.oldest newer))
+    (if (>= newer 0)
+      (set! (array-ref table.order.slots newer).older older)
+      (set! table.newest older))
+    (set! (array-ref table.order.slots row).newer table.free)
+    (set! table.free row)
+    (-= table.len 1)))
+
+(define (opt-load-table-clone [bases : i64] [table : (& OptLoadTable)]) : OptLoadTable
+  (let
+    [out : OptLoadTable (opt-load-table-empty)]
+    [row : i64 table.oldest]
+    (while (>= row 0)
+      (opt-load-table-add!
+        bases
+        (&mut out)
+        (opt-load-entry-clone (& (array-ref table.rows.slots row))))
+      (set! row (opt-load-table-newer table row)))
+    out))
+
+(defenum OptLoadIndexLane
+  (Keys)
+  (Values)
+  (Bases)
+  (Locations)
+  (Slow))
+
+(define (opt-load-index-lane
+  [index : (& index OptLoadIndexes)]
+  [lane : OptLoadIndexLane]) : (& index OptHashedRows)
+  (match lane
+    [(Keys) (& index.keys)]
+    [(Values) (& index.values)]
+    [(Bases) (& index.bases)]
+    [(Locations) (& index.locations)]
+    [(Slow) (& index.slow)]))
+
+(define (opt-load-table-indexed? [table : (& OptLoadTable)]) : bool
+  (match (& table.index)
+    [(NoIndex) false]
+    [(Indexed _) true]))
+
+(define (opt-load-index-head
+  [table : (& OptLoadTable)]
+  [lane : OptLoadIndexLane]
+  [key : i64]) : i64
+  (match (& table.index)
+    [(NoIndex) -1]
+    [(Indexed state)
+      (opt-hashed-row-head (opt-load-index-lane (& (deref state)) lane) key)]))
+
+(define (opt-load-index-next
+  [table : (& OptLoadTable)]
+  [lane : OptLoadIndexLane]
+  [row : i64]) : i64
+  (match (& table.index)
+    [(NoIndex) -1]
+    [(Indexed state)
+      (opt-hashed-row-next (opt-load-index-lane (& (deref state)) lane) row)]))
 
 (define (opt-load-table-find-index
   [type-segment-bases : i64]
   [table : (& OptLoadTable)]
   [key : (& OptLoadKey)]) : i64
+  (when (= table.len 0) (return -1))
   (let
-    [index : i64 (- table.len 1)]
-    (while (>= index 0)
+    [indexed? : bool (opt-load-table-indexed? table)]
+    [row : i64
+      (if indexed?
+        (opt-load-index-head
+          table
+          (Keys)
+          (opt-load-key-hash type-segment-bases key))
+        table.newest)]
+    (while (>= row 0)
       (when
         (opt-load-key-eq
           type-segment-bases
-          (& (array-ref table.slots index).key)
+          (& (array-ref table.rows.slots row).key)
           key)
-        (return index))
-      (-= index 1))
-    (- 0 1)))
+        (return row))
+      (set!
+        row
+        (if indexed?
+          (opt-load-index-next table (Keys) row)
+          (opt-load-table-older table row))))
+    -1))
 
 (define (opt-load-table-lookup
   [type-segment-bases : i64]
   [table : (& OptLoadTable)]
   [key : (& OptLoadKey)]) : ir.CompilerIrMaybeValue
   (let
-    [index : i64 (opt-load-table-find-index type-segment-bases table key)]
-    (if (< index 0)
+    [row : i64 (opt-load-table-find-index type-segment-bases table key)]
+    (if (< row 0)
       (No)
       (Some
-        (ir.compiler-ir-clone-value (& (array-ref table.slots index).value))))))
+        (ir.compiler-ir-clone-value (& (array-ref table.rows.slots row).value))))))
 
 (define (opt-load-table-has-value-with-type?
   [type-segment-bases : i64]
   [table : (& table OptLoadTable)]
   [value : (& ir.CompilerIrValue)]
   [ty : (& ast.AstType)]) : bool
-  (for [index (iterator.range 0 table.len)]
-    (let
-      [entry (& (array-ref table.slots index))]
-      (when
-        (and
-          (opt-value-eq (& entry.value) value)
-          (opt-load-key-type-eq? type-segment-bases (& entry.key) ty))
-        (return true))))
-  false)
+  (when (= table.len 0) (return false))
+  (let
+    [indexed? : bool (opt-load-table-indexed? table)]
+    [row : i64
+      (if indexed?
+        (opt-load-index-head
+          table
+          (Values)
+          (hash.combine
+            (opt-value-hash value)
+            (opt-type-hash type-segment-bases ty)))
+        table.newest)]
+    (while (>= row 0)
+      (let
+        [entry : (& table OptLoadEntry) (& (array-ref table.rows.slots row))]
+        (when
+          (and
+            (opt-value-eq (& entry.value) value)
+            (opt-load-key-type-eq? type-segment-bases (& entry.key) ty))
+          (return true)))
+      (set!
+        row
+        (if indexed?
+          (opt-load-index-next table (Values) row)
+          (opt-load-table-older table row))))
+    false))
 
 (define (opt-load-table-len [table : (& OptLoadTable)]) : i64
   table.len)
 
-;; Bind key -> value. Existing keys move to the newest slot; fresh keys append
-;; while below `cap`.
+;; Updating a key makes it newest, even when admission is at capacity.
 (define (opt-load-table-bind
   [_profile-state : (& profile_state.CompilerProfileMetrics)]
   [type-segment-bases : i64]
@@ -126641,16 +127433,8 @@
   (let
     [found : i64
       (opt-load-table-find-index type-segment-bases (& table) (& key))]
-    [len : i64 table.len]
     (if (>= found 0)
-      (let
-        [slots : (__tl_dyn-array OptLoadEntry) table.slots]
-        (for [i (iterator.range found (- len 1))]
-          (set!
-            (array-ref slots i)
-            (opt-load-entry-clone (& (array-ref slots (+ i 1))))))
-        (set! (array-ref slots (- len 1)) (OptLoadEntry key value epoch))
-        (OptLoadTable slots len))
+      (opt-load-table-remove! (&mut table) found)
       (begin
         (cfg
           compile-profile
@@ -126658,33 +127442,16 @@
             (owned_view.compiler-owned-reference-shared-view _profile-state)
             compiler-opt-load-cse-profile-max-table-size-metric
             compiler-opt-load-cse-profile-table-cap-hits-metric
-            (if (>= len cap)
-              len
-              (+ len 1))
-            (>= len cap)))
-        (if (>= len cap)
-          table
-          (let
-            [old-slots : (__tl_dyn-array OptLoadEntry) table.slots]
-            [old-cap : i64 (array-length old-slots)]
-            [slots : (__tl_dyn-array OptLoadEntry)
-              (if (< len old-cap)
-                old-slots
-                (let
-                  [grown : i64 (opt-dense-next-capacity old-cap)]
-                  [next-cap : i64
-                    (if (and (> cap 0) (> grown cap))
-                      cap
-                      grown)]
-                  [out : (__tl_dyn-array OptLoadEntry)
-                    (__tl_make-array OptLoadEntry next-cap)]
-                  (for [i (iterator.range 0 len)]
-                    (set!
-                      (array-ref out i)
-                      (opt-load-entry-clone (& (array-ref old-slots i)))))
-                  out))]
-            (set! (array-ref slots len) (OptLoadEntry key value epoch))
-            (OptLoadTable slots (+ len 1))))))))
+            (if (>= table.len cap)
+              table.len
+              (+ table.len 1))
+            (>= table.len cap)))
+        (when (>= table.len cap) (return table))))
+    (opt-load-table-add!
+      type-segment-bases
+      (&mut table)
+      (OptLoadEntry key value epoch))
+    table))
 
 (defstruct OptLoadFacts
   (:lifetimes headers sources calls cells)
@@ -126715,10 +127482,10 @@
   [xfer : OptLoadCopyTransfer]) : OptLoadTable
   (let
     [out : OptLoadTable out-in]
-    [index : i64 (- source.len 1)]
+    [index : i64 source.newest]
     (while (>= index 0)
       (let
-        [entry (& (array-ref source.slots index))]
+        [entry (& (array-ref source.rows.slots index))]
         (match (& entry.key)
           [(Field base off ty _)
             (let
@@ -126751,33 +127518,36 @@
                     (ir.compiler-ir-clone-value (& entry.value))
                     xfer.epoch))))]
           [_ unit]))
-      (-= index 1))
+      (set! index (opt-load-table-older source index)))
     out))
 
-(define (opt-load-entry-mentions-var?
-  [entry : (& entry OptLoadEntry)]
-  [var : i64]) : bool
-  (or
-    (opt-value-is-var? (& entry.value) var)
-    (opt-load-key-uses-var? (& entry.key) var)))
+(define (opt-load-reverse-head [table : (& OptLoadTable)] [var : i64]) : i64
+  (match (& table.index)
+    [(NoIndex) -1]
+    [(Indexed state) (opt-reverse-row-head (& (deref state).reverse) var)]))
 
-;; Drop entries whose key references `var` or whose cached value is `var`.
-;; Compacts in place; when nothing matches, no slot is moved or cloned.
 (define (opt-load-table-invalidate-var [table : OptLoadTable] [var : i64]) : OptLoadTable
-  (let
-    [slots : (__tl_dyn-array OptLoadEntry) table.slots]
-    [count : i64 table.len]
-    [write : i64 0]
-    (for [read (iterator.range 0 count)]
-      (unless
-        (opt-load-entry-mentions-var? (& (array-ref slots read)) var)
-        (when
-          (not (= write read))
-          (set!
-            (array-ref slots write)
-            (opt-load-entry-clone (& (array-ref slots read)))))
-        (+= write 1)))
-    (OptLoadTable slots write)))
+  (when (= table.len 0) (return table))
+  (if (opt-load-table-indexed? (& table))
+    (let
+      [row : i64 (opt-load-reverse-head (& table) var)]
+      (while (>= row 0)
+        (opt-load-table-remove! (&mut table) row)
+        (set! row (opt-load-reverse-head (& table) var))))
+    (let
+      [row : i64 table.newest]
+      (while (>= row 0)
+        (let
+          [older : i64 (opt-load-table-older (& table) row)]
+          (when
+            (or
+              (opt-load-key-uses-var?
+                (& (array-ref table.rows.slots row).key)
+                var)
+              (opt-value-is-var? (& (array-ref table.rows.slots row).value) var))
+            (opt-load-table-remove! (&mut table) row))
+          (set! row older)))))
+  table)
 
 ;; Does an entry provably NOT alias a classified store? (GAP4 rules; anything
 ;; not provably disjoint is dropped.)
@@ -126903,47 +127673,187 @@
   [table : OptLoadTable]
   [writes : (OptLoadCellWrites index)]) : OptLoadTable
   (let
-    [slots : (__tl_dyn-array OptLoadEntry) table.slots]
-    [count : i64 table.len]
-    [write : i64 0]
-    (for [read (iterator.range 0 count)]
+    [row : i64 table.oldest]
+    (while (>= row 0)
+      (let
+        [next : i64 (opt-load-table-newer (& table) row)]
+        (unless
+          (opt-load-entry-survives-cell-writes?
+            writes
+            (& (array-ref table.rows.slots row)))
+          (opt-load-table-remove! (&mut table) row))
+        (set! row next)))
+    table))
+
+(define (opt-load-table-filter-store-row!
+  [type-segment-bases : i64]
+  [table : (&mut OptLoadTable)]
+  [facts : (& OptAliasFacts)]
+  [store-root : OptAliasRoot]
+  [class : (& OptLoadStoreClass)]
+  [row : i64]) : unit
+  (unless
+    (opt-load-entry-survives-store?
+      type-segment-bases
+      facts
+      store-root
+      class
+      (& (array-ref table.rows.slots row)))
+    (opt-load-table-remove! table row)))
+
+;; The location index holds fields of at most 16 bytes. A narrow store need
+;; only visit offsets that can overlap, plus the base's unindexed rows.
+(define (opt-load-table-filter-narrow-store!
+  [type-segment-bases : i64]
+  [table : (&mut OptLoadTable)]
+  [facts : (& OptAliasFacts)]
+  [store-root : OptAliasRoot]
+  [class : (& OptLoadStoreClass)]
+  [base : i64]
+  [off : i64]
+  [width : i64]) : unit
+  (for [offset (iterator.range (- off 15) (+ off width))]
+    (let
+      [row : i64
+        (opt-load-index-head
+          (& table)
+          (Locations)
+          (opt-copy-pack-hash base offset))]
+      (while (>= row 0)
+        (let
+          [next : i64 (opt-load-index-next (& table) (Locations) row)]
+          (match (& (array-ref table.rows.slots row).key)
+            [(Field found at _ _)
+              (when
+                (and (= found base) (= at offset))
+                (opt-load-table-filter-store-row!
+                  type-segment-bases
+                  table
+                  facts
+                  store-root
+                  class
+                  row))]
+            [_ unit])
+          (set! row next)))))
+  (let
+    [row : i64 (opt-load-index-head (& table) (Slow) base)]
+    (while (>= row 0)
+      (let
+        [next : i64 (opt-load-index-next (& table) (Slow) row)]
+        (opt-load-table-filter-store-row!
+          type-segment-bases
+          table
+          facts
+          store-root
+          class
+          row)
+        (set! row next)))))
+
+(define (opt-load-table-filter-store-base!
+  [type-segment-bases : i64]
+  [table : (&mut OptLoadTable)]
+  [facts : (& OptAliasFacts)]
+  [store-root : OptAliasRoot]
+  [class : (& OptLoadStoreClass)]
+  [base : i64]
+  [head : i64]) : unit
+  (when
+    (and
+      (!= base opt-no-reverse-var)
+      (opt-alias-store-root-disjoint?
+        store-root
+        (opt-alias-root-of-var facts base)))
+    (return unit))
+  (match class
+    [(OptLoadStoreField target off width _ _)
       (when
-        (opt-load-entry-survives-cell-writes? writes (& (array-ref slots read)))
-        (when
-          (not (= write read))
-          (set!
-            (array-ref slots write)
-            (opt-load-entry-clone (& (array-ref slots read)))))
-        (+= write 1)))
-    (OptLoadTable slots write)))
+        (and
+          (= base target)
+          (<= width 16)
+          (<= off (- 9223372036854775807 width))
+          (>= off -9223372036854775793))
+        (opt-load-table-filter-narrow-store!
+          type-segment-bases
+          table
+          facts
+          store-root
+          class
+          base
+          off
+          width)
+        (return unit))]
+    [_ unit])
+  (let
+    [row : i64 head]
+    (while (>= row 0)
+      (let
+        [next : i64 (opt-load-index-next (& table) (Bases) row)]
+        (opt-load-table-filter-store-row!
+          type-segment-bases
+          table
+          facts
+          store-root
+          class
+          row)
+        (set! row next)))))
+
+(define (opt-load-next-base [table : (& OptLoadTable)] [from : i64]) : i64
+  (match (& table.index)
+    [(NoIndex) -1]
+    [(Indexed state)
+      (let
+        [at : i64
+          (opt_i64_i64_map.next-occupied (& (deref state).bases.heads) from)]
+        (if (< at (opt_i64_i64_map.capacity (& (deref state).bases.heads)))
+          at
+          -1))]))
+
+(define (opt-load-base-at [table : (& OptLoadTable)] [at : i64]) : opt_i64_i64_map.Entry
+  (match (& table.index)
+    [(NoIndex) (EntryNone)]
+    [(Indexed state)
+      (opt_i64_i64_map.entry-at (& (deref state).bases.heads) at)]))
 
 (define (opt-load-table-filter-store
   [type-segment-bases : i64]
-  [table : (& table OptLoadTable)]
-  [facts : (& facts OptAliasFacts)]
+  [table : OptLoadTable]
+  [facts : (& OptAliasFacts)]
   [store-root : OptAliasRoot]
   [class : (& OptLoadStoreClass)]) : OptLoadTable
-  (let
-    [count : i64 table.len]
-    (if (= count 0)
-      (opt-load-table-empty)
-      (let
-        [out : (__tl_dyn-array OptLoadEntry)
-          (__tl_make-array OptLoadEntry count)]
-        [write : i64 0]
-        (for [read (iterator.range 0 count)]
-          (let
-            [entry (& (array-ref table.slots read))]
-            (when
-              (opt-load-entry-survives-store?
-                type-segment-bases
-                facts
-                store-root
-                class
-                entry)
-              (set! (array-ref out write) (opt-load-entry-clone entry))
-              (+= write 1))))
-        (OptLoadTable out write)))))
+  (when (= table.len 0) (return table))
+  (match store-root
+    [(Fresh _ epoch) (when (< table.max-epoch epoch) (return table))]
+    [_ unit])
+  (if (opt-load-table-indexed? (& table))
+    (let
+      [at : i64 (opt-load-next-base (& table) 0)]
+      (while (>= at 0)
+        (match (opt-load-base-at (& table) at)
+          [(EntrySome base head)
+            (opt-load-table-filter-store-base!
+              type-segment-bases
+              (&mut table)
+              facts
+              store-root
+              class
+              base
+              head)]
+          [(EntryNone) unit])
+        (set! at (opt-load-next-base (& table) (+ at 1)))))
+    (let
+      [row : i64 table.newest]
+      (while (>= row 0)
+        (let
+          [older : i64 (opt-load-table-older (& table) row)]
+          (opt-load-table-filter-store-row!
+            type-segment-bases
+            (&mut table)
+            facts
+            store-root
+            class
+            row)
+          (set! row older)))))
+  table)
 
 ;; Classify a store's target from the pointer kinds; `width` is the byte size
 ;; actually written (StorePtr type width / CopyBytes size) and `ty` is the
@@ -127409,7 +128319,7 @@
               table
               (opt-load-table-filter-store
                 type-segment-bases
-                (& table)
+                table
                 facts
                 (opt-alias-root-of-value facts value)
                 (& (OptLoadStoreUnknown))))])))
@@ -127450,7 +128360,7 @@
       (if (opt-call-memory-summary-element? summary)
         (opt-load-table-filter-store
           type-segment-bases
-          (& table)
+          table
           facts
           (NoRoot)
           (&
@@ -127586,23 +128496,24 @@
           (opt-load-classify-store kinds ptr width (ast.clone-ast-type ty))]
         [store-root : OptAliasRoot (opt-alias-root-of-value (& facts) ptr)]
         [next-epoch : i64 (opt-load-cse-epoch-step epoch instr)]
-        [filtered : OptLoadTable
-          (opt-load-table-filter-store
-            load.type-segment-bases
-            (& table)
-            facts
-            store-root
-            (& class))]
-        (match class
+        (match (& class)
           [(OptLoadStoreUnknown)
-            (State
-              facts
-              filtered
-              kinds
-              table-cap
-              next-epoch
-              (opt-load-global-bases-clear bases)
-              profile-state)]
+            (let
+              [filtered : OptLoadTable
+                (opt-load-table-filter-store
+                  load.type-segment-bases
+                  table
+                  (& facts)
+                  store-root
+                  (& class))]
+              (State
+                facts
+                filtered
+                kinds
+                table-cap
+                next-epoch
+                (opt-load-global-bases-clear bases)
+                profile-state))]
           [_
             (let
               [key : OptLoadKey
@@ -127631,6 +128542,13 @@
                       ty
                       width))
                   (No))]
+              [filtered : OptLoadTable
+                (opt-load-table-filter-store
+                  load.type-segment-bases
+                  table
+                  facts
+                  store-root
+                  (& class))]
               (State
                 facts
                 (match forwarded
@@ -127678,7 +128596,7 @@
         [filtered : OptLoadTable
           (opt-load-table-filter-store
             load.type-segment-bases
-            (& table)
+            table
             facts
             store-root
             (& filter-class))]
@@ -127704,7 +128622,9 @@
                       (opt-load-ranges-disjoint? src-off size dst-off size))
                       (let
                         [snapshot : OptLoadTable
-                          (opt-load-table-clone (& filtered))]
+                          (opt-load-table-clone
+                            load.type-segment-bases
+                            (& filtered))]
                         (opt-load-table-transfer-copy-fields
                           (& profile-state)
                           load
@@ -129546,12 +130466,14 @@
 
 ;; Alias facts, load table, pointer kinds, and global bases are mutable dense
 ;; tables; entering a block through a shared predecessor must process copies.
-(define (opt-load-cse-state-clone-facts [state : (& OptLoadCseState)]) : OptLoadCseState
+(define (opt-load-cse-state-clone-facts
+  [type-segment-bases : i64]
+  [state : (& OptLoadCseState)]) : OptLoadCseState
   (match state
     [(State facts table kinds table-cap epoch bases profile-state)
       (State
         (opt-alias-clone (& facts))
-        (opt-load-table-clone (& table))
+        (opt-load-table-clone type-segment-bases (& table))
         (opt-load-kinds-clone (& profile-state) (& kinds))
         table-cap
         epoch
@@ -129563,34 +130485,29 @@
   [a : (& a OptLoadTable)]
   [b : (& b OptLoadTable)]) : OptLoadTable
   (let
-    [a-len : i64 a.len]
-    (if (or (= a-len 0) (= b.len 0))
-      (opt-load-table-empty)
-      (let
-        [out : (__tl_dyn-array OptLoadEntry)
-          (__tl_make-array OptLoadEntry a-len)]
-        [write : i64 0]
-        (for [read (iterator.range 0 a-len)]
-          (let
-            [entry (& (array-ref a.slots read))]
-            [found : i64
-              (opt-load-table-find-index type-segment-bases b (& entry.key))]
-            (when
-              (>= found 0)
-              (let
-                [other (& (array-ref b.slots found))]
-                (when
-                  (opt-value-eq (& other.value) (& entry.value))
-                  (set!
-                    (array-ref out write)
-                    (OptLoadEntry
-                      (opt-load-key-clone (& entry.key))
-                      (ir.compiler-ir-clone-value (& entry.value))
-                      (if (< entry.epoch other.epoch)
-                        other.epoch
-                        entry.epoch)))
-                  (+= write 1))))))
-        (OptLoadTable out write)))))
+    [out : OptLoadTable (opt-load-table-empty)]
+    [row : i64 a.oldest]
+    (when
+      (> b.len 0)
+      (while (>= row 0)
+        (let
+          [entry : (& a OptLoadEntry) (& (array-ref a.rows.slots row))]
+          [found : i64
+            (opt-load-table-find-index type-segment-bases b (& entry.key))]
+          (when
+            (>= found 0)
+            (let
+              [other : (& b OptLoadEntry) (& (array-ref b.rows.slots found))]
+              (when
+                (opt-value-eq (& other.value) (& entry.value))
+                (let
+                  [copy : OptLoadEntry (opt-load-entry-clone entry)]
+                  (when
+                    (< copy.epoch other.epoch)
+                    (set! copy.epoch other.epoch))
+                  (opt-load-table-add! type-segment-bases (&mut out) copy))))))
+        (set! row (opt-load-table-newer a row))))
+    out))
 
 (define (opt-load-cse-state-intersect
   [type-segment-bases : i64]
@@ -129621,49 +130538,46 @@
     [_ false]))
 
 (define (opt-load-table-filter-loop-carry
+  [type-segment-bases : i64]
   [table : (& table OptLoadTable)]
   [sources : (& sources OptValueSources)]
   [uses : (& uses opt_i64_i64_map.Map)]
   [live-values? : bool]
   [descriptor? : bool]) : OptLoadTable
   (let
-    [count : i64 table.len]
-    (if (= count 0)
-      (opt-load-table-empty)
+    [out : OptLoadTable (opt-load-table-empty)]
+    [row : i64 table.oldest]
+    (while (>= row 0)
       (let
-        [out : (__tl_dyn-array OptLoadEntry)
-          (__tl_make-array OptLoadEntry count)]
-        [write : i64 0]
-        (for [read (iterator.range 0 count)]
-          (let
-            [entry (& (array-ref table.slots read))]
-            [keep? : bool
-              (or
-                (and
-                  descriptor?
-                  (opt-load-entry-descriptor-stable? entry sources))
-                (and
-                  live-values?
-                  (match (& entry.key)
-                    [(Raw value _ _)
-                      (match value
-                        [(Var v) (opt-gvn-stable-var? sources v)]
-                        [_ false])]
-                    [(Field base _ _ _) (opt-gvn-stable-var? sources base)]
-                    [(ScaledField base index _ _ _)
-                      (and
-                        (opt-gvn-stable-var? sources base)
-                        (opt-gvn-stable-var? sources index))]
-                    [(GlobalField _ _ _ _) false])
-                  (match (& entry.value)
-                    [(Var v) (opt-used-contains uses v)]
-                    [(I64 _) true]
-                    [_ false])))]
-            (when
-              keep?
-              (set! (array-ref out write) (opt-load-entry-clone entry))
-              (+= write 1))))
-        (OptLoadTable out write)))))
+        [entry (& (array-ref table.rows.slots row))]
+        [keep? : bool
+          (or
+            (and descriptor? (opt-load-entry-descriptor-stable? entry sources))
+            (and
+              live-values?
+              (match (& entry.key)
+                [(Raw value _ _)
+                  (match value
+                    [(Var v) (opt-gvn-stable-var? sources v)]
+                    [_ false])]
+                [(Field base _ _ _) (opt-gvn-stable-var? sources base)]
+                [(ScaledField base index _ _ _)
+                  (and
+                    (opt-gvn-stable-var? sources base)
+                    (opt-gvn-stable-var? sources index))]
+                [(GlobalField _ _ _ _) false])
+              (match (& entry.value)
+                [(Var v) (opt-used-contains uses v)]
+                [(I64 _) true]
+                [_ false])))]
+        (when
+          keep?
+          (opt-load-table-add!
+            type-segment-bases
+            (&mut out)
+            (opt-load-entry-clone entry))))
+      (set! row (opt-load-table-newer table row)))
+    out))
 
 (define (opt-load-gvn-element-base?
   [hs : (& hs OptLoadHeaderSet)]
@@ -129883,18 +130797,29 @@
 (define (opt-load-gvn-entry-state
   [load : (& (OptLoadFacts headers sources calls cells))]
   [facts : (& (OptLoadGvnFacts cfg carry base loops))]
-  [blocks : (& blocks OptLoadGvnBlocks)]
+  [blocks : (&mut blocks OptLoadGvnBlocks)]
   [id : i64]) : OptLoadCseState
   (let
     [index (& facts.cfg.index)]
     (match (opt-cfg-index-id index facts.cfg.entry-label)
-      [(None) (opt-load-cse-state-clone-facts facts.empty-state)]
+      [(None)
+        (opt-load-cse-state-clone-facts
+          load.type-segment-bases
+          facts.empty-state)]
       [(Some entry-id)
         (if (= id entry-id)
-          (opt-load-cse-state-clone-facts facts.empty-state)
+          (opt-load-cse-state-clone-facts
+            load.type-segment-bases
+            facts.empty-state)
           (let
             [label : i64 (opt-cfg-index-label index id)]
             [take : i64 (opt-load-gvn-take-pred index (& blocks.processed) id)]
+            [_take-exit : unit
+              (when
+                (and (>= take 0) (array-ref blocks.processed take))
+                (match (replace! (array-ref blocks.exits take) (No))
+                  [(Some exit) (return exit)]
+                  [(No) unit]))]
             [start : i64 (array-ref index.preds.offsets id)]
             [end : i64 (array-ref index.preds.offsets (+ id 1))]
             [has-state : bool false]
@@ -129951,6 +130876,7 @@
                                   (& (array-ref facts.carry.uses carry-slot))
                                   (& facts.carry.index))]
                               (opt-load-table-filter-loop-carry
+                                load.type-segment-bases
                                 (& acc-table)
                                 load.sources
                                 uses
@@ -129966,8 +130892,8 @@
                           (opt-load-global-bases-empty)
                           (owned_view.compiler-owned-reference-shared-view
                             (& profile-state))))])])
-              (if (or (not has-state) (and shared (< take 0)))
-                (opt-load-cse-state-clone-facts (& acc))
+              (if (or (not has-state) shared)
+                (opt-load-cse-state-clone-facts load.type-segment-bases (& acc))
                 acc))))])))
 
 ;; --- MF-5 (i): scalar global-cell reads as load keys -------------------------
@@ -130967,12 +131893,12 @@
   [state : OptLoadCseState]) : OptLoadCseState
   (let
     [current : OptLoadCseState state]
-    [at : i64 (- table.len 1)]
+    [at : i64 table.newest]
     (while (and
       (>= at 0)
       (< (opt-load-join-count joins) (opt-load-join-phi-cap)))
       (let
-        [entry (& (array-ref table.slots at))]
+        [entry (& (array-ref table.rows.slots at))]
         [key (& entry.key)]
         [value (& entry.value)]
         [eligible? : bool
@@ -131008,7 +131934,7 @@
               key
               current)
             current)))
-      (-= at 1))
+      (set! at (opt-load-table-older table at)))
     current))
 
 (define (opt-load-join-augment
@@ -134268,14 +135194,9 @@
   [id : i64]) : unit
   (let
     [index (& facts.cfg.index)]
+    [initial : OptLoadCseState (opt-load-gvn-entry-state load facts blocks id)]
     [entry-state : OptLoadCseState
-      (opt-load-join-augment
-        load
-        facts
-        blocks
-        joins
-        id
-        (opt-load-gvn-entry-state load facts blocks id))]
+      (opt-load-join-augment load facts blocks joins id initial)]
     (match (opt-cfg-index-block index id)
       [(No) unit]
       [(Some block)

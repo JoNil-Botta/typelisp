@@ -58476,7 +58476,9 @@ done:
       (opt.opt-load-table-bind
         (& profile-state)
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-load-table-clone (& table2))
+        (opt.opt-load-table-clone
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& table2))
         1
         (opt.compiler-opt-global-shared-view key0)
         (Var 12)

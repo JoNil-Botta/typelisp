@@ -4787,7 +4787,7 @@
 (define compiler-backend-scavenge-xmm-candidate-pool : (__tl_dyn-array i64)
   (compiler-backend-scavenge-xmm-candidates))
 
-(define (compiler-backend-callee-saved-reg? [_plan-mask : i64] [reg : i64]) : bool
+(define (compiler-backend-callee-saved-reg? [reg : i64]) : bool
   (>=
     (compiler_regalloc.compiler-reg-id-seq-index-of
       (be_state.compiler-backend-global-shared-view
@@ -4843,7 +4843,7 @@
           bit)
         0)
       (or
-        (not (compiler-backend-callee-saved-reg? plan-mask reg))
+        (not (compiler-backend-callee-saved-reg? reg))
         (not (= (bit-and plan-mask bit) 0))
         ;; A frame-home divmod hoist makes %rbx part of the same immutable
         ;; function plan: the prologue saves it, but no synthetic interval owns
@@ -5084,6 +5084,7 @@
 
 (define (compiler-backend-scavenge-pick-from-mask
   [function-state : be_state.CompilerBackendFunctionState]
+  [commit : bool]
   [occupied-mask : i64]
   [exclude : (__tl_dyn-array String)]
   [exclude-n : i64]
@@ -5101,7 +5102,7 @@
       fallback
       (compiler-backend-scavenge-pick-iter
         function-state
-        true
+        commit
         exclude
         exclude-n
         exclude-mask
@@ -5161,6 +5162,11 @@
             (return (compiler_abi.compiler-abi-register-spelling reg))))))
     ""))
 
+(defenum CompilerBackendXmmStaging
+  (Ordinary)
+  (ScalarCompute)
+  (LocalPhi))
+
 (define (compiler-backend-scavenge-xmm-reg
   [dst-var : i64]
   [exclude : (__tl_dyn-array String)]
@@ -5172,7 +5178,7 @@
     exclude
     exclude-n
     fallback
-    false
+    CompilerBackendXmmStaging.Ordinary
     backend-state))
 
 (define (compiler-backend-scavenge-xmm-reg-for-staging
@@ -5180,7 +5186,7 @@
   [exclude : (__tl_dyn-array String)]
   [exclude-n : i64]
   [fallback : String]
-  [scalar-compute? : bool]
+  [staging : CompilerBackendXmmStaging]
   [backend-state : be_state.CompilerBackendState]) : String
   (let
     [function-state : be_state.CompilerBackendFunctionState
@@ -5219,7 +5225,9 @@
         point
         hi-point)]
     [extra : String
-      (if scalar-compute?
+      (if (match staging
+        [(ScalarCompute) true]
+        [_ false])
         (compiler-backend-scavenge-extra-xmm
           function-state
           occupied
@@ -5233,6 +5241,9 @@
     (if (string.eq extra "")
       (compiler-backend-scavenge-pick-from-mask
         function-state
+        (match staging
+          [(LocalPhi) false]
+          [_ true])
         occupied
         ex
         ex-n

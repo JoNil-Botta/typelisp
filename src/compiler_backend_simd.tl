@@ -11706,6 +11706,7 @@
     [reg : String
       (be_operand.compiler-backend-scavenge-pick-from-mask
         function-state
+        true
         (be_operand.compiler-backend-scavenge-occupied-mask-at-point
           function-state
           point)

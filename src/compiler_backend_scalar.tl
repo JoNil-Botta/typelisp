@@ -3294,8 +3294,7 @@
 ;; The source strings live in a separate read-only section, so the row section
 ;; remains densely indexable and corruption checks can reject a non-multiple of
 ;; 64 bytes before reading it. Non-debug builds emit neither rows nor accessors:
-;; compiler-driver installs `compiler-backtrace` together with debug-info, and
-;; direct-object release builds therefore keep their existing section model.
+;; compiler-driver installs `compiler-backtrace` together with debug-info.
 (define (compiler-backend-backtrace-map-section
   [target : be_state.CompilerBackendTarget]
   [function-section : (& str)]
@@ -10944,7 +10943,7 @@
         exclude
         exclude-n
         "%xmm2"
-        true
+        be_operand.CompilerBackendXmmStaging.ScalarCompute
         backend-state)]
     [rhs-operand : String
       (compiler-backend-float-direct-rhs-operand
@@ -11098,7 +11097,7 @@
           xmm-exclude
           xmm-exclude-n
           "%xmm2"
-          true
+          be_operand.CompilerBackendXmmStaging.ScalarCompute
           backend-state)]
       [rhs-operand : String
         (compiler-backend-float-direct-rhs-operand
@@ -11138,7 +11137,7 @@
               rhs-temp-exclude
               1
               "%xmm3"
-              true
+              be_operand.CompilerBackendXmmStaging.ScalarCompute
               backend-state)]
           [rhs-asm
             (try
@@ -11205,7 +11204,7 @@
             exclude
             exclude-n
             "%xmm2"
-            true
+            be_operand.CompilerBackendXmmStaging.ScalarCompute
             backend-state)]
         [rhs-operand : String
           (compiler-backend-float-direct-rhs-operand
@@ -11225,7 +11224,7 @@
                 rhs-temp-exclude
                 1
                 "%xmm3"
-                true
+                be_operand.CompilerBackendXmmStaging.ScalarCompute
                 backend-state)]
             [rhs-asm
               (try
@@ -15169,7 +15168,7 @@
                   (string.copy (& right-operand)))
                 1
                 "%xmm2"
-                true
+                be_operand.CompilerBackendXmmStaging.ScalarCompute
                 backend-state)
               left-home)]
           [load : String

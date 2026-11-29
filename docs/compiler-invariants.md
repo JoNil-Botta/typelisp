@@ -83,8 +83,7 @@ four places:
 - the lowerer's target-aware C ABI shapes;
 - the target policy (`compiler-backend-target-policy-new`) and its facts;
 - the ABI tables in `compiler_abi.tl`;
-- the platform leaf modules (`compiler_backend_runtime_{linux,windows}.tl` and
-  `compiler_backend_object_target_{linux,windows}.tl`).
+- the platform runtime leaf modules (`compiler_backend_runtime_{linux,windows}.tl`).
 
 Shared emission reads those facts and never tests the target itself.
 [`scripts/check-codegen-target-dispatch.sh`](../scripts/check-codegen-target-dispatch.sh)
@@ -117,7 +116,7 @@ and to the existing C symbol on SysV. Windows emits a C entry that saves RSI/RDI
 (including hidden sret and register groups). Up to four physical words need
 no moves: a leaf entry tail-enters one object-local bridge via volatile R11;
 that bridge owns the shadow area, RSI/RDI saves and SEH record. Wider entries
-own their forwarding frame and unwind record. The assembly and object routes
+own their forwarding frame and unwind record. The emitter and assembler
 share the same lowered-word admission and forwarding plan. SysV needs no
 bridge or additional symbol because both conventions coincide. Reserved atomic and
 volatile helper leaves share their raw C and Internal entry bytes on both
@@ -178,8 +177,8 @@ executable one as follows:
 - **No entry.** There is no `_tl_start` and no startup template.
   `tl_shared_object_init` runs the global initializers, and absolute switch
   tables are off.
-- **No direct objects.** The ELF writer has no GOTTPOFF relocation, so direct
-  objects fall back to assembly with reason `shared-object-code-model`.
+- **ELF serialization.** The final assembler resolves the shared-object dialect,
+  including GOTTPOFF relocations and `.data.rel.ro`.
 - **Windows refuses.** A Windows target refuses the request.
 
 The rewrite runs on the final assembly, after the template catalog has checked
@@ -254,7 +253,7 @@ by the argument operand snapshot rule, a global cell unless every argument only
 reads. Function names and values the callee expression computed are not
 copied, so their direct-call facts survive.
 Global reads, stores and address references, including folds, rematerialized
-reads and direct-object relocations, use the prepared program's symbol index.
+reads and relocations, use the prepared program's symbol index.
 That index resolves extern metadata and ordinary module symbols identically
 across these operations, and is replaced at each emission boundary and
 unpublished before the backend owner retires.
@@ -286,13 +285,13 @@ retain its width and register classes. Encoded structural transport types also
 contribute their group facts when they occur only in an extern signature.
 Conflicting IR evidence stays unknown; no typecheck-owned layout escapes.
 The Windows batch/COFF entry point captures the same index before retiring
-frontend layouts. Its optimizer and object-or-assembly fallback share the
-primary backend's retained index until package scope cleanup. Backend admission
+frontend layouts. Its optimizer and final assembly emitter share the primary
+backend's retained index until package scope cleanup. Backend admission
 rejects a TypeLisp extern's nominal value signature unless its representation
 is known. Layout capture records one-word representations too. The IR builder
 protects missing TypeLisp extern facts before ordinary occurrences, native C
 externs or referents can infer one word; that fallback is insufficient. Missing or conflicting facts produce a
-diagnostic before either assembly or object emission. Physical structural
+diagnostic before final assembly emission. Physical structural
 transports retain their explicit signature encoding, and referents do not
 require by-value layout facts.
 
@@ -811,12 +810,10 @@ import span as an `imported here` label.
 Imported helper names retain the actual caller owner (`<source>` for the
 default source API), rather than the old empty-path owner.
 
-Raw object-image helpers retain their structural contract; an image does not
-certify direct-object admission. Existing eligibility checks still exclude
-unsupported instructions, ABI shapes and runtime bodies. The source-import
-tests keep an allocation program's explicit semantic exclusion until #8317's
-runtime bodies are materialized, alongside assembly/CLI execution and
-supported raw-image artifact controls on both target ABIs.
+The standalone source helpers feed both target assemblers. Source-import
+tests execute the same fixtures through an independent assembler, the
+in-process assembler and the ordinary CLI. The allocation fixture exercises
+the runtime bodies in all three paths.
 
 Function lowering forks the persistent type-environment store inside its
 existing scratch extent. Parameters, return/cleanup markers and local bindings
@@ -852,11 +849,10 @@ and a duplicate or out-of-range placement is an internal error. Whole
 retirement after the walk, error cleanup and later driver cleanup still release
 every remaining chunk and the shell arena, idempotently.
 Buffered emission retains its job through the write, and lowered link requests
-retain their owner through direct-object and assembly-fallback consumption.
-Object emission copies literal string/byte payloads into its destination;
+retain their owner until final assembly is emitted.
+Emission copies literal string and byte payloads into its destination;
 at opt0 those headers and bytes can belong to lower IR until emission finishes.
-Immutable String literals use one canonical record plan for assembly and direct
-objects. Reverse-byte sorting groups terminated suffixes behind a complete
+Immutable String literals use one canonical record plan for assembly. Reverse-byte sorting groups terminated suffixes behind a complete
 owner; labels may share suffix bytes, while every distinct String keeps its own
 eight-byte-aligned pointer/length header and exact bytes through its final zero.
 The plan copies all fragments and labels into the destination arena before the
@@ -869,8 +865,7 @@ copies only scalar keys, while String byte copies remain confined to the output
 records. Layout tests pin bytes, aligned headers and absolute relocations after input
 retirement, and native opt0/1/2 tests pin complete writer output on both hosts.
 The assembly sink reuses the backend's byte-exact quoted escaping for compact
-`.ascii` fragments and NUL-terminated `.string` records; the direct-object sink
-retains the same physical records without depending on textual directive size.
+`.ascii` fragments and NUL-terminated `.string` records.
 Globals, externs and source spans live outside the dedicated function-IR arena.
 
 The lowerer's checked expression dispatcher delegates complete families to
@@ -1426,8 +1421,7 @@ payload compression bound remain required gates; indexing does not retire any
 of those checks.
 
 The runtime lifetime tests cover repeated checked errors, macro errors, failed
-imports after a successful import, parent restoration, bounded direct-object
-side-backend retention, and emission at all optimization levels for both targets. The copied environment test destroys the
+imports after a successful import, parent restoration, and emission at all optimization levels for both targets. The copied environment test destroys the
 source arena and checks duplicate bindings, zero values and snapshot isolation.
 These focused contracts complement complete package build and platform gates.
 
@@ -1463,8 +1457,6 @@ A global's IR initializer takes one of three forms:
   - The backend emits one writable copy per global behind the cell and never
     deduplicates them, so the cell keeps the pointer representation of every
     `(Array T N)` value.
-  - The direct-object encoder has no static-array record, so such programs
-    take the assembly path.
   - Reachability removes an unused `StaticArray` even at opt0. At that level
     every emitted function body and retained global initializer is a root;
     all other globals and all functions remain unchanged. A program without
@@ -2448,13 +2440,13 @@ path and span. Each scan uses temporary maps that are not cached; composite-key
 interning is published to the job's intern owner before handoff. The generated
 import runtime fixtures and interleaved loader-state smoke guard these contracts.
 
-Handwritten runtime, startup, and direct-object x86-64 code is covered by the
+Handwritten runtime and startup x86-64 code is covered by the
 closed [compiler-owned executable template registry](../docs/compiler-x64-executable-templates.md).
 It records mutation-sensitive source identities and typed control/frame events
 for later native-code certification.
 
 Typed machine instructions (`compiler_machine_x64.tl`, #7055) are the shared
-post-register-allocation form both output routes are migrating to. A
+post-register-allocation form used by the backend. A
 `MachineInstr` states its form, operand width, physical registers (by
 `compiler_abi` register id, which for the general-purpose registers is the
 hardware encoding number) and immediate. `compiler-machine-x64-asm-line` spells
@@ -2466,29 +2458,18 @@ The pilot family is integer register-to-register `mov` and imm32 `mov`.
 - **Assembly route.** `compiler-backend-emit-load-i64-immediate-into`,
   `-emit-load-register-to-reg` and the register homes of `-emit-load-var-into`
   build records.
-- **Object route.** It carries them as `CompilerObjectX64Instr.Machine`, which
-  the layout encodes and `compiler_object_asm` prints as instruction text
-  instead of `.byte`s.
-- **What stays as before.** A `movq` naming an XMM register is a different
-  instruction and keeps its text. The full-width `movabsq` keeps its bytes until
-  #7022.
+- **Encoding.** The final assembler encodes the rendered instruction. Its
+  golden fixtures cover immediate-width and register variants.
 - **Extension rules.** They head the module. A family enters with every operand
   explicit and with assembler-derived goldens. It never enters as preformatted
   text or preencoded bytes.
 
-Structured object branches reuse flags only from the immediately preceding
-integer comparison in the same IR block, when that comparison defines the
-branch operand. Its `setcc`, zero extension and frame store preserve flags;
-floating comparisons and intervening instructions invalidate this fact.
-Fallthrough uses the next block in emission order. The absent-next-block
-sentinel cannot match a branch target; an
-invalid target must remain an unresolved edge for the serializer to reject.
-Phi copies remain edge-specific: a conditional jump selects the
-false copies, and the true copies must jump past them before entering their
-successor. `Jcc` accepts only x86 condition codes 0–15. Its six-byte encoding
-places the rel32 field at byte 2; ELF, COFF and native TLCI relocation use that
-same site. The object branch tests check all conditions, forward/backward
-targets, invalid codes and unresolved symbols across these serializers.
+The final emitter assigns conditional jumps and phi copies to control-flow
+edges. Compare reuse requires matching operand widths and live producer flags.
+The final assembler relaxes local jumps after layout and preserves unresolved
+symbol relocations for the linker. TLCI applies those same resolved placements
+when mapping an image. Conditions, forward/backward branch displacements,
+invalid instructions and unresolved symbols have dedicated object tests.
 
 Both installed and explicit type pools preserve canonical IDs while their
 private hash indexes grow. At half occupancy they rehash the immutable prefix
@@ -2542,13 +2523,13 @@ remain unchanged. `ssa-indexed-label-links-preserve-newest-first` and the
 optimizer smoke's `dense-storage` test cover indexed ordering, duplicates,
 growth, missing edges, unbound variables and sibling rollback.
 
-### Package direct-object routing
+### Package assembly routing
 
 Package route preflight reads live declarations once, before lowering.
 `build-package-emit-preflighted-runtime` then consumes the chosen route and one
-`ResultCompilerDriverLowered`. Linux object emission, Windows batch emission,
-and assembly fallback share that boundary; none accepts source declarations or
-re-enters lowering. The driver provides lowered-result emitters, with no second
+`ResultCompilerDriverLowered`. Both target assemblers and Windows COFF batch
+emission share this boundary. The chosen route consumes the lowered program
+once. The driver provides lowered-result emitters, with no second
 package-specific load/lower wrapper chain.
 
 Before runtime lowering, `build-package-tlci-capture-exports` records callable
@@ -2973,7 +2954,7 @@ exceeding 32767 bytes including its NUL before allocating native resources or
 creating a child. Argument escaping doubles backslashes only before quotes
 and the closing delimiter; program-name quoting leaves them literal.
 
-Text and direct-object startup compact the command-line copy in place with
+Windows startup compacts the command-line copy in place with
 the write cursor never ahead of the read cursor. Spaces and tabs delimit
 only outside quotes; odd/even backslash runs and doubled quotes inside a
 quoted argument follow the same rules as the encoder. The first token uses

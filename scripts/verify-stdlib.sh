@@ -72,6 +72,10 @@ stdlib_host_path() {
 . "$ROOT/scripts/lib-gate.sh"
 gate_compiler
 gate_require_compiler
+if [ "$HOST_OS" = windows ]; then
+    TYPELISP_BIN="$COMPILER" "$ROOT/scripts/verify-process-runtime-windows.sh"
+fi
+
 BOUNDED_POOL_LABEL=stdlib
 . "$ROOT/scripts/lib-bounded-pool.sh"
 

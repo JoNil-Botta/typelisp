@@ -1,5 +1,4 @@
 ;; compiler_backend_runtime_common.tl - Target-neutral backend runtime recipes.
-(import compiler_owned_view as owned_view)
 (import stdlib.string)
 (import compiler_str_cat as str_cat)
 
@@ -55,16 +54,32 @@
   [text : String]
   [old : String]
   [new : String]) : String
+  ;; One left-to-right pass over `text`: no replacement value spells a
+  ;; placeholder, so this is the fixpoint of replacing the first occurrence.
   (let
-    [out : String text]
-    (while (string.contains (& out) (& old))
-      (set!
+    [limit : i64 (string.string-length (& text))]
+    [old-len : i64 (string.string-length (& old))]
+    [first : u8 (cast (string.string-ref (& old) 0) : u8)]
+    [out : String ""]
+    [run-start : i64 0]
+    [at : i64 (string.index-of-byte (& text) 0 first)]
+    (while (>= at 0)
+      (if (string.is-string-prefix-at (& text) (& old) at)
+        (begin
+          (set!
+            out
+            (str_cat.str-cat
+              out
+              (string.substring (& text) run-start (- at run-start))
+              new))
+          (set! run-start (+ at old-len))
+          (set! at (string.index-of-byte (& text) run-start first)))
+        (set! at (string.index-of-byte (& text) (+ at 1) first))))
+    (if (= run-start 0)
+      text
+      (str_cat.str-cat
         out
-        (string.replace
-          out
-          (owned_view.compiler-owned-shared-view old)
-          (owned_view.compiler-owned-shared-view new))))
-    out))
+        (string.substring (& text) run-start (- limit run-start))))))
 
 ;; SSE2 and these scratch registers are volatile on both x86-64 ABIs. Every
 ;; vector load has at least 16 bytes remaining; the byte tail reads only the

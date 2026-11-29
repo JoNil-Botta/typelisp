@@ -38,7 +38,7 @@
   [message : String]) : unit
   (assert-owned-string-eq
     (process.result-error-message-or result "<process-ok>")
-    "process: spawn failed"
+    (cfg windows "process: CreateProcessA failed (2)" "process: spawn failed")
     message))
 
 (define (assert-process-spawned

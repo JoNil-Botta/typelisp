@@ -107,6 +107,7 @@
         (codec.compiler-embedded-stdlib-tlci-codec-group-count count)]
       [frequencies : encoder.CompilerEmbeddedStdlibTlciEncoderFrequencies
         (encoder.compiler-embedded-stdlib-tlci-encoder-frequencies)]
+      (lzss.compiler-lzss-fixed-model-ensure!)
       (set! index 0)
       (while (< index groups)
         (let
@@ -115,7 +116,7 @@
           [tokens : (__tl_dyn-array lzss.CompilerLzssToken)
             (lzss.compiler-lzss-tokenize
               (& source)
-              (& lzss.compiler-lzss-fixed-model))]
+              (& (array-ref lzss.compiler-lzss-fixed-model-cell 0)))]
           (encoder.compiler-embedded-stdlib-tlci-encoder-count!
             (&mut frequencies)
             (& source)

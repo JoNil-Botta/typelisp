@@ -190,7 +190,7 @@ if ! TYPELISP_WINDOWS_CLANG=__typelisp_unexpected_assembler__.exe \
     2> "$WORKDIR/build-source-fallback.stderr"; then
     sed 's/^/  /' "$WORKDIR/build-source-fallback.stdout" >&2 || true
     sed 's/^/  /' "$WORKDIR/build-source-fallback.stderr" >&2 || true
-    fail "Windows source assembler fallback build failed"
+    fail "Windows source build with the internal assembler failed"
 fi
 assert_empty "$WORKDIR/build-source-fallback.stderr"
 set +e
@@ -199,7 +199,7 @@ set +e
 fallback_source_run_status=$?
 set -e
 if [ "$fallback_source_run_status" -ne 42 ]; then
-    fail "Windows source assembler-fallback executable expected exit 42, got $fallback_source_run_status"
+    fail "Windows source executable expected exit 42, got $fallback_source_run_status"
 fi
 assert_empty "$WORKDIR/source-fallback.stdout"
 assert_empty "$WORKDIR/source-fallback.stderr"
@@ -288,23 +288,23 @@ if ! TYPELISP_WINDOWS_CLANG=__typelisp_unexpected_assembler__.exe "$COMPILER" bu
     2> "$WORKDIR/build-package-fallback.stderr"; then
     sed 's/^/  /' "$WORKDIR/build-package-fallback.stdout" >&2 || true
     sed 's/^/  /' "$WORKDIR/build-package-fallback.stderr" >&2 || true
-    fail "package assembler fallback build failed"
+    fail "package build with the internal assembler failed"
 fi
 assert_empty "$WORKDIR/build-package-fallback.stderr"
 [ -x "$FALLBACK_PACKAGE_BIN" ] || \
-    fail "package assembler fallback did not write $FALLBACK_PACKAGE_BIN"
+    fail "package build did not write $FALLBACK_PACKAGE_BIN"
 # The package keeps the final source and object. Reassembling that source
-# must reproduce the fallback object, including its symbol and unwind tables.
+# must reproduce the package object, including its symbol and unwind tables.
 FALLBACK_SIDE="$FALLBACK_PACKAGE_DIR/target/dev/windows_semantic_fallback_pkg"
 "$COMPILER" assemble "$FALLBACK_SIDE.s" -o "$WORKDIR/fallback-reassembled.obj" --target windows-x86_64
-cmp "$FALLBACK_SIDE.obj" "$WORKDIR/fallback-reassembled.obj" || fail "package fallback object differs from final assembly"
+cmp "$FALLBACK_SIDE.obj" "$WORKDIR/fallback-reassembled.obj" || fail "package object differs from final assembly"
 set +e
 "$FALLBACK_PACKAGE_BIN" > "$WORKDIR/package-fallback.stdout" \
     2> "$WORKDIR/package-fallback.stderr"
 fallback_run_status=$?
 set -e
 if [ "$fallback_run_status" -ne 42 ]; then
-    fail "package assembler-fallback executable expected exit 42, got $fallback_run_status"
+    fail "package executable expected exit 42, got $fallback_run_status"
 fi
 assert_empty "$WORKDIR/package-fallback.stdout"
 assert_empty "$WORKDIR/package-fallback.stderr"
@@ -338,7 +338,7 @@ if ! TYPELISP_WINDOWS_CLANG=__typelisp_unexpected_assembler__.exe \
     > "$WORKDIR/test-fallback.stdout" 2> "$WORKDIR/test-fallback.stderr"; then
     sed 's/^/  /' "$WORKDIR/test-fallback.stdout" >&2 || true
     sed 's/^/  /' "$WORKDIR/test-fallback.stderr" >&2 || true
-    fail "selfhost test assembly fallback failed"
+    fail "selfhost test with the internal assembler failed"
 fi
 assert_empty "$WORKDIR/test-fallback.stdout"
 assert_contains "$WORKDIR/test-fallback.stderr" "TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total"

@@ -647,7 +647,8 @@
     (string.eq name "compiler-reborrow-bound")
     (string.eq name "embedded-stdlib-tlci")
     (string.eq name "fs-rooted-linux-test-hooks")
-    (string.eq name "process-linux-test-hooks")))
+    (string.eq name "process-linux-test-hooks")
+    (string.eq name "process-windows-test-hooks")))
 
 (define (tli-hydrate-cfg-digest-from-active
   [active-names : (&mut active-names (__tl_dyn-array String))]

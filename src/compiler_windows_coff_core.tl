@@ -2,18 +2,12 @@
 (import compiler_backend_state as be_state)
 (import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
-(cfg test (import stdlib.io))
 (import stdlib.iterator)
 (import stdlib.text_buf)
-(import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector String) as windows_coff_svec)
-(import compiler_object as cobj)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_profile_state as profile_state)
-(import compiler_object_coff)
-(import compiler_object_layout as layout)
-(import compiler_runtime_bindings as bindings)
 (import compiler_driver_core)
 (import compiler_lower)
 (import compiler_typecheck_core)
@@ -23,143 +17,12 @@
 (import compiler_diagnostic)
 (import sym_i64_env)
 
-(defenum CompilerWindowsCoffLinkability
-  (Linkable)
-  (Unavailable be_state.CompilerDirectObjectFallbackReason))
-
 (defenum ResultCompilerWindowsBatchArtifact
   (CoffObject String compiler_diagnostic.CompilerAdvisoryList)
   (Assembly text_buf.TextBuf String compiler_diagnostic.CompilerAdvisoryList)
   (Err
     (Box compiler_diagnostic.CompilerDiagnostic)
     compiler_diagnostic.CompilerAdvisoryList))
-
-(define (compiler-windows-coff-symbol-kind-text
-  [kind : cobj.CompilerObjectSymbolKind]) : String
-  (match kind
-    [(Function) "function"]
-    [(Data) "data"]
-    [_ ""]))
-
-;; Whether a direct Windows object may relocate against external `name`: the
-;; runtime binding table admits it to the object route (#8318).
-(define (compiler-windows-coff-extern-linkable?
-  [name : String]
-  [kind : cobj.CompilerObjectSymbolKind]) : bool
-  (bindings.compiler-runtime-binding-object-route?
-    "windows-x86_64"
-    (& name)
-    (& (compiler-windows-coff-symbol-kind-text kind))))
-
-(define (compiler-windows-coff-relocation-target-linkable?
-  [symbols : cobj.CompilerObjectSymbolList]
-  [target : String]) : bool
-  (let
-    [count : i64 (cobj.compiler-object-symbol-list-count symbols)]
-    [index : i64 0]
-    [ok : bool true]
-    [done : bool false]
-    (while (and (not done) (< index count))
-      (match (cobj.compiler-object-symbol-list-ref symbols index)
-        [(Symbol name binding kind _)
-          (if (string.eq name target)
-            (begin
-              (match binding
-                [(Extern)
-                  (set! ok (compiler-windows-coff-extern-linkable? name kind))]
-                [_ (set! ok true)])
-              (set! done true))
-            (+= index 1))]))
-    ok))
-
-;; The index of the first relocation against an external symbol the binding
-;; table does not admit, or -1. A relocation against a local symbol is checked
-;; by the image's own target resolution instead.
-(define (compiler-windows-coff-undeclared-relocation
-  [symbols : cobj.CompilerObjectSymbolList]
-  [relocs : cobj.CompilerObjectRelocationList]) : i64
-  (let
-    [count : i64 (cobj.compiler-object-relocation-list-count relocs)]
-    [index : i64 0]
-    [found : i64 -1]
-    (while (and (< found 0) (< index count))
-      (match (cobj.compiler-object-relocation-list-ref relocs index)
-        [(Relocation _ _ _ target)
-          (if (compiler-windows-coff-relocation-target-linkable?
-            (owned_view.compiler-owned-shared-view symbols)
-            target)
-            (+= index 1)
-            (set! found index))]))
-    found))
-
-(define (compiler-windows-coff-relocations-linkable?
-  [symbols : cobj.CompilerObjectSymbolList]
-  [relocs : cobj.CompilerObjectRelocationList]) : bool
-  (< (compiler-windows-coff-undeclared-relocation symbols relocs) 0))
-
-;; The fallback for relocation `index`: its section, its containing label and
-;; that label's offset, and the undeclared symbol.
-(define (compiler-windows-coff-undeclared-external
-  [image : cobj.CompilerObjectImage]
-  [index : i64]) : be_state.CompilerDirectObjectFallbackReason
-  (match (cobj.compiler-object-relocation-list-ref image.relocations index)
-    [(Relocation section label _ target)
-      (UndeclaredExternal
-        (string.copy (layout.compiler-object-layout-spec image section).name)
-        (owned_view.compiler-owned-shared-view label)
-        (layout.compiler-object-layout-section-label-offset
-          image
-          section
-          (& label))
-        target)]))
-
-(define (compiler-windows-coff-linkability [image : cobj.CompilerObjectImage]) : CompilerWindowsCoffLinkability
-  (let
-    [undeclared : i64
-      (compiler-windows-coff-undeclared-relocation
-        (owned_view.compiler-owned-shared-view image.symbols)
-        (owned_view.compiler-owned-shared-view image.relocations))]
-    (cond
-      [(not (compiler_object_coff.compiler-object-coff-image-supported? image))
-        (Unavailable UnsupportedCoffImage)]
-      [(>= undeclared 0)
-        (Unavailable
-          (compiler-windows-coff-undeclared-external
-            (owned_view.compiler-owned-shared-view image)
-            undeclared))]
-      [(not
-          (cobj.compiler-object-symbol-list-contains?
-            image.symbols
-            "_tl_start"
-            (Export)
-            (Function)))
-        (Unavailable MissingEntrySymbol)]
-      [(<
-          (layout.compiler-object-layout-section-label-offset
-            image
-            cobj.text-id
-            "tl_setup_argv")
-          0)
-        (Unavailable MissingRuntimeEntry)]
-      [(<=
-          (layout.compiler-object-layout-section-raw-size image cobj.text-id)
-          0)
-        (Unavailable EmptyTextSection)]
-      [else (Linkable)])))
-
-(define (compiler-windows-coff-linkable? [image : cobj.CompilerObjectImage]) : bool
-  (match (compiler-windows-coff-linkability image)
-    [(Linkable) true]
-    [(Unavailable _) false]))
-
-(cfg
-  test
-  (test
-    compiler-windows-coff-typed-missing-entry
-    (match (compiler-windows-coff-linkability
-      (compiler_object_coff.compiler-object-coff-smoke-image))
-      [(Unavailable (MissingEntrySymbol)) unit]
-      [_ (io.panic "COFF missing-entry reason changed")])))
 
 (define (compiler-windows-batch-diagnostic
   [input-path : String]

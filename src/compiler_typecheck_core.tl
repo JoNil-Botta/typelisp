@@ -11026,18 +11026,14 @@
     [saved : TcTypeEnvScopedRuntimeSave
       (tc-type-env-scoped-runtime-enter-env! env)]
     [result : (TcSelectedResult store lease intern bind)
-      (tc-selected-wrap-arena-scope
-        (tc-scratch-body-region body)
+      (tc-infer-selected-begin
+        ctx
+        (tc-push-region env (tc-scratch-body-region body))
+        body
         typed.TypedSyntax.Generated
-        (ownership.ownership-source-copy (& source))
-        (tc-infer-selected-begin
-          ctx
-          (tc-push-region env (tc-scratch-body-region body))
-          body
-          typed.TypedSyntax.Generated
-          expected
-          source
-          sink))]
+        expected
+        source
+        sink)]
     (tc-type-env-scoped-runtime-restore! saved)
     result))
 
@@ -11061,141 +11057,146 @@
     lease
     intern
     bind)
-  (match (cond
-    [(< scratch-id 0)
-      (TcSelectedResult.Ok
-        ast.AstType.Unit
-        TcSelectedOccurrence.Unrepresented
-        sink)]
-    [(tc-selected-query? (& sink))
-      (tc-selected-unrepresented
-        (tc-expr ctx env (tc-context-expr-get ctx scratch-id))
-        sink)]
-    [(tc-selected-arena-handle-operand? ctx env scratch-id)
-      (match (tc-expr-id ctx env scratch-id)
-        [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
-        [(ResultTcType.Ok scratch-ty)
-          (tc-infer-selected-arena-handle
-            ctx
-            env
-            scratch-id
-            scratch-ty
-            (tc-global-shared-view source)
-            sink)])]
-    [else
-      (tc-infer-selected-operand
-        ctx
-        env
-        scratch-id
-        (tc-global-shared-view source)
-        sink)])
-    [(TcSelectedResult.Err message next) (TcSelectedResult.Err message next)]
-    [(TcSelectedResult.Ok scratch-ty scratch next)
-      (when
-        (and (>= scratch-id 0) (not (tc-arena-type? ctx scratch-ty)))
-        (return
-          (TcSelectedResult.Err
-            (tc-kind-message
-              (ArenaOwnership)
-              "typecheck: with-escape arena must be Arena")
-            next)))
-      (match (tc-infer-selected-scratch-body
-        ctx
-        env
-        body
-        expected
-        (tc-global-shared-view source)
-        next)
-        [(TcSelectedResult.Err message after)
-          (TcSelectedResult.Err message after)]
-        [(TcSelectedResult.Ok body-ty value after)
-          (match (tc-clone-out-type
-            ctx
-            env
-            (if (< scratch-id 0)
-              "with-scratch"
-              "with-escape")
-            (tc-scratch-body-region body)
-            (tc-clone-out-result-name)
-            body-ty
-            step)
-            [(ResultTcType.Err message) (TcSelectedResult.Err message after)]
-            [(ResultTcType.Ok ty)
-              (match value
-                [(TcSelectedOccurrence.Unrepresented)
-                  (tc-selected-unrepresented (ResultTcType.Ok ty) after)]
-                ;; A diverging body (a `return` or `break` out of the form)
-                ;; never reaches the clone-out: the form is its evaluated
-                ;; operands, in order. (The body's checked type may be a
-                ;; contextual coercion of Never; its occurrence's is not.)
-                [(TcSelectedOccurrence.Selected body-child)
-                  (match (tc-selected-sink-never!
-                    after
-                    (typed.TypedOccurrenceId
-                      (typed.typed-handle-copy (& body-child.handle))))
-                    [(TcSelectedNeverCheck.Checked diverges after)
-                      (if diverges
-                        (let
-                          [children : (__tl_dyn-array typed.TypedOccurrenceId)
-                            (tc-selected-no-occurrences)]
-                          (match scratch
-                            [(TcSelectedOccurrence.Selected scratch-child)
-                              (when
-                                (>= scratch-id 0)
-                                (tc-selected-occurrences-push!
-                                  (&mut children)
-                                  scratch-child))]
-                            [(TcSelectedOccurrence.Unrepresented) unit])
-                          (if (and
-                            (>= scratch-id 0)
-                            (= (array-length children) 0))
-                            (tc-selected-unrepresented
-                              (ResultTcType.Ok ty)
-                              after)
-                            (begin
-                              (tc-selected-occurrences-push!
-                                (&mut children)
-                                body-child)
-                              (tc-selected-publish-flow
-                                (ResultTcType.Ok ast.AstType.Never)
-                                syntax
-                                source
-                                typed.TypedOperation.Sequence
-                                children
-                                after))))
-                        (if (< scratch-id 0)
-                          (tc-selected-publish
-                            (ResultTcType.Ok ty)
-                            syntax
-                            source
-                            (typed.TypedOperation.Primitive
-                              (typed.TypedPrimitive.Builtin
-                                (tc-selected-form-code-with-scratch)
-                                1))
-                            (__tl_make-array body-child)
-                            after)
-                          (match scratch
-                            [(TcSelectedOccurrence.Unrepresented)
+  ;; The clone-out consumes the body result while the scratch arena lives.
+  (tc-selected-wrap-arena-scope
+    (tc-scratch-body-region body)
+    typed.TypedSyntax.Generated
+    (ownership.ownership-source-copy (& source))
+    (match (cond
+      [(< scratch-id 0)
+        (TcSelectedResult.Ok
+          ast.AstType.Unit
+          TcSelectedOccurrence.Unrepresented
+          sink)]
+      [(tc-selected-query? (& sink))
+        (tc-selected-unrepresented
+          (tc-expr ctx env (tc-context-expr-get ctx scratch-id))
+          sink)]
+      [(tc-selected-arena-handle-operand? ctx env scratch-id)
+        (match (tc-expr-id ctx env scratch-id)
+          [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
+          [(ResultTcType.Ok scratch-ty)
+            (tc-infer-selected-arena-handle
+              ctx
+              env
+              scratch-id
+              scratch-ty
+              (tc-global-shared-view source)
+              sink)])]
+      [else
+        (tc-infer-selected-operand
+          ctx
+          env
+          scratch-id
+          (tc-global-shared-view source)
+          sink)])
+      [(TcSelectedResult.Err message next) (TcSelectedResult.Err message next)]
+      [(TcSelectedResult.Ok scratch-ty scratch next)
+        (when
+          (and (>= scratch-id 0) (not (tc-arena-type? ctx scratch-ty)))
+          (return
+            (TcSelectedResult.Err
+              (tc-kind-message
+                (ArenaOwnership)
+                "typecheck: with-escape arena must be Arena")
+              next)))
+        (match (tc-infer-selected-scratch-body
+          ctx
+          env
+          body
+          expected
+          (tc-global-shared-view source)
+          next)
+          [(TcSelectedResult.Err message after)
+            (TcSelectedResult.Err message after)]
+          [(TcSelectedResult.Ok body-ty value after)
+            (match (tc-clone-out-type
+              ctx
+              env
+              (if (< scratch-id 0)
+                "with-scratch"
+                "with-escape")
+              (tc-scratch-body-region body)
+              (tc-clone-out-result-name)
+              body-ty
+              step)
+              [(ResultTcType.Err message) (TcSelectedResult.Err message after)]
+              [(ResultTcType.Ok ty)
+                (match value
+                  [(TcSelectedOccurrence.Unrepresented)
+                    (tc-selected-unrepresented (ResultTcType.Ok ty) after)]
+                  ;; A diverging body (a `return` or `break` out of the form)
+                  ;; never reaches the clone-out: the form is its evaluated
+                  ;; operands, in order. (The body's checked type may be a
+                  ;; contextual coercion of Never; its occurrence's is not.)
+                  [(TcSelectedOccurrence.Selected body-child)
+                    (match (tc-selected-sink-never!
+                      after
+                      (typed.TypedOccurrenceId
+                        (typed.typed-handle-copy (& body-child.handle))))
+                      [(TcSelectedNeverCheck.Checked diverges after)
+                        (if diverges
+                          (let
+                            [children : (__tl_dyn-array typed.TypedOccurrenceId)
+                              (tc-selected-no-occurrences)]
+                            (match scratch
+                              [(TcSelectedOccurrence.Selected scratch-child)
+                                (when
+                                  (>= scratch-id 0)
+                                  (tc-selected-occurrences-push!
+                                    (&mut children)
+                                    scratch-child))]
+                              [(TcSelectedOccurrence.Unrepresented) unit])
+                            (if (and
+                              (>= scratch-id 0)
+                              (= (array-length children) 0))
                               (tc-selected-unrepresented
                                 (ResultTcType.Ok ty)
-                                after)]
-                            [(TcSelectedOccurrence.Selected scratch-child)
-                              (let
-                                [children : (__tl_dyn-array
-                                  typed.TypedOccurrenceId)
-                                  (__tl_make-array typed.TypedOccurrenceId 2)]
-                                (set! (array-ref children 0) scratch-child)
-                                (set! (array-ref children 1) body-child)
-                                (tc-selected-publish
-                                  (ResultTcType.Ok ty)
+                                after)
+                              (begin
+                                (tc-selected-occurrences-push!
+                                  (&mut children)
+                                  body-child)
+                                (tc-selected-publish-flow
+                                  (ResultTcType.Ok ast.AstType.Never)
                                   syntax
                                   source
-                                  (typed.TypedOperation.Primitive
-                                    (typed.TypedPrimitive.Builtin
-                                      (tc-selected-form-code-with-escape)
-                                      2))
+                                  typed.TypedOperation.Sequence
                                   children
-                                  after))])))])])])])]))
+                                  after))))
+                          (if (< scratch-id 0)
+                            (tc-selected-publish
+                              (ResultTcType.Ok ty)
+                              syntax
+                              source
+                              (typed.TypedOperation.Primitive
+                                (typed.TypedPrimitive.Builtin
+                                  (tc-selected-form-code-with-scratch)
+                                  1))
+                              (__tl_make-array body-child)
+                              after)
+                            (match scratch
+                              [(TcSelectedOccurrence.Unrepresented)
+                                (tc-selected-unrepresented
+                                  (ResultTcType.Ok ty)
+                                  after)]
+                              [(TcSelectedOccurrence.Selected scratch-child)
+                                (let
+                                  [children : (__tl_dyn-array
+                                    typed.TypedOccurrenceId)
+                                    (__tl_make-array typed.TypedOccurrenceId 2)]
+                                  (set! (array-ref children 0) scratch-child)
+                                  (set! (array-ref children 1) body-child)
+                                  (tc-selected-publish
+                                    (ResultTcType.Ok ty)
+                                    syntax
+                                    source
+                                    (typed.TypedOperation.Primitive
+                                      (typed.TypedPrimitive.Builtin
+                                        (tc-selected-form-code-with-escape)
+                                        2))
+                                    children
+                                    after))])))])])])])])))
 
 ;; --- Arena owners (SPEC 5.16, #8449) -----------------------------------------
 ;;
@@ -19467,6 +19468,7 @@
             (match (tc-match-call-type-for-expected
               ctx
               env
+              (& arg)
               (tc-global-shared-view got)
               (tc-global-shared-view want))
               [(TcInferredTypeMatch.Compatible _) unit]
@@ -20396,6 +20398,7 @@
               constructor?
               (tc-lifetime-constructor-ret? (ast.clone-ast-type declared-ret)))
             declared-ret
+            (& expected)
             evidence)
             [(Ok subst) subst]
             [(Err message) (return (TcSelectedResult.Err message sink))])])]
@@ -25516,25 +25519,62 @@
   (Ok ast.AstLifetimeList)
   (Err String))
 
+;; KIND is `tc-lifetime-subst-binding-kind` for a binding FROM -> TO, or a
+;; call constraint or section marker recorded for `tc-call-lifetime-solve`.
 (defstruct TcLifetimeSubstNode
   (from i64)
   (to i64)
+  (kind i64)
   (parent i64))
 
+;; BASE is the address of the solved table a chain extends, or 0.
 (defstruct TcLifetimeSubstStoreData
   (nodes (__tl_dyn-array TcLifetimeSubstNode))
   (len i64)
+  (base i64)
   (owner-arena i64))
+
+;; A solved call substitution: SLOTS maps each formal to its index into TO,
+;; and BOUND says whether that formal was bound.
+(defstruct TcLifetimeSubstTableData
+  (slots tc_i64_i64_map.Map)
+  (to (__tl_dyn-array i64))
+  (bound (__tl_dyn-array bool)))
+
+;; One call constraint while solving: the formal's SLOT, the occurrence's
+;; VARIANCE code, the actual TO, the SECTION (0 for arguments, else the result
+;; marker), and the formal's NEXT entry index, or -1.
+(defstruct TcCallLifetimeEntry
+  (slot i64)
+  (variance i64)
+  (to i64)
+  (section i64)
+  (next i64))
+
+;; A call's argument constraints read so far, chained per formal oldest first
+;; as `tc-call-lifetime-solve-dense` chains them: SLOTS maps each formal to its
+;; HEADS and TAILS entry, LEN entries are used, and READ log nodes were read
+;; (-1 before the first read). Each argument's hint extends it with only the
+;; nodes recorded since, so every log node is read once per call.
+(defstruct TcCallLifetimeChains
+  (slots tc_i64_i64_map.Map)
+  (heads (__tl_dyn-array i64))
+  (tails (__tl_dyn-array i64))
+  (entries (__tl_dyn-array TcCallLifetimeEntry))
+  (len i64)
+  (read i64))
 
 ;; Lifetime inference is functional: a failed structural match may retry from
 ;; an earlier substitution, while successful recursion extends the newest
 ;; snapshot. Keep zero/one mappings allocation-free and publish wider snapshots
 ;; as stable tail indexes into one append-only dense node store. Sibling
-;; extensions append separate nodes and never rewrite their shared prefix.
+;; extensions append separate nodes and never rewrite their shared prefix. A
+;; solved call substitution is a formal-indexed `Table`, read in constant time.
 (defenum TcLifetimeSubst
   (Nil)
   (One i64 i64)
-  (Dense i64 i64 i64))
+  (Dense i64 i64 i64)
+  (Table i64))
 
 (defenum ResultTcLifetimeSubst
   (Ok TcLifetimeSubst)
@@ -40598,15 +40638,19 @@
       (int->ptr (cast address : u64) : (MutPtr TcLifetimeSubstStoreData))
       data)))
 
-(define (tc-lifetime-subst-store-new [from : i64] [to : i64]) : i64
+(define (tc-lifetime-subst-store-new
+  [base : i64]
+  [from : i64]
+  [to : i64]
+  [kind : i64]) : i64
   (let
     [cell : (__tl_dyn-array TcLifetimeSubstStoreData)
       (__tl_make-array TcLifetimeSubstStoreData 1)]
     [nodes : (__tl_dyn-array TcLifetimeSubstNode)
       (__tl_make-array TcLifetimeSubstNode 4)]
     [owner : i64 (arena.tl_arena_current)]
-    (set! (array-ref nodes 0) (TcLifetimeSubstNode from to -1))
-    (set! (array-ref cell 0) (TcLifetimeSubstStoreData nodes 1 owner))
+    (set! (array-ref nodes 0) (TcLifetimeSubstNode from to kind -1))
+    (set! (array-ref cell 0) (TcLifetimeSubstStoreData nodes 1 base owner))
     (unsafe
       (cast
         (ptr->int
@@ -40636,7 +40680,7 @@
               [node : TcLifetimeSubstNode (array-ref old index)]
               (set!
                 (array-ref next index)
-                (TcLifetimeSubstNode node.from node.to node.parent))
+                (TcLifetimeSubstNode node.from node.to node.kind node.parent))
               (set! index (+ index 1))))
           (set! data.nodes next))))))
 
@@ -40644,12 +40688,15 @@
   [address : i64]
   [parent : i64]
   [from : i64]
-  [to : i64]) : i64
+  [to : i64]
+  [kind : i64]) : i64
   (let
     [data : TcLifetimeSubstStoreData (tc-lifetime-subst-store-read address)]
     [index : i64 data.len]
     (tc-lifetime-subst-store-grow! (&mut data) (+ index 1))
-    (set! (array-ref data.nodes index) (TcLifetimeSubstNode from to parent))
+    (set!
+      (array-ref data.nodes index)
+      (TcLifetimeSubstNode from to kind parent))
     (set! data.len (+ index 1))
     (tc-lifetime-subst-store-write! address data)
     index))
@@ -40670,32 +40717,75 @@
         [found : bool false]
         [replacement : i64 -1]
         (while (and (not found) (> remaining 0))
+          (+= tc-lifetime-subst-lookup-visits 1)
           (when
-            (= (__tl-project-field (array-ref nodes index) from) name)
+            (and
+              (= (__tl-project-field (array-ref nodes index) from) name)
+              (=
+                (__tl-project-field (array-ref nodes index) kind)
+                (tc-lifetime-subst-binding-kind)))
             (set! replacement (__tl-project-field (array-ref nodes index) to))
             (set! found true))
           (set! index (__tl-project-field (array-ref nodes index) parent))
           (-= remaining 1))
-        (if found
-          (Some replacement)
-          (No)))]))
+        (cond
+          [found (Some replacement)]
+          [(= data.base 0) (No)]
+          [else (tc-lifetime-subst-table-lookup data.base name)]))]
+    [(Table address) (tc-lifetime-subst-table-lookup address name)]))
+
+;; Lookup steps: dense nodes visited plus table reads (scaling tests).
+(define tc-lifetime-subst-lookup-visits : i64
+  0)
+
+(define (tc-lifetime-subst-binding-kind) : i64
+  0)
+
+(define (tc-lifetime-subst-table-read [address : i64]) : TcLifetimeSubstTableData
+  (unsafe
+    (ptr-read (int->ptr (cast address : u64) : (Ptr TcLifetimeSubstTableData)))))
+
+(define (tc-lifetime-subst-table-lookup [address : i64] [name : i64]) : TcMaybeNameId
+  (+= tc-lifetime-subst-lookup-visits 1)
+  (let
+    [table : TcLifetimeSubstTableData (tc-lifetime-subst-table-read address)]
+    [slot : i64 (tc_i64_i64_map.get-value-or (& table.slots) name -1)]
+    (if (and (>= slot 0) (array-ref table.bound slot))
+      (Some (array-ref table.to slot))
+      (No))))
 
 (define (tc-lifetime-subst-push
   [subst : TcLifetimeSubst]
   [from : i64]
   [to : i64]) : TcLifetimeSubst
+  (tc-lifetime-subst-push-kind subst from to (tc-lifetime-subst-binding-kind)))
+
+(define (tc-lifetime-subst-push-kind
+  [subst : TcLifetimeSubst]
+  [from : i64]
+  [to : i64]
+  [kind : i64]) : TcLifetimeSubst
   (match subst
-    [(Nil) (One from to)]
+    [(Nil)
+      (if (= kind (tc-lifetime-subst-binding-kind))
+        (One from to)
+        (Dense (tc-lifetime-subst-store-new 0 from to kind) 0 1))]
     [(One previous-from previous-to)
       (let
-        [address : i64 (tc-lifetime-subst-store-new previous-from previous-to)]
-        [tail : i64 (tc-lifetime-subst-store-push! address 0 from to)]
+        [address : i64
+          (tc-lifetime-subst-store-new
+            0
+            previous-from
+            previous-to
+            (tc-lifetime-subst-binding-kind))]
+        [tail : i64 (tc-lifetime-subst-store-push! address 0 from to kind)]
         (Dense address tail 2))]
     [(Dense address tail len)
       (Dense
         address
-        (tc-lifetime-subst-store-push! address tail from to)
-        (+ len 1))]))
+        (tc-lifetime-subst-store-push! address tail from to kind)
+        (+ len 1))]
+    [(Table table) (Dense (tc-lifetime-subst-store-new table from to kind) 0 1)]))
 
 (define (tc-lifetime-subst-bind
   [subst : TcLifetimeSubst]
@@ -46003,6 +46093,10 @@
       (tc-lazy-import-state-ptr lazy-state)]
     [source-names : ci.InternSourceNameSessionHandle
       (tc-macro-state-source-names state)]
+    ;; Index slots are written only with a record, so with none they are zero.
+    [recorded? : bool
+      (unsafe
+        (> (deref data).record-count 0))]
     (unsafe
       (set! (deref data).record-count 0)
       (set! (deref data).summary-backed-count 0)
@@ -46013,7 +46107,7 @@
       (set!
         (deref data).intern-generation
         (ci.intern-source-name-session-handle-reset-generation source-names)))
-    (tc-lazy-import-stub-index-reset! lazy-state)))
+    (when recorded? (tc-lazy-import-stub-index-reset! lazy-state))))
 
 (define (tc-lazy-import-stubs-reset-for-job! [state : TcJobState]) : unit
   (tc-lazy-import-stubs-reset-for-state! (tc-job-state-macro-state state)))
@@ -52317,6 +52411,17 @@
   [actual : ast.AstType])
   (:cold) : String
   (let
+    ;; A whole-array unsize differs in its referent by design: after its
+    ;; reference lifetime, its Slice element is compared with the Array's.
+    [unsize : TcArraySliceUnsize
+      (tc-call-array-ref-to-slice-ref-unsize
+        ctx
+        (ast.clone-ast-type (& expected))
+        (ast.clone-ast-type (& actual)))]
+    [unsize? : bool
+      (match (& unsize)
+        [(No) false]
+        [_ true])]
     [want : ast.AstType (tc-type-strip-region (tc-resolve-type ctx expected))]
     [got : ast.AstType (tc-type-strip-region (tc-resolve-type ctx actual))]
     (match want
@@ -52324,8 +52429,14 @@
         (match got
           [(Ref source got-inner)
             (let
-              [want-inner-ty : ast.AstType (ast.ty-node-get want-inner)]
-              [got-inner-ty : ast.AstType (ast.ty-node-get got-inner)]
+              [want-inner-ty : ast.AstType
+                (match (& unsize)
+                  [(Shared want-elem _) (ast.clone-ast-type want-elem)]
+                  [_ (ast.ty-node-get want-inner)])]
+              [got-inner-ty : ast.AstType
+                (match (& unsize)
+                  [(Shared _ got-elem) (ast.clone-ast-type got-elem)]
+                  [_ (ast.ty-node-get got-inner)])]
               [inner-detail : String
                 (tc-type-coercion-failure-detail
                   ctx
@@ -52333,6 +52444,11 @@
                   (tc-global-shared-view want-inner-ty)
                   (tc-global-shared-view got-inner-ty))]
               (cond
+                [(and
+                    unsize?
+                    (not
+                      (tc-lifetime-outlives-lifetime-id? env source required)))
+                  (tc-lifetime-coercion-outlives-detail source required)]
                 [(not
                     (tc-type-coercible-core? ctx env want-inner-ty got-inner-ty))
                   inner-detail]
@@ -52342,16 +52458,32 @@
       [(MutRef required want-inner)
         (match got
           [(MutRef source got-inner)
-            (if (tc-type-eq
-              (ast.ty-node-get want-inner)
-              (ast.ty-node-get got-inner))
-              (if (tc-lifetime-outlives-lifetime-id? env source required)
-                ""
-                (tc-lifetime-coercion-outlives-detail source required))
-              (tc-lifetime-coercion-invariant-detail
-                "mutable reference referent type"
-                (ast.ty-node-get want-inner)
-                (ast.ty-node-get got-inner)))]
+            (let
+              [want-inner-ty : ast.AstType
+                (match (& unsize)
+                  [(Mutable want-elem _) (ast.clone-ast-type want-elem)]
+                  [_ (ast.ty-node-get want-inner)])]
+              [got-inner-ty : ast.AstType
+                (match (& unsize)
+                  [(Mutable _ got-elem) (ast.clone-ast-type got-elem)]
+                  [_ (ast.ty-node-get got-inner)])]
+              (cond
+                [(and
+                    unsize?
+                    (not
+                      (tc-lifetime-outlives-lifetime-id? env source required)))
+                  (tc-lifetime-coercion-outlives-detail source required)]
+                [(tc-type-eq
+                    (ast.clone-ast-type (& want-inner-ty))
+                    (ast.clone-ast-type (& got-inner-ty)))
+                  (if (tc-lifetime-outlives-lifetime-id? env source required)
+                    ""
+                    (tc-lifetime-coercion-outlives-detail source required))]
+                [else
+                  (tc-lifetime-coercion-invariant-detail
+                    "mutable reference referent type"
+                    want-inner-ty
+                    got-inner-ty)]))]
           [_ ""])]
       [(MutPtr want-inner)
         (match got
@@ -61708,80 +61840,328 @@
       (Ok subst)
       (Err (tc-call-lifetime-subst-mismatch-message)))))
 
-;; The substitution key that records FROM as fixed by an invariant occurrence.
-;; Lifetime ids are nonnegative. Complementing every bit maps their full domain
-;; into negative metadata keys, disjoint from applied lifetime substitutions.
-(define (tc-lifetime-subst-pin-key [from : i64]) : i64
-  (bit-xor from -1))
-
-(define (tc-lifetime-subst-pinned? [subst : TcLifetimeSubst] [from : i64]) : bool
-  (match (tc-lifetime-subst-lookup subst (tc-lifetime-subst-pin-key from))
-    [(Some _) true]
-    [(No) false]))
-
-;; SUBST binding FROM to TO, pinned there when VARIANCE is invariant.
-(define (tc-lifetime-subst-push-for-variance
+;; Call inference records each formal occurrence as a constraint instead of
+;; binding it: an occurrence of variance V is a node of kind 1 + V's code.
+;; FROM is outlived by TO when covariant, outlives TO when contravariant,
+;; equals TO when invariant, and is free when bivariant. Recording compares
+;; nothing, so collection is constant work per occurrence, and
+;; `tc-call-lifetime-solve` sees one constraint set in every argument order.
+(define (tc-call-lifetime-record
   [subst : TcLifetimeSubst]
   [from : i64]
   [to : i64]
   [variance : TcVariance]) : TcLifetimeSubst
-  (match variance
-    [(TcVarianceInvariant)
-      (tc-lifetime-subst-push
-        (tc-lifetime-subst-push subst from to)
-        (tc-lifetime-subst-pin-key from)
-        to)]
-    [_ (tc-lifetime-subst-push subst from to)]))
+  (tc-lifetime-subst-push-kind subst from to (+ 1 (tc-variance-code variance))))
 
-;; Call inference follows the formal occurrence's structural variance. A
-;; covariant occurrence contributes an upper bound and therefore keeps the
-;; shortest comparable actual lifetime; a contravariant occurrence contributes
-;; a lower bound and keeps the longest. Invariant occurrences must agree
-;; exactly; one that meets a longer bound from covariant occurrences fixes the
-;; binding, so covariant and invariant occurrences agree in either order (a
-;; contravariant bound before an invariant one still fails). Shadowing is safe
-;; because substitution lookup returns the newest binding first, and the fully
-;; substituted call is validated afterwards.
-(define (tc-lifetime-subst-bind-for-variance
+;; Markers opening the result section of a call's constraint log: the
+;; occurrences after one come from the declared result walked against the
+;; expected type, or against itself for the result's variance alone.
+(define (tc-call-lifetime-expected-marker) : i64
+  5)
+
+(define (tc-call-lifetime-shape-marker) : i64
+  6)
+
+;; Entries visited and bounds compared by `tc-call-lifetime-solve` (tests).
+(define tc-call-lifetime-solve-steps : i64
+  0)
+
+;; The substitution solving the constraint LOG over the formals LIFETIMES.
+;; Every choice is a function of each formal's constraint set, so argument
+;; order cannot change which calls pass, only which failing binding the final
+;; substituted argument checks report; soundness rests on those checks and the
+;; result check alone. A formal pinned by an invariant argument takes its
+;; first pin. Otherwise a bound of the formal that fits all its bounds wins:
+;; first an expected result pin, then a lower bound for a contravariant result
+;; or an upper bound for any other, with the expected result's bounds joined
+;; to the arguments' and, when none fits, the arguments' alone. With nothing
+;; fitting, the first argument bound is kept for the final check to report.
+;; Work is linear in the log.
+(define (tc-call-lifetime-solve
   [env : TcTypeEnv]
-  [subst : TcLifetimeSubst]
-  [from : i64]
-  [to : i64]
-  [variance : TcVariance]) : ResultTcLifetimeSubst
-  (match (tc-lifetime-subst-lookup subst from)
-    [(Some existing)
-      (cond
-        [(= existing to)
-          (match variance
-            [(TcVarianceInvariant)
-              (if (tc-lifetime-subst-pinned? subst from)
-                (Ok subst)
-                (Ok
-                  (tc-lifetime-subst-push-for-variance subst from to variance)))]
-            [_ (Ok subst)])]
-        [else
-          (match variance
-            [(TcVarianceBivariant) (Ok subst)]
-            [(TcVarianceCovariant)
-              (cond
-                [(tc-lifetime-outlives-lifetime-id? env existing to)
-                  (Ok (tc-lifetime-subst-push subst from to))]
-                [(tc-lifetime-outlives-lifetime-id? env to existing) (Ok subst)]
-                [else (Err (tc-call-lifetime-subst-mismatch-message))])]
-            [(TcVarianceContravariant)
-              (cond
-                [(tc-lifetime-outlives-lifetime-id? env existing to) (Ok subst)]
-                [(tc-lifetime-outlives-lifetime-id? env to existing)
-                  (Ok (tc-lifetime-subst-push subst from to))]
-                [else (Err (tc-call-lifetime-subst-mismatch-message))])]
-            [(TcVarianceInvariant)
-              (if (and
-                (not (tc-lifetime-subst-pinned? subst from))
-                (tc-lifetime-outlives-lifetime-id? env existing to))
-                (Ok
-                  (tc-lifetime-subst-push-for-variance subst from to variance))
-                (Err (tc-call-lifetime-subst-mismatch-message)))])])]
-    [(No) (Ok (tc-lifetime-subst-push-for-variance subst from to variance))]))
+  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [log : TcLifetimeSubst]) : TcLifetimeSubst
+  (match log
+    [(Dense address tail len)
+      (tc-call-lifetime-solve-dense env lifetimes address tail len)]
+    [_ log]))
+
+(define (tc-call-lifetime-solve-dense
+  [env : TcTypeEnv]
+  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [address : i64]
+  [tail : i64]
+  [len : i64]) : TcLifetimeSubst
+  (let
+    [count : i64 (ast.ast-lifetime-list-len lifetimes)]
+    [slots : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity count)]
+    [heads : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [to : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [bound : (__tl_dyn-array bool) (__tl_make-array bool count)]
+    [entries : (__tl_dyn-array TcCallLifetimeEntry)
+      (__tl_make-array TcCallLifetimeEntry len)]
+    [data : TcLifetimeSubstStoreData (tc-lifetime-subst-store-read address)]
+    [index : i64 0]
+    [cursor : i64 tail]
+    [marker-index : i64 len]
+    [marker : i64 0]
+    (while (< index count)
+      (tc_i64_i64_map.insert-ref!
+        (&mut slots)
+        (ast.ast-lifetime-list-get lifetimes index (ast.ast-lifetime-fallback))
+        index)
+      (set! (array-ref heads index) -1)
+      (set! (array-ref to index) 0)
+      (set! (array-ref bound index) false)
+      (+= index 1))
+    ;; The log runs newest first; lay it out oldest first.
+    (set! index len)
+    (while (> index 0)
+      (-= index 1)
+      (+= tc-call-lifetime-solve-steps 1)
+      (let
+        [node : TcLifetimeSubstNode (array-ref data.nodes cursor)]
+        [constraint? : bool
+          (and
+            (> node.kind (tc-lifetime-subst-binding-kind))
+            (< node.kind (tc-call-lifetime-expected-marker)))]
+        (unless
+          constraint?
+          (when
+            (>= node.kind (tc-call-lifetime-expected-marker))
+            (set! marker-index index)
+            (set! marker node.kind)))
+        (set!
+          (array-ref entries index)
+          (TcCallLifetimeEntry
+            (if constraint?
+              (tc_i64_i64_map.get-value-or (& slots) node.from -1)
+              -1)
+            (- node.kind 1)
+            node.to
+            0
+            -1))
+        (set! cursor node.parent)))
+    ;; Chain each formal's entries oldest first, tagging their section.
+    (set! index len)
+    (while (> index 0)
+      (-= index 1)
+      (let
+        [entry : TcCallLifetimeEntry (array-ref entries index)]
+        (when
+          (>= entry.slot 0)
+          (set!
+            (array-ref entries index)
+            (TcCallLifetimeEntry
+              entry.slot
+              entry.variance
+              entry.to
+              (if (> index marker-index)
+                marker
+                0)
+              (array-ref heads entry.slot)))
+          (set! (array-ref heads entry.slot) index))))
+    (set! index 0)
+    (while (< index count)
+      (match (tc-call-lifetime-solve-formal
+        env
+        (& entries)
+        (array-ref heads index))
+        [(Some actual)
+          (set! (array-ref to index) actual)
+          (set! (array-ref bound index) true)]
+        [(No) unit])
+      (+= index 1))
+    (tc-lifetime-subst-table-new slots to bound)))
+
+(define (tc-lifetime-subst-table-new
+  [slots : tc_i64_i64_map.Map]
+  [to : (__tl_dyn-array i64)]
+  [bound : (__tl_dyn-array bool)]) : TcLifetimeSubst
+  (let
+    [cell : (__tl_dyn-array TcLifetimeSubstTableData)
+      (__tl_make-array TcLifetimeSubstTableData 1)]
+    (set! (array-ref cell 0) (TcLifetimeSubstTableData slots to bound))
+    (Table
+      (unsafe
+        (cast
+          (ptr->int
+            (ptr-cast (__tl_array-data cell) : (Ptr TcLifetimeSubstTableData)))
+          : i64)))))
+
+;; The binding of one formal from its entries, oldest first from HEAD, or none
+;; when no argument constrains it.
+(define (tc-call-lifetime-solve-formal
+  [env : TcTypeEnv]
+  [entries : (& entries (__tl_dyn-array TcCallLifetimeEntry))]
+  [head : i64]) : TcMaybeNameId
+  (let
+    [first : i64 -1]
+    [pin : i64 -1]
+    [result : TcVariance (TcVarianceBivariant)]
+    [cursor : i64 head]
+    (while (>= cursor 0)
+      (let
+        [entry : TcCallLifetimeEntry (array-ref entries cursor)]
+        [variance : TcVariance (tc-variance-of-code entry.variance)]
+        (cond
+          [(= entry.section 0)
+            (when (< first 0) (set! first cursor))
+            (when (and (< pin 0) (= entry.variance 3)) (set! pin cursor))]
+          [(= entry.section (tc-call-lifetime-shape-marker))
+            (set! result (tc-variance-merge result variance))]
+          [else
+            (set! result (tc-variance-merge result (tc-variance-flip variance)))])
+        (set! cursor entry.next)))
+    (cond
+      [(< first 0) (No)]
+      [(>= pin 0) (Some (__tl-project-field (array-ref entries pin) to))]
+      [else
+        (let
+          [lower-first? : bool
+            (match result
+              [(TcVarianceContravariant) true]
+              [_ false])]
+          (match (tc-call-lifetime-choose env entries head true lower-first?)
+            [(Some actual) (Some actual)]
+            [(No)
+              (match (tc-call-lifetime-choose
+                env
+                entries
+                head
+                false
+                lower-first?)
+                [(Some actual) (Some actual)]
+                [(No) (Some (__tl-project-field (array-ref entries first) to))])]))])))
+
+;; The fitting bound of one formal: with EXPECTED?, an expected result pin
+;; first and the expected result's bounds joined to the arguments'. Lower
+;; bounds (code 2) come before upper bounds (code 1) when LOWER-FIRST?.
+(define (tc-call-lifetime-choose
+  [env : TcTypeEnv]
+  [entries : (& entries (__tl_dyn-array TcCallLifetimeEntry))]
+  [head : i64]
+  [expected? : bool]
+  [lower-first? : bool]) : TcMaybeNameId
+  (match (if expected?
+    (tc-call-lifetime-fitting env entries head expected? 3)
+    TcMaybeNameId.No)
+    [(Some actual) (Some actual)]
+    [(No)
+      (match (tc-call-lifetime-fitting
+        env
+        entries
+        head
+        expected?
+        (if lower-first?
+          2
+          1))
+        [(Some actual) (Some actual)]
+        [(No)
+          (tc-call-lifetime-fitting
+            env
+            entries
+            head
+            expected?
+            (if lower-first?
+              1
+              2))])]))
+
+(define (tc-call-lifetime-entry-applies?
+  [entry : (& entry TcCallLifetimeEntry)]
+  [expected? : bool]) : bool
+  (or
+    (= entry.section 0)
+    (and expected? (= entry.section (tc-call-lifetime-expected-marker)))))
+
+;; Among the formal's bounds of variance CODE, the one that fits every
+;; applicable bound, or none. Bounds that fit are equal up to mutual outliving,
+;; and with upper bounds (code 1) the fit is their meet, with lower bounds
+;; (code 2) their join; one pass keeps the shortest or longest bound seen, ties
+;; going to the smaller lifetime id so the choice is order independent, and
+;; one check verifies it. When outliving is a preorder the pass reaches a
+;; fitting bound whenever one exists, because the first fitting bound replaces
+;; any earlier one and only a bound equal up to mutual outliving replaces it.
+;; Any failure is still reported by the final argument checks. Pins (code 3)
+;; fit only when equal, so the smallest is tried. Work is linear in the
+;; formal's entries.
+(define (tc-call-lifetime-fitting
+  [env : TcTypeEnv]
+  [entries : (& entries (__tl_dyn-array TcCallLifetimeEntry))]
+  [head : i64]
+  [expected? : bool]
+  [code : i64]) : TcMaybeNameId
+  (let
+    [best : i64 0]
+    [found : bool false]
+    [cursor : i64 head]
+    (while (>= cursor 0)
+      (+= tc-call-lifetime-solve-steps 1)
+      (let
+        [entry : TcCallLifetimeEntry (array-ref entries cursor)]
+        (when
+          (and
+            (= entry.variance code)
+            (tc-call-lifetime-entry-applies? (& entry) expected?)
+            (or (not found) (tc-call-lifetime-better? env code entry.to best)))
+          (set! best entry.to)
+          (set! found true))
+        (set! cursor entry.next)))
+    (if (and found (tc-call-lifetime-fits? env entries head expected? best))
+      (Some best)
+      (No))))
+
+;; Whether bound CANDIDATE of variance CODE replaces BEST: it is strictly
+;; shorter (code 1) or longer (code 2), or equal up to mutual outliving with a
+;; smaller id.
+(define (tc-call-lifetime-better?
+  [env : TcTypeEnv]
+  [code : i64]
+  [candidate : i64]
+  [best : i64]) : bool
+  (if (= code 3)
+    (< candidate best)
+    (let
+      [toward : bool
+        (if (= code 1)
+          (tc-lifetime-outlives-lifetime-id? env best candidate)
+          (tc-lifetime-outlives-lifetime-id? env candidate best))]
+      (and
+        toward
+        (or
+          (< candidate best)
+          (not
+            (if (= code 1)
+              (tc-lifetime-outlives-lifetime-id? env candidate best)
+              (tc-lifetime-outlives-lifetime-id? env best candidate))))))))
+
+;; Whether CANDIDATE satisfies each applicable bound of the formal.
+(define (tc-call-lifetime-fits?
+  [env : TcTypeEnv]
+  [entries : (& entries (__tl_dyn-array TcCallLifetimeEntry))]
+  [head : i64]
+  [expected? : bool]
+  [candidate : i64]) : bool
+  (let
+    [fits : bool true]
+    [cursor : i64 head]
+    (while (and fits (>= cursor 0))
+      (+= tc-call-lifetime-solve-steps 1)
+      (let
+        [entry : TcCallLifetimeEntry (array-ref entries cursor)]
+        (when
+          (tc-call-lifetime-entry-applies? (& entry) expected?)
+          (set!
+            fits
+            (cond
+              [(= entry.variance 1)
+                (tc-lifetime-outlives-lifetime-id? env entry.to candidate)]
+              [(= entry.variance 2)
+                (tc-lifetime-outlives-lifetime-id? env candidate entry.to)]
+              [(= entry.variance 3) (= entry.to candidate)]
+              [else true])))
+        (set! cursor entry.next)))
+    fits))
 
 (define (tc-infer-call-lifetime-name
   [env : TcTypeEnv]
@@ -61796,20 +62176,20 @@
     ;; `program` or an unconstrained lifetime coerces to that unbound name, so
     ;; it binds `program` where `program` is unshadowed, else the unconstrained
     ;; lifetime.
-    (tc-lifetime-subst-bind-for-variance
-      env
-      subst
-      formal
-      (cond
-        [(not
-            (and
-              (= formal actual)
-              (tc-name-id-list-contains tc-constructor-hidden-formals formal)))
-          actual]
-        [(tc-name-bound-id? env (tc-program-lifetime-name-id))
-          (tc-unconstrained-lifetime-id)]
-        [else (tc-program-lifetime-name-id)])
-      variance)
+    (Ok
+      (tc-call-lifetime-record
+        subst
+        formal
+        (cond
+          [(not
+              (and
+                (= formal actual)
+                (tc-name-id-list-contains tc-constructor-hidden-formals formal)))
+            actual]
+          [(tc-name-bound-id? env (tc-program-lifetime-name-id))
+            (tc-unconstrained-lifetime-id)]
+          [else (tc-program-lifetime-name-id)])
+        variance))
     (if (tc-lifetime-coercible-for-variance? env variance formal actual)
       (Ok subst)
       (Err (tc-call-lifetime-subst-mismatch-message)))))
@@ -62391,17 +62771,38 @@
 ;; are only read, and `tc-type-coercible-core?` admits structural lifetime
 ;; subtyping, never a representation change. Through a mutable reference the
 ;; element type must be exact, because a write through the Slice could store a
-;; shorter-lived reference into the array.
+;; shorter-lived reference into the array. Either way the argument's reference
+;; lifetime must outlive the formal's.
 (define (tc-call-array-ref-to-slice-ref-compatible?
   [ctx : TcContext]
   [env : TcTypeEnv]
   [expected : ast.AstType]
   [actual : ast.AstType]) : bool
-  (match (tc-call-array-ref-to-slice-ref-unsize ctx expected actual)
-    [(No) false]
-    [(Shared want-elem got-elem)
-      (tc-type-coercible-core? ctx env want-elem got-elem)]
-    [(Mutable want-elem got-elem) (tc-type-eq want-elem got-elem)]))
+  (and
+    (tc-call-reference-outlives?
+      ctx
+      env
+      (ast.clone-ast-type (& expected))
+      (ast.clone-ast-type (& actual)))
+    (match (tc-call-array-ref-to-slice-ref-unsize ctx expected actual)
+      [(No) false]
+      [(Shared want-elem got-elem)
+        (tc-type-coercible-core? ctx env want-elem got-elem)]
+      [(Mutable want-elem got-elem) (tc-type-eq want-elem got-elem)])))
+
+;; Whether reference ACTUAL's lifetime outlives reference EXPECTED's.
+(define (tc-call-reference-outlives?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expected : ast.AstType]
+  [actual : ast.AstType]) : bool
+  (match (tc-type-strip-region (tc-resolve-type ctx expected))
+    [(or (Ref want _) (MutRef want _))
+      (match (tc-type-strip-region (tc-resolve-type ctx actual))
+        [(or (Ref got _) (MutRef got _))
+          (tc-lifetime-outlives-lifetime-id? env got want)]
+        [_ false])]
+    [_ false]))
 
 ;; Lowering's question: is this call argument a whole-array unsize? Typecheck
 ;; has already checked the element types against the instantiated formal.
@@ -62433,6 +62834,48 @@
     (match (tc-type-strip-region got)
       [(String) true]
       [_ false])))
+
+;; The lifetime a String temporary argument ARG is borrowed with: a string
+;; literal is static data, which outlives every lifetime; any other String
+;; temporary is held by the call temporary until the call returns.
+(define (tc-call-string-temporary-lifetime
+  [ctx : TcContext]
+  [arg : (& arg ast.AstExpr)]) : i64
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc-context-expr-segment-bases ctx)
+    arg)
+    [(Literal (String _)) (tc-unconstrained-lifetime-id)]
+    [_ (tc-call-temporary-lifetime-id)]))
+
+;; The borrow of a String temporary with LIFETIME passed to the `(& str)`
+;; formal WANT, so inference bounds the formal's lifetime by LIFETIME.
+(define (tc-call-string-temporary-borrow-type
+  [ctx : TcContext]
+  [lifetime : i64]
+  [want : ast.AstType]) : ast.AstType
+  (match (tc-type-strip-region
+    (tc-resolve-type ctx (ast.clone-ast-type (& want))))
+    [(Ref _ inner) (ast.ast-ty-ref lifetime (& (ast.ty-node-get inner)))]
+    [_ want]))
+
+;; The final check of a String temporary with LIFETIME passed to formal WANT:
+;; LIFETIME must outlive the substituted formal lifetime.
+(define (tc-call-string-temporary-arg-compatible?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [lifetime : i64]
+  [want : ast.AstType]
+  [got : ast.AstType]) : bool
+  (and
+    (tc-call-string-temporary-ref-compatible?
+      ctx
+      (ast.clone-ast-type (& want))
+      got)
+    (tc-call-reference-outlives?
+      ctx
+      env
+      (ast.clone-ast-type (& want))
+      (tc-call-string-temporary-borrow-type ctx lifetime want))))
 
 (define (tc-call-auto-borrow-type
   [ctx : TcContext]
@@ -62624,17 +63067,28 @@
                   (tc-global-shared-view arg)
                   (tc-global-shared-view want)
                   (tc-global-shared-view got))
-                (Ok want)]
+                (Ok
+                  (tc-call-string-temporary-borrow-type
+                    ctx
+                    (tc-call-string-temporary-lifetime ctx (& arg))
+                    want))]
               [else
-                (match (tc-call-auto-borrow-type ctx env arg)
-                  [(Ok borrowed) (Ok borrowed)]
-                  [(Err message)
-                    (if (tc-call-string-temporary-ref-compatible?
-                      ctx
-                      (tc-global-shared-view want)
-                      got)
-                      (Ok want)
-                      (Err message))])]))])
+                (let
+                  [lifetime : i64
+                    (tc-call-string-temporary-lifetime ctx (& arg))]
+                  (match (tc-call-auto-borrow-type ctx env arg)
+                    [(Ok borrowed) (Ok borrowed)]
+                    [(Err message)
+                      (if (tc-call-string-temporary-ref-compatible?
+                        ctx
+                        (tc-global-shared-view want)
+                        got)
+                        (Ok
+                          (tc-call-string-temporary-borrow-type
+                            ctx
+                            lifetime
+                            want))
+                        (Err message))]))]))])
       (tc-expr-with-expected-or-actual-core ctx env arg want true))))
 
 (define (tc-call-effective-var-arg-expr
@@ -62732,22 +63186,66 @@
   [args : ast.AstExprList]
   [params : ast.AstTypeList]
   [lifetimes : ast.AstLifetimeList]
-  [subst : TcLifetimeSubst]
+  [ret : (& ret ast.AstType)]
+  [expected : (& expected ast.AstMaybeType)]
   [evidence : (&mut evidence TcCallEvidence)]
   [remember? : bool]) : ResultTcLifetimeSubst
-  (tc-infer-call-lifetime-subst-at
-    ctx
-    env
-    func
-    (tc-global-shared-view args)
-    (tc-global-shared-view params)
-    (& args)
-    (& params)
-    0
-    lifetimes
-    subst
-    evidence
-    remember?))
+  (let
+    [chains : TcCallLifetimeChains (tc-call-lifetime-chains-new)]
+    [log : TcLifetimeSubst
+      (try
+        (tc-infer-call-lifetime-subst-at
+          ctx
+          env
+          func
+          (tc-global-shared-view args)
+          (tc-global-shared-view params)
+          (& args)
+          (& params)
+          0
+          (ast.clone-ast-lifetime-list (& lifetimes))
+          Nil
+          evidence
+          (&mut chains)
+          remember?))]
+    [recorded : TcLifetimeSubst
+      (tc-call-lifetime-record-result ctx env (& lifetimes) log ret expected)]
+    (Ok (tc-call-lifetime-solve env (& lifetimes) recorded))))
+
+;; LOG with the call's result constraints: the declared result RET walked once
+;; against the EXPECTED type it must coerce into, so its formals are bounded
+;; with flipped variance. Without a matching expected type, RET is walked
+;; against itself for each formal's result variance alone.
+(define (tc-call-lifetime-record-result
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [log : TcLifetimeSubst]
+  [ret : (& ret ast.AstType)]
+  [expected : (& expected ast.AstMaybeType)]) : TcLifetimeSubst
+  (match (match expected
+    [(Some want)
+      (tc-infer-lifetime-subst-from-type
+        ctx
+        env
+        (ast.clone-ast-lifetime-list lifetimes)
+        (tc-lifetime-subst-push-kind log 0 0 (tc-call-lifetime-expected-marker))
+        (ast.clone-ast-type ret)
+        (ast.clone-ast-type want)
+        (TcVarianceContravariant))]
+    [(No) (ResultTcLifetimeSubst.Err "")])
+    [(Ok next) next]
+    [(Err _)
+      (match (tc-infer-lifetime-subst-from-type
+        ctx
+        env
+        (ast.clone-ast-lifetime-list lifetimes)
+        (tc-lifetime-subst-push-kind log 0 0 (tc-call-lifetime-shape-marker))
+        (ast.clone-ast-type ret)
+        (ast.clone-ast-type ret)
+        (TcVarianceCovariant))
+        [(Ok next) next]
+        [(Err _) log])]))
 
 (define (tc-infer-lifetime-subst-from-mixed-source-type
   [ctx : TcContext]
@@ -62791,19 +63289,153 @@
                 canonical-got
                 (TcVarianceCovariant))]))])))
 
-;; WANT, a call's formal, as an argument's expected type: a region tag an
-;; earlier argument already instantiated in SUBST is that region, so a value
-;; read under it is expected there and not under the callee's formal.
+;; WANT, a call's formal, as an argument's expected type: a region tag the
+;; earlier arguments' constraints LOG already instantiate is that region, so
+;; a value read under it is expected there and not under the callee's formal.
+;; Only the region's own formal is solved, from its entries in CHAINS.
 (define (tc-call-want-region-inferred
-  [subst : TcLifetimeSubst]
+  [env : TcTypeEnv]
+  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [chains : (&mut chains TcCallLifetimeChains)]
+  [log : (& log TcLifetimeSubst)]
   [want : ast.AstType]) : ast.AstType
   (match (& want)
     [(Region region inner)
-      (match (tc-lifetime-subst-lookup subst region)
-        [(Some instance)
-          (ast.ast-ty-region instance (& (ast.ty-node-get inner)))]
-        [(No) want])]
+      (let
+        [_ (tc-call-lifetime-chains-extend! chains lifetimes log)]
+        [slot : i64 (tc_i64_i64_map.get-value-or (& chains.slots) region -1)]
+        (match (if (< slot 0)
+          TcMaybeNameId.No
+          (tc-call-lifetime-solve-formal
+            env
+            (& chains.entries)
+            (array-ref chains.heads slot)))
+          [(Some instance)
+            (ast.ast-ty-region instance (& (ast.ty-node-get inner)))]
+          [(No) want]))]
     [_ want]))
+
+(define (tc-call-lifetime-chains-new) : TcCallLifetimeChains
+  (TcCallLifetimeChains
+    (tc_i64_i64_map.with-capacity 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array TcCallLifetimeEntry 0)
+    0
+    -1))
+
+;; CHAINS with the constraints of LOG, which extends the log CHAINS last read,
+;; appended: only the nodes after the READ oldest ones are visited.
+(define (tc-call-lifetime-chains-extend!
+  [chains : (&mut chains TcCallLifetimeChains)]
+  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [log : (& log TcLifetimeSubst)]) : unit
+  (when
+    (< chains.read 0)
+    (let
+      [count : i64 (ast.ast-lifetime-list-len lifetimes)]
+      [index : i64 0]
+      (set! chains.slots (tc_i64_i64_map.with-capacity count))
+      (set! chains.heads (__tl_make-array i64 count))
+      (set! chains.tails (__tl_make-array i64 count))
+      (while (< index count)
+        (tc_i64_i64_map.insert-ref!
+          (&mut chains.slots)
+          (ast.ast-lifetime-list-get
+            lifetimes
+            index
+            (ast.ast-lifetime-fallback))
+          index)
+        (set! (array-ref chains.heads index) -1)
+        (set! (array-ref chains.tails index) -1)
+        (+= index 1))
+      (set! chains.read 0)))
+  (match log
+    [(Dense address tail len)
+      (when
+        (> len chains.read)
+        (let
+          [fresh : i64 (- len chains.read)]
+          [data : TcLifetimeSubstStoreData
+            (tc-lifetime-subst-store-read address)]
+          [order : (__tl_dyn-array i64) (__tl_make-array i64 fresh)]
+          [index : i64 fresh]
+          [cursor : i64 tail]
+          (tc-call-lifetime-chains-reserve! chains (+ chains.len fresh))
+          ;; The log runs newest first; append the fresh nodes oldest first.
+          (while (> index 0)
+            (-= index 1)
+            (+= tc-call-lifetime-solve-steps 1)
+            (set! (array-ref order index) cursor)
+            (set!
+              cursor
+              (__tl-project-field (array-ref data.nodes cursor) parent)))
+          (while (< index fresh)
+            (let
+              [node : TcLifetimeSubstNode
+                (array-ref data.nodes (array-ref order index))]
+              [slot : i64
+                (if (and
+                  (> node.kind (tc-lifetime-subst-binding-kind))
+                  (< node.kind (tc-call-lifetime-expected-marker)))
+                  (tc_i64_i64_map.get-value-or (& chains.slots) node.from -1)
+                  -1)]
+              (when
+                (>= slot 0)
+                (let
+                  [entry : i64 chains.len]
+                  [last : i64 (array-ref chains.tails slot)]
+                  (set!
+                    (array-ref chains.entries entry)
+                    (TcCallLifetimeEntry slot (- node.kind 1) node.to 0 -1))
+                  (if (< last 0)
+                    (set! (array-ref chains.heads slot) entry)
+                    (let
+                      [previous : TcCallLifetimeEntry
+                        (array-ref chains.entries last)]
+                      (set!
+                        (array-ref chains.entries last)
+                        (TcCallLifetimeEntry
+                          previous.slot
+                          previous.variance
+                          previous.to
+                          previous.section
+                          entry))))
+                  (set! (array-ref chains.tails slot) entry)
+                  (set! chains.len (+ entry 1)))))
+            (+= index 1))
+          (set! chains.read len)))]
+    [_ unit]))
+
+;; CHAINS with room for REQUIRED entries, doubling its capacity.
+(define (tc-call-lifetime-chains-reserve!
+  [chains : (&mut chains TcCallLifetimeChains)]
+  [required : i64]) : unit
+  (let
+    [capacity : i64 (array-length chains.entries)]
+    (when
+      (< capacity required)
+      (let
+        [next-capacity : i64
+          (if (< required (* capacity 2))
+            (* capacity 2)
+            required)]
+        [next : (__tl_dyn-array TcCallLifetimeEntry)
+          (__tl_make-array TcCallLifetimeEntry next-capacity)]
+        [index : i64 0]
+        (while (< index chains.len)
+          (let
+            [entry : TcCallLifetimeEntry (array-ref chains.entries index)]
+            (set!
+              (array-ref next index)
+              (TcCallLifetimeEntry
+                entry.slot
+                entry.variance
+                entry.to
+                entry.section
+                entry.next)))
+          (+= index 1))
+        (set! chains.entries next)))))
 
 (define (tc-infer-call-lifetime-subst-at
   [ctx : TcContext]
@@ -62817,6 +63449,7 @@
   [lifetimes : ast.AstLifetimeList]
   [subst : TcLifetimeSubst]
   [evidence : (&mut evidence TcCallEvidence)]
+  [chains : (&mut chains TcCallLifetimeChains)]
   [remember? : bool]) : ResultTcLifetimeSubst
   (if (>= index args.len)
     (if (>= index (ast.ast-type-list-len params))
@@ -62853,10 +63486,16 @@
             lifetimes
             subst
             evidence
+            chains
             remember?)
           (match (let
             [hint : ast.AstType
-              (tc-call-want-region-inferred subst (ast.clone-ast-type (& want)))]
+              (tc-call-want-region-inferred
+                env
+                (& lifetimes)
+                chains
+                (& subst)
+                (ast.clone-ast-type (& want)))]
             [typed : ResultTcType
               (tc-call-effective-arg-type
                 ctx
@@ -62918,6 +63557,7 @@
                     lifetimes
                     next-subst
                     evidence
+                    chains
                     remember?)]
                 [(Err _message)
                   (match (tc-infer-lifetime-subst-from-mixed-source-type
@@ -62940,6 +63580,7 @@
                         lifetimes
                         next-subst
                         evidence
+                        chains
                         remember?)]
                     [(Err _)
                       (let
@@ -62948,7 +63589,9 @@
                         [canonical-got : ast.AstType
                           (tc-canonicalize-inferred-type ctx got)]
                         [required-want : ast.AstType
-                          (tc-lifetime-subst-type subst canonical-want)]
+                          (tc-lifetime-subst-type
+                            (tc-call-lifetime-solve env (& lifetimes) subst)
+                            canonical-want)]
                         (Err
                           (tc-locate-error-at-expr
                             (tc-context-expr-bases ctx)
@@ -62982,6 +63625,7 @@
   [lifetimes : ast.AstLifetimeList]
   [constructor? : bool]
   [ret : (& ast.AstType)]
+  [expected : (& expected ast.AstMaybeType)]
   [evidence : (&mut evidence TcCallEvidence)]) : ResultTcLifetimeSubst
   (let
     [hidden : TcLifetimeSubst
@@ -62997,7 +63641,8 @@
           args
           params
           lifetimes
-          Nil
+          ret
+          expected
           evidence
           (not constructor?))]
       [_
@@ -63027,7 +63672,8 @@
                   (tc-global-shared-view args)
                   hidden-params
                   hidden-lifetimes
-                  Nil
+                  (& (tc-lifetime-subst-type hidden (ast.clone-ast-type ret)))
+                  expected
                   evidence
                   false)]
               (set! tc-constructor-hidden-formals outer)
@@ -63050,7 +63696,8 @@
                 args
                 params
                 lifetimes
-                Nil
+                ret
+                expected
                 evidence
                 false)]))])))
 
@@ -65894,11 +66541,13 @@
 
 ;; Call-only compatibility extensions. Keep ordinary inferred-type matching
 ;; unchanged, then admit the closed whole-array reference unsize and an owned
-;; String temporary passed to a borrowed str formal. The effective-argument
-;; pass has already rejected non-place values of every other referent type.
+;; String temporary ARG passed to a borrowed str formal its storage outlives.
+;; The effective-argument pass has already rejected non-place values of every
+;; other referent type.
 (define (tc-match-call-type-for-expected
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [arg : (& arg ast.AstExpr)]
   [actual : ast.AstType]
   [expected : ast.AstType]) : TcInferredTypeMatch
   (match (tc-match-inferred-type-for-expected
@@ -65914,10 +66563,12 @@
           env
           (tc-global-shared-view expected)
           (tc-global-shared-view actual))
-        (tc-call-string-temporary-ref-compatible?
+        (tc-call-string-temporary-arg-compatible?
           ctx
+          env
+          (tc-call-string-temporary-lifetime ctx arg)
           expected
-          (tc-global-shared-view actual)))
+          (ast.clone-ast-type (& actual))))
         (Compatible actual)
         (Mismatch mismatched))]))
 
@@ -78868,13 +79519,11 @@
           (set!
             (deref data).agg-layout-cache
             (__tl_make-array TcAggLayoutCacheSlot tc-agg-layout-cache-capacity))
-          ;; A fresh table holds no valid slots, so its first reset fills it
-          ;; all.
-          (let
-            [filled : (__tl_dyn-array i64)
-              (__tl_make-array i64 (+ tc-agg-layout-cache-log-capacity 1))]
-            (set! (array-ref filled 0) (+ tc-agg-layout-cache-log-capacity 1))
-            (set! (deref data).agg-layout-filled filled)))))))
+          ;; A fresh table is zeroed storage, and the zero slot is `Empty`
+          ;; (tag 0, the first variant), so it has no filled slots to reset.
+          (set!
+            (deref data).agg-layout-filled
+            (__tl_make-array i64 (+ tc-agg-layout-cache-log-capacity 1))))))))
 
 (define (tc-agg-layout-cache-table-storage-ensure-for-job!
   [job-state : TcJobState]) : unit
@@ -88953,7 +89602,21 @@
 ;; is a cache that SPMD checking does not unwind between siblings, so reading
 ;; it could see an ended binding; the lexical environment is exact on every
 ;; checking path.
+;; Test builds only: the #9256 G2 lender tests type a nested arena spelled
+;; like a visible one with this rule off, so that the ownership graph alone
+;; decides the program. Nothing else sets it.
+(cfg
+  test
+  (define tc-with-region-collision-test-bypass : bool
+    false))
+
+(cfg
+  test
+  (define (tc-with-region-collision-test-bypass-set! [on : bool]) : unit
+    (set! tc-with-region-collision-test-bypass on)))
+
 (define (tc-with-region-collides? [env : TcTypeEnv] [region : i64]) : bool
+  (cfg test (when tc-with-region-collision-test-bypass (return false)))
   (or
     (tc-generated-arena-brand-id? region)
     (tc-program-lifetime-id? region)
@@ -94334,12 +94997,16 @@
         (match (tc-infer-lifetime-subst-from-type
           ctx
           env
-          lifetimes
+          (ast.clone-ast-lifetime-list (& lifetimes))
           Nil
           inner-ty
           actual
           (TcVarianceCovariant))
-          [(Ok subst) (Some (tc-lifetime-subst-apply subst lifetime))]
+          [(Ok log)
+            (Some
+              (tc-lifetime-subst-apply
+                (tc-call-lifetime-solve env (& lifetimes) log)
+                lifetime))]
           [(Err _) (No)]))]
     [_ (No)]))
 
@@ -113583,11 +114250,12 @@
       (match maybe-alias
         [(Some import-alias)
           (if (= import-alias alias-id)
-            (if (macro-import-kind-module-alias? kind)
-              (match expected
-                [(Some target) (Some target)]
-                [(No) (Some alias-id)])
-              (No))
+            (let
+              [target : i64
+                (ast.ast-import-module-alias-target kind expected alias-id)]
+              (if (>= target 0)
+                (Some target)
+                (No)))
             (No))]
         [(No) (No)])]))
 
@@ -130831,14 +131499,16 @@
   (if (macro-materialize-provided-module? load-state expected seen)
     (let
       [resolved
-        (try
-          (cload.compiler-load-resolve-import-spec-with-roots
-            decl-path
-            import-root
-            kind
-            (tc-global-shared-view import-path)
-            expected
-            (& stdlib-roots)))]
+        (match (cload.compiler-load-resolve-import-spec-with-roots
+          decl-path
+          import-root
+          kind
+          (tc-global-shared-view import-path)
+          expected
+          (& stdlib-roots))
+          [(Ok resolved) resolved]
+          [(Err message) (return (Err message))]
+          [(ManifestError diag) (return (ManifestError diag))])]
       (Ok
         (cload.CompilerLoadResolvedImport
           resolved
@@ -131007,6 +131677,21 @@
                         (&
                           (CompilerDiagnosticSomeString
                             "generated import requested here")))))]))]
+          [(ManifestError diag)
+            (Err
+              (box
+                (cdiag.compiler-diagnostic-with-secondary-if-new
+                  (__tl-box-place diag)
+                  (&
+                    (cdiag.CompilerDiagnosticSpan
+                      decl-path
+                      (ast.ast-source-span-start-line span)
+                      (ast.ast-source-span-start-col span)
+                      (ast.ast-source-span-end-line span)
+                      (ast.ast-source-span-end-col span)))
+                  (&
+                    (CompilerDiagnosticSomeString
+                      "generated import requested here")))))]
           [(Err message)
             (Err
               (box (macro-materialize-import-diagnostic decl-path span message)))]))]))

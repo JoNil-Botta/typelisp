@@ -2400,16 +2400,23 @@
     [(be_state.CompilerBackendTarget.Windows)
       (runtime_windows.compiler-backend-runtime-data features freestanding)]))
 
-(define (compiler-backend-runtime-fast-alloc-entry? [line : (& str)]) : bool
+;; The line of `body` at [start, next) (with its newline) is a size-class
+;; entry label such as `.L_tl_alloc16:`.
+(define (compiler-backend-runtime-fast-alloc-entry?
+  [body : (& str)]
+  [start : i64]
+  [next : i64]) : bool
   (let
-    [length : i64 (string.string-length line)]
+    [length : i64 (- next start)]
     (and
       (or (= length 14) (= length 15))
-      (string.is-string-prefix-at line ".L_tl_alloc" 0)
-      (>= (string.string-ref line (- length 3)) '0')
-      (<= (string.string-ref line (- length 3)) '9')
-      (= (string.string-ref line (- length 2)) ':'))))
+      (string.is-string-prefix-at body ".L_tl_alloc" start)
+      (>= (string.string-ref body (- next 3)) '0')
+      (<= (string.string-ref body (- next 3)) '9')
+      (= (string.string-ref body (- next 2)) ':'))))
 
+;; Each line is classified in place in `body`; the runs between inserted
+;; section directives are copied whole, so a line costs no copy of its own.
 (define (compiler-backend-runtime-sectioned-functions
   [target : be_state.CompilerBackendTarget]
   [body : (& str)]) : String
@@ -2417,6 +2424,7 @@
     [buf : text_buf.TextBuf (text_buf.empty)]
     [limit : i64 (string.string-length body)]
     [start : i64 0]
+    [run-start : i64 0]
     [in-text? : bool true]
     (while (< start limit)
       (let
@@ -2425,56 +2433,73 @@
           (if (< end 0)
             limit
             (+ end 1))]
-        [line : String (string.substring body start (- next start))]
-        (cond
-          [(compiler-backend-runtime-fast-alloc-entry? (& line))
-            ;; The archive can reference this size class. Keep the local
-            ;; label for calls from within the executable.
-            (let
-              [symbol : String
-                (string.substring (& line) 3 (- (- next start) 5))]
-              (set!
-                buf
-                (text_buf.append
-                  buf
-                  (str_cat.str-cat
-                    (be_operand.compiler-backend-function-section
-                      target
-                      (& symbol))
-                    ".globl "
-                    symbol
-                    "\n"
-                    symbol
-                    ":\n"))))]
-          [(string.is-string-prefix-at (& line) ".L_tl_alloc_win_commit_to:" 0)
-            ;; The commit helper has callers outside the last size class.
-            (text_buf.append!
-              buf
+        [insert : String
+          (cond
+            ;; Every line classified below is a label (`.L...`) or a
+            ;; directive (`    .`); instruction lines insert nothing.
+            [(not
+                (or
+                  (= (string.string-ref body start) '.')
+                  (and
+                    (< (+ start 4) next)
+                    (= (string.string-ref body (+ start 4)) '.'))))
+              ""]
+            [(compiler-backend-runtime-fast-alloc-entry? body start next)
+              ;; The archive can reference this size class. Keep the local
+              ;; label for calls from within the executable.
+              (let
+                [symbol : String
+                  (string.substring body (+ start 3) (- (- next start) 5))]
+                (str_cat.str-cat
+                  (be_operand.compiler-backend-function-section
+                    target
+                    (& symbol))
+                  ".globl "
+                  symbol
+                  "\n"
+                  symbol
+                  ":\n"))]
+            [(string.is-string-prefix-at
+                body
+                ".L_tl_alloc_win_commit_to:"
+                start)
+              ;; The commit helper has callers outside the last size class.
               (be_operand.compiler-backend-function-section
                 target
-                ".L_tl_alloc_win_commit_to"))]
-          [(string.is-string-prefix-at (& line) "    .text" 0)
-            (set! in-text? true)]
-          [(or
-              (string.is-string-prefix-at (& line) "    .data" 0)
-              (string.is-string-prefix-at (& line) "    .bss" 0)
-              (string.is-string-prefix-at (& line) "    .section ." 0))
-            (set! in-text? false)]
-          [(and
-              in-text?
-              (>= end 0)
-              (string.is-string-prefix-at (& line) "    .globl " 0))
-            (set!
+                ".L_tl_alloc_win_commit_to")]
+            [(string.is-string-prefix-at body "    .text" start)
+              (set! in-text? true)
+              ""]
+            [(or
+              (string.is-string-prefix-at body "    .data" start)
+              (string.is-string-prefix-at body "    .bss" start)
+              (string.is-string-prefix-at body "    .section ." start))
+              (set! in-text? false)
+              ""]
+            [(and
+                in-text?
+                (>= end 0)
+                (string.is-string-prefix-at body "    .globl " start))
+              (be_operand.compiler-backend-function-section
+                target
+                (& (string.substring body (+ start 11) (- end (+ start 11)))))]
+            [else ""])]
+        (when
+          (> (string.string-length (& insert)) 0)
+          (set!
+            buf
+            (text_buf.append
               buf
-              (text_buf.append
-                buf
-                (be_operand.compiler-backend-function-section
-                  target
-                  (& (string.substring (& line) 11 (- end (+ start 11)))))))]
-          [else unit])
-        (set! buf (text_buf.append buf line))
+              (string.substring body run-start (- start run-start))))
+          (set! buf (text_buf.append buf insert))
+          (set! run-start start))
         (set! start next)))
-    (text_buf.render (text_buf.append buf ".text\n"))))
+    (text_buf.render
+      (text_buf.append
+        (text_buf.append
+          buf
+          (string.substring body run-start (- limit run-start)))
+        ".text\n"))))
 
 (define (compiler-backend-runtime-functions-for-target
   [target : be_state.CompilerBackendTarget]

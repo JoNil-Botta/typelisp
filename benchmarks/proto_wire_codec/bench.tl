@@ -910,10 +910,10 @@
     [dec : envvec.Vec (pw-zero-envs m)]
     [wire : u8vec.Vec (pw-zero-u8 (* m pw-wire-stride))]
     [wire2 : u8vec.Vec (pw-zero-u8 (* m pw-wire-stride))]
-    [msg-buf : (Array u8 1024) (make-array u8 1024)]
-    [sub-buf : (Array u8 512) (make-array u8 512)]
-    [leaf-buf : (Array u8 512) (make-array u8 512)]
-    [pack-buf : (Array u8 256) (make-array u8 256)]
+    [msg-buf : u8vec.Vec (pw-zero-u8 1024)]
+    [sub-buf : u8vec.Vec (pw-zero-u8 512)]
+    [leaf-buf : u8vec.Vec (pw-zero-u8 512)]
+    [pack-buf : u8vec.Vec (pw-zero-u8 256)]
     [acc : u64 pw-hash-basis]
     [round : i64 0]
     (let
@@ -927,10 +927,10 @@
             (envvec.view (& src))
             m
             (u8vec.view-mut (&mut wire))
-            (&mut msg-buf)
-            (&mut sub-buf)
-            (&mut leaf-buf)
-            (&mut pack-buf))]
+            (u8vec.view-mut (&mut msg-buf))
+            (u8vec.view-mut (&mut sub-buf))
+            (u8vec.view-mut (&mut leaf-buf))
+            (u8vec.view-mut (&mut pack-buf)))]
         [wlen2 : i64 0]
         (pw-decode-batch
           (u8vec.view (& wire))
@@ -950,10 +950,10 @@
             (envvec.view (& dec))
             m
             (u8vec.view-mut (&mut wire2))
-            (&mut msg-buf)
-            (&mut sub-buf)
-            (&mut leaf-buf)
-            (&mut pack-buf)))
+            (u8vec.view-mut (&mut msg-buf))
+            (u8vec.view-mut (&mut sub-buf))
+            (u8vec.view-mut (&mut leaf-buf))
+            (u8vec.view-mut (&mut pack-buf))))
         (when
           (!= wlen wlen2)
           (io.panic "proto_wire_codec: wire length mismatch"))

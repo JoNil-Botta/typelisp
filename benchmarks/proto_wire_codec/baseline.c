@@ -663,12 +663,13 @@ static uint64_t pw_bench(int64_t m, int64_t rounds) {
     TelemetryEnvelope *dec = (TelemetryEnvelope *)calloc((size_t)m, sizeof(TelemetryEnvelope));
     uint8_t *wire = (uint8_t *)calloc((size_t)(m * PW_WIRE_STRIDE), sizeof(uint8_t));
     uint8_t *wire2 = (uint8_t *)calloc((size_t)(m * PW_WIRE_STRIDE), sizeof(uint8_t));
-    if (!src || !dec || !wire || !wire2) abort();
-
-    uint8_t msg_buf[1024] = {0};
-    uint8_t sub_buf[512] = {0};
-    uint8_t leaf_buf[512] = {0};
-    uint8_t pack_buf[256] = {0};
+    uint8_t *msg_buf = (uint8_t *)calloc(1024, sizeof(uint8_t));
+    uint8_t *sub_buf = (uint8_t *)calloc(512, sizeof(uint8_t));
+    uint8_t *leaf_buf = (uint8_t *)calloc(512, sizeof(uint8_t));
+    uint8_t *pack_buf = (uint8_t *)calloc(256, sizeof(uint8_t));
+    if (!src || !dec || !wire || !wire2 || !msg_buf || !sub_buf || !leaf_buf || !pack_buf) {
+        abort();
+    }
 
     (void)pw_init_batch(src, m);
 
@@ -700,6 +701,10 @@ static uint64_t pw_bench(int64_t m, int64_t rounds) {
     free(dec);
     free(wire);
     free(wire2);
+    free(msg_buf);
+    free(sub_buf);
+    free(leaf_buf);
+    free(pack_buf);
     return acc;
 }
 

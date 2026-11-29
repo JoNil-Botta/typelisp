@@ -1,2 +1,2 @@
 suites	instruction-main,realistic-kernel
-benchmark/c-scalar/proto_wire_codec	266543446
+benchmark/c-scalar/proto_wire_codec	266526126

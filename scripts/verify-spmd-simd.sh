@@ -237,11 +237,8 @@ RUNNER_COMPILER=$(ci_gate_runner_tool "$COMPILER")
 RUNNER_ARCHIVE=$(ci_gate_runner_path "$STDLIB_ARCHIVE_PATH")
 RUNNER_SDE=$(ci_gate_runner_tool "$SIMDEX_SDE_BIN")
 if [ "$HOST_OS" = windows ]; then
-    RUNNER_AS=$(ci_gate_runner_tool "$TYPELISP_WINDOWS_CLANG_POSIX")
     RUNNER_LD=$(ci_gate_runner_tool "$TYPELISP_WINDOWS_LINK_POSIX")
     RUNNER_WATCHDOG=
-else
-    RUNNER_AS=$RUNNER_COMPILER
 fi
 
 : > "$WORKDIR/cells"
@@ -292,7 +289,7 @@ pool_status=0
 ci_timing_run native-runner matrix env MSYS2_ARG_CONV_EXCL='*' "$CI_GATE_RUNNER" spmd \
     "$BATCH_OUTPUT_ROOT/cells" "$BATCH_OUTPUT_ROOT/rows" "$RUNNER_COMPILER" "$TYPELISP_SYSROOT" \
     "$SPMD_SIMD_WORKERS" "$SPMD_BATCH_SECONDS" "$SPMD_STEP_SECONDS" \
-    "$RUNNER_AS" "$RUNNER_LD" "$RUNNER_ARCHIVE" "${NL_WINDOWS_STACK_RESERVE:-268435456}" "$RUNNER_SDE" "$RUNNER_WATCHDOG" ||
+    "$RUNNER_COMPILER" "$RUNNER_LD" "$RUNNER_ARCHIVE" "${NL_WINDOWS_STACK_RESERVE:-268435456}" "$RUNNER_SDE" "$RUNNER_WATCHDOG" ||
     pool_status=$?
 
 POOL_QUEUE="$WORKDIR/pool.queue"

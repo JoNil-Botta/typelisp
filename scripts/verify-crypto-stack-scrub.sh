@@ -121,7 +121,7 @@ for opt in 1 2; do
         case "$name" in *[!a-z0-9-]*) echo 'invalid residue mutant name' >&2; exit 1 ;; esac
         output="$work/opt$opt-$name"
         scripts/check-crypto-stack-scrub.sh "$work/opt$opt.s" "$output" "$NL_BOOTSTRAP_TARGET" "$opt" "$phase"
-        assemble_and_link crypto-stack-residue "$output/probe.s" "$output/probe.$NL_OBJ_EXT" "$output/probe$NL_BIN_EXT"
+        assemble_and_link "$COMPILER" crypto-stack-residue "$output/probe.s" "$output/probe.$NL_OBJ_EXT" "$output/probe$NL_BIN_EXT"
         status=0
         "$output/probe$NL_BIN_EXT" > "$output/stdout" 2> "$output/stderr" || status=$?
         printf '%s\t%s\t%s\t%s\n' "$NL_BOOTSTRAP_TARGET" "$opt" "$name" "$status" >> "$work/results.tsv"

@@ -25,7 +25,7 @@ case "$(uname -s)" in
         ;;
 esac
 
-. "$ROOT/scripts/lib-gate.sh"
+. "$ROOT/scripts/lib-native-link.sh"
 gate_compiler
 gate_require_compiler
 
@@ -76,17 +76,16 @@ build_probe() {
 }
 
 inspect_winsock_capability() {
-    _asm="$WORKDIR/winsock-capability.s"
-    _obj="$WORKDIR/winsock-capability.obj"
     _exe="$WORKDIR/winsock-capability.exe"
     _source="$ROOT/tests/integration/winsock_capability.tl"
-    _direct="$WORKDIR/winsock-capability.direct.obj"
+    _obj="$WORKDIR/winsock-capability.obj"
+    _asm="$WORKDIR/winsock-capability.s"
     # Batch row paths are read from the file by the compiler, so MSYS cannot
     # translate POSIX absolute paths inside it. Keep them relative to ROOT.
     _source_row=tests/integration/winsock_capability.tl
-    _direct_row=target/no-libc-verify/winsock-capability.direct.obj
+    _obj_row=target/no-libc-verify/winsock-capability.obj
     _asm_row=target/no-libc-verify/winsock-capability.s
-    printf '%s|%s|%s\n' "$_source_row" "$_direct_row" "$_asm_row" \
+    printf '%s|%s|%s\n' "$_source_row" "$_obj_row" "$_asm_row" \
         >"$WORKDIR/winsock-batch.list"
     # The object audit below covers the stdlib Winsock loader, so compile it
     # from source instead of leaving it in the prebuilt libstdlib.a; the PE
@@ -100,18 +99,17 @@ inspect_winsock_capability() {
         sed 's/^/  /' "$WORKDIR/winsock-compile.out" >&2
         return 1
     }
-    printf '%s|assembly|%s|unsupported-object-semantics|none\n' \
-        "$_source_row" "$_asm_row" >"$WORKDIR/winsock-batch.expected"
+    printf '%s|coff-object|%s|none|none\n' \
+        "$_source_row" "$_obj_row" >"$WORKDIR/winsock-batch.expected"
     if ! cmp "$WORKDIR/winsock-batch.expected" "$WORKDIR/winsock-batch.plan" \
-        >/dev/null || [ -e "$_direct" ]; then
-        echo "FAIL [winsock object]: expected checked assembly fallback" >&2
+        >/dev/null || [ ! -s "$_obj" ] || [ -e "$_asm" ]; then
+        echo "FAIL [winsock object]: expected COFF batch object" >&2
         cat "$WORKDIR/winsock-batch.plan" >&2
         return 1
     fi
-    clang --target=x86_64-pc-windows-msvc -c "$_asm" -o "$_obj" || return 1
     llvm-readobj --symbols "$_obj" >"$WORKDIR/winsock-objects.txt" || return 1
 
-    # The assembly fallback's COFF object must refer only to kernel32 loader
+    # The COFF batch object must refer only to kernel32 loader
     # entries. String literals containing export names are allowed; unresolved
     # object symbols with those names would request static Winsock linkage.
     for _symbol in LoadLibraryExW GetModuleFileNameW GetSystemDirectoryW \
@@ -166,6 +164,10 @@ inspect_winsock_shadow() {
         echo "FAIL [winsock shadow]: lld-link is required" >&2
         return 1
     }
+    _shadow_clang=$(find_clang) || {
+        echo "FAIL [winsock shadow]: clang is required" >&2
+        return 1
+    }
     cat >"$WORKDIR/winsock-shadow.c" <<'SHADOW_C'
 /* A freestanding application-directory shadow used only by this gate. */
 __declspec(dllexport) int WSAStartup(unsigned short version, void *data) {
@@ -177,7 +179,7 @@ __declspec(dllexport) int typelisp_shadow_marker(void) {
     return 7549;
 }
 SHADOW_C
-    clang --target=x86_64-pc-windows-msvc -c \
+    "$_shadow_clang" --target=x86_64-pc-windows-msvc -c \
         "$WORKDIR/winsock-shadow.c" \
         -o "$WORKDIR/winsock-shadow.obj" || return 1
     (

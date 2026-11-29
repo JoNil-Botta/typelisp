@@ -57,7 +57,7 @@ prepare_tools() {
         RUNNER_AS=$(command -v as) || fail "missing assembler: as"
         RUNNER_LD=$(command -v ld) || fail "missing linker: ld"
     else
-        RUNNER_AS=$(command -v clang) || fail "missing assembler: clang"
+        RUNNER_AS=$COMPILER
         RUNNER_LD=$(command -v lld-link) || fail "missing linker: lld-link"
     fi
     RUNNER_AS=$(ci_gate_runner_tool "$RUNNER_AS") || fail "cannot resolve assembler path"

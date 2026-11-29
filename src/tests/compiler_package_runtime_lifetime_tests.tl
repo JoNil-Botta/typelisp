@@ -15,14 +15,14 @@
 (import compiler_ast_types as ast)
 (import compiler_parse_core as parser)
 (import compiler_owned_view as owned_view)
-(import compiler_windows_coff_core as coff)
-(import stdlib.text_buf)
+(import compiler_assemble_linux_x64 as linux_asm)
+(import compiler_assemble_windows_x64 as windows_asm)
 
 (define (runtime-owner-smoke-for-route-and-entry
   [source : String]
   [target : be_state.CompilerBackendTarget]
   [level : i64]
-  [direct-object : bool]
+  [assemble-output : bool]
   [emit-entry : bool]) : String
   (let
     [home : arena.Arena (arena.current)]
@@ -65,68 +65,18 @@
                             (ast.ast-decl-path-list-new)
                             (cfg_core.compiler-cfg-empty)
                             level))]
-                      (match (if direct-object
-                        (match target
-                          [(Windows)
-                            (match (unsafe
-                              ;; unsafe: the optimizer's global pass state is reset before this arena ends
-                              (coff.compiler-windows-batch-emit-lowered-result
-                                ""
-                                lowered
-                                (Scalar)
-                                level
-                                emit-entry
-                                false
-                                true))
-                              [(CoffObject _ side advisories)
-                                (match side
-                                  [(Some asm)
-                                    (driver.ResultCompilerDriver.Ok
-                                      asm
-                                      advisories)]
-                                  [(None)
-                                    (io.panic
-                                      "COFF fixture requires side assembly")])]
-                              [(Assembly asm _ advisories)
-                                (driver.ResultCompilerDriver.Ok
-                                  (text_buf.render asm)
-                                  advisories)]
-                              [(Err diag advisories)
-                                (driver.ResultCompilerDriver.Err
-                                  diag
-                                  advisories)])]
-                          [(Linux)
-                            (match (unsafe
-                              ;; unsafe: the optimizer's global pass state is reset before this arena ends
-                              (driver.compiler-driver-emit-lowered-result-package-runtime-with-level-mode-entry-and-crt
-                                ""
-                                lowered
-                                target
-                                (Scalar)
-                                level
-                                emit-entry
-                                false))
-                              [(Object _ asm advisories)
-                                (driver.ResultCompilerDriver.Ok asm advisories)]
-                              [(Assembly _ _ _)
-                                (io.panic
-                                  "lifetime fixture requires direct object emission")]
-                              [(Err diag advisories)
-                                (driver.ResultCompilerDriver.Err
-                                  diag
-                                  advisories)])])
-                        (unsafe
-                          ;; unsafe: the optimizer's global pass state is reset before this arena ends
-                          (driver.compiler-driver-emit-lowered-result-with-level-mode-entry-and-crt
-                            ""
-                            lowered
-                            target
-                            true
-                            (Scalar)
-                            level
-                            emit-entry
-                            false
-                            false)))
+                      (match (unsafe
+                        ;; unsafe: the optimizer's global pass state is reset before this arena ends
+                        (driver.compiler-driver-emit-lowered-result-with-level-mode-entry-and-crt
+                          ""
+                          lowered
+                          target
+                          true
+                          (Scalar)
+                          level
+                          emit-entry
+                          false
+                          false))
                         [(Ok asm _) (in-arena home (string.copy asm))]
                         [(Err diag _)
                           (in-arena
@@ -142,18 +92,31 @@
           (unsafe
             ;; unsafe: installs global intern state; replaced before this arena ends
             (driver.compiler-driver-package-runtime-scope-release! scope)))
+        (when
+          assemble-output
+          (unless
+            (match target
+              [(Linux)
+                (match (linux_asm.assemble-linux-x64 (& result))
+                  [(Ok object) (> (string.string-length (& object)) 0)]
+                  [(Err _) false])]
+              [(Windows)
+                (match (windows_asm.assemble-windows-x64 (& result))
+                  [(Ok object) (> (string.string-length (& object)) 0)]
+                  [(Err _) false])])
+            (io.panic "package assembly did not survive runtime cleanup")))
         result))))
 
 (define (runtime-owner-smoke-for-route
   [source : String]
   [target : be_state.CompilerBackendTarget]
   [level : i64]
-  [direct-object : bool]) : String
+  [assemble-output : bool]) : String
   (runtime-owner-smoke-for-route-and-entry
     source
     target
     level
-    direct-object
+    assemble-output
     true))
 
 (define (runtime-owner-smoke-for
@@ -321,7 +284,7 @@
         (= table (ci.intern-active-table-id)))
       (io.panic "failed package import did not restore live loader ownership"))))
 
-(define (runtime-owner-disposable-direct-object-smoke) : unit
+(define (runtime-owner-disposable-assembly-smoke) : unit
   (with-scratch
     (let
       [asm : String
@@ -334,21 +297,17 @@
             true))]
       (unless
         (string.contains asm "main:")
-        (io.panic "direct object side assembly must survive runtime cleanup")))))
+        (io.panic "final assembly must survive runtime cleanup")))))
 
 (test
-  package-runtime-direct-object-releases-side-backend
-  ;; Dispose caller-owned images/assembly only after checking side assembly
-  ;; survives package cleanup. Linux main/PR: intact25216 B, mutation211072 B,
-  ;; leak signal L=185856 B. Bound131072 gives19.24% intact versus161.04%
-  ;; mutated (ratio8.37), separating legitimate output from private-arena leaks.
-  ;; Windows margin and mutation sensitivity unverified.
-  ;; Follow-up: https://github.com/JoNil-Botta/typelisp/issues/9606.
-  (runtime-owner-disposable-direct-object-smoke)
+  package-runtime-assembly-releases-backend-and-assembler
+  ;; Assembly must still be usable after runtime cleanup, and the
+  ;; backend and assembler must fit the existing repeated-job live bound.
+  (runtime-owner-disposable-assembly-smoke)
   (let
     [before : i64 (profile.alloc-live)]
     (for [index (iterator.range 0 8)]
-      (runtime-owner-disposable-direct-object-smoke))
+      (runtime-owner-disposable-assembly-smoke))
     (let
       [delta : i64 (- (profile.alloc-live) before)]
       [bound : i64 131072]
@@ -356,7 +315,7 @@
         (< delta bound)
         (io.panic
           (str_cat.str-cat
-            "direct object jobs retained private side-backend arenas: delta="
+            "package jobs retained backend or assembler allocations: delta="
             (string.int->string delta)
             " bound="
             (string.int->string bound)))))))
@@ -390,8 +349,8 @@
             level
             true
             false)]
-        ;; No constructor contributes a Pack: both routes need the retained
-        ;; layouts after frontend retirement, including each return bank.
+        ;; No constructor contributes a Pack. The output must preserve
+        ;; every return bank and assemble after frontend retirement.
         (unless
           (and (string.contains ordinary "pair:") (string.eq ordinary side))
           (io.panic "Windows package emission lost retained aggregate layouts")))

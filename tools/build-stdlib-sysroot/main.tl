@@ -254,8 +254,7 @@
                       (be_state.CompilerBackendMode.Scalar)
                       windows?
                       opt-level
-                      true
-                      (extract.TliPartitionObjectRoute.Assembly))
+                      true)
                       [(Err message) (io.panic message)]
                       [(Ok emitted)
                         (io.println

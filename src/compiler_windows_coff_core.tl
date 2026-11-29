@@ -1,5 +1,4 @@
-;; compiler_windows_coff_core.tl - Shared Windows COFF linkability and
-;; one-optimization object-or-assembly emission.
+;; compiler_windows_coff_core.tl - Windows COFF batch emission.
 (import compiler_backend_state as be_state)
 (import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
@@ -10,7 +9,7 @@
 (import stdlib.vector)
 (import (vector.vector String) as windows_coff_svec)
 (import compiler_object as cobj)
-(import compiler_object_asm)
+(import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_profile_state as profile_state)
 (import compiler_object_coff)
 (import compiler_object_layout as layout)
@@ -28,19 +27,9 @@
   (Linkable)
   (Unavailable be_state.CompilerDirectObjectFallbackReason))
 
-(defenum CompilerWindowsBatchSideAssembly
-  (None)
-  (Some String))
-
 (defenum ResultCompilerWindowsBatchArtifact
-  (CoffObject
-    String
-    CompilerWindowsBatchSideAssembly
-    compiler_diagnostic.CompilerAdvisoryList)
-  (Assembly
-    text_buf.TextBuf
-    be_state.CompilerDirectObjectFallbackReason
-    compiler_diagnostic.CompilerAdvisoryList)
+  (CoffObject String compiler_diagnostic.CompilerAdvisoryList)
+  (Assembly text_buf.TextBuf String compiler_diagnostic.CompilerAdvisoryList)
   (Err
     (Box compiler_diagnostic.CompilerDiagnostic)
     compiler_diagnostic.CompilerAdvisoryList))
@@ -186,76 +175,6 @@
       (deref diag)
       input-path)))
 
-(define (compiler-windows-batch-emit-assembly
-  [backend-state : be_state.CompilerBackendState]
-  [pools : compiler_ast_types.AstNodePoolContext]
-  [input-path : String]
-  [program : compiler_ir_types.CompilerIrProgram]
-  [spans : compiler_ir_types.CompilerSourceSpans]
-  [mode : be_state.CompilerBackendMode]
-  [emit-entry : bool]
-  [category : be_state.CompilerDirectObjectFallbackReason]
-  [profile-state : profile_state.CompilerProfileState]
-  [typecheck-state : compiler_typecheck_core.TcJobState]
-  [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerWindowsBatchArtifact
-  (begin
-    (cfg
-      compile-profile
-      (compiler_driver_core.compiler-driver-profile-start-phase profile-state))
-    (match (compiler_backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
-      backend-state
-      pools
-      program
-      (Windows)
-      mode
-      spans
-      emit-entry
-      false
-      profile-state)
-      [(Ok asm)
-        (begin
-          (cfg
-            compile-profile
-            (compiler_driver_core.compiler-driver-profile-finish-phase
-              profile-state
-              "backend.assembly"))
-          (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
-            typecheck-state
-            "backend.assembly"
-            lower-state)
-          (Assembly
-            asm
-            category
-            (compiler_driver_core.compiler-driver-advisories-for-job
-              typecheck-state)))]
-      [(Err diag)
-        (begin
-          (cfg
-            compile-profile
-            (compiler_driver_core.compiler-driver-profile-finish-phase
-              profile-state
-              "backend.assembly"))
-          (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
-            typecheck-state
-            "backend.assembly-error"
-            lower-state)
-          (Err
-            (compiler-windows-batch-backend-diagnostic input-path diag)
-            (compiler_driver_core.compiler-driver-advisories-for-job
-              typecheck-state)))])))
-
-(define (compiler-windows-coff-object-program-eligibility
-  [backend-state : be_state.CompilerBackendState]
-  [pools : compiler_ast_types.AstNodePoolContext]
-  [program : compiler_ir_types.CompilerIrProgram]
-  [profile-state : profile_state.CompilerProfileState]) : be_state.CompilerBackendObjectEligibility
-  (compiler_backend.compiler-backend-object-program-eligibility-with-pools-and-profile-state
-    backend-state
-    pools
-    program
-    (Windows)
-    profile-state))
-
 (define (compiler-windows-batch-emit-optimized
   [backend-state : be_state.CompilerBackendState]
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -265,159 +184,80 @@
   [mode : be_state.CompilerBackendMode]
   [emit-entry : bool]
   [force-assembly : bool]
-  [emit-side-assembly : bool]
   [profile-state : profile_state.CompilerProfileState]
   [typecheck-state : compiler_typecheck_core.TcJobState]
   [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerWindowsBatchArtifact
-  ;; A direct COFF object is linkable only through the freestanding runtime's
-  ;; `_tl_start`, so a no-entry (library) image takes the assembly route.
-  (if (or force-assembly (not emit-entry))
-    (compiler-windows-batch-emit-assembly
-      backend-state
-      pools
-      input-path
-      program
-      spans
-      mode
-      emit-entry
-      (if force-assembly
-        ForcedAssembly
-        MissingEntrySymbol)
-      profile-state
-      typecheck-state
-      lower-state)
-    (match (compiler-windows-coff-object-program-eligibility
-      backend-state
-      pools
-      (owned_view.compiler-owned-shared-view program)
-      profile-state)
-      [(Unsupported category)
-        (compiler-windows-batch-emit-assembly
-          backend-state
-          pools
-          input-path
-          program
-          spans
-          mode
-          emit-entry
-          category
-          profile-state
+  (cfg
+    compile-profile
+    (compiler_driver_core.compiler-driver-profile-start-phase profile-state))
+  (let
+    [emitted
+      (compiler_backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
+        backend-state
+        pools
+        program
+        (Windows)
+        mode
+        spans
+        emit-entry
+        false
+        profile-state)]
+    [advisories
+      (begin
+        (cfg
+          compile-profile
+          (compiler_driver_core.compiler-driver-profile-finish-phase
+            profile-state
+            "backend.assembly"))
+        (compiler_driver_core.compiler-driver-advisories-for-job
+          typecheck-state))]
+    (match emitted
+      [(Err diag)
+        (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
           typecheck-state
-          lower-state)]
-      [(Eligible)
-        (begin
-          (cfg
-            compile-profile
-            (compiler_driver_core.compiler-driver-profile-start-phase
-              profile-state))
-          (match (compiler_backend.compiler-backend-emit-program-object-image-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-            backend-state
-            pools
-            (owned_view.compiler-owned-shared-view program)
-            (Windows)
-            mode
-            (owned_view.compiler-owned-shared-view spans)
-            emit-entry
-            false
-            profile-state)
-            [(Ok image)
-              (begin
-                (cfg
-                  compile-profile
-                  (compiler_driver_core.compiler-driver-profile-finish-phase
-                    profile-state
-                    "backend.object-image"))
-                (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
-                  typecheck-state
-                  "backend.object-image"
-                  lower-state)
-                (match (compiler-windows-coff-linkability
-                  (owned_view.compiler-owned-shared-view image))
-                  [(Linkable)
-                    (begin
-                      (cfg
-                        compile-profile
-                        (compiler_driver_core.compiler-driver-profile-start-phase
-                          profile-state))
-                      (match (compiler_object_coff.compiler-object-coff-render
-                        image)
-                        [(Ok object)
-                          (begin
-                            (cfg
-                              compile-profile
-                              (compiler_driver_core.compiler-driver-profile-finish-phase
-                                profile-state
-                                "render.coff-object"))
-                            (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
-                              typecheck-state
-                              "render.coff-object"
-                              lower-state)
-                            (if emit-side-assembly
-                              (match (compiler_object_asm.compiler-object-asm-render
-                                image)
-                                [(Ok asm)
-                                  (CoffObject
-                                    object
-                                    (Some asm)
-                                    (compiler_driver_core.compiler-driver-advisories-for-job
-                                      typecheck-state))]
-                                [(Err message)
-                                  (Err
-                                    (compiler-windows-batch-diagnostic
-                                      input-path
-                                      (str_cat.str-cat
-                                        "assembly side artifact rendering failed: "
-                                        message))
-                                    (compiler_driver_core.compiler-driver-advisories-for-job
-                                      typecheck-state))])
-                              (CoffObject
-                                object
-                                None
-                                (compiler_driver_core.compiler-driver-advisories-for-job
-                                  typecheck-state))))]
-                        [(Err message)
-                          (begin
-                            (cfg
-                              compile-profile
-                              (compiler_driver_core.compiler-driver-profile-finish-phase
-                                profile-state
-                                "render.coff-object"))
-                            (Err
-                              (compiler-windows-batch-diagnostic
-                                input-path
-                                (str_cat.str-cat
-                                  "COFF serialization failed: "
-                                  message))
-                              (compiler_driver_core.compiler-driver-advisories-for-job
-                                typecheck-state)))]))]
-                  [(Unavailable category)
-                    (compiler-windows-batch-emit-assembly
-                      backend-state
-                      pools
-                      input-path
-                      program
-                      spans
-                      mode
-                      emit-entry
-                      category
-                      profile-state
-                      typecheck-state
-                      lower-state)]))]
-            [(Err diag)
-              (begin
-                (cfg
-                  compile-profile
-                  (compiler_driver_core.compiler-driver-profile-finish-phase
-                    profile-state
-                    "backend.object-image"))
-                (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
-                  typecheck-state
-                  "backend.object-image-error"
-                  lower-state)
+          "backend.assembly-error"
+          lower-state)
+        (Err
+          (compiler-windows-batch-backend-diagnostic input-path diag)
+          advisories)]
+      [(Ok asm)
+        (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
+          typecheck-state
+          "backend.assembly"
+          lower-state)
+        (if (or force-assembly (not emit-entry))
+          (Assembly
+            asm
+            (if force-assembly
+              "forced-assembly"
+              "missing-entry-symbol")
+            advisories)
+          (let
+            [final-text : String (text_buf.render asm)]
+            [_start : unit
+              (cfg
+                compile-profile
+                (compiler_driver_core.compiler-driver-profile-start-phase
+                  profile-state)
+                unit)]
+            [assembled (windows_asm.assemble-windows-x64 (& final-text))]
+            (cfg
+              compile-profile
+              (compiler_driver_core.compiler-driver-profile-finish-phase
+                profile-state
+                "assemble.coff-object"))
+            (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
+              typecheck-state
+              "assemble.coff-object"
+              lower-state)
+            (match assembled
+              [(Ok object) (CoffObject object advisories)]
+              [(Err message)
                 (Err
-                  (compiler-windows-batch-backend-diagnostic input-path diag)
-                  (compiler_driver_core.compiler-driver-advisories-for-job
-                    typecheck-state)))]))])))
+                  (compiler-windows-batch-diagnostic
+                    input-path
+                    (str_cat.str-cat "COFF assembly failed: " message))
+                  advisories)])))])))
 
 (define (compiler-windows-batch-emit-lowered
   [backend-state : be_state.CompilerBackendState]
@@ -429,7 +269,6 @@
   [opt-level : i64]
   [emit-entry : bool]
   [force-assembly : bool]
-  [emit-side-assembly : bool]
   [profile-state : profile_state.CompilerProfileState]
   [typecheck-state : compiler_typecheck_core.TcJobState]
   [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerWindowsBatchArtifact
@@ -462,7 +301,6 @@
         mode
         emit-entry
         force-assembly
-        emit-side-assembly
         profile-state
         typecheck-state
         lower-state)]))
@@ -528,8 +366,8 @@
   [mode : be_state.CompilerBackendMode]
   [opt-level : i64]
   [emit-entry : bool]
-  [force-assembly : bool]
-  [emit-side-assembly : bool]) : ResultCompilerWindowsBatchArtifact
+  [closed-executable : bool]
+  [force-assembly : bool]) : ResultCompilerWindowsBatchArtifact
   (match lowered
     [(Ok
         program
@@ -555,6 +393,12 @@
         [out : ResultCompilerWindowsBatchArtifact
           (begin
             (compiler_ast_types.ast-node-pool-reader-use! pools)
+            (compiler_driver_core.compiler-driver-set-closed-executable!
+              backend-state
+              closed-executable
+              opt-level
+              emit-entry
+              false)
             (if (>= opt-level 1)
               (compiler_driver_core.compiler-driver-retire-lowered-source-arena!)
               unit)
@@ -568,7 +412,6 @@
               opt-level
               emit-entry
               force-assembly
-              emit-side-assembly
               profile-state
               typecheck-state
               lower-state))]
@@ -621,5 +464,9 @@
         mode
         opt-level
         emit-entry
-        force-assembly
-        false))))
+        (compiler_driver_core.compiler-driver-closed-executable-image?
+          target
+          opt-level
+          cfgs
+          emit-entry)
+        force-assembly))))

@@ -46,7 +46,8 @@ bounded_with_timeout 300 oracle-build 6144 "$COMPILER" build tools/linux-stack-p
     --stdlib-root stdlib --stdlib-root src --opt-level 1 -o "$WORK/oracle"
 for size in 0 128 4080 4096 4104 8192 8200 32760 32768 32776 65536 262144 1048576 1073741808 1073741824; do
     for kind in plan transient; do
-        bounded "$kind-$size" 512 "$WORK/oracle" "$kind" "$size" "$WORK/$kind-$size.s" "$WORK/$kind-$size.bytes"
+        bounded "$kind-$size" 512 "$WORK/oracle" "$kind" "$size" "$WORK/$kind-$size.s" "$WORK/$kind-$size.internal.o"
+        objcopy -O binary --only-section=.text "$WORK/$kind-$size.internal.o" "$WORK/$kind-$size.bytes"
         as "$WORK/$kind-$size.s" -o "$WORK/$kind-$size.o"
         objcopy -O binary --only-section=.text "$WORK/$kind-$size.o" "$WORK/$kind-$size.assembled"
         cmp "$WORK/$kind-$size.bytes" "$WORK/$kind-$size.assembled"
@@ -54,8 +55,7 @@ for size in 0 128 4080 4096 4104 8192 8200 32760 32768 32776 65536 262144 104857
     done
 done
 . "$ROOT/scripts/verify-linux-stack-combinations.sh"
-"$WORK/oracle" generate 0 "$WORK/small.tl"
-"$WORK/oracle" generate 2304 "$WORK/large-object.tl"
+"$WORK/oracle" generate-small "$WORK/small.tl"
 fixture_inventory_require "$WORK/fixtures.tsv" tests/fixtures/linux_stack_large.tl
 cp tests/fixtures/linux_stack_large.tl "$WORK/pic.tl"
 bounded pic-large-compile 512 "$COMPILER" compile "$WORK/pic.tl" \
@@ -117,10 +117,8 @@ for opt in 0 1 2; do
             grep -x '997:' "$WORK/$cell.s" >/dev/null || fail "$cell lacks a probe loop"
         fi
         observe_overflow "$cell"
-        case "$size" in
-            small) source="$WORK/small.tl" ;;
-            large) source="$WORK/large-object.tl" ;;
-        esac
+        # Use the same live local array for the in-process assembler witness.
+        # The final emitter can keep a large expression tree in a small frame.
         cell="object-$size-o$opt"
         bounded "$cell-compile" 512 "$WORK/oracle" object "$source" "$opt" "$WORK/$cell.o"
         ld -e _tl_start "$WORK/$cell.o" -o "$WORK/$cell"

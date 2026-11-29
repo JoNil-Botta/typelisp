@@ -157,11 +157,13 @@ scripts/build-stage0.sh target/stage0/typelisp.exe typelisp-stage0-windows.exe #
 ```
 
 `build-stage0.sh` compiles `src/main.tl` to assembly and links each stage
-through the host linker. Linux stages turn that assembly into ELF objects
-with `typelisp assemble <file.s> -o <file.o>`. A published seed that predates
-the command uses GNU `as` for the first stage. The fixpoint gate compares the
-emitted `.s` files byte for byte. The Linux sysroot builder uses the same
-command for each stdlib module and archives the resulting objects with `ar`.
+through the host linker. The compiler that emitted the assembly also assembles
+it. Use `typelisp assemble <file.s> -o <file.o>` for ELF or add
+`--target windows-x86_64` and write a `.obj` for COFF. If the published seed
+lacks the target assembler, the first stage uses GNU `as` for ELF or Clang
+for COFF. The fixpoint gate compares the emitted `.s` files byte for byte and
+also compares the converged ELF or COFF objects byte for byte. The sysroot builder
+assembles each module for its requested target and archives the objects.
 
 `--version` records the source commit. `--producer-identity` reports its Git
 tree object name, which keys exact frontend-surface and embedded TLCI admission.
@@ -206,10 +208,11 @@ stage1->stage2->stage3 bootstrap fixpoint (`bootstrap-compiler`, where
 every remaining gate runs on the freshly bootstrapped compiler. `bootstrap-fixpoint`
 is the rest of that proof - the embedded-provenance parity compile - so it runs
 beside those gates and still fails the run and the lane receipt when it fails. On
-Windows the fixpoint script runs from Git Bash and uses `clang
---target=x86_64-pc-windows-msvc` plus MSVC `link.exe`; set
-`TYPELISP_WINDOWS_CLANG` / `TYPELISP_WINDOWS_LINK` to override tool
-discovery. The Windows package archive gate also requires `llvm-ar` and checks
+Windows the fixpoint script runs from Git Bash and links with `lld-link` by
+default. Set `TYPELISP_WINDOWS_LINK` to override that linker. The script only
+consults `TYPELISP_WINDOWS_CLANG` for a published seed whose assembler help
+lacks the Windows target. The Windows package archive gate also requires
+`llvm-ar` and checks
 the deterministic `TYPELISP_WINDOWS_LIB` contract documented in
 [`packages.md`](../docs/packages.md).
 

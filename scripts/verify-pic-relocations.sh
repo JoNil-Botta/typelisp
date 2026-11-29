@@ -171,10 +171,6 @@ verify_linux_pic() {
 }
 
 verify_windows_pic() {
-    command -v clang >/dev/null 2>&1 || {
-        echo "missing assembler: clang" >&2
-        return 1
-    }
     command -v llvm-readobj >/dev/null 2>&1 || {
         echo "missing relocation dumper: llvm-readobj" >&2
         return 1
@@ -186,11 +182,11 @@ verify_windows_pic() {
 
     compile_pic windows-x86_64 "$_asm"
     validate_fixups "$_asm" "$_asm.fixups"
-    if ! clang --target=x86_64-pc-windows-msvc -c "$_asm" -o "$_obj" \
-        > "$WORKDIR/clang.stdout" 2> "$WORKDIR/clang.stderr"; then
-        echo "PIC assembly did not assemble with clang for COFF" >&2
-        sed 's/^/  /' "$WORKDIR/clang.stdout" >&2 || true
-        sed 's/^/  /' "$WORKDIR/clang.stderr" >&2 || true
+    if ! "$COMPILER" assemble "$_asm" -o "$_obj" --target windows-x86_64 \
+        > "$WORKDIR/assemble.stdout" 2> "$WORKDIR/assemble.stderr"; then
+        echo "PIC assembly did not assemble with TypeLisp for COFF" >&2
+        sed 's/^/  /' "$WORKDIR/assemble.stdout" >&2 || true
+        sed 's/^/  /' "$WORKDIR/assemble.stderr" >&2 || true
         return 1
     fi
     llvm-readobj --relocations "$_obj" > "$_relocs"

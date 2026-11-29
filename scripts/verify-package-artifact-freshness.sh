@@ -33,105 +33,107 @@ WORK="$ROOT/target/package-artifact-freshness"
 rm -rf "$WORK"
 mkdir -p "$WORK/pkg/src" "$WORK/pkg/vendor/dep/src" "$WORK/serial/src"
 
-# Package ELF preparation translates artifact kind and delegates to the shared
-# source/package capability owner. Keep serializer decisions out of this seam.
-check_direct_object_boundary() {
+# Package runtime linking and archiving delegate to the shared source-tool
+# assembler. Keep object selection and serializer checks out of this seam.
+check_assembly_boundary() {
     awk '
-        /^\(define \(build-package-render-linux-direct-object$/ { active = 1; found += 1; next }
+        /^\(define \(build-package-link-assembly$/ { active = 1; found += 1; next }
         active && /^\(/ { active = 0 }
         active {
-            if ($0 ~ /build_run_core[.]source-tool-render-linux-direct-object/) calls += 1
-            if ($0 ~ /compiler_object_elf[.]|compiler-object-symbol-list-contains[?]|\(cond|\(if/) forbidden += 1
+            if ($0 ~ /build_run_core[.]source-tool-assemble-and-link$/) link += 1
+            if ($0 ~ /build_run_core[.]source-tool-assemble-and-archive$/) archive += 1
+            if ($0 ~ /compiler_object_|compiler-object-|\(cond|\(if/) forbidden += 1
         }
-        END { exit !(found == 1 && calls == 1 && forbidden == 0) }
+        END { exit !(found == 1 && link == 1 && archive == 1 && forbidden == 0) }
     ' "$1"
 }
 
-check_direct_object_boundary src/build_cli_core.tl || fail "package ELF route bypasses shared capability owner"
-sed 's/build_run_core.source-tool-render-linux-direct-object/unowned-renderer/' \
+check_assembly_boundary src/build_cli_core.tl || fail "package route bypasses the shared assembler"
+sed 's/build_run_core.source-tool-assemble-and-link/unowned-assembler/' \
     src/build_cli_core.tl > "$WORK/bypassed-owner.tl"
-if check_direct_object_boundary "$WORK/bypassed-owner.tl"; then
-    fail "package ELF boundary guard accepted a bypassed owner"
+if check_assembly_boundary "$WORK/bypassed-owner.tl"; then
+    fail "package assembly boundary guard accepted a bypassed owner"
 fi
-sed '/^  (build_run_core.source-tool-render-linux-direct-object$/a\
-    (compiler_object_elf.compiler-object-elf-image-supported? image)' \
+sed '/(build_run_core.source-tool-assemble-and-archive$/a\
+        (compiler_object_elf.compiler-object-elf-image-supported? image)' \
     src/build_cli_core.tl > "$WORK/duplicated-capability.tl"
-if check_direct_object_boundary "$WORK/duplicated-capability.tl"; then
-    fail "package ELF boundary guard accepted duplicated capability checks"
+if check_assembly_boundary "$WORK/duplicated-capability.tl"; then
+    fail "package assembly boundary guard accepted duplicated capability checks"
 fi
 
-# Route selection may read source declarations; artifact emission consumes the
-# resulting route and one lowered program, with no source frontend to revisit.
+# Preparation performs one lowering followed by one emission. The artifact
+# finisher receives assembly text and can neither inspect ASTs nor lower.
 check_package_lowered_route() {
     awk '
         /^[[:space:]]*\(define \(/ {
-            mode = ""; route_lower = 0
-            if ($0 ~ /\(build-package-prepare-owned-runtime$/) { mode = "prepare"; prepare += 1 }
-            if ($0 ~ /\(build-package-(emit-preflighted-runtime|emit-assembly-fallback)$/) { mode = "emit"; emit += 1 }
+            mode = ""
+            if ($0 ~ /\(build-package-finish-bin-artifacts$/) { mode = "prepare"; prepare += 1 }
+            if ($0 ~ /\(build-package-finish-assembly-fresh-artifacts$/) { mode = "finish"; finish += 1 }
         }
         mode == "prepare" {
-            if ($0 ~ /compiler-driver-package-runtime-lower/) { lower_calls += 1; route_lower += 1 }
-            if ($0 ~ /\(build-package-direct-object-preflight$/) { policy_calls += 1; if (route_lower) forbidden += 1 }
-            if ($0 ~ /\(build-package-emit-preflighted-runtime$/) handoff += 1
+            if ($0 ~ /[(]compiler_driver_core[.]compiler-driver-package-runtime-lower$/) lower += 1
+            if ($0 ~ /compiler-driver-emit-lowered-result-with-level-mode-entry-and-crt$/) {
+                if (lower != 1) forbidden += 1
+                emit += 1
+            }
+            if ($0 ~ /^[[:space:]]+lowered$/ && emit == 1) input += 1
         }
-        mode == "emit" {
-            if ($0 ~ /AstDecl|AstNode|compiler-driver-(lower|load|emit)-package/) forbidden += 1
-            if ($0 ~ /\[lowered : compiler_driver_core.ResultCompilerDriverLowered\]/) inputs += 1
+        mode == "finish" {
+            if ($0 ~ /AstDecl|AstNode|CompilerIr|compiler-driver-(emit|lower)|compiler-driver-package-runtime-lower/) forbidden += 1
         }
-        END { exit !(prepare == 1 && emit == 2 && lower_calls == 1 && policy_calls == 1 && handoff == 1 && inputs == 2 && forbidden == 0) }
+        END { exit !(prepare == 1 && finish == 1 && lower == 1 && emit == 1 && input == 1 && forbidden == 0) }
     ' "$1"
 }
 check_package_lowered_route src/build_cli_core.tl || fail "package emission does not consume one lowered result"
 sed 's/compiler-driver-emit-lowered-result-with-level-mode-entry-and-crt$/compiler-driver-emit-package-loaded/' \
-    src/build_cli_core.tl > "$WORK/relowered-fallback.tl"
-if check_package_lowered_route "$WORK/relowered-fallback.tl"; then
-    fail "package route guard accepted lowering inside assembly fallback"
+    src/build_cli_core.tl > "$WORK/relowered-runtime.tl"
+if check_package_lowered_route "$WORK/relowered-runtime.tl"; then
+    fail "package route guard accepted repeated lowering"
 fi
-sed '/^[[:space:]]*\[lowered : compiler_driver_core.ResultCompilerDriverLowered\]$/a\
+sed '/^(define (build-package-finish-assembly-fresh-artifacts$/a\
   [decls : ast.AstDeclList]' \
     src/build_cli_core.tl > "$WORK/frontend-in-emission.tl"
 if check_package_lowered_route "$WORK/frontend-in-emission.tl"; then
-    fail "package route guard accepted source declarations in emission"
+    fail "package route guard accepted source declarations in artifact finishing"
 fi
 
-# Artifact finishing consumes complete byte/text outputs. It cannot accept a
-# frontend graph or invoke preparation again after the checked runtime capture.
+# The package runtime scope must retire before the success arm consumes the
+# prepared assembly for artifact staging. Verify both sides of that handoff.
 check_prepared_runtime_boundary() {
     awk '
         /^[[:space:]]*\(define \(/ {
             mode = ""
-            if ($0 ~ /\(build-package-finish-prepared-runtime$/) { mode = "finish"; finish += 1 }
-            if ($0 ~ /\(build-package-finish-direct-fresh-artifacts$/) { mode = "direct"; direct += 1 }
             if ($0 ~ /\(build-package-finish-bin-artifacts$/) { mode = "capture"; capture += 1 }
+            if ($0 ~ /\(build-package-finish-assembly-fresh-artifacts$/) { mode = "finish"; finish += 1 }
         }
-        mode == "finish" || mode == "direct" {
-            if ($0 ~ /AstDecl|AstNode|CompilerIr|build-package-prepare-owned-runtime|compiler-driver-(emit|lower)-package|compiler-driver-package-runtime-lower/) forbidden += 1
-        }
-        mode == "finish" && $0 ~ /\(match prepared$/ { consume += 1 }
         mode == "capture" {
-            if (handoff) {
-                if ($0 ~ /^[[:space:]]*prepared$/) passed += 1
-                handoff = 0
-            }
-            if ($0 ~ /\(build-package-prepare-owned-runtime$/) prepare += 1
-            if ($0 ~ /\(build-package-finish-prepared-runtime$/) { finish_call += 1; handoff = 1 }
+            if ($0 ~ /\[prepared : ResultBuildString$/) prepare += 1
+            if ($0 ~ /\(build-package-runtime-scope-release! scope\)\]$/) release += 1
+            if ($0 ~ /\(match prepared$/ && release == 1) consume += 1
+            if ($0 ~ /\(build-package-finish-assembly-fresh-artifacts$/ && consume == 1) handoff += 1
+            if ($0 ~ /^[[:space:]]+asm$/ && handoff == 1) passed += 1
         }
-        END { exit !(finish == 1 && direct == 1 && capture == 1 && forbidden == 0 && consume == 1 && prepare == 1 && finish_call == 1 && passed == 1) }
+        mode == "finish" {
+            if ($0 ~ /\[asm : String\]$/) text += 1
+            if ($0 ~ /AstDecl|AstNode|CompilerIr|compiler-driver-(emit|lower)|compiler-driver-package-runtime-lower/) forbidden += 1
+        }
+        END { exit !(capture == 1 && prepare == 1 && release == 1 && consume == 1 && handoff == 1 && passed == 1 && finish == 1 && text == 1 && forbidden == 0) }
     ' "$1"
 }
 
-check_prepared_runtime_boundary src/build_cli_core.tl || fail "package artifact finishing does not consume one prepared runtime"
-sed 's/(match prepared$/(match (build-package-prepare-owned-runtime scope request)/' \
+check_prepared_runtime_boundary src/build_cli_core.tl || fail "package artifact finishing does not consume prepared assembly"
+sed '/^(define (build-package-finish-assembly-fresh-artifacts$/a\
+  (compiler_driver_core.compiler-driver-package-runtime-lower scope decls)' \
     src/build_cli_core.tl > "$WORK/reprepared-runtime.tl"
 if check_prepared_runtime_boundary "$WORK/reprepared-runtime.tl"; then
-    fail "prepared runtime guard accepted preparation inside artifact finishing"
+    fail "prepared runtime guard accepted lowering inside artifact finishing"
 fi
-sed '/^[[:space:]]*(build-package-finish-prepared-runtime$/ { n; s/^[[:space:]]*prepared$/                      (build-package-prepare-owned-runtime scope request)/; }' \
+sed '/^[[:space:]]*(build-package-finish-assembly-fresh-artifacts$/,/announce/s/^[[:space:]]*asm$/            (prepare-runtime-again scope)/' \
     src/build_cli_core.tl > "$WORK/reprepared-handoff.tl"
 if check_prepared_runtime_boundary "$WORK/reprepared-handoff.tl"; then
     fail "prepared runtime guard accepted repeated preparation at handoff"
 fi
-sed '/^  \[prepared : ResultBuildPackagePreparedRuntime\]$/a\
+sed '/^(define (build-package-finish-assembly-fresh-artifacts$/a\
   [decls : ast.AstDeclList]' \
     src/build_cli_core.tl > "$WORK/retained-frontend.tl"
 if check_prepared_runtime_boundary "$WORK/retained-frontend.tl"; then

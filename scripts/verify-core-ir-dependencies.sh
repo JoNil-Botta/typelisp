@@ -41,7 +41,7 @@ build_tool() {
         -o "$WORKDIR/$tool.s" --target "$NL_BOOTSTRAP_TARGET" \
         $(native_target_cfg_args) --opt-level 2 \
         --stdlib-root stdlib --stdlib-root src "$@"
-    assemble_and_link "$tool" "$WORKDIR/$tool.s" \
+    assemble_and_link "$COMPILER" "$tool" "$WORKDIR/$tool.s" \
         "$WORKDIR/$tool.$NL_OBJ_EXT" "$WORKDIR/$tool$NL_BIN_EXT"
 }
 

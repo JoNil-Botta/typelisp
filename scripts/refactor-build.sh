@@ -33,7 +33,7 @@ ASM="$OUT.s"
 OBJ="$OUT.$NL_OBJ_EXT"
 capped "$SEED" compile src/main.tl -o "$ASM" --target "$NL_BOOTSTRAP_TARGET" \
     $(native_target_cfg_args) --stdlib-root stdlib --stdlib-root src --opt-level 2
-assemble_and_link refactor "$ASM" "$OBJ" "$OUT"
+assemble_seed_output_and_link "$SEED" refactor "$ASM" "$OBJ" "$OUT"
 rm -f "$OBJ"
 if [ "$FIXPOINT" -eq 1 ]; then
     capped "$OUT" compile src/main.tl -o "$OUT.self.s" --target "$NL_BOOTSTRAP_TARGET" \

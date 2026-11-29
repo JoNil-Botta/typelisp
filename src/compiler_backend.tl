@@ -28379,38 +28379,6 @@ tl_shared_object_init:
       target
       profile-state)))
 
-(define (compiler-backend-emit-program-object-image-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-  [backend-state : be_state.CompilerBackendState]
-  [pools : compiler_ast_types.AstNodePoolContext]
-  [program : compiler_ir_types.CompilerIrProgram]
-  [target : be_state.CompilerBackendTarget]
-  [mode : be_state.CompilerBackendMode]
-  [spans : compiler_ir_types.CompilerSourceSpans]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackendObject
-  (let
-    [problem : String
-      (compiler-backend-state-authorize-return-storage!
-        backend-state
-        pools
-        program
-        target)]
-    (if (> (string.string-length problem) 0)
-      (be_state.ResultCompilerBackendObject.Err
-        (be_state.compiler-backend-return-storage-authority-diagnostic problem))
-      (be_object.compiler-backend-emit-program-object-image-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
-        backend-state
-        (compiler_ast_types.ast-node-pool-context-type-segment-bases pools)
-        program
-        target
-        mode
-        spans
-        emit-entry
-        crt-entry
-        false
-        profile-state))))
-
 (define (compiler-backend-peephole-records-retire!
   [stream : be_state.CompilerBackendStreamState]) : unit
   (let

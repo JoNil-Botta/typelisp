@@ -831,10 +831,8 @@
 (define (ctfe-source-string-value-for-session
   [session : cis.InternStructuralSessionHandle]
   [string-id : i64]) : CompilerCtfeValue
-  ;; Syntax inspection can intentionally turn an identity-bearing Name into a
-  ;; string literal. Preserve that identity while rendering its spelling
-  ;; through the compile job's structural session instead of indexing the
-  ;; ordinary intern pool with an opaque table handle.
+  ;; Keep an existing literal's intern id while reading its text through the
+  ;; compile job's structural session.
   (String (ctfe-name-text-for-session session string-id) string-id))
 
 (define (ctfe-source-string-value-for-source-names
@@ -4212,6 +4210,26 @@
     [(Name text name-id) (Some text (ctfe-public-name-id name-id))]
     [_ (None)]))
 
+;; Materializing a Name as text uses its spelling, even when the Name carries
+;; a hygiene key. The text also covers identities with no source-name record.
+(define (ctfe-name-text-id
+  [session : cis.InternStructuralSessionHandle]
+  [text : (& str)]
+  [name-id : i64]) : i64
+  (let
+    [source-id : i64 (ctfe-name-source-id-for-session session name-id)]
+    (if (ci.intern-renderable-id? source-id)
+      source-id
+      (ctfe-materialize-generated-name-id (string.copy text)))))
+
+(define (ctfe-value-string-literal-id
+  [session : cis.InternStructuralSessionHandle]
+  [value : (& CompilerCtfeValue)]) : CtfeMaybeNameId
+  (match value
+    [(String _ string-id) (Some string-id)]
+    [(Name text name-id) (Some (ctfe-name-text-id session (& text) name-id))]
+    [_ (None)]))
+
 ;; Binding-oriented syntax constructors preserve an inspected or explicitly
 ;; fresh `Name` identity. Ordinary strings retain the public spelling lookup
 ;; used for references to caller and module names.
@@ -6713,8 +6731,10 @@
       [arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
       (match (compiler-ctfe-eval (& arg) env fuel)
         [(Ok value arg-fuel)
-          (match (ctfe-value-named value)
-            [(Some _ string-id)
+          (match (ctfe-value-string-literal-id
+            (ctfe-env-structural-session env)
+            (& value))
+            [(Some string-id)
               (Ok
                 (ctfe-syntax-expr-push
                   env
@@ -6792,9 +6812,20 @@
       (match (compiler-ctfe-eval (& arg) env fuel)
         [(Ok value arg-fuel)
           (match value
-            [(or (String text string-id) (Name text string-id))
+            [(String text string-id)
               (if extract?
                 (Ok (String text string-id) arg-fuel)
+                (Ok (Bool true) arg-fuel))]
+            [(Name text name-id)
+              (if extract?
+                (Ok
+                  (String
+                    (string.copy text)
+                    (ctfe-name-text-id
+                      (ctfe-env-structural-session env)
+                      (& text)
+                      name-id))
+                  arg-fuel)
                 (Ok (Bool true) arg-fuel))]
             [(Expr node _)
               (match (ctfe-expr-unspan env (ctfe-ast-get env node))

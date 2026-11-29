@@ -159,7 +159,7 @@ be a JSON object with `"version": 1`. The other fields are optional.
 | `jobs` | Positive integer. Caps concurrent package dependency workers when the build uses its parallel scheduler. By default a pass schedules every ready dependency. |
 | `colour` | `never` (default) or `always`. Controls ANSI colour on human source diagnostic severity labels. |
 | `verbosity` | `normal` (default) or `quiet`. Quiet builds suppress artifact status messages and still print errors. |
-| `cache-dir` | Directory for commit-pinned package checkouts. Relative paths resolve from the user file. Each project has its own subdirectory. The default cache is `target/typelisp/cache/packages/v1` within the project. |
+| `cache-dir` | Directory for commit-pinned package checkouts. Relative paths resolve from the user file. Each project has its own subdirectory. The default cache is `target/typelisp/cache/packages/v2` within the project. |
 
 Keep target, profiles, cfgs and other code-affecting settings in
 `typelisp.pkg`. The user file accepts only the keys listed above and its
@@ -169,7 +169,19 @@ GitHub `rev` pins must be full lowercase hexadecimal object IDs (40 digits for
 SHA-1, or 64 for SHA-256). Use `tag` or `branch` for a named ref. Lock commits
 use the same format, and a newly fetched checkout must report the expected
 canonical HEAD before the package cache is marked complete. Valid complete
-cache hits require no Git process.
+cache hits require no Git process or network access. Before reading package
+inputs, TypeLisp checks the stored commit object and inventory against the
+locked ID, then verifies the checkout's names, file contents, and Git mode
+intent. Git line-ending or filter conversions that change committed bytes are
+rejected.
+
+The root `.git` and cache bookkeeping are outside the inventory. Additional
+files under the root `target/` directory are derived outputs. Tracked files
+there still have to match the commit, and a nested `target/` elsewhere receives
+no exclusion. Version 1 and older alias-keyed checkouts are ignored. A corrupt
+entry is quarantined after a complete replacement is fetched and verified. If
+the remote is unavailable, verification failure stops the build and reports
+the corruption.
 
 Normal TypeLisp package dependencies belong to executable roots. A `staticlib`
 must be dependency-free: if it declares `(dependencies ...)`, validation stops

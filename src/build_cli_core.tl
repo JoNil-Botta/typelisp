@@ -52,6 +52,8 @@
 (import compiler_source_overlay as source_overlay)
 (import package_source_core)
 (import package_cache_core)
+(import package_cache_inventory as cache_inventory)
+(import git_checkout_inventory_core as inventory_codec)
 (import package_lock_core)
 (import (vector.vector package_lock_core.PackageLockEntry core) as package_lock_entry_vec)
 (import compiler_diagnostic)
@@ -1120,26 +1122,6 @@
       pos
       -1)))
 
-(define (build-github-dep-relative-root [alias : String])
-  (:cold) : String
-  (str_cat.str-cat "target/typelisp/git-deps/" alias))
-
-(define (build-github-dep-cache-root [manifest-dir : String] [alias : String])
-  (:cold) : String
-  (load.compiler-load-normalize-path
-    (load.compiler-load-join-root-path
-      manifest-dir
-      (build-github-dep-relative-root alias))))
-
-(define (build-github-dep-cache-manifest-path
-  [manifest-dir : String]
-  [alias : String])
-  (:cold) : String
-  (load.compiler-load-normalize-path
-    (load.compiler-load-join-root-path
-      (build-github-dep-cache-root manifest-dir alias)
-      "typelisp.pkg")))
-
 (defmacro (build-git-dep-error [alias : Expr] [message : Expr]) : Expr
   `(str_cat.str-cat
     "build: GitHub dependency `"
@@ -1324,11 +1306,12 @@
 
 (define (build-git-checkout-ref [dep : (& dep BuildGitDependency)])
   (:cold) : String
-  (let
-    [kind : String (string.copy (& dep.pin-kind))]
-    (if (string.eq kind "branch")
-      (str_cat.str-cat "origin/" (string.copy (& dep.pin-value)))
-      (string.copy (& dep.pin-value)))))
+  (cond
+    [(string.eq (& dep.pin-kind) "branch")
+      (string.concat3-borrowed "refs/remotes/origin/" (& dep.pin-value) "")]
+    [(string.eq (& dep.pin-kind) "tag")
+      (string.concat3-borrowed "refs/tags/" (& dep.pin-value) "")]
+    [else (string.copy (& dep.pin-value))]))
 
 (define (build-process-output-detail [output : process.ProcessOutput])
   (:cold) : String
@@ -1422,84 +1405,16 @@
             commit
             "`; expected a full lowercase hexadecimal object ID (40 or 64 digits)"))))))
 
-(define (build-verify-git-head
-  [alias : String]
-  [root : String]
-  [expected : (& expected str)])
-  (:cold) : ResultBuildString
-  (let
-    [observed (try (build-resolve-git-head (string.copy (& alias)) root))]
-    (if (string.eq (& observed) expected)
-      (Ok observed)
-      (Err
-        (build-git-dep-error
-          alias
-          (str_cat.str-cat
-            "checkout commit mismatch: expected `"
-            (string.copy expected)
-            "`, observed `"
-            observed
-            "`"))))))
-
-(define (build-absolute-dep-root [manifest-dir : String] [dep-root : String])
-  (:cold) : String
-  (load.compiler-load-normalize-path
-    (load.compiler-load-dependency-root manifest-dir dep-root)))
-
-(define (build-ensure-github-cache-parent
-  [manifest-dir : (& manifest-dir str)]
-  [alias : String])
-  (:cold) : ResultBuildString
-  (let
-    [target-dir : String
-      (load.compiler-load-join-root-path (string.copy manifest-dir) "target")]
-    [typelisp-dir : String
-      (load.compiler-load-join-root-path (string.copy target-dir) "typelisp")]
-    [deps-dir : String
-      (load.compiler-load-join-root-path (string.copy typelisp-dir) "git-deps")]
-    (cond
-      [(not (build-mkdir-ok-owned? (string.copy target-dir)))
-        (Err (build-git-dep-error alias "could not create target directory"))]
-      [(not (build-mkdir-ok-owned? (string.copy typelisp-dir)))
-        (Err
-          (build-git-dep-error
-            alias
-            "could not create target/typelisp directory"))]
-      [(not (build-mkdir-ok-owned? (string.copy deps-dir)))
-        (Err
-          (build-git-dep-error
-            alias
-            "could not create target/typelisp/git-deps directory"))]
-      [else (Ok deps-dir)])))
-
-(define (build-github-cache-git-dir [manifest-dir : String] [alias : String])
-  (:cold) : String
-  (load.compiler-load-normalize-path
-    (load.compiler-load-join-root-path
-      (build-github-dep-cache-root manifest-dir alias)
-      ".git")))
-
-(define (build-github-cache-needs-git? [manifest-dir : String] [alias : String])
-  (:cold) : bool
-  (or
-    (not
-      (io.file-exists?
-        (build-github-dep-cache-manifest-path
-          (string.copy manifest-dir)
-          (string.copy alias))))
-    (io.file-exists? (build-github-cache-git-dir manifest-dir alias))))
-
 (define (build-git-dep-rev? [dep : (& dep BuildGitDependency)])
   (:cold) : bool
   (string.eq (& dep.pin-kind) "rev"))
 
 (define (build-package-cache-relative-root)
   (:cold) : String
-  "target/typelisp/cache/packages/v1")
-
-(define (build-package-cache-manifest-path [entry-path : (& entry-path str)])
-  (:cold) : String
-  (str_cat.str-cat-scoped entry-path "/typelisp.pkg"))
+  (string.concat3-borrowed
+    "target/typelisp/cache/packages/"
+    (& package_cache_core.package-cache-version)
+    ""))
 
 (define (build-configured-package-cache-root [manifest-dir : (& str)]) : String
   (let
@@ -1547,21 +1462,6 @@
     alias
     (str_cat.str-cat action ": " (io.error-message error))))
 
-(define (build-package-cache-staging-path
-  [alias : String]
-  [root : (& root str)]
-  [key : (& key package_cache_core.PackageCacheKey)]
-  [attempt : i64])
-  (:cold) : ResultBuildString
-  (if (> attempt 16)
-    (Err (build-git-dep-error alias "package cache has no free staging path"))
-    (let
-      [staged : String
-        (package_cache_core.package-cache-staging-path root key attempt)]
-      (if (io.file-exists? (owned_view.compiler-owned-shared-view staged))
-        (build-package-cache-staging-path alias root key (+ attempt 1))
-        (Ok staged)))))
-
 (define (build-package-cache-conflict-backup-path
   [entry-path : String]
   [attempt : i64])
@@ -1601,287 +1501,289 @@
   [alias : String]
   [entry-path : String])
   (:cold) : ResultBuildString
-  (if (io.file-exists? (owned_view.compiler-owned-shared-view entry-path))
-    (build-package-cache-move-conflict-attempt alias entry-path 1)
-    (Ok entry-path)))
+  (match (fs.try-file-kind-no-follow (& entry-path))
+    [(OkFsFileKind _)
+      (build-package-cache-move-conflict-attempt alias entry-path 1)]
+    [(ErrFsFileKind _) (Ok entry-path)]))
 
-(define (build-package-cache-hit-result
-  [alias : String]
-  [entry-path : (& entry-path str)]
-  [relative-entry-root : String])
-  (:cold) : ResultBuildString
-  (if (io.file-exists? (build-package-cache-manifest-path entry-path))
-    (Ok relative-entry-root)
-    (Err (build-git-dep-error alias "cached package is missing typelisp.pkg"))))
+(define (build-package-cache-root
+  [manifest-dir : (& str)]
+  [configured : (& str)])
+  (:cold) : String
+  (if (string.eq configured "")
+    (package_cache_core.package-cache-default-root manifest-dir)
+    (string.copy configured)))
 
-(define (build-package-cache-finalize-staged
-  [alias : String]
-  [staged-path : String]
-  [entry-path : (& entry-path str)]
-  [relative-entry-root : String]
-  [key : (& key package_cache_core.PackageCacheKey)])
+(define (build-package-cache-new-stage [alias : (& str)] [root : (& str)])
   (:cold) : ResultBuildString
-  (match (package_cache_core.package-cache-finalize-staged
-    staged-path
-    entry-path)
-    [(OkIoUnit) (Ok relative-entry-root)]
-    [(ErrIoUnit error)
-      (match (package_cache_core.package-cache-entry-state entry-path key)
-        [(CompleteHit _)
-          (build-package-cache-hit-result alias entry-path relative-entry-root)]
-        [_
-          (Err
-            (build-package-cache-io-error alias "package cache finalize" error))])]))
+  (let
+    [parent : String (package_cache_core.package-cache-staging-root root)]
+    (match (fs.try-mkdir-if-missing (& parent))
+      [(ErrIoUnit error)
+        (Err
+          (build-package-cache-io-error
+            (string.copy alias)
+            "create cache staging root"
+            error))]
+      [(OkIoUnit)
+        (match (fs.try-create-temp-dir-in (& parent) "dep")
+          [(OkIoString stage) (Ok stage)]
+          [(ErrIoString error)
+            (Err
+              (build-package-cache-io-error
+                (string.copy alias)
+                "create cache stage"
+                error))])])))
 
-(define (build-package-cache-write-marker
-  [alias : String]
-  [staged-path : String]
-  [key : (& key package_cache_core.PackageCacheKey)])
+(define (build-package-cache-checkout
+  [alias : (& str)]
+  [dep : (& BuildGitDependency)]
+  [stage : (& str)])
   (:cold) : ResultBuildString
-  (match (package_cache_core.package-cache-write-complete-marker
-    staged-path
-    key)
-    [(OkIoUnit) (Ok staged-path)]
-    [(ErrIoUnit error)
+  (let
+    [_
+      (try
+        (build-run-git-dependency
+          (build-git-dep-error alias "git clone")
+          (build-git-clone-command
+            (string.copy (& dep.remote))
+            (string.copy stage))))]
+    [_
+      (try
+        (build-run-git-dependency
+          (build-git-dep-error alias "git checkout")
+          (build-git-checkout-command
+            (string.copy stage)
+            (build-git-checkout-ref dep))))]
+    (build-resolve-git-head (string.copy alias) (string.copy stage))))
+
+(define (build-package-cache-create-proof
+  [alias : (& str)]
+  [stage : (& str)]
+  [key : (& package_cache_core.PackageCacheKey)])
+  (:cold) : ResultBuildString
+  (let
+    [raw
+      (try
+        (build-run-git-dependency
+          (build-git-dep-error alias "git cat-file commit")
+          (build_run_core.source-tool-git-object-command
+            stage
+            (process.args-cons
+              "cat-file"
+              (process.args-cons
+                "commit"
+                (process.args-single (string.copy (& key.commit))))))))]
+    [listing
+      (try
+        (build-run-git-dependency
+          (build-git-dep-error alias "git ls-tree")
+          (build_run_core.source-tool-git-inventory-command
+            stage
+            (& key.commit))))]
+    [inventory
+      (match (cache_inventory.package-inventory-from-git
+        (& key.commit)
+        (& raw)
+        (& listing))
+        [(Ok value) value]
+        [(Err reason) (return (Err (build-git-dep-error alias reason)))])]
+    [encoded
+      (match (inventory_codec.git-inventory-encode (& inventory))
+        [(Ok value) value]
+        [(Err reason) (return (Err (build-git-dep-error alias reason)))])]
+    (match (cache_inventory.package-inventory-verify
+      stage
+      (& key.commit)
+      (& raw)
+      (& inventory))
+      [(Err reason) (return (Err (build-git-dep-error alias reason)))]
+      [(Ok _) unit])
+    (unless
+      (package_cache_core.package-cache-manifest-regular? stage)
+      (return
+        (Err
+          (build-git-dep-error alias "fetched package is missing typelisp.pkg"))))
+    (match (package_cache_core.package-cache-write-complete-marker
+      stage
+      key
+      (& raw)
+      (& encoded))
+      [(OkIoUnit) (Ok (string.copy stage))]
+      [(ErrIoUnit error)
+        (Err
+          (build-package-cache-io-error
+            (string.copy alias)
+            "write cache proof"
+            error))])))
+
+(define (build-package-cache-publish
+  [alias : (& str)]
+  [stage : (& str)]
+  [entry : (& str)]
+  [key : (& package_cache_core.PackageCacheKey)]
+  [observed : (& str)])
+  (:cold) : ResultBuildString
+  (unless
+    (string.eq observed (& key.commit))
+    (return
       (Err
-        (build-package-cache-io-error alias "package cache write marker" error))]))
-
-(define (build-package-cache-prepare-entry-parents-result
-  [alias : String]
-  [root : String]
-  [key : (& key package_cache_core.PackageCacheKey)])
-  (:cold) : ResultBuildString
-  (match (package_cache_core.package-cache-prepare-entry-parents root key)
-    [(OkIoUnit) (Ok root)]
-    [(ErrIoUnit error)
-      (Err
-        (build-package-cache-io-error alias "package cache prepare entry" error))]))
-
-(define (build-package-cache-fetch-staged
-  [alias : String]
-  [dep : (& dep BuildGitDependency)]
-  [root : String]
-  [key : (& key package_cache_core.PackageCacheKey)]
-  [entry-path : String]
-  [relative-entry-root : String]
-  [replace-existing : bool])
-  (:cold) : ResultBuildString
-  (match (package_cache_core.package-cache-prepare-staging-parents root key)
-    [(ErrIoUnit error)
-      (Err
-        (build-package-cache-io-error
+        (build-git-dep-error
           alias
-          "package cache prepare staging"
-          error))]
-    [(OkIoUnit)
-      (let
-        [staged-path
-          (try
-            (build-package-cache-staging-path
-              (owned_view.compiler-owned-shared-view alias)
-              root
-              key
-              1))]
-        [_
-          (try
-            (build-run-git-dependency
-              (build-git-dep-error alias "git clone")
-              (build-git-clone-command
-                (string.copy (& dep.remote))
-                (owned_view.compiler-owned-shared-view staged-path))))]
-        (let
-          [_
-            (try
-              (build-run-git-dependency
-                (build-git-dep-error alias "git checkout")
-                (build-git-checkout-command
-                  (owned_view.compiler-owned-shared-view staged-path)
-                  (build-git-checkout-ref dep))))]
-          (let
-            [_
-              (try
-                (build-verify-git-head
-                  (string.copy (& alias))
-                  (string.copy (& staged-path))
-                  (& key.commit)))]
-            (if (not
-              (io.file-exists?
-                (build-package-cache-manifest-path (& staged-path))))
-              (Err
-                (build-git-dep-error
-                  alias
-                  "fetched package is missing typelisp.pkg"))
-              (let
-                [_
-                  (try
-                    (build-package-cache-write-marker
-                      (owned_view.compiler-owned-shared-view alias)
-                      (owned_view.compiler-owned-shared-view staged-path)
-                      key))]
-                (let
-                  [_
-                    (try
-                      (build-package-cache-prepare-entry-parents-result
-                        (owned_view.compiler-owned-shared-view alias)
-                        root
-                        key))]
-                  (let
-                    [_
-                      (try
-                        (if replace-existing
-                          (build-package-cache-move-conflict
-                            (owned_view.compiler-owned-shared-view alias)
-                            (owned_view.compiler-owned-shared-view entry-path))
-                          (ResultBuildString.Ok
-                            (owned_view.compiler-owned-shared-view entry-path))))]
-                    (build-package-cache-finalize-staged
-                      alias
-                      staged-path
-                      entry-path
-                      relative-entry-root
-                      key))))))))]))
+          (string.concat5-borrowed
+            "checkout commit mismatch: expected `"
+            (& key.commit)
+            "`, observed `"
+            observed
+            "`")))))
+  (let
+    [_ (try (build-package-cache-create-proof alias stage key))]
+    [_
+      (try
+        (build-package-cache-move-conflict
+          (string.copy alias)
+          (string.copy entry)))]
+    (match (package_cache_core.package-cache-finalize-staged
+      (string.copy stage)
+      entry)
+      [(OkIoUnit) (Ok (string.copy entry))]
+      [(ErrIoUnit error)
+        (Err
+          (build-package-cache-io-error
+            (string.copy alias)
+            "package cache finalize"
+            error))])))
+
+(define (build-package-cache-finish-stage
+  [stage : (& str)]
+  [result : ResultBuildString])
+  (:cold) : ResultBuildString
+  (match (package_cache_core.package-cache-remove-stage stage)
+    [(OkIoUnit) result]
+    [(ErrIoUnit error)
+      (match result
+        [(Err message)
+          (Err
+            (str_cat.str-cat
+              message
+              "; cache stage cleanup: "
+              (io.error-message error)))]
+        [(Ok _)
+          (Err
+            (str_cat.str-cat
+              "build: cache stage cleanup: "
+              (io.error-message error)))])]))
+
+(define (build-package-cache-populate
+  [alias : (& str)]
+  [dep : (& BuildGitDependency)]
+  [root : (& str)]
+  [entry : (& str)]
+  [key : (& package_cache_core.PackageCacheKey)]
+  [prepared : (& str)])
+  (:cold) : ResultBuildString
+  (if (string.eq prepared "")
+    (let
+      [stage (try (build-package-cache-new-stage alias root))]
+      [result : ResultBuildString
+        (match (build-package-cache-checkout alias dep (& stage))
+          [(Ok commit)
+            (build-package-cache-publish alias (& stage) entry key (& commit))]
+          [(Err reason) (Err reason)])]
+      (build-package-cache-finish-stage (& stage) result))
+    ;; The caller resolved this detached stage's canonical HEAD.
+    (build-package-cache-publish alias prepared entry key (& key.commit))))
+
+(define (build-package-cache-admit
+  [alias : (& str)]
+  [dep : (& BuildGitDependency)]
+  [root : (& str)]
+  [entry : (& str)]
+  [key : (& package_cache_core.PackageCacheKey)]
+  [prepared : (& str)])
+  (:cold) : ResultBuildString
+  (match (package_cache_core.package-cache-entry-state entry key)
+    [(CompleteHit _) (Ok (string.copy entry))]
+    [(Miss _) (build-package-cache-populate alias dep root entry key prepared)]
+    [(PartialOrCorrupt _ reason)
+      (match (build-package-cache-populate alias dep root entry key prepared)
+        [(Ok path) (Ok path)]
+        [(Err message)
+          (Err
+            (str_cat.str-cat
+              "build: corrupt package cache entry: "
+              reason
+              "\n"
+              message))])]))
 
 (define (build-fetch-github-dependency-cached
-  [manifest-dir : String]
-  [alias : String]
-  [dep : (& dep BuildGitDependency)])
+  [manifest-dir : (& str)]
+  [alias : (& str)]
+  [dep : (& BuildGitDependency)]
+  [commit : (& str)]
+  [prepared : (& str)])
   (:cold) : ResultBuildString
   (let
-    [remote : String (string.copy (& dep.remote))]
-    [pin-value : String (string.copy (& dep.pin-value))]
     [key : package_cache_core.PackageCacheKey
-      (package_cache_core.PackageCacheKey remote pin-value)]
-    [configured : String (build-configured-package-cache-root (& manifest-dir))]
-    [root : String
-      (if (string.eq (& configured) "")
-        (package_cache_core.package-cache-default-root (& manifest-dir))
-        (string.copy (& configured)))]
-    [entry-path : String
-      (package_cache_core.package-cache-entry-path root (& key))]
-    [relative-root : String
-      (if (string.eq (& configured) "")
-        (build-package-cache-relative-root)
-        configured)]
-    [relative-entry-root : String
-      (load.compiler-load-normalize-path
-        (package_cache_core.package-cache-entry-path (& relative-root) (& key)))]
-    [state : package_cache_core.PackageCacheEntryState
-      (package_cache_core.package-cache-entry-state entry-path (& key))]
-    (match state
-      [(CompleteHit _)
-        (if (io.file-exists? (build-package-cache-manifest-path (& entry-path)))
-          (Ok relative-entry-root)
-          (let
-            [_ (try (build-ensure-package-cache-root (& root) (& alias)))]
-            (build-package-cache-fetch-staged
-              alias
-              dep
-              root
-              (& key)
-              entry-path
-              relative-entry-root
-              true)))]
-      [(Miss _)
-        (let
-          [_ (try (build-ensure-package-cache-root (& root) (& alias)))]
-          (build-package-cache-fetch-staged
-            alias
-            dep
-            root
-            (& key)
-            entry-path
-            relative-entry-root
-            false))]
-      [(PartialOrCorrupt _ _)
-        (let
-          [_ (try (build-ensure-package-cache-root (& root) (& alias)))]
-          (build-package-cache-fetch-staged
-            alias
-            dep
-            root
-            (& key)
-            entry-path
-            relative-entry-root
-            true))])))
-
-(define (build-git-clone-if-needed
-  [manifest-dir : String]
-  [alias : String]
-  [dep : (& dep BuildGitDependency)]
-  [root : String])
-  (:cold) : ResultBuildString
-  (if (io.file-exists?
-    (build-github-cache-git-dir
-      manifest-dir
-      (owned_view.compiler-owned-shared-view alias)))
-    (Ok root)
-    (build-run-git-dependency
-      (build-git-dep-error alias "git clone")
-      (build-git-clone-command (string.copy (& dep.remote)) root))))
-
-(define (build-fetch-github-dependency-legacy
-  [manifest-dir : String]
-  [alias : String]
-  [dep : (& dep BuildGitDependency)])
-  (:cold) : ResultBuildString
-  (let
-    [root : String
-      (build-github-dep-cache-root
-        (owned_view.compiler-owned-shared-view manifest-dir)
-        (owned_view.compiler-owned-shared-view alias))]
-    [manifest-path : String
-      (build-github-dep-cache-manifest-path
-        (owned_view.compiler-owned-shared-view manifest-dir)
-        (owned_view.compiler-owned-shared-view alias))]
-    (if (not
-      (build-github-cache-needs-git?
-        (owned_view.compiler-owned-shared-view manifest-dir)
-        (owned_view.compiler-owned-shared-view alias)))
-      (Ok manifest-path)
+      (package_cache_core.PackageCacheKey
+        (string.copy (& dep.remote))
+        (string.copy commit))]
+    [configured : String (build-configured-package-cache-root manifest-dir)]
+    [root : String (build-package-cache-root manifest-dir (& configured))]
+    [_ (try (build-ensure-package-cache-root (& root) alias))]
+    (match (package_cache_core.package-cache-prepare-entry-parents
+      (& root)
+      (& key))
+      [(ErrIoUnit error)
+        (return
+          (Err
+            (build-package-cache-io-error
+              (string.copy alias)
+              "prepare cache entry"
+              error)))]
+      [(OkIoUnit) unit])
+    (let
+      [entry : String
+        (package_cache_core.package-cache-entry-path (& root) (& key))]
+      [guard : String (str_cat.str-cat-scoped entry ".lock")]
+      [lock : fs.FsFileLock
+        (match (fs.file-lock-acquire (& guard))
+          [(OkFsFileLock lock) lock]
+          [(ErrFsFileLock error)
+            (return
+              (Err
+                (build-package-cache-io-error
+                  (string.copy alias)
+                  "lock cache entry"
+                  error)))])]
+      [result : ResultBuildString
+        (build-package-cache-admit
+          alias
+          dep
+          (& root)
+          (& entry)
+          (& key)
+          prepared)]
+      (match (fs.file-lock-release lock)
+        [(ErrIoUnit error)
+          (return
+            (Err
+              (build-package-cache-io-error
+                (string.copy alias)
+                "unlock cache entry"
+                error)))]
+        [(OkIoUnit) unit])
       (let
-        [_
-          (try
-            (build-ensure-github-cache-parent
-              manifest-dir
-              (owned_view.compiler-owned-shared-view alias)))]
-        (let
-          [_
-            (try
-              (build-git-clone-if-needed
-                manifest-dir
-                (owned_view.compiler-owned-shared-view alias)
-                dep
-                (owned_view.compiler-owned-shared-view root)))]
-          (let
-            [_
-              (try
-                (build-run-git-dependency
-                  (build-git-dep-error alias "git checkout")
-                  (build-git-checkout-command
-                    (owned_view.compiler-owned-shared-view root)
-                    (build-git-checkout-ref dep))))]
-            (let
-              [_ (try (build-resolve-git-head (string.copy (& alias)) root))]
-              (if (io.file-exists? manifest-path)
-                (Ok (build-github-dep-relative-root alias))
-                (Err
-                  (build-git-dep-error
-                    alias
-                    "fetched package is missing typelisp.pkg"))))))))))
-
-(define (build-fetch-github-dependency
-  [manifest-dir : String]
-  [alias : String]
-  [dep : (& dep BuildGitDependency)])
-  (:cold) : ResultBuildString
-  (if (not
-    (build-github-cache-needs-git?
-      (owned_view.compiler-owned-shared-view manifest-dir)
-      (owned_view.compiler-owned-shared-view alias)))
-    (Ok (build-github-dep-relative-root alias))
-    (if (build-git-dep-rev? dep)
-      (build-fetch-github-dependency-cached manifest-dir alias dep)
-      (build-fetch-github-dependency-legacy manifest-dir alias dep))))
+        [_ (try result)]
+        [relative-root : String
+          (if (string.eq (& configured) "")
+            (build-package-cache-relative-root)
+            configured)]
+        (Ok
+          (load.compiler-load-normalize-path
+            (package_cache_core.package-cache-entry-path
+              (& relative-root)
+              (& key))))))))
 
 (define (build-resolve-github-dependency-from-lock
   [manifest-dir : String]
@@ -1890,13 +1792,16 @@
   [entry : package_lock_core.PackageLockEntry])
   (:cold) : ResultBuildResolvedGitDependency
   (let
-    [locked-commit : String
-      (owned_view.compiler-owned-shared-view entry.commit)]
     [locked-dep : BuildGitDependency
-      (build-git-dependency-at-commit (& dep) locked-commit)]
+      (build-git-dependency-at-commit (& dep) (string.copy (& entry.commit)))]
     [dep-root
       (try
-        (build-fetch-github-dependency-cached manifest-dir alias (& locked-dep)))]
+        (build-fetch-github-dependency-cached
+          (& manifest-dir)
+          (& alias)
+          (& locked-dep)
+          (& entry.commit)
+          ""))]
     (Ok (BuildResolvedGitDependency dep-root entry))))
 
 (define (build-resolve-github-dependency-without-lock
@@ -1904,24 +1809,47 @@
   [alias : String]
   [dep : BuildGitDependency])
   (:cold) : ResultBuildResolvedGitDependency
-  (let
-    [dep-root
-      (try
-        (build-fetch-github-dependency
-          (owned_view.compiler-owned-shared-view manifest-dir)
-          (owned_view.compiler-owned-shared-view alias)
-          (& dep)))]
-    [commit-result : ResultBuildString
-      (if (build-git-dep-rev? (& dep))
-        (Ok (string.copy (& dep.pin-value)))
-        (build-resolve-git-head
-          (owned_view.compiler-owned-shared-view alias)
-          (build-absolute-dep-root
-            manifest-dir
-            (owned_view.compiler-owned-shared-view dep-root))))]
-    [commit (try commit-result)]
-    [entry (try (build-package-lock-entry alias (& dep) commit))]
-    (Ok (BuildResolvedGitDependency dep-root entry))))
+  (if (build-git-dep-rev? (& dep))
+    (let
+      [dep-root
+        (try
+          (build-fetch-github-dependency-cached
+            (& manifest-dir)
+            (& alias)
+            (& dep)
+            (& dep.pin-value)
+            ""))]
+      [entry
+        (try
+          (build-package-lock-entry
+            alias
+            (& dep)
+            (string.copy (& dep.pin-value))))]
+      (Ok (BuildResolvedGitDependency dep-root entry)))
+    (let
+      [configured : String
+        (build-configured-package-cache-root (& manifest-dir))]
+      [root : String (build-package-cache-root (& manifest-dir) (& configured))]
+      [_ (try (build-ensure-package-cache-root (& root) (& alias)))]
+      [stage (try (build-package-cache-new-stage (& alias) (& root)))]
+      [commit
+        (match (build-package-cache-checkout (& alias) (& dep) (& stage))
+          [(Ok commit) commit]
+          [(Err reason)
+            (match (build-package-cache-finish-stage (& stage) (Err reason))
+              [(Err message) (return (Err message))]
+              [(Ok _)
+                (return (Err "build: failed to resolve pinned Git checkout"))])])]
+      [result : ResultBuildString
+        (build-fetch-github-dependency-cached
+          (& manifest-dir)
+          (& alias)
+          (& dep)
+          (& commit)
+          (& stage))]
+      [dep-root (try (build-package-cache-finish-stage (& stage) result))]
+      [entry (try (build-package-lock-entry alias (& dep) commit))]
+      (Ok (BuildResolvedGitDependency dep-root entry)))))
 
 (define (build-resolve-github-dependency
   [manifest-dir : String]

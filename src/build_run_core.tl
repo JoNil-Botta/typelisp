@@ -124,26 +124,6 @@
   (:cold) : process.ProcessStringList
   (process.args-append args (process.args-single value)))
 
-(define (source-tool-command5
-  [executable : String]
-  [a : String]
-  [b : String]
-  [c : String]
-  [d : String]
-  [e : String])
-  (:cold) : process.ProcessCommand
-  (process.command
-    executable
-    (source-tool-args-append
-      (source-tool-args-append
-        (source-tool-args-append
-          (source-tool-args-append
-            (source-tool-args-append (process.args-empty) a)
-            b)
-          c)
-        d)
-      e)))
-
 (define (source-tool-command6
   [executable : String]
   [a : String]
@@ -199,13 +179,18 @@
 
 (define (source-tool-git-clone-command [remote : String] [root : String])
   (:cold) : process.ProcessCommand
-  (source-tool-command5
-    (source-tool-git-executable)
-    "-c"
-    "core.longpaths=true"
-    "clone"
-    remote
-    root))
+  (process.command-with-env-unsets
+    (process.command-with-args
+      (source-tool-command6
+        (source-tool-git-executable)
+        "-c"
+        "core.longpaths=true"
+        "clone"
+        "--no-checkout"
+        "--config"
+        "core.autocrlf=false")
+      (process.args-cons remote (process.args-single root)))
+    (process.args-cons "GIT_DIR" (process.args-single "GIT_WORK_TREE"))))
 
 (define (source-tool-git-checkout-command
   [root : String]
@@ -252,6 +237,36 @@
     "--git-dir=.git"
     "rev-parse"
     revision))
+
+(define (source-tool-git-object-command
+  [root : (& str)]
+  [args : process.ProcessStringList])
+  (:cold) : process.ProcessCommand
+  (process.command-with-env
+    (process.command-with-args
+      (source-tool-command6
+        (source-tool-git-executable)
+        "-c"
+        "core.longpaths=true"
+        "-C"
+        (string.copy root)
+        "--git-dir=.git"
+        "--no-replace-objects")
+      args)
+    "GIT_NO_LAZY_FETCH"
+    "1"))
+
+(define (source-tool-git-inventory-command [root : (& str)] [commit : (& str)])
+  (:cold) : process.ProcessCommand
+  (source-tool-git-object-command
+    root
+    (process.args-cons
+      "ls-tree"
+      (process.args-cons
+        "-rtlz"
+        (process.args-cons
+          "--full-tree"
+          (process.args-single (string.copy commit)))))))
 
 (define (source-tool-args-from-argv
   [idx : i64]

@@ -68,6 +68,7 @@ Linux opt2 pass uses its positive case list from the CI suite manifest.
 | `crypto_chacha_sha256` | RFC 8439 ChaCha20 (20 rounds, 16x `u32` ARX state) encrypting a deterministic ~16 KB buffer in rounds chained with FIPS 180-4 SHA-256 compression. |
 | `vm_reg_interp` | 24-opcode register-file bytecode VM decoding packed 32-bit instructions with jump-table dispatch, indirect table jumps, explicit call frames, and 128 KB memory across three deterministic programs. |
 | `fp_gemm_lu` | Tile-16 blocked `f64` GEMM (`C += A * B`) coupled with in-place partial-pivoting LU factorization, triangular solve, and `< 1e-9` residual verification. |
+| `ray_bvh_trace` | Deterministic 384-triangle 3D scene with flat-array 8-bin SAH BVH construction and `128x128` primary + 1-bounce `f32` ray tracing (AABB slab test, Moller-Trumbore intersection, explicit 64-slot stack) with BVH, hit/depth, and brute-force spot-check invariants. |
 | `lex_source` | Compiler lexer byte dispatch over a captured 2.4 MB self-compile source corpus. |
 | `intern_table` | Compiler interner hash, probe, growth, and copy-on-miss behavior over a captured identifier stream. |
 | `liveness_scan` | Ordinary and edge-precise compiler liveness fixpoints over captured function CFGs and use/def sets. |

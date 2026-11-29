@@ -621,6 +621,11 @@
           (cli_option.CompilerInvocationOrigins "" "" "" "")
           (lock_controls.empty)
           (native_tools.empty)))]
+    (when
+      (= count (+ idx 1))
+      (build_run_core.source-tool-read-worker-header!
+        (&mut args)
+        (& (io.arg idx))))
     (while (cli_option.cli-args-next! (&mut args))
       (cond
         [(tli_cli.tli-sysroot-option! (&mut sysroot) (&mut args)) unit]
@@ -8473,7 +8478,8 @@
       (try
         (build-package-validate-graph-node-checkout
           (owned_view.compiler-owned-shared-view node)))]
-    (match (process.start command)
+    (match (process.start
+      (build_run_core.source-tool-frame-worker-command command (byte_buf.new)))
       [(OkProcessChild child)
         (Ok (BuildPackageGraphWorker node artifacts child))]
       [(ErrProcessChild error)

@@ -8772,23 +8772,29 @@
                 (compiler_load.compiler-package-acquire-local-manifests
                   (& manifest-path)
                   (& manifest))]
-              [project : compiler_check_core.CompilerCheckSourceProject
-                (Package
-                  directory
-                  manifest.deps
-                  (pkg_profile.clone-package-profile
-                    (& resolved.values.profile))
-                  (compiler_check_core.compiler-check-package-config
-                    (lsp-resolved-cfgs (& resolved.values))
-                    (compiler_load.compiler-pkg-graph-cfgs
-                      (target_cfg.clone-compiler-target-cfg
-                        (& resolved.values.target))
-                      (& options.cfgs)
-                      options.debug)
-                    options.stdlib-roots)
-                  options.paths
-                  manifests)]
-              (Ok resolved project))])])))
+              [check-config : compiler_check_core.CompilerCheckPackageConfig
+                (compiler_check_core.compiler-check-package-config
+                  (lsp-resolved-cfgs (& resolved.values))
+                  (compiler_load.compiler-pkg-graph-cfgs
+                    (target_cfg.clone-compiler-target-cfg
+                      (& resolved.values.target))
+                    (& options.cfgs)
+                    options.debug)
+                  options.stdlib-roots)]
+              (set!
+                check-config.graph.disable-debug
+                (and options.has-debug (not options.debug)))
+              (let
+                [project : compiler_check_core.CompilerCheckSourceProject
+                  (Package
+                    directory
+                    manifest.deps
+                    (pkg_profile.clone-package-profile
+                      (& resolved.values.profile))
+                    check-config
+                    options.paths
+                    manifests)]
+                (Ok resolved project)))])])))
 
 (define (lsp-resolved-cfgs [values : (& compiler_load.ResolvedCompilerValues)]) : sym_i64_env.SymI64Env
   (compiler_load.compiler-pkg-graph-cfgs

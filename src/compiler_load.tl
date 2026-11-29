@@ -931,7 +931,11 @@
 ;; Keep spellings rather than intern IDs across package parsing boundaries.
 (defenum CompilerLoadPackageGraphInputs
   (Absent)
-  (Present target_cfg.CompilerTargetCfg cfg_core.CompilerCfgSnapshot svec.Vec))
+  (Present
+    target_cfg.CompilerTargetCfg
+    cfg_core.CompilerCfgSnapshot
+    svec.Vec
+    bool))
 
 (defstruct CompilerLoadPackageSourceOptions
   (cfgs sym_i64_env.SymI64Env)
@@ -1385,11 +1389,18 @@
                 (ptr-write! (ptr-offset base 5) 0)))
             addr))))))
 
+(define (compiler-load-session-graph-debug-disabled?
+  [state : (& CompilerLoadSessionState)]) : bool
+  (match (& (array-ref state.package-graph-inputs 0))
+    [(Absent) false]
+    [(Present _ _ _ disabled) disabled]))
+
 (define (compiler-load-session-state-set-package-graph-inputs!
   [state : (& CompilerLoadSessionState)]
   [target : target_cfg.CompilerTargetCfg]
   [cfgs : sym_i64_env.SymI64Env]
-  [roots : (& svec.Vec)]) : unit
+  [roots : (& svec.Vec)]
+  [disable-debug : bool]) : unit
   (compiler-load-session-state-tli-ensure-box! state)
   (in-arena
     (unsafe
@@ -1400,7 +1411,8 @@
       (CompilerLoadPackageGraphInputs.Present
         target
         (cfg_core.compiler-cfg-snapshot-from-env cfgs)
-        (svec.clone-vec roots)))))
+        (svec.clone-vec roots)
+        disable-debug))))
 
 (define (compiler-load-session-state-tli-attach-bundle!
   [state : (& CompilerLoadSessionState)]
@@ -13960,13 +13972,14 @@
       (CompilerLoadPackageSourceOptions
         fallback-cfgs
         (svec.clone-vec fallback-roots))]
-    [(Present target base roots)
+    [(Present target base roots disable-debug)
       (CompilerLoadPackageSourceOptions
         (compiler-pkg-dependency-cfgs
           settings
           (target_cfg.clone-compiler-target-cfg target)
           (compiler-load-session-package-profile state)
-          (cfg_core.compiler-cfg-snapshot-to-env base))
+          (cfg_core.compiler-cfg-snapshot-to-env base)
+          disable-debug)
         (compiler-pkg-merge-stdlib-roots
           settings
           directory
@@ -15455,7 +15468,7 @@
     [(OptLevel) (ResolvedCompilerEffects false false true true false false)]
     [(StdlibRoots) (ResolvedCompilerEffects true false false false false false)]
     [(Cfg) (ResolvedCompilerEffects true false false false false false)]
-    [(Debug) (ResolvedCompilerEffects true true false true false false)]
+    [(Debug) (ResolvedCompilerEffects true true true true false false)]
     [(Profile) (ResolvedCompilerEffects false false false false false true)]))
 
 (defenum ResolvedCompilerOrigin
@@ -16559,7 +16572,8 @@
   [settings : (& CompilerPkgSettings)]
   [target : target_cfg.CompilerTargetCfg]
   [profile : pkg_profile.PackageProfile]
-  [base : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
+  [base : sym_i64_env.SymI64Env]
+  [disable-debug : bool]) : sym_i64_env.SymI64Env
   (let
     [cfgs : sym_i64_env.SymI64Env
       (compiler-pkg-enable-manifest-cfgs settings target base)]
@@ -16567,9 +16581,11 @@
       (match profile
         [(Dev) settings.dev.debug]
         [(Release) settings.release.debug])]
-    (if debug
-      (cfg_core.compiler-cfg-enable cfgs "compiler-backtrace")
-      cfgs)))
+    (cond
+      [disable-debug
+        (cfg_core.compiler-cfg-remove-id cfgs (ci.intern "compiler-backtrace"))]
+      [debug (cfg_core.compiler-cfg-enable cfgs "compiler-backtrace")]
+      [else cfgs])))
 
 (define (compiler-pkg-merge-stdlib-roots
   [settings : (& CompilerPkgSettings)]

@@ -681,6 +681,15 @@ Options:
             (= count 4)
             (cli-eq? (cli-arg 2) "show")
             (cli-help-flag? (& (cli-arg 3))))
+          (and
+            (= count 4)
+            (cli-eq? command "build")
+            (let
+              [mode : String (cli-arg 2)]
+              (or
+                (cli-eq? mode "--package-worker")
+                (cli-eq? mode "--package-doctest-worker")
+                (cli-eq? mode "--package-deps-worker"))))
           (= (user_config.user-config-initialize!) 0))
           (cli-dispatch command count)
           1)))))

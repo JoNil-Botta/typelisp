@@ -24322,7 +24322,7 @@
             (or
               (be_state.compiler-backend-state-optimize-for-size? backend-state)
               cold?)
-            (not (compiler_ir_types.compiler-debug-info-enabled?))
+            (not (be_state.compiler-backend-state-debug-info? backend-state))
             (>= walk-vars 32))]
         [_rbp-pool-flag : unit
           (compiler_regalloc.compiler-reg-set-rbp-pool-enabled!
@@ -25827,7 +25827,9 @@
                       (and
                         scalar-registers-enabled
                         fpo-attempt
-                        (not (compiler_ir_types.compiler-debug-info-enabled?))
+                        (not
+                          (be_state.compiler-backend-state-debug-info?
+                            backend-state))
                         (not
                           (be_operand.compiler-backend-red-zone?
                             program-index.backend-state))

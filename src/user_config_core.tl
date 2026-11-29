@@ -169,10 +169,13 @@
           (Ok (UserConfig 0 "" "" ""))
           (user-config-error path "could not read user configuration"))])))
 
+(define (user-config-install! [config : UserConfig]) : unit
+  (set! user-config-active config))
+
 (define (user-config-initialize!) : i64
   (match (user-config-read (& (user-config-path)))
     [(Ok config)
-      (set! user-config-active config)
+      (user-config-install! config)
       0]
     [(Err message)
       (io.print-error message)

@@ -571,6 +571,7 @@
       [(Err _) unit])))
 
 (defstruct CompilerCheckPackageGraph
+  (disable-debug bool)
   (cfgs cfg_core.CompilerCfgSnapshot)
   (roots svec.Vec))
 
@@ -578,6 +579,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [roots : svec.Vec]) : CompilerCheckPackageGraph
   (CompilerCheckPackageGraph
+    false
     (cfg_core.compiler-cfg-snapshot-from-env cfgs)
     roots))
 
@@ -630,7 +632,8 @@
           (& state)
           (compiler-check-target-from-cfgs cfgs)
           (cfg_core.compiler-cfg-snapshot-to-env (& config.graph.cfgs))
-          (& config.graph.roots))
+          (& config.graph.roots)
+          config.graph.disable-debug)
         (compiler_load.compiler-load-session-state-set-dependency-tlci-force-source!
           state
           true)

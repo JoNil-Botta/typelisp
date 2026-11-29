@@ -1558,7 +1558,9 @@
                         target
                         (compiler_load.compiler-load-session-package-profile
                           load-state)
-                        cfgs)
+                        cfgs
+                        (compiler_load.compiler-load-session-graph-debug-disabled?
+                          load-state))
                       require-archive)
                       [(Err msg) (return (ResultTliCatalogOpen.Err msg))]
                       [(Ok) unit])])])))))
@@ -1581,7 +1583,8 @@
       load-state
       target
       base-cfgs
-      roots)
+      roots
+      (compiler_load.compiler-load-session-graph-debug-disabled? load-state))
     (when
       (compiler_load.compiler-load-session-state-dependency-tlci-force-source?
         load-state)

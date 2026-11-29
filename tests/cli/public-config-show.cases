@@ -165,6 +165,30 @@ exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" co
 stdout not-contains SECRET_URL_PASSWORD
 stdout contains "key":"stdlib-root","value":"<redacted>","origin":"cli"
 stderr empty
+step sensitive-cfg
+sh printf '%s\n' '(package (name "probe") (version "1") (cfg "https://u:config-marker@example.invalid"))' > "{{dir}}/layered/redaction.pkg"
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --manifest-path redaction.pkg --cfg https://u:config-marker@example.invalid --verbose
+stderr empty
+stdout not-contains config-marker
+stdout contains shadowed cfg = "<redacted>" [manifest-project]
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --manifest-path redaction.pkg --cfg https://u:config-marker@example.invalid --verbose --format json
+stderr empty
+stdout not-contains config-marker
+stdout contains "key":"cfg","value":"<redacted>","origin":"manifest-project"
+step sensitive-manifest-source
+sh printf '%s\n' '(package (name "probe") (unknown-setting "https://u:diagnostic-marker@example.invalid"))' > "{{dir}}/layered/redaction.pkg"
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --manifest-path redaction.pkg
+exit 1
+stdout empty
+stderr not-contains diagnostic-marker
+stderr contains redaction.pkg:1:
+stderr contains unknown manifest field `unknown-setting`
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --manifest-path redaction.pkg --format json
+exit 1
+stdout empty
+stderr not-contains diagnostic-marker
+stderr contains redaction.pkg:1:
+stderr contains unknown manifest field `unknown-setting`
 step windows-tool-origins
 exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" TYPELISP_WINDOWS_CLANG=SECRET_WINDOWS_TOOL TYPELISP_WINDOWS_LINK=SECRET_WINDOWS_TOOL TYPELISP_WINDOWS_LIB=SECRET_WINDOWS_TOOL "{{compiler}}" config show --manifest-path fixture.pkg --format json > "{{dir}}/actual"
 stderr empty
@@ -231,6 +255,28 @@ end-file
 file config/typelisp/config.json
 {"version":1,"jobs":1,"verbosity":"quiet","cache-dir":"../store"}
 end-file
+file dispatch.tl
+(import build_run_core as build)
+(import cli_option_core as cli)
+(import compiler_load as load)
+(import user_config_core as user)
+(import stdlib.byte_buf)
+(import stdlib.io)
+
+(define (main) : i64
+  (when (!= (user.user-config-initialize!) 0) (return 1))
+  (let
+    [options : cli.CliCompileOptions (cli.cli-compile-options)]
+    [path : String (io.arg 1)]
+    (set! options.paths.sysroot.image-path (io.arg 2))
+    (match (load.compiler-load-read-manifest (& path))
+      [(Err _) 1]
+      [(Ok manifest)
+        (io.write-file (& (user.user-config-path)) (byte_buf.str-as-bytes "invalid"))
+        (match (build.source-tool-build-package-deps-only! (& path) Linux (& options) (& manifest))
+          [(Ok) 0]
+          [(Err message) (io.print-error message) 1])])))
+end-file
 file jobs-worker.sh
 #!/bin/sh
 set -eu
@@ -247,6 +293,8 @@ if mkdir "$TEST_ROOT/first" 2>/dev/null; then
     done
     [ -f "$TEST_ROOT/overlap" ]
   else
+    cp "$XDG_CONFIG_HOME/typelisp/config.json" "$TEST_ROOT/original.json"
+    printf '%s\n' invalid > "$XDG_CONFIG_HOME/typelisp/config.json"
     sleep 1
   fi
   "$TEST_COMPILER" "$@"
@@ -290,6 +338,7 @@ test ! -e "{{dir}}/pkg/target/typelisp/cache"
 exec "{{dir}}/pkg/target/dev/config_probe"
 exit 42
 step cache-hit
+sh cp "{{dir}}/limited/original.json" "{{dir}}/config/typelisp/config.json"
 sh mv "{{dir}}/rc" "{{dir}}/rc.offline"
 exec env XDG_CONFIG_HOME="{{dir}}/config" GIT_CONFIG_GLOBAL="{{dir}}/gitconfig" "{{compiler}}" build --locked --manifest-path "{{dir}}/pkg/typelisp.pkg"
 stdout empty
@@ -301,3 +350,9 @@ stderr empty
 test -f "{{dir}}/unlimited/overlap"
 test -f "{{dir}}/unlimited/first-done"
 test -f "{{dir}}/unlimited/second-done"
+step dependency-worker-cache-location
+sh mkdir -p "{{dir}}/check-config/typelisp"
+sh printf '%s\n' '{"version":1,"cache-dir":"../check-store"}' > "{{dir}}/check-config/typelisp/config.json"
+exec env XDG_CONFIG_HOME="{{dir}}/check-config" GIT_CONFIG_GLOBAL="{{dir}}/gitconfig" "{{compiler}}" run "{{dir}}/dispatch.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib" -- "{{dir}}/pkg/typelisp.pkg" "{{compiler}}"
+stderr empty
+sh test -n "$(find "{{dir}}/check-config/check-store" -name .typelisp-cache-complete -print)"

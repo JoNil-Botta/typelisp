@@ -202,6 +202,7 @@
         cfgs.frontend
         debug.frontend
         debug.runtime-lower
+        debug.runtime-optimize
         debug.runtime-codegen
         profile.artifact-lookup
         (not

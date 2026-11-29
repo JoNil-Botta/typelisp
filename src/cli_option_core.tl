@@ -27,6 +27,7 @@
 (import compiler_opt_level as opt_level)
 
 (defstruct CliArgs
+  (framed cli_svec.Vec)
   (command String)
   (specs String)
   (count i64)
@@ -51,7 +52,12 @@
   [start : i64]
   [count : i64])
   (:cold) : CliArgs
-  (CliArgs command specs count start start "" "" "" false false))
+  (CliArgs (cli_svec.new) command specs count start start "" "" "" false false))
+
+(define (cli-args-at [args : (& CliArgs)] [index : i64]) : String
+  (if (> (cli_svec.len (& args.framed)) 0)
+    (cli_svec.get (& args.framed) index "")
+    (io.arg index)))
 
 ;; A leading `-` marks a flag: parsers reject unknown ones and treat anything
 ;; else as a positional argument.
@@ -181,7 +187,7 @@
     false
     (let
       [index : i64 args.next]
-      [arg : String (io.arg index)]
+      [arg : String (cli-args-at args index)]
       (set! args.index index)
       (match (cli-option-lookup (& args.specs) (& arg))
         [(None)
@@ -195,7 +201,7 @@
               (> args.next args.count)
               (and
                 (string.eq args.name "--profile")
-                (cli-flag? (& (io.arg (+ index 1))))))
+                (cli-flag? (& (cli-args-at args (+ index 1))))))
             (cli-args-fail!
               args
               (cli-option-missing-value-message (& args.command) (& arg))))])
@@ -205,11 +211,11 @@
 ;; The first (or `n`th) value of the current option.
 (define (cli-args-value [args : (& args CliArgs)])
   (:cold) : String
-  (io.arg (+ args.index 1)))
+  (cli-args-at args (+ args.index 1)))
 
 (define (cli-args-value-at [args : (& args CliArgs)] [n : i64])
   (:cold) : String
-  (io.arg (+ args.index n)))
+  (cli-args-at args (+ args.index n)))
 
 ;; Shared value validators.
 (define (cli-option-opt-level [value : (& value str)])

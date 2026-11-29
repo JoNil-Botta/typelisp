@@ -40,10 +40,12 @@ file dep.pkg
   (name "dep")
   (version "1")
   (cfg "dependency")
+  (profile dev (debug true))
   (stdlib-root "roots"))
 end-file
 file dep.tl
 (import stdlib.config_dep as helper)
+(cfg (not compiler-backtrace) (define (without-debug) : i64 7))
 (cfg (all dependency (not project)) (define (value) : i64 helper.value))
 end-file
 file dep-marker.tl
@@ -88,6 +90,12 @@ update '{"profile":"release"}'
 check 10
 update '{"profile":"dev"}'
 check 11
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"$uri\",\"version\":2},\"contentChanges\":[{\"text\":\"(import dep.src.lib as dep) (define (main) : i64 (unsafe (dep.without-debug)))\"}]}}"
+check 12
+update '{"debug":false}'
+check 13
+update '{"debug":true}'
+check 14
 end-file
 
 file worker-parent.pkg
@@ -129,22 +137,19 @@ set -eu
 check_worker_origins() {
   worker=$1
   shift
-  settings=
-  root=
-  cfg=
-  while [ "$#" -gt 0 ]; do
-    case "$1" in
-      --worker-config-origins)
-        if [ "$worker" = native ]; then [ "$5" = "selected manifest profile" ]; fi
-        settings=seen ;;
-      --worker-root-origin) [ "$2" = "explicit invocation option" ] && root=seen ;;
-      --worker-cfg-origin) [ "$2" = "selected manifest target section" ] && cfg=seen ;;
-    esac
-    shift
-  done
-  [ "$settings" = seen ]
-  [ "$root" = seen ]
-  if [ "$worker" = native ]; then [ "$cfg" = seen ]; fi
+  [ "$#" -eq 3 ]
+  # Save the full stream for the compiler, and inspect only its JSON header.
+  cat > "$TEST_ROOT/$worker.frame"
+  head -c "$3" "$TEST_ROOT/$worker.frame" > "$TEST_ROOT/$worker.json"
+  jq -e --arg mode "$worker" '
+    index("--worker-config-origins") as $i |
+    $i != null and ($mode != "native" or .[$i+4] == "selected manifest profile")
+  ' "$TEST_ROOT/$worker.json" > /dev/null
+  jq -e --arg mode "$worker" '
+    . as $a | any(range(length); $a[.] == "--worker-root-origin" and $a[.+1] == "explicit invocation option") and
+    ($mode != "native" or any(range(length); $a[.] == "--worker-cfg-origin" and $a[.+1] == "selected manifest target section"))
+  ' "$TEST_ROOT/$worker.json" > /dev/null
+  exec < "$TEST_ROOT/$worker.frame"
 }
 
 if [ "$#" -gt 1 ] && [ "$2" = "--package-worker" ]; then
@@ -228,6 +233,9 @@ stdout contains "id":8,"result":{"success":true}
 stdout contains "id":9,"result":{"success":true}
 stdout contains "id":10,"result":{"success":false
 stdout contains "id":11,"result":{"success":true}
+stdout contains "id":12,"result":{"success":false
+stdout contains "id":13,"result":{"success":true}
+stdout contains "id":14,"result":{"success":false
 
 case resolved-config-frozen-native-worker
 if-host linux
@@ -271,3 +279,13 @@ stderr empty
 in file {{dir}}/archiver.log
 contains archived dependency
 end-if
+
+case resolved-config-large-windows-job
+sh mkdir -p "{{dir}}/src" "{{dir}}/dep/src"
+sh cp "{{work}}/worker-parent.tl" "{{dir}}/src/main.tl" && cp "{{work}}/worker-dep.pkg" "{{dir}}/dep/typelisp.pkg"
+sh printf '%s\n' '(define (value) : i64 5)' > "{{dir}}/dep/src/lib.tl"
+sh awk 'BEGIN {printf "(package (name \"wide\") (version \"1\") (kind bin) (dependencies (dep \"dep\")) (link (linux-args \""; for(i=0;i<140000;i++) printf "x"; print "\")))"}' > "{{dir}}/typelisp.pkg"
+sh awk 'BEGIN {for(i=0;i<30000;i++) print ";...................................................................................................."}' >> "{{dir}}/dep/typelisp.pkg"
+step check-windows-package
+run check --target windows-x86_64 --no-prebuilt-stdlib
+stderr empty

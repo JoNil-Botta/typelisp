@@ -3,6 +3,7 @@
 (import build_run_core as build_run)
 (import cli_option_core as cli)
 (import compiler_load as load)
+(import compiler_diagnostic as diag)
 (import compiler_opt_level as opt)
 (import compiler_optimize as optimize)
 (import compiler_target_cfg_core as target_cfg)
@@ -102,7 +103,7 @@
     (load.resolved-compiler-origin-reason (& origin))
     shadowed))
 
-(define (config-path-value [value : (& str)] [redact : bool]) : json.Json
+(define (config-text-value [value : (& str)] [redact : bool]) : json.Json
   (json.JsonString (config-redact value redact)))
 
 (define (config-empty-list [output : (&mut ConfigOutput)] [key : String]) : unit
@@ -118,8 +119,7 @@
   [output : (&mut ConfigOutput)]
   [key : (& str)]
   [values : (& svec.Vec)]
-  [origins : (& config_origins.Vec)]
-  [paths : bool]) : unit
+  [origins : (& config_origins.Vec)]) : unit
   (when (= (svec.len values) 0) (config-empty-list output (string.copy key)))
   (for [index (iterator.range 0 (svec.len values))]
     (let
@@ -133,9 +133,7 @@
       (config-emit-resolved
         output
         (string.copy key)
-        (if paths
-          (config-path-value (& value) redact)
-          (json.JsonString value))
+        (config-text-value (& value) redact)
         origin
         false))))
 
@@ -158,9 +156,7 @@
         (config-emit-resolved
           output
           (string.copy key)
-          (if paths
-            (config-path-value (& value) false)
-            (json.JsonString value))
+          (config-text-value (& value) false)
           (load.clone-resolved-compiler-origin (& origin))
           true)
         (svec.push-ref! seen value)))))
@@ -283,13 +279,12 @@
       (json.JsonBool values.debug)
       (load.clone-resolved-compiler-origin (& origins.debug))
       false)
-    (config-emit-list output "cfg" (& values.cfgs) (& origins.cfgs) false)
+    (config-emit-list output "cfg" (& values.cfgs) (& origins.cfgs))
     (config-emit-list
       output
       "stdlib-root"
       (& resolved.stdlib-bindings)
-      (& origins.stdlib-roots)
-      true)))
+      (& origins.stdlib-roots))))
 
 (define (config-emit-shadowed-profile
   [output : (&mut ConfigOutput)]
@@ -495,7 +490,7 @@
     (config-emit-user
       output
       "cache-dir"
-      (config-path-value (& user.cache-dir) false)
+      (config-text-value (& user.cache-dir) false)
       (json.JsonString "target/typelisp/cache/packages/v1")
       (not (string.eq (& user.cache-dir) ""))
       verbose)
@@ -508,7 +503,7 @@
         (cond
           [sysroot.disabled (json.JsonString "disabled")]
           [explicit?
-            (config-path-value
+            (config-text-value
               (&
                 (cli.compiler-invocation-path
                   (& sysroot.explicit-root)
@@ -527,7 +522,7 @@
         (config-emit
           output
           "sysroot"
-          (config-path-value
+          (config-text-value
             (&
               (cli.compiler-invocation-path
                 (& sysroot.explicit-root)
@@ -569,7 +564,7 @@
       (config-emit
         output
         "temporary-root"
-        (config-path-value (& paths.temp-root) (not temp-default?))
+        (config-text-value (& paths.temp-root) (not temp-default?))
         (if temp-default?
           "builtin"
           "environment")
@@ -633,7 +628,7 @@
           (config-emit
             output
             (str_cat.str-cat-scoped "link-" kind)
-            (config-path-value value (string.eq kind "arg"))
+            (config-text-value value (string.eq kind "arg"))
             (cond
               [(not package) "cli"]
               [(or
@@ -700,7 +695,7 @@
       (if package
         "manifest"
         "source")
-      (config-path-value (& location) false)
+      (config-text-value (& location) false)
       (if explicit-location
         "cli"
         "builtin")
@@ -727,7 +722,7 @@
         (&mut output)
         "output"
         (if (string.eq (& out-path) "")
-          (config-path-value
+          (config-text-value
             (&
               (build_run.source-tool-default-output
                 (string.copy (& location))
@@ -735,7 +730,7 @@
                   (target_cfg.clone-compiler-target-cfg
                     (& resolved.values.target)))))
             false)
-          (config-path-value (& out-path) false))
+          (config-text-value (& out-path) false))
         (if (string.eq (& out-path) "")
           Builtin
           Invocation)
@@ -894,12 +889,23 @@
                 "could not find typelisp.pkg from '.' or any parent directory")
               1]
             [(CompilerLoadSomePath path)
-              (match (build.build-load-manifest (string.copy (& path)))
-                [(Err message)
+              (match (load.compiler-load-read-manifest (& path))
+                [(Err diagnostic)
                   (io.print-error
-                    (if (string.eq (config-redact (& path) false) "<redacted>")
-                      "config show: invalid package manifest <redacted>"
-                      message))
+                    (str_cat.str-cat
+                      "invalid package manifest: "
+                      (config-redact (& path) false)
+                      ":"
+                      (string.int->string
+                        (diag.compiler-diagnostic-line (& (deref diagnostic))))
+                      ":"
+                      (string.int->string
+                        (diag.compiler-diagnostic-col (& (deref diagnostic))))
+                      ": "
+                      (config-redact
+                        (diag.compiler-diagnostic-message-ref
+                          (& (deref diagnostic)))
+                        false)))
                   1]
                 [(Ok manifest)
                   (let

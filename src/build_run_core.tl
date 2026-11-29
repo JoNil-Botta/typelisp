@@ -29,6 +29,7 @@
 (import compiler_runtime_bindings as runtime_bindings)
 (import compiler_windows_coff_core)
 (import stdlib.byte_buf)
+(import stdlib.json)
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.process)
@@ -2819,6 +2820,79 @@
             payload.bytes
             (byte_buf.str-as-bytes (& manifest.source-text)))))]))
 
+;; Keep only the subcommand, worker selector and header byte count on argv.
+;; Manifest bytes follow the JSON header in the order declared by its options.
+(define (source-tool-frame-worker-command
+  [command : process.ProcessCommand]
+  [payload : byte_buf.ByteBuf]) : process.ProcessCommand
+  (let
+    [prefix : i64
+      (if (string.eq (& (array-ref command.argv.slots 0)) "build")
+        2
+        1)]
+    [count : i64 (array-length command.argv.slots)]
+    [prefs : user_config.UserConfig (user_config.user-config-values)]
+    [items : (__tl_dyn-array json.Json)
+      (__tl_make-array json.Json (+ 4 (- count prefix)))]
+    [argv : cli_svec.Vec (cli_svec.new)]
+    (for [i (iterator.range 0 prefix)]
+      (cli_svec.push-ref!
+        (&mut argv)
+        (string.copy (& (array-ref command.argv.slots i)))))
+    (set! (array-ref items 0) (json.JsonString (string.int->string prefs.jobs)))
+    (set! (array-ref items 1) (json.JsonString prefs.colour))
+    (set! (array-ref items 2) (json.JsonString prefs.verbosity))
+    (set! (array-ref items 3) (json.JsonString prefs.cache-dir))
+    (for [i (iterator.range prefix count)]
+      (set!
+        (array-ref items (+ 4 (- i prefix)))
+        (json.JsonString (string.copy (& (array-ref command.argv.slots i))))))
+    (let
+      [header : String
+        (json.stringify
+          (json.JsonArray (box (json.JsonSeq items (+ 4 (- count prefix))))))]
+      (cli_svec.push-ref!
+        (&mut argv)
+        (string.int->string (string.string-length (& header))))
+      (process.command-with-stdin
+        (process.command-with-argv-vec command (& argv))
+        (string.append header (byte_buf.to-string payload))))))
+
+(define (source-tool-read-worker-header!
+  [args : (&mut cli_option.CliArgs)]
+  [size : (& str)]) : unit
+  (match (source-tool-read-worker-manifest size)
+    [(Err message) (cli_option.cli-args-fail! args message)]
+    [(Ok header)
+      (match (json.parse (& header))
+        [(OkJson (JsonArray boxed))
+          (let
+            [items : json.JsonSeq (deref boxed)]
+            (when
+              (< items.len 4)
+              (cli_option.cli-args-fail!
+                args
+                "build: missing worker preferences")
+              (return unit))
+            (for [i (iterator.range 0 items.len)]
+              (match (& (array-ref items.slots i))
+                [(JsonString value)
+                  (cli_svec.push-ref! (&mut args.framed) (string.copy value))]
+                [_
+                  (cli_option.cli-args-fail!
+                    args
+                    "build: invalid worker option")
+                  (return unit)]))
+            (set! args.next 4)
+            (set! args.count items.len)
+            (user_config.user-config-install!
+              (user_config.UserConfig
+                (string.>int (& (cli_svec.get (& args.framed) 0 "")))
+                (cli_svec.get (& args.framed) 1 "")
+                (cli_svec.get (& args.framed) 2 "")
+                (cli_svec.get (& args.framed) 3 ""))))]
+        [_ (cli_option.cli-args-fail! args "build: invalid worker header")])]))
+
 (define (source-tool-command-with-manifest-inputs
   [command : process.ProcessCommand]
   [state : (& load.CompilerLoadSessionState)]
@@ -2833,9 +2907,9 @@
         [(Ok next) (set! payload next)]
         [(Err message) (return (Err message))]))
     (Ok
-      (process.command-with-stdin
+      (source-tool-frame-worker-command
         (process.command-with-args command payload.headers)
-        (byte_buf.to-string payload.bytes)))))
+        payload.bytes))))
 
 (define (source-tool-build-package-deps-only!
   [manifest-path : (& str)]

@@ -5660,41 +5660,43 @@
                 source
                 sink))]))]
     [(Set name value-id)
-      (cond
-        [(tc-dotted-place-name-id? ctx env name)
-          (match (tc-infer-dotted-set-id ctx env syntax name value-id)
-            [(ResultTcExprId.Err message) (TcSelectedResult.Err message sink)]
-            [(ResultTcExprId.Ok store-id)
-              (if ordinary?
-                (tc-selected-unrepresented
-                  (tc-infer-adapt-result
-                    ctx
-                    env
-                    expected
-                    false
-                    (match syntax
-                      [(typed.TypedSyntax.Source id)
-                        (if (= store-id id)
-                          (tc-expr ctx env (tc-context-expr-get ctx id))
-                          (tc-expr-id ctx env store-id))]
-                      [_ (tc-expr-id ctx env store-id)]))
-                  sink)
-                (tc-infer-selected-id ctx env store-id expected source sink))])]
-        [(and (not ordinary?) (not (tc-source-dotted-name? ctx name)))
-          (tc-selected-contextual-result
-            ctx
-            env
-            expected
-            (tc-infer-selected-set ctx env name value-id syntax source sink))]
-        [else
-          (tc-selected-unrepresented
-            (tc-infer-adapt-result
+      (let
+        [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+        (cond
+          [(>= root 0)
+            (match (tc-infer-dotted-set-id ctx env syntax name root value-id)
+              [(ResultTcExprId.Err message) (TcSelectedResult.Err message sink)]
+              [(ResultTcExprId.Ok store-id)
+                (if ordinary?
+                  (tc-selected-unrepresented
+                    (tc-infer-adapt-result
+                      ctx
+                      env
+                      expected
+                      false
+                      (match syntax
+                        [(typed.TypedSyntax.Source id)
+                          (if (= store-id id)
+                            (tc-expr ctx env (tc-context-expr-get ctx id))
+                            (tc-expr-id ctx env store-id))]
+                        [_ (tc-expr-id ctx env store-id)]))
+                    sink)
+                  (tc-infer-selected-id ctx env store-id expected source sink))])]
+          [(and (not ordinary?) (not (tc-source-dotted-name? ctx name)))
+            (tc-selected-contextual-result
               ctx
               env
               expected
-              false
-              (tc-set-expr-after-local-field-check ctx env name value-id))
-            sink)])]
+              (tc-infer-selected-set ctx env name value-id syntax source sink))]
+          [else
+            (tc-selected-unrepresented
+              (tc-infer-adapt-result
+                ctx
+                env
+                expected
+                false
+                (tc-set-expr-after-local-field-check ctx env name value-id))
+              sink)]))]
     [(ast.AstExpr.StructSet receiver field value-id)
       (tc-selected-contextual-result
         ctx
@@ -17054,11 +17056,12 @@
   [env : TcTypeEnv]
   [syntax : typed.TypedSyntax]
   [name : i64]
+  [root : i64]
   [value-id : i64]) : ResultTcExprId
   (match syntax
     [(typed.TypedSyntax.Source id)
       (let
-        [_ (try (tc-normalize-dotted-local-field-node! ctx env id))]
+        [_ (try (tc-normalize-dotted-field-node-with-root! ctx env id root))]
         (match (tc-context-expr-get ctx id)
           [(ast.AstExpr.StructSet _ _ _) (return (ResultTcExprId.Ok id))]
           [_ unit]))]
@@ -17067,7 +17070,7 @@
     (tc-context-expr-segment-bases ctx)
     (tc-context-structural-session ctx)
     name
-    (tc-dotted-place-root-source-id ctx env name)
+    root
     value-id))
 
 (define (tc-infer-selected-qualified-value
@@ -21804,15 +21807,17 @@
   [name : i64]) : TcSelectedDotted
   (match syntax
     [(typed.TypedSyntax.Generated)
-      (if (tc-dotted-place-name-id? ctx env name)
-        (match (tc-dotted-place-expr-id
-          (tc-context-structural-session ctx)
-          name
-          (tc-dotted-place-root-source-id ctx env name))
-          [(ResultTcExprId.Ok id)
-            (TcSelectedDotted.Field (tc-context-expr-get ctx id))]
-          [(ResultTcExprId.Err message) (TcSelectedDotted.Err message)])
-        TcSelectedDotted.No)]
+      (let
+        [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+        (if (>= root 0)
+          (match (tc-dotted-place-expr-id
+            (tc-context-structural-session ctx)
+            name
+            root)
+            [(ResultTcExprId.Ok id)
+              (TcSelectedDotted.Field (tc-context-expr-get ctx id))]
+            [(ResultTcExprId.Err message) (TcSelectedDotted.Err message)])
+          TcSelectedDotted.No))]
     [(typed.TypedSyntax.Source id)
       (match (tc-normalize-dotted-local-field-node! ctx env id)
         [(ResultTcUnit.Err message) (TcSelectedDotted.Err message)]
@@ -39488,6 +39493,16 @@
     (tc-type-env-scoped-runtime-restore! saved)
     result))
 
+(define (tc-hygiene-context-global-bare-key-id
+  [session : cis.InternStructuralSessionHandle]
+  [module-id : i64]
+  [name-id : i64]) : i64
+  (if (and
+    (not (csym.compiler-symbol-root-module-id? module-id))
+    (not (tc-name-qualified-id? session name-id)))
+    (tc-module-name-id-by-id module-id name-id)
+    (tc-env-name-key-id session name-id)))
+
 (define (tc-lookup-hygiene-context-global-visible-id-inner-mode
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -39517,14 +39532,10 @@
         direct-call-target)
       (let
         [selected-key : i64
-          (if (and
-            (not (csym.compiler-symbol-root-module-id? module-id))
-            (not
-              (tc-name-qualified-id?
-                (tc-context-structural-session ctx)
-                name-id)))
-            (tc-module-name-id-by-id module-id name-id)
-            (tc-env-name-key-id (tc-type-env-structural-session env) name-id))]
+          (tc-hygiene-context-global-bare-key-id
+            (tc-context-structural-session ctx)
+            module-id
+            name-id)]
         (match (tc-lookup-unsafe-persistent-key-id
           def-env
           selected-key
@@ -44022,23 +44033,90 @@
               (csym.compiler-symbol-handle-kind type-handle)
               (csym.compiler-symbol-kind-defenum))))))))
 
+;; Follow the same name and constructor lookup as a Var, stopping before
+;; access checks, type construction, or semantic reference observation.
+(define (tc-source-value-declared?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name-id : i64]
+  [definition-site? : bool]) : bool
+  (match (tc-source-name-lookup-key-with-field-check-source-lookup
+    ctx
+    env
+    (ci.intern-str name-id)
+    name-id
+    false)
+    [(TcNameLookup.Ok _ lookup-id)
+      (or
+        (tc-source-name-bound-exact-id? env lookup-id)
+        (match (tc-dotted-alias-variant-handle
+          ctx
+          (ci.intern-str name-id)
+          name-id)
+          [(Some _) true]
+          [(None)
+            (if (and (not definition-site?) (tc-bare-variant-name-id? name-id))
+              (!= (tc-bare-variant-visible-handle ctx name-id) -1)
+              (match (tc-variant-handle-for-lookup-id ctx lookup-id)
+                [(Some _) true]
+                [(None) false]))]))]
+    [(TcNameLookup.Err _)
+      (and
+        (not definition-site?)
+        (match (tc-enum-qualified-variant-constructor-handle ctx name-id)
+          [(Some _) true]
+          [(None) false]))]))
+
+(define (tc-dotted-value-declared?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name-id : i64]
+  [source-id : i64]) : bool
+  (let
+    [session (tc-context-structural-session ctx)]
+    (cond
+      [(not (macro-hygiene-global-id? session name-id))
+        (tc-source-name-bound-exact-id? env name-id)]
+      [(macro-hygiene-global-legacy-id? session name-id)
+        (let
+          [key : i64 (tc-env-name-key-id session source-id)]
+          (match (tc-lookup-hygiene-global-key-scan env env key key)
+            [(Ok _) true]
+            [(Err _) false]))]
+      [else
+        (let
+          [module-id : i64 (macro-hygiene-global-module-id session name-id)]
+          [module : String (macro-decl-module-display module-id)]
+          [saved : TcTypeEnvScopedRuntimeSave
+            (tc-type-env-scoped-runtime-suspend! env)]
+          [declared? : bool
+            (match (tc-hygiene-definition-env-id-inner ctx module module-id)
+              [(Ok def-env)
+                (if (>= (tc-name-first-dot-id session source-id) 0)
+                  (tc-source-value-declared?
+                    (tc-dotted-lookup-context ctx module-id)
+                    def-env
+                    source-id
+                    true)
+                  (tc-name-bound-persistent-key-id?
+                    def-env
+                    (tc-hygiene-context-global-bare-key-id
+                      session
+                      module-id
+                      source-id)))]
+              [(Err _) false])]
+          (tc-type-env-scoped-runtime-restore! saved)
+          declared?)])))
+
 (define (tc-dotted-value-prefix-id
   [ctx : TcContext]
   [env : TcTypeEnv]
   [candidate : i64]) : i64
-  (if (< candidate 0)
-    -1
-    (match (tc-var-expr-after-local-field-check
-      ctx
-      env
-      candidate
-      (ci.intern-str candidate))
-      [(Ok _) candidate]
-      [(Err _)
-        (tc-dotted-value-prefix-id
-          ctx
-          env
-          (ci.intern-dotted-prefix-id candidate))])))
+  (cond
+    [(< candidate 0) -1]
+    [(tc-source-value-declared? ctx env candidate false) candidate]
+    [else
+      (tc-dotted-value-prefix-id ctx env (ci.intern-dotted-prefix-id candidate))]))
 
 ;; A lexical root wins over module lookup. Otherwise an exact value wins,
 ;; followed by the longest visible value prefix, which may itself be qualified.
@@ -44046,78 +44124,54 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name-id : i64]) : i64
-  (cond
-    [(and (>= name-id 0) (< name-id (ci.intern-capacity)))
-      (let
-        [first-dot : i64
-          (tc-name-first-dot-id (tc-context-structural-session ctx) name-id)]
-        (cond
-          [(< first-dot 0) -1]
-          [(tc-source-leading-segment-wins-over-exact-id-from-dot?
-              ctx
-              env
-              name-id
-              first-dot)
-            (ci.intern-leading-dot-id name-id)]
-          [else
-            (match (tc-var-expr-after-local-field-check
-              ctx
-              env
-              name-id
-              (ci.intern-str name-id))
-              [(Ok _) -1]
-              [(Err _)
-                (tc-dotted-value-prefix-id
-                  ctx
-                  env
-                  (ci.intern-dotted-prefix-id name-id))])]))]
-    [(or
-        (tc-structural-local-name-id?
-          (tc-context-structural-session ctx)
-          name-id)
-        (macro-hygiene-global-id? (tc-context-structural-session ctx) name-id))
-      (let
-        [source-id : i64
-          (tc-dotted-name-source-id (tc-context-structural-session ctx) name-id)]
-        [first-dot : i64
-          (tc-dotted-name-first-dot-id
-            (tc-context-structural-session ctx)
-            name-id)]
-        (if (or
-          (< first-dot 0)
-          (and
-            (macro-hygiene-global-id?
-              (tc-context-structural-session ctx)
-              name-id)
-            (or
-              (tc-dotted-global-enum-root-without-value? ctx name-id source-id)
-              (match (tc-var-expr-after-local-field-check
+  (let
+    [session (tc-context-structural-session ctx)]
+    (cond
+      [(and (>= name-id 0) (< name-id (ci.intern-capacity)))
+        (let
+          [first-dot : i64 (tc-name-first-dot-id session name-id)]
+          (cond
+            [(< first-dot 0) -1]
+            [(tc-source-leading-segment-wins-over-exact-id-from-dot?
                 ctx
                 env
                 name-id
-                (tc-hygiene-name-text-id-for-session
-                  (tc-context-structural-session ctx)
-                  name-id))
-                [(Ok _) true]
-                [(Err _) false]))))
-          -1
-          (let
-            [root-source-id : i64 (ci.intern-leading-dot-id source-id)]
-            (if (< root-source-id 0)
-              -1
-              (match (tc-var-expr-after-local-field-check
+                first-dot)
+              (ci.intern-leading-dot-id name-id)]
+            [(tc-source-value-declared? ctx env name-id false) -1]
+            [else
+              (tc-dotted-value-prefix-id
                 ctx
                 env
-                (tc-dotted-name-with-source-id
-                  (tc-context-structural-session ctx)
+                (ci.intern-dotted-prefix-id name-id))]))]
+      [(or
+          (tc-structural-local-name-id? session name-id)
+          (macro-hygiene-global-id? session name-id))
+        (let
+          [source-id : i64 (tc-dotted-name-source-id session name-id)]
+          (if (or
+            (< (tc-dotted-name-first-dot-id session name-id) 0)
+            (and
+              (macro-hygiene-global-id? session name-id)
+              (or
+                (tc-dotted-global-enum-root-without-value?
+                  ctx
                   name-id
-                  root-source-id)
-                (tc-hygiene-name-text-id-for-session
-                  (tc-context-structural-session ctx)
-                  root-source-id))
-                [(Ok _) root-source-id]
-                [(Err _) -1])))))]
-    [else -1]))
+                  source-id)
+                (tc-dotted-value-declared? ctx env name-id source-id))))
+            -1
+            (let
+              [root : i64 (ci.intern-leading-dot-id source-id)]
+              (if (and
+                (>= root 0)
+                (tc-dotted-value-declared?
+                  ctx
+                  env
+                  (tc-dotted-name-with-source-id session name-id root)
+                  root))
+                root
+                -1))))]
+      [else -1])))
 
 (define (tc-dotted-place-name-id?
   [ctx : TcContext]
@@ -44382,13 +44436,17 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [expr-id : i64]
-  [expr : ast.AstExpr]) : ResultTcUnit
+  [expr : ast.AstExpr]
+  [known-root : i64]) : ResultTcUnit
   (match (& expr)
     [(or (Var name) (Set name _))
       (when
-        (tc-source-dotted-name? ctx name)
+        (or (>= known-root 0) (tc-source-dotted-name? ctx name))
         (let
-          [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+          [root : i64
+            (if (>= known-root 0)
+              known-root
+              (tc-dotted-place-root-source-id ctx env name))]
           (when
             (>= root 0)
             (let
@@ -44422,12 +44480,19 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [expr-id : i64]) : ResultTcUnit
+  (tc-normalize-dotted-field-node-with-root! ctx env expr-id -1))
+
+(define (tc-normalize-dotted-field-node-with-root!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expr-id : i64]
+  [known-root : i64]) : ResultTcUnit
   (match (tc-context-expr-get ctx expr-id)
     [(or (Spanned inner-box _) (MacroExpansion inner-box _ _) (Ann inner-box _)
          (Cast inner-box _) (Borrow _ _ inner-box) (StructGet inner-box _)
          (TupleRef inner-box _) (BoxGet inner-box) (BoxTake inner-box)
          (PtrAddrOf inner-box))
-      (tc-normalize-dotted-local-field-node! ctx env inner-box)]
+      (tc-normalize-dotted-field-node-with-root! ctx env inner-box known-root)]
     [(ArrayRef array-box index-box)
       (let
         [_ (try (tc-normalize-dotted-local-field-node! ctx env array-box))]
@@ -44437,7 +44502,8 @@
         ctx
         env
         expr-id
-        (tc-context-expr-get ctx expr-id))]))
+        (tc-context-expr-get ctx expr-id)
+        known-root)]))
 
 (define (tc-normalize-dotted-local-field-expr-list!
   [ctx : TcContext]
@@ -59665,7 +59731,8 @@
                     ctx
                     env
                     expr-id
-                    original))]
+                    original
+                    -1))]
               (tc-context-expr-get ctx expr-id)))]
         [_ original])]
     [result : ResultTcType
@@ -59784,7 +59851,8 @@
                       ctx
                       env
                       expr-id
-                      expr))]
+                      expr
+                      -1))]
                 (tc-context-expr-get ctx expr-id))
               (match (& expr)
                 [(Var _)
@@ -73226,30 +73294,32 @@
   [place : (& place ast.AstExpr)]) : i64
   (match (ast.ast-expr-unspan-with-segment-bases expr-bases place)
     [(Var name)
-      (cond
-        [(tc-dotted-place-name-id? ctx env name)
-          (match (tc-dotted-place-expr-id
-            (tc-context-structural-session ctx)
-            name
-            (tc-dotted-place-root-source-id ctx env name))
-            [(Ok virtual-id)
-              (let
-                [field : ast.AstExpr
-                  (ast.ast-expr-segment-bases-get expr-bases virtual-id)]
-                (tc-spmd-private-place-root
-                  ctx
-                  expr-bases
-                  env
-                  spmd-env
-                  (& field)))]
-            [(Err _) -1])]
-        [else
-          (match (tc-spmd-env-lookup-id spmd-env name)
-            [(Found ty _ (Local) _)
-              (if (tc-spmd-inline-aggregate-type? ctx ty)
-                name
-                -1)]
-            [_ -1])])]
+      (let
+        [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+        (cond
+          [(>= root 0)
+            (match (tc-dotted-place-expr-id
+              (tc-context-structural-session ctx)
+              name
+              root)
+              [(Ok virtual-id)
+                (let
+                  [field : ast.AstExpr
+                    (ast.ast-expr-segment-bases-get expr-bases virtual-id)]
+                  (tc-spmd-private-place-root
+                    ctx
+                    expr-bases
+                    env
+                    spmd-env
+                    (& field)))]
+              [(Err _) -1])]
+          [else
+            (match (tc-spmd-env-lookup-id spmd-env name)
+              [(Found ty _ (Local) _)
+                (if (tc-spmd-inline-aggregate-type? ctx ty)
+                  name
+                  -1)]
+              [_ -1])]))]
     [(or (ArrayRef receiver-box _) (StructGet receiver-box _)
          (TupleRef receiver-box _))
       (let
@@ -74583,25 +74653,27 @@
     [(SpmdProgramIndex)
       (tc-spmd-reduce-class-finish ctx env spmd-env expr Varying)]
     [(Var name)
-      (if (tc-dotted-place-name-id? ctx env name)
-        (let
-          [virtual-id
-            (try
-              (tc-dotted-place-expr-id
-                (tc-context-structural-session ctx)
-                name
-                (tc-dotted-place-root-source-id ctx env name)))]
-          (tc-spmd-reduce-class
-            ctx
-            expr-bases
-            env
-            spmd-env
-            (& (ast.ast-expr-segment-bases-get expr-bases virtual-id))))
-        (match (tc-spmd-env-lookup-id spmd-env name)
-          [(Found _ class _ _)
-            (tc-spmd-reduce-class-finish ctx env spmd-env expr class)]
-          [(Missing)
-            (tc-spmd-reduce-class-finish ctx env spmd-env expr Uniform)]))]
+      (let
+        [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+        (if (>= root 0)
+          (let
+            [virtual-id
+              (try
+                (tc-dotted-place-expr-id
+                  (tc-context-structural-session ctx)
+                  name
+                  root))]
+            (tc-spmd-reduce-class
+              ctx
+              expr-bases
+              env
+              spmd-env
+              (& (ast.ast-expr-segment-bases-get expr-bases virtual-id))))
+          (match (tc-spmd-env-lookup-id spmd-env name)
+            [(Found _ class _ _)
+              (tc-spmd-reduce-class-finish ctx env spmd-env expr class)]
+            [(Missing)
+              (tc-spmd-reduce-class-finish ctx env spmd-env expr Uniform)])))]
     [(Binary _ left-box right-box)
       (let
         [left : ast.AstExpr
@@ -75206,7 +75278,8 @@
   [value-box : i64]) : ResultTcSpmdExprInfo
   (let
     [value : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases value-box)]
-    (if (tc-dotted-place-name-id? ctx env name)
+    [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+    (if (>= root 0)
       (let
         [virtual-id
           (try
@@ -75214,7 +75287,7 @@
               expr-bases
               (tc-context-structural-session ctx)
               name
-              (tc-dotted-place-root-source-id ctx env name)
+              root
               value-box))]
         (tc-spmd-expr-typed
           ctx
@@ -75345,43 +75418,45 @@
             "typecheck: foreach-active body reads varying program-index; read it with (lane-value (program-index))"))
         (tc-spmd-finish expr-ty Varying spmd-env))]
     [(Var name)
-      (if (tc-dotted-place-name-id? ctx env name)
-        (let
-          [virtual-id
-            (try
-              (tc-dotted-place-expr-id
-                (tc-context-structural-session ctx)
-                name
-                (tc-dotted-place-root-source-id ctx env name)))]
-          (tc-spmd-expr-typed
-            ctx
-            expr-bases
-            env
-            spmd-env
-            (ast.ast-expr-segment-bases-get expr-bases virtual-id)
-            expr-ty))
-        (match (tc-spmd-env-lookup-id spmd-env name)
-          [(Found _ class _ _)
-            (cond
-              [(tc-spmd-env-hidden-id? spmd-env name)
-                (Err
-                  (if (tc-spmd-varying? class)
-                    (tc-spmd-active-hidden-message name)
-                    (tc-spmd-active-hidden-opaque-message name)))]
-              ;; A private aggregate turns varying after a varying write into
-              ;; it (tc-spmd-private-write-env). Reading it keeps that class:
-              ;; projections yield varying lanes, a `let` copy stays private,
-              ;; and positions without varying aggregate support reject it.
-              [(tc-spmd-private-aggregate-read?
-                  ctx
-                  expr-bases
-                  env
-                  spmd-env
-                  (& expr)
-                  class)
-                (Ok (TcSpmdExprInfo expr-ty class spmd-env))]
-              [else (tc-spmd-finish-ctx ctx expr-ty class spmd-env)])]
-          [(Missing) (tc-spmd-finish-ctx ctx expr-ty Uniform spmd-env)]))]
+      (let
+        [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+        (if (>= root 0)
+          (let
+            [virtual-id
+              (try
+                (tc-dotted-place-expr-id
+                  (tc-context-structural-session ctx)
+                  name
+                  root))]
+            (tc-spmd-expr-typed
+              ctx
+              expr-bases
+              env
+              spmd-env
+              (ast.ast-expr-segment-bases-get expr-bases virtual-id)
+              expr-ty))
+          (match (tc-spmd-env-lookup-id spmd-env name)
+            [(Found _ class _ _)
+              (cond
+                [(tc-spmd-env-hidden-id? spmd-env name)
+                  (Err
+                    (if (tc-spmd-varying? class)
+                      (tc-spmd-active-hidden-message name)
+                      (tc-spmd-active-hidden-opaque-message name)))]
+                ;; A private aggregate turns varying after a varying write into
+                ;; it (tc-spmd-private-write-env). Reading it keeps that class:
+                ;; projections yield varying lanes, a `let` copy stays private,
+                ;; and positions without varying aggregate support reject it.
+                [(tc-spmd-private-aggregate-read?
+                    ctx
+                    expr-bases
+                    env
+                    spmd-env
+                    (& expr)
+                    class)
+                  (Ok (TcSpmdExprInfo expr-ty class spmd-env))]
+                [else (tc-spmd-finish-ctx ctx expr-ty class spmd-env)])]
+            [(Missing) (tc-spmd-finish-ctx ctx expr-ty Uniform spmd-env)])))]
     [(or (Ann inner-box _) (Cast inner-box _))
       (let
         [inner : ast.AstExpr
@@ -80752,18 +80827,20 @@
     [lifetimes (try (tc-nominal-lifetimes-id ctx owner-id))]
     (Ok (tc-enum-variant-constructor-type-id ctx owner-id lifetimes fields))))
 
+(define (tc-variant-handle-for-lookup-id [ctx : TcContext] [lookup-id : i64]) : option_i64.Option
+  (match (csym.compiler-registries-lookup-variant-id
+    (tc-context-registries ctx)
+    lookup-id)
+    [(Some handle) (Some handle)]
+    [(None) (tc-enum-qualified-variant-lookup-handle ctx lookup-id)]))
+
 (define (tc-variant-constructor-type-for-lookup-or-id
   [ctx : TcContext]
   [lookup-id : i64]
   [not-found-message : String]) : ResultTcType
-  (let
-    [registries (tc-context-registries ctx)]
-    (match (csym.compiler-registries-lookup-variant-id registries lookup-id)
-      [(Some handle) (tc-variant-constructor-type-for-handle ctx handle)]
-      [(None)
-        (match (tc-enum-qualified-variant-lookup-handle ctx lookup-id)
-          [(Some handle) (tc-variant-constructor-type-for-handle ctx handle)]
-          [(None) (Err not-found-message)])])))
+  (match (tc-variant-handle-for-lookup-id ctx lookup-id)
+    [(Some handle) (tc-variant-constructor-type-for-handle ctx handle)]
+    [(None) (Err not-found-message)]))
 
 (define (tc-struct-decl-field-name-list-render [decl : TcStructDecl]) : String
   (match decl
@@ -81563,11 +81640,12 @@
     [(ast.AstExpr.Var raw-name)
       (let
         [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
-        (if (tc-dotted-place-name-id? ctx env name)
+        [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+        (if (>= root 0)
           (match (tc-dotted-place-expr-id
             (tc-context-structural-session ctx)
             name
-            (tc-dotted-place-root-source-id ctx env name))
+            root)
             [(ResultTcExprId.Ok virtual-id)
               (tc-borrow-place-with-access
                 ctx
@@ -81824,23 +81902,25 @@
             (tc-macro-unsafe-leave! ctx unsafe-save)
             result)])]
     [(Var name)
-      (if (tc-dotted-place-name-id? ctx env name)
-        (let
-          [virtual-id
-            (try
-              (tc-dotted-place-expr-id
-                (tc-context-structural-session ctx)
-                name
-                (tc-dotted-place-root-source-id ctx env name)))]
-          (tc-store-place-target ctx env (tc-context-expr-get ctx virtual-id)))
-        (let
-          [ty : ast.AstType
-            (try
-              (if (tc-source-dotted-name? ctx name)
-                (tc-infer-var-type ctx env name)
-                (tc-lookup-visible-id ctx env name)))]
-          [lifetime : i64 (try (tc-store-place-lifetime-var name ty))]
-          (Ok lifetime Nil)))]
+      (let
+        [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+        (if (>= root 0)
+          (let
+            [virtual-id
+              (try
+                (tc-dotted-place-expr-id
+                  (tc-context-structural-session ctx)
+                  name
+                  root))]
+            (tc-store-place-target ctx env (tc-context-expr-get ctx virtual-id)))
+          (let
+            [ty : ast.AstType
+              (try
+                (if (tc-source-dotted-name? ctx name)
+                  (tc-infer-var-type ctx env name)
+                  (tc-lookup-visible-id ctx env name)))]
+            [lifetime : i64 (try (tc-store-place-lifetime-var name ty))]
+            (Ok lifetime Nil))))]
     [(StructGet receiver-box _)
       (let
         [receiver : ast.AstExpr (tc-context-expr-get ctx receiver-box)]
@@ -89917,20 +89997,22 @@
     (tc-context-expr-segment-bases ctx)
     (& place))
     [(Var name)
-      (if (tc-dotted-place-name-id? ctx env name)
-        (match (tc-dotted-place-expr-id
-          (tc-context-structural-session ctx)
-          name
-          (tc-dotted-place-root-source-id ctx env name))
-          [(Ok virtual-id)
-            (tc-active-cleanup-owner-place?
-              ctx
-              env
-              (ast.ast-expr-segment-bases-get
-                (tc-context-expr-bases ctx)
-                virtual-id))]
-          [(Err _) false])
-        (tc-cleanup-owner-active-id? env name))]
+      (let
+        [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+        (if (>= root 0)
+          (match (tc-dotted-place-expr-id
+            (tc-context-structural-session ctx)
+            name
+            root)
+            [(Ok virtual-id)
+              (tc-active-cleanup-owner-place?
+                ctx
+                env
+                (ast.ast-expr-segment-bases-get
+                  (tc-context-expr-bases ctx)
+                  virtual-id))]
+            [(Err _) false])
+          (tc-cleanup-owner-active-id? env name)))]
     [_
       ;; A projection root may itself be a dotted field such as `holder.items`;
       ;; resolve it like a direct place so the owning root's state applies.
@@ -89966,11 +90048,12 @@
     [(ast.AstExpr.Var raw-name)
       (let
         [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
-        (if (tc-dotted-place-name-id? ctx env name)
+        [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+        (if (>= root 0)
           (match (tc-dotted-place-expr-id
             (tc-context-structural-session ctx)
             name
-            (tc-dotted-place-root-source-id ctx env name))
+            root)
             [(ResultTcExprId.Ok virtual-id)
               (tc-place-value-type-with-access
                 ctx
@@ -90400,18 +90483,20 @@
     (tc-context-expr-segment-bases ctx)
     expr)
     [(Var name)
-      (if (tc-dotted-place-name-id? ctx env name)
-        (match (tc-dotted-place-expr-id
-          (tc-context-structural-session ctx)
-          name
-          (tc-dotted-place-root-source-id ctx env name))
-          [(ResultTcExprId.Ok virtual-id)
-            (tc-place-mutation-admission
-              ctx
-              env
-              (& (tc-context-expr-get ctx virtual-id)))]
-          [(ResultTcExprId.Err _) ResultTcUnit.Ok])
-        ResultTcUnit.Ok)]
+      (let
+        [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+        (if (>= root 0)
+          (match (tc-dotted-place-expr-id
+            (tc-context-structural-session ctx)
+            name
+            root)
+            [(ResultTcExprId.Ok virtual-id)
+              (tc-place-mutation-admission
+                ctx
+                env
+                (& (tc-context-expr-get ctx virtual-id)))]
+            [(ResultTcExprId.Err _) ResultTcUnit.Ok])
+          ResultTcUnit.Ok))]
     [(StructGet receiver-box field-id)
       (match (tc-expr-id ctx env receiver-box)
         [(ResultTcType.Ok receiver-ty)
@@ -122230,27 +122315,33 @@
       ctx
       env
       ResultTcType
-      (if (tc-dotted-place-name-id? ctx env name)
-        (match (tc-dotted-place-expr-id
-          (tc-context-structural-session ctx)
-          name
-          (tc-dotted-place-root-source-id ctx env name))
-          [(Ok get-id)
-            (tc-context-publish-newer-pools! ctx)
-            (match (ast.ast-expr-unspan-with-segment-bases
-              (tc-context-expr-bases ctx)
-              (& (tc-context-expr-get ctx get-id)))
-              [(StructGet receiver-box field)
-                (match (tc-field-receiver-type
-                  ctx
-                  env
-                  (tc-context-expr-get ctx receiver-box))
-                  [(Ok receiver-ty)
-                    (tc-struct-mutable-field-type-id ctx env receiver-ty field)]
-                  [(Err message) (Err message)])]
-              [_ (Err "")])]
-          [(Err message) (Err message)])
-        (tc-lookup-visible-id ctx env name)))))
+      (let
+        [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+        (if (>= root 0)
+          (match (tc-dotted-place-expr-id
+            (tc-context-structural-session ctx)
+            name
+            root)
+            [(Ok get-id)
+              (tc-context-publish-newer-pools! ctx)
+              (match (ast.ast-expr-unspan-with-segment-bases
+                (tc-context-expr-bases ctx)
+                (& (tc-context-expr-get ctx get-id)))
+                [(StructGet receiver-box field)
+                  (match (tc-field-receiver-type
+                    ctx
+                    env
+                    (tc-context-expr-get ctx receiver-box))
+                    [(Ok receiver-ty)
+                      (tc-struct-mutable-field-type-id
+                        ctx
+                        env
+                        receiver-ty
+                        field)]
+                    [(Err message) (Err message)])]
+                [_ (Err "")])]
+            [(Err message) (Err message)])
+          (tc-lookup-visible-id ctx env name))))))
 
 (define (macro-array-set-expected-type
   [ctx : TcContext]

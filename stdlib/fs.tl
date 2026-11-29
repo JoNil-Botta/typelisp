@@ -1288,7 +1288,7 @@
                 (__tl_array-push! out.slots delimiter)
                 true))))))))
 
-;: Convert the accumulated newline-delimited bytes into a String.
+;: Convert the accumulated directory listing bytes into a String.
 (define (read-dir-bytes-string [out : (&mut out byte_buf_core.ByteBufBuilder)]) : String
   (set! out.len (array-length out.slots))
   (byte_buf_core.byte-buf-builder-finish-string (& out)))
@@ -1382,7 +1382,7 @@
                 (set! offset (+ offset reclen)))))
           true)))))
 
-;: Return the newline-delimited Linux directory listing payload.
+;: Return the Linux directory listing with the requested delimiter.
 (cfg
   (not windows)
   (define (linux-read-dir [path : String] [delimiter : u8]) : io.ResultIoString
@@ -1498,7 +1498,7 @@
           (fs-windows-nonzero-status (fs-windows-last-error-status))
           io.io-status-ok)))))
 
-;: Return the newline-delimited Windows directory listing payload.
+;: Return the Windows directory listing with the requested delimiter.
 (cfg
   windows
   (define (fs-windows-read-dir [path : String] [delimiter : u8]) : io.ResultIoString
@@ -1558,6 +1558,8 @@
     [(OkIoString contents) contents]
     [(ErrIoString _) ""]))
 
+;: Enumerate a directory with the requested entry delimiter. NUL framing
+;: preserves names that contain newlines.
 (define (read-dir-delimited [path : String] [delimiter : u8]) : io.ResultIoString
   (cfg
     windows
@@ -2631,7 +2633,7 @@
               (ErrFsMetadata (io.error-from-status path status))))
           (OkFsMetadata (FsMetadata kind 0)))))))
 
-;: Split the runtime's newline-delimited directory payload into entry names.
+;: Split the delimiter-framed directory payload into entry names.
 (define (read-dir-split-vec [entries : String] [delimiter : u8]) : FsStringVector
   (let
     [n : i64 (string-length entries)]

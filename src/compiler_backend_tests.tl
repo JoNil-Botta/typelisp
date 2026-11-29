@@ -39014,6 +39014,7 @@ entry:
       0
       (string.string-length text)
       return-label
+      false
       ok)))
 
 (define (compiler-backend-swb-dup-tail-bound-ok?) : bool
@@ -39123,7 +39124,8 @@ entry:
     return-label
     (compiler-backend-swb-fix-prologue-mask)
     form-a-saving-label
-    (compiler-backend-swb-fix-block-list labels)))
+    (compiler-backend-swb-fix-block-list labels)
+    false))
 
 ;; A bare return and an edge to the shared epilogue both read ABI result
 ;; registers implicitly.  The entry guard deliberately names none of the
@@ -39144,7 +39146,8 @@ entry:
       (__tl_make-array
         (ir.compiler-ir-label "entry")
         (ir.compiler-ir-label "body")
-        (ir.compiler-ir-label "early")))))
+        (ir.compiler-ir-label "early")))
+    false))
 
 (define (compiler-backend-swb-implicit-return-kind-ok? [shared : bool]) : bool
   (let
@@ -51157,12 +51160,27 @@ user_fn:
 (test
   c60-cold-compact-switch-and-direct-object-fallback
   (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [state-o2 : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
     [state-o1 : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
+    [index-o2 : be_state.CompilerBackendProgramIndex
+      (be_facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+        state-o2
+        bases
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty)
+        (profile_state.compiler-profile-state-new))]
+    [index-o1 : be_state.CompilerBackendProgramIndex
+      (be_facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+        state-o1
+        bases
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty)
+        (profile_state.compiler-profile-state-new))]
     [switch-blocks : ir.CompilerIrBlockList
       (irt.blocks
         "entry:
@@ -51193,29 +51211,48 @@ user_fn:
     (match (& switch-blocks)
       [(Array seq)
         (test.assert-true
-          (be_facts.compiler-backend-compact-switch-blocks? state-o2 seq true)
+          (be_facts.compiler-backend-compact-switch-blocks?
+            bases
+            index-o2
+            -1
+            seq
+            true)
           "cold function gets compact .word switch table at -O2 on non-PIC ELF")
         (test.assert-true
           (not
             (be_facts.compiler-backend-compact-switch-blocks?
-              state-o2
+              bases
+              index-o2
+              -1
               seq
               false))
           "warm function keeps 2-insn absolute switch table at -O2 on non-PIC ELF")
         (be_state.compiler-backend-state-set-absolute-switch-ok! state-o2 false)
         (test.assert-true
-          (be_facts.compiler-backend-compact-switch-blocks? state-o2 seq false)
+          (be_facts.compiler-backend-compact-switch-blocks?
+            bases
+            index-o2
+            -1
+            seq
+            false)
           "warm function gets compact .word switch table at -O2 on Win64/PIC")
         (be_state.compiler-backend-state-set-absolute-switch-ok! state-o2 true)
         (test.assert-true
           (not
-            (be_facts.compiler-backend-compact-switch-blocks? state-o1 seq true))
+            (be_facts.compiler-backend-compact-switch-blocks?
+              bases
+              index-o1
+              -1
+              seq
+              true))
           "cold function skips compact switch table at -O1")
         (be_state.compiler-backend-state-set-absolute-switch-ok! state-o1 false)
         (test.assert-true
           (not
             (be_facts.compiler-backend-compact-switch-blocks?
-              state-o1
+              bases
+              index-o1
+              -1
               seq
               false))
           "warm function skips compact switch table at -O1 even on Win64/PIC")])
@@ -51241,6 +51278,219 @@ user_fn:
       "cold function at -O1 keeps direct-object route")
     (backend.compiler-backend-state-release-final-arenas! state-o2)
     (backend.compiler-backend-state-release-final-arenas! state-o1)))
+
+(test
+  c60-swb-plan-refuses-anchored-rbp-frame-store-bypass
+  (let
+    [labels : (__tl_dyn-array i64)
+      (__tl_make-array
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-label "body")
+        (ir.compiler-ir-label "early"))]
+    [store-text : String
+      ".Lswbanchor_entry:\n    cmpq %rdx, %rsi\n    jge .Lswbanchor_early\n.Lswbanchor_body:\n    callq _tl_swbfix_opaque\n    jmp .Lswbanchor_ret\n.Lswbanchor_early:\n    movq %rdi, 16(%rbp)\n    addq $240, %rsp\n    popq %rbp\n    ret\n"]
+    [clean-text : String
+      ".Lswbanchor_entry:\n    cmpq %rdx, %rsi\n    jge .Lswbanchor_early\n.Lswbanchor_body:\n    callq _tl_swbfix_opaque\n    jmp .Lswbanchor_ret\n.Lswbanchor_early:\n    xorl %eax, %eax\n    addq $240, %rsp\n    popq %rbp\n    ret\n"]
+    [reload-text : String
+      ".Lswbanchor_entry:\n    cmpq %rdx, %rsi\n    jge .Lswbanchor_early\n.Lswbanchor_body:\n    callq _tl_swbfix_opaque\n    jmp .Lswbanchor_ret\n.Lswbanchor_early:\n    movq -8(%rbp), %r12\n    addq $240, %rsp\n    popq %rbp\n    ret\n"]
+    [store-fpo : backend.CompilerBackendSwbPlan
+      (backend.compiler-backend-swb-plan-for
+        store-text
+        "swbanchor"
+        ".Lswbanchor_ret"
+        0
+        (ir.compiler-ir-label-none)
+        (compiler-backend-swb-fix-block-list
+          (__tl_make-array
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-label "body")
+            (ir.compiler-ir-label "early")))
+        false)]
+    [store-framed : backend.CompilerBackendSwbPlan
+      (backend.compiler-backend-swb-plan-for
+        store-text
+        "swbanchor"
+        ".Lswbanchor_ret"
+        0
+        (ir.compiler-ir-label-none)
+        (compiler-backend-swb-fix-block-list
+          (__tl_make-array
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-label "body")
+            (ir.compiler-ir-label "early")))
+        true)]
+    [clean-fpo : backend.CompilerBackendSwbPlan
+      (backend.compiler-backend-swb-plan-for
+        clean-text
+        "swbanchor"
+        ".Lswbanchor_ret"
+        0
+        (ir.compiler-ir-label-none)
+        (compiler-backend-swb-fix-block-list
+          (__tl_make-array
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-label "body")
+            (ir.compiler-ir-label "early")))
+        false)]
+    [reload-fpo : backend.CompilerBackendSwbPlan
+      (backend.compiler-backend-swb-plan-for
+        reload-text
+        "swbanchor"
+        ".Lswbanchor_ret"
+        0
+        (ir.compiler-ir-label-none)
+        (compiler-backend-swb-fix-block-list
+          (__tl_make-array
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-label "body")
+            (ir.compiler-ir-label "early")))
+        false)]
+    [reload-framed : backend.CompilerBackendSwbPlan
+      (backend.compiler-backend-swb-plan-for
+        reload-text
+        "swbanchor"
+        ".Lswbanchor_ret"
+        0
+        (ir.compiler-ir-label-none)
+        (compiler-backend-swb-fix-block-list labels)
+        true)]
+    (test.assert-true
+      (not (ir.compiler-ir-label-some? store-fpo.label))
+      "swb refuses bare bypass on anchored %rbp frame store (FPO/anchored mode)")
+    (test.assert-true
+      (not (ir.compiler-ir-label-some? store-framed.label))
+      "swb refuses bare bypass on %rbp frame store even with movq CSR epilogues enabled")
+    (test.assert-true
+      (= clean-fpo.label (ir.compiler-ir-label "body"))
+      "swb still places on body when early return only has addq/popq/ret epilogue")
+    (test.assert-true
+      (not (ir.compiler-ir-label-some? reload-fpo.label))
+      "swb does not treat movq D(%rbp), %CSR as epilogue under FPO/anchored frames")
+    (test.assert-true
+      (= reload-framed.label (ir.compiler-ir-label "body"))
+      "swb still recognizes movq D(%rbp), %CSR epilogue reloads on traditional %rbp frames")))
+
+(test
+  c60-compact-switch-bails-on-large-sysv-memory-call-args
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [big-mem-ty : ast.AstType
+      (Struct (ir.compiler-ir-symbol "__tl_internal_abi_mem_s16384__big"))]
+    [callee-big : i64 (ir.compiler-ir-test-symbol "take_big_sysv_mem")]
+    [callee-small : i64 (ir.compiler-ir-test-symbol "take_small_i64")]
+    [fn-big : ir.CompilerIrFunction
+      (ir.CompilerIrFunction.Function
+        callee-big
+        (ir.compiler-ir-param-seq-prepend
+          (ir.CompilerIrParam.Param "p" big-mem-ty 0)
+          (ir.compiler-ir-param-seq-empty))
+        (ast.AstType.I64)
+        1
+        (ir.compiler-ir-block-list-empty)
+        Ordinary
+        false)]
+    [fn-small : ir.CompilerIrFunction
+      (ir.CompilerIrFunction.Function
+        callee-small
+        (ir.compiler-ir-param-seq-prepend
+          (ir.CompilerIrParam.Param "p" (ast.AstType.I64) 0)
+          (ir.compiler-ir-param-seq-empty))
+        (ast.AstType.I64)
+        1
+        (ir.compiler-ir-block-list-empty)
+        Ordinary
+        false)]
+    [functions : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (& fn-big)
+        (&
+          (ir.compiler-ir-function-seq-prepend
+            (& fn-small)
+            (& (ir.compiler-ir-function-seq-empty)))))]
+    [index : be_state.CompilerBackendProgramIndex
+      (be_facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+        state
+        bases
+        functions
+        (ir.compiler-ir-extern-seq-empty)
+        (profile_state.compiler-profile-state-new))]
+    [big-direct-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0
+         c0:
+           %1 = call take_big_sysv_mem(%0) : i64
+           return %1
+         c1:
+           return 1
+         c2:
+           return 2
+         c3:
+           return 3")]
+    [small-direct-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0
+         c0:
+           %1 = call take_small_i64(%0) : i64
+           return %1
+         c1:
+           return 1
+         c2:
+           return 2
+         c3:
+           return 3")]
+    [c-marker-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0
+         c0:
+           %1 = call_c* %0(%0, 16384, unit) : i64
+           return %1
+         c1:
+           return 1
+         c2:
+           return 2
+         c3:
+           return 3")]
+    (be_state.compiler-backend-state-set-opt-level! state 2)
+    (be_state.compiler-backend-state-set-absolute-switch-ok! state false)
+    (match (& big-direct-blocks)
+      [(Array seq)
+        (test.assert-true
+          (not
+            (be_facts.compiler-backend-compact-switch-blocks?
+              bases
+              index
+              -1
+              seq
+              false))
+          "compact .word switch bails out when direct callee takes large SysV Memory-class arg")])
+    (match (& small-direct-blocks)
+      [(Array seq)
+        (test.assert-true
+          (be_facts.compiler-backend-compact-switch-blocks?
+            bases
+            index
+            -1
+            seq
+            false)
+          "compact .word switch stays enabled when direct callee only takes scalar arg")])
+    (match (& c-marker-blocks)
+      [(Array seq)
+        (test.assert-true
+          (not
+            (be_facts.compiler-backend-compact-switch-blocks?
+              bases
+              index
+              -1
+              seq
+              false))
+          "compact .word switch bails out when C-ABI call carries large memory-aggregate marker")])
+    (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
   c60-cold-filtered-machine-outline-ranges

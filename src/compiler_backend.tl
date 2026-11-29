@@ -22361,7 +22361,8 @@
   [data : (Ptr u8)]
   [start : i64]
   [stop : i64]
-  [kind : i64]) : bool
+  [kind : i64]
+  [allow-mov-csr-epilogue? : bool]) : bool
   (cond
     [(= kind be_operand.compiler-backend-control-mnemonic-pop) true]
     [(= kind be_operand.compiler-backend-control-mnemonic-leave) true]
@@ -22376,11 +22377,16 @@
           (= (be_state.compiler-backend-peephole-byte-at data (+ pct 1)) 114)
           (= (be_state.compiler-backend-peephole-byte-at data (+ pct 2)) 115)
           (= (be_state.compiler-backend-peephole-byte-at data (+ pct 3)) 112)))]
-    [(= kind be_operand.compiler-backend-control-mnemonic-movq)
+    [(and
+        allow-mov-csr-epilogue?
+        (= kind be_operand.compiler-backend-control-mnemonic-movq))
       (let
         [pct : i64 (compiler-backend-swb-line-tail-reg data start stop)]
         (and
           (>= pct 0)
+          ;; Require the destination operand to be a bare register, not a
+          ;; memory operand such as `16(%rbp)` whose trailing `%rbp` ends in `)`.
+          (!= (be_state.compiler-backend-peephole-byte-at data (- stop 1)) 41)
           (compiler-backend-swb-frame-reg-at? data pct stop)
           (compiler-backend-swb-line-has-rbp-mem? data start stop)))]
     [else false]))
@@ -22390,7 +22396,8 @@
 (define (compiler-backend-swb-epilogue-start
   [data : (Ptr u8)]
   [body-start : i64]
-  [body-stop : i64]) : i64
+  [body-stop : i64]
+  [allow-mov-csr-epilogue? : bool]) : i64
   (let
     [i : i64 body-start]
     [run : i64 -1]
@@ -22430,7 +22437,12 @@
                     run
                     m))
                 (set! done true)]
-              [(compiler-backend-swb-epilogue-line? data m stop kind)
+              [(compiler-backend-swb-epilogue-line?
+                  data
+                  m
+                  stop
+                  kind
+                  allow-mov-csr-epilogue?)
                 (if (< run 0)
                   (set! run m)
                   unit)]
@@ -22451,11 +22463,16 @@
   [body-stop : i64]
   [return-label : (& return-label str)]
   [prologue-mask : i64]
+  [allow-mov-csr-epilogue? : bool]
   [succ : (&mut succ (__tl_dyn-array i64))]
   [succ-cursor : (&mut succ-cursor (__tl_dyn-array i64))]) : i64
   (let
     [epilogue : i64
-      (compiler-backend-swb-epilogue-start data body-start body-stop)]
+      (compiler-backend-swb-epilogue-start
+        data
+        body-start
+        body-stop
+        allow-mov-csr-epilogue?)]
     [i : i64 body-start]
     [flags : i64 0]
     [falls : bool true]
@@ -22613,10 +22630,15 @@
   [data : (Ptr u8)]
   [body-start : i64]
   [body-stop : i64]
-  [prologue-mask : i64]) : bool
+  [prologue-mask : i64]
+  [allow-mov-csr-epilogue? : bool]) : bool
   (let
     [epilogue : i64
-      (compiler-backend-swb-epilogue-start data body-start body-stop)]
+      (compiler-backend-swb-epilogue-start
+        data
+        body-start
+        body-stop
+        allow-mov-csr-epilogue?)]
     [i : i64 body-start]
     [hit : bool false]
     (while (and (not hit) (< i body-stop))
@@ -22971,10 +22993,15 @@
   [body-start : i64]
   [body-stop : i64]
   [return-label : String]
+  [allow-mov-csr-epilogue? : bool]
   [ok : (&mut ok (__tl_dyn-array i64))]) : String
   (let
     [epilogue : i64
-      (compiler-backend-swb-epilogue-start data body-start body-stop)]
+      (compiler-backend-swb-epilogue-start
+        data
+        body-start
+        body-stop
+        allow-mov-csr-epilogue?)]
     [i : i64 body-start]
     [out : String ""]
     [tail-jump : bool false]
@@ -23098,7 +23125,8 @@
   [node-count : i64]
   [chosen : i64]
   [dup-node : i64]
-  [return-label : String]) : CompilerBackendSwbDup
+  [return-label : String]
+  [allow-mov-csr-epilogue? : bool]) : CompilerBackendSwbDup
   (let
     [data : (Ptr u8)
       (unsafe
@@ -23158,6 +23186,7 @@
         (array-ref body-start dup-node)
         (array-ref body-end dup-node)
         return-label
+        allow-mov-csr-epilogue?
         (&mut ok))]
     (if (or
       (= (array-ref ok 0) 0)
@@ -23340,7 +23369,8 @@
   ;; SWB-FIX-1: form (a)'s saving block (the single entry of ITS framed body),
   ;; or label-none when form (a) is not active for this function.
   [form-a-saving-label : i64]
-  [blocks : compiler_ir_types.CompilerIrBlockList]) : CompilerBackendSwbPlan
+  [blocks : compiler_ir_types.CompilerIrBlockList]
+  [allow-mov-csr-epilogue? : bool]) : CompilerBackendSwbPlan
   (let
     [data : (Ptr u8)
       (unsafe
@@ -23364,7 +23394,8 @@
           data
           (array-ref body-start 0)
           (array-ref body-end 0)
-          prologue-mask)
+          prologue-mask
+          allow-mov-csr-epilogue?)
           (compiler-backend-swb-no-plan)
           (let
             [edge-cap : i64
@@ -23392,6 +23423,7 @@
                       (array-ref body-end i)
                       return-label
                       prologue-mask
+                      allow-mov-csr-epilogue?
                       (&mut succ)
                       (&mut cursor)))
                   (set!
@@ -23578,7 +23610,8 @@
                       node-count
                       chosen-dup
                       dup-node-first
-                      return-label))]
+                      return-label
+                      allow-mov-csr-epilogue?))]
                 ;; A duplication the text cannot reproduce rejects that
                 ;; CANDIDATE, not the placement.  Re-run the walk with
                 ;; duplication disabled -- which is exactly the pre-TD-1
@@ -24138,7 +24171,9 @@
               (match (& raw-blocks)
                 [(Array seq)
                   (be_facts.compiler-backend-compact-switch-blocks?
-                    backend-state
+                    type-segment-bases
+                    program-index
+                    name
                     seq
                     cold?)])))]
         ;; GAP9: fold constant gep index offsets into addressing displacements
@@ -26132,7 +26167,11 @@
                                 shrinkwrap-saving-label
                                 (compiler_ir_types.compiler-ir-label-none))
                               (be_state.compiler-backend-global-shared-view
-                                emit-blocks-list))
+                                emit-blocks-list)
+                              ;; Only traditional %rbp-framed functions reload
+                              ;; CSRs with `movq D(%rbp), %CSR`; FPO and
+                              ;; %rbp-anchored frames restore CSRs via `popq`.
+                              (not fpo-ok))
                             (compiler-backend-swb-no-plan))]
                         ;; An applied placement that the second emission
                         ;; no longer reproduces is drift, not a placement:
@@ -27795,6 +27834,7 @@ tl_shared_object_init:
         [prefix-mark : arena.ArenaMark (arena.mark)]
         [base-prefix-buf : text_buf.TextBuf
           (be_data.compiler-backend-emit-program-prefix-buffer
+            type-segment-bases
             target
             (be_state.compiler-backend-global-shared-view functions)
             (be_state.compiler-backend-global-shared-view externs)

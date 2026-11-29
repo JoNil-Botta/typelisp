@@ -2517,9 +2517,143 @@
   24000)
 
 (define (compiler-backend-compact-switch-call-byte-bound [arg-count : i64]) : i64
-  (if (> arg-count 1500)
+  (if (> arg-count 664)
     (+ compiler-backend-compact-switch-max-bytes 1)
-    (+ (* arg-count 16) 96)))
+    (+ (* arg-count 36) 96)))
+
+;; Strict upper bound on unrolled `movups` stack-copy bytes emitted by
+;; `compiler-backend-emit-c-memory-stack-copy-chunks` for a SysV Memory-class
+;; aggregate argument of `size` bytes (~18 B per 16 B chunk + tail setup).
+(define (compiler-backend-compact-switch-mem-copy-bytes [size : i64]) : i64
+  (cond
+    [(<= size 0) 0]
+    [(>= size 8000) (+ compiler-backend-compact-switch-max-bytes 1)]
+    [else (+ (* size 2) 64)]))
+
+;; Scan C-ABI memory-aggregate `(ptr, I64 size, Unit)` marker pairs in `args`
+;; and return an upper bound on their unrolled stack-copy code size.
+(define (compiler-backend-compact-switch-c-mem-args-bytes
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]) : i64
+  (match args
+    [(or (Array values) (Sret values _))
+      (let
+        [n : i64 (array-length values)]
+        [total : i64 0]
+        [i : i64 1]
+        (while (and
+          (< (+ i 1) n)
+          (<= total compiler-backend-compact-switch-max-bytes))
+          (match (& (array-ref values i))
+            [(I64 size)
+              (match (& (array-ref values (+ i 1)))
+                [(Unit)
+                  (+=
+                    total
+                    (compiler-backend-compact-switch-mem-copy-bytes size))
+                  (+= i 2)]
+                [_ (+= i 1)])]
+            [_ (+= i 1)]))
+        total)]
+    [_ 0]))
+
+;; Upper bound on unrolled SysV Memory-class stack-copy bytes for a direct call
+;; to `callee`, summed across every parameter whose ABI type encodes a memory
+;; aggregate size (`__tl_abi_mem_<N>__`).
+(define (compiler-backend-compact-switch-sig-mem-bytes
+  [type-segment-bases : i64]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [callee : i64]) : i64
+  (match (compiler-backend-index-signature program-index callee)
+    [(Some param-types _)
+      (let
+        [n : i64 (compiler_ast_types.ast-type-list-len (& param-types))]
+        [total : i64 0]
+        [i : i64 0]
+        (while (and
+          (< i n)
+          (<= total compiler-backend-compact-switch-max-bytes))
+          (let
+            [ty : compiler_ast_types.AstType
+              (compiler_ast_types.ast-type-segment-bases-get
+                type-segment-bases
+                (compiler_ast_types.ast-type-list-get
+                  (& param-types)
+                  i
+                  (compiler_ast_types.ast-type-id-fallback)))]
+            [mem-size : i64
+              (compiler-backend-abi-memory-size-ref type-segment-bases (& ty))]
+            (+= total (compiler-backend-compact-switch-mem-copy-bytes mem-size)))
+          (+= i 1))
+        total)]
+    [(No) 0]))
+
+;; Maximum SysV Memory-class aggregate size among `fn-name`'s parameters or
+;; values defined inside `blocks`, used to bound indirect closure calls.
+(define (compiler-backend-compact-switch-fn-max-mem-size
+  [type-segment-bases : i64]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [fn-name : i64]
+  [blocks : (& compiler_ir_types.CompilerIrBlockSeq)]) : i64
+  (let
+    [max-size : i64 0]
+    (when
+      (>= fn-name 0)
+      (match (compiler-backend-index-signature program-index fn-name)
+        [(Some param-types _)
+          (let
+            [n : i64 (compiler_ast_types.ast-type-list-len (& param-types))]
+            (for [i (iterator.range 0 n)]
+              (let
+                [ty : compiler_ast_types.AstType
+                  (compiler_ast_types.ast-type-segment-bases-get
+                    type-segment-bases
+                    (compiler_ast_types.ast-type-list-get
+                      (& param-types)
+                      i
+                      (compiler_ast_types.ast-type-id-fallback)))]
+                [mem-size : i64
+                  (compiler-backend-abi-memory-size-ref
+                    type-segment-bases
+                    (& ty))]
+                (when (> mem-size max-size) (set! max-size mem-size)))))]
+        [(No) unit]))
+    (let
+      [n : i64 (compiler_ir_types.compiler-ir-block-seq-count blocks)]
+      (for [i (iterator.range 0 n)]
+        (match (compiler_ir_types.compiler-ir-block-seq-borrow blocks i)
+          [(Block _ instrs)
+            (let
+              [m : i64 (compiler_ir_types.compiler-ir-instr-seq-count instrs)]
+              (for [j (iterator.range 0 m)]
+                (let
+                  [mem-size : i64
+                    (match (compiler_ir_types.compiler-ir-instr-seq-borrow
+                      instrs
+                      j)
+                      [(or (Alloc _ ty) (Mov _ _ ty) (Load _ _ ty)
+                           (Cast _ _ _ ty) (Bitcast _ _ _ ty) (Call _ _ _ ty)
+                           (CallIndirect _ _ _ ty) (CallIndirectC _ _ _ ty)
+                           (Phi _ _ ty) (Pack _ _ ty) (Word _ _ _ ty))
+                        (compiler-backend-abi-memory-size-ref
+                          type-segment-bases
+                          ty)]
+                      [_ 0])]
+                  (when (> mem-size max-size) (set! max-size mem-size)))))])))
+    max-size))
+
+(define (compiler-backend-compact-switch-indirect-mem-bytes
+  [arg-count : i64]
+  [max-fn-mem-size : i64]) : i64
+  (if (or (<= arg-count 0) (<= max-fn-mem-size 0))
+    0
+    (let
+      [per-arg : i64
+        (compiler-backend-compact-switch-mem-copy-bytes max-fn-mem-size)]
+      (if (or
+        (> per-arg compiler-backend-compact-switch-max-bytes)
+        (> arg-count 100))
+        (+ compiler-backend-compact-switch-max-bytes 1)
+        (* arg-count per-arg)))))
 
 (define (compiler-backend-compact-switch-simd-byte-bound [lanes : i64]) : i64
   (if (> lanes 256)
@@ -2527,8 +2661,11 @@
     (+ (* lanes 48) 64)))
 
 (define (compiler-backend-compact-switch-instr-byte-bound
+  [type-segment-bases : i64]
+  [program-index : be_state.CompilerBackendProgramIndex]
   [instr : (& compiler_ir_types.CompilerIrInstr)]
-  [max-phi-count : i64]) : i64
+  [max-phi-count : i64]
+  [max-fn-mem-size : i64]) : i64
   (match instr
     [(CopyBytes _ _ size)
       (cond
@@ -2541,32 +2678,60 @@
           (compiler_ir_types.compiler-ir-switch-case-seq-count cases)]
         (if (or (> case-count 1000) (> max-phi-count 1000))
           (+ compiler-backend-compact-switch-max-bytes 1)
-          (+ 128 (* (+ case-count 1) (+ (* max-phi-count 24) 64)))))]
+          (+ 128 (* (+ case-count 1) (+ (* max-phi-count 36) 64)))))]
     [(Jump _)
       (if (> max-phi-count 1000)
         (+ compiler-backend-compact-switch-max-bytes 1)
-        (+ 48 (* max-phi-count 24)))]
+        (+ 48 (* max-phi-count 36)))]
     [(or (Branch _ _ _) (TotalEnumBranch _ _ _))
       (if (> max-phi-count 1000)
         (+ compiler-backend-compact-switch-max-bytes 1)
-        (+ 64 (* max-phi-count 48)))]
+        (+ 64 (* max-phi-count 72)))]
     [(BoundsCheck _ _ _) 96]
-    [(or (Syscall _ args) (Call _ _ args _) (CallIndirect _ _ args _)
-         (CallIndirectC _ _ args _) (TailCall _ args _)
-         (TailCallIndirect _ args _))
+    [(Syscall _ args)
       (compiler-backend-compact-switch-call-byte-bound
         (compiler_ir_types.compiler-ir-call-args-count args))]
+    [(or (Call _ callee args _) (TailCall callee args _))
+      (+
+        (compiler-backend-compact-switch-call-byte-bound
+          (compiler_ir_types.compiler-ir-call-args-count args))
+        (compiler-backend-compact-switch-sig-mem-bytes
+          type-segment-bases
+          program-index
+          callee)
+        (compiler-backend-compact-switch-c-mem-args-bytes args))]
+    [(or (CallIndirect _ _ args _) (TailCallIndirect _ args _))
+      (let
+        [arg-count : i64 (compiler_ir_types.compiler-ir-call-args-count args)]
+        (+
+          (compiler-backend-compact-switch-call-byte-bound arg-count)
+          (compiler-backend-compact-switch-indirect-mem-bytes
+            arg-count
+            max-fn-mem-size)))]
+    [(CallIndirectC _ _ args _)
+      (+
+        (compiler-backend-compact-switch-call-byte-bound
+          (compiler_ir_types.compiler-ir-call-args-count args))
+        (compiler-backend-compact-switch-c-mem-args-bytes args))]
     [(CallCAbiStoreResult payload-box)
       (+
         (compiler-backend-compact-switch-call-byte-bound
           (compiler_ir_types.compiler-ir-call-args-count
             (& (deref payload-box).args)))
+        (compiler-backend-compact-switch-sig-mem-bytes
+          type-segment-bases
+          program-index
+          (deref payload-box).name)
+        (compiler-backend-compact-switch-c-mem-args-bytes
+          (& (deref payload-box).args))
         32)]
     [(CallIndirectCAbiStoreResult payload-box)
       (+
         (compiler-backend-compact-switch-call-byte-bound
           (compiler_ir_types.compiler-ir-call-args-count
             (& (deref payload-box).args)))
+        (compiler-backend-compact-switch-c-mem-args-bytes
+          (& (deref payload-box).args))
         32)]
     [(SpmdCall payload-box)
       (let
@@ -2574,7 +2739,7 @@
         [lanes : i64 (deref payload-box).lanes]
         (if (or (> arg-count 500) (> lanes 256))
           (+ compiler-backend-compact-switch-max-bytes 1)
-          (+ (* arg-count 32) (* lanes 64) 256)))]
+          (+ (* arg-count 36) (* lanes 64) 256)))]
     [(or (LaneId _ lanes _) (Splat _ _ lanes _) (VectorReduce _ _ _ lanes _)
          (MaskBinOp _ _ _ _ lanes) (MaskNot _ _ lanes) (MaskReduce _ _ _ lanes)
          (VectorLoad _ _ _ lanes _) (TailMask _ _ _ lanes))
@@ -2609,69 +2774,90 @@
     [_ 48]))
 
 (define (compiler-backend-compact-switch-blocks?
-  [backend-state : be_state.CompilerBackendState]
+  [type-segment-bases : i64]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [fn-name : i64]
   [blocks : (& compiler_ir_types.CompilerIrBlockSeq)]
   [cold? : bool]) : bool
-  (if (not
-    (or
-      (be_state.compiler-backend-state-optimize-for-size? backend-state)
-      (and
-        (be_state.compiler-backend-state-scalar-registers-enabled?
-          backend-state)
-        (or
-          cold?
-          ;; Non-PIC ELF uses 2-instruction absolute `movl` table loads, so
-          ;; warm -O2 functions keep them to avoid +2 insns/dispatch; PIC and
-          ;; Win64 already dispatch via relative base+index and halve their
-          ;; switch tables with 2-byte `.word` entries.
-          (not
-            (be_state.compiler-backend-state-absolute-switch-ok? backend-state))))))
-    false
-    (let
-      [n : i64 (compiler_ir_types.compiler-ir-block-seq-count blocks)]
-      [has-switch? : bool false]
-      [max-phi-count : i64 0]
-      (for [i (iterator.range 0 n)]
-        (match (compiler_ir_types.compiler-ir-block-seq-borrow blocks i)
-          [(Block _ instrs)
-            (let
-              [block-phis : i64 0]
-              [m : i64 (compiler_ir_types.compiler-ir-instr-seq-count instrs)]
-              (for [j (iterator.range 0 m)]
-                (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs j)
-                  [(Phi _ _ _) (+= block-phis 1)]
-                  [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
-                    (set! has-switch? true)]
-                  [_ unit]))
+  (let
+    [backend-state : be_state.CompilerBackendState program-index.backend-state]
+    (if (not
+      (or
+        (be_state.compiler-backend-state-optimize-for-size? backend-state)
+        (and
+          (be_state.compiler-backend-state-scalar-registers-enabled?
+            backend-state)
+          (or
+            cold?
+            ;; Non-PIC ELF uses 2-instruction absolute `movl` table loads, so
+            ;; warm -O2 functions keep them to avoid +2 insns/dispatch; PIC and
+            ;; Win64 already dispatch via relative base+index and halve their
+            ;; switch tables with 2-byte `.word` entries.
+            (not
+              (be_state.compiler-backend-state-absolute-switch-ok?
+                backend-state))))))
+      false
+      (let
+        [n : i64 (compiler_ir_types.compiler-ir-block-seq-count blocks)]
+        [has-switch? : bool false]
+        [has-indirect? : bool false]
+        [max-phi-count : i64 0]
+        (for [i (iterator.range 0 n)]
+          (match (compiler_ir_types.compiler-ir-block-seq-borrow blocks i)
+            [(Block _ instrs)
+              (let
+                [block-phis : i64 0]
+                [m : i64 (compiler_ir_types.compiler-ir-instr-seq-count instrs)]
+                (for [j (iterator.range 0 m)]
+                  (match (compiler_ir_types.compiler-ir-instr-seq-borrow
+                    instrs
+                    j)
+                    [(Phi _ _ _) (+= block-phis 1)]
+                    [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+                      (set! has-switch? true)]
+                    [(or (CallIndirect _ _ _ _) (TailCallIndirect _ _ _))
+                      (set! has-indirect? true)]
+                    [_ unit]))
+                (when
+                  (> block-phis max-phi-count)
+                  (set! max-phi-count block-phis)))]))
+        (if (not has-switch?)
+          false
+          (let
+            [max-fn-mem-size : i64
+              (if has-indirect?
+                (compiler-backend-compact-switch-fn-max-mem-size
+                  type-segment-bases
+                  program-index
+                  fn-name
+                  blocks)
+                0)]
+            [bound : i64 0]
+            (for [i (iterator.range 0 n)]
+              (+= bound 28)
               (when
-                (> block-phis max-phi-count)
-                (set! max-phi-count block-phis)))]))
-      (if (not has-switch?)
-        false
-        (let
-          [bound : i64 0]
-          (for [i (iterator.range 0 n)]
-            (+= bound 16)
-            (when
-              (> bound compiler-backend-compact-switch-max-bytes)
-              (return false))
-            (match (compiler_ir_types.compiler-ir-block-seq-borrow blocks i)
-              [(Block _ instrs)
-                (let
-                  [m : i64
-                    (compiler_ir_types.compiler-ir-instr-seq-count instrs)]
-                  (for [j (iterator.range 0 m)]
-                    (+=
-                      bound
-                      (compiler-backend-compact-switch-instr-byte-bound
-                        (compiler_ir_types.compiler-ir-instr-seq-borrow
-                          instrs
-                          j)
-                        max-phi-count))
-                    (when
-                      (> bound compiler-backend-compact-switch-max-bytes)
-                      (return false))))]))
-          true)))))
+                (> bound compiler-backend-compact-switch-max-bytes)
+                (return false))
+              (match (compiler_ir_types.compiler-ir-block-seq-borrow blocks i)
+                [(Block _ instrs)
+                  (let
+                    [m : i64
+                      (compiler_ir_types.compiler-ir-instr-seq-count instrs)]
+                    (for [j (iterator.range 0 m)]
+                      (+=
+                        bound
+                        (compiler-backend-compact-switch-instr-byte-bound
+                          type-segment-bases
+                          program-index
+                          (compiler_ir_types.compiler-ir-instr-seq-borrow
+                            instrs
+                            j)
+                          max-phi-count
+                          max-fn-mem-size))
+                      (when
+                        (> bound compiler-backend-compact-switch-max-bytes)
+                        (return false))))]))
+            true))))))
 
 (define (compiler-backend-switch-table-label
   [function : String]
@@ -2846,6 +3032,7 @@
 ;; Executables share a section for their switch tables. Library objects
 ;; split the tables so a linker can collect each function independently.
 (define (compiler-backend-emit-switch-tables-functions-into
+  [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [functions : compiler_ir_types.CompilerIrFunctionSeq]
   [program-index : be_state.CompilerBackendProgramIndex]
@@ -2856,6 +3043,7 @@
       (be_state.compiler-backend-state-library-object?
         program-index.backend-state)]
     (compiler-backend-emit-switch-tables-function-seq-into
+      type-segment-bases
       target
       functions
       program-index
@@ -2872,6 +3060,7 @@
             "    .text\n"))))))
 
 (define (compiler-backend-emit-switch-tables-function-seq-into
+  [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [functions : compiler_ir_types.CompilerIrFunctionSeq]
   [program-index : be_state.CompilerBackendProgramIndex]
@@ -2902,7 +3091,9 @@
                       program-index.backend-state))]
                 [compact? : bool
                   (compiler-backend-compact-switch-blocks?
-                    program-index.backend-state
+                    type-segment-bases
+                    program-index
+                    name
                     (& seq)
                     cold?)]
                 [want-rodata? : bool (or absolute compact?)]
@@ -2970,6 +3161,7 @@
                                   "    .text\n"))
                               (text_buf.render tables)))))))]
                 (compiler-backend-emit-switch-tables-function-seq-into
+                  type-segment-bases
                   target
                   functions
                   program-index

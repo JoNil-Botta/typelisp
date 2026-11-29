@@ -1951,18 +1951,17 @@
                                   (cond
                                     [(< amount 0) (set! ok false)]
                                     [anchored?
-                                      (begin
-                                        (unless
-                                          (= amount 0)
-                                          (compiler-backend-rsp-rebase-addq-line!
-                                            (&mut out)
-                                            amount
-                                            true))
-                                        (be_state.compiler-backend-asm-append
+                                      (unless
+                                        (= amount 0)
+                                        (compiler-backend-rsp-rebase-addq-line!
                                           (&mut out)
-                                          (if nl
-                                            "    popq %rbp\n"
-                                            "    popq %rbp")))]
+                                          amount
+                                          true))
+                                      (be_state.compiler-backend-asm-append
+                                        (&mut out)
+                                        (if nl
+                                          "    popq %rbp\n"
+                                          "    popq %rbp"))]
                                     [(= amount 0) unit]
                                     [else
                                       (compiler-backend-rsp-rebase-addq-line!

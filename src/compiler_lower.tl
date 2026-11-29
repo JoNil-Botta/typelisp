@@ -5202,6 +5202,30 @@
   [cache : (& cache LowerNameCache)]
   [source-id : i64]
   [fallback : i64]) : i64
+  ;; Specialization adds private functions after this cache's declaration
+  ;; index was built. A rewritten alias call already carries the exact
+  ;; instance symbol, including when two instances share a display spelling.
+  (when
+    (ci.intern-generated-id-active? source-id)
+    (let
+      [intern-state : ci.InternCompatState (lower-name-cache-interns cache)]
+      [target : i64
+        (ci.intern-compat-state-generated-alias-member-target
+          (& intern-state)
+          source-id)]
+      (when
+        (>= target 0)
+        (let
+          [module : i64
+            (ci.intern-compat-state-qualified-module-id
+              (& intern-state)
+              source-id)]
+          (return
+            (lower-decl-function-symbol-id
+              cache
+              (lower-module-name-key-id-by-id module target)
+              target
+              (csym.compiler-symbol-module-key-by-id module target)))))))
   (let
     [logical-id : i64 (lower-name-cache-resolve-logical-id cache source-id -1)]
     (if (< logical-id 0)

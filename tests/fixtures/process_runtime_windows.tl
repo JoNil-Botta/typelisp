@@ -1,6 +1,7 @@
 (import stdlib.io)
 (import stdlib.process)
-(cfg process-windows-test-hooks (import stdlib.process_runtime))
+(import stdlib.process_runtime)
+(import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.test)
 
@@ -39,7 +40,7 @@
 
 (unsafe
   (extern (create-event
-    [attributes : (MutPtr u64)]
+    [attributes : i64]
     [manual : i32]
     [initial : i32]
     [name : i64]) : i64 (:symbol "CreateEventA")))
@@ -49,6 +50,68 @@
 
 (unsafe
   (extern (wait-single [handle : i64] [milliseconds : i32]) : i32 (:symbol "WaitForSingleObject")))
+
+(unsafe
+  (extern (get-pid) : i32 (:symbol "GetCurrentProcessId")))
+
+(unsafe
+  (extern (open-process [rights : i32] [inherit : i32] [pid : i32]) : i64 (:symbol "OpenProcess")))
+
+(unsafe
+  (extern (get-file-type [handle : i64]) : i32 (:symbol "GetFileType")))
+
+;; Both processes can open this manual-reset event. A bounded wait in the
+;; holder also releases its pipe reader if the parent fails or regresses.
+(unsafe
+  (define (release-event [name : (& str)]) : i64
+    (unsafe
+      (let
+        [bytes : (__tl_dyn-array u8) (io.c-string name)]
+        [event : i64
+          (create-event
+            0
+            1
+            0
+            (cast (ptr->int (io.array-const-ptr bytes)) : i64))]
+        (test.assert-true (!= event 0) "open holder release event")
+        event))))
+
+(unsafe
+  (define (launch-holder [name : String]) : i64
+    (unsafe
+      (let
+        [path : (__tl_dyn-array u8) (io.c-string (io.arg 0))]
+        [line : (__tl_dyn-array u8)
+          (io.c-string (str_cat.str-cat "fixture hold " name))]
+        [startup : (Array u64 13) (make-array u64 13)]
+        [info : (Array u64 3) (make-array u64 3)]
+        (set! (array-ref startup 0) (cast 104 : u64))
+        (set! (array-ref startup 7) (shl (cast 0x100 : u64) 32))
+        (set! (array-ref startup 10) (cast (get-std-handle -10) : u64))
+        (set! (array-ref startup 11) (cast (get-std-handle -11) : u64))
+        (set! (array-ref startup 12) (cast (get-std-handle -12) : u64))
+        (test.assert-true
+          (!=
+            (process_runtime.win-create-process
+              (cast (ptr->int (io.array-const-ptr path)) : i64)
+              (cast (ptr->int (io.array-const-ptr line)) : i64)
+              0
+              0
+              1
+              0
+              0
+              0
+              (cast (ptr->int (__tl_array-data startup)) : i64)
+              (cast (ptr->int (__tl_array-data info)) : i64))
+            0)
+          "start holder")
+        (test.assert-true
+          (!= (close-handle (cast (array-ref info 1) : i64)) 0)
+          "close holder thread")
+        (test.assert-true
+          (!= (close-handle (cast (array-ref info 0) : i64)) 0)
+          "close holder process")
+        (cast (bit-and (array-ref info 2) 0xffffffff) : i64)))))
 
 (define payload-size : i64
   135173)
@@ -101,6 +164,23 @@
 
 (define (child [mode : String]) : i64
   (cond
+    [(string.eq (& mode) "launch-holder")
+      (unsafe
+        (launch-holder (io.arg 2)))]
+    [(string.eq (& mode) "hold")
+      (unsafe
+        (let
+          [event : i64 (release-event (io.arg 2))]
+          (test.assert-i64-eq
+            (cast (get-file-type (get-std-handle -10)) : i64)
+            3
+            "holder inherited pipe")
+          (test.assert-i64-eq
+            (cast (wait-single event 15000) : i64)
+            0
+            "parent returned before deadline")
+          (test.assert-true (!= (close-handle event) 0) "close release event")
+          13))]
     [(string.eq (& mode) "capture")
       (unsafe
         (verify-input payload-size))
@@ -139,6 +219,52 @@
 (define (command [mode : String]) : process.ProcessCommand
   (process.command (io.arg 0) (process.args-single mode)))
 
+(unsafe
+  (define (assert-descendant-stdin) : unit
+    (unsafe
+      (let
+        [name : String
+          (str_cat.str-cat
+            "TypeLispStdinHolder-"
+            (string.int->string (cast (get-pid) : i64)))]
+        [event : i64 (release-event (& name))]
+        (match (process.output
+          (process.command-with-stdin
+            (process.command-with-arg (command "launch-holder") name)
+            (payload)))
+          [(ErrProcessOutput error) (io.panic (process.error-message error))]
+          [(OkProcessOutput output)
+            (let
+              [holder : i64
+                (open-process
+                  0x101000
+                  0
+                  (cast (process.output-status output) : i32))]
+              [code : (Array i32 1) (make-array i32 1)]
+              (test.assert-true (!= holder 0) "holder still exists")
+              (test.assert-true (!= (set-event event) 0) "release holder")
+              (test.assert-i64-eq
+                (cast (wait-single holder 15000) : i64)
+                0
+                "join holder")
+              (test.assert-true
+                (!=
+                  (process_runtime.win-get-exit-code
+                    holder
+                    (__tl_array-data code))
+                  0)
+                "holder exit code")
+              (test.assert-i64-eq
+                (cast (array-ref code 0) : i64)
+                13
+                "holder observed release")
+              (test.assert-true
+                (!= (close-handle holder) 0)
+                "close joined holder"))])
+        (test.assert-true
+          (!= (close-handle event) 0)
+          "close parent release event")))))
+
 (define (expect
   [result : process.ResultProcessOutput]
   [status : i64]
@@ -175,7 +301,12 @@
       (let
         [security : (Array u64 3)
           (array (cast 24 : u64) (cast 0 : u64) (cast 1 : u64))]
-        [sentinel : i64 (create-event (__tl_array-data security) 1 0 0)]
+        [sentinel : i64
+          (create-event
+            (cast (ptr->int (__tl_array-data security)) : i64)
+            1
+            0
+            0)]
         (test.assert-true (!= sentinel 0) "create inheritable event")
         (expect
           (process.output
@@ -247,7 +378,9 @@
         (if (or (= op 1) (= op 2))
           (command "simple")
           (process.command-with-env
-            (process.command-with-stdin (command "simple") "payload")
+            (if (= op 29)
+              (process.command-with-stdin (command "capture") (payload))
+              (process.command-with-stdin (command "simple") "payload"))
             "TYPELISP_PROCESS_FIXTURE"
             "present")))
         [(OkProcessOutput _)
@@ -322,7 +455,7 @@
       true
       "process: CreateFileA(capture) failed (1234); cleanup: DeleteFileA failed (1235)")
     (fault 10 1 0 true "process: GetEnvironmentStringsA failed (1234)")
-    (fault 11 1 0 false "process: FreeEnvironmentStringsA failed (1234)")
+    (fault 11 1 0 true "process: FreeEnvironmentStringsA failed (1234)")
     (fault
       12
       1
@@ -342,6 +475,8 @@
       24
       true
       "process: CreateProcessA failed (1234); cleanup: CloseHandle(stdin reader) failed (1235)")
+    (fault 28 1 0 true "process: SetNamedPipeHandleState(stdin) failed (1234)")
+    (fault 29 1 0 false "process: WaitForSingleObject(stdin) failed (1234)")
     (fault 16 1 0 false "process: WriteFile(stdin) failed (1234)")
     (fault 17 1 0 false "process: WaitForSingleObject failed (1234)")
     (fault
@@ -415,6 +550,8 @@
       10
       ""
       "")
+    (unsafe
+      (assert-descendant-stdin))
     (unsafe
       (assert-ambient-stdin))
     (unsafe

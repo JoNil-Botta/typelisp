@@ -887,6 +887,15 @@
 (cfg
   windows
   (unsafe
+    (extern (win-set-named-pipe-handle-state
+      [handle : i64]
+      [mode : (MutPtr i32)]
+      [collection : i64]
+      [timeout : i64]) : i32 (:symbol "SetNamedPipeHandleState"))))
+
+(cfg
+  windows
+  (unsafe
     (extern (win-set-handle-information
       [handle : i64]
       [mask : i32]
@@ -4146,10 +4155,14 @@
                       0
                       released))
                   0)
-                (windows-cleanup-failed
-                  failure
-                  "FreeEnvironmentStringsA"
-                  (windows-last-error))
+                (let
+                  [code : i64 (windows-last-error)]
+                  (if copied?
+                    (windows-fail failure "FreeEnvironmentStringsA" code true)
+                    (windows-cleanup-failed
+                      failure
+                      "FreeEnvironmentStringsA"
+                      code)))
                 (return 0))
               (when (not copied?) (return 0)))
             (let
@@ -4337,6 +4350,13 @@
               (return 0))
             handle))))))
 
+;; A nonblocking WriteFile may report zero if the entire request exceeds
+;; the pipe quota, even with an empty pipe. Size each request to fit.
+(cfg
+  windows
+  (define windows-stdin-buffer-size : i32
+    65536))
+
 ;: Prepare only the child's three standard streams. The synchronous pipe writer
 ;: stays private and is used after the child has started reading.
 (cfg
@@ -4352,16 +4372,42 @@
           (let
             [ends : (Array i64 2) (make-array i64 2)]
             [pipe : (MutPtr i64) (__tl_array-data ends)]
+            [nowait : (Array i32 1) (array (cast 1 : i32))]
             (when
               (=
                 (if (cfg process-windows-test-hooks (windows-test-take 3) false)
                   0
-                  (win-create-pipe pipe (ptr-offset pipe 1) 0 0))
+                  (win-create-pipe
+                    pipe
+                    (ptr-offset pipe 1)
+                    0
+                    windows-stdin-buffer-size))
                 0)
               (windows-fail failure "CreatePipe" (windows-last-error) true)
               (return false))
             (set! state.stdin-read (array-ref ends 0))
             (set! state.stdin-write (array-ref ends 1))
+            ;; PIPE_NOWAIT applies only to the private writer. The inherited
+            ;; reader retains its ordinary blocking ReadFile semantics.
+            (when
+              (=
+                (if (cfg
+                  process-windows-test-hooks
+                  (windows-test-take 28)
+                  false)
+                  0
+                  (win-set-named-pipe-handle-state
+                    state.stdin-write
+                    (__tl_array-data nowait)
+                    0
+                    0))
+                0)
+              (windows-fail
+                failure
+                "SetNamedPipeHandleState(stdin)"
+                (windows-last-error)
+                true)
+              (return false))
             (when
               (=
                 (if (cfg process-windows-test-hooks (windows-test-take 4) false)
@@ -4579,6 +4625,7 @@
   (unsafe
     (define (windows-write-stdin
       [handle : i64]
+      [process : i64]
       [input : (& ProcessRuntimeMaybeString)]
       [failure : (&mut ProcessWindowsFailure)]) : unit
       (unsafe
@@ -4591,8 +4638,8 @@
             (let
               [remaining : i64 (- size offset)]
               [chunk : i64
-                (if (> remaining 1048576)
-                  1048576
+                (if (> remaining (cast windows-stdin-buffer-size : i64))
+                  (cast windows-stdin-buffer-size : i64)
                   remaining)]
               (when
                 (=
@@ -4625,10 +4672,39 @@
               (let
                 [step : i64 (cast (array-ref written 0) : i64)]
                 (when
-                  (or (<= step 0) (> step chunk))
+                  (or (< step 0) (> step chunk))
                   (windows-fail failure "WriteFile(stdin progress)" step false)
                   (return unit))
-                (set! offset (+ offset step))))))))))
+                (set! offset (+ offset step))
+                ;; A full byte pipe can return success with zero progress.
+                ;; Back off on the process handle and abandon any remaining
+                ;; bytes when the direct child exits, even with other readers.
+                (when
+                  (< offset size)
+                  (let
+                    [wait : i32
+                      (if (cfg
+                        process-windows-test-hooks
+                        (windows-test-take 29)
+                        false)
+                        -1
+                        (win-wait-single
+                          process
+                          (if (= step 0)
+                            1
+                            0)))]
+                    (unless
+                      (= wait 258)
+                      (when
+                        (!= wait 0)
+                        (windows-fail
+                          failure
+                          "WaitForSingleObject(stdin)"
+                          (if (= wait -1)
+                            (windows-last-error)
+                            (windows-exit-dword->status wait))
+                          false))
+                      (return unit))))))))))))
 
 ;: Return the wait DWORD or Win32 result, retaining a distinct failed-wait path.
 ;: On a failed wait, terminate and reap the child before releasing owned handles.
@@ -4734,7 +4810,11 @@
               "CloseHandle(stdin reader)")
             (when
               (!= state.stdin-write 0)
-              (windows-write-stdin state.stdin-write input (&mut failure)))
+              (windows-write-stdin
+                state.stdin-write
+                state.process
+                input
+                (&mut failure)))
             (windows-close-owned
               (&mut state.stdin-write)
               (&mut failure)

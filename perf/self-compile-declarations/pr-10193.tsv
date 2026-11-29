@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-4349.951	Remove the retired emitter and its eligibility and dispatch code. Same-workspace Cachegrind on the preceding replay measured 120881072679 to 120355245884 Ir (base 3c0b2f5fc, retirement b28e9d528).

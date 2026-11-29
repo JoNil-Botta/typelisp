@@ -1,0 +1,2 @@
+decl_scope_forward|all|0,2|tests/integration/decl_scope_forward.tl|11|-|-|decl_scope_provider.tl|-
+decl_scope_import|all|0,2|tests/integration/decl_scope_import.tl|11|-|-|decl_scope_dep.tl|-

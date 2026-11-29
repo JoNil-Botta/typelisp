@@ -1,0 +1,1 @@
+decl_scope_qualifier|check-fail|tests/safety/decl_scope_qualifier/main.tl|tests/safety/decl_scope_qualifier/provider.tl:3:13|typecheck: unbound name Choice.A

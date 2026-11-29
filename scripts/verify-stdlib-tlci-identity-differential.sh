@@ -407,4 +407,27 @@ for failure_case in unmatched-open too-many-arguments; do
         fail "$failure_case native/source diagnostics differ"
 done
 
+# The integration manifests pin the result of each declaration expansion.
+# Exercise the same output scopes with the source transformer dependencies.
+for scope_case in decl_scope_import decl_scope_forward; do
+    scope_source="$ROOT/tests/integration/$scope_case.tl"
+    "$COMPILER" compile "$scope_source" -o "$DEFAULT_DIR/$scope_case.s"
+    (cd "$MODIFIED_ROOT" && "$COMPILER" compile "$scope_source" --stdlib-root stdlib -o "$SOURCE_DIR/$scope_case.s")
+    cmp "$DEFAULT_DIR/$scope_case.s" "$SOURCE_DIR/$scope_case.s" ||
+        fail "$scope_case changed across macro expansion routes"
+done
+scope_source="$ROOT/tests/safety/decl_scope_qualifier/main.tl"
+for route in native source; do
+    if [ "$route" = native ]; then
+        set -- "$ROOT"
+    else
+        set -- "$MODIFIED_ROOT" --stdlib-root stdlib
+    fi
+    if (cd "$1" && shift && "$COMPILER" check "$scope_source" "$@") > "$FAILURE_DIR/qualifier.$route" 2>&1; then
+        fail "$route accepted a caller-only qualifier"
+    fi
+    grep -F 'typecheck: unbound name Choice.A' "$FAILURE_DIR/qualifier.$route" >/dev/null ||
+        fail "$route lost the free qualifier diagnostic"
+done
+
 echo "tlci identity differential passed for $IDENTITY_COUNT identities across $FIXTURE_COUNT fixtures plus failure controls"

@@ -58,6 +58,8 @@
   -2)
 (define absent : i64
   -3)
+(define weak-undefined : i64
+  -6)
 
 (define (new) : Graph
   (Graph (sections.new) (symbols.new) (edges.new) (names.with-capacity 256)))
@@ -87,11 +89,13 @@
       (cond
         [(= s.section undefined)
           (when
-            (and (= prior absent) (not s.weak))
+            (or (= prior absent) (and (= prior weak-undefined) (not s.weak)))
             (names.insert-ref!
               (&mut g.globals)
               (string.copy (& s.name))
-              undefined))]
+              (if s.weak
+                weak-undefined
+                undefined)))]
         [(< prior 0)
           (names.insert-ref!
             (&mut g.globals)
@@ -136,7 +140,7 @@
     (set! (array-ref g.sections.slots section).live true)
     (queue.push-ref! work section)))
 
-(define (select! [g : (&mut Graph)] [entry : i64]) : Status
+(define (select! [g : (&mut Graph)] [entry : i64]) : unit
   (let
     [work : queue.Vec (queue.new)]
     [index : i64 0]
@@ -153,17 +157,13 @@
           (let
             [ref : i64 (array-ref g.edges.slots edge).symbol]
             [id : i64 (winner g ref)]
-            (if (< id 0)
-              (unless
-                (array-ref g.symbols.slots ref).weak
-                (return
-                  (Err
-                    (cat.str-cat
-                      "undefined reference to "
-                      (string.copy (& (array-ref g.symbols.slots ref).name))))))
+            ;; Linker-provided boundaries have values only after liveness.
+            ;; Unresolved targets have no graph edge and are checked at fixup.
+            (when
+              (>= id 0)
               (let
                 [section : i64 (array-ref g.symbols.slots id).section]
                 (when (>= section 0) (enqueue! g (&mut work) section))))
             (set! edge (array-ref g.edges.slots edge).next))))
       (+= index 1))
-    (Ok)))
+    unit))

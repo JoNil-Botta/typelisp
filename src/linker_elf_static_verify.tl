@@ -7,6 +7,32 @@
 (import stdlib.crypto_sha256 as sha)
 (import stdlib.iterator)
 
+(define (load-span?
+  [p : (& p layout.Plan)]
+  [i : i64]
+  [offset : i64]
+  [file : i64]
+  [memory : i64]) : bool
+  (let
+    [text : (& p layout.Range) (& (array-ref p.ranges input.code))]
+    [data : (& p layout.Range) (& (array-ref p.ranges input.data))]
+    (cond
+      [(= i 1)
+        (and
+          (= offset 0)
+          (= file (array-ref p.ranges input.abort-rows).end)
+          (= memory file))]
+      [(= i 2)
+        (and
+          (= offset text.start)
+          (= file (- text.end text.start))
+          (= memory file))]
+      [else
+        (and
+          (= offset data.start)
+          (= file (- data.end data.start))
+          (= memory (- (array-ref p.ranges input.tbss).end data.start)))])))
+
 (define (structure [image : (& i (__tl_dyn-array u8))] [p : (& p layout.Plan)]) : graph.Status
   (let
     [n : i64 (array-length image)]
@@ -71,6 +97,9 @@
                   (= addr (+ layout.image-base offset))
                   (>= addr last-end))
                 (return (Err "overlapping or misaligned ELF load segments")))
+              (unless
+                (load-span? p i offset file mem)
+                (return (Err "ELF load extent differs from section plan")))
               (set! last-end (layout.align (+ addr mem) layout.page))
               (when
                 (and (= i 2) (or (< p.entry addr) (>= p.entry (+ addr file))))
@@ -100,6 +129,11 @@
                 [tls : (& p layout.Range) (& (array-ref p.ranges input.tbss))]
                 (unless
                   (and
+                    (=
+                      offset
+                      (layout.align
+                        (array-ref p.ranges input.data).end
+                        tls.alignment))
                     (= addr (+ layout.image-base tls.start))
                     (= a tls.alignment)
                     (= file 0)

@@ -148,4 +148,32 @@ test "$(cat "$RUN/bad.status")" != 0
 grep -q 'overlapping static ELF relocations' "$RUN/bad.err"
 test ! -e "$RUN/bad-image"
 
+# Verify the readback against post-serialization corruption, including one
+# byte of symbol table being mapped into what should be zero-initialized BSS.
+cat > "$RUN/mutation.s" <<'ASM'
+.text
+.globl _tl_start
+_tl_start: .quad space
+.bss
+space: .zero 16
+ASM
+as -mx86-used-note=no "$RUN/mutation.s" -o "$RUN/mutation.o"
+"$RUN/driver" --mutations "$RUN/mutation.o"
+
+# A start/stop marker is provided only for an actual live output table.
+cat > "$RUN/no-table.s" <<'ASM'
+.text
+.globl _tl_start
+_tl_start: .quad __start_tl_abort_sites
+.section .text.unused,"ax"
+.byte 0
+.section tl_abort_sites,"ao",@progbits,.text.unused
+.byte 0
+ASM
+as -mx86-used-note=no "$RUN/no-table.s" -o "$RUN/no-table.o"
+capture "$RUN/bad" "$RUN/driver" "$RUN/no-table.o" '' "$RUN/bad-image"
+test "$(cat "$RUN/bad.status")" != 0
+grep -q 'undefined reference to __start_tl_abort_sites' "$RUN/bad.err"
+test ! -e "$RUN/bad-image"
+
 echo 'Static ELF build/run, GNU parity, layout, relocation bounds and publication passed.'

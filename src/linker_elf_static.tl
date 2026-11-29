@@ -56,38 +56,6 @@
               (&mut g)
               (&mut groups)
               (& (byte_buf.to-string contents))))]))
-    (when
-      (= (graph.global (& g) "__start_tl_abort_sites") graph.undefined)
-      (try
-        (graph.add-symbol!
-          (&mut g)
-          (graph.LinkSymbol
-            "__start_tl_abort_sites"
-            input.first-row
-            0
-            true
-            false
-            false
-            false
-            16
-            2
-            0))))
-    (when
-      (= (graph.global (& g) "__stop_tl_abort_sites") graph.undefined)
-      (try
-        (graph.add-symbol!
-          (&mut g)
-          (graph.LinkSymbol
-            "__stop_tl_abort_sites"
-            input.past-rows
-            0
-            true
-            false
-            false
-            false
-            16
-            2
-            0))))
     (let
       [out : byte_buf.ByteBuf
         (byte_buf.from-array (try (image.render! (&mut g))))]

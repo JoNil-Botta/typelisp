@@ -34,14 +34,15 @@ bytes preceding the runtime thread pointer, with at most 16-byte alignment.
 * Section selection starts at the entry and follows relocation targets and
   associated `SHF_LINK_ORDER` abort rows. Local symbols keep their input
   identity. The output groups live `tl_abort_sites` rows and resolves their
-  start/stop references. Included byte-aligned mergeable strings keep their
+  start/stop references only when a contribution survives. Included byte-aligned mergeable strings keep their
   original bytes and offsets.
 * Accepted loadable data is executable or read-only `PROGBITS`, writable
   `PROGBITS`, writable `NOBITS`, and zero-initialized TLS. Section alignment
   is a power of two through 4096. The image limit is 256 MiB. Fixed-width
   RELA fields support absolute 64-bit, unsigned and signed 32-bit,
   PC32, PLT32 and local-exec TPOFF32. A relocation must fit both the input
-  field and the mathematical result width. No dynamic loader is involved.
+  field and the mathematical result width. Overlapping fields and absolute
+  input symbol values above INT64_MAX are rejected. No dynamic loader is involved.
 * Allocated sections with other semantics, executable stack requests,
   initialized TLS, IFUNC, GOT/dynamic relocations and relocations into NOBITS
   are outside the row. This is a compiler link path, with no general-purpose

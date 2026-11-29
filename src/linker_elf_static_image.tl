@@ -231,6 +231,18 @@
         (- tls.end tls.start)
         tls.alignment))))
 
+(define (provide-boundary!
+  [g : (&mut graph.Graph)]
+  [name : String]
+  [boundary : i64]) : graph.Status
+  (let
+    [prior : i64 (graph.global g (& name))]
+    (if (or (= prior graph.undefined) (= prior graph.weak-undefined))
+      (graph.add-symbol!
+        g
+        (graph.LinkSymbol name boundary 0 true false false false 16 2 0))
+      (Ok))))
+
 (define (render! [g : (&mut g graph.Graph)]) : ResultImage
   (let
     [entry : i64 (graph.global g "_tl_start")]
@@ -238,9 +250,17 @@
     (let
       [section : i64 (array-ref g.symbols.slots entry).section]
       (unless (>= section 0) (return (Err "invalid ELF entry symbol")))
-      (try (graph.select! g section)))
+      (graph.select! g section))
     (let
       [p : plan.Plan (try (plan.plan! g entry))]
+      [_
+        : unit
+        ;; With start-stop-gc the reference cannot root the rows. Only a
+        ;; surviving output table can provide either boundary symbol.
+        (when
+          (> (array-ref p.ranges input.abort-rows).alignment 0)
+          (try (provide-boundary! g "__start_tl_abort_sites" input.first-row))
+          (try (provide-boundary! g "__stop_tl_abort_sites" input.past-rows)))]
       [metadata : tables.Tables (try (tables.build g (& p)))]
       [out : (__tl_dyn-array u8) (__tl_make-array u8 metadata.end)]
       [written : (__tl_dyn-array u8)

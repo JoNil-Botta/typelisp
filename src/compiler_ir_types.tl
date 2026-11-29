@@ -2912,29 +2912,152 @@
   (first i64)
   (second i64))
 
-;: AddrOf's storage var is not a use (compiler-ir-instr-visit-uses); a walker
-;: that counts it matches AddrOf first. The arms are ordered by dynamic
-;: frequency: a match lowers to a linear tag compare chain, so an arm's
-;: position is its cost.
-(define (compiler-ir-instr-short-var-uses [instr : (& instr CompilerIrInstr)]) : CompilerIrShortVarUses
-  (match instr
+;; Emit a borrowed short-operand pair, either as var ids or into the
+;; caller's use list. An absent operand has no role and generates no work.
+(defmacro (compiler-ir-short-use-pair
+  [mode : Expr]
+  [first-role : Expr]
+  [first : Expr]
+  [second-role : Expr]
+  [second : Expr]
+  [vars? : Expr]
+  [out : Expr]) : Expr
+  (let
+    [has-first?
+      (match first
+        [(Expr.Var "_") false]
+        [_ true])]
+    [has-second?
+      (match second
+        [(Expr.Var "_") false]
+        [_ true])]
+    (match mode
+      [(Expr.Var "ids")
+        `(CompilerIrShortVarUses
+          true
+          ,(if has-first?
+            `(compiler-ir-value-short-use ,first)
+            '-1)
+          ,(if has-second?
+            `(compiler-ir-value-short-use ,second)
+            '-1))]
+      [_
+        `(begin
+          ,(if has-first?
+            `(compiler-ir-use-borrowed-push! ,out ,vars? ,first-role ,first)
+            'unit)
+          ,(if has-second?
+            `(compiler-ir-use-borrowed-push! ,out ,vars? ,second-role ,second)
+            'unit)
+          true)])))
+
+;; AddrOf's storage var is not a use. Decode common scalar operands in
+;; operand order from the borrowed instruction, including symbols and roles
+;; when the caller needs those.
+(defmacro (compiler-ir-instr-decode-short-uses
+  [instr : Expr]
+  [mode : Expr]
+  [vars? : Expr]
+  [out : Expr]
+  [fallback : Expr]) : Expr
+  `(match ,instr
     [(or (Alloc _ _) (Jump _) (LaneId _ _ _) (AddrOf _ _ _) (EntryArgc _)
          (EntryArgv _) (EntryEnvp _))
-      (CompilerIrShortVarUses true -1 -1)]
-    [(or (Gep _ a b _) (StorePtr a b _) (StoreOwned a b _) (BinOp _ _ a b _)
-         (CopyBytes a b _) (BoundsCheck a b _) (MaskBinOp _ _ a b _)
-         (VectorLoad _ a b _ _) (TailMask _ a b _) (CpuId _ a b _))
-      (CompilerIrShortVarUses
-        true
-        (compiler-ir-value-short-use a)
-        (compiler-ir-value-short-use b))]
-    [(or (Mov _ src _) (Load _ src _) (Branch src _ _) (Cast _ src _ _)
-         (UnOp _ _ src _) (Word _ src _ _) (Store _ src _) (Switch src _ _ _)
-         (TotalEnumSwitch src _ _ _ _) (TotalEnumBranch src _ _)
-         (Bitcast _ src _ _) (Splat _ src _ _) (VectorReduce _ _ src _ _)
-         (MaskNot _ src _) (MaskReduce _ _ src _) (Xgetbv _ src))
-      (CompilerIrShortVarUses true (compiler-ir-value-short-use src) -1)]
-    [_ (CompilerIrShortVarUses false -1 -1)]))
+      (compiler-ir-short-use-pair ,mode _ _ _ _ ,vars? ,out)]
+    [(or (Gep _ a b _) (StorePtr a b _) (StoreOwned a b _)
+         (VectorLoad _ a b _ _))
+      (compiler-ir-short-use-pair
+        ,mode
+        (compiler-ir-role-address)
+        a
+        (compiler-ir-role-scalar)
+        b
+        ,vars?
+        ,out)]
+    [(or (BinOp _ _ a b _) (BoundsCheck a b _) (TailMask _ a b _)
+         (CpuId _ a b _))
+      (compiler-ir-short-use-pair
+        ,mode
+        (compiler-ir-role-scalar)
+        a
+        (compiler-ir-role-scalar)
+        b
+        ,vars?
+        ,out)]
+    [(CopyBytes a b _)
+      (compiler-ir-short-use-pair
+        ,mode
+        (compiler-ir-role-address)
+        a
+        (compiler-ir-role-address)
+        b
+        ,vars?
+        ,out)]
+    [(MaskBinOp _ _ a b _)
+      (compiler-ir-short-use-pair
+        ,mode
+        (compiler-ir-role-mask)
+        a
+        (compiler-ir-role-mask)
+        b
+        ,vars?
+        ,out)]
+    [(or (Mov _ src _) (Cast _ src _ _) (UnOp _ _ src _) (Word _ src _ _)
+         (Store _ src _) (Bitcast _ src _ _) (Splat _ src _ _) (Xgetbv _ src))
+      (compiler-ir-short-use-pair
+        ,mode
+        (compiler-ir-role-scalar)
+        src
+        _
+        _
+        ,vars?
+        ,out)]
+    [(Load _ src _)
+      (compiler-ir-short-use-pair
+        ,mode
+        (compiler-ir-role-address)
+        src
+        _
+        _
+        ,vars?
+        ,out)]
+    [(or (Branch src _ _) (Switch src _ _ _) (TotalEnumSwitch src _ _ _ _)
+         (TotalEnumBranch src _ _))
+      (compiler-ir-short-use-pair
+        ,mode
+        (compiler-ir-role-condition)
+        src
+        _
+        _
+        ,vars?
+        ,out)]
+    [(VectorReduce _ _ src _ _)
+      (compiler-ir-short-use-pair
+        ,mode
+        (compiler-ir-role-vector)
+        src
+        _
+        _
+        ,vars?
+        ,out)]
+    [(or (MaskNot _ src _) (MaskReduce _ _ src _))
+      (compiler-ir-short-use-pair
+        ,mode
+        (compiler-ir-role-mask)
+        src
+        _
+        _
+        ,vars?
+        ,out)]
+    [_ ,fallback]))
+
+(define (compiler-ir-instr-short-var-uses [instr : (& instr CompilerIrInstr)]) : CompilerIrShortVarUses
+  (compiler-ir-instr-decode-short-uses
+    instr
+    ids
+    _
+    _
+    (CompilerIrShortVarUses false -1 -1)))
 
 ;: Append the var ids `instr` uses to `out`, in operand order and with
 ;: repeats; AddrOf's storage var is not one.
@@ -2952,19 +3075,26 @@
         compiler-ir-use-var-id-push!
         out))))
 
-(define (compiler-ir-use-push!
+(define (compiler-ir-use-borrowed-push!
   [out : (&mut out CompilerIrUseList)]
   [vars? : bool]
   [role : CompilerIrOperandRole]
-  [value : CompilerIrValue]) : unit
+  [value : (& value CompilerIrValue)]) : unit
   (let
-    [use : CompilerIrUse (compiler-ir-value-use role (& value))]
+    [use : CompilerIrUse (compiler-ir-value-use role value)]
     (unless
       (or (= use.kind (NoUse)) (and (not vars?) (= use.kind (VarUse))))
       (when
         (= (array-length out.slots) 0)
         (set! out.slots (__tl_make-array CompilerIrUse 4)))
       (compiler-ir-use-list-push out use))))
+
+(define (compiler-ir-use-push!
+  [out : (&mut out CompilerIrUseList)]
+  [vars? : bool]
+  [role : CompilerIrOperandRole]
+  [value : CompilerIrValue]) : unit
+  (compiler-ir-use-borrowed-push! out vars? role (& value)))
 
 ;; `value` as a use under `role`; a constant is a NoUse.
 (define (compiler-ir-value-use
@@ -2978,21 +3108,25 @@
     [(RuntimeGlobal id) (CompilerIrUse role (RuntimeGlobalUse) id)]
     [_ (CompilerIrUse role (NoUse) -1)]))
 
+;: Collect uses after the short decoder has reported a complex instruction.
+(define (compiler-ir-instr-complex-uses-into!
+  [instr : (& instr CompilerIrInstr)]
+  [vars? : bool]
+  [out : (&mut out CompilerIrUseList)]) : unit
+  (compiler-ir-instr-visit-uses
+    (owned_view.compiler-owned-reference-shared-view instr)
+    compiler-ir-use-push!
+    out
+    vars?))
+
 ;; The uses of `instr`, in operand order: its var uses too when `vars?`.
 (define (compiler-ir-instr-uses-with-into!
   [instr : (& instr CompilerIrInstr)]
   [vars? : bool]
   [out : (&mut out CompilerIrUseList)]) : unit
-  (match instr
-    [(or (Alloc _ _) (Jump _) (LaneId _ _ _) (AddrOf _ _ _) (EntryArgc _)
-         (EntryArgv _) (EntryEnvp _))
-      unit]
-    [_
-      (compiler-ir-instr-visit-uses
-        (owned_view.compiler-owned-reference-shared-view instr)
-        compiler-ir-use-push!
-        out
-        vars?)]))
+  (unless
+    (compiler-ir-instr-decode-short-uses instr collect vars? out false)
+    (compiler-ir-instr-complex-uses-into! instr vars? out)))
 
 ;: Append the var and symbol uses of `instr` to `out`, in operand order.
 (define (compiler-ir-instr-uses-into!
@@ -3007,10 +3141,7 @@
 (define (compiler-ir-instr-symbol-uses-into!
   [instr : (& instr CompilerIrInstr)]
   [out : (&mut out CompilerIrUseList)]) : unit
-  (unless
-    (compiler-ir-short-var-uses-symbol-free?
-      (& (compiler-ir-instr-short-var-uses instr)))
-    (compiler-ir-instr-uses-with-into! instr false out)))
+  (compiler-ir-instr-uses-with-into! instr false out))
 
 ;: Whether a short instruction's operands are all vars and constants.
 (define (compiler-ir-short-var-uses-symbol-free?

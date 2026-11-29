@@ -1446,12 +1446,12 @@
   (let
     [sources : opt.OptValueSources (opt.opt-value-sources-new)]
     [independent : opt.OptValueSources (opt.opt-value-sources-new)]
-    (set! sources (opt.opt-gvn-defs-add sources -1))
-    (set! sources (opt.opt-gvn-defs-add sources 0))
+    (opt.opt-gvn-defs-add! (&mut sources) -1 1)
+    (opt.opt-gvn-defs-add! (&mut sources) 0 1)
     ;; Grow repeatedly, preserving both definitions and the candidate count.
-    (set! sources (opt.opt-gvn-defs-add sources 15))
-    (set! sources (opt.opt-gvn-defs-add sources 512))
-    (set! sources (opt.opt-gvn-defs-add sources 0))
+    (opt.opt-gvn-defs-add! (&mut sources) 15 1)
+    (opt.opt-gvn-defs-add! (&mut sources) 512 1)
+    (opt.opt-gvn-defs-add! (&mut sources) 0 1)
     (test.assert-i64-eq
       (opt.opt-gvn-count sources -1)
       1
@@ -35938,15 +35938,15 @@
       ;; variant when the body may write globals, invariant when it provably
       ;; cannot.
       [(let
-          [loop-defs (opt_i64_i64_map.with-capacity 4)]
-          [hoisted (opt_i64_i64_map.with-capacity 4)]
+          [loop-defs (opt.opt-used-array-new 0)]
+          [hoisted (opt.opt-used-array-new 0)]
           [value (ir.CompilerIrValue.Global (opt-test-symbol "g"))]
           (opt.opt-licm-value-invariant? false loop-defs hoisted value))
         26]
       [(not
           (let
-            [loop-defs (opt_i64_i64_map.with-capacity 4)]
-            [hoisted (opt_i64_i64_map.with-capacity 4)]
+            [loop-defs (opt.opt-used-array-new 0)]
+            [hoisted (opt.opt-used-array-new 0)]
             [value (ir.CompilerIrValue.Global (opt-test-symbol "g"))]
             (opt.opt-licm-value-invariant? true loop-defs hoisted value)))
         126]
@@ -67762,7 +67762,7 @@ done:
         (& blocks)
         (& cells.arg-global)
         (& (opt-le-params 1)))]
-    [copies (opt_i64_i64_map.with-capacity 1)]
+    [copies (opt.OptBoundsDomVarRows (opt.opt-used-array-new 0))]
     (opt.opt-len-eq-field-guarded?
       type-segment-bases
       use

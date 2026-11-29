@@ -444,13 +444,20 @@
 
 (define (spec-template-env-has-template?
   [templates : spec.SpecTemplateEnv]
+  [intern-state : (&mut intern-state spec_ci.InternCompatState)]
   [name-id : i64]) : bool
-  (match (spec.spec-template-lookup templates name-id)
-    [(Some _) true]
+  (match (spec.spec-template-lookup templates intern-state name-id)
+    [(Template _ _) true]
     [(None) false]))
 
 (define (compiler-specialize-dense-template-shadow-state-ok?) : bool
   (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [intern-state : spec_ci.InternCompatState
+      (spec_ci.intern-compat-state-capture-active)]
+    [owner : spec.SpecOwnerContext
+      (spec.spec-owner-context-new pools intern-state)]
+    [decls : ast.AstDeclList (ast.ast-decl-list-new)]
     [items : spec.SpecTemplateList (spec.spec-template-list-new)]
     [_x : unit
       (spec.spec-template-list-push
@@ -474,7 +481,8 @@
           (I64)
           (Literal (ast.ast-lit-int 2))
           false))]
-    [base : spec.SpecTemplateEnv (spec.spec-template-env-from-list (& items))]
+    [base : spec.SpecTemplateEnv
+      (spec.spec-template-env-from-list (& items) (& owner) (& decls))]
     [shadow-x : spec.SpecTemplateEnv
       (spec.spec-template-env-shadow-name base cbi.compiler-builtin-id-fix-x)]
     [duplicate-x : spec.SpecTemplateEnv
@@ -546,7 +554,8 @@
       (spec.spec-template-env-shadow-let-binding-names param-both bindings)]
     [unrelated : spec.SpecTemplateEnv
       (spec.spec-template-env-shadow-name base cbi.compiler-builtin-id-fix-flag)]
-    [wide : spec.SpecTemplateEnv (spec.spec-template-env-from-list (& items))]
+    [wide : spec.SpecTemplateEnv
+      (spec.spec-template-env-from-list (& items) (& owner) (& decls))]
     [ok : bool true]
     ;; Cross multiple dense-record growth boundaries with repeated names.
     (for [index (iterator.range 0 64)]
@@ -563,79 +572,104 @@
       ok
       (and
         ok
-        (spec-template-env-has-template? base cbi.compiler-builtin-id-fix-x)
         (spec-template-env-has-template?
           base
+          (&mut intern-state)
+          cbi.compiler-builtin-id-fix-x)
+        (spec-template-env-has-template?
+          base
+          (&mut intern-state)
           cbi.compiler-builtin-id-fix-second)
         (not
           (spec-template-env-has-template?
             shadow-x
+            (&mut intern-state)
             cbi.compiler-builtin-id-fix-x))
         (spec-template-env-has-template?
           shadow-x
+          (&mut intern-state)
           cbi.compiler-builtin-id-fix-second)
         (not
           (spec-template-env-has-template?
             duplicate-x
+            (&mut intern-state)
             cbi.compiler-builtin-id-fix-x))
         (spec-template-env-has-template?
           duplicate-x
+          (&mut intern-state)
           cbi.compiler-builtin-id-fix-second)
         (spec-template-env-has-template?
           sibling-second
+          (&mut intern-state)
           cbi.compiler-builtin-id-fix-x)
         (not
           (spec-template-env-has-template?
             sibling-second
+            (&mut intern-state)
             cbi.compiler-builtin-id-fix-second))
         (not
           (spec-template-env-has-template?
             nested-both
+            (&mut intern-state)
             cbi.compiler-builtin-id-fix-x))
         (not
           (spec-template-env-has-template?
             nested-both
+            (&mut intern-state)
             cbi.compiler-builtin-id-fix-second))
         (not
           (spec-template-env-has-template?
             pattern-both
+            (&mut intern-state)
             cbi.compiler-builtin-id-fix-x))
         (not
           (spec-template-env-has-template?
             pattern-both
+            (&mut intern-state)
             cbi.compiler-builtin-id-fix-second))
         (not
           (spec-template-env-has-template?
             param-both
+            (&mut intern-state)
             cbi.compiler-builtin-id-fix-x))
         (not
           (spec-template-env-has-template?
             param-both
+            (&mut intern-state)
             cbi.compiler-builtin-id-fix-second))
         (not
           (spec-template-env-has-template?
             binding-both
+            (&mut intern-state)
             cbi.compiler-builtin-id-fix-x))
         (not
           (spec-template-env-has-template?
             binding-both
+            (&mut intern-state)
             cbi.compiler-builtin-id-fix-second))
         (not
           (spec-template-env-has-template?
             param-then-binding
+            (&mut intern-state)
             cbi.compiler-builtin-id-fix-x))
         (not
           (spec-template-env-has-template?
             param-then-binding
+            (&mut intern-state)
             cbi.compiler-builtin-id-fix-second))
         (spec-template-env-has-template?
           unrelated
+          (&mut intern-state)
           cbi.compiler-builtin-id-fix-x)
-        (not
-          (spec-template-env-has-template? wide cbi.compiler-builtin-id-fix-x))
         (not
           (spec-template-env-has-template?
             wide
+            (&mut intern-state)
+            cbi.compiler-builtin-id-fix-x))
+        (not
+          (spec-template-env-has-template?
+            wide
+            (&mut intern-state)
             cbi.compiler-builtin-id-fix-second))
         ;; Every shadow of a templated name appends one dense slot, even when
         ;; the name is already shadowed, and a missing-template name appends
@@ -660,8 +694,14 @@
     ;; Revisit the root after the deepest snapshot to catch leaked counts.
     (and
       ok
-      (spec-template-env-has-template? base cbi.compiler-builtin-id-fix-x)
-      (spec-template-env-has-template? base cbi.compiler-builtin-id-fix-second))))
+      (spec-template-env-has-template?
+        base
+        (&mut intern-state)
+        cbi.compiler-builtin-id-fix-x)
+      (spec-template-env-has-template?
+        base
+        (&mut intern-state)
+        cbi.compiler-builtin-id-fix-second))))
 
 (define (compiler-specialize-type-shadow-ok?) : bool
   (match (parser.parse-ast-source
@@ -1177,6 +1217,12 @@
 
 (define (compiler-specialize-boxed-tails-ok?) : bool
   (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [intern-state : spec_ci.InternCompatState
+      (spec_ci.intern-compat-state-capture-active)]
+    [owner : spec.SpecOwnerContext
+      (spec.spec-owner-context-new pools intern-state)]
+    [decls : ast.AstDeclList (ast.ast-decl-list-new)]
     [templates : spec.SpecTemplateList
       (let
         [out : spec.SpecTemplateList (spec.spec-template-list-new)]
@@ -1202,7 +1248,7 @@
             false))
         out)]
     [template-env : spec.SpecTemplateEnv
-      (spec.spec-template-env-from-list (& templates))]
+      (spec.spec-template-env-from-list (& templates) (& owner) (& decls))]
     [cache : spec_id_i64_map.Map
       (let
         [seed-cache : spec_id_i64_map.Map (spec_id_i64_map.with-capacity 8)]
@@ -1238,8 +1284,9 @@
     (and
       (match (spec.spec-template-lookup
         template-env
+        (&mut intern-state)
         cbi.compiler-builtin-id-fix-second)
-        [(Some template)
+        [(Template template _)
           (match template
             [(Item _ _ name _ _ _ _)
               (= name cbi.compiler-builtin-id-fix-second)])]

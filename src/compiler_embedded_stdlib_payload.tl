@@ -181,6 +181,8 @@
 
 (include-str-lzss payload-leb128 "../stdlib/leb128.tl")
 
+(include-str-lzss payload-crypto-random "../stdlib/crypto_random.tl")
+
 (defenum CompilerEmbeddedStdlibPayload
   (CompilerEmbeddedStdlibPayloadNone)
   (CompilerEmbeddedStdlibPayloadSome (__tl_dyn-array u8)))
@@ -364,10 +366,12 @@
       (compiler-embedded-stdlib-payload-copy payload-x509)]
     [(string.eq suffix "leb128.tl")
       (compiler-embedded-stdlib-payload-copy payload-leb128)]
+    [(string.eq suffix "crypto_random.tl")
+      (compiler-embedded-stdlib-payload-copy payload-crypto-random)]
     [else (CompilerEmbeddedStdlibPayloadNone)]))
 
 (define (compiler-embedded-stdlib-payload-suffix-count) : i64
-  84)
+  85)
 
 (define (compiler-embedded-stdlib-payload-suffix-at [index : i64]) : String
   (match index
@@ -455,4 +459,5 @@
     [81 "x509_time.tl"]
     [82 "x509.tl"]
     [83 "leb128.tl"]
+    [84 "crypto_random.tl"]
     [_ ""]))

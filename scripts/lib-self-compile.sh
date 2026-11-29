@@ -508,12 +508,28 @@ sc_gate_decide() {
 
 # --- reference selection ------------------------------------------------------
 
+# The workflow runs request is already scoped by workflow, event, branch and
+# SHA. An empty result after client-side filtering does not prove absence.
+sc_reference_runs_state() {
+    jq -ers '
+        if length != 1 then error("expected one runs response") else .[0] end
+        | if ((.workflow_runs | type) != "array")
+            or ((.total_count | type) != "number")
+            or (.total_count < (.workflow_runs | length))
+            or (.total_count != (.total_count | floor))
+          then error("invalid workflow runs response")
+          elif .total_count == 0 then "zero"
+          elif (.workflow_runs | length) > 0 then "present"
+          else error("empty page with a positive workflow run count")
+          end' "$1"
+}
+
 # sc_select_reference_run RUNS_JSON REPO COMMIT
 #   RUNS_JSON is the reference workflow's runs list for head_sha=COMMIT. Prints
 #   `id<TAB>attempt<TAB>status<TAB>conclusion` of the newest run that is a push
 #   to main of the reviewed workflow in this repository, or nothing.
 sc_select_reference_run() {
-    jq -r --arg repo "$2" --arg sha "$3" --arg path "$SC_REFERENCE_WORKFLOW" '
+    _ssrr_result=$(jq -r --arg repo "$2" --arg sha "$3" --arg path "$SC_REFERENCE_WORKFLOW" '
         [.workflow_runs[]
          | select(.event == "push"
                   and .head_branch == "main"
@@ -523,7 +539,8 @@ sc_select_reference_run() {
                   and .head_repository.full_name == $repo)]
         | sort_by(.run_number, .id) | last // empty
         | [(.id | tostring), (.run_attempt | tostring), .status, (.conclusion // "")]
-        | @tsv' "$1" | tr -d '\r'
+        | @tsv' "$1") || return 1
+    [ -z "$_ssrr_result" ] || printf '%s\n' "$_ssrr_result" | tr -d '\r'
 }
 
 # sc_job_latest JOBS_JSON NAME  ->  `attempt<TAB>status<TAB>conclusion` of the
@@ -1036,6 +1053,18 @@ sc_account_outcome() {
     fi
 }
 
+# The backfill is published only when the staged account has all its terms.
+sc_account_backfill_complete() {
+    _sabc_step=$(sc_record_get "$1" sum.step) &&
+        _sabc_own=$(sc_record_get "$1" sum.own) &&
+        _sabc_a=$(sc_record_get "$1" sum.a) &&
+        _sabc_delta=$(sc_record_get "$1" sum.reproduction_delta) || return 1
+    [ "$(sc_record_get "$1" complete)" = yes ] &&
+        [ "$(sc_record_get "$1" count.unresolved)" = 0 ] &&
+        [ "$(sc_record_get "$1" count.unattributed)" = 0 ] &&
+        [ "$(sc_bn sub "$(sc_bn sub "$_sabc_step" "$_sabc_own")" "$_sabc_a")" = "$_sabc_delta" ]
+}
+
 # sc_account_valid ACCOUNT COMMIT  ->  succeeds for a well-formed account whose
 # last merge is COMMIT.
 sc_account_valid() {
@@ -1049,10 +1078,11 @@ sc_account_valid() {
 #   commit<TAB>workflow<TAB>account<TAB>entry<TAB>checkpoint
 # workflow: yes when the commit's tree carries the reference workflow.
 # account:  complete when its ledger run produced a verified complete account.
-# entry:    present, pending (its runs are still going) or missing.
+# entry:    present, pending, zero-run (confirmed empty listing), or missing.
 # checkpoint: yes when the reviewed checkpoint file names this commit.
 # Prints `base<TAB>anchor|account|checkpoint<TAB>commit` followed by one
-# `gap<TAB>commit` per merge to apply, oldest first; or
+# `gap<TAB>commit` per merge to apply, oldest first, and an optional
+# `backfill<TAB>commit` for the one gap that requires a reconstructed entry; or
 # `outcome<TAB>pending|continuity-failure<TAB>detail`. The first commit lacking
 # the workflow is p0, the anchor's parent: earlier history is not reconstructed.
 sc_chain_plan() {
@@ -1066,6 +1096,7 @@ sc_chain_plan() {
         END {
             if (n == 0) { print "outcome\tcontinuity-failure\tempty walk"; exit }
             pending = ""
+            backfill = ""
             for (i = 1; i <= n; i++) {
                 if (i > 1) {
                     kind = ""
@@ -1078,13 +1109,24 @@ sc_chain_plan() {
                             exit
                         }
                         if (pending != "") { print "outcome\tpending\t" pending; exit }
+                        if (kind == "anchor" && backfill != "") {
+                            print "outcome\tcontinuity-failure\t" backfill " has no recorded account to extend"
+                            exit
+                        }
                         print "base\t" kind "\t" commit[i]
+                        if (backfill != "") print "backfill\t" backfill
                         for (j = i - 1; j >= 1; j--) print "gap\t" commit[j]
                         exit
                     }
                 }
                 if (entry[i] == "pending") {
                     if (pending == "") pending = commit[i] " ledger entry is pending"
+                } else if (entry[i] == "zero-run") {
+                    if (backfill != "") {
+                        print "outcome\tcontinuity-failure\t" backfill " and " commit[i] " have no push runs"
+                        exit
+                    }
+                    backfill = commit[i]
                 } else if (entry[i] != "present") {
                     print "outcome\tcontinuity-failure\t" commit[i] " has no ledger entry"
                     exit

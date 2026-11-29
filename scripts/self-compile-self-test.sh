@@ -323,7 +323,7 @@ st_declarations() {
 
 st_runs_json() {
     cat <<EOF
-{"workflow_runs": [
+{"total_count": 7, "workflow_runs": [
  {"id": 900, "run_number": 90, "run_attempt": 1, "event": "pull_request", "head_branch": "t3/x", "head_sha": "$ST_SHA_B", "path": ".github/workflows/self-compile-reference.yml", "status": "completed", "conclusion": "success", "repository": {"full_name": "$ST_REPO"}, "head_repository": {"full_name": "$ST_REPO"}},
  {"id": 901, "run_number": 91, "run_attempt": 1, "event": "push", "head_branch": "feature", "head_sha": "$ST_SHA_B", "path": ".github/workflows/self-compile-reference.yml", "status": "completed", "conclusion": "success", "repository": {"full_name": "$ST_REPO"}, "head_repository": {"full_name": "$ST_REPO"}},
  {"id": 902, "run_number": 92, "run_attempt": 1, "event": "push", "head_branch": "main", "head_sha": "$ST_SHA_B", "path": ".github/workflows/ci.yml", "status": "completed", "conclusion": "success", "repository": {"full_name": "$ST_REPO"}, "head_repository": {"full_name": "$ST_REPO"}},
@@ -357,8 +357,14 @@ st_selection() {
     st_runs_json > "$_d/runs.json"
     st_eq "newest valid push-to-main run" "$(sc_select_reference_run "$_d/runs.json" "$ST_REPO" "$ST_SHA_B")" \
         "$(printf '850\t1\tcompleted\tsuccess')"
-    printf '{"workflow_runs": []}\n' > "$_d/empty.json"
+    printf '{"total_count": 0, "workflow_runs": []}\n' > "$_d/empty.json"
     st_eq "no run" "$(sc_select_reference_run "$_d/empty.json" "$ST_REPO" "$ST_SHA_B")" ""
+    st_eq "only an explicitly empty listing proves zero runs" "$(sc_reference_runs_state "$_d/empty.json")" zero
+    st_eq "a populated runs response proves presence" "$(sc_reference_runs_state "$_d/runs.json")" present
+    for _sr_bad in '{"workflow_runs":[]}' '{"total_count":1,"workflow_runs":[]}' '{"total_count":0,"workflow_runs":[{}]}' '{"total_count":0,"workflow_runs":null}'; do
+        printf '%s\n' "$_sr_bad" > "$_d/bad-runs.json"
+        st_fails "malformed listing cannot prove zero runs" sc_reference_runs_state "$_d/bad-runs.json"
+    done
     st_jobs_json "$SC_REFERENCE_JOB_NAME" 1 completed success 2 completed failure > "$_d/jobs.json"
     st_eq "latest job attempt" "$(sc_job_latest "$_d/jobs.json" "$SC_REFERENCE_JOB_NAME")" "$(printf '2\tcompleted\tfailure')"
     st_jobs_json "$SC_REFERENCE_JOB_NAME" 1 completed success > "$_d/partial.json"
@@ -1036,6 +1042,15 @@ st_chain() {
         "outcome continuity-failure $ST_SHA_B has no ledger entry|"
     st_eq "checkpoint recovery past retention" "$(_st_plan "$_c$ST_SHA_A\tyes\tnone\tpresent\tno\n$ST_SHA_B\tyes\tnone\tmissing\tyes\n")" \
         "base checkpoint $ST_SHA_B|gap $ST_SHA_A|gap $ST_SHA_C|"
+    _zero="$ST_SHA_A\tyes\tnone\tzero-run\tno\n"
+    st_eq "one zero-run ancestor is replayable" "$(_st_plan "$_c$_zero$ST_SHA_B\tyes\tcomplete\tpresent\tno\n")" \
+        "base account $ST_SHA_B|backfill $ST_SHA_A|gap $ST_SHA_A|gap $ST_SHA_C|"
+    st_eq "a checkpoint accounts for its own zero-run commit" "$(_st_plan "$_c$ST_SHA_A\tyes\tnone\tzero-run\tyes\n")" \
+        "base checkpoint $ST_SHA_A|gap $ST_SHA_C|"
+    st_eq "two zero-run ancestors are refused" "$(_st_plan "$_c$_zero$ST_SHA_B\tyes\tnone\tzero-run\tno\n")" \
+        "outcome continuity-failure $ST_SHA_A and $ST_SHA_B have no push runs|"
+    st_eq "backfill needs a recorded base" "$(_st_plan "$_c$_zero$ST_SHA_B\tno\tnone\tnone\tno\n")" \
+        "outcome continuity-failure $ST_SHA_A has no recorded account to extend|"
     st_eq "no base within the walk" "$(_st_plan "$_c$ST_SHA_A\tyes\tnone\tpresent\tno\n")" \
         "outcome continuity-failure no account, checkpoint or anchor within 2 commits|"
 }
@@ -1091,7 +1106,7 @@ st_api_put() {
 
 # st_reference_api COMMIT RUN RECORD  ->  a push-to-main reference run.
 st_reference_api() {
-    printf '{"workflow_runs": [{"id": %s, "run_number": %s, "run_attempt": 1, "event": "push", "head_branch": "main", "head_sha": "%s", "path": ".github/workflows/self-compile-reference.yml", "status": "completed", "conclusion": "success", "repository": {"full_name": "%s"}, "head_repository": {"full_name": "%s"}}]}\n' \
+    printf '{"total_count": 1, "workflow_runs": [{"id": %s, "run_number": %s, "run_attempt": 1, "event": "push", "head_branch": "main", "head_sha": "%s", "path": ".github/workflows/self-compile-reference.yml", "status": "completed", "conclusion": "success", "repository": {"full_name": "%s"}, "head_repository": {"full_name": "%s"}}]}\n' \
         "$2" "$2" "$1" "$ST_REPO" "$ST_REPO" |
         st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$1&per_page=50"
     printf '{"jobs": [{"name": "%s", "run_attempt": 1, "status": "completed", "conclusion": "success", "started_at": "t1", "completed_at": "t2", "runner_name": "r"}, {"name": "%s", "run_attempt": 1, "status": "completed", "conclusion": "success", "started_at": "t3", "completed_at": "t4", "runner_name": "r2"}]}\n' \
@@ -1322,7 +1337,7 @@ st_e2e_check() {
                     ir_count=116113939859 role=base-fallback compiler_commit="$_sec_h" run.id=700 run.event=pull_request
                 ;;
         esac
-        printf '{"workflow_runs": []}\n' > "$_sec_dir/no-runs.json"
+        printf '{"total_count": 0, "workflow_runs": []}\n' > "$_sec_dir/no-runs.json"
         case "$3" in
             reference) ;;
             pending)
@@ -1437,6 +1452,8 @@ st_e2e_pr_api() {
         sc_record_line base "$7"
         sc_record_line own "$(sc_bn sub "$5" "$6")"
         sc_record_line declared_ppm none
+        sc_record_line declaration_problems -
+        sc_record_line status "$(sc_gate_decide "$_sepa/head.tsv" "$_sepa/base.tsv" none | awk -F '\t' '$1 == "status" { print $2 }')"
         sc_record_line run.repository "$ST_REPO"
         sc_record_line run.id "$4"
         sc_record_line run.attempt 1
@@ -1568,7 +1585,7 @@ st_e2e_ledger_set() {
         st_reference_api "$_sels_c1" 901 "$ST_E2E/$1-c1.tsv" &&
         st_e2e_pr_api "$_sels_c0" 50 "$ST_SHA_E" 7050 "$3" 116000000000 "$_sels_p0" "${4:-}" &&
         st_e2e_pr_api "$_sels_c1" 51 "$ST_SHA_F" 7051 116000060300 116000050000 "$_sels_c0")
-    printf '{"workflow_runs": []}\n' |
+    printf '{"total_count": 0, "workflow_runs": []}\n' |
         st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_sels_p0&per_page=50"
     for _sels_run in 900 901; do
         printf '{"artifacts": [{"id": %s2, "name": "%s", "expired": false, "workflow_run": {"id": %s}}]}\n' "$_sels_run" "$SC_LEDGER_ARTIFACT" "$_sels_run" |
@@ -2006,13 +2023,13 @@ st_e2e_unbuildable_base() {
             if [ "$_surc_mode" = bad1-identity-mismatch ] || [ "$_surc_mode" = bad1-identity-mismatch-fb-ok ]; then
                 st_record "$_surc_d/bad1.tsv" commit="$_seub_bad1" tree="$(st_tree "$_seub_bad1")" ir_count=116000050000 run.id=910 key.valgrind=valgrind-old
                 st_reference_api "$_seub_bad1" 910 "$_surc_d/bad1.tsv"
-                printf '{"workflow_runs": []}\n' | st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_seub_bad2&per_page=50"
-                printf '{"workflow_runs": []}\n' | st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_seub_bad3&per_page=50"
+                printf '{"total_count": 0, "workflow_runs": []}\n' | st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_seub_bad2&per_page=50"
+                printf '{"total_count": 0, "workflow_runs": []}\n' | st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_seub_bad3&per_page=50"
             elif [ "$_surc_mode" != base-api-error ]; then
                 st_runs_json 910 "$_seub_bad1" | st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_seub_bad1&per_page=50"
                 st_jobs_json "$SC_REFERENCE_JOB_NAME" 1 completed failure | st_api_put "repos/$ST_REPO/actions/runs/910/jobs?filter=all&per_page=100"
-                printf '{"workflow_runs": []}\n' | st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_seub_bad2&per_page=50"
-                printf '{"workflow_runs": []}\n' | st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_seub_bad3&per_page=50"
+                printf '{"total_count": 0, "workflow_runs": []}\n' | st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_seub_bad2&per_page=50"
+                printf '{"total_count": 0, "workflow_runs": []}\n' | st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_seub_bad3&per_page=50"
             fi
             : > "$_surc_d/fallbacks"
             sc_run_fallback() {
@@ -2074,7 +2091,7 @@ st_e2e_unbuildable_base() {
         st_reference_api "$_seub_c1" 901 "$ST_E2E/$_seub_lset-c1.tsv"
         st_reference_api "$_seub_c2" 902 "$ST_E2E/$_seub_lset-c2.tsv"
         # p0 has no reference (anchor parent); bad1's reference job failed and has no ledger.
-        printf '{"workflow_runs": []}\n' | st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_seub_p0&per_page=50"
+        printf '{"total_count": 0, "workflow_runs": []}\n' | st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_seub_p0&per_page=50"
         st_runs_json 910 "$_seub_bad1" | st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_seub_bad1&per_page=50"
         st_jobs_json "$SC_REFERENCE_JOB_NAME" 1 completed failure | st_api_put "repos/$ST_REPO/actions/runs/910/jobs?filter=all&per_page=100"
         printf '{"artifacts": []}\n' | st_api_put "repos/$ST_REPO/actions/runs/910/artifacts?name=$SC_LEDGER_ARTIFACT&per_page=100"
@@ -2228,6 +2245,111 @@ st_e2e_unbuildable_base() {
         "$_seub_c0|$_seub_bad1|$_seub_c0|M|10000|10200|10000"
 }
 
+st_e2e_dropped_push() {
+    st_e2e_ledger_set dropped - 116000050100
+    _sdp_here=$PWD
+    cd "$ST_E2E/dropped-repo"
+    for _sdp_n in 2 3; do
+        printf 'c%s\n' "$_sdp_n" > README
+        st_git commit -qam "c$_sdp_n"
+        _sdp_c=$(git rev-parse HEAD)
+        _sdp_p=$(git rev-parse HEAD^1)
+        _sdp_run=$((900 + _sdp_n))
+        _sdp_ir=$((116000050000 + 10000 * _sdp_n))
+        st_record "$ST_E2E/dropped-c$_sdp_n.tsv" commit="$_sdp_c" tree="$(st_tree "$_sdp_c")" ir_count="$_sdp_ir" run.id="$_sdp_run"
+        st_reference_api "$_sdp_c" "$_sdp_run" "$ST_E2E/dropped-c$_sdp_n.tsv"
+        st_e2e_pr_api "$_sdp_c" "$((50 + _sdp_n))" "$(printf '%040d' "$_sdp_n")" "$((7050 + _sdp_n))" \
+            "$((_sdp_ir + 100))" "$((_sdp_ir - 10000))" "$_sdp_p"
+        printf '{"artifacts":[{"id":%s2,"name":"%s","expired":false,"workflow_run":{"id":%s}}]}\n' \
+            "$_sdp_run" "$SC_LEDGER_ARTIFACT" "$_sdp_run" |
+            st_api_put "repos/$ST_REPO/actions/runs/$_sdp_run/artifacts?name=$SC_LEDGER_ARTIFACT&per_page=100"
+    done
+    _sdp_h=$(git rev-parse HEAD^1)
+    _sdp_next=$(git rev-parse HEAD)
+    cd "$_sdp_here"
+    _sdp_endpoint="repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main"
+    _sdp_base="$ST_API/$(st_api_file "$_sdp_endpoint&head_sha=$ST_SET_C0&per_page=50")"
+    _sdp_m="$ST_API/$(st_api_file "$_sdp_endpoint&head_sha=$ST_SET_C1&per_page=50")"
+    _sdp_zero='{"total_count":0,"workflow_runs":[]}'
+    cp "$_sdp_base" "$_sdp_base.present"
+    cp "$_sdp_m" "$_sdp_m.present"
+    printf '%s\n' "$_sdp_zero" > "$_sdp_m"
+
+    _sdp_run_head() {
+        SC_WAIT_SECONDS=1 ST_FALLBACK_PARENT_IR=116000060000 st_e2e_ledger "$1" "$_sdp_h" 902 dropped
+    }
+    _sdp_out() {
+        printf '%s/dropped-%s/repo/target/self-compile/ledger' "$ST_E2E" "$1"
+    }
+    st_eq "dropped push starts from a recorded account" "$(st_e2e_ledger base "$ST_SET_C0" 900 dropped)" "0 ok yes clean 1"
+    st_eq "zero-run commit is backfilled and charged before its child" "$(_sdp_run_head success)" "0 ok yes clean 3"
+    _sdp_out_dir=$(_sdp_out success)
+    st_eq "backfill order follows first parents" "$(awk -F '\t' '$1 == "entry" { print $2 }' "$_sdp_out_dir/account.tsv" | paste -sd ' ' -)" \
+        "$ST_SET_C0 $ST_SET_C1 $_sdp_h"
+    st_eq "the backfill uses the child's exact measured parent" \
+        "$(sc_record_get "$_sdp_out_dir/backfill/entry.tsv" m_commit)|$(sc_record_get "$_sdp_out_dir/entry.tsv" m_parent)" \
+        "116000060000|116000060000"
+    st_eq "backfill telescopes and attributes every instruction" \
+        "$(sc_record_get "$_sdp_out_dir/summary.tsv" sum.step)|$(sc_record_get "$_sdp_out_dir/summary.tsv" sum.own)|$(sc_record_get "$_sdp_out_dir/summary.tsv" sum.a)|$(sc_record_get "$_sdp_out_dir/summary.tsv" count.unattributed)" \
+        "70000|70500|-500|0"
+    st_eq "the next run carries the backfilled account once" "$(st_e2e_ledger next "$_sdp_next" 903 dropped)" "0 ok yes clean 4"
+
+    printf '%s\n' "$_sdp_zero" > "$_sdp_base"
+    st_eq "two consecutive dropped pushes fail closed" "$(_sdp_run_head two)" "1 continuity-failure no pending none"
+    cp "$_sdp_base.present" "$_sdp_base"
+
+    cp "$_sdp_m.present" "$_sdp_m"
+    _sdp_jobs="$ST_API/$(st_api_file "repos/$ST_REPO/actions/runs/901/jobs?filter=all&per_page=100")"
+    cp "$_sdp_jobs" "$_sdp_jobs.success"
+    st_jobs_json "$SC_LEDGER_JOB_NAME" 1 completed failure > "$_sdp_jobs"
+    printf '{"artifacts":[]}\n' | st_api_put "repos/$ST_REPO/actions/runs/901/artifacts?name=$SC_LEDGER_ARTIFACT&per_page=100"
+    st_eq "an existing failed run is not backfilled" "$(_sdp_run_head failed)" "1 continuity-failure no pending none"
+    st_jobs_json "$SC_LEDGER_JOB_NAME" 1 in_progress "" > "$_sdp_jobs"
+    st_eq "an existing in-progress run stays pending" "$(_sdp_run_head pending)" "0 pending no pending none"
+    cp "$_sdp_jobs.success" "$_sdp_jobs"
+    st_eq "an expired ledger artifact is not a dropped push" "$(_sdp_run_head expired)" "1 continuity-failure no pending none"
+
+    printf '{"total_count":1,"workflow_runs":[]}\n' > "$_sdp_m"
+    st_eq "inconsistent run evidence fails closed" "$(_sdp_run_head malformed)" "1 infrastructure-failure no pending none"
+    rm "$_sdp_m"
+    st_eq "an unavailable runs API fails closed" "$(_sdp_run_head api)" "1 infrastructure-failure no pending none"
+    printf '%s\n' "$_sdp_zero" > "$_sdp_m"
+    for _sdp_poll in 1 2 3; do cp "$_sdp_m" "$_sdp_m.$_sdp_poll"; done
+    cp "$_sdp_m.present" "$_sdp_m.4"
+    st_eq "a run appearing before publication blocks backfill" "$(_sdp_run_head late)" "1 continuity-failure no pending none"
+    printf '<html>502</html>\n' > "$_sdp_m.4"
+    rm "$_sdp_m.calls"
+    st_eq "a publication-time API error blocks backfill" "$(_sdp_run_head late-api)" "1 infrastructure-failure no pending none"
+    rm "$_sdp_m.1" "$_sdp_m.2" "$_sdp_m.3" "$_sdp_m.4" "$_sdp_m.calls"
+
+    _sdp_pr="$ST_ART/id-70513"
+    cp "$_sdp_pr/result.tsv" "$_sdp_pr/result.original"
+    sed 's/^declared_ppm.*/declared_ppm\t9000/; s/^status.*/status\tdeclared-ok/' "$_sdp_pr/result.original" > "$_sdp_pr/result.tsv"
+    st_eq "a declaration mismatch blocks backfill" "$(_sdp_run_head declaration)" "1 continuity-failure no pending none"
+    st_eq "the original PR window is rechecked" \
+        "$(sc_record_get "$(_sdp_out declaration)/outcome.tsv" chain | awk '/DECLARATION-MISMATCH/ { print "matched" }')" matched
+    cp "$_sdp_pr/head.tsv" "$_sdp_pr/head.original"
+    sed 's/^ir_count.*/ir_count\t116000100000/' "$_sdp_pr/head.original" > "$_sdp_pr/head.tsv"
+    sed 's/^own.*/own\t50000/' "$_sdp_pr/result.original" > "$_sdp_pr/result.tsv"
+    st_eq "the backfilled entry is held to the landed residual bound" "$(_sdp_run_head residual)" "1 continuity-failure no pending none"
+    st_eq "the residual failure comes from the ordinary ledger entry" \
+        "$(sc_record_get "$(_sdp_out residual)/outcome.tsv" chain | awk '/numerical-failure.*class-s/ { print "matched" }')" matched
+    mv "$_sdp_pr/head.original" "$_sdp_pr/head.tsv"
+    mv "$_sdp_pr/result.original" "$_sdp_pr/result.tsv"
+    mv "$_sdp_pr/result.tsv" "$_sdp_pr/result.hold"
+    st_eq "a missing PR artifact cannot be replaced by measurement alone" "$(_sdp_run_head no-pr)" "1 continuity-failure no pending none"
+    mv "$_sdp_pr/result.hold" "$_sdp_pr/result.tsv"
+    cp "$ST_ART/id-9022/entry-inputs/parent.tsv" "$ST_E2E/dropped-parent.tsv"
+    sed -i 's/^ir_count.*/ir_count\t116000060001/' "$ST_ART/id-9022/entry-inputs/parent.tsv"
+    st_eq "a mismatched shared boundary prevents replay" "$(st_e2e_ledger boundary "$_sdp_next" 903 dropped)" \
+        "1 continuity-failure no pending none"
+    rm "$ST_ART/id-9022/entry-inputs/parent.tsv"
+    st_eq "a missing child record can be remeasured at the exact shared boundary" \
+        "$(ST_FALLBACK_PARENT_IR=116000060000 st_e2e_ledger remeasure "$_sdp_next" 903 dropped)" "0 ok yes clean 4"
+    cp "$ST_E2E/dropped-parent.tsv" "$ST_ART/id-9022/entry-inputs/parent.tsv"
+    st_eq "an older gap reuses its child's run-bound input" "$(st_e2e_ledger older "$_sdp_next" 903 dropped)" "0 ok yes clean 4"
+}
+
 st_e2e() {
     case "$(uname -s)" in
         Linux*) ;;
@@ -2281,7 +2403,7 @@ st_e2e() {
         st_reference_api "$_st_c1" 901 "$ST_E2E/c1.tsv" &&
         st_e2e_pr_api "$_st_c0" 50 "$ST_SHA_E" 7050 116000050100 116000000000 "$_st_p0" &&
         st_e2e_pr_api "$_st_c1" 51 "$ST_SHA_F" 7051 116000060300 116000050000 "$_st_c0")
-    printf '{"workflow_runs": []}\n' |
+    printf '{"total_count": 0, "workflow_runs": []}\n' |
         st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_st_p0&per_page=50"
     for _st_run in 900 901; do
         printf '{"artifacts": [{"id": %s2, "name": "%s", "expired": false, "workflow_run": {"id": %s}}]}\n' "$_st_run" "$SC_LEDGER_ARTIFACT" "$_st_run" |
@@ -2412,6 +2534,7 @@ st_e2e() {
     st_e2e_settle
     st_e2e_repro_repair
     st_e2e_unbuildable_base
+    st_e2e_dropped_push
     st_e2e_ledger_set e6 - 116000050100 "key.valgrind=valgrind-old key.as=GNU-assembler-2.41"
     st_eq "e2e ledger accepts agreeing same-commit measurements" "$(st_e2e_ledger c0 "$ST_SET_C0" 900 e6)" "0 ok yes clean 1"
 

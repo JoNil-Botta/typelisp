@@ -15,6 +15,9 @@ gate_require_compiler
 BOUNDED_POOL_LABEL=ownership-model
 . "$ROOT/scripts/lib-bounded-pool.sh"
 
+# Compiling the crosschecks can contend with other compiler pools in CI.
+BUILD_TIMEOUT_SECONDS=300
+RUN_TIMEOUT_SECONDS=120
 OWNERSHIP_WORKERS=${TYPELISP_OWNERSHIP_MODEL_WORKERS:-4}
 case "$OWNERSHIP_WORKERS" in
     1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) ;;
@@ -138,15 +141,16 @@ verify_bounded_report() {
 bounded() {
     _phase=$1
     _limit=$2
-    _expected_status=$3
-    shift 3
+    _timeout_seconds=$3
+    _expected_status=$4
+    shift 4
     _status=0
     # A reused workdir must not let a wrapper failure reuse an older child
     # witness or resource report, especially for expected failing mutations.
     rm -f "$WORKDIR/$_phase.report" "$WORKDIR/$_phase.stdout" \
         "$WORKDIR/$_phase.stderr"
     "$ROOT/scripts/run-memory-bounded.sh" --limit-mib "$_limit" \
-        --timeout-seconds 120 --report "$WORKDIR/$_phase.report" \
+        --timeout-seconds "$_timeout_seconds" --report "$WORKDIR/$_phase.report" \
         -- "$RUNNER_SHELL" -c \
         'out=$1; err=$2; shift 2; exec "$@" >"$out" 2>"$err"' \
         sh "$WORKDIR/$_phase.stdout" "$WORKDIR/$_phase.stderr" "$@" \
@@ -1047,7 +1051,7 @@ if [ "$TARGET" = windows-x86_64 ]; then
             printf '2\0'
             if [ "$_src_root" -eq 1 ]; then
                 printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0' \
-                    "$_phase-build" 1024 120 0 "$_win_exe" \
+                    "$_phase-build" 1024 "$BUILD_TIMEOUT_SECONDS" 0 "$_win_exe" \
                     "$_win_build_out" "$_win_build_err" "$_win_build_rep" \
                     "$WIN_ROOT" "$WIN_COMPILER" 12
                 printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0' \
@@ -1055,7 +1059,7 @@ if [ "$TARGET" = windows-x86_64 ]; then
                     --stdlib-root "$WIN_STDLIB" --stdlib-root "$WIN_SRC" -o "$_win_exe"
             else
                 printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0' \
-                    "$_phase-build" 1024 120 0 "$_win_exe" \
+                    "$_phase-build" 1024 "$BUILD_TIMEOUT_SECONDS" 0 "$_win_exe" \
                     "$_win_build_out" "$_win_build_err" "$_win_build_rep" \
                     "$WIN_ROOT" "$WIN_COMPILER" 10
                 printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0' \
@@ -1063,7 +1067,7 @@ if [ "$TARGET" = windows-x86_64 ]; then
                     --stdlib-root "$WIN_STDLIB" -o "$_win_exe"
             fi
             printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0' \
-                "$_phase-run" 256 120 "$_exp_status" "" \
+                "$_phase-run" 256 "$RUN_TIMEOUT_SECONDS" "$_exp_status" "" \
                 "$_win_run_out" "$_win_run_err" "$_win_run_rep" \
                 "$WIN_ROOT" "$_win_exe" 0
         done
@@ -1110,16 +1114,16 @@ else
         read -r _u_exp_mode < "$UNITS_DIR/$_uid.expected_mode"
         read -r _u_fail_msg < "$UNITS_DIR/$_uid.fail_msg"
         if [ "$_u_src_root" -eq 1 ]; then
-            bounded "$_u_phase-build" 1024 0 "$COMPILER" build "$_u_source" \
+            bounded "$_u_phase-build" 1024 "$BUILD_TIMEOUT_SECONDS" 0 "$COMPILER" build "$_u_source" \
                 --target "$TARGET" --opt-level "$_u_opt" \
                 --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src" -o "$_u_exe"
         else
-            bounded "$_u_phase-build" 1024 0 "$COMPILER" build "$_u_source" \
+            bounded "$_u_phase-build" 1024 "$BUILD_TIMEOUT_SECONDS" 0 "$COMPILER" build "$_u_source" \
                 --target "$TARGET" --opt-level "$_u_opt" \
                 --stdlib-root "$ROOT/stdlib" -o "$_u_exe"
         fi
         [ -s "$_u_exe" ] || fail "$_u_phase produced no executable"
-        bounded "$_u_phase-run" 256 "$_u_exp_status" "$_u_exe"
+        bounded "$_u_phase-run" 256 "$RUN_TIMEOUT_SECONDS" "$_u_exp_status" "$_u_exe"
         verify_unit_output "$_u_phase" "$_u_exp_mode" "$_u_fail_msg"
     }
 

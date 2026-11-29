@@ -6499,6 +6499,16 @@ SPMD helper calls:
   argument is evaluated exactly once per active lane, left to right, before
   the helper body, whether the body reads its parameter once, several times,
   or not at all.
+- An ordinary helper that reaches a scalar float bit conversion or square root
+  can also run through its ordinary scalar ABI for each active iteration.
+  Its parameters and result must be scalar lane values. The compiler checks
+  the direct, acyclic call graph for numeric computation, local updates, and
+  checked reads of fixed numeric tables. A callee may use its own fixed
+  arrays and plain records of scalar fields. References, writes to shared
+  storage, extern calls without this proof, indirect calls, and cleanup
+  invalidate this proof. The same checked property can accompany an archived
+  implementation. The restrictions on combining scalar-reference lowering
+  with gang-dependent operations continue to apply.
 - The private ABI introduces no public `(varying T)`, vector, or mask source
   types and no user-denotable helper symbols; helpers keep their ordinary
   scalar signature outside SPMD contexts. Hidden helper variants receive the

@@ -4,9 +4,9 @@
 ;; src/tests/comptime_host_smoke.tl, and the gates that compile every stdlib
 ;; macro through both routes cover the end-to-end expansions. Refs #8274.
 (import stdlib.iterator)
+(import stdlib.byte_le)
 (import compiler_tlci_native_producer as producer)
 (import compiler_tlci_native_image as native_image)
-(import compiler_backend as backend)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
@@ -15,6 +15,7 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
+(import stdlib.text_buf)
 (import tlci_core)
 (import lex)
 
@@ -132,31 +133,128 @@
 
 (test native-source-call-pattern-fallback (producer-pattern-fallback!))
 
-(test
-  native-registration-selects-platform-entry
-  (match (backend.compiler-backend-emit-source-object-image-for-target
-    "(define (macro-entry-0 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:export-symbol \"tlci_macro_entry_0\") : i64 (+ a b c d e f))\n(define (main) : i64 0)"
-    (Windows))
-    [(Err _) (test.assert-true false "macro C entry object compiles")]
-    [(Ok image)
-      (let
-        [offsets : (__tl_dyn-array i64)
-          (producer.embedded-native-entry-offsets (& image) 1)]
-        (test.assert-i64-eq (array-length offsets) 1 "one registered entry")
-        (test.assert-i64-eq
-          (array-ref offsets 0)
-          (native_image.compiler-tlci-native-entry-offset
-            (& image)
-            "tlci_macro_entry_0")
-          "registration selects the C export")
-        (test.assert-true
-          (not
-            (=
+(define (platform-entry-source [live-results : i64]) : String
+  (let
+    [source
+      (text_buf.append
+        (text_buf.empty)
+        "(extern host-call (:symbol \"_tl_comptime_host_fuel-check\") : (CFunc non-null (-> i64 i64 i64 i64 i64 i64)))
+(define (macro-entry-0 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:export-symbol \"tlci_macro_entry_0\") : i64
+  (let [first (host-call (+ a f) b c d e)]\n")]
+    ;; Keep >4 KiB of callback results live across calls without adding
+    ;; runtime imports for aggregate initialization.
+    (for [i (iterator.range 0 live-results)]
+      (set!
+        source
+        (text_buf.append
+          source
+          (str_cat.str-cat
+            "    [result-"
+            (string.int->string i)
+            " (host-call a b c d e)]\n"))))
+    (set! source (text_buf.append source "    (+ first"))
+    (for [i (iterator.range 0 live-results)]
+      (set!
+        source
+        (text_buf.append
+          source
+          (str_cat.str-cat " result-" (string.int->string i)))))
+    (text_buf.render (text_buf.append source " 0)))"))))
+
+(define (platform-entry! [windows-target : bool]) : unit
+  (match (producer.embedded-native-compile-source
+    (platform-entry-source
+      (if windows-target
+        520
+        0))
+    windows-target)
+    [(Err message) (test.assert-true false message)]
+    [(Ok assembly)
+      (match (native_image.compiler-tlci-native-layout-image
+        (&mut assembly.image)
+        (&mut assembly.values))
+        [(Err message) (test.assert-true false message)]
+        [(Ok layout)
+          (let
+            [offsets
+              (producer.embedded-native-entry-offsets (& assembly) (& layout) 1)]
+            [probe
+              (native_image.compiler-tlci-native-entry-offset
+                (& assembly)
+                (& layout)
+                "__chkstk")]
+            (test.assert-i64-eq (array-length offsets) 1 "one registered entry")
+            (test.assert-i64-eq
               (array-ref offsets 0)
               (native_image.compiler-tlci-native-entry-offset
-                (& image)
-                "tlci_macro_entry_0$typelisp")))
-          "the C entry differs from its six-position Internal body"))]))
+                (& assembly)
+                (& layout)
+                "tlci_macro_entry_0")
+              "registration selects the C export")
+            (test.assert-true
+              (not
+                (=
+                  (array-ref offsets 0)
+                  (native_image.compiler-tlci-native-entry-offset
+                    (& assembly)
+                    (& layout)
+                    "tlci_macro_entry_0$typelisp")))
+              "the C entry differs from its six-position Internal body")
+            (test.assert-i64-eq layout.import-count 1 "one callback cell")
+            (test.assert-true
+              (= windows-target (>= probe 0))
+              "large Win64 frame resolves its stack probe within the image")
+            (when
+              (>= probe 0)
+              ;; push rcx; push rax; mov rax, rcx; lea disp8(rsp), rax.
+              (test.assert-i64-eq
+                (byte_le.read-u64 (& layout.bytes) probe)
+                0x448d48c189485051
+                "probe saves both registers before recovering the caller's RSP")
+              (test.assert-i64-eq
+                (cast (array-ref layout.bytes (+ probe 8)) : i64)
+                0x24
+                "the probe uses RSP as the base register")
+              (let
+                [displacement (cast (array-ref layout.bytes (+ probe 9)) : i64)]
+                (test.assert-i64-eq
+                  (- (+ (- 0 24) displacement) 4096)
+                  -4096
+                  "an exact-page frame touches the page at the allocated RSP")))
+            (match (native_image.compiler-tlci-native-emit-imports (& layout))
+              [(Err message) (test.assert-true false message)]
+              [(Ok imports)
+                (let
+                  [record tlci_core.tlci-section-import-header-size]
+                  (test.assert-i64-eq
+                    (tlci_core.tlci-import-section-count (& imports))
+                    1
+                    "only the callback is serialized as an import")
+                  (test.assert-owned-string-eq
+                    (tlci_core.tlci-bytes->string
+                      (& imports)
+                      (tlci_core.tlci-read-u64 (& imports) (+ record 8))
+                      (tlci_core.tlci-read-u64 (& imports) (+ record 16)))
+                    "fuel-check"
+                    "the loader resolves the existing callback name"))])
+            (test.assert-i64-eq
+              (native_image.compiler-tlci-native-entry-offset
+                (& assembly)
+                (& layout)
+                "tl_tlci_call_image_entry")
+              -1
+              "no runtime entry was emitted")
+            (test.assert-i64-eq
+              (native_image.compiler-tlci-native-entry-offset
+                (& assembly)
+                (& layout)
+                "_tl_start")
+              -1
+              "no process entry was emitted"))])]))
+
+(test native-registration-selects-platform-entry (platform-entry! true))
+
+(test native-linux-registration-selects-platform-entry (platform-entry! false))
 
 ;; Run by the TLCI image gate's separately built, short-timeout driver: the
 ;; unfixed diagnostic revisits a computed splice forever. Refs #9356.

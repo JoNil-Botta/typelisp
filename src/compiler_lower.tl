@@ -1295,6 +1295,7 @@
 
 (defenum LowerSpmdInlineHelper
   (No)
+  (Scalar)
   (Some i64 ast.AstParamList ast.AstType ast.AstExpr)
   (Imported
     String
@@ -9293,6 +9294,7 @@
   [func : ast.AstExpr]) : ResultLowerSpmdInlineHelper
   (lower-spmd-inline-helper-lookup-resolved
     ctx
+    type-env
     function-state
     (lower-global-shared-view func)
     (lower-spmd-inline-helper-name-id
@@ -9351,6 +9353,7 @@
 
 (define (lower-spmd-inline-helper-lookup-resolved
   [ctx : tc_core.TcContext]
+  [type-env : tc_core.TcTypeEnv]
   [function-state : CompilerLowerFunctionState]
   [func : ast.AstExpr]
   [resolved : tc_core.TcNameLookup]) : ResultLowerSpmdInlineHelper
@@ -9398,7 +9401,14 @@
               (match (csym.compiler-symbols-decl-at-index
                 (tc_core.tc-context-symbols ctx)
                 (csym.compiler-symbol-handle-index handle))
-                [(Ok decl) (lower-spmd-inline-helper-from-decl ctx handle decl)]
+                [(Ok decl)
+                  (if (tc_core.tc-spmd-scalar-callee?
+                    ctx
+                    type-env
+                    (csym.compiler-symbol-handle-index handle)
+                    (& decl))
+                    (Ok (Scalar))
+                    (lower-spmd-inline-helper-from-decl ctx handle decl))]
                 [(Err message) (Err (box (lower-diagnostic message)))])]
             [else (Ok (No))])))]
     [(Err message)
@@ -9844,7 +9854,8 @@
             rewritten-args
             body
             origin))]
-      [(Imported _ _ _ _ _) (lower-spmd-preserve-call ctx func rewritten-args)]
+      [(or (Scalar) (Imported _ _ _ _ _))
+        (lower-spmd-preserve-call ctx func rewritten-args)]
       [(No)
         (let
           [rewritten-func : ast.AstExpr
@@ -38828,7 +38839,8 @@
                 args
                 result-ty
                 origin)]
-            [(LowerSpmdInlineHelper.No) (LowerMaybeSpmdCall.No)])]
+            [(or (LowerSpmdInlineHelper.No) (LowerSpmdInlineHelper.Scalar))
+              (LowerMaybeSpmdCall.No)])]
         [(ResultLowerSpmdInlineHelper.Err message)
           (LowerMaybeSpmdCall.Err message)])]))
 
@@ -50705,7 +50717,7 @@
                     canonical-name
                     fn-ty
                     (deref callables))]
-                [(No) -1])]
+                [(or (Scalar) (No)) -1])]
             [(Err _) -1]))]
       [_ -1])))
 
@@ -52196,7 +52208,7 @@
                     [(Some _ _ _ body)
                       (lower-spmd-helper-out-of-line? ctx body)]
                     [(Imported _ _ _ _ _) true]
-                    [(No) false])]
+                    [(or (Scalar) (No)) false])]
                 [(Err _) false])]
             [(Atomic)
               (or
@@ -52892,7 +52904,7 @@
                 function-state
                 previous)
               result))]
-        [(or (Imported _ _ _ _ _) (No)) false])]
+        [(or (Scalar) (Imported _ _ _ _ _) (No)) false])]
     [(Err _) false]))
 
 (defenum LowerMaybeSpmdNumericFailure
@@ -53312,7 +53324,7 @@
                           type-env
                           numeric-context
                           args)])))]
-              [(or (Imported _ _ _ _ _) (No))
+              [(or (Scalar) (Imported _ _ _ _ _) (No))
                 (lower-spmd-numeric-failure-in-expr-list
                   ctx
                   function-state
@@ -64673,6 +64685,11 @@
             canonical-name
             fn-ty
             (deref callables)))]
+      [(Scalar)
+        (lower-avx512-masked-unsupported
+          ctx
+          expr
+          "ordinary scalar helper requires scalar-reference foreach lowering")]
       [(No)
         (lower-avx512-masked-unsupported
           ctx
@@ -68095,6 +68112,7 @@
       function-state
       prior-recursion?)
     (match helper
+      [(Ok (Scalar)) (set! scan.needs-scalar true)]
       [(Ok (Imported _ _ _ _ _))
         (set! scan.blocker "the imported SPMD specialization")]
       [(Ok (Some handle params _ body))

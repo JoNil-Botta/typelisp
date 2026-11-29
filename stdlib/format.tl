@@ -5718,6 +5718,31 @@
                 __tl_format_arguments_finished.len)))))]
     (comptime.expr-shared-let-scope name arguments body)))
 
+;: Choose the direct writer for a literal with no fields or escapes.
+(defmacro (format-select-plain-template
+  [template : comptime.Expr]
+  [plain : comptime.Expr]
+  [fallback : comptime.Expr]) : comptime.Expr
+  (let
+    [text : String (comptime.expr-string-value template)]
+    [length : i64 (string.string-length text)]
+    [index : i64 0]
+    [plain? : bool true]
+    (while (if plain?
+      (< index length)
+      false)
+      (let
+        [byte : i64 (cast (string.string-ref text index) : i64)]
+        (set!
+          plain?
+          (if (= byte 123)
+            false
+            (!= byte 125)))
+        (set! index (+ index 1))))
+    (if plain?
+      plain
+      fallback)))
+
 ;: Stream either retained Arguments or a literal template into one raw
 ;: formatter callback. This is the common entry used by writers and stdio.
 (defmacro (format-write-callback-dispatch

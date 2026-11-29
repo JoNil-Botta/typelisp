@@ -146,6 +146,11 @@
   (ty TliType)
   (is-mut bool))
 
+(define (tli-spmd-lane-type? [ty : (& TliType)]) : bool
+  (match ty
+    [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool)) true]
+    [_ false]))
+
 (defstruct TliGlobalWrite
   (symbol String)
   (flags u8))
@@ -164,8 +169,12 @@
   1024)
 (define tli-fn-cold : i64
   2048)
+(define tli-fn-spmd-scalar : i64
+  4096)
+(define tli-fn-spmd-lane-safe : i64
+  8192)
 (define tli-fn-effect-flags-mask : i64
-  4095)
+  16383)
 (define tli-macro-uses-expr-type : i64
   16)
 (define tli-compact-body-has-ir : i64

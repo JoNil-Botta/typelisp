@@ -1439,3 +1439,60 @@
     (tli-test-invalid-bundle!
       (& (codec.tli-encode-bundle (& too-big)))
       (tli.TliDecodeError.UnknownTag))))
+
+(test
+  tli-rejects-invalid-ordinary-spmd-call-evidence
+  (let
+    [unsafe-fn : tli.TliBundle (tli-test-compact-bundle)]
+    [reference-param : tli.TliBundle (tli-test-compact-bundle)]
+    [unsafe-row (&mut (array-ref (array-ref unsafe-fn.modules 0).functions 0))]
+    [reference-row
+      (&mut (array-ref (array-ref reference-param.modules 0).functions 0))]
+    (set!
+      unsafe-row.summary.effect-flags
+      (bit-or unsafe-row.summary.effect-flags tli.tli-fn-spmd-lane-safe))
+    (set!
+      reference-row.summary.effect-flags
+      (bit-or
+        (bit-and reference-row.summary.effect-flags (bit-not 1))
+        tli.tli-fn-spmd-lane-safe))
+    (set!
+      (array-ref reference-row.params 0).ty
+      (tli.TliType.Ref "r" (box (tli.TliType.F64))))
+    (tli-test-invalid-bundle!
+      (& (codec.tli-encode-bundle (& unsafe-fn)))
+      (tli.TliDecodeError.Flags))
+    (tli-test-invalid-bundle!
+      (& (codec.tli-encode-bundle (& reference-param)))
+      (tli.TliDecodeError.Flags))))
+
+(test
+  tli-rejects-contradictory-spmd-proof
+  (let
+    [bundle : tli.TliBundle (tli-test-compact-bundle)]
+    (let
+      [row (&mut (array-ref (array-ref bundle.modules 0).functions 1))]
+      (set!
+        row.summary.effect-flags
+        (bit-or row.summary.effect-flags tli.tli-fn-spmd-scalar)))
+    (tli-test-invalid-bundle!
+      (& (codec.tli-encode-bundle (& bundle)))
+      (tli.TliDecodeError.Flags))
+    (let
+      [row (&mut (array-ref (array-ref bundle.modules 0).functions 1))]
+      (set!
+        row.summary.effect-flags
+        (bit-or row.summary.effect-flags tli.tli-fn-spmd-lane-safe)))
+    (let
+      [_valid : tli.TliBundle
+        (tli-test-round-trip (& (codec.tli-encode-bundle (& bundle))))]
+      unit)
+    (let
+      [row (&mut (array-ref (array-ref bundle.modules 0).functions 1))]
+      (set! row.summary.global-writes (__tl_make-array tli.TliGlobalWrite 1))
+      (set!
+        (array-ref row.summary.global-writes 0)
+        (tli.TliGlobalWrite "sink" (cast 1 : u8))))
+    (tli-test-invalid-bundle!
+      (& (codec.tli-encode-bundle (& bundle)))
+      (tli.TliDecodeError.Flags))))

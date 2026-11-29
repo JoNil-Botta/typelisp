@@ -235,7 +235,7 @@ grep -F "does not match build host '$HOST_TARGET'" \
     exit 1
 }
 
-# Phase 1: warm the cached native producer tools concurrently with one auxiliary
+# Phase 1: warm the cached native builder concurrently with one auxiliary
 # worker running the independent surface AST smoke and diagnostic-walk bounded
 # test, keeping peak memory well inside the gate's 6144 MiB budget.
 rm -f "$WORKDIR"/*.status "$WORKDIR"/native-diagnostics.run.* "$WORKDIR"/native-diagnostics.build.*
@@ -303,13 +303,12 @@ ACTIVE_BG_PIDS=
 
 [ ! -f "$WORKDIR/tools.stderr" ] || cat "$WORKDIR/tools.stderr" >&2 || true
 if [ "$_rc_tools" -ne 0 ]; then
-    echo "embedded stdlib tlci cached tool build failed (status $_rc_tools)" >&2
+    echo "embedded stdlib tlci cached builder build failed (status $_rc_tools)" >&2
     exit 1
 fi
-SURFACE_TOOL=$(sed -n 's/^SURFACE_TOOL=//p' "$WORKDIR/tools.env")
-IMAGE_TOOL=$(sed -n 's/^IMAGE_TOOL=//p' "$WORKDIR/tools.env")
-if [ ! -x "$SURFACE_TOOL" ] || [ ! -x "$IMAGE_TOOL" ]; then
-    echo "embedded stdlib tlci cached tools are missing: surface=$SURFACE_TOOL image=$IMAGE_TOOL" >&2
+BUILDER_TOOL=$(sed -n 's/^BUILDER_TOOL=//p' "$WORKDIR/tools.env")
+if [ ! -x "$BUILDER_TOOL" ]; then
+    echo "embedded stdlib tlci cached builder is missing: $BUILDER_TOOL" >&2
     exit 1
 fi
 
@@ -332,7 +331,7 @@ if [ "$_rc_aux" -ne 0 ] || [ "$diagnostic_status" -ne 42 ]; then
 fi
 
 # Direct opposite-host producer rejection using the cached native build tool.
-if "$IMAGE_TOOL" \
+if "$BUILDER_TOOL" image \
     "$WORKDIR/missing-manifest" "$WORKDIR/missing-root" \
     "$WORKDIR/wrong-host-direct.tlci" "$OTHER_HOST_TARGET" \
     "0000000000000000000000000000000000000000" \
@@ -450,7 +449,7 @@ fi
 SURFACE=target/embedded-stdlib-tlci/prelude-surface-$HOST_TARGET.rodata
 
 # Prepare the mutated stdlib tree once so --full-blockers, --identity-manifest,
-# and source-mutation image builds can all run concurrently via cached native tools.
+# and source-mutation image builds can all run concurrently via the cached native builder.
 rm -rf "$MUTATED_ROOT"
 mkdir -p "$MUTATED_ROOT"
 while IFS= read -r suffix; do
@@ -461,22 +460,18 @@ done < "$MANIFEST"
 printf '\n;; embedded stdlib tlci source binding probe\n' \
     >> "$MUTATED_ROOT/core_macros.tl"
 BUILD_HASH=$(build_provenance_hash "$0")
-MUTATED_SOURCE_HASH=$(
-    while IFS= read -r module_path; do
-        source_path="$MUTATED_ROOT/$module_path"
-        source_size=$(wc -c < "$source_path" | tr -d ' ')
-        printf '%s\000%s\000' "$module_path" "$source_size"
-        cat "$source_path"
-    done < "$MANIFEST" | git hash-object --stdin
-)
+MUTATED_PREIMAGE="$WORKDIR/mutated-source-hash.preimage"
+"$BUILDER_TOOL" image --source-hash-preimage "$MANIFEST" "$MUTATED_ROOT" > "$MUTATED_PREIMAGE"
+MUTATED_SOURCE_HASH=$(git hash-object --stdin < "$MUTATED_PREIMAGE")
+rm -f -- "$MUTATED_PREIMAGE"
 
-"$IMAGE_TOOL" \
+"$BUILDER_TOOL" image \
     "$MANIFEST" stdlib "$FULL_BLOCKER_IMAGE" "$HOST_TARGET" \
     "$PRODUCER_IDENTITY" "$SURFACE" --full-blockers \
     > "$FULL_BLOCKER_STDOUT" 2> "$FULL_BLOCKER_STDERR" &
 _pid_blockers=$!
 
-"$IMAGE_TOOL" \
+"$BUILDER_TOOL" image \
     "$MANIFEST" stdlib "$IDENTITY_IMAGE" "$HOST_TARGET" \
     "$PRODUCER_IDENTITY" "$SURFACE" --identity-manifest \
     > "$IDENTITY_STDOUT" 2> "$IDENTITY_ACTUAL" &
@@ -495,14 +490,14 @@ _pid_identity=$!
     trap 'trap "" HUP INT TERM; cleanup_mut_child; exit 1' HUP INT TERM
 
     _mut_rc=0
-    "$SURFACE_TOOL" \
+    "$BUILDER_TOOL" surface \
         "$MUTATED_ROOT" "$MUTATED_SURFACE" "$HOST_TARGET" \
         "$BUILD_HASH" "$MUTATED_SOURCE_HASH" &
     _mut_child=$!
     wait "$_mut_child" || _mut_rc=$?
     _mut_child=
     [ "$_mut_rc" -eq 0 ] || exit "$_mut_rc"
-    exec "$IMAGE_TOOL" \
+    exec "$BUILDER_TOOL" image \
         "$MANIFEST" "$MUTATED_ROOT" "$MUTATED_IMAGE" \
         "$HOST_TARGET" "$BUILD_HASH" "$MUTATED_SURFACE"
 ) > "$WORKDIR/mutated.stdout" 2> "$WORKDIR/mutated.stderr" &

@@ -1295,6 +1295,98 @@
       job)))
 
 (test
+  inline-constructor-keeps-both-field-regions
+  (let
+    [pools (ast.ast-node-pool-context-capture-active)]
+    [ctx
+      (tc-checked-nominal-test-context
+        pools
+        (tc_core.tc-job-state-new)
+        "(defstruct Pair (first i64) (second i64))")]
+    [top-env
+      (match (tc_core.tc-build-top-env ctx (tc_core.tc-context-program ctx))
+        [(Ok env) env]
+        [(Err message) (io.panic message)])]
+    [outer (ci.intern "outer")]
+    [inner (ci.intern "inner")]
+    [scratch (ci.intern (tc_core.tc-scratch-region-name-prefix))]
+    [scalar : ast.AstType ast.AstType.I64]
+    [scope
+      (tc_core.tc-push-region-id
+        (tc_core.tc-push-region-id
+          (tc_core.tc-push-region-id top-env outer)
+          inner)
+        scratch)]
+    [x-env
+      (tc_core.tc-bind-id
+        scope
+        (ci.intern "x")
+        (ast.ast-ty-region outer (& scalar)))]
+    [env
+      (tc_core.tc-bind-id
+        x-env
+        (ci.intern "y")
+        (ast.ast-ty-region inner (& scalar)))]
+    [call
+      (match (parser.parse-ast-expr-with-pools
+        (parser.compiler-parse-dispatch-env)
+        pools
+        (macro-output-source-sexpr "(Pair x y)"))
+        [(Ok value) value]
+        [(Err _) (io.panic "pair constructor must parse")])]
+    (match (tc_core.tc-expr-id ctx env call)
+      [(Ok ty)
+        (let
+          [regions (tc_core.tc-type-collect-regions (& ty))]
+          (unless
+            (and
+              (tc_core.tc-name-id-list-contains regions outer)
+              (tc_core.tc-name-id-list-contains regions inner)
+              (not (tc_core.tc-name-id-list-contains regions scratch)))
+            (io.panic
+              "inline pair must carry both field regions across scratch")))]
+      [(Err message) (io.panic message)])))
+
+(test
+  ordinary-identity-call-keeps-active-result-region
+  (let
+    [pools (ast.ast-node-pool-context-capture-active)]
+    [ctx
+      (tc-checked-nominal-test-context
+        pools
+        (tc_core.tc-job-state-new)
+        "(defstruct Small (value i64))\n(define (identity [x : Small]) : Small x)")]
+    [top-env
+      (match (tc_core.tc-build-top-env ctx (tc_core.tc-context-program ctx))
+        [(Ok env) env]
+        [(Err message) (io.panic message)])]
+    [region (ci.intern (tc_core.tc-scratch-region-name-prefix))]
+    [small (tc_core.tc-resolve-type ctx (ast.AstType.Var (ci.intern "Small")))]
+    [env
+      (tc_core.tc-push-region-id
+        (tc_core.tc-bind-id
+          top-env
+          (ci.intern "x")
+          (ast.ast-ty-region region (& small)))
+        region)]
+    [call
+      (match (parser.parse-ast-expr-with-pools
+        (parser.compiler-parse-dispatch-env)
+        pools
+        (macro-output-source-sexpr "(identity x)"))
+        [(Ok value) value]
+        [(Err _) (io.panic "identity call must parse")])]
+    (match (tc_core.tc-expr-id ctx env call)
+      [(Ok (Region owner inner))
+        (unless
+          (and
+            (= owner region)
+            (tc_core.tc-type-eq (ast.ty-node-get inner) small))
+          (io.panic "identity call changed result region or type"))]
+      [(Err message) (io.panic message)]
+      [_ (io.panic "identity call must retain the active result region")])))
+
+(test
   raw-field-store-retargets-unspanned-variant
   (let
     [pools (ast.ast-node-pool-context-capture-active)]
@@ -7026,7 +7118,9 @@
         [(Found (I64) (Uniform) (Local) (Value)) true]
         [_ false])
       (tc_core.tc-spmd-env-has-local-id? updated lane-id)
-      (tc_core.tc-spmd-env-has-outer-id? updated x-id)
+      (match (tc_core.tc-spmd-env-lookup-id updated x-id)
+        [(Found (I64) (Uniform) (Outer) (Value)) true]
+        [_ false])
       (match (tc_core.tc-spmd-env-lookup-id shadow-spmd x-id)
         [(Found (Bool) (Uniform) (Outer) (Value)) true]
         [_ false])
@@ -7034,7 +7128,9 @@
         [(Found (I64) (Uniform) (Outer) (ForeachIndex)) true]
         [_ false])
       (not (tc_core.tc-spmd-env-has-local-id? marked-outer lane-id))
-      (tc_core.tc-spmd-env-has-outer-id? marked-outer lane-id)
+      (match (tc_core.tc-spmd-env-lookup-id marked-outer lane-id)
+        [(Found (I64) (Uniform) (Outer) (Value)) true]
+        [_ false])
       (match (tc_core.tc-spmd-env-lookup-id merged lane-id)
         [(Found (I64) (Varying) (Local) (Value)) true]
         [_ false])

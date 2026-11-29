@@ -1398,12 +1398,8 @@
 (define (tli-extract-spmd-type-ok? [ty : (& tli.TliType)])
   (:cold) : bool
   (match ty
-    [(or (tli.TliType.I64) (tli.TliType.I32) (tli.TliType.I16) (tli.TliType.I8)
-         (tli.TliType.U64) (tli.TliType.U32) (tli.TliType.U16) (tli.TliType.U8)
-         (tli.TliType.F64) (tli.TliType.F32) (tli.TliType.Bool)
-         (tli.TliType.Char) (tli.TliType.Unit))
-      true]
-    [_ false]))
+    [(or (Char) (Unit)) true]
+    [_ (tli.tli-spmd-lane-type? ty)]))
 
 (define (tli-extract-spmd-sig-ok?
   [params : (& (__tl_dyn-array tli.TliParam))]
@@ -1730,6 +1726,7 @@
   [out : (&mut TliExtractModule)]
   [bodies-out : (&mut compact_bodies.Vec)]
   [ctx : tc.TcContext]
+  [env : tc.TcTypeEnv]
   [sources : (& sources (__tl_dyn-array TliSource))]
   [root-type-slots : (& root-type-slots str_map.Map)]
   [module-name : String]
@@ -1787,7 +1784,22 @@
     [tli-params : (__tl_dyn-array tli.TliParam)
       (tli-extract-params ctx sources root-type-slots (& signature.params))]
     [tli-ret : tli.TliType
-      (tli-extract-type-in ctx sources root-type-slots result)]
+      (tli-extract-type-in
+        ctx
+        sources
+        root-type-slots
+        (ast.clone-ast-type (& result)))]
+    (when
+      (and
+        (not unsafe-decl)
+        (= meta-kind 0)
+        (= (bit-and summary.effect-flags 3) 0)
+        (= (array-length summary.global-writes) 0))
+      (set!
+        summary.effect-flags
+        (bit-or
+          summary.effect-flags
+          (tc.tc-spmd-scalar-proof-flags ctx env index result))))
     ;; Only the stdlib bundle carries compact bodies; package bundles keep
     ;; `tli-has-compact-ir` clear so loads skip the compact-IR decode.
     (when
@@ -1987,6 +1999,7 @@
           out
           bodies-out
           ctx
+          env
           sources
           root-type-slots
           module-name

@@ -1144,6 +1144,27 @@
         (string.int->string sub)
         ", %rsp\n"))))
 
+(define (compiler-backend-emit-rbp-anchor-setup
+  [rbp-anchor : i64]
+  [seh? : bool]) : String
+  (cond
+    [(< rbp-anchor 0) ""]
+    [(= rbp-anchor 0)
+      (if seh?
+        "    movq %rsp, %rbp\n    .seh_setframe %rbp, 0\n"
+        "    movq %rsp, %rbp\n")]
+    [else
+      (let
+        [off : String (string.int->string rbp-anchor)]
+        (if seh?
+          (str_cat.str-cat
+            "    leaq "
+            (string.copy (& off))
+            "(%rsp), %rbp\n    .seh_setframe %rbp, "
+            off
+            "\n")
+          (str_cat.str-cat "    leaq " off "(%rsp), %rbp\n")))]))
+
 ;; GAP1: push-style FPO prologue -- the plan-saved CSRs are pushed (slot-idx
 ;; order r12..rbp; the pop-run epilogue pops the reverse) and the subq shrinks
 ;; to S = frame + pad, keeping the total displacement (8n + S) % 16 == 8 like
@@ -1156,6 +1177,21 @@
   [frame : i64]
   [push-regs : (__tl_dyn-array String)]
   [push-count : i64]) : String
+  (compiler-backend-emit-function-entry-fpo-push-anchored
+    backend-state
+    symbol
+    frame
+    (& push-regs)
+    push-count
+    -1))
+
+(define (compiler-backend-emit-function-entry-fpo-push-anchored
+  [backend-state : be_state.CompilerBackendState]
+  [symbol : String]
+  [frame : i64]
+  [push-regs : (& p (__tl_dyn-array String))]
+  [push-count : i64]
+  [rbp-anchor : i64]) : String
   (let
     [sub-s : i64
       (be_operand.compiler-backend-rsp-rebase-push-sub
@@ -1164,32 +1200,33 @@
         push-count)]
     [acc : String (str_cat.str-cat symbol ":\n" "")]
     (for [idx (iterator.range 0 (array-length push-regs))]
-      (if (string.eq
-        (be_state.compiler-backend-global-array-element-shared-view
-          push-regs
-          idx)
-        "")
+      (if (string.eq (& (array-ref push-regs idx)) "")
         unit
         (set!
           acc
           (str_cat.str-cat
             acc
             "    pushq "
-            (be_state.compiler-backend-global-array-element-shared-view
-              push-regs
-              idx)
+            (string.copy (& (array-ref push-regs idx)))
             "\n"
             ""))))
-    (if (= sub-s 0)
+    (set!
+      acc
+      (if (= sub-s 0)
+        acc
+        (str_cat.str-cat
+          acc
+          (if (> sub-s 4096)
+            "# tl-stack-entry\n    subq $"
+            "    subq $")
+          (string.int->string sub-s)
+          ", %rsp\n"
+          "")))
+    (if (< rbp-anchor 0)
       acc
       (str_cat.str-cat
         acc
-        (if (> sub-s 4096)
-          "# tl-stack-entry\n    subq $"
-          "    subq $")
-        (string.int->string sub-s)
-        ", %rsp\n"
-        ""))))
+        (compiler-backend-emit-rbp-anchor-setup rbp-anchor false)))))
 
 (define (compiler-backend-emit-function-entry-fpo-windows
   [target-policy : be_state.CompilerBackendTargetPolicy]
@@ -1200,6 +1237,27 @@
   [vars : i64]
   [push-regs : (__tl_dyn-array String)]
   [push-count : i64]) : String
+  (compiler-backend-emit-function-entry-fpo-windows-anchored
+    target-policy
+    backend-state
+    symbol
+    frame
+    assignments
+    vars
+    (& push-regs)
+    push-count
+    -1))
+
+(define (compiler-backend-emit-function-entry-fpo-windows-anchored
+  [target-policy : be_state.CompilerBackendTargetPolicy]
+  [backend-state : be_state.CompilerBackendState]
+  [symbol : String]
+  [frame : i64]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [vars : i64]
+  [push-regs : (& p (__tl_dyn-array String))]
+  [push-count : i64]
+  [rbp-anchor : i64]) : String
   (let
     [sub-s : i64
       (be_operand.compiler-backend-rsp-rebase-push-sub
@@ -1212,26 +1270,17 @@
         frame)]
     [acc : String (str_cat.str-cat ".seh_proc " symbol "\n" symbol ":\n")]
     (for [idx (iterator.range 0 (array-length push-regs))]
-      (if (string.eq
-        (be_state.compiler-backend-global-array-element-shared-view
-          push-regs
-          idx)
-        "")
+      (if (string.eq (& (array-ref push-regs idx)) "")
         unit
         (set!
           acc
           (str_cat.str-cat
             acc
             "    pushq "
-            (be_state.compiler-backend-global-array-element-shared-view
-              push-regs
-              idx)
-            (str_cat.str-cat
-              "\n    .seh_pushreg "
-              (be_state.compiler-backend-global-array-element-shared-view
-                push-regs
-                idx)
-              "\n")))))
+            (string.copy (& (array-ref push-regs idx)))
+            "\n    .seh_pushreg "
+            (string.copy (& (array-ref push-regs idx)))
+            "\n"))))
     (set!
       acc
       (str_cat.str-cat
@@ -1254,6 +1303,7 @@
           vars
           rsp-bias
           0)
+        (compiler-backend-emit-rbp-anchor-setup rbp-anchor true)
         "    .seh_endprologue\n"))
     acc))
 

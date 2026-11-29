@@ -10437,6 +10437,30 @@
       (tc_core.macro-paths-for-decls macro-state source "source"))
     (let
       [initial-ok : bool (macro-segmented-events-match-flat? state)]
+      [session (tc_core.tc-macro-state-structural-session macro-state)]
+      [initial-identities-ok : bool
+        (and
+          (=
+            (tc_core.macro-segmented-imported-module-target-id
+              session
+              state
+              m1
+              t2)
+            t2)
+          (=
+            (tc_core.macro-segmented-imported-module-target-id
+              session
+              state
+              m1
+              t3)
+            t3)
+          (=
+            (tc_core.macro-segmented-imported-module-target-id
+              session
+              state
+              m2
+              t3)
+            -1))]
       [initial-alias-ok : bool
         (macro-segmented-alias-index-matches-flat? state (& pairs))]
       [first-import-ok : bool
@@ -10460,6 +10484,22 @@
           (tc_core.macro-paths-for-decls macro-state delta "delta")
           false)]
       [split-ok : bool (macro-segmented-events-match-flat? state)]
+      [split-identities-ok : bool
+        (and
+          (=
+            (tc_core.macro-segmented-imported-module-target-id
+              session
+              state
+              m1
+              t2)
+            -1)
+          (=
+            (tc_core.macro-segmented-imported-module-target-id
+              session
+              state
+              m2
+              t2)
+            t2))]
       [split-alias-ok : bool
         (macro-segmented-alias-index-matches-flat? state (& pairs))]
       ;; Emit through the delta and replace the first row of the suffix
@@ -10493,6 +10533,8 @@
       (and
         initial-ok
         initial-alias-ok
+        initial-identities-ok
+        split-identities-ok
         first-import-ok
         selected-ok
         split-ok

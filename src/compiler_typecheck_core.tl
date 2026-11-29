@@ -44453,6 +44453,18 @@
 (define (tc-imported-module-identity-cache-reset!) : unit
   (set! tc-imported-module-identity-cache-ready false))
 
+;; The segmented index contains only IDs. Moving unchanged rows from the queue
+;; to its emitted prefix preserves this relation. A new view or a splice that
+;; replaces a module marker or import invalidates both it and memoized misses.
+(define (macro-segmented-import-identities-reset! [state : TcMacroState]) : unit
+  (when
+    (> (tc-macro-state-slot-address state tc-macro-state-slot-import-index) 0)
+    (unsafe
+      (set!
+        (deref (tc-macro-import-index-state-ptr state)).identities-ready
+        false)))
+  (tc-imported-module-identity-cache-reset!))
+
 (define (tc-imported-module-identity-cache-ensure!) : unit
   (if (if tc-imported-module-identity-cache-ready
     (= tc-imported-module-identity-cache-generation (ci.intern-generation))
@@ -103842,11 +103854,13 @@
           decls
           paths
           storage))]
+    (macro-segmented-import-identities-reset! macro-state)
     (macro-alias-index-invalidate! macro-state)
     (tc-job-state-set-macro-program-view-address! state address)))
 
 (define (macro-segmented-program-end! [state : TcJobState]) : unit
   (tc-job-state-set-macro-program-view-address! state 0)
+  (macro-segmented-import-identities-reset! (tc-job-state-macro-state state))
   (macro-alias-index-invalidate! (tc-job-state-macro-state state)))
 
 (define (macro-segmented-program-active? [state : TcJobState]) : bool
@@ -104080,6 +104094,8 @@
     [node-decls : ast.AstDeclList node.decls]
     [node-paths : ast.AstDeclPathList node.paths]
     [node-count : i64 (ast.ast-decl-list-len (& node-decls))]
+    [removed-event? : bool
+      (macro-decl-list-event-at? (& node-decls) data.cursor)]
     [suffix-count : i64 (- node-count next-index)]
     [suffix-head : i64
       (if (> suffix-count 0)
@@ -104100,6 +104116,8 @@
     [stable-middle : ast.AstDeclList (macro-segmented-decl-copy-current middle)]
     [middle-events : (__tl_dyn-array i64)
       (macro-decl-list-events (& stable-middle))]
+    [changed-events? : bool
+      (or removed-event? (> (array-length middle-events) 0))]
     [stable-paths : ast.AstDeclPathList
       (macro-segmented-path-copy-current middle-paths middle-count)]
     [next-head : i64
@@ -104118,6 +104136,10 @@
           suffix-head)
         suffix-head)]
     (begin
+      (when
+        changed-events?
+        (macro-segmented-import-identities-reset!
+          (tc-job-state-macro-state state)))
       (cfg
         compile-profile
         (begin
@@ -104416,40 +104438,39 @@
   [current-module-id : i64]
   [target-id : i64]) : i64
   (let
-    [iter : MacroSegmentedProgramIter (macro-segmented-program-iter state)]
-    [module-id : i64 cbi.compiler-builtin-id-fix-empty]
-    [found : i64 -1]
-    (while iter.has-current
+    [macro-state : TcMacroState (tc-job-state-macro-state state)]
+    [data : (MutPtr TcMacroImportIndexStateData)
+      (tc-macro-import-index-state-ptr macro-state)]
+    [indices : (__tl_dyn-array MacroImportIdentities)
+      (unsafe
+        (deref data).identities)]
+    (unsafe
+      (unless
+        (deref data).identities-ready
+        (in-arena
+          (arena.from-raw-handle (tc-macro-state-owner-arena macro-state))
+          (tc_i64_i64_map.clear-ref! (&mut (array-ref indices 0).heads))
+          (set! (array-ref indices 0).links.len 0)
+          (macro-alias-cache-build-segmented! state IndexModuleIdentities)
+          (set! (deref data).identities-ready true)))
       (let
-        ;; A view: the iterator advances below.
-        [decls : ast.AstDeclList (tc-global-shared-view iter.decls)]
-        [index : i64 iter.index]
-        ;; The iterator owns these row descriptors through this immediate
-        ;; tag/payload probe. Advance only after the borrow ends; no row
-        ;; survives segment growth, pool rotation, or reset.
-        (match (ast.ast-decl-list-ref-borrowed (& decls) index)
-          [(Module _)
-            (set!
-              module-id
-              (ast.ast-decl-list-module-id-at
-                (& decls)
-                index
-                cbi.compiler-builtin-id-fix-empty))]
-          [(Import _ (Spec _ _ expected _ _))
-            (if (= module-id current-module-id)
-              (match expected
-                [(Some target)
-                  (when (= target target-id) (return target))
-                  (when
-                    (and
-                      (< found 0)
-                      (tc-module-identity-id-eq? session target target-id))
-                    (set! found target))]
-                [(No) unit])
-              unit)]
-          [_ unit])
-        (macro-segmented-program-iter-advance! (&mut iter))))
-    found))
+        [slot : i64
+          (tc_i64_i64_map.get-value-or
+            (& (array-ref indices 0).heads)
+            current-module-id
+            -1)]
+        [found : i64 -1]
+        ;; Links run in reverse program order. An exact ID wins immediately;
+        ;; otherwise the earliest spelling-equivalent import supplies its ID.
+        (while (>= slot 0)
+          (let
+            [target : i64 (array-ref (array-ref indices 0).links.slots slot)]
+            (when (= target target-id) (return target))
+            (when
+              (tc-module-identity-id-eq? session target target-id)
+              (set! found target))
+            (set! slot (array-ref (array-ref indices 0).links.slots (+ slot 1)))))
+        found))))
 
 ;; Extend the prefix's event positions over the rows emitted since the last
 ;; sync, and return the updated view. Logical position `p` is reversed index
@@ -114165,6 +114186,11 @@
 ;; prevents every later query from rescanning that module while still allowing
 ;; a subsequently materialized lazy-import stub to replace it. Inserts stop at
 ;; half load -- only memoization, never correctness, degrades.
+(defstruct MacroImportIdentities
+  (heads tc_i64_i64_map.Map)
+  ;; Each importer heads a chain of (expected target, previous slot) pairs.
+  (links effect_words.Vec))
+
 (defstruct TcMacroImportIndexStateData
   (alias-module-keys (__tl_dyn-array i64))
   (alias-qualifier-keys (__tl_dyn-array i64))
@@ -114178,11 +114204,20 @@
   ;; them without a process-global selector or copying the state carrier.
   ;; 0..10 alias, 11..14 unqualified, 15..22 flat-import targets;
   ;; 23..26 alias segmented view, splice generation, resolution and stub count.
-  (control (__tl_dyn-array i64)))
+  (control (__tl_dyn-array i64))
+  (identities-ready bool)
+  (identities (__tl_dyn-array MacroImportIdentities)))
 
 (define (tc-macro-import-index-state-new) : TcMacroImportIndexStateData
   (let
     [control : (__tl_dyn-array i64) (__tl_make-array i64 27)]
+    [identities : (__tl_dyn-array MacroImportIdentities)
+      (__tl_make-array MacroImportIdentities 1)]
+    (set!
+      (array-ref identities 0)
+      (MacroImportIdentities
+        (tc_i64_i64_map.with-capacity 0)
+        (effect_words.new)))
     (set! (array-ref control 1) -1)
     (set! (array-ref control 2) -1)
     (set! (array-ref control 7) -1)
@@ -114204,7 +114239,9 @@
       (__tl_make-array i64 0)
       (__tl_make-array i64 0)
       (__tl_make-array MacroFlatImportTargetList 0)
-      control)))
+      control
+      false
+      identities)))
 
 (define (tc-macro-import-index-state-address-initialize [state : TcMacroState]) : i64
   (tc-macro-state-cell-initialize
@@ -115029,6 +115066,7 @@
 
 (defenum MacroAliasReplay
   (IndexModuleAliases)
+  (IndexModuleIdentities)
   (RemoveBareMacroAliases)
   (BindImportedMacros))
 
@@ -115160,6 +115198,42 @@
       9
       (macro-decl-list-slots-data-addr decls))))
 
+(define (macro-segmented-import-event!
+  [state : TcMacroState]
+  [decls : (& decls ast.AstDeclList)]
+  [index : i64]
+  [module-id : i64]
+  [action : MacroAliasReplay]) : i64
+  (match action
+    [(IndexModuleAliases)
+      (macro-alias-cache-index-at! state decls index module-id)]
+    [(IndexModuleIdentities)
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Module owner) owner]
+        [(Import _ (Spec _ _ (Some target) _ _))
+          (let
+            [indices : (__tl_dyn-array MacroImportIdentities)
+              (unsafe
+                (deref (tc-macro-import-index-state-view state)).identities)]
+            [imports (&mut (array-ref indices 0))]
+            [head : i64
+              (tc_i64_i64_map.get-value-or (& imports.heads) module-id -1)]
+            [slot : i64 imports.links.len]
+            (effect_words.push-ref! (&mut imports.links) target)
+            (effect_words.push-ref! (&mut imports.links) head)
+            (tc_i64_i64_map.insert-ref! (&mut imports.heads) module-id slot)
+            module-id)]
+        [_ module-id])]
+    [_
+      (macro-imported-macro-alias-replay-at!
+        state
+        decls
+        index
+        module-id
+        (match action
+          [(RemoveBareMacroAliases) true]
+          [_ false]))]))
+
 (define (macro-alias-cache-build-segmented!
   [job-state : TcJobState]
   [replay : MacroAliasReplay]) : unit
@@ -115168,10 +115242,6 @@
     [index-module-aliases? : bool
       (match replay
         [(IndexModuleAliases) true]
-        [_ false])]
-    [remove-bare? : bool
-      (match replay
-        [(RemoveBareMacroAliases) true]
         [_ false])]
     [stub-count : i64
       (if index-module-aliases?
@@ -115195,18 +115265,12 @@
     (for [event (iterator.range 0 data.prefix-event-count)]
       (set!
         cur-module-id
-        (if index-module-aliases?
-          (macro-alias-cache-index-at!
-            state
-            (& prefix)
-            (- (- len 1) (array-ref data.prefix-events event))
-            cur-module-id)
-          (macro-imported-macro-alias-replay-at!
-            state
-            (& prefix)
-            (- (- len 1) (array-ref data.prefix-events event))
-            cur-module-id
-            remove-bare?))))
+        (macro-segmented-import-event!
+          state
+          (& prefix)
+          (- (- len 1) (array-ref data.prefix-events event))
+          cur-module-id
+          replay)))
     (while (> node-address 0)
       (let
         [node : MacroProgramSegmentNodeData
@@ -115221,18 +115285,12 @@
           (< (array-ref events next-event) end))
           (set!
             cur-module-id
-            (if index-module-aliases?
-              (macro-alias-cache-index-at!
-                state
-                (& decls)
-                (- (array-ref events next-event) decls.offset)
-                cur-module-id)
-              (macro-imported-macro-alias-replay-at!
-                state
-                (& decls)
-                (- (array-ref events next-event) decls.offset)
-                cur-module-id
-                remove-bare?)))
+            (macro-segmented-import-event!
+              state
+              (& decls)
+              (- (array-ref events next-event) decls.offset)
+              cur-module-id
+              replay))
           (+= next-event 1))
         (set! node-address node.next)
         (set! start 0)))
@@ -130238,6 +130296,8 @@
                             ;; walking.
                             (match (ast.ast-decl-list-step expanded)
                               [(Nil)
+                                (macro-segmented-import-identities-reset!
+                                  macro-state)
                                 (macro-segmented-program-advance! walk-state)]
                               [_
                                 (if (and

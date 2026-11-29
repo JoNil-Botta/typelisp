@@ -26,6 +26,7 @@
 (import compiler_cfg_core as cfg_core)
 (import compiler_target_cfg_core as target_cfg)
 (import compiler_diagnostic)
+(import compiler_embedded_stdlib as embedded_stdlib)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
 (import compiler_load)
@@ -6524,7 +6525,13 @@
       ""
       (match (io.try-read-file path)
         [(OkIoBytes source) (byte_buf.to-string source)]
-        [(ErrIoBytes _) ""]))))
+        [(ErrIoBytes _)
+          (if (compiler_load.compiler-load-embedded-stdlib-provider-path? path)
+            (match (compiler_load.compiler-load-embedded-stdlib-source-for-path
+              path)
+              [(embedded_stdlib.CompilerEmbeddedStdlibSomeSource text) text]
+              [(embedded_stdlib.CompilerEmbeddedStdlibNoSource) ""])
+            "")]))))
 
 ;; The slot holding `path`'s indexed text, reading and indexing it first when
 ;; no earlier diagnostic named it.

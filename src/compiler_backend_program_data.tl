@@ -109,9 +109,21 @@
     (match (compiler_ir_types.compiler-ir-global-seq-ref globals index)
       [(Global _ _ value _)
         (compiler-backend-collect-global-collections-from
-          (be_facts.compiler-backend-collect-value-collections
-            collections
-            value)
+          (match value
+            [(Global name)
+              (be_state.compiler-backend-program-collections-add-reference
+                collections
+                name
+                be_state.compiler-backend-reference-address)]
+            [(GlobalAddr name)
+              (be_facts.compiler-backend-collect-global-addr-collections
+                collections
+                name
+                be_state.compiler-backend-reference-address)]
+            [_
+              (be_facts.compiler-backend-collect-value-collections
+                collections
+                value)])
           globals
           (+ index 1))])))
 
@@ -1224,7 +1236,7 @@
       (Ok
         (str_cat.str-cat
           "    .quad "
-          (be_facts.compiler-backend-function-or-global-addr-symbol
+          (be_operand.compiler-backend-function-or-global-addr-symbol
             program-index
             name)
           "\n"))]
@@ -1729,6 +1741,8 @@
       (let
         [call-name (deref payload-box).name]
         (compiler-backend-runtime-index-add-call index call-name))]
+    [(SpmdCall payload-box)
+      (compiler-backend-runtime-index-add-call index (deref payload-box).callee)]
     [_ index]))
 
 (define (compiler-backend-runtime-index-instr-seq

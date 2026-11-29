@@ -1,6 +1,3 @@
-;; Checked `(mutex i64)` identity (#7755): handles and guards constructed in
-;; safe code fail closed, and every create/share/lock/close cycle returns the
-;; registry to its starting occupancy.
 (import stdlib.sync)
 (import stdlib.concurrency_registry as registry)
 (import (sync.mutex i64) as mutex_i64)
@@ -20,23 +17,21 @@
     [stats : registry.ConcurrencyStats (registry.concurrency-stats)]
     stats.live-resources))
 
-;: A guard built from a registered non-holder token: its cleanup must neither
-;: release a lease nor clear the holder of the live genuine guard.
+;: A shared token names the mutex but never holds the guard lease.
 (define (stolen-token-cleanup-is-inert? [mutex : (& mutex mutex_i64.Mutex)]) : bool
-  (match (mutex_i64.share mutex)
-    [(ShareErr) false]
-    [(Shared alias)
-      (let
-        [token : (Box i64) alias.authority.token]
-        (set! alias.authority.token (box 0))
-        (with
-          ([guard (mutex_i64.lock mutex) mutex_i64.unlock])
-          (let
-            [before : i64 (leases)]
-            [_forged : unit
-              (with ([forged (mutex_i64.Guard token) mutex_i64.unlock]) unit)]
-            [after : i64 (leases)]
-            (and (= before after) (= (mutex_i64.add! guard 1) 43)))))]))
+  (let
+    [words : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    (and
+      (unsafe
+        (mutex_i64.store-raw! mutex (&mut words) 0))
+      (with
+        ([guard (mutex_i64.lock mutex) mutex_i64.unlock])
+        (let
+          [before : i64 (leases)]
+          (mutex_i64.unlock-grant
+            (unsafe
+              (sync.mutex-token-at (array-ref words 0))))
+          (and (= before (leases)) (= (mutex_i64.add! guard 1) 43)))))))
 
 (define (run [mutex : (& mutex mutex_i64.Mutex)]) : i64
   (let
@@ -53,7 +48,7 @@
     [forged-guard : i64
       (with
         ([guard (mutex_i64.lock mutex) mutex_i64.unlock])
-        (with ([forged (mutex_i64.Guard (box 99)) mutex_i64.unlock]) unit)
+        (mutex_i64.unlock-grant (box 99))
         (mutex_i64.get guard))]
     [stolen : bool (stolen-token-cleanup-is-inert? mutex)]
     [forged-close : bool
@@ -112,13 +107,13 @@
         (mutex_i64.store-raw! mutex (&mut words) 0))]
     (cond [closed 1] [shared 2] [stored 3] [else 0])))
 
-(define (wrong-family-reclaim [mutex : (& mutex mutex_i64.Mutex)]) : i64
+(define (wrong-family-reclaim [authority : (& registry.ConcurrencyAuthority)]) : i64
   (let
     [claim : registry.ConcurrencyClaim
       (unsafe
         (registry.concurrency-close
-          (& mutex.authority)
-          registry.concurrency-family-channel-i64
+          authority
+          registry.concurrency-family-semaphore
           2))]
     (if (and claim.ok (= claim.field0 11) (= claim.field1 22))
       0
@@ -127,7 +122,7 @@
 (define (wrong-family-code) : i64
   (match (unsafe
     (registry.concurrency-register
-      registry.concurrency-family-channel-i64
+      registry.concurrency-family-semaphore
       2
       11
       22
@@ -138,13 +133,27 @@
       0))
     [(ConcurrencyShareErr) 5]
     [(ConcurrencyShared authority)
-      (with
-        ([mutex (mutex_i64.Mutex authority) mutex_i64.release])
-        (let
-          [refused : i64 (wrong-family-refusals (& mutex))]
-          (if (= refused 0)
-            (wrong-family-reclaim (& mutex))
-            refused)))]))
+      (let
+        [words : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+        (match (unsafe
+          (registry.concurrency-share-token
+            (& authority)
+            registry.concurrency-family-semaphore))
+          [(ConcurrencyTokenErr) 6]
+          [(ConcurrencyToken token)
+            (set!
+              (array-ref words 0)
+              (registry.concurrency-token-address (& token)))
+            (with
+              ([mutex
+                  (unsafe
+                    (mutex_i64.load-raw (& words) 0))
+                  mutex_i64.release])
+              (let
+                [refused : i64 (wrong-family-refusals (& mutex))]
+                (if (= refused 0)
+                  (wrong-family-reclaim (& authority))
+                  refused)))]))]))
 
 (define (main) : i64
   (let

@@ -11,10 +11,9 @@
 ;#
 ;# Linux uses raw syscalls (memfd-captured stdout/stderr, a pipe2 stdin feed, an
 ;# `execve` failure-marker pipe, vfork/execve, and wait4 exit-status decoding) and
-;# fully supports the asynchronous `start`/`wait` pair. Windows uses kernel32
-;# (CreateProcessA with temp files for capture and a pipe for supplied stdin) for the
-;# `output` path and reports the asynchronous `start`/`wait` pair as unsupported,
-;# matching the previous backend behavior.
+;# supports the asynchronous `start`/`wait` pair. Windows uses kernel32
+;# CreateProcessA with temp files for capture and a pipe for supplied stdin.
+;# Synchronous and asynchronous Windows calls share the checked lifecycle.
 ;# `inherit` leaves a child attached to the caller's stdout/stderr streams while
 ;# still waiting for and returning its exit status.
 ;#
@@ -24,6 +23,7 @@
 (import stdlib.env)
 (import stdlib.io)
 (import stdlib.string)
+(cfg windows (import stdlib.thread))
 (cfg
   process-linux-test-hooks
   (import tests.integration.process_runtime_linux_hooks as process_linux_test_hooks))
@@ -176,7 +176,8 @@
   (ok bool)
   (pid i64)
   (stdout-handle i64)
-  (stderr-handle i64))
+  (stderr-handle i64)
+  (stdin-context i64 (:opaque)))
 
 ;: Internal result of reserving capacity before any native spawn operation.
 (defenum ProcessRuntimeChildReservation
@@ -236,6 +237,13 @@
 (define process-runtime-child-registry-stderr : (MutPtr i64)
   (unsafe
     (process-runtime-child-registry-make-table)))
+
+;: Windows stdin worker state retained for issued children with input.
+(cfg
+  windows
+  (define process-runtime-child-registry-stdin : (MutPtr i64)
+    (unsafe
+      (process-runtime-child-registry-make-table))))
 
 ;: Slot at which the next bounded registration scan begins.
 (define process-runtime-child-registry-next : i64
@@ -401,7 +409,7 @@
       [identity : ProcessRuntimeChildAuthorityIdentity
         (process-runtime-child-authority-identity authority)]
       [claim : ProcessRuntimeChildClaim
-        (ProcessRuntimeChildClaim false -1 -1 -1)]
+        (ProcessRuntimeChildClaim false -1 -1 -1 0)]
       (unsafe
         (process-runtime-child-registry-lock!))
       (if (> identity.token 0)
@@ -460,7 +468,14 @@
                   (unsafe
                     (process-runtime-child-registry-ref
                       process-runtime-child-registry-stderr
-                      slot))))
+                      slot))
+                  (cfg
+                    windows
+                    (unsafe
+                      (process-runtime-child-registry-ref
+                        process-runtime-child-registry-stdin
+                        slot))
+                    0)))
               ;; Poison authority and native words before releasing the lock,
               ;; so a duplicate/concurrent wait can never acquire them.
               (unsafe
@@ -487,7 +502,15 @@
                 (process-runtime-child-registry-set!
                   process-runtime-child-registry-stderr
                   slot
-                  -1)))
+                  -1))
+              (cfg
+                windows
+                (unsafe
+                  (process-runtime-child-registry-set!
+                    process-runtime-child-registry-stdin
+                    slot
+                    0))
+                unit))
             unit))
         unit)
       (unsafe
@@ -665,7 +688,9 @@
     [reservation : (&mut reservation ProcessRuntimeChild)]
     [pid : i64]
     [stdout-handle : i64]
-    [stderr-handle : i64]) : ResultProcessRuntimeChild
+    [stderr-handle : i64]
+    ;; lint-allow: unused-variable -- Windows-only stdin worker state
+    [stdin-context : i64]) : ResultProcessRuntimeChild
     (unsafe
       (let
         [identity : ProcessRuntimeChildAuthorityIdentity
@@ -686,6 +711,13 @@
             process-runtime-child-registry-stderr
             slot
             stderr-handle)
+          (cfg
+            windows
+            (process-runtime-child-registry-set!
+              process-runtime-child-registry-stdin
+              slot
+              stdin-context)
+            unit)
           (process-runtime-child-registry-set!
             process-runtime-child-registry-states
             slot
@@ -1056,16 +1088,6 @@
 ;: Shared wait-failure result for the asynchronous start path.
 (define (wait-error-child) : ResultProcessRuntimeChild
   (stdlib.process_runtime.child-wait-failed "process: wait failed"))
-
-;: Async-unsupported result for `start` on runtimes without child handles.
-(define (async-unsupported-child) : ResultProcessRuntimeChild
-  (stdlib.process_runtime.child-unsupported
-    "process: async child handles are not supported by this runtime"))
-
-;: Async-unsupported result for `wait` on runtimes without child handles.
-(define (async-unsupported-output) : ResultProcessRuntimeOutput
-  (stdlib.process_runtime.output-unsupported
-    "process: async child handles are not supported by this runtime"))
 
 ;: Return the integer address of private byte storage.
 (define (array-u8-addr [buf : (& buf (__tl_dyn-array u8))]) : i64
@@ -3327,7 +3349,8 @@
               (&mut reservation)
               pid
               spawn.stdout-fd
-              spawn.stderr-fd)
+              spawn.stderr-fd
+              0)
             (let
               [statusbuf : (__tl_dyn-array i32) (__tl_make-array i32 1)]
               [waited : i64
@@ -3553,7 +3576,7 @@
   (define (linux-start [command : ProcessRuntimeCommand]) : ResultProcessRuntimeChild
     (cfg
       windows
-      (stdlib.process_runtime.async-unsupported-child)
+      (stdlib.process_runtime.spawn-error-child)
       (unsafe
         (match (process-runtime-child-reserve)
           [(ProcessRuntimeChildRegistryExhausted)
@@ -3873,31 +3896,38 @@
 (cfg
   (all windows process-windows-test-hooks)
   (define (windows-test-arm [op : i64] [occurrence : i64] [cleanup : i64]) : unit
-    (set! windows-test-operation op)
-    (set! windows-test-occurrence occurrence)
-    (set! windows-test-cleanup-operation cleanup)))
+    (unsafe
+      ;; The stdin worker can consume a fault while another child is being waited.
+      (process-runtime-child-registry-lock!)
+      (set! windows-test-operation op)
+      (set! windows-test-occurrence occurrence)
+      (set! windows-test-cleanup-operation cleanup)
+      (process-runtime-child-registry-unlock!))))
 
 (cfg
   (all windows process-windows-test-hooks)
   (unsafe
     (define (windows-test-take [op : i64]) : bool
       (unsafe
-        (when
-          (= op windows-test-operation)
-          (set! windows-test-occurrence (- windows-test-occurrence 1))
+        (process-runtime-child-registry-lock!)
+        (let
+          [code : i32 0]
           (when
-            (= windows-test-occurrence 0)
-            (set! windows-test-operation 0)
-            (win-set-last-error 1234)
-            (return true)))
-        (when
-          (= op windows-test-cleanup-operation)
-          (set! windows-test-cleanup-operation 0)
-          (win-set-last-error 1235)
-          (return true))
-        false))))
+            (= op windows-test-operation)
+            (set! windows-test-occurrence (- windows-test-occurrence 1))
+            (when
+              (= windows-test-occurrence 0)
+              (set! windows-test-operation 0)
+              (set! code 1234)))
+          (when
+            (and (= code 0) (= op windows-test-cleanup-operation))
+            (set! windows-test-cleanup-operation 0)
+            (set! code 1235))
+          (process-runtime-child-registry-unlock!)
+          (when (!= code 0) (win-set-last-error code))
+          (!= code 0))))))
 
-;: A synchronous run owns each nonzero handle until it attempts its close.
+;: The spawn state owns each nonzero handle until it transfers or closes it.
 ;: Creation and stdio preparation are independent of waiting and capture.
 (cfg
   windows
@@ -3956,9 +3986,9 @@
 ;: Render a standalone cleanup error or keep it after the primary failure.
 (cfg
   windows
-  (define (windows-failure-output [failure : (& ProcessWindowsFailure)]) : ResultProcessRuntimeOutput
+  (define (windows-failure-error [failure : (& ProcessWindowsFailure)]) : ProcessRuntimeError
     (if (= (__tl_string_length (& failure.operation)) 0)
-      (output-wait-failed
+      (ProcessRuntimeWaitFailed
         (str_cat.str-cat
           "process: "
           (string.copy (& failure.cleanup))
@@ -3984,8 +4014,8 @@
               (string.int->string failure.cleanup-code)
               ")"))]
         (if failure.spawn?
-          (output-spawn-failed message)
-          (output-wait-failed message))))))
+          (ProcessRuntimeSpawnFailed message)
+          (ProcessRuntimeWaitFailed message))))))
 
 ;: Release an exclusively owned handle once, including after a failed close.
 (cfg
@@ -4357,6 +4387,44 @@
   (define windows-stdin-buffer-size : i32
     65536))
 
+(cfg
+  windows
+  (unsafe
+    (extern (win-get-process-heap) : i64 (:symbol "GetProcessHeap"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (win-heap-alloc [heap : i64] [flags : i32] [size : i64]) : (MutPtr
+      ProcessWindowsStdin) (:symbol "HeapAlloc"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (win-heap-free
+      [heap : i64]
+      [flags : i32]
+      [block : (MutPtr ProcessWindowsStdin)]) : i32 (:symbol "HeapFree"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (win-sleep [milliseconds : i32]) : unit (:symbol "Sleep"))))
+
+;: Heap-owned state followed by a copy of the exact stdin bytes. The worker
+;: uses no caller arena data. The trampoline stores completion in the first
+;: word. Only the worker closes the writer after launch.
+(cfg
+  windows
+  (defstruct ProcessWindowsStdin
+    (:opaque)
+    (completed i64)
+    (thread i64)
+    (writer i64)
+    (process i64)
+    (size i64)
+    (failure ProcessWindowsFailure)))
+
 ;: Prepare only the child's three standard streams. The synchronous pipe writer
 ;: stays private and is used after the child has started reading.
 (cfg
@@ -4626,12 +4694,11 @@
     (define (windows-write-stdin
       [handle : i64]
       [process : i64]
-      [input : (& ProcessRuntimeMaybeString)]
+      [data : (Ptr u8)]
+      [size : i64]
       [failure : (&mut ProcessWindowsFailure)]) : unit
       (unsafe
         (let
-          [data : (Ptr u8) (addr->ptr (maybe-data-addr input))]
-          [size : i64 (maybe-len input)]
           [written : (Array i32 1) (make-array i32 1)]
           [offset : i64 0]
           (while (< offset size)
@@ -4706,6 +4773,32 @@
                           false))
                       (return unit))))))))))))
 
+;: Stop and reap a child when the normal wait or post-create setup fails.
+(cfg
+  windows
+  (unsafe
+    (define (windows-abort-child
+      [handle : i64]
+      [failure : (&mut ProcessWindowsFailure)]) : unit
+      (unsafe
+        (if (= (win-terminate-process handle 1) 0)
+          (let
+            [code : i64 (windows-last-error)]
+            ;; ERROR_ACCESS_DENIED also means the child already exited.
+            (unless
+              (and (= code 5) (= (win-wait-single handle 0) 0))
+              (windows-cleanup-failed failure "TerminateProcess" code)))
+          (let
+            [reap : i32 (win-wait-single handle -1)]
+            (when
+              (!= reap 0)
+              (windows-cleanup-failed
+                failure
+                "WaitForSingleObject(cleanup)"
+                (if (= reap -1)
+                  (windows-last-error)
+                  (windows-exit-dword->status reap))))))))))
+
 ;: Return the wait DWORD or Win32 result, retaining a distinct failed-wait path.
 ;: On a failed wait, terminate and reap the child before releasing owned handles.
 (cfg
@@ -4735,23 +4828,7 @@
                 "WaitForSingleObject unexpected result"
                 (windows-exit-dword->status wait)
                 false))
-            (if (= (win-terminate-process handle 1) 0)
-              (let
-                [code : i64 (windows-last-error)]
-                ;; ERROR_ACCESS_DENIED also means the child already exited.
-                (unless
-                  (and (= code 5) (= (win-wait-single handle 0) 0))
-                  (windows-cleanup-failed failure "TerminateProcess" code)))
-              (let
-                [reap : i32 (win-wait-single handle -1)]
-                (when
-                  (!= reap 0)
-                  (windows-cleanup-failed
-                    failure
-                    "WaitForSingleObject(cleanup)"
-                    (if (= reap -1)
-                      (windows-last-error)
-                      (windows-exit-dword->status reap))))))
+            (windows-abort-child handle failure)
             (return 0))
           (let
             [code : (Array i32 1) (make-array i32 1)]
@@ -4772,8 +4849,94 @@
               (return 0))
             (windows-exit-dword->status (array-ref code 0))))))))
 
-;: Run the synchronous lifecycle. Keeping capture here lets other paths reuse
-;: the stdio and CreateProcess ownership contract independently.
+;: Open stdio, spawn, and release the initial thread and parent-side reader.
+(cfg
+  windows
+  (unsafe
+    (define (windows-spawn
+      [command : (& ProcessRuntimeCommand)]
+      [capture? : bool]
+      [state : (&mut ProcessWindowsSpawn)]
+      [failure : (&mut ProcessWindowsFailure)]) : unit
+      (unsafe
+        (when
+          (and
+            (windows-prepare-stdio
+              state
+              failure
+              (maybe-present? (command-stdin command))
+              capture?)
+            (windows-create command state failure))
+          (windows-close-owned
+            (&mut state.thread)
+            failure
+            "CloseHandle(thread)"))
+        ;; Closing our reader lets the child close its end independently.
+        (windows-close-owned
+          (&mut state.stdin-read)
+          failure
+          "CloseHandle(stdin reader)")))))
+
+;: Release the resources that remain after spawn, including partial setup.
+(cfg
+  windows
+  (unsafe
+    (define (windows-close-spawn
+      [state : (&mut ProcessWindowsSpawn)]
+      [failure : (&mut ProcessWindowsFailure)]) : unit
+      (unsafe
+        (windows-close-owned
+          (&mut state.stdin-write)
+          failure
+          "CloseHandle(stdin writer)")
+        (windows-close-owned (&mut state.stdout) failure "CloseHandle(stdout)")
+        (windows-close-owned (&mut state.stderr) failure "CloseHandle(stderr)")
+        (windows-close-owned
+          (&mut state.process)
+          failure
+          "CloseHandle(process)")))))
+
+;: Finish a spawned child. Native wait/status and capture readback are
+;: independent, so a caller that discards output never allocates the strings.
+(cfg
+  windows
+  (unsafe
+    (define (windows-finish
+      [state : (&mut ProcessWindowsSpawn)]
+      [capture? : bool]
+      [failure : (&mut ProcessWindowsFailure)]) : ResultProcessRuntimeOutput
+      (unsafe
+        (let
+          [status : i64 0]
+          [stdout : String ""]
+          [stderr : String ""]
+          (when
+            (!= state.process 0)
+            (set! status (windows-wait state.process failure))
+            (when
+              (and capture? (= (__tl_string_length (& failure.operation)) 0))
+              (set!
+                stdout
+                (windows-read-handle-to-string
+                  state.stdout
+                  failure
+                  "ReadFile(stdout)"))
+              (when
+                (= (__tl_string_length (& failure.operation)) 0)
+                (set!
+                  stderr
+                  (windows-read-handle-to-string
+                    state.stderr
+                    failure
+                    "ReadFile(stderr)")))))
+          (windows-close-spawn state failure)
+          (if (and
+            (= (__tl_string_length (& failure.operation)) 0)
+            (= (__tl_string_length (& failure.cleanup)) 0))
+            (output-ok status stdout stderr)
+            (output-error (windows-failure-error failure))))))))
+
+;: Run the checked synchronous lifecycle with stdin borrowed from the command.
 (cfg
   windows
   (unsafe
@@ -4787,80 +4950,252 @@
             (ProcessWindowsFailure "" 0 false "" 0)]
           [input : (& command ProcessRuntimeMaybeString)
             (command-stdin command)]
-          [status : i64 0]
-          [stdout : String ""]
-          [stderr : String ""]
+          (windows-spawn command capture? (&mut state) (&mut failure))
           (when
-            (and
-              (windows-prepare-stdio
-                (&mut state)
-                (&mut failure)
-                (maybe-present? input)
-                capture?)
-              (windows-create command (&mut state) (&mut failure)))
-            (windows-close-owned
-              (&mut state.thread)
-              (&mut failure)
-              "CloseHandle(thread)")
-            ;; Close the parent's reader before feeding bytes so the pipe
-            ;; breaks when the child closes its own reader.
-            (windows-close-owned
-              (&mut state.stdin-read)
-              (&mut failure)
-              "CloseHandle(stdin reader)")
+            (!= state.process 0)
             (when
               (!= state.stdin-write 0)
               (windows-write-stdin
                 state.stdin-write
                 state.process
-                input
+                (addr->ptr (maybe-data-addr input))
+                (maybe-len input)
                 (&mut failure)))
             (windows-close-owned
               (&mut state.stdin-write)
               (&mut failure)
-              "CloseHandle(stdin writer)")
-            (set! status (windows-wait state.process (&mut failure)))
-            (when
-              (and capture? (= (__tl_string_length (& failure.operation)) 0))
-              (set!
-                stdout
-                (windows-read-handle-to-string
-                  state.stdout
-                  (&mut failure)
-                  "ReadFile(stdout)"))
-              (when
-                (= (__tl_string_length (& failure.operation)) 0)
-                (set!
-                  stderr
-                  (windows-read-handle-to-string
-                    state.stderr
-                    (&mut failure)
-                    "ReadFile(stderr)")))))
+              "CloseHandle(stdin writer)"))
+          (windows-finish (&mut state) capture? (&mut failure)))))))
+
+;: Pump the configured pipe using only heap state, stack locals and static
+;: diagnostic strings. EOF is delivered before the thread reports completion.
+(cfg
+  windows
+  (unsafe
+    (define (windows-stdin-worker [context : i64]) : i64
+      (unsafe
+        (let
+          [pump : (MutPtr ProcessWindowsStdin)
+            (int->ptr context : (MutPtr ProcessWindowsStdin))]
+          [writer : i64 (deref pump).writer]
+          [failure : ProcessWindowsFailure
+            (ProcessWindowsFailure "" 0 false "" 0)]
+          (windows-write-stdin
+            writer
+            (deref pump).process
+            (ptr-cast (ptr-offset pump 1) : (Ptr u8))
+            (deref pump).size
+            (&mut failure))
           (windows-close-owned
-            (&mut state.stdin-read)
-            (&mut failure)
-            "CloseHandle(stdin reader)")
-          (windows-close-owned
-            (&mut state.stdin-write)
+            (&mut writer)
             (&mut failure)
             "CloseHandle(stdin writer)")
+          (set! (deref pump).failure failure)
+          1)))))
+
+;: Free a worker's own heap allocation after its last access.
+(cfg
+  windows
+  (unsafe
+    (define (windows-free-stdin
+      [pump : (MutPtr ProcessWindowsStdin)]
+      [failure : (&mut ProcessWindowsFailure)]) : unit
+      (unsafe
+        (when
+          (= (win-heap-free (win-get-process-heap) 0 pump) 0)
+          (windows-cleanup-failed
+            failure
+            "HeapFree(stdin)"
+            (windows-last-error)))))))
+
+;: Launch a writer for nonempty configured stdin. The state keeps ownership
+;: of the writer unless the thread starts, in which case the thread takes it.
+(cfg
+  windows
+  (unsafe
+    (define (windows-start-stdin
+      [state : (&mut ProcessWindowsSpawn)]
+      [input : (& ProcessRuntimeMaybeString)]
+      [failure : (&mut ProcessWindowsFailure)]) : i64
+      (unsafe
+        (let
+          [size : i64 (maybe-len input)]
+          (when
+            (= size 0)
+            (windows-close-owned
+              (&mut state.stdin-write)
+              failure
+              "CloseHandle(stdin writer)")
+            (return 0))
+          (let
+            [header : i64 (comptime (size-of (type ProcessWindowsStdin)))]
+            [pump : (MutPtr ProcessWindowsStdin)
+              (win-heap-alloc (win-get-process-heap) 0 (+ header size))]
+            (when
+              (ptr-null? pump)
+              ;; HeapAlloc does not set last error.
+              (windows-fail failure "HeapAlloc(stdin)" 8 true)
+              (return 0))
+            (ptr-write!
+              pump
+              (ProcessWindowsStdin
+                0
+                0
+                state.stdin-write
+                state.process
+                size
+                (ProcessWindowsFailure "" 0 false "" 0)))
+            (string.string-runtime-copy-bytes!
+              (ptr-cast (ptr-offset pump 1) : (MutPtr u8))
+              (addr->ptr (maybe-data-addr input))
+              size)
+            (let
+              [context : i64 (cast (ptr->int pump) : i64)]
+              [worker : i64
+                (if (cfg
+                  process-windows-test-hooks
+                  (windows-test-take 30)
+                  false)
+                  0
+                  (thread.thread-windows-start-native
+                    (lambda ([worker-context : i64]) : i64
+                      (unsafe
+                        (windows-stdin-worker worker-context)))
+                    context
+                    context))]
+              (when
+                (= worker 0)
+                (windows-fail
+                  failure
+                  "CreateThread(stdin)"
+                  (windows-last-error)
+                  true)
+                (windows-free-stdin pump failure)
+                (return 0))
+              (set! state.stdin-write 0)
+              (set! (deref pump).thread worker)
+              context)))))))
+
+;: Join before closing either handle the worker can use. The trampoline
+;: stores completion after the last callback access, even if the wait fails.
+(cfg
+  windows
+  (unsafe
+    (define (windows-join-stdin
+      [context : i64]
+      [failure : (&mut ProcessWindowsFailure)]) : unit
+      (unsafe
+        (when (= context 0) (return unit))
+        (let
+          [pump : (MutPtr ProcessWindowsStdin)
+            (int->ptr context : (MutPtr ProcessWindowsStdin))]
+          [worker : i64 (deref pump).thread]
+          [wait : i32
+            (if (cfg process-windows-test-hooks (windows-test-take 31) false)
+              -1
+              (win-wait-single worker -1))]
+          [code : i64
+            (if (= wait -1)
+              (windows-last-error)
+              (windows-exit-dword->status wait))]
+          (when
+            (!= wait 0)
+            (while (= (atomic-load (ptr-cast pump : (MutPtr i64))) 0)
+              (win-sleep 1)))
+          (set! (deref failure) (deref pump).failure)
+          (when
+            (!= wait 0)
+            (windows-fail
+              failure
+              "WaitForSingleObject(stdin worker)"
+              code
+              false))
           (windows-close-owned
-            (&mut state.stdout)
-            (&mut failure)
-            "CloseHandle(stdout)")
-          (windows-close-owned
-            (&mut state.stderr)
-            (&mut failure)
-            "CloseHandle(stderr)")
-          (windows-close-owned
-            (&mut state.process)
-            (&mut failure)
-            "CloseHandle(process)")
-          (if (and
-            (= (__tl_string_length (& failure.operation)) 0)
-            (= (__tl_string_length (& failure.cleanup)) 0))
-            (output-ok status stdout stderr)
-            (windows-failure-output (& failure))))))))
+            (&mut worker)
+            failure
+            "CloseHandle(stdin worker)")
+          (windows-free-stdin pump failure))))))
+
+;: Reserve before any native preparation, and publish only a complete child.
+(cfg
+  windows
+  (unsafe
+    (define (windows-start [command : (& ProcessRuntimeCommand)]) : ResultProcessRuntimeChild
+      (unsafe
+        (let
+          [error : ProcessRuntimeMaybeString (windows-cmdline-error command)]
+          (when
+            error.present
+            (return (child-error (ProcessRuntimeInvalidCommand error.value))))
+          (match (process-runtime-child-reserve)
+            [(ProcessRuntimeChildRegistryExhausted)
+              (child-spawn-failed
+                "process: child capability registry exhausted")]
+            [(ProcessRuntimeChildReserved child)
+              (with
+                ([reservation child cleanup-process-runtime-child])
+                (let
+                  [state : ProcessWindowsSpawn
+                    (ProcessWindowsSpawn 0 0 0 0 0 0)]
+                  [failure : ProcessWindowsFailure
+                    (ProcessWindowsFailure "" 0 false "" 0)]
+                  [stdin-context : i64 0]
+                  (windows-spawn command true (&mut state) (&mut failure))
+                  (when
+                    (and
+                      (!= state.stdin-write 0)
+                      (= (__tl_string_length (& failure.cleanup)) 0)
+                      (= (__tl_string_length (& failure.operation)) 0))
+                    (set!
+                      stdin-context
+                      (windows-start-stdin
+                        (&mut state)
+                        (command-stdin command)
+                        (&mut failure))))
+                  (if (and
+                    (!= state.process 0)
+                    (= (__tl_string_length (& failure.operation)) 0)
+                    (= (__tl_string_length (& failure.cleanup)) 0))
+                    (child-ok
+                      (&mut reservation)
+                      state.process
+                      state.stdout
+                      state.stderr
+                      stdin-context)
+                    (begin
+                      (when
+                        (!= state.process 0)
+                        (windows-abort-child state.process (&mut failure)))
+                      (windows-close-spawn (&mut state) (&mut failure))
+                      (child-error (windows-failure-error (& failure)))))))]))))))
+
+;: Consume an issued Windows child exactly once, optionally discarding output.
+(cfg
+  windows
+  (unsafe
+    (define (windows-wait-child [authority : (Box i64)] [capture? : bool]) : ResultProcessRuntimeOutput
+      (unsafe
+        (let
+          [claim : ProcessRuntimeChildClaim
+            (process-runtime-child-claim authority)]
+          (unless
+            claim.ok
+            (return
+              (output-wait-failed
+                "process: invalid or consumed child capability")))
+          (let
+            [state : ProcessWindowsSpawn
+              (ProcessWindowsSpawn
+                0
+                0
+                claim.stdout-handle
+                claim.stderr-handle
+                claim.pid
+                0)]
+            [failure : ProcessWindowsFailure
+              (ProcessWindowsFailure "" 0 false "" 0)]
+            (windows-join-stdin claim.stdin-context (&mut failure))
+            (windows-finish (&mut state) capture? (&mut failure))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Cross-target runtime entry points consumed by tl.
@@ -4905,7 +5240,7 @@
         (stdlib.process_runtime.output-error
           (stdlib.process_runtime.env-policy-error))))))
 
-;: Start a command without waiting; Windows reports async as unsupported.
+;: Start a command and return its issued child authority.
 ;: The same validated-command preconditions as `tl_process_output` apply.
 (unsafe
   ;; lint-allow: function-name-case -- stable runtime ABI symbol
@@ -4913,21 +5248,21 @@
     (if (stdlib.process_runtime.command-env-policy-known? command)
       (cfg
         windows
-        (stdlib.process_runtime.async-unsupported-child)
+        (unsafe
+          (windows-start (& command)))
         (unsafe
           (stdlib.process_runtime.linux-start command)))
       (stdlib.process_runtime.child-error
         (stdlib.process_runtime.env-policy-error)))))
 
-;: Wait for an issued child authority; Windows reports async as unsupported.
+;: Wait for an issued child authority and collect its captured output.
 (unsafe
   ;; lint-allow: function-name-case -- stable runtime ABI symbol
-  (define (tl_process_wait
-    ;; lint-allow: unused-variable -- Linux-only runtime parameter
-    [authority : (Box i64)]) : ResultProcessRuntimeOutput
+  (define (tl_process_wait [authority : (Box i64)]) : ResultProcessRuntimeOutput
     (cfg
       windows
-      (stdlib.process_runtime.async-unsupported-output)
+      (unsafe
+        (windows-wait-child authority true))
       (unsafe
         (stdlib.process_runtime.linux-wait authority)))))
 
@@ -4936,5 +5271,8 @@
 ;: harmless and an issued child is reaped at most once.
 (define (process-runtime-child-authority-cleanup [authority : (Box i64)]) : unit
   (unsafe
-    (tl_process_wait authority))
+    (cfg
+      windows
+      (windows-wait-child authority false)
+      (tl_process_wait authority)))
   unit)

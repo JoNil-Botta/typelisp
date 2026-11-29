@@ -270,7 +270,7 @@ emit_src_core_tli() {
 # src/ boundaries as well as the size bound: compiler sources receive the union
 # of normal, deprecated-concat and redundant-begin rules in one parse/traversal,
 # while the other source units retain their existing opt-in rule scope.
-# The TLI round-trip tool needs the compiler import root used by its build.
+# Compiler importers outside src/ need the same import root as their builds.
 LINT_CHUNK_DIR="$WORKDIR/chunks"
 rm -rf "$LINT_CHUNK_DIR"
 mkdir -p "$LINT_CHUNK_DIR"
@@ -281,7 +281,7 @@ awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v tli="$SRC_CORE_TLI
     }
     {
         source_rules = ($0 ~ /^src\//)
-        compiler_tool = ($0 == "tools/embedded-stdlib-tli/roundtrip.tl" || $0 == "tools/build-stdlib-sysroot/main.tl")
+        compiler_consumer = ($0 == "tools/embedded-stdlib-tli/roundtrip.tl" || $0 == "tools/build-stdlib-sysroot/main.tl" || $0 == "tests/integration/compiler_arena_debug.tl")
         test_cfg = ($0 in test_cfg_files)
         # These compiler integration tests load larger test-only dependency
         # graphs in addition to the compiler interfaces.
@@ -300,16 +300,20 @@ awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v tli="$SRC_CORE_TLI
             next
         }
         if (count == 0 || count == size || source_rules != previous_rules ||
-            compiler_tool != previous_tool || test_cfg != previous_test_cfg) {
+            compiler_consumer != previous_consumer || test_cfg != previous_test_cfg) {
             if (count != 0) close(path)
             chunk++
             count = 0
             path = sprintf("%s/lint.%04d.txt", outdir, chunk)
+            if (compiler_consumer) {
+                print "" > (path ".compiler")
+                close(path ".compiler")
+            }
         }
         print $0 >> path
         count++
         previous_rules = source_rules
-        previous_tool = compiler_tool
+        previous_consumer = compiler_consumer
         previous_test_cfg = test_cfg
     }
 ' "$FILES"
@@ -369,13 +373,10 @@ for lint_chunk in "$LINT_CHUNK_DIR"/lint.*.txt; do
     lint_chunk_index=$((lint_chunk_index + 1))
     chunk_id=$(basename "$lint_chunk" .txt)
     chunk_is_src=0
-    chunk_is_tool=0
     while IFS= read -r lint_source; do
         [ -n "$lint_source" ] || continue
         case "$lint_source" in
             src/*) chunk_is_src=1; break ;;
-            tools/embedded-stdlib-tli/roundtrip.tl | tools/build-stdlib-sysroot/main.tl)
-                chunk_is_tool=1; break ;;
         esac
     done < "$lint_chunk"
     if [ "$chunk_is_src" -eq 1 ]; then
@@ -385,7 +386,7 @@ for lint_chunk in "$LINT_CHUNK_DIR"/lint.*.txt; do
         else
             printf '%s|%s|%s\n' "$chunk_id" "$LINT_SRC_CAP_MIB" "$LINT_TLI_NEED" >> "$LINT_POOL_SRC_QUEUE"
         fi
-    elif [ "$chunk_is_tool" -eq 1 ] && [ -n "$SRC_CORE_TLI" ]; then
+    elif [ -f "$lint_chunk.compiler" ] && [ -n "$SRC_CORE_TLI" ]; then
         printf '%s|%s|%s\n' "$chunk_id" "$LINT_SRC_CAP_MIB" "$LINT_TLI_NEED" >> "$LINT_POOL_SRC_QUEUE"
     else
         printf '%s|%s\n' "$chunk_id" "$LINT_OTHER_CAP_MIB" >> "$LINT_POOL_OTHER_QUEUE"
@@ -407,14 +408,12 @@ bounded_pool_run_job() {
     _chunk_status_file="$LINT_CHUNK_DIR/$_chunk_id.status"
     set --
     _src_rules=0
-    _compiler_tool=0
     _test_cfg=0
     while IFS= read -r _lint_source; do
         [ -n "$_lint_source" ] || continue
         set -- "$@" "$_lint_source"
         case "$_lint_source" in
             src/*) _src_rules=1 ;;
-            tools/embedded-stdlib-tli/roundtrip.tl | tools/build-stdlib-sysroot/main.tl) _compiler_tool=1 ;;
         esac
         if gate_stdlib_needs_test_cfg "$_lint_source"; then
             _test_cfg=1
@@ -422,11 +421,11 @@ bounded_pool_run_job() {
     done < "$_lint_chunk"
     if [ "$_src_rules" -eq 1 ]; then
         set -- --deprecated-string-concat --redundant-begin --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src" "$@"
-    elif [ "$_compiler_tool" -eq 1 ]; then
+    elif [ -f "$_lint_chunk.compiler" ]; then
         set -- --stdlib-root "$ROOT/src" "$@"
     fi
     if [ -n "$SRC_CORE_TLI" ] &&
-        { [ "$_src_rules" -eq 1 ] || [ "$_compiler_tool" -eq 1 ]; }; then
+        { [ "$_src_rules" -eq 1 ] || [ -f "$_lint_chunk.compiler" ]; }; then
         set -- --extra-tli "$SRC_CORE_TLI" --extra-tli "$SRC_CORE_TEST_TLI" "$@"
     fi
     if [ "$NAME_CASE_CURRENT" -eq 1 ]; then

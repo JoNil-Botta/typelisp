@@ -41,7 +41,7 @@ echo "[compile-startup-profile] build profiling compiler"
     --stdlib-root stdlib \
     --stdlib-root src \
     --opt-level 1
-assemble_and_link \
+assemble_and_link "$COMPILER" \
     "compile-startup-profile" \
     "$PROFILE_ASM" "$PROFILE_OBJ" "$PROFILE_BIN"
 

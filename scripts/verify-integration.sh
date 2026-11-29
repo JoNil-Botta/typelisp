@@ -366,7 +366,7 @@ if [ "$SELF_TEST_WITHOUT_COMPILER" -eq 0 ]; then
             exit 1
         }
         command -v clang >/dev/null 2>&1 || {
-            echo "missing assembler: clang" >&2
+            echo "missing C fixture compiler: clang" >&2
             exit 1
         }
         command -v lld-link >/dev/null 2>&1 || {
@@ -762,6 +762,7 @@ WINDOWS_LEGACY_RUNNER_WIN=
 WINDOWS_LINKER_WIN=
 WINDOWS_LLD_LINK_WIN=
 WINDOWS_CLANG_WIN=
+WINDOWS_COMPILER_WIN=
 WINDOWS_WORKDIR_WIN=
 WINDOWS_CHECKOUT_ROOT_NATIVE=
 WINDOWS_ASSEMBLE_REQUEST=
@@ -866,6 +867,7 @@ if [ "$HOST_OS" = windows ] && [ "$SELF_TEST_WITHOUT_COMPILER" -eq 0 ]; then
     WINDOWS_LINKER_WIN=$(cygpath -aw "$ROOT/scripts/windows-integration-linker.ps1")
     WINDOWS_LLD_LINK_WIN=$(cygpath -aw "$(command -v lld-link)")
     WINDOWS_CLANG_WIN=$(cygpath -aw "$(command -v clang)")
+    WINDOWS_COMPILER_WIN=$(cygpath -aw "$COMPILER")
     WINDOWS_WORKDIR_WIN=$(cygpath -aw "$WORKDIR")
     WINDOWS_CHECKOUT_ROOT_NATIVE=$(cygpath -am "$ROOT")
     WINDOWS_ASSEMBLE_REQUEST="$WORKDIR/windows-integration-assemble.requests"
@@ -907,15 +909,15 @@ if [ "$HOST_OS" = windows ] && [ "$SELF_TEST_WITHOUT_COMPILER" -eq 0 ]; then
     : > "$WINDOWS_QUEUED_CASES"
     : > "$WINDOWS_COFF_ARTIFACTS"
     : > "$WINDOWS_COFF_FALLBACK_REASONS"
-    # The two queue helpers, lld-link, clang, their common work root, and the
+    # The two queue helpers, lld-link, clang, TypeLisp, their common work root, and the
     # sysroot stdlib archive are the only manifest path conversions. Per-case
     # inputs/outputs are constructed from validated case names below.
-    WINDOWS_MANIFEST_CYGPATH_CONVERSIONS=5
+    WINDOWS_MANIFEST_CYGPATH_CONVERSIONS=6
     stdlib_archive_resolve_triple x86_64-pc-windows-msvc "${COMPILER:-}"
     WINDOWS_STDLIB_ARCHIVE_WIN=""
     if [ -n "$STDLIB_ARCHIVE_PATH" ]; then
         WINDOWS_STDLIB_ARCHIVE_WIN=$(cygpath -aw "$STDLIB_ARCHIVE_PATH")
-        WINDOWS_MANIFEST_CYGPATH_CONVERSIONS=6
+        WINDOWS_MANIFEST_CYGPATH_CONVERSIONS=7
     fi
     WINDOWS_DIFFERENTIAL_CYGPATH_CONVERSIONS=1
 fi
@@ -1117,7 +1119,7 @@ EOF
 
 # Windows COFF-plan rows use forced assembly only when an integration assertion
 # needs to inspect the textual backend artifact. Keep the human-readable reason
-# beside the classification so summary output explains every intentional clang
+# beside the classification so summary output explains every intentional
 # assembler launch.
 windows_manifest_assembly_requirement_rows() {
     cat <<'EOF'
@@ -3145,7 +3147,7 @@ assemble_link_windows() {
     _bin=$3
     _label=$4
 
-    clang --target=x86_64-pc-windows-msvc -c "$_asm" -o "$_obj" || {
+    "$COMPILER" assemble "$_asm" -o "$_obj" --target windows-x86_64 || {
         echo "FAIL: $_label assemble failed" >&2
         exit 1
     }
@@ -3249,7 +3251,7 @@ run_windows_backend_fixtures() {
 
     echo "[windows-backend-runtime] emit -> assemble -> link -> run"
     # The compile-only bootstrapped stage1 has no `run`, so build the fixture
-    # driver (compile -> clang -> lld-link) and execute it to emit the runtime asm
+    # driver (compile -> assemble -> lld-link) and execute it to emit the runtime asm
     # (mirrors the Linux backend-runtime case in tests/codegen/integration-fixtures.cases).
     _driver_asm="$_runtime_dir/fixture_driver.s"
     _driver_obj="$_runtime_dir/fixture_driver.obj"
@@ -3697,8 +3699,8 @@ windows_build_and_assemble_manifest() {
         done < "$_win_standalone"
     fi
 
-    # Build the NUL-delimited clang.exe -c queue for all assembly + C dep
-    # compiles in one awk pass (heavy src/tests/* assemblies first for LPT).
+    # Build the NUL-delimited queue for TypeLisp assembly and clang C
+    # dependency compiles in one awk pass (heavy src/tests/* assemblies first for LPT).
     # Pass native Windows backslash paths via ENVIRON so awk never interprets
     # \a, \b, \t, \i, etc. as escape sequences.
     _win_asm_counts="$WORKDIR/windows-assemble.prep-counts"
@@ -3706,6 +3708,7 @@ windows_build_and_assemble_manifest() {
     : > "$WINDOWS_ASSEMBLE_CASES"
     if ! AWK_WORKDIR_WIN="$WINDOWS_WORKDIR_WIN" \
         AWK_CLANG_WIN="$WINDOWS_CLANG_WIN" \
+        AWK_COMPILER_WIN="$WINDOWS_COMPILER_WIN" \
         awk -F '|' \
         -v req_out="$WINDOWS_ASSEMBLE_REQUEST" \
         -v cases_out="$WINDOWS_ASSEMBLE_CASES" \
@@ -3714,9 +3717,10 @@ windows_build_and_assemble_manifest() {
         BEGIN {
             workdir_win = ENVIRON["AWK_WORKDIR_WIN"]
             clang_win = ENVIRON["AWK_CLANG_WIN"]
+            compiler_win = ENVIRON["AWK_COMPILER_WIN"]
         }
-        function emit_req(label, outp, stout, sterr, argc, a1, a2, a3, a4, a5, a6, a7, a8) {
-            printf "%s%c%s%c%s%c%s%c%s%c%d%c", label, 0, clang_win, 0, outp, 0, stout, 0, sterr, 0, argc, 0 >> req_out
+        function emit_req(exe, label, outp, stout, sterr, argc, a1, a2, a3, a4, a5, a6, a7, a8) {
+            printf "%s%c%s%c%s%c%s%c%s%c%d%c", label, 0, exe, 0, outp, 0, stout, 0, sterr, 0, argc, 0 >> req_out
             if (argc >= 1) printf "%s%c", a1, 0 >> req_out
             if (argc >= 2) printf "%s%c", a2, 0 >> req_out
             if (argc >= 3) printf "%s%c", a3, 0 >> req_out
@@ -3767,8 +3771,8 @@ windows_build_and_assemble_manifest() {
                 owner = h_owner[i]
                 cdir = workdir_win "\\" owner
                 lbl = "asm__" owner
-                emit_req(lbl, cdir "\\" owner ".obj", cdir "\\" owner ".asm.stdout", cdir "\\" owner ".asm.stderr", 5,
-                    "--target=x86_64-pc-windows-msvc", "-c", cdir "\\" owner ".s", "-o", cdir "\\" owner ".obj")
+                emit_req(compiler_win, lbl, cdir "\\" owner ".obj", cdir "\\" owner ".asm.stdout", cdir "\\" owner ".asm.stderr", 6,
+                    "assemble", cdir "\\" owner ".s", "-o", cdir "\\" owner ".obj", "--target", "windows-x86_64")
                 print lbl "|" owner "|asm|" h_cls[i] "|" owner ".asm.stdout|" owner ".asm.stderr" >> cases_out
                 req_total++; asm_total++
             }
@@ -3776,8 +3780,8 @@ windows_build_and_assemble_manifest() {
                 owner = l_owner[i]
                 cdir = workdir_win "\\" owner
                 lbl = "asm__" owner
-                emit_req(lbl, cdir "\\" owner ".obj", cdir "\\" owner ".asm.stdout", cdir "\\" owner ".asm.stderr", 5,
-                    "--target=x86_64-pc-windows-msvc", "-c", cdir "\\" owner ".s", "-o", cdir "\\" owner ".obj")
+                emit_req(compiler_win, lbl, cdir "\\" owner ".obj", cdir "\\" owner ".asm.stdout", cdir "\\" owner ".asm.stderr", 6,
+                    "assemble", cdir "\\" owner ".s", "-o", cdir "\\" owner ".obj", "--target", "windows-x86_64")
                 print lbl "|" owner "|asm|" l_cls[i] "|" owner ".asm.stdout|" owner ".asm.stderr" >> cases_out
                 req_total++; asm_total++
             }
@@ -3795,7 +3799,7 @@ windows_build_and_assemble_manifest() {
                 objp = cdir "\\" base ".native.obj"
                 stout_rel = base "_" k ".cdep.stdout"
                 sterr_rel = base "_" k ".cdep.stderr"
-                emit_req(lbl, objp, cdir "\\" stout_rel, cdir "\\" sterr_rel, 8,
+                emit_req(clang_win, lbl, objp, cdir "\\" stout_rel, cdir "\\" sterr_rel, 8,
                     "--target=x86_64-pc-windows-msvc", "-std=c99", "-Wall", "-Wextra", "-c", cdir "\\" dwin, "-o", objp)
                 print lbl "|" owner "|cdep|cdep|" stout_rel "|" sterr_rel >> cases_out
                 print owner "|" objp >> cdep_out
@@ -3812,7 +3816,7 @@ windows_build_and_assemble_manifest() {
     IFS='|' read -r WINDOWS_ASSEMBLE_REQUESTS WINDOWS_MANIFEST_ASSEMBLES WINDOWS_MANIFEST_CDEP_ASSEMBLES \
         < "$_win_asm_counts" || return 1
 
-    # Run all clang.exe -c jobs in parallel via windows-integration-linker.ps1.
+    # Run assembly and C compilation in parallel via windows-integration-linker.ps1.
     if [ "$WINDOWS_ASSEMBLE_REQUESTS" -gt 0 ]; then
         WINDOWS_ASSEMBLE_POWERSHELL_STARTS=1
         ci_timing_set_now_ms
@@ -4760,7 +4764,7 @@ windows_validate_manifest_artifact_counts() {
         return 1
     fi
     if [ "$_assembly_selected" -ne "$WINDOWS_MANIFEST_ASSEMBLES" ]; then
-        echo "FAIL: Windows COFF plan launched clang for the wrong artifact set: selected_assembly=$_assembly_selected clang=$WINDOWS_MANIFEST_ASSEMBLES" >&2
+        echo "FAIL: Windows COFF plan assembled the wrong artifact set: selected_assembly=$_assembly_selected assembler=$WINDOWS_MANIFEST_ASSEMBLES" >&2
         return 1
     fi
     if [ "$WINDOWS_MANIFEST_BATCH_COMPILES" -ne "$INTEGRATION_BATCH_CHUNKS" ]; then
@@ -4796,7 +4800,7 @@ windows_print_manifest_summary() {
     echo "  queue: requests=$WINDOWS_SUMMARY_REQUESTS launch_failures=$WINDOWS_SUMMARY_LAUNCH_FAILURES timeouts=$WINDOWS_SUMMARY_TIMEOUTS elapsed_ms=$WINDOWS_SUMMARY_ELAPSED_MS"
     echo "  COFF plan: rows=$WINDOWS_MANIFEST_PLAN_ROWS direct_objects=$WINDOWS_MANIFEST_DIRECT_OBJECTS compiler_fallback_assembly=$WINDOWS_MANIFEST_FALLBACK_ASSEMBLIES forced_assertion_assembly=$WINDOWS_MANIFEST_FORCED_ASSEMBLIES"
     echo "  direct-object render: count=$WINDOWS_MANIFEST_DIRECT_OBJECTS timing=included-in-batch-compile batch_compile_ms=$WINDOWS_MANIFEST_BATCH_COMPILE_MS"
-    echo "  assembly: compiler_fallback_ms=$WINDOWS_MANIFEST_FALLBACK_ASSEMBLE_MS forced_assertion_ms=$WINDOWS_MANIFEST_FORCED_ASSEMBLE_MS standalone_replay_ms=$WINDOWS_MANIFEST_STANDALONE_ASSEMBLE_MS clang_launches=$WINDOWS_MANIFEST_ASSEMBLES"
+    echo "  assembly: compiler_fallback_ms=$WINDOWS_MANIFEST_FALLBACK_ASSEMBLE_MS forced_assertion_ms=$WINDOWS_MANIFEST_FORCED_ASSEMBLE_MS standalone_replay_ms=$WINDOWS_MANIFEST_STANDALONE_ASSEMBLE_MS assembler_launches=$WINDOWS_MANIFEST_ASSEMBLES"
     if [ -s "$WINDOWS_COFF_FALLBACK_REASONS" ]; then
         echo "  compiler fallback reasons:"
         LC_ALL=C sort "$WINDOWS_COFF_FALLBACK_REASONS" |
@@ -4821,7 +4825,7 @@ windows_print_manifest_summary() {
 # On Linux the pre-pass populates per-case assembly. On Windows each row asks
 # the compiler for both destinations and consumes its deterministic COFF plan:
 # linkable rows write an object directly, while explicit text assertions and
-# compiler-classified fallbacks write assembly for the existing clang path.
+# compiler-classified fallbacks write assembly for the parallel assembler.
 # Failed chunks remove both candidate outputs, so the case loop still replays
 # those sources standalone with source-specific diagnostics.
 INTEGRATION_BATCH_SIZE=${TYPELISP_INTEGRATION_BATCH_SIZE:-20}

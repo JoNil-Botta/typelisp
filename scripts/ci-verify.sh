@@ -331,10 +331,10 @@ gate_bootstrap_compiler() {
         echo "[ci-verify] stage2 compile->assemble->ld->run capability confirmed"
     else
         if ! stage2_can_compile_native_windows "$STAGE2_BIN"; then
-            required_gate_unavailable "Windows stage2 compile->clang->lld-link->run probe" \
+            required_gate_unavailable "Windows stage2 compile->assemble->lld-link->run probe" \
                 "safety, integration, and examples run-assert tiers depend on this probe"
         fi
-        echo "[ci-verify] stage2 compile->clang->lld-link->run capability confirmed"
+        echo "[ci-verify] stage2 compile->assemble->lld-link->run capability confirmed"
     fi
     if [ -n "$CI_LOCAL_CACHE_ENTRY" ] && ! ci_local_cache_valid "$CI_LOCAL_CACHE_ENTRY"; then
         ci_local_cache_store "$CI_LOCAL_CACHE_ENTRY" "$ROOT" "$(dirname -- "$STAGE2_BIN")" "$STAGE2_BIN" || return 1
@@ -428,7 +428,7 @@ stage2_safety_corpus_supported() {
 }
 
 # Windows analog of stage2_safety_corpus_supported: can the bootstrapped Windows
-# stage1 compile -> clang -> lld-link -> RUN a native program? Uses a normal
+# stage2 compile -> assemble -> lld-link -> RUN a native program? Uses a normal
 # exit-42 fixture (not a trap: bare hardware traps surface as Windows structured
 # exceptions whose shell exit code is unstable under MSYS/Git Bash).
 stage2_can_compile_native_windows() {
@@ -446,7 +446,7 @@ stage2_can_compile_native_windows() {
         sed 's/^/  /' "$probe_dir/compile.out" >&2 || true
         return 1
     fi
-    if ! clang --target=x86_64-pc-windows-msvc -c "$asm" -o "$obj" \
+    if ! "$compiler" assemble "$asm" -o "$obj" --target windows-x86_64 \
         > "$probe_dir/asm.out" 2>&1; then
         echo "[ci-verify] windows stage2 compile-native probe assemble failed"
         sed 's/^/  /' "$probe_dir/asm.out" >&2 || true
@@ -814,7 +814,7 @@ case "${TYPELISP_CI_COMPILER_ENVELOPES:-0}" in
         if [ "$TYPELISP_CI_COMPILER_ENVELOPES" = local ]; then envelope_init=init-local; fi
         ci_timing_run compiler-envelope artifact-init \
             scripts/ci-compiler-artifact.sh "$envelope_init" "$ROOT" "$CI_COMPILER_ENVELOPE_DIR" "$HOST_OS" \
-            "$CI_VERIFY_PLAN_FILE" "$CI_VERIFY_GATES"
+            "$CI_VERIFY_PLAN_FILE" "$CI_VERIFY_GATES" "$SEED_TYPELISP_BIN"
         ;;
     *) ci_verify_error "invalid compiler envelope mode"; exit 2 ;;
 esac

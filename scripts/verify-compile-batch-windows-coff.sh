@@ -17,7 +17,7 @@ if [ ! -x "$COMPILER" ]; then
     exit 1
 fi
 
-. "$ROOT/scripts/lib-gate.sh"
+. "$ROOT/scripts/lib-native-link.sh"
 
 assert_contains() {
     file=$1
@@ -50,11 +50,11 @@ rm -rf "$WORKDIR"
 mkdir -p "$WORKDIR"
 
 DIRECT_SOURCE="tests/integration/hello.tl"
-FALLBACK_SOURCE="tests/integration/aggregate_globals.tl"
+AGGREGATE_SOURCE="tests/integration/aggregate_globals.tl"
 DIRECT_OBJECT="$WORKDIR/direct.obj"
 DIRECT_ASSEMBLY="$WORKDIR/direct.s"
-FALLBACK_OBJECT="$WORKDIR/fallback.obj"
-FALLBACK_ASSEMBLY="$WORKDIR/fallback.s"
+AGGREGATE_OBJECT="$WORKDIR/aggregate.obj"
+AGGREGATE_ASSEMBLY="$WORKDIR/aggregate.s"
 FORCED_OBJECT="$WORKDIR/forced.obj"
 FORCED_ASSEMBLY="$WORKDIR/forced.s"
 RESULT_PLAN="$WORKDIR/results.plan"
@@ -63,14 +63,14 @@ BATCH_LIST="$WORKDIR/artifacts.list"
 printf '%s|%s|%s\n' \
     "$DIRECT_SOURCE" "$DIRECT_OBJECT" "$DIRECT_ASSEMBLY" > "$BATCH_LIST"
 printf '%s|%s|%s|force-assembly\n' \
-    "$FALLBACK_SOURCE" "$FORCED_OBJECT" "$FORCED_ASSEMBLY" >> "$BATCH_LIST"
+    "$AGGREGATE_SOURCE" "$FORCED_OBJECT" "$FORCED_ASSEMBLY" >> "$BATCH_LIST"
 printf '%s|%s|%s\n' \
-    "$FALLBACK_SOURCE" "$FALLBACK_OBJECT" "$FALLBACK_ASSEMBLY" >> "$BATCH_LIST"
+    "$AGGREGATE_SOURCE" "$AGGREGATE_OBJECT" "$AGGREGATE_ASSEMBLY" >> "$BATCH_LIST"
 
 # The source-stdlib contract checks direct COFF vs assembly without a sysroot
 # archive; when a Windows prebuilt sysroot is installed beside the compiler,
 # the prebuilt-stdlib contract below also checks direct COFF with `archive-runtime?`.
-echo "[compile-batch-windows-coff] object, fallback, and forced assembly"
+echo "[compile-batch-windows-coff] objects and forced assembly"
 if ! TYPELISP_WINDOWS_CLANG=__typelisp_unexpected_batch_assembler__.exe \
     "$COMPILER" compile --batch "$BATCH_LIST" \
     --windows-coff-plan "$RESULT_PLAN" \
@@ -88,22 +88,22 @@ EXPECTED_PLAN="$WORKDIR/expected.plan"
 printf '%s|coff-object|%s|none|none\n' \
     "$DIRECT_SOURCE" "$DIRECT_OBJECT" > "$EXPECTED_PLAN"
 printf '%s|assembly|%s|forced-assembly|none\n' \
-    "$FALLBACK_SOURCE" "$FORCED_ASSEMBLY" >> "$EXPECTED_PLAN"
-printf '%s|assembly|%s|unsupported-object-semantics|none\n' \
-    "$FALLBACK_SOURCE" "$FALLBACK_ASSEMBLY" >> "$EXPECTED_PLAN"
+    "$AGGREGATE_SOURCE" "$FORCED_ASSEMBLY" >> "$EXPECTED_PLAN"
+printf '%s|coff-object|%s|none|none\n' \
+    "$AGGREGATE_SOURCE" "$AGGREGATE_OBJECT" >> "$EXPECTED_PLAN"
 cmp "$EXPECTED_PLAN" "$RESULT_PLAN" ||
     fail "Windows COFF batch result plan was not deterministic"
 
 [ -s "$DIRECT_OBJECT" ] || fail "direct row did not write a COFF object"
 [ ! -e "$DIRECT_ASSEMBLY" ] || fail "direct row unexpectedly wrote assembly"
-[ ! -e "$FALLBACK_OBJECT" ] || fail "fallback row unexpectedly wrote an object"
-[ -s "$FALLBACK_ASSEMBLY" ] || fail "fallback row did not write assembly"
+[ -s "$AGGREGATE_OBJECT" ] || fail "aggregate row did not write a COFF object"
+[ ! -e "$AGGREGATE_ASSEMBLY" ] || fail "aggregate row unexpectedly wrote assembly"
 [ ! -e "$FORCED_OBJECT" ] || fail "forced row unexpectedly wrote an object"
 [ -s "$FORCED_ASSEMBLY" ] || fail "forced row did not write assembly"
 
 LEGACY_ASSEMBLY="$WORKDIR/legacy.s"
 LEGACY_LIST="$WORKDIR/legacy.list"
-printf '%s|%s\n' "$FALLBACK_SOURCE" "$LEGACY_ASSEMBLY" > "$LEGACY_LIST"
+printf '%s|%s\n' "$AGGREGATE_SOURCE" "$LEGACY_ASSEMBLY" > "$LEGACY_LIST"
 if ! "$COMPILER" compile --batch "$LEGACY_LIST" \
     --target windows-x86_64 \
     --stdlib-root stdlib \
@@ -116,8 +116,77 @@ fi
 assert_empty "$WORKDIR/legacy.stderr"
 cmp "$LEGACY_ASSEMBLY" "$FORCED_ASSEMBLY" ||
     fail "forced assembly differs from the legacy batch output"
-cmp "$LEGACY_ASSEMBLY" "$FALLBACK_ASSEMBLY" ||
-    fail "automatic fallback assembly differs from the legacy batch output"
+replay_coff() (
+    TYPELISP_WINDOWS_CLANG="$WORKDIR/clang-must-not-run.exe"
+    export TYPELISP_WINDOWS_CLANG
+    PATH="$WORKDIR/no-tools" "$COMPILER" assemble "$1" -o "$WORKDIR/replay.obj" --target windows-x86_64
+    [ "$(od -An -tx1 -N2 "$WORKDIR/replay.obj" | tr -d '[:space:]')" = 6486 ] ||
+        fail "assembly replay did not emit an AMD64 COFF object"
+    cmp "$WORKDIR/replay.obj" "$2" ||
+        fail "COFF batch object differs from replay of $1"
+)
+replay_coff "$FORCED_ASSEMBLY" "$AGGREGATE_OBJECT"
+
+# Compare with ordinary compilation so both batch routes must honor the
+# closed executable opt-in and the entry and debug exclusions.
+verify_cold_outline_parity() (
+    variant=$1
+    shift
+    source=tests/integration/c60_cold_opt.tl
+    paths="$WORKDIR/cold-$variant"
+    if [ "$variant" = no-entry ]; then
+        auto_kind=assembly
+        auto_path="$paths.auto.s"
+        auto_reason=missing-entry-symbol
+    else
+        auto_kind=coff-object
+        auto_path="$paths.auto.obj"
+        auto_reason=none
+    fi
+    printf '%s|%s|%s\n' "$source" "$paths.auto.obj" "$paths.auto.s" > "$paths.list"
+    printf '%s|%s|%s|force-assembly\n' "$source" "$paths.forced.obj" "$paths.forced.s" >> "$paths.list"
+    printf '%s|%s|%s|%s|none\n' "$source" "$auto_kind" "$auto_path" "$auto_reason" > "$paths.expected"
+    printf '%s|assembly|%s|forced-assembly|none\n' "$source" "$paths.forced.s" >> "$paths.expected"
+
+    set -- --target windows-x86_64 --opt-level 2 --cfg closed-executable-image \
+        --stdlib-root stdlib --no-prebuilt-stdlib "$@"
+    "$COMPILER" compile "$source" -o "$paths.ordinary.s" "$@"
+    "$COMPILER" compile --batch "$paths.list" --windows-coff-plan "$paths.plan" "$@"
+    cmp "$paths.expected" "$paths.plan" || fail "unexpected cold outline batch plan ($variant)"
+    [ ! -e "$paths.forced.obj" ] || fail "forced cold outline row wrote an object ($variant)"
+    cmp "$paths.ordinary.s" "$paths.forced.s" || fail "cold outline assembly differs from ordinary compile ($variant)"
+
+    if [ "$variant" = closed ]; then
+        grep -q '^    call _tl_outline_' "$paths.forced.s" || fail "closed Win64 executable did not outline"
+    else
+        ! grep -q '^    call _tl_outline_' "$paths.forced.s" || fail "unexpected cold outline call ($variant)"
+    fi
+    if [ "$variant" = no-entry ]; then
+        [ ! -e "$paths.auto.obj" ] && ! grep -q '^_tl_start:' "$paths.forced.s" ||
+            fail "no-entry cold outline row published an executable entry or object"
+        cmp "$paths.ordinary.s" "$paths.auto.s" || fail "no-entry auto assembly differs from ordinary compile"
+    else
+        [ ! -e "$paths.auto.s" ] || fail "auto cold outline row wrote assembly ($variant)"
+        replay_coff "$paths.ordinary.s" "$paths.auto.obj"
+    fi
+    echo "[compile-batch-windows-coff] cold outline parity ($variant)"
+)
+verify_cold_outline_parity closed
+verify_cold_outline_parity no-entry --no-entry
+verify_cold_outline_parity debug --debug
+
+printf '%s|%s|%s\n' "$DIRECT_SOURCE" "$WORKDIR/no-entry.obj" "$WORKDIR/no-entry.s" > "$WORKDIR/no-entry.list"
+"$COMPILER" compile --batch "$WORKDIR/no-entry.list" \
+    --windows-coff-plan "$WORKDIR/no-entry.plan" --target windows-x86_64 \
+    --no-entry --no-prebuilt-stdlib --stdlib-root stdlib
+printf '%s|assembly|%s|missing-entry-symbol|none\n' \
+    "$DIRECT_SOURCE" "$WORKDIR/no-entry.s" > "$WORKDIR/no-entry.expected"
+cmp "$WORKDIR/no-entry.expected" "$WORKDIR/no-entry.plan" ||
+    fail "no-entry row did not select assembly"
+[ -s "$WORKDIR/no-entry.s" ] &&
+    [ ! -e "$WORKDIR/no-entry.obj" ] &&
+    ! grep -F '_tl_start:' "$WORKDIR/no-entry.s" ||
+    fail "no-entry row published an executable entry or object"
 
 # Permanent object/forced-assembly differential sentinels. Together these
 # cover an ordinary runtime/entry path, string/data relocations, an explicitly
@@ -232,41 +301,29 @@ write_differential_expected() {
     printf '%s|assembly|%s/%s.forced.s|forced-assembly|none\n' \
         "$_source" "$WORKDIR" "$_name" >> "$DIFFERENTIAL_EXPECTED"
 }
-write_fallback_differential_expected() {
-    _name=$1
-    _source=$2
-    printf '%s|assembly|%s/%s.direct.s|unsupported-object-semantics|none\n' \
-        "$_source" "$WORKDIR" "$_name" >> "$DIFFERENTIAL_EXPECTED"
-    printf '%s|assembly|%s/%s.forced.s|forced-assembly|none\n' \
-        "$_source" "$WORKDIR" "$_name" >> "$DIFFERENTIAL_EXPECTED"
-}
 write_differential_expected ordinary tests/integration/hello.tl
 write_differential_expected string_data tests/integration/string_length.tl
 write_differential_expected string_record_extent tests/integration/string_record_extent.tl
 write_differential_expected allowed_external "$ALLOWED_EXTERN_SOURCE"
 write_differential_expected nt_create_file "$NT_CREATE_FILE_SOURCE"
-printf '%s|assembly|%s/%s.direct.s|unsupported-external-relocation|none\n' \
-    "$NT_OPEN_FILE_SOURCE" "$WORKDIR" nt_open_file >> "$DIFFERENTIAL_EXPECTED"
-printf '%s|assembly|%s/%s.forced.s|forced-assembly|none\n' \
-    "$NT_OPEN_FILE_SOURCE" "$WORKDIR" nt_open_file >> "$DIFFERENTIAL_EXPECTED"
-printf '%s|assembly|%s/%s.direct.s|unsupported-object-abi:windows-x86_64:call|none\n' \
-    "$FLOAT_POSITION_SOURCE" "$WORKDIR" float_position >> "$DIFFERENTIAL_EXPECTED"
-printf '%s|assembly|%s/%s.forced.s|forced-assembly|none\n' \
-    "$FLOAT_POSITION_SOURCE" "$WORKDIR" float_position >> "$DIFFERENTIAL_EXPECTED"
-write_fallback_differential_expected runtime_trap tests/safety/division_by_zero_trap.tl
-write_fallback_differential_expected wide_immediate tests/integration/integer_literal_boundary_matrix.tl
-write_fallback_differential_expected branch_phi_switch tests/integration/enum_match.tl
-write_fallback_differential_expected tail_call tests/integration/tail_call_stack_args.tl
-write_fallback_differential_expected register_group tests/integration/register_group_try.tl
-write_fallback_differential_expected pointer_copy tests/integration/ptr_aggregate_copy.tl
-write_fallback_differential_expected bounds_check tests/integration/replace_fixed_array_elements.tl
-write_fallback_differential_expected string_match tests/integration/string_match.tl
-write_fallback_differential_expected u64_float_casts tests/integration/u64_float_casts.tl
+write_differential_expected nt_open_file "$NT_OPEN_FILE_SOURCE"
+write_differential_expected float_position "$FLOAT_POSITION_SOURCE"
+write_differential_expected runtime_trap tests/safety/division_by_zero_trap.tl
+write_differential_expected wide_immediate tests/integration/integer_literal_boundary_matrix.tl
+write_differential_expected branch_phi_switch tests/integration/enum_match.tl
+write_differential_expected tail_call tests/integration/tail_call_stack_args.tl
+write_differential_expected register_group tests/integration/register_group_try.tl
+write_differential_expected pointer_copy tests/integration/ptr_aggregate_copy.tl
+write_differential_expected bounds_check tests/integration/replace_fixed_array_elements.tl
+write_differential_expected string_match tests/integration/string_match.tl
+write_differential_expected u64_float_casts tests/integration/u64_float_casts.tl
 cmp "$DIFFERENTIAL_EXPECTED" "$DIFFERENTIAL_PLAN" ||
     fail "Windows COFF differential plan changed classification"
 
 for differential_case in ordinary string_data string_record_extent \
-    allowed_external nt_create_file; do
+    allowed_external nt_create_file nt_open_file float_position runtime_trap \
+    wide_immediate branch_phi_switch tail_call register_group pointer_copy \
+    bounds_check string_match u64_float_casts; do
     [ -s "$WORKDIR/$differential_case.direct.obj" ] ||
         fail "differential direct object missing: $differential_case"
     [ ! -e "$WORKDIR/$differential_case.direct.s" ] ||
@@ -275,21 +332,7 @@ for differential_case in ordinary string_data string_record_extent \
         fail "differential forced assembly missing: $differential_case"
     [ ! -e "$WORKDIR/$differential_case.forced-unused.obj" ] ||
         fail "differential forced row wrote an object: $differential_case"
-done
-for differential_case in nt_open_file float_position runtime_trap wide_immediate branch_phi_switch \
-    tail_call register_group pointer_copy bounds_check string_match \
-    u64_float_casts; do
-    [ -s "$WORKDIR/$differential_case.direct.s" ] ||
-        fail "automatic fallback assembly is missing: $differential_case"
-    [ ! -e "$WORKDIR/$differential_case.direct.obj" ] ||
-        fail "automatic fallback wrote an object: $differential_case"
-    [ -s "$WORKDIR/$differential_case.forced.s" ] ||
-        fail "forced assembly is missing: $differential_case"
-    [ ! -e "$WORKDIR/$differential_case.forced-unused.obj" ] ||
-        fail "forced assembly wrote an object: $differential_case"
-    cmp "$WORKDIR/$differential_case.direct.s" \
-        "$WORKDIR/$differential_case.forced.s" ||
-        fail "automatic fallback differs from forced assembly: $differential_case"
+    replay_coff "$WORKDIR/$differential_case.forced.s" "$WORKDIR/$differential_case.direct.obj"
 done
 [ -s "$WORKDIR/u64_float_casts.forced.s" ] ||
     fail "forced assembly text sentinel is missing"
@@ -368,7 +411,7 @@ if [ "$HOST_OS" = windows ]; then
         LINKER=$(command -v lld-link.exe)
     fi
     [ -n "$LINKER" ] || fail "missing Windows COFF linker: lld-link"
-    command -v clang >/dev/null 2>&1 ||
+    CLANG=$(find_clang) ||
         fail "missing Windows COFF assembly differential tool: clang"
     command -v powershell.exe >/dev/null 2>&1 ||
         fail "missing Windows COFF differential runner: powershell.exe"
@@ -447,12 +490,7 @@ if [ "$HOST_OS" = windows ]; then
         differential_direct_exe="$WORKDIR/$differential_case.direct.exe"
         differential_forced_exe="$WORKDIR/$differential_case.forced.exe"
 
-        if [ -s "$WORKDIR/$differential_case.direct.s" ]; then
-            clang --target=x86_64-pc-windows-msvc \
-                -c "$WORKDIR/$differential_case.direct.s" \
-                -o "$differential_direct_object"
-        fi
-        clang --target=x86_64-pc-windows-msvc \
+        "$CLANG" --target=x86_64-pc-windows-msvc \
             -c "$differential_forced_assembly" \
             -o "$differential_forced_object"
         link_differential_object "$differential_direct_object" "$differential_direct_exe"
@@ -498,8 +536,8 @@ fi
 
 # When a Windows prebuilt stdlib sysroot is present (e.g. Windows CI or an
 # explicit TYPELISP_SYSROOT), verify that prebuilt-stdlib programs without
-# archive symbol references still emit direct COFF `.obj` artifacts instead of
-# falling back to assembly, while archive-referencing programs still fall back.
+# and with archive symbol references emit COFF objects that match replay
+# of the forced assembly, with the archive retained in both plans.
 PREBUILT_WIN_SYSROOT=
 if [ -n "${TYPELISP_SYSROOT:-}" ] &&
     [ "$TYPELISP_SYSROOT" != none ] &&
@@ -519,22 +557,25 @@ if [ -n "$PREBUILT_WIN_SYSROOT" ]; then
     PREBUILT_LIST="$WORKDIR/prebuilt.list"
     PREBUILT_PLAN="$WORKDIR/prebuilt.plan"
     PREBUILT_EXPECTED="$WORKDIR/prebuilt.expected.plan"
-    PREBUILT_DIRECT_OBJ="$WORKDIR/prebuilt_hello.obj"
-    PREBUILT_DIRECT_ASM="$WORKDIR/prebuilt_hello.s"
-    PREBUILT_EXTENT_OBJ="$WORKDIR/prebuilt_extent.obj"
-    PREBUILT_EXTENT_ASM="$WORKDIR/prebuilt_extent.s"
-    PREBUILT_EXTERN_OBJ="$WORKDIR/prebuilt_extern.obj"
-    PREBUILT_EXTERN_ASM="$WORKDIR/prebuilt_extern.s"
-    PREBUILT_FALLBACK_OBJ="$WORKDIR/prebuilt_fallback.obj"
-    PREBUILT_FALLBACK_ASM="$WORKDIR/prebuilt_fallback.s"
-    printf '%s|%s|%s\n' \
-        "$DIRECT_SOURCE" "$PREBUILT_DIRECT_OBJ" "$PREBUILT_DIRECT_ASM" > "$PREBUILT_LIST"
-    printf '%s|%s|%s\n' \
-        tests/integration/string_record_extent.tl "$PREBUILT_EXTENT_OBJ" "$PREBUILT_EXTENT_ASM" >> "$PREBUILT_LIST"
-    printf '%s|%s|%s\n' \
-        "$ALLOWED_EXTERN_SOURCE" "$PREBUILT_EXTERN_OBJ" "$PREBUILT_EXTERN_ASM" >> "$PREBUILT_LIST"
-    printf '%s|%s|%s\n' \
-        "$FALLBACK_SOURCE" "$PREBUILT_FALLBACK_OBJ" "$PREBUILT_FALLBACK_ASM" >> "$PREBUILT_LIST"
+    PREBUILT_FIXTURES="$WORKDIR/prebuilt.fixtures"
+    cat > "$PREBUILT_FIXTURES" <<EOF
+hello|$DIRECT_SOURCE
+extent|tests/integration/string_record_extent.tl
+extern|$ALLOWED_EXTERN_SOURCE
+aggregate|$AGGREGATE_SOURCE
+EOF
+    : > "$PREBUILT_LIST"
+    : > "$PREBUILT_EXPECTED"
+    while IFS='|' read -r fixture source; do
+        output="$WORKDIR/prebuilt_$fixture"
+        printf '%s|%s.obj|%s.s\n' "$source" "$output" "$output" >> "$PREBUILT_LIST"
+        printf '%s|%s.forced.obj|%s.forced.s|force-assembly\n' \
+            "$source" "$output" "$output" >> "$PREBUILT_LIST"
+        printf '%s|coff-object|%s.obj|none|stdlib-archive\n' \
+            "$source" "$output" >> "$PREBUILT_EXPECTED"
+        printf '%s|assembly|%s.forced.s|forced-assembly|stdlib-archive\n' \
+            "$source" "$output" >> "$PREBUILT_EXPECTED"
+    done < "$PREBUILT_FIXTURES"
     if ! TYPELISP_WINDOWS_CLANG=__typelisp_unexpected_batch_assembler__.exe \
         "$COMPILER" compile --batch "$PREBUILT_LIST" \
         --windows-coff-plan "$PREBUILT_PLAN" \
@@ -546,25 +587,19 @@ if [ -n "$PREBUILT_WIN_SYSROOT" ]; then
         fail "Windows COFF prebuilt-stdlib batch compile failed"
     fi
     assert_empty "$WORKDIR/prebuilt.stderr"
-    printf '%s|coff-object|%s|none|stdlib-archive\n' \
-        "$DIRECT_SOURCE" "$PREBUILT_DIRECT_OBJ" > "$PREBUILT_EXPECTED"
-    printf '%s|coff-object|%s|none|stdlib-archive\n' \
-        tests/integration/string_record_extent.tl "$PREBUILT_EXTENT_OBJ" >> "$PREBUILT_EXPECTED"
-    printf '%s|coff-object|%s|none|stdlib-archive\n' \
-        "$ALLOWED_EXTERN_SOURCE" "$PREBUILT_EXTERN_OBJ" >> "$PREBUILT_EXPECTED"
-    printf '%s|assembly|%s|unsupported-object-semantics|stdlib-archive\n' \
-        "$FALLBACK_SOURCE" "$PREBUILT_FALLBACK_ASM" >> "$PREBUILT_EXPECTED"
     cmp "$PREBUILT_EXPECTED" "$PREBUILT_PLAN" ||
-        fail "Windows COFF prebuilt-stdlib batch plan did not match expected direct/fallback split"
-    [ -s "$PREBUILT_DIRECT_OBJ" ] || fail "prebuilt direct COFF object missing"
-    [ ! -e "$PREBUILT_DIRECT_ASM" ] || fail "prebuilt direct row unexpectedly wrote assembly"
-    [ -s "$PREBUILT_EXTENT_OBJ" ] || fail "prebuilt extent direct COFF object missing"
-    [ -s "$PREBUILT_EXTERN_OBJ" ] || fail "prebuilt extern direct COFF object missing"
-    [ -s "$PREBUILT_FALLBACK_ASM" ] || fail "prebuilt fallback assembly missing"
-    [ ! -e "$PREBUILT_FALLBACK_OBJ" ] || fail "prebuilt fallback unexpectedly wrote an object"
+        fail "Windows COFF prebuilt-stdlib batch plan changed classification or archive"
+    while IFS='|' read -r fixture source; do
+        output="$WORKDIR/prebuilt_$fixture"
+        [ -s "$output.obj" ] || fail "prebuilt direct COFF object missing: $source"
+        [ ! -e "$output.s" ] || fail "prebuilt direct row wrote assembly: $source"
+        [ -s "$output.forced.s" ] || fail "prebuilt forced assembly missing: $source"
+        [ ! -e "$output.forced.obj" ] || fail "prebuilt forced row wrote object: $source"
+        replay_coff "$output.forced.s" "$output.obj"
+    done < "$PREBUILT_FIXTURES"
     if [ "$HOST_OS" = windows ]; then
         PREBUILT_EXE="$WORKDIR/prebuilt_hello.exe"
-        PREBUILT_OBJ_WIN=$(cygpath -aw "$PREBUILT_DIRECT_OBJ")
+        PREBUILT_OBJ_WIN=$(cygpath -aw "$WORKDIR/prebuilt_hello.obj")
         PREBUILT_EXE_WIN=$(cygpath -aw "$PREBUILT_EXE")
         PREBUILT_ARCHIVE_WIN=$(cygpath -aw "$PREBUILT_WIN_SYSROOT/lib/x86_64-pc-windows-msvc/libstdlib.a")
         MSYS2_ARG_CONV_EXCL='*' "$LINKER" \

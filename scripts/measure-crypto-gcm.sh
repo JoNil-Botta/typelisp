@@ -16,7 +16,7 @@ for opt in 1 2; do
     stem="$work/opt$opt"
     "$COMPILER" compile tools/crypto-gcm-bench/main.tl --stdlib-root "$ROOT/stdlib" \
         --target "$NL_BOOTSTRAP_TARGET" --opt-level "$opt" --cfg compile-profile -o "$stem.s"
-    assemble_and_link crypto-gcm-bench "$stem.s" "$stem.$NL_OBJ_EXT" "$stem$NL_BIN_EXT"
+    assemble_and_link "$COMPILER" crypto-gcm-bench "$stem.s" "$stem.$NL_OBJ_EXT" "$stem$NL_BIN_EXT"
     printf '[gcm-bench] target=%s opt=%s compiler=%s\n' "$NL_BOOTSTRAP_TARGET" "$opt" "$COMPILER"
     "$stem$NL_BIN_EXT"
     if command -v llvm-readobj >/dev/null 2>&1; then
@@ -31,5 +31,5 @@ done
 stem="$work/work-counts"
 "$COMPILER" compile tools/crypto-gcm-bench/main.tl --stdlib-root "$ROOT/stdlib" \
     --target "$NL_BOOTSTRAP_TARGET" --opt-level 2 --cfg compile-profile --cfg test -o "$stem.s"
-assemble_and_link crypto-gcm-work "$stem.s" "$stem.$NL_OBJ_EXT" "$stem$NL_BIN_EXT"
+assemble_and_link "$COMPILER" crypto-gcm-work "$stem.s" "$stem.$NL_OBJ_EXT" "$stem$NL_BIN_EXT"
 "$stem$NL_BIN_EXT" work

@@ -48,7 +48,7 @@ for MODE in faults concurrency; do
             cat "$WORKDIR/$MODE.compile.stdout" "$WORKDIR/$MODE.compile.stderr" >&2
             fail "$MODE fixture compile failed"
         }
-    assemble_and_link "$MODE" "$ASM" "$OBJ" "$BIN"
+    assemble_and_link "$COMPILER" "$MODE" "$ASM" "$OBJ" "$BIN"
 
     set +e
     "$BIN" > "$WORKDIR/$MODE.stdout" 2> "$WORKDIR/$MODE.stderr"

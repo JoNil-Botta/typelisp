@@ -442,20 +442,13 @@
         "derived"
         "native tool lookup"
         false))
-    (let
-      [why : String (string.copy (& tools.origins.direct-object))]
-      [default? : bool (string.eq (& why) "target default")]
-      (config-emit
-        output
-        "direct-object"
-        (if default?
-          (json.JsonBool tools.direct-object)
-          (json.JsonString "<redacted>"))
-        (if default?
-          "builtin"
-          "environment")
-        why
-        false))))
+    (config-emit
+      output
+      "direct-object"
+      (json.JsonBool false)
+      "builtin"
+      "target default"
+      false)))
 
 (define (config-emit-operational
   [output : (&mut ConfigOutput)]

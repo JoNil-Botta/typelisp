@@ -28,7 +28,7 @@ build	--worker-logical-root	internal: passes the logical identity of a bound std
 build	--worker-sysroot-env	internal: passes the captured sysroot fallback to the package worker
 build	--worker-stdlib-env	internal: passes the captured stdlib fallback to the package worker
 build	--worker-invocation	internal: passes the parent invocation path bindings to the package worker
-build	--worker-tools	internal: passes resolved native tools and direct object mode to the package worker
+build	--worker-tools	internal: passes resolved native tools to the package worker
 build	--worker-tool-env	internal: passes a captured native tool environment entry to the package worker
 build	--version	handled by the root CLI, not a build option
 run	--direct	internal: bypasses the manifest path when the driver re-enters itself

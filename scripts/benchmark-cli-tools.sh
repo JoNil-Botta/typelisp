@@ -761,7 +761,7 @@ corpus_count=$(wc -l < "$CORPUS_MANIFEST" | tr -d '[:space:]')
 echo "[tool-bench] compiler corpus: $corpus_count file(s)"
 
 compile_cli_to_asm "build-cli" "$SEED" "$CLI_ASM"
-measure_setup_step_no_total "cli-link" assemble_and_link "cli" "$CLI_ASM" "$CLI_OBJ" "$CLI_BIN"
+measure_setup_step_no_total "cli-link" assemble_seed_output_and_link "$SEED" "cli" "$CLI_ASM" "$CLI_OBJ" "$CLI_BIN"
 strip_if_needed "$CLI_BIN"
 
 write_fmt_runner
@@ -773,7 +773,7 @@ copy_chooser_input "$TMPDIR_BENCH/chooser-corpus.json"
 write_chooser_runner
 
 compile_tool_to_asm "build-chooser" tools/work-queue-chooser/chooser.tl "$CHOOSER_ASM"
-measure_step "chooser-link" assemble_and_link "chooser" "$CHOOSER_ASM" "$CHOOSER_OBJ" "$CHOOSER_BIN"
+measure_step "chooser-link" assemble_and_link "$CLI_BIN" "chooser" "$CHOOSER_ASM" "$CHOOSER_OBJ" "$CHOOSER_BIN"
 strip_if_needed "$CHOOSER_BIN"
 
 measure_case "fmt-check" "$TMPDIR_BENCH/run-fmt-check-corpus.sh" "$CLI_BIN" "$CORPUS_MANIFEST"

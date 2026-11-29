@@ -4325,7 +4325,8 @@
   (Ok (typed.TypedBodyLease intern))
   (Err typed.TypedError))
 
-(define (tc-selected-error [error : typed.TypedError]) : String
+(define (tc-selected-error [error : typed.TypedError])
+  (:cold) : String
   (match error
     [(typed.TypedError.Lease) "typecheck: selected inference lease mismatch"]
     [(typed.TypedError.Stale) "typecheck: stale selected inference occurrence"]
@@ -12361,7 +12362,8 @@
 ;; the legacy error (a `with` owner cannot move before its scope ends, so
 ;; holding is static); an atomic owner with thread users in scope keeps the
 ;; legacy route.
-(define (tc-arena-call-arity-error [arm : i64]) : String
+(define (tc-arena-call-arity-error [arm : i64])
+  (:cold) : String
   (tc-kind-message
     (ArityMismatch)
     (cond
@@ -25570,7 +25572,8 @@
   (No)
   (Spanned ast.AstSourceSpan))
 
-(define (tc-borrow-source-error [source : TcBorrowSource] [message : String]) : String
+(define (tc-borrow-source-error [source : TcBorrowSource] [message : String])
+  (:cold) : String
   (match source
     [(TcBorrowSource.Spanned span) (tc-located-error span message)]
     [(TcBorrowSource.No) message]))
@@ -26243,7 +26246,8 @@
 
 (define (tc-prefix-snapshot-cache-print-stats-for-state
   [state : (& state TcPrefixSnapshotCacheState)]
-  [label : String]) : unit
+  [label : String])
+  (:cold) : unit
   (io.print-error
     (str_cat.str-cat
       (tc-prefix-snapshot-cache-stats-line-for-state state label)
@@ -26709,7 +26713,8 @@
 ;; its kind by tagging the message (`tc-kind-message`), and the diagnostic
 ;; constructor already turned that tag into the code; the wording never decides
 ;; it. A message without a kind is `Unclassified`, `E0200`.
-(define (tc-canonical-diagnostic [diag : cdiag.CompilerDiagnostic]) : cdiag.CompilerDiagnostic
+(define (tc-canonical-diagnostic [diag : cdiag.CompilerDiagnostic])
+  (:cold) : cdiag.CompilerDiagnostic
   (let
     [code : String
       (match (cdiag.compiler-diagnostic-code (& diag))
@@ -26738,7 +26743,8 @@
     (string.eq text expected)))
 
 ;; `prefix` put in front of the text of `message`, keeping its kind tag first.
-(define (tc-message-with-prefix [prefix : String] [message : String]) : String
+(define (tc-message-with-prefix [prefix : String] [message : String])
+  (:cold) : String
   (if (cdiag.compiler-diagnostic-typecheck-tagged? (& message))
     (let
       [tag : String
@@ -26783,7 +26789,8 @@
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
   [selected-policy : cload.CompilerLoadSelectedImportPolicy]
-  [message : String]) : (Box cdiag.CompilerDiagnostic)
+  [message : String])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
   (match (cload.compiler-load-check-unqualified-imports
     ""
     decls
@@ -26846,7 +26853,8 @@
 (define (tc-rich-error-with-help
   [primary : ast.AstSourceSpan]
   [message : String]
-  [help : String]) : String
+  [help : String])
+  (:cold) : String
   (str_cat.str-cat
     (tc-rich-error-prefix)
     (tc-rich-error-span-fields primary)
@@ -26915,7 +26923,8 @@
     (tc-rich-error-span-fields second)
     second-label))
 
-(define (tc-located-error-field-end [text : (& text str)] [start : i64]) : i64
+(define (tc-located-error-field-end [text : (& text str)] [start : i64])
+  (:cold) : i64
   (let
     [i : i64 start]
     [n : i64 (string.string-length text)]
@@ -27275,7 +27284,8 @@
                   (tc-macro-expansion-frame-label macro-name-id)))))))
       (or inner-decoded.primary-origin-claimed claim-origin authored))))
 
-(define (tc-framed-error-diag [message : String] [fallback-path : (& str)]) : cdiag.CompilerDiagnostic
+(define (tc-framed-error-diag [message : String] [fallback-path : (& str)])
+  (:cold) : cdiag.CompilerDiagnostic
   (__tl-project-field (tc-framed-error-decode message fallback-path) diagnostic))
 
 (define (tc-ty-node-pool-exhausted-diagnostic) : cdiag.CompilerDiagnostic
@@ -29154,7 +29164,8 @@
 (define (tc-locate-error-at-expr
   [expr-bases : i64]
   [expr : ast.AstExpr]
-  [message : String]) : String
+  [message : String])
+  (:cold) : String
   (if (tc-encoded-error? message)
     message
     (match (tc-expr-maybe-span expr-bases expr)
@@ -29227,7 +29238,8 @@
 
 (define (tc-rich-borrow-place-error
   [span : ast.AstSourceSpan]
-  [message : String]) : String
+  [message : String])
+  (:cold) : String
   (if (tc-temporary-borrow-position-message? message)
     (tc-rich-error-one-secondary
       span
@@ -29345,7 +29357,8 @@
   [message : String]
   [help : String]
   [maybe-secondary : TcMaybeAstSourceSpan]
-  [secondary-label : String]) : String
+  [secondary-label : String])
+  (:cold) : String
   (match maybe-secondary
     [(Some secondary)
       (tc-rich-error-one-secondary
@@ -36714,7 +36727,8 @@
 
 (define (tc-type-list-render-at
   [types : (& types ast.AstTypeList)]
-  [index : i64]) : String
+  [index : i64])
+  (:cold) : String
   (if (>= index (ast.ast-type-list-len types))
     ""
     (let
@@ -37274,7 +37288,8 @@
         (set! i (+ i 1)))
       (TcStdlibVariantSpecList slots (+ n 1)))))
 
-(define (tc-stdlib-well-known-mismatch [type-name : String] [detail : String]) : ResultTcUnit
+(define (tc-stdlib-well-known-mismatch [type-name : String] [detail : String])
+  (:cold) : ResultTcUnit
   (Err
     (str_cat.str-cat
       (cdiag.compiler-diagnostic-typecheck-tag (TypeMismatch))
@@ -43654,7 +43669,8 @@
         (set! out (str_cat.str-cat out chunk ""))))
     out))
 
-(define (tc-source-slash-qualified-message [name : String]) : String
+(define (tc-source-slash-qualified-message [name : String])
+  (:cold) : String
   (str_cat.str-cat
     "typecheck: slash-qualified name "
     (string.copy (& name))
@@ -52712,7 +52728,8 @@
   [ctx : TcContext]
   [value : i64]
   [text : String]
-  [expected : ast.AstType]) : String
+  [expected : ast.AstType])
+  (:cold) : String
   (str_cat.str-cat
     (cdiag.compiler-diagnostic-typecheck-tag (TypeMismatch))
     "typecheck: integer literal "
@@ -60366,7 +60383,8 @@
       "stdlib.string"]
     [else ""]))
 
-(define (tc-unbound-import-help [name : String] [module : String]) : String
+(define (tc-unbound-import-help [name : String] [module : String])
+  (:cold) : String
   (str_cat.str-cat
     name
     " is provided by "
@@ -60999,7 +61017,8 @@
 (define (tc-caller-origin-operand-error
   [expr-bases : i64]
   [operand : (& ast.AstExpr)]
-  [located : String]) : String
+  [located : String])
+  (:cold) : String
   (match operand
     [(Spanned inner-id span)
       (match (ast.ast-expr-segment-bases-get expr-bases inner-id)
@@ -61302,7 +61321,8 @@
   [func : ast.AstExpr]
   [index : i64]
   [actual : ast.AstType]
-  [expected : String]) : String
+  [expected : String])
+  (:cold) : String
   (str_cat.str-cat
     (tc-call-argument-message-prefix ctx func index)
     ": expected "
@@ -64311,7 +64331,8 @@
 (define (tc-with-cleanup-end-message
   [ctx : TcContext]
   [cleanup-id : i64]
-  [message : String]) : String
+  [message : String])
+  (:cold) : String
   (if (< cleanup-id 0)
     message
     (tc-locate-error-at-expr
@@ -65467,7 +65488,8 @@
   [ctx : TcContext]
   [name : String]
   [ty : ast.AstType]
-  [reason : String]) : String
+  [reason : String])
+  (:cold) : String
   (str_cat.str-cat
     (tc-kind-message (ThreadSafety) "typecheck: ")
     spawn-name
@@ -65926,7 +65948,8 @@
 ;; the arena with none of the end checks (#9490). Each is named only as a
 ;; direct call target or a `with` cleanup function, whose scope exit is the
 ;; end (`tc-selected-with-cleanup-ends`).
-(define (tc-arena-end-value-message [kind : i64]) : String
+(define (tc-arena-end-value-message [kind : i64])
+  (:cold) : String
   (tc-kind-message
     (cdiag.CompilerTypecheckKind.ArenaOwnership)
     (str_cat.str-cat
@@ -66511,7 +66534,8 @@
   [args : (& args ast.AstExprList)]
   [index : i64]
   [actual : ast.AstType]
-  [want : String]) : ResultTcType
+  [want : String])
+  (:cold) : ResultTcType
   (Err
     (tc-locate-error-at-expr
       (tc-context-expr-bases ctx)
@@ -78064,7 +78088,8 @@
           "typecheck: unknown enum "
           (tc-nominal-name-id-display enum-name-id))))))
 
-(define (tc-inline-aggregate-cycle-stack-render [stack : TcStringList]) : String
+(define (tc-inline-aggregate-cycle-stack-render [stack : TcStringList])
+  (:cold) : String
   (if (tc-string-list-empty? stack)
     ""
     (let
@@ -80255,7 +80280,8 @@
       [(TcTryIncompatible reason)
         (TcTryQueryIncompatible operand enclosing-return reason)])))
 
-(define (tc-try-incompatibility-message [reason : TcTryIncompatibility]) : String
+(define (tc-try-incompatibility-message [reason : TcTryIncompatibility])
+  (:cold) : String
   (match reason
     [(TcTryOperandNotCarrier _)
       "typecheck: try operand must be Result-like enum"]
@@ -80697,7 +80723,8 @@
 
 (define (tc-struct-field-name-list-render-at
   [fields : (& fields ast.AstFieldDefList)]
-  [index : i64]) : String
+  [index : i64])
+  (:cold) : String
   (if (>= index (ast.ast-field-def-list-len fields))
     ""
     (let
@@ -80910,7 +80937,8 @@
         lifetimes
         field-id))))
 
-(define (tc-comptime-unknown-field-id [owner : String] [field-id : i64]) : ResultTcType
+(define (tc-comptime-unknown-field-id [owner : String] [field-id : i64])
+  (:cold) : ResultTcType
   (Err
     (str_cat.str-cat
       (cdiag.compiler-diagnostic-typecheck-tag (UnknownStructField))
@@ -84394,7 +84422,8 @@
 (define (tc-locate-match-pattern-error
   [expr-bases : i64]
   [body : ast.AstExpr]
-  [message : String]) : String
+  [message : String])
+  (:cold) : String
   (if (tc-encoded-error? message)
     message
     (match (tc-expr-maybe-span expr-bases body)
@@ -87028,7 +87057,8 @@
         (+= length 1))
       ok)))
 
-(define (tc-slice-unreachable-arm-message [after-catchall : bool]) : String
+(define (tc-slice-unreachable-arm-message [after-catchall : bool])
+  (:cold) : String
   (tc-kind-message
     (Pattern)
     (if after-catchall
@@ -87038,7 +87068,8 @@
 ;; The same for the or-pattern alternative at `index` of an arm.
 (define (tc-slice-unreachable-alternative-message
   [index : i64]
-  [after-catchall : bool]) : String
+  [after-catchall : bool])
+  (:cold) : String
   (tc-kind-message
     (cdiag.CompilerTypecheckKind.Pattern)
     (str_cat.str-cat
@@ -87156,7 +87187,8 @@
         ResultTcUnit.Ok)]
     [(TcSlicePatternScrutinee.Invalid) ResultTcUnit.Ok]))
 
-(define (tc-slice-match-missing-length-message [length : i64] [open : bool]) : String
+(define (tc-slice-match-missing-length-message [length : i64] [open : bool])
+  (:cold) : String
   (tc-kind-message
     (NonExhaustiveMatch)
     (str_cat.str-cat
@@ -87326,7 +87358,8 @@
         [(Bool) true]
         [_ false])]))
 
-(define (tc-reduce-op-type-msg [op : ast.AstReduceOp]) : String
+(define (tc-reduce-op-type-msg [op : ast.AstReduceOp])
+  (:cold) : String
   (match op
     [(Sum)
       (tc-kind-message
@@ -88826,7 +88859,8 @@
 (define (tc-clone-out-escape-message
   [ctx : TcContext]
   [form : String]
-  [ty : ast.AstType]) : String
+  [ty : ast.AstType])
+  (:cold) : String
   (tc-kind-message
     (RegionEscape)
     (str_cat.str-cat
@@ -88861,7 +88895,8 @@
 (define (tc-clone-out-uncloned-message
   [ctx : TcContext]
   [form : String]
-  [ty : ast.AstType]) : String
+  [ty : ast.AstType])
+  (:cold) : String
   (tc-kind-message
     (RegionEscape)
     (str_cat.str-cat
@@ -88873,7 +88908,8 @@
 (define (tc-clone-out-forbidden-escape-message
   [ctx : TcContext]
   [form : String]
-  [ty : ast.AstType]) : String
+  [ty : ast.AstType])
+  (:cold) : String
   (tc-kind-message
     (RegionEscape)
     (str_cat.str-cat
@@ -88909,7 +88945,8 @@
 (define (tc-with-region-collision-prefix) : String
   "typecheck: with-arena '")
 
-(define (tc-with-region-collision-error [region : i64]) : String
+(define (tc-with-region-collision-error [region : i64])
+  (:cold) : String
   (str_cat.str-cat
     (cdiag.compiler-diagnostic-typecheck-tag (RegionEscape))
     (tc-with-region-collision-prefix)
@@ -90732,7 +90769,8 @@
                     [(Err _) false])]
                 [else false]))])])))
 
-(define (tc-set-function-declaration-message [ctx : TcContext] [name : i64]) : String
+(define (tc-set-function-declaration-message [ctx : TcContext] [name : i64])
+  (:cold) : String
   (tc-kind-message
     (Place)
     (str_cat.str-cat
@@ -91121,7 +91159,8 @@
 
 (define (tc-extern-abi-unsupported-message
   [position : String]
-  [ty : ast.AstType]) : String
+  [ty : ast.AstType])
+  (:cold) : String
   (if (tc-extern-abi-enum-aggregate-type? (tc-global-shared-view ty))
     (str_cat.str-cat
       "typecheck: extern ABI c does not support enum aggregate "
@@ -91399,7 +91438,8 @@
 (define (tc-comptime-purity-chain-push [chain : TcStringList] [name : String]) : TcStringList
   (tc-string-list-cons chain name))
 
-(define (tc-comptime-purity-chain-render [chain : TcStringList]) : String
+(define (tc-comptime-purity-chain-render [chain : TcStringList])
+  (:cold) : String
   (if (tc-string-list-empty? chain)
     ""
     (let
@@ -94287,7 +94327,8 @@
 
 (define (tc-move-atomic-arena-live-user-message
   [owner : String]
-  [name : String]) : String
+  [name : String])
+  (:cold) : String
   (str_cat.str-cat
     (cdiag.compiler-diagnostic-typecheck-tag (ArenaOwnership))
     "typecheck: arena.destroy-safe!/rewind-safe! requires atomic arena user `"
@@ -94558,7 +94599,8 @@
           (csym.compiler-symbol-handle-index handle)
           -1)))))
 
-(define (tc-field-opacity-message [name : i64] [operation : String]) : String
+(define (tc-field-opacity-message [name : i64] [operation : String])
+  (:cold) : String
   (tc-kind-message
     (OpaqueRepresentation)
     (str_cat.str-cat
@@ -94612,7 +94654,8 @@
     flags))
 
 ;; E0221 text for USE (such as "cannot construct") applied to opaque NAME.
-(define (tc-opaque-representation-message [name : i64] [use : String]) : String
+(define (tc-opaque-representation-message [name : i64] [use : String])
+  (:cold) : String
   (tc-kind-message
     (OpaqueRepresentation)
     (str_cat.str-cat
@@ -102836,7 +102879,8 @@
           diag))
       diag)))
 
-(define (macro-diagnostic-site-span [path : String] [span : ast.AstSourceSpan]) : cdiag.CompilerDiagnosticSpan
+(define (macro-diagnostic-site-span [path : String] [span : ast.AstSourceSpan])
+  (:cold) : cdiag.CompilerDiagnosticSpan
   (cdiag.CompilerDiagnosticSpan
     path
     (ast.ast-source-span-start-line span)
@@ -115837,7 +115881,8 @@
 
 (define (macro-type-kind-list-render-from
   [kinds : (& kinds ast.AstMacroTypeKindList)]
-  [index : i64]) : String
+  [index : i64])
+  (:cold) : String
   (if (>= index (ast.ast-macro-type-kind-list-len kinds))
     ""
     (str_cat.str-cat
@@ -130422,7 +130467,8 @@
 (define (macro-materialize-import-diagnostic
   [path : String]
   [span : ast.AstSourceSpan]
-  [message : String]) : cdiag.CompilerDiagnostic
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (tc-canonical-diagnostic
     (cdiag.compiler-diagnostic-from-ast-span path span message)))
 
@@ -131079,7 +131125,8 @@
 
 (define (tc-struct-field-cleanup-outside-message
   [struct-name : String]
-  [field-name : String]) : String
+  [field-name : String])
+  (:cold) : String
   (str_cat.str-cat
     (cdiag.compiler-diagnostic-typecheck-tag (ResourceOwnership))
     "typecheck: struct "
@@ -131377,7 +131424,8 @@
 
 (define (tc-enum-payload-cleanup-outside-message
   [enum-name : String]
-  [variant-name : String]) : String
+  [variant-name : String])
+  (:cold) : String
   (str_cat.str-cat
     (cdiag.compiler-diagnostic-typecheck-tag (ResourceOwnership))
     "typecheck: enum "
@@ -136434,7 +136482,8 @@
 (define (tc-selected-unsupported-body-error
   [ctx : TcContext]
   [body : ast.AstExpr]
-  [reason : String]) : String
+  [reason : String])
+  (:cold) : String
   (let
     [message : String
       (tc-kind-message

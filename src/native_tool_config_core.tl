@@ -64,29 +64,11 @@
       fallback
       (CompilerHostSetting value name))))
 
-(define (source-tool-env-command-set? [name : String]) : bool
-  (match (env.get (& name))
-    [(EnvSomeString value) (not (string.eq value ""))]
-    [(EnvNoString) false]))
-
-(define (source-tool-linux-direct-object-env-name) : String
-  "TYPELISP_LINUX_DIRECT_OBJECT")
-
-(define (source-tool-linux-direct-object-enabled?) : bool
-  (source-tool-env-command-set? (source-tool-linux-direct-object-env-name)))
-
-(define (source-tool-windows-direct-object-env-name) : String
-  "TYPELISP_WINDOWS_DIRECT_OBJECT")
-
-(define (source-tool-windows-direct-object-enabled?) : bool
-  (source-tool-env-command-set? (source-tool-windows-direct-object-env-name)))
-
 (defstruct SourceToolOrigins
   (assembler String)
   (linker String)
   (crt-linker String)
-  (archiver String)
-  (direct-object String))
+  (archiver String))
 
 (clone_gen.gen-clone SourceToolOrigins)
 
@@ -94,7 +76,6 @@
   (linker process.ProcessCommand)
   (crt-linker process.ProcessCommand)
   (archiver process.ProcessCommand)
-  (direct-object bool)
   (cwd String)
   (inherited-env process.ProcessEnvList)
   (origins SourceToolOrigins))
@@ -197,22 +178,17 @@
             (source-tool-environment-setting
               "CC"
               (CompilerHostSetting "cc" "target default")))]
-        [direct : bool (source-tool-linux-direct-object-enabled?)]
         (SourceToolBindings
           (source-tool-captured-command "ld" cwd path)
           (source-tool-captured-command cc.value cwd path)
           (source-tool-captured-command "ar" cwd path)
-          direct
           (string.copy cwd)
           inherited-env
           (SourceToolOrigins
             "in-process Linux assembler"
             "target default"
             cc.origin
-            "target default"
-            (if direct
-              (source-tool-linux-direct-object-env-name)
-              "target default"))))]
+            "target default")))]
     [(Windows)
       (let
         [link : SourceToolSelection
@@ -229,22 +205,17 @@
             "llvm-ar"
             cwd
             path)]
-        [direct : bool (source-tool-windows-direct-object-enabled?)]
         (SourceToolBindings
           link.command
           (process.command "" (process.args-empty))
           lib.command
-          direct
           (string.copy cwd)
           inherited-env
           (SourceToolOrigins
             "in-process Windows assembler"
             link.origin
             "unused on Windows"
-            lib.origin
-            (if direct
-              (source-tool-windows-direct-object-env-name)
-              "target default"))))]))
+            lib.origin)))]))
 
 (defstruct InvocationNativeTools
   (linux SourceToolBindings)
@@ -258,10 +229,9 @@
     (process.command "" (process.args-empty))
     (process.command "" (process.args-empty))
     (process.command "" (process.args-empty))
-    false
     ""
     (process.env-empty)
-    (SourceToolOrigins "" "" "" "" "")))
+    (SourceToolOrigins "" "" "" "")))
 
 (define (empty) : InvocationNativeTools
   (InvocationNativeTools (empty-bindings) (empty-bindings) ""))

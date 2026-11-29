@@ -520,10 +520,7 @@ check_stage1_compile_cli() {
         assert_contains "$STAGE1_CLI_DEBUG_ASM" ".cv_loc "
         assert_contains "$STAGE1_CLI_DEBUG_ASM" ".cv_filechecksums"
         assert_contains "$STAGE1_CLI_DEBUG_ASM" ".cv_linetable "
-        "$TYPELISP_WINDOWS_CLANG_POSIX" \
-            --target=x86_64-pc-windows-msvc \
-            -c "$STAGE1_CLI_DEBUG_ASM" \
-            -o "$STAGE1_CLI_DEBUG_OBJ"
+        "$STAGE1_BIN" assemble "$STAGE1_CLI_DEBUG_ASM" -o "$STAGE1_CLI_DEBUG_OBJ" --target windows-x86_64
     else
         assert_contains "$STAGE1_CLI_DEBUG_ASM" ".file "
         assert_contains "$STAGE1_CLI_DEBUG_ASM" ".loc "
@@ -773,6 +770,11 @@ bootstrap_compiler_phase() {
     bootstrap_step stage3 link assemble_compiler_output_and_link "$STAGE2_BIN" "stage3" "$STAGE3_ASM" "$STAGE3_OBJ" "$STAGE3_BIN"
 
     bootstrap_resolve_fixpoint
+    case "$BOOTSTRAP_COMPILER_STAGE" in
+        stage3) bootstrap_step stage3 object-parity cmp "$STAGE2_OBJ" "$STAGE3_OBJ" || return $? ;;
+        stage4) bootstrap_step stage4 object-parity cmp "$STAGE3_OBJ" "$STAGE4_OBJ" || return $? ;;
+    esac
+    echo "[bootstrap] converged objects are identical"
     bootstrap_mutation_step "$BOOTSTRAP_COMPILER_STAGE" image \
         build_bootstrap_embedded_stdlib "$BOOTSTRAP_COMPILER_BIN"
     bootstrap_mutation_step "$BOOTSTRAP_COMPILER_STAGE" snapshot \

@@ -4235,7 +4235,8 @@
 ;; A failure at a recorded exit check, as the obligation it breaks.
 (define (normalize-obligation-diagnostic
   [state : (& state NormalizeState)]
-  [failure : (& failure own.OwnershipFailure)]) : NormalizeObligationDiagnosticResult
+  [failure : (& failure own.OwnershipFailure)])
+  (:cold) : NormalizeObligationDiagnosticResult
   (let
     [checked : i64
       (if (and
@@ -14876,7 +14877,8 @@
 
 (define (normalize-borrow-diagnostic
   [state : (& state NormalizeState)]
-  [failure : (& failure own.OwnershipFailure)]) : NormalizeBorrowDiagnosticResult
+  [failure : (& failure own.OwnershipFailure)])
+  (:cold) : NormalizeBorrowDiagnosticResult
   (let
     [body : (& state own.OwnershipBody) (& state.body)]
     [name : i64 -1]
@@ -15088,7 +15090,8 @@
 ;; The diagnostic of a loan conflict at a retirement, or No.
 (define (normalize-escape-diagnostic
   [state : (& state NormalizeState)]
-  [failure : (& failure own.OwnershipFailure)]) : NormalizeEscapeResult
+  [failure : (& failure own.OwnershipFailure)])
+  (:cold) : NormalizeEscapeResult
   (let
     [body : (& state own.OwnershipBody) (& state.body)]
     [retired : i64 0]
@@ -15193,7 +15196,8 @@
 
 (define (normalize-move-diagnostic
   [state : (& state NormalizeState)]
-  [failure : (& failure own.OwnershipFailure)]) : NormalizeMoveDiagnosticResult
+  [failure : (& failure own.OwnershipFailure)])
+  (:cold) : NormalizeMoveDiagnosticResult
   (let
     [body : (& state own.OwnershipBody) (& state.body)]
     [place : i64 failure.place]

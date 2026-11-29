@@ -636,7 +636,8 @@
   (Ok ast.AstProgram ast.AstDeclPathList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
-(define (spec-diagnostic-at-expr [expr : (& ast.AstExpr)] [message : String]) : cdiag.CompilerDiagnostic
+(define (spec-diagnostic-at-expr [expr : (& ast.AstExpr)] [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (match expr
     [(Spanned _ span) (cdiag.compiler-diagnostic-from-ast-span "" span message)]
     [_ (cdiag.compiler-diagnostic-at-start "" message)]))
@@ -685,7 +686,8 @@
   [owner : (& owner SpecOwnerContext)]
   [template : (& ast.AstDecl)]
   [args : (& ast.AstExprList)]
-  [message : String]) : cdiag.CompilerDiagnostic
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (match (spec-decl-maybe-span-with-owner owner template)
     [(Some span) (cdiag.compiler-diagnostic-from-ast-span "" span message)]
     [(None)
@@ -698,7 +700,8 @@
   [diag : (& cdiag.CompilerDiagnostic)]
   [generator : String]
   [item : String]
-  [key : String]) : cdiag.CompilerDiagnostic
+  [key : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (let
     [with-declaration : cdiag.CompilerDiagnostic
       (cdiag.compiler-diagnostic-with-note
@@ -3374,7 +3377,8 @@
     arg-key
     (gen-full-key module generator item arg-key)))
 
-(define (gen-incompatible-diag [item : String] [key : String]) : cdiag.CompilerDiagnostic
+(define (gen-incompatible-diag [item : String] [key : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (cdiag.compiler-diagnostic-with-note
     (cdiag.compiler-diagnostic-with-note
       (cdiag.compiler-diagnostic-at-start

@@ -11,10 +11,11 @@ Thanks for your interest! This is a learning project — all contributions welco
    (Windows). The minimum supported seed is a stage0 built from `4d8ae5fc4`
    or later. Refetch older stage0 binaries. The bootstrap has no compatibility
    bridges for older seeds.
-3. Linux builds use TypeLisp's assembler, GNU `ld` for linking, and `ar` for
-   static libraries. A bootstrap seed published before the assembler needs
-   GNU `as` for the first stage. Windows builds use `clang`, MSVC `link.exe`,
-   and a Windows SDK.
+3. TypeLisp assembles its own output on Linux and Windows. Linux uses GNU `ld`
+   and `ar`. Windows uses `lld-link` or MSVC `link.exe`, a Windows SDK, and
+   `llvm-ar` or `lib.exe` when creating archives. A published seed without the
+   target assembler needs GNU `as` (Linux) or Clang (Windows) for its first
+   bootstrap stage.
 4. The verification gate also runs these host tools; none is a build input:
    - Linux: the rest of GNU binutils (`readelf`, `objdump`), a C compiler
      (`cc`) and `clang` for the C fixtures and baselines, `valgrind` for the
@@ -24,7 +25,8 @@ Thanks for your interest! This is a learning project — all contributions welco
      `sudo apt install binutils gcc clang valgrind time jq`. The memory-bounded
      gates also need a systemd 254+ user manager (`systemd-run --user`) with
      cgroup v2 memory delegation and enforcement of `MemoryMax`.
-   - Windows: PowerShell 7 (`pwsh`) and `jq`.
+   - Windows: PowerShell 7 (`pwsh`), `jq`, and Clang and LLVM tools for
+     C fixtures and independent COFF/SEH checks.
 
    [`scripts/ci-host-tools.tsv`](scripts/ci-host-tools.tsv) lists each tool
    with the gates that run it. `scripts/ci-verify.sh` checks the tools of the
@@ -41,9 +43,9 @@ and [Self-hosting and bootstrap](docs/testing-and-bootstrap.md#self-hosting-and-
 ## Zero Dependencies Rule
 
 **TypeLisp has no third-party dependencies.** Builds use the operating system's
-native toolchain for linking and archiving, and for Windows assembly.
-This keeps the project simple, auditable, and
-free from supply-chain risk. If you need functionality that isn't available,
+native toolchain for linking and archiving. TypeLisp provides the final assembly
+encoder for both targets. This keeps the project simple, auditable, and free from
+supply-chain risk. If you need functionality that isn't available,
 implement it in TypeLisp.
 
 ## Project Goals as Review Criteria

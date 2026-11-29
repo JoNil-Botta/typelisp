@@ -39514,32 +39514,19 @@
         name-id
         direct-call-target)
       (let
-        [env-name-id : i64
-          (tc-env-name-key-id (tc-type-env-structural-session env) name-id)]
-        [selected-key : i64 env-name-id]
-        [found : ResultTcTypeUnsafe
+        [selected-key : i64
           (if (and
             (not (csym.compiler-symbol-root-module-id? module-id))
             (not
               (tc-name-qualified-id?
                 (tc-context-structural-session ctx)
                 name-id)))
-            (let
-              [module-name-id : i64 (tc-module-name-id-by-id module-id name-id)]
-              (match (tc-lookup-unsafe-persistent-key-id
-                def-env
-                module-name-id
-                module-name-id)
-                [(Ok ty unsafe)
-                  (set! selected-key module-name-id)
-                  (Ok ty unsafe)]
-                [(Err _)
-                  (tc-lookup-unsafe-persistent-key-id
-                    def-env
-                    env-name-id
-                    env-name-id)]))
-            (tc-lookup-unsafe-persistent-key-id def-env env-name-id env-name-id))]
-        (match found
+            (tc-module-name-id-by-id module-id name-id)
+            (tc-env-name-key-id (tc-type-env-structural-session env) name-id))]
+        (match (tc-lookup-unsafe-persistent-key-id
+          def-env
+          selected-key
+          selected-key)
           [(Ok ty unsafe)
             (tc-semantic-observe-reference! ctx env selected-key true)
             (if unsafe
@@ -111497,27 +111484,31 @@
         cbi.compiler-builtin-id-runtime-module
         source-id
         (csym.compiler-symbols-missing-handle))]
-    [info : TcCallBuiltinName
-      (tc-call-builtin-name definition-ctx (tc-default-env) source-id -1)]
-    (cond
-      [(or
-          (= info.arm 2)
-          (and
-            (= source-id cbi.compiler-builtin-id-string-length)
-            (tc-stdlib-string-helper-declaration-wrapper?
-              definition-ctx
-              symbols
-              runtime
-              "string-length")))
-        cbi.compiler-builtin-id-tl-private-string-length]
-      [(or
-          (!= info.arm 0)
-          (csym.compiler-symbols-handle-found? runtime)
-          (cbi.compiler-builtin-lower-cpuid-id? source-id)
-          (>= (tc-cpu-query-spelling-kind source-id) 0)
-          (>= (tc-process-syscall-spelling-kind source-id) 0))
-        source-id]
-      [else -1])))
+    ;; Standalone checking has no implicit runtime declaration. The standard
+    ;; runtime's string-length wrapper has the same intrinsic meaning there.
+    (if (and
+      (= source-id cbi.compiler-builtin-id-string-length)
+      (or
+        (not (csym.compiler-symbols-handle-found? runtime))
+        (tc-stdlib-string-helper-declaration-wrapper?
+          definition-ctx
+          symbols
+          runtime
+          "string-length")))
+      cbi.compiler-builtin-id-tl-private-string-length
+      (let
+        [info : TcCallBuiltinName
+          (tc-call-builtin-name definition-ctx (tc-default-env) source-id -1)]
+        (cond
+          [(= info.arm 2) cbi.compiler-builtin-id-tl-private-string-length]
+          [(or
+              (!= info.arm 0)
+              (csym.compiler-symbols-handle-found? runtime)
+              (cbi.compiler-builtin-lower-cpuid-id? source-id)
+              (>= (tc-cpu-query-spelling-kind source-id) 0)
+              (>= (tc-process-syscall-spelling-kind source-id) 0))
+            source-id]
+          [else -1])))))
 
 ;; Resolve the fallback independently of any binder a receiving macro may
 ;; introduce. A name in that scope can still select the binder by its origin.
@@ -111548,7 +111539,11 @@
               macro-name.definition-module-id
               source-id
               false)]
-          [captured?
+          [(or
+              captured?
+              (and
+                tc-macro-hygiene-call-head?
+                (= source-id cbi.compiler-builtin-id-string-length)))
             (cond
               ;; Only a call head can mean a builtin or prelude macro. In operand
               ;; position the name may be a binder a nested macro introduces.

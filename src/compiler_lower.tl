@@ -3930,15 +3930,17 @@
   [ctx : tc_core.TcContext]
   [module-id : i64]
   [provenance-id : i64]) : bool
-  ;; Both stdlib.string and a short import through --stdlib-root can resolve
-  ;; to the string module. The loader records which provider supplied it.
-  (and
-    (or
-      (= module-id (ci.intern "stdlib.string"))
-      (= module-id (ci.intern "string")))
-    (=
-      (tc_core.tc-provider-id-for-provenance ctx provenance-id)
-      (load.compiler-load-provider-stdlib))))
+  ;; Standalone lowering can load the checkout's canonical module without a
+  ;; configured stdlib root. A short import gets its identity from the root.
+  (let
+    [canonical? : bool (= module-id (ci.intern "stdlib.string"))]
+    (and
+      (or canonical? (= module-id (ci.intern "string")))
+      (or
+        (and canonical? (= provenance-id (ci.intern "stdlib/string.tl")))
+        (=
+          (tc_core.tc-provider-id-for-provenance ctx provenance-id)
+          (load.compiler-load-provider-stdlib))))))
 
 (define (lower-view-from-parts-call?
   [ctx : tc_core.TcContext]

@@ -2204,6 +2204,19 @@ c typecheck.macro.retention_retired_symbol_rotations >= 1
 c typecheck.macro.retention_retired_symbols_max_bytes >= 1
 ROWS
 
+for order in before after; do
+    import_order="$WORKDIR/ctfe-import-$order"
+    run_logged "$import_order.stdout" "$import_order.stderr" "CTFE import $order fixture failed" \
+        "$PROFILE_BIN" check tests/integration/compile_profile_ctfe_import_order.tl \
+        --cfg "alias-$order" --stdlib-root . --stdlib-root stdlib
+    clears=0
+    [ "$order" = before ] || clears=1
+    profile_rows "$import_order.stdout" "$import_order.stderr" <<ROWS
+c typecheck.macro.walk_splice_ctfe_cleared = $clears
+c typecheck.macro.walk_splice_ctfe_builds = $((1 + clears))
+ROWS
+done
+
 echo "[compile-profile] check additive CTFE splice fixture"
 run_logged "$CTFE_SPLICE_STDOUT" "$CTFE_SPLICE_STDERR" "profiled additive CTFE splice fixture check failed" \
     "$PROFILE_BIN" check tests/integration/compile_profile_ctfe_splice_delta.tl \

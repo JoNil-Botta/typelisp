@@ -102766,9 +102766,64 @@
         (tc_i64_i64_map.insert-ref! seen key-id 1)
         true))))
 
+(define (compiler-typecheck-ctfe-repeated-module-import?
+  [ctx : TcContext]
+  [module-id : i64]
+  [spec : (& spec ast.AstImportSpec)]
+  [reflections : (& reflections ctfe_support.CtfeReflectInfoList)]) : bool
+  (match spec
+    [(Spec (Module) _ (Some target) (Some alias) _)
+      (let
+        [job : TcJobState (tc-context-job-state ctx)]
+        (when
+          (or
+            (= alias cbi.compiler-builtin-id-fix-empty)
+            (not (macro-segmented-program-active? job))
+            (!=
+              target
+              (ctfe_support.ctfe-reflect-info-alias-target
+                reflections
+                module-id
+                alias)))
+          (return false))
+        ;; The cached reflection mapping is unchanged. Also require the same
+        ;; binding in the already committed prefix: a later import in the
+        ;; unprocessed suffix cannot establish first-wins layout resolution.
+        (let
+          [data : MacroSegmentedProgramViewData
+            (macro-segmented-prefix-events-sync! job)]
+          [owner : i64 cbi.compiler-builtin-id-fix-empty]
+          [len : i64 (ast.ast-decl-list-len (& data.prefix-rev))]
+          [found : bool false]
+          (for [event (iterator.range 0 data.prefix-event-count)]
+            (let
+              [slot : i64 (* event 2)]
+              [marker : i64 (array-ref data.prefix-events (+ slot 1))]
+              (if (!= marker macro-event-no-module)
+                (set! owner marker)
+                (when
+                  (= owner module-id)
+                  (match (ast.ast-decl-list-ref-borrowed
+                    (& data.prefix-rev)
+                    (- (- len 1) (array-ref data.prefix-events slot)))
+                    [(Import _ (Spec kind _ expected (Some prior-alias) _))
+                      (when
+                        (= prior-alias alias)
+                        (match kind
+                          [(Module)
+                            (match expected
+                              [(Some prior)
+                                (unless (= prior target) (return false))
+                                (set! found true)]
+                              [_ (return false)])]
+                          [_ (return false)]))]
+                    [_ unit])))))
+          found))]
+    [_ false]))
+
 ;; A delta is append-safe when every canonical nominal identity is fresh. An
-;; arbitrary delta must also have fresh unqualified reflection aliases and no
-;; imports: either can reorder first-wins/layout resolution. The isolated
+;; arbitrary delta must also have fresh unqualified reflection aliases.
+;; A named import may only repeat a previously committed binding. The isolated
 ;; generated-module classifier already proves its namespace and append-only
 ;; registry effects, so it may preserve earlier aliases and imports exactly as
 ;; the established generated-module extension did. Paths and registry identity
@@ -102808,10 +102863,16 @@
           decl-slots
           (+ decl-offset position))
           [(Module next-module) (set! current-module-id next-module)]
-          [(Import decl-meta _)
-            (if isolated-generated-module?
-              unit
-              (set! safe false))]
+          [(Import _ spec)
+            (set!
+              safe
+              (or
+                isolated-generated-module?
+                (compiler-typecheck-ctfe-repeated-module-import?
+                  ctx
+                  current-module-id
+                  (& spec)
+                  (& reflections))))]
           [(or (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _)
                (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _))
             (set!
@@ -105783,9 +105844,10 @@
     [changed-identities? : bool
       (or
         removed-identity?
-        (any? [i (iterator.range 0 (array-length middle-events))]
+        (any? [i (iterator.range 0 (/ (array-length middle-events) 2))]
           (macro-decl-affects-import-identities?
-            (& (array-ref stable-middle.slots (array-ref middle-events i))))))]
+            (&
+              (array-ref stable-middle.slots (array-ref middle-events (* i 2)))))))]
     [stable-paths : ast.AstDeclPathList
       (macro-segmented-path-copy-current middle-paths middle-count)]
     [next-head : i64

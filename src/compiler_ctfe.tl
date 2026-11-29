@@ -4474,6 +4474,15 @@
       aliases
       infos.alias-scope)))
 
+(define (ctfe-reflect-info-alias-target
+  [infos : (& infos CtfeReflectInfoList)]
+  [module-id : i64]
+  [alias-id : i64]) : i64
+  (ctfe_key_map.get-value-or
+    (& infos.aliases)
+    (ci.intern-composite-pair-id module-id alias-id)
+    -1))
+
 ;; `infos` resolving dotted names through `module-id`'s import aliases.
 (define (ctfe-reflect-info-list-in-scope
   [infos : CtfeReflectInfoList]

@@ -5879,7 +5879,7 @@
     [text : String \"payload\"]
     [items : (Array (Item text) 1) (array (Item (& text)))]
     (count-mut (&mut items))))")
-      "typecheck: call `count-mut` argument 1 (parameter `items`) type mismatch: expected (&mut source (Slice (Item source))), found (&mut items (Array (Item text) 1)); source lifetime `text` cannot satisfy required lifetime `source` because mutable reference referent type is invariant")
+      "typecheck: call `count-mut` argument 1 (parameter `items`) type mismatch: expected (&mut text (Slice (Item text))), found (&mut items (Array (Item text) 1)); source lifetime `items` does not outlive required lifetime `text`")
     (compiler-typecheck-error-ok?
       (compiler-typecheck-slice-borrowed-records-source
         "(define (bad [s : (& s str)]) : (& s (Slice (Item s)))

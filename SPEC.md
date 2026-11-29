@@ -1059,8 +1059,8 @@ that instance. A template belongs to its module. Same-named templates of two
 modules are different templates; a bare call resolves the name in the calling
 module; and an instance is declared in its template's module in the template's
 place, so its body sees that module's private declarations, whichever module
-asked for the instance. An imported template can be called through its module
-name or import alias, including from a package dependency.
+asked for the instance. An imported template can be called through the default
+or explicit module alias, including from a package dependency.
 
 #### 3.7.1 Typed expression macros
 

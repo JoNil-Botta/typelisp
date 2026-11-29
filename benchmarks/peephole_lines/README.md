@@ -66,6 +66,8 @@ read-range overlap test.
 
 ## Corpus
 
+Retired backend symbol prefixes in the frozen assembly are anonymized at equal width.
+
 `data/self-compile.asm` — 2,789,404 bytes, 101,747 lines, 1,190 function chunks
 sampled from 16,652 with stride 14.
 

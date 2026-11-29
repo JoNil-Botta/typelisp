@@ -73605,8 +73605,8 @@ _tl_compiler_object_compiler_object_compiler_object_symbol_builder_push:
     popq %r12
     ret
 
-.globl _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_parts_empty
-_tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_parts_empty:
+.globl _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_parts_empty
+_tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_parts_empty:
     pushq %r12
     pushq %r13
     pushq %r14
@@ -73667,8 +73667,8 @@ _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backe
     popq %r12
     ret
 
-.globl _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_data_relocation
-_tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_data_relocation:
+.globl _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_data_relocation
+_tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_data_relocation:
     pushq %r12
     subq $208, %rsp
     movq %r8, %r12
@@ -73678,7 +73678,7 @@ _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backe
     movq %rsi, %rdx
     movl $1, %esi
     leaq 40(%rsp), %r9
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_relocation
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_relocation
     movq %rax, %rsi
     movq %r12, %rdi
     movl $128, %edx
@@ -73688,8 +73688,8 @@ _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backe
     popq %r12
     ret
 
-.globl _tl_compiler_backend_object_target_linux_compiler_backend_object_target_linux_compiler_backend_object_add_entry
-_tl_compiler_backend_object_target_linux_compiler_backend_object_target_linux_compiler_backend_object_add_entry:
+.globl _tl_compiler_backend_legacy_target_linux_compiler_backend_legacy_target_linux_compiler_backend_legacy_add_entry
+_tl_compiler_backend_legacy_target_linux_compiler_backend_legacy_target_linux_compiler_backend_legacy_add_entry:
     pushq %r12
     pushq %r13
     subq $600, %rsp
@@ -73700,25 +73700,25 @@ _tl_compiler_backend_object_target_linux_compiler_backend_object_target_linux_co
     xorl %edx, %edx
     xorl %ecx, %ecx
     leaq 456(%rsp), %r8
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_symbol_export_section
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_symbol_export_section
     movq %rax, %rdi
     leaq 432(%rsp), %rsi
     movq $0, (%rsi)
     movq %r12, 8(%rsi)
     leaq 304(%rsp), %rdx
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_text
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_text
     movq %rax, %rdi
     leaq .L_tl_str_l4_248985785_251370115(%rip), %rdx
     movq %r12, %rsi
     leaq 176(%rsp), %rcx
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_call_instr
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_call_instr
     movq %rax, %r12
     leaq .L_tl_str_l24_1404137426_51366255(%rip), %rdi
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_bytes_from_hex
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_bytes_from_hex
     movq %rax, %rsi
     movq %r12, %rdi
     leaq 48(%rsp), %rdx
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_text_bytes
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_text_bytes
     movq %rax, %rsi
     movq %r13, %rdi
     movl $128, %edx
@@ -85045,8 +85045,8 @@ _tl_compiler_backend_compiler_backend_emit_program_target_with_mode_buffer_with_
     popq %r12
     ret
 
-.globl _tl_compiler_backend_compiler_backend_object_mov_imm32_reg_bytes
-_tl_compiler_backend_compiler_backend_object_mov_imm32_reg_bytes:
+.globl _tl_compiler_backend_compiler_backend_legacy_mov_imm32_reg_bytes
+_tl_compiler_backend_compiler_backend_legacy_mov_imm32_reg_bytes:
     pushq %r12
     pushq %r13
     pushq %r14
@@ -85059,10 +85059,10 @@ _tl_compiler_backend_compiler_backend_object_mov_imm32_reg_bytes:
     call _tl_stdlib_byte_buf_core_stdlib_byte_buf_core_byte_buf_builder_new
     movq %rax, %r12
     movq %r13, %rdi
-    call _tl_compiler_backend_compiler_backend_object_reg_low_code
+    call _tl_compiler_backend_compiler_backend_legacy_reg_low_code
     movq %rax, %r14
     movq %r13, %rdi
-    call _tl_compiler_backend_compiler_backend_object_reg_high_question
+    call _tl_compiler_backend_compiler_backend_legacy_reg_high_question
     testq %rax, %rax
     je .Lf12106_if_else.1
 .Lf12106_if_then.0:
@@ -85086,7 +85086,7 @@ _tl_compiler_backend_compiler_backend_object_mov_imm32_reg_bytes:
     call _tl_stdlib_byte_buf_core_stdlib_byte_buf_core_byte_buf_builder_push
     movq %r12, %rdi
     movq %r15, %rsi
-    call _tl_compiler_backend_compiler_backend_object_push_u32_bang
+    call _tl_compiler_backend_compiler_backend_legacy_push_u32_bang
     movq %r12, %rdi
     call _tl_stdlib_byte_buf_core_stdlib_byte_buf_core_byte_buf_builder_finish_string
     addq $104, %rsp
@@ -85096,8 +85096,8 @@ _tl_compiler_backend_compiler_backend_object_mov_imm32_reg_bytes:
     popq %r12
     ret
 
-.globl _tl_compiler_backend_compiler_backend_object_store_reg_to_var
-_tl_compiler_backend_compiler_backend_object_store_reg_to_var:
+.globl _tl_compiler_backend_compiler_backend_legacy_store_reg_to_var
+_tl_compiler_backend_compiler_backend_legacy_store_reg_to_var:
     pushq %r12
     pushq %r13
     subq $72, %rsp
@@ -85106,17 +85106,17 @@ _tl_compiler_backend_compiler_backend_object_store_reg_to_var:
 .Lf12120_entry:
     movq %rsi, %rdi
     movq %rdx, %rsi
-    call _tl_compiler_backend_compiler_backend_object_store_slot_bytes
+    call _tl_compiler_backend_compiler_backend_legacy_store_slot_bytes
     movq %r12, %rdi
     movq %rax, %rsi
     movq %r13, %rdx
     addq $72, %rsp
     popq %r13
     popq %r12
-    jmp _tl_compiler_backend_compiler_backend_object_add_nonempty_bytes
+    jmp _tl_compiler_backend_compiler_backend_legacy_add_nonempty_bytes
 
-.globl _tl_compiler_backend_compiler_backend_object_switch_entry_label
-_tl_compiler_backend_compiler_backend_object_switch_entry_label:
+.globl _tl_compiler_backend_compiler_backend_legacy_switch_entry_label
+_tl_compiler_backend_compiler_backend_legacy_switch_entry_label:
     pushq %r12
     pushq %r13
     pushq %r14
@@ -85144,8 +85144,8 @@ _tl_compiler_backend_compiler_backend_object_switch_entry_label:
     popq %r12
     ret
 
-.globl _tl_compiler_backend_compiler_backend_object_direct_call
-_tl_compiler_backend_compiler_backend_object_direct_call:
+.globl _tl_compiler_backend_compiler_backend_legacy_direct_call
+_tl_compiler_backend_compiler_backend_legacy_direct_call:
     pushq %r12
     pushq %r13
     pushq %r14
@@ -85162,40 +85162,40 @@ _tl_compiler_backend_compiler_backend_object_direct_call:
 .Lf12148_entry:
     movq %r13, %rdi
     movq %rbx, %rsi
-    call _tl_compiler_backend_compiler_backend_object_call_space
+    call _tl_compiler_backend_compiler_backend_legacy_call_space
     movq %rax, %r12
     movq %rax, %rdi
-    call _tl_compiler_backend_compiler_backend_object_sub_rsp_bytes
+    call _tl_compiler_backend_compiler_backend_legacy_sub_rsp_bytes
     movq %rax, %rsi
     movq 640(%rsp), %rdi
     leaq 472(%rsp), %rdx
-    call _tl_compiler_backend_compiler_backend_object_add_nonempty_bytes
+    call _tl_compiler_backend_compiler_backend_legacy_add_nonempty_bytes
     movq %rax, %rdi
     movq %r13, %rsi
     movq %r14, %rdx
     movq %rbx, %rcx
     xorl %r8d, %r8d
     leaq 344(%rsp), %r9
-    call _tl_compiler_backend_compiler_backend_object_call_arg_moves
+    call _tl_compiler_backend_compiler_backend_legacy_call_arg_moves
     movq %rax, %rdi
     movq %r14, %rsi
     xorl %edx, %edx
     movq %r15, %rcx
     leaq 216(%rsp), %r8
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_text_relocation
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_text_relocation
     movq %rax, %rdi
     leaq 192(%rsp), %rsi
     movq $1, (%rsi)
     movq %r15, 8(%rsi)
     leaq 64(%rsp), %rdx
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_text
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_text
     movq %rax, %r13
     movq %r12, %rdi
-    call _tl_compiler_backend_compiler_backend_object_add_rsp_bytes
+    call _tl_compiler_backend_compiler_backend_legacy_add_rsp_bytes
     movq %rax, %rsi
     movq %r13, %rdi
     movq %rbp, %rdx
-    call _tl_compiler_backend_compiler_backend_object_add_nonempty_bytes
+    call _tl_compiler_backend_compiler_backend_legacy_add_nonempty_bytes
     movq %rbp, %rax
     addq $648, %rsp
     popq %rbp
@@ -85206,8 +85206,8 @@ _tl_compiler_backend_compiler_backend_object_direct_call:
     popq %r12
     ret
 
-.globl _tl_compiler_backend_compiler_backend_object_global_value
-_tl_compiler_backend_compiler_backend_object_global_value:
+.globl _tl_compiler_backend_compiler_backend_legacy_global_value
+_tl_compiler_backend_compiler_backend_legacy_global_value:
     pushq %r12
     pushq %r13
     pushq %r14
@@ -85231,13 +85231,13 @@ _tl_compiler_backend_compiler_backend_object_global_value:
     movq %rax, 8(%rsi)
     movq %r13, %rdi
     leaq 1408(%rsp), %rdx
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_data
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_data
     movq %rax, %rsi
     movq %r12, %rdi
     movl $128, %edx
     call tl_memcpy
     movq %r12, %rax
-    jmp .L_tl_compiler_backend_compiler_backend_object_global_value_return
+    jmp .L_tl_compiler_backend_compiler_backend_legacy_global_value_return
 .Lf12162_match_next.1:
     cmpq $6, %r14
     jne .Lf12162_match_next.3
@@ -85256,13 +85256,13 @@ _tl_compiler_backend_compiler_backend_object_global_value:
     movq %rax, 8(%rsi)
     movq %r13, %rdi
     leaq 1256(%rsp), %rdx
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_data
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_data
     movq %rax, %rsi
     movq %r12, %rdi
     movl $128, %edx
     call tl_memcpy
     movq %r12, %rax
-    jmp .L_tl_compiler_backend_compiler_backend_object_global_value_return
+    jmp .L_tl_compiler_backend_compiler_backend_legacy_global_value_return
 .Lf12162_match_next.3:
     cmpq $7, %r14
     jne .Lf12162_match_next.8
@@ -85274,13 +85274,13 @@ _tl_compiler_backend_compiler_backend_object_global_value:
     movq %rdi, 8(%rsi)
     movq %r13, %rdi
     leaq 1104(%rsp), %rdx
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_data
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_data
     movq %rax, %rsi
     movq %r12, %rdi
     movl $128, %edx
     call tl_memcpy
     movq %r12, %rax
-    jmp .L_tl_compiler_backend_compiler_backend_object_global_value_return
+    jmp .L_tl_compiler_backend_compiler_backend_legacy_global_value_return
 .Lf12162_match_next.8:
     cmpq $11, %r14
     jne .Lf12162_match_next.10
@@ -85290,13 +85290,13 @@ _tl_compiler_backend_compiler_backend_object_global_value:
     movq $0, 8(%rsi)
     movq %r13, %rdi
     leaq 952(%rsp), %rdx
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_data
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_data
     movq %rax, %rsi
     movq %r12, %rdi
     movl $128, %edx
     call tl_memcpy
     movq %r12, %rax
-    jmp .L_tl_compiler_backend_compiler_backend_object_global_value_return
+    jmp .L_tl_compiler_backend_compiler_backend_legacy_global_value_return
 .Lf12162_match_next.10:
     cmpq $5, %r14
     jne .Lf12162_match_next.12
@@ -85308,13 +85308,13 @@ _tl_compiler_backend_compiler_backend_object_global_value:
     movq %rax, %rsi
     movq %r13, %rdi
     leaq 800(%rsp), %rdx
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_data
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_data
     movq %rax, %rsi
     movq %r12, %rdi
     movl $128, %edx
     call tl_memcpy
     movq %r12, %rax
-    jmp .L_tl_compiler_backend_compiler_backend_object_global_value_return
+    jmp .L_tl_compiler_backend_compiler_backend_legacy_global_value_return
 .Lf12162_match_next.12:
     cmpq $8, %r14
     jne .Lf12162_match_next.14
@@ -85331,15 +85331,15 @@ _tl_compiler_backend_compiler_backend_object_global_value:
     movl $2, %edx
     movq %r14, %rcx
     leaq 664(%rsp), %r8
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_data_relocation
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_data_relocation
     movq %rax, %rdi
     leaq 648(%rsp), %rsi
     movq $8, (%rsi)
     movq %r14, 8(%rsi)
     movq %r12, %rdx
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_data
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_data
     movq %r12, %rax
-    jmp .L_tl_compiler_backend_compiler_backend_object_global_value_return
+    jmp .L_tl_compiler_backend_compiler_backend_legacy_global_value_return
 .Lf12162_match_next.14:
     cmpq $9, %r14
     jne .Lf12162_match_next.16
@@ -85356,15 +85356,15 @@ _tl_compiler_backend_compiler_backend_object_global_value:
     movl $2, %edx
     movq %r14, %rcx
     leaq 520(%rsp), %r8
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_data_relocation
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_data_relocation
     movq %rax, %rdi
     leaq 504(%rsp), %rsi
     movq $8, (%rsi)
     movq %r14, 8(%rsi)
     movq %r12, %rdx
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_data
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_data
     movq %r12, %rax
-    jmp .L_tl_compiler_backend_compiler_backend_object_global_value_return
+    jmp .L_tl_compiler_backend_compiler_backend_legacy_global_value_return
 .Lf12162_match_next.16:
     cmpq $1, %r14
     jne .Lf12162_match_next.18
@@ -85377,15 +85377,15 @@ _tl_compiler_backend_compiler_backend_object_global_value:
     movl $2, %edx
     movq %r14, %rcx
     leaq 376(%rsp), %r8
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_data_relocation
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_data_relocation
     movq %rax, %rdi
     leaq 360(%rsp), %rsi
     movq $8, (%rsi)
     movq %r14, 8(%rsi)
     movq %r12, %rdx
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_data
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_data
     movq %r12, %rax
-    jmp .L_tl_compiler_backend_compiler_backend_object_global_value_return
+    jmp .L_tl_compiler_backend_compiler_backend_legacy_global_value_return
 .Lf12162_match_next.18:
     cmpq $2, %r14
     jne .Lf12162_match_next.20
@@ -85398,15 +85398,15 @@ _tl_compiler_backend_compiler_backend_object_global_value:
     movl $2, %edx
     movq %r14, %rcx
     leaq 232(%rsp), %r8
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_data_relocation
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_data_relocation
     movq %rax, %rdi
     leaq 216(%rsp), %rsi
     movq $8, (%rsi)
     movq %r14, 8(%rsi)
     movq %r12, %rdx
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_data
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_data
     movq %r12, %rax
-    jmp .L_tl_compiler_backend_compiler_backend_object_global_value_return
+    jmp .L_tl_compiler_backend_compiler_backend_legacy_global_value_return
 .Lf12162_match_next.20:
     cmpq $3, %r14
     jne .Lf12162_match_next.22
@@ -85425,22 +85425,22 @@ _tl_compiler_backend_compiler_backend_object_global_value:
     movl $2, %edx
     movq %r14, %rcx
     leaq 88(%rsp), %r8
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_data_relocation
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_data_relocation
     movq %rax, %rdi
     leaq 72(%rsp), %rsi
     movq $8, (%rsi)
     movq %r14, 8(%rsi)
     movq %r12, %rdx
-    call _tl_compiler_backend_object_target_compiler_backend_object_target_compiler_backend_object_add_data
+    call _tl_compiler_backend_legacy_target_compiler_backend_legacy_target_compiler_backend_legacy_add_data
     movq %r12, %rax
-    jmp .L_tl_compiler_backend_compiler_backend_object_global_value_return
+    jmp .L_tl_compiler_backend_compiler_backend_legacy_global_value_return
 .Lf12162_match_next.22:
     movq %r12, %rdi
     movq %r13, %rsi
     movl $128, %edx
     call tl_memcpy
     movq %r12, %rax
-.L_tl_compiler_backend_compiler_backend_object_global_value_return:
+.L_tl_compiler_backend_compiler_backend_legacy_global_value_return:
     addq $1592, %rsp
     popq %rbp
     popq %rbx

@@ -1,21 +1,19 @@
-;; Safe code can move a registered handle token out of a shared mutex and
-;; wrap it in a guard, but that token is not the holder: guard access aborts
-;; (134) before reading the protected value (#7755).
+;; An issued handle token cannot grant access to the guarded payload.
 (import stdlib.sync)
 (import (sync.mutex i64) as mutex_i64)
-
-(define (read-through-stolen-token [mutex : (& mutex mutex_i64.Mutex)]) : i64
-  (match (mutex_i64.share mutex)
-    [(ShareErr) 1]
-    [(Shared alias)
-      (let
-        [token : (Box i64) alias.authority.token]
-        (set! alias.authority.token (box 0))
-        (with
-          ([forged (mutex_i64.Guard token) mutex_i64.unlock])
-          (mutex_i64.get forged)))]))
 
 (define (main) : i64
   (match (mutex_i64.create 7)
     [(CreateErr _) 1]
-    [(CreateOk mutex) (read-through-stolen-token (& mutex))]))
+    [(CreateOk mutex)
+      (let
+        [words : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+        (if (unsafe
+          (mutex_i64.store-raw! (& mutex) (&mut words) 0))
+          (let
+            [token : (Box i64)
+              (unsafe
+                (sync.mutex-token-at (array-ref words 0)))]
+            (unsafe
+              (sync.mutex-guard-payload (mutex_i64.family) (& token))))
+          2))]))

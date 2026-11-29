@@ -9,7 +9,7 @@ does not assign final linked ranges.
 render kinds. `compiler_x64_executable_template_catalog.tsv` holds the reviewed
 rows. The production decoder in `compiler_x64_executable_template_catalog.tl`
 reads only the target, render kind, size, and payload hash needed by an emission
-gate. Runtime and direct-object owners must pass through that gate before their
+gate. Runtime owners must pass through that gate before their
 code is emitted.
 
 The richer ABI, feature, anchor, terminal, and event evidence is decoded by
@@ -24,10 +24,8 @@ The checked inventory has these bounds:
 
 | Kind | Rows | Payload identity |
 | --- | ---: | --- |
-| Assembly | 69 | 65 fixed variants are size/hash pinned; 4 startup fragments are dynamically composed |
-| Opaque direct-object bytes | 25 | Every byte string is size/hash pinned |
-| Structured direct-object contributions | 9 | Exact instruction/byte encoding is supplied by the object producer |
-| Total | 103 | Registry storage capacity is 112 rows |
+| Assembly | 71 | 67 fixed variants are size/hash pinned and 4 startup fragments are composed dynamically |
+| Total | 71 | Registry storage capacity is 71 rows |
 
 Runtime selection uses a fixed capacity of 20 IDs. The full Linux and Windows
 sets select 16 and 16 rows, respectively. Profile and arena-debug combinations
@@ -36,7 +34,7 @@ different rendered variant.
 
 Each row records its producer and schema, target and ABI, feature gate,
 entry/interior/end anchors, related data, terminal behavior, and an ordered
-event transcript. The transcript contains 4,324 reviewed events in 26,346
+event transcript. The transcript contains 4,377 reviewed events in 26,103
 bytes. Its closed event codes are:
 
 | Code | Meaning |
@@ -56,9 +54,9 @@ bytes. Its closed event codes are:
 Unknown codes fail parsing. `O` without provenance also fails. The Windows
 startup rows classify `SwitchToFiber` as an external context switch with its
 abnormal return path, and classify the fiber procedure and unhandled-exception
-filter as externally entered callbacks. The three Windows callback/startup
-ranges carry explicit `.pdata` relations to `.L_tl_start_xdata`; the relation
-also pins the shared eight-byte unwind record's hash.
+filter as externally entered callbacks. The Windows startup, fiber and exception ranges share one eight-byte
+`UNWIND_INFO` record. The object tests check their resolved `.pdata` ranges,
+the shared record, separate TLCI bridge unwind records, and the resource tree.
 
 Ordinary local branches use the compact `B` token because their exact target
 and encoding are already covered by the rendered-payload identity; semantically
@@ -71,14 +69,12 @@ the exact rendered executable with length delimiters. This full serialization,
 rather than the drift hash, is the canonical identity. It is independent of
 registry insertion order, hash-table order, checkout path, arena history, and
 worker count. The fixed-payload size and `stdlib.hash.string-key` values are
-fast review tripwires: they make an edited assembly or opaque byte template
+fast review tripwires: they make an edited assembly template
 fail at its emission gate until the catalog row is deliberately updated.
 
 The structural check
 `scripts/check-x64-executable-template-registry.sh` pins all runtime gates,
-startup gates, target-owned opaque byte helpers, structured contribution
-boundaries, and the single target-owned `Bytes`/`Raw` construction gate. The
-Windows unwind and resource builders remain data-only. Registry tests cover
+startup gates, Win64 SEH procedure anchors, and data-only byte directive sites. Registry tests cover
 closed parsing, identity mutations, target/ABI and anchor rejection, duplicate
 selection, all profile/debug runtime variants, Windows context/callback
 semantics, and the fixed construction bounds.
@@ -88,4 +84,4 @@ and compatibility decisions belong to the later certification layers. Those
 consumers must bind this exact semantic identity to their final range facts and
 invalidate the result whenever it changes.
 
-Linux executable assembly emission selects memchr, the TLCI image bridge, forward byte/word copy loops, and word fill only when the program references the corresponding symbol. Direct calls, external symbol aliases and address-taken symbols all retain the helper. The two forward-copy leaves retain their dependency on the always-selected memcpy recipe. Emission without a program entry, Windows and direct-object recipes retain their existing full runtime selection.
+Linux executable assembly emission selects memchr, the TLCI image bridge, forward byte/word copy loops, and word fill only when the program references the corresponding symbol. Direct calls, external symbol aliases and address-taken symbols all retain the helper. The two forward-copy leaves retain their dependency on the always-selected memcpy recipe. Emission without a program entry, and Windows recipes retain their existing full runtime selection.

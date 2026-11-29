@@ -1,5 +1,4 @@
 ;; compiler_backend_tests.tl - Selfhost backend test helpers split from production backend.
-(import compiler_object_windows_sections as coff_sections)
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
@@ -9,18 +8,13 @@
 (import stdlib.arena)
 (import compiler_object as cobj)
 (import compiler_object_asm as object_asm)
-(import compiler_object_coff as coff)
 (import compiler_object_elf as elf)
 (import compiler_object_layout as layout)
-(import compiler_backend_object_target as object_target)
-(import compiler_backend_object_target_linux as object_linux)
-(import compiler_backend_object_target_windows as object_windows)
 (import compiler_backend as backend)
 (import compiler_backend_calls as be_calls)
 (import compiler_backend_scalar as be_scalar)
 (import compiler_backend_peephole as be_peephole)
 (import compiler_backend_simd as be_simd)
-(import compiler_backend_object as be_object)
 (import compiler_backend_program_data as be_data)
 (import compiler_lower as lower)
 (import compiler_abi as cabi)
@@ -35,6 +29,7 @@
 (import compiler_load)
 (import compiler_regalloc_tests as reg_tests)
 (import compiler_backend_source_tests as source_tests)
+(import compiler_backend_final_tests as final_tests)
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_runtime_linux as runtime_linux)
 (import compiler_backend_runtime_windows as runtime_windows)
@@ -1572,288 +1567,67 @@
     [(Ok asm) (compiler-backend-asm-ok? asm)]
     [(Err _) false]))
 
-(define (compiler-backend-object-scalar-unop-eligibility-ok?
-  [backend-state : be_state.CompilerBackendState]) : bool
-  (be_state.backend-and8
-    (not
-      (be_object.compiler-backend-object-instr-semantically-supported?
-        backend-state
-        (UnOp 0 (Neg) (F64 (cast 0 : u64)) (F64))))
-    (not
-      (be_object.compiler-backend-object-instr-semantically-supported?
-        backend-state
-        (UnOp 0 (Neg) (F64 (cast 0 : u64)) (F32))))
-    (not
-      (be_object.compiler-backend-object-instr-semantically-supported?
-        backend-state
-        (UnOp 0 (Sqrt) (F64 (cast 0 : u64)) (F64))))
-    (not
-      (be_object.compiler-backend-object-instr-semantically-supported?
-        backend-state
-        (UnOp 0 (Not) (F64 (cast 0 : u64)) (F32))))
-    (be_object.compiler-backend-object-instr-semantically-supported?
-      backend-state
-      (irt.instr "%0 = neg 1 : i64"))
-    (be_object.compiler-backend-object-instr-semantically-supported?
-      backend-state
-      (irt.instr "%0 = not true : bool"))
-    (be_object.compiler-backend-object-instr-semantically-supported?
-      backend-state
-      (irt.instr "%0 = bit_not 1 : u64"))
-    (not
-      (be_object.compiler-backend-object-instr-semantically-supported?
-        backend-state
-        (irt.instr "%0 = sqrt 1 : i64")))))
-
-(define (compiler-backend-object-semantic-eligibility-ok?) : bool
-  (let
-    [backend-state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
-    [empty-program : ir.CompilerIrProgram (irt.program "")]
-    [runtime-globals : ir.CompilerIrGlobalSeq
+(define (compiler-backend-final-buffer-object
+  [result : (& be_state.ResultCompilerBackendBuffer)]
+  [target : be_state.CompilerBackendTarget]) : source_tests.ResultAssembly
+  (match result
+    [(Ok buffer)
       (let
-        [builder : ir.CompilerIrGlobalBuilder
-          (ir.compiler-ir-global-builder-with-capacity 1)]
-        (ir.compiler-ir-global-builder-push!
-          (&mut builder)
-          (ir.CompilerIrGlobal.Global
-            1
-            (I64)
-            (RuntimeGlobal 2)
-            (ir.CompilerIrGlobalStorage.Word)))
-        (ir.compiler-ir-global-builder-to-seq builder))]
-    [runtime-global-program : ir.CompilerIrProgram
-      (Program
-        runtime-globals
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty)
-        (ir.CompilerIrReturnStorageAuthority.None))]
-    (and
-      (match (be_object.compiler-backend-object-program-eligibility-with-type-segment-bases-and-profile-state
-        backend-state
-        (ast.ast-node-pool-reader-type-segment-bases)
-        empty-program
-        (be_state.CompilerBackendTarget.Linux)
-        (profile_state.compiler-profile-state-new))
-        [(Eligible) true]
-        [(Unsupported _) false])
-      (match (be_object.compiler-backend-object-program-eligibility-with-type-segment-bases-and-profile-state
-        backend-state
-        (ast.ast-node-pool-reader-type-segment-bases)
-        runtime-global-program
-        (be_state.CompilerBackendTarget.Linux)
-        (profile_state.compiler-profile-state-new))
-        [(Eligible) false]
-        [(Unsupported (UnsupportedSemantics)) true]
-        [_ false])
-      (be_state.backend-and8
-        (be_object.compiler-backend-object-semantic-value-supported?
-          (I64 -2147483648))
-        (be_object.compiler-backend-object-semantic-value-supported?
-          (I64 2147483647))
-        (not
-          (be_object.compiler-backend-object-semantic-value-supported?
-            (I64 2147483648)))
-        (not
-          (be_object.compiler-backend-object-instr-semantically-supported?
-            backend-state
-            (Branch (I64 0) 1 2)))
-        (not
-          (be_object.compiler-backend-object-instr-semantically-supported?
-            backend-state
-            (TailCall 1 Nil (I64))))
-        (not
-          (be_object.compiler-backend-object-instr-semantically-supported?
-            backend-state
-            (irt.instr "store_ptr 0, 1 : i64")))
-        (not
-          (be_object.compiler-backend-object-instr-semantically-supported?
-            backend-state
-            (irt.instr "copy_bytes 0, 1, 8")))
-        (not
-          (be_object.compiler-backend-object-instr-semantically-supported?
-            backend-state
-            (BoundsCheck (I64 0) (I64 1) 0))))
-      (compiler-backend-object-scalar-unop-eligibility-ok? backend-state))))
+        [asm (text_buf.render (text_buf.clone-text-buf buffer))]
+        (source_tests.assemble-for-target (& asm) target))]
+    [(Err diagnostic)
+      (Err (cdiag.compiler-diagnostic-message (& (deref diagnostic))))]))
 
-(define (compiler-backend-object-source-eligibility
-  [source : String]
-  [target : be_state.CompilerBackendTarget]) : be_state.CompilerBackendObjectEligibility
-  (match (lower.lower-compiler-source source)
-    [(Err _) (Unsupported UnsupportedSemantics)]
-    [(Ok program _ lower-owner)
-      (let
-        [result : be_state.CompilerBackendObjectEligibility
-          (let
-            [backend-state : be_state.CompilerBackendState
-              (be_state.compiler-backend-state-new
-                (ci.intern-compat-state-capture-active))]
-            (be_object.compiler-backend-object-program-eligibility-with-type-segment-bases-and-profile-state
-              backend-state
-              (ast.ast-node-pool-reader-type-segment-bases)
-              program
-              target
-              (profile_state.compiler-profile-state-new)))]
-        (lower.compiler-lower-arena-state-release!
-          (lower.compiler-lower-state-arenas lower-owner))
-        result)]))
+(define (compiler-backend-final-program-assembles?
+  [program : ir.CompilerIrProgram]
+  [target : be_state.CompilerBackendTarget]) : bool
+  (match (backend.compiler-backend-emit-program-for-target program target)
+    [(Ok asm)
+      (match (source_tests.assemble-for-target (& asm) target)
+        [(Ok _) true]
+        [(Err _) false])]
+    [(Err _) false]))
 
-(define (compiler-backend-object-source-category?
-  [source : String]
-  [target : be_state.CompilerBackendTarget]
-  [expected : String]) : bool
-  (match (compiler-backend-object-source-eligibility source target)
-    [(Eligible) false]
-    [(Unsupported category)
-      (string.eq
-        (be_object.compiler-direct-object-fallback-category category)
-        expected)]))
-
-(define (compiler-backend-object-source-eligible?
+(define (compiler-backend-final-source-assembles?
   [source : String]
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (compiler-backend-object-source-eligibility source target)
-    [(Eligible) true]
-    [(Unsupported _) false]))
+  (match (source_tests.assemble-source-for-target source target)
+    [(Ok obj) (> (string.string-length (& obj)) 0)]
+    [(Err _) false]))
 
-(define (compiler-backend-object-test-call-owner
-  [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrFunction
-  (Function
-    (ci.intern "object_abi_test_caller")
-    (ir.compiler-ir-param-seq-empty)
-    (I64)
-    1
-    (ir.compiler-ir-blocks
-      (ir.CompilerIrBlock.Block (ir.compiler-ir-label "entry") instrs))
-    Ordinary
-    false))
-
-(define (compiler-backend-object-test-call-category?
-  [index : be_state.CompilerBackendProgramIndex]
-  [owner : ir.CompilerIrFunction]
-  [name : i64]
-  [args : ir.CompilerIrCallArgs]
-  [ret-ty : ast.AstType]
-  [expected : String]) : bool
-  (match (be_object.compiler-backend-object-call-abi-eligibility
-    (ast.ast-node-pool-reader-type-segment-bases)
-    (be_state.CompilerBackendTarget.Linux)
-    index
-    (regalloc.compiler-reg-function-var-types owner)
-    Empty
-    0
-    name
-    args
-    ret-ty)
-    [(Eligible) false]
-    [(Unsupported category)
-      (string.eq
-        (be_object.compiler-direct-object-fallback-category category)
-        expected)]))
-
-(define (compiler-backend-object-corrupt-call-abi-eligibility-ok?) : bool
+(define (compiler-backend-final-scalar-coverage-ok?) : bool
+  (cbi.compiler-builtin-initialize-for-parse!)
   (let
-    [bool-param-name : i64 (ci.intern "object_abi_bool_param")]
-    [bool-result-name : i64 (ci.intern "object_abi_bool_result")]
-    [missing-name : i64 (ci.intern "object_abi_missing")]
-    [bool-param-function : ir.CompilerIrFunction
-      (Function
-        bool-param-name
-        (ir.compiler-ir-param-seq-prepend
-          (Param "value" (Bool) 0)
-          (ir.compiler-ir-param-seq-empty))
-        (I64)
-        1
-        (ir.compiler-ir-block-list-empty)
-        Ordinary
-        false)]
-    [bool-result-function : ir.CompilerIrFunction
-      (Function
-        bool-result-name
-        (ir.compiler-ir-param-seq-empty)
-        (Bool)
-        0
-        (ir.compiler-ir-block-list-empty)
-        Ordinary
-        false)]
-    [functions : ir.CompilerIrFunctionSeq
-      (ir.compiler-ir-function-seq-prepend
-        (& bool-param-function)
-        (&
-          (ir.compiler-ir-function-seq-prepend
-            (& bool-result-function)
-            (& (ir.compiler-ir-function-seq-empty)))))]
-    [index : be_state.CompilerBackendProgramIndex
-      (compiler-backend-program-index-build
-        (ast.ast-node-pool-reader-type-segment-bases)
-        functions
-        (ir.compiler-ir-extern-seq-empty))]
-    [unknown-owner : ir.CompilerIrFunction
-      (compiler-backend-object-test-call-owner
-        (compiler-backend-test-instr-seq-prepend
-          (Call 0 missing-name Nil (I64))
-          (ir.compiler-ir-instr-seq-empty)))]
-    [argument-owner : ir.CompilerIrFunction
-      (compiler-backend-object-test-call-owner
-        (compiler-backend-test-instr-seq-prepend
-          (Call 0 bool-param-name (One (I64 1)) (I64))
-          (ir.compiler-ir-instr-seq-empty)))]
-    [count-owner : ir.CompilerIrFunction
-      (compiler-backend-object-test-call-owner
-        (compiler-backend-test-instr-seq-prepend
-          (Call 0 bool-param-name Nil (I64))
-          (ir.compiler-ir-instr-seq-empty)))]
-    [result-owner : ir.CompilerIrFunction
-      (compiler-backend-object-test-call-owner
-        (compiler-backend-test-instr-seq-prepend
-          (Call 0 bool-param-name (One (Bool true)) (Bool))
-          (ir.compiler-ir-instr-seq-empty)))]
-    [home-owner : ir.CompilerIrFunction
-      (compiler-backend-object-test-call-owner
-        (compiler-backend-test-instr-seq-prepend
-          (Call 0 bool-result-name Nil (Bool))
-          (compiler-backend-test-instr-seq-prepend
-            (Mov 0 (I64 0) (I64))
-            (ir.compiler-ir-instr-seq-empty))))]
+    [source
+      "(define (wide [x : i64]) : i64 (+ (+ x -2147483648) 2147483648))
+(define (negf [x : f64]) : f64 (neg (__tl_float_sqrt x)))
+(define (negs [x : f32]) : f32 (neg (__tl_float_sqrt x)))
+(define (bitflip [x : u64]) : u64 (bit-not x))
+(define (invert [x : bool]) : bool (not x))
+(define n : i64 (wide 42))
+(define (answer [n : i64]) : i64
+  (let [xs : (Array i64 2) (array 1 2)]
+    (set! (array-ref xs n) (- n 1))
+    (if (invert (= (array-ref xs n) 0)) (wide n) (wide 42))))
+(define (main) : i64 (answer 0))"]
     (and
-      (compiler-backend-object-test-call-category?
-        index
-        unknown-owner
-        missing-name
-        Nil
-        (I64)
-        "unsupported-object-abi:linux-x86_64:call")
-      (compiler-backend-object-test-call-category?
-        index
-        argument-owner
-        bool-param-name
-        (One (I64 1))
-        (I64)
-        "unsupported-object-abi:linux-x86_64:call")
-      (compiler-backend-object-test-call-category?
-        index
-        count-owner
-        bool-param-name
-        Nil
-        (I64)
-        "unsupported-object-abi:linux-x86_64:call")
-      (compiler-backend-object-test-call-category?
-        index
-        result-owner
-        bool-param-name
-        (One (Bool true))
-        (Bool)
-        "unsupported-object-abi:linux-x86_64:call")
-      (compiler-backend-object-test-call-category?
-        index
-        home-owner
-        bool-result-name
-        Nil
-        (Bool)
-        "unsupported-object-abi:linux-x86_64:call"))))
+      (match (backend.compiler-backend-emit-program-target-with-mode
+        (irt.program "")
+        (Linux)
+        (Scalar)
+        (ir.compiler-source-spans-empty)
+        false)
+        [(Ok text)
+          (match (source_tests.assemble-for-target (& text) (Linux))
+            [(Ok _) true]
+            [(Err _) false])]
+        [(Err _) false])
+      (compiler-backend-final-source-assembles?
+        (string.copy (& source))
+        (Linux))
+      (compiler-backend-final-source-assembles? source (Windows)))))
 
-(define (compiler-backend-object-ordinary-abi-eligibility-ok?) : bool
+(define (compiler-backend-final-call-abis-ok?) : bool
   (let
     [linux : be_state.CompilerBackendTarget
       (be_state.CompilerBackendTarget.Linux)]
@@ -1891,60 +1665,53 @@
       "(extern (eleven [a0 : i64] [a1 : i64] [a2 : i64] [a3 : i64] [a4 : i64] [a5 : i64] [a6 : i64] [a7 : i64] [a8 : i64] [a9 : i64] [a10 : i64]) : i64 (:symbol \"eleven\"))
 (define (main) : i64 (eleven 0 1 2 3 4 5 6 7 8 9 42))"]
     (and
-      (compiler-backend-object-source-category?
-        seven-parameter-source
-        linux
-        "unsupported-object-abi:linux-x86_64:function-entry")
-      (compiler-backend-object-source-category?
+      (compiler-backend-final-source-assembles? seven-parameter-source linux)
+      (compiler-backend-final-source-assembles?
         seven-argument-extern-source
-        linux
-        "unsupported-object-abi:linux-x86_64:call")
-      (compiler-backend-object-source-category?
-        (owned_view.compiler-owned-shared-view float-argument-source)
-        linux
-        "unsupported-object-abi:linux-x86_64:call")
-      (compiler-backend-object-source-category?
-        mixed-argument-source
-        linux
-        "unsupported-object-abi:linux-x86_64:call")
-      (compiler-backend-object-source-category?
-        float-argument-source
-        windows
-        "unsupported-object-abi:windows-x86_64:call")
-      (compiler-backend-object-source-category?
-        float-result-source
-        linux
-        "unsupported-object-abi:linux-x86_64:call")
-      (compiler-backend-object-source-category?
-        float-return-source
-        linux
-        "unsupported-object-abi:linux-x86_64:function-entry")
-      (compiler-backend-object-source-category?
-        unit-return-source
-        linux
-        "unsupported-object-abi:linux-x86_64:function-entry")
-      (compiler-backend-object-source-eligible? six-gp-source linux)
-      ;; This pins both the four register positions and the seven already
-      ;; proven Win64 GP stack positions used by the direct COFF path.
-      (compiler-backend-object-source-eligible? eleven-gp-source windows)
-      (compiler-backend-object-corrupt-call-abi-eligibility-ok?)
-      (be_state.backend-and4
-        (not
-          (let
-            [ty (ast.AstType.F64)]
-            (be_object.compiler-backend-object-abi-type-supported? ty)))
-        (not
-          (let
-            [ty (ast.AstType.Unit)]
-            (be_object.compiler-backend-object-abi-type-supported? ty)))
-        (not
-          (let
-            [ty (ast.AstType.String)]
-            (be_object.compiler-backend-object-abi-type-supported? ty)))
-        (not
-          (let
-            [ty (ast.AstType.Struct (ci.intern "object_abi_aggregate"))]
-            (be_object.compiler-backend-object-abi-type-supported? ty)))))))
+        linux)
+      (compiler-backend-final-source-assembles?
+        (string.copy (& float-argument-source))
+        linux)
+      (compiler-backend-final-source-assembles? mixed-argument-source linux)
+      (compiler-backend-final-source-assembles? float-argument-source windows)
+      (compiler-backend-final-source-assembles? float-result-source linux)
+      (compiler-backend-final-source-assembles? float-return-source linux)
+      (compiler-backend-final-source-assembles? unit-return-source linux)
+      (compiler-backend-final-source-assembles? six-gp-source linux)
+      (compiler-backend-final-source-assembles? eleven-gp-source windows))))
+
+(test
+  backend-final-call-source-diagnostics
+  (let
+    [sources : (Array String 5)
+      (array
+        "(define (main) : i64 (missing))"
+        "(define (accept [v : bool]) : i64 (if v 42 0))
+(define (main) : i64 (accept 1))"
+        "(define (accept [v : bool]) : i64 (if v 42 0))
+(define (main) : i64 (accept))"
+        "(define (give) : bool true)
+(define (main) : i64 (give))"
+        "(define (give) : bool true)
+(define (main) : i64 (let [v : i64 (give)] v))")]
+    [codes : (Array String 5) (array "E0201" "E0206" "E0202" "E0206" "E0206")]
+    (for [i (iterator.range 0 5)]
+      (for [target-index (iterator.range 0 2)]
+        (let
+          [target : be_state.CompilerBackendTarget
+            (if (= target-index 0)
+              (Linux)
+              (Windows))]
+          (match (backend.compiler-backend-emit-source-for-target
+            (string.copy (& (array-ref sources i)))
+            target)
+            [(Ok _) (io.panic "ill-typed direct call reached final emission")]
+            [(Err error)
+              (test.assert-true
+                (string.eq
+                  (cdiag.compiler-diagnostic-code-or-empty (& (deref error)))
+                  (& (array-ref codes i)))
+                "malformed source calls are diagnosed before emitting assembly")]))))))
 
 (define (compiler-backend-object-image-source) : String
   "(extern (foreign-call [arg0 : i64]) : i64 (:abi c) (:symbol \"foreign_exact\"))
@@ -1980,202 +1747,37 @@
 (define (main) : i64
   (+ (foreign-call (inc answer)) 1))")
 
-(define (compiler-backend-object-image-shape-ok?) : bool
-  (match (compiler-backend-emit-source-object-image
-    (compiler-backend-object-image-source))
-    [(Ok image)
+(define (compiler-backend-final-image-shape-ok?) : bool
+  (match (source_tests.assemble-source-for-target
+    (compiler-backend-object-image-source)
+    (Linux))
+    [(Ok obj)
       (let
-        [sections : cobj.CompilerObjectSectionList
-          (owned_view.compiler-owned-shared-view image.sections)]
-        [symbols : cobj.CompilerObjectSymbolList
-          (owned_view.compiler-owned-shared-view image.symbols)]
-        [relocs : cobj.CompilerObjectRelocationList
-          (owned_view.compiler-owned-shared-view image.relocations)]
+        [text (final_tests.elf-section (& obj) ".text")]
+        [relocs (final_tests.elf-section (& obj) ".rela.text")]
         (and
-          (compiler-object-image-dense? image)
-          (be_state.backend-and8
-            (= (cobj.compiler-object-section-list-count sections) 4)
-            (> (compiler-object-section-instr-count sections cobj.text-id) 0)
-            (> (compiler-object-section-data-count sections cobj.data-id) 0)
-            (> (compiler-object-section-data-count sections cobj.rodata-id) 0)
-            (cobj.compiler-object-symbol-list-contains?
-              symbols
-              "_tl_start"
-              (Export)
-              (Function))
-            (cobj.compiler-object-symbol-list-contains?
-              symbols
-              "main"
-              (Export)
-              (Function))
-            (cobj.compiler-object-symbol-list-contains?
-              symbols
-              "_tl_inc"
-              (Export)
-              (Function))
-            (cobj.compiler-object-symbol-list-contains?
-              symbols
-              "foreign_exact"
-              (Extern)
-              (Function)))
-          (cobj.compiler-object-symbol-list-contains?
-            symbols
-            "foreign_data_exact"
-            (Extern)
-            (Data))
-          (cobj.compiler-object-symbol-list-contains?
-            symbols
-            "foreign_fn_exact"
-            (Extern)
-            (Data))
-          (cobj.compiler-object-symbol-list-contains?
-            symbols
-            "tl_alloc"
-            (Local)
-            (Runtime))
-          (cobj.compiler-object-symbol-list-contains?
-            symbols
-            "tl_tlci_call_image_entry"
-            (Local)
-            (Runtime))
-          (not
-            (cobj.compiler-object-symbol-list-contains?
-              symbols
-              "tl_tlci_call_macro_entry"
-              (Local)
-              (Runtime)))
-          (not
-            (cobj.compiler-object-symbol-list-contains?
-              symbols
-              "unused_foreign_exact"
-              (Extern)
-              (Function)))
-          (not
-            (cobj.compiler-object-symbol-list-contains?
-              symbols
-              "unused_foreign_data"
-              (Extern)
-              (Data)))
-          (not
-            (cobj.compiler-object-symbol-list-contains?
-              symbols
-              "unused_foreign_fn"
-              (Extern)
-              (Data)))
-          (be_state.backend-and8
-            (cobj.compiler-object-section-contains-label?
-              sections
-              cobj.data-id
-              "_tl_answer")
-            (let
-              [kind cobj.rodata-id]
-              [label (be_facts.compiler-backend-string-data-label "hi")]
-              (cobj.compiler-object-section-contains-label? sections kind label))
-            (compiler-object-section-contains-string?
-              sections
-              cobj.rodata-id
-              "hi")
-            (compiler-object-section-contains-f64?
-              sections
-              cobj.rodata-id
-              (compiler-backend-test-f64-bits "4.0"))
-            true
-            true
-            true
-            true)
-          (compiler-object-section-contains-f32?
-            sections
-            cobj.data-id
-            (compiler-backend-test-f32-bits "2.5"))
-          (compiler-object-section-contains-f32?
-            sections
-            cobj.rodata-id
-            (compiler-backend-test-f32-bits "3.0"))
-          (be_state.backend-and8
-            (compiler-object-section-contains-call? sections "_tl_inc")
-            (compiler-object-section-contains-call? sections "foreign_exact")
-            (cobj.compiler-object-relocation-list-contains?
-              relocs
-              (Call)
-              "_tl_inc")
-            (cobj.compiler-object-relocation-list-contains?
-              relocs
-              (Call)
-              "foreign_exact")
-            (cobj.compiler-object-relocation-list-contains?
-              relocs
-              (Call)
-              "tl_alloc")
-            (cobj.compiler-object-section-contains-bytes?
-              sections
-              (&
-                (object_target.compiler-backend-object-bytes-from-hex
-                  "554889e5")))
-            (cobj.compiler-object-section-contains-bytes?
-              sections
-              (& (object_target.compiler-backend-object-bytes-from-hex "c9c3")))
-            (cobj.compiler-object-section-contains-bytes?
-              sections
-              (& (object_linux.compiler-backend-object-exit-bytes))))
-          (cobj.compiler-object-section-contains-bytes?
-            sections
-            (& (object_linux.compiler-backend-object-tlci-entry-bytes)))
-          (not
-            (cobj.compiler-object-section-contains-bytes?
-              sections
-              (& (object_linux.compiler-backend-object-tlci-macro-entry-bytes))))
-          (let
-            [kind (cobj.CompilerObjectRelocationKind.Abs64)]
-            [target (be_facts.compiler-backend-string-data-label "hi")]
-            (cobj.compiler-object-relocation-list-contains? relocs kind target))
-          (cobj.compiler-object-relocation-list-contains?
-            relocs
-            (RipValue)
-            "_tl_answer")
-          (> (cobj.compiler-object-relocation-list-count relocs) 5)))]
+          (>= text 0)
+          (>= relocs 0)
+          (> (elf.compiler-object-elf-section-field (& obj) text 32) 0)
+          (> (elf.compiler-object-elf-section-field (& obj) relocs 32) 0)
+          (string.contains (& obj) "_tl_start")
+          (string.contains (& obj) "_tl_inc")
+          (string.contains (& obj) "foreign_exact")
+          (string.contains (& obj) "foreign_data_exact")
+          (string.contains (& obj) "foreign_fn_exact")
+          (string.contains (& obj) "_tl_answer")
+          (not (string.contains (& obj) "unused_foreign_exact"))
+          (not (string.contains (& obj) "unused_foreign_data"))
+          (not (string.contains (& obj) "unused_foreign_fn"))))]
     [(Err _) false]))
 
-(define (compiler-backend-object-tlci-macro-entry-gate-ok?) : bool
+(define (compiler-backend-final-tlci-macro-entry-gate-ok?) : bool
   (let
-    [expected-image : String
-      (object_linux.compiler-backend-object-tlci-entry-bytes)]
-    [expected : String
-      (object_linux.compiler-backend-object-tlci-macro-entry-bytes)]
-    [enabled-parts : object_target.CompilerBackendObjectTargetParts
-      (object_target.compiler-backend-object-add-tlci-entry-runtime-text
-        (object_target.compiler-backend-object-parts-empty)
-        (object_linux.compiler-backend-object-tlci-entry-bytes)
-        (owned_view.compiler-owned-shared-view expected)
-        true
-        true
-        (LinuxX64)
-        (LinuxObjectTlciImageContribution)
-        (LinuxObjectTlciMacroContribution))]
-    [enabled : cobj.CompilerObjectX64InstrList
-      (cobj.compiler-object-instr-builder-finish enabled-parts.text)]
-    [disabled-parts : object_target.CompilerBackendObjectTargetParts
-      (object_target.compiler-backend-object-add-tlci-entry-runtime-text
-        (object_target.compiler-backend-object-parts-empty)
-        (object_linux.compiler-backend-object-tlci-entry-bytes)
-        (owned_view.compiler-owned-shared-view expected)
-        false
-        false
-        (LinuxX64)
-        (LinuxObjectTlciImageContribution)
-        (LinuxObjectTlciMacroContribution))]
-    [disabled : cobj.CompilerObjectX64InstrList
-      (cobj.compiler-object-instr-builder-finish disabled-parts.text)]
+    [enabled (final_tests.startup-text (Linux) true false true)]
+    [disabled (final_tests.startup-text (Linux) true false false)]
     (and
-      (cobj.compiler-object-instr-list-contains-bytes? (& enabled) expected)
-      (cobj.compiler-object-instr-list-contains-bytes?
-        (& enabled)
-        expected-image)
-      (not
-        (cobj.compiler-object-instr-list-contains-bytes? (& disabled) expected))
-      (not
-        (cobj.compiler-object-instr-list-contains-bytes?
-          (& disabled)
-          expected-image)))))
+      (asm-has? enabled "tl_tlci_call_image_entry:" "tl_tlci_call_macro_entry:")
+      (asm-lacks? disabled "tl_tlci_call_macro_entry:"))))
 
 ;; Let-bound if-merges whose phi destination differs from both inputs: the
 ;; object emitter must copy each edge value into the phi destination slot
@@ -2199,73 +1801,21 @@
 
 ;; `mov %rax, disp(%rbp)` and nothing else: REX.W 89 /r with a disp8 or disp32
 ;; frame slot.
-(define (compiler-backend-object-rbp-store-chunk? [chunk : String]) : bool
-  (let
-    [len : i64 (string.string-length chunk)]
-    (or
-      (and
-        (= len 4)
-        (string.eq
-          (string.substring (& chunk) 0 3)
-          (object_target.compiler-backend-object-bytes-from-hex "488945")))
-      (and
-        (= len 7)
-        (string.eq
-          (string.substring (& chunk) 0 3)
-          (object_target.compiler-backend-object-bytes-from-hex "488985"))))))
-
 ;; The number of edges into an if-merge -- jumps to it, and the fall-through
 ;; into its label -- or -1 when a jump to it does not follow a lone frame-slot
 ;; store.
-(define (compiler-backend-object-merge-edge-stores
-  [instrs : cobj.CompilerObjectX64InstrList]) : i64
-  (let
-    [count : i64 (cobj.compiler-object-instr-list-count instrs)]
-    [index : i64 0]
-    [previous-store? : bool false]
-    [edges : i64 0]
-    (while (and (>= edges 0) (< index count))
-      (match (cobj.compiler-object-instr-list-ref instrs index)
-        [(Bytes value)
-          (set!
-            previous-store?
-            (compiler-backend-object-rbp-store-chunk? value))]
-        [(Jump symbol)
-          (if (cobj.compiler-object-string-contains? (& symbol) "if_merge" 0)
-            (if previous-store?
-              (+= edges 1)
-              (set! edges -1))
-            unit)
-          (set! previous-store? false)]
-        [(Label symbol)
-          (if (and
-            previous-store?
-            (cobj.compiler-object-string-contains? (& symbol) "if_merge" 0))
-            (+= edges 1)
-            unit)
-          (set! previous-store? false)]
-        [_ (set! previous-store? false)])
-      (+= index 1))
-    edges))
-
-(define (compiler-backend-object-phi-edge-copy-ok?) : bool
-  (match (backend.compiler-backend-emit-source-object-image-for-target
-    (compiler-backend-object-phi-edge-copy-source)
-    (be_state.CompilerBackendTarget.Windows))
-    [(Ok image)
+(define (compiler-backend-final-phi-edge-copy-ok?) : bool
+  (match (backend.compiler-backend-emit-source
+    (compiler-backend-object-phi-edge-copy-source))
+    [(Ok text)
       (let
-        [sections : cobj.CompilerObjectSectionList
-          (owned_view.compiler-owned-shared-view image.sections)]
+        [body (compiler-backend-asm-function-body text "_tl_chain")]
         (and
-          (not
-            (cobj.compiler-object-section-contains-bytes?
-              sections
-              (&
-                (object_target.compiler-backend-object-bytes-from-hex
-                  "4883ec08"))))
-          (match (cobj.compiler-object-section-list-find sections cobj.text-id)
-            [(Section _ _ instrs)
-              (= (compiler-backend-object-merge-edge-stores instrs) 2)])))]
+          (= (backend.compiler-backend-string-count (& body) "    call f") 2)
+          (asm-has? body "if_merge")
+          (match (source_tests.assemble-for-target (& text) (Linux))
+            [(Ok _) true]
+            [(Err _) false])))]
     [(Err _) false]))
 
 (define (compiler-backend-pic-source) : String
@@ -2396,54 +1946,37 @@
       (be_state.CompilerBackendTarget.Windows))))
 
 (define (compiler-backend-coff-renders-real-text-ok?) : bool
-  (match (backend.compiler-backend-emit-source-object-image-for-target
+  (match (source_tests.assemble-source-for-target
     (compiler-backend-coff-real-text-source)
-    (be_state.CompilerBackendTarget.Windows))
-    [(Ok image)
-      (match (coff.compiler-object-coff-render image)
-        [(Ok obj)
-          (let
-            [text-header : i64
-              (coff.compiler-object-coff-section-header-offset
-                image
-                cobj.text-id)]
-            [text-size : i64
-              (layout.compiler-object-layout-u32-at obj (+ text-header 16))]
-            [reloc-count : i64
-              (layout.compiler-object-layout-u16-at obj (+ text-header 32))]
-            (and
-              (> text-size 0)
-              (> reloc-count 0)
-              (layout.compiler-object-layout-contains? obj "foreign_exact")))]
-        [(Err _) false])]
+    (Windows))
+    [(Ok obj)
+      (let
+        [header (final_tests.coff-section (& obj) ".text")]
+        (and
+          (>= header 0)
+          (> (layout.compiler-object-layout-u32-at (& obj) (+ header 16)) 0)
+          (final_tests.coff-text-relocation-to? (& obj) "foreign_exact")))]
     [(Err _) false]))
 
 (define (compiler-backend-elf-renders-real-text-ok?) : bool
-  (match (backend.compiler-backend-emit-source-object-image-for-target
+  (match (source_tests.assemble-source-for-target
     (compiler-backend-coff-real-text-source)
-    (be_state.CompilerBackendTarget.Linux))
-    [(Ok image)
-      (match (elf.compiler-object-elf-render image)
-        [(Ok obj)
-          (let
-            [text-size : i64
-              (elf.compiler-object-elf-section-field
-                obj
-                (elf.compiler-object-elf-section-index image cobj.text-id)
-                32)]
-            [rela-text-size : i64
-              (elf.compiler-object-elf-section-field
-                obj
-                (+
-                  image.sections.len
-                  (elf.compiler-object-elf-section-index image cobj.text-id))
-                32)]
-            (and
-              (> text-size 0)
-              (> rela-text-size 0)
-              (= (% rela-text-size elf.compiler-object-elf-relocation-size) 0)
-              (layout.compiler-object-layout-contains? obj "foreign_exact")))]
-        [(Err _) false])]
+    (Linux))
+    [(Ok obj)
+      (let
+        [text (final_tests.elf-section (& obj) ".text")]
+        [relocs (final_tests.elf-section (& obj) ".rela.text")]
+        (and
+          (>= text 0)
+          (>= relocs 0)
+          (> (elf.compiler-object-elf-section-field (& obj) text 32) 0)
+          (> (elf.compiler-object-elf-section-field (& obj) relocs 32) 0)
+          (=
+            (%
+              (elf.compiler-object-elf-section-field (& obj) relocs 32)
+              elf.compiler-object-elf-relocation-size)
+            0)
+          (string.contains (& obj) "foreign_exact")))]
     [(Err _) false]))
 
 ;; A branch right after the compare that produced its condition jumps on the
@@ -2464,234 +1997,202 @@
       "y")
     ") (f x) (f y)))\n(define (main) : i64 (pick -1 2))"))
 
-(define (compiler-backend-object-branch-flags-shape-ok?
-  [instrs : cobj.CompilerObjectX64InstrList]
-  [expected-cc : i64]) : bool
+(define (compiler-backend-final-branch-flags-ok?) : bool
   (let
-    [count : i64 (cobj.compiler-object-instr-list-count instrs)]
-    [index : i64 0]
-    [jcc-count : i64 0]
-    [previous-store? : bool false]
-    [in-pick? : bool false]
-    [ok : bool true]
-    (while (and ok (< index count))
+    [ops : (Array String 6) (array "=" "!=" "<" "<=" ">" ">=")]
+    [inverse : (Array String 6) (array "jne" "je" "jge" "jg" "jle" "jl")]
+    (for [index (iterator.range 0 24)]
       (let
-        [instr : cobj.CompilerObjectX64Instr
-          (cobj.compiler-object-instr-list-ref instrs index)]
-        (match (owned_view.compiler-owned-shared-view instr)
-          [(Label label)
-            (cond
-              [(string.eq label "_tl_pick") (set! in-pick? true)]
-              [(or (string.eq label "main") (string.eq label "_tl_main"))
-                (set! in-pick? false)]
-              [else unit])]
-          [_ unit])
-        (if in-pick?
-          (match instr
-            [(Bytes value)
-              (set!
-                previous-store?
-                (compiler-backend-object-rbp-store-chunk? value))]
-            [(Jcc cc _)
-              (if (and (= cc expected-cc) previous-store?)
-                (+= jcc-count 1)
-                (set! ok false))]
-            [(Branch _ _) (set! ok false)]
-            [(Jump target)
-              (if (< (+ index 1) count)
-                (match (cobj.compiler-object-instr-list-ref instrs (+ index 1))
-                  [(Label label)
-                    (if (string.eq label target)
-                      (set! ok false)
-                      unit)]
-                  [_ unit])
-                unit)]
-            [_ unit])
-          unit)
-        (+= index 1)))
-    (and ok (= jcc-count 1))))
-
-(define (compiler-backend-object-branch-flags-ok?) : bool
-  (let
-    [ops : (__tl_dyn-array String) (__tl_make-array "=" "!=" "<" "<=" ">" ">=")]
-    [inverse-cc : (__tl_dyn-array i64) (__tl_make-array 5 4 13 15 14 12)]
-    [index : i64 0]
-    [ok : bool true]
-    (while (and ok (< index 24))
-      (set!
-        ok
-        (match (backend.compiler-backend-emit-source-object-image-for-target
-          (compiler-backend-object-branch-flags-source
-            (string.copy (array-ref ops (% index 6)))
-            (>= (% index 12) 6))
+        [op (% index 6)]
+        [target : be_state.CompilerBackendTarget
           (if (< index 12)
-            (be_state.CompilerBackendTarget.Linux)
-            (be_state.CompilerBackendTarget.Windows)))
-          [(Ok image)
-            (match (cobj.compiler-object-section-list-find
-              image.sections
-              cobj.text-id)
-              [(Section _ _ instrs)
-                (compiler-backend-object-branch-flags-shape-ok?
-                  instrs
-                  (array-ref inverse-cc (% index 6)))])]
-          [(Err _) false]))
-      (+= index 1))
-    ok))
+            (Linux)
+            (Windows))]
+        [zero? (>= (% index 12) 6)]
+        (match (backend.compiler-backend-emit-source-for-target
+          (compiler-backend-object-branch-flags-source
+            (string.copy (& (array-ref ops op)))
+            zero?)
+          target)
+          [(Err _) (return false)]
+          [(Ok text)
+            (let
+              [body (compiler-backend-asm-function-body text "_tl_pick")]
+              (unless
+                (and
+                  (=
+                    (backend.compiler-backend-string-count (& body) "    cmpq ")
+                    1)
+                  (asm-has?
+                    body
+                    (str_cat.str-cat
+                      "    "
+                      (string.copy (& (array-ref inverse op)))
+                      " .Lf")
+                    "_if_else")
+                  (asm-lacks? body "    set" "    movzb"))
+                (return false)))])))
+    true))
 
 ;; Each compare form at each operand width, with the condition for its
 ;; signedness: `<cmp/test> ; set<cc> %al ; movzbq %al, %rax` (#9713).
-(define (compiler-backend-object-compare-binop-hex?
+(define (compiler-backend-final-compare-hex?
+  [bases : i64]
   [op : ir.CompilerIrBinOp]
   [ty : ast.AstType]
+  [zero : bool]
   [hex : String]) : bool
-  (string.eq
-    (be_object.compiler-backend-object-binop-bytes
-      (ast.ast-node-pool-reader-type-segment-bases)
-      op
-      ty)
-    (object_target.compiler-backend-object-bytes-from-hex (& hex))))
+  (let
+    [lhs
+      (be_operand.compiler-backend-sized-reg
+        bases
+        "%rax"
+        (ast.clone-ast-type (& ty)))]
+    [rhs
+      (be_operand.compiler-backend-sized-reg
+        bases
+        (if zero
+          "%rax"
+          "%r8")
+        (ast.clone-ast-type (& ty)))]
+    [head
+      (match (& op)
+        [(or (BitTestEq) (BitTestNe)) "test"]
+        [_
+          (if zero
+            "test"
+            "cmp")])]
+    [text
+      (str_cat.str-cat
+        ".text\n    "
+        head
+        (be_operand.compiler-backend-int-instruction-suffix
+          bases
+          (ast.clone-ast-type (& ty)))
+        " "
+        rhs
+        ", "
+        lhs
+        "\n    "
+        (be_scalar.compiler-backend-compare-setcc bases op ty)
+        " %al\n    movzbq %al, %rax\n")]
+    [expected (final_tests.bytes-from-hex (& hex))]
+    (and
+      (string.eq (final_tests.assembled-text (& text) (Linux)) (& expected))
+      (string.eq (final_tests.assembled-text (& text) (Windows)) (& expected)))))
 
-(define (compiler-backend-object-compare-zero-hex?
+(define (compiler-backend-final-compare-binop-hex?
   [op : ir.CompilerIrBinOp]
   [ty : ast.AstType]
   [hex : String]) : bool
-  (string.eq
-    (be_object.compiler-backend-object-zero-compare-bytes
-      (ast.ast-node-pool-reader-type-segment-bases)
-      op
-      ty)
-    (object_target.compiler-backend-object-bytes-from-hex (& hex))))
+  (compiler-backend-final-compare-hex?
+    (ast.ast-node-pool-reader-type-segment-bases)
+    op
+    ty
+    false
+    hex))
+
+(define (compiler-backend-final-compare-zero-hex?
+  [op : ir.CompilerIrBinOp]
+  [ty : ast.AstType]
+  [hex : String]) : bool
+  (compiler-backend-final-compare-hex?
+    (ast.ast-node-pool-reader-type-segment-bases)
+    op
+    ty
+    true
+    hex))
 
 (define (compiler-backend-object-compare-encoding-ok?) : bool
   (and
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex?
       (Lt)
       (U64)
       "4c39c00f92c0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex?
       (Le)
       (U64)
       "4c39c00f96c0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex?
       (Gt)
       (U64)
       "4c39c00f97c0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex?
       (Ge)
       (U64)
       "4c39c00f93c0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex?
       (Lt)
       (I64)
       "4c39c00f9cc0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex?
       (Le)
       (I64)
       "4c39c00f9ec0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex?
       (Gt)
       (I64)
       "4c39c00f9fc0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex?
       (Ge)
       (I64)
       "4c39c00f9dc0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex?
       (Eq)
       (I64)
       "4c39c00f94c0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex?
       (Ne)
       (U64)
       "4c39c00f95c0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex?
       (Lt)
       (U32)
       "4439c00f92c0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex?
       (Lt)
       (I32)
       "4439c00f9cc0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex?
       (Lt)
       (U16)
       "664439c00f92c0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex?
       (Gt)
       (I16)
       "664439c00f9fc0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
-      (Lt)
-      (U8)
-      "4438c00f92c0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
-      (Ge)
-      (I8)
-      "4438c00f9dc0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex? (Lt) (U8) "4438c00f92c0480fb6c0")
+    (compiler-backend-final-compare-binop-hex? (Ge) (I8) "4438c00f9dc0480fb6c0")
+    (compiler-backend-final-compare-binop-hex?
       (Le)
       (Char)
       "4438c00f96c0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
-      (Eq)
-      (U8)
-      "4438c00f94c0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex? (Eq) (U8) "4438c00f94c0480fb6c0")
+    (compiler-backend-final-compare-binop-hex?
       (BitTestEq)
       (I64)
       "4c85c00f94c0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex?
       (BitTestNe)
       (U32)
       "4485c00f95c0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex?
       (BitTestNe)
       (U16)
       "664485c00f95c0480fb6c0")
-    (compiler-backend-object-compare-binop-hex?
+    (compiler-backend-final-compare-binop-hex?
       (BitTestEq)
       (U8)
       "4484c00f94c0480fb6c0")
-    (compiler-backend-object-compare-zero-hex?
-      (Lt)
-      (U64)
-      "4885c00f92c0480fb6c0")
-    (compiler-backend-object-compare-zero-hex?
-      (Ge)
-      (U64)
-      "4885c00f93c0480fb6c0")
-    (compiler-backend-object-compare-zero-hex?
-      (Lt)
-      (I64)
-      "4885c00f9cc0480fb6c0")
-    (compiler-backend-object-compare-zero-hex? (Ne) (U32) "85c00f95c0480fb6c0")
-    (compiler-backend-object-compare-zero-hex?
-      (Ge)
-      (U16)
-      "6685c00f93c0480fb6c0")
-    (compiler-backend-object-compare-zero-hex? (Gt) (U8) "84c00f97c0480fb6c0")
-    (compiler-backend-object-compare-zero-hex? (Lt) (I32) "85c00f9cc0480fb6c0")))
+    (compiler-backend-final-compare-zero-hex? (Lt) (U64) "4885c00f92c0480fb6c0")
+    (compiler-backend-final-compare-zero-hex? (Ge) (U64) "4885c00f93c0480fb6c0")
+    (compiler-backend-final-compare-zero-hex? (Lt) (I64) "4885c00f9cc0480fb6c0")
+    (compiler-backend-final-compare-zero-hex? (Ne) (U32) "85c00f95c0480fb6c0")
+    (compiler-backend-final-compare-zero-hex? (Ge) (U16) "6685c00f93c0480fb6c0")
+    (compiler-backend-final-compare-zero-hex? (Gt) (U8) "84c00f97c0480fb6c0")
+    (compiler-backend-final-compare-zero-hex? (Lt) (I32) "85c00f9cc0480fb6c0")))
 
 ;; A branch fused to an unsigned compare jumps on that compare's condition.
-(define (compiler-backend-object-unsigned-flags-ok?) : bool
-  (let
-    [program-index : be_state.CompilerBackendProgramIndex
-      (compiler-backend-program-index-build
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty))]
-    [instrs : ir.CompilerIrInstrSeq
-      (compiler-backend-test-instr-seq-prepend
-        (BinOp 7 (Lt) (Var 0) (Var 1) (U64))
-        (compiler-backend-test-instr-seq-prepend
-          (Mov 8 (I64 0) (I64))
-          (ir.compiler-ir-instr-seq-empty)))]
-    (be_object.compiler-backend-object-note-flags! program-index (& instrs) 1)
-    (=
-      (be_object.compiler-backend-object-branch-flags-cc (Var 7) program-index)
-      0x2)))
-
 (define (compiler-backend-object-compare-source) : String
   "(define (ult [a : u64] [b : u64]) : bool (< a b))
 (define (nle [a : u32] [b : u32]) : bool (<= a b))
@@ -2699,122 +2200,39 @@
 
 ;; Windows execution is not available in every lane; this pins the same object
 ;; bytes on both targets.
-(define (compiler-backend-object-compare-target-bytes-ok?
+(define (compiler-backend-final-compare-target-bytes-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-object-image-for-target
+  (match (backend.compiler-backend-emit-source-for-target
     (compiler-backend-object-compare-source)
     target)
-    [(Ok image)
-      (and
-        (cobj.compiler-object-section-contains-bytes?
-          (& image.sections)
-          (&
-            (object_target.compiler-backend-object-bytes-from-hex
-              "4c39c00f92c0480fb6c0")))
-        (cobj.compiler-object-section-contains-bytes?
-          (& image.sections)
-          (&
-            (object_target.compiler-backend-object-bytes-from-hex
-              "4439c00f96c0480fb6c0"))))]
+    [(Ok text)
+      (let
+        [ult (compiler-backend-asm-function-body text "_tl_ult")]
+        [nle (compiler-backend-asm-function-body text "_tl_nle")]
+        (and
+          (asm-has? ult "    cmpq ")
+          (asm-has? ult "    setb %al")
+          (asm-has? nle "    cmpl ")
+          (asm-has? nle "    setbe %al")
+          (match (source_tests.assemble-for-target (& text) target)
+            [(Ok obj)
+              (and
+                (string.contains (& obj) (final_tests.bytes-from-hex "0f92"))
+                (string.contains (& obj) (final_tests.bytes-from-hex "0f96")))]
+            [(Err _) false])))]
     [(Err _) false]))
 
 (test
-  backend-object-compare-uses-operand-type
+  backend-final-compare-uses-operand-type
   (unless
     (and
       (compiler-backend-object-compare-encoding-ok?)
-      (compiler-backend-object-unsigned-flags-ok?)
-      (compiler-backend-object-compare-target-bytes-ok? Linux)
-      (compiler-backend-object-compare-target-bytes-ok? Windows))
-    (io.panic "a direct-object compare ignored its operand type")))
-
-;; Flags are scoped to one adjacent integer producer, including when the same
-;; scratch state is reused at the start of another block.
-(define (compiler-backend-object-flags-isolation-ok?) : bool
-  (let
-    [program-index : be_state.CompilerBackendProgramIndex
-      (compiler-backend-program-index-build
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty))]
-    [case-index : i64 0]
-    [ok : bool true]
-    (while (and ok (< case-index 3))
-      (let
-        [instrs : ir.CompilerIrInstrSeq
-          (compiler-backend-test-instr-seq-prepend
-            (BinOp
-              7
-              (if (= case-index 2)
-                (Add)
-                (Lt))
-              (Var 0)
-              (Var 1)
-              (if (= case-index 1)
-                (F64)
-                (I64)))
-            (compiler-backend-test-instr-seq-prepend
-              (Mov 8 (I64 0) (I64))
-              (ir.compiler-ir-instr-seq-empty)))]
-        (be_object.compiler-backend-object-note-flags!
-          program-index
-          (& instrs)
-          1)
-        (set!
-          ok
-          (and
-            (=
-              (be_object.compiler-backend-object-branch-flags-cc
-                (Var 7)
-                program-index)
-              (if (= case-index 0)
-                0xc
-                -1))
-            (=
-              (be_object.compiler-backend-object-branch-flags-cc
-                (Var 8)
-                program-index)
-              -1)
-            (=
-              (be_object.compiler-backend-object-branch-flags-cc
-                (I64 7)
-                program-index)
-              -1)))
-        (be_object.compiler-backend-object-note-flags!
-          program-index
-          (& instrs)
-          2)
-        (set!
-          ok
-          (and
-            ok
-            (=
-              (be_object.compiler-backend-object-branch-flags-cc
-                (Var 7)
-                program-index)
-              -1)))
-        (be_object.compiler-backend-object-note-flags!
-          program-index
-          (& instrs)
-          1)
-        (be_object.compiler-backend-object-note-flags!
-          program-index
-          (& instrs)
-          0)
-        (set!
-          ok
-          (and
-            ok
-            (=
-              (be_object.compiler-backend-object-branch-flags-cc
-                (Var 7)
-                program-index)
-              -1)))
-        (+= case-index 1)))
-    ok))
+      (compiler-backend-final-compare-target-bytes-ok? Linux)
+      (compiler-backend-final-compare-target-bytes-ok? Windows))
+    (io.panic "an assembled compare ignored its operand type")))
 
 ;; The absent-next-block sentinel must never erase an invalid target. Include
-;; a valid backward jump so rejecting every object is not a passing result.
+;; a valid backward jump and check that malformed edges stay unresolved.
 (define (compiler-backend-object-terminal-label-case-ok?
   [case-index : i64]
   [flags : bool]
@@ -2829,8 +2247,8 @@
             -1))
         (Branch
           (if flags
-            (Var 0)
-            (I64 1))
+            (Var 1)
+            (Var 0))
           (if (= case-index 2)
             -1
             entry)
@@ -2844,7 +2262,7 @@
     [instrs : ir.CompilerIrInstrSeq
       (if flags
         (compiler-backend-test-instr-seq-prepend
-          (BinOp 0 (Eq) (I64 1) (I64 1) (I64))
+          (BinOp 1 (Eq) (Var 0) (I64 1) (I64))
           tail)
         tail)]
     [blocks : ir.CompilerIrBlockList
@@ -2856,35 +2274,36 @@
           (&
             (Function
               (ci.intern "main")
-              (ir.compiler-ir-param-seq-empty)
+              (ir.compiler-ir-param-seq-prepend
+                (Param "tag" (I64) 0)
+                (ir.compiler-ir-param-seq-empty))
               (I64)
-              1
+              2
               blocks
               (Ordinary)
               false))
           (& (ir.compiler-ir-function-seq-empty)))
         (ir.compiler-ir-extern-seq-empty)
         (ir.CompilerIrReturnStorageAuthority.None))]
-    [renders : bool
-      (match (be_object.compiler-backend-emit-program-object-image-target-with-mode-and-crt
-        program
-        target
-        (Scalar)
-        (ir.compiler-source-spans-empty)
-        true
-        false)
-        [(Err _) false]
-        [(Ok image)
-          (match target
-            [(be_state.CompilerBackendTarget.Linux)
-              (match (elf.compiler-object-elf-render image)
-                [(Err _) false]
-                [(Ok _) true])]
-            [(be_state.CompilerBackendTarget.Windows)
-              (match (coff.compiler-object-coff-render image)
-                [(Err _) false]
-                [(Ok _) true])])])]
-    (= renders (= case-index 0))))
+    [result (backend.compiler-backend-emit-program-for-target program target)]
+    (match result
+      [(Err _) (= case-index 1)]
+      [(Ok text)
+        (let
+          [body (compiler-backend-asm-function-body text "main")]
+          (and
+            (if (= case-index 0)
+              (and
+                (asm-has? body "    jmp .Lf0_entry")
+                (asm-lacks? body " .Lf0_\n"))
+              (and (asm-has? body " .Lf0_\n") (asm-lacks? body ".Lf0_:\n")))
+            (match (source_tests.assemble-for-target (& text) target)
+              [(Ok bytes)
+                (= (string.contains (& bytes) ".Lf0_") (!= case-index 0))]
+              [(Err message)
+                (and
+                  (>= case-index 2)
+                  (string.eq message "undefined local COFF relocation target"))])))])))
 
 (define (compiler-backend-object-terminal-labels-ok?) : bool
   (let
@@ -2902,583 +2321,61 @@
       (+= index 1))
     ok))
 
-(define (compiler-backend-windows-object-manifest-resource-ok?
-  [image : (& image cobj.CompilerObjectImage)]) : bool
-  (let
-    [sections : cobj.CompilerObjectSectionList image.sections]
-    [symbols : cobj.CompilerObjectSymbolList image.symbols]
-    [relocs : cobj.CompilerObjectRelocationList image.relocations]
-    [manifest : String
-      (string.copy (& object_windows.compiler-backend-object-utf8-manifest))]
-    [manifest-size : i64 (string.string-length manifest)]
-    [manifest-label : String
-      (string.copy (& object_windows.compiler-backend-object-manifest-label))]
-    [rsrc-data-label : String
-      (string.copy (& object_windows.compiler-backend-object-rsrc-data-label))]
-    [manifest-offset : i64
-      (layout.compiler-object-layout-section-label-offset
-        image
-        coff_sections.rsrc-id
-        (& manifest-label))]
-    [data-offset : i64
-      (layout.compiler-object-layout-section-label-offset
-        image
-        coff_sections.rsrc-id
-        (& rsrc-data-label))]
-    (match (coff.compiler-object-coff-render image)
-      [(Ok obj)
-        (let
-          [rsrc-header : i64
-            (coff.compiler-object-coff-section-header-offset
-              image
-              coff_sections.rsrc-id)]
-          [rsrc-size : i64
-            (layout.compiler-object-layout-u32-at obj (+ rsrc-header 16))]
-          [rsrc-ptr : i64
-            (layout.compiler-object-layout-u32-at obj (+ rsrc-header 20))]
-          [rsrc-reloc-ptr : i64
-            (layout.compiler-object-layout-u32-at obj (+ rsrc-header 24))]
-          [rsrc-reloc-count : i64
-            (layout.compiler-object-layout-u16-at obj (+ rsrc-header 32))]
-          [rsrc-flags : i64
-            (layout.compiler-object-layout-u32-at obj (+ rsrc-header 36))]
-          (and
-            (be_state.backend-and8
-              (= rsrc-size (+ 88 manifest-size))
-              (> rsrc-ptr 0)
-              (= rsrc-reloc-count 1)
-              (= rsrc-flags 0x40400040)
-              (= manifest-size 376)
-              (= data-offset 72)
-              (= manifest-offset 88)
-              (cobj.compiler-object-section-contains-label?
-                sections
-                coff_sections.rsrc-id
-                ".L_tl_rsrc_base"))
-            (be_state.backend-and8
-              (cobj.compiler-object-section-contains-label?
-                sections
-                coff_sections.rsrc-id
-                manifest-label)
-              (cobj.compiler-object-symbol-list-contains?
-                symbols
-                manifest-label
-                (Local)
-                (Data))
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (Addr32Nb)
-                manifest-label)
-              (coff.compiler-object-coff-reloc-entry-ok?
-                obj
-                rsrc-reloc-ptr
-                0
-                data-offset
-                (coff.compiler-object-coff-symbol-index
-                  image
-                  (& manifest-label))
-                coff.compiler-object-coff-reloc-amd64-addr32nb)
-              (=
-                (layout.compiler-object-layout-u32-at
-                  obj
-                  (+ rsrc-ptr data-offset))
-                0)
-              (=
-                (layout.compiler-object-layout-u32-at
-                  obj
-                  (+ rsrc-ptr (+ data-offset 4)))
-                manifest-size)
-              (=
-                (layout.compiler-object-layout-u32-at
-                  obj
-                  (+ rsrc-ptr (+ data-offset 8)))
-                0)
-              (=
-                (layout.compiler-object-layout-u32-at
-                  obj
-                  (+ rsrc-ptr (+ data-offset 12)))
-                0))
-            (be_state.backend-and8
-              (=
-                (layout.compiler-object-layout-u8-at
-                  obj
-                  (+ rsrc-ptr manifest-offset))
-                0x3c)
-              (=
-                (layout.compiler-object-layout-u8-at
-                  obj
-                  (+ rsrc-ptr (+ manifest-offset 1)))
-                0x3f)
-              (=
-                (layout.compiler-object-layout-u8-at
-                  obj
-                  (+ rsrc-ptr (+ manifest-offset 2)))
-                0x78)
-              (=
-                (layout.compiler-object-layout-u8-at
-                  obj
-                  (+ rsrc-ptr (+ manifest-offset 3)))
-                0x6d)
-              (layout.compiler-object-layout-contains? obj "activeCodePage")
-              (layout.compiler-object-layout-contains?
-                obj
-                "UTF-8</activeCodePage>")
-              (layout.compiler-object-layout-contains? obj ".rsrc")
-              true)))]
-      [(Err _) false])))
-
-(define (compiler-backend-windows-object-entry-unwind-ok?) : bool
-  (match (backend.compiler-backend-emit-source-object-image-for-target
-    "(define (main) : i64 0)"
-    (be_state.CompilerBackendTarget.Windows))
-    [(Ok image)
-      (let
-        [sections : cobj.CompilerObjectSectionList
-          (owned_view.compiler-owned-shared-view image.sections)]
-        [symbols : cobj.CompilerObjectSymbolList
-          (owned_view.compiler-owned-shared-view image.symbols)]
-        [relocs : cobj.CompilerObjectRelocationList
-          (owned_view.compiler-owned-shared-view image.relocations)]
-        [shape-ok : bool
-          (and
-            (compiler-object-image-dense?
-              (owned_view.compiler-owned-shared-view image))
-            (be_state.backend-and8
-              (= (cobj.compiler-object-section-list-count sections) 7)
-              (cobj.compiler-object-symbol-list-contains?
-                symbols
-                "_tl_start"
-                (Export)
-                (Function))
-              (cobj.compiler-object-symbol-list-contains?
-                symbols
-                ".L_tl_start_end"
-                (Local)
-                (Function))
-              (cobj.compiler-object-symbol-list-contains?
-                symbols
-                "ExitProcess"
-                (Extern)
-                (Function))
-              (cobj.compiler-object-symbol-list-contains?
-                symbols
-                "GetCommandLineA"
-                (Extern)
-                (Function))
-              (cobj.compiler-object-symbol-list-contains?
-                symbols
-                "__chkstk"
-                (Local)
-                (Runtime))
-              (cobj.compiler-object-symbol-list-contains?
-                symbols
-                ".L_tl_start_xdata"
-                (Local)
-                (Data))
-              (cobj.compiler-object-symbol-list-contains?
-                symbols
-                ".L_tl_main_fiber"
-                (Local)
-                (Function)))
-            (be_state.backend-and8
-              (cobj.compiler-object-section-contains-label?
-                sections
-                cobj.data-id
-                ".L_tl_argc")
-              (cobj.compiler-object-section-contains-label?
-                sections
-                cobj.bss-id
-                "tl_boot_off")
-              (cobj.compiler-object-section-contains-label?
-                sections
-                cobj.bss-id
-                "tl_boot_pool")
-              (cobj.compiler-object-section-contains-label?
-                sections
-                cobj.bss-id
-                ".L_tl_main_stack_written")
-              (cobj.compiler-object-section-contains-label?
-                sections
-                cobj.rodata-id
-                ".L_tl_main_stack_reservation_msg")
-              true
-              true
-              true)
-            (be_state.backend-and8
-              (>=
-                (layout.compiler-object-layout-section-label-offset
-                  image
-                  cobj.text-id
-                  "tl_setup_argv")
-                0)
-              (>=
-                (layout.compiler-object-layout-section-label-offset
-                  image
-                  cobj.text-id
-                  ".L_tl_boot_alloc")
-                0)
-              (>=
-                (layout.compiler-object-layout-section-label-offset
-                  image
-                  cobj.text-id
-                  "tl_alloc")
-                0)
-              (cobj.compiler-object-section-contains-label?
-                sections
-                coff_sections.pdata-id
-                ".L_tl_start_pdata_begin")
-              (cobj.compiler-object-section-contains-label?
-                sections
-                coff_sections.xdata-id
-                ".L_tl_start_xdata")
-              (cobj.compiler-object-symbol-list-contains?
-                symbols
-                ".L_tl_boot_alloc"
-                (Local)
-                (Runtime))
-              (cobj.compiler-object-section-contains-label?
-                sections
-                coff_sections.pdata-id
-                ".L_tl_main_fiber_pdata_begin")
-              (>=
-                (layout.compiler-object-layout-section-label-offset
-                  image
-                  cobj.text-id
-                  ".L_tl_main_fiber")
-                0))
-            (be_state.backend-and8
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (Call)
-                "tl_setup_argv")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (Call)
-                "GetCommandLineA")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (Call)
-                ".L_tl_boot_alloc")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (RipAddress)
-                ".L_tl_argc")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (RipAddress)
-                ".L_tl_argv")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (RipValue)
-                "tl_boot_off")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (RipAddress)
-                "tl_boot_pool")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (RipAddress)
-                "tl_boot_off"))
-            (be_state.backend-and8
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (Call)
-                "main")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (Call)
-                "ExitProcess")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (RipValue)
-                ".L_tl_argc")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (RipValue)
-                ".L_tl_argv")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (Addr32Nb)
-                "_tl_start")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (Addr32Nb)
-                ".L_tl_start_end")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (Addr32Nb)
-                ".L_tl_start_xdata")
-              (and
-                (cobj.compiler-object-relocation-list-contains?
-                  relocs
-                  (Addr32Nb)
-                  ".L_tl_main_fiber")
-                (cobj.compiler-object-relocation-list-contains?
-                  relocs
-                  (Addr32Nb)
-                  ".L_tl_main_fiber_end")))
-            (be_state.backend-and8
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (Call)
-                "ConvertThreadToFiber")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (Call)
-                "CreateFiberEx")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (Call)
-                "SwitchToFiber")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (Call)
-                "GetStdHandle")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (Call)
-                "WriteFile")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (RipAddress)
-                ".L_tl_main_fiber")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (RipAddress)
-                ".L_tl_main_stack_reservation_msg")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (RipAddress)
-                ".L_tl_main_stack_written"))
-            (be_state.backend-and8
-              (cobj.compiler-object-symbol-list-contains?
-                symbols
-                ".L_tl_stack_overflow_filter"
-                (Local)
-                (Function))
-              (cobj.compiler-object-section-contains-label?
-                sections
-                cobj.rodata-id
-                ".L_tl_stack_overflow_msg")
-              (cobj.compiler-object-section-contains-label?
-                sections
-                coff_sections.pdata-id
-                ".L_tl_stack_overflow_filter_pdata_begin")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (Call)
-                "SetUnhandledExceptionFilter")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (Call)
-                "SetThreadStackGuarantee")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (RipAddress)
-                ".L_tl_stack_overflow_filter")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (RipAddress)
-                ".L_tl_stack_overflow_msg")
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (Addr32Nb)
-                ".L_tl_stack_overflow_filter"))
-            (be_state.backend-and4
-              (cobj.compiler-object-relocation-list-contains?
-                relocs
-                (Addr32Nb)
-                ".L_tl_stack_overflow_filter_end")
-              (cobj.compiler-object-symbol-list-contains?
-                symbols
-                "SetUnhandledExceptionFilter"
-                (Extern)
-                (Function))
-              (cobj.compiler-object-symbol-list-contains?
-                symbols
-                "SetThreadStackGuarantee"
-                (Extern)
-                (Function))
-              true))]
-        (if (and
-          shape-ok
-          (compiler-backend-windows-object-manifest-resource-ok? image))
-          (match (coff.compiler-object-coff-render image)
-            [(Ok obj)
-              (let
-                [pdata-header : i64
-                  (coff.compiler-object-coff-section-header-offset
-                    image
-                    coff_sections.pdata-id)]
-                [text-header : i64
-                  (coff.compiler-object-coff-section-header-offset
-                    image
-                    cobj.text-id)]
-                [text-ptr : i64
-                  (layout.compiler-object-layout-u32-at obj (+ text-header 20))]
-                [entry-offset : i64
-                  (layout.compiler-object-layout-section-label-offset
-                    image
-                    cobj.text-id
-                    "_tl_start")]
-                [gs-clear-offset : i64 (+ text-ptr (+ entry-offset 9))]
-                [xdata-header : i64
-                  (coff.compiler-object-coff-section-header-offset
-                    image
-                    coff_sections.xdata-id)]
-                [pdata-size : i64
-                  (layout.compiler-object-layout-u32-at obj (+ pdata-header 16))]
-                [pdata-relocs : i64
-                  (layout.compiler-object-layout-u16-at obj (+ pdata-header 32))]
-                [xdata-size : i64
-                  (layout.compiler-object-layout-u32-at obj (+ xdata-header 16))]
-                [xdata-ptr : i64
-                  (+
-                    (layout.compiler-object-layout-u32-at
-                      obj
-                      (+ xdata-header 20))
-                    (layout.compiler-object-layout-section-label-offset
-                      image
-                      coff_sections.xdata-id
-                      ".L_tl_start_xdata"))]
-                (and
-                  (= pdata-size 48)
-                  (= pdata-relocs 12)
-                  (= xdata-size 16)
-                  (cobj.compiler-object-relocation-list-contains?
-                    relocs
-                    (Addr32Nb)
-                    "tl_tlci_call_image_entry")
-                  (cobj.compiler-object-relocation-list-contains?
-                    relocs
-                    (Addr32Nb)
-                    "tl_tlci_call_image_entry$end")
-                  (cobj.compiler-object-relocation-list-contains?
-                    relocs
-                    (Addr32Nb)
-                    "tl_tlci_call_image_entry$unwind")
-                  (= (layout.compiler-object-layout-u8-at obj xdata-ptr) 0x01)
-                  (=
-                    (layout.compiler-object-layout-u8-at obj (+ xdata-ptr 1))
-                    0x04)
-                  (=
-                    (layout.compiler-object-layout-u8-at obj (+ xdata-ptr 2))
-                    0x01)
-                  (=
-                    (layout.compiler-object-layout-u8-at obj (+ xdata-ptr 4))
-                    0x04)
-                  (=
-                    (layout.compiler-object-layout-u8-at obj (+ xdata-ptr 5))
-                    0x42)
-                  (=
-                    (layout.compiler-object-layout-u8-at obj gs-clear-offset)
-                    0x65)
-                  (=
-                    (layout.compiler-object-layout-u8-at
-                      obj
-                      (+ gs-clear-offset 1))
-                    0x48)
-                  (=
-                    (layout.compiler-object-layout-u8-at
-                      obj
-                      (+ gs-clear-offset 2))
-                    0xc7)))]
-            [(Err _) false])
-          false))]
-    [(Err _) false]))
-
 (define (compiler-backend-windows-object-unit-main-zero-ok?) : bool
-  (match (backend.compiler-backend-emit-source-object-image-for-target
+  (match (backend.compiler-backend-emit-source-for-target
     "(define (main) : unit unit)"
     (be_state.CompilerBackendTarget.Windows))
-    [(Ok image)
-      (match (coff.compiler-object-coff-render image)
-        [(Ok obj)
-          (let
-            [text-header : i64
-              (coff.compiler-object-coff-section-header-offset
-                image
-                cobj.text-id)]
-            [text-ptr : i64
-              (layout.compiler-object-layout-u32-at obj (+ text-header 20))]
-            [main-offset : i64
-              (layout.compiler-object-layout-section-label-offset
-                image
-                cobj.text-id
-                "main")]
-            [main-ptr : i64 (+ text-ptr main-offset)]
-            (if (< main-offset 0)
-              false
-              (be_state.backend-and8
-                (= (layout.compiler-object-layout-u8-at obj main-ptr) 0x55)
-                (=
-                  (layout.compiler-object-layout-u8-at obj (+ main-ptr 1))
-                  0x48)
-                (=
-                  (layout.compiler-object-layout-u8-at obj (+ main-ptr 2))
-                  0x89)
-                (=
-                  (layout.compiler-object-layout-u8-at obj (+ main-ptr 3))
-                  0xe5)
-                (=
-                  (layout.compiler-object-layout-u8-at obj (+ main-ptr 19))
-                  0x31)
-                (=
-                  (layout.compiler-object-layout-u8-at obj (+ main-ptr 20))
-                  0xc0)
-                (=
-                  (layout.compiler-object-layout-u8-at obj (+ main-ptr 21))
-                  0xc9)
-                (=
-                  (layout.compiler-object-layout-u8-at obj (+ main-ptr 22))
-                  0xc3))))]
-        [(Err _) false])]
+    [(Ok text)
+      (let
+        [body (compiler-backend-asm-function-body text "main")]
+        (and
+          (or
+            (asm-has? body "    xorl %eax, %eax")
+            (asm-has? body "    xorq %rax, %rax"))
+          (asm-has? body "    ret")
+          (match (source_tests.assemble-for-target (& text) (Windows))
+            [(Ok _) true]
+            [(Err _) false])))]
     [(Err _) false]))
 
 (define (compiler-backend-windows-object-load-stores-dst-ok?) : bool
-  (match (backend.compiler-backend-emit-source-object-image-for-target
+  (match (backend.compiler-backend-emit-source-for-target
     "(define (read_ref [r : (& r i64)]) : i64
   (deref r))
 (define (main) : i64
   (let [x : i64 7]
     (read_ref (& x))))"
     (be_state.CompilerBackendTarget.Windows))
-    [(Ok image)
+    [(Ok text)
       (let
-        [sections : cobj.CompilerObjectSectionList
-          (owned_view.compiler-owned-shared-view image.sections)]
+        [body (compiler-backend-asm-function-body text "_tl_read_ref")]
         (and
-          (cobj.compiler-object-section-contains-bytes?
-            sections
-            (& (object_target.compiler-backend-object-bytes-from-hex "488b00")))
-          (cobj.compiler-object-section-contains-bytes?
-            sections
-            (& (object_target.compiler-backend-object-bytes-from-hex "488945")))))]
+          (asm-has? body "    movq (%r10), %r8\n    movq %r8, %rax\n")
+          (asm-has? body "    ret")
+          (match (source_tests.assemble-for-target (& text) (Windows))
+            [(Ok _) true]
+            [(Err _) false])))]
     [(Err _) false]))
 
 (define (compiler-backend-windows-object-stack-param-spill-ok?) : bool
-  (match (backend.compiler-backend-emit-source-object-image-for-target
+  (match (backend.compiler-backend-emit-source-for-target
     "(define (sum7 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64]) : i64
   g)
 (define (main) : i64
   (sum7 1 2 3 4 5 6 7))"
     (be_state.CompilerBackendTarget.Windows))
-    [(Ok image)
+    [(Ok text)
       (let
-        [sections : cobj.CompilerObjectSectionList
-          (owned_view.compiler-owned-shared-view image.sections)]
-        (be_state.backend-and4
-          (cobj.compiler-object-section-contains-bytes?
-            sections
-            (&
-              (object_target.compiler-backend-object-bytes-from-hex
-                "4889442400")))
-          (cobj.compiler-object-section-contains-bytes?
-            sections
-            (&
-              (object_target.compiler-backend-object-bytes-from-hex "488b4510")))
-          true
-          true))]
+        [body (compiler-backend-asm-function-body text "_tl_sum7")]
+        (and
+          (asm-has?
+            body
+            "    movq 80(%rsp), %r8\n    movq %r8, 8(%rsp)\n"
+            "    movq 8(%rsp), %rax\n")
+          (asm-has? body "    ret")
+          (match (source_tests.assemble-for-target (& text) (Windows))
+            [(Ok _) true]
+            [(Err _) false])))]
     [(Err _) false]))
 
 ;; Nothing synthesizes `main` (#7071): an executable entry emission of a
@@ -9124,60 +8021,30 @@ high:
           le-op-5
           (owned_view.compiler-owned-shared-view invalidate-u16))
         "cmovbe")
-      ;; The direct-object compare classifies through the same wrappers, and
-      ;; compares at the wrapped width (#9713).
-      (=
-        (be_object.compiler-backend-object-compare-cc
-          bases
-          (& (ir.CompilerIrBinOp.Lt))
-          invalidate-u8)
-        0x2)
-      (=
-        (be_object.compiler-backend-object-compare-cc
-          bases
-          (& (ir.CompilerIrBinOp.Gt))
-          region-u64)
-        0x7)
-      (=
-        (be_object.compiler-backend-object-compare-cc
-          bases
-          (& (ir.CompilerIrBinOp.Lt))
-          region-i64)
-        0xc)
-      (=
-        (be_object.compiler-backend-object-compare-cc
-          bases
-          (& (ir.CompilerIrBinOp.Ge))
-          region-region-u32)
-        0x3)
-      (string.eq
-        (be_object.compiler-backend-object-binop-bytes
-          bases
-          (& (ir.CompilerIrBinOp.Lt))
-          invalidate-u8)
-        (object_target.compiler-backend-object-bytes-from-hex
-          "4438c00f92c0480fb6c0"))
-      (string.eq
-        (be_object.compiler-backend-object-zero-compare-bytes
-          bases
-          (& (ir.CompilerIrBinOp.Le))
-          invalidate-u16)
-        (object_target.compiler-backend-object-bytes-from-hex
-          "6685c00f96c0480fb6c0"))
-      (string.eq
-        (be_object.compiler-backend-object-binop-bytes
-          bases
-          (& (ir.CompilerIrBinOp.Gt))
-          region-u64)
-        (object_target.compiler-backend-object-bytes-from-hex
-          "4c39c00f97c0480fb6c0"))
-      (string.eq
-        (be_object.compiler-backend-object-binop-bytes
-          bases
-          (& (ir.CompilerIrBinOp.Ge))
-          region-region-u32)
-        (object_target.compiler-backend-object-bytes-from-hex
-          "4439c00f93c0480fb6c0")))))
+      (compiler-backend-final-compare-hex?
+        bases
+        (Lt)
+        invalidate-u8
+        false
+        "4438c00f92c0480fb6c0")
+      (compiler-backend-final-compare-hex?
+        bases
+        (Le)
+        invalidate-u16
+        true
+        "6685c00f96c0480fb6c0")
+      (compiler-backend-final-compare-hex?
+        bases
+        (Gt)
+        region-u64
+        false
+        "4c39c00f97c0480fb6c0")
+      (compiler-backend-final-compare-hex?
+        bases
+        (Ge)
+        region-region-u32
+        false
+        "4439c00f93c0480fb6c0"))))
 
 (test
   backend-wrapped-scalars-keep-inner-signedness
@@ -9830,59 +8697,6 @@ high:
     (ir.compiler-ir-extern-seq-empty)
     (ir.CompilerIrReturnStorageAuthority.None)))
 
-(define (compiler-backend-descriptor-pair-object-target-ok?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match (be_object.compiler-backend-emit-program-object-image-target-with-mode-and-crt
-    (compiler-backend-descriptor-pair-object-program)
-    target
-    (Scalar)
-    (ir.compiler-source-spans-empty)
-    true
-    false)
-    [(Ok image)
-      (let
-        [sections : cobj.CompilerObjectSectionList
-          (owned_view.compiler-owned-shared-view image.sections)]
-        [renders : bool
-          (match target
-            [(be_state.CompilerBackendTarget.Linux)
-              (match (elf.compiler-object-elf-render image)
-                [(Ok _) true]
-                [(Err _) false])]
-            [(be_state.CompilerBackendTarget.Windows)
-              (match (coff.compiler-object-coff-render image)
-                [(Ok _) true]
-                [(Err _) false])])]
-        (and
-          renders
-          ;; Four scalar vars plus two 2-word register-group vars (%0, %1).
-          (cobj.compiler-object-section-contains-bytes?
-            sections
-            (&
-              (be_object.compiler-backend-object-prologue-bytes
-                (be_state.CompilerBackendTarget.Linux)
-                (be_facts.compiler-backend-frame-size 8))))
-          ;; Pack %0 word1 (slot 4), copy it to %1 word1 (slot 6), then extract it.
-          (cobj.compiler-object-section-contains-bytes?
-            sections
-            (& (be_object.compiler-backend-object-store-slot-bytes 4 "%rdx")))
-          (cobj.compiler-object-section-contains-bytes?
-            sections
-            (&
-              (be_object.compiler-backend-object-load-rbp-disp-bytes
-                (be_object.compiler-backend-object-slot-disp 4)
-                "%rdx")))
-          (cobj.compiler-object-section-contains-bytes?
-            sections
-            (& (be_object.compiler-backend-object-store-slot-bytes 6 "%rdx")))
-          (cobj.compiler-object-section-contains-bytes?
-            sections
-            (&
-              (be_object.compiler-backend-object-load-rbp-disp-bytes
-                (be_object.compiler-backend-object-slot-disp 6)
-                "%rax")))))]
-    [(Err _) false]))
-
 (define (compiler-backend-descriptor-pair-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
   (let
@@ -9914,16 +8728,9 @@ high:
           (owned_view.compiler-owned-shared-view program)
           target)
         (has "    call _tl_f1\n"))
-      (match (be_object.compiler-backend-emit-program-object-image-target-with-mode-and-crt
-        program
-        target
-        (Scalar)
-        (ir.compiler-source-spans-empty)
-        true
-        false)
-        [(Ok _) true]
-        [(Err _) false])
-      (compiler-backend-descriptor-pair-object-target-ok? target))))
+      (compiler-backend-final-program-assembles?
+        (compiler-backend-descriptor-pair-object-program)
+        target))))
 
 (define (compiler-backend-descriptor-pair-ok?) : bool
   (and
@@ -9934,77 +8741,33 @@ high:
     (compiler-backend-descriptor-pair-target-ok?
       (be_state.CompilerBackendTarget.Windows))))
 
-(define (compiler-backend-object-windows-stack-probe-ok?) : bool
+(define (compiler-backend-final-windows-stack-probe-ok?) : bool
   (let
-    [linux : String
-      (be_object.compiler-backend-object-prologue-bytes
-        (be_state.CompilerBackendTarget.Linux)
-        8192)]
-    [windows : String
-      (be_object.compiler-backend-object-prologue-bytes
-        (be_state.CompilerBackendTarget.Windows)
-        8192)]
-    [direct : String
-      (object_target.compiler-backend-object-bytes-from-hex
-        "554889e54881ec00200000")]
-    [probed : String
-      (object_target.compiler-backend-object-bytes-from-hex
-        "554889e54881ec00100000830c24004881ec00100000")]
-    [chkstk : String (object_windows.compiler-backend-object-chkstk-bytes)]
-    [caller-rsp : String
-      (object_target.compiler-backend-object-bytes-from-hex
-        "51504889c1488d442418")]
+    [policy (be_state.compiler-backend-target-policy-new (Windows))]
+    [small (be_scalar.compiler-backend-emit-stack-sub policy 4088)]
+    [large (be_scalar.compiler-backend-emit-stack-sub policy 4096)]
+    [probe (runtime_windows.compiler-backend-runtime-windows-stack-probe)]
+    [probe-bytes (final_tests.assembled-text (& probe) (Windows))]
+    [caller-rsp (final_tests.bytes-from-hex "51504889c1488d442418")]
     (and
-      (string.eq linux direct)
-      (string.eq windows probed)
-      (string.is-string-prefix-at (& chkstk) (& caller-rsp) 0))))
+      (string.eq
+        (final_tests.assembled-text (& small) (Windows))
+        (final_tests.bytes-from-hex "4881ecf80f0000"))
+      (string.eq
+        (final_tests.assembled-text (& large) (Windows))
+        (final_tests.bytes-from-hex "b800100000e8000000004829c4"))
+      (string.is-string-prefix-at (& probe-bytes) (& caller-rsp) 0))))
 
-(define (compiler-backend-object-runtime-state-encoding-ok?) : bool
-  (and
-    ;; C7 /0 is compact but sign-extends imm32. The direct-object path must use
-    ;; B8+r for wider values; native TLCI literal callbacks depend on all 64
-    ;; bits surviving into their mapped entry. An imm32 value is a machine
-    ;; record, whose encoding compiler_machine_x64_tests pins.
-    (let
-      [parts : object_target.CompilerBackendObjectTargetParts
-        (be_object.compiler-backend-object-add-mov-i64
-          (object_target.compiler-backend-object-parts-empty)
-          42
-          "%rdx")]
-      [text : cobj.CompilerObjectX64InstrList
-        (cobj.compiler-object-instr-builder-finish parts.text)]
-      (match (cobj.compiler-object-instr-list-ref text 0)
-        [(Machine (MovRI (W64) 2 42)) true]
-        [_ false]))
-    (string.eq
-      (be_object.compiler-backend-object-mov-wide-reg-bytes
-        6364136223846793005
-        "%rax")
-      (object_target.compiler-backend-object-bytes-from-hex
-        "48b82d7f954c2df45158"))
-    (string.eq
-      (be_object.compiler-backend-object-mov-wide-reg-bytes -2147483649 "%r9")
-      (object_target.compiler-backend-object-bytes-from-hex
-        "49b9ffffff7fffffffff"))
-    (string.eq
-      (be_object.compiler-backend-object-lea-rbp-disp-bytes -64 "%rax")
-      (object_target.compiler-backend-object-bytes-from-hex "488d45c0"))
-    (compiler-backend-object-compare-zero-hex?
-      (Eq)
-      (I64)
-      "4885c00f94c0480fb6c0")
-    (string.eq
-      (be_object.compiler-backend-object-divmod-bytes false false)
-      (object_target.compiler-backend-object-bytes-from-hex "31d249f7f0"))
-    (string.eq
-      (be_object.compiler-backend-object-divmod-bytes false true)
-      (object_target.compiler-backend-object-bytes-from-hex "31d249f7f04889d0"))
-    (string.eq
-      (be_object.compiler-backend-object-divmod-bytes true false)
-      (object_target.compiler-backend-object-bytes-from-hex "489949f7f8"))
-    (string.eq
-      (be_object.compiler-backend-object-divmod-bytes true true)
-      (object_target.compiler-backend-object-bytes-from-hex "489949f7f84889d0"))))
+(define (compiler-backend-final-scalar-encoding-ok?) : bool
+  (let
+    [text
+      ".text\nmovq $2147483647, %rax\nmovabsq $2147483648, %rax\nmovabsq $-2147483649, %r9\nleaq -64(%rbp), %rax\nxorl %edx, %edx\ndivq %r8\nxorl %edx, %edx\ndivq %r8\nmovq %rdx, %rax\ncqto\nidivq %r8\ncqto\nidivq %r8\nmovq %rdx, %rax\n"]
+    [expected
+      (final_tests.bytes-from-hex
+        "48c7c0ffffff7f48b8000000800000000049b9ffffff7fffffffff488d45c031d249f7f031d249f7f04889d0489949f7f8489949f7f84889d0")]
+    (and
+      (string.eq (final_tests.assembled-text (& text) (Linux)) (& expected))
+      (string.eq (final_tests.assembled-text (& text) (Windows)) (& expected)))))
 
 (define (compiler-backend-reg-part-entry-ok?
   [reg : String]
@@ -10673,70 +9436,26 @@ high:
           opaque-struct
           1)))))
 
-(define (compiler-backend-ir-walker-object-refs-with-plan
-  [plan : be_state.CompilerBackendRuntimePlan]) : bool
+(define (compiler-backend-ir-walker-final-refs-ok?) : bool
   (let
-    [ty : ast.AstType (compiler-backend-register-group-test-type)]
-    [word-target-id : i64 (ci.intern "word_target")]
-    [index : be_state.CompilerBackendProgramIndex
-      (compiler-backend-program-index-build
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (ir.compiler-ir-function-seq-empty)
-        (ir.compiler-ir-extern-seq-empty))]
-    [values : ir.CompilerIrValueSeq
-      (ir.compiler-ir-value-seq-prepend
-        (& (String "object-walked"))
-        (&
-          (ir.compiler-ir-value-seq-prepend
-            (& (F64 (compiler-backend-test-f64-bits "6.25")))
-            (& (ir.compiler-ir-value-seq-empty)))))]
-    [packed : object_target.CompilerBackendObjectTargetParts
-      (be_object.compiler-backend-object-instr
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (object_target.compiler-backend-object-parts-empty)
-        (be_state.CompilerBackendTarget.Linux)
-        "main"
-        "main"
-        (ir.compiler-ir-label "entry")
-        (ir.compiler-ir-block-list-empty)
-        (Pack 0 values (owned_view.compiler-owned-shared-view ty))
-        plan
-        index)]
-    [worded : object_target.CompilerBackendObjectTargetParts
-      (be_object.compiler-backend-object-instr
-        (ast.ast-node-pool-reader-type-segment-bases)
-        packed
-        (be_state.CompilerBackendTarget.Linux)
-        "main"
-        "main"
-        (ir.compiler-ir-label "entry")
-        (ir.compiler-ir-block-list-empty)
-        (Word 1 (Function word-target-id) 0 ty)
-        plan
-        index)]
-    [relocs : cobj.CompilerObjectRelocationList
-      (cobj.compiler-object-relocation-builder-finish worded.relocations)]
-    (and
-      (let
-        [kind (cobj.CompilerObjectRelocationKind.RipAddress)]
-        [target (be_operand.compiler-backend-string-data-label "object-walked")]
-        (cobj.compiler-object-relocation-list-contains? relocs kind target))
-      (let
-        [kind (cobj.CompilerObjectRelocationKind.RipValue)]
-        [target
-          (be_facts.compiler-backend-f64-label
-            (compiler-backend-test-f64-bits "6.25"))]
-        (cobj.compiler-object-relocation-list-contains? relocs kind target))
-      (let
-        [kind (cobj.CompilerObjectRelocationKind.RipAddress)]
-        [target
-          (be_operand.compiler-backend-closure-descriptor-label "word_target")]
-        (cobj.compiler-object-relocation-list-contains? relocs kind target)))))
-
-(define (compiler-backend-ir-walker-object-refs-ok?) : bool
-  (match (compiler-backend-runtime-plan (irt.program ""))
-    [(Ok plan) (compiler-backend-ir-walker-object-refs-with-plan plan)]
-    [(Err _) false]))
+    [source
+      "(defstruct Pair (a String) (b f64))
+(define (fixture) : Pair (Pair \"object-walked\" 6.25))
+(define (main) : i64 (cast (fixture).b : i64))
+(define keep : (-> Pair) fixture)"]
+    (match (backend.compiler-backend-emit-source source)
+      [(Err _) false]
+      [(Ok text)
+        (and
+          (asm-has?
+            text
+            (be_operand.compiler-backend-string-data-label "object-walked")
+            (be_facts.compiler-backend-f64-label
+              (compiler-backend-test-f64-bits "6.25"))
+            (be_operand.compiler-backend-closure-descriptor-label "fixture"))
+          (match (source_tests.assemble-for-target (& text) (Linux))
+            [(Ok _) true]
+            [(Err _) false]))])))
 
 (define (compiler-backend-ir-walkers-fail-closed-ok?) : bool
   (and
@@ -10744,7 +9463,7 @@ high:
     (compiler-backend-ir-walker-collections-ok?)
     (compiler-backend-ir-walker-program-collections-ok?)
     (compiler-backend-ir-walker-group-metadata-array-ok?)
-    (compiler-backend-ir-walker-object-refs-ok?)))
+    (compiler-backend-ir-walker-final-refs-ok?)))
 
 (define (compiler-backend-peephole-asm-ok?) : bool
   (let
@@ -16972,10 +15691,7 @@ f:
           (if (> size 32768)
             (be_operand.compiler-backend-emit-stack-probe size)
             (be_scalar.compiler-backend-emit-stack-sub policy size))]
-        [object : String
-          (be_object.compiler-backend-object-prologue-bytes
-            (be_state.CompilerBackendTarget.Linux)
-            size)]
+        [object (final_tests.assembled-text (& text) (Linux))]
         (if (<= size 32768)
           (test.assert-true
             (string.eq
@@ -17179,37 +15895,15 @@ f:
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
-  win64-object-unwind-shares-identical-records
+  win64-final-unwind-shares-identical-records
   (let
-    [bytes : String
-      (object_windows.compiler-backend-object-entry-range-unwind-bytes
-        40
-        4
-        false)]
-    [parts : object_target.CompilerBackendObjectTargetParts
-      (object_windows.compiler-backend-object-add-unwind
-        (object_windows.compiler-backend-object-add-unwind
-          (object_target.compiler-backend-object-parts-empty)
-          "a"
-          "a$end"
-          (string.copy (& bytes)))
-        "b"
-        "b$end"
-        bytes)]
-    (test.assert-i64-eq
-      (array-ref parts.metadata 1).count
-      3
-      "identical unwind bytes keep one aligned, labeled record")
-    (test.assert-true
-      (and
-        (cobj.compiler-object-relocation-builder-targets?
-          (& parts.relocations)
-          "a$unwind")
-        (not
-          (cobj.compiler-object-relocation-builder-targets?
-            (& parts.relocations)
-            "b$unwind")))
-      "the second range's .pdata row names the first range's record")))
+    [text (final_tests.startup-text (Windows) true false true)]
+    (match (source_tests.assemble-for-target (& text) (Windows))
+      [(Ok obj)
+        (test.assert-true
+          (final_tests.startup-ranges-ok? (& text) (& obj))
+          "startup and callback ranges point to one shared unwind record")]
+      [(Err message) (io.panic message)])))
 
 (test
   linux-stack-probes-whole-text-finalizer
@@ -18044,25 +16738,16 @@ f:
       [(Err _) ""])))
 
 (define (compiler-backend-explicit-state-object-result-text
-  [result : be_state.ResultCompilerBackendObject]) : String
+  [result : (& source_tests.ResultAssembly)]) : String
   (match result
-    [(Ok image)
-      (match (elf.compiler-object-elf-render image)
-        [(Ok bytes) bytes]
-        [(Err _) ""])]
+    [(Ok bytes) (string.copy bytes)]
     [(Err _) ""]))
 
 (define (compiler-backend-explicit-state-object-result-ok?
-  [result : (& result be_state.ResultCompilerBackendObject)]) : bool
-  (let
-    [result : be_state.ResultCompilerBackendObject
-      (owned_view.compiler-owned-reference-shared-view result)]
-    (match result
-      [(Ok image)
-        (match (elf.compiler-object-elf-render image)
-          [(Ok _) true]
-          [(Err _) false])]
-      [(Err _) false])))
+  [result : (& source_tests.ResultAssembly)]) : bool
+  (match result
+    [(Ok _) true]
+    [(Err _) false]))
 
 (define (compiler-backend-explicit-state-pic-result-ok?
   [result : (& result be_state.ResultCompilerBackendPic)]) : bool
@@ -18234,62 +16919,10 @@ f:
           false
           false
           (profile_state.compiler-profile-state-new)))]
-    [object-a1 : be_state.ResultCompilerBackendObject
-      (begin
-        (compiler-backend-explicit-state-install! intern-b builtin-b)
-        (be_object.compiler-backend-emit-program-object-image-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
-          state-a
-          0
-          (owned_view.compiler-owned-shared-view program-a)
-          (be_state.CompilerBackendTarget.Linux)
-          (Scalar)
-          (owned_view.compiler-owned-shared-view spans)
-          false
-          false
-          false
-          (profile_state.compiler-profile-state-new)))]
-    [object-b1 : be_state.ResultCompilerBackendObject
-      (begin
-        (compiler-backend-explicit-state-install! intern-a builtin-a)
-        (be_object.compiler-backend-emit-program-object-image-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
-          state-b
-          0
-          (owned_view.compiler-owned-shared-view program-b)
-          (be_state.CompilerBackendTarget.Linux)
-          (Scalar)
-          (owned_view.compiler-owned-shared-view spans)
-          false
-          false
-          false
-          (profile_state.compiler-profile-state-new)))]
-    [object-a2 : be_state.ResultCompilerBackendObject
-      (begin
-        (compiler-backend-explicit-state-install! intern-b builtin-b)
-        (be_object.compiler-backend-emit-program-object-image-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
-          state-a
-          0
-          (owned_view.compiler-owned-shared-view program-a)
-          (be_state.CompilerBackendTarget.Linux)
-          (Scalar)
-          (owned_view.compiler-owned-shared-view spans)
-          false
-          false
-          false
-          (profile_state.compiler-profile-state-new)))]
-    [object-b2 : be_state.ResultCompilerBackendObject
-      (begin
-        (compiler-backend-explicit-state-install! intern-a builtin-a)
-        (be_object.compiler-backend-emit-program-object-image-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
-          state-b
-          0
-          (owned_view.compiler-owned-shared-view program-b)
-          (be_state.CompilerBackendTarget.Linux)
-          (Scalar)
-          (owned_view.compiler-owned-shared-view spans)
-          false
-          false
-          false
-          (profile_state.compiler-profile-state-new)))]
+    [object-a1 (compiler-backend-final-buffer-object (& final-a1) (Linux))]
+    [object-b1 (compiler-backend-final-buffer-object (& final-b1) (Linux))]
+    [object-a2 (compiler-backend-final-buffer-object (& final-a2) (Linux))]
+    [object-b2 (compiler-backend-final-buffer-object (& final-b2) (Linux))]
     [pic-a1 : be_state.ResultCompilerBackendPic
       (begin
         (compiler-backend-explicit-state-install! intern-b builtin-b)
@@ -18381,26 +17014,24 @@ f:
         (string.eq
           (compiler-backend-explicit-state-buffer-result-text final-b1)
           (compiler-backend-explicit-state-buffer-result-text final-b2))
-        (compiler-backend-explicit-state-object-result-ok? object-a1)
-        (compiler-backend-explicit-state-object-result-ok? object-b1)
-        (compiler-backend-explicit-state-object-result-ok? object-a2)
-        (compiler-backend-explicit-state-object-result-ok? object-b2)
+        (compiler-backend-explicit-state-object-result-ok? (& object-a1))
+        (compiler-backend-explicit-state-object-result-ok? (& object-b1))
+        (compiler-backend-explicit-state-object-result-ok? (& object-a2))
+        (compiler-backend-explicit-state-object-result-ok? (& object-b2))
         (compiler-backend-explicit-state-own-symbols-ok?
-          (compiler-backend-explicit-state-object-result-text
-            (owned_view.compiler-owned-shared-view object-a1))
+          (compiler-backend-explicit-state-object-result-text (& object-a1))
           symbol-a
           symbol-b)
         (compiler-backend-explicit-state-own-symbols-ok?
-          (compiler-backend-explicit-state-object-result-text
-            (owned_view.compiler-owned-shared-view object-b1))
+          (compiler-backend-explicit-state-object-result-text (& object-b1))
           symbol-b
           symbol-a)
         (string.eq
-          (compiler-backend-explicit-state-object-result-text object-a1)
-          (compiler-backend-explicit-state-object-result-text object-a2))
+          (compiler-backend-explicit-state-object-result-text (& object-a1))
+          (compiler-backend-explicit-state-object-result-text (& object-a2)))
         (string.eq
-          (compiler-backend-explicit-state-object-result-text object-b1)
-          (compiler-backend-explicit-state-object-result-text object-b2))
+          (compiler-backend-explicit-state-object-result-text (& object-b1))
+          (compiler-backend-explicit-state-object-result-text (& object-b2)))
         (compiler-backend-explicit-state-pic-result-ok? pic-a1)
         (compiler-backend-explicit-state-pic-result-ok? pic-b1)
         (compiler-backend-explicit-state-pic-result-ok? pic-a2)
@@ -19212,47 +17843,30 @@ f:
     "-Os falls back to 4-byte switch tables when CopyBytes or switch+phi worst-case byte bound exceeds 16-bit headroom"))
 
 (define (compiler-backend-total-switch-object-image-ok?) : bool
-  (match (be_object.compiler-backend-emit-program-object-image-linux
-    (compiler-backend-total-switch-test-program)
-    (ir.compiler-source-spans-empty))
-    [(Ok image)
+  (match (backend.compiler-backend-emit-program-linux
+    (compiler-backend-total-switch-test-program))
+    [(Ok text)
       (let
-        [sections : cobj.CompilerObjectSectionList
-          (owned_view.compiler-owned-shared-view image.sections)]
-        [relocs : cobj.CompilerObjectRelocationList
-          (owned_view.compiler-owned-shared-view image.relocations)]
+        [body (compiler-backend-asm-function-body text "main")]
         (and
-          (not
-            (cobj.compiler-object-section-contains-bytes?
-              sections
-              (& (be_object.compiler-backend-object-cmp-imm32-rax-bytes 5))))
-          (cobj.compiler-object-section-contains-label?
-            sections
-            cobj.rodata-id
-            ".Lf0_entry_switch_table_entry_5")
-          (cobj.compiler-object-relocation-list-contains?
-            relocs
-            (Abs64)
-            ".Lf0_five")
-          (cobj.compiler-object-section-contains-bytes?
-            sections
-            (& (be_object.compiler-backend-object-switch-indirect-jump-bytes)))))]
+          (asm-lacks? body "    cmpq $5" "    ja ")
+          (asm-has? text ".Lf0_entry_switch_table:")
+          (asm-has? body "    jmp *")
+          (match (source_tests.assemble-for-target (& text) (Linux))
+            [(Ok _) true]
+            [(Err _) false])))]
     [(Err _) false]))
 
 (define (compiler-backend-spoofed-total-switch-stays-checked?) : bool
-  (and
-    (asm-ok?
-      (backend.compiler-backend-emit-program-linux
-        (compiler-backend-spoofed-total-switch-test-program))
-      (has "    cmpq $5" "    ja "))
-    (match (be_object.compiler-backend-emit-program-object-image-linux
-      (compiler-backend-spoofed-total-switch-test-program)
-      (ir.compiler-source-spans-empty))
-      [(Ok image)
-        (cobj.compiler-object-section-contains-bytes?
-          image.sections
-          (& (be_object.compiler-backend-object-cmp-imm32-rax-bytes 5)))]
-      [(Err _) false])))
+  (match (backend.compiler-backend-emit-program-linux
+    (compiler-backend-spoofed-total-switch-test-program))
+    [(Ok text)
+      (and
+        (asm-has? text "    cmpq $5" "    ja ")
+        (match (source_tests.assemble-for-target (& text) (Linux))
+          [(Ok _) true]
+          [(Err _) false]))]
+    [(Err _) false]))
 
 (define (compiler-backend-switch-asm-ok?) : bool
   (match (backend.compiler-backend-emit-program-linux
@@ -19508,109 +18122,44 @@ f:
     [(Err _) false]))
 
 (define (compiler-backend-switch-object-image-ok?) : bool
-  (match (be_object.compiler-backend-emit-program-object-image-linux
-    (compiler-backend-switch-test-program)
-    (ir.compiler-source-spans-empty))
-    [(Ok image)
-      (let
-        [sections : cobj.CompilerObjectSectionList
-          (owned_view.compiler-owned-shared-view image.sections)]
-        [symbols : cobj.CompilerObjectSymbolList
-          (owned_view.compiler-owned-shared-view image.symbols)]
-        [relocs : cobj.CompilerObjectRelocationList
-          (owned_view.compiler-owned-shared-view image.relocations)]
-        [table-label : String ".Lf0_entry_switch_table"]
-        (and
-          (elf.compiler-object-elf-image-supported? image)
-          (not (coff.compiler-object-coff-image-supported? image))
-          (match (be_object.compiler-backend-emit-program-object-image-target-with-mode-and-crt
-            (compiler-backend-switch-test-program)
-            (be_state.CompilerBackendTarget.Windows)
-            (Scalar)
-            (ir.compiler-source-spans-empty)
-            true
-            false)
-            [(Ok windows-image)
-              (coff.compiler-object-coff-image-supported? windows-image)]
-            [(Err _) false])
-          (cobj.compiler-object-symbol-list-contains?
-            symbols
-            table-label
-            (Local)
-            (Data))
-          (cobj.compiler-object-section-contains-label?
-            sections
-            cobj.rodata-id
-            table-label)
-          (compiler-object-section-contains-align? sections cobj.rodata-id 8)
-          (cobj.compiler-object-section-contains-label?
-            sections
-            cobj.rodata-id
-            ".Lf0_entry_switch_table_entry_0")
-          (cobj.compiler-object-relocation-list-contains?
-            relocs
-            (RipAddress)
-            table-label)
-          (cobj.compiler-object-relocation-list-contains?
-            relocs
-            (Branch)
-            ".Lf0_other")
-          (cobj.compiler-object-relocation-list-contains?
-            relocs
-            (Abs64)
-            ".Lf0_zero")
-          (cobj.compiler-object-relocation-list-contains?
-            relocs
-            (Abs64)
-            ".Lf0_one")
-          (cobj.compiler-object-relocation-list-contains?
-            relocs
-            (Abs64)
-            ".Lf0_two")
-          (cobj.compiler-object-section-contains-bytes?
-            sections
-            (& (be_object.compiler-backend-object-cmp-imm32-rax-bytes 2)))
-          (cobj.compiler-object-section-contains-bytes?
-            sections
-            (& (be_object.compiler-backend-object-switch-indirect-jump-bytes)))))]
-    [(Err diag) false]))
+  (and
+    (compiler-backend-switch-asm-ok?)
+    (compiler-backend-final-program-assembles?
+      (compiler-backend-switch-test-program)
+      (Linux))
+    (compiler-backend-final-program-assembles?
+      (compiler-backend-switch-test-program)
+      (Windows))))
 
 (define (compiler-backend-switch-base-object-image-ok?) : bool
-  (match (be_object.compiler-backend-emit-program-object-image-linux
-    (compiler-backend-switch-base-test-program)
-    (ir.compiler-source-spans-empty))
-    [(Ok image)
-      (let
-        [sections : cobj.CompilerObjectSectionList
-          (owned_view.compiler-owned-shared-view image.sections)]
-        (and
-          (cobj.compiler-object-section-contains-bytes?
-            sections
-            (& (be_object.compiler-backend-object-sub-imm32-rax-bytes 4)))
-          (cobj.compiler-object-section-contains-bytes?
-            sections
-            (& (be_object.compiler-backend-object-cmp-imm32-rax-bytes 1)))))]
+  (match (backend.compiler-backend-emit-program-linux
+    (compiler-backend-switch-base-test-program))
+    [(Ok text)
+      (and
+        (asm-has? text "    subq $4" "    cmpq $1")
+        (match (source_tests.assemble-for-target (& text) (Linux))
+          [(Ok _) true]
+          [(Err _) false]))]
     [(Err _) false]))
 
 (define (compiler-backend-switch-object-shape-diagnostic-ok?) : bool
-  (match (be_object.compiler-backend-emit-program-object-image-linux
-    (compiler-backend-switch-bad-shape-program)
-    (ir.compiler-source-spans-empty))
+  (match (backend.compiler-backend-emit-program-linux
+    (compiler-backend-switch-bad-shape-program))
     [(Err diag)
       (string.eq
         (cdiag.compiler-diagnostic-message (__tl-box-place diag))
         (be_facts.compiler-backend-switch-shape-message))]
     [(Ok _) false]))
 
-(define (compiler-backend-switch-object-phi-diagnostic-ok?) : bool
-  (match (be_object.compiler-backend-emit-program-object-image-linux
-    (compiler-backend-switch-phi-program)
-    (ir.compiler-source-spans-empty))
-    [(Err diag)
-      (string.eq
-        (cdiag.compiler-diagnostic-message (__tl-box-place diag))
-        (be_facts.compiler-backend-switch-phi-target-message))]
-    [(Ok _) false]))
+(define (compiler-backend-switch-phi-object-ok?) : bool
+  (and
+    (compiler-backend-switch-phi-edge-copy-ok?)
+    (compiler-backend-final-program-assembles?
+      (compiler-backend-switch-phi-program)
+      (Linux))
+    (compiler-backend-final-program-assembles?
+      (compiler-backend-switch-phi-program)
+      (Windows))))
 
 (define (compiler-backend-instr-diagnostics-ok?) : bool
   (and
@@ -19649,7 +18198,7 @@ f:
     (compiler-backend-switch-object-image-ok?)
     (compiler-backend-switch-base-object-image-ok?)
     (compiler-backend-switch-object-shape-diagnostic-ok?)
-    (compiler-backend-switch-object-phi-diagnostic-ok?)
+    (compiler-backend-switch-phi-object-ok?)
     (compiler-backend-instr-diagnostic-case-ok?
       (ir.ir-instr-vector-bin-op 3 (Mod) (Var 0) (Var 1) 8 (I64))
       "backend: unsupported AVX-512 vector binary op"
@@ -30696,59 +29245,17 @@ entry:
           (lacks ".L_tl_f64_sign_bit")))]
     [(Err _) false]))
 
-(define (compiler-backend-f64-neg-sign-mask-object-render-ok?
-  [image : cobj.CompilerObjectImage]
-  [target : be_state.CompilerBackendTarget]) : bool
-  (match target
-    [(be_state.CompilerBackendTarget.Linux)
-      (match (elf.compiler-object-elf-render image)
-        [(Ok _) true]
-        [(Err _) false])]
-    [(be_state.CompilerBackendTarget.Windows)
-      (match (coff.compiler-object-coff-render image)
-        [(Ok _) true]
-        [(Err _) false])]))
-
 (define (compiler-backend-f64-neg-sign-mask-object-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-object-image-for-target
+  (match (source_tests.assemble-source-for-target
     (compiler-backend-f64-neg-object-source)
     target)
-    [(Ok image)
-      (let
-        [sections : cobj.CompilerObjectSectionList
-          (owned_view.compiler-owned-shared-view image.sections)]
-        [symbols : cobj.CompilerObjectSymbolList
-          (owned_view.compiler-owned-shared-view image.symbols)]
-        [relocs : cobj.CompilerObjectRelocationList
-          (owned_view.compiler-owned-shared-view image.relocations)]
-        [label : String (be_facts.compiler-backend-f64-sign-bit-label)]
-        (and
-          (be_state.backend-and8
-            (cobj.compiler-object-symbol-list-contains?
-              symbols
-              label
-              (Local)
-              (Data))
-            (cobj.compiler-object-section-contains-label?
-              sections
-              cobj.rodata-id
-              label)
-            (compiler-object-section-contains-align? sections cobj.rodata-id 16)
-            (compiler-object-section-label-has-i64-pair?
-              sections
-              cobj.rodata-id
-              label
-              -9223372036854775808
-              0)
-            (compiler-object-section-contains-xorpd-rip? sections label)
-            (cobj.compiler-object-relocation-list-contains?
-              relocs
-              (RipValue)
-              label)
-            true
-            true)
-          (compiler-backend-f64-neg-sign-mask-object-render-ok? image target)))]
+    [(Ok obj)
+      (and
+        (string.contains
+          (& obj)
+          (final_tests.bytes-from-hex "00000000000000800000000000000000"))
+        (string.contains (& obj) (final_tests.bytes-from-hex "660f57")))]
     [(Err _) false]))
 
 (define (compiler-backend-f64-neg-sign-mask-object-ok?) : bool
@@ -30795,41 +29302,15 @@ entry:
 
 (define (compiler-backend-f32-neg-sign-mask-object-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-object-image-for-target
+  (match (source_tests.assemble-source-for-target
     (compiler-backend-f32-neg-object-source)
     target)
-    [(Ok image)
-      (let
-        [sections : cobj.CompilerObjectSectionList
-          (owned_view.compiler-owned-shared-view image.sections)]
-        [symbols : cobj.CompilerObjectSymbolList
-          (owned_view.compiler-owned-shared-view image.symbols)]
-        [relocs : cobj.CompilerObjectRelocationList
-          (owned_view.compiler-owned-shared-view image.relocations)]
-        [label : String (be_facts.compiler-backend-f32-sign-bit-label)]
-        (and
-          (cobj.compiler-object-symbol-list-contains?
-            symbols
-            label
-            (Local)
-            (Data))
-          (cobj.compiler-object-section-contains-label?
-            sections
-            cobj.rodata-id
-            label)
-          (compiler-object-section-contains-align? sections cobj.rodata-id 16)
-          (compiler-object-section-label-has-i64-pair?
-            sections
-            cobj.rodata-id
-            label
-            2147483648
-            0)
-          (compiler-object-section-contains-xorpd-rip? sections label)
-          (cobj.compiler-object-relocation-list-contains?
-            relocs
-            (RipValue)
-            label)
-          (compiler-backend-f64-neg-sign-mask-object-render-ok? image target)))]
+    [(Ok obj)
+      (and
+        (string.contains
+          (& obj)
+          (final_tests.bytes-from-hex "00000080000000000000000000000000"))
+        (string.contains (& obj) (final_tests.bytes-from-hex "660f57")))]
     [(Err _) false]))
 
 (define (compiler-backend-f32-neg-sign-mask-object-ok?) : bool
@@ -43005,39 +41486,13 @@ b_keep:
 ;; aggregate, the symbol's ADDRESS for a `Global` read, and a byte copy for the
 ;; rebind rather than a pointer store.
 (define (compiler-backend-inline-aggregate-global-object-shape-ok?) : bool
-  (match (compiler-backend-emit-source-object-image
-    (compiler-backend-inline-aggregate-global-source))
-    [(Ok image)
-      (and
-        (be_state.backend-and4
-          ;; The rebind's byte copy, and the cell address it copies into.
-          (cobj.compiler-object-section-contains-bytes?
-            image.sections
-            (&
-              (be_object.compiler-backend-object-inline-aggregate-copy-bytes 24)))
-          (cobj.compiler-object-section-contains-bytes?
-            image.sections
-            (&
-              (be_object.compiler-backend-object-inline-aggregate-copy-bytes 24)))
-          (cobj.compiler-object-relocation-list-contains?
-            image.relocations
-            (RipAddress)
-            "_tl_cell")
-          (cobj.compiler-object-section-contains-label?
-            image.sections
-            cobj.bss-id
-            "_tl_cell"))
-        (match (object_asm.compiler-object-asm-render image)
-          [(Ok text)
-            (be_state.backend-and4
-              ;; The .bss reservation is the aggregate, not a box pointer.
-              (asm-has? text "_tl_cell:\n    .zero 24\n")
-              (asm-has? text "_tl_triple:\n    .zero 24\n")
-              ;; A `Global` read materialises the symbol's ADDRESS.
-              (asm-has? text "    leaq _tl_cell(%rip), %rax\n")
-              (asm-lacks? text "    movq _tl_cell(%rip), %rax\n"))]
-          [(Err _) false]))]
-    [(Err _) false]))
+  (and
+    (compiler-backend-final-source-assembles?
+      (compiler-backend-inline-aggregate-global-source)
+      (Linux))
+    (compiler-backend-final-source-assembles?
+      (compiler-backend-inline-aggregate-global-source)
+      (Windows))))
 
 (define (compiler-backend-signed-div-guard-shape-ok?
   [ty : ast.AstType]
@@ -43139,72 +41594,42 @@ b_keep:
     (set! local 9)
     (touch)
     (+ (unsafe (ptr-read saved)) (+ foreign-data (+ plain local)))))"]
-      [emitted : be_state.ResultCompilerBackendObject
+      [emitted : be_state.ResultCompilerBackend
         (match (backend.compiler-backend-lower-source-for-target source target)
           [(Err diag) (Err diag)]
           [(Ok program spans lower-owner)
             (let
-              [result : be_state.ResultCompilerBackendObject
+              [result : be_state.ResultCompilerBackend
                 (match (opt.optimize-program-with-spans-and-level
                   (& program)
                   spans
                   (% mode 3))
                   [(Program optimized optimized-spans)
-                    (be_object.compiler-backend-emit-program-object-image-target-with-mode-and-crt
+                    (backend.compiler-backend-emit-program-target-with-mode
                       optimized
                       target
                       (Scalar)
                       optimized-spans
-                      true
-                      false)])]
+                      true)])]
               (lower.compiler-lower-arena-state-release!
                 (lower.compiler-lower-state-arenas lower-owner))
               result)])]
       (match emitted
-        [(Ok image)
+        [(Ok text)
           (test.assert-true
             (and
-              (cobj.compiler-object-relocation-list-contains?
-                image.relocations
-                (RipValue)
-                "foreign_exact")
-              (cobj.compiler-object-relocation-list-contains?
-                image.relocations
-                (RipAddress)
-                "foreign_exact")
-              (cobj.compiler-object-relocation-list-contains?
-                image.relocations
-                (RipValue)
-                "plain")
-              (cobj.compiler-object-relocation-list-contains?
-                image.relocations
-                (RipAddress)
-                "plain")
-              (cobj.compiler-object-relocation-list-contains?
-                image.relocations
-                (RipAddress)
-                "_tl_local"))
-            "direct object reads, stores and addresses share external symbols")
-          (test.assert-true
-            (match target
-              [(Linux)
-                (match (elf.compiler-object-elf-render image)
-                  [(Ok _) true]
-                  [(Err _) false])]
-              [(Windows)
-                (match (coff.compiler-object-coff-render image)
-                  [(Ok _) true]
-                  [(Err _) false])])
-            "both object formats resolve all external data relocations")
-          (match (object_asm.compiler-object-asm-render image)
-            [(Ok text)
+              (asm-has? text "foreign_exact(%rip)" "plain(%rip)" "_tl_local")
+              (asm-lacks? text "_tl_foreign_data" "_tl_plain"))
+            "external data operations name the actual link symbols")
+          (match (source_tests.assemble-for-target (& text) target)
+            [(Ok obj)
               (test.assert-true
-                (asm-lacks? text "_tl_foreign_data" "_tl_plain")
-                "direct object emission must not invent internal extern symbols")]
-            [(Err _)
-              (test.assert-true false "object assembly rendering failed")])]
-        [(Err _)
-          (test.assert-true false "external data object emission failed")]))))
+                (and
+                  (string.contains (& obj) "foreign_exact")
+                  (string.contains (& obj) "plain"))
+                "the emitted object includes the external data symbols")]
+            [(Err message) (io.panic message)])]
+        [(Err _) (io.panic "external data emission failed")]))))
 
 (test
   backend-global-symbol-emission-owner
@@ -43283,24 +41708,6 @@ b_keep:
                 "_tl_shared_data"
                 (string.copy (& link)))))
           "static address initializers resolve external data")
-        (let
-          [parts : object_target.CompilerBackendObjectTargetParts
-            (be_object.compiler-backend-object-global-value
-              (object_target.compiler-backend-object-parts-empty)
-              "saved"
-              (& (ast.AstType.I64))
-              (& (ir.CompilerIrValue.GlobalAddr name))
-              index)]
-          [relocs : cobj.CompilerObjectRelocationList
-            (cobj.compiler-object-relocation-builder-finish parts.relocations)]
-          (test.assert-true
-            (cobj.compiler-object-relocation-list-contains?
-              relocs
-              (Abs64)
-              (if (= mode 2)
-                "_tl_shared_data"
-                (string.copy (& link))))
-            "static object address relocations use the current link symbol"))
         (test.assert-owned-string-eq
           (be_scalar.compiler-backend-value-global-memory-operand
             state
@@ -43367,14 +41774,12 @@ b_keep:
       (compiler-backend-make-array-ok?)
       (compiler-backend-source-ok? (compiler-backend-smoke-source))
       (and
-        (compiler-backend-object-image-shape-ok?)
-        (compiler-backend-object-tlci-macro-entry-gate-ok?)
-        (compiler-backend-object-phi-edge-copy-ok?)
-        (compiler-backend-object-branch-flags-ok?)
-        (compiler-backend-object-flags-isolation-ok?)
+        (compiler-backend-final-image-shape-ok?)
+        (compiler-backend-final-tlci-macro-entry-gate-ok?)
+        (compiler-backend-final-phi-edge-copy-ok?)
+        (compiler-backend-final-branch-flags-ok?)
         (compiler-backend-object-terminal-labels-ok?)
         (compiler-backend-coff-renders-real-text-ok?)
-        (compiler-backend-windows-object-entry-unwind-ok?)
         (compiler-backend-windows-object-unit-main-zero-ok?)
         (compiler-backend-windows-object-load-stores-dst-ok?)
         (compiler-backend-windows-object-stack-param-spill-ok?)
@@ -43469,8 +41874,8 @@ b_keep:
         (compiler-backend-slice-reference-abi-registers-ok?)
         (compiler-backend-pack-immediate-word-shape-ok?)
         (compiler-backend-descriptor-pair-ok?)
-        (compiler-backend-object-windows-stack-probe-ok?)
-        (compiler-backend-object-runtime-state-encoding-ok?)))
+        (compiler-backend-final-windows-stack-probe-ok?)
+        (compiler-backend-final-scalar-encoding-ok?)))
     (be_state.backend-and8
       (compiler-backend-literal-payload-ok?)
       (and
@@ -43728,8 +42133,8 @@ b_keep:
         (compiler-backend-runtime-leaf-user-symbol-ok?)
         (compiler-backend-program-index-id-maps-ok?)
         (compiler-backend-program-index-explicit-extern-ids-ok?)))
-    (compiler-backend-object-semantic-eligibility-ok?)
-    (compiler-backend-object-ordinary-abi-eligibility-ok?)
+    (compiler-backend-final-scalar-coverage-ok?)
+    (compiler-backend-final-call-abis-ok?)
     (compiler-backend-placement-ok?))
     42
     (io.panic "backend: smoke output mismatch")))
@@ -44614,19 +43019,6 @@ b_keep:
   [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
   (backend.compiler-backend-emit-source-for-target src target))
 
-(define (compiler-backend-emit-source-object-image [src : String]) : be_state.ResultCompilerBackendObject
-  (match (lower.lower-compiler-source src)
-    [(Ok program spans lower-owner)
-      (let
-        [result : be_state.ResultCompilerBackendObject
-          (be_object.compiler-backend-emit-program-object-image-linux
-            program
-            spans)]
-        (lower.compiler-lower-arena-state-release!
-          (lower.compiler-lower-state-arenas lower-owner))
-        result)]
-    [(Err diag) (Err diag)]))
-
 (define (compiler-backend-object-payload-owner-ok?
   [payload : String]
   [byte-payload? : bool]) : bool
@@ -44643,46 +43035,39 @@ b_keep:
           [slots : (__tl_dyn-array String) (__tl_make-array String 1)]
           (set! (array-ref slots 0) (string.copy (& payload)))
           (be_state.BackendStringSeq slots 1)))]
-    [parts : object_target.CompilerBackendObjectTargetParts
+    [text
       (if byte-payload?
-        (be_object.compiler-backend-object-bytes
-          (object_target.compiler-backend-object-parts-empty)
-          items
-          0)
-        (be_object.compiler-backend-object-strings
-          (object_target.compiler-backend-object-parts-empty)
-          items
-          0))]
-    [records : cobj.CompilerObjectDataRecordList
-      (cobj.compiler-object-data-record-builder-finish
-        (if byte-payload?
-          parts.data
-          parts.rodata))]
+        (text_buf.render
+          (be_data.compiler-backend-emit-bytes-entry-into
+            (string.copy (& (array-ref items.slots 0)))
+            (text_buf.empty)))
+        (let
+          [out (byte_buf_core.byte-buf-builder-new)]
+          [records (be_data.compiler-backend-literal-records items 0 true)]
+          (for [i (iterator.range 0 records.len)]
+            (object_asm.compiler-object-asm-render-data-record!
+              (&mut out)
+              (cobj.compiler-object-data-record-list-ref (& records) i)))
+          (byte_buf_core.byte-buf-builder-finish-string (& out))))]
     (unsafe
       (arena.tl_arena_destroy (arena.raw-handle owner)))
-    (compiler-object-data-record-list-contains-payload? records payload)))
+    (match (source_tests.assemble-for-target (& text) (Linux))
+      [(Ok bytes) (string.contains (& bytes) (& payload))]
+      [(Err _) false])))
 
 (define (compiler-backend-owned-object-payloads-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (backend.compiler-backend-emit-source-object-image-for-target
+  (match (backend.compiler-backend-emit-source-for-target
     "(extern (sink [value : String]) : i64)
 (define (main) : i64 (sink \"lower-owned-object-payload\"))"
     target)
-    [(Ok image)
+    [(Ok text)
       (let
-        [_next-job : be_state.ResultCompilerBackend
+        [_next-job
           (backend.compiler-backend-emit-source "(define (main) : i64 42)")]
-        (and
-          (compiler-object-section-contains-string?
-            image.sections
-            cobj.rodata-id
-            "lower-owned-object-payload")
-          (match (object_asm.compiler-object-asm-render image)
-            [(Ok assembly)
-              (string.contains
-                (& assembly)
-                "    .byte 0x6c,0x6f,0x77,0x65,0x72,0x2d,0x6f,0x77,0x6e,0x65,0x64,0x2d,0x6f,0x62,0x6a,0x65\n    .byte 0x63,0x74,0x2d,0x70,0x61,0x79,0x6c,0x6f,0x61,0x64\n")]
-            [(Err _) false])))]
+        (match (source_tests.assemble-for-target (& text) target)
+          [(Ok bytes) (string.contains (& bytes) "lower-owned-object-payload")]
+          [(Err _) false]))]
     [(Err diag)
       (io.panic (cdiag.compiler-diagnostic-message (__tl-box-place diag)))]))
 
@@ -44697,7 +43082,7 @@ b_keep:
             "owned-object-payload"
             (= mode 1))
           (compiler-backend-object-payload-owner-ok?
-            (object_target.compiler-backend-object-bytes-from-hex "00617f80ff")
+            (final_tests.bytes-from-hex "00617f80ff")
             (= mode 1)))
         (io.panic "object payload retained its retired source arena"))
       (set! mode (+ mode 1))))
@@ -46756,24 +45141,6 @@ b_keep:
   (match (cobj.compiler-object-section-list-find sections kind)
     [(Section _ _ instrs) (cobj.compiler-object-instr-list-count instrs)]))
 
-;; String literals and byte data both carry unterminated `Bytes`, and an empty
-;; literal has no payload record at all.
-(define (compiler-object-data-record-list-contains-payload?
-  [records : cobj.CompilerObjectDataRecordList]
-  [text : String]) : bool
-  (let
-    [count : i64 (cobj.compiler-object-data-record-list-count records)]
-    [index : i64 0]
-    [found : bool (= (string.string-length (& text)) 0)]
-    (while (and (not found) (< index count))
-      (if (match (cobj.compiler-object-data-record-list-ref records index)
-        [(String value) (string.eq value text)]
-        [(Bytes value) (string.eq value text)]
-        [_ false])
-        (set! found true)
-        (+= index 1)))
-    found))
-
 (define (compiler-object-data-record-list-contains-f64?
   [records : cobj.CompilerObjectDataRecordList]
   [bits : u64]) : bool
@@ -46806,22 +45173,6 @@ b_keep:
         [_ (+= index 1)]))
     found))
 
-(define (compiler-object-data-record-list-contains-align?
-  [records : cobj.CompilerObjectDataRecordList]
-  [align : i64]) : bool
-  (let
-    [count : i64 (cobj.compiler-object-data-record-list-count records)]
-    [index : i64 0]
-    [found : bool false]
-    (while (and (not found) (< index count))
-      (match (cobj.compiler-object-data-record-list-ref records index)
-        [(Align value)
-          (if (= value align)
-            (set! found true)
-            (+= index 1))]
-        [_ (+= index 1)]))
-    found))
-
 (define (compiler-object-data-record-list-contains-i64?
   [records : cobj.CompilerObjectDataRecordList]
   [value : i64]) : bool
@@ -46838,92 +45189,6 @@ b_keep:
         [_ (+= index 1)]))
     found))
 
-(define (compiler-object-data-record-list-label-has-i64-pair?
-  [records : cobj.CompilerObjectDataRecordList]
-  [label : (& label str)]
-  [first : i64]
-  [second : i64]) : bool
-  (let
-    [count : i64 (cobj.compiler-object-data-record-list-count records)]
-    [index : i64 0]
-    [found : bool false]
-    (while (and (not found) (< index count))
-      (match (cobj.compiler-object-data-record-list-ref records index)
-        [(Label value)
-          (if (and (string.eq value label) (< (+ index 2) count))
-            (match (cobj.compiler-object-data-record-list-ref
-              records
-              (+ index 1))
-              [(I64 first-found)
-                (if (= first-found first)
-                  (match (cobj.compiler-object-data-record-list-ref
-                    records
-                    (+ index 2))
-                    [(I64 second-found)
-                      (if (= second-found second)
-                        (set! found true)
-                        (+= index 1))]
-                    [_ (+= index 1)])
-                  (+= index 1))]
-              [_ (+= index 1)])
-            (+= index 1))]
-        [_ (+= index 1)]))
-    found))
-
-(define (compiler-object-section-contains-string?
-  [sections : (& sections cobj.CompilerObjectSectionList)]
-  [kind : cobj.CompilerObjectSectionId]
-  [text : String]) : bool
-  (match (cobj.compiler-object-section-list-find sections kind)
-    [(Section _ data _)
-      (compiler-object-data-record-list-contains-payload? data text)]))
-
-(define (compiler-object-section-contains-f64?
-  [sections : (& sections cobj.CompilerObjectSectionList)]
-  [kind : cobj.CompilerObjectSectionId]
-  [bits : u64]) : bool
-  (match (cobj.compiler-object-section-list-find sections kind)
-    [(Section _ data _)
-      (compiler-object-data-record-list-contains-f64? data bits)]))
-
-(define (compiler-object-section-contains-f32?
-  [sections : (& sections cobj.CompilerObjectSectionList)]
-  [kind : cobj.CompilerObjectSectionId]
-  [bits : u64]) : bool
-  (match (cobj.compiler-object-section-list-find sections kind)
-    [(Section _ data _)
-      (compiler-object-data-record-list-contains-f32? data bits)]))
-
-(define (compiler-object-section-contains-align?
-  [sections : (& sections cobj.CompilerObjectSectionList)]
-  [kind : cobj.CompilerObjectSectionId]
-  [align : i64]) : bool
-  (match (cobj.compiler-object-section-list-find sections kind)
-    [(Section _ data _)
-      (compiler-object-data-record-list-contains-align? data align)]))
-
-(define (compiler-object-section-contains-i64?
-  [sections : (& sections cobj.CompilerObjectSectionList)]
-  [kind : cobj.CompilerObjectSectionId]
-  [value : i64]) : bool
-  (match (cobj.compiler-object-section-list-find sections kind)
-    [(Section _ data _)
-      (compiler-object-data-record-list-contains-i64? data value)]))
-
-(define (compiler-object-section-label-has-i64-pair?
-  [sections : (& sections cobj.CompilerObjectSectionList)]
-  [kind : cobj.CompilerObjectSectionId]
-  [label : (& label str)]
-  [first : i64]
-  [second : i64]) : bool
-  (match (cobj.compiler-object-section-list-find sections kind)
-    [(Section _ data _)
-      (compiler-object-data-record-list-label-has-i64-pair?
-        data
-        label
-        first
-        second)]))
-
 (define (compiler-object-instr-list-contains-call?
   [instrs : cobj.CompilerObjectX64InstrList]
   [target : String]) : bool
@@ -46939,36 +45204,6 @@ b_keep:
             (+= index 1))]
         [_ (+= index 1)]))
     found))
-
-(define (compiler-object-section-contains-call?
-  [sections : (& sections cobj.CompilerObjectSectionList)]
-  [target : String]) : bool
-  (match (cobj.compiler-object-section-list-find sections cobj.text-id)
-    [(Section _ _ instrs)
-      (compiler-object-instr-list-contains-call? instrs target)]))
-
-(define (compiler-object-instr-list-contains-xorpd-rip?
-  [instrs : cobj.CompilerObjectX64InstrList]
-  [target : (& target str)]) : bool
-  (let
-    [count : i64 (cobj.compiler-object-instr-list-count instrs)]
-    [index : i64 0]
-    [found : bool false]
-    (while (and (not found) (< index count))
-      (match (cobj.compiler-object-instr-list-ref instrs index)
-        [(XorpdRip value)
-          (if (string.eq value target)
-            (set! found true)
-            (+= index 1))]
-        [_ (+= index 1)]))
-    found))
-
-(define (compiler-object-section-contains-xorpd-rip?
-  [sections : cobj.CompilerObjectSectionList]
-  [target : (& target str)]) : bool
-  (match (cobj.compiler-object-section-list-find sections cobj.text-id)
-    [(Section _ _ instrs)
-      (compiler-object-instr-list-contains-xorpd-rip? instrs target)]))
 
 (define (compiler-backend-collect-program-collections
   [program : ir.CompilerIrProgram]) : be_state.CompilerBackendProgramCollections
@@ -47181,11 +45416,7 @@ user_fn:
       true).shared-object
     (not
       (be_state.compiler-backend-target-policy-new
-        (be_state.CompilerBackendTarget.Linux)).shared-object)
-    (string.eq
-      (be_object.compiler-direct-object-fallback-category
-        (SharedObjectCodeModel))
-      "shared-object-code-model")))
+        (be_state.CompilerBackendTarget.Linux)).shared-object)))
 
 ;; Every TLS store a Linux runtime helper makes, under the shared-object code
 ;; model, for one feature set. compiler-backend-shared-object-tls-scratch names
@@ -47398,34 +45629,25 @@ user_fn:
       (be_state.compiler-backend-state-set-representations! state layouts))
     (let
       [diagnostic : String
-        (if object
-          (match (be_object.compiler-backend-emit-program-object-image-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
-            state
-            (ast.ast-node-pool-reader-type-segment-bases)
-            program
-            target
-            (Scalar)
-            (ir.compiler-source-spans-empty)
-            false
-            false
-            false
-            (profile_state.compiler-profile-state-new))
-            [(Ok _) ""]
-            [(Err diag)
-              (cdiag.compiler-diagnostic-message (__tl-box-place diag))])
-          (match (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
-            state
-            (ast.ast-node-pool-reader-type-segment-bases)
-            program
-            target
-            (Scalar)
-            (ir.compiler-source-spans-empty)
-            false
-            false
-            (profile_state.compiler-profile-state-new))
-            [(Ok _) ""]
-            [(Err diag)
-              (cdiag.compiler-diagnostic-message (__tl-box-place diag))]))]
+        (match (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+          state
+          (ast.ast-node-pool-reader-type-segment-bases)
+          program
+          target
+          (Scalar)
+          (ir.compiler-source-spans-empty)
+          false
+          false
+          (profile_state.compiler-profile-state-new))
+          [(Ok buffer)
+            (if object
+              (let
+                [text (text_buf.render buffer)]
+                (match (source_tests.assemble-for-target (& text) target)
+                  [(Ok _) ""]
+                  [(Err message) message]))
+              "")]
+          [(Err diag) (cdiag.compiler-diagnostic-message (__tl-box-place diag))])]
       [reject : bool
         (and
           referenced
@@ -48236,17 +46458,7 @@ user_fn:
           (for [i (iterator.range 0 (array-length values))]
             (set! (array-ref slots i) (string.copy (& (array-ref values i)))))
           (be_state.BackendStringSeq slots (array-length values))))]
-    [parts : object_target.CompilerBackendObjectTargetParts
-      (be_object.compiler-backend-object-strings
-        (object_target.compiler-backend-object-parts-empty)
-        items
-        0)]
-    [records : cobj.CompilerObjectDataRecordList
-      (cobj.compiler-object-data-record-builder-finish parts.rodata)]
-    [relocs : cobj.CompilerObjectRelocationList
-      (cobj.compiler-object-relocation-builder-finish parts.relocations)]
-    [symbols : cobj.CompilerObjectSymbolList
-      (cobj.compiler-object-symbol-builder-finish parts.symbols)]
+    [records (be_data.compiler-backend-literal-records items 0 true)]
     [_released : unit
       (unsafe
         (arena.tl_arena_destroy (arena.raw-handle owner)))]
@@ -48257,13 +46469,7 @@ user_fn:
         (&mut out)
         (& records)
         0)]
-    (when
-      (or
-        (> size maximum-bytes)
-        (not (= size out.len))
-        (not (= relocs.len 0))
-        (not (= symbols.len (array-length values))))
-      (return false))
+    (when (or (> size maximum-bytes) (not (= size out.len))) (return false))
     (for [i (iterator.range 0 (array-length values))]
       (let
         [value : (& values str) (& (array-ref values i))]
@@ -48545,25 +46751,11 @@ user_fn:
         [(Err _) false])
       "a data alias may take the provided C entry address")
     (test.assert-true
-      (match (backend.compiler-backend-emit-source-object-image-for-target
-        source
-        (Windows))
+      (match (source_tests.assemble-source-for-target source (Windows))
         [(Err _) false]
-        [(Ok image)
-          (let
-            [entries : i64 0]
-            (for [slot (iterator.range 0 image.symbols.len)]
-              (match (& (array-ref image.symbols.slots slot))
-                [(Symbol name _ _ _)
-                  (when (string.eq name "tl_entry_address") (+= entries 1))]))
-            (test.assert-i64-eq
-              entries
-              1
-              "one defined C entry, no undefined alias row"))
-          (match (coff.compiler-object-coff-render image)
-            [(Ok _) true]
-            [(Err _) false])])
-      "the C entry and its address alias resolve in direct COFF"))
+        [(Ok obj)
+          (final_tests.coff-defined-symbol-once? (& obj) "tl_entry_address")])
+      "the C entry and its address alias resolve to one defined COFF symbol"))
   (test.assert-true
     (match (backend.compiler-backend-emit-source-for-target
       "(extern address (:symbol \"_tl_storage\") : u8)
@@ -48600,60 +46792,21 @@ user_fn:
                 "tl_exported_value:\n    leaq tl_exported_value$typelisp(%rip), %r11\n    jmp __tl$c_entry\n"
                 "tl_zero:\n    leaq tl_zero$typelisp(%rip), %r11\n    jmp __tl$c_entry\n"))
             "small C entries tail-enter one local preservation frame"))])
-    (match (backend.compiler-backend-emit-source-object-image-for-target
-      source
-      (Windows))
-      [(Err _) (test.assert-true false "small C entries object")]
-      [(Ok image)
-        (match (coff.compiler-object-coff-render image)
-          [(Err _) (test.assert-true false "small C entries COFF")]
-          [(Ok bytes)
-            (let
-              [offset : i64
-                (+
-                  (layout.compiler-object-layout-u32-at
-                    bytes
-                    (+
-                      (coff.compiler-object-coff-section-header-offset
-                        image
-                        cobj.text-id)
-                      20))
-                  (layout.compiler-object-layout-section-label-offset
-                    image
-                    cobj.text-id
-                    "__tl$c_entry"))]
-              (test.assert-owned-string-eq
-                (string.substring bytes offset 16)
-                (object_target.compiler-backend-object-bytes-from-hex
-                  "56574883ec0841ffd34883c4085f5ec3")
-                "shared C bridge preserves SI/DI, calls through R11, and restores its frame")
-              (test.assert-true
-                (and
-                  (cobj.compiler-object-relocation-list-contains?
-                    image.relocations
-                    (RipAddress)
-                    "tl_exported_value$typelisp")
-                  (cobj.compiler-object-relocation-list-contains?
-                    image.relocations
-                    (Branch)
-                    "__tl$c_entry")
-                  (cobj.compiler-object-relocation-list-contains?
-                    image.relocations
-                    (Addr32Nb)
-                    "__tl$c_entry")
-                  (cobj.compiler-object-relocation-list-contains?
-                    image.relocations
-                    (Addr32Nb)
-                    "__tl$c_entry$end")
-                  (cobj.compiler-object-relocation-list-contains?
-                    image.relocations
-                    (Addr32Nb)
-                    "__tl$c_entry$unwind"))
-                "small C entries own body/bridge relocations and one complete unwind range"))])]))
+    (match (source_tests.assemble-source-for-target source (Windows))
+      [(Err _) (io.panic "small C entries did not assemble")]
+      [(Ok obj)
+        (test.assert-true
+          (and
+            (final_tests.coff-defined-symbol-once? (& obj) "tl_exported_value")
+            (final_tests.coff-defined-symbol-once? (& obj) "tl_zero")
+            (string.contains
+              (& obj)
+              (&
+                (final_tests.bytes-from-hex "56574883ec0841ffd34883c4085f5ec3"))))
+          "both C entries use a shared COFF bridge preserving SI/DI and restoring its frame")]))
   ;; Assembler SEH goldens include both ALLOC_LARGE encodings and the probe.
   (let
     [frames : (Array i64 5) (array 40 56 136 4104 524296)]
-    [prologues : (Array i64 5) (array 6 6 9 15 15)]
     [expected : (Array String 5)
       (array
         "010603000642027001600000"
@@ -48663,12 +46816,8 @@ user_fn:
         "010f05000f1108000800027001600000")]
     (for [i (iterator.range 0 5)]
       (test.assert-owned-string-eq
-        (object_windows.compiler-backend-object-entry-range-unwind-bytes
-          (array-ref frames i)
-          (array-ref prologues i)
-          true)
-        (object_target.compiler-backend-object-bytes-from-hex
-          (string.copy (& (array-ref expected i))))
+        (final_tests.coff-probe-unwind (array-ref frames i))
+        (final_tests.bytes-from-hex (string.copy (& (array-ref expected i))))
         "C entry unwind agrees with assembler saves/allocation")))
   (let
     [counts : (Array i64 8) (array 0 4 5 6 7 8 517 518)]
@@ -48734,81 +46883,6 @@ user_fn:
                   (& (ir.compiler-ir-function-seq-empty)))))
             (ir.compiler-ir-extern-seq1 provided)
             (ir.CompilerIrReturnStorageAuthority.None))))]
-    (match (be_object.compiler-backend-emit-program-object-image-target-with-mode-and-crt
-      (make-program)
-      (be_state.CompilerBackendTarget.Windows)
-      (Scalar)
-      (ir.compiler-source-spans-empty)
-      false
-      false)
-      [(Err diag)
-        (test.assert-true
-          false
-          (cdiag.compiler-diagnostic-message (__tl-box-place diag)))]
-      [(Ok image)
-        (match (coff.compiler-object-coff-render image)
-          [(Err _) (test.assert-true false "C entry COFF rendering")]
-          [(Ok bytes)
-            (let
-              [entry : i64
-                (+
-                  (layout.compiler-object-layout-u32-at
-                    bytes
-                    (+
-                      (coff.compiler-object-coff-section-header-offset
-                        image
-                        cobj.text-id)
-                      20))
-                  (layout.compiler-object-layout-section-label-offset
-                    image
-                    cobj.text-id
-                    "bridge_c"))]
-              [unwind : i64
-                (+
-                  (layout.compiler-object-layout-u32-at
-                    bytes
-                    (+
-                      (coff.compiler-object-coff-section-header-offset
-                        image
-                        coff_sections.xdata-id)
-                      20))
-                  (layout.compiler-object-layout-section-label-offset
-                    image
-                    coff_sections.xdata-id
-                    "bridge_c$unwind"))]
-              [prefix : String
-                (object_target.compiler-backend-object-bytes-from-hex
-                  "56574883ec18488b4424504889c6488b4424584889c7488b4424604889442400488b4424684889442408")]
-              [xdata : String
-                (object_target.compiler-backend-object-bytes-from-hex
-                  "010603000622027001600000")]
-              (test.assert-owned-string-eq
-                (string.substring bytes entry (string.string-length prefix))
-                prefix
-                "COFF C entry forwards all four incoming stack words")
-              (test.assert-owned-string-eq
-                (string.substring bytes unwind (string.string-length xdata))
-                xdata
-                "COFF unwind describes allocation and both Platform saves")
-              (test.assert-true
-                (and
-                  (cobj.compiler-object-relocation-list-contains?
-                    image.relocations
-                    (Call)
-                    "bridge_c$typelisp")
-                  (cobj.compiler-object-relocation-list-contains?
-                    image.relocations
-                    (Addr32Nb)
-                    "bridge_c")
-                  (cobj.compiler-object-relocation-list-contains?
-                    image.relocations
-                    (Addr32Nb)
-                    "bridge_c$end")
-                  (cobj.compiler-object-relocation-list-contains?
-                    image.relocations
-                    (Addr32Nb)
-                    "bridge_c$unwind"))
-                "C entry owns its call and complete runtime-function range"))])])
     (match (backend.compiler-backend-emit-program-target-with-mode
       (make-program)
       (be_state.CompilerBackendTarget.Windows)
@@ -48823,6 +46897,16 @@ user_fn:
         (let
           [body : String
             (compiler-backend-convention-site-body (& asm) "bridge_c")]
+          (test.assert-true
+            (match (source_tests.assemble-for-target (& asm) (Windows))
+              [(Ok obj)
+                (and
+                  (final_tests.coff-defined-symbol-once? (& obj) "bridge_c")
+                  (string.contains
+                    (& obj)
+                    (final_tests.bytes-from-hex "010603000622027001600000")))]
+              [(Err _) false])
+            "COFF carries the eight-argument bridge and its full unwind codes")
           (test.assert-true
             (and
               (asm-has? body "pushq %rsi\n" "pushq %rdi\n" "subq $24, %rsp\n")
@@ -50258,8 +48342,8 @@ user_fn:
               (asm-has? cfunc "32(%rsp)" ".seh_stackalloc ")
               (asm-has? cfunc "call *"))
             "Windows CFunc indirect call keeps 32-byte shadow space and 5th arg at 32(%rsp)"))]))
-  ;; Direct-object COFF: Internal->Platform TailCall must emit call+ret (not jmp)
-  ;; and reserve 32-byte shadow space; Internal 8-arg call places 7th/8th at 0/8(%rsp).
+  ;; Assembled COFF: Internal->Platform TailCall must emit call+ret (not jmp)
+  ;; and reserve 32-byte shadow space.
   (let
     [c-ext : ir.CompilerIrExtern
       (Extern
@@ -50281,40 +48365,40 @@ user_fn:
         (ir.compiler-ir-function-seq-prepend
           (&
             (irt.func
-              "function @main(a=%0:i64, b=%1:i64) -> i64 vars 2 {
+              "function @tail_caller(a=%0:i64, b=%1:i64) -> i64 vars 2 {
         entry:
           tailcall ext_tail_c(%0, %1) : i64
         }"))
           (& (ir.compiler-ir-function-seq-empty)))
         (ir.compiler-ir-extern-seq1 c-ext)
         (ir.CompilerIrReturnStorageAuthority.None))]
-    (match (be_object.compiler-backend-emit-program-object-image-target-with-mode-and-crt
+    (match (backend.compiler-backend-emit-program-target-with-mode
       prog
       (be_state.CompilerBackendTarget.Windows)
       (Scalar)
       (ir.compiler-source-spans-empty)
-      false
       false)
       [(Err _)
         (test.assert-true false "COFF Internal->Platform TailCall must emit")]
-      [(Ok image)
-        (test.assert-true
-          (and
-            (cobj.compiler-object-relocation-list-contains?
-              image.relocations
-              (Call)
-              "ext_tail_c")
-            (not
-              (cobj.compiler-object-relocation-list-contains?
-                image.relocations
-                (TailCall)
-                "ext_tail_c")))
-          "COFF Internal->Platform TailCall must emit a shadowed Call relocation, not a TailCall jmp")]))
+      [(Ok text)
+        (let
+          [body (compiler-backend-asm-function-body (& text) "_tl_tail_caller")]
+          (test.assert-true
+            (and
+              (asm-has?
+                body
+                "    subq $56, %rsp\n"
+                "    call ext_tail_c\n    addq $56, %rsp\n    ret\n")
+              (asm-lacks? body "jmp ext_tail_c")
+              (match (source_tests.assemble-for-target (& text) (Windows))
+                [(Ok obj)
+                  (final_tests.coff-text-relocation-to? (& obj) "ext_tail_c")]
+                [(Err _) false]))
+            "COFF Internal->Platform tail call needs a shadowed call and return"))]))
   ;; Verify shared __tl$c_entry unwind info for 8-byte frame (UWOP_ALLOC_SMALL(8)).
   (test.assert-owned-string-eq
-    (object_windows.compiler-backend-object-entry-range-unwind-bytes 8 6 true)
-    (object_target.compiler-backend-object-bytes-from-hex
-      "010603000602027001600000")
+    (final_tests.coff-probe-unwind 8)
+    (final_tests.bytes-from-hex "010603000602027001600000")
     "__tl$c_entry 8-byte alignment frame produces valid Win64 SEH unwind bytes"))
 
 ;; Hidden-result reuse renames a slot pointer's later reads to its call's
@@ -50368,27 +48452,6 @@ user_fn:
         (not (string.contains (& param) "return %2")))
       (str_cat.str-cat "a reassigned parameter keeps its own reads: " param))))
 
-(define (compiler-backend-object-bss-label-zero-bytes
-  [image : (& cobj.CompilerObjectImage)]
-  [label : (& str)]) : i64
-  (match (cobj.compiler-object-section-list-find image.sections cobj.bss-id)
-    [(Section _ records _)
-      (let
-        [count : i64 (cobj.compiler-object-data-record-list-count (& records))]
-        [found : i64 -1]
-        (for [i (iterator.range 0 (- count 1))]
-          (match (cobj.compiler-object-data-record-list-ref (& records) i)
-            [(Label name)
-              (when
-                (string.eq (& name) label)
-                (match (cobj.compiler-object-data-record-list-ref
-                  (& records)
-                  (+ i 1))
-                  [(Zero bytes) (set! found bytes)]
-                  [_ unit]))]
-            [_ unit]))
-        found)]))
-
 (test
   object-mode-bss-register-group-size-is-16
   (let
@@ -50397,30 +48460,32 @@ user_fn:
 (define (mk-pair [v : i64]) : Pair (Pair v (+ v 1)))
 (define gpair : Pair (mk-pair 20))
 (define (main) : i64 (+ gpair.x gpair.y))"]
-    (match (backend.compiler-backend-emit-source-object-image-for-target
-      (string.copy (& source))
-      (be_state.CompilerBackendTarget.Linux))
-      [(Ok image)
-        (test.assert-i64-eq
-          (compiler-backend-object-bss-label-zero-bytes (& image) "_tl_gpair")
-          16
-          "ELF object mode reserves 16 bytes in .bss for a register-group global")]
-      [(Err _)
-        (test.assert-true
-          false
-          "ELF object image emission for register-group global succeeded")])
-    (match (backend.compiler-backend-emit-source-object-image-for-target
-      source
-      (be_state.CompilerBackendTarget.Windows))
-      [(Ok image)
-        (test.assert-i64-eq
-          (compiler-backend-object-bss-label-zero-bytes (& image) "_tl_gpair")
-          16
-          "COFF object mode reserves 16 bytes in .bss for a register-group global")]
-      [(Err _)
-        (test.assert-true
-          false
-          "COFF object image emission for register-group global succeeded")])))
+    (for [index (iterator.range 0 2)]
+      (let
+        [target : be_state.CompilerBackendTarget
+          (if (= index 0)
+            (Linux)
+            (Windows))]
+        (match (backend.compiler-backend-emit-source-for-target
+          (string.copy (& source))
+          target)
+          [(Err _) (io.panic "register-group global did not compile")]
+          [(Ok text)
+            (test.assert-true
+              (asm-has?
+                text
+                (if (= index 0)
+                  "    .comm _tl_gpair, 16, 8\n"
+                  "    .comm _tl_gpair, 16, 3\n"))
+              "reserve exactly 16 bytes for a register-group global")
+            (match (source_tests.assemble-for-target (& text) target)
+              [(Ok obj)
+                (test.assert-true
+                  (=
+                    (final_tests.common-symbol-size (& obj) "_tl_gpair" target)
+                    16)
+                  "serialized common symbol reserves both words")]
+              [(Err message) (io.panic message)])])))))
 
 (test
   const-pack-rejects-non-whitelisted-uses
@@ -50656,8 +48721,40 @@ user_fn:
         (ir.compiler-ir-instr-seq-empty)))
     externs))
 
+(define (compiler-backend-archive-final-object!
+  [state : be_state.CompilerBackendState]
+  [bases : i64]
+  [program : ir.CompilerIrProgram]
+  [target : be_state.CompilerBackendTarget]
+  [symbol : (& str)]
+  [unused-symbol : (& str)]) : unit
+  (match (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+    state
+    bases
+    program
+    target
+    (Scalar)
+    (ir.compiler-source-spans-empty)
+    true
+    false
+    (profile_state.compiler-profile-state-new))
+    [(Err diag) (io.panic (cdiag.compiler-diagnostic-message (& (deref diag))))]
+    [(Ok buf)
+      (let
+        [text (text_buf.render buf)]
+        (match (source_tests.assemble-for-target (& text) target)
+          [(Err message) (io.panic message)]
+          [(Ok obj)
+            (test.assert-true
+              (and
+                (string.contains (& obj) symbol)
+                (or
+                  (string.eq unused-symbol "")
+                  (not (string.contains (& obj) unused-symbol))))
+              "archive runtime object preserves referenced symbols and omits unused externs")]))]))
+
 (test
-  object-mode-archive-runtime-eligibility-and-coff
+  archive-runtime-final-assembly-and-coff
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [type-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
@@ -50774,155 +48871,94 @@ user_fn:
     (be_state.compiler-backend-state-set-startup-init-symbols!
       state-startup
       startup-syms)
-    (test.assert-true
-      (match (be_object.compiler-backend-object-program-eligibility-with-type-segment-bases-and-profile-state
-        state-archive
-        type-bases
-        (ir.clone-compiler-ir-program (& self-contained))
-        (be_state.CompilerBackendTarget.Windows)
-        (profile_state.compiler-profile-state-new))
-        [(Eligible) true]
-        [_ false])
-      "archive-runtime self-contained program with unreferenced TypeLisp extern stays Windows COFF eligible")
-    (match (be_object.compiler-backend-emit-program-object-image-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
+    (compiler-backend-archive-final-object!
       state-archive
       type-bases
-      (ir.clone-compiler-ir-program (& self-contained))
-      (be_state.CompilerBackendTarget.Windows)
-      (Scalar)
-      (ir.compiler-source-spans-empty)
-      true
-      false
-      false
-      (profile_state.compiler-profile-state-new))
-      [(Ok image)
-        (test.assert-true
-          (coff.compiler-object-coff-image-supported? (& image))
-          "archive-runtime self-contained image is COFF-supported")
-        (match (coff.compiler-object-coff-render (& image))
-          [(Ok obj)
-            (test.assert-i64-eq
-              (layout.compiler-object-layout-u16-at (& obj) 0)
-              0x8664
-              "archive-runtime direct COFF carries AMD64 machine header")]
-          [(Err msg)
-            (test.assert-true
-              false
-              (str_cat.str-cat "COFF render failed: " msg))])]
-      [(Err _)
-        (test.assert-true
-          false
-          "archive-runtime self-contained COFF object image emission failed")])
-    (test.assert-true
-      (match (be_object.compiler-backend-object-program-eligibility-with-type-segment-bases-and-profile-state
-        state-archive
-        type-bases
-        (ir.clone-compiler-ir-program (& calls-c))
-        (be_state.CompilerBackendTarget.Windows)
-        (profile_state.compiler-profile-state-new))
-        [(Eligible) true]
-        [_ false])
-      "archive-runtime program calling C-ABI GetStdHandle stays Windows COFF eligible")
-    (test.assert-true
-      (match (be_object.compiler-backend-object-program-eligibility-with-type-segment-bases-and-profile-state
-        state-archive
-        type-bases
-        (ir.clone-compiler-ir-program (& calls-c-tl-alias))
-        (be_state.CompilerBackendTarget.Windows)
-        (profile_state.compiler-profile-state-new))
-        [(Unsupported (UnsupportedSemantics)) true]
-        [_ false])
-      "archive-runtime call to non-tl_ C-ABI extern with tl_ link symbol falls back on Windows")
-    (test.assert-true
-      (match (be_object.compiler-backend-object-program-eligibility-with-type-segment-bases-and-profile-state
-        state-archive
-        type-bases
-        calls-c-tl-alias
-        (be_state.CompilerBackendTarget.Linux)
-        (profile_state.compiler-profile-state-new))
-        [(Unsupported (UnsupportedSemantics)) true]
-        [_ false])
-      "archive-runtime call to non-tl_ C-ABI extern with tl_ link symbol falls back on Linux")
-    (test.assert-true
-      (match (be_object.compiler-backend-object-program-eligibility-with-type-segment-bases-and-profile-state
-        state-archive
-        type-bases
-        calls-c-underscore-tl-alias
-        (be_state.CompilerBackendTarget.Windows)
-        (profile_state.compiler-profile-state-new))
-        [(Unsupported (UnsupportedSemantics)) true]
-        [_ false])
-      "archive-runtime call to non-tl_ C-ABI extern with _tl_ link symbol falls back")
-    (test.assert-true
-      (match (be_object.compiler-backend-object-program-eligibility-with-type-segment-bases-and-profile-state
-        state-archive
-        type-bases
-        calls-c-dunder-tl-alias
-        (be_state.CompilerBackendTarget.Windows)
-        (profile_state.compiler-profile-state-new))
-        [(Unsupported (UnsupportedSemantics)) true]
-        [_ false])
-      "archive-runtime call to non-tl_ C-ABI extern with __tl_ link symbol falls back")
-    (test.assert-true
-      (match (be_object.compiler-backend-object-program-eligibility-with-type-segment-bases-and-profile-state
-        state-startup
-        type-bases
-        (ir.clone-compiler-ir-program (& self-contained))
-        (be_state.CompilerBackendTarget.Windows)
-        (profile_state.compiler-profile-state-new))
-        [(Unsupported (UnsupportedSemantics)) true]
-        [_ false])
-      "non-empty startup-init-symbols still falls back to assembly")
-    (test.assert-true
-      (match (be_object.compiler-backend-object-program-eligibility-with-type-segment-bases-and-profile-state
-        state-archive
-        type-bases
-        (ir.clone-compiler-ir-program (& calls-archive))
-        (be_state.CompilerBackendTarget.Windows)
-        (profile_state.compiler-profile-state-new))
-        [(Unsupported (UnsupportedSemantics)) true]
-        [_ false])
-      "archive-runtime call to TypeLisp extern falls back on Windows")
-    (test.assert-true
-      (match (be_object.compiler-backend-object-program-eligibility-with-type-segment-bases-and-profile-state
-        state-archive
-        type-bases
-        (ir.clone-compiler-ir-program (& calls-archive))
-        (be_state.CompilerBackendTarget.Linux)
-        (profile_state.compiler-profile-state-new))
-        [(Unsupported (UnsupportedSemantics)) true]
-        [_ false])
-      "archive-runtime call to TypeLisp extern falls back on Linux")
-    (test.assert-true
-      (match (be_object.compiler-backend-object-program-eligibility-with-type-segment-bases-and-profile-state
-        state-archive
-        type-bases
-        reads-archive-global
-        (be_state.CompilerBackendTarget.Windows)
-        (profile_state.compiler-profile-state-new))
-        [(Unsupported (UnsupportedSemantics)) true]
-        [_ false])
-      "archive-runtime read of TypeLisp global extern falls back")
-    (test.assert-true
-      (match (be_object.compiler-backend-object-program-eligibility-with-type-segment-bases-and-profile-state
-        state-archive
-        type-bases
-        stores-archive-global
-        (be_state.CompilerBackendTarget.Windows)
-        (profile_state.compiler-profile-state-new))
-        [(Unsupported (UnsupportedSemantics)) true]
-        [_ false])
-      "archive-runtime store to TypeLisp global extern falls back")
-    (test.assert-true
-      (match (be_object.compiler-backend-object-program-eligibility-with-type-segment-bases-and-profile-state
-        state-non-archive
-        type-bases
-        calls-archive
-        (be_state.CompilerBackendTarget.Windows)
-        (profile_state.compiler-profile-state-new))
-        [(Eligible) true]
-        [_ false])
-      "non-archive-runtime TypeLisp extern call stays eligible for library extraction")))
+      self-contained
+      (Windows)
+      "main"
+      "_tl_stdlib_math_archive_helper")
+    (compiler-backend-archive-final-object!
+      state-archive
+      type-bases
+      calls-c
+      (Windows)
+      "GetStdHandle"
+      "")
+    (compiler-backend-archive-final-object!
+      state-archive
+      type-bases
+      (ir.clone-compiler-ir-program (& calls-c-tl-alias))
+      (Windows)
+      "tl_alloc"
+      "")
+    (compiler-backend-archive-final-object!
+      state-archive
+      type-bases
+      calls-c-tl-alias
+      (Linux)
+      "tl_alloc"
+      "")
+    (compiler-backend-archive-final-object!
+      state-archive
+      type-bases
+      calls-c-underscore-tl-alias
+      (Windows)
+      "_tl_sync_helper"
+      "")
+    (compiler-backend-archive-final-object!
+      state-archive
+      type-bases
+      calls-c-dunder-tl-alias
+      (Windows)
+      "__tl_sync_helper"
+      "")
+    (compiler-backend-archive-final-object!
+      state-startup
+      type-bases
+      (compiler-backend-archive-object-test-main-returning-42
+        (ir.compiler-ir-extern-seq-empty))
+      (Windows)
+      "_tl___tl_mod_init_stdlib_format"
+      "")
+    (compiler-backend-archive-final-object!
+      state-archive
+      type-bases
+      (ir.clone-compiler-ir-program (& calls-archive))
+      (Windows)
+      "_tl_stdlib_math_archive_helper"
+      "")
+    (compiler-backend-archive-final-object!
+      state-archive
+      type-bases
+      (ir.clone-compiler-ir-program (& calls-archive))
+      (Linux)
+      "_tl_stdlib_math_archive_helper"
+      "")
+    (compiler-backend-archive-final-object!
+      state-archive
+      type-bases
+      reads-archive-global
+      (Windows)
+      "_tl_stdlib_format_archive_cell"
+      "")
+    (compiler-backend-archive-final-object!
+      state-archive
+      type-bases
+      stores-archive-global
+      (Windows)
+      "_tl_stdlib_format_archive_cell"
+      "")
+    (compiler-backend-archive-final-object!
+      state-non-archive
+      type-bases
+      calls-archive
+      (Windows)
+      "_tl_stdlib_math_archive_helper"
+      "")
+    (backend.compiler-backend-state-release-final-arenas! state-archive)
+    (backend.compiler-backend-state-release-final-arenas! state-startup)
+    (backend.compiler-backend-state-release-final-arenas! state-non-archive)))
 
 (test
   backend-group-spillpair-and-addr-of-homes
@@ -51321,7 +49357,7 @@ user_fn:
               "pinned cold block in shrink-wrap prefix must not move")])])))
 
 (test
-  c60-cold-compact-switch-and-direct-object-fallback
+  c60-cold-compact-switch
   (let
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [state-o2 : be_state.CompilerBackendState
@@ -51356,17 +49392,6 @@ user_fn:
            return 2
          c3:
            return 3")]
-    [cold-prog : ir.CompilerIrProgram
-      (irt.program
-        "function @cold_fn(x=%0:i64) -> i64 vars 1 cold {
-         entry:
-           return %0
-         }
-         function @main() -> i64 vars 1 {
-         entry:
-           %0 = call cold_fn(42) : i64
-           return %0
-         }")]
     (be_state.compiler-backend-state-set-opt-level! state-o2 2)
     (be_state.compiler-backend-state-set-absolute-switch-ok! state-o2 true)
     (be_state.compiler-backend-state-set-opt-level! state-o1 1)
@@ -51419,26 +49444,6 @@ user_fn:
               seq
               false))
           "warm function skips compact switch table at -O1 even on Win64/PIC")])
-    (test.assert-true
-      (match (backend.compiler-backend-object-program-eligibility-with-pools-and-profile-state
-        state-o2
-        (ast.ast-node-pool-context-capture-active)
-        (ir.clone-compiler-ir-program (& cold-prog))
-        (be_state.CompilerBackendTarget.Linux)
-        (profile_state.compiler-profile-state-new))
-        [(Unsupported (UnsupportedSemantics)) true]
-        [_ false])
-      "eligible cold function at -O2 uses driver assembly fallback on direct-object route")
-    (test.assert-true
-      (match (backend.compiler-backend-object-program-eligibility-with-pools-and-profile-state
-        state-o1
-        (ast.ast-node-pool-context-capture-active)
-        cold-prog
-        (be_state.CompilerBackendTarget.Linux)
-        (profile_state.compiler-profile-state-new))
-        [(Eligible) true]
-        [_ false])
-      "cold function at -O1 keeps direct-object route")
     (backend.compiler-backend-state-release-final-arenas! state-o2)
     (backend.compiler-backend-state-release-final-arenas! state-o1)))
 

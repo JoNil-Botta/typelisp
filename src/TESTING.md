@@ -178,7 +178,7 @@ for immutable literal pools: empty/singleton, independent and competing owners,
 suffix chains, input permutations, interior NUL, UTF-8 and larger collections.
 Every input retains exact bytes plus its terminal zero and an aligned pointer/length
 header after the input arena is destroyed. The backend smoke runs the same checks;
-mutable binary constants keep independent storage. Assembly and direct objects
+mutable binary constants keep independent storage. Final assembly and serialization
 consume the same literal records. `packed_string_literals` compares complete
 native stdout for suffixes, competing owners, repeated, empty and UTF-8 literals
 at opt0/1/2 on both hosts.
@@ -186,7 +186,7 @@ at opt0/1/2 on both hosts.
 `stdlib/tests/process_argv.tl` covers the Windows encoder's exact Microsoft C
 argv goldens and byte limit, both native spawn modes, and all 4096 public
 arguments. Keep empty/tab/quote/trailing-backslash cases and exact framed
-child output. Windows text and direct-object startup must decode the same
+child output. Windows startup must decode the same
 rules, preserving program-name quoting separately; update their existing
 executable-template payload and ordered-event identities together.
 
@@ -1397,7 +1397,7 @@ object strings and rendered bytes after lower IR retirement and a subsequent
 source compilation. It also retires the input arena of both shared literal
 producers and checks exact String/Bytes records, including NUL/high-bit bytes
 and empty strings. Package build/run fixtures consume opt0 object images after
-that retirement boundary; the direct-object retention bound stays unchanged.
+that retirement boundary.
 
 `compiler-ast-context-dedup-half-load` in `src/tests/compiler_ast_types_smoke.tl`
 checks explicit type-index growth with an installed decoy, colliding hashes,
@@ -2915,14 +2915,14 @@ executable. It builds `src/main.tl` with the compiler under test and runs
 `tests/codegen/native-link.cases` with that driver as the compiler: generated
 file-to-file assembly for multi-file and package imports, stdlib imports,
 runtime helpers, dynamic arrays, traps, and stack-argument call shape, plus the
-direct-object (no-assembler) ELF link path via `build --direct`.
+in-process ELF assembly and link path via `build --direct`.
 
 `scripts/verify-fs-rooted-linux.sh` owns the private rooted exclusive-create
 filesystem boundary. It runs retained-descriptor rename, final-component and
 child symlink refusal, deterministic mkdir/reacquire substitution, competing
 `O_EXCL` writers, short-write/EINTR/cancellation and stage-specific failure
 injection, exact close-attempt accounting, mode/content checks, and the
-direct-object-enabled semantic-fallback planner. It also exercises a real
+in-process ELF assembly and execution with external assembly blocked. It also exercises a real
 `RESOLVE_NO_XDEV` bind-mount race when the runner has mount permission and
 prints an explicit limitation when it does not.
 
@@ -3408,12 +3408,10 @@ prefix, dotted-path, provenance and surface-summary owners after retirement.
 The four `backend_source_import_*` fixtures run in the native corpus at
 opt0/1/2 on both hosts. `stage2-backend-source-import-context` additionally
 builds a test-only source-helper driver and compares executable exit 42 and
-empty output through assembly, serialized raw objects and the ordinary CLI.
-The required gate performs 12 route checks per host. The allocation fixture
-keeps assembly/CLI execution plus an explicit object-eligibility exclusion;
-it must not execute an unadmitted raw image with #8317's placeholder runtime
-symbols. The shared native-link helper links serialized objects with the same
-entry, libraries and flags as its assembly path.
+empty output through an independent assembler, the in-process assembler and
+the ordinary CLI. The required gate performs 12 checks per host, including
+the allocation fixture through all three paths. Both assembler outputs link
+with the same entry, libraries and flags.
 
 The `legacy_box_get_*_reject` safety fixtures pin the E0207 receiver span for
 quote-only `box-get` and `__tl-box-place` borrows through references, including
@@ -3477,9 +3475,9 @@ only the base-taint check must fail the mutable-base assertion.
 ## Linux stack protection
 
 `scripts/verify-linux-stack-protection.sh` is the Linux guard/probe gate. It
-compares GNU-as bytes with direct encoding at the 4096/32768-byte boundaries and through
+compares GNU-as bytes with in-process assembly at the 4096/32768-byte boundaries and through
 1 GiB, then executes small and large non-tail recursion on the production 1 GiB
-stack at opt0/1/2 through text and admitted direct-object emission. Each compile
+stack at opt0/1/2 through independent and in-process assembly. Each compile
 is capped at 512 MiB/120 seconds; each overflow execution at 2048 MiB/120 seconds,
 with core dumps disabled. GDB records the guard mapping and fault address and
 re-delivers SIGSEGV; large-frame faults must occur at the prologue's probe touch.
@@ -3492,7 +3490,7 @@ and touch at both loop and remainder PCs. The fixture inventory is
 `tests/fixtures/linux-stack-protection.fixtures.cases`.
 
 The physical-decrement audit covers framed/FPO/CSR/shrink-wrapped entries,
-adapters, SPMD/call staging and direct-object call/phi staging. Text expansion
+adapters, SPMD, call and phi staging. Text expansion
 occurs after rebasing, peephole and dead-store analyses. A conservative untouched
 descent bound is 37015 bytes: a 32768-byte entry decrement, one 4096-byte balanced
 instruction-local staging window, 128 red-zone bytes, 15 alignment bytes and

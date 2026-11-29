@@ -40,7 +40,7 @@ for MODE in faults concurrency; do
         faults) CFG=process-linux-test-hooks ;;
         concurrency) CFG=process-child-concurrency-test ;;
     esac
-    echo "[process-runtime-linux] compile assembly fallback: $MODE"
+    echo "[process-runtime-linux] compile final assembly: $MODE"
     "$COMPILER" compile "$SOURCE" -o "$ASM" \
         --target linux-x86_64 --backend-mode scalar \
         --cfg "$CFG" --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT" \

@@ -12,7 +12,7 @@
       (thread.semaphore-close (thread.ThreadSemaphore handle))
       (sync.atomic-i64-load addr 0))))
 
-(define (reconstruct [words : (& words (__tl_dyn-array i64))]) : channel_i64.Channel
+(define (reconstruct [words : (& words (__tl_dyn-array i64))]) : channel_i64.ShareResult
   (unsafe
     (channel_i64.load-raw words 0)))
 

@@ -7692,15 +7692,6 @@
       (& (load.compiler-load-serial-test-session-state))
       1)))
 
-(define (build-package-worker-spawn-supported? [executable : (& str)])
-  (:cold) : bool
-  (match (process.output
-    (process.command
-      (string.copy executable)
-      (build_run_core.source-tool-args-append (process.args-empty) "--version")))
-    [(OkProcessOutput output) (= (process.output-status output) 0)]
-    [(ErrProcessOutput _) false]))
-
 (define (build-package-run-doctest-worker-or-inline
   [resolved : (& load.ResolvedCompilerConfig)]
   [owner : String]
@@ -7843,10 +7834,6 @@
             config.manifest.deps
             (build-package-kind-entry? config.manifest.kind)
             config.resolved.values.debug)))]))
-
-(define (build-package-async-process-supported?)
-  (:cold) : bool
-  (not (string.eq (env.path-list-separator) ";")))
 
 (define (build-package-deps-built?
   [manifest-dir : String]
@@ -7999,21 +7986,23 @@
           (+ index 1)
           count
           remaining)
-        (let
-          [worker
-            (try (build-package-start-worker tools node options lock-policy))]
-          (build-string-index-map-put! (&mut scheduled) manifest-path 1)
-          (build-package-schedule-pass-with
-            tools
-            nodes
-            scheduled
-            built
-            options
-            lock-policy
-            (More worker (box workers))
-            (+ index 1)
-            count
-            (- remaining 1)))))))
+        (match (build-package-start-worker tools node options lock-policy)
+          [(Err message)
+            (cleanup-build-package-graph-worker-list workers)
+            (Err message)]
+          [(Ok worker)
+            (build-string-index-map-put! (&mut scheduled) manifest-path 1)
+            (build-package-schedule-pass-with
+              tools
+              nodes
+              scheduled
+              built
+              options
+              lock-policy
+              (More worker (box workers))
+              (+ index 1)
+              count
+              (- remaining 1))])))))
 
 (define (build-package-schedule-pass
   [tools : (& native_tools.SourceToolBindings)]
@@ -8305,6 +8294,18 @@
     announce
     false))
 
+(define (build-package-async-worker-supported? [executable : (& str)])
+  (:cold) : bool
+  (match (process.start
+    (process.command
+      (string.copy executable)
+      (build_run_core.source-tool-args-append (process.args-empty) "--version")))
+    [(OkProcessChild child)
+      (match (process.wait (&mut child))
+        [(OkProcessOutput output) (= (process.output-status output) 0)]
+        [(ErrProcessOutput _) false])]
+    [(ErrProcessChild _) false]))
+
 (define (build-package-emit-graph-nodes
   [tools : (& native_tools.SourceToolBindings)]
   [nodes : BuildPackageGraphNodeVec]
@@ -8314,8 +8315,8 @@
   [announce : bool])
   (:cold) : i64
   (if (and
-    (build-package-async-process-supported?)
-    (build-package-worker-spawn-supported? (& options.paths.executable)))
+    (!= (user_config.user-config-jobs) 1)
+    (build-package-async-worker-supported? (& options.paths.executable)))
     (build-package-emit-graph-nodes-parallel
       tools
       nodes

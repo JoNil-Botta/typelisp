@@ -727,6 +727,14 @@
           : i64)
         values.len)]))
 
+;; The macro map's revision: a cached macro lookup holds while the map of that
+;; owner still reports it. A zero owner or revision is exhaustion, never
+;; current (`compiler-symbol-map-revision-current?`).
+(define (compiler-symbols-macro-map-revision
+  [symbols : (& symbols CompilerSymbols)]) : CompilerSymbolMapRevision
+  (match symbols
+    [(CompilerSymbols _ _ macros _ _ _) (compiler-symbol-map-revision macros)]))
+
 (define (compiler-symbols-lookup-macro-id
   [symbols : (& symbols CompilerSymbols)]
   [name-id : i64]) : option_i64.Option

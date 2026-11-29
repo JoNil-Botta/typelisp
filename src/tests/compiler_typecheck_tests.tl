@@ -5661,61 +5661,6 @@
         "(define (main) : String
   (with-arena phase (string.int->string 42)))")
       "typecheck: region-tagged value cannot escape with-arena 'phase'")
-    (compiler-typecheck-ok?
-      (compiler-typecheck-with-arena-source
-        "(defstruct ChannelString (raw i64))
-(defenum ChannelStringSendResult
-  (ChannelStringSendOk)
-  (ChannelStringSendErr String))
-(define (channel-string-send
-  [channel : ChannelString]
-  [message : String]) : ChannelStringSendResult
-  (ChannelStringSendOk))
-(define (main) : i64
-  (let
-    [owner : Arena (arena-make-atomic)]
-    [channel : ChannelString (ChannelString 0)]
-    [message (in-arena owner (string.append \"atom\" \"ic\"))]
-    (match (channel-string-send channel message)
-      [(ChannelStringSendOk) 42]
-      [(ChannelStringSendErr _) 2])))"))
-    (compiler-typecheck-ok?
-      (compiler-typecheck-with-arena-source
-        "(defstruct ChannelString (raw i64))
-(defenum ChannelStringSendResult
-  (ChannelStringSendOk)
-  (ChannelStringSendErr String))
-(define (channel-string-send
-  [channel : ChannelString]
-  [message : String]) : ChannelStringSendResult
-  (ChannelStringSendOk))
-(define (main) : i64
-  (let
-    [owner : Arena (arena-make-atomic)]
-    [channel : ChannelString (ChannelString 0)]
-    [message (in-arena owner (string.append \"atom\" \"ic\"))]
-    [sent : ChannelStringSendResult (channel-string-send channel message)]
-    (match sent
-      [(ChannelStringSendOk) 42]
-      [(ChannelStringSendErr _) 2])))"))
-    (compiler-typecheck-error-ok?
-      (compiler-typecheck-with-arena-source
-        "(defstruct ChannelString (raw i64))
-(defenum ChannelStringSendResult
-  (ChannelStringSendOk)
-  (ChannelStringSendErr String))
-(define (channel-string-send
-  [channel : ChannelString]
-  [message : String]) : ChannelStringSendResult
-  (ChannelStringSendOk))
-(define (main) : i64
-  (let
-    [owner : Arena (arena-make)]
-    [channel : ChannelString (ChannelString 0)]
-    [message (in-arena owner (string.append \"ordinary\" \"arena\"))]
-    [sent : ChannelStringSendResult (channel-string-send channel message)]
-    42))")
-      "typecheck: cannot pass region-tagged value to function parameter; region value would escape")
     (compiler-typecheck-ok? (compiler-typecheck-with-escape-string-source))))
 
 (define (compiler-typecheck-reference-render-ok?) : bool

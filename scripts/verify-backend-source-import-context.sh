@@ -35,7 +35,8 @@ check_assembly() {
     "$DRIVER" "$NL_HOST_OS" asm "$_asm_source" "$WORK/$_asm_name.s"
     if [ "$NL_HOST_OS" = windows ]; then
         configure_windows_clang_env
-        "$TYPELISP_WINDOWS_CLANG_POSIX" --target=x86_64-pc-windows-msvc \n            -c "$WORK/$_asm_name.s" -o "$WORK/$_asm_name.$NL_OBJ_EXT"
+        "$TYPELISP_WINDOWS_CLANG_POSIX" --target=x86_64-pc-windows-msvc \
+            -c "$WORK/$_asm_name.s" -o "$WORK/$_asm_name.$NL_OBJ_EXT"
     else
         as "$WORK/$_asm_name.s" -o "$WORK/$_asm_name.$NL_OBJ_EXT"
     fi

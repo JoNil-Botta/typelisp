@@ -3926,6 +3926,20 @@
     (string.eq base "tl_bytes_view_from_bytes_parts")
     (string.eq base "tl_bytes_mut_view_from_bytes_parts")))
 
+(define (lower-stdlib-string-extern-owner?
+  [ctx : tc_core.TcContext]
+  [module-id : i64]
+  [provenance-id : i64]) : bool
+  ;; Both stdlib.string and a short import through --stdlib-root can resolve
+  ;; to the string module. The loader records which provider supplied it.
+  (and
+    (or
+      (= module-id (ci.intern "stdlib.string"))
+      (= module-id (ci.intern "string")))
+    (=
+      (tc_core.tc-provider-id-for-provenance ctx provenance-id)
+      (load.compiler-load-provider-stdlib))))
+
 (define (lower-view-from-parts-call?
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
@@ -3951,9 +3965,13 @@
           (=
             (csym.compiler-symbol-handle-kind handle)
             (csym.compiler-symbol-kind-extern))
-          (=
+          (lower-stdlib-string-extern-owner?
+            ctx
             (tc_core.tc-move-global-owner-module-id ctx handle)
-            (ci.intern "stdlib.string"))
+            (csym.compiler-symbols-provenance-id-at-index-or
+              symbols
+              (csym.compiler-symbol-handle-index handle)
+              -1))
           (match (csym.compiler-symbols-decl-at-index
             symbols
             (csym.compiler-symbol-handle-index handle))
@@ -4023,7 +4041,13 @@
       (and
         (string.eq base "tl_str_from_parts")
         str-extern?
-        (= (tc_core.tc-context-module-id ctx) (ci.intern "stdlib.string"))
+        (lower-stdlib-string-extern-owner?
+          ctx
+          (tc_core.tc-context-module-id ctx)
+          (tc_core.tc-decl-value-provenance-id
+            ctx
+            (tc_core.tc-context-module-id ctx)
+            name))
         (lower-str-from-parts-signature? ctx ty))
       (lower-bytes-from-parts-base?
         (if (tc_core.tc-name-qualified? base)

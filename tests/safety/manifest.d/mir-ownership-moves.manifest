@@ -119,7 +119,7 @@ mir_comptime_syntax_move_reject|check-fail|tests/safety/mir_comptime_syntax_move
 mir_comptime_syntax_match_ok|check-ok|tests/safety/mir_comptime_syntax_match_ok.tl|-|-
 mir_box_bridge_duplicate_reject|check-fail|tests/safety/mir_box_bridge_duplicate_reject.tl|-|use of moved value `boxed`
 mir_box_bridge_shared_write_reject|check-fail|tests/safety/mir_box_bridge_shared_write_reject.tl|tests/safety/mir_box_bridge_shared_write_reject.tl:11:12|cannot mutably borrow `state.storage` behind a shared reference
-mir_extern_view_borrow_reject|check-fail|tests/safety/mir_extern_view_borrow_reject.tl|tests/safety/mir_extern_view_borrow_reject.tl:20:23|cannot move borrowed place `text`
+mir_extern_view_borrow_reject|check-fail|tests/safety/mir_extern_view_borrow_reject.tl|tests/safety/mir_extern_view_borrow_reject.tl:17:23|cannot move borrowed place `text`
 mir_extern_view_borrow_ok|run-exit|tests/safety/mir_extern_view_borrow_ok.tl|9|-
 mir_string_compare_read_ok|check-ok|tests/safety/mir_string_compare_read_ok.tl|-|-
 mir_string_compare_moved_reject|check-fail|tests/safety/mir_string_compare_moved_reject.tl|tests/safety/mir_string_compare_moved_reject.tl:11:12|use of moved value `text`

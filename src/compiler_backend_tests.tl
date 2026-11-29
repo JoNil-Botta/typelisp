@@ -31642,6 +31642,8 @@ entry:
 
 (define (compiler-backend-int-return-compare-global-memory-ok?) : bool
   (let
+    [global-name : i64 (ci.intern "tls_current_arena")]
+    [function-name : i64 (ci.intern "ret_int_compare_global")]
     [backend-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
@@ -31650,16 +31652,13 @@ entry:
         (&
           (regalloc.CompilerRegAssignment 0 (Register cabi.compiler-reg-id-rax)))
         (regalloc.compiler-reg-assignments-prepend
-          (&
-            (regalloc.CompilerRegAssignment
-              1
-              (Remat (Global (ci.intern "tls_current_arena")))))
+          (& (regalloc.CompilerRegAssignment 1 (Remat (Global global-name))))
           (regalloc.compiler-reg-assignment-table-empty)))]
     (asm-ok?
       (be_scalar.compiler-backend-emit-binop-return
         (ast.ast-node-pool-reader-type-segment-bases)
         backend-state
-        (ci.intern "ret_int_compare_global")
+        function-name
         (ir.compiler-ir-block-list-empty)
         (compiler-backend-scratch-test-types-from 0 2)
         (Empty)
@@ -31669,7 +31668,7 @@ entry:
         (Var 0)
         (Var 1)
         (I64))
-      (has "(%rip), %rax\n" "    sete %al\n")
+      (has "    cmpq _tl_tls_current_arena(%rip), %rax\n" "    sete %al\n")
       (lacks "%r8"))))
 
 (define (compiler-backend-int-return-compare-reuses-lhs-home-ok?) : bool

@@ -2202,13 +2202,24 @@
 ;; bytes on both targets.
 (define (compiler-backend-final-compare-target-bytes-ok?
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (source_tests.assemble-source-for-target
+  (match (backend.compiler-backend-emit-source-for-target
     (compiler-backend-object-compare-source)
     target)
-    [(Ok obj)
-      (and
-        (string.contains (& obj) (final_tests.bytes-from-hex "0f92"))
-        (string.contains (& obj) (final_tests.bytes-from-hex "0f96")))]
+    [(Ok text)
+      (let
+        [ult (compiler-backend-asm-function-body text "_tl_ult")]
+        [nle (compiler-backend-asm-function-body text "_tl_nle")]
+        (and
+          (asm-has? ult "    cmpq ")
+          (asm-has? ult "    setb %al")
+          (asm-has? nle "    cmpl ")
+          (asm-has? nle "    setbe %al")
+          (match (source_tests.assemble-for-target (& text) target)
+            [(Ok obj)
+              (and
+                (string.contains (& obj) (final_tests.bytes-from-hex "0f92"))
+                (string.contains (& obj) (final_tests.bytes-from-hex "0f96")))]
+            [(Err _) false])))]
     [(Err _) false]))
 
 (test
@@ -48386,8 +48397,10 @@ user_fn:
             (match (source_tests.assemble-for-target (& text) target)
               [(Ok obj)
                 (test.assert-true
-                  (string.contains (& obj) "_tl_gpair")
-                  "serialized object has the register-group global")]
+                  (=
+                    (final_tests.common-symbol-size (& obj) "_tl_gpair" target)
+                    16)
+                  "serialized common symbol reserves both words")]
               [(Err message) (io.panic message)])])))))
 
 (test

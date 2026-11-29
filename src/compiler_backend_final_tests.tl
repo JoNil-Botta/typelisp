@@ -63,6 +63,60 @@
         (and short? (= n 8))
         (= (layout.compiler-object-layout-u8-at obj (+ at n)) 0)))))
 
+(define (common-symbol-size
+  [obj : (& str)]
+  [name : (& str)]
+  [target : state.CompilerBackendTarget]) : i64
+  (match target
+    [(Linux)
+      (let
+        [table (elf-section obj ".symtab")]
+        [strings (elf-section obj ".strtab")]
+        (when (or (< table 0) (< strings 0)) (return -1))
+        (let
+          [start (elf.compiler-object-elf-section-field obj table 24)]
+          [size (elf.compiler-object-elf-section-field obj table 32)]
+          [strtab (elf.compiler-object-elf-section-field obj strings 24)]
+          (for [i
+            (iterator.range 0 (/ size elf.compiler-object-elf-symbol-size))]
+            (let
+              [row (+ start (* i elf.compiler-object-elf-symbol-size))]
+              [at (+ strtab (layout.compiler-object-layout-u32-at obj row))]
+              (when
+                (and
+                  (=
+                    (layout.compiler-object-layout-u16-at obj (+ row 6))
+                    0xfff2)
+                  (string.is-string-prefix-at obj name at)
+                  (=
+                    (layout.compiler-object-layout-u8-at
+                      obj
+                      (+ at (string.string-length name)))
+                    0))
+                (return
+                  (bit-or
+                    (layout.compiler-object-layout-u32-at obj (+ row 16))
+                    (shl
+                      (layout.compiler-object-layout-u32-at obj (+ row 20))
+                      32))))))))]
+    [(Windows)
+      (let
+        [symbols (layout.compiler-object-layout-u32-at obj 8)]
+        [count (layout.compiler-object-layout-u32-at obj 12)]
+        [strtab (+ symbols (* 18 count))]
+        [i : i64 0]
+        (while (< i count)
+          (let
+            [row (+ symbols (* 18 i))]
+            (when
+              (and
+                (= (layout.compiler-object-layout-u16-at obj (+ row 12)) 0)
+                (= (layout.compiler-object-layout-u8-at obj (+ row 16)) 2)
+                (coff-symbol-name-matches? obj row strtab name))
+              (return (layout.compiler-object-layout-u32-at obj (+ row 8))))
+            (+= i (+ 1 (layout.compiler-object-layout-u8-at obj (+ row 17)))))))])
+  -1)
+
 (define (coff-text-relocation-to? [obj : (& str)] [name : (& str)]) : bool
   (let
     [symbols (layout.compiler-object-layout-u32-at obj 8)]
@@ -234,9 +288,44 @@
         "tl_tlci_call_image_entry"
         "tl_tlci_call_macro_entry")]
     (unless (and (>= code 0) (>= pdata 0) (>= xdata 0)) (return false))
-    (match (reader.parse-final! (&mut parser) text)
-      [(Ok _) unit]
-      [(Err _) (return false)])
+    ;; Mark the byte after each fixture's terminal instruction independently of
+    ;; the emitted unwind directives. Labels consume no bytes.
+    (let
+      [marked (string.copy text)]
+      (for [i (iterator.range 0 5)]
+        (let
+          [label
+            (str_cat.str-cat "\n" (string.copy (& (array-ref names i))) ":\n")]
+          [terminal : String
+            (if (< i 2)
+              "    call ExitProcess\n"
+              "    ret\n")]
+          [start
+            (backend.compiler-backend-string-find-from (& marked) (& label) 0)]
+          (when (< start 0) (return false))
+          (let
+            [at
+              (backend.compiler-backend-string-find-from
+                (& marked)
+                (& terminal)
+                start)]
+            (when (< at 0) (return false))
+            (let
+              [end (+ at (string.string-length (& terminal)))]
+              (set!
+                marked
+                (str_cat.str-cat
+                  (string.substring (& marked) 0 end)
+                  ".L_expected_end_"
+                  (string.int->string i)
+                  ":\n"
+                  (string.substring
+                    (& marked)
+                    end
+                    (- (string.string-length (& marked)) end))))))))
+      (match (reader.parse-final! (&mut parser) (& marked))
+        [(Ok _) unit]
+        [(Err _) (return false)]))
     (for [i (iterator.range 0 parser.image.items.len)]
       (match (asm.relax!
         (&mut (array-ref parser.image.items.slots i))
@@ -260,53 +349,65 @@
               (asm.label-address
                 (& (array-ref parser.image.items.slots position.section))
                 position)]
+            [end-id
+              (sym.lookup
+                (& parser.image.table)
+                (str_cat.str-cat ".L_expected_end_" (string.int->string i)))]
             [matches 0]
-            (for [row (iterator.range 0 count)]
-              (let
-                [field (* row 12)]
-                [reloc (+ pdata-reloc (* row 30))]
-                (when
-                  (= (coff-relocated-offset obj pdata field reloc code) start)
-                  (let
-                    [end
-                      (coff-relocated-offset
-                        obj
-                        pdata
-                        (+ field 4)
-                        (+ reloc 10)
-                        code)]
-                    [record
-                      (coff-relocated-offset
-                        obj
-                        pdata
-                        (+ field 8)
-                        (+ reloc 20)
-                        xdata)]
-                    [at (+ xdata-raw record)]
-                    [prologue : i64
-                      (if (= i 3)
-                        13
-                        4)]
-                    [action : i64
-                      (cond [(= i 3) 0x420d] [(= i 4) 0x6204] [else 0x4204])]
-                    (unless
-                      (and
-                        (> end start)
-                        (>= record 0)
-                        (=
-                          (layout.compiler-object-layout-u32-at obj at)
-                          (+ 0x10001 (* prologue 256)))
-                        (=
-                          (layout.compiler-object-layout-u32-at obj (+ at 4))
-                          action))
-                      (return false))
-                    (when
-                      (< i 3)
-                      (if (= i 0)
-                        (set! shared-record record)
-                        (unless (= record shared-record) (return false))))
-                    (+= matches 1)))))
-            (unless (= matches 1) (return false)))))
+            (when (< end-id 0) (return false))
+            (let
+              [pos
+                (& (array-ref parser.image.table.entries.slots end-id).position)]
+              [expected-end
+                (asm.label-address
+                  (& (array-ref parser.image.items.slots pos.section))
+                  pos)]
+              (for [row (iterator.range 0 count)]
+                (let
+                  [field (* row 12)]
+                  [reloc (+ pdata-reloc (* row 30))]
+                  (when
+                    (= (coff-relocated-offset obj pdata field reloc code) start)
+                    (let
+                      [end
+                        (coff-relocated-offset
+                          obj
+                          pdata
+                          (+ field 4)
+                          (+ reloc 10)
+                          code)]
+                      [record
+                        (coff-relocated-offset
+                          obj
+                          pdata
+                          (+ field 8)
+                          (+ reloc 20)
+                          xdata)]
+                      [at (+ xdata-raw record)]
+                      [prologue : i64
+                        (if (= i 3)
+                          13
+                          4)]
+                      [action : i64
+                        (cond [(= i 3) 0x420d] [(= i 4) 0x6204] [else 0x4204])]
+                      (unless
+                        (and
+                          (= end expected-end)
+                          (>= record 0)
+                          (=
+                            (layout.compiler-object-layout-u32-at obj at)
+                            (+ 0x10001 (* prologue 256)))
+                          (=
+                            (layout.compiler-object-layout-u32-at obj (+ at 4))
+                            action))
+                        (return false))
+                      (when
+                        (< i 3)
+                        (if (= i 0)
+                          (set! shared-record record)
+                          (unless (= record shared-record) (return false))))
+                      (+= matches 1)))))
+              (unless (= matches 1) (return false))))))
       true)))
 
 (define (startup-ok?) : bool
@@ -332,8 +433,8 @@
 
 (define (entry-policy-ok?) : bool
   (let
-    [linux (startup-text (Linux) false true false)]
-    [windows (startup-text (Windows) false true false)]
+    [linux (startup-text (Linux) true true false)]
+    [windows (startup-text (Windows) true true false)]
     [library (startup-text (Windows) false false false)]
     (and
       (not (string.contains (& linux) "_tl_start:"))

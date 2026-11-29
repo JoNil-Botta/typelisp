@@ -34,25 +34,9 @@ COMPILER=${TYPELISP_BIN:?arena sanitizer self-host requires TYPELISP_BIN}
 WORKDIR="$ROOT/target/arena-sanitizer-selfhost"
 mkdir -p "$WORKDIR"
 LIMIT_MIB=8192
-
-for payload in \
-    target/embedded-stdlib-tlci/stdlib.tlci \
-    target/embedded-stdlib-tlci/stdlib.tlci.tlch \
-    target/embedded-stdlib-tlci/modules.txt \
-    target/embedded-stdlib-tlci/prelude-surface-linux.rodata \
-    target/embedded-stdlib-tlci/source-hash.txt; do
-    [ -s "$payload" ] || fail "validated embedded tlci input is missing: $payload"
-done
-PRODUCER_IDENTITY=$("$COMPILER" --producer-identity 2>/dev/null) ||
-    fail "compiler reported no producer identity"
-printf '%s\n' "$PRODUCER_IDENTITY" | grep -Eq '^[0-9a-f]{40}$' ||
-    fail "compiler reported malformed producer identity: $PRODUCER_IDENTITY"
-mkdir -p target/build-stage0
-COMPILER_COMMIT=$("$COMPILER" --version | awk 'NR == 1 && $1 == "typelisp" { print $2 }')
-printf '%s\n' "$COMPILER_COMMIT" | grep -Eq '^[0-9a-f]{40}$' ||
-    fail "compiler reported malformed commit: $COMPILER_COMMIT"
-printf '%s' "$COMPILER_COMMIT" > target/build-stage0/git-hash.txt
-printf '%s' "$PRODUCER_IDENTITY" > target/build-stage0/tree-hash.txt
+# Match the CI gate's aggregate memory reservation for the overlapping lanes.
+OVERLAP_LIMIT_MIB=2816
+SANITIZED="$WORKDIR/sanitized$NL_BIN_EXT"
 
 # bounded PHASE COMMAND...: run under the workload cap; stdout and stderr go
 # to PHASE files. A cap, timeout or crash (a sanitizer fault is SIGSEGV, exit
@@ -79,6 +63,74 @@ bounded() {
         "$WORKDIR/$_phase.report" | tr '\n' ' ')"
 }
 
+# $SANITIZED lives in $WORKDIR without a sibling sysroot while $COMPILER may
+# carry one; disable prebuilt stdlib on both so the assembly diff compares
+# identical compilation paths.
+run_instrumented_workloads() {
+    # shellcheck disable=SC2046
+    bounded selfhost-instrumented "$SANITIZED" compile src/main.tl \
+        -o "$WORKDIR/selfhost-instrumented.s" --target "$NL_BOOTSTRAP_TARGET" \
+        $(native_target_cfg_args) --stdlib-root stdlib --stdlib-root src \
+        --opt-level 1 --no-prebuilt-stdlib
+
+    find stdlib -name '*.tl' ! -path 'stdlib/tests/*' | LC_ALL=C sort | while read -r source; do
+        if grep -Eq '\((test|cfg test)[[:space:])]' "$source"; then
+            printf '%s\n' "$source"
+        fi
+    done > "$WORKDIR/inline-tests.txt"
+    [ -s "$WORKDIR/inline-tests.txt" ] || fail "no stdlib inline-test files found"
+    bounded inline-test-batch "$SANITIZED" test --check \
+        --batch "$WORKDIR/inline-tests.txt" --stdlib-root stdlib --stdlib-root src
+    grep -E '^TypeLisp test batch typecheck passed: [0-9]+ test\(s\) in [0-9]+ file\(s\)$' \
+        "$WORKDIR/inline-test-batch.stdout" >/dev/null ||
+        fail "instrumented inline-test batch did not pass"
+}
+
+run_check_and_reference() {
+    bounded check-compiler "$SANITIZED" check src/main.tl \
+        --stdlib-root stdlib --stdlib-root src
+    grep -Fx 'Type checking passed!' "$WORKDIR/check-compiler.stdout" >/dev/null ||
+        fail "instrumented check of the compiler did not pass"
+
+    # shellcheck disable=SC2046
+    bounded selfhost-ordinary "$COMPILER" compile src/main.tl \
+        -o "$WORKDIR/selfhost-ordinary.s" --target "$NL_BOOTSTRAP_TARGET" \
+        $(native_target_cfg_args) --stdlib-root stdlib --stdlib-root src \
+        --opt-level 1 --no-prebuilt-stdlib
+}
+
+if [ "${1:-}" = --internal-overlap ]; then
+    run_instrumented_workloads &
+    instrumented_pid=$!
+    run_check_and_reference &
+    reference_pid=$!
+    instrumented_status=0
+    reference_status=0
+    wait "$instrumented_pid" || instrumented_status=$?
+    wait "$reference_pid" || reference_status=$?
+    [ "$instrumented_status:$reference_status" = 0:0 ] || fail "parallel sanitizer workloads failed"
+    exit 0
+fi
+
+for payload in \
+    target/embedded-stdlib-tlci/stdlib.tlci \
+    target/embedded-stdlib-tlci/stdlib.tlci.tlch \
+    target/embedded-stdlib-tlci/modules.txt \
+    target/embedded-stdlib-tlci/prelude-surface-linux.rodata \
+    target/embedded-stdlib-tlci/source-hash.txt; do
+    [ -s "$payload" ] || fail "validated embedded tlci input is missing: $payload"
+done
+PRODUCER_IDENTITY=$("$COMPILER" --producer-identity 2>/dev/null) ||
+    fail "compiler reported no producer identity"
+printf '%s\n' "$PRODUCER_IDENTITY" | grep -Eq '^[0-9a-f]{40}$' ||
+    fail "compiler reported malformed producer identity: $PRODUCER_IDENTITY"
+mkdir -p target/build-stage0
+COMPILER_COMMIT=$("$COMPILER" --version | awk 'NR == 1 && $1 == "typelisp" { print $2 }')
+printf '%s\n' "$COMPILER_COMMIT" | grep -Eq '^[0-9a-f]{40}$' ||
+    fail "compiler reported malformed commit: $COMPILER_COMMIT"
+printf '%s' "$COMPILER_COMMIT" > target/build-stage0/git-hash.txt
+printf '%s' "$PRODUCER_IDENTITY" > target/build-stage0/tree-hash.txt
+
 # native_target_cfg_args emits only fixed, whitespace-free flag tokens.
 # shellcheck disable=SC2046
 bounded build-instrumented "$COMPILER" compile src/main.tl \
@@ -91,39 +143,12 @@ grep -F 'call tl_arena_sanitize_enable' "$WORKDIR/sanitized.s" >/dev/null ||
 assemble_and_link arena-sanitizer-compiler "$WORKDIR/sanitized.s" \
     "$WORKDIR/sanitized.$NL_OBJ_EXT" "$WORKDIR/sanitized$NL_BIN_EXT" \
     > "$WORKDIR/link.stdout"
-SANITIZED="$WORKDIR/sanitized$NL_BIN_EXT"
 
-bounded check-compiler "$SANITIZED" check src/main.tl \
-    --stdlib-root stdlib --stdlib-root src
-grep -Fx 'Type checking passed!' "$WORKDIR/check-compiler.stdout" >/dev/null ||
-    fail "instrumented check of the compiler did not pass"
-
-# $SANITIZED lives in $WORKDIR without a sibling sysroot while $COMPILER may
-# carry one; disable prebuilt stdlib on both so the assembly diff compares
-# identical compilation paths.
-# shellcheck disable=SC2046
-bounded selfhost-instrumented "$SANITIZED" compile src/main.tl \
-    -o "$WORKDIR/selfhost-instrumented.s" --target "$NL_BOOTSTRAP_TARGET" \
-    $(native_target_cfg_args) --stdlib-root stdlib --stdlib-root src \
-    --opt-level 1 --no-prebuilt-stdlib
-# shellcheck disable=SC2046
-bounded selfhost-ordinary "$COMPILER" compile src/main.tl \
-    -o "$WORKDIR/selfhost-ordinary.s" --target "$NL_BOOTSTRAP_TARGET" \
-    $(native_target_cfg_args) --stdlib-root stdlib --stdlib-root src \
-    --opt-level 1 --no-prebuilt-stdlib
+# The enclosing cgroup bounds both lanes together. Each invocation still
+# produces its own 8 GiB workload report and uses the original timeout.
+"$ROOT/scripts/run-memory-bounded.sh" --limit-mib "$OVERLAP_LIMIT_MIB" \
+    --report "$WORKDIR/overlap.report" -- "$ROOT/scripts/verify-arena-sanitizer-selfhost.sh" --internal-overlap
 cmp "$WORKDIR/selfhost-instrumented.s" "$WORKDIR/selfhost-ordinary.s" ||
     fail "instrumented self-compile emitted different assembly"
-
-find stdlib -name '*.tl' ! -path 'stdlib/tests/*' | LC_ALL=C sort | while read -r source; do
-    if grep -Eq '\((test|cfg test)[[:space:])]' "$source"; then
-        printf '%s\n' "$source"
-    fi
-done > "$WORKDIR/inline-tests.txt"
-[ -s "$WORKDIR/inline-tests.txt" ] || fail "no stdlib inline-test files found"
-bounded inline-test-batch "$SANITIZED" test --check \
-    --batch "$WORKDIR/inline-tests.txt" --stdlib-root stdlib --stdlib-root src
-grep -E '^TypeLisp test batch typecheck passed: [0-9]+ test\(s\) in [0-9]+ file\(s\)$' \
-    "$WORKDIR/inline-test-batch.stdout" >/dev/null ||
-    fail "instrumented inline-test batch did not pass"
 
 echo "arena sanitizer self-host passed: compiler check, identical opt1 self-compile, $(wc -l < "$WORKDIR/inline-tests.txt" | tr -d ' ') inline-test files in one session"

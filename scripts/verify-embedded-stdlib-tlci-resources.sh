@@ -500,7 +500,9 @@ run_bounded_triple() {
     TRIPLE3_BACKEND=$BOUND_BACKEND
 }
 
-expected_embedded_source_hash() {
+expected_embedded_source_hash() (
+    set -o pipefail
+    export LC_ALL=C
     awk '
     function emit_input() {
         path = declaration
@@ -524,11 +526,19 @@ expected_embedded_source_hash() {
     while IFS= read -r _mod_path; do
         _src_path="$ROOT/stdlib/$_mod_path"
         [ -f "$_src_path" ] || return 1
-        _src_size=$(wc -c < "$_src_path" | tr -d ' ')
-        printf '%s\000%s\000' "$_mod_path" "$_src_size"
-        cat "$_src_path"
+        # The C locale makes the length count bytes. A successful read
+        # found a NUL, so stream those inputs without storing them in Bash.
+        {
+            if IFS= read -r -d '' _src_bytes; then
+                _src_size=$(wc -c < "$_src_path" | tr -d ' ') || return 1
+                printf '%s\000%s\000' "$_mod_path" "$_src_size" || return 1
+                cat "$_src_path"
+            else
+                printf '%s\000%s\000%s' "$_mod_path" "${#_src_bytes}" "$_src_bytes"
+            fi
+        } < "$_src_path" || return 1
     done | git hash-object --stdin
-}
+)
 
 production_embedded_image_ready() {
     [ -s "$PROD_RAW_IMAGE" ] && [ -s "$PROD_COMPRESSED_IMAGE" ] && [ -s "$PROD_SOURCE_HASH_FILE" ] || return 1
@@ -710,9 +720,15 @@ SOURCE_ROOT="$WORKDIR/source-root"
 mkdir -p "$NATIVE_CWD" "$SOURCE_ROOT/stdlib"
 for _stdlib_source in "$ROOT"/stdlib/*.tl; do
     {
-        sed -n '1,$p' "$_stdlib_source"
-        echo ';; embedded-tlci-resource-forced-source'
-    } > "$SOURCE_ROOT/stdlib/$(basename "$_stdlib_source")"
+        # Preserve the historical sed path for NULs or host text-mode line
+        # endings. The usual LF text path preserves even a missing final LF.
+        if IFS= LC_ALL=C read -r -d '' _stdlib_bytes || [[ "$_stdlib_bytes" == *$'\r'* ]]; then
+            sed -n '1,$p' "$_stdlib_source"
+        else
+            printf '%s' "$_stdlib_bytes"
+        fi
+        printf '%s\n' ';; embedded-tlci-resource-forced-source'
+    } < "$_stdlib_source" > "$SOURCE_ROOT/stdlib/${_stdlib_source##*/}"
 done
 
 FIXTURE="$WORKDIR/representative-expansion.tl"

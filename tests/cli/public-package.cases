@@ -112,8 +112,8 @@ stderr contains inspect: {{native-dir}}/bad.tlci: tlci: truncated header
 in file {{dir}}/target/release/public_tool_pkg.s
 contains main:
 contains-any _tl_inc: || _tl_math_inc: || _tl_public_tool_pkg_src_math_inc ||     movl $41, %ecx ||     movl $41, %edi
-contains add_one
-contains _tl_math_src_lib_add_one
+contains add_2done
+contains _tl___tl_package_math_2fsrc_2flib_2etl_3a_3aadd_2done
 not-contains _tl_public_tool_pkg_vendor_math
 # An O2 build hydrates the prebuilt stdlib and links its runtime from the
 # sysroot archive instead of compiling it into the root.
@@ -1761,7 +1761,7 @@ file vendor/depabi/src/main.tl
 end-file
 file src/main.tl
 (import depabi.src.main as dep)
-(extern offset (:symbol "_tl_archive_runtime_src_main_exported_number") : i64)
+(extern offset (:symbol "_tl___tl_package_archive_5fruntime_2fsrc_2fmain_2etl_3a_3aexported_2dnumber") : i64)
 (defenum Flag (Off) (On) (Number i64))
 (define (select [x : i64]) : Flag (if (= x 40) On Off))
 (define (from-dependency [x : i64]) : i64
@@ -1791,9 +1791,9 @@ exit 42
 if-host linux
 step archive-gc
 exec nm "{{dir}}/vendor/depabi/target/dev/libarchive_runtime.a"
-stdout contains unused_archive_function
+stdout contains unused_2darchive_2dfunction
 exec nm "{{dir}}/target/dev/archive_runtime"
-stdout not-contains unused_archive_function
+stdout not-contains unused_2darchive_2dfunction
 stdout not-contains tl_memchr
 in file {{dir}}/target/dev/archive_runtime.s
 not-contains tl_arena_sanitize_enable:

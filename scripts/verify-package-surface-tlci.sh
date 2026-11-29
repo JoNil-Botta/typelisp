@@ -526,11 +526,11 @@ assert_macro_row trusted left.src.lib/unsupported 1 2 "$WORKDIR/native.err"
 assert_macro_row trusted right.src.lib/adjust 1 1 "$WORKDIR/native.err"
 assert_macro_row trusted right.src.lib/generated 0 2 "$WORKDIR/native.err"
 cp "$CONSUMER_ASM" "$NATIVE_ASM"
-grep -F "call _tl_surface_left_src_lib_left_src_lib_same" "$CONSUMER_ASM" \
+grep -F "call _tl___tl_package_surface_5fleft_2fsrc_2flib_2etl_3a_3aleft_2esrc_2elib_2fsame" "$CONSUMER_ASM" \
     >/dev/null || fail "trusted consumer omitted left.same canonical call"
-grep -F "call _tl_surface_right_src_lib_right_src_lib_same" "$CONSUMER_ASM" \
+grep -F "call _tl___tl_package_surface_5fright_2fsrc_2flib_2etl_3a_3aright_2esrc_2elib_2fsame" "$CONSUMER_ASM" \
     >/dev/null || fail "trusted consumer omitted right.same canonical call"
-if grep -F "_tl_surface_left_src_lib_left_src_lib_same:" "$CONSUMER_ASM" >/dev/null; then
+if grep -F "_tl___tl_package_surface_5fleft_2fsrc_2flib_2etl_3a_3aleft_2esrc_2elib_2fsame:" "$CONSUMER_ASM" >/dev/null; then
     fail "trusted consumer unexpectedly compiled left.same body inline"
 fi
 run_consumer_90 trusted
@@ -999,3 +999,6 @@ done
 unset TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE || true
 
 echo "[package-surface-tlci] direct TLI hydration, lifetime and opacity parity, and #9755 passed"
+
+echo "[package-surface-tlci] #9082 package cleanup ownership"
+TYPELISP_BIN="$COMPILER" scripts/verify-codegen-cases.sh tests/cli/package-cleanup.cases

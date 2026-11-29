@@ -6523,6 +6523,7 @@
                   0
                   (string.copy (& request.producer-identity))
                   target-triple
+                  true
                   (& companion))]
               (build-package-lib-snapshot-external-imports!
                 (&mut bundle)

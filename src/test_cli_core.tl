@@ -2687,6 +2687,12 @@
   (let
     [load-state : compiler_load.CompilerLoadSessionState
       (compiler_load.compiler-load-serial-test-session-state)]
+    (cfg
+      dependency-tlci-verification
+      (compiler_dependency_tlci.compiler-dependency-tlci-verification-record!
+        (compiler_load.compiler-load-serial-test-session-state)
+        "runtime-finished"
+        -1))
     (compiler_load.compiler-load-tli-release!)
     (match (compiler_load.compiler-load-session-state-dependency-catalog-release!
       load-state)

@@ -253,6 +253,7 @@
           Nil
           "entry.tl"
           "entry.tl"
+          -1
           ""
           (compiler_symbols.compiler-symbol-root-module-id)
           "main"

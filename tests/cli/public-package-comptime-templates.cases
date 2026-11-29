@@ -172,3 +172,56 @@ run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --
 stdout contains Fresh
 exec "{{dir}}/app/target/dev/app{{exe}}"
 exit 43
+
+case package-template-same-name-in-two-modules
+file provider/typelisp.pkg
+(package (name "picks") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file provider/src/lib.tl
+(module picks.src.lib)
+(import helper as h)
+
+(define (pick [comptime n : i64] [x : i64]) : i64
+  (+ n x))
+
+(define (ordinary) : i64
+  (h.pick 0 0))
+end-file
+file provider/src/helper.tl
+(define (pick [comptime n : i64] [x : i64]) : i64
+  7)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (picks "../provider")))
+end-file
+file app/src/main.tl
+(import picks.src.lib as p)
+(import picks.src.helper as h)
+
+(define (main) : i64
+  (if (= (h.pick 2 40) 7)
+    (p.pick 2 40)
+    1))
+end-file
+file offline.tl
+(import picks.src.lib as p)
+(import helper as h)
+
+(define (main) : i64
+  (if (= (h.pick 2 40) 7)
+    (p.pick 2 40)
+    1))
+end-file
+step source-entry
+run build "{{dir}}/app/src/main.tl" -o "{{dir}}/source{{exe}}" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/source{{exe}}"
+exit 42
+step manifest
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+step interface-only-without-provider-source
+sh mv "{{dir}}/provider/src" "{{dir}}/provider/saved"
+run compile "{{dir}}/offline.tl" --extra-tli "{{dir}}/provider/target/dev/picks.tli" -o "{{dir}}/offline.s" --target {{host-target}} --opt-level {{opt}}
+test -s "{{dir}}/offline.s"

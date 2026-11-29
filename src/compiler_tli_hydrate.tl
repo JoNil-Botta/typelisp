@@ -10,9 +10,6 @@
 (import compiler_intern_state as intern_state)
 (import compiler_surface_ast as surface_ast)
 (import compiler_surface_identity as surface_identity)
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (import compiler_surface_ast_codec_core as surface_codec))
 (import compiler_symbols as csym)
 (import tlci_core as tlci)
 (import sym_i64_env)
@@ -1505,18 +1502,6 @@
       [path-id : i64 (tli-hydrate-name (& row.source-path))]
       [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
       [modules : ast.AstDeclModuleList (ast.ast-decl-module-list-new)]
-      [key : surface_identity.SurfaceIdentityKey
-        (tli-template-surface-key row package-name build)]
-      [identity : surface_identity.SurfaceIdentityPayload
-        (surface_identity.surface-identity-capture key)]
-      [source-count : i64 (array-length identity.source-names)]
-      [identity-count : i64 (+ source-count (array-length identity.generated))]
-      [writer : surface_codec.SurfaceAstWriteContext
-        (surface_codec.surface-ast-write-context-new
-          (tli-template-structural-session)
-          source-count
-          identity-count)]
-      [seen : sym_i64_env.SymI64Env (sym_i64_env.sym-i64-empty)]
       (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
         (unless
           (tli-template-decl? (ast.ast-decl-list-ref-borrowed decls index))
@@ -1527,54 +1512,24 @@
           module-id
           path-id)
         (ast.ast-decl-module-list-push-id (&mut modules) module-id))
-      ;; The interner also contains raw checkout paths and library names from
-      ;; unrelated declarations. Select the names reached by this surface.
-      (set!
-        writer.reference-map
-        (surface_identity.SurfaceIdentityReferenceMap
-          (__tl_make-array i64 identity-count)
-          true))
-      (let
-        [_probe : (__tl_dyn-array u8)
-          (try
-            (surface_ast.surface-ast-encode-with-context!
-              (&mut writer)
-              decls
-              (& paths)
-              (& modules)
-              seen
-              pools))]
-        [selected : surface_identity.SurfaceIdentityPayload
-          (try
-            (surface_identity.surface-identity-compact!
-              identity
-              (&mut writer.reference-map)))]
-        [identity-bytes : (__tl_dyn-array u8)
-          (try (surface_identity.surface-identity-encode (& selected)))]
-        (set!
-          writer.identity-count
-          (+
-            (array-length selected.source-names)
-            (array-length selected.generated)))
-        (let
-          [ast-bytes : (__tl_dyn-array u8)
-            (try
-              (surface_ast.surface-ast-encode-with-context!
-                (&mut writer)
-                decls
-                (& paths)
-                (& modules)
-                seen
-                pools))]
+      (match (surface_ast.surface-ast-encode-selected
+        (tli-template-surface-key row package-name build)
+        (tli-template-structural-session)
+        decls
+        (& paths)
+        (& modules)
+        pools)
+        [(Err message) (Err message)]
+        [(Ok identity-bytes ast-bytes)
           (if (or
             (> (array-length identity-bytes) codec.tli-max-count)
             (> (array-length ast-bytes) codec.tli-max-count))
             (Err "TLI template payload exceeds the blob size limit")
-            (Ok (tli.TliTemplatePayload identity-bytes ast-bytes))))))))
+            (Ok (tli.TliTemplatePayload identity-bytes ast-bytes)))]))))
 
 (defenum TliTemplateDecodeResult
   (Ok ast.AstDeclList)
-  (Err String))
+  (Err tli.TliDecodeError String))
 
 (defstruct TliTemplateGraphBounds
   (expr-limit i64)
@@ -1684,20 +1639,27 @@
   (match (surface_identity.surface-identity-hydrate
     (& row.templates.identity)
     key)
-    [(or (Err message) (KeyMismatch message)) (Err message)]
+    [(or (Err message) (KeyMismatch message))
+      (Err tli.TliDecodeError.UnknownTag message)]
     [(Ok identity)
       (match (surface_ast.surface-ast-decode
         (& row.templates.ast)
         (tli-template-structural-session)
         (& identity.remap)
         source-pools)
-        [(Err message) (Err message)]
+        [(Err message) (Err tli.TliDecodeError.UnknownTag message)]
+        [(Limit message) (Err tli.TliDecodeError.Limit message)]
         [(Ok decoded)
           (let
             [module-id : i64 (tli-hydrate-name (& row.name))]
             [path-id : i64 (tli-hydrate-name (& row.source-path))]
             [count : i64 (ast.ast-decl-list-len (& decoded.decls))]
-            (when (= count 0) (return (Err "TLI template surface is empty")))
+            (when
+              (= count 0)
+              (return
+                (Err
+                  tli.TliDecodeError.UnknownTag
+                  "TLI template surface is empty")))
             (for [index (iterator.range 0 count)]
               (unless
                 (and
@@ -1723,10 +1685,14 @@
                     (ast.ast-decl-list-ref-borrowed (& decoded.decls) index)))
                 (return
                   (Err
+                    tli.TliDecodeError.UnknownTag
                     "TLI template declaration disagrees with its module record"))))
             (unless
               (tli-template-graph-valid? source-pools (& decoded.decls))
-              (return (Err "TLI template references an invalid AST node")))
+              (return
+                (Err
+                  tli.TliDecodeError.UnknownTag
+                  "TLI template references an invalid AST node")))
             (match (ast.ast-program-copy-append-with-pools
               source-pools
               pools
@@ -3867,12 +3833,12 @@
                   (&
                     (array-ref multi.bundles.slots b-idx).directory.compiler-build)
                   pools)
-                  [(Err message)
+                  [(Err kind message)
                     (set! multi.failed true)
                     (return
                       (Err
                         (tli.TliDecodeFailure
-                          tli.TliDecodeError.UnknownTag
+                          kind
                           (array-ref
                             (array-ref multi.bundles.slots b-idx).directory.entries
                             local).record-offset

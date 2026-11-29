@@ -1734,8 +1734,8 @@
   [original : (& ast.AstDecl)]
   [unsafe-decl : bool])
   (:cold) : unit
-  ;; The archive keeps its private instance for provider calls. Importers
-  ;; specialize the template independently, so there is no callable export.
+  ;; Provider code links to its own archive instances. Importers specialize
+  ;; the template independently, so the TLI omits callable rows for instances.
   (when
     (and package-archive (spec.spec-specialization-instance-id? name))
     (return unit))
@@ -3298,9 +3298,14 @@
               [(Program decls)
                 (tli-extract-decl-paths-by-index decls (& paths) count)])]
           [modules : i64 (array-length bundle.modules)]
+          [slots : str_map.Map (str_map.with-capacity modules)]
           [groups : (__tl_dyn-array ast.AstDeclList)
             (__tl_make-array ast.AstDeclList modules)]
           (for [slot (iterator.range 0 modules)]
+            (str_map.insert-ref!
+              (&mut slots)
+              (string.copy (& (array-ref bundle.modules slot).name))
+              slot)
             (set! (array-ref groups slot) (ast.ast-decl-list-new)))
           (for [index (iterator.range 0 count)]
             (match (symbols.compiler-symbols-decl-at-index (& table) index)
@@ -3319,12 +3324,12 @@
                             (& table)
                             index
                             (symbols.compiler-symbol-root-module-id))]
-                        [slot : i64
+                        [name : String
                           (if (symbols.compiler-symbol-root-module-id? owner)
-                            origin
-                            (tli-extract-find-module
-                              sources
-                              (& (tli-extract-module-name owner))))]
+                            (string.copy
+                              (& (array-ref sources origin).module-name))
+                            (tli-extract-module-name owner))]
+                        [slot : i64 (str_map.get-value-or (& slots) name -1)]
                         (when
                           (< slot 0)
                           (return

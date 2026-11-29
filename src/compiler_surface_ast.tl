@@ -5,6 +5,9 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import stdlib.byte_buf_core))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import stdlib.byte_le))
 (import stdlib.iterator)
 (import compiler_ast_types as ast)
 (import compiler_owned_view as owned_view)
@@ -34,6 +37,7 @@
 
 (defenum ResultSurfaceAstHydration
   (Ok SurfaceAstHydration)
+  (Limit String)
   (Err String))
 
 (cfg
@@ -1204,8 +1208,10 @@
   (define (surface-ast-write-decl!
     [out : (&mut out byte_buf_core.ByteBufBuilder)]
     [context : (&mut context codec.SurfaceAstWriteContext)]
-    [decl : (& ast.AstDecl)])
+    [decl : (& ast.AstDecl)]
+    [depth : i64])
     (:cold) : unit
+    (unless (codec.surface-ast-writer-check-depth! context depth) (return unit))
     (match (owned_view.compiler-owned-reference-shared-view decl)
       [(Module name)
         (codec.surface-ast-write-i64! out 0)
@@ -1213,7 +1219,7 @@
       [(ModuleBody name body)
         (codec.surface-ast-write-i64! out 1)
         (codec.surface-ast-write-name! out context name)
-        (surface-ast-write-decl-list! out context (& (deref body)))]
+        (surface-ast-write-decl-list! out context (& (deref body)) (+ depth 1))]
       [(Def meta name maybe-ty value)
         (codec.surface-ast-write-i64! out 2)
         (surface-ast-write-decl-meta! out context meta)
@@ -1303,14 +1309,15 @@
         (codec.surface-ast-write-span! out span)]
       [(Unsafe inner)
         (codec.surface-ast-write-i64! out 17)
-        (surface-ast-write-decl! out context (& (deref inner)))])))
+        (surface-ast-write-decl! out context (& (deref inner)) (+ depth 1))])))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (surface-ast-write-decl-list!
     [out : (&mut out byte_buf_core.ByteBufBuilder)]
     [context : (&mut context codec.SurfaceAstWriteContext)]
-    [decls : (& ast.AstDeclList)])
+    [decls : (& ast.AstDeclList)]
+    [depth : i64])
     (:cold) : unit
     (let
       [count : i64 decls.len]
@@ -1319,10 +1326,16 @@
         (surface-ast-write-decl!
           out
           context
-          (& (array-ref decls.slots (+ decls.offset index))))))))
+          (& (array-ref decls.slots (+ decls.offset index)))
+          depth)))))
 
-(define (surface-ast-read-decl! [reader : (&mut reader codec.SurfaceAstReader)])
+(define (surface-ast-read-decl!
+  [reader : (&mut reader codec.SurfaceAstReader)]
+  [depth : i64])
   (:cold) : ast.AstDecl
+  (unless
+    (codec.surface-ast-reader-check-depth! reader depth)
+    (return (Module 0)))
   (let
     [tag : i64 (codec.surface-ast-read-i64! reader)]
     (cond
@@ -1330,7 +1343,7 @@
       [(= tag 1)
         (ModuleBody
           (codec.surface-ast-read-name! reader)
-          (box (surface-ast-read-decl-list! reader)))]
+          (box (surface-ast-read-decl-list! reader (+ depth 1))))]
       [(= tag 2)
         (Def
           (surface-ast-read-decl-meta! reader)
@@ -1433,7 +1446,7 @@
           (codec.surface-ast-read-i64! reader)
           (surface-ast-read-test-metadata! reader)
           (codec.surface-ast-read-span! reader))]
-      [(= tag 17) (Unsafe (box (surface-ast-read-decl! reader)))]
+      [(= tag 17) (Unsafe (box (surface-ast-read-decl! reader (+ depth 1))))]
       [else
         (codec.surface-ast-reader-fail!
           reader
@@ -1441,13 +1454,14 @@
         (Module (codec.surface-ast-read-name! reader))])))
 
 (define (surface-ast-read-decl-list!
-  [reader : (&mut reader codec.SurfaceAstReader)])
+  [reader : (&mut reader codec.SurfaceAstReader)]
+  [depth : i64])
   (:cold) : ast.AstDeclList
   (let
     [count : i64 (codec.surface-ast-read-count! reader)]
     [slots : (__tl_dyn-array ast.AstDecl) (__tl_make-array ast.AstDecl count)]
     (for [index (iterator.range 0 count)]
-      (set! (array-ref slots index) (surface-ast-read-decl! reader)))
+      (set! (array-ref slots index) (surface-ast-read-decl! reader depth)))
     (ast.AstDeclList slots 0 count true)))
 
 (cfg
@@ -1585,7 +1599,7 @@
           (& (ast.ast-node-pool-context-expr-get pools index))))
       (match program
         [(Program decls)
-          (surface-ast-write-decl-list! out context (& (deref decls)))])
+          (surface-ast-write-decl-list! out context (& (deref decls)) 0)])
       (surface-ast-write-paths! out context paths)
       (surface-ast-write-modules! out context modules)
       (surface-ast-write-seen! out context seen))))
@@ -1602,7 +1616,7 @@
     (:cold) : ResultSurfaceAstBytes
     (let
       [surface-arena : arena.Arena (arena.make)]
-      [selecting? : bool (> (array-length context.reference-map.slots) 0)]
+      [selecting? : bool (> (array-length context.selection) 0)]
       [dest-pools : ast.AstNodePoolContext
         (ast.ast-node-pool-context-new-with-capacities-in-arena
           (if selecting?
@@ -1636,13 +1650,16 @@
           (byte_buf_core.byte-buf-builder-finish-array (& out))]
         (ast.ast-node-pool-context-destroy-storage! dest-pools)
         (arena.destroy-safe! surface-arena)
-        (if (codec.surface-ast-write-valid? context)
-          (Ok bytes)
-          (Err
-            (surface-ast-invalid-identity-message
-              (cis.InternStructuralSessionHandle
-                context.structural-session.address)
-              (codec.surface-ast-write-invalid-name context))))))))
+        (cond
+          [(codec.surface-ast-write-valid? context) (Ok bytes)]
+          [context.nesting-limit?
+            (Err (codec.surface-ast-nesting-limit-message))]
+          [else
+            (Err
+              (surface-ast-invalid-identity-message
+                (cis.InternStructuralSessionHandle
+                  context.structural-session.address)
+                (codec.surface-ast-write-invalid-name context)))])))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -1669,6 +1686,60 @@
         modules
         seen
         source-pools))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (defenum ResultSelectedSurfaceAstBytes
+    (Ok (__tl_dyn-array u8) (__tl_dyn-array u8))
+    (Err String)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (surface-ast-encode-selected
+    [key : surface_identity.SurfaceIdentityKey]
+    [structural-session : cis.InternStructuralSessionHandle]
+    [decls : (& ast.AstDeclList)]
+    [paths : (& ast.AstDeclPathList)]
+    [modules : (& modules ast.AstDeclModuleList)]
+    [source-pools : ast.AstNodePoolContext])
+    (:cold) : ResultSelectedSurfaceAstBytes
+    (let
+      [source-count : i64 (ci.intern-pool-len)]
+      [context : codec.SurfaceAstWriteContext
+        (codec.surface-ast-write-context-new
+          structural-session
+          source-count
+          (+ source-count (ci.intern-generated-count)))]
+      (set!
+        context.selection
+        (__tl_make-array (surface_identity.surface-identity-selection-new)))
+      (let
+        [bytes : (__tl_dyn-array u8)
+          (try
+            (surface-ast-encode-with-context!
+              (&mut context)
+              decls
+              paths
+              modules
+              (sym_i64_env.sym-i64-empty)
+              source-pools))]
+        [selected : surface_identity.SurfaceIdentityPayload
+          (try
+            (surface_identity.surface-identity-capture-selected!
+              key
+              (&mut (array-ref context.selection 0))
+              source-count))]
+        [identity-bytes : (__tl_dyn-array u8)
+          (try (surface_identity.surface-identity-encode (& selected)))]
+        (set!
+          context.identity-count
+          (+
+            (array-length selected.source-names)
+            (array-length selected.generated)))
+        ;; The header starts with magic, schema, and identity count.
+        (byte_le.set-u64! (&mut bytes) 16 context.identity-count)
+        (codec.surface-ast-relocate-names! (&mut context) (&mut bytes))
+        (Ok identity-bytes bytes)))))
 
 (define (surface-ast-decode-pools!
   [reader : (&mut reader codec.SurfaceAstReader)]
@@ -1732,7 +1803,8 @@
       (begin
         (surface-ast-decode-pools! (&mut reader) pools type-count expr-count)
         (let
-          [decls : ast.AstDeclList (surface-ast-read-decl-list! (&mut reader))]
+          [decls : ast.AstDeclList
+            (surface-ast-read-decl-list! (&mut reader) 0)]
           [paths : ast.AstDeclPathList (surface-ast-read-paths! (&mut reader))]
           [modules : ast.AstDeclModuleList
             (surface-ast-read-modules! (&mut reader))]
@@ -1742,6 +1814,8 @@
               (&mut reader)
               pools)]
           (cond
+            [(codec.surface-ast-reader-limit? (& reader))
+              (Limit (codec.surface-ast-reader-message (& reader)))]
             [(not (codec.surface-ast-reader-valid? (& reader)))
               (Err (codec.surface-ast-reader-message (& reader)))]
             [(not (= (codec.surface-ast-reader-offset (& reader)) byte-count))

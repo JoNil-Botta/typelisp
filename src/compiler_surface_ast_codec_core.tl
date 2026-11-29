@@ -18,6 +18,12 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import stdlib.byte_le))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import stdlib.vector))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import (vector.vector i64) as name_offsets))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -27,7 +33,9 @@
     (structural-session cis.InternStructuralSessionHandle)
     (source-identity-count i64)
     (identity-count i64)
-    (reference-map identity.SurfaceIdentityReferenceMap)))
+    (nesting-limit? bool)
+    (name-offsets name_offsets.Vec)
+    (selection (__tl_dyn-array identity.SurfaceIdentitySelection))))
 
 (defstruct SurfaceAstReader
   (cursor byte_reader.ByteReader)
@@ -56,7 +64,9 @@
         structural-session
         source-identity-count
         identity-count
-        (identity.SurfaceIdentityReferenceMap (__tl_make-array i64 0) false)))))
+        false
+        (name_offsets.with-capacity 0)
+        (__tl_make-array identity.SurfaceIdentitySelection 0)))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -120,19 +130,44 @@
     (let
       [portable : i64
         (identity.surface-identity-portable-id-indexed
-          (owned_view.compiler-owned-reference-shared-view
-            (& context.structural-session))
+          (cis.InternStructuralSessionHandle context.structural-session.address)
           name
           context.source-identity-count
           context.identity-count
-          (&mut context.reference-map))]
+          (&mut context.selection))]
       (when
         (< portable 0)
         (when
           (surface-ast-write-valid? context)
           (set! (array-ref context.invalid-name 0) name))
         (surface-ast-write-fail! context))
-      (surface-ast-write-i64! out portable))))
+      (if (> (array-length context.selection) 0)
+        (begin
+          (name_offsets.push-ref! (&mut context.name-offsets) out.len)
+          (surface-ast-write-i64! out name))
+        (surface-ast-write-i64! out portable)))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (surface-ast-relocate-names!
+    [context : (&mut context SurfaceAstWriteContext)]
+    [bytes : (&mut bytes (__tl_dyn-array u8))])
+    (:cold) : unit
+    (let
+      [session : cis.InternStructuralSessionHandle
+        (cis.InternStructuralSessionHandle context.structural-session.address)]
+      (for [index (iterator.range 0 context.name-offsets.len)]
+        (let
+          [offset : i64 (array-ref context.name-offsets.slots index)]
+          [name : i64 (byte_le.read-u64 bytes offset)]
+          [portable : i64
+            (identity.surface-identity-portable-id-indexed
+              session
+              name
+              context.source-identity-count
+              context.identity-count
+              (&mut context.selection))]
+          (byte_le.set-u64! bytes offset portable))))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -187,6 +222,46 @@
       byte_reader.error-invalid
       offset
       message)))
+
+;; A root has depth zero. Bound inline wire recursion independently of the
+;; expression and type pools, whose edges are encoded as indices.
+(define surface-ast-max-nesting-depth : i64
+  64)
+
+(define (surface-ast-nesting-limit-message)
+  (:cold) : String
+  "surface ast: nesting limit exceeded")
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (surface-ast-writer-check-depth!
+    [writer : (&mut writer SurfaceAstWriteContext)]
+    [depth : i64])
+    (:cold) : bool
+    (when
+      (> depth surface-ast-max-nesting-depth)
+      (set! writer.nesting-limit? true)
+      (surface-ast-write-fail! writer))
+    (surface-ast-write-valid? writer)))
+
+(define (surface-ast-reader-check-depth!
+  [reader : (&mut reader SurfaceAstReader)]
+  [depth : i64])
+  (:cold) : bool
+  (when
+    (> depth surface-ast-max-nesting-depth)
+    (let
+      [offset : i64 reader.cursor.offset]
+      (byte_reader.fail!
+        (&mut reader.cursor)
+        byte_reader.error-work-limit
+        offset
+        (surface-ast-nesting-limit-message))))
+  reader.cursor.ok?)
+
+(define (surface-ast-reader-limit? [reader : (& reader SurfaceAstReader)])
+  (:cold) : bool
+  (= reader.cursor.error-code byte_reader.error-work-limit))
 
 (define (surface-ast-read-i64! [reader : (&mut reader SurfaceAstReader)])
   (:cold) : i64

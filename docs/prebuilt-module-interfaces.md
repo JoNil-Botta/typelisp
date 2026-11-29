@@ -162,7 +162,10 @@ The two length-prefixed blobs use the versioned surface identity and AST
 codecs. They carry the package module's expanded comptime-parameter function
 declarations, including their bodies and definition-site identities. The
 module record digest covers both blobs, and its source and cfg digests bind
-them to the same build inputs as the module's runtime exports.
+them to the same build inputs as the module's runtime exports. Inline pattern
+and declaration nesting is limited to depth 64, with roots at depth zero.
+The producer rejects templates above either bound, and the reader reports
+`Limit` when a payload exceeds one.
 
 a) `imports`: `import = s:module u8:kind s:alias s:item sha256:import_tli_sha256`, where
    `kind` is the `AstImportKind` tag (0 `Module`, 1 `ModuleAll`,

@@ -32,6 +32,24 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import stdlib.string))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import stdlib.hashmap))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import (hashmap.hashmap i64 i64) as identity_map))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import stdlib.vector))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import (vector.vector i64) as identity_vec))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import stdlib.sort))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import (sort.vec i64) as identity_sort))
 
 (defstruct SurfaceIdentityKey
   (package-name String)
@@ -232,27 +250,46 @@
 ;; count the complete portable layout ends below 3.5e18, within signed i64.
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (defstruct SurfaceIdentityReferenceMap
-    (slots (__tl_dyn-array i64))
+  (defstruct SurfaceIdentitySelection
+    (slots identity_map.Map)
+    (refs identity_vec.Vec)
     (collecting? bool)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (surface-identity-selection-new)
+    (:cold) : SurfaceIdentitySelection
+    (SurfaceIdentitySelection (identity_map.new) (identity_vec.new) true)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (surface-identity-select!
+    [selection : (&mut selection SurfaceIdentitySelection)]
+    [ref : i64])
+    (:cold) : unit
+    (unless
+      (identity_map.contains? (& selection.slots) ref)
+      (identity_map.insert-ref! (&mut selection.slots) ref -1)
+      (identity_vec.push-ref! (&mut selection.refs) ref))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (surface-identity-indexed-local-ref
     [id : i64]
     [source-count : i64]
-    [mapping : (&mut mapping SurfaceIdentityReferenceMap)])
+    [mapping : (&mut mapping (__tl_dyn-array SurfaceIdentitySelection))])
     (:cold) : i64
     (let
       [original : i64 (surface-identity-local-ref id source-count)]
-      [count : i64 (array-length mapping.slots)]
-      (cond
-        [(or (< original 0) (= count 0)) original]
-        [(>= original count) -2]
-        [mapping.collecting?
-          (set! (array-ref mapping.slots original) 1)
-          original]
-        [else (array-ref mapping.slots original)]))))
+      (if (or (< original 0) (= (array-length mapping) 0))
+        original
+        (let
+          [selection (&mut (array-ref mapping 0))]
+          (if selection.collecting?
+            (begin
+              (surface-identity-select! selection original)
+              original)
+            (identity_map.get-value-or (& selection.slots) original -2)))))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -261,7 +298,7 @@
     [id : i64]
     [source-count : i64]
     [identity-count : i64]
-    [mapping : (&mut SurfaceIdentityReferenceMap)])
+    [mapping : (&mut (__tl_dyn-array SurfaceIdentitySelection))])
     (:cold) : i64
     (let
       [session-stride : i64 (ci.intern-capacity)]
@@ -512,8 +549,8 @@
     [identity-count : i64])
     (:cold) : i64
     (let
-      [mapping : SurfaceIdentityReferenceMap
-        (SurfaceIdentityReferenceMap (__tl_make-array i64 0) false)]
+      [mapping : (__tl_dyn-array SurfaceIdentitySelection)
+        (__tl_make-array SurfaceIdentitySelection 0)]
       (surface-identity-portable-id-indexed
         session
         id
@@ -943,82 +980,81 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (surface-identity-compact!
-    [payload : SurfaceIdentityPayload]
-    [mapping : (&mut mapping SurfaceIdentityReferenceMap)])
-    (:cold) : ResultSurfaceIdentityPayload
-    (match payload
-      [(SurfaceIdentityPayload key sources generated)
-        (let
-          [source-count : i64 (array-length sources)]
-          [generated-count : i64 (array-length generated)]
-          ;; A generated identity can only refer to earlier entries.
-          (for [offset (iterator.range 0 generated-count)]
-            (let
-              [index : i64 (- generated-count (+ offset 1))]
-              [slot : i64 (+ source-count index)]
-              (when
-                (= (array-ref mapping.slots slot) 1)
-                (let
-                  [record (& (array-ref generated index))]
-                  (for [ref (array record.ref0 record.ref1 record.ref2)]
-                    (when
-                      (>= ref slot)
-                      (return
-                        (Err "surface identity: invalid generated reference")))
-                    (when (>= ref 0) (set! (array-ref mapping.slots ref) 1)))))))
-          (let
-            [next : i64 0]
-            [kept-sources : i64 0]
-            (for [index (iterator.range 0 (array-length mapping.slots))]
-              (if (= (array-ref mapping.slots index) 1)
-                (begin
-                  (set! (array-ref mapping.slots index) next)
-                  (+= next 1)
-                  (when (< index source-count) (+= kept-sources 1)))
-                (set! (array-ref mapping.slots index) -1)))
-            (let
-              [new-sources : (__tl_dyn-array String)
-                (__tl_make-array String kept-sources)]
-              [new-generated : (__tl_dyn-array SurfaceGeneratedIdentity)
-                (__tl_make-array SurfaceGeneratedIdentity (- next kept-sources))]
-              (for [index (iterator.range 0 source-count)]
-                (let
-                  [dest : i64 (array-ref mapping.slots index)]
-                  (when
-                    (>= dest 0)
-                    (set!
-                      (array-ref new-sources dest)
-                      (string.copy (& (array-ref sources index)))))))
-              (for [index (iterator.range 0 generated-count)]
-                (let
-                  [dest : i64 (array-ref mapping.slots (+ source-count index))]
-                  (when
-                    (>= dest 0)
-                    (let
-                      [record (& (array-ref generated index))]
-                      (set!
-                        (array-ref new-generated (- dest kept-sources))
-                        (SurfaceGeneratedIdentity
-                          (string.copy (& record.name))
-                          record.canonical
-                          record.qualified
-                          record.dotted
-                          (surface-identity-compact-ref mapping record.ref0)
-                          (surface-identity-compact-ref mapping record.ref1)
-                          (surface-identity-compact-ref mapping record.ref2)))))))
-              (set! mapping.collecting? false)
-              (Ok (SurfaceIdentityPayload key new-sources new-generated)))))])))
+  (define (surface-identity-selected-generated [ref : i64] [source-count : i64])
+    (:cold) : SurfaceGeneratedIdentity
+    (surface-identity-generated-record
+      (ci.intern-generated-id-at-allocation-index (- ref source-count))
+      source-count)))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (surface-identity-compact-ref
-    [mapping : (& mapping SurfaceIdentityReferenceMap)]
-    [ref : i64])
-    (:cold) : i64
-    (if (< ref 0)
-      ref
-      (array-ref mapping.slots ref))))
+  (define (surface-identity-capture-selected!
+    [key : SurfaceIdentityKey]
+    [selection : (&mut selection SurfaceIdentitySelection)]
+    [source-count : i64])
+    (:cold) : ResultSurfaceIdentityPayload
+    (let
+      [index : i64 0]
+      ;; Follow generated components from the selected roots. Each link points
+      ;; to an earlier identity, and a reference is queued at most once.
+      (while (< index selection.refs.len)
+        (let
+          [ref : i64 (array-ref selection.refs.slots index)]
+          (when
+            (>= ref source-count)
+            (let
+              [record : SurfaceGeneratedIdentity
+                (surface-identity-selected-generated ref source-count)]
+              (unless
+                (surface-identity-generated-record-valid? (& record) ref)
+                (return (Err "surface identity: invalid generated reference")))
+              (for [child (array record.ref0 record.ref1 record.ref2)]
+                (when (>= child 0) (surface-identity-select! selection child)))))
+          (+= index 1)))
+      ;; Preserve the v7 order: source names, then generated identities, each
+      ;; in producer allocation order. Unrelated entries never enter the map.
+      (identity_sort.sort! (&mut selection.refs))
+      (let
+        [count : i64 selection.refs.len]
+        [kept-sources : i64 0]
+        (for [slot (iterator.range 0 count)]
+          (let
+            [ref : i64 (array-ref selection.refs.slots slot)]
+            (identity_map.insert-ref! (&mut selection.slots) ref slot)
+            (when (< ref source-count) (+= kept-sources 1))))
+        (let
+          [sources : (__tl_dyn-array String)
+            (__tl_make-array String kept-sources)]
+          [generated : (__tl_dyn-array SurfaceGeneratedIdentity)
+            (__tl_make-array SurfaceGeneratedIdentity (- count kept-sources))]
+          (for [slot (iterator.range 0 kept-sources)]
+            (set!
+              (array-ref sources slot)
+              (ci.intern-str (array-ref selection.refs.slots slot))))
+          (for [slot (iterator.range kept-sources count)]
+            (match (surface-identity-selected-generated
+              (array-ref selection.refs.slots slot)
+              source-count)
+              [(SurfaceGeneratedIdentity
+                  name
+                  canonical
+                  qualified
+                  dotted
+                  ref0
+                  ref1
+                  ref2)
+                (set!
+                  (array-ref generated (- slot kept-sources))
+                  (SurfaceGeneratedIdentity
+                    name
+                    canonical
+                    qualified
+                    dotted
+                    (identity_map.get-value-or (& selection.slots) ref0 -1)
+                    (identity_map.get-value-or (& selection.slots) ref1 -1)
+                    (identity_map.get-value-or (& selection.slots) ref2 -1)))]))
+          (set! selection.collecting? false)
+          (Ok (SurfaceIdentityPayload key sources generated)))))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)

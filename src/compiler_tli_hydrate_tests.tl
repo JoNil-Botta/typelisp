@@ -59,6 +59,130 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (tli-test-add-template-nesting
+    [bytes : (& (__tl_dyn-array u8))]
+    [offset : i64]
+    [pattern? : bool]) : (__tl_dyn-array u8)
+    (let
+      [added : i64
+        (if pattern?
+          16
+          8)]
+      [tag : i64
+        (if pattern?
+          1
+          17)]
+      [out : (__tl_dyn-array u8)
+        (__tl_make-array u8 (+ (array-length bytes) added))]
+      (test.assert-i64-eq (byte_le.read-u64 bytes offset) tag "nested node tag")
+      (for [index (iterator.range 0 (array-length bytes))]
+        (set!
+          (array-ref
+            out
+            (if (< index offset)
+              index
+              (+ index added)))
+          (array-ref bytes index)))
+      (byte_le.set-u64! (&mut out) offset tag)
+      (when pattern? (byte_le.set-u64! (&mut out) (+ offset 8) 1))
+      out)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (tli-test-template-nesting
+    [pattern-depth : i64]
+    [wrapper-depth : i64]
+    [within-limit? : bool]) : unit
+    (let
+      [row : tli.TliModuleRecord
+        (tli-hydrate-fixture-module "fixture.lib" "" 0)]
+      [source : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 4 4)]
+      [value : i64
+        (ast.ast-node-pool-context-expr-push source (ast.AstExpr.Literal Unit))]
+      [pattern : ast.AstPattern Wildcard]
+      (for [_ (iterator.range 0 pattern-depth)]
+        (set!
+          pattern
+          (ast.AstPattern.Tuple
+            (box (ast.AstPatternList (__tl_make-array pattern) 1)))))
+      (let
+        [arms : ast.AstMatchArmList
+          (ast.AstMatchArmList
+            (__tl_make-array (ast.ast-match-arm pattern value))
+            1)]
+        [body : i64
+          (ast.ast-node-pool-context-expr-push
+            source
+            (ast.AstExpr.Match (box (ast.AstMatch.Match value arms))))]
+        [params : ast.AstParamList
+          (ast.AstParamList
+            (__tl_make-array
+              (ast.ast-comptime-param-id (intern.intern "n") I64))
+            1)]
+        [decl : ast.AstDecl
+          (ast.ast-decl-def-fn-id (intern.intern "pick") params Unit body)]
+        [decls : ast.AstDeclList (ast.ast-decl-list-new)]
+        [dest : ast.AstNodePoolContext
+          (ast.ast-node-pool-context-new-with-capacities 4 4)]
+        (for [_ (iterator.range 0 wrapper-depth)]
+          (set! decl (ast.AstDecl.Unsafe (box decl))))
+        (ast.ast-decl-list-push (&mut decls) decl)
+        (set! row.source-path "fixture/src/lib.tl")
+        (match (hydrate.tli-template-encode
+          (& row)
+          "fixture"
+          "build"
+          (& decls)
+          source)
+          [(Err message)
+            (test.assert-true (not within-limit?) "producer rejected depth 64")
+            (test.assert-owned-string-eq
+              message
+              "surface ast: nesting limit exceeded"
+              "producer error")]
+          [(Ok payload)
+            (test.assert-true within-limit? "producer accepted depth above 64")
+            (set! row.templates payload)
+            (match (hydrate.tli-template-decode (& row) "fixture" "build" dest)
+              [(Ok _) unit]
+              [(Err _ message) (io.panic message)])
+            ;; Header, unit expression, and match header precede the pattern.
+            ;; A wildcard, arm body ID, and declaration count follow it.
+            (let
+              [pattern-offset : i64 (+ 40 (+ 16 24))]
+              [decl-offset : i64 (+ pattern-offset (+ (* 16 pattern-depth) 24))]
+              [deep-pattern : (__tl_dyn-array u8)
+                (tli-test-add-template-nesting
+                  (& row.templates.ast)
+                  pattern-offset
+                  true)]
+              [deep-decl : (__tl_dyn-array u8)
+                (tli-test-add-template-nesting
+                  (& row.templates.ast)
+                  decl-offset
+                  false)]
+              (for [bytes (array deep-pattern deep-decl)]
+                (set! row.templates.ast bytes)
+                (match (hydrate.tli-template-decode
+                  (& row)
+                  "fixture"
+                  "build"
+                  dest)
+                  [(Ok _) (io.panic "reader accepted depth above 64")]
+                  [(Err (Limit) _) unit]
+                  [(Err _ message) (io.panic message)])))])))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (test
+    tli-package-template-nesting-limit
+    (tli-test-template-nesting 64 64 true)
+    (tli-test-template-nesting 65 0 false)
+    (tli-test-template-nesting 0 65 false)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (test
     tli-package-template-hydrates-into-nonempty-pools
     (let
@@ -140,10 +264,10 @@
           "fixture"
           "other-build"
           dest)
-          [(Err _) unit]
+          [(Err _ _) unit]
           [(Ok _) (io.panic "accepted payload from wrong producer")])
         (match (hydrate.tli-template-decode (& record) "fixture" "build" dest)
-          [(Err message) (io.panic message)]
+          [(Err _ message) (io.panic message)]
           [(Ok templates)
             (test.assert-i64-eq
               (ast.ast-decl-list-len (& templates))

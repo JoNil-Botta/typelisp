@@ -21,7 +21,13 @@ run build --manifest-path "{{dir}}/missing.pkg"
 exit 1
 stdout empty
 stderr contains error[E0401]:
-stderr contains missing.pkg
+stderr contains missing.pkg:1:1
+step missing-check
+run check --manifest-path "{{dir}}/missing.pkg"
+exit 1
+stdout empty
+stderr match ^invalid package manifest: error\[E0401\]:
+stderr contains missing.pkg:1:1
 step malformed
 run build --manifest-path "{{dir}}/malformed.pkg"
 exit 1
@@ -41,6 +47,12 @@ stdout empty
 stderr contains error[E0403]:
 stderr contains duplicate manifest field
 stderr contains duplicate.pkg:1:
+step duplicate-test-list
+run test --list --manifest-path "{{dir}}/duplicate.pkg"
+exit 1
+stdout empty
+stderr match ^invalid package manifest: error\[E0403\]:
+stderr contains duplicate.pkg:1:37
 step invalid
 run run --manifest-path "{{dir}}/invalid.pkg"
 exit 1
@@ -119,6 +131,29 @@ exit 1
 stderr contains error[E0201]:
 stderr contains missing-answer
 stderr not-contains error[E04
+step worker-typecheck-rejection
+run lint --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr match ^error\[E0201\]:
+stderr contains missing-answer
+file helper/typelisp.pkg
+(package (name "helper") (version "1") (name "duplicate") (kind staticlib))
+end-file
+step test-worker-manifest
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr match ^dependency .*: invalid package manifest: error\[E0403\]:
+stderr contains helper/typelisp.pkg:1:
+step lint-worker-manifest
+run lint --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr match ^dependency .*: invalid package manifest: error\[E0403\]:
+stderr contains helper/typelisp.pkg:1:
+step doc-worker-manifest
+run doc --test --manifest-path "{{dir}}/typelisp.pkg"
+exit 1
+stderr match ^dependency .*: invalid package manifest: error\[E0403\]:
+stderr contains helper/typelisp.pkg:1:
 
 case package-cache-diagnostic-codes
 file typelisp.pkg
@@ -136,6 +171,7 @@ file helper/typelisp.pkg
 end-file
 file helper/src/lib.tl
 (define (answer) : i64 42)
+(defmacro (identity-expr [expr : Expr]) : Expr expr)
 end-file
 step build-dependency
 run check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
@@ -146,14 +182,14 @@ sh mv "{{tli}}" "{{tli}}.saved"
 step missing-interface
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 exit 1
-stderr contains error[E0409]:
+stderr match ^error\[E0409\]:
 stderr contains cannot read
 stderr contains helper.tli
 sh printf CORRUPT > "{{tli}}"
 step malformed-interface
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 exit 1
-stderr contains error[E0410]:
+stderr match ^error\[E0410\]:
 stderr contains helper.tli
 test "$(cat "{{tli}}")" = CORRUPT
 sh mv -f "{{tli}}.saved" "{{tli}}"
@@ -161,6 +197,39 @@ step restored-interface
 run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 stderr empty
 stdout contains dependency
+test -s "{{dir}}/helper/target/dev/helper.tlci"
+step companion-binding-mismatch
+sh printf '\n;; source changed after build\n' >> "{{dir}}/helper/src/lib.tl"
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr match ^error\[E0410\]:
+stderr contains helper.tlci:1:1
+stderr contains is not bound to the dependency's current sources
+file verify-unreadable-binding.sh
+set -eu
+compiler=$1
+dir=$2
+target=$3
+[ "$target" = linux-x86_64 ] || exit 0
+source="$dir/helper/src/lib.tl"
+trap 'chmod 600 "$source"' EXIT
+chmod 000 "$source"
+# Privileged runners can read files with mode 000.
+if ( : < "$source" ) 2>/dev/null; then
+    exit 0
+fi
+status=0
+"$compiler" test --list --manifest-path "$dir/typelisp.pkg" --target "$target" > "$dir/unreadable.out" 2> "$dir/unreadable.err" || status=$?
+if [ "$status" -ne 1 ] || ! grep -Eq '^error\[E0409\]:' "$dir/unreadable.err" ||
+    ! grep -Fq "$source:1:1" "$dir/unreadable.err" ||
+    ! grep -Fq "unreadable source" "$dir/unreadable.err"; then
+    cat "$dir/unreadable.err" >&2
+    exit 1
+fi
+end-file
+step companion-source-unreadable
+exec sh "{{dir}}/verify-unreadable-binding.sh" "{{compiler}}" "{{dir}}" "{{host-target}}"
+stderr empty
 
 case explain-package-codes
 each E0401 E0402 E0403 E0404 E0405 E0406 E0407 E0408 E0409 E0410

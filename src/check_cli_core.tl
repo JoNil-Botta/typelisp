@@ -456,8 +456,14 @@
       (& cli-options)
       (& manifest))
       [(Ok) unit]
-      [(Err message)
-        (io.print-error message)
+      [(Err failure)
+        (match failure
+          [(ManifestFailure manifest)
+            (io.print-error
+              (build_run_core.source-tool-render-worker-manifest-failure
+                manifest))]
+          [(or (Reported message) (InvocationFailure message))
+            (io.print-error message)])
         (return 1)])
     (let
       [_reset-file-state : unit

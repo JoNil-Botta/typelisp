@@ -4233,10 +4233,9 @@
       (& cli-options)
       (& source-set.manifest))
       [(Ok) unit]
-      [(Err message)
-        (io.print-error
-          (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
-        (return 1)])
+      [(Err failure)
+        (return
+          (build_run_core.source-tool-report-dependency-worker-failure failure))])
     (compiler_load.compiler-load-session-set-package-profile!
       (compiler_load.compiler-load-serial-test-session-state)
       options.profile)

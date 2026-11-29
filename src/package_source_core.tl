@@ -76,6 +76,20 @@
   (Ok i64)
   (Err String))
 
+(defenum PackageSourceDigestFailure
+  (InvalidSourceSet String)
+  (SourceReadFailure String String))
+
+(defenum ResultPackageSourceDigestDiagnostic
+  (Ok i64)
+  (Err PackageSourceDigestFailure))
+
+(define (package-source-render-digest-failure
+  [failure : PackageSourceDigestFailure])
+  (:cold) : String
+  (match failure
+    [(or (InvalidSourceSet message) (SourceReadFailure _ message)) message]))
+
 (defenum PackageSourceBindingVerification
   (Match i64)
   ;; Stable ordering: expected/current-source digest first, actual/image
@@ -184,12 +198,7 @@
     [input : compiler_load.CompilerPackageManifestInput
       (compiler_load.compiler-load-capture-manifest-input (& path) "")]
     (match input.value
-      [(Rejected _ diag _ present)
-        (if present
-          (Err (ManifestFailure diag))
-          (Err
-            (DiscoveryFailure
-              (cdiag.compiler-diagnostic-render (& (deref diag))))))]
+      [(Rejected _ diag _ _) (Err (ManifestFailure diag))]
       [(Admitted manifest)
         (Ok
           (PackageSourceSet
@@ -942,8 +951,6 @@
         base.manifest
         sources))))
 
-;; The test command's String transport is migrated with its CLI diagnostic
-;; reporting. Keep rendering at this adapter until that caller can forward it.
 (define (package-source-discover-for
   [command : String]
   [manifest-path : String]
@@ -1095,6 +1102,12 @@
 
 (define (package-source-set-digest [source-set : PackageSourceSet])
   (:cold) : ResultPackageSourceDigest
+  (match (package-source-set-digest-diagnostic source-set)
+    [(Ok digest) (Ok digest)]
+    [(Err failure) (Err (package-source-render-digest-failure failure))]))
+
+(define (package-source-set-digest-diagnostic [source-set : PackageSourceSet])
+  (:cold) : ResultPackageSourceDigestDiagnostic
   (package-source-files-digest
     (& source-set.manifest-path)
     (& source-set.manifest-dir)
@@ -1103,7 +1116,7 @@
 (define (package-source-files-digest
   [manifest-path : (& str)]
   [manifest-dir : (& str)]
-  [sources : (& svec.Vec)]) : ResultPackageSourceDigest
+  [sources : (& svec.Vec)]) : ResultPackageSourceDigestDiagnostic
   (let
     [root : String (compiler_load.compiler-load-normalize-path manifest-dir)]
     [count : i64 (svec.len sources)]
@@ -1120,66 +1133,76 @@
     [index : i64 0]
     [hash : i64 hash0]
     [previous-relative : String ""]
-    [error : String
-      (if (<= count 0)
-        "package source set must contain at least one source"
-        "")]
-    (while (and (= (string.string-length error) 0) (< index count))
+    (when
+      (<= count 0)
+      (return
+        (Err
+          (InvalidSourceSet
+            "package source set must contain at least one source"))))
+    (while (< index count)
       (let
         [path : String (svec.get sources index "")]
         [relative : String (package-source-binding-relative-path root path)]
         (cond
           [(= (string.string-length relative) 0)
-            (set!
-              error
-              (package-source-binding-invalid-set-error
-                manifest-path
-                path
-                "source path is not a safe nonempty relative path under package root"))]
+            (return
+              (Err
+                (InvalidSourceSet
+                  (package-source-binding-invalid-set-error
+                    manifest-path
+                    path
+                    "source path is not a safe nonempty relative path under package root"))))]
           [(if (= (string.string-length previous-relative) 0)
               false
               (not
                 (package-source-string-less?
                   (owned_view.compiler-owned-shared-view previous-relative)
                   (owned_view.compiler-owned-shared-view relative))))
-            (set!
-              error
-              (package-source-binding-invalid-set-error
-                manifest-path
-                path
-                "source paths must be unique and in deterministic order"))]
+            (return
+              (Err
+                (InvalidSourceSet
+                  (package-source-binding-invalid-set-error
+                    manifest-path
+                    path
+                    "source paths must be unique and in deterministic order"))))]
           [(not (package-source-relative-parent-eligible? root relative true))
-            (set!
-              error
-              (package-source-binding-invalid-set-error
-                manifest-path
-                path
-                "source is excluded by package discovery policy"))]
+            (return
+              (Err
+                (InvalidSourceSet
+                  (package-source-binding-invalid-set-error
+                    manifest-path
+                    path
+                    "source is excluded by package discovery policy"))))]
           [else
             (match (fs.try-file-kind-no-follow (& path))
               [(ErrFsFileKind io-error)
-                (set!
-                  error
-                  (package-source-binding-read-error
-                    manifest-path
-                    path
-                    io-error))]
+                (return
+                  (Err
+                    (SourceReadFailure
+                      (string.copy (& path))
+                      (package-source-binding-read-error
+                        manifest-path
+                        path
+                        io-error))))]
               [(OkFsFileKind kind)
                 (if (not (package-source-include-kind? path kind))
-                  (set!
-                    error
-                    (package-source-binding-invalid-set-error
-                      manifest-path
-                      path
-                      "source is no longer a regular TypeLisp file"))
-                  (match (io.try-read-file (& path))
-                    [(ErrIoBytes io-error)
-                      (set!
-                        error
-                        (package-source-binding-read-error
+                  (return
+                    (Err
+                      (InvalidSourceSet
+                        (package-source-binding-invalid-set-error
                           manifest-path
                           path
-                          io-error))]
+                          "source is no longer a regular TypeLisp file"))))
+                  (match (io.try-read-file (& path))
+                    [(ErrIoBytes io-error)
+                      (return
+                        (Err
+                          (SourceReadFailure
+                            (string.copy (& path))
+                            (package-source-binding-read-error
+                              manifest-path
+                              path
+                              io-error))))]
                     [(OkIoBytes contents)
                       (let
                         [bytes : (__tl_dyn-array u8)
@@ -1192,9 +1215,7 @@
                             bytes))
                         (set! previous-relative relative))]))])])
         (+= index 1)))
-    (if (> (string.string-length error) 0)
-      (Err error)
-      (Ok hash))))
+    (Ok hash)))
 
 (define (package-source-binding-verification-from-admission
   [admission : tlci.TlciPackageSourceBindingAdmission])

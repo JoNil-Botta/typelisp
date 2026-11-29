@@ -3847,11 +3847,11 @@
         manifest-path
         manifest-dir
         sources)
-        [(Err message)
+        [(Err failure)
           (Err
             (str_cat.str-cat
               "build: failed to compute package source digest: "
-              message))]
+              (package_source_core.package-source-render-digest-failure failure)))]
         [(Ok digest) (Ok digest)]))))
 
 ;; Only canonical text and owned catalog strings cross runtime lowering. Native
@@ -7665,7 +7665,7 @@
   [graph-cfgs : (& cfg_core.CompilerCfgSnapshot)]
   [graph-roots : (& cli_svec.Vec)]
   [paths : (& cli_option.CompilerInvocationPaths)])
-  (:cold) : build_run_core.ResultSourceToolCommand
+  (:cold) : build_run_core.ResultSourceToolWorkerCommand
   (let
     [args : process.ProcessStringList
       (build-package-worker-args-with-flag
@@ -7728,8 +7728,9 @@
         graph-roots
         paths)
         [(Ok command) command]
-        [(Err message)
-          (io.print-error message)
+        [(Err failure)
+          (io.print-error
+            (build_run_core.source-tool-render-worker-manifest-failure failure))
           (return 1)])]
     (match (process.output command)
       [(OkProcessOutput output)

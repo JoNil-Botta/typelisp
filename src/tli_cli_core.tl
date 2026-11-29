@@ -1358,10 +1358,15 @@
           (ResultTliPackageSourceDigest.Err
             (tli-package-diagnostic CacheAdmission manifest-dir message))])]
     [(Ok source-set)
-      (match (package_source_core.package-source-set-digest source-set)
-        [(Err message)
+      (match (package_source_core.package-source-set-digest-diagnostic
+        source-set)
+        [(Err failure)
           (ResultTliPackageSourceDigest.Err
-            (tli-package-diagnostic CacheIntegrity manifest-dir message))]
+            (match failure
+              [(SourceReadFailure path message)
+                (tli-package-diagnostic CacheAdmission (& path) message)]
+              [(InvalidSourceSet message)
+                (tli-package-diagnostic CacheIntegrity manifest-dir message)]))]
         [(Ok digest) (ResultTliPackageSourceDigest.Ok digest)])]))
 
 (defenum ResultTliPackageSourceDigest
@@ -1633,27 +1638,6 @@
         base-cfgs
         require-archive
         (&mut visited)))))
-
-;; The inline-test CLI still uses the catalog's text adapter.
-(define (tli-open-transitive-package-deps-for-session!
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
-  [manifest-dir : (& str)]
-  [deps : (& compiler_load.CompilerPkgDeps)]
-  [target : target_cfg.CompilerTargetCfg]
-  [base-cfgs : sym_i64_env.SymI64Env]
-  [graph-roots : (& svec.Vec)]
-  [require-archive : bool]) : ResultTliCatalogOpen
-  (match (tli-open-transitive-package-deps-diagnostic-for-session!
-    load-state
-    manifest-dir
-    deps
-    target
-    base-cfgs
-    graph-roots
-    require-archive)
-    [(Ok) (Ok)]
-    [(Err diag)
-      (Err (compiler_load.compiler-load-render-package-diagnostic (deref diag)))]))
 
 (define (tli-check-overlay-dep-tlci-walk!
   [profile : pkg_profile.PackageProfile]

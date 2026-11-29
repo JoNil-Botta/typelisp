@@ -1712,6 +1712,25 @@
       obj-path
       archive-path)))
 
+(define (source-tool-assemble-module-member
+  [target : be_state.CompilerBackendTarget]
+  [name : String]
+  [path : (& str)]
+  [bytes-left : i64]
+  [symbols-left : i64]
+  [names-left : i64])
+  (:cold) : archive_object.ResultMember
+  (let
+    [member (try (source-tool-assemble-archive-member target name path))]
+    (when
+      (or
+        (> (string.string-length (& member.object.bytes)) bytes-left)
+        (> member.object.exports.symbols.len symbols-left)
+        (> member.object.exports.name-bytes names-left))
+      (return
+        (Err "Error: combined archive objects exceed archive resource limits")))
+    (Ok member)))
+
 (define (source-tool-assemble-module-archive-staged
   [target : be_state.CompilerBackendTarget]
   [asm-dir : (& dir str)]
@@ -1731,7 +1750,9 @@
           (if (= count 0)
             1
             count))]
-      [total : i64 0]
+      [bytes-left archive.max-archive-bytes]
+      [symbols-left archive_object.max-symbols]
+      [names-left archive_object.max-name-bytes]
       (if (= count 0)
         (set!
           (array-ref members 0)
@@ -1746,16 +1767,17 @@
             [path (fs.path-join asm-dir asm-name)]
             [member
               (try
-                (source-tool-assemble-archive-member
-                  target
-                  (source-tool-archive-member-name asm-name target)
-                  (& path)))]
-            (+= total (string.string-length (& member.object.bytes)))
-            (when
-              (> total archive.max-archive-bytes)
-              (return
-                (Err
-                  "Error: combined archive objects exceed the archive size limit")))
+                (with-scratch
+                  (source-tool-assemble-module-member
+                    target
+                    (source-tool-archive-member-name asm-name target)
+                    (& path)
+                    bytes-left
+                    symbols-left
+                    names-left)))]
+            (-= bytes-left (string.string-length (& member.object.bytes)))
+            (-= symbols-left member.object.exports.symbols.len)
+            (-= names-left member.object.exports.name-bytes)
             (set! (array-ref members i) member))))
       (source-tool-write-owned-archive target members archive-path))))
 

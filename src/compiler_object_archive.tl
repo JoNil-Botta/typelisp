@@ -1,13 +1,10 @@
 ;; Export facts captured before the object writer retires its symbol inventory.
-(import compiler_object as obj)
 (import compiler_backend_state as target)
 (import stdlib.clone)
-(import stdlib.hashmap)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.vector)
-(import (hashmap.hashmap String i64) as ordinals)
 
 (defstruct Export
   (name String)
@@ -53,10 +50,6 @@
 
 (clone.gen-clone ResultMember)
 
-(defenum ResultSummary
-  (Ok ExportSummary)
-  (Err String))
-
 (defenum ResultExport
   (Ok)
   (Err String))
@@ -100,6 +93,11 @@
   [ordinal : i64]) : ResultExport
   (let
     [size (string.string-length name)]
+    (when
+      (or
+        (>= summary.symbols.len max-symbols)
+        (> size (- max-name-bytes summary.name-bytes)))
+      (return (Err "archive export summary exceeds resource limits")))
     (unless
       (valid-export-name? name)
       (return
@@ -107,77 +105,11 @@
           (str_cat.str-cat
             "invalid archive export name at symbol "
             (string.int->string ordinal)))))
-    (when
-      (or
-        (>= summary.symbols.len max-symbols)
-        (> size (- max-name-bytes summary.name-bytes)))
-      (return (Err "archive export summary exceeds resource limits")))
     (exports.push-ref!
       (&mut summary.symbols)
       (Export (string.copy name) ordinal))
     (+= summary.name-bytes size)
     Ok))
-
-(define (summarize [image : (& obj.CompilerObjectImage)]) : ResultSummary
-  (let
-    [count image.symbols.len]
-    (unless
-      (and
-        (>= count 0)
-        (<= count max-symbols)
-        (<= count (array-length image.symbols.slots)))
-      (return (Err "archive image exceeds symbol row limit")))
-    (let
-      [summary (empty-summary)]
-      [seen (ordinals.new)]
-      (for [i (iterator.range 0 count)]
-        (match (& (array-ref image.symbols.slots i))
-          [(obj.CompilerObjectSymbol.Symbol name binding kind section)
-            (let
-              [section-only?
-                (match kind
-                  [(Section) true]
-                  [_ false])]
-              [defined?
-                (match section
-                  [(Some _) true]
-                  [(No) false])]
-              [valid?
-                (match binding
-                  [(Local) defined?]
-                  [(Extern) (and (not defined?) (not section-only?))]
-                  [(Export)
-                    (when
-                      (and defined? (not section-only?))
-                      (let
-                        [first
-                          (ordinals.lookup-value-or
-                            (ordinals.get-borrowed (& seen) name)
-                            -1)]
-                        (when
-                          (>= first 0)
-                          (return
-                            (Err
-                              (str_cat.str-cat
-                                "duplicate archive export "
-                                (string.copy name)
-                                " at symbols "
-                                (string.int->string first)
-                                " and "
-                                (string.int->string i)))))
-                        (try (record-export! (&mut summary) name i))
-                        (ordinals.insert-ref! (&mut seen) (string.copy name) i)))
-                    (and defined? (not section-only?))])]
-              (unless
-                valid?
-                (return
-                  (Err
-                    (str_cat.str-cat
-                      "invalid archive symbol "
-                      (string.copy name)
-                      " at ordinal "
-                      (string.int->string i))))))]))
-      (Ok summary))))
 
 (define (member
   [name : String]

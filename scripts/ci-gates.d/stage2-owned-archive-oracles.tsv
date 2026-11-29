@@ -1,2 +1,2 @@
 id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
-stage2-owned-archive-oracles	92	linux	owned GNU and Microsoft archive oracles	bootstrap-compiler	stage2	512	-	scripts/verify-owned-archives.sh	linux-1	-	compiler,stdlib,corpus	Consumes package archives produced by the converged compiler and links them with independent host tools.
+stage2-owned-archive-oracles	92	linux	owned GNU and Microsoft archive oracles	bootstrap-compiler	stage2	2048	-	scripts/verify-owned-archives.sh	linux-1	-	compiler,stdlib,corpus	Links owned package archives with independent host tools and exercises concurrent and failed sysroot publication.

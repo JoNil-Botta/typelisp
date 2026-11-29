@@ -2,7 +2,6 @@
 (import compiler_assemble_linux_x64 as elf_asm)
 (import compiler_assemble_windows_x64 as coff_asm)
 (import compiler_backend_state as target)
-(import compiler_object as object)
 (import compiler_object_archive as summary)
 (import linker_archive_core as core)
 (import stdlib.byte_buf as buf)
@@ -92,7 +91,66 @@
       (test.assert-true
         (bytes-match? (& data) 176 (& second-names))
         "second index lexical order"))
-    (match (archive.decode (& data) view format identity limits)
+    (when
+      windows?
+      (test.assert-true
+        (string.is-string-prefix-at
+          (& data)
+          "//                                              17        `\n"
+          182)
+        "Microsoft long-name header metadata is 32 spaces")
+      (test.assert-true
+        (and
+          (string.is-string-prefix-at (& data) "1234567890123456" 242)
+          (= (string.string-ref (& data) 258) '\0')
+          (= (string.string-ref (& data) 259) '\n'))
+        "Microsoft long-name NUL and odd member padding"))
+    (match (archive.decode (& data) format identity limits)
+      [(DecodeFailed _)
+        (test.assert-true false "strict decode accepts independent bytes")]
+      [(Decoded decoded)
+        (test.assert-i64-eq
+          (array-length decoded.members)
+          3
+          "logical member count")
+        (test.assert-true
+          (string.eq
+            (archive.member-name (& decoded) (& (array-ref decoded.members 2)))
+            "1234567890123456")
+          "repeated long-name reference")
+        (test.assert-true
+          (string.eq
+            (archive.member-payload
+              (& decoded)
+              (& (array-ref decoded.members 0)))
+            "abc")
+          "payload borrows the input")
+        (let
+          [hint (& (array-ref decoded.first 2))]
+          (test.assert-true
+            (string.eq (archive.export-name (& decoded) hint) "a")
+            "first index name")
+          (test.assert-i64-eq
+            hint.target.ordinal
+            (- (array-length decoded.directory.members) 2)
+            "first index resolves a long-named member"))
+        (when
+          windows?
+          (let
+            [a (& (array-ref decoded.second 0))]
+            [b (& (array-ref decoded.second 1))]
+            (test.assert-true
+              (string.eq (archive.export-name (& decoded) a) "a")
+              "sorted index name")
+            (test.assert-i64-eq
+              a.target.ordinal
+              3
+              "first tie follows first-index order")
+            (test.assert-i64-eq
+              b.target.ordinal
+              4
+              "second tie selects the long member")))])
+    (match (archive.verify-plan (& data) view format identity limits)
       [(ScanFailed _) (test.assert-true false "strict archive round trip")]
       [(Scanned directory)
         (let
@@ -119,16 +177,39 @@
     (for [i (iterator.range 0 (string.string-length (& data)))]
       (let
         [prefix (string.substring (& data) 0 i)]
-        (match (archive.decode (& prefix) view format identity limits)
+        (match (archive.verify-plan (& prefix) view format identity limits)
           [(ScanFailed _) unit]
           [(Scanned _)
             (test.assert-true false "every strict prefix is truncated")])))
+    (when
+      windows?
+      (let
+        [bad (buf.from-bytes (buf.str-as-bytes (& data)))]
+        (set! bad (buf.set! bad 170 (cast 2 : u8)))
+        (let
+          [mutated (buf.to-string bad)]
+          (match (archive.decode (& mutated) format identity limits)
+            [(DecodeFailed failure)
+              (test.assert-i64-eq
+                failure.offset
+                170
+                "second index disagrees with first")]
+            [(Decoded _)
+              (test.assert-true
+                false
+                "standalone reader rejects inconsistent indexes")]))))
     (let
       [bad (buf.from-bytes (buf.str-as-bytes (& data)))]
       (set! bad (buf.set! bad 73 (cast 1 : u8)))
       (let
         [data (buf.to-string bad)]
-        (match (archive.decode (& data) view format identity limits)
+        (match (archive.decode (& data) format identity limits)
+          [(DecodeFailed _) unit]
+          [(Decoded _)
+            (test.assert-true
+              false
+              "standalone reader rejects an invalid index offset")])
+        (match (archive.verify-plan (& data) view format identity limits)
           [(ScanFailed failure)
             (test.assert-i64-eq
               failure.offset
@@ -185,126 +266,6 @@
             (& message)
             "archive member 0: duplicate export at symbol ordinals 0 and 1")
           "duplicate error identifies the member and original ordinals")])))
-
-(define (make-image [symbols : object.CompilerObjectSymbolBuilder]) : object.CompilerObjectImage
-  (object.CompilerObjectImage
-    (object.compiler-object-section-builder-finish
-      (object.compiler-object-section-builder-with-capacity 0))
-    (object.compiler-object-symbol-builder-finish symbols)
-    (object.compiler-object-relocation-builder-finish
-      (object.compiler-object-relocation-builder-new))))
-
-(test
-  owned-object-export-order
-  (let
-    [rows (object.compiler-object-symbol-builder-new)]
-    (set!
-      rows
-      (object.compiler-object-symbol-builder-push
-        rows
-        (object.CompilerObjectSymbol.Symbol
-          "private"
-          (Local)
-          (Section)
-          (Some object.text-id))))
-    (set!
-      rows
-      (object.compiler-object-symbol-builder-push
-        rows
-        (object.CompilerObjectSymbol.Symbol
-          "z"
-          (Export)
-          (Function)
-          (Some object.text-id))))
-    (set!
-      rows
-      (object.compiler-object-symbol-builder-push
-        rows
-        (object.CompilerObjectSymbol.Symbol
-          "undefined"
-          (Extern)
-          (Function)
-          (No))))
-    (set!
-      rows
-      (object.compiler-object-symbol-builder-push
-        rows
-        (object.CompilerObjectSymbol.Symbol
-          "a"
-          (Export)
-          (Runtime)
-          (Some object.text-id))))
-    (match (summary.summarize (& (make-image rows)))
-      [(Err _) (test.assert-true false "valid canonical symbol inventory")]
-      [(Ok inventory)
-        (test.assert-i64-eq inventory.symbols.len 2 "only defined externals")
-        (test.assert-true
-          (string.eq (& (array-ref inventory.symbols.slots 0).name) "z")
-          "source order")
-        (test.assert-i64-eq
-          (array-ref inventory.symbols.slots 1).ordinal
-          3
-          "original image ordinal")])))
-
-(test
-  owned-object-duplicate-export
-  (let
-    [rows (object.compiler-object-symbol-builder-new)]
-    (for [_i (iterator.range 0 2)]
-      (set!
-        rows
-        (object.compiler-object-symbol-builder-push
-          rows
-          (object.CompilerObjectSymbol.Symbol
-            "same"
-            (Export)
-            (Data)
-            (Some object.data-id)))))
-    (match (summary.summarize (& (make-image rows)))
-      [(Ok _) (test.assert-true false "duplicate definition was admitted")]
-      [(Err message)
-        (test.assert-true
-          (string.eq
-            (& message)
-            "duplicate archive export same at symbols 0 and 1")
-          "duplicate ordinals are stable")])))
-
-(test
-  archive-object-binding-matrix
-  (let
-    [bindings : (Array object.CompilerObjectSymbolBinding 3)
-      (array (Local) (Export) (Extern))]
-    [kinds : (Array object.CompilerObjectSymbolKind 4)
-      (array (Function) (Data) (Section) (Runtime))]
-    [sections : (Array object.CompilerObjectMaybeSection 2)
-      (array (No) (Some object.text-id))]
-    (for [b (iterator.range 0 3)]
-      (for [k (iterator.range 0 4)]
-        (for [s (iterator.range 0 2)]
-          (let
-            [valid?
-              (cond
-                [(= b 0) (= s 1)]
-                [(= b 1) (and (= s 1) (!= k 2))]
-                [else (and (= s 0) (!= k 2))])]
-            [input
-              (object.compiler-object-symbol-builder-push
-                (object.compiler-object-symbol-builder-new)
-                (object.CompilerObjectSymbol.Symbol
-                  "symbol"
-                  (array-ref bindings b)
-                  (array-ref kinds k)
-                  (array-ref sections s)))]
-            (match (summary.summarize (& (make-image input)))
-              [(Ok facts)
-                (test.assert-true valid? "accepted matrix row")
-                (test.assert-i64-eq
-                  facts.symbols.len
-                  (if (= b 1)
-                    1
-                    0)
-                  "indexed matrix row")]
-              [(Err _) (test.assert-true (not valid?) "rejected matrix row")])))))))
 
 (test
   archive-assembler-export-facts

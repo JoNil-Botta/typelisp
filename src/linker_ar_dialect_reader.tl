@@ -453,7 +453,7 @@
             (fail! check (Container (IndexLimit)) start (cast count : u64)))
           (unless
             (and
-              check.ok
+              (charge! check count start)
               (reserve!
                 check
                 count

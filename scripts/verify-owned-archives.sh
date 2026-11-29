@@ -135,3 +135,67 @@ else
 fi
 
 echo "owned GNU and Microsoft archives reproduced with external archivers poisoned"
+
+# The same manifest must produce the same pair at different job counts.
+# Concurrent writers share the destination but use private staging areas.
+SYSROOT="$WORK/sysroot"
+TRIPLE=x86_64-unknown-linux-gnu
+PAIR="$SYSROOT/lib/$TRIPLE"
+build_sysroot() {
+    PATH="$WORK/tools:$PATH" TYPELISP_SYSROOT_NO_TLCI=1 \
+        scripts/build-stdlib-sysroot.sh "$COMPILER" "$SYSROOT" --opt-level 0 --jobs "$1"
+}
+build_sysroot 1 > "$WORK/sysroot-serial.log" 2>&1 || {
+    tail -n 40 "$WORK/sysroot-serial.log" >&2
+    fail "serial sysroot production failed"
+}
+cp "$PAIR/stdlib.tli" "$WORK/first.tli"
+cp "$PAIR/libstdlib.a" "$WORK/first-stdlib.a"
+build_sysroot 2 > "$WORK/sysroot-parallel.log" 2>&1 &
+first_publisher=$!
+build_sysroot 3 > "$WORK/sysroot-concurrent.log" 2>&1 &
+second_publisher=$!
+status=0
+wait "$first_publisher" || status=$?
+wait "$second_publisher" || status=$?
+if [ "$status" -ne 0 ]; then
+    tail -n 40 "$WORK/sysroot-parallel.log" "$WORK/sysroot-concurrent.log" >&2
+    fail "concurrent sysroot publication failed"
+fi
+cmp "$PAIR/stdlib.tli" "$WORK/first.tli"
+cmp "$PAIR/libstdlib.a" "$WORK/first-stdlib.a"
+
+# Force the portable publisher and fail its second replacement. The previous
+# interface and archive must both survive, even after the first replacement.
+REAL_MV=$(command -v mv)
+export REAL_MV PAIR
+cat > "$WORK/tools/mv" <<'EOF_MV'
+#!/bin/sh
+set -eu
+if [ "$1" = --help ]; then
+    exit 0
+fi
+if [ "$#" -eq 4 ] && [ "$1" = -f ] && [ "$4" = "$PAIR/libstdlib.a" ]; then
+    case "$3" in
+        */.stage.*/lib/*/libstdlib.a)
+            # Distinguish the first replacement from the previous generation
+            # even when both builds would produce the same interface bytes.
+            printf 'injected during publication\n' >> "$PAIR/stdlib.tli"
+            echo 'injected archive publication failure' >&2
+            exit 97
+            ;;
+    esac
+fi
+exec "$REAL_MV" "$@"
+EOF_MV
+chmod +x "$WORK/tools/mv"
+if PATH="$WORK/tools:$PATH" TYPELISP_SYSROOT_NO_TLCI=1 \
+    scripts/build-stdlib-sysroot.sh "$COMPILER" "$SYSROOT" --opt-level 1 --jobs 2 \
+    > "$WORK/sysroot-failed.log" 2>&1; then
+    fail "sysroot unexpectedly published after an injected rename failure"
+fi
+grep -F 'injected archive publication failure' "$WORK/sysroot-failed.log"
+cmp "$PAIR/stdlib.tli" "$WORK/first.tli"
+cmp "$PAIR/libstdlib.a" "$WORK/first-stdlib.a"
+[ ! -e "$SYSROOT/lib/.$TRIPLE.publish/lock" ] || fail "failed publication retained its lock"
+echo "sysroot pair reproduced across worker counts and survived failed publication"

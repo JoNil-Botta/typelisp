@@ -4455,6 +4455,9 @@
         (str_cat.str-cat
           base
           (build-package-transcript-field
+            "archive-route"
+            "in-process-assembler-exports")
+          (build-package-transcript-field
             "archive-profile"
             (build_run_core.source-tool-archive-profile target))))]
     [(CompilerPkgKindBin)

@@ -26,7 +26,7 @@ from a single typecheck + lower pass over the embedded stdlib.
 Options:
   --target <linux-x86_64|windows-x86_64>  Target platform (default: host target)
   --opt-level <0|1|2>                     Optimization level (default: 2)
-  --jobs <N>                              Legacy assembly job limit; archive assembly now runs in one process
+  --jobs <N>                              Maximum concurrent module assemblies (default: 1)
 EOF
 }
 
@@ -196,15 +196,41 @@ if [ ! -x "$BUILDER_BIN" ]; then
 fi
 
 DEST_DIR="$OUT_DIR/lib/$TRIPLE"
-mkdir -p "$DEST_DIR"
-WORKDIR=$(mktemp -d "$DEST_DIR/.stage.XXXXXX")
-trap 'rm -rf -- "$WORKDIR"' EXIT HUP INT TERM
+LOCK_DIR="$OUT_DIR/lib/.$TRIPLE.publish"
+mkdir -p "$OUT_DIR/lib"
+WORKDIR=$(mktemp -d "$OUT_DIR/lib/.stage.XXXXXX")
+PUBLISH_LOCK_HELD=0
+ROLLBACK=0
+cleanup() {
+    status=$?
+    if [ "$ROLLBACK" -eq 1 ]; then
+        for file in stdlib.tli libstdlib.a; do
+            if [ -f "$WORKDIR/previous/$file" ]; then
+                mv -f -- "$WORKDIR/previous/$file" "$DEST_DIR/$file" || {
+                    echo "build-stdlib-sysroot: rollback failed; backups remain in $WORKDIR/previous" >&2
+                    exit 1
+                }
+            else
+                rm -f -- "$DEST_DIR/$file" || exit 1
+            fi
+        done
+    fi
+    if [ "$PUBLISH_LOCK_HELD" -eq 1 ]; then
+        bounded_pool_unlock "$LOCK_DIR"
+    fi
+    rm -rf -- "$WORKDIR"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 ASM_DIR="$WORKDIR/asm"
+PARTS="$WORKDIR/parts"
 MANIFEST="$WORKDIR/manifest.txt"
-TLI_TMP="$WORKDIR/stdlib.tli"
-LIB_TMP="$WORKDIR/libstdlib.a"
-mkdir -p "$ASM_DIR"
+STAGED="$WORKDIR/lib/$TRIPLE"
+TLI_TMP="$STAGED/stdlib.tli"
+LIB_TMP="$STAGED/libstdlib.a"
+mkdir -p "$ASM_DIR" "$PARTS" "$STAGED"
 
 echo "[build-stdlib-sysroot] lowering and emitting per-module assembly ($TARGET, opt-level $OPT_LEVEL, producer=$PRODUCER_IDENTITY)"
 "$BUILDER_BIN" "$TLI_TMP" "$ASM_DIR" "$MANIFEST" "$TARGET" "$OPT_LEVEL" "$PRODUCER_IDENTITY"
@@ -212,8 +238,22 @@ echo "[build-stdlib-sysroot] lowering and emitting per-module assembly ($TARGET,
 [ -s "$TLI_TMP" ] || fail "build-stdlib-sysroot: builder emitted no stdlib.tli"
 [ -s "$MANIFEST" ] || fail "build-stdlib-sysroot: builder emitted empty module manifest"
 
-echo "[build-stdlib-sysroot] assembling and archiving deterministic libstdlib.a ($TARGET)"
-"$BUILDER_BIN" --archive "$TARGET" "$ASM_DIR" "$MANIFEST" "$LIB_TMP"
+echo "[build-stdlib-sysroot] assembling modules (jobs=$JOBS)"
+ASM_QUEUE="$WORKDIR/asm-pool.queue"
+ASM_POOL="$WORKDIR/asm-pool"
+awk '{print $0 "|1"}' "$MANIFEST" > "$ASM_QUEUE"
+
+bounded_pool_run_job() {
+    "$BUILDER_BIN" --member "$TARGET" "$ASM_DIR" "$1" "$PARTS/$1"
+}
+
+BOUNDED_POOL_LABEL=sysroot-asm
+bounded_pool_init "$ASM_POOL" "$JOBS" "$ASM_QUEUE"
+bounded_pool_start "$ASM_POOL" "$JOBS"
+bounded_pool_join "$ASM_POOL"
+
+echo "[build-stdlib-sysroot] archiving deterministic libstdlib.a ($TARGET)"
+"$BUILDER_BIN" --archive "$TARGET" "$PARTS" "$MANIFEST" "$LIB_TMP"
 
 [ -s "$LIB_TMP" ] || fail "build-stdlib-sysroot: archiver emitted empty libstdlib.a"
 chmod 0644 "$TLI_TMP" "$LIB_TMP" 2>/dev/null || true
@@ -232,10 +272,39 @@ elif [ "$TARGET" = windows-x86_64 ] && command -v llvm-nm >/dev/null 2>&1; then
     fi
 fi
 
-mv -f "$TLI_TMP" "$DEST_DIR/stdlib.tli"
-mv -f "$LIB_TMP" "$DEST_DIR/libstdlib.a"
-
-echo "[build-stdlib-sysroot] verifying sysroot via inspect ($TARGET)"
-"$COMPILER" inspect sysroot --sysroot "$OUT_DIR" --target "$TARGET" > "$WORKDIR/inspect.txt"
+echo "[build-stdlib-sysroot] verifying staged sysroot ($TARGET)"
+"$COMPILER" inspect sysroot --sysroot "$WORKDIR" --target "$TARGET" > "$WORKDIR/inspect.txt"
+"$BUILDER_BIN" --verify-archive "$TARGET" "$LIB_TMP"
 MOD_COUNT=$(awk '$1 == "modules:" { print $2 }' "$WORKDIR/inspect.txt" | tr -d '\r')
+
+BOUNDED_POOL_LABEL=sysroot-publish
+mkdir -p "$LOCK_DIR"
+bounded_pool_lock "$LOCK_DIR"
+PUBLISH_LOCK_HELD=1
+if [ ! -e "$DEST_DIR" ]; then
+    mv -- "$STAGED" "$DEST_DIR"
+elif [ "$NL_HOST_OS" = linux ] &&
+    mv --help | grep -q -- '--exchange' &&
+    [ ! -L "$DEST_DIR" ] &&
+    [ -f "$DEST_DIR/stdlib.tli" ] &&
+    [ -f "$DEST_DIR/libstdlib.a" ] &&
+    [ "$(find "$DEST_DIR" -mindepth 1 -maxdepth 1 -printf x)" = xx ]; then
+    mv --no-copy --exchange -T -- "$STAGED" "$DEST_DIR"
+else
+    # Hosts without directory exchange keep the public files in place.
+    # Back up both paths under the publisher lock before replacing either.
+    mkdir "$WORKDIR/previous"
+    for file in stdlib.tli libstdlib.a; do
+        if [ -e "$DEST_DIR/$file" ] || [ -L "$DEST_DIR/$file" ]; then
+            [ -f "$DEST_DIR/$file" ] && [ ! -L "$DEST_DIR/$file" ] ||
+                fail "build-stdlib-sysroot: unexpected publication path $DEST_DIR/$file"
+            cp -p -- "$DEST_DIR/$file" "$WORKDIR/previous/$file"
+        fi
+    done
+    ROLLBACK=1
+    mv -f -- "$TLI_TMP" "$DEST_DIR/stdlib.tli"
+    mv -f -- "$LIB_TMP" "$DEST_DIR/libstdlib.a"
+    ROLLBACK=0
+fi
+
 echo "[build-stdlib-sysroot] installed $DEST_DIR/stdlib.tli and $DEST_DIR/libstdlib.a (modules=$MOD_COUNT)"

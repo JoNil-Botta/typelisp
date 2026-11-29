@@ -1,0 +1,3 @@
+# Native integration cases: positive execution controls sourced from tests/safety/.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+call_lifetime_order_ok|all|0,1,2|tests/safety/call_lifetime_order_ok.tl|42|-|-|-|-

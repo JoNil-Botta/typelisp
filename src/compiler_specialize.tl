@@ -71,6 +71,10 @@
   (None)
   (Some SpecTemplate))
 
+(defenum SpecCallTarget
+  (None)
+  (Template SpecTemplate i64))
+
 ;; Shadow snapshots form a persistent tree of dense slots. Each lexical child
 ;; appends one `(template slot, parent, depth)` record; siblings retain their
 ;; own head index without allocating a boxed name chain. `counts` caches the
@@ -88,6 +92,11 @@
 (defstruct SpecTemplateShadowState
   (address i64))
 
+(defstruct SpecImports
+  (targets spec_id_i64_map.Map)
+  (shadow-slots spec_id_i64_map.Map)
+  (next-slot i64))
+
 ;; `index` maps a name to its first template slot and `next` chains the slots
 ;; of same-named templates in other modules, so a bare name resolves in the
 ;; current `module`.
@@ -95,6 +104,7 @@
   (index spec_id_i64_map.Map)
   (values (__tl_dyn-array SpecMaybeTemplate))
   (next (__tl_dyn-array i64))
+  (imports SpecImports)
   (shadow-state SpecTemplateShadowState)
   (shadow-head i64)
   (module i64))
@@ -106,13 +116,21 @@
   [index : spec_id_i64_map.Map]
   [values : (__tl_dyn-array SpecMaybeTemplate)]
   [next : (__tl_dyn-array i64)]
+  [imports : SpecImports]
   [shadow-state : SpecTemplateShadowState]
   [shadow-head : i64]
   [module : i64]) : SpecTemplateEnv
   (let
     [cell : (__tl_dyn-array SpecTemplateEnvData)
       (__tl_make-array
-        (SpecTemplateEnvData index values next shadow-state shadow-head module))]
+        (SpecTemplateEnvData
+          index
+          values
+          next
+          imports
+          shadow-state
+          shadow-head
+          module))]
     (SpecTemplateEnv
       (unsafe
         (ptr->int (__tl_array-data cell))))))
@@ -742,10 +760,19 @@
 (define (spec-ctfe-eval
   [state : (& state SpecState)]
   [expr : (& ast.AstExpr)]
+  [module : i64]
   [fuel : i64]) : ctfe.ResultCtfe
   (let
     [ctfe-env : ctfe.CtfeEnv (spec-state-ctfe-env state)]
-    (ctfe.compiler-ctfe-eval expr ctfe-env fuel)))
+    [scoped : ctfe.CtfeEnv
+      (if (< module 0)
+        ctfe-env
+        (ctfe.ctfe-env-with-reflections
+          ctfe-env
+          (ctfe.ctfe-reflect-info-list-in-scope
+            (ctfe.ctfe-env-reflections (& ctfe-env))
+            module)))]
+    (ctfe.compiler-ctfe-eval expr scoped fuel)))
 
 (define (spec-type-kind? [ty : (& ast.AstType)]) : bool
   (cbi.compiler-builtin-refresh!)
@@ -1013,7 +1040,122 @@
                 (+ at 1)
                 (+ slot 1))))]))))
 
-(define (spec-template-env-from-list [templates : (& SpecTemplateList)]) : SpecTemplateEnv
+(define (spec-import-key
+  [intern-state : (&mut intern-state spec_ci.InternCompatState)]
+  [module : i64]
+  [alias : i64]) : i64
+  (spec_ci.intern-compat-state-composite-pair-id intern-state module alias))
+
+(define (spec-import-shadow-global!
+  [imports : (&mut imports SpecImports)]
+  [intern-state : (&mut intern-state spec_ci.InternCompatState)]
+  [module : i64]
+  [name : i64]) : unit
+  (when
+    (>= (spec_id_i64_map.get-value-or (& imports.shadow-slots) name -1) 0)
+    (spec_id_i64_map.insert-ref!
+      (&mut imports.targets)
+      (spec-import-key intern-state module name)
+      -1)))
+
+(define (spec-imports-from-decls
+  [owner : (& owner SpecOwnerContext)]
+  [decls : (& ast.AstDeclList)]
+  [first-shadow-slot : i64]) : SpecImports
+  (let
+    [intern-state : spec_ci.InternCompatState (spec-owner-intern-state owner)]
+    [count : i64 (ast.ast-decl-list-len decls)]
+    [module : i64 cbi.compiler-builtin-id-fix-empty]
+    [imports : SpecImports
+      (SpecImports
+        (spec_id_i64_map.with-capacity 16)
+        (spec_id_i64_map.with-capacity 16)
+        first-shadow-slot)]
+    (for [index (iterator.range 0 count)]
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Module next-module) (set! module next-module)]
+        [(Import _ (Spec kind _ expected (Some alias) _))
+          (when
+            (!= alias cbi.compiler-builtin-id-fix-empty)
+            (let
+              [target : i64
+                (ast.ast-import-module-alias-target kind expected alias)]
+              (when
+                (>= target 0)
+                (let
+                  [key : i64 (spec-import-key (&mut intern-state) module alias)]
+                  [previous : i64
+                    (spec_id_i64_map.get-value-or (& imports.targets) key -1)]
+                  (when
+                    (or (< previous 0) (= previous alias))
+                    (spec_id_i64_map.insert-ref!
+                      (&mut imports.targets)
+                      key
+                      target)))
+                (when
+                  (<
+                    (spec_id_i64_map.get-value-or
+                      (& imports.shadow-slots)
+                      alias
+                      -1)
+                    0)
+                  (spec_id_i64_map.insert-ref!
+                    (&mut imports.shadow-slots)
+                    alias
+                    imports.next-slot)
+                  (+= imports.next-slot 1)))))]
+        [_ unit]))
+    ;; A value in the caller's module can be a field root with the same
+    ;; spelling as an import alias.
+    (set! module cbi.compiler-builtin-id-fix-empty)
+    (when
+      (> imports.next-slot first-shadow-slot)
+      (for [index (iterator.range 0 count)]
+        (match (ast.ast-decl-unwrapped
+          (ast.ast-decl-list-ref-borrowed decls index))
+          [(Module next-module) (set! module next-module)]
+          [(DefFn _ name params _ _ _)
+            (when
+              (and
+                (>=
+                  (spec_id_i64_map.get-value-or
+                    (& imports.shadow-slots)
+                    name
+                    -1)
+                  0)
+                (not (spec-param-list-has-comptime? params)))
+              (spec-import-shadow-global!
+                (&mut imports)
+                (&mut intern-state)
+                module
+                name))]
+          [(or (Def _ name _ _) (Extern _ name _ _ _) (DefStruct _ name _ _ _)
+               (DefStructLifetimes _ name _ _ _ _) (DefDispatch _ name _)
+               (IncludeStr name _) (IncludeStrLzss name _) (IncludeBin name _))
+            (spec-import-shadow-global!
+              (&mut imports)
+              (&mut intern-state)
+              module
+              name)]
+          [(or (DefEnum _ _ _ variants) (DefEnumLifetimes _ _ _ _ variants))
+            (for [variant (iterator.range 0 variants.len)]
+              (match (ast.ast-variant-def-list-get
+                (& variants)
+                variant
+                (ast.ast-variant-def-fallback))
+                [(Def name _ _)
+                  (spec-import-shadow-global!
+                    (&mut imports)
+                    (&mut intern-state)
+                    module
+                    name)]))]
+          [_ unit])))
+    imports))
+
+(define (spec-template-env-from-list
+  [templates : (& SpecTemplateList)]
+  [owner : (& owner SpecOwnerContext)]
+  [decls : (& ast.AstDeclList)]) : SpecTemplateEnv
   (let
     [count : i64 templates.len]
     [values : (__tl_dyn-array SpecMaybeTemplate)
@@ -1029,11 +1171,15 @@
           (&mut next)
           0
           0)]
+      [imports : SpecImports (spec-imports-from-decls owner decls count)]
+      [shadow-state : SpecTemplateShadowState
+        (spec-template-shadow-state-new imports.next-slot)]
       (spec-template-env-new
         index
         values
         next
-        (spec-template-shadow-state-new count)
+        imports
+        shadow-state
         -1
         cbi.compiler-builtin-id-fix-empty))))
 
@@ -1048,6 +1194,7 @@
       data.index
       data.values
       data.next
+      data.imports
       data.shadow-state
       data.shadow-head
       module)))
@@ -1064,6 +1211,7 @@
       data.index
       data.values
       data.next
+      data.imports
       data.shadow-state
       -1
       module)))
@@ -1074,25 +1222,63 @@
 
 (define (spec-template-lookup
   [templates : (& templates SpecTemplateEnv)]
-  [name-id : i64]) : SpecMaybeTemplate
+  [intern-state : (&mut intern-state spec_ci.InternCompatState)]
+  [name-id : i64]) : SpecCallTarget
   (let
     [data : SpecTemplateEnvData
       (spec-template-env-data (SpecTemplateEnv templates.address))]
-    [slot : i64
-      (spec-template-slot
-        (& data.index)
-        (& data.values)
-        (& data.next)
-        data.module
-        name-id)]
-    (if (or
-      (< slot 0)
-      (spec-template-shadow-state-slot-shadowed?
-        data.shadow-state
-        data.shadow-head
-        slot))
-      (None)
-      (spec-array-shared-view data.values slot))))
+    [alias : i64
+      (if (and
+        (>= name-id 0)
+        (< name-id (spec_ci.intern-capacity))
+        (> (spec_ci.intern-compat-state-first-dot intern-state name-id) 0))
+        (spec_ci.intern-compat-state-leading-dot-id intern-state name-id)
+        -1)]
+    [module : i64 data.module]
+    [member : i64 name-id]
+    (when
+      (>= alias 0)
+      (let
+        [shadow-slot : i64
+          (spec_id_i64_map.get-value-or (& data.imports.shadow-slots) alias -1)]
+        (when
+          (or
+            (< shadow-slot 0)
+            (spec-template-shadow-state-slot-shadowed?
+              data.shadow-state
+              data.shadow-head
+              shadow-slot))
+          (return (None)))
+        (set!
+          module
+          (spec_id_i64_map.get-value-or
+            (& data.imports.targets)
+            (spec-import-key intern-state data.module alias)
+            -1))
+        (when (< module 0) (return (None)))
+        (set!
+          member
+          (spec_ci.intern-compat-state-dotted-tail-id intern-state name-id))))
+    (let
+      [slot : i64
+        (spec-template-slot
+          (& data.index)
+          (& data.values)
+          (& data.next)
+          module
+          member)]
+      (if (or
+        (< slot 0)
+        (and
+          (< alias 0)
+          (spec-template-shadow-state-slot-shadowed?
+            data.shadow-state
+            data.shadow-head
+            slot)))
+        (None)
+        (match (spec-array-shared-view data.values slot)
+          [(Some template) (Template template alias)]
+          [(None) (None)])))))
 
 (define (spec-template-env-shadow-name
   [templates : (& templates SpecTemplateEnv)]
@@ -1107,18 +1293,31 @@
         (& data.next)
         data.module
         name-id)]
-    (if (< slot 0)
+    [alias-slot : i64
+      (spec_id_i64_map.get-value-or (& data.imports.shadow-slots) name-id -1)]
+    (if (and (< slot 0) (< alias-slot 0))
       ;; Names that cannot select a template need no shadow record.
       (SpecTemplateEnv templates.address)
       (spec-template-env-new
         data.index
         data.values
         data.next
+        data.imports
         data.shadow-state
-        (spec-template-shadow-state-append
-          data.shadow-state
-          data.shadow-head
-          slot)
+        (let
+          [head : i64
+            (if (< slot 0)
+              data.shadow-head
+              (spec-template-shadow-state-append
+                data.shadow-state
+                data.shadow-head
+                slot))]
+          (if (< alias-slot 0)
+            head
+            (spec-template-shadow-state-append
+              data.shadow-state
+              head
+              alias-slot)))
         data.module))))
 
 (define (spec-template-env-shadow-params
@@ -4761,12 +4960,13 @@
 
 (define (spec-rewrite-specialized-call
   [template : (& SpecTemplate)]
+  [alias : i64]
   [args : (& ast.AstExprList)]
   [templates : (& templates SpecTemplateEnv)]
   [state : (&mut state SpecState)]
   [origin : (& ast.AstExpr)]) : ResultSpecSubExpr
   (match template
-    [(Item _ _ name-id params _ _ _)
+    [(Item _ module name-id params _ _ _)
       (let
         [name : String
           (spec_ci.intern-compat-state-str (spec-state-intern state) name-id)]
@@ -4775,6 +4975,9 @@
           args
           templates
           state
+          (if (< alias 0)
+            -1
+            (spec-template-env-data (SpecTemplateEnv templates.address)).module)
           name)
           [(Ok values runtime-args)
             (let
@@ -4786,12 +4989,20 @@
                     templates
                     state
                     origin))]
+              [callee : i64
+                (if (< alias 0)
+                  specialized-name-id
+                  (spec-qualified-instance-name
+                    state
+                    alias
+                    specialized-name-id
+                    module
+                    name-id
+                    (& values)))]
               (Ok
                 (ast.ast-expr-call-with-pools
                   (spec-state-pools state)
-                  (spec-owner-expr-push
-                    (& state.pools)
-                    (& (Var specialized-name-id)))
+                  (spec-owner-expr-push (& state.pools) (& (Var callee)))
                   runtime-args)))]
           [(Err diag) (Err diag)]))]))
 
@@ -4800,8 +5011,16 @@
   [args : (& ast.AstExprList)]
   [templates : (& templates SpecTemplateEnv)]
   [state : (&mut state SpecState)]
+  [arg-module : i64]
   [fn-name : String]) : ResultSpecArgs
-  (spec-rewrite-specialized-args-at params args 0 templates state fn-name))
+  (spec-rewrite-specialized-args-at
+    params
+    args
+    0
+    templates
+    state
+    arg-module
+    fn-name))
 
 (define (spec-rewrite-specialized-args-at
   [params : (& params ast.AstParamList)]
@@ -4809,6 +5028,7 @@
   [index : i64]
   [templates : (& templates SpecTemplateEnv)]
   [state : (&mut state SpecState)]
+  [arg-module : i64]
   [fn-name : String]) : ResultSpecArgs
   (cond
     [(>= index (ast.ast-param-list-len params))
@@ -4828,7 +5048,11 @@
         (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
           [(Param param-name param-ty is-comptime)
             (if is-comptime
-              (match (spec-ctfe-eval state (& arg) (ctfe.ctfe-fuel-limit))
+              (match (spec-ctfe-eval
+                state
+                (& arg)
+                arg-module
+                (ctfe.ctfe-fuel-limit))
                 [(Ok value _)
                   (if (spec-type-kind? (& param-ty))
                     (match (& value)
@@ -4839,6 +5063,7 @@
                           (+ index 1)
                           templates
                           state
+                          arg-module
                           fn-name)
                           [(Ok rest-values rest-runtime)
                             (Ok
@@ -4868,6 +5093,7 @@
                         (+ index 1)
                         templates
                         state
+                        arg-module
                         fn-name)
                         [(Ok rest-values rest-runtime)
                           (Ok (spec-value-cons value rest-values) rest-runtime)]
@@ -4899,6 +5125,7 @@
                   (+ index 1)
                   templates
                   state
+                  arg-module
                   fn-name)
                   [(Ok values rest-runtime)
                     (Ok
@@ -5052,6 +5279,52 @@
                       (Ok generated-name-id)))]
                 [(Err diag) (Err diag)]))]))]))
 
+(define (spec-qualified-instance-name
+  [state : (&mut state SpecState)]
+  [alias : i64]
+  [instance : i64]
+  [module : i64]
+  [name-id : i64]
+  [values : (& SpecValueList)]) : i64
+  (let
+    [intern-state : spec_ci.InternCompatState (spec-state-intern state)]
+    ;; The structural specialization keys in this cache are triples.
+    [key : i64
+      (spec_ci.intern-compat-state-composite-pair-id
+        (&mut intern-state)
+        alias
+        instance)]
+    (match (spec_id_i64_map.get (& state.cache) key)
+      [(LookupFound id) id]
+      [(LookupMissing)
+        (let
+          [name : String
+            (spec_ci.intern-compat-state-str (& intern-state) name-id)]
+          [structural-key : SpecStructuralKey
+            (spec-specialization-structural-key-with-owner
+              (& state.pools)
+              module
+              (& name)
+              values)]
+          [spelling : String
+            (str_cat.str-cat
+              (spec_ci.intern-compat-state-str (& intern-state) alias)
+              "."
+              (spec-render-specialized-name-with-owner
+                (& state.pools)
+                structural-key
+                name
+                values))]
+          [id : i64
+            (spec_ci.intern-compat-state-generated-alias-member
+              (&mut intern-state)
+              alias
+              instance
+              module
+              (& spelling))]
+          (spec_id_i64_map.insert-ref! (&mut state.cache) key id)
+          id)])))
+
 (defmacro (spec-rw-step
   [ch : Expr]
   [templates : Expr]
@@ -5085,16 +5358,21 @@
     (match (ast.ast-place-shared-view expr)
       [(Call func-box args)
         (let
-          [maybe-template : SpecMaybeTemplate
+          [target : SpecCallTarget
             (match (spec-expr-var-name-id-with-owner
               (& state.pools)
               (& (spec-owner-expr-get (& state.pools) func-box)))
-              [(Some name-id) (spec-template-lookup templates name-id)]
+              [(Some name-id)
+                (let
+                  [intern-state : spec_ci.InternCompatState
+                    (spec-state-intern state)]
+                  (spec-template-lookup templates (&mut intern-state) name-id))]
               [(None) (None)])]
-          (match maybe-template
-            [(Some template)
+          (match target
+            [(Template template alias)
               (spec-rewrite-specialized-call
                 (& template)
+                alias
                 (& args)
                 templates
                 state
@@ -6468,8 +6746,6 @@
             (spec-collect-templates-with-pools
               (spec-owner-pools owner)
               (ast.ast-place-shared-view decls))]
-          [template-env : SpecTemplateEnv
-            (spec-template-env-from-list (& templates))]
           ;; The reflections CTFE environment serves template rewriting only,
           ;; so it is built there. Built eagerly, a program without templates
           ;; kept a whole-program reflection table in its pool base arena
@@ -6477,6 +6753,8 @@
           (if (= templates.len 0)
             (Ok normalized)
             (let
+              [template-env : SpecTemplateEnv
+                (spec-template-env-from-list (& templates) owner (& decls))]
               [state : SpecState
                 (SpecState
                   (ast.ast-decl-list-new)
@@ -6523,13 +6801,13 @@
                 (spec-collect-templates-with-pools
                   (spec-owner-pools owner)
                   (ast.ast-place-shared-view decls))]
-              [template-env : SpecTemplateEnv
-                (spec-template-env-from-list (& templates))]
               ;; As above: the reflections CTFE environment is built only when
               ;; there are templates to rewrite.
               (if (= templates.len 0)
                 (Ok normalized normalized-paths)
                 (let
+                  [template-env : SpecTemplateEnv
+                    (spec-template-env-from-list (& templates) owner (& decls))]
                   [state : SpecState
                     (SpecState
                       (ast.ast-decl-list-new)

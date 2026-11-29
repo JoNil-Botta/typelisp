@@ -171,6 +171,83 @@
               [_ false])]
           [_ false])])))
 
+;; The return consumes the scope result after its marker has been written.
+;; Feed the production normalizer a tagged allocation, varying only which
+;; authority it belongs to. No source program or storage access is involved.
+(define (normalize-test-lexical-authority? [local? : bool]) : bool
+  (let
+    [intern : ci.InternCompatState (ci.intern-compat-state-new)]
+    [literal : i64 (ci.intern-compat-state-intern (&mut intern) "payload")]
+    [lease : (typed.TypedBodyLease intern)
+      (fixture.typed-test-lease (& intern) (cast 5100 : u64))]
+    [store : typed.TypedStore (fixture.typed-test-store (& lease))]
+    [origin : typed.TypedOriginId
+      (fixture.typed-test-origin! (&mut store) (& lease))]
+    [region : i64
+      (if local?
+        32
+        31)]
+    [text : typed.TypedTypeId
+      (fixture.typed-test-type!
+        (&mut store)
+        (& lease)
+        (ast.AstType.Region region (ast.ty-node-push (& (ast.AstType.String)))))]
+    [value : typed.TypedOccurrenceId
+      (normalize-test-node!
+        (&mut store)
+        (& lease)
+        text
+        origin
+        (typed.TypedOperation.Literal (ast.AstLiteral.String literal))
+        (normalize-test-empty))]
+    [scope : typed.TypedOccurrenceId
+      (normalize-test-node!
+        (&mut store)
+        (& lease)
+        text
+        origin
+        (typed.TypedOperation.ArenaScope 32)
+        (normalize-test-one value))]
+    [variances : norm.OwnershipNormalizeVariances
+      (norm.ownership-normalize-variances-empty)]
+    (set! store.lender-sites 1)
+    (set!
+      variances.lenders
+      (norm.OwnershipNormalizeLenderInput.Gated
+        (__tl_make-array
+          (norm.OwnershipNormalizeArena
+            (__tl_make-array (cast 3 : i64))
+            (__tl_make-array region)
+            (__tl_make-array bool 0)))))
+    (match (norm.ownership-normalize-with-products!
+      (&mut store)
+      (& lease)
+      scope
+      text
+      (__tl_make-array (norm.OwnershipNormalizeTypeClass 0 false 0 -1 false))
+      (__tl_make-array norm.OwnershipNormalizeProduct 0)
+      variances
+      (norm.ownership-normalize-global-writes-empty)
+      (norm.ownership-normalize-default-limits))
+      [(norm.OwnershipNormalizeResult.Ok _) (not local?)]
+      [(norm.OwnershipNormalizeResult.Err
+          (norm.OwnershipNormalizeFailure.Core failure))
+        (and
+          local?
+          (match failure.kind
+            [(own.OwnershipFailureKind.Loan) true]
+            [_ false]))]
+      [_ false])))
+
+(test
+  ownership-lexical-authority
+  (test.assert-true
+    (normalize-test-lexical-authority? true)
+    "return demands the ended lexical authority")
+  (test.assert-true
+    (normalize-test-lexical-authority? false)
+    "return is independent of the lexical authority"))
+
 ;; A conditional RHS is the only initializer of x. Reading x afterwards must
 ;; fail; eager normalization would incorrectly certify this body. Shadow's
 ;; independently initialized binder must not initialize x despite identical

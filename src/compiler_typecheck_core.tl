@@ -20567,8 +20567,8 @@
           (TcSelectedResult.Err message next)]
         [(TcSelectedResult.Ok callee-ty callee next)
           (let
-            ;; The callee is a closure made in this body: the answer of
-            ;; `tc-infer-selected-callee` is its environment.
+            ;; The callee's static type is a closure's: the answer of
+            ;; `tc-infer-selected-callee` is then its environment.
             [closure? : bool (>= (tc-selected-closure-capability callee-ty) 0)]
             [staging : TcSelectedCallStaging
               (if represented?
@@ -42926,17 +42926,14 @@
   (let
     [out : TcNameIdList Nil]
     [rest : TcNameIdList items]
-    [fixed? : bool false]
     (while (not (tc-name-id-list-empty? rest))
       (let
         [lifetime : i64 (tc-name-id-list-head rest)]
-        (if (tc-lifetime-lexically-fixed? env lifetime)
-          (set! fixed? true)
+        (unless
+          (tc-lifetime-lexically-fixed? env lifetime)
           (set! out (tc-name-id-list-add out lifetime))))
       (set! rest (tc-name-id-list-rest rest)))
-    (if fixed?
-      out
-      items)))
+    out))
 
 (define (tc-name-id-list-spells-program? [items : TcNameIdList]) : bool
   (let
@@ -42990,13 +42987,16 @@
 ;; The signature a call publishes for the ownership graph, where a `program`
 ;; lifetime is the reserved one (`normalize-region-edges`): a shadowing
 ;; parameter's own `program` is renamed to a hidden lifetime. OWNED are the
-;; lifetimes a call of a closure made in the calling body chooses among those
-;; FN-TY binds in its parameter types (#9098): the lambda's checked body can
-;; neither keep an argument of such a lifetime in a capture nor hand a capture
-;; out under it, so the graph keeps them apart from the captures and each is
-;; spelled `tc-call-owned-lifetime-name`. Any other function value may have
-;; been converted from one fixed to the lifetime, and keeps every lifetime
-;; related.
+;; lifetimes a call chooses among those FN-TY binds in its parameter types
+;; when the callee's static type is a closure's
+;; (`tc-selected-closure-capability`), wherever the closure was made (#9098).
+;; The lambda's checked body can neither keep an argument of such a lifetime
+;; in a capture nor hand a capture out under it: a function value it forwards
+;; the argument to owns the lifetime too, since no conversion fixes a lifetime
+;; a function type owns (`tc-call-argument-owned-lifetime-conflict`). So the
+;; graph keeps them apart from the captures and each is spelled
+;; `tc-call-owned-lifetime-name`. A callee of any other static type keeps
+;; every lifetime related.
 (define (tc-call-published-signature
   [shadow : i64]
   [owned : TcNameIdList]
@@ -63499,6 +63499,7 @@
           func
           (tc-global-shared-view args)
           (tc-global-shared-view params)
+          ret
           (& args)
           (& params)
           0
@@ -63736,12 +63737,250 @@
           (+= index 1))
         (set! chains.entries next)))))
 
+;; The lifetimes TY names where COLLECT? holds: it is FUNCTION-COLLECT? inside
+;; a function type, so the call collects those TY names inside a function
+;; type, or those it names outside every one.
+(define (tc-type-collect-function-lifetimes-into
+  [ty : (& ty ast.AstType)]
+  [collect? : bool]
+  [function-collect? : bool]
+  [out : TcNameIdList]) : TcNameIdList
+  (match ty
+    [(Func args ret)
+      (tc-type-collect-function-lifetimes-into
+        (& (ast.ty-node-get ret))
+        function-collect?
+        function-collect?
+        (tc-type-list-collect-function-lifetimes-at
+          args
+          function-collect?
+          function-collect?
+          out
+          0))]
+    [(Tuple elems)
+      (tc-type-list-collect-function-lifetimes-at
+        elems
+        collect?
+        function-collect?
+        out
+        0)]
+    [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Ptr elem)
+         (MutPtr elem) (Region _ elem))
+      (tc-type-collect-function-lifetimes-into
+        (& (ast.ty-node-get elem))
+        collect?
+        function-collect?
+        out)]
+    [(or (Ref name inner) (MutRef name inner) (Invalidate name inner))
+      (tc-type-collect-function-lifetimes-into
+        (& (ast.ty-node-get inner))
+        collect?
+        function-collect?
+        (if collect?
+          (tc-name-id-list-add out name)
+          out))]
+    [(or (EnumArgs _ lifetimes) (StructArgs _ lifetimes) (VarArgs _ lifetimes))
+      (if collect?
+        (tc-lifetime-list-to-name-id-list-into lifetimes out)
+        out)]
+    [_ out]))
+
+(define (tc-type-list-collect-function-lifetimes-at
+  [types : (& types ast.AstTypeList)]
+  [collect? : bool]
+  [function-collect? : bool]
+  [out : TcNameIdList]
+  [index : i64]) : TcNameIdList
+  (if (>= index (ast.ast-type-list-len types))
+    out
+    (tc-type-list-collect-function-lifetimes-at
+      types
+      collect?
+      function-collect?
+      (tc-type-collect-function-lifetimes-into
+        (&
+          (ast.ty-node-get
+            (ast.ast-type-list-get types index (ast.ast-type-id-fallback))))
+        collect?
+        function-collect?
+        out)
+      (+ index 1))))
+
+;; The lifetimes of the parameter type WANT that a function type inside it
+;; owns (#9098, SPEC 3.10.4): those the call of FUNC chooses, LIFETIMES, that
+;; WANT names inside a function type and that name nothing of the callee's
+;; signature. There a name is fixed when a type of ALL-PARAMS or RET has it
+;; outside every function type, or when it is a parameter's name.
+(define (tc-call-parameter-owned-lifetimes
+  [ctx : TcContext]
+  [func : (& func ast.AstExpr)]
+  [all-params : (& all-params ast.AstTypeList)]
+  [ret : (& ret ast.AstType)]
+  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [want : (& want ast.AstType)]) : TcNameIdList
+  (let
+    [cursor : TcNameIdList
+      (tc-type-collect-function-lifetimes-into want false true Nil)]
+    [out : TcNameIdList Nil]
+    (while (not (tc-name-id-list-empty? cursor))
+      (let
+        [name : i64 (tc-name-id-list-head cursor)]
+        (when
+          (and
+            (not (tc-program-lifetime-id? name))
+            (tc-lifetime-list-contains-at? lifetimes name 0))
+          (set! out (tc-name-id-list-add out name))))
+      (set! cursor (tc-name-id-list-rest cursor)))
+    (if (tc-name-id-list-empty? out)
+      out
+      (let
+        [fixed : TcNameIdList
+          (tc-type-collect-function-lifetimes-into
+            ret
+            true
+            false
+            (tc-type-list-collect-function-lifetimes-at
+              all-params
+              true
+              false
+              Nil
+              0))]
+        [index : i64 0]
+        [owned : TcNameIdList Nil]
+        (while (< index (ast.ast-type-list-len all-params))
+          (match (tc-call-parameter-name-at
+            ctx
+            (ast.ast-expr-unspan-with-segment-bases
+              (tc-context-expr-segment-bases ctx)
+              func)
+            index)
+            [(Some name) (set! fixed (tc-name-id-list-add fixed name))]
+            [(No) unit])
+          (+= index 1))
+        (while (not (tc-name-id-list-empty? out))
+          (unless
+            (tc-name-id-list-contains fixed (tc-name-id-list-head out))
+            (set! owned (tc-name-id-list-add owned (tc-name-id-list-head out))))
+          (set! out (tc-name-id-list-rest out)))
+        owned))))
+
+;; The first occurrence, a node of the constraint log at ADDRESS from TAIL,
+;; where the argument's type cannot stand for every choice of a lifetime of
+;; OWNED, or -1 (#9098, SPEC 3.10.4). Each node pairs a lifetime of the
+;; parameter type with the argument type's lifetime in that place, and the
+;; callee chooses an owned one afresh at each of its calls. A lifetime the
+;; argument's type fixes (`program`, or a name of the lexical scope unless
+;; OWN-NAMES?) cannot follow that choice: only `program` where it must outlive
+;; the owned lifetime does. One the argument's type owns can, unless another
+;; lifetime of the parameter type shares it; then it must be no more than an
+;; upper bound in both places.
+(define (tc-call-argument-owned-lifetime-conflict
+  [env : TcTypeEnv]
+  [own-names? : bool]
+  [owned : TcNameIdList]
+  [address : i64]
+  [tail : i64]
+  [len : i64]) : i64
+  (let
+    [data : TcLifetimeSubstStoreData (tc-lifetime-subst-store-read address)]
+    [cursor : i64 tail]
+    [left : i64 len]
+    [found : i64 -1]
+    (while (and (< found 0) (> left 0))
+      (let
+        [node : TcLifetimeSubstNode (array-ref data.nodes cursor)]
+        [variance : i64 (- node.kind 1)]
+        (when
+          (and (> variance 0) (tc-name-id-list-contains owned node.from))
+          (if (or
+            (tc-program-lifetime-id? node.to)
+            (and (not own-names?) (tc-lifetime-lexically-fixed? env node.to)))
+            (unless
+              (and (= variance 1) (tc-program-lifetime-id? node.to))
+              (set! found cursor))
+            (let
+              [other : i64 tail]
+              [others : i64 len]
+              (while (and (< found 0) (> others 0))
+                (let
+                  [peer : TcLifetimeSubstNode (array-ref data.nodes other)]
+                  (when
+                    (and
+                      (= peer.to node.to)
+                      (not (= peer.from node.from))
+                      (> peer.kind 1)
+                      (not (and (= variance 2) (= peer.kind 3))))
+                    (set! found cursor))
+                  (set! other peer.parent))
+                (-= others 1)))))
+        (set! cursor node.parent))
+      (-= left 1))
+    found))
+
+;; Why the argument ARG-ID, of type GOT, cannot stand for the function type of
+;; the parameter type WANT at every choice of the lifetimes that type owns
+;; (#9098, SPEC 3.10.4), as the detail of the mismatch message, or none.
+(define (tc-call-argument-owned-lifetime-detail
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [func : (& func ast.AstExpr)]
+  [arg-id : i64]
+  [all-params : (& all-params ast.AstTypeList)]
+  [ret : (& ret ast.AstType)]
+  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [want : (& want ast.AstType)]
+  [got : (& got ast.AstType)]) : TcMaybeString
+  (let
+    [owned : TcNameIdList
+      (tc-call-parameter-owned-lifetimes ctx func all-params ret lifetimes want)]
+    (if (tc-name-id-list-empty? owned)
+      (No)
+      ;; Every lifetime of WANT is a formal here, so each place is recorded
+      ;; and none compared.
+      (match (tc-infer-lifetime-subst-from-mixed-source-type
+        ctx
+        env
+        (tc-name-id-list-to-lifetime-list
+          (tc-type-collect-reference-lifetimes (ast.clone-ast-type want)))
+        Nil
+        (ast.clone-ast-type want)
+        (ast.clone-ast-type got))
+        [(Ok log)
+          (match log
+            [(Dense address tail len)
+              (let
+                [conflict : i64
+                  (tc-call-argument-owned-lifetime-conflict
+                    env
+                    (>= (tc-selected-effect-callee-id ctx env arg-id) 0)
+                    owned
+                    address
+                    tail
+                    len)]
+                (if (< conflict 0)
+                  (No)
+                  (let
+                    [data : TcLifetimeSubstStoreData
+                      (tc-lifetime-subst-store-read address)]
+                    [node : TcLifetimeSubstNode (array-ref data.nodes conflict)]
+                    (Some
+                      (str_cat.str-cat
+                        "; "
+                        (tc-lifetime-diagnostic-name "source" node.to)
+                        " cannot satisfy "
+                        (tc-lifetime-diagnostic-name "required" node.from)
+                        ", which the parameter's function type owns")))))]
+            [_ (No)])]
+        ;; The shapes differ: the argument check reports it.
+        [(Err _) (No)]))))
+
 (define (tc-infer-call-lifetime-subst-at
   [ctx : TcContext]
   [env : TcTypeEnv]
   [func : ast.AstExpr]
   [all-args : ast.AstExprList]
   [all-params : ast.AstTypeList]
+  [ret : (& ret ast.AstType)]
   [args : (& args ast.AstExprList)]
   [params : (& params ast.AstTypeList)]
   [index : i64]
@@ -63779,6 +64018,7 @@
             func
             all-args
             all-params
+            ret
             args
             params
             (+ index 1)
@@ -63835,6 +64075,31 @@
                 [_ unit]))
             checked)
             [(Ok got)
+              (match (tc-call-argument-owned-lifetime-detail
+                ctx
+                env
+                (& func)
+                arg-id
+                (& all-params)
+                ret
+                (& lifetimes)
+                (& want)
+                (& got))
+                [(Some detail)
+                  (return
+                    (Err
+                      (tc-locate-error-at-expr
+                        (tc-context-expr-bases ctx)
+                        arg
+                        (str_cat.str-cat
+                          (tc-call-argument-expected-text-message
+                            ctx
+                            func
+                            index
+                            got
+                            (tc-type-render (tc-type-without-regions want)))
+                          detail))))]
+                [(No) unit])
               (match (tc-infer-lifetime-subst-from-type
                 ctx
                 env
@@ -63850,6 +64115,7 @@
                     func
                     all-args
                     all-params
+                    ret
                     args
                     params
                     (+ index 1)
@@ -63873,6 +64139,7 @@
                         func
                         all-args
                         all-params
+                        ret
                         args
                         params
                         (+ index 1)

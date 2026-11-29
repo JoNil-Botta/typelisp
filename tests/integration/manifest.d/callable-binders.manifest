@@ -12,3 +12,4 @@ callable_binder_scoped_let_return|all|0,1,2|tests/integration/callable_binder_sc
 callable_binder_scoped_arena_return|all|0,1,2|tests/integration/callable_binder_scoped_arena_return.tl|42|-|-|-|-
 callable_binder_elided_identity|all|0,1,2|tests/integration/callable_binder_elided_identity.tl|42|-|-|-|-
 callable_binder_arena_owned_result|all|0,1,2|tests/integration/callable_binder_arena_owned_result.tl|42|-|-|stdlib/arena.tl stdlib/string.tl|-
+callable_binder_argument_forward|all|0,1,2|tests/integration/callable_binder_argument_forward.tl|42|-|-|-|-

@@ -11885,8 +11885,8 @@
         (string.eq text "program")
         (string.eq text "\n__typelisp_unconstrained_lifetime")))))
 
-;; A lifetime the call of a closure made in this body chooses for itself, as
-;; typechecking spells it in the published signature
+;; A lifetime the call of a callee whose static type is a closure's chooses
+;; for itself, as typechecking spells it in the published signature
 ;; (`tc-call-owned-lifetime-name`).
 (define (normalize-call-owned-lifetime? [name : i64]) : bool
   (and

@@ -141,7 +141,7 @@
     (return unit))
   (let
     [count : i64 (cdiag.compiler-diagnostic-list-count diagnostics)]
-    [sources : compiler_driver_core.CompilerDriverDiagnosticSources
+    [sources : cdiag.CompilerDiagnosticSources
       (compiler_driver_core.compiler-driver-diagnostic-sources-new)]
     (for [index (iterator.range 0 count)]
       (events.report-error
@@ -159,7 +159,7 @@
     (return err-buf))
   (let
     [count : i64 (cdiag.compiler-diagnostic-list-count diagnostics)]
-    [sources : compiler_driver_core.CompilerDriverDiagnosticSources
+    [sources : cdiag.CompilerDiagnosticSources
       (compiler_driver_core.compiler-driver-diagnostic-sources-new)]
     [out : text_buf.TextBuf err-buf]
     (for [index (iterator.range 0 count)]

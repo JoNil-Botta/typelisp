@@ -53,7 +53,10 @@
             (let
               [line : io.StdinRead (io.stdin-read-line)]
               (cond
-                [line.eof status]
+                [line.eof
+                  (if (= (byte_buf.len line.bytes) 0)
+                    status
+                    -2)]
                 [(>= status 0) -2]
                 [else
                   (match (json.parse (& (byte_buf.to-string line.bytes)))

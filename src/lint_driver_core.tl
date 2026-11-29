@@ -1859,6 +1859,37 @@
   (reportable-sources lint_svec.Vec)
   (explicit-roots lint_svec.Vec))
 
+(defenum ResultSelfhostLintSource
+  (Ok String)
+  (Err (Box cdiag.CompilerDiagnostic)))
+
+(define (selfhost-lint-read-source [path : (& str)]) : ResultSelfhostLintSource
+  (match (io.try-read-file path)
+    [(OkIoBytes contents) (Ok (byte_buf.to-string contents))]
+    [(ErrIoBytes error)
+      (unless (events.machine?) (cli_option.cli-tool-panic-read error))
+      (Err
+        (box
+          (cdiag.compiler-diagnostic-tool
+            (ToolRead)
+            (cdiag.compiler-diagnostic-simple
+              (string.copy path)
+              0
+              0
+              (io.error-message error)))))]))
+
+(define (selfhost-lint-report-source-error
+  [diag : (& cdiag.CompilerDiagnostic)]) : i64
+  (if (events.machine?)
+    (cdiag.compiler-diagnostic-emit! diag "")
+    (io.print-error (cdiag.compiler-diagnostic-render-tool-source diag)))
+  (match (cdiag.compiler-diagnostic-code diag)
+    [(CompilerDiagnosticSomeString code)
+      (if (string.eq code (cdiag.compiler-diagnostic-tool-code (ToolRead)).code)
+        134
+        1)]
+    [(CompilerDiagnosticNoString) 1]))
+
 (defenum ResultSelfhostLintDeadSourceList
   (Ok lint_svec.Vec)
   (Err (Box cdiag.CompilerDiagnostic)))
@@ -2645,12 +2676,26 @@
       0)
     source-scan.roots))
 
+(defenum ResultSelfhostLintDeadScan
+  (Ok SelfhostLintDeadScan)
+  (Err (Box cdiag.CompilerDiagnostic)))
+
+(define (clone-result-selfhost-lint-dead-scan
+  [value : (& ResultSelfhostLintDeadScan)]) : ResultSelfhostLintDeadScan
+  (match value
+    [(Ok scan) (Ok (clone-selfhost-lint-dead-scan scan))]
+    [(Err diag) (Err (box (cdiag.clone-compiler-diagnostic (& (deref diag)))))]))
+
+(defenum ResultSelfhostLintDeadDecls
+  (Ok SelfhostLintDeadDecls)
+  (Err (Box cdiag.CompilerDiagnostic)))
+
 (define (selfhost-lint-dead-scan-file-in-scratch
   [scan : SelfhostLintDeadScan]
   [path : String]
   [visible-root : bool]
   [reportable : bool]
-  [invocation : (& SelfhostLintInvocation)]) : SelfhostLintDeadScan
+  [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadScan
   (let
     ;; Package lint needs only compact declaration metadata after scanning a
     ;; file. Clone that metadata home, then release the file's complete AST.
@@ -2662,21 +2707,25 @@
         selfhost-lint-type-pool-initial-capacity
         pool-arena)]
     [_install-pools : unit (ast.ast-node-pool-compat-context-use! pools)]
-    [source-scan : SelfhostLintDeadScan
+    [source-scan : ResultSelfhostLintDeadScan
       (with-scratch
         (let
-          [scratch-scan : SelfhostLintDeadScan
-            (unsafe
-              ;; unsafe: installs global AST pool state; replaced before this arena ends
-              (selfhost-lint-dead-scan-source
-                (SelfhostLintDeadScan
-                  (selfhost-lint-dead-decls-empty)
-                  (lint_svec.new))
-                (owned_view.compiler-owned-shared-view path)
-                (cli_option.cli-tool-read-source (& path))
-                visible-root
-                reportable
-                invocation))]
+          [scratch-scan : ResultSelfhostLintDeadScan
+            (match (selfhost-lint-read-source (& path))
+              [(Err diag) (Err diag)]
+              [(Ok source)
+                (Ok
+                  (unsafe
+                    ;; unsafe: installs global AST pool state; replaced before this arena ends
+                    (selfhost-lint-dead-scan-source
+                      (SelfhostLintDeadScan
+                        (selfhost-lint-dead-decls-empty)
+                        (lint_svec.new))
+                      (owned_view.compiler-owned-shared-view path)
+                      source
+                      visible-root
+                      reportable
+                      invocation)))])]
           ;; Clear compiler globals while the scratch allocations they may
           ;; reference are still mapped. Allocate any replacement state in
           ;; the enclosing owner, then clone only this file's compact scan
@@ -2687,15 +2736,15 @@
               ;; unsafe: resets the global lint caches; they keep no allocation of this arena
               (selfhost-lint-reset-file-state!)))
           scratch-scan))]
-    [next : SelfhostLintDeadScan
-      (selfhost-lint-dead-scan-append-owned scan source-scan)]
     (ast.ast-node-pool-context-reset-to! pools 0 0)
     (ast.ast-node-pool-compat-context-clear!)
     (ast.ast-node-pool-context-destroy-storage! pools)
     (unsafe
       (arena.set! home)
       (arena.tl_arena_destroy (ast.ast-node-pool-context-base-arena pools)))
-    next))
+    (match source-scan
+      [(Ok scanned) (Ok (selfhost-lint-dead-scan-append-owned scan scanned))]
+      [(Err diag) (Err diag)])))
 
 (define (selfhost-lint-package-dead-scan-files
   [sources : lint_svec.Vec]
@@ -2705,9 +2754,9 @@
   [visible-root : bool]
   [reportable : bool]
   [scan : SelfhostLintDeadScan]
-  [invocation : (& SelfhostLintInvocation)]) : SelfhostLintDeadScan
+  [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadScan
   (if (>= index (lint_svec.len (& sources)))
-    scan
+    (Ok scan)
     (let
       [path : String (lint_svec.get (& sources) index "")]
       (selfhost-lint-package-dead-scan-files
@@ -2717,17 +2766,18 @@
         (+ index 1)
         visible-root
         reportable
-        (selfhost-lint-dead-scan-file-in-scratch
-          scan
-          (owned_view.compiler-owned-shared-view path)
-          visible-root
-          (and
-            reportable
-            (selfhost-lint-package-dead-source-path?
-              path
-              reportable-sources
-              stdlib-roots))
-          invocation)
+        (try
+          (selfhost-lint-dead-scan-file-in-scratch
+            scan
+            (owned_view.compiler-owned-shared-view path)
+            visible-root
+            (and
+              reportable
+              (selfhost-lint-package-dead-source-path?
+                path
+                reportable-sources
+                stdlib-roots))
+            invocation))
         invocation))))
 
 (define (selfhost-lint-dead-decls-index-of-from
@@ -3416,37 +3466,40 @@
       (with-scratch
         (let
           [scratch-result : ResultSelfhostLintDeadImportList
-            (match (unsafe
-              ;; unsafe: installs global AST pool state; replaced before this arena ends
-              ;; unsafe: interned names live in the persistent intern arena, not this one
-              (parser.parse-ast-source-diagnostic-with-cfg
-                (owned_view.compiler-owned-shared-view path)
-                (& (cli_option.cli-tool-read-source (& path)))
-                (selfhost-lint-package-dead-cfgs invocation)))
+            (match (selfhost-lint-read-source (& path))
               [(Err diag) (Err diag)]
-              [(Ok program)
-                (match program
-                  [(Program decls-box)
-                    (let
-                      [decls : ast.AstDeclList
-                        (ast.ast-decl-list-box-shared-view decls-box)]
-                      [importer-scan-decls : ast.AstDeclList
-                        (compiler_load.compiler-load-importer-scan-decls
-                          (& decls))]
-                      (unsafe
-                        ;; unsafe: interned names live in the persistent intern arena, not this one
-                        (selfhost-lint-package-dead-import-paths-from-decls
-                          decls
-                          (& importer-scan-decls)
-                          path
-                          import-root
-                          source-set
-                          root-sources
-                          stdlib-roots
-                          pools
-                          package-imports
-                          (lint_svec.new)
-                          invocation)))])])]
+              [(Ok source)
+                (match (unsafe
+                  ;; unsafe: installs global AST pool state; replaced before this arena ends
+                  ;; unsafe: interned names live in the persistent intern arena, not this one
+                  (parser.parse-ast-source-diagnostic-with-cfg
+                    (owned_view.compiler-owned-shared-view path)
+                    (& source)
+                    (selfhost-lint-package-dead-cfgs invocation)))
+                  [(Err diag) (Err diag)]
+                  [(Ok program)
+                    (match program
+                      [(Program decls-box)
+                        (let
+                          [decls : ast.AstDeclList
+                            (ast.ast-decl-list-box-shared-view decls-box)]
+                          [importer-scan-decls : ast.AstDeclList
+                            (compiler_load.compiler-load-importer-scan-decls
+                              (& decls))]
+                          (unsafe
+                            ;; unsafe: interned names live in the persistent intern arena, not this one
+                            (selfhost-lint-package-dead-import-paths-from-decls
+                              decls
+                              (& importer-scan-decls)
+                              path
+                              import-root
+                              source-set
+                              root-sources
+                              stdlib-roots
+                              pools
+                              package-imports
+                              (lint_svec.new)
+                              invocation)))])])])]
           (in-arena
             home
             (unsafe
@@ -3673,27 +3726,28 @@
   [source-set : SelfhostLintDeadSourceSet]
   [stdlib-roots : lint_svec.Vec]
   [kind : compiler_load.CompilerPkgKind]
-  [invocation : (& SelfhostLintInvocation)]) : SelfhostLintDeadDecls
+  [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadDecls
   (let
     [visible-root : bool (selfhost-lint-package-dead-visible-root? kind)]
     [reportable : bool (selfhost-lint-package-dead-reportable? kind)]
     [scan : SelfhostLintDeadScan
       (selfhost-lint-dead-scan-add-roots
         (selfhost-lint-package-dead-add-kind-roots
-          (selfhost-lint-package-dead-scan-files
-            source-set.sources
-            source-set.reportable-sources
-            stdlib-roots
-            0
-            visible-root
-            reportable
-            (SelfhostLintDeadScan
-              (selfhost-lint-dead-decls-empty)
-              (lint_svec.new))
-            invocation)
+          (try
+            (selfhost-lint-package-dead-scan-files
+              source-set.sources
+              source-set.reportable-sources
+              stdlib-roots
+              0
+              visible-root
+              reportable
+              (SelfhostLintDeadScan
+                (selfhost-lint-dead-decls-empty)
+                (lint_svec.new))
+              invocation))
           kind)
         source-set.explicit-roots)]
-    (selfhost-lint-dead-mark-roots-from scan.decls scan.roots 0)))
+    (Ok (selfhost-lint-dead-mark-roots-from scan.decls scan.roots 0))))
 
 (define (selfhost-lint-package-dead-finding-active?
   [source : (& source str)]
@@ -3895,21 +3949,6 @@
       (arena.tl_arena_destroy (ast.ast-node-pool-context-base-arena pools)))
     status))
 
-(defenum ResultSelfhostLintSource
-  (Ok String)
-  (Err))
-
-(define (selfhost-lint-read-source [path : (& str)]) : ResultSelfhostLintSource
-  (match (io.try-read-file path)
-    [(OkIoBytes contents) (Ok (byte_buf.to-string contents))]
-    [(ErrIoBytes error)
-      (unless (events.machine?) (cli_option.cli-tool-panic-read error))
-      (cdiag.compiler-diagnostic-report-tool-error
-        (ToolRead)
-        path
-        (io.error-message error))
-      (Err)]))
-
 (define (selfhost-lint-file
   [input-path : String]
   [stdlib-roots : lint_svec.Vec]
@@ -3924,7 +3963,8 @@
     [source : String
       (match (selfhost-lint-read-source (& input-path))
         [(Ok contents) contents]
-        [(Err) (return 134)])]
+        [(Err diag)
+          (return (selfhost-lint-report-source-error (& (deref diag))))])]
     ;; Parse directly INTO the installed compat-context pools rather than the
     ;; plain `parse-ast-source-diagnostic`, whose capture-active/install! dance
     ;; is a no-op under an explicit compat context: when the parse grows
@@ -3998,7 +4038,8 @@
     [source : String
       (match (selfhost-lint-read-source (& input-path))
         [(Ok contents) contents]
-        [(Err) (return 134)])]
+        [(Err diag)
+          (return (selfhost-lint-report-source-error (& (deref diag))))])]
     ;; Parse directly INTO the installed compat-context pools rather than the
     ;; plain `parse-ast-source-diagnostic`, whose capture-active/install! dance
     ;; is a no-op under an explicit compat context: when the parse grows
@@ -4310,11 +4351,14 @@
         [(Ok dead-sources)
           (let
             [dead-decls : SelfhostLintDeadDecls
-              (selfhost-lint-package-dead-code
+              (match (selfhost-lint-package-dead-code
                 dead-sources
                 (owned_view.compiler-owned-shared-view package-roots)
                 manifest.kind
-                (& invocation))]
+                (& invocation))
+                [(Ok decls) decls]
+                [(Err diag)
+                  (return (selfhost-lint-report-source-error (& (deref diag))))])]
             (selfhost-lint-package-files
               sources
               package-roots
@@ -4329,12 +4373,7 @@
               (> (lint_svec.len (& sources)) 1)
               0
               (& invocation)))]
-        [(Err diag)
-          (if (events.machine?)
-            (cdiag.compiler-diagnostic-emit! (deref diag) "")
-            (io.print-error
-              (cdiag.compiler-diagnostic-render-tool-source (deref diag))))
-          1]))))
+        [(Err diag) (selfhost-lint-report-source-error (& (deref diag)))]))))
 
 ;; Run the `lint` command over arguments starting at `start`.
 (define (selfhost-lint-run-from [start : i64] [count : i64]) : i64

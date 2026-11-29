@@ -60,7 +60,9 @@ start of the file and is null when the position or its source bytes are
 unavailable. Paths use the compiler's original source spelling, including
 synthetic sources where applicable. Resolve relative filesystem paths from
 the invocation directory. JSON escaping preserves quotes, control characters
-and UTF-8 source text.
+and valid UTF-8. Every byte that is outside a valid UTF-8 sequence becomes
+U+FFFD in JSON strings, including paths and messages. Paths containing such
+bytes cannot be reconstructed from the event stream.
 
 [The reference consumer](../examples/cli_events.tl) reads one record at a
 time, prints artifact paths and returns the reported command status. It

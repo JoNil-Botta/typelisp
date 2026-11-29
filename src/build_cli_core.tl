@@ -4817,6 +4817,7 @@
 (define (build-package-lib-output-fingerprint
   [input-transcript : String]
   [tli-path : (& str)]
+  [asm-path : (& str)]
   [artifact-path : (& str)]
   [tlci-path : (& str)])
   (:cold) : ResultBuildString
@@ -4826,6 +4827,11 @@
         (build-package-file-digest
           tli-path
           "build: cannot fingerprint package tli"))]
+    [asm-digest
+      (try
+        (build-package-file-digest
+          asm-path
+          "build: cannot fingerprint package assembly"))]
     [artifact-digest
       (try
         (build-package-file-digest
@@ -4844,6 +4850,7 @@
       (str_cat.str-cat
         input-transcript
         (build-package-transcript-field "tli-output" tli-digest)
+        (build-package-transcript-field "assembly-output" asm-digest)
         (build-package-transcript-field "runtime-output" artifact-digest)
         (build-package-transcript-field "tlci-output" tlci-digest)))))
 
@@ -4878,6 +4885,7 @@
 (define (build-package-lib-fresh?
   [input-transcript : String]
   [tli-path : (& str)]
+  [asm-path : (& str)]
   [artifact-path : (& str)]
   [tlci-path : (& str)]
   [fingerprint-path : (& str)])
@@ -4885,12 +4893,14 @@
   (if (not
     (and
       (build-package-file-regular? (string.copy tli-path))
+      (build-package-file-regular? (string.copy asm-path))
       (build-package-file-regular? (string.copy artifact-path))
       (build-package-file-regular? (string.copy fingerprint-path))))
     false
     (match (build-package-lib-output-fingerprint
       input-transcript
       tli-path
+      asm-path
       artifact-path
       tlci-path)
       [(Err _) false]
@@ -6551,6 +6561,7 @@
         (match (build-package-lib-output-fingerprint
           input-transcript
           (& stage.tli)
+          (& stage.asm)
           (& stage.artifact)
           (&
             (if has-tlci
@@ -7165,31 +7176,20 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-finish-job!
-    [request : (& BuildPackageEmitRequest)]
+    [name : (& str)]
+    [manifest-path : (& str)]
+    [target : (& str)]
+    [profile : (& str)]
     [status : i64]) : i64
     (when
       (events.enabled?)
       (with-scratch
         (let
           [out : events.EventRecord (events.begin-record "package-result")]
-          (events.string-field (&mut out) "package" (& request.manifest.name))
-          (events.string-field
-            (&mut out)
-            "manifest_path"
-            (& request.manifest-path))
-          (events.string-field
-            (&mut out)
-            "target"
-            (&
-              (build_run_core.source-tool-target-name
-                (be_state.clone-compiler-backend-target (& request.target)))))
-          (events.string-field
-            (&mut out)
-            "profile"
-            (&
-              (pkg_profile.package-profile-name
-                (pkg_profile.clone-package-profile
-                  (& request.resolved.values.profile)))))
+          (events.string-field (&mut out) "package" name)
+          (events.string-field (&mut out) "manifest_path" manifest-path)
+          (events.string-field (&mut out) "target" target)
+          (events.string-field (&mut out) "profile" profile)
           (events.int-field (&mut out) "exit_code" status)
           (events.finish-record! out))))
     status))
@@ -7200,7 +7200,7 @@
     [request : (& BuildPackageEmitRequest)])
     (:cold) : i64
     (match (build-package-emit-attempt request true)
-      [(Finished status) (build-package-finish-job! request status)]
+      [(Finished status) status]
       [(Preflight inline-sources doctests)
         (let
           [inline-status : i64
@@ -7214,9 +7214,7 @@
               (cfg_core.compiler-cfg-snapshot-to-env (& request.graph-cfgs))
               (& request.graph-roots)
               "typecheck-prefix-inline-build-package")]
-          (when
-            (not (= inline-status 0))
-            (return (build-package-finish-job! request inline-status)))
+          (when (not (= inline-status 0)) (return inline-status))
           (compiler_driver_core.compiler-driver-reset-file-state!)
           (ci.intern-persistent-arena-reset!)
           (when
@@ -7236,16 +7234,14 @@
                   (& request.invocation)
                   (string.copy (& request.manifest-dir))
                   request.emit-entry)]
-              (when
-                (not (= status 0))
-                (return (build-package-finish-job! request status)))
+              (when (not (= status 0)) (return status))
               (compiler_driver_core.compiler-driver-reset-file-state!)
               (ci.intern-persistent-arena-reset!)))
           (match (build-package-emit-attempt request false)
-            [(Finished status) (build-package-finish-job! request status)]
+            [(Finished status) status]
             [(Preflight _ _)
               (events.report-error "build: package preflight did not complete")
-              (build-package-finish-job! request 1)]))])))
+              1]))])))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -7333,6 +7329,7 @@
                 (build-package-lib-fresh?
                   (string.copy (& input-transcript))
                   (& request.tli-path)
+                  (& request.asm-path)
                   (& request.artifact-path)
                   (& request.tlci-path)
                   (&
@@ -7471,6 +7468,64 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-one-mode
+    [tools : (& native_tools.SourceToolBindings)]
+    [manifest-path : String]
+    [manifest : load.CompilerPkgManifest]
+    [resolved : load.ResolvedCompilerConfig]
+    [lock-policy : BuildPackageLockPolicy]
+    [graph-options : (& cli_option.CliCompileOptions)]
+    [dep-link-inputs : build_run_core.SourceToolLinkInputs]
+    [catalog-deps : load.CompilerPkgDepList]
+    [producer-identity : String]
+    [announce : bool]
+    [interface-only : bool])
+    (:cold) : i64
+    (if (events.enabled?)
+      (let
+        [name : String (string.copy (& manifest.name))]
+        [path : String (string.copy (& manifest-path))]
+        [target : String
+          (build_run_core.source-tool-target-name
+            (build_run_core.source-tool-backend-target
+              (target_cfg.clone-compiler-target-cfg (& resolved.values.target))))]
+        [profile : String
+          (pkg_profile.package-profile-name
+            (pkg_profile.clone-package-profile (& resolved.values.profile)))]
+        [status : i64
+          (build-package-emit-one-job
+            tools
+            manifest-path
+            manifest
+            resolved
+            lock-policy
+            graph-options
+            dep-link-inputs
+            catalog-deps
+            producer-identity
+            announce
+            interface-only)]
+        (build-package-finish-job!
+          (& name)
+          (& path)
+          (& target)
+          (& profile)
+          status))
+      (build-package-emit-one-job
+        tools
+        manifest-path
+        manifest
+        resolved
+        lock-policy
+        graph-options
+        dep-link-inputs
+        catalog-deps
+        producer-identity
+        announce
+        interface-only))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-emit-one-job
     [tools : (& native_tools.SourceToolBindings)]
     [manifest-path : String]
     [manifest : load.CompilerPkgManifest]

@@ -871,11 +871,13 @@ end
                   (owned_view.compiler-owned-shared-view source-set)
                   (lint_svec.new))]
               [dead-decls : lint_driver.SelfhostLintDeadDecls
-                (lint_driver.selfhost-lint-package-dead-code
+                (match (lint_driver.selfhost-lint-package-dead-code
                   dead-source-set
                   (owned_view.compiler-owned-shared-view roots)
                   source-set.manifest.kind
-                  (& (lint_driver.selfhost-lint-default-invocation true)))]
+                  (& (lint_driver.selfhost-lint-default-invocation true)))
+                  [(Ok decls) decls]
+                  [(Err _) (return false)])]
               [core-count : i64
                 (selfhost-lint-package-dead-count-for-source
                   (compiler_load.compiler-load-normalize-path core-path)

@@ -76,6 +76,9 @@
       2
       0)))
 
+(define (cli-option-rejects-flag-value? [name : (& str)]) : bool
+  (string.eq name "--profile"))
+
 ;; Walk the command's own arities so an option value that happens to match
 ;; the format flag is left alone. A repeated format is a usage error.
 (define (cli-message-arguments!
@@ -114,7 +117,13 @@
                   (when (string.eq value "json") (events.enable! false))
                   (+= index 2)]))
             (match (cli-option-lookup (& specs) (& arg))
-              [(Found _ arity) (+= index (+ arity 1))]
+              [(Found name arity)
+                (if (and
+                  (cli-option-rejects-flag-value? (& name))
+                  (< (+ index 1) count)
+                  (cli-flag? (& (io.arg (+ index 1)))))
+                  (+= index 1)
+                  (+= index (+ arity 1)))]
               [(None) (+= index 1)]))))
       true)))
 
@@ -264,8 +273,12 @@
             (or
               (> args.next args.count)
               (and
-                (string.eq args.name "--profile")
-                (cli-flag? (& (cli-args-at args (+ index 1))))))
+                (cli-option-rejects-flag-value? (& args.name))
+                (or
+                  (and
+                    (= (cli_svec.len (& args.framed)) 0)
+                    (= (+ index 1) cli-message-index))
+                  (cli-flag? (& (cli-args-at args (+ index 1)))))))
             (cli-args-fail!
               args
               (cli-option-missing-value-message (& args.command) (& arg))))])
@@ -880,7 +893,9 @@
 (define (cli-tool-write-report [text : String])
   (:cold) : unit
   (when (= (string.string-length (& text)) 0) (return unit))
-  (cli-tool-check-stdout (events.write-guarded (events.report-fd) (& text))))
+  (if (events.machine?)
+    (events.write-progress (& text))
+    (cli-tool-check-stdout (events.write-guarded 1 (& text)))))
 
 (define (cli-tool-panic-read [error : io.IoError])
   (:cold) : never

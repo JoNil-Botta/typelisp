@@ -2474,7 +2474,7 @@
           1
           9
           "first line of a")]
-      [sources : driver.CompilerDriverDiagnosticSources
+      [sources : cdiag.CompilerDiagnosticSources
         (driver.compiler-driver-diagnostic-sources-new)]
       [out-a-second : String
         (driver.compiler-driver-render-source-diagnostic-from

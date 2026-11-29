@@ -683,7 +683,9 @@
 
 (define (source-tool-stderr-write [text : String])
   (:cold) : unit
-  (io.stderr-write (byte_buf.str-as-bytes (& text))))
+  (if (events.machine?)
+    (events.write-progress (& text))
+    (io.stderr-write (byte_buf.str-as-bytes (& text)))))
 
 (define (source-tool-replace-extension
   [input-path : String]

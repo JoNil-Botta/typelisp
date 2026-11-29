@@ -781,10 +781,7 @@
     (begin
       (when
         (string.eq phase "after-sharing-failure")
-        (io.write-print-piece
-          (events.report-fd)
-          true
-          "observed sharing failure"))
+        (events.write-report "observed sharing failure\n"))
       (match (& controls.release-file)
         [(EnvNoString)
           (match (time.sleep-ms 2000)

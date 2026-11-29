@@ -4456,7 +4456,7 @@
           [(Err diagnostics advisories)
             (driver.compiler-driver-print-advisories (& advisories))
             (let
-              [sources : driver.CompilerDriverDiagnosticSources
+              [sources : cdiag.CompilerDiagnosticSources
                 (driver.compiler-driver-diagnostic-sources-new)]
               (for [index
                 (iterator.range

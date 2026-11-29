@@ -198,7 +198,7 @@
         backend.tlci-catalog
         opt-level.runtime-optimize
         opt-level.runtime-codegen
-        stdlib-roots.frontend
+        stdlib-roots.discovery
         cfgs.frontend
         debug.frontend
         debug.runtime-lower

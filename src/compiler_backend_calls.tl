@@ -6785,7 +6785,19 @@
           ;; (clobbering) loads keep the bracket for the reason above.
           (if (or
             (string.eq load "")
-            (compiler-backend-phi-staged-copy-proven? backend-state reg))
+            (and
+              (compiler-backend-phi-staged-copy-proven? backend-state reg)
+              ;; Edge liveness cannot see a caller's incoming callee-save value.
+              ;; An emergency pick may borrow a register absent from our prologue.
+              (let
+                [id : i64
+                  (compiler_abi.compiler-abi-gp-register-id-from-spelling reg)]
+                (or
+                  (not (be_operand.compiler-backend-callee-saved-reg? id))
+                  (be_operand.compiler-backend-callee-needs-save?
+                    backend-state
+                    assignments
+                    id)))))
             (str_cat.str-cat
               load
               (be_operand.compiler-backend-emit-store-typed-var

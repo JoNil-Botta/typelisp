@@ -4695,7 +4695,7 @@
 (define compiler-backend-scavenge-xmm-candidate-pool : (__tl_dyn-array i64)
   (compiler-backend-scavenge-xmm-candidates))
 
-(define (compiler-backend-callee-saved-reg? [_plan-mask : i64] [reg : i64]) : bool
+(define (compiler-backend-callee-saved-reg? [reg : i64]) : bool
   (>=
     (compiler_regalloc.compiler-reg-id-seq-index-of
       (be_state.compiler-backend-global-shared-view
@@ -4751,7 +4751,7 @@
           bit)
         0)
       (or
-        (not (compiler-backend-callee-saved-reg? plan-mask reg))
+        (not (compiler-backend-callee-saved-reg? reg))
         (not (= (bit-and plan-mask bit) 0))
         ;; A frame-home divmod hoist makes %rbx part of the same immutable
         ;; function plan: the prologue saves it, but no synthetic interval owns

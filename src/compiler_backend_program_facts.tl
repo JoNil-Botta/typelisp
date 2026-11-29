@@ -377,13 +377,6 @@
       (deref (be_state.compiler-backend-state-ptr state)).emission-symbols
       symbols)))
 
-(define (compiler-backend-function-or-global-addr-symbol
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [name : i64]) : String
-  (if (be_operand.compiler-backend-index-function-defines? program-index name)
-    (be_operand.compiler-backend-function-symbol-index program-index name)
-    (be_operand.compiler-backend-global-symbol-index program-index name)))
-
 (define (compiler-backend-global-type-lookup
   [types : be_state.CompilerBackendGlobalTypeTable]
   [name : i64]) : compiler_regalloc.CompilerRegMaybeType
@@ -3200,6 +3193,19 @@
           collections)]
       [else collections])))
 
+(define (compiler-backend-collect-global-addr-collections
+  [collections : be_state.CompilerBackendProgramCollections]
+  [name : i64]
+  [use-kind : i64]) : be_state.CompilerBackendProgramCollections
+  ;; A StorePtr can reach this global's cell. Record it in the operand walk
+  ;; so the allocator knows which reads cannot be rematerialised.
+  (compiler_regalloc.compiler-reg-add-nonfrozen-global!
+    (compiler_ir_types.compiler-ir-symbol-id name))
+  (be_state.compiler-backend-program-collections-add-reference
+    collections
+    name
+    use-kind))
+
 (define (compiler-backend-collect-value-collections
   [collections : be_state.CompilerBackendProgramCollections]
   [value : compiler_ir_types.CompilerIrValue]) : be_state.CompilerBackendProgramCollections
@@ -3211,16 +3217,13 @@
     [(Global name)
       (be_state.compiler-backend-program-collections-add-reference
         collections
-        name)]
+        name
+        be_state.compiler-backend-reference-data)]
     [(GlobalAddr name)
-      ;; W3(c): `(& g)` exists, so a `StorePtr` could reach cell(g). Record it
-      ;; on the walk that already visits every operand of every instruction
-      ;; rather than paying a second traversal for the same answer.
-      (compiler_regalloc.compiler-reg-add-nonfrozen-global!
-        (compiler_ir_types.compiler-ir-symbol-id name))
-      (be_state.compiler-backend-program-collections-add-reference
+      (compiler-backend-collect-global-addr-collections
         collections
-        name)]
+        name
+        be_state.compiler-backend-reference-address)]
     [(String text)
       (if (= (string.string-length (& text)) 0)
         collections

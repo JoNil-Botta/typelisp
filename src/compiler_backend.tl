@@ -633,7 +633,7 @@
                         "")))]
                 ;; The address-of result is defined by CompilerIrInstr.AddrOf, never a remat
                 ;; Mov; unreachable.
-                [(or (SpillPair _ _) (Remat _)) ""])]
+                [(or (SpillPair _ _) (Remat _) (RematLoad _)) ""])]
             [(No)
               (let
                 [addr-reg : String
@@ -2931,10 +2931,13 @@
           (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(Store name value ty)
         (let
-          [symbol : String
-            (be_operand.compiler-backend-global-symbol-index
-              ctx.program-index
-              name)]
+          [symbol
+            (try
+              (be_operand.compiler-backend-check-shared-object-symbol
+                ctx.backend-state
+                (be_operand.compiler-backend-global-symbol-index
+                  ctx.program-index
+                  name)))]
           [addr : String (str_cat.str-cat symbol "(%rip)" "")]
           ;; Only word cells take a `Store`: an inline cell is written in place.
           (if (be_facts.compiler-backend-group-type?
@@ -27784,6 +27787,89 @@ tl_shared_object_init:
     program
     (be_state.CompilerBackendTarget.Linux)))
 
+(define (compiler-backend-uses-raw-thread-init?
+  [name : i64]
+  [plan : be_state.CompilerBackendRuntimePlan]
+  [index : be_state.CompilerBackendProgramIndex]
+  [runtime-index : (& be_state.CompilerBackendRuntimeIndex)]
+  [collections : (& be_state.CompilerBackendProgramCollections)]) : bool
+  (let
+    [kinds : i64
+      (be_state.compiler-backend-program-reference-kinds collections name)]
+    (or
+      (and
+        (or
+          (be_data.compiler-backend-runtime-index-calls? runtime-index name)
+          (and
+            (backend_label_i64_map.contains?
+              (& collections.functions.seen)
+              name)
+            (match (be_facts.compiler-backend-index-signature index name)
+              [(Some _ _) true]
+              [(No) false])))
+        (string.eq
+          (be_operand.compiler-backend-call-symbol-index name plan index)
+          be_operand.compiler-backend-raw-thread-init-symbol))
+      (and
+        (!= (bit-and kinds be_state.compiler-backend-reference-data) 0)
+        (string.eq
+          (be_operand.compiler-backend-global-symbol-index index name)
+          be_operand.compiler-backend-raw-thread-init-symbol))
+      (and
+        (!= (bit-and kinds be_state.compiler-backend-reference-address) 0)
+        (string.eq
+          (be_operand.compiler-backend-function-or-global-addr-symbol
+            index
+            name)
+          be_operand.compiler-backend-raw-thread-init-symbol)))))
+
+(define (compiler-backend-references-raw-thread-init?
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
+  [plan : be_state.CompilerBackendRuntimePlan]
+  [index : be_state.CompilerBackendProgramIndex]
+  [runtime-index : (& be_state.CompilerBackendRuntimeIndex)]
+  [collections : (& be_state.CompilerBackendProgramCollections)]) : bool
+  (when
+    (compiler-backend-uses-raw-thread-init?
+      cbi.compiler-builtin-id-tl-thread-init
+      plan
+      index
+      runtime-index
+      collections)
+    (return true))
+  ;; The builtin can be called directly or reached through an extern's
+  ;; logical, source, or linker identity.
+  (for [i (iterator.range 0 externs.len)]
+    (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs i)
+      [(Extern name source _ _ _ link _ _ _ _ _ _)
+        (when
+          (or
+            (compiler-backend-uses-raw-thread-init?
+              name
+              plan
+              index
+              runtime-index
+              collections)
+            (and
+              (!= source name)
+              (compiler-backend-uses-raw-thread-init?
+                source
+                plan
+                index
+                runtime-index
+                collections))
+            (and
+              (!= link name)
+              (!= link source)
+              (compiler-backend-uses-raw-thread-init?
+                link
+                plan
+                index
+                runtime-index
+                collections)))
+          (return true))]))
+  false)
+
 (define (compiler-backend-emit-program-buffer-after-index
   [type-segment-bases : i64]
   [_program : compiler_ir_types.CompilerIrProgram]
@@ -27800,6 +27886,18 @@ tl_shared_object_init:
   [collections : be_state.CompilerBackendProgramCollections]
   [emit-entry : bool]
   [crt-entry : bool]) : be_state.ResultCompilerBackendBuffer
+  ;; Check before lowering operands. Select fusion and rematerialization can
+  ;; emit operands through routines that only return assembly text.
+  (when
+    (and
+      target-policy.shared-object
+      (compiler-backend-references-raw-thread-init?
+        (& externs)
+        plan
+        program-index
+        (& runtime-index)
+        (& collections)))
+    (return (Err (be_operand.compiler-backend-shared-object-thread-diagnostic))))
   (let
     [target : be_state.CompilerBackendTarget target-policy.target]
     [debug? : bool

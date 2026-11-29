@@ -3557,6 +3557,47 @@
     (abort.compiler-abort
       "tl: compiler_intern.intern-compat-state-generated-symbol-materialize!: inactive generated name ID\n")))
 
+;; Both components already have identities, including a generated tail that
+;; may share its display spelling with a member of another module.
+(define (intern-compat-state-generated-alias-member
+  [state : (&mut state InternCompatState)]
+  [alias : i64]
+  [member : i64]
+  [module : i64]
+  [name : (& str)]) : i64
+  (let
+    [id : i64 (intern-compat-state-generated-symbol-handle state)]
+    (intern-compat-state-generated-symbol-materialize! state id name)
+    (set!
+      (array-ref state.pool-first-dot-slots id)
+      (cast (intern-private-first-dot name) : i32))
+    (set!
+      (array-ref state.pool-leading-dot-id-slots id)
+      (intern-id-slot-encode alias))
+    (set!
+      (array-ref state.pool-dotted-prefix-id-slots id)
+      (intern-id-slot-encode alias))
+    (set!
+      (array-ref state.pool-base-id-slots id)
+      (intern-id-slot-encode member))
+    (set!
+      (array-ref state.pool-module-id-slots id)
+      (intern-id-slot-encode module))
+    id))
+
+;; A generated alias member retains dotted source lookup and also records the
+;; resolved owner and exact member. Other generated dotted names have no owner
+;; in this metadata lane.
+(define (intern-compat-state-generated-alias-member-target
+  [state : (& state InternCompatState)]
+  [id : i64]) : i64
+  (if (and
+    (intern-compat-state-generated-id-active? state id)
+    (intern-compat-state-dotted? state id)
+    (>= (intern-compat-state-qualified-module-id state id) 0))
+    (intern-compat-state-dotted-tail-id state id)
+    -1))
+
 (define (intern-compat-state-generated-id-active?
   [state : (& state InternCompatState)]
   [id : i64]) : bool

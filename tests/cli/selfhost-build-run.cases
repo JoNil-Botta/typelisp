@@ -318,7 +318,7 @@ stdout empty
 stderr empty
 
 # Generated target predicates survive package preparation, lowering and
-# direct-object/assembly emission (#7812). The root package build derives the
+# final assembly emission (#7812). The root package build derives the
 # checked-in source identity itself: the shared bootstrap stamp is poisoned.
 case selfhost-cli-package
 file pkg/typelisp.pkg
@@ -916,6 +916,12 @@ test -z "$(find "{{dir}}/root" -maxdepth 1 -type f -name 'typelisp.lock.stage.*'
 
 # A shared dependency of two dependencies is built once.
 case selfhost-cli-package-graph-shallow
+file serial-config/typelisp/config.json
+{"version":1,"jobs":1}
+end-file
+file parallel-config/typelisp/config.json
+{"version":1,"jobs":2}
+end-file
 file root/typelisp.pkg
 (package
   (name "shallow_root")
@@ -960,13 +966,21 @@ end-file
 file shared/src/lib.tl
 (define (shared-answer) : i64 21)
 end-file
-run build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+step package-graph-shallow-serial
+exec env XDG_CONFIG_HOME="{{native-dir}}/serial-config" APPDATA="{{native-dir}}/serial-config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/serial.out"
 stderr empty
-in stdout
+exec "{{dir}}/root/target/dev/shallow_root{{exe}}"
+exit 42
+sh rm -rf "{{dir}}/root/target" "{{dir}}/left/target" "{{dir}}/right/target" "{{dir}}/shared/target"
+step package-graph-shallow-parallel
+exec env XDG_CONFIG_HOME="{{native-dir}}/parallel-config" APPDATA="{{native-dir}}/parallel-config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/parallel.out"
+stderr empty
+in file {{dir}}/parallel.out
 count-fixed = 1 Built {{native-dir}}/shared/target/dev/{{lib-prefix}}shallow_shared{{lib-suffix}}
 contains Built {{native-dir}}/left/target/dev/{{lib-prefix}}shallow_left{{lib-suffix}}
 contains Built {{native-dir}}/right/target/dev/{{lib-prefix}}shallow_right{{lib-suffix}}
 contains Built {{native-dir}}/root/target/dev/shallow_root{{exe}}
+sh cmp "{{dir}}/serial.out" "{{dir}}/parallel.out"
 step package-graph-shallow-program
 exec "{{dir}}/root/target/dev/shallow_root{{exe}}"
 exit 42
@@ -974,27 +988,25 @@ stdout empty
 stderr empty
 
 case selfhost-cli-package-graph-failure
+file serial-config/typelisp/config.json
+{"version":1,"jobs":1}
+end-file
+file parallel-config/typelisp/config.json
+{"version":1,"jobs":2}
+end-file
 file root/typelisp.pkg
 (package
   (name "fail_root")
   (version "0.1.0")
   (kind bin)
   (dependencies
-    (good "../good")
-    (bad "../bad")))
+    (bad "../bad")
+    (later "../later")))
 end-file
 file root/src/main.tl
-(import good.src.lib as good)
-(define (main) : i64 (good.good-answer))
-end-file
-file good/typelisp.pkg
-(package
-  (name "fail_good")
-  (version "0.1.0")
-  (kind staticlib))
-end-file
-file good/src/lib.tl
-(define (good-answer) : i64 42)
+(import bad.src.lib as bad)
+(import later.src.lib as later)
+(define (main) : i64 (+ (bad.bad-answer) (later.later-answer)))
 end-file
 file bad/typelisp.pkg
 (package
@@ -1005,10 +1017,33 @@ end-file
 file bad/src/lib.tl
 (define (bad-answer) : i64 "bad")
 end-file
-run build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+file later/typelisp.pkg
+(package (name "fail_later") (version "0.1.0") (kind staticlib))
+end-file
+file later/src/lib.tl
+(define (later-answer) : i64 "later")
+end-file
+step package-graph-serial-failure
+exec env XDG_CONFIG_HOME="{{native-dir}}/serial-config" APPDATA="{{native-dir}}/serial-config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 2> "{{dir}}/serial.err"
 exit 1
-stderr contains typecheck:
-stderr contains build: package dependency `fail_bad` failed with status 1
+in file {{dir}}/serial.err
+contains typecheck:
+contains build: package dependency `fail_bad` failed with status 1
+count-fixed = 0 build: package dependency `fail_later`
+step package-graph-parallel-failure
+exec env XDG_CONFIG_HOME="{{native-dir}}/parallel-config" APPDATA="{{native-dir}}/parallel-config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 2> "{{dir}}/parallel.err"
+exit 1
+in file {{dir}}/parallel.err
+contains typecheck:
+contains build: package dependency `fail_bad` failed with status 1
+contains build: package dependency `fail_later` failed with status 1
+sh awk '/build: package dependency .*fail_bad/ { first = NR } /build: package dependency .*fail_later/ { second = NR } END { exit !(first && first < second) }' "{{dir}}/parallel.err"
+sh printf '(define (bad-answer) : i64 40)\n' > "{{dir}}/bad/src/lib.tl" && printf '(define (later-answer) : i64 2)\n' > "{{dir}}/later/src/lib.tl"
+step package-graph-recover
+exec env XDG_CONFIG_HOME="{{native-dir}}/parallel-config" APPDATA="{{native-dir}}/parallel-config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+stderr empty
+exec "{{dir}}/root/target/dev/fail_root{{exe}}"
+exit 42
 
 # A fetched library's normal dependency is refused after acquisition, before
 # resolution; its private lock does not take part in root resolution.

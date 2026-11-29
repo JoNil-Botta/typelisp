@@ -62,8 +62,8 @@ done
 "$AS" "$WORK/probe.s" -o "$WORK/gnu-as-groups.o"
 record gnu-as-groups as "$("$AS" --version | head -n 1)" "probe.s"
 
-# Capture the successful public direct-object route, while making assembler
-# fallback fail. The CLI owns and removes its temporary link input.
+# Capture the in-process assembler output at the linker boundary. A failing
+# GNU as shim checks that the public build runs without an external assembler.
 cp "$FIXTURES/probe.tl.in" "$WORK/probe.tl"
 mkdir -p "$WORK/capture-bin"
 real_ld=$(command -v ld)
@@ -81,7 +81,7 @@ exec "$ELF_FIXTURE_REAL_LD" "$@"
 CAPTURE_OBJECT
 chmod +x "$WORK/capture-bin/as" "$WORK/capture-bin/ld"
 PATH="$WORK/capture-bin:$PATH" ELF_FIXTURE_REAL_LD="$real_ld" \
-    ELF_FIXTURE_CAPTURE="$WORK/typelisp-direct.o" TYPELISP_LINUX_DIRECT_OBJECT=1 \
+    ELF_FIXTURE_CAPTURE="$WORK/typelisp-direct.o" \
     "$COMPILER" build --direct "$WORK/probe.tl" --target linux-x86_64 \
     --backend-mode scalar --opt-level 2 --stdlib-root "$ROOT/stdlib" -o "$WORK/typelisp-main"
 [ -s "$WORK/typelisp-direct.o" ]

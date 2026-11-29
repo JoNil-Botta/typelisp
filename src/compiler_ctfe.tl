@@ -4647,16 +4647,23 @@
 (define (ctfe-reflect-info-canonical-type-lookup
   [infos : (& infos CtfeReflectInfoList)]
   [name-id : i64]) : ast.AstMaybeType
+  (when
+    (and (>= infos.alias-scope 0) (ci.intern-renderable-id? name-id))
+    (let
+      [scoped-key : i64
+        (if (ci.intern-dotted? name-id)
+          (ctfe-reflect-info-alias-key infos name-id)
+          (ctfe-qualified-name-key-id infos.alias-scope name-id))]
+      (when
+        (>= scoped-key 0)
+        (match (ctfe-reflect-info-canonical-type-for-key infos scoped-key)
+          [(Some canonical) (return (Some canonical))]
+          [(No) unit]))))
   (match (ctfe-reflect-info-canonical-type-for-key
     infos
     (ctfe-name-id-key name-id))
     [(Some canonical) (Some canonical)]
-    [(No)
-      (let
-        [alias-key : i64 (ctfe-reflect-info-alias-key infos name-id)]
-        (if (< alias-key 0)
-          (No)
-          (ctfe-reflect-info-canonical-type-for-key infos alias-key)))]))
+    [(No) (No)]))
 
 ;; The key of the type a dotted name `alias.Base` names when `alias` is an
 ;; import alias of `infos.alias-scope`, split the way typecheck splits a dotted
@@ -7751,16 +7758,34 @@
             [place-node : i64
               (ctfe-syntax-expr-value-node (& place-value) (& env))]
             (if (>= place-node 0)
-              (Ok
-                (ctfe-syntax-expr-value
-                  env
-                  (ast.ast-expr-borrow-with-pools
-                    (ctfe-env-syntax-pool-context-live env)
-                    mutable
-                    Inferred
-                    place-node)
-                  (ctfe-untyped-expr-type))
-                place-fuel)
+              (match place-value
+                [(CapturedExpr _ _ place-pools)
+                  ;; A captured operand's own context owns the parent, as in
+                  ;; `expr-call`; an unrelated retained binding must not.
+                  (let
+                    [owner : ast.AstNodePoolContext
+                      (ctfe-list-builder-pools (& env) place-pools place-pools)]
+                    [node : i64
+                      (ast.ast-expr-borrow-with-pools
+                        owner
+                        mutable
+                        Inferred
+                        place-node)]
+                    (ctfe-list-builder-publish-pools! (& env) owner place-pools)
+                    (Ok
+                      (CapturedExpr node (ctfe-untyped-expr-type) owner)
+                      place-fuel))]
+                [_
+                  (Ok
+                    (ctfe-syntax-expr-value
+                      env
+                      (ast.ast-expr-borrow-with-pools
+                        (ctfe-env-syntax-pool-context-live env)
+                        mutable
+                        Inferred
+                        place-node)
+                      (ctfe-untyped-expr-type))
+                    place-fuel)])
               (Err
                 (box
                   (ctfe-diagnostic-at-expr
@@ -12962,6 +12987,9 @@
   (match (ctfe-expr-unspan
     env
     (owned_view.compiler-owned-reference-shared-view expr))
+    ;; Bare unit is parsed as a value literal even in a macro invocation.
+    ;; Here the operand has already been requested as type syntax.
+    [(Literal (Unit)) (Ok (Unit) fuel)]
     [(TypeLiteral ty-id) (Ok (ctfe-ty-get env ty-id) fuel)]
     [(Var name)
       (Ok

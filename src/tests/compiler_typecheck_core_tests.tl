@@ -1798,6 +1798,39 @@
     cbi.compiler-builtin-id-fix-empty
     pools))
 
+;; A proof still pending when its body closes had no certificate to discharge
+;; it: the otherwise checked body is rejected, and the closed state holds no
+;; proof and defers none.
+(test
+  tc-body-sync-proof-pending-at-finish-rejects
+  (let
+    [ctx : tc_core.TcContext
+      (macro-prepare-test-ctx (ast.ast-node-pool-context-capture-active))]
+    [state : tc_core.TcBodyState (tc-body-state-new)]
+    [call : i64 (ast.ast-node-push (Literal (ast.ast-lit-int 0)))]
+    (test.assert-true
+      (not (tc_core.tc-body-sync-proof-defer! state call))
+      "a closed body defers no owner proof")
+    (tc_core.tc-body-sync-proof-open! state true)
+    (test.assert-true
+      (and
+        (tc_core.tc-body-sync-proof-defer! state call)
+        (tc_core.tc-body-sync-proof-defer! state call))
+      "an open body defers the owner proof of a publication call")
+    (test.assert-true
+      (match (tc_core.tc-body-sync-proof-finish! ctx state (Ok))
+        [(Err message)
+          (string.contains
+            (& message)
+            (& (tc_core.tc-sync-owner-proof-message)))]
+        [(Ok) false])
+      "a pending owner proof fails a body that has no certificate")
+    (test.assert-true
+      (match (tc_core.tc-body-sync-proof-finish! ctx state (Ok))
+        [(Ok) (not (tc_core.tc-body-sync-proof-defer! state call))]
+        [(Err _) false])
+      "a finished body holds no proof and defers none")))
+
 (test
   tc-dotted-alias-variant-source-name-boundary
   (let
@@ -8386,32 +8419,27 @@
         (tc_core.tc-job-state-thread-name-kind job-b)]
       [name-id : ci.InternId
         (ci.intern-id-from-renderable (ci.intern "thread-kind-owned"))]
-      [a-channel : i64
-        (tc_core.tc-thread-name-kind-owned
-          state-a
-          301
-          401
-          name-id
-          "channel-worker-send")]
+      [a-ordinary : i64
+        (tc_core.tc-thread-name-kind-owned state-a 301 401 name-id "ordinary")]
       [b-spawn : i64
         (tc_core.tc-thread-name-kind-owned state-b 301 401 name-id "spawn")]
       [a-cached : i64
         (tc_core.tc-thread-name-kind-owned state-a 301 401 name-id "spawn")]
       ;; Reusing a numeric ID under a different owner must invalidate A's entry.
       [a-new-owner : i64
-        (tc_core.tc-thread-name-kind-owned state-a 302 402 name-id "ordinary")]
+        (tc_core.tc-thread-name-kind-owned state-a 302 402 name-id "spawn")]
       (tc-job-state-set-thread-name-kind-enabled! job-a false)
       (let
         [uncached : i64
-          (tc_core.tc-thread-name-kind-owned state-a 302 402 name-id "spawn")]
+          (tc_core.tc-thread-name-kind-owned state-a 302 402 name-id "ordinary")]
         [data : tc_core.TcThreadNameKindStateData
           (tc_core.tc-thread-name-kind-state-data state-a)]
         (and
-          (= a-channel 1)
+          (= a-ordinary 0)
           (= b-spawn 2)
-          (= a-cached 1)
-          (= a-new-owner 0)
-          (= uncached 2)
+          (= a-cached 0)
+          (= a-new-owner 2)
+          (= uncached 0)
           (= (tc_i64_i64_map.len (& data.kinds)) 1)
           (< (tc_i64_i64_map.capacity (& data.kinds)) (ci.intern-capacity)))))))
 

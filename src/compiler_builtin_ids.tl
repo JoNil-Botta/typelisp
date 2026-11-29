@@ -2050,28 +2050,28 @@
   [ids : (&mut ids (__tl_dyn-array i64))]
   [insert-missing : bool]
   [rows : String]) : unit
+  ;; Rows are `slot:spelling|`. Only the slot digits are read byte by byte;
+  ;; the spelling is skipped with one byte search to its `|`.
   (let
-    [slot : i64 0]
-    [start : i64 -1]
-    ;; `start` is -1 while reading a row's slot digits.
-    (for [index (iterator.range 0 (string.string-length rows))]
+    [limit : i64 (string.string-length rows)]
+    [index : i64 0]
+    (while (< index limit)
       (let
-        [c : char (string.string-ref rows index)]
-        (cond
-          [(< start 0)
-            (if (= c ':')
-              (set! start (+ index 1))
-              (set! slot (+ (* slot 10) (- (cast c : i64) 48))))]
-          [(= c '|')
-            (set!
-              (array-ref ids slot)
-              (if insert-missing
-                (ci.intern-source-slice rows start (- index start))
-                (io.panic
-                  "compiler builtin IDs must be installed with their intern table")))
-            (set! slot 0)
-            (set! start -1)]
-          [else unit])))))
+        [colon : i64 (string.index-of-byte rows index 58)]
+        [bar : i64 (string.index-of-byte rows (+ colon 1) 124)]
+        [slot : i64 0]
+        (while (< index colon)
+          (set!
+            slot
+            (+ (* slot 10) (- (cast (string.string-ref rows index) : i64) 48)))
+          (set! index (+ index 1)))
+        (set!
+          (array-ref ids slot)
+          (if insert-missing
+            (ci.intern-source-slice rows (+ colon 1) (- bar (+ colon 1)))
+            (io.panic
+              "compiler builtin IDs must be installed with their intern table")))
+        (set! index (+ bar 1))))))
 
 ;; Interns the CTFE spellings in slot order, then the fixed ids' in table order,
 ;; into a fresh state, and installs it. Slots without a spelling stay -1.

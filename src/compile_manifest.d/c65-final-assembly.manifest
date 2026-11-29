@@ -1,0 +1,6 @@
+# The two final-dialect assembler entry modules compile independently of the CLI.
+case|selfhost_assemble_linux_x64|src/compiler_assemble_linux_x64.tl|assembly|none|direct
+end
+
+case|selfhost_assemble_windows_x64|src/compiler_assemble_windows_x64.tl|assembly|none|direct
+end

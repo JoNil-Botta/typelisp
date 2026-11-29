@@ -68,6 +68,7 @@
       [out : (__tl_dyn-array u8) (__tl_make-array u8 room)]
       [reader : lzss.CompilerLzssReader
         (lzss.compiler-lzss-reader start (- (array-length data) start))]
+      (lzss.compiler-lzss-fixed-model-ensure!)
       (while true
         (let
           [need : i64
@@ -80,7 +81,7 @@
               (&mut reader)
               (&mut out)
               need
-              (& lzss.compiler-lzss-fixed-model))]
+              (& (array-ref lzss.compiler-lzss-fixed-model-cell 0)))]
           (when (> (string.string-length (& error)) 0) (return (Invalid error)))
           (when
             (= room raw)

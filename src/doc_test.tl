@@ -1990,7 +1990,18 @@
   [source : String]
   [stdlib-roots : doc_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]) : DocTestRunReport
-  (match (doc-test-extract-source source)
+  (doc-test-typecheck-extraction-with-roots-and-cfg
+    path
+    (doc-test-extract-source source)
+    stdlib-roots
+    cfgs))
+
+(define (doc-test-typecheck-extraction-with-roots-and-cfg
+  [path : String]
+  [extraction : DocTestExtraction]
+  [stdlib-roots : doc_svec.Vec]
+  [cfgs : sym_i64_env.SymI64Env]) : DocTestRunReport
+  (match extraction
     [(Extraction examples errors)
       (let
         [count : i64 (doc-test-example-list-count (& examples))]
@@ -2303,11 +2314,23 @@
 (define (doc-test-typecheck-file-status
   [path : String]
   [stdlib-roots : doc_svec.Vec]) : i64
-  (doc-test-report-status
-    (doc-test-typecheck-file-with-roots-and-cfg
-      path
-      stdlib-roots
-      (compiler_check_core.compiler-check-language-cfgs))))
+  (match (io.try-read-file (& path))
+    [(ErrIoBytes _) 0]
+    [(OkIoBytes contents)
+      (match (doc-test-extract-source (byte_buf.to-string contents))
+        [(Extraction examples errors)
+          ;; A file without doctests has nothing to typecheck, so it does not
+          ;; build the language cfgs (and their builtin-id table) either.
+          (if (and
+            (= (doc-test-example-list-count (& examples)) 0)
+            (= (doc-test-error-list-count (& errors)) 0))
+            0
+            (doc-test-report-status
+              (doc-test-typecheck-extraction-with-roots-and-cfg
+                path
+                (Extraction examples errors)
+                stdlib-roots
+                (compiler_check_core.compiler-check-language-cfgs))))])]))
 
 (define (doc-test-run-report-status [report : DocTestRunReport])
   (:cold) : i64

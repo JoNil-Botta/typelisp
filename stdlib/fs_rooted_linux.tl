@@ -630,7 +630,7 @@
   -9223372036854775808)
 
 ; Fault injection is absent from ordinary artifacts. The focused native gate
-; compiles this cfg in both direct-object and assembly-fallback builds.
+; enables this cfg for its fault witnesses.
 (cfg
   fs-rooted-linux-test-hooks
   (define fs-linux-rooted-test-fail-kind : i64

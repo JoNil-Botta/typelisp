@@ -14,9 +14,9 @@ thread_safe_i64_vec|all|-|tests/integration/thread_safe_i64_vec.tl|42|-|-|stdlib
 thread_safe_box_i64|all|-|tests/integration/thread_safe_box_i64.tl|42|-|-|stdlib/arena.tl stdlib/thread.tl stdlib/string.tl|-
 atomic_thread_spawn|all|-|tests/integration/atomic_thread_spawn.tl|42|-|-|stdlib/arena.tl stdlib/thread.tl stdlib/string.tl|-
 safe_threading_example|all|-|examples/safe_threading.tl|42|safe threading score: 42\n|-|stdlib/arena.tl stdlib/io.tl stdlib/thread.tl stdlib/string.tl stdlib/str_cat.tl|-
-sync_channel_thread_runtime|all|-|tests/integration/sync_channel_thread_runtime.tl|42|-|-|stdlib/sync.tl stdlib/arena.tl stdlib/thread.tl stdlib/string.tl|-
-sync_channel_pair_thread_runtime|all|-|tests/integration/sync_channel_pair_thread_runtime.tl|42|-|-|stdlib/sync.tl stdlib/arena.tl stdlib/thread.tl stdlib/string.tl|-
-sync_channel_string_thread_runtime|all|-|tests/integration/sync_channel_string_thread_runtime.tl|42|-|-|stdlib/sync.tl stdlib/arena.tl stdlib/thread.tl stdlib/string.tl|-
+sync_channel_thread_runtime|all|-|tests/integration/sync_channel_thread_runtime.tl|42|-|-|stdlib/sync.tl stdlib/concurrency_registry.tl stdlib/arena.tl stdlib/thread.tl stdlib/string.tl|-
+sync_channel_pair_thread_runtime|all|-|tests/integration/sync_channel_pair_thread_runtime.tl|42|-|-|stdlib/sync.tl stdlib/concurrency_registry.tl stdlib/arena.tl stdlib/thread.tl stdlib/string.tl|-
+sync_channel_string_thread_runtime|all|-|tests/integration/sync_channel_string_thread_runtime.tl|42|-|-|stdlib/sync.tl stdlib/concurrency_registry.tl stdlib/arena.tl stdlib/thread.tl stdlib/string.tl|-
 sync_mutex_thread_runtime|all|-|tests/integration/sync_mutex_thread_runtime.tl|42|-|-|stdlib/sync.tl stdlib/concurrency_registry.tl stdlib/arena.tl stdlib/thread.tl stdlib/string.tl|-
 sync_mutex_forged_lock_abort|all|-|tests/integration/sync_mutex_forged_lock_abort.tl|134|-|-|stdlib/sync.tl stdlib/concurrency_registry.tl stdlib/arena.tl stdlib/thread.tl stdlib/string.tl|-
 sync_mutex_wrong_family_lock_abort|all|-|tests/integration/sync_mutex_wrong_family_lock_abort.tl|134|-|-|stdlib/sync.tl stdlib/concurrency_registry.tl stdlib/arena.tl stdlib/thread.tl stdlib/string.tl|-

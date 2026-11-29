@@ -6115,6 +6115,19 @@
     AstMaybeImportAlias
     (Box AstSourceSpan)))
 
+;; The alias binds a module for ordinary qualified lookup. Selected and
+;; wildcard imports bind individual names instead.
+(define (ast-import-module-alias-target
+  [kind : AstImportKind]
+  [expected : AstMaybeModuleName]
+  [alias : i64]) : i64
+  (match kind
+    [(or (Module) (Macro _ _) (MacroDecls _ _))
+      (match expected
+        [(Some target) target]
+        [(No) alias])]
+    [_ -1]))
+
 (defenum AstDispatchIsa
   (Scalar)
   (Avx2)

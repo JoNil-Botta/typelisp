@@ -1,6 +1,5 @@
-;; Minimal no-argv rooted create used to exercise Linux's direct-object-enabled
-;; planner route. This semantic closure currently requires the documented
-;; assembler fallback. The shell gate runs it from an isolated `root/`.
+;; Minimal no-argv rooted create through Linux's final assembly build. The
+;; shell gate runs it from an isolated `root/`.
 (import stdlib.byte_buf)
 (import stdlib.fs_rooted_linux as rooted)
 (import stdlib.string)

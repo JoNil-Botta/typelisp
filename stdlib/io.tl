@@ -310,14 +310,10 @@
   (let
     [n : i64 (string-length text)]
     [buf : (__tl_dyn-array u8) (__tl_make-array u8 (+ n 1))]
-    [i : i64 0]
-    (begin
-      (while (< i n)
-        (begin
-          (set! (array-ref buf i) (cast (string-ref text i) : u8))
-          (set! i (+ i 1))))
-      (set! (array-ref buf n) (cast '\0' : u8))
-      buf)))
+    (unsafe
+      (string.str-copy-bytes-into (string-data text) (__tl_array-data buf) 0 n))
+    (set! (array-ref buf n) (cast '\0' : u8))
+    buf))
 
 ;: Return a mutable pointer to a dynamic array's private byte storage.
 ;: This is a macro so the low-level array-data operation reads the caller's
@@ -1602,18 +1598,6 @@
         (unsafe
           (copy-c-string raw))))))
 
-;: Return the host status of a one-byte read from `fd`.
-(unsafe
-  (define (probe-read-fd-status [fd : i64]) : i64
-    (let
-      [probe : (__tl_dyn-array u8) (__tl_make-array u8 1)]
-      [read-count : i64
-        (unsafe
-          (stdlib.io.platform-read fd (stdlib.io.array-ptr probe) 1))]
-      (if (< read-count 0)
-        (stdlib.io.last-error-code)
-        0))))
-
 ;: Read the entire seekable descriptor `fd` into an active-arena byte buffer.
 (unsafe
   (define (read-fd-to-byte-buf [fd : i64] [path : (& str)]) : ResultIoBytes
@@ -1629,42 +1613,36 @@
               (stdlib.io.platform-lseek fd 0 0))
             0))
         (return (ErrIoBytes (error-from-status path (last-error-code)))))
-      ;; A directory's end offset can be a filesystem cursor. Check that
-      ;; the descriptor is readable before using its offset as a byte size.
+      ;; A directory's end offset can be a filesystem cursor. Read before
+      ;; allocating from that offset, and keep the first byte on success.
       (let
-        [status : i64
+        [first : (__tl_dyn-array u8) (__tl_make-array u8 1)]
+        [offset : i64
           (unsafe
-            (probe-read-fd-status fd))]
+            (platform-read fd (array-ptr first) 1))]
         (when
-          (!= status 0)
-          (return (ErrIoBytes (error-from-status path status)))))
-      (when
-        (and
-          (> end 0)
-          (<
-            (unsafe
-              (stdlib.io.platform-lseek fd 0 0))
-            0))
-        (return (ErrIoBytes (error-from-status path (last-error-code)))))
-      (let
-        [buf : (__tl_dyn-array u8) (__tl_make-array u8 end)]
-        [offset : i64 0]
-        [done : bool false]
-        (while (and (not done) (< offset end))
-          (let
-            [count : i64
-              (unsafe
-                (stdlib.io.platform-read
-                  fd
-                  (ptr-offset (array-ptr buf) offset)
-                  (- end offset)))]
-            (when
-              (< count 0)
-              (return (ErrIoBytes (error-from-status path (last-error-code)))))
-            (if (= count 0)
-              (set! done true)
-              (+= offset count))))
-        (OkIoBytes (byte_buf.from-array-prefix buf offset))))))
+          (< offset 0)
+          (return (ErrIoBytes (error-from-status path (last-error-code)))))
+        (when
+          (or (= offset 0) (= end 0))
+          (return (OkIoBytes (byte_buf.from-array-prefix first 0))))
+        (let
+          [buf : (__tl_dyn-array u8) (__tl_make-array u8 end)]
+          (set! (array-ref buf 0) (array-ref first 0))
+          (while (< offset end)
+            (let
+              [count : i64
+                (unsafe
+                  (stdlib.io.platform-read
+                    fd
+                    (ptr-offset (array-ptr buf) offset)
+                    (- end offset)))]
+              (when
+                (< count 0)
+                (return (ErrIoBytes (error-from-status path (last-error-code)))))
+              (when (= count 0) (break))
+              (+= offset count)))
+          (OkIoBytes (byte_buf.from-array-prefix buf offset)))))))
 
 ;: Return the host status code for reading `path`.
 (define (read-file-status [path : (& path str)]) : i64
@@ -1679,9 +1657,14 @@
     (if (< fd 0)
       (stdlib.io.last-error-code)
       (let
-        [status : i64
+        [probe : (__tl_dyn-array u8) (__tl_make-array u8 1)]
+        [read-count : i64
           (unsafe
-            (probe-read-fd-status fd))]
+            (stdlib.io.platform-read fd (stdlib.io.array-ptr probe) 1))]
+        [status : i64
+          (if (< read-count 0)
+            (stdlib.io.last-error-code)
+            0)]
         (begin
           (unsafe
             (stdlib.io.platform-close fd))

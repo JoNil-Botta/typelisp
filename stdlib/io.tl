@@ -398,17 +398,44 @@
   windows
   (extern (io-win-set-last-error [code : i32]) : unit (:symbol "SetLastError")))
 
-;; The runtime runs global initializers before main. A new thread's value
-;; in this process-lifetime kernel32 slot is already zero.
+;; Zero means unused, -1 means a writer is allocating, and a positive
+;; value is the published TLS index plus one. A fresh thread's value is zero.
 (cfg
   windows
   (define io-windows-error-index : i32
+    0))
+
+;; Only the first writer allocates a process-lifetime slot. This also works
+;; when io is linked from a prebuilt archive without an io startup wrapper.
+(cfg
+  windows
+  (define (io-windows-error-index-for-write) : i32
     (let
-      [saved : i32 (io-win-get-last-error)]
-      [index : i32 (io-win-tls-alloc)]
-      (when (= index (cast -1 : i32)) (io-win-exit-process (cast 1 : i32)))
-      (io-win-set-last-error saved)
-      index)))
+      [slot : (MutPtr i32)
+        (unsafe
+          (ptr-addr-of io-windows-error-index))]
+      [state : i32
+        (unsafe
+          (atomic-load slot))]
+      (when
+        (and
+          (= state (cast 0 : i32))
+          (=
+            (unsafe
+              (atomic-cas! slot (cast 0 : i32) (cast -1 : i32)))
+            (cast 0 : i32)))
+        (let
+          [index : i32 (io-win-tls-alloc)]
+          (when (= index (cast -1 : i32)) (io-win-exit-process (cast 1 : i32)))
+          (unsafe
+            (atomic-store! slot (+ index (cast 1 : i32))))
+          (return index)))
+      (while (<= state (cast 0 : i32))
+        (set!
+          state
+          (unsafe
+            (atomic-load slot))))
+      (- state (cast 1 : i32)))))
 
 ;: Store the calling thread's private errno-style status.
 (define (set-error-code [code : i64]) : unit
@@ -416,10 +443,11 @@
     windows
     (let
       [saved : i32 (io-win-get-last-error)]
+      [index : i32 (io-windows-error-index-for-write)]
       (when
         (=
           (unsafe
-            (io-win-tls-set io-windows-error-index code))
+            (io-win-tls-set index code))
           (cast 0 : i32))
         (io-win-exit-process (cast 1 : i32)))
       (io-win-set-last-error saved))
@@ -431,16 +459,21 @@
   (cfg
     windows
     (let
-      [saved : i32 (io-win-get-last-error)]
-      [value : i64
+      [state : i32
         (unsafe
-          (io-win-tls-get io-windows-error-index))]
-      ;; TlsGetValue clears last-error on success, including a zero value.
-      (when
-        (and (= value 0) (!= (io-win-get-last-error) (cast 0 : i32)))
-        (io-win-exit-process (cast 1 : i32)))
-      (io-win-set-last-error saved)
-      value)
+          (atomic-load (ptr-addr-of io-windows-error-index)))]
+      (when (<= state (cast 0 : i32)) (return 0))
+      (let
+        [saved : i32 (io-win-get-last-error)]
+        [value : i64
+          (unsafe
+            (io-win-tls-get (- state (cast 1 : i32))))]
+        ;; TlsGetValue clears last-error on success, including a zero value.
+        (when
+          (and (= value 0) (!= (io-win-get-last-error) (cast 0 : i32)))
+          (io-win-exit-process (cast 1 : i32)))
+        (io-win-set-last-error saved)
+        value))
     (unsafe
       (ptr-read (ptr-cast (io-linux-error-word) : (Ptr i64))))))
 

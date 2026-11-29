@@ -151,10 +151,10 @@ thread, survives arena changes and must never escape to another thread.
 The stdlib owns this word for the calling thread's private I/O error code.
 A host-created thread calling into a Linux DSO uses the loader's zeroed
 initial-exec slot. Reading or writing the status requires no TypeLisp thread
-initialization. On Windows, a stdlib global initializer allocates one kernel32
-TLS index for the process lifetime. Its per-thread value carries the status
-directly. Allocation and access preserve Win32 last-error and terminate the
-process on failure.
+initialization. On Windows, the first status write allocates a process-lifetime
+kernel32 TLS index and publishes it atomically. Reads before publication
+return zero. The per-thread value carries the status directly. Allocation and
+access preserve Win32 last-error and terminate the process on failure.
 
 The Linux shared-object code model
 ([#8257](https://github.com/JoNil-Botta/typelisp/issues/8257)) makes an ELF

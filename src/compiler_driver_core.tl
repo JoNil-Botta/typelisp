@@ -742,6 +742,14 @@
       (allocation_profile.compiler-allocation-profile-control!
         2
         phase
+        "lower-canonical-path-memo"
+        (if (= lower-state.address 0)
+          0
+          (compiler_lower.compiler-lower-state-canonical-path-memo-arena
+            lower-state)))
+      (allocation_profile.compiler-allocation-profile-control!
+        2
+        phase
         "lower-ir"
         (if (= lower-state.address 0)
           0
@@ -1196,8 +1204,8 @@
 ;; Release only the arenas named by this job's own cells.
 (define (compiler-driver-state-release-lower-arenas!
   [state : CompilerDriverState]) : unit
-  (compiler_lower.compiler-lower-arena-state-release!
-    (compiler-driver-state-owned-lower-arenas state)))
+  (compiler_lower.compiler-lower-state-release-arenas!
+    (compiler-driver-state-owned-lower-state state)))
 
 (define (compiler-driver-state-reset-lower! [state : CompilerDriverState]) : unit
   (compiler_lower.compiler-lower-state-reset!
@@ -2943,8 +2951,7 @@
 ;; consumed by the backend and can be dropped at any opt level.
 (define (compiler-driver-release-lower-arenas-after-emit!
   [lower-state : compiler_lower.CompilerLowerState]) : unit
-  (compiler_lower.compiler-lower-arena-state-release!
-    (compiler_lower.compiler-lower-state-arenas lower-state)))
+  (compiler_lower.compiler-lower-state-release-arenas! lower-state))
 
 (define (compiler-driver-representation-index-for-backend
   [pools : compiler_ast_types.AstNodePoolContext]

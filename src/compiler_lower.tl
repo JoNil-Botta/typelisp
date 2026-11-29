@@ -696,6 +696,7 @@
   [alias-overlay-valid : bool true]
   [alias-symbol-memo : (__tl_dyn-array i64) (__tl_make-array i64 0)]
   [canonical-path-count : i64 0]
+  [canonical-path-memo-arena : i64 0]
   [canonical-path-recent : String ""]
   [canonical-path-prior : String ""]
   [entry-main-module-active : bool false]
@@ -1173,7 +1174,6 @@
   [state : CompilerLowerState]
   [intern-state : ci.InternCompatState]
   [source-names : ci.InternSourceNameSessionHandle]) : unit
-  (lower-canonical-path-memo-reset! state)
   (compiler-lower-state-set-interns! state intern-state)
   (compiler-lower-state-set-structural-session!
     state
@@ -2799,6 +2799,7 @@
 (define (lower-standalone-result
   [owner : CompilerLowerState]
   [result : ResultCompilerLower]) : ResultCompilerLower
+  (lower-canonical-path-memo-reset! owner)
   (match (& result)
     [(Err _)
       (compiler-lower-arena-state-release! (compiler-lower-state-arenas owner))]
@@ -6543,8 +6544,7 @@
           [else true])))))
 
 ;; The two memo slots cover the entry path and current declaration path.
-;; Copy each key into the persistent intern arena because normalization may
-;; run in a scratch arena that is retired before the next declaration walk.
+;; The memo arena owns the keys across scratch arena retirement.
 (define (lower-canonical-path-recent-current [lower-state : CompilerLowerState]) : String
   (compiler-lower-state-canonical-path-recent lower-state))
 
@@ -6564,7 +6564,15 @@
 (define (lower-canonical-path-memo-reset! [lower-state : CompilerLowerState]) : unit
   (compiler-lower-state-set-canonical-path-count! lower-state 0)
   (lower-canonical-path-recent-set! lower-state "")
-  (lower-canonical-path-prior-set! lower-state ""))
+  (lower-canonical-path-prior-set! lower-state "")
+  (let
+    [memo-arena : i64
+      (compiler-lower-state-canonical-path-memo-arena lower-state)]
+    (unless
+      (= memo-arena 0)
+      (compiler-lower-state-set-canonical-path-memo-arena! lower-state 0)
+      (unsafe
+        (arena.tl_arena_destroy memo-arena)))))
 
 (define (lower-canonical-path-remembered?
   [lower-state : CompilerLowerState]
@@ -6581,33 +6589,45 @@
   [lower-state : CompilerLowerState]
   [path : (& str)]) : unit
   (let
-    [count : i64 (compiler-lower-state-canonical-path-count lower-state)]
-    (lower-canonical-path-prior-set!
-      lower-state
-      (lower-canonical-path-recent-current lower-state))
-    (lower-canonical-path-recent-set!
-      lower-state
-      (ci.intern-persistent-copy path))
-    (if (< count 2)
-      (compiler-lower-state-set-canonical-path-count! lower-state (+ count 1))
-      unit)))
+    [memo-arena : i64
+      (compiler-lower-state-canonical-path-memo-arena lower-state)]
+    (when
+      (= memo-arena 0)
+      (set! memo-arena (arena.tl_arena_make_small))
+      (compiler-lower-state-set-canonical-path-memo-arena!
+        lower-state
+        memo-arena))
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle memo-arena))
+      (let
+        [count : i64 (compiler-lower-state-canonical-path-count lower-state)]
+        (lower-canonical-path-prior-set!
+          lower-state
+          (lower-canonical-path-recent-current lower-state))
+        (lower-canonical-path-recent-set! lower-state (string.copy path))
+        (when
+          (< count 2)
+          (compiler-lower-state-set-canonical-path-count!
+            lower-state
+            (+ count 1)))))))
 
 (define (lower-path-known-canonical?
   [lower-state : CompilerLowerState]
   [path : (& str)]) : bool
-  (or
-    (lower-canonical-path-remembered? lower-state path)
-    (lower-path-canonical? path)))
+  (cond
+    [(lower-canonical-path-remembered? lower-state path) true]
+    [(lower-path-canonical? path)
+      (lower-canonical-path-remember! lower-state path)
+      true]
+    [else false]))
 
 (define (lower-normalize-path
   [lower-state : CompilerLowerState]
   [path : String]) : String
-  (cond
-    [(lower-canonical-path-remembered? lower-state (& path)) path]
-    [(lower-path-canonical? (& path))
-      (lower-canonical-path-remember! lower-state (& path))
-      path]
-    [else (lower-normalize-noncanonical-path (& path))]))
+  (if (lower-path-known-canonical? lower-state (& path))
+    path
+    (lower-normalize-noncanonical-path (& path))))
 
 (define (lower-normalize-noncanonical-path [path : (& str)]) : String
   (let
@@ -72766,6 +72786,10 @@
 (define (compiler-lower-arena-state-release! [state : CompilerLowerArenaState]) : unit
   (compiler-lower-arena-state-release-scratch! state)
   (compiler-lower-arena-state-release-ir! state))
+
+(define (compiler-lower-state-release-arenas! [state : CompilerLowerState]) : unit
+  (lower-canonical-path-memo-reset! state)
+  (compiler-lower-arena-state-release! (compiler-lower-state-arenas state)))
 
 (define (lower-function-seq-escape-to-ir-arena
   [lower-state : CompilerLowerState]

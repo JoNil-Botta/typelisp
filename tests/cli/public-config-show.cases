@@ -122,7 +122,7 @@ sh tr -d '\r' < "{{dir}}/actual" | grep -Ev '^(temporary-root|assembler|linker|c
 step minimal-json
 exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --format json > "{{dir}}/actual"
 stderr empty
-sh jq -c 'del(.settings[] | select(.key | IN("temporary-root","assembler","linker","crt-linker","archiver")))' "{{dir}}/actual" | diff -u "{{dir}}/minimal.json" -
+sh jq -c 'del(.settings[] | select(.key | IN("temporary-root","assembler","linker","crt-linker","archiver")))' "{{dir}}/actual" | tr -d '\r' | diff -u "{{dir}}/minimal.json" -
 sh jq -e 'any(.settings[]; .key == "assembler" and .value == "<redacted>")' "{{dir}}/actual" > /dev/null
 sh jq -e '.schema_version == 1 and .command == "build"' "{{dir}}/actual" > /dev/null
 cwd minimal/src
@@ -140,7 +140,7 @@ sh ! grep -E "typelisp-credential-sentinel|lower-priority-cc-sentinel" "{{dir}}/
 step layered-json
 exec env {{env}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --manifest-path fixture.pkg --target linux-x86_64 --release --opt-level 2 --cfg same --verbose --format json > "{{dir}}/actual"
 stderr empty
-sh jq -c 'del(.settings[] | select(.key == "temporary-root"))' "{{dir}}/actual" | diff -u "{{dir}}/layered.json" -
+sh jq -c 'del(.settings[] | select(.key == "temporary-root"))' "{{dir}}/actual" | tr -d '\r' | diff -u "{{dir}}/layered.json" -
 sh ! grep -E "typelisp-credential-sentinel|lower-priority-cc-sentinel" "{{dir}}/actual"
 step shadowed-path-human
 exec env {{env}} TMPDIR=SECRET_TMP_ROOT TEMP=SECRET_TMP_ROOT XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --manifest-path fixture.pkg --stdlib-root roots --stdlib-root ./roots --sysroot https://user:SECRET_URL_PASSWORD@example.invalid/root --no-prebuilt-stdlib --verbose

@@ -1796,12 +1796,12 @@
             "compiler-load: TLI hydration failed: catalog is inactive")))
       (let
         [enclosing : i64 (arena.tl_arena_current)]
-        [prev-pools : ast.AstNodePoolContext
-          (ast.ast-node-pool-context-capture-active)]
+        [prev-pools : ast.AstPoolSelection (ast.ast-pool-selection-save)]
         ;; Ensure builtin intern IDs (such as `cbi.compiler-builtin-id-fix-empty`)
         ;; match the active intern table before hydrating preludes without parsing.
         (cbi.compiler-builtin-initialize-for-parse!)
-        (ast.ast-node-pool-context-install! pools)
+        (unsafe
+          (ast.ast-node-pool-context-install! pools))
         (let
           [projected : tli_hydrate.TliProjectClosureResult
             (unsafe
@@ -1831,12 +1831,9 @@
                           needed-v
                           hits-v))
                       out)])))]
-          (ast.ast-node-pool-context-capture-active! pools)
-          (when
-            (!=
-              (ast.ast-node-pool-context-expr-segment-bases (& prev-pools))
-              (ast.ast-node-pool-context-expr-segment-bases (& pools)))
-            (ast.ast-node-pool-context-install! prev-pools))
+          (ast.ast-node-pool-context-capture-writes! pools)
+          (unsafe
+            (ast.ast-pool-selection-restore! prev-pools))
           (unsafe
             (arena.tl_arena_set enclosing))
           (match projected
@@ -1876,10 +1873,10 @@
       (ResultCompilerLoadPackageTliHydrate.Missing)
       (let
         [enclosing : i64 (arena.tl_arena_current)]
-        [prev-pools : ast.AstNodePoolContext
-          (ast.ast-node-pool-context-capture-active)]
+        [prev-pools : ast.AstPoolSelection (ast.ast-pool-selection-save)]
         (cbi.compiler-builtin-initialize-for-parse!)
-        (ast.ast-node-pool-context-install! pools)
+        (unsafe
+          (ast.ast-node-pool-context-install! pools))
         (let
           [result : ResultCompilerLoadPackageTliHydrate
             (unsafe
@@ -1952,12 +1949,9 @@
                                         (&
                                           compiler-load-tli-hydration-error-prefix))
                                       (string.copy (& failure.message))))))]))))])))]
-          (ast.ast-node-pool-context-capture-active! pools)
-          (when
-            (!=
-              (ast.ast-node-pool-context-expr-segment-bases (& prev-pools))
-              (ast.ast-node-pool-context-expr-segment-bases (& pools)))
-            (ast.ast-node-pool-context-install! prev-pools))
+          (ast.ast-node-pool-context-capture-writes! pools)
+          (unsafe
+            (ast.ast-pool-selection-restore! prev-pools))
           (unsafe
             (arena.tl_arena_set enclosing))
           (match result
@@ -5850,7 +5844,8 @@
         resolved
         name
         pools)]
-    (ast.ast-node-pool-context-install! pools)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
     result))
 
 (define (compiler-load-expand-include-with-pools
@@ -7252,6 +7247,7 @@
 ;; module's own declaration also labels that declaration when the parser
 ;; recorded its span.
 (define (compiler-load-unqualified-import-collision-result
+  [pool : (& pool ast.AstExprNodePoolState)]
   [collision : CompilerLoadUnqualifiedImportCollision]
   [decls : (& decls ast.AstDeclList)]
   [paths : (& paths ast.AstDeclPathList)]) : ResultCompilerLoadAliasCheck
@@ -7282,7 +7278,10 @@
           "alias the import with `as`, rename the declaration, or import the module and use qualified access")]
       (Err
         (box
-          (match (parser.compiler-parse-decl-span decls collision.local-index)
+          (match (parser.compiler-parse-decl-span
+            pool
+            decls
+            collision.local-index)
             [(Some span)
               (cdiag.compiler-diagnostic-with-secondary
                 (& diag)
@@ -7307,6 +7306,19 @@
   (CompleteSelectedImports))
 
 (define (compiler-load-check-unqualified-imports
+  [fallback-path : String]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& paths ast.AstDeclPathList)]
+  [selected-policy : CompilerLoadSelectedImportPolicy]) : ResultCompilerLoadAliasCheck
+  (compiler-load-check-unqualified-imports-in-pool
+    (& (ast.ast-node-pool-state-capture))
+    fallback-path
+    decls
+    paths
+    selected-policy))
+
+(define (compiler-load-check-unqualified-imports-in-pool
+  [pool : (& pool ast.AstExprNodePoolState)]
   [fallback-path : String]
   [decls : (& ast.AstDeclList)]
   [paths : (& paths ast.AstDeclPathList)]
@@ -7343,6 +7355,7 @@
               [(Collision collision)
                 (return
                   (compiler-load-unqualified-import-collision-result
+                    pool
                     collision
                     decls
                     paths))])]
@@ -7393,6 +7406,7 @@
               [(Collision collision)
                 (return
                   (compiler-load-unqualified-import-collision-result
+                    pool
                     collision
                     decls
                     paths))])]
@@ -10049,21 +10063,28 @@
   ;; Direct names remain summary-driven because their ownership and policy are
   ;; part of the imported module surface.
   (let
-    [_install-pools : unit (ast.ast-node-pool-context-install! pools)]
-    (if candidate
-      (match alias
-        [(Some alias-name)
-          (let
-            [bound-6 (compiler-load-lazy-empty-surface-summary)]
-            (compiler-load-session-state-lazy-decl-list-demand
-              state
-              rest
-              alias-name
-              cbi.compiler-builtin-id-fix-empty
-              bound-6
-              (sym_i64_env.sym-i64-empty)))]
-        [(No) (compiler-load-lazy-alias-demand-none)])
-      (compiler-load-lazy-alias-demand-none))))
+    [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    [_install-pools : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools))]
+    [result : CompilerLoadLazyAliasDemand
+      (if candidate
+        (match alias
+          [(Some alias-name)
+            (let
+              [bound-6 (compiler-load-lazy-empty-surface-summary)]
+              (compiler-load-session-state-lazy-decl-list-demand
+                state
+                rest
+                alias-name
+                cbi.compiler-builtin-id-fix-empty
+                bound-6
+                (sym_i64_env.sym-i64-empty)))]
+          [(No) (compiler-load-lazy-alias-demand-none)])
+        (compiler-load-lazy-alias-demand-none))]
+    (unsafe
+      (ast.ast-pool-selection-restore! saved))
+    result))
 
 ;; Serial/test compatibility adapter. Stateful loader traversal must use
 ;; compiler-load-session-state-lazy-import-preload-demand directly.
@@ -10177,61 +10198,52 @@
   [preload-demand : CompilerLoadLazyAliasDemand]
   [stdlib-roots : (& svec.Vec)]) : bool
   (let
-    [_install-pools : unit (ast.ast-node-pool-context-install! pools)]
-    (if (or
-      (not (compiler-load-session-state-lazy-imports-enabled? load-state))
-      (compiler-load-prelude-importer? importer-path))
-      false
-      (match (compiler-load-session-state-surface-summary-find-source
-        load-state
-        resolved-id)
-        [(CompilerLoadNoSurfaceSummary) false]
-        [(CompilerLoadSomeSurfaceSummary summary)
-          (if (compiler-load-lazy-import-include-semantics?
-            summary
-            (& (string.copy resolved))
-            stdlib-roots)
-            false
-            (let
-              [policy : CompilerLoadLazyImportPolicy summary.lazy-policy]
-              (match kind
-                [(Module)
-                  (let
-                    [import-module-id : i64
-                      (match expected-module
-                        [(Some module-id) module-id]
-                        [(No) summary.module-id])]
-                    ;; The full canonical path a use may spell (SPEC 4.4.3): a
-                    ;; declared module keeps its declaration identity, while a
-                    ;; moduleless source takes the identity this import gives
-                    ;; it. Its speculative summary ID is only path-derived.
-                    [canonical-id : i64
-                      (if summary.explicit-module
-                        summary.declaration-module-id
-                        import-module-id)]
-                    (if (compiler-load-lazy-decl-list-module-macro-qualified-by?
-                      load-state
-                      rest
-                      import-module-id)
-                      false
-                      (match alias
-                        [(Some alias-name)
-                          (match policy
-                            [(CompilerLoadLazyImportEager) false]
-                            [(CompilerLoadLazyImportQualified)
-                              (not
-                                (compiler-load-lazy-alias-demand-requires-load?
-                                  policy
-                                  (compiler-load-session-state-lazy-decl-list-demand
-                                    load-state
-                                    rest
-                                    alias-name
-                                    canonical-id
-                                    summary
-                                    (sym_i64_env.sym-i64-empty))))]
-                            [(CompilerLoadLazyImportDirect)
-                              (if preload-demand.direct
-                                false
+    [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    [_install-pools : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools))]
+    [result : bool
+      (if (or
+        (not (compiler-load-session-state-lazy-imports-enabled? load-state))
+        (compiler-load-prelude-importer? importer-path))
+        false
+        (match (compiler-load-session-state-surface-summary-find-source
+          load-state
+          resolved-id)
+          [(CompilerLoadNoSurfaceSummary) false]
+          [(CompilerLoadSomeSurfaceSummary summary)
+            (if (compiler-load-lazy-import-include-semantics?
+              summary
+              (& (string.copy resolved))
+              stdlib-roots)
+              false
+              (let
+                [policy : CompilerLoadLazyImportPolicy summary.lazy-policy]
+                (match kind
+                  [(Module)
+                    (let
+                      [import-module-id : i64
+                        (match expected-module
+                          [(Some module-id) module-id]
+                          [(No) summary.module-id])]
+                      ;; The full canonical path a use may spell (SPEC 4.4.3): a
+                      ;; declared module keeps its declaration identity, while a
+                      ;; moduleless source takes the identity this import gives
+                      ;; it. Its speculative summary ID is only path-derived.
+                      [canonical-id : i64
+                        (if summary.explicit-module
+                          summary.declaration-module-id
+                          import-module-id)]
+                      (if (compiler-load-lazy-decl-list-module-macro-qualified-by?
+                        load-state
+                        rest
+                        import-module-id)
+                        false
+                        (match alias
+                          [(Some alias-name)
+                            (match policy
+                              [(CompilerLoadLazyImportEager) false]
+                              [(CompilerLoadLazyImportQualified)
                                 (not
                                   (compiler-load-lazy-alias-demand-requires-load?
                                     policy
@@ -10241,9 +10253,25 @@
                                       alias-name
                                       canonical-id
                                       summary
-                                      (sym_i64_env.sym-i64-empty)))))])]
-                        [(No) false])))]
-                [_ false])))]))))
+                                      (sym_i64_env.sym-i64-empty))))]
+                              [(CompilerLoadLazyImportDirect)
+                                (if preload-demand.direct
+                                  false
+                                  (not
+                                    (compiler-load-lazy-alias-demand-requires-load?
+                                      policy
+                                      (compiler-load-session-state-lazy-decl-list-demand
+                                        load-state
+                                        rest
+                                        alias-name
+                                        canonical-id
+                                        summary
+                                        (sym_i64_env.sym-i64-empty)))))])]
+                          [(No) false])))]
+                  [_ false])))]))]
+    (unsafe
+      (ast.ast-pool-selection-restore! saved))
+    result))
 
 (define (compiler-load-lazy-import-skip?
   [importer-path : (& str)]
@@ -12069,10 +12097,12 @@
           (let
             [_
               (try
-                (compiler-load-check-unqualified-import-collisions
+                (compiler-load-check-unqualified-imports-in-pool
+                  (& (ast.ast-expr-pool-cell-read pools.expr-pool))
                   source-path
                   (& decls)
-                  paths))]
+                  paths
+                  ImportCollisionsOnly))]
             (Ok decls paths modules loaded-seen))]
         [(Err diag) (Err diag)])
       loaded)))
@@ -12100,7 +12130,8 @@
         cfgs
         pools
         parse-identity)]
-    (ast.ast-node-pool-context-install! pools)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
     result))
 
 (define (compiler-load-source-with-paths
@@ -12176,7 +12207,8 @@
         pools)]
     ;; Serial package loading reads the compatibility pools after this boundary.
     ;; Publish the appended nodes before traversing imports.
-    (ast.ast-node-pool-context-install! pools)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
     result))
 
 (define (compiler-load-parse-file-diagnostic-escaping-with-pools
@@ -13215,7 +13247,8 @@
         module-id-fallback
         source-module-fallback
         pools)]
-    (ast.ast-node-pool-context-install! pools)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
     result))
 
 ;; A metadata-only closure can refer to stdlib modules omitted from the TLI
@@ -13271,8 +13304,8 @@
                           msg)))))]
               [(Ok resolved)
                 (let
-                  [previous : ast.AstNodePoolContext
-                    (ast.ast-node-pool-context-capture-active)]
+                  [previous : ast.AstPoolSelection
+                    (ast.ast-pool-selection-save)]
                   [loaded : ResultCompilerLoadWithPaths
                     (compiler-load-source-fallback-with-pools
                       state
@@ -13284,7 +13317,8 @@
                       (string.copy module-name)
                       module-name
                       pools)]
-                  (ast.ast-node-pool-context-install! previous)
+                  (unsafe
+                    (ast.ast-pool-selection-restore! previous))
                   (match loaded
                     [(Err diag)
                       (return

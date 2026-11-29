@@ -2803,6 +2803,10 @@
   [target : String])
   (:cold) : TliExtractResult
   (let
+    [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    [_select : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! request.pools))]
     [cfg-digest : (Array u8 32)
       (if (!= (bit-and bundle-flags tli.tli-is-stdlib-bundle) 0)
         (tli-extract-stdlib-cfg-digest request.cfgs)
@@ -2844,6 +2848,8 @@
       (cfg
         embedded-stdlib-tlci
         (tlci.compiler-embedded-stdlib-tlci-session-close!))
+      (unsafe
+        (ast.ast-pool-selection-restore! saved))
       result)))
 
 ;; --- Shared single-pass typecheck + partitioned module emitter ---------------
@@ -3077,6 +3083,20 @@
 (define (tli-typecheck-for-extract-and-lower [request : api.TypecheckRequest])
   (:cold) : tc.ResultCompilerTypecheckChecked
   (let
+    [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    [_select : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! request.pools))]
+    [result : tc.ResultCompilerTypecheckChecked
+      (tli-typecheck-for-extract-and-lower-bound request)]
+    (unsafe
+      (ast.ast-pool-selection-restore! saved))
+    result))
+
+(define (tli-typecheck-for-extract-and-lower-bound
+  [request : api.TypecheckRequest])
+  (:cold) : tc.ResultCompilerTypecheckChecked
+  (let
     [observer-job : tc.TcJobState request.job-state]
     (tc.tc-job-state-set-parser-control!
       observer-job
@@ -3111,7 +3131,7 @@
                   (& paths)
                   ""
                   owner-context)]
-              (ast.ast-node-pool-context-install! pools)
+              (ast.ast-node-pool-context-publish-to-compat! pools)
               (intern.intern-compat-state-capture-from-globals!
                 (&mut intern-state))
               (intern.intern-compat-state-install! (& intern-state))
@@ -3140,7 +3160,6 @@
                         (strings.clone-vec (& stdlib-roots))
                         cfgs
                         (intern.intern-compat-state-capture-active))]
-                    (ast.ast-node-pool-context-capture-active! pools)
                     (intern.intern-compat-state-capture-from-globals!
                       (&mut intern-state))
                     (match macro-result
@@ -3244,7 +3263,8 @@
       (str_map.with-capacity (+ (* module-count 2) 4))]
     [expected-inits : (__tl_dyn-array bool) (__tl_make-array bool module-count)]
     (intern.intern-compat-state-install! (& interns))
-    (ast.ast-node-pool-context-install! pools)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
     (for [i (iterator.range 0 module-count)]
       (set!
         (array-ref sorted-names i)

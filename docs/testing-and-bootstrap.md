@@ -162,7 +162,7 @@ it. Use `typelisp assemble <file.s> -o <file.o>` for ELF or add
 `--target windows-x86_64` and write a `.obj` for COFF. If the published seed
 lacks the target assembler, the first stage uses GNU `as` for ELF or Clang
 for COFF. The fixpoint gate compares the emitted `.s` files byte for byte and
-also compares the converged COFF objects on Windows. The sysroot builder
+also compares the converged ELF or COFF objects byte for byte. The sysroot builder
 assembles each module for its requested target and archives the objects.
 
 `--version` records the source commit. `--producer-identity` reports its Git

@@ -2564,7 +2564,7 @@ the rules for adding a gate are in
 links it with GNU `ld` on Linux or a COFF linker on Windows. A published seed
 without the target assembler uses GNU `as` or Clang for the first stage. The
 gate compares `stage2.s` with `stage3.s` and builds stage4 only when they
-differ. On Windows it also compares the two converged COFF objects. Run it
+differ. It compares the two converged objects on both hosts. Run it
 from Git Bash:
 
 ```sh

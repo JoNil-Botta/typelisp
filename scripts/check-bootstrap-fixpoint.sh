@@ -753,13 +753,11 @@ bootstrap_compiler_phase() {
     bootstrap_step stage3 link assemble_compiler_output_and_link "$STAGE2_BIN" "stage3" "$STAGE3_ASM" "$STAGE3_OBJ" "$STAGE3_BIN"
 
     bootstrap_resolve_fixpoint
-    if [ "$HOST_OS" = windows ]; then
-        case "$BOOTSTRAP_COMPILER_STAGE" in
-            stage3) cmp "$STAGE2_OBJ" "$STAGE3_OBJ" ;;
-            stage4) cmp "$STAGE3_OBJ" "$STAGE4_OBJ" ;;
-        esac
-        echo "[bootstrap] converged COFF objects are identical"
-    fi
+    case "$BOOTSTRAP_COMPILER_STAGE" in
+        stage3) cmp "$STAGE2_OBJ" "$STAGE3_OBJ" ;;
+        stage4) cmp "$STAGE3_OBJ" "$STAGE4_OBJ" ;;
+    esac
+    echo "[bootstrap] converged objects are identical"
     bootstrap_mutation_step "$BOOTSTRAP_COMPILER_STAGE" image \
         build_bootstrap_embedded_stdlib "$BOOTSTRAP_COMPILER_BIN"
     bootstrap_mutation_step "$BOOTSTRAP_COMPILER_STAGE" snapshot \

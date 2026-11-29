@@ -9376,13 +9376,13 @@ but the public API does not expose `(Array i64)`.
 
 #### Mutexes and guards
 
-The safe mutex surface protects shared mutable state through a lexical
-guard. The required source contract is:
+Import `(sync.mutex T)` for a concrete payload type. The safe mutex
+surface protects shared mutable state through a lexical guard.
 
 - A mutex shared across threads must itself be owned by a spanning owner.
 - Locking a mutex yields a guard tied to both the mutex and the lexical
   cleanup scope, normally through
-  `(with ([g (mutex.lock m) mutex.unlock]) ...)`.
+  `(with ([g (mutex.lock (& m)) mutex.unlock]) ...)`.
 - The guard grants the only safe mutable access path to the protected value
   for the guard scope. Ordinary mutable-reference exclusivity rules apply
   while the guard is live.
@@ -9392,39 +9392,65 @@ guard. The required source contract is:
 - Unlocking releases the guard's exclusive access. It does not change the
   arena owner of the protected value and does not make non-spanning data
   transferable.
-- Mutex handles are checked resource identities, not copyable records. A
-  handle is move-only; `share` issues another handle for the same mutex, and
-  dropping a handle revokes only that handle. Every operation validates its
-  handle before touching the protected storage or the semaphore, so a handle
-  constructed in safe code, or one kept after `close`, fails closed.
+- Mutex handles are opaque, move-only resource authorities. `share` issues
+  another handle for the same mutex. Dropping a handle revokes that handle's
+  authority. Every operation validates the handle before touching the
+  protected storage or semaphore, so stale handles fail closed.
 - A lock attempt holds a lease from before the wait until its guard is
   cleaned up, so `close` fails while any lock attempt or guard exists. A
   successful `close` revokes every handle of that mutex.
-- A guard is valid only as the registered holder of its mutex. Guard access
-  checks that before reading or writing the value, and a guard that is not
-  the holder (for example one constructed in safe code) aborts on access and
-  unlocks nothing when cleaned up. The genuine guard unlocks exactly once.
+- An opaque guard is valid while it holds the registered grant for its mutex.
+  Guard access checks the grant before reading or writing the value and
+  aborts if it is invalid. Cleanup unlocks a valid guard exactly once.
 
 #### Channels
 
-Channels transfer ownership between threads. The channel object and any
-queued storage it uses must be owned by a spanning owner or by runtime state
-whose safe wrapper proves lifetime and synchronization.
+Import `(sync.channel T)` for a concrete payload type. The channel owns
+its bounded ring in runtime storage. Its opaque handle is move-only and
+`share` issues an independent handle to the same ring. Operations borrow
+the handle. Dropping it releases that authority. Explicit `close` requires
+that no operations hold leases, discards queued values and revokes all
+handles to the ring.
 
-`channel.send` consumes its message: the sender may not use the moved value
-after a successful send, and a buffered channel owns queued messages until a
-receiver takes them. `channel.recv` produces an owned value for the
-receiving thread. A message type is accepted only when it is structurally
+`channel.send` takes its message by value. On a precommit failure,
+`SendErr` returns the original payload along with an error code. Both
+`SendOk` and `SendCommittedPoisoned` transfer ownership to the ring.
+`channel.recv` returns the consumed value in `RecvOk` or
+`RecvCommittedPoisoned`. A message type is accepted only when it is structurally
 transferable and its reachable storage either already has a spanning owner
 or is cloned/moved into the channel's spanning storage by a specified API.
 Sending references, guard values, raw-pointer ownership claims,
 scoped-region values, or ordinary thread-default aggregate values is
 rejected.
 
-Closing, cancellation, and blocking policy are stdlib API details, but they
-must preserve the same ownership rule: no safe channel operation may create
-two unsynchronized mutable owners for the same reachable storage or let a
-message outlive its arena owner.
+For payloads with arena-backed storage, the spanning owner stays live
+through all queued and received uses. Unsafe snapshot transport also
+requires the source authority to remain live through checked import.
+The imported authority has its own lifetime and remains subject to
+registry validation.
+
+A safe store call (channel `send`, mutex `create`, `create-initial-or`,
+`create-initial-ok?` or `replace!`) whose payload has backing storage needs an
+owner proof for the value it receives (E0217 without one). A region tag is not
+that proof: `(in-arena owner x)` tags `x` and leaves its storage where it was
+allocated. The value is one of:
+
+- a string literal;
+- a value a checked store handed back: a `recv` result, the payload a `SendErr`
+  returns, or the result of `replace!`;
+- a fresh allocation in the arena of a local `arena.make-atomic` owner: inside
+  `(in-arena owner ...)`, a call to a `stdlib.string` allocator (`append`, the
+  `concat` family, `int->string`) or to a function whose body ends in such a
+  call, a string literal, or another such function.
+
+The value may pass through `let` and by-value `match` binders that are bound
+once and never assigned, replaced or borrowed mutably. Aggregates, projections
+and every other expression carry no proof. The proof is part of the checked
+function body: a call in a module initializer, in a lambda body, or in a body
+the ownership check does not cover is rejected. A publishing call other than
+the private `create-initial-ok?` gives the atomic owner thread users, so
+`arena.destroy-safe!` and `arena.rewind-safe!` reject on every later path. A
+successful `close` does not release the owner.
 
 #### Atomics
 

@@ -88954,7 +88954,21 @@
 ;; is a cache that SPMD checking does not unwind between siblings, so reading
 ;; it could see an ended binding; the lexical environment is exact on every
 ;; checking path.
+;; Test builds only: the #9256 G2 lender tests type a nested arena spelled
+;; like a visible one with this rule off, so that the ownership graph alone
+;; decides the program. Nothing else sets it.
+(cfg
+  test
+  (define tc-with-region-collision-test-bypass : bool
+    false))
+
+(cfg
+  test
+  (define (tc-with-region-collision-test-bypass-set! [on : bool]) : unit
+    (set! tc-with-region-collision-test-bypass on)))
+
 (define (tc-with-region-collides? [env : TcTypeEnv] [region : i64]) : bool
+  (cfg test (when tc-with-region-collision-test-bypass (return false)))
   (or
     (tc-generated-arena-brand-id? region)
     (tc-program-lifetime-id? region)

@@ -1206,3 +1206,235 @@
       (test.assert-true
         (lender-test-public-accepts? (lender-test-b2m-source))
         "b2m"))))
+
+;; A direct call inside `with-arena`: typing tags the result with the
+;; caller's arena, a position the callee's signature does not have. The
+;; scope lends to the tagged result only. The lifetime the signature names
+;; keeps the caller's region, so the borrowed payload leaves the scope by
+;; `try`, as a tail value or by `return`, while an owned payload cannot.
+(define (lender-test-tagged-try-source) : String
+  "(defenum RefResult
+  (:lifetimes a)
+  (Ok i64)
+  (Err (& a str)))
+(define (check-text [text : (& a str)] [n : i64]) : (RefResult a)
+  (if (> n 0)
+    (RefResult.Ok n)
+    (RefResult.Err text)))
+(define (reference-try [text : (& a str)] [n : i64]) : (RefResult a)
+  (let
+    [value : i64
+      (with-arena phase
+        (try
+          (check-text
+            text
+            n)))]
+    (RefResult.Ok (+ value 1))))
+(define (main) : i64 0)")
+
+(define (lender-test-tagged-payload-source [result : String] [tail : String]) : String
+  (str_cat.str-cat
+    "(import stdlib.string)
+(defstruct Wrap
+  (:lifetimes a)
+  (text String)
+  (view (& a str)))
+(define (wrap [view : (& a str)] [n : i64]) : (Wrap a)
+  (Wrap (string.int->string n) view))
+(define (measure [view : (& a str)] [n : i64]) : "
+    result
+    "
+  (with-arena phase
+    (let [w
+      (wrap view n)]
+      "
+    tail
+    ")))
+(define (main) : i64 0)"))
+
+(cfg
+  test
+  (test
+    arena-lender-tagged-call-reference
+    (let
+      [escape : String
+        "typecheck: region-tagged value cannot escape with-arena 'phase'"]
+      [tried : (__tl_dyn-array i64)
+        (lender-test-log (lender-test-tagged-try-source))]
+      [read : (__tl_dyn-array i64)
+        (lender-test-log
+          (lender-test-tagged-payload-source
+            "i64"
+            "(string.string-length
+        w.text)"))]
+      [scope : i64
+        (lender-test-kind-mask
+          (& tried)
+          (lender-test-body (& tried) lender-test-scope)
+          lender-test-scope)]
+      (test.assert-true
+        (lender-test-public-accepts? (lender-test-tagged-try-source))
+        "the borrowed payload propagates past the scope")
+      (test.assert-i64-eq
+        (lender-test-mask-at (& tried) 13)
+        scope
+        "the tagged result demands the scope")
+      (test.assert-i64-eq
+        (lender-test-mask-at (& tried) 15)
+        0
+        "the caller's reference does not")
+      (test.assert-true
+        (lender-test-public-accepts?
+          (lender-test-tagged-payload-source "(& a str)" "w.view"))
+        "the borrowed field leaves as the tail value")
+      (test.assert-true
+        (lender-test-public-accepts?
+          (lender-test-tagged-payload-source "(& a str)" "(return w.view)"))
+        "the borrowed field returns")
+      (test.assert-i64-eq
+        (lender-test-mask-at (& read) 13)
+        (lender-test-kind-mask
+          (& read)
+          (lender-test-body (& read) lender-test-scope)
+          lender-test-scope)
+        "a field read through the tagged result demands the scope")
+      (test.assert-true
+        (lender-test-error?
+          (lender-test-tagged-payload-source "String" "w.text")
+          (string.copy (& escape)))
+        "the owned field cannot leave as the tail value")
+      (test.assert-true
+        (lender-test-error?
+          (lender-test-tagged-payload-source "String" "(return w.text)")
+          (string.copy (& escape)))
+        "the owned field cannot return")
+      (test.assert-true
+        (lender-test-error?
+          (lender-test-tagged-payload-source "(Wrap a)" "(return w)")
+          escape)
+        "the tagged result cannot return"))))
+
+;; The callee's own result is region-headed: `(in storage String)`, under the
+;; caller's tag. The scope still lends to the result, and the callee's region
+;; still relates to its argument arena.
+(define (lender-test-tagged-region-source [tail : String]) : String
+  (str_cat.str-cat
+    "(import stdlib.arena)
+(import stdlib.string)
+(define (make-in [target : (& loan (arena.Arena storage))] [n : i64]) : (in storage String)
+  (in-arena target (string.int->string n)))
+(define (measure [n : i64]) : i64
+  (let [home (arena.make)]
+    [length : i64
+      (with-arena phase
+        (let [text
+          (make-in (& home) n)]
+          "
+    tail
+    "))]
+    (arena.destroy-safe! home)
+    length))
+(define (main) : i64 0)"))
+
+(cfg
+  test
+  (test
+    arena-lender-tagged-call-region-result
+    (let
+      [log : (__tl_dyn-array i64)
+        (lender-test-log
+          (lender-test-tagged-region-source
+            "(string.string-length
+            text)"))]
+      [body : i64 (lender-test-body (& log) lender-test-scope)]
+      [scope : i64 (lender-test-kind-mask (& log) body lender-test-scope)]
+      [owner : i64 (lender-test-kind-mask (& log) body lender-test-owner)]
+      (test.assert-true (and (> scope 0) (> owner 0)) "a scope and an owner")
+      (test.assert-i64-eq
+        (lender-test-mask-at (& log) 12)
+        (bit-or scope owner)
+        "the result demands the caller's scope and the argument arena")
+      (test.assert-true
+        (lender-test-error?
+          (lender-test-tagged-region-source
+            "(begin (arena.destroy-safe! home) (string.string-length text))")
+          "typecheck: use of moved value `text`")
+        "the result does not outlive the argument arena"))))
+
+;; #9256's first hole: a nested `with-arena` spelled like the outer one. A
+;; borrow of the inner arena's box is stored into a field of the outer
+;; region's holder and read after the inner arena resets. Typing sees one
+;; name; the graph sees two lenders.
+(define (lender-test-same-name-source [stored : String] [tail : String]) : String
+  (str_cat.str-cat
+    "(defstruct Holder (:lifetimes a) (value (& a i64)))
+(define (main) : i64
+  (with-arena phase
+    (let [keep : (Box i64) (box 1)]
+      [holder : (Holder phase) (Holder (& (deref keep)))]
+      (with-arena phase
+        (let [fresh : (Box i64) (box 41)]
+          (set! holder.value (& (deref "
+    stored
+    ")))
+          (deref
+            holder.value)))
+      "
+    tail
+    ")))"))
+
+;; Run `check` with typing's ban on a nested arena reusing a visible name
+;; (#9593) lifted, so that the graph alone decides the program.
+(define (lender-test-same-name-log [src : String]) : (__tl_dyn-array i64)
+  (cfg test (tc_core.tc-with-region-collision-test-bypass-set! true))
+  (let
+    [log : (__tl_dyn-array i64) (lender-test-log src)]
+    (cfg test (tc_core.tc-with-region-collision-test-bypass-set! false))
+    log))
+
+(define (lender-test-same-name-error? [src : String] [want : String]) : bool
+  (cfg test (tc_core.tc-with-region-collision-test-bypass-set! true))
+  (let
+    [found? : bool (lender-test-error? src want)]
+    (cfg test (tc_core.tc-with-region-collision-test-bypass-set! false))
+    found?))
+
+(cfg
+  test
+  (test
+    arena-lender-same-name-field-store
+    (let
+      [read : String "(deref
+        holder.value)"]
+      [kept : (__tl_dyn-array i64)
+        (lender-test-same-name-log
+          (lender-test-same-name-source "keep" (string.copy (& read))))]
+      [unread : (__tl_dyn-array i64)
+        (lender-test-same-name-log (lender-test-same-name-source "fresh" "7"))]
+      [inner : i64 (lender-test-mask-at (& kept) 7)]
+      [outer : i64 (lender-test-mask-at (& kept) 4)]
+      (test.assert-i64-eq
+        (lender-test-minted (& kept) lender-test-scope)
+        2
+        "one lender per scope")
+      (test.assert-true
+        (and (> inner 0) (> outer 0) (!= inner outer))
+        "each box demands its own scope")
+      (test.assert-true
+        (lender-test-same-name-error?
+          (lender-test-same-name-source "fresh" (string.copy (& read)))
+          "typecheck: ownership check failed: access conflicts with a live loan")
+        "the inner arena's borrow is read after its reset")
+      (test.assert-i64-eq
+        (lender-test-mask-at (& unread) 9)
+        (bit-or inner outer)
+        "the holder demands the inner scope while it holds its borrow")
+      (test.assert-i64-eq
+        (lender-test-mask-at (& kept) 11)
+        outer
+        "twin: the outer arena's borrow is read after the inner reset")
+      (test.assert-true
+        (lender-test-error?
+          (lender-test-same-name-source "fresh" read)
+          "typecheck: with-arena 'phase' reuses the name of a visible lifetime or owner; rename the arena")
+        "the public checker still rejects the reused name"))))

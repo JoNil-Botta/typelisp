@@ -10376,8 +10376,9 @@
   ;; shape, -1 for an indirect call's callee.
   (call-shapes NormalizeI64s)
   (call-ret-shapes NormalizeI64s)
-  ;; Only the lender lane separates allocation at the call from borrowed inputs.
-  (call-independent-results NormalizeBools)
+  ;; Lender lane, per call: its result place carries a caller-added
+  ;; allocation tag, one position the signature's result does not have.
+  (call-result-tags NormalizeBools)
   (return-shape i64)
   ;; The signature's lifetime names: universal regions.
   (universal (__tl_dyn-array i64))
@@ -10584,8 +10585,8 @@
       (try
         (normalize-shape-column!
           shapes
-          shapes.call-independent-results.len
-          (array-length shapes.call-independent-results.items)
+          shapes.call-result-tags.len
+          (array-length shapes.call-result-tags.items)
           1)))
     (normalize-shape-column! shapes len cap 1)))
 
@@ -11981,36 +11982,6 @@
 (define (normalize-shapes-base-cells [place-count : i64] [cache-size : i64]) : i64
   (+ place-count (* 2 cache-size)))
 
-(define (normalize-data-scalar? [ty : (& ty ast.AstType)]) : bool
-  (match ty
-    [(ast.AstType.Region _ _) false]
-    [_
-      (match (normalize-type-code ty)
-        [(NormalizeInt.Ok _) true]
-        [_ false])]))
-
-;; An owned buffer of scalar data carries only its own storage.
-(define (normalize-scalar-allocation? [ty : (& ty ast.AstType)]) : bool
-  (match ty
-    [(ast.AstType.String) true]
-    [(or (ast.AstType.Box inner) (ast.AstType.DynArray inner))
-      (normalize-data-scalar? (& (ast.ty-node-get inner)))]
-    [_ false]))
-
-;; These inputs supply bytes or scalar values. A shared borrow of them
-;; can reach the caller only through a lifetime in the declared result.
-;; Owned inputs, mutable stores, closure captures and opaque inputs keep
-;; the conservative call relation.
-(define (normalize-data-parameter? [ty : (& ty ast.AstType)]) : bool
-  (match ty
-    [(ast.AstType.Ref _ inner)
-      (let
-        [referent : ast.AstType (ast.ty-node-get inner)]
-        (match (& referent)
-          [(or (ast.AstType.Str) (ast.AstType.Bytes)) true]
-          [_ (normalize-data-scalar? (& referent))]))]
-    [_ (normalize-data-scalar? ty)]))
-
 ;; Shapes for every place, call and the return type, and the universal names
 ;; (every lifetime a parameter's or the return type names).
 (define (normalize-compute-shapes!
@@ -12084,33 +12055,21 @@
                     1
                     0)]
                 [operand : i64 0]
-                [data-only? : bool
-                  (and
-                    lender?
-                    (= first 0)
-                    (= count (ast.ast-type-list-len (& params)))
-                    (normalize-scalar-allocation? (& (ast.ty-node-get ret))))]
                 (while (< operand count)
                   (let
                     [shape : i64
                       (if (and
                         (>= operand first)
                         (< (- operand first) (ast.ast-type-list-len (& params))))
-                        (let
-                          [ty : ast.AstType
+                        (try
+                          (normalize-shape-add!
+                            (&mut shapes)
+                            (& state.variances)
                             (ast.ty-node-get
                               (ast.ast-type-list-get
                                 (& params)
                                 (- operand first)
-                                (ast.ast-type-id-fallback)))]
-                          (set!
-                            data-only?
-                            (and data-only? (normalize-data-parameter? (& ty))))
-                          (try
-                            (normalize-shape-add!
-                              (&mut shapes)
-                              (& state.variances)
-                              ty)))
+                                (ast.ast-type-id-fallback)))))
                         -1)]
                     (try (normalize-shape-call-room! (&mut shapes) false))
                     (normalize-i64s-push! (&mut shapes.call-shapes) shape))
@@ -12132,16 +12091,17 @@
                         (if (>= result 0)
                           (array-ref shapes.place-shapes result)
                           -1)]
-                      ;; A lifetime-free result with just a caller-supplied allocation
-                      ;; tag has no signature position for these input borrows. The
-                      ;; allocation's own lender is seeded separately at its site.
+                      ;; The result place is an arena `Region` head with exactly
+                      ;; one position more than the signature's result: the tag
+                      ;; of the arena the caller allocates the result in. The
+                      ;; callee never names it; its lender is seeded at the site.
                       (normalize-bools-push!
-                        (&mut shapes.call-independent-results)
+                        (&mut shapes.call-result-tags)
                         (and
-                          data-only?
                           (>= actual 0)
-                          (= (array-ref shapes.lens.items shape) 0)
-                          (= (array-ref shapes.lens.items actual) 1)
+                          (=
+                            (array-ref shapes.lens.items actual)
+                            (+ (array-ref shapes.lens.items shape) 1))
                           (match (& state.variances.lenders)
                             [(OwnershipNormalizeLenderInput.Gated inputs)
                               (>
@@ -12164,9 +12124,7 @@
                 (normalize-i64s-push! (&mut shapes.call-ret-shapes) -1)
                 (when
                   lender?
-                  (normalize-bools-push!
-                    (&mut shapes.call-independent-results)
-                    false)))])]
+                  (normalize-bools-push! (&mut shapes.call-result-tags) false)))])]
         [(typed.TypedTypeValueResult.Err error)
           (return (normalize-shapes-typed error))])
       (set! index (+ index 1)))
@@ -13425,12 +13383,7 @@
                   false))))
           (set! operand (+ operand 1)))
         (when
-          (and
-            (>= (array-ref state.call-results.items index) 0)
-            (not
-              (and
-                shapes.lender?
-                (array-ref shapes.call-independent-results.items index))))
+          (>= (array-ref state.call-results.items index) 0)
           (normalize-relate!
             (&mut edges)
             nodes
@@ -13444,7 +13397,15 @@
             (array-ref
               shapes.place-shapes
               (array-ref state.call-results.items index))
-            0
+            ;; A caller-added allocation tag is no signature position: the
+            ;; formal result relates to the positions under it, as it does
+            ;; for the untagged call. Relating the tag as well would lend
+            ;; the caller's arena to every region the callee names.
+            (if (and
+              shapes.lender?
+              (array-ref shapes.call-result-tags.items index))
+              1
+              0)
             false)))
       (set! index (+ index 1)))
     ;; Returned values into the declared return type's universal regions.

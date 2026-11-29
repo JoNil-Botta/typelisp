@@ -2175,6 +2175,15 @@
   [ctx : be_state.CompilerBackendEmissionContext]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
   [instr : compiler_ir_types.CompilerIrInstr]) : be_state.ResultCompilerBackend
+  (match (& instr)
+    [(or (BinOp _ (Shl _) _ _ _) (BinOp _ (Shr _) _ _ _))
+      (compiler-backend-emit-instr-with-shift-bound ctx fallthrough instr)]
+    [_ (compiler-backend-emit-instr-with-bound ctx fallthrough instr)]))
+
+(define (compiler-backend-emit-instr-with-shift-bound
+  [ctx : be_state.CompilerBackendEmissionContext]
+  [fallthrough : be_state.CompilerBackendMaybeLabel]
+  [instr : compiler_ir_types.CompilerIrInstr]) : be_state.ResultCompilerBackend
   (let
     [saved : i64
       (be_state.compiler-backend-function-state-i64
@@ -2185,7 +2194,7 @@
         ctx.function-state
         (be_scalar.compiler-backend-instr-shift-count-bound
           ctx.function-state
-          (& (be_state.compiler-backend-global-shared-view instr))))]
+          (& instr)))]
     [result : be_state.ResultCompilerBackend
       (compiler-backend-emit-instr-with-bound
         (be_state.compiler-backend-global-shared-view ctx)
@@ -2194,21 +2203,41 @@
     (compiler-backend-set-shift-count-bound! ctx.function-state saved)
     result))
 
+;; Most scalar emitters need a diagnostic only on their error edge. Fetch it
+;; at the point of use, so successful emission does not probe the span table.
+(defmacro (compiler-backend-emission-instr-diagnostic
+  [ctx : Expr]
+  [instr : Expr]) : Expr
+  `(compiler-backend-emission-instr-diagnostic-ref
+    (& (__tl-project-field ,ctx spans))
+    (__tl-project-field ,ctx source-function)
+    (& ,instr)
+    (& (__tl-project-field ,ctx func-diag))))
+
+(define (compiler-backend-emission-instr-diagnostic-ref
+  [spans : (& compiler_ir_types.CompilerSourceSpans)]
+  [function : i64]
+  [instr : (& compiler_ir_types.CompilerIrInstr)]
+  [fallback : (& compiler_diagnostic.CompilerDiagnostic)]) : compiler_diagnostic.CompilerDiagnostic
+  (match (compiler_ir_types.compiler-source-spans-lookup-instr
+    spans
+    (compiler_ir_types.compiler-ir-symbol-typed-id function)
+    instr)
+    [(Some span)
+      (compiler_diagnostic.compiler-diagnostic-from-ast-span "" span "")]
+    [(No) (owned_view.compiler-owned-reference-shared-view fallback)]))
+
 (define (compiler-backend-emit-instr-with-bound
   [ctx : be_state.CompilerBackendEmissionContext]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
   [instr : compiler_ir_types.CompilerIrInstr]) : be_state.ResultCompilerBackend
   (let
-    [instr-diag : compiler_diagnostic.CompilerDiagnostic
-      (be_state.compiler-backend-instr-diagnostic
-        ctx.spans
-        ctx.source-function
-        (be_state.compiler-backend-global-shared-view instr)
-        ctx.func-diag)]
+    [source-instr : compiler_ir_types.CompilerIrInstr
+      (be_state.compiler-backend-global-shared-view instr)]
     [_abort-site : unit
       (be_scalar.compiler-backend-runtime-abort-site-install!
         (be_state.compiler-backend-global-shared-view ctx)
-        (be_state.compiler-backend-global-shared-view instr))]
+        (& instr))]
     ;; Sound-scavenger: reserve this instruction's operand + result homes so the
     ;; scavenge can never hand one back as scratch (LLVM RegScavenger model).
     [_reserved-mask : i64
@@ -2217,7 +2246,7 @@
           ctx.function-state
           (compiler-backend-instr-reserved-home-mask
             ctx.function-state
-            (be_state.compiler-backend-global-shared-view instr)))
+            (be_state.compiler-backend-global-shared-view source-instr)))
         (compiler-backend-current-instr-reserved-mask ctx.function-state))]
     (match instr
       [(Mov dst src ty)
@@ -2232,7 +2261,7 @@
             ctx.program-index
             ctx.vars
             ctx.backend-state)
-          instr-diag)]
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(or (Alloc _ _) (Phi _ _ _)) (Ok "")]
       [(AddrOf dst src storage-words)
         (compiler-backend-with-instr-diagnostic
@@ -2242,7 +2271,7 @@
             src
             storage-words
             ctx.backend-state)
-          instr-diag)]
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(Gep dst base offset elem-ty)
         (compiler-backend-with-instr-diagnostic
           (be_scalar.compiler-backend-emit-gep
@@ -2258,7 +2287,7 @@
               offset
               elem-ty)
             ctx.backend-state)
-          instr-diag)]
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(Load dst src ty)
         (compiler-backend-with-instr-diagnostic
           (be_scalar.compiler-backend-emit-load-instr
@@ -2268,7 +2297,7 @@
             src
             ty
             ctx.backend-state)
-          instr-diag)]
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(or (StorePtr dst src ty) (StoreOwned dst src ty))
         (compiler-backend-with-instr-diagnostic
           (be_scalar.compiler-backend-emit-store-ptr
@@ -2279,7 +2308,7 @@
             ty
             ctx.program-index
             ctx.backend-state)
-          instr-diag)]
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(CopyBytes dst src size)
         (compiler-backend-with-instr-diagnostic
           (compiler-backend-emit-copy-bytes
@@ -2289,7 +2318,7 @@
             src
             size
             ctx.backend-state)
-          instr-diag)]
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(BoundsCheck index length ok-label)
         (compiler-backend-with-instr-diagnostic
           (be_scalar.compiler-backend-emit-bounds-check
@@ -2303,7 +2332,7 @@
             ctx.functions
             ctx.externs
             ctx.program-index)
-          instr-diag)]
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(Cast dst src from-ty to-ty)
         (compiler-backend-with-instr-diagnostic
           (be_scalar.compiler-backend-emit-cast
@@ -2317,7 +2346,7 @@
             to-ty
             ctx.program-index
             ctx.backend-state)
-          instr-diag)]
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(Bitcast dst src from-ty to-ty)
         (compiler-backend-with-instr-diagnostic
           (be_scalar.compiler-backend-emit-bitcast
@@ -2329,7 +2358,7 @@
             to-ty
             ctx.program-index
             ctx.backend-state)
-          instr-diag)]
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(BinOp dst op lhs rhs ty)
         (compiler-backend-with-instr-diagnostic
           (be_scalar.compiler-backend-emit-binop
@@ -2343,7 +2372,7 @@
             rhs
             ty
             ctx.backend-state)
-          instr-diag)]
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(UnOp dst op src ty)
         (compiler-backend-with-instr-diagnostic
           (be_scalar.compiler-backend-emit-unop
@@ -2354,7 +2383,7 @@
             src
             ty
             ctx.backend-state)
-          instr-diag)]
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(LaneId dst lanes elem-ty)
         (be_simd.compiler-backend-emit-vector-lane-id
           ctx.type-segment-bases
@@ -2364,7 +2393,7 @@
           dst
           lanes
           elem-ty
-          instr-diag
+          (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
       [(Splat dst value lanes elem-ty)
         (be_simd.compiler-backend-emit-vector-splat
@@ -2375,7 +2404,7 @@
           value
           lanes
           elem-ty
-          instr-diag
+          (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
       [(VectorBinOp payload-box)
         (let
@@ -2398,7 +2427,7 @@
             rhs
             lanes
             elem-ty
-            instr-diag
+            (compiler-backend-emission-instr-diagnostic ctx source-instr)
             ctx.backend-state))]
       [(VectorPrefix payload-box)
         (let
@@ -2419,7 +2448,7 @@
             carry
             lanes
             elem-ty
-            instr-diag
+            (compiler-backend-emission-instr-diagnostic ctx source-instr)
             ctx.backend-state))]
       [(VectorReduce dst op src lanes elem-ty)
         (compiler-backend-emit-vector-reduce
@@ -2430,7 +2459,7 @@
           src
           lanes
           elem-ty
-          instr-diag
+          (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
       [(VectorCompare payload-box)
         (let
@@ -2452,7 +2481,7 @@
             rhs
             lanes
             elem-ty
-            instr-diag
+            (compiler-backend-emission-instr-diagnostic ctx source-instr)
             ctx.backend-state))]
       [(MaskBinOp dst op lhs rhs lanes)
         (be_simd.compiler-backend-emit-mask-binop
@@ -2463,7 +2492,7 @@
           lhs
           rhs
           lanes
-          instr-diag
+          (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
       [(MaskNot dst src lanes)
         (be_simd.compiler-backend-emit-mask-not
@@ -2472,7 +2501,7 @@
           dst
           src
           lanes
-          instr-diag
+          (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
       [(MaskReduce dst op src lanes)
         (be_simd.compiler-backend-emit-mask-reduce
@@ -2482,7 +2511,7 @@
           op
           src
           lanes
-          instr-diag
+          (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
       [(Select payload-box)
         (let
@@ -2509,7 +2538,7 @@
             on-false
             lanes
             elem-ty
-            instr-diag
+            (compiler-backend-emission-instr-diagnostic ctx source-instr)
             ctx.backend-state))]
       [(VectorLoad dst base index lanes elem-ty)
         (be_simd.compiler-backend-emit-vector-load
@@ -2521,7 +2550,7 @@
           index
           lanes
           elem-ty
-          instr-diag
+          (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
       [(VectorStore payload-box)
         (let
@@ -2543,7 +2572,7 @@
             value
             lanes
             elem-ty
-            instr-diag
+            (compiler-backend-emission-instr-diagnostic ctx source-instr)
             ctx.backend-state))]
       [(PredicatedStore payload-box)
         (let
@@ -2569,7 +2598,7 @@
             mask
             lanes
             elem-ty
-            instr-diag
+            (compiler-backend-emission-instr-diagnostic ctx source-instr)
             ctx.backend-state))]
       [(PredicatedLoad payload-box)
         (let
@@ -2594,7 +2623,7 @@
             mask
             lanes
             elem-ty
-            instr-diag
+            (compiler-backend-emission-instr-diagnostic ctx source-instr)
             ctx.backend-state))]
       [(GatherLoad payload-box)
         (let
@@ -2621,7 +2650,7 @@
             lane-offset
             lanes
             elem-ty
-            instr-diag
+            (compiler-backend-emission-instr-diagnostic ctx source-instr)
             ctx.backend-state))]
       [(VectorShuffle payload-box)
         (let
@@ -2658,7 +2687,7 @@
             elem-ty
             ctx.plan
             ctx.program-index
-            instr-diag))]
+            (compiler-backend-emission-instr-diagnostic ctx source-instr)))]
       [(TailMask dst index len lanes)
         (be_simd.compiler-backend-emit-tail-mask
           ctx.type-segment-bases
@@ -2669,7 +2698,7 @@
           index
           len
           lanes
-          instr-diag
+          (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
       [(EntryArgc dst)
         (be_calls.compiler-backend-emit-entry-load
@@ -2753,10 +2782,25 @@
             ctx.plan
             ctx.program-index
             ctx.vars
-            instr-diag
+            (compiler-backend-emission-instr-diagnostic ctx source-instr)
             ctx.backend-state))]
       [(Call dst name args ty)
         (let
+          [located-panic? : bool
+            (and
+              (>
+                (compiler_ir_types.compiler-source-spans-instr-count
+                  (& ctx.spans))
+                0)
+              (be_scalar.compiler-backend-stdlib-io-panic-name?
+                ctx.backend-state
+                name)
+              (begin
+                (be_scalar.compiler-backend-runtime-abort-site-install-candidate!
+                  (be_state.compiler-backend-global-shared-view ctx)
+                  (& source-instr))
+                (be_scalar.compiler-backend-abort-site-active?
+                  ctx.backend-state)))]
           [asm
             (try
               (be_calls.compiler-backend-emit-direct-call-with-arg-assignments
@@ -2778,14 +2822,10 @@
                 ctx.externs
                 ctx.program-index
                 ctx.vars
-                instr-diag
+                (compiler-backend-emission-instr-diagnostic ctx source-instr)
                 ctx.backend-state))]
           (Ok
-            (if (and
-              (be_scalar.compiler-backend-abort-site-active? ctx.backend-state)
-              (be_scalar.compiler-backend-stdlib-io-panic-name?
-                ctx.backend-state
-                name))
+            (if located-panic?
               (be_scalar.compiler-backend-rewrite-panic-call
                 asm
                 (be_operand.compiler-backend-call-symbol-index
@@ -2808,7 +2848,7 @@
           ctx.externs
           ctx.program-index
           ctx.vars
-          instr-diag
+          (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
       [(CallIndirectC dst func args ty)
         (compiler-backend-emit-indirect-c-call
@@ -2824,7 +2864,7 @@
           ctx.externs
           ctx.program-index
           ctx.vars
-          instr-diag
+          (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
       [(CallCAbiStoreResult payload-box)
         (let
@@ -2849,7 +2889,7 @@
             ctx.externs
             ctx.program-index
             ctx.vars
-            instr-diag
+            (compiler-backend-emission-instr-diagnostic ctx source-instr)
             ctx.backend-state))]
       [(CallIndirectCAbiStoreResult
           (box (fields base [func callee] args slots)))
@@ -2866,7 +2906,7 @@
           ctx.externs
           ctx.program-index
           ctx.vars
-          instr-diag
+          (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
       [(TailCall name args ty)
         (compiler-backend-with-instr-diagnostic
@@ -2887,9 +2927,9 @@
             ctx.functions
             ctx.externs
             ctx.program-index
-            (be_state.compiler-backend-global-shared-view instr-diag)
+            (compiler-backend-emission-instr-diagnostic ctx source-instr)
             ctx.backend-state)
-          instr-diag)]
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(Store name value ty)
         (let
           [symbol : String
@@ -2913,7 +2953,7 @@
                 ty
                 ctx.program-index
                 ctx.backend-state)
-              instr-diag)
+              (compiler-backend-emission-instr-diagnostic ctx source-instr))
             (let
               [no-exclude : (__tl_dyn-array String) (__tl_make-array String 0)]
               (compiler-backend-with-instr-diagnostic
@@ -2927,7 +2967,7 @@
                   no-exclude
                   0
                   ctx.backend-state)
-                instr-diag))))]
+                (compiler-backend-emission-instr-diagnostic ctx source-instr)))))]
       [(Jump target)
         (match (be_calls.compiler-backend-emit-trivial-phi-return-edge
           ctx.type-segment-bases
@@ -2955,7 +2995,9 @@
                     ctx.current-label
                     copies)
                     (be_state.compiler-backend-instr-error
-                      instr-diag
+                      (compiler-backend-emission-instr-diagnostic
+                        ctx
+                        source-instr)
                       "backend: jump-forward drift on a jump-only block")
                     (Ok
                       (str_cat.str-cat
@@ -2997,11 +3039,15 @@
                               ""))))))]
                 [(Err message)
                   (be_state.compiler-backend-instr-error-from
-                    instr-diag
+                    (compiler-backend-emission-instr-diagnostic
+                      ctx
+                      source-instr)
                     message)])
               (Ok direct-return))]
           [(Err message)
-            (be_state.compiler-backend-instr-error-from instr-diag message)])]
+            (be_state.compiler-backend-instr-error-from
+              (compiler-backend-emission-instr-diagnostic ctx source-instr)
+              message)])]
       [(Branch cond true-label false-label)
         (compiler-backend-with-instr-diagnostic
           (be_calls.compiler-backend-emit-branch-with-phi-copies
@@ -3018,7 +3064,7 @@
             ctx.vars
             ""
             "")
-          instr-diag)]
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(TotalEnumBranch cond true-label false-label)
         (compiler-backend-emit-instr
           (be_state.compiler-backend-global-shared-view ctx)
@@ -3035,7 +3081,7 @@
             ctx.vars
             ctx.ret-ty
             ctx.program-index)
-          instr-diag)]
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(Pack dst words ty)
         (be_scalar.compiler-backend-emit-pack
           ctx.type-segment-bases
@@ -3045,7 +3091,7 @@
           ty
           ctx.vars
           ctx.program-index
-          instr-diag
+          (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
       [(Word dst src index ty)
         (be_scalar.compiler-backend-emit-word
@@ -3056,7 +3102,7 @@
           index
           ty
           ctx.vars
-          instr-diag
+          (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
       [(TailCallIndirect func args ty)
         (compiler-backend-with-instr-diagnostic
@@ -3075,9 +3121,9 @@
             ctx.functions
             ctx.externs
             ctx.program-index
-            (be_state.compiler-backend-global-shared-view instr-diag)
+            (compiler-backend-emission-instr-diagnostic ctx source-instr)
             ctx.backend-state)
-          instr-diag)]
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(Switch index base cases default-label)
         (compiler-backend-with-instr-diagnostic
           (be_calls.compiler-backend-emit-switch
@@ -3093,7 +3139,7 @@
             ctx.blocks
             ctx.program-index
             ctx.vars)
-          instr-diag)]
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(TotalEnumSwitch index base cases default-label trap-label)
         (compiler-backend-with-instr-diagnostic
           (be_calls.compiler-backend-emit-switch
@@ -3109,7 +3155,7 @@
             ctx.blocks
             ctx.program-index
             ctx.vars)
-          instr-diag)])))
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))])))
 
 (define (compiler-backend-use-count-inc
   [counts : (&mut counts (__tl_dyn-array i64))]
@@ -6265,7 +6311,7 @@
     [_abort-site : unit
       (be_scalar.compiler-backend-runtime-abort-site-install!
         (be_state.compiler-backend-global-shared-view ctx)
-        bounds-instr)]
+        (& bounds-instr))]
     (Ok
       (be_scalar.compiler-backend-bounds-check-asm
         ""
@@ -14657,22 +14703,24 @@
               ctx.function-state
               be_state.compiler-backend-function-bool-emit-instrs-continue-pending
               false)
-            (if (< current-index current-count)
-              (be_scalar.compiler-backend-runtime-abort-site-install!
-                (be_state.compiler-backend-global-shared-view ctx)
-                (compiler_ir_types.compiler-ir-instr-seq-ref
-                  current-instrs
-                  current-index))
-              unit)
-            (compiler-backend-set-shift-count-bound!
-              ctx.function-state
-              (if (< current-index current-count)
-                (be_scalar.compiler-backend-instr-shift-count-bound
-                  ctx.function-state
+            (when
+              (< current-index current-count)
+              (let
+                [instr
                   (compiler_ir_types.compiler-ir-instr-seq-borrow
                     current-instrs
-                    current-index))
-                0))
+                    current-index)]
+                (be_scalar.compiler-backend-runtime-abort-site-install!
+                  (be_state.compiler-backend-global-shared-view ctx)
+                  instr)
+                (match instr
+                  [(or (BinOp _ (Shl _) _ _ _) (BinOp _ (Shr _) _ _ _))
+                    (compiler-backend-set-shift-count-bound!
+                      ctx.function-state
+                      (be_scalar.compiler-backend-instr-shift-count-bound
+                        ctx.function-state
+                        instr))]
+                  [_ unit])))
             (match (be_state.compiler-backend-global-shared-view current-mode)
               [(Normal)
                 (compiler-backend-emit-instrs-divmod-polish-step
@@ -24610,12 +24658,10 @@
             (not scalar-pipeline?)
             (compiler_regalloc.compiler-reg-spmd-wide-params? (& params)))]
         [coloring-spans : compiler_ir_types.CompilerSourceSpans
-          (if color-stack-slots?
-            (be_state.compiler-backend-function-source-spans
-              (be_state.compiler-backend-global-shared-view spans)
-              (& span-index)
-              name)
-            (be_state.compiler-backend-global-shared-view spans))]
+          (be_state.compiler-backend-function-source-spans
+            (be_state.compiler-backend-global-shared-view spans)
+            (& span-index)
+            name)]
         ;; Value ids are provenance keys: pin spanned scalars against sharing
         ;; and remap their keys alongside the emitted IR.
         [source-span-pinned-vars : compiler_liveness.CompilerLiveI64Set

@@ -5868,9 +5868,12 @@
         [windows? : bool (be_facts.compiler-backend-target-windows? target)]
         [frame : String
           (if windows?
+            ;; Located abort setup leaves %rsp stable, so Win64 can omit the
+            ;; frame pointer. The allocation now includes the eight bytes
+            ;; formerly consumed by pushq %rbp.
             (if (= level 0)
-              "    subq $304, %rsp\n"
-              "    subq $288, %rsp\n")
+              "    subq $312, %rsp\n    .seh_stackalloc 312\n"
+              "    subq $296, %rsp\n    .seh_stackalloc 296\n")
             (if (= level 0)
               "    subq $280, %rsp\n"
               "    subq $264, %rsp\n"))]
@@ -5886,6 +5889,7 @@
           ;; coloring disabled) must not appear.
           (asm-has? body frame)
           (or (= level 0) (asm-lacks? body uncolored-frame))
+          (or (not windows?) (asm-lacks? body "%rbp"))
           ;; The stack-only policy is unchanged: compaction must not smuggle
           ;; scalar allocation or callee-saved homes into opt0/opt1.
           (asm-lacks? body "%r12")
@@ -12355,7 +12359,7 @@ high:
     "    # tl_abort_operand_stage\n"
     "    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_oob_abort_at\n"
     ".L_tl_abort_site_1_bounds:\n"
-    "    .tl_abort_row .L_tl_abort_site_1_bounds, .L_tl_str_fat, 4, 9, tl_oob_abort_at\n"
+    "    .tl_abort_row f, .L_tl_abort_site_1_bounds, .L_path, \"f.tl\", 16393, tl_oob_abort_at\n"
     ".Lf0_bounds_ok.1:\n"
     "    testq %r8, %r8\n    jne 1f\n    call tl_div_abort\n1:\n"
     "    cmpq $0, %rax\n    jb .Lf0_mixed\n    testq %rcx, %rcx\n"
@@ -12377,7 +12381,7 @@ high:
     [bounds-stub-at : i64
       (backend.compiler-backend-string-find-from
         out
-        ".Lf0_bounds_ok.1.cold:\n    pushq %r9\n"
+        ".Lf0_bounds_ok.1.cold:\n    movq %rdi, %rsi\n    movq %r9, %rdx\n"
         0)]
     [div-stub-at : i64
       (backend.compiler-backend-string-find-from
@@ -12411,7 +12415,8 @@ high:
       ;; function range. The noreturn call needs no jump to the continuation.
       (asm-has?
         out
-        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n    .tl_abort_row .L_tl_abort_site_1_bounds, .L_tl_str_fat, 4, 9, tl_oob_abort_at\n.Lf0_bounds_ok.1.stub1.cold:\n")
+        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n    .tl_abort_row f, .L_tl_abort_site_1_bounds, .L_path, \"f.tl\", 16393, tl_oob_abort_at\n.Lf0_bounds_ok.1.stub1.cold:\n")
+      (asm-lacks? out "    pushq " "    popq ")
       (asm-lacks? out "_bounds_end")
       (asm-lacks? out ".back")
       (> ret-at 0)
@@ -12456,6 +12461,40 @@ high:
       (asm-has?
         out
         "    jae .Lf1_a.cold\n.Lf1_a:\n    ret\n.Lf1_a.cold:\n    call tl_oob_abort\n    .size g, . - g\n"))))
+
+(test
+  peephole-cold-shares-only-equivalent-located-aborts
+  (let
+    [input : String
+      (str_cat.str-cat
+        ".text\n.globl f\n    .type f,@function\nf:\n"
+        "    cmpq %r9, %rdi\n    jb .Lf0_a\n    movq %r9, %rdx\n"
+        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n"
+        "    .tl_abort_row f, .L_tl_abort_site_1_bounds, .L_path, \"f.tl\", 4097, tl_oob_abort_at\n.Lf0_a:\n"
+        "    cmpq %r9, %rdi\n    jb .Lf0_b\n    movq %r9, %rdx\n"
+        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_2_bounds:\n"
+        "    .tl_abort_row f, .L_tl_abort_site_2_bounds, .L_path, \"f.tl\", 4097, tl_oob_abort_at\n.Lf0_b:\n"
+        "    cmpq %r9, %rdi\n    jb .Lf0_c\n    movq %r9, %rdx\n"
+        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_3_bounds:\n"
+        "    .tl_abort_row f, .L_tl_abort_site_3_bounds, .L_path, \"f.tl\", 4098, tl_oob_abort_at\n.Lf0_c:\n"
+        "    cmpq %r8, %rdi\n    jb .Lf0_d\n    movq %r8, %rdx\n"
+        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_4_bounds:\n"
+        "    .tl_abort_row f, .L_tl_abort_site_4_bounds, .L_path, \"f.tl\", 4097, tl_oob_abort_at\n.Lf0_d:\n"
+        "    ret\n    .size f, . - f\n")]
+    [out : String
+      (text_buf.render
+        (compiler-backend-peephole-text-buf-once
+          (text_buf.append (text_buf.empty) input)))]
+    (test.assert-true
+      (and
+        (asm-has?
+          out
+          "    jae .Lf0_a.cold\n.Lf0_b:\n"
+          ".L_tl_abort_site_1_bounds:"
+          ".L_tl_abort_site_3_bounds:"
+          ".L_tl_abort_site_4_bounds:")
+        (asm-lacks? out ".L_tl_abort_site_2_bounds" ".Lf0_b.cold"))
+      "share equal locations and operand setup, keeping different coordinates and operands separate")))
 
 ;; COLD-EDGE: a jump over a cold edge block is inverted and the block moves to
 ;; the end of its function under its own label, so the in-loop side falls
@@ -32557,9 +32596,9 @@ entry:
 (define (main) : i64
   (+ (div64 42 6) (mod64 22 7)))")
 
-;; An abort row names its path's own NUL-terminated bytes, defined once per
-;; object in a mergeable string section (`.rdata` on COFF), and the lookup
-;; counts the path's length. Each ELF abort kind's jump has its own section.
+;; An abort row names its path's own NUL-terminated bytes. ELF merges paths;
+;; fixed COFF objects pool them in the row section. The lookup counts the
+;; path's length. Each ELF abort kind's jump has its own section.
 (test
   compiler-backend-abort-row-path-and-kind-sections
   (match (backend.compiler-backend-emit-source
@@ -32585,11 +32624,13 @@ entry:
       (test.assert-true
         (asm-has?
           asm
-          "    .ifndef \\path\n    .pushsection .rdata,\"dr\"\n\\path:\n    .asciz \"\\text\"\n"
+          "    .pushsection .rdata$TLAS,\"dr\"\n"
+          "    .ifndef \\path\n    .long 1, 9f - .\n\\path:\n    .asciz \"\\text\"\n    .balign 4\n9:\n"
+          "    cmpq $1, %rcx\n    jne 8f\n    movl 4(%r10), %ecx\n    leaq 4(%r10,%rcx), %r10\n"
           "    .section .text\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
           "    movq %rax, (%rcx)\n"
           "    movq %r10, 8(%rcx)\n")
-        "COFF abort rows name NUL-terminated .rdata paths")]
+        "COFF abort rows and skippable paths share .rdata$TLAS")]
     [(Err _) (test.assert-true false "COFF abort-row source emits")]))
 
 (define (compiler-backend-scalar-div-mod-ok?) : bool
@@ -32598,8 +32639,8 @@ entry:
     [(Ok asm)
       (and
         (be_state.backend-and8
-          ;; COLD-1: both abort stubs are out of line; the INT_MIN test
-          ;; still skips the -1 test through the kept `1:`.
+          ;; Both guards share a cold stub because they report the same
+          ;; location and operands. INT_MIN still selects the -1 test.
           (asm-has?
             asm
             "    testq %r8, %r8\n    je .L_tl_abort_site_1_div_zero.cold\n1:\n")
@@ -32607,12 +32648,16 @@ entry:
           (asm-has? asm "    cmpq $1, %rax\n    jno 1f\n")
           (asm-has?
             asm
-            "    cmpq $-1, %r8\n    je .L_tl_abort_site_2_div_overflow.cold\n1:\n    cqto\n")
+            "    cmpq $-1, %r8\n    je .L_tl_abort_site_1_div_zero.cold\n1:\n    cqto\n")
           (asm-has? asm "    cqto\n")
           (asm-has? asm "    idivq %r8\n")
           (asm-has? asm "    movq %rdx, %rax\n")
           (asm-has? asm ", 4142, tl_div_abort_at\n"))
-        (asm-lacks? asm "    call tl_div_abort\n" ".globl tl_div_abort\n")
+        (asm-lacks?
+          asm
+          "_div_overflow.cold"
+          "    call tl_div_abort\n"
+          ".globl tl_div_abort\n")
         (not
           (let
             [needle (compiler-backend-todo-marker)]
@@ -33170,18 +33215,13 @@ entry:
     [(string.eq suffix "l") "%r8d"]
     [else "%r8"]))
 
-(define (compiler-backend-shift-count-push-reg [suffix : String]) : String
-  (if (string.eq suffix "q")
-    "%r8"
-    "%r11"))
-
 (define (compiler-backend-shift-guard-body-ok?
   [body : String]
   [suffix : String]
   [width : String]
   [signed? : bool]
   [extension : String]
-  [flag-reg : (& flag-reg str)]) : bool
+  [windows? : bool]) : bool
   (let
     [reg : String (compiler-backend-shift-count-reg suffix)]
     [test : String
@@ -33202,26 +33242,53 @@ entry:
         ", "
         reg
         "\n    jae .L_tl_abort_site_")]
-    [count-push : String
-      (str_cat.str-cat
-        "    pushq "
-        (compiler-backend-shift-count-push-reg suffix)
-        "\n")]
-    [normalized-push : String
-      (if (string.eq extension "")
-        count-push
-        (str_cat.str-cat extension "\n    pushq %r11\n"))]
-    [zero-flag : String (str_cat.str-cat "    movq $0, " flag-reg "\n")]
-    [one-flag : String (str_cat.str-cat "    movq $1, " flag-reg "\n")]
+    [stage : String
+      (if (and windows? (string.eq suffix "q"))
+        (str_cat.str-cat
+          "    # tl_abort_operand_stage\n    movq %r8, %rdx\n    movq $"
+          width
+          ", %r8\n")
+        (str_cat.str-cat
+          "    pushq $"
+          width
+          "\n"
+          (if (string.eq extension "")
+            "    pushq %r8\n"
+            (str_cat.str-cat extension "\n    pushq %r11\n"))
+          "    # tl_abort_operand_stage\n"
+          (if windows?
+            "    popq %rdx\n    popq %r8\n"
+            "    popq %rsi\n    popq %rdx\n")))]
+    [flag-reg : String
+      (if windows?
+        "%r9"
+        "%rcx")]
+    [flag : String
+      (if signed?
+        "0"
+        "1")]
+    [wrong-flag : String
+      (if signed?
+        "1"
+        "0")]
     (and
       (> (string.string-length body) 0)
-      (asm-has? body cmp normalized-push)
+      (asm-has? body cmp)
+      (asm-has?
+        body
+        (str_cat.str-cat
+          stage
+          "    movq $"
+          flag
+          ", "
+          (string.copy (& flag-reg))
+          "\n    call .L_tl_abort_tl_shift_abort_at\n"))
+      (asm-lacks?
+        body
+        (str_cat.str-cat "    movq $" wrong-flag ", " flag-reg "\n"))
       (if signed?
-        (and (asm-has? body test zero-flag) (asm-lacks? body one-flag))
-        (and
-          (asm-lacks? body test "_shift_negative.cold")
-          (asm-has? body one-flag)
-          (asm-lacks? body zero-flag))))))
+        (and (asm-has? body test) (asm-lacks? body "_shift_large.cold"))
+        (asm-lacks? body test "_shift_negative.cold")))))
 
 (define (compiler-backend-scalar-shift-matrix-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
@@ -33246,10 +33313,7 @@ entry:
           (compiler-backend-asm-function-body asm "_tl_shift_si64")]
         [ui64 : String
           (compiler-backend-asm-function-body asm "_tl_shift_ui64")]
-        [flag-reg : String
-          (if (be_facts.compiler-backend-target-windows? target)
-            "%r9"
-            "%rcx")]
+        [windows? : bool (be_facts.compiler-backend-target-windows? target)]
         (and
           ;; All helpers stay on stable direct user symbols so body extraction
           ;; is independent of compact-name slot assignment.
@@ -33271,50 +33335,50 @@ entry:
             "8"
             true
             "    movsbq %r8b, %r11"
-            flag-reg)
+            windows?)
           (compiler-backend-shift-guard-body-ok?
             ui8
             "b"
             "8"
             false
             "    movzbl %r8b, %r11d"
-            flag-reg)
+            windows?)
           (compiler-backend-shift-guard-body-ok?
             si16
             "w"
             "16"
             true
             "    movswq %r8w, %r11"
-            flag-reg)
+            windows?)
           (compiler-backend-shift-guard-body-ok?
             ui16
             "w"
             "16"
             false
             "    movzwl %r8w, %r11d"
-            flag-reg)
+            windows?)
           (compiler-backend-shift-guard-body-ok?
             si32
             "l"
             "32"
             true
             "    movslq %r8d, %r11"
-            flag-reg)
+            windows?)
           (compiler-backend-shift-guard-body-ok?
             ui32
             "l"
             "32"
             false
             "    movl %r8d, %r11d"
-            flag-reg)
-          (compiler-backend-shift-guard-body-ok? si64 "q" "64" true "" flag-reg)
+            windows?)
+          (compiler-backend-shift-guard-body-ok? si64 "q" "64" true "" windows?)
           (compiler-backend-shift-guard-body-ok?
             ui64
             "q"
             "64"
             false
             ""
-            flag-reg)))]
+            windows?)))]
     [(Err _) false]))
 
 (define (compiler-backend-scalar-shift-matrix-ok?) : bool
@@ -33337,13 +33401,13 @@ entry:
           "    testq %r8, %r8\n    jl .L_tl_abort_site_1_shift_negative.cold\n")
         (asm-has?
           asm
-          "    cmpq $64, %r8\n    jae .L_tl_abort_site_2_shift_large.cold\n")
+          "    cmpq $64, %r8\n    jae .L_tl_abort_site_1_shift_negative.cold\n")
         (asm-has? asm "    call .L_tl_abort_tl_shift_abort_at\n")
         (asm-lacks? asm ".globl tl_shift_abort\n")
         (asm-lacks? asm ".L_tl_shift_msg:")
         (asm-lacks? asm "    shlq $-1, %rax\n")
         (and
-          (asm-lacks? asm "    call tl_shift_abort\n")
+          (asm-lacks? asm "_shift_large.cold" "    call tl_shift_abort\n")
           (not
             (let
               [needle (compiler-backend-todo-marker)]

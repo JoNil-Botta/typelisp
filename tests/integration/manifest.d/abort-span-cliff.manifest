@@ -1,0 +1,1 @@
+abort_span_cliff|all|2|tests/integration/abort_span_cliff.tl|134|-|-|stdlib/comptime.tl stdlib/io.tl|expected-stderr:tl: $SRC:20:22: array index out of bounds: index=1 length=1\n

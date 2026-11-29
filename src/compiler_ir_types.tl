@@ -9905,6 +9905,7 @@
 (defstruct CompilerSourceSpansInstrEntryList
   (slots (__tl_dyn-array CompilerSourceSpansInstrEntry))
   (len i64)
+  (index (__tl_dyn-array i64))
   (debug? bool))
 
 ;; Source SPMD identities are independent of instruction numbering and survive
@@ -10187,8 +10188,14 @@
 (define (compiler-source-spans-entry-list-empty) : CompilerSourceSpansEntryList
   (CompilerSourceSpansEntryList (__tl_make-array CompilerSourceSpansEntry 0) 0))
 
+(define (compiler-source-spans-instr-entry-list-from-slots
+  [slots : (__tl_dyn-array CompilerSourceSpansInstrEntry)]
+  [len : i64]
+  [debug? : bool]) : CompilerSourceSpansInstrEntryList
+  (CompilerSourceSpansInstrEntryList slots len (__tl_make-array i64 0) debug?))
+
 (define (compiler-source-spans-instr-entry-list-empty [debug? : bool]) : CompilerSourceSpansInstrEntryList
-  (CompilerSourceSpansInstrEntryList
+  (compiler-source-spans-instr-entry-list-from-slots
     (__tl_make-array CompilerSourceSpansInstrEntry 0)
     0
     debug?))
@@ -10273,6 +10280,66 @@
   (for [i (iterator.range index count)]
     (set! (array-ref dst i) (array-ref src i))))
 
+;; Bucket heads and links store slot + 1, leaving zero as the end marker.
+;; Index word zero records the prefix installed in the shared backing array.
+;; Small, local tables use the dense list alone.
+;; Speculative inliner snapshots can still read a shorter prefix. Before an
+;; append replaces a discarded suffix, unlink it in reverse insertion order.
+(define (compiler-source-spans-instr-bucket
+  [function : i64]
+  [id : i64]
+  [kind : i32]
+  [next-base : i64]) : i64
+  (let
+    [mixed : u64 (+ (cast function : u64) (* 1000003 (cast id : u64)))]
+    [mixed : u64 (+ (* 16777619 mixed) (cast kind : u64))]
+    (+ 1 (bit-and (cast (bit-xor mixed (shr mixed 23)) : i64) (- next-base 2)))))
+
+(define (compiler-source-spans-instr-index-link!
+  [index : (&mut (__tl_dyn-array i64))]
+  [entry : (& CompilerSourceSpansInstrEntry)]
+  [next-base : i64]
+  [slot : i64]) : unit
+  (let
+    [bucket : i64
+      (compiler-source-spans-instr-bucket
+        entry.function.value
+        entry.id
+        entry.kind
+        next-base)]
+    (set! (array-ref index (+ next-base slot)) (array-ref index bucket))
+    (set! (array-ref index bucket) (+ slot 1))))
+
+(define (compiler-source-spans-instr-entry-list-index
+  [entries : CompilerSourceSpansInstrEntryList]) : CompilerSourceSpansInstrEntryList
+  (let
+    [cap : i64 (array-length entries.slots)]
+    (if (or (< entries.len 32) (> (array-length entries.index) 0))
+      entries
+      (let
+        [len : i64 entries.len]
+        [slots : (__tl_dyn-array CompilerSourceSpansInstrEntry) entries.slots]
+        [next-base : i64
+          (+ 1 (* 2 (compiler-source-spans-entry-list-capacity-for cap)))]
+        [index : (__tl_dyn-array i64) (__tl_make-array i64 (+ next-base cap))]
+        (for [slot (iterator.range 0 len)]
+          (compiler-source-spans-instr-index-link!
+            (&mut index)
+            (& (array-ref slots slot))
+            next-base
+            slot))
+        (set! (array-ref index 0) len)
+        (CompilerSourceSpansInstrEntryList slots len index entries.debug?)))))
+
+(define (compiler-source-spans-index-instrs [spans : CompilerSourceSpans]) : CompilerSourceSpans
+  (match spans
+    [(Spans entries instructions count facts)
+      (Spans
+        entries
+        (compiler-source-spans-instr-entry-list-index instructions)
+        count
+        facts)]))
+
 (define (compiler-source-spans-instr-entry-list-append
   [entries : CompilerSourceSpansInstrEntryList]
   [entry : CompilerSourceSpansInstrEntry]) : CompilerSourceSpansInstrEntryList
@@ -10280,10 +10347,37 @@
     [slots : (__tl_dyn-array CompilerSourceSpansInstrEntry) entries.slots]
     [len : i64 entries.len]
     [cap : i64 (array-length slots)]
+    [index : (__tl_dyn-array i64) entries.index]
+    [indexed? : bool (> (array-length index) 0)]
     (if (< len cap)
       (begin
+        (when
+          indexed?
+          (let
+            [installed : i64 (array-ref index 0)]
+            [next-base : i64 (- (array-length index) cap)]
+            (while (> installed len)
+              (-= installed 1)
+              (let
+                [old : (& slots CompilerSourceSpansInstrEntry)
+                  (& (array-ref slots installed))]
+                [bucket : i64
+                  (compiler-source-spans-instr-bucket
+                    old.function.value
+                    old.id
+                    old.kind
+                    next-base)]
+                (set!
+                  (array-ref index bucket)
+                  (array-ref index (+ next-base installed)))))
+            (compiler-source-spans-instr-index-link!
+              (&mut index)
+              (& entry)
+              next-base
+              len)
+            (set! (array-ref index 0) (+ len 1))))
         (set! (array-ref slots len) entry)
-        (CompilerSourceSpansInstrEntryList slots (+ len 1) entries.debug?))
+        (CompilerSourceSpansInstrEntryList slots (+ len 1) index entries.debug?))
       (let
         [new-cap : i64
           (compiler-source-spans-entry-list-capacity-for (+ len 1))]
@@ -10295,7 +10389,15 @@
           0
           len)
         (set! (array-ref bigger len) entry)
-        (CompilerSourceSpansInstrEntryList bigger (+ len 1) entries.debug?)))))
+        (let
+          [grown : CompilerSourceSpansInstrEntryList
+            (compiler-source-spans-instr-entry-list-from-slots
+              bigger
+              (+ len 1)
+              entries.debug?)]
+          (if indexed?
+            (compiler-source-spans-instr-entry-list-index grown)
+            grown))))))
 
 ;; --- spans escape -----------------------------------------------------------
 ;;
@@ -10329,7 +10431,10 @@
       (& entries.slots)
       0
       entries.len)
-    (CompilerSourceSpansInstrEntryList copy entries.len entries.debug?)))
+    (compiler-source-spans-instr-entry-list-from-slots
+      copy
+      entries.len
+      entries.debug?)))
 
 (define (compiler-source-spans-escape [spans : (& spans CompilerSourceSpans)]) : CompilerSourceSpans
   (match spans
@@ -10340,43 +10445,68 @@
         instr-count
         (compiler-spmd-decisions-escape spmd))]))
 
-(define (compiler-source-spans-instr-entry-array-lookup-location
-  [slots : (& slots (__tl_dyn-array CompilerSourceSpansInstrEntry))]
-  [index : i64]
+(define (compiler-source-spans-instr-entry-list-lookup-fields
+  [entries : (& entries CompilerSourceSpansInstrEntryList)]
   [function : i64]
   [id : i64]
   [kind : i32]) : CompilerMaybeSourceLocation
-  ;; Newest to oldest from `index`, so the most recent binding wins.
   (let
-    [at : i64 index]
-    (while (>= at 0)
-      (let
-        [span-entry : (& slots CompilerSourceSpansInstrEntry)
-          (& (array-ref slots at))]
-        (when
-          (and
-            (= span-entry.id id)
-            (= span-entry.function.value function)
-            (= span-entry.kind kind))
-          (let
-            [hit : CompilerSourceSpansInstrEntry (array-ref slots at)]
-            (return (Some (CompilerSourceLocation hit.path-id hit.span)))))
-        (-= at 1)))
+    [next-base : i64
+      (- (array-length entries.index) (array-length entries.slots))]
+    [indexed? : bool (> (array-length entries.index) 0)]
+    [slot : i64
+      (if indexed?
+        (-
+          (array-ref
+            entries.index
+            (compiler-source-spans-instr-bucket function id kind next-base))
+          1)
+        (- entries.len 1))]
+    (while (>= slot 0)
+      (when
+        (< slot entries.len)
+        (let
+          [entry : (& entries CompilerSourceSpansInstrEntry)
+            (& (array-ref entries.slots slot))]
+          (when
+            (and
+              (= entry.id id)
+              (= entry.function.value function)
+              (= entry.kind kind))
+            (return
+              (Some
+                (CompilerSourceLocation
+                  entry.path-id
+                  (clone-ast-source-span (& entry.span))))))))
+      (set!
+        slot
+        (if indexed?
+          (- (array-ref entries.index (+ next-base slot)) 1)
+          (- slot 1))))
     (No)))
 
 (define (compiler-source-spans-instr-entry-list-lookup
   [entries : (& CompilerSourceSpansInstrEntryList)]
   [key : CompilerSourceSpansInstrKey]) : CompilerMaybeSourceLocation
-  ;; Flatten the key once; the scan compares scalars.
-  (let
-    [probe : CompilerSourceSpansInstrEntry
-      (compiler-source-spans-instr-entry key 0 (ast.ast-source-span 0 0 0 0))]
-    (compiler-source-spans-instr-entry-array-lookup-location
-      (& entries.slots)
-      (- entries.len 1)
-      probe.function.value
-      probe.id
-      probe.kind)))
+  (match key
+    [(Value function id)
+      (compiler-source-spans-instr-entry-list-lookup-fields
+        entries
+        function.value
+        id
+        (compiler-source-spans-instr-kind-value))]
+    [(Store function id)
+      (compiler-source-spans-instr-entry-list-lookup-fields
+        entries
+        function.value
+        id
+        (compiler-source-spans-instr-kind-store))]
+    [(Bounds function id)
+      (compiler-source-spans-instr-entry-list-lookup-fields
+        entries
+        function.value
+        id
+        (compiler-source-spans-instr-kind-bounds))]))
 
 ;; Record `name -> span`. Function names are unique in lowered programs. The
 ;; dense list stores new entries at the end, and lookup scans newest-to-oldest,
@@ -10658,10 +10788,7 @@
   [instr-entries : (& CompilerSourceSpansInstrEntryList)]
   [function : CompilerIrSymbolId]
   [ok-label : i64]) : CompilerMaybeSourceLocation
-  ;; An empty table can never answer, and the abort-site probe runs on every
-  ;; bounds check of a self-build whose instruction spans were dropped
-  ;; wholesale (`opt-remap-spans-fast-path?`); short-circuit before any label
-  ;; text is touched.
+  ;; An empty table can never answer. Skip decoding clone-label suffixes.
   (if (= instr-entries.len 0)
     (No)
     (compiler-source-spans-lookup-bounds-with-fuel
@@ -10676,19 +10803,30 @@
   [instr : (& CompilerIrInstr)]) : CompilerMaybeSourceLocation
   (match spans
     [(Spans _ instr-entries _ _)
-      (match (compiler-source-spans-instr-key function instr)
-        [(No) (No)]
-        [(Some key)
-          (match (compiler-ir-global-shared-view key)
-            [(Bounds key-function ok-label)
-              (compiler-source-spans-lookup-bounds
-                (& instr-entries)
-                key-function
-                ok-label)]
-            [_
-              (compiler-source-spans-instr-entry-list-lookup
-                (& instr-entries)
-                key)])])]))
+      (if (= instr-entries.len 0)
+        (No)
+        (match instr
+          [(BoundsCheck _ _ label)
+            (compiler-source-spans-lookup-bounds
+              (& instr-entries)
+              function
+              label)]
+          [(Store name _ _)
+            (compiler-source-spans-instr-entry-list-lookup-fields
+              (& instr-entries)
+              function.value
+              name
+              (compiler-source-spans-instr-kind-store))]
+          [_
+            (let
+              [dst : i64 (compiler-ir-instr-dst instr)]
+              (if (< dst 0)
+                (No)
+                (compiler-source-spans-instr-entry-list-lookup-fields
+                  (& instr-entries)
+                  function.value
+                  dst
+                  (compiler-source-spans-instr-kind-value))))]))]))
 
 (define (compiler-source-spans-lookup-instr
   [spans : (& CompilerSourceSpans)]
@@ -10704,12 +10842,6 @@
 (define (compiler-source-spans-instr-count [spans : (& CompilerSourceSpans)]) : i64
   (match spans
     [(Spans _ _ instr-count _) instr-count]))
-
-(define (compiler-source-spans-instr-count-at-least?
-  [spans : (& CompilerSourceSpans)]
-  [minimum : i64]) : bool
-  (match spans
-    [(Spans _ _ instr-count _) (>= instr-count minimum)]))
 
 (define (compiler-source-spans-append-new
   [base : CompilerSourceSpans]

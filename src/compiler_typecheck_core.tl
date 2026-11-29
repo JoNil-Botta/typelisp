@@ -99542,8 +99542,7 @@
           (tc-tli-hydrated-fn-summary-arena-arg-store? ctx canonical-id index)))]
     [else false]))
 
-(define (tc-arena-store-late-diagnostics [ctx : TcContext])
-  (:cold) : cdiag.CompilerDiagnosticList
+(define (tc-arena-store-late-diagnostics [ctx : TcContext]) : cdiag.CompilerDiagnosticList
   (let
     [out : cdiag.CompilerDiagnosticList (cdiag.compiler-diagnostic-list-empty)]
     [state : (MutPtr TcGlobalCallEffects) (tc-global-call-effects-ensure! ctx)]

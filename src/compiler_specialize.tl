@@ -5300,8 +5300,7 @@
 (define (spec-ptr-addr-of-place-value-conflict-with-owner
   [owner : (& owner SpecOwnerContext)]
   [place : (& ast.AstExpr)]
-  [subs : (& subs SpecValueSubst)])
-  (:cold) : SpecMaybeId
+  [subs : (& subs SpecValueSubst)]) : SpecMaybeId
   (let
     [pools : ast.AstNodePoolContext (spec-owner-pools owner)]
     (match (ast.ast-expr-unspan-with-pools pools place)

@@ -462,8 +462,7 @@
           (string.substring trimmed 8 (- (string.string-length trimmed) 8)))
         (No "doctest output metadata must be '-' or 'literal:<escaped text>'")))))
 
-(define (doc-test-string-blank? [text : (& text str)])
-  (:cold) : bool
+(define (doc-test-string-blank? [text : (& text str)]) : bool
   (let
     [n : i64 (string.string-length text)]
     [i : i64 0]
@@ -516,8 +515,7 @@
 (define (doc-test-item-doc-comment-body [line : String]) : DocTestMaybeString
   (doc-test-doc-comment-body-with-prefix line ";:"))
 
-(define (doc-test-starts-with-form-head? [text : (& text str)] [head : String])
-  (:cold) : bool
+(define (doc-test-starts-with-form-head? [text : (& text str)] [head : String]) : bool
   (if (source_text.starts-with? text head)
     (let
       [head-len : i64 (string.string-length head)]
@@ -529,8 +527,7 @@
           (or (doc-test-space? c) (= c '(') (= c ')')))))
     false))
 
-(define (doc-test-supported-item-declaration? [line : String])
-  (:cold) : bool
+(define (doc-test-supported-item-declaration? [line : String]) : bool
   (let
     [trimmed : String (doc-test-trim-left line)]
     (if (> (string.string-length trimmed) 0)
@@ -939,8 +936,7 @@
 (define (doc-test-scan-doc-block-from
   [lines : (& lines doc_line_vec.Vec)]
   [index : i64]
-  [state : DocTestScanState])
-  (:cold) : DocTestScanState
+  [state : DocTestScanState]) : DocTestScanState
   (if (>= index (doc_line_vec.len (& lines)))
     state
     (let
@@ -981,8 +977,7 @@
 
 (define (doc-test-scan-doc-block
   [lines : (& lines doc_line_vec.Vec)]
-  [state : DocTestScanState])
-  (:cold) : DocTestScanState
+  [state : DocTestScanState]) : DocTestScanState
   (doc-test-scan-doc-block-from lines 0 state))
 
 (define (doc-test-extract-source [src : String]) : DocTestExtraction
@@ -1088,8 +1083,7 @@
       (> (string.string-length (& rendered)) 0)
       (doc_svec.push-ref! advisories-out rendered))))
 
-(define (doc-test-join-advisories [chunks : (& chunks doc_svec.Vec)])
-  (:cold) : String
+(define (doc-test-join-advisories [chunks : (& chunks doc_svec.Vec)]) : String
   (let
     [count : i64 (doc_svec.len chunks)]
     (if (= count 0)
@@ -1104,8 +1098,7 @@
   (doc_run_failure_vec.new))
 
 (define (doc-test-run-failure-list-count
-  [failures : (& failures doc_run_failure_vec.Vec)])
-  (:cold) : i64
+  [failures : (& failures doc_run_failure_vec.Vec)]) : i64
   (doc_run_failure_vec.len (& failures)))
 
 (define (doc-test-run-failure-list-ref
@@ -1852,8 +1845,7 @@
   [failures : doc_run_failure_vec.Vec]
   [stdlib-roots : doc_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [advisories-out : (&mut advisories-out doc_svec.Vec)])
-  (:cold) : doc_run_failure_vec.Vec
+  [advisories-out : (&mut advisories-out doc_svec.Vec)]) : doc_run_failure_vec.Vec
   (let
     ;; Taken before the first example's interner reset; see
     ;; doc-test-typecheck-example-with-roots-and-cfg.
@@ -1924,8 +1916,7 @@
   [path : String]
   [errors : (& errors doc_error_vec.Vec)]
   [index : i64]
-  [failures : doc_run_failure_vec.Vec])
-  (:cold) : doc_run_failure_vec.Vec
+  [failures : doc_run_failure_vec.Vec]) : doc_run_failure_vec.Vec
   (if (>= index (doc-test-error-list-count errors))
     failures
     (let
@@ -1945,8 +1936,7 @@
 (define (doc-test-errors-to-failures
   [path : String]
   [errors : doc_error_vec.Vec]
-  [failures : doc_run_failure_vec.Vec])
-  (:cold) : doc_run_failure_vec.Vec
+  [failures : doc_run_failure_vec.Vec]) : doc_run_failure_vec.Vec
   (doc-test-errors-to-failures-from path errors 0 failures))
 
 (define (doc-test-run-source-with-roots

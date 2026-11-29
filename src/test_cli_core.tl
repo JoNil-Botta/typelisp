@@ -2459,8 +2459,7 @@
 
 (define (tltest-inline-stdlib-source?
   [source : (& source str)]
-  [roots : cli_svec.Vec])
-  (:cold) : bool
+  [roots : cli_svec.Vec]) : bool
   (let
     [normalized : String (compiler_load.compiler-load-normalize-path source)]
     [stdlib-path : String

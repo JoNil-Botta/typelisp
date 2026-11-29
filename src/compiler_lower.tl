@@ -79671,8 +79671,7 @@
 (define (lower-debug-type-root!
   [owner : CompilerLowerState]
   [ctx : tc_core.TcContext]
-  [ty : ast.AstType])
-  (:cold) : unit
+  [ty : ast.AstType]) : unit
   (when
     (ir.compiler-debug-info-enabled?)
     (let

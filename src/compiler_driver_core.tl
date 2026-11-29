@@ -652,8 +652,7 @@
 (define (compiler-driver-allocation-profile-snapshot-for-job!
   [typecheck-state : compiler_typecheck_core.TcJobState]
   [phase : String]
-  [lower-state : compiler_lower.CompilerLowerState])
-  (:cold) : unit
+  [lower-state : compiler_lower.CompilerLowerState]) : unit
   (if (= (allocation_profile.compiler-allocation-profile-control! 0 "" "" 0) 0)
     unit
     (begin
@@ -6624,16 +6623,14 @@
         buf))))
 
 (define (compiler-driver-render-advisories
-  [advisories : (& advisories compiler_diagnostic.CompilerAdvisoryList)])
-  (:cold) : String
+  [advisories : (& advisories compiler_diagnostic.CompilerAdvisoryList)]) : String
   (if (= (compiler_diagnostic.compiler-advisory-list-count advisories) 0)
     ""
     (text_buf.render
       (compiler-driver-append-advisories advisories (text_buf.empty)))))
 
 (define (compiler-driver-print-advisories
-  [advisories : (& advisories compiler_diagnostic.CompilerAdvisoryList)])
-  (:cold) : unit
+  [advisories : (& advisories compiler_diagnostic.CompilerAdvisoryList)]) : unit
   (let
     [rendered : String (compiler-driver-render-advisories advisories)]
     (when (> (string.string-length (& rendered)) 0) (io.print-error rendered))))

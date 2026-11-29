@@ -17053,8 +17053,7 @@
 (define (compiler-load-manifest-validate-rev-entries
   [path : String]
   [entries : (& program (Slice reader.SpannedSexpr))]
-  [manifest : CompilerPkgManifest])
-  (:cold) : ResultCompilerPkgManifestDiagnostic
+  [manifest : CompilerPkgManifest]) : ResultCompilerPkgManifestDiagnostic
   (match entries
     [(slice entry & rest)
       (match (reader.spanned-sexpr-view entry)
@@ -17103,8 +17102,7 @@
 (define (compiler-load-manifest-validate-rev-fields
   [path : String]
   [fields : reader.SpannedSexpr]
-  [manifest : CompilerPkgManifest])
-  (:cold) : ResultCompilerPkgManifestDiagnostic
+  [manifest : CompilerPkgManifest]) : ResultCompilerPkgManifestDiagnostic
   (match (reader.spanned-sexpr-view fields)
     [(List (slice field & _) _)
       (match (reader.spanned-sexpr-view field)
@@ -17128,8 +17126,7 @@
 (define (compiler-load-manifest-validate-library-dependencies
   [path : String]
   [form : reader.SpannedSexpr]
-  [manifest : CompilerPkgManifest])
-  (:cold) : ResultCompilerPkgManifestDiagnostic
+  [manifest : CompilerPkgManifest]) : ResultCompilerPkgManifestDiagnostic
   (match (compiler-pkg-manifest-first-library-dependency (& manifest))
     [(NoDependency)
       (compiler-load-manifest-validate-rev-fields

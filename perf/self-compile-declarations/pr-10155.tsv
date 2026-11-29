@@ -1,1 +1,1 @@
-self_compile/compile_cli_opt1	+17729.49	Same-host Cachegrind against a2e66fcfa measured 118773337902 to 120879129115 Ir for resolved configuration, origin rendering, per-job debug and framed worker transport.
+self_compile/compile_cli_opt1	+17585.53	Same-host Cachegrind against a2e66fcfa measured 118773337902 to 120862029604 Ir for resolved configuration, origin rendering, per-job debug and framed worker transport.

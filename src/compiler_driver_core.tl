@@ -3301,6 +3301,19 @@
 (defenum CompilerDriverEmitted
   (Emitted ResultCompilerDriverEmit compiler_diagnostic.CompilerAdvisoryList))
 
+(define (compiler-driver-machine-outlining?
+  [closed-executable : bool]
+  [opt-level : i64]
+  [emit-entry : bool]
+  [crt-entry : bool]
+  [debug? : bool]) : bool
+  (and
+    closed-executable
+    (opt_level.opt-level-full? opt-level)
+    emit-entry
+    (not crt-entry)
+    (not debug?)))
+
 (define (compiler-driver-set-closed-executable!
   [backend-state : be_state.CompilerBackendState]
   [closed-executable : bool]
@@ -3310,12 +3323,12 @@
   [debug? : bool]) : unit
   (be_state.compiler-backend-state-set-closed-executable!
     backend-state
-    (and
+    (compiler-driver-machine-outlining?
       closed-executable
-      (opt_level.opt-level-full? opt-level)
+      opt-level
       emit-entry
-      (not crt-entry)
-      (not debug?))))
+      crt-entry
+      debug?)))
 
 ;; One lowered result's emit: keep the program shells retirement needs,
 ;; retire the lowered source arena around the route's emit body, then drop

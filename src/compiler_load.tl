@@ -15489,6 +15489,8 @@
   (Profile))
 
 (defstruct ResolvedCompilerEffects
+  (name String)
+  (discovery bool)
   (frontend bool)
   (runtime-lower bool)
   (runtime-optimize bool)
@@ -15496,15 +15498,58 @@
   (tlci-catalog bool)
   (artifact-lookup bool))
 
+;; Stdlib roots affect ordered discovery. The frontend consumes discovery as
+;; a child. Profile selects the artifact location once its values are resolved.
 (define (resolved-compiler-field-effects [field : ResolvedCompilerField]) : ResolvedCompilerEffects
   (match field
-    [(Target) (ResolvedCompilerEffects true true false true true true)]
-    [(BackendMode) (ResolvedCompilerEffects false true false true true false)]
-    [(OptLevel) (ResolvedCompilerEffects false false true true false false)]
-    [(StdlibRoots) (ResolvedCompilerEffects true false false false false false)]
-    [(Cfg) (ResolvedCompilerEffects true false false false false false)]
-    [(Debug) (ResolvedCompilerEffects true true true true false false)]
-    [(Profile) (ResolvedCompilerEffects false false false false false true)]))
+    [(Target)
+      (ResolvedCompilerEffects "target" false true true false true false true)]
+    [(BackendMode)
+      (ResolvedCompilerEffects
+        "backend-mode"
+        false
+        false
+        true
+        false
+        true
+        true
+        false)]
+    [(OptLevel)
+      (ResolvedCompilerEffects
+        "opt-level"
+        false
+        false
+        true
+        true
+        true
+        false
+        false)]
+    [(StdlibRoots)
+      (ResolvedCompilerEffects
+        "stdlib-roots"
+        true
+        false
+        false
+        false
+        false
+        false
+        false)]
+    ;; The closed-executable-image predicate also selects machine outlining
+    ;; on applicable emission routes.
+    [(Cfg)
+      (ResolvedCompilerEffects "cfgs" false true false false true false false)]
+    [(Debug)
+      (ResolvedCompilerEffects "debug" false true true true true false false)]
+    [(Profile)
+      (ResolvedCompilerEffects
+        "profile"
+        false
+        false
+        false
+        false
+        false
+        false
+        true)]))
 
 (defenum ResolvedCompilerOrigin
   (Builtin)

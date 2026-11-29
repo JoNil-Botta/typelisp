@@ -34,6 +34,11 @@ step explicit-human
 run check --message-format human good.tl
 stdout contains Type checking passed!
 stderr empty
+step machine-success
+exec "{{compiler}}" check --message-format json good.tl > "{{dir}}/events"
+exit 0
+stderr contains Type checking passed!
+sh jq -e -s 'length == 1 and .[0].schema_version == 1 and .[0].kind == "command-status" and .[0].exit_code == 0' "{{dir}}/events" >/dev/null
 
 case diagnostic-multiple-files
 file main.tl

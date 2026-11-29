@@ -4,13 +4,16 @@
 ;; Consumer and retirement condition: docs/compiler-core-ir-dependencies.md.
 (import stdlib.io)
 (import stdlib.json)
+(import cli_event_core as events)
 
 (define (compiler-dependency-trace [kind : String] [value : String]) : unit
-  (io.println
-    "{}"
-    (json.stringify
-      (json.JsonArray
-        (box
-          (json.list-cons
-            (json.JsonString kind)
-            (json.list-cons (json.JsonString value) (json.list-empty))))))))
+  (io.write-print-piece
+    (events.report-fd)
+    true
+    (&
+      (json.stringify
+        (json.JsonArray
+          (box
+            (json.list-cons
+              (json.JsonString kind)
+              (json.list-cons (json.JsonString value) (json.list-empty)))))))))

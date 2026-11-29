@@ -880,7 +880,7 @@
 (define (cli-tool-write-report [text : String])
   (:cold) : unit
   (when (= (string.string-length (& text)) 0) (return unit))
-  (cli-tool-check-stdout (events.write-guarded io.stdout-report-fd (& text))))
+  (cli-tool-check-stdout (events.write-guarded (events.report-fd) (& text))))
 
 (define (cli-tool-panic-read [error : io.IoError])
   (:cold) : never

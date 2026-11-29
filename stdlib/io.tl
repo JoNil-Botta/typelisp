@@ -638,19 +638,10 @@
         (byte_buf.bytes-data contents)
         (byte_buf.bytes-length contents)))))
 
-;: Descriptor used for stdout reports. Its initial value is 1.
-(define stdout-report-fd : i64
-  1)
-
-;: Route in-process human reports to stderr when a CLI owns stdout exclusively.
-;: Explicit descriptor writes and child process streams are unaffected.
-(define (redirect-stdout-reports-to-stderr!) : unit
-  (set! stdout-report-fd 2))
-
 ;: Bounded Formatter adapter for stdout; the context is intentionally unused.
 (define (format-stdout-write-raw [_context : i64] [data : String]) : i64
   (unsafe
-    (write-string-fd-status stdout-report-fd (& data))))
+    (write-string-fd-status 1 (& data))))
 
 ;: Bounded Formatter adapter for stderr; the context is intentionally unused.
 (define (format-stderr-write-raw [_context : i64] [data : String]) : i64
@@ -662,11 +653,7 @@
   (let
     [status : i64
       (unsafe
-        (write-string-fd-status
-          (if (= fd 1)
-            stdout-report-fd
-            fd)
-          text))]
+        (write-string-fd-status fd text))]
     (if (= status 0)
       (when
         newline?
@@ -2630,7 +2617,7 @@
   (let
     [status : i64
       (unsafe
-        (write-bytes-fd-status stdout-report-fd contents))]
+        (write-bytes-fd-status 1 contents))]
     (if (= status io-status-ok)
       unit
       (platform-exit 134))))

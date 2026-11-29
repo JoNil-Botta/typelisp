@@ -2047,9 +2047,8 @@
                           true))))
                   (unless
                     (user_config.user-config-quiet?)
-                    (io.print-format
-                      "{}"
-                      (str_cat.str-cat "Built " destination "\n")))
+                    (events.write-report
+                      (& (str_cat.str-cat "Built " destination "\n"))))
                   0])])])]
     (source-tool-clean-temp-files files false)
     (match link-dir

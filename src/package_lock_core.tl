@@ -5,6 +5,7 @@
 ;; shared atomic, conflict-aware filesystem commit boundary. Build-time
 ;; fetch/replay behavior remains owned by the package build pipeline.
 (import stdlib.iterator)
+(import cli_event_core as events)
 (import compiler_owned_view as owned_view)
 (import stdlib.byte_buf)
 (import package_lock_controls_core as lock_controls)
@@ -780,8 +781,10 @@
     (begin
       (when
         (string.eq phase "after-sharing-failure")
-        (io.stdout-write-line
-          (byte_buf.str-as-bytes "observed sharing failure")))
+        (io.write-print-piece
+          (events.report-fd)
+          true
+          "observed sharing failure"))
       (match (& controls.release-file)
         [(EnvNoString)
           (match (time.sleep-ms 2000)

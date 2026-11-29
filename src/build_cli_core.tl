@@ -5338,24 +5338,24 @@
   (:cold) : i64
   (if (and announce (not (user_config.user-config-quiet?)))
     (begin
-      (io.print-format
-        "{}"
-        (str_cat.str-cat
-          (if runtime-dirty
-            "Built "
-            "Fresh ")
-          artifact-path
-          "\n"))
-      (when
-        (> (string.string-length (& tlci-path)) 0)
-        (io.print-format
-          "{}"
+      (events.write-report
+        (&
           (str_cat.str-cat
-            (if tlci-dirty
+            (if runtime-dirty
               "Built "
               "Fresh ")
-            tlci-path
+            artifact-path
             "\n")))
+      (when
+        (> (string.string-length (& tlci-path)) 0)
+        (events.write-report
+          (&
+            (str_cat.str-cat
+              (if tlci-dirty
+                "Built "
+                "Fresh ")
+              tlci-path
+              "\n"))))
       0)
     0))
 

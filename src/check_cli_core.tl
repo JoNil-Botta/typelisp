@@ -129,7 +129,7 @@
 
 (define (selfhost-check-print-passed)
   (:cold) : i64
-  (io.print-format "{}" "Type checking passed!\n")
+  (events.write-report "Type checking passed!\n")
   0)
 
 (define (selfhost-check-report-diagnostics
@@ -263,7 +263,7 @@
       (events.report-error (& outcome.stderr)))
     (when
       (> (string.string-length (& outcome.stdout)) 0)
-      (io.print-format "{}" outcome.stdout))
+      (events.write-report (& outcome.stdout)))
     outcome.status))
 
 (define (selfhost-check-batch-line-count [text : (& text str)])

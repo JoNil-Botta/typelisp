@@ -35,4 +35,5 @@ step lint-without-source
 sh mv "{{dir}}/provider.tl" "{{dir}}/provider.saved.tl"
 run lint consumer.tl --check --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli plain.tli
 exit nonzero
+stderr contains error[E0607]:
 stderr contains prebuilt macro provider/pass-through has no runnable .tlci entry and its source body is unavailable

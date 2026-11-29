@@ -574,12 +574,13 @@
       flags
       (match (& cleanup)
         [(No) 0]
-        [_ 16]))
+        [_ tli.tli-type-has-cleanup]))
     size
     align
     repr-kind
     repr-align
     cleanup
+    ""
     (tli-extract-lifetimes lifetimes)
     body))
 
@@ -1226,7 +1227,8 @@
       index
       digest)))
 
-(define (tli-extract-package-link-symbol
+(define (tli-extract-archive-link-symbol
+  [package-archive : bool]
   [decl-path : (& str)]
   [raw-module-name : (& str)]
   [spelling : (& str)])
@@ -1247,7 +1249,28 @@
           (symbols.compiler-symbol-module-key
             (string.copy raw-module-name)
             (string.copy spelling))))]
-    (hydrate.tli-hydrate-archive-user-symbol (& logical))))
+    (hydrate.tli-hydrate-archive-user-symbol
+      (&
+        (if package-archive
+          (tli.tli-package-runtime-name (& logical))
+          logical)))))
+
+(define (tli-extract-native-symbol
+  [is-stdlib : bool]
+  [package-archive : bool]
+  [module-name : (& str)]
+  [raw-module-name : (& str)]
+  [decl-path : (& str)]
+  [spelling : (& str)]) : String
+  (if is-stdlib
+    (symbols.compiler-symbol-module-key
+      (string.copy module-name)
+      (string.copy spelling))
+    (tli-extract-archive-link-symbol
+      package-archive
+      decl-path
+      raw-module-name
+      spelling)))
 
 (define (tli-extract-value!
   [out : (&mut TliExtractModule)]
@@ -1261,6 +1284,7 @@
   [raw-module-name : (& str)]
   [decl-path : (& str)]
   [is-stdlib : bool]
+  [package-archive : bool]
   [name : i64]
   [expr : i64]
   [flags : i64])
@@ -1268,11 +1292,13 @@
   (let
     [spelling : String (tli-extract-name name)]
     [symbol : String
-      (if is-stdlib
-        (symbols.compiler-symbol-module-key
-          (string.copy (& module-name))
-          (string.copy (& spelling)))
-        (tli-extract-package-link-symbol decl-path raw-module-name (& spelling)))]
+      (tli-extract-native-symbol
+        is-stdlib
+        package-archive
+        (& module-name)
+        raw-module-name
+        decl-path
+        (& spelling))]
     [ty : ast.AstType
       (match (tc.tc-lookup-id
         env
@@ -1697,6 +1723,7 @@
   [raw-module-name : (& str)]
   [decl-path : (& str)]
   [is-stdlib : bool]
+  [package-archive : bool]
   [index : i64]
   [name : i64]
   [params : ast.AstParamList]
@@ -1717,11 +1744,13 @@
         [(Err message) (io.panic message)])]
     [spelling : String (tli-extract-name name)]
     [fn-symbol : String
-      (if is-stdlib
-        (symbols.compiler-symbol-module-key
-          (string.copy (& module-name))
-          (string.copy (& spelling)))
-        (tli-extract-package-link-symbol decl-path raw-module-name (& spelling)))]
+      (tli-extract-native-symbol
+        is-stdlib
+        package-archive
+        (& module-name)
+        raw-module-name
+        decl-path
+        (& spelling))]
     [result : ast.AstType (tc.tc-resolve-type ctx signature.ret)]
     [summary : tli.TliFnSummary
       (tli-extract-summary
@@ -1916,6 +1945,7 @@
   [raw-module-name : (& str)]
   [decl-path : (& str)]
   [is-stdlib : bool]
+  [package-archive : bool]
   [index : i64]
   [unsafe-decl : bool]
   [decl : (& ast.AstDecl)]
@@ -1923,6 +1953,7 @@
   [facts : (& facts TliExtractEffects)])
   (:cold) : unit
   (let
+    [first-type : i64 out.types.len]
     [comptime-only : bool (tli-extract-comptime? ctx decl)]
     [type-flags : i64
       (+
@@ -1947,6 +1978,7 @@
           raw-module-name
           decl-path
           is-stdlib
+          package-archive
           name
           expr
           (+
@@ -1964,6 +1996,7 @@
           raw-module-name
           decl-path
           is-stdlib
+          package-archive
           index
           name
           params
@@ -2061,14 +2094,13 @@
         (let
           [spelling : String (tli-extract-name name)]
           [symbol : String
-            (if is-stdlib
-              (symbols.compiler-symbol-module-key
-                (string.copy (& module-name))
-                (string.copy (& spelling)))
-              (tli-extract-package-link-symbol
-                decl-path
-                raw-module-name
-                (& spelling)))]
+            (tli-extract-native-symbol
+              is-stdlib
+              package-archive
+              (& module-name)
+              raw-module-name
+              decl-path
+              (& spelling))]
           [variant-indices : (__tl_dyn-array i64)
             (tli-extract-dispatch-variant-indices ctx (& variants))]
           [sig-ast : ast.AstType
@@ -2093,7 +2125,21 @@
               (tli-extract-flag unsafe-decl 1)
               sig-tli
               summary)))]
-      [_ unit])))
+      [_ unit])
+    ;; Only the package producer knows the path and raw module used for its archive.
+    ;; A moduleless declaration still has a qualified public interface name.
+    (when
+      (and package-archive (> out.types.len first-type))
+      (match (& (array-ref out.types.slots first-type).cleanup)
+        [(Fn name)
+          (set!
+            (array-ref out.types.slots first-type).cleanup-link-symbol
+            (tli-extract-archive-link-symbol
+              package-archive
+              decl-path
+              raw-module-name
+              (& (hydrate.tli-hydrate-symbol-leaf name))))]
+        [_ unit]))))
 
 (define (tli-extract-find-module
   [sources : (& sources (__tl_dyn-array TliSource))]
@@ -2260,6 +2306,7 @@
   [source : (& TliSource)]
   [path : String]
   [cfg-digest : (& (Array u8 32))]
+  [package-archive : bool]
   [record : TliExtractModule])
   (:cold) : tli.TliModuleRecord
   (match record
@@ -2271,7 +2318,9 @@
           (> (array-length inits) 0)
           (set!
             (array-ref inits 0)
-            (tli.tli-module-init-symbol (& source.module-name))))
+            (if package-archive
+              (tli.tli-package-module-init-symbol (& source.module-name))
+              (tli.tli-module-init-symbol (& source.module-name)))))
         (tli.TliModuleRecord
           (string.copy (& source.module-name))
           path
@@ -2542,6 +2591,7 @@
   [bundle-flags : i64]
   [build : String]
   [target : String]
+  [package-archive : bool]
   [companion : (& TliPackageCompanionBinding)])
   (:cold) : tli.TliBundle
   ;; Macro-expansion CTFE probes aggregate layouts before generated-instance
@@ -2665,6 +2715,7 @@
                 (& raw-module-name)
                 (& decl-path)
                 is-stdlib
+                package-archive
                 index
                 (array-ref unsafe-decls index)
                 (& decl)
@@ -2678,6 +2729,7 @@
           (& (array-ref sources slot))
           (string.copy (& (array-ref paths-out slot)))
           cfg-digest
+          package-archive
           (tuple-ref (__tl_array-take! records live slot) 1))))
     (let
       [sorted : (__tl_dyn-array tli.TliModuleRecord)
@@ -2740,6 +2792,7 @@
       bundle-flags
       build
       target
+      false
       (& empty-companion))))
 
 (define (tli-extract
@@ -3272,8 +3325,11 @@
                     (let
                       [fn-text : String (ir.compiler-ir-symbol-text fn-name)]
                       [expected-wrapper : String
-                        (tli.tli-module-init-symbol
-                          (& (array-ref sorted-names slot)))]
+                        (if is-stdlib?
+                          (tli.tli-module-init-symbol
+                            (& (array-ref sorted-names slot)))
+                          (tli.tli-package-module-init-symbol
+                            (& (array-ref sorted-names slot))))]
                       (when
                         (string.eq (& fn-text) (& expected-wrapper))
                         (when

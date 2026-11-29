@@ -140,6 +140,15 @@
       [(= fd (cast 2 : i32)) (io-win-get-std-handle (cast -12 : i32))]
       [else (cast fd : i64)])))
 
+(cfg
+  windows
+  (define (io-windows-error-status [code : i64]) : i64
+    (cond
+      [(or (= code 80) (= code 183)) 17]
+      [(= code 5) 13]
+      [(or (= code 2) (= code 3)) 2]
+      [else code])))
+
 ;: Windows `_write` replacement via WriteFile; returns bytes written or -1.
 (cfg
   windows
@@ -157,7 +166,10 @@
               (ptr-cast (__tl_array-data written) : (MutPtr i32))
               0))]
         (if (= ok (cast 0 : i32))
-          (cast -1 : i32)
+          (begin
+            (set-error-code
+              (io-windows-error-status (cast (io-win-get-last-error) : i64)))
+            (cast -1 : i32))
           (array-ref written 0))))))
 
 ;: Windows `_read` replacement via ReadFile; a broken pipe (error 109) is EOF.
@@ -177,9 +189,13 @@
               (ptr-cast (__tl_array-data nread) : (MutPtr i32))
               0))]
         (if (= ok (cast 0 : i32))
-          (if (= (io-win-get-last-error) (cast 109 : i32))
-            (cast 0 : i32)
-            (cast -1 : i32))
+          (let
+            [code : i64 (cast (io-win-get-last-error) : i64)]
+            (if (= code 109)
+              (cast 0 : i32)
+              (begin
+                (set-error-code (io-windows-error-status code))
+                (cast -1 : i32))))
           (array-ref nread 0))))))
 
 ;: Windows `_close` replacement: std handles (fd 0/1/2) are a no-op, else
@@ -251,14 +267,8 @@
             (io-win-create-file path access 0x7 0 disp 0x80 0))]
         (if (= handle -1)
           (begin
-            (let
-              [code : i64 (cast (io-win-get-last-error) : i64)]
-              (set-error-code
-                (cond
-                  [(or (= code 80) (= code 183)) 17]
-                  [(= code 5) 13]
-                  [(or (= code 2) (= code 3)) 2]
-                  [else code])))
+            (set-error-code
+              (io-windows-error-status (cast (io-win-get-last-error) : i64)))
             (cast -1 : i32))
           (cast handle : i32))))))
 
@@ -310,14 +320,10 @@
   (let
     [n : i64 (string-length text)]
     [buf : (__tl_dyn-array u8) (__tl_make-array u8 (+ n 1))]
-    [i : i64 0]
-    (begin
-      (while (< i n)
-        (begin
-          (set! (array-ref buf i) (cast (string-ref text i) : u8))
-          (set! i (+ i 1))))
-      (set! (array-ref buf n) (cast '\0' : u8))
-      buf)))
+    (unsafe
+      (string.str-copy-bytes-into (string-data text) (__tl_array-data buf) 0 n))
+    (set! (array-ref buf n) (cast '\0' : u8))
+    buf))
 
 ;: Return a mutable pointer to a dynamic array's private byte storage.
 ;: This is a macro so the low-level array-data operation reads the caller's
@@ -1604,41 +1610,61 @@
 
 ;: Read the entire seekable descriptor `fd` into an active-arena byte buffer.
 (unsafe
-  (define (read-fd-to-byte-buf [fd : i64]) : byte_buf.ByteBuf
+  (define (try-read-fd-to-byte-buf [fd : i64] [path : (& str)]) : ResultIoBytes
     (let
       [end : i64
         (unsafe
           (stdlib.io.platform-lseek fd 0 2))]
-      (if (< end 0)
-        (panic "tl: read-file failed\n")
-        (begin
-          (if (<
-            (unsafe
-              (stdlib.io.platform-lseek fd 0 0))
-            0)
-            (panic "tl: read-file failed\n")
-            unit)
-          (let
-            [buf : (__tl_dyn-array u8) (__tl_make-array u8 end)]
-            [offset : i64 0]
-            [done : bool false]
-            (begin
-              (while (if (not done)
-                (< offset end)
-                false)
-                (let
-                  [read-count : i64
-                    (unsafe
-                      (stdlib.io.platform-read
-                        fd
-                        (ptr-offset (stdlib.io.array-ptr buf) offset)
-                        (- end offset)))]
-                  (if (< read-count 0)
-                    (panic "tl: read-file failed\n")
-                    (if (= read-count 0)
-                      (set! done true)
-                      (set! offset (+ offset read-count))))))
-              (byte_buf.from-array-prefix buf offset))))))))
+      (when
+        (< end 0)
+        (return (ErrIoBytes (error-from-status path (last-error-code)))))
+      (when
+        (<
+          (unsafe
+            (stdlib.io.platform-lseek fd 0 0))
+          0)
+        (return (ErrIoBytes (error-from-status path (last-error-code)))))
+      ;; A directory's end offset can be a filesystem cursor. Read before
+      ;; allocating from that offset, and keep the first byte on success.
+      (let
+        [first : (__tl_dyn-array u8) (__tl_make-array u8 1)]
+        [offset : i64
+          (unsafe
+            (platform-read fd (array-ptr first) 1))]
+        (when
+          (< offset 0)
+          (return (ErrIoBytes (error-from-status path (last-error-code)))))
+        (when
+          (= offset 0)
+          (return (OkIoBytes (byte_buf.from-array-prefix first 0))))
+        (when
+          (<= end offset)
+          (return (OkIoBytes (byte_buf.from-array-prefix first end))))
+        (let
+          [buf : (__tl_dyn-array u8) (__tl_make-array u8 end)]
+          (set! (array-ref buf 0) (array-ref first 0))
+          (while (< offset end)
+            (let
+              [count : i64
+                (unsafe
+                  (stdlib.io.platform-read
+                    fd
+                    (ptr-offset (array-ptr buf) offset)
+                    (- end offset)))]
+              (when
+                (< count 0)
+                (return (ErrIoBytes (error-from-status path (last-error-code)))))
+              (when (= count 0) (break))
+              (+= offset count)))
+          (OkIoBytes (byte_buf.from-array-prefix buf offset)))))))
+
+;: Read a seekable descriptor, leaving it open and aborting on I/O failure.
+(unsafe
+  (define (read-fd-to-byte-buf [fd : i64]) : byte_buf.ByteBuf
+    (match (unsafe
+      (try-read-fd-to-byte-buf fd ""))
+      [(OkIoBytes contents) contents]
+      [(ErrIoBytes _) (panic "tl: read-file failed\n")])))
 
 ;: Return the host status code for reading `path`.
 (define (read-file-status [path : (& path str)]) : i64
@@ -1668,21 +1694,9 @@
 
 ;: Read a whole file into an active-arena byte buffer, aborting on host failure.
 (define (read-file [path : String]) : byte_buf.ByteBuf
-  (let
-    [path-bytes : (__tl_dyn-array u8) (c-string path)]
-    [fd : i64
-      (unsafe
-        (platform-open (array-const-ptr path-bytes) (open-read-flags) 0))]
-    (if (< fd 0)
-      (panic "tl: read-file failed\n")
-      (let
-        [contents : byte_buf.ByteBuf
-          (unsafe
-            (read-fd-to-byte-buf fd))]
-        (begin
-          (unsafe
-            (platform-close fd))
-          contents)))))
+  (match (try-read-file (& path))
+    [(OkIoBytes contents) contents]
+    [(ErrIoBytes _) (panic "tl: read-file failed\n")]))
 
 ;: Write borrowed bytes to `path` using `flags`, returning a host status code.
 (define (write-path-status
@@ -2485,15 +2499,22 @@
 ;:
 ;: Missing paths return `IoNotFound`. Empty paths return `IoInvalidPath`.
 (define (try-read-file [path : (& path str)]) : ResultIoBytes
-  (let
-    [path-text : String (string.copy path)]
-    (if (empty-path? path)
-      (ErrIoBytes (invalid-path-error path))
-      (let
-        [status : i64 (read-file-status path-text)]
-        (if (= status io-status-ok)
-          (OkIoBytes (read-file path-text))
-          (ErrIoBytes (error-from-status path status)))))))
+  (if (empty-path? path)
+    (ErrIoBytes (invalid-path-error path))
+    (let
+      [path-bytes : (__tl_dyn-array u8) (c-string path)]
+      [fd : i64
+        (unsafe
+          (platform-open (array-const-ptr path-bytes) (open-read-flags) 0))]
+      (if (< fd 0)
+        (ErrIoBytes (error-from-status path (last-error-code)))
+        (let
+          [result : ResultIoBytes
+            (unsafe
+              (try-read-fd-to-byte-buf fd path))]
+          (unsafe
+            (platform-close fd))
+          result)))))
 
 ;: Write `contents` to `path`, returning a structured result.
 ;:

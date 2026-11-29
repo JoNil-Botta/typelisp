@@ -6,15 +6,15 @@ each trusted source
 
 case package-cleanup-producer-identity
 
-file first/typelisp.pkg
+file foo-bar/typelisp.pkg
 (package (name "foo-bar") (version "0.1.0") (kind "lib"))
 end-file
-file first/src/first-hooks.tl
+file foo-bar/src/first-hooks.tl
 (define total : i64 0)
 (define (close-value [value : i64]) : unit (set! total (+ total value)))
 (define (count) : i64 total)
 end-file
-file first/src/lib.tl
+file foo-bar/src/lib.tl
 (import first-hooks.close-value)
 (import first-hooks.count as hook-count)
 (defstruct Word (:cleanup drop-word) (x i64 (:cleanup close-value)))
@@ -23,15 +23,15 @@ file first/src/lib.tl
 (define (unused-collision) : i64 1)
 (define (answer-first) : i64 42)
 end-file
-file second/typelisp.pkg
+file foo_bar/typelisp.pkg
 (package (name "foo_bar") (version "0.1.0") (kind "lib"))
 end-file
-file second/src/second-hooks.tl
+file foo_bar/src/second-hooks.tl
 (define total : i64 0)
 (define (close-value [value : i64]) : unit (set! total (+ total (* 2 value))))
 (define (count) : i64 total)
 end-file
-file second/src/lib.tl
+file foo_bar/src/lib.tl
 (import second-hooks.close-value as release-value)
 (import second-hooks.count as hook-count)
 (defstruct Word (:cleanup drop-word) (x i64 (:cleanup release-value)))
@@ -43,7 +43,7 @@ file second/src/lib.tl
 end-file
 file app/typelisp.pkg
 (package (name "app") (version "0.1.0") (kind "bin")
-  (dependencies (foo-bar "../first") (foo_bar "../second")))
+  (dependencies (foo-bar "../foo-bar") (foo_bar "../foo_bar")))
 end-file
 file app/src/main.tl
 (import stdlib.test)
@@ -108,3 +108,27 @@ step duplicate-discharge
 exec env TYPELISP_LINUX_DIRECT_OBJECT=1 TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --cfg duplicate-cleanup
 exit 1
 stderr contains moved
+
+case package-named-stdlib
+each -
+
+file stdlib/typelisp.pkg
+(package (name "stdlib") (version "0.1.0") (kind "lib"))
+end-file
+file stdlib/src/lib.tl
+(define (answer-first) : i64 42)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin")
+  (dependencies (stdlib "../stdlib")))
+end-file
+file app/src/main.tl
+(import stdlib.src.lib as a)
+(define (main) : i64 (a.answer-first))
+end-file
+
+step build
+exec env TYPELISP_LINUX_DIRECT_OBJECT=1 TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE=0 "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stderr match dependency-tlci-verification[|]phase=runtime-finished.*[|]tli-active=1[|]tli-package-bundles=1[|]tli-hydrated-package-bundles=1[|]tli-hydrated-modules=1.*[|]tli-force-source=0
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42

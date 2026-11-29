@@ -2023,6 +2023,10 @@
   [state : (& state CompilerLoadSessionState)]) : bool
   (compiler-load-session-state-bool-cell-get state.dependency-tlci-force-source))
 
+(define (compiler-load-dependency-tlci-force-source?) : bool
+  (compiler-load-session-state-dependency-tlci-force-source?
+    (& compiler-load-active-session-state)))
+
 (define (compiler-load-session-state-dependency-catalog-handle
   [state : (& CompilerLoadSessionState)]) : CompilerLoadDependencyCatalogHandle
   (CompilerLoadDependencyCatalogHandle
@@ -13493,17 +13497,25 @@
   [package-root : (& str)]
   [stdlib-roots : (& svec.Vec)]
   [path : String]
-  [path-id : i64]) : i64
+  [path-id : i64]
+  [force-source? : bool]) : i64
   (match (load_i64_i64_map.get cache path-id)
     [(LookupFound owned-id) owned-id]
     [(LookupMissing)
       (let
+        [source-producer-path : CompilerLoadMaybePath
+          (if force-source?
+            (compiler-load-package-source-producer-path (& path))
+            (CompilerLoadNoPath))]
         [owned : String
-          (compiler-load-package-owned-path
-            package-owner
-            package-root
-            stdlib-roots
-            path)]
+          (match source-producer-path
+            [(CompilerLoadSomePath owned) owned]
+            [(CompilerLoadNoPath)
+              (compiler-load-package-owned-path
+                package-owner
+                package-root
+                stdlib-roots
+                path)])]
         [owned-id : i64 (ci.intern-generated-canonical-name owned)]
         (load_i64_i64_map.insert-ref! cache path-id owned-id)
         owned-id)]))
@@ -13617,6 +13629,7 @@
     [normalized-entry-path : String (compiler-load-normalize-path entry-path)]
     [owned-cache : load_i64_i64_map.Map
       (load_i64_i64_map.with-capacity (+ (* count 2) 16))]
+    [force-source? : bool (compiler-load-dependency-tlci-force-source?)]
     [done : bool false]
     (while (not done)
       (match (ast.ast-decl-list-step decl-cursor)
@@ -13650,7 +13663,8 @@
                   (& (string.copy package-root))
                   stdlib-roots
                   decl-path
-                  decl-path-id))]
+                  decl-path-id
+                  force-source?))]
             [owned-path : String (ci.intern-str owned-path-id)]
             (ast.ast-decl-path-list-push-with-owner-and-provenance-id
               (&mut out)
@@ -13709,6 +13723,26 @@
                 manifest.name
                 manifest.version
                 manifest.settings)))])]))
+
+;; A source dependency may be nested inside the consumer's root. Use its own
+;; manifest even when its disk path also falls under the consumer's directory.
+(define (compiler-load-package-source-producer-path [path : (& str)]) : CompilerLoadMaybePath
+  (if (and
+    (not (compiler-load-stdlib-provider-path? path))
+    (match (fs.try-file-kind path)
+      [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
+      [_ false]))
+    (let
+      [source : String (compiler-load-canonical-path path)]
+      (match (compiler-load-package-entry-for-source (string.copy (& source)))
+        [(Ok entry)
+          (CompilerLoadSomePath
+            (compiler-load-owned-path-from-root
+              entry.owner
+              (& entry.manifest-dir)
+              source))]
+        [(Err _) (CompilerLoadNoPath)]))
+    (CompilerLoadNoPath)))
 
 (define (compiler-load-path-in-package-dependency?
   [path : (& str)]
@@ -17598,6 +17632,12 @@
       (match (ci.intern-lookup (string.copy path))
         [(InternLookupFound id) (sym_i64_env.sym-i64-contains-id ids id)]
         [(InternLookupMissing) false]))))
+
+(define (compiler-load-stdlib-provider-path? [path : (& str)]) : bool
+  (or
+    (compiler-load-tli-stdlib-provider-path? path)
+    (compiler-load-embedded-stdlib-provider-path? path)
+    (compiler-load-under-stdlib-root? (& (compiler-load-canonical-path path)))))
 
 ;: The provider of the source at physical PATH (#8733): stdlib, else the
 ;: interned canonical directory of the nearest `typelisp.pkg` at or above it

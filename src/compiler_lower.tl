@@ -5915,6 +5915,7 @@
   [position : i64]
   [entry-path : String]
   [decl-path : String]
+  [provenance-id : i64]
   [alias : String]
   [alias-id : i64]
   [module : String]
@@ -5950,6 +5951,7 @@
             lower-state
             (lower-global-shared-view entry-path)
             (lower-global-shared-view decl-path)
+            provenance-id
             module
             module-id
             source-id
@@ -6234,6 +6236,7 @@
   [names : LowerNameEnv]
   [entry-path : String]
   [decl-path : String]
+  [provenance-id : i64]
   [module : String]
   [module-id : i64]
   [source-name : String]
@@ -6259,6 +6262,7 @@
         lower-state
         (lower-global-shared-view entry-path)
         (lower-global-shared-view decl-path)
+        provenance-id
         module
         module-id
         source-id
@@ -6306,6 +6310,7 @@
   [names : LowerNameEnv]
   [entry-path : String]
   [decl-path : String]
+  [provenance-id : i64]
   [module : String]
   [module-id : i64]
   [cleanup : ast.AstStructCleanup]) : LowerNameEnv
@@ -6320,6 +6325,7 @@
           names
           entry-path
           decl-path
+          provenance-id
           module
           module-id
           cleanup-str
@@ -6330,6 +6336,7 @@
   [names : LowerNameEnv]
   [entry-path : String]
   [decl-path : String]
+  [provenance-id : i64]
   [module : String]
   [module-id : i64]
   [cleanup : ast.AstEnumCleanup]) : LowerNameEnv
@@ -6344,6 +6351,7 @@
           names
           entry-path
           decl-path
+          provenance-id
           module
           module-id
           cleanup-str
@@ -7110,10 +7118,32 @@
     cbi.compiler-builtin-id-fix-main
     -1))
 
+(define (lower-decl-package-symbol?
+  [lower-state : CompilerLowerState]
+  [logical : (& str)]
+  [provenance-id : i64]) : bool
+  (let
+    [force-source? : bool
+      (cfg
+        dependency-tlci-verification
+        (load.compiler-load-dependency-tlci-force-source?)
+        false)]
+    (and
+      (or
+        (compiler-lower-state-module-ownership-enabled lower-state)
+        force-source?)
+      (not
+        (and
+          (or force-source? (load.compiler-load-stdlib-import? logical))
+          (ci.intern-renderable-id? provenance-id)
+          (load.compiler-load-stdlib-provider-path?
+            (& (ci.intern-str provenance-id))))))))
+
 (define (lower-decl-logical-name-display
   [lower-state : CompilerLowerState]
   [entry-path : String]
   [decl-path : String]
+  [provenance-id : i64]
   [module : String]
   [module-id : i64]
   [source-id : i64]
@@ -7137,9 +7167,7 @@
             (csym.compiler-symbol-module-key module source-name))]
         [logical : String
           (lower-module-logical-name lower-state entry-path decl-path qualified)]
-        (if (and
-          (compiler-lower-state-module-ownership-enabled lower-state)
-          (not (string.is-string-prefix-at (& logical) "stdlib/" 0)))
+        (if (lower-decl-package-symbol? lower-state (& logical) provenance-id)
           (tli.tli-package-runtime-name (& logical))
           logical)))))
 
@@ -7147,6 +7175,7 @@
   [lower-state : CompilerLowerState]
   [entry-path : String]
   [decl-path : String]
+  [provenance-id : i64]
   [module : String]
   [module-id : i64]
   [source-id : i64]
@@ -7167,6 +7196,7 @@
         lower-state
         (lower-global-shared-view entry-path)
         (lower-global-shared-view decl-path)
+        provenance-id
         module
         module-id
         source-id
@@ -7200,6 +7230,7 @@
   [names : LowerNameEnv]
   [entry-path : String]
   [decl-path : String]
+  [provenance-id : i64]
   [module : String]
   [module-id : i64]
   [decl : ast.AstDecl]) : LowerNameEnv
@@ -7212,6 +7243,7 @@
           names
           entry-path
           decl-path
+          provenance-id
           module
           module-id
           name-str
@@ -7235,6 +7267,7 @@
         names
         entry-path
         decl-path
+        provenance-id
         module
         module-id
         cleanup)]
@@ -7244,6 +7277,7 @@
         names
         entry-path
         decl-path
+        provenance-id
         module
         module-id
         cleanup)]
@@ -7255,6 +7289,7 @@
           names
           entry-path
           decl-path
+          provenance-id
           module
           module-id
           inner))]
@@ -7368,6 +7403,7 @@
                   (lower-global-shared-view cur-names)
                   (lower-global-shared-view entry-path)
                   decl-path
+                  (ast.ast-decl-path-list-provenance-id (& paths) index -1)
                   (lower-decl-owner-module-name
                     lower-state
                     cur-module-id
@@ -7390,6 +7426,7 @@
   [lower-state : CompilerLowerState]
   [entry-path : String]
   [decl-path : String]
+  [provenance-id : i64]
   [module : String]
   [module-id : i64]
   [source-id : i64]
@@ -7400,6 +7437,7 @@
       lower-state
       entry-path
       decl-path
+      provenance-id
       module
       module-id
       source-id
@@ -7431,6 +7469,7 @@
   [position : i64]
   [entry-path : String]
   [decl-path : String]
+  [provenance-id : i64]
   [alias : String]
   [alias-id : i64]
   [module : String]
@@ -7447,6 +7486,7 @@
           position
           entry-path
           decl-path
+          provenance-id
           alias
           alias-id
           module
@@ -7487,6 +7527,7 @@
               position
               entry-path
               decl-path
+              provenance-id
               alias
               alias-id
               module
@@ -7508,6 +7549,7 @@
               position
               entry-path
               decl-path
+              provenance-id
               alias
               alias-id
               module
@@ -7524,6 +7566,7 @@
           position
           entry-path
           decl-path
+          provenance-id
           alias
           alias-id
           module
@@ -7699,6 +7742,7 @@
                     position
                     (lower-global-shared-view entry-path)
                     decl-path
+                    (ast.ast-decl-path-list-provenance-id (& paths) position -1)
                     (lower-global-shared-view alias)
                     alias-id
                     (lower-global-shared-view target-module)

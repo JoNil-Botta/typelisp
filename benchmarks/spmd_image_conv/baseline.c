@@ -7,17 +7,41 @@
  * across three primary planes).
  *
  * Portable C11 with FP contraction disabled so IEEE-754 binary32 bits match
- * TypeLisp scalar/SSE2/AVX2 builds identically; sqrtf(gx*gx + gy*gy) lowers to
- * hardware sqrtss/sqrtps/vsqrtps without linking -lm on Linux or Windows.
+ * TypeLisp scalar/SSE2/AVX2 builds identically; hw_sqrtf lowers directly to
+ * hardware sqrtss/sqrtps/vsqrtps without linking -lm at any opt level (-O0..-O2)
+ * on Linux or Windows.
  */
 #include <inttypes.h>
-#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__has_builtin)
+#define SPIC_HAS_BUILTIN(x) __has_builtin(x)
+#else
+#define SPIC_HAS_BUILTIN(x) 0
+#endif
+
+#if !SPIC_HAS_BUILTIN(__builtin_elementwise_sqrt)
+#if defined(__SSE__) || defined(_M_X64) || defined(_M_AMD64)
+#include <xmmintrin.h>
+#else
+#include <math.h>
+#endif
+#endif
+
 #pragma STDC FP_CONTRACT OFF
+
+static inline float hw_sqrtf(float x) {
+#if SPIC_HAS_BUILTIN(__builtin_elementwise_sqrt)
+    return __builtin_elementwise_sqrt(x);
+#elif defined(__SSE__) || defined(_M_X64) || defined(_M_AMD64)
+    return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x)));
+#else
+    return sqrtf(x);
+#endif
+}
 
 #define IMG_WIDTH 256
 #define IMG_HEIGHT 256
@@ -108,7 +132,7 @@ static void sobel_mag(const float *restrict src, float *restrict out) {
             float gx = ((tr - tl) + (2.0f * (mr - ml))) + (br - bl);
             float gy = ((bl - tl) + (2.0f * (bc - tc))) + (br - tr);
             float energy = (gx * gx) + (gy * gy);
-            out[r1 + x] = sqrtf(energy);
+            out[r1 + x] = hw_sqrtf(energy);
         }
     }
     memset(out + ((IMG_HEIGHT - 1) * IMG_WIDTH), 0,

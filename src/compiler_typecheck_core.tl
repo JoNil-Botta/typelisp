@@ -69383,18 +69383,20 @@
 ;; A binding's initialization: its binder noted and an `Initialize` of it from
 ;; `init`, typed unit; or, for a diverging initializer, `init` itself, typed
 ;; Never, whose caller ends its sequence there.
+(defenum TcSelectedBindingMode
+  (Local)
+  (With)
+  (MoveAwareWith)
+  (ArraySource)
+  (ArrayItem))
+
 (define (tc-selected-let-initialize
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
   [binding-ty : ast.AstType]
   [init-ty : ast.AstType]
-  ;; A `with` binding: its cleanup runs on every exit of its scope.
-  [with? : bool]
-  ;; A move-aware `with` binding (as `for` binds a cleanup-owning item): its
-  ;; cleanup runs at an exit only while it still owns the value, so the body
-  ;; may move or discharge it like an ordinary local.
-  [move-aware? : bool]
+  [mode : TcSelectedBindingMode]
   ;; A `with` binding's cleanup function expression id, -2 for a locally
   ;; bound callable, or -1 (`tc-selected-cleanup-callee-id`).
   [cleanup : i64]
@@ -69497,28 +69499,37 @@
                       (tc-global-shared-view binding-ty)
                       ;; A `let` of a cleanup-owning aggregate owns a cleanup
                       ;; obligation (SPEC 4.7.1).
-                      (cond
-                        [(and move-aware? (not with?))
+                      (match (& mode)
+                        [(TcSelectedBindingMode.ArraySource)
                           (tc-owned-array-binder-kind
                             ctx
                             (tc-type-strip-region
                               (tc-resolve-type ctx binding-ty)))]
-                        [move-aware?
+                        [(TcSelectedBindingMode.MoveAwareWith)
                           (if (= cleanup -1)
                             typed.TypedBinderKind.Local
                             (typed.TypedBinderKind.MoveAwareOwner cleanup))]
-                        [with? (typed.TypedBinderKind.WithOwner cleanup)]
-                        [(tc-cleanup-owning-aggregate-type?
-                            ctx
-                            (tc-global-shared-view binding-ty))
-                          typed.TypedBinderKind.Owner]
-                        [(tc-selected-affine-binding?
-                            ctx
-                            env
-                            name
-                            (tc-global-shared-view binding-ty))
-                          typed.TypedBinderKind.Affine]
-                        [else typed.TypedBinderKind.Local])
+                        [(TcSelectedBindingMode.With)
+                          (typed.TypedBinderKind.WithOwner cleanup)]
+                        [_
+                          (cond
+                            [(if (match (& mode)
+                                [(TcSelectedBindingMode.ArrayItem) true]
+                                [_ false])
+                                (tc-type-reaches-cleanup?
+                                  ctx
+                                  (tc-global-shared-view binding-ty))
+                                (tc-cleanup-owning-aggregate-type?
+                                  ctx
+                                  binding-ty))
+                              typed.TypedBinderKind.Owner]
+                            [(tc-selected-affine-binding?
+                                ctx
+                                env
+                                name
+                                (tc-global-shared-view binding-ty))
+                              typed.TypedBinderKind.Affine]
+                            [else typed.TypedBinderKind.Local])])
                       (& source)))
                     [(TcSelectedBinderLookup.Err error)
                       (tc-selected-failed error store lease bindings)]
@@ -70073,8 +70084,9 @@
                                 end-kind
                                 (tc-global-shared-view init-ty)))
                             init-ty
-                            true
-                            move-aware?
+                            (if move-aware?
+                              TcSelectedBindingMode.MoveAwareWith
+                              TcSelectedBindingMode.With)
                             (tc-selected-cleanup-callee-id ctx env cleanup-box)
                             (TcSelectedOccurrence.Selected child)
                             next)])
@@ -70405,8 +70417,7 @@
                 source-name
                 (tc-global-shared-view source-ty)
                 source-ty
-                false
-                true
+                TcSelectedBindingMode.ArraySource
                 -1
                 value
                 next)
@@ -70449,8 +70460,7 @@
                             index-name
                             ast.AstType.I64
                             ast.AstType.I64
-                            false
-                            false
+                            TcSelectedBindingMode.Local
                             -1
                             zero
                             zeroed)
@@ -70737,8 +70747,7 @@
               binding-name
               (tc-global-shared-view elem-ty)
               elem-ty
-              false
-              false
+              TcSelectedBindingMode.ArrayItem
               -1
               element
               next)
@@ -71052,8 +71061,7 @@
                     name
                     binding-ty
                     init-ty
-                    false
-                    false
+                    TcSelectedBindingMode.Local
                     -1
                     occurrence
                     next)

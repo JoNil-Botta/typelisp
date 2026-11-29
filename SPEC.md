@@ -2452,10 +2452,12 @@ protocol lookup:
   element to the body. A structurally `Copy` source remains reusable.
   When elements carry cleanup obligations, the body must discharge or transfer
   each yielded owner. A `break`, `return`, or propagating `try` that can leave
-  unvisited owners in the array is rejected. A singleton is exhausted once
-  its item has been yielded. A `continue` to the next item is valid after the
+  unvisited owners in the array is rejected. An exit is allowed when the checker
+  proves exhaustion. Yielding a singleton's item exhausts the source even when
+  the item itself still contains owners that the body must discharge. A `continue` to the next item is valid after the
   current item's discharge. In a zip, the other sources must guarantee enough
-  steps to exhaust this array. Fixed-array lengths provide that guarantee.
+  steps to exhaust this array. Fixed-array lengths and canonical integer ranges
+  with literal endpoints can provide that guarantee.
 - A shared reference to `(Array T N)`, `(Slice T)` or `(__tl_dyn-array T)`
   yields `(& source T)`.
 - A mutable reference to `(Array T N)`, `(Slice T)` or `(__tl_dyn-array T)`

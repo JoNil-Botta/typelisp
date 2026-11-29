@@ -1,0 +1,7 @@
+owned_array_exit_nested_abandoned|check-fail|tests/safety/owned_array_exit_nested_abandoned.tl|-|cleanup obligation of `row` is not discharged
+owned_array_exit_nested_exhausted|run-exit|tests/safety/owned_array_exit_nested_exhausted.tl|1|-
+owned_array_exit_final_break|run-exit|tests/safety/owned_array_exit_final_break.tl|12|-
+owned_array_exit_range|run-exit|tests/safety/owned_array_exit_range.tl|12|-
+owned_array_exit_nested_discard|check-fail|tests/safety/owned_array_exit_nested_discard.tl|-|cleanup obligation of `row` is lost
+owned_array_exit_conditional_break|check-fail|tests/safety/owned_array_exit_conditional_break.tl|-|cleanup obligation of unvisited array elements is not discharged before this break
+owned_array_exit_short_range|check-fail|tests/safety/owned_array_exit_short_range.tl|-|cleanup obligation of unvisited array elements is not discharged when a shorter iterator ends

@@ -1638,8 +1638,9 @@
   (name i64)
   ;; 1 a `let` cleanup owner, 2 a `with` owner, 3 an affine handle (an arena
   ;; owner or phase token held as a Copy value), 6 a move-aware `with` owner,
-  ;; 7 a temporary, 8 a lambda's capture, 0 none of these.
+  ;; 7 a temporary, 8 a lambda's capture, 10/11 private array state, 0 none.
   (owner i64)
+  (array-extent i64)
   ;; An `:invalidate` parameter's lifetime, or -1.
   (lifetime i64))
 
@@ -2466,6 +2467,7 @@
   (name i64)
   ;; As `NormalizeBinder.owner`.
   (owner i64)
+  (array-extent i64)
   ;; An `:invalidate` parameter's lifetime, or -1.
   (lifetime i64))
 
@@ -2520,6 +2522,9 @@
               [(typed.TypedBinderKind.Temporary) 7]
               ;; Its storage ends with each call (`normalize-parameters!`).
               [(typed.TypedBinderKind.Capture) 8]
+              [_ 0])
+            (match (& binder.kind)
+              [(typed.TypedBinderKind.OwnedArray count) count]
               [_ 0])
             (match (& binder.kind)
               [(typed.TypedBinderKind.InvalidateParameter lifetime) lifetime]
@@ -2601,6 +2606,7 @@
           false
           header.name
           header.owner
+          header.array-extent
           header.lifetime))
       (set! state.binder-count (+ state.binder-count 1))
       (when
@@ -4415,6 +4421,17 @@
                 (normalize-child-id node index)
                 active
                 depth)))]
+        (when
+          (and
+            (not exited?)
+            (>= value.place 0)
+            (< (+ index 1) (array-length node.children)))
+          (try
+            (normalize-obligation-consume!
+              state
+              value.place
+              false
+              (& node.source))))
         (set! exited? (or exited? (= value.type 13)))
         (set!
           active
@@ -4755,12 +4772,38 @@
                 (normalize-push! state.frame-view-places dest))))
           ;; Reassigning an initialized cleanup owner would lose its cleanup.
           (when
-            (and assign? (normalize-cleanup-type? (& state) type))
+            (and
+              assign?
+              (or (= owner-kind 1) (normalize-cleanup-type? (& state) type)))
             (try
               (normalize-overwrite-check!
                 state
                 value.block
                 dest
+                (& node.source))))
+          ;; A whole yielded aggregate moved into another local takes its
+          ;; explicit obligation with it, including through a chain of lets.
+          (when
+            (and
+              (not assign?)
+              (= owner-kind 0)
+              (>= (normalize-obligation-index (& state) value.place) 0))
+            (set! owner-kind 1)
+            (set!
+              (array-ref
+                state.binders
+                (- (normalize-binder-of (& state) dest) 1)).owner
+              1))
+          (when
+            (and assign? (= owner-kind 1))
+            (try
+              (normalize-emit!
+                state
+                value.block
+                (own.OwnershipOperation.Assign
+                  (normalize-place-id
+                    (& state)
+                    (normalize-owner-marker (& state) dest)))
                 (& node.source))))
           ;; Moving an owner's value into another owner transfers its
           ;; obligation; into any other binder loses it.
@@ -4768,7 +4811,7 @@
             (normalize-obligation-consume!
               state
               value.place
-              (normalize-cleanup-owner? owner-kind)
+              (or (normalize-cleanup-owner? owner-kind) (>= owner-kind 10))
               (& node.source)))
           (try
             (normalize-transfer!
@@ -7245,6 +7288,280 @@
     (if (< formed 0)
       (normalize-value-exit)
       (normalize-value! state formed node.type (& node.source)))))
+
+;; Scalar facts for an exact path through the ownership CFG. A fact belongs
+;; only to a whole, unaliased local or a computed temporary. Opaque results,
+;; globals and places whose address can escape stay unknown.
+(defenum NormalizeScalarFact
+  (Known i64)
+  (Unknown))
+
+(define (normalize-scalar-result
+  [node : (& NormalizeNode)]
+  [facts : (& (__tl_dyn-array NormalizeScalarFact))]) : NormalizeScalarFact
+  (match (& node.operation)
+    [(NormalizeOperation.Literal (ast.AstLiteral.Int n _))
+      (NormalizeScalarFact.Known n)]
+    [(NormalizeOperation.Literal (ast.AstLiteral.Bool b))
+      (NormalizeScalarFact.Known
+        (if b
+          1
+          0))]
+    [(NormalizeOperation.Unary (ast.AstUnOp.Not))
+      (match (& (array-ref (deref facts) (array-ref node.operands 0)))
+        [(NormalizeScalarFact.Known v)
+          (NormalizeScalarFact.Known
+            (if (= v 0)
+              1
+              0))]
+        [_ NormalizeScalarFact.Unknown])]
+    [(NormalizeOperation.Binary op)
+      (match (& (array-ref (deref facts) (array-ref node.operands 0)))
+        [(NormalizeScalarFact.Known a)
+          (match (& (array-ref (deref facts) (array-ref node.operands 1)))
+            [(NormalizeScalarFact.Known b)
+              (NormalizeScalarFact.Known
+                (match op
+                  [(ast.AstBinOp.Add) (+ a b)]
+                  [(ast.AstBinOp.Sub) (- a b)]
+                  [(ast.AstBinOp.Eq)
+                    (if (= a b)
+                      1
+                      0)]
+                  [(ast.AstBinOp.Ne)
+                    (if (!= a b)
+                      1
+                      0)]
+                  [(ast.AstBinOp.Lt)
+                    (if (< a b)
+                      1
+                      0)]
+                  [(ast.AstBinOp.Le)
+                    (if (<= a b)
+                      1
+                      0)]
+                  [(ast.AstBinOp.Gt)
+                    (if (> a b)
+                      1
+                      0)]
+                  [(ast.AstBinOp.Ge)
+                    (if (>= a b)
+                      1
+                      0)]
+                  [_ (return NormalizeScalarFact.Unknown)]))]
+            [_ NormalizeScalarFact.Unknown])]
+        [_ NormalizeScalarFact.Unknown])]
+    [_ NormalizeScalarFact.Unknown]))
+
+;; Refine only a private array's remainder checks. Replay deterministic CFG
+;; edges and count actual acquisitions between initializations of each state.
+;; Keep every check if any edge is unknown, a check sees a remainder, or the
+;; bounded proof runs out of fuel. Reaching the end matters: the same static
+;; exit can execute again with a freshly initialized array.
+(define (normalize-prove-array-exits! [state : (&mut state NormalizeState)]) : unit
+  (let
+    [index : i64 0]
+    [needed? : bool false]
+    (while (and (not needed?) (< index (array-length state.exit-checks)))
+      (when
+        (and
+          (= (array-ref state.exit-checks index) 9)
+          (=
+            (normalize-binder-owner
+              (& state)
+              (array-ref state.exit-owners index))
+            11))
+        (set! needed? true))
+      (set! index (+ index 1)))
+    (unless needed? (return unit)))
+  ;; Optional precision. If the function budget cannot cover the proof,
+  ;; preserve its conservative remainder checks.
+  (let
+    [places : i64 state.place-count]
+    [fuel : i64 16384]
+    [_charge : unit
+      (match (normalize-charge!
+        state
+        (* 7 places)
+        (+ (* 7 places) (* 2 state.node-count) (* 2 fuel))
+        0)
+        [(NormalizeUnit.Err _) (return unit)]
+        [(NormalizeUnit.Ok _) unit])]
+    [definitions : (__tl_dyn-array i64) (__tl_make-array i64 places)]
+    [read-from : (__tl_dyn-array i64) (__tl_make-array i64 places)]
+    [write-to : (__tl_dyn-array i64) (__tl_make-array i64 places)]
+    [verified : NormalizeI64s (normalize-i64s)]
+    [extents : (__tl_dyn-array i64) (__tl_make-array i64 places)]
+    [remaining : (__tl_dyn-array i64) (__tl_make-array i64 places)]
+    [facts : (__tl_dyn-array NormalizeScalarFact)
+      (__tl_make-array NormalizeScalarFact places)]
+    [index : i64 0]
+    [block : i64 state.body.entry.index]
+    (while (< index places)
+      (set! (array-ref facts index) NormalizeScalarFact.Unknown)
+      (set! (array-ref remaining index) -1)
+      (set! index (+ index 1)))
+    (set! index 0)
+    (while (< index state.binder-count)
+      (let
+        [binder : (& state NormalizeBinder) (& (array-ref state.binders index))]
+        (when
+          (> binder.array-extent 1)
+          (set! (array-ref extents binder.place) binder.array-extent))
+        (when
+          (array-ref
+            state.body.locals
+            (array-ref state.body.places binder.place).local.index).parameter?
+          (set! (array-ref definitions binder.place) -1)))
+      (set! index (+ index 1)))
+    (set! index 0)
+    (while (< index state.node-count)
+      (let
+        [node : (& state NormalizeNode) (& (array-ref state.nodes index))]
+        [place : i64 node.result-place]
+        (when
+          (>= place 0)
+          (match (& node.operation)
+            ;; The ownership CFG also copies values to model loan flow. Only
+            ;; typed scalar reads and local writes transport executable facts.
+            [(NormalizeOperation.Read id)
+              (let
+                [slot : i64
+                  (normalize-table-ref (& state.binder-slots) id.handle.index)]
+                (when
+                  (and (> slot 0) (or (= node.type 1) (= node.type 5)))
+                  (set!
+                    (array-ref read-from place)
+                    (+ (array-ref state.binders (- slot 1)).place 1))))]
+            [(or (NormalizeOperation.Initialize id)
+                 (NormalizeOperation.Assign id))
+              (let
+                [slot : i64
+                  (normalize-table-ref (& state.binder-slots) id.handle.index)]
+                (when
+                  (and (> slot 0) (>= (array-ref node.operands 0) 0))
+                  (set!
+                    (array-ref write-to (array-ref node.operands 0))
+                    (+ (array-ref state.binders (- slot 1)).place 1))))]
+            [(NormalizeOperation.Primitive (typed.TypedPrimitive.Builtin 152 _))
+              (set! (array-ref definitions place) (+ index 1))]
+            [(or (NormalizeOperation.Literal _) (NormalizeOperation.Unary _)
+                 (NormalizeOperation.Binary _))
+              (when
+                (or (= node.type 1) (= node.type 5))
+                (set! (array-ref definitions place) (+ index 1)))]
+            ;; A formed place can be written through an alias or a raw pointer.
+            [(NormalizeOperation.FormPlace _)
+              (set!
+                (array-ref definitions (normalize-place-root (& state) place))
+                -1)]
+            [_ unit])))
+      (set! index (+ index 1)))
+    (set! index 0)
+    (while (< index state.loan-count)
+      (set!
+        (array-ref
+          definitions
+          (normalize-place-root
+            (& state)
+            (array-ref state.body.loans index).place.index))
+        -1)
+      (set! index (+ index 1)))
+    (while (>= block 0)
+      (let
+        [current : (& state own.OwnershipBlock)
+          (& (array-ref state.body.blocks block))]
+        (set! fuel (- fuel (+ 1 (array-ref state.instruction-counts block))))
+        (when (< fuel 0) (return unit))
+        (set! index 0)
+        (while (< index (array-ref state.instruction-counts block))
+          (match (& (array-ref current.instructions index).operation)
+            [(own.OwnershipOperation.Assign dest)
+              (let
+                [definition : i64 (array-ref definitions dest.index)]
+                (set! (array-ref facts dest.index) NormalizeScalarFact.Unknown)
+                (when
+                  (> definition 0)
+                  (let
+                    [node : (& state NormalizeNode)
+                      (& (array-ref state.nodes (- definition 1)))]
+                    (match (& node.operation)
+                      [(NormalizeOperation.Primitive
+                          (typed.TypedPrimitive.Builtin 152 _))
+                        (let
+                          [array : i64 (array-ref node.operands 0)]
+                          (when
+                            (> (array-ref extents array) 0)
+                            (set!
+                              (array-ref remaining array)
+                              (- (array-ref remaining array) 1))))]
+                      [_
+                        (set!
+                          (array-ref facts dest.index)
+                          (normalize-scalar-result node (& facts)))]))))]
+            [(or (own.OwnershipOperation.Move from dest)
+                 (own.OwnershipOperation.Copy from dest))
+              (when
+                (> (array-ref extents dest.index) 0)
+                (set!
+                  (array-ref remaining dest.index)
+                  (array-ref extents dest.index)))
+              (set!
+                (array-ref facts dest.index)
+                (if (or
+                  (< (array-ref definitions dest.index) 0)
+                  (not
+                    (or
+                      (= (array-ref read-from dest.index) (+ from.index 1))
+                      (= (array-ref write-to from.index) (+ dest.index 1)))))
+                  NormalizeScalarFact.Unknown
+                  (match (& (array-ref facts from.index))
+                    [(NormalizeScalarFact.Known v)
+                      (NormalizeScalarFact.Known v)]
+                    [_ NormalizeScalarFact.Unknown])))]
+            [(own.OwnershipOperation.RequireEmpty place)
+              (when
+                (> (array-ref extents place.index) 0)
+                (unless (= (array-ref remaining place.index) 0) (return unit))
+                (normalize-i64s-push!
+                  (&mut verified)
+                  (+ (* block 4294967296) index)))]
+            [(or (own.OwnershipOperation.Initialize place)
+                 (own.OwnershipOperation.Invalidate place)
+                 (own.OwnershipOperation.Consume place))
+              (set! (array-ref facts place.index) NormalizeScalarFact.Unknown)]
+            [_ unit])
+          (set! index (+ index 1)))
+        (set!
+          block
+          (match (& current.terminator)
+            [(own.OwnershipTerminator.Branch test yes no)
+              (match (& (array-ref facts test.index))
+                [(NormalizeScalarFact.Known v)
+                  (if (= v 0)
+                    no.index
+                    yes.index)]
+                [_ (return unit)])]
+            [(own.OwnershipTerminator.Goto dest) dest.index]
+            [_ -1]))))
+    ;; The hidden state still exists after transferring its last item. These
+    ;; specific exits require only a read of it once exhaustion is proven.
+    (set! index 0)
+    (while (< index verified.len)
+      (let
+        [site : i64 (array-ref verified.items index)]
+        [instruction : (&mut state own.OwnershipInstruction)
+          (&mut
+            (array-ref
+              (array-ref state.body.blocks (/ site 4294967296)).instructions
+              (% site 4294967296)))]
+        (match (& instruction.operation)
+          [(own.OwnershipOperation.RequireEmpty place)
+            (set!
+              instruction.operation
+              (own.OwnershipOperation.Read (own.ownership-place-id-copy place)))]
+          [_ unit]))
+      (set! index (+ index 1)))))
 
 ;; An element moved out of a `for` loop's private array (form 152): the
 ;; macro's index visits each element once and no other code names the array,
@@ -17321,6 +17638,7 @@
               (own.OwnershipTerminator.Return (own.OwnershipPlaceIds operands))))))
       (try (normalize-note-exit-referent-uses! (&mut state)))
       (normalize-trim! (&mut state))
+      (normalize-prove-array-exits! (&mut state))
       (let
         [lenders : OwnershipNormalizedLenders
           (match (replace!

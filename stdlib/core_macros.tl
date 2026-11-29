@@ -706,7 +706,49 @@
                           [extent : i64
                             (if (string-eq referent-kind "array")
                               (array-length referent-type)
-                              0)]
+                              (let
+                                [callee : String
+                                  (comptime.expr-binding-clause-init-callee
+                                    binding)]
+                                [inclusive? : bool
+                                  (string-eq
+                                    callee
+                                    "stdlib.iterator/range-inclusive")]
+                                (if (if inclusive?
+                                  true
+                                  (string-eq callee "stdlib.iterator/range"))
+                                  (let
+                                    [args : comptime.ExprList
+                                      (comptime.expr-call-args source)]
+                                    (if (= (comptime.expr-list-length args) 2)
+                                      (match (comptime.expr-list-nth args 0)
+                                        [(comptime.Expr.Int start)
+                                          (match (comptime.expr-list-nth args 1)
+                                            [(comptime.Expr.Int end)
+                                              ;; Saturate at the largest representable array length.
+                                              (if (< end start)
+                                                0
+                                                (if (if (< start 0)
+                                                  (>
+                                                    end
+                                                    (+
+                                                      9223372036854775807
+                                                      start))
+                                                  false)
+                                                  9223372036854775807
+                                                  (let
+                                                    [span : i64 (- end start)]
+                                                    (if (if inclusive?
+                                                      (<
+                                                        span
+                                                        9223372036854775807)
+                                                      false)
+                                                      (+ span 1)
+                                                      span))))]
+                                            [_ 0])]
+                                        [_ 0])
+                                      0))
+                                  0)))]
                           (if (if (< zip-length 0)
                             true
                             (< extent zip-length))

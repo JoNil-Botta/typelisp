@@ -501,7 +501,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [graph-cfgs : sym_i64_env.SymI64Env]
   [graph-roots : (& svec.Vec)])
-  (:cold) : tli_cli.ResultTliCatalogOpen
+  (:cold) : tli_cli.ResultTliPackageCatalogOpen
   (let
     [load-state : compiler_load.CompilerLoadSessionState
       (compiler_load.compiler-load-serial-test-session-state)]
@@ -522,7 +522,10 @@
       cfgs
       1
       false)
-      [(Err tli-msg) (Err tli-msg)]
+      [(Err msg)
+        (Err
+          (box
+            (cdiag.compiler-diagnostic-at-start (string.copy entry-path) msg)))]
       [(Ok)
         (if overlay-active
           (let
@@ -536,7 +539,7 @@
               profile
               manifest-dir
               deps))
-          (tli_cli.tli-open-transitive-package-deps-for-session!
+          (tli_cli.tli-open-transitive-package-deps-diagnostic-for-session!
             (& load-state)
             manifest-dir
             deps
@@ -671,11 +674,10 @@
       cfgs
       (cfg_core.compiler-cfg-snapshot-to-env (& graph.cfgs))
       (& graph.roots))
-      [(Err tli-msg)
+      [(Err diag)
         (compiler-check-package-finish-tli-and-deps!)
         (Err
-          (cdiag.compiler-diagnostic-list-box-single
-            (box (cdiag.compiler-diagnostic-at-start path tli-msg)))
+          (cdiag.compiler-diagnostic-list-box-single diag)
           (compiler-check-advisories-for-job job-state))]
       [(Ok)
         (let
@@ -775,11 +777,10 @@
     cfgs
     graph-cfgs
     graph-roots)
-    [(Err tli-msg)
+    [(Err diag)
       (compiler-check-package-finish-tli-and-deps!)
       (Err
-        (cdiag.compiler-diagnostic-list-box-single
-          (box (cdiag.compiler-diagnostic-at-start path tli-msg)))
+        (cdiag.compiler-diagnostic-list-box-single diag)
         (compiler-check-advisories-for-job job-state))]
     [(Ok)
       (let

@@ -241,25 +241,30 @@ end-file
 step unknown
 run check --manifest-path "{{dir}}/unknown.pkg"
 exit nonzero
+stderr contains error[E0403]:
 stderr contains unknown.pkg:4:16
 stderr contains did you mean `opt-level`?
 step wrong-type
 run build --manifest-path "{{dir}}/wrong-type.pkg"
 exit nonzero
+stderr contains error[E0403]:
 stderr contains wrong-type.pkg:4:23
 stderr contains manifest debug must be true or false
 step duplicate
 run run --manifest-path "{{dir}}/duplicate.pkg"
 exit nonzero
+stderr contains error[E0403]:
 stderr contains duplicate.pkg:4:29
 stderr contains duplicate manifest field `debug`
 step bad-target
 run doc --test --manifest-path "{{dir}}/bad-target.pkg"
 exit nonzero
+stderr contains error[E0403]:
 stderr contains bad-target.pkg:4:20
 stderr contains did you mean `linux-x86_64`?
 step conflict
 run lint --manifest-path "{{dir}}/conflict.pkg"
 exit nonzero
+stderr contains error[E0403]:
 stderr contains conflict.pkg:4:38
 stderr contains conflicts with target selection

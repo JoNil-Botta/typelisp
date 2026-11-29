@@ -2722,6 +2722,7 @@
                 lower-state
                 (& facts))]
             [(Err message) (io.panic message)]))))
+    (lower.lower-canonical-path-memo-reset! lower-state)
     (for [slot (iterator.range 0 count)]
       (set!
         (array-ref modules slot)

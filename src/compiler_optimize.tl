@@ -43839,6 +43839,7 @@
     [_refresh : unit (opt-cfg-index-refresh-blocks! (& context.index) blocks)]
     [uses : (__tl_dyn-array i64) (opt-collect-blocks-uses-array frame blocks)]
     [scratch : (__tl_dyn-array i64) (opt-used-array-new frame)]
+    ;; A two-slot budget probes without editing instructions or use counts.
     [probe : (__tl_dyn-array i64) (__tl_make-array i64 2)]
     [merge : i64
       (opt-thread-scan-blocks!
@@ -44043,12 +44044,19 @@
         (opt-thread-const-branch-blocks-have-candidate?
           type-segment-bases
           blocks)
-        (match (opt-thread-const-branch-blocks-with-context
-          type-segment-bases
-          context
-          (& blocks)
-          frame
-          (opt-thread-const-branch-fuel))
+        (match (if (= (opt-cfg-index-block-count (& context.index)) 0)
+          ;; Some verified callers supply the empty context sentinel.
+          (opt-thread-const-branch-blocks
+            type-segment-bases
+            (& blocks)
+            frame
+            (opt-thread-const-branch-fuel))
+          (opt-thread-const-branch-blocks-with-context
+            type-segment-bases
+            context
+            (& blocks)
+            frame
+            (opt-thread-const-branch-fuel)))
           [(Result next changed?)
             (OptBlockRewriteResult.Result next frame changed?)]))]))
 
@@ -44757,7 +44765,8 @@
   [merge-label : i64]
   [instrs : ir.CompilerIrInstrSeq]
   [phi-count : i64]
-  [head-label : i64]) : bool
+  [head-label : i64]
+  [apply? : bool]) : bool
   (match (ir.compiler-ir-instr-seq-ref instrs 0)
     [(Phi _ inputs _)
       (let
@@ -44814,21 +44823,23 @@
                       false
                       (begin
                         (when
-                          has-phi?
-                          (opt-thread-chain-rekey!
-                            exit-instrs
-                            uses
-                            from
-                            merge-label))
-                        (ir.compiler-ir-instr-seq-set!
-                          (&mut instrs)
-                          (- (ir.compiler-ir-instr-seq-count instrs) 1)
-                          (Jump exit))
-                        (opt-thread-phi-chain-trace!
-                          "phi-chain-collapse"
-                          merge-label
-                          merge-label
-                          exit)
+                          apply?
+                          (when
+                            has-phi?
+                            (opt-thread-chain-rekey!
+                              exit-instrs
+                              uses
+                              from
+                              merge-label))
+                          (ir.compiler-ir-instr-seq-set!
+                            (&mut instrs)
+                            (- (ir.compiler-ir-instr-seq-count instrs) 1)
+                            (Jump exit))
+                          (opt-thread-phi-chain-trace!
+                            "phi-chain-collapse"
+                            merge-label
+                            merge-label
+                            exit))
                         true)))])])))]
     [_ false]))
 
@@ -44892,6 +44903,7 @@
                 [(No) false]
                 [(Some blocked)
                   (let
+                    [apply? : bool (= (array-length budget) 1)]
                     [changed : bool false]
                     (for [i (iterator.range 0 pred-count)]
                       (let
@@ -44942,6 +44954,7 @@
                                             0
                                             0
                                             (opt-thread-drop-all-phi-inputs)))
+                                        (unless apply? (return true))
                                         (opt-thread-phi-chain-trace!
                                           "phi-chain-thread"
                                           merge-label
@@ -44958,7 +44971,8 @@
                         merge-label
                         (owned_view.compiler-owned-reference-shared-view instrs)
                         phi-count
-                        head-label)
+                        head-label
+                        apply?)
                       (set! changed true))
                     changed)]))))))))
 

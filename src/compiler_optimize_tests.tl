@@ -77974,6 +77974,43 @@ done:
       [(opt-thread-pass-changed? (opt-jt2-blocks true) 4) 9]
       [else 42])))
 
+(test
+  thread-branch-probe-preserves-compare-chain
+  (let
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+             branch %0, a, b
+           a:
+             jump merge
+           b:
+             jump merge
+           merge:
+             %1 = phi [1, a], [2, b] : i64
+             jump head
+           head:
+             %2 = lt %1, 3 : i64
+             branch %2, keep, discard
+           keep:
+             return %1
+           discard:
+             return 0")]
+    ;; Both edges reach the exit that reads the phi, so only the whole
+    ;; compare chain can collapse.
+    (match (opt.opt-thread-const-branch-blocks
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& blocks)
+      3
+      1)
+      [(Result next changed?)
+        (test.assert-true changed? "the pass collapses the compare chain")
+        (test.assert-true
+          (opt-pcf-jumps-to? next "merge" "keep")
+          "the rewritten merge jumps to the decided exit")
+        (test.assert-true
+          (opt-pcf-jumps-to? blocks "merge" "head")
+          "the probe preserves the original merge terminator")])))
+
 ;; Returns 42 only when every fold, every refusal and every repair holds.
 (define (compiler-optimize-phi-cmp-fold-chain-self-test) : i64
   (let

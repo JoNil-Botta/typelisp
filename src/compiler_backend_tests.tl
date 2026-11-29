@@ -43181,7 +43181,9 @@ b_keep:
             (has expected))
           "untyped address emission uses the current program's link symbol")
         (test.assert-owned-string-eq
-          (be_facts.compiler-backend-function-or-global-addr-symbol index name)
+          (be_operand.compiler-backend-function-or-global-addr-symbol
+            index
+            name)
           (if (= mode 2)
             "_tl_shared_data"
             (string.copy (& link)))
@@ -47224,6 +47226,11 @@ entry:
 function @address() -> (Ptr u8) vars 0 {
 entry:
   return &@tl_thread_init
+}
+function @pick(flag=%0 : bool, fallback=%1 : u64) -> u64 vars 3 {
+entry:
+  %2 = select %0, &@tl_thread_init, %1 lanes 0 : u64
+  return %2
 }")]
     [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
     [state : be_state.CompilerBackendState
@@ -47241,7 +47248,13 @@ entry:
           (and
             (string.contains (& asm) ".hidden _tl_tl_thread_init\n")
             (string.contains (& asm) ".quad _tl_tl_thread_init\n")
-            (string.contains (& asm) "leaq _tl_tl_thread_init(%rip)")
+            (=
+              (backend.compiler-backend-string-count
+                (& asm)
+                "leaq _tl_tl_thread_init(%rip)")
+              2)
+            (string.contains (& asm) "cmovne ")
+            (not (string.contains (& asm) " tl_thread_init(%rip)"))
             (not (string.contains (& asm) ".quad tl_thread_init\n")))
           "the initializer and typed address resolve to the private function")]
       [(Err diag)
@@ -47274,6 +47287,75 @@ extern @initialize symbol \"tl_thread_init\" : (-> unit) abi c")]
             (cdiag.compiler-diagnostic-message (& (deref diag)))
             "backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads")
           "a static address of the raw symbol gets the admission diagnostic")])
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  backend-shared-object-thread-init-select-address
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    (be_state.compiler-backend-state-set-scalar-registers-enabled! state true)
+    (be_state.compiler-backend-state-set-shared-object-code-model! state true)
+    (for [i (iterator.range 0 2)]
+      (let
+        [program : ir.CompilerIrProgram
+          (irt.program
+            (if (= i 0)
+              "extern @initialize symbol \"tl_thread_init\" : (-> unit) abi c
+function @pick(flag=%0 : bool, fallback=%1 : u64) -> u64 vars 3 {
+entry:
+  %2 = select %0, &@initialize, %1 lanes 0 : u64
+  return %2
+}"
+              ;; Keep enough values live across a call to spill the address.
+              "extern @initialize symbol \"tl_thread_init\" : (-> unit) abi c
+extern @use symbol \"use\" : (-> u64 u64 u64 u64 u64 u64 u64 u64 unit) abi c
+function @pick(flag=%0 : bool, fallback=%1 : u64) -> u64 vars 14 {
+entry:
+  %2 = add %1, 2 : u64
+  %3 = add %1, 3 : u64
+  %4 = add %1, 4 : u64
+  %5 = add %1, 5 : u64
+  %6 = add %1, 6 : u64
+  %7 = add %1, 7 : u64
+  %8 = add %1, 8 : u64
+  %9 = add %1, 9 : u64
+  %10 = mov &@initialize : u64
+  %11 = syscall(39)
+  %12 = select %0, %10, %1 lanes 0 : u64
+  %13 = call use(%2, %3, %4, %5, %6, %7, %8, %9) : unit
+  return %12
+}"))]
+        (when
+          (= i 1)
+          (match (& program)
+            [(Program _ functions _ _)
+              (let
+                [plan : regalloc.CompilerRegPlan
+                  (regalloc.compiler-reg-plan-function-scalar
+                    (ir.compiler-ir-function-seq-borrow functions 0))]
+                (test.assert-true
+                  (match (regalloc.compiler-reg-assignment-table-lookup
+                    (regalloc.compiler-reg-plan-assignments (& plan))
+                    10)
+                    [(Some (Remat (GlobalAddr _))) true]
+                    [_ false])
+                  "the select fixture rematerializes the address"))]))
+        (match (compiler-backend-test-emit-program-with-state
+          state
+          (be_state.CompilerBackendTarget.Linux)
+          (& program)
+          (& spans)
+          false)
+          [(Ok _) (io.panic "admitted a scalar select of the raw address")]
+          [(Err diag)
+            (test.assert-true
+              (string.eq
+                (cdiag.compiler-diagnostic-message (& (deref diag)))
+                "backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads")
+              "a scalar select of the raw address gets the admission diagnostic")])))
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test

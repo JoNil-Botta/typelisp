@@ -4654,7 +4654,7 @@
 ;; Admission distinguishes the two reference forms it resolves before emission.
 (define compiler-backend-reference-data : i64
   1)
-(define compiler-backend-reference-static-address : i64
+(define compiler-backend-reference-address : i64
   2)
 
 (define (compiler-backend-program-reference-kinds

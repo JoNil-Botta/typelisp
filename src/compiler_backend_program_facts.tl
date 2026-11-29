@@ -377,13 +377,6 @@
       (deref (be_state.compiler-backend-state-ptr state)).emission-symbols
       symbols)))
 
-(define (compiler-backend-function-or-global-addr-symbol
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [name : i64]) : String
-  (if (be_operand.compiler-backend-index-function-defines? program-index name)
-    (be_operand.compiler-backend-function-symbol-index program-index name)
-    (be_operand.compiler-backend-global-symbol-index program-index name)))
-
 (define (compiler-backend-global-type-lookup
   [types : be_state.CompilerBackendGlobalTypeTable]
   [name : i64]) : compiler_regalloc.CompilerRegMaybeType
@@ -3322,9 +3315,10 @@
         name
         be_state.compiler-backend-reference-data)]
     [(GlobalAddr name)
-      ;; Typed and untyped operands use different address resolvers.
-      ;; Admission checks the resolved address at emission.
-      (compiler-backend-collect-global-addr-collections collections name 0)]
+      (compiler-backend-collect-global-addr-collections
+        collections
+        name
+        be_state.compiler-backend-reference-address)]
     [(String text)
       (if (= (string.string-length (& text)) 0)
         collections
@@ -3605,6 +3599,15 @@
       collections]
     [(LaneId _ lanes elem-ty)
       (compiler-backend-collect-lane-id-collections collections lanes elem-ty)]
+    ;; The allocator can rematerialise a load from a literal address as a
+    ;; read of the named data cell.
+    [(Load _ (GlobalAddr name) _)
+      (compiler-backend-collect-global-addr-collections
+        collections
+        name
+        (bit-or
+          be_state.compiler-backend-reference-address
+          be_state.compiler-backend-reference-data))]
     [(or (Mov _ index _) (Branch index _ _) (TotalEnumBranch index _ _)
          (Load _ index _) (Bitcast _ index _ _) (Splat _ index _ _)
          (VectorReduce _ _ index _ _) (MaskNot _ index _)

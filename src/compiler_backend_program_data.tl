@@ -114,12 +114,12 @@
               (be_state.compiler-backend-program-collections-add-reference
                 collections
                 name
-                be_state.compiler-backend-reference-static-address)]
+                be_state.compiler-backend-reference-address)]
             [(GlobalAddr name)
               (be_facts.compiler-backend-collect-global-addr-collections
                 collections
                 name
-                be_state.compiler-backend-reference-static-address)]
+                be_state.compiler-backend-reference-address)]
             [_
               (be_facts.compiler-backend-collect-value-collections
                 collections
@@ -1236,7 +1236,7 @@
       (Ok
         (str_cat.str-cat
           "    .quad "
-          (be_facts.compiler-backend-function-or-global-addr-symbol
+          (be_operand.compiler-backend-function-or-global-addr-symbol
             program-index
             name)
           "\n"))]

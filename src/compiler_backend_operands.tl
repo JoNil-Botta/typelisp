@@ -2411,11 +2411,8 @@
       (Ok "")]
     [(GlobalAddr name)
       (let
-        [symbol
-          (try
-            (compiler-backend-check-shared-object-symbol
-              backend-state
-              (compiler-backend-state-global-symbol-id backend-state name)))]
+        [symbol : String
+          (compiler-backend-state-global-addr-symbol-id backend-state name)]
         [internal? : bool
           (unsafe
             (match (deref (be_state.compiler-backend-state-view backend-state)).emission-symbols
@@ -3817,6 +3814,25 @@
     (be_state.compiler-backend-state-user-symbol-id
       program-index.backend-state
       name)))
+
+(define (compiler-backend-function-or-global-addr-symbol
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [name : i64]) : String
+  (if (compiler-backend-index-function-defines? program-index name)
+    (compiler-backend-function-symbol-index program-index name)
+    (compiler-backend-global-symbol-index program-index name)))
+
+(define (compiler-backend-state-global-addr-symbol-id
+  [state : be_state.CompilerBackendState]
+  [name : i64]) : String
+  (unsafe
+    (match (deref (be_state.compiler-backend-state-view state)).emission-symbols
+      [(be_state.CompilerBackendEmissionSymbols.Program index)
+        (if (be_state.compiler-backend-state-emission-target-policy state).shared-object
+          (compiler-backend-function-or-global-addr-symbol index name)
+          (compiler-backend-global-symbol-index index name))]
+      [(be_state.CompilerBackendEmissionSymbols.None)
+        (be_state.compiler-backend-state-user-symbol-id state name)])))
 
 (define (compiler-backend-unsigned-rel-ty?
   [type-segment-bases : i64]

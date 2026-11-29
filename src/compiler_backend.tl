@@ -27810,11 +27810,11 @@ tl_shared_object_init:
           (be_operand.compiler-backend-global-symbol-index index name)
           be_operand.compiler-backend-raw-thread-init-symbol))
       (and
-        (!=
-          (bit-and kinds be_state.compiler-backend-reference-static-address)
-          0)
+        (!= (bit-and kinds be_state.compiler-backend-reference-address) 0)
         (string.eq
-          (be_facts.compiler-backend-function-or-global-addr-symbol index name)
+          (be_operand.compiler-backend-function-or-global-addr-symbol
+            index
+            name)
           be_operand.compiler-backend-raw-thread-init-symbol)))))
 
 (define (compiler-backend-references-raw-thread-init?
@@ -27880,6 +27880,8 @@ tl_shared_object_init:
   [collections : be_state.CompilerBackendProgramCollections]
   [emit-entry : bool]
   [crt-entry : bool]) : be_state.ResultCompilerBackendBuffer
+  ;; Check before lowering operands. Select fusion and rematerialization can
+  ;; emit operands through routines that only return assembly text.
   (when
     (and
       target-policy.shared-object

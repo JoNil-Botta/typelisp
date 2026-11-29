@@ -76,7 +76,7 @@
     [(GlobalAddr name)
       (let
         [symbol : String
-          (be_facts.compiler-backend-function-or-global-addr-symbol
+          (be_operand.compiler-backend-function-or-global-addr-symbol
             program-index
             name)]
         (object_target.compiler-backend-object-add-text
@@ -3334,7 +3334,7 @@
     [(or (Global name) (GlobalAddr name))
       (let
         [symbol : String
-          (be_facts.compiler-backend-function-or-global-addr-symbol
+          (be_operand.compiler-backend-function-or-global-addr-symbol
             program-index
             name)]
         (object_target.compiler-backend-object-add-data

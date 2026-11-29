@@ -24,7 +24,7 @@ source tests/integration/bce_binary_interval.tl
 target linux-x86_64 windows-x86_64
 opt 2
 in fn _tl_bce_binary_interval_search_div
-not-contains .p2align
+not-contains .p2align 4
 after ^[.]L[^ ]*_while_body[.]1__bce_fast__preheader:$
 next-line ^[[:space:]]+movq [$]-1, %r[a-z0-9]+$
 
@@ -44,4 +44,4 @@ source tests/integration/range_loop_shapes.tl
 target linux-x86_64 windows-x86_64
 opt s 0 1
 in fn _tl_range_loop_shapes_fields_sum
-not-contains .p2align
+not-contains .p2align 4

@@ -187,7 +187,8 @@
 
 (defenum ResultPkgResolve
   (Ok String)
-  (Err String))
+  (Err String)
+  (ManifestError (Box cdiag.CompilerDiagnostic)))
 
 (defstruct CompilerLoadResolvedImport
   (resolved String)
@@ -200,7 +201,8 @@
 
 (defenum ResultCompilerLoadResolvedImport
   (Ok CompilerLoadResolvedImport)
-  (Err String))
+  (Err String)
+  (ManifestError (Box cdiag.CompilerDiagnostic)))
 
 (defstruct CompilerLoadPackageEntry
   (entry-path String)
@@ -211,7 +213,7 @@
 
 (defenum ResultCompilerLoadPackageEntry
   (Ok CompilerLoadPackageEntry)
-  (Err String))
+  (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum CompilerLoadPackageSpmdInterface
   (Unavailable)
@@ -1945,7 +1947,8 @@
                             [(Err failure)
                               (ResultCompilerLoadPackageTliHydrate.Err
                                 (box
-                                  (cdiag.compiler-diagnostic-at-start
+                                  (cdiag.compiler-diagnostic-package-at-start
+                                    CacheIntegrity
                                     (string.copy owned-path)
                                     (str_cat.str-cat
                                       (string.copy
@@ -4787,7 +4790,7 @@
     (string.copy import-path)
     stdlib-roots)
     [(Ok resolved) resolved]
-    [(Err _) import-path]))
+    [_ import-path]))
 
 (define (compiler-load-resolve-import-result-with-roots
   [importer-path : (& str)]
@@ -5158,8 +5161,7 @@
             stdlib-roots)]
         [(CompilerLoadSomePath manifest-path)
           (match (compiler-load-read-manifest (& manifest-path))
-            [(Err diag)
-              (Err (compiler-load-render-manifest-diagnostic (deref diag)))]
+            [(Err diag) (ManifestError diag)]
             [(Ok manifest)
               (match (compiler-load-pkg-dep-lookup
                 (& manifest.deps)
@@ -5380,6 +5382,7 @@
                 selected-item
                 (+ remaining-segments 1)
                 alias))))]
+      [(ManifestError diag) (ManifestError diag)]
       [(Err _)
         (let
           [dot : i64 (compiler-load-dotted-module-last-dot candidate)]
@@ -5403,20 +5406,24 @@
     [(ModuleAll)
       (let
         [resolved
-          (try
-            (compiler-load-resolve-import-candidate
-              resolver
-              (owned_view.compiler-owned-shared-view import-path)
-              expected-module))]
+          (match (compiler-load-resolve-import-candidate
+            resolver
+            (owned_view.compiler-owned-shared-view import-path)
+            expected-module)
+            [(Ok resolved) resolved]
+            [(Err message) (return (Err message))]
+            [(ManifestError diag) (return (ManifestError diag))])]
         (compiler-load-resolved-import resolved ModuleAll import-path alias))]
     [(ModuleItem _)
       (let
         [resolved
-          (try
-            (compiler-load-resolve-import-candidate
-              resolver
-              (owned_view.compiler-owned-shared-view import-path)
-              expected-module))]
+          (match (compiler-load-resolve-import-candidate
+            resolver
+            (owned_view.compiler-owned-shared-view import-path)
+            expected-module)
+            [(Ok resolved) resolved]
+            [(Err message) (return (Err message))]
+            [(ManifestError diag) (return (ManifestError diag))])]
         (compiler-load-resolved-import resolved kind import-path alias))]
     [(Module)
       (let
@@ -5455,6 +5462,7 @@
                       1
                       alias)
                       [(Ok selected) (Ok selected)]
+                      [(ManifestError diag) (ManifestError diag)]
                       [(Err message)
                         (if (= (string.string-length message) 0)
                           (compiler-load-resolved-import
@@ -5463,6 +5471,7 @@
                             import-path
                             alias)
                           (Err message))])))))]
+          [(ManifestError diag) (ManifestError diag)]
           [(Err original-message)
             (let
               [dot : i64 (compiler-load-dotted-module-last-dot import-path)]
@@ -5484,6 +5493,7 @@
                     1
                     alias)
                     [(Ok selected) (Ok selected)]
+                    [(ManifestError diag) (ManifestError diag)]
                     [(Err message)
                       (if (= (string.string-length message) 0)
                         (Err original-message)
@@ -5872,6 +5882,7 @@
         resolved
         name
         pools)]
+    [(ManifestError diag) (Err diag)]
     [(Err message)
       (Err
         (box
@@ -11592,6 +11603,23 @@
                                   (& origin))
                                 (cdiag.CompilerDiagnosticSomeString
                                   "imported here")))))]))]
+                [(ManifestError diag)
+                  (Err
+                    (box
+                      (cdiag.compiler-diagnostic-with-secondary-if-new
+                        (__tl-box-place diag)
+                        (&
+                          (cdiag.CompilerDiagnosticSpan
+                            (string.copy (& importer-path))
+                            (ast.ast-source-span-start-line
+                              (ast.clone-ast-source-span span))
+                            (ast.ast-source-span-start-col
+                              (ast.clone-ast-source-span span))
+                            (ast.ast-source-span-end-line
+                              (ast.clone-ast-source-span span))
+                            (ast.ast-source-span-end-col
+                              (ast.clone-ast-source-span span))))
+                        (& (cdiag.CompilerDiagnosticSomeString "imported here")))))]
                 [(Err message)
                   (Err
                     (box
@@ -13259,6 +13287,7 @@
                 importer-path
                 module-path
                 stdlib-roots))
+              [(ManifestError diag) (return (Err diag))]
               [(Err msg)
                 (return
                   (Err
@@ -13857,22 +13886,23 @@
     (owned_view.compiler-owned-reference-shared-view paths)
     ""))
 
+(define (compiler-load-package-entry-manifest-missing [source-path : String])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (box
+    (cdiag.compiler-diagnostic-package-at-start
+      ManifestRead
+      (string.copy (& source-path))
+      (str_cat.str-cat
+        "compiler-load: dependency package manifest not found for "
+        source-path))))
+
 (define (compiler-load-package-entry-for-source [source-path : String]) : ResultCompilerLoadPackageEntry
   (match (compiler-load-discover-manifest (& (string.copy source-path)))
     [(CompilerLoadNoPath)
-      (Err
-        (str_cat.str-cat
-          "compiler-load: dependency package manifest not found for "
-          source-path))]
+      (Err (compiler-load-package-entry-manifest-missing source-path))]
     [(CompilerLoadSomePath manifest-path)
       (match (compiler-load-read-manifest (& manifest-path))
-        [(Err diag)
-          (Err
-            (str_cat.str-cat
-              "compiler-load: invalid dependency package manifest '"
-              manifest-path
-              "': "
-              (compiler-load-render-manifest-diagnostic (deref diag))))]
+        [(Err diag) (Err diag)]
         [(Ok manifest)
           (let
             [manifest-dir : String (compiler-load-dirname manifest-path)]
@@ -14033,12 +14063,7 @@
   [source-module-fallback : (& str)]) : ResultCompilerLoadPackageDepImport
   (match (compiler-load-discover-manifest (& (string.copy resolved)))
     [(CompilerLoadNoPath)
-      (let
-        [msg : String
-          (str_cat.str-cat
-            "compiler-load: dependency package manifest not found for "
-            (string.copy (& resolved)))]
-        (Err (box (cdiag.compiler-diagnostic-at-start resolved msg))))]
+      (Err (compiler-load-package-entry-manifest-missing resolved))]
     [(CompilerLoadSomePath manifest-path)
       (match (compiler-load-read-manifest (& manifest-path))
         [(Err diag) (Err diag)]
@@ -14099,12 +14124,7 @@
         module-id-fallback
         source-module-fallback)
       (match (compiler-load-package-entry-for-source (string.copy resolved))
-        [(Err message)
-          (Err
-            (box
-              (cdiag.compiler-diagnostic-at-start
-                (string.copy resolved)
-                message)))]
+        [(Err diag) (Err diag)]
         [(Ok entry)
           (let
             [canonical-root : String
@@ -14140,7 +14160,8 @@
                               resolved)))))
                     (Err
                       (box
-                        (cdiag.compiler-diagnostic-at-start
+                        (cdiag.compiler-diagnostic-package-at-start
+                          CacheAdmission
                           resolved
                           (str_cat.str-cat
                             "compiler-load: missing prebuilt dependency interface (.tli) for '"
@@ -14224,6 +14245,7 @@
         include-path
         resolved
         name)]
+    [(ManifestError diag) (Err diag)]
     [(Err message)
       (Err
         (box
@@ -14666,6 +14688,23 @@
                                       rest-seen))))]
                             [(Err diag) (Err diag)]))]
                       [(Err diag) (Err diag)]))]
+                [(ManifestError diag)
+                  (Err
+                    (box
+                      (cdiag.compiler-diagnostic-with-secondary-if-new
+                        (__tl-box-place diag)
+                        (&
+                          (cdiag.CompilerDiagnosticSpan
+                            (string.copy (& importer-path))
+                            (ast.ast-source-span-start-line
+                              (ast.clone-ast-source-span span))
+                            (ast.ast-source-span-start-col
+                              (ast.clone-ast-source-span span))
+                            (ast.ast-source-span-end-line
+                              (ast.clone-ast-source-span span))
+                            (ast.ast-source-span-end-col
+                              (ast.clone-ast-source-span span))))
+                        (& (cdiag.CompilerDiagnosticSomeString "imported here")))))]
                 [(Err message)
                   (Err
                     (box
@@ -16999,12 +17038,23 @@
           Invocation
           Builtin)))))
 
+(define (compiler-load-manifest-diagnostic-from-span
+  [kind : cdiag.CompilerPackageKind]
+  [path : String]
+  [span : token.SourceSpan]
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
+  (cdiag.compiler-diagnostic-package
+    kind
+    (cdiag.compiler-diagnostic-from-span path span message)))
+
 (define (compiler-load-manifest-setting-error
   [path : (& str)]
   [field : reader.SpannedSexpr]
   [message : String]) : (Box cdiag.CompilerDiagnostic)
   (box
-    (cdiag.compiler-diagnostic-from-span
+    (compiler-load-manifest-diagnostic-from-span
+      ManifestValidation
       (string.copy path)
       (reader.spanned-sexpr-span field)
       message)))
@@ -17016,7 +17066,8 @@
   [help : String]) : (Box cdiag.CompilerDiagnostic)
   (let
     [diag : cdiag.CompilerDiagnostic
-      (cdiag.compiler-diagnostic-from-span
+      (compiler-load-manifest-diagnostic-from-span
+        ManifestValidation
         (string.copy path)
         (reader.spanned-sexpr-span field)
         message)]
@@ -17656,6 +17707,18 @@
           (set! out.entry (compiler-load-manifest-default-entry out.kind)))
         (Ok out)])))
 
+(define (compiler-load-manifest-form-error
+  [path : String]
+  [form : reader.SpannedSexpr]
+  [message : String])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (box
+    (compiler-load-manifest-diagnostic-from-span
+      ManifestSyntax
+      path
+      (reader.spanned-sexpr-span form)
+      message)))
+
 (define (compiler-load-manifest-from-form
   [path : (& str)]
   [form : reader.SpannedSexpr]) : ResultCompilerPkgManifestDiagnostic
@@ -17666,20 +17729,20 @@
         (if (string.eq name "package")
           (compiler-load-manifest-fields path form fields)
           (Err
-            (compiler-load-manifest-setting-error
-              path
+            (compiler-load-manifest-form-error
+              (string.copy path)
               form
               (str_cat.str-cat "expected `package` form, got `" name "`")))))]
     [(List (slice _ & _) _)
       (Err
-        (compiler-load-manifest-setting-error
-          path
+        (compiler-load-manifest-form-error
+          (string.copy path)
           form
           "manifest must start with `package`"))]
     [_
       (Err
-        (compiler-load-manifest-setting-error
-          path
+        (compiler-load-manifest-form-error
+          (string.copy path)
           form
           "manifest must be a `(package ...)` form"))]))
 
@@ -17753,7 +17816,8 @@
   [path : String]
   [err : (& token.SourceError)])
   (:cold) : cdiag.CompilerDiagnostic
-  (cdiag.compiler-diagnostic-from-span
+  (compiler-load-manifest-diagnostic-from-span
+    ManifestSyntax
     path
     (token.SourceSpan
       err.span.start-line
@@ -17767,7 +17831,8 @@
   [form : reader.SpannedSexpr]
   [message : String])
   (:cold) : cdiag.CompilerDiagnostic
-  (cdiag.compiler-diagnostic-from-span
+  (compiler-load-manifest-diagnostic-from-span
+    ManifestValidation
     path
     (reader.spanned-sexpr-span form)
     message))
@@ -17785,7 +17850,8 @@
   (:cold) : ResultCompilerPkgManifestDiagnostic
   (Err
     (box
-      (cdiag.compiler-diagnostic-from-span
+      (compiler-load-manifest-diagnostic-from-span
+        DependencyPolicy
         path
         span
         (str_cat.str-cat
@@ -17881,7 +17947,8 @@
     [(Dependency dep)
       (Err
         (box
-          (cdiag.compiler-diagnostic-from-span
+          (compiler-load-manifest-diagnostic-from-span
+            DependencyPolicy
             path
             (compiler-load-manifest-kind-span form)
             (compiler-pkg-library-dependency-message manifest.name dep.alias))))]))
@@ -17943,7 +18010,8 @@
           [(Sha256FinalizeErr _)
             (Err
               (box
-                (cdiag.compiler-diagnostic-at-start
+                (cdiag.compiler-diagnostic-package-at-start
+                  ManifestRead
                   path
                   "cannot hash package manifest")))])]
       [(Err diag) (Err diag)])))
@@ -18109,14 +18177,16 @@
         [(ErrIoString error)
           (let
             [diag : cdiag.CompilerDiagnostic
-              (cdiag.compiler-diagnostic-at-start
+              (cdiag.compiler-diagnostic-package-at-start
+                ManifestRead
                 (string.copy path)
                 (str_cat.str-cat
                   "cannot read package manifest '"
                   (string.copy path)
                   "': "
                   (io.error-message error)))]
-            [rendered : String (cdiag.compiler-diagnostic-render (& diag))]
+            [rendered : String
+              (cdiag.compiler-diagnostic-render-tool-source (& diag))]
             (Rejected
               (string.copy alias)
               (box diag)
@@ -18157,7 +18227,26 @@
       (cdiag.compiler-diagnostic-render-source
         diag
         (compiler-load-session-read-source-text (& path)))
-      (cdiag.compiler-diagnostic-render (& diag)))))
+      (cdiag.compiler-diagnostic-render-tool-source (& diag)))))
+
+;; Package errors can point to binary artifacts or a checkout directory.
+;; Only manifest errors use the manifest snapshot for source snippets.
+(define (compiler-load-render-package-diagnostic
+  [diag : cdiag.CompilerDiagnostic])
+  (:cold) : String
+  (let
+    [code : String (cdiag.compiler-diagnostic-code-or-empty (& diag))]
+    (if (or
+      (string.eq (& code) "E0401")
+      (string.eq (& code) "E0402")
+      (string.eq (& code) "E0403")
+      (string.eq (& code) "E0404"))
+      (compiler-load-render-manifest-diagnostic diag)
+      (cdiag.compiler-diagnostic-render-tool-source (& diag)))))
+
+(define (compiler-load-missing-package-manifest-diagnostic [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
+  (cdiag.compiler-diagnostic-package-at-start ManifestRead "." message))
 
 ;: --- pkg:<alias>/... import resolution ---------------------------------------
 ;: Resolve a `pkg:<alias>/<rest>` import against a parsed manifest's dependency
@@ -18589,8 +18678,7 @@
     [(CompilerLoadNoPath) (Ok import-path)]
     [(CompilerLoadSomePath manifest-path)
       (match (compiler-load-read-manifest (& manifest-path))
-        [(Err diag)
-          (Err (compiler-load-render-manifest-diagnostic (deref diag)))]
+        [(Err diag) (ManifestError diag)]
         [(Ok manifest)
           (compiler-load-resolve-pkg-import
             import-path

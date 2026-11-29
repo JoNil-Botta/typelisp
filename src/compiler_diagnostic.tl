@@ -648,6 +648,7 @@
     [(compiler-diagnostic-parse-code? code) "parse"]
     [(string.is-string-prefix-at code "E02" 0) "typecheck"]
     [(string.is-string-prefix-at code "E03" 0) "load"]
+    [(string.is-string-prefix-at code "E04" 0) "package"]
     [(or
         (string.eq code "E0501")
         (string.eq code "E0502")
@@ -795,56 +796,174 @@
   (TestHarness)
   (TestFailure))
 
-(defstruct CompilerToolCode
+(defstruct CompilerCommandDiagnosticCode
   (code String)
   (category String)
   (title String)
   (owner String))
 
-(define (compiler-diagnostic-tool-code [kind : CompilerToolKind]) : CompilerToolCode
+(defenum CompilerPackageKind
+  (ManifestRead)
+  (ManifestSyntax)
+  (ManifestValidation)
+  (DependencyPolicy)
+  (DependencyGraph)
+  (LockFormat)
+  (LockMismatch)
+  (LockPublication)
+  (CacheAdmission)
+  (CacheIntegrity))
+
+(define (compiler-diagnostic-package-code [kind : CompilerPackageKind])
+  (:cold) : CompilerCommandDiagnosticCode
+  (match kind
+    [(ManifestRead)
+      (CompilerCommandDiagnosticCode
+        "E0401"
+        "package"
+        "cannot read package manifest"
+        "manifest loader")]
+    [(ManifestSyntax)
+      (CompilerCommandDiagnosticCode
+        "E0402"
+        "package"
+        "malformed package manifest"
+        "manifest loader")]
+    [(ManifestValidation)
+      (CompilerCommandDiagnosticCode
+        "E0403"
+        "package"
+        "invalid package manifest"
+        "manifest loader")]
+    [(DependencyPolicy)
+      (CompilerCommandDiagnosticCode
+        "E0404"
+        "package"
+        "package dependency violates policy"
+        "package dependency graph")]
+    [(DependencyGraph)
+      (CompilerCommandDiagnosticCode
+        "E0405"
+        "package"
+        "invalid package dependency graph"
+        "package dependency graph")]
+    [(LockFormat)
+      (CompilerCommandDiagnosticCode
+        "E0406"
+        "package"
+        "invalid package lockfile"
+        "package lock")]
+    [(LockMismatch)
+      (CompilerCommandDiagnosticCode
+        "E0407"
+        "package"
+        "package lock does not match manifest"
+        "package lock")]
+    [(LockPublication)
+      (CompilerCommandDiagnosticCode
+        "E0408"
+        "package"
+        "package lock transaction failed"
+        "package lock")]
+    [(CacheAdmission)
+      (CompilerCommandDiagnosticCode
+        "E0409"
+        "package"
+        "cannot admit package cache entry"
+        "package cache")]
+    [(CacheIntegrity)
+      (CompilerCommandDiagnosticCode
+        "E0410"
+        "package"
+        "package cache integrity failure"
+        "package cache")]))
+
+(define (compiler-diagnostic-package
+  [kind : CompilerPackageKind]
+  [diag : CompilerDiagnostic])
+  (:cold) : CompilerDiagnostic
+  (let
+    [entry : CompilerCommandDiagnosticCode
+      (compiler-diagnostic-package-code kind)]
+    (compiler-diagnostic-with-category
+      (& (compiler-diagnostic-with-code (& diag) entry.code))
+      entry.category)))
+
+(define (compiler-diagnostic-package-at-start
+  [kind : CompilerPackageKind]
+  [path : String]
+  [message : String])
+  (:cold) : CompilerDiagnostic
+  (compiler-diagnostic-package kind (compiler-diagnostic-at-start path message)))
+
+(define (compiler-diagnostic-tool-code [kind : CompilerToolKind]) : CompilerCommandDiagnosticCode
   (match kind
     [(ToolUsage)
-      (CompilerToolCode "E0601" "tool" "invalid tool options" "command options")]
+      (CompilerCommandDiagnosticCode
+        "E0601"
+        "tool"
+        "invalid tool options"
+        "command options")]
     [(ToolDiscovery)
-      (CompilerToolCode
+      (CompilerCommandDiagnosticCode
         "E0602"
         "tool"
         "tool source discovery failed"
         "package source tools")]
     [(ToolRead)
-      (CompilerToolCode "E0603" "tool" "tool input read failed" "tool input")]
+      (CompilerCommandDiagnosticCode
+        "E0603"
+        "tool"
+        "tool input read failed"
+        "tool input")]
     [(ToolWrite)
-      (CompilerToolCode "E0604" "tool" "tool output write failed" "tool output")]
+      (CompilerCommandDiagnosticCode
+        "E0604"
+        "tool"
+        "tool output write failed"
+        "tool output")]
     [(FmtParse)
-      (CompilerToolCode
+      (CompilerCommandDiagnosticCode
         "E0605"
         "formatter"
         "formatter could not read source syntax"
         "formatter")]
     [(FmtCheck)
-      (CompilerToolCode
+      (CompilerCommandDiagnosticCode
         "E0606"
         "formatter"
         "source requires formatting"
         "formatter")]
     [(LintAnalysis)
-      (CompilerToolCode "E0607" "lint" "lint analysis failed" "lint driver")]
+      (CompilerCommandDiagnosticCode
+        "E0607"
+        "lint"
+        "lint analysis failed"
+        "lint driver")]
     [(DocExample)
-      (CompilerToolCode
+      (CompilerCommandDiagnosticCode
         "E0608"
         "doc"
         "documentation example failed"
         "documentation tools")]
     [(TestHarness)
-      (CompilerToolCode "E0609" "test" "test harness failed" "test driver")]
+      (CompilerCommandDiagnosticCode
+        "E0609"
+        "test"
+        "test harness failed"
+        "test driver")]
     [(TestFailure)
-      (CompilerToolCode "E0610" "test" "inline test failed" "test driver")]))
+      (CompilerCommandDiagnosticCode
+        "E0610"
+        "test"
+        "inline test failed"
+        "test driver")]))
 
 (define (compiler-diagnostic-tool
   [kind : CompilerToolKind]
   [diag : CompilerDiagnostic]) : CompilerDiagnostic
   (let
-    [entry : CompilerToolCode (compiler-diagnostic-tool-code kind)]
+    [entry : CompilerCommandDiagnosticCode (compiler-diagnostic-tool-code kind)]
     (compiler-diagnostic-with-category
       (& (compiler-diagnostic-with-code (& diag) entry.code))
       entry.category)))
@@ -855,7 +974,7 @@
   [message : (& str)])
   (:cold) : String
   (let
-    [entry : CompilerToolCode (compiler-diagnostic-tool-code kind)]
+    [entry : CompilerCommandDiagnosticCode (compiler-diagnostic-tool-code kind)]
     (string.concat4-borrowed "error[" (& entry.code) "]: " message)))
 
 ;; The flat source renderer serves existing machine consumers. Human-facing
@@ -868,7 +987,7 @@
     [CompilerDiagnosticNoString
       (str_cat.str-cat "error: " (compiler-diagnostic-render diag))]))
 
-(define (compiler-diagnostic-tool-registry-entry [index : i64]) : CompilerToolCode
+(define (compiler-diagnostic-command-registry-entry [index : i64]) : CompilerCommandDiagnosticCode
   (match index
     [41 (compiler-diagnostic-tool-code (ToolUsage))]
     [42 (compiler-diagnostic-tool-code (ToolDiscovery))]
@@ -880,7 +999,17 @@
     [48 (compiler-diagnostic-tool-code (DocExample))]
     [49 (compiler-diagnostic-tool-code (TestHarness))]
     [50 (compiler-diagnostic-tool-code (TestFailure))]
-    [_ (CompilerToolCode "" "" "" "")]))
+    [51 (compiler-diagnostic-package-code (ManifestRead))]
+    [52 (compiler-diagnostic-package-code (ManifestSyntax))]
+    [53 (compiler-diagnostic-package-code (ManifestValidation))]
+    [54 (compiler-diagnostic-package-code (DependencyPolicy))]
+    [55 (compiler-diagnostic-package-code (DependencyGraph))]
+    [56 (compiler-diagnostic-package-code (LockFormat))]
+    [57 (compiler-diagnostic-package-code (LockMismatch))]
+    [58 (compiler-diagnostic-package-code (LockPublication))]
+    [59 (compiler-diagnostic-package-code (CacheAdmission))]
+    [60 (compiler-diagnostic-package-code (CacheIntegrity))]
+    [_ (CompilerCommandDiagnosticCode "" "" "" "")]))
 
 ;; Machine-readable inventory for the public diagnostic surface. Keep this in
 ;; the module that assigns codes rather than in the `explain` frontend: tests
@@ -888,7 +1017,7 @@
 ;; detailed explanation. `owner` identifies the subsystem responsible for
 ;; keeping the classification and explanation current.
 (define (compiler-diagnostic-code-registry-count) : i64
-  51)
+  61)
 
 (define (compiler-diagnostic-code-registry-code [index : i64])
   (:cold) : String
@@ -936,7 +1065,7 @@
     [(= index 39)
       (compiler-diagnostic-code-for-macro-kind (ComptimeEvaluation))]
     [(= index 40) (compiler-diagnostic-code-for-macro-kind (ComptimeFuel))]
-    [else (compiler-diagnostic-tool-registry-entry index).code]))
+    [else (compiler-diagnostic-command-registry-entry index).code]))
 
 (define (compiler-diagnostic-code-registry-title [index : i64])
   (:cold) : String
@@ -982,7 +1111,7 @@
     [(= index 38) "explicit compile-time error"]
     [(= index 39) "compile-time evaluation failed"]
     [(= index 40) "compile-time evaluation limit exceeded"]
-    [else (compiler-diagnostic-tool-registry-entry index).title]))
+    [else (compiler-diagnostic-command-registry-entry index).title]))
 
 (define (compiler-diagnostic-code-or-empty [diag : (& diag CompilerDiagnostic)]) : String
   (match (compiler-diagnostic-code diag)

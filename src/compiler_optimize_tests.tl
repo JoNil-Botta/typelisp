@@ -87337,8 +87337,10 @@ done:
 (test
   verifier-diagnostic-postcheck-gating
   (let
-    [previous : bool opt.compiler-opt-debug-verify-ir]
-    (set! opt.compiler-opt-debug-verify-ir false)
+    [session : cis.InternStructuralSessionHandle
+      (cis.InternStructuralSessionHandle 0)]
+    [previous : opt.CompilerOptDebugScope
+      (opt.compiler-opt-debug-enter! session false "" false)]
     (test.assert-true
       (opt.opt-verify-ok?
         (&
@@ -87354,16 +87356,19 @@ done:
               "preheaders"
               (opt.ResultCompilerOptimizeVerify.Err "probe")))))
       "ordinary builds retain rejecting checks")
-    (set! opt.compiler-opt-debug-verify-ir true)
-    (test.assert-true
-      (not
-        (opt.opt-verify-ok?
-          (&
-            (opt.opt-verify-post
-              "rotate_ssa"
-              (opt.ResultCompilerOptimizeVerify.Err "probe")))))
-      "--verify-ir runs the rotation postcheck")
-    (set! opt.compiler-opt-debug-verify-ir previous)))
+    (opt.compiler-opt-debug-leave! previous)
+    (let
+      [previous : opt.CompilerOptDebugScope
+        (opt.compiler-opt-debug-enter! session false "" true)]
+      (test.assert-true
+        (not
+          (opt.opt-verify-ok?
+            (&
+              (opt.opt-verify-post
+                "rotate_ssa"
+                (opt.ResultCompilerOptimizeVerify.Err "probe")))))
+        "--verify-ir runs the rotation postcheck")
+      (opt.compiler-opt-debug-leave! previous))))
 
 (test
   full-verifier-pass-mutation-coverage

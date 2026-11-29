@@ -54918,8 +54918,8 @@
         (ast.ast-type-list-box-shared-view elems)
         skip-id
         out)]
-    [(or (Array elem _) (DynArray elem) (Box elem) (Ptr elem) (MutPtr elem)
-         (Region _ elem))
+    [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Ptr elem)
+         (MutPtr elem) (Region _ elem))
       (tc-signature-lifetime-type-collect-into
         (ast.ty-node-get elem)
         skip-id

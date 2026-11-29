@@ -8,3 +8,10 @@ sync_payload_lambda_body_reject|check-fail|tests/safety/sync_payload_lambda_body
 sync_channel_string_bound_send_ok|check-ok|tests/safety/sync_channel_string_bound_send_ok.tl|-|-
 sync_channel_string_bound_result_ok|check-ok|tests/safety/sync_channel_string_bound_result_ok.tl|-|-
 sync_channel_string_ordinary_bound_reject|check-fail|tests/safety/sync_channel_string_ordinary_bound_reject.tl|-|cannot pass region-tagged value to function parameter; region value would escape
+sync_channel_helper_early_return_reject|check-fail|tests/safety/sync_channel_helper_early_return_reject.tl|-|owner proof for every reachable allocation
+sync_channel_helper_macro_return_reject|check-fail|tests/safety/sync_channel_helper_macro_return_reject.tl|-|owner proof for every reachable allocation
+sync_mutex_initial_helper_early_return_reject|check-fail|tests/safety/sync_mutex_initial_helper_early_return_reject.tl|-|owner proof for every reachable allocation
+sync_channel_with_escape_owner_reject|check-fail|tests/safety/sync_channel_with_escape_owner_reject.tl|-|owner proof for every reachable allocation
+sync_channel_with_escape_break_reject|check-fail|tests/safety/sync_channel_with_escape_break_reject.tl|-|owner proof for every reachable allocation
+sync_channel_with_escape_alias_reject|check-fail|tests/safety/sync_channel_with_escape_alias_reject.tl|-|owner proof for every reachable allocation
+sync_channel_with_escape_other_arena_ok|run-exit|tests/safety/sync_channel_with_escape_other_arena_ok.tl|42|-

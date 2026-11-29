@@ -65898,18 +65898,18 @@
         -1))
     (cload.compiler-load-provider-stdlib)))
 
-;; Whether stdlib function `declared` has the qualified name `prefix` starts.
+;; Whether stdlib function `declared` has the qualified name `qualified`.
 (define (tc-sync-stdlib-function?
   [ctx : TcContext]
   [declared : i64]
-  [prefix : String]) : bool
+  [qualified : String]) : bool
   (and
     (>= declared 0)
     (tc-sync-stdlib-declaration? ctx declared)
     (match (csym.compiler-symbols-owner-name-at-index
       (tc-context-symbols ctx)
       declared)
-      [(CompilerSomeString name) (tc-string-prefix? (& name) prefix)]
+      [(CompilerSomeString name) (string.eq name qualified)]
       [_ false])))
 
 ;; These functions write every result byte into a fresh buffer of the active
@@ -65918,6 +65918,13 @@
   (or
     (tc-sync-stdlib-function? ctx declared "stdlib.string/append")
     (tc-sync-stdlib-function? ctx declared "stdlib.string/concat")
+    (tc-sync-stdlib-function? ctx declared "stdlib.string/concat-all")
+    (tc-sync-stdlib-function? ctx declared "stdlib.string/concat3")
+    (tc-sync-stdlib-function? ctx declared "stdlib.string/concat4")
+    (tc-sync-stdlib-function? ctx declared "stdlib.string/concat5")
+    (tc-sync-stdlib-function? ctx declared "stdlib.string/concat3-borrowed")
+    (tc-sync-stdlib-function? ctx declared "stdlib.string/concat4-borrowed")
+    (tc-sync-stdlib-function? ctx declared "stdlib.string/concat5-borrowed")
     (tc-sync-stdlib-function? ctx declared "stdlib.string/int->string")))
 
 (define (tc-sync-stdlib-generator? [ctx : TcContext] [item : i64]) : bool
@@ -66027,11 +66034,26 @@
     [(typed.TypedSyntax.Source expression) expression]
     [(typed.TypedSyntax.Generated) -1]))
 
+;; Whether expression `id` holds a `return` or a `?`, at any depth.
+(define (tc-sync-early-exit? [ctx : TcContext] [id : i64]) : bool
+  (if (< id 0)
+    false
+    (match (tc-context-expr-get ctx id)
+      [(or (Return _) (Try _)) true]
+      [_
+        (ast.ast-expr-list-fold
+          (ast.ast-expr-child-ids (tc-context-expr-get ctx id))
+          ast.ast-fold-or
+          false
+          tc-sync-early-exit?
+          ctx)])))
+
 ;; What declared function `declared` returns, read from the tail of its body
 ;; in its own module: 1 static text, 2 a fresh allocation in the arena active
 ;; at its call, 0 unknown. A tail is a literal, a call, or the last form of a
 ;; `begin` or `let`; each body has one, so a query follows one bounded chain
-;; and a cycle ends at the bound.
+;; and a cycle ends at the bound. The tail is the only exit of a summarized
+;; body: one that can also leave through a `return` or a `?` is unknown.
 (define (tc-sync-return-origin [ctx : TcContext] [declared : i64] [depth : i64]) : i64
   (cond
     [(or (< declared 0) (> depth 16)) 0]
@@ -66057,14 +66079,16 @@
                     (ast.ast-param-fallback))
                     [(Param name _ _)
                       (set! bound (tc-name-id-list-cons bound name))]))
-                (tc-sync-tail-origin
-                  (tc-context-with-module-id
-                    ctx
-                    (tc-env-key-name-text module-id)
-                    module-id)
-                  bound
-                  body
-                  depth))]
+                (let
+                  [home : TcContext
+                    (tc-context-with-module-id
+                      ctx
+                      (tc-env-key-name-text module-id)
+                      module-id)]
+                  [origin : i64 (tc-sync-tail-origin home bound body depth)]
+                  (if (and (> origin 0) (tc-sync-early-exit? home body))
+                    0
+                    origin)))]
             [_ 0])]
         [_ 0])]))
 
@@ -66276,13 +66300,15 @@
         (set! index (+ index 1)))
       proof)))
 
-;; Whether `binder` is a local atomic arena owner: initialized once, by
-;; `arena.make-atomic`.
-(define (tc-sync-proof-atomic-owner?
+;; Whether `binder` is a local arena owner: initialized once, by
+;; `arena.make-atomic` or, unless `atomic?`, by `arena.make`. Two such binders
+;; never hold the same arena.
+(define (tc-sync-proof-arena-owner?
   [ctx : TcContext]
   [proof : (& proof TcSyncProof)]
   [body : (& body ownership_normalize.OwnershipNormalizedBody)]
-  [binder : i64]) : bool
+  [binder : i64]
+  [atomic? : bool]) : bool
   (let
     [node : i64 (tc-sync-proof-slot (& proof.definitions) binder)]
     [value : i64
@@ -66298,19 +66324,25 @@
         [(ownership_normalize.NormalizeOperation.Call key _ _ indirect? _ _)
           (and
             (not indirect?)
-            (tc-sync-stdlib-function? ctx key "stdlib.arena/make-atomic"))]
+            (or
+              (tc-sync-stdlib-function? ctx key "stdlib.arena/make-atomic")
+              (and
+                (not atomic?)
+                (tc-sync-stdlib-function? ctx key "stdlib.arena/make"))))]
         [_ false]))))
 
-;; The atomic owner whose arena the in-arena target `node` selects, or -1.
-;; The checked handle read (form 123) of a shared borrow of an owner's whole
-;; place leaves the owner in place and yields only its allocation target: it
-;; has this identity as an in-arena target and nowhere else, so a handle that
-;; is bound, passed, stored or returned names no owner.
+;; The local owner (an atomic one when `atomic?`) whose arena the in-arena
+;; target or `with-escape` scratch `node` selects, or -1. The checked handle
+;; read (form 123) of a shared borrow of an owner's whole place leaves the
+;; owner in place and yields only its arena: it has this identity as such an
+;; operand and nowhere else, so a handle that is bound, passed, stored or
+;; returned names no owner.
 (define (tc-sync-proof-target
   [ctx : TcContext]
   [proof : (& proof TcSyncProof)]
   [body : (& body ownership_normalize.OwnershipNormalizedBody)]
-  [node : i64]) : i64
+  [node : i64]
+  [atomic? : bool]) : i64
   (let
     [borrow : i64
       (if (< node 0)
@@ -66334,13 +66366,64 @@
                 body
                 (tc-sync-proof-child proof body borrow 0)))]
           [_ -1]))]
-    (if (tc-sync-proof-atomic-owner? ctx proof body owner)
+    (if (tc-sync-proof-arena-owner? ctx proof body owner atomic?)
       owner
       -1)))
 
+;; Whether `node` is a `with-escape` form. One whose body always leaves it
+;; early is a sequence of the same two operands.
+(define (tc-sync-proof-escape?
+  [ctx : TcContext]
+  [body : (& body ownership_normalize.OwnershipNormalizedBody)]
+  [node : i64]) : bool
+  (or
+    (match (& (array-ref body.nodes node).operation)
+      [(ownership_normalize.NormalizeOperation.Primitive
+          (typed.TypedPrimitive.Builtin code _))
+        (= code (tc-selected-form-code-with-escape))]
+      [_ false])
+    (and
+      (>= (array-ref body.nodes node).expression 0)
+      (match (tc-clone-out-form ctx (array-ref body.nodes node).expression)
+        [(WithEscape _ _) true]
+        [(CloneOut form _)
+          (match (tc-clone-out-form ctx form)
+            [(WithEscape _ _) true]
+            [_ false])]
+        [_ false]))))
+
+;; Whether a `with-escape` form around `node` may rewind the arena of atomic
+;; owner `owner` when it exits: its scratch is not another local owner. An
+;; allocation its body makes in that arena does not outlive the form.
+(define (tc-sync-proof-rewound?
+  [ctx : TcContext]
+  [proof : (& proof TcSyncProof)]
+  [body : (& body ownership_normalize.OwnershipNormalizedBody)]
+  [node : i64]
+  [owner : i64]) : bool
+  (let
+    [current : i64 node]
+    (while true
+      (set! current (tc-sync-proof-slot (& proof.parents) current))
+      (when (< current 0) (return false))
+      (when
+        (tc-sync-proof-escape? ctx body current)
+        (let
+          [scratch : i64
+            (tc-sync-proof-target
+              ctx
+              proof
+              body
+              (tc-sync-proof-child proof body current 0)
+              false)]
+          (when (or (< scratch 0) (= scratch owner)) (return true)))))
+    false))
+
 ;; The atomic owner whose arena is the allocation target while `node` runs,
-;; or -1: the target of the nearest in-arena form whose body holds the node.
-;; The forms between them only sequence, bind, branch or pass arguments.
+;; or -1: the target of the nearest in-arena form whose body holds the node,
+;; unless a `with-escape` exit may rewind it (`tc-sync-proof-rewound?`). The
+;; forms between the node and its in-arena form only sequence, bind, branch
+;; or pass arguments.
 (define (tc-sync-proof-ambient
   [ctx : TcContext]
   [proof : (& proof TcSyncProof)]
@@ -66358,12 +66441,20 @@
             (unless (= code (tc-selected-form-code-in-arena)) (return -1))
             (when
               (= (tc-sync-proof-child proof body parent 1) current)
-              (return
-                (tc-sync-proof-target
-                  ctx
-                  proof
-                  body
-                  (tc-sync-proof-child proof body parent 0))))]
+              (let
+                [owner : i64
+                  (tc-sync-proof-target
+                    ctx
+                    proof
+                    body
+                    (tc-sync-proof-child proof body parent 0)
+                    true)]
+                (return
+                  (if (or
+                    (< owner 0)
+                    (tc-sync-proof-rewound? ctx proof body parent owner))
+                    -1
+                    owner))))]
           [(or (ownership_normalize.NormalizeOperation.Sequence)
                (ownership_normalize.NormalizeOperation.Initialize _)
                (ownership_normalize.NormalizeOperation.If)
@@ -66525,6 +66616,7 @@
   [ctx : TcContext]
   [body : (& body ownership_normalize.OwnershipNormalizedBody)]
   [pending : (& pending (__tl_dyn-array i64))]) : TcMaybeString
+  (when (= (array-length pending) 0) (return TcMaybeString.No))
   (let
     [proof : TcSyncProof (tc-sync-proof-new body)]
     [proved : (__tl_dyn-array bool)

@@ -1798,6 +1798,39 @@
     cbi.compiler-builtin-id-fix-empty
     pools))
 
+;; A proof still pending when its body closes had no certificate to discharge
+;; it: the otherwise checked body is rejected, and the closed state holds no
+;; proof and defers none.
+(test
+  tc-body-sync-proof-pending-at-finish-rejects
+  (let
+    [ctx : tc_core.TcContext
+      (macro-prepare-test-ctx (ast.ast-node-pool-context-capture-active))]
+    [state : tc_core.TcBodyState (tc-body-state-new)]
+    [call : i64 (ast.ast-node-push (Literal (ast.ast-lit-int 0)))]
+    (test.assert-true
+      (not (tc_core.tc-body-sync-proof-defer! state call))
+      "a closed body defers no owner proof")
+    (tc_core.tc-body-sync-proof-open! state true)
+    (test.assert-true
+      (and
+        (tc_core.tc-body-sync-proof-defer! state call)
+        (tc_core.tc-body-sync-proof-defer! state call))
+      "an open body defers the owner proof of a publication call")
+    (test.assert-true
+      (match (tc_core.tc-body-sync-proof-finish! ctx state (Ok))
+        [(Err message)
+          (string.contains
+            (& message)
+            (& (tc_core.tc-sync-owner-proof-message)))]
+        [(Ok) false])
+      "a pending owner proof fails a body that has no certificate")
+    (test.assert-true
+      (match (tc_core.tc-body-sync-proof-finish! ctx state (Ok))
+        [(Ok) (not (tc_core.tc-body-sync-proof-defer! state call))]
+        [(Err _) false])
+      "a finished body holds no proof and defers none")))
+
 (test
   tc-dotted-alias-variant-source-name-boundary
   (let

@@ -315,9 +315,11 @@
 (define mutex-registry-field-count : i64
   2)
 
-;: Header slots for the allocation length and aligned payload address.
+;: Header slot for the allocation length.
 (define mutex-cell-bytes-slot : i64
   0)
+
+;: Header slot for the aligned payload address.
 (define mutex-cell-payload-slot : i64
   3)
 

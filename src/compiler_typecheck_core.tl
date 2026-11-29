@@ -104079,6 +104079,11 @@
           cbi.compiler-builtin-id-fix-empty)))
     (ast.AstDeclPathList slots owner-ids 0 decl-count true)))
 
+(define (macro-decl-affects-import-identities? [decl : (& ast.AstDecl)]) : bool
+  (match decl
+    [(or (Module _) (Import _ (Spec _ _ (Some _) _ _))) true]
+    [_ false]))
+
 (define (macro-segmented-program-splice-current-in-scratch!
   [state : TcJobState]
   [middle : ast.AstDeclList]
@@ -104094,8 +104099,9 @@
     [node-decls : ast.AstDeclList node.decls]
     [node-paths : ast.AstDeclPathList node.paths]
     [node-count : i64 (ast.ast-decl-list-len (& node-decls))]
-    [removed-event? : bool
-      (macro-decl-list-event-at? (& node-decls) data.cursor)]
+    [removed-identity? : bool
+      (macro-decl-affects-import-identities?
+        (ast.ast-decl-list-ref-borrowed (& node-decls) data.cursor))]
     [suffix-count : i64 (- node-count next-index)]
     [suffix-head : i64
       (if (> suffix-count 0)
@@ -104116,8 +104122,12 @@
     [stable-middle : ast.AstDeclList (macro-segmented-decl-copy-current middle)]
     [middle-events : (__tl_dyn-array i64)
       (macro-decl-list-events (& stable-middle))]
-    [changed-events? : bool
-      (or removed-event? (> (array-length middle-events) 0))]
+    [changed-identities? : bool
+      (or
+        removed-identity?
+        (any? [i (iterator.range 0 (array-length middle-events))]
+          (macro-decl-affects-import-identities?
+            (& (array-ref stable-middle.slots (array-ref middle-events i))))))]
     [stable-paths : ast.AstDeclPathList
       (macro-segmented-path-copy-current middle-paths middle-count)]
     [next-head : i64
@@ -104137,7 +104147,7 @@
         suffix-head)]
     (begin
       (when
-        changed-events?
+        changed-identities?
         (macro-segmented-import-identities-reset!
           (tc-job-state-macro-state state)))
       (cfg
@@ -130296,8 +130306,11 @@
                             ;; walking.
                             (match (ast.ast-decl-list-step expanded)
                               [(Nil)
-                                (macro-segmented-import-identities-reset!
-                                  macro-state)
+                                (when
+                                  (macro-decl-affects-import-identities?
+                                    (& decl))
+                                  (macro-segmented-import-identities-reset!
+                                    macro-state))
                                 (macro-segmented-program-advance! walk-state)]
                               [_
                                 (if (and

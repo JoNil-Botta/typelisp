@@ -87210,6 +87210,34 @@ done:
             "midpoint overflow selects the slow copy while hi + 1 still fits"))))))
 
 (test
+  natural-loop-absence-cache-keeps-reachable-self-edges
+  (let
+    [blocks : ir.CompilerIrBlockList (irt.blocks "entry:\nreturn 0")]
+    [context : opt.OptCfgContext
+      (opt.opt-cfg-context-build-borrowed (& blocks))]
+    (test.assert-true
+      (opt.opt-cfg-no-natural-loops? (& blocks) (& context))
+      "a return has no back edge")
+    (test.assert-true
+      (opt.opt-cfg-no-natural-loops? (& blocks) (& context))
+      "the same CFG generation still has no back edge")
+    (let
+      [loop : ir.CompilerIrBlockList (irt.blocks "entry:\njump entry")]
+      [loop-context : opt.OptCfgContext
+        (opt.opt-cfg-context-build-borrowed (& loop))]
+      (test.assert-true
+        (not (opt.opt-cfg-no-natural-loops? (& loop) (& loop-context)))
+        "a single block with an edge to itself is a natural loop"))
+    (let
+      [dead : ir.CompilerIrBlockList
+        (irt.blocks "entry:\nreturn 0\ndead:\njump dead")]
+      [dead-context : opt.OptCfgContext
+        (opt.opt-cfg-context-build-borrowed (& dead))]
+      (test.assert-true
+        (opt.opt-cfg-no-natural-loops? (& dead) (& dead-context))
+        "an unreachable back edge cannot stop the loop-free fast path"))))
+
+(test
   natural-loop-workspace-empty-sentinel-is-immutable
   (let
     [blocks : ir.CompilerIrBlockList (opt-natural-loop-nested-blocks)]

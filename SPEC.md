@@ -4490,7 +4490,7 @@ Example:
   layouts are ignored. Partial or corrupt entries are replaced only after a
   new same-filesystem stage has been verified and marked complete. A per-key
   process lock protects validation, quarantine and publication. Package
-  artifact freshness and emission share a guard per output directory. When a
+  artifact freshness and emission share a guard beside each output directory. When a
   replacement cannot be fetched, the dependency is rejected with its
   corruption diagnostic. A fetched dependency retains its provenance after its
   remote declaration is rewritten to a cache path. Before reading its manifest

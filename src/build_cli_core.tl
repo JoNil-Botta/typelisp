@@ -6746,8 +6746,9 @@
           result)))))
 
 ;; Each package profile shares its artifact names across compiler processes.
-;; Hold the guard from the freshness check through publication. Preflight
-;; workers run between attempts, outside the guard.
+;; Keep the guard beside the profile directory so clean can remove its outputs.
+;; Hold it from freshness through publication, with preflight workers between
+;; attempts.
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-attempt
@@ -6756,7 +6757,8 @@
     (:cold) : ResultBuildPackageEmit
     (let
       [output-dir : String (fs.dirname (& request.artifact-path))]
-      [guard : String (fs.path-join (& output-dir) ".typelisp-artifact.lock")]
+      [guard : String
+        (str_cat.str-cat-scoped output-dir ".typelisp-artifact.lock")]
       [lock : fs.FsFileLock
         (match (fs.file-lock-acquire (& guard))
           [(OkFsFileLock value) value]

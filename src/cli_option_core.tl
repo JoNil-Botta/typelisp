@@ -349,6 +349,7 @@
   (stdlib-fallback String)
   (executable String)
   (debug-path-remap String)
+  (debug-info bool)
   (temp-root String)
   (lazy-imports bool)
   (unified-worker bool)
@@ -494,6 +495,7 @@
       (string.copy (& fallback))
       (string.copy (& worker-program))
       (env.var-value "TYPELISP_REMAP_PATH_PREFIX")
+      false
       absolute-temp-root
       (string.eq lazy-origin "compiler default")
       (or (string.eq command "build") (string.eq command "run"))
@@ -535,6 +537,7 @@
     (string.copy (& paths.stdlib-fallback))
     (string.copy (& paths.executable))
     (string.copy (& paths.debug-path-remap))
+    paths.debug-info
     (string.copy (& paths.temp-root))
     paths.lazy-imports
     paths.unified-worker
@@ -547,6 +550,15 @@
     (clone-compiler-invocation-origins (& paths.origins))
     (lock_controls.clone-controls (& paths.lock-controls))
     (native_tools.clone-invocation-native-tools (& paths.native-tools))))
+
+(define (compiler-invocation-paths-with-debug
+  [paths : (& CompilerInvocationPaths)]
+  [debug-info : bool]) : CompilerInvocationPaths
+  (let
+    [invocation : CompilerInvocationPaths
+      (clone-compiler-invocation-paths paths)]
+    (set! invocation.debug-info debug-info)
+    invocation))
 
 (defstruct CliCompileOptions
   (target target_cfg.CompilerTargetCfg)

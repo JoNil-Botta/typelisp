@@ -3202,10 +3202,8 @@
         (opt-test-span 81 15))]
     [cloned-call : ir.CompilerIrInstr
       (Call 1 symbols.opaque (One (I64 7)) (I64))]
-    [previous-debug : bool (ir.compiler-debug-info-enabled?)]
     [ok : bool
       (begin
-        (ir.compiler-debug-info-set-enabled! false)
         (match (with-test-inline-mode
           (opt.optimize-program-with-spans-and-level
             (& (opt-inline-span-program symbols))
@@ -3226,7 +3224,6 @@
                 701
                 71
                 13))]))]
-    (ir.compiler-debug-info-set-enabled! previous-debug)
     ok))
 
 (define (compiler-optimize-spans-inline-fallback-ok?) : bool
@@ -74837,6 +74834,42 @@ done:
     (compiler-optimize-debug-dump-linear-self-test)
     42
     "per-pass dumps retain linear arena bytes across equal function batches"))
+
+(test
+  compiler-optimize-debug-observer-scope
+  (let
+    [structural-session : cis.InternStructuralSessionHandle
+      (cis.InternStructuralSessionHandle 0)]
+    [func : ir.CompilerIrFunction
+      (opt-test-function (ir.compiler-ir-instr-seq-empty))]
+    [outer : opt.CompilerOptDebugScope
+      (opt.compiler-opt-debug-enter! structural-session false "outer" true)]
+    (opt.compiler-opt-debug-observe-function! 0 "outer" (& func))
+    (let
+      [outer-length : i64 (opt.compiler-opt-debug-dump-length)]
+      [inner : opt.CompilerOptDebugScope
+        (opt.compiler-opt-debug-enter! structural-session false "inner" false)]
+      (opt.compiler-opt-debug-observe-function! 0 "outer" (& func))
+      (let
+        [wrong-pass-length : i64 (opt.compiler-opt-debug-dump-length)]
+        (opt.compiler-opt-debug-observe-function! 0 "inner" (& func))
+        (let
+          [inner-length : i64 (opt.compiler-opt-debug-dump-length)]
+          [inner-verify? : bool opt.compiler-opt-debug-verify-ir]
+          (opt.compiler-opt-debug-leave! inner)
+          (let
+            [restored-length : i64 (opt.compiler-opt-debug-dump-length)]
+            [outer-verify? : bool opt.compiler-opt-debug-verify-ir]
+            (opt.compiler-opt-debug-leave! outer)
+            (test.assert-true
+              (and
+                (= wrong-pass-length 0)
+                (> inner-length 0)
+                (> outer-length 0)
+                (= restored-length outer-length)
+                (not inner-verify?)
+                outer-verify?)
+              "the nested optimizer job must isolate and restore the dump and verifier")))))))
 
 ;; Source-level runtime witness for the whole classifier path: lowering must
 ;; form the compare chain, bit_test must rewrite it, and the backend must fuse

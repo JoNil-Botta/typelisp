@@ -1242,6 +1242,7 @@
   ;; The caller owns the complete native link and has supplied no foreign
   ;; objects or link options. Assembly and library requests leave this false.
   (closed-executable bool)
+  (debug-info bool)
   (archive-runtime bool)
   (library-object bool)
   (startup-init-symbols (__tl_dyn-array String))
@@ -1324,6 +1325,7 @@
         (__tl_make-array i64 0)
         0
         0
+        false
         false
         false
         false
@@ -1527,10 +1529,20 @@
     (ptr-read
       (int->ptr (cast state.address : u64) : (Ptr CompilerBackendStateData)))))
 
+(define (compiler-backend-state-debug-info? [state : CompilerBackendState]) : bool
+  (unsafe
+    (deref (compiler-backend-state-view state)).debug-info))
+
+(define (compiler-backend-state-set-debug-info!
+  [state : CompilerBackendState]
+  [enabled : bool]) : unit
+  (unsafe
+    (set! (deref (compiler-backend-state-ptr state)).debug-info enabled)))
+
 (define (compiler-backend-remap-debug-path
   [state : CompilerBackendState]
   [path : String]) : String
-  (if (compiler_ir_types.compiler-debug-info-enabled?)
+  (if (compiler-backend-state-debug-info? state)
     (let
       [data : CompilerBackendStateData (compiler-backend-state-data state)]
       (compiler_ir_types.compiler-debug-path-remap
@@ -2179,7 +2191,7 @@
 (define (compiler-backend-debug-file-index-build-with-backend-state
   [backend-state : CompilerBackendState]
   [spans : compiler_ir_types.CompilerSourceSpans]) : CompilerBackendDebugFileIndex
-  (if (compiler_ir_types.compiler-debug-info-enabled?)
+  (if (compiler_ir_types.compiler-source-spans-debug? (& spans))
     (match spans
       [(Spans entries instr-entries _ _)
         (let
@@ -4928,7 +4940,7 @@
 ;; Non-debug emission retains its existing span path and builds no links.
 (define (compiler-backend-instr-span-index-build
   [spans : (& spans compiler_ir_types.CompilerSourceSpans)]) : CompilerBackendInstrSpanIndex
-  (if (not (compiler_ir_types.compiler-debug-info-enabled?))
+  (if (not (compiler_ir_types.compiler-source-spans-debug? spans))
     None
     (match spans
       [(Spans entries instr-entries _ _)

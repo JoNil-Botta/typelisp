@@ -513,7 +513,6 @@
             (&mut args)
             "build: accepts only one source file")]
         [else (set! has-source true)]))
-    (unless args.failed (ir.compiler-debug-info-set-enabled! options.debug))
     (cond
       [args.failed (Err args.error)]
       [(and has-source has-manifest)
@@ -609,6 +608,7 @@
           ""
           ""
           ""
+          false
           ""
           true
           false
@@ -1573,7 +1573,7 @@
         [absolute : String
           (cli_option.compiler-invocation-path
             manifest-dir
-            (& (fs.current-dir)))]
+            (& (load.compiler-load-invocation-cwd)))]
         ;; Checkout build artifacts have package-local identities.
         (match (sha256.digest (byte_buf.str-as-bytes (& absolute)))
           [(Sha256FinalizeOk digest)
@@ -2573,13 +2573,15 @@
 (define (build-package-compile-cfgs
   [target : be_state.CompilerBackendTarget]
   [root-compiler : bool]
-  [cfg-names : (& cfg-names cli_svec.Vec)])
+  [cfg-names : (& cfg-names cli_svec.Vec)]
+  [debug? : bool])
   (:cold) : sym_i64_env.SymI64Env
   (let
     [cfgs : sym_i64_env.SymI64Env
-      (compiler_driver_core.compiler-driver-target-cfgs
+      (compiler_driver_core.compiler-driver-target-cfgs-with-debug
         target
-        (target_cfg.compiler-target-user-cfgs cfg-names))]
+        (target_cfg.compiler-target-user-cfgs cfg-names)
+        debug?)]
     (if root-compiler
       (compiler_parse_core.compiler-cfg-enable
         (compiler_parse_core.compiler-cfg-enable cfgs "compiler-build-identity")
@@ -2805,6 +2807,7 @@
   [obj-path : String]
   [artifact-path : String]
   [link-inputs : build_run_core.SourceToolLinkInputs]
+  [debug? : bool]
   [direct-status : build_run_core.SourceToolDirectObjectStatus])
   (:cold) : build_run_core.SourceToolCommandStatus
   (match direct-status
@@ -2828,7 +2831,8 @@
               asm-path
               obj-path
               artifact-path
-              effective-link-inputs))]
+              effective-link-inputs
+              debug?))]
         [(CompilerPkgKindLib)
           (build_run_core.source-tool-assemble-and-archive
             tools
@@ -4563,7 +4567,8 @@
   [target : be_state.CompilerBackendTarget]
   [obj-path : String]
   [artifact-path : String]
-  [link-inputs : build_run_core.SourceToolLinkInputs])
+  [link-inputs : build_run_core.SourceToolLinkInputs]
+  [debug? : bool])
   (:cold) : build_run_core.ResultSourceToolCommand
   (match kind
     [(CompilerPkgKindBin)
@@ -4580,7 +4585,8 @@
             tools
             obj-path
             artifact-path
-            link-inputs)])]
+            link-inputs
+            debug?)])]
     [(CompilerPkgKindLib)
       (match target
         [(Linux)
@@ -4602,7 +4608,8 @@
   [target : be_state.CompilerBackendTarget]
   [obj-path : String]
   [artifact-path : String]
-  [link-inputs : build_run_core.SourceToolLinkInputs])
+  [link-inputs : build_run_core.SourceToolLinkInputs]
+  [debug? : bool])
   (:cold) : ResultBuildString
   (let
     [command
@@ -4613,7 +4620,8 @@
           target
           obj-path
           artifact-path
-          (owned_view.compiler-owned-shared-view link-inputs)))]
+          (owned_view.compiler-owned-shared-view link-inputs)
+          debug?))]
     [command-text
       (try (build-package-command-transcript "runtime artifact tool" command))]
     (match kind
@@ -4889,7 +4897,8 @@
       target
       obj-path
       artifact-path
-      link-inputs)))
+      link-inputs
+      debug)))
 
 (define (build-package-lib-input-transcript
   [debug : bool]
@@ -5984,6 +5993,7 @@
                             (owned_view.compiler-owned-shared-view
                               stage.artifact)
                             link-inputs
+                            debug
                             (Unavailable "freshness fallback"))])
                       Ok)]
                   (match runtime-status
@@ -7424,7 +7434,8 @@
   [graph-roots : (& cli_svec.Vec)]
   [manifest-dir : String]
   [deps : load.CompilerPkgDeps]
-  [emit-entry : bool])
+  [emit-entry : bool]
+  [debug? : bool])
   (:cold) : i64
   (load.compiler-load-session-set-package-profile!
     (load.compiler-load-serial-test-session-state)
@@ -7438,7 +7449,8 @@
     (owned_view.compiler-owned-shared-view stdlib-roots)
     (owned_view.compiler-owned-shared-view manifest-dir)
     (owned_view.compiler-owned-shared-view deps)
-    emit-entry)
+    emit-entry
+    debug?)
     [(Err diag)
       (io.print-error
         (compiler_driver_core.compiler-driver-render-source-diagnostic
@@ -7453,9 +7465,10 @@
           deps
           (&
             (compiler_check_core.compiler-check-package-config
-              (compiler_driver_core.compiler-driver-target-cfgs
+              (compiler_driver_core.compiler-driver-target-cfgs-with-debug
                 target
-                (target_cfg.compiler-target-user-cfgs cfg-names))
+                (target_cfg.compiler-target-user-cfgs cfg-names)
+                debug?)
               (cfg_core.compiler-cfg-snapshot-to-env graph-cfgs)
               (cli_svec.clone-vec graph-roots)))))]))
 
@@ -7899,7 +7912,8 @@
             (build-package-compile-cfgs
               target
               compile-context.root-compiler
-              (& resolved.values.cfgs))]
+              (& resolved.values.cfgs)
+              resolved.values.debug)]
           [lib-sources : cli_svec.Vec
             (if (build-package-kind-lib? kind)
               (match (package_source_core.package-source-scan-manifest-for
@@ -7954,6 +7968,10 @@
                   (owned_view.compiler-owned-shared-view manifest-path))
                 target)]
             [emit-entry : bool (build-package-kind-entry? kind)]
+            [invocation : cli_option.CompilerInvocationPaths
+              (cli_option.compiler-invocation-paths-with-debug
+                (& graph-options.paths)
+                resolved.values.debug)]
             (build-package-emit-one-with-surface
               (&
                 (BuildPackageEmitRequest
@@ -7986,8 +8004,7 @@
                       (& graph-options.cfgs)
                       (and graph-options.has-debug graph-options.debug)))
                   (cli_svec.clone-vec (& graph-options.stdlib-roots))
-                  (cli_option.clone-compiler-invocation-paths
-                    (& graph-options.paths))
+                  invocation
                   interface-only)))))))))
 
 (cfg
@@ -8266,7 +8283,8 @@
               graph-roots
               manifest-dir
               deps
-              emit-entry))
+              emit-entry
+              resolved.values.debug))
           (begin
             (io.print-error
               (str_cat.str-cat
@@ -8284,7 +8302,6 @@
       (io.print-error message)
       1]
     [(Ok config)
-      (ir.compiler-debug-info-set-enabled! config.resolved.values.debug)
       (if (build-package-kind-lib? config.manifest.kind)
         (let
           [catalog-deps : load.CompilerPkgDepList
@@ -8320,7 +8337,7 @@
       (io.print-error message)
       1]
     [(Ok config)
-      (ir.compiler-debug-info-set-enabled! config.resolved.values.debug)
+      (set! config.graph-options.paths.debug-info config.resolved.values.debug)
       (let
         [session : load.CompilerCommandSession
           (load.compiler-command-session-enter-with-manifests
@@ -8352,7 +8369,8 @@
             (& config.graph-options.stdlib-roots)
             manifest-dir
             config.manifest.deps
-            (build-package-kind-entry? config.manifest.kind))))]))
+            (build-package-kind-entry? config.manifest.kind)
+            config.resolved.values.debug)))]))
 
 (define (build-package-async-process-supported?)
   (:cold) : bool
@@ -8769,7 +8787,6 @@
                     (& manifest.settings)
                     (& (load.compiler-load-dirname (& manifest-path)))
                     options)]
-                (ir.compiler-debug-info-set-enabled! resolved.values.debug)
                 (build-package-emit-one-mode
                   tools
                   manifest-path
@@ -9016,7 +9033,6 @@
             (let
               [manifest-dir : String
                 (load.compiler-load-dirname (& normalized-path))]
-              (ir.compiler-debug-info-set-enabled! resolved.values.debug)
               (build-package-emit-one
                 (& tools)
                 normalized-path
@@ -9229,7 +9245,6 @@
         (when
           (> (string.string-length (& sysroot-error)) 0)
           (cli_option.cli-args-fail! (&mut args) sysroot-error))))
-    (unless args.failed (ir.compiler-debug-info-set-enabled! options.debug))
     (cond
       [args.failed (Err args.error)]
       [has-source
@@ -9237,6 +9252,7 @@
           [resolved : load.ResolvedCompilerConfig
             (load.compiler-resolve-source-config (& options))]
           [values : load.ResolvedCompilerValues resolved.values]
+          (set! options.paths.debug-info values.debug)
           (Ok
             (Config
               source
@@ -9439,7 +9455,6 @@
   [count : i64]
   [producer-identity : String])
   (:cold) : i64
-  (ir.compiler-debug-info-set-enabled! false)
   (cond
     [(and (> count start) (string.eq (io.arg start) "--package-worker"))
       (build-package-worker-run-from (+ start 1) count producer-identity)]

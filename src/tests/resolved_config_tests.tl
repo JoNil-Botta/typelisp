@@ -269,7 +269,8 @@
         (& windows)
         "app.obj"
         "app.exe"
-        (native.source-tool-link-inputs-empty))]
+        (native.source-tool-link-inputs-empty)
+        false)]
     (load.compiler-command-session-finish saved 0)
     (config-test-restore-env (& linux-name) saved-linux)
     (config-test-restore-env (& windows-name) saved-windows)
@@ -334,6 +335,7 @@
     [inner : cli.CompilerInvocationPaths
       (cli.clone-compiler-invocation-paths (& outer))]
     (set! outer.sysroot.explicit-root "outer-sysroot")
+    (set! outer.debug-info true)
     (set! inner.sysroot.disabled true)
     (svec.push-ref! (&mut outer.extra-tli-paths) "outer.tli")
     (let
@@ -343,13 +345,16 @@
         (load.compiler-command-session-enter (& inner))]
       [nested : cli.CompilerInvocationPaths
         (load.compiler-load-active-invocation-paths)]
-      [_finish : i64 (load.compiler-command-session-finish second 0)]
+      [failed : i64 (load.compiler-command-session-finish second 7)]
       [restored : cli.CompilerInvocationPaths
         (load.compiler-load-active-invocation-paths)]
       [_outer : i64 (load.compiler-command-session-finish first 0)]
       (config-test-check
         (and
           nested.sysroot.disabled
+          (not nested.debug-info)
+          (= failed 7)
+          restored.debug-info
           (svec.is-empty? (& nested.extra-tli-paths))
           (not restored.sysroot.disabled)
           (string.eq restored.sysroot.explicit-root "outer-sysroot")
@@ -360,7 +365,7 @@
           (string.eq
             (cli.compiler-invocation-origin (& restored) Sysroot)
             "--sysroot"))
-        "each load session must own its TLI options and restore its caller"))))
+        "a failed nested job must restore its caller's debug mode and TLI options"))))
 
 (test
   resolved-root-bindings-across-volumes

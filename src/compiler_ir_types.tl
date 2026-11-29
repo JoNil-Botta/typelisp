@@ -9768,15 +9768,6 @@
 ;; The table is a deterministic dense sequence keyed by function symbol ID;
 ;; rendering is reserved for diagnostics. Entries are appended in lowering order
 ;; and lookup scans newest-to-oldest.
-(define compiler-debug-info-enabled : bool
-  false)
-
-(define (compiler-debug-info-set-enabled! [enabled : bool]) : unit
-  (set! compiler-debug-info-enabled enabled))
-
-(define (compiler-debug-info-enabled?) : bool
-  compiler-debug-info-enabled)
-
 (defstruct CompilerDebugPathRemap
   (from String)
   (to String))

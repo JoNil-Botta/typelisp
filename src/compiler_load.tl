@@ -2788,6 +2788,9 @@
   (string.copy
     (& compiler-load-active-session-state.invocation-paths.temp-root)))
 
+(define (compiler-load-invocation-debug-info?) : bool
+  compiler-load-active-session-state.invocation-paths.debug-info)
+
 (define (compiler-load-invocation-debug-path-remap) : String
   (string.copy
     (& compiler-load-active-session-state.invocation-paths.debug-path-remap)))
@@ -4602,16 +4605,19 @@
     (svec.push-ref! (&mut next-roots) root)
     next-roots))
 
+(define (compiler-load-roots-with-fallback
+  [roots : svec.Vec]
+  [fallback : (& str)]) : svec.Vec
+  (if (or
+    (= (string.string-length fallback) 0)
+    (svec.contains? (& roots) fallback))
+    roots
+    (compiler-load-string-vec-push-copy roots (string.copy fallback))))
+
 (define (compiler-load-roots-with-env [roots : svec.Vec]) : svec.Vec
-  (let
-    [fallback : String
-      (string.copy
-        (& compiler-load-active-session-state.invocation-paths.stdlib-fallback))]
-    (if (or
-      (= (string.string-length (& fallback)) 0)
-      (svec.contains? (& roots) (& fallback)))
-      roots
-      (compiler-load-string-vec-push-copy roots fallback))))
+  (compiler-load-roots-with-fallback
+    roots
+    (& compiler-load-active-session-state.invocation-paths.stdlib-fallback)))
 
 (define (compiler-load-stdlib-root-configured? [roots : (& svec.Vec)]) : bool
   (let
@@ -13590,7 +13596,9 @@
     (let
       [absolute : String (compiler-load-canonical-path path)]
       [relative : String
-        (compiler-load-root-relative-path (& (fs.current-dir)) (& absolute))]
+        (compiler-load-root-relative-path
+          (& compiler-load-active-session-state.invocation-paths.cwd)
+          (& absolute))]
       [best : String relative]
       (for [index (iterator.range 0 (svec.len (& roots)))]
         (let

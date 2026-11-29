@@ -1358,7 +1358,8 @@
 (define (source-tool-windows-linker-args
   [obj-path : String]
   [bin-path : String]
-  [link-inputs : SourceToolLinkInputs])
+  [link-inputs : SourceToolLinkInputs]
+  [debug? : bool])
   (:cold) : process.ProcessStringList
   (let
     [args : process.ProcessStringList
@@ -1387,7 +1388,7 @@
         "/Brepro"
         (process.args-cons
           "/OPT:REF"
-          (if (ir.compiler-debug-info-enabled?)
+          (if debug?
             (process.args-cons "/DEBUG" args)
             args))))))
 
@@ -1395,12 +1396,13 @@
   [tools : (& native_tools.SourceToolBindings)]
   [obj-path : String]
   [bin-path : String]
-  [link-inputs : SourceToolLinkInputs])
+  [link-inputs : SourceToolLinkInputs]
+  [debug? : bool])
   (:cold) : ResultSourceToolCommand
   (Ok
     (source-tool-bind-command
       (& tools.linker)
-      (source-tool-windows-linker-args obj-path bin-path link-inputs))))
+      (source-tool-windows-linker-args obj-path bin-path link-inputs debug?))))
 
 (define (source-tool-archiver-command-many
   [tools : (& native_tools.SourceToolBindings)]
@@ -1610,7 +1612,8 @@
   [target : be_state.CompilerBackendTarget]
   [obj-path : String]
   [bin-path : String]
-  [link-inputs : SourceToolLinkInputs])
+  [link-inputs : SourceToolLinkInputs]
+  [debug? : bool])
   (:cold) : SourceToolCommandStatus
   (match target
     [(Linux)
@@ -1632,7 +1635,8 @@
               tools
               obj-path
               bin-path
-              (owned_view.compiler-owned-shared-view link-inputs)))]
+              (owned_view.compiler-owned-shared-view link-inputs)
+              debug?))]
         (source-tool-run-command-for tools "linker" target command link-inputs))]))
 
 (define (source-tool-archive-many
@@ -1676,7 +1680,8 @@
   [asm-path : String]
   [obj-path : String]
   [bin-path : String]
-  [link-inputs : SourceToolLinkInputs])
+  [link-inputs : SourceToolLinkInputs]
+  [debug? : bool])
   (:cold) : SourceToolCommandStatus
   (let
     [_
@@ -1685,7 +1690,7 @@
           target
           asm-path
           (owned_view.compiler-owned-shared-view obj-path)))]
-    (source-tool-link tools target obj-path bin-path link-inputs)))
+    (source-tool-link tools target obj-path bin-path link-inputs debug?)))
 
 (define (source-tool-assemble-text-and-link
   [tools : (& native_tools.SourceToolBindings)]
@@ -1694,14 +1699,15 @@
   [obj-path : String]
   [bin-path : String]
   [asm : (& asm str)]
-  [link-inputs : SourceToolLinkInputs])
+  [link-inputs : SourceToolLinkInputs]
+  [debug? : bool])
   (:cold) : SourceToolCommandStatus
   (let
     [_
       (try
         (with-scratch
           (source-tool-assemble-text target (& asm-path) (& obj-path) asm)))]
-    (source-tool-link tools target obj-path bin-path link-inputs)))
+    (source-tool-link tools target obj-path bin-path link-inputs debug?)))
 
 (define (source-tool-assemble-and-archive
   [tools : (& native_tools.SourceToolBindings)]
@@ -1731,7 +1737,7 @@
   (match (source-tool-write-file obj-path obj context)
     [(Err message) (Err message)]
     [(Ok)
-      (match (source-tool-link tools target obj-path bin-path link-inputs)
+      (match (source-tool-link tools target obj-path bin-path link-inputs false)
         [(Ok) Ok]
         [(Err message) (Err message)])]))
 
@@ -1780,6 +1786,7 @@
   (target be_state.CompilerBackendTarget)
   (opt-level i64)
   (mode be_state.CompilerBackendMode)
+  (debug-info bool)
   (link-inputs SourceToolLinkInputs)
   (files SourceToolTempFiles)
   (write-context String))
@@ -1913,7 +1920,7 @@
     [lowered : bool (source-tool-program-lowered? (& request.program))]
     [link-inputs : SourceToolLinkInputs request.link-inputs]
     (if (and
-      (not (ir.compiler-debug-info-enabled?))
+      (not request.debug-info)
       tools.direct-object
       (not (source-tool-program-assembly? (& request.program)))
       (or
@@ -2032,7 +2039,8 @@
                         request.files.obj
                         request.files.bin
                         (& asm)
-                        effective-link-inputs))])]))])]
+                        effective-link-inputs
+                        request.debug-info))])]))])]
     ;; Both direct output and every assembly fallback/error have finished
     ;; reading lowered IR before its exact owner can be retired.
     (unless
@@ -2120,13 +2128,14 @@
 (define (source-tool-pdb-arg-for-destination
   [target : be_state.CompilerBackendTarget]
   [link-dir : (& SourceToolLinkDestination)]
-  [destination : (& str)])
+  [destination : (& str)]
+  [debug? : bool])
   (:cold) : String
   (match target
     [(Windows)
       (match link-dir
         [(Private _)
-          (if (ir.compiler-debug-info-enabled?)
+          (if debug?
             (str_cat.str-cat
               "/PDB:"
               (source-tool-replace-extension (string.copy destination) ".pdb"))
@@ -2177,6 +2186,7 @@
           target))]
     [link-dir : SourceToolLinkDestination
       (source-tool-link-destination (& destination))]
+    [debug? : bool (load.compiler-load-invocation-debug-info?)]
     [status : i64
       (match (owned_view.compiler-owned-shared-view link-dir)
         [(Failed message)
@@ -2207,10 +2217,12 @@
                 (source-tool-pdb-arg-for-destination
                   target
                   (& link-dir)
-                  (& destination)))
+                  (& destination)
+                  debug?))
               target
               opt-level
               mode
+              debug?
               link-inputs
               (owned_view.compiler-owned-shared-view files)
               "build: failed to write assembly artifact"))
@@ -2305,6 +2317,7 @@
           target
           opt-level
           mode
+          (load.compiler-load-invocation-debug-info?)
           link-inputs
           (owned_view.compiler-owned-shared-view files)
           "run: failed to write assembly artifact")

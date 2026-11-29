@@ -109,7 +109,6 @@
   (verify-ir bool)
   (trace-passes bool)
   (paths cli_option.CompilerInvocationPaths)
-  (debug bool)
   (shared-object bool))
 
 (define (compile-cli-request) : CompileCliRequest
@@ -121,7 +120,6 @@
     false
     false
     (cli_option.compiler-invocation-paths)
-    false
     (compile-cli-shared-object-requested?)))
 
 (defenum CompileCliConfig
@@ -350,7 +348,7 @@
           [resolved : compiler_load.ResolvedCompilerConfig
             (compiler_load.compiler-resolve-source-config (& options))]
           [values : compiler_load.ResolvedCompilerValues resolved.values]
-          (unless args.failed (set! request.debug values.debug))
+          (unless args.failed (set! request.paths.debug-info values.debug))
           (cond
             [args.failed (Err args.error)]
             [(and emit-tli emit-ir)
@@ -472,7 +470,7 @@
         [resolved : compiler_load.ResolvedCompilerConfig
           (compiler_load.compiler-resolve-source-config (& options))]
         [values : compiler_load.ResolvedCompilerValues resolved.values]
-        (unless args.failed (set! request.debug values.debug))
+        (unless args.failed (set! request.paths.debug-info values.debug))
         (cond
           [args.failed (Err args.error)]
           [(and request.no-entry emit-ir)
@@ -692,16 +690,17 @@
                 (compiler_driver_core.compiler-driver-state-owned-lower-state
                   (& state))
                 request.verify-ir)
-              (opt.compiler-opt-debug-configure!
-                (compiler_driver_core.compiler-driver-state-entry-structural-session
-                  (owned_view.compiler-owned-shared-view state))
-                request.trace-passes
-                (string.copy (& request.dump-ir-pass))
-                request.verify-ir)
               (be_state.compiler-backend-state-set-shared-object-code-model!
                 (compiler_driver_core.compiler-driver-state-backend (& state))
                 request.shared-object)
               (let
+                [previous-debug : opt.CompilerOptDebugScope
+                  (opt.compiler-opt-debug-enter!
+                    (compiler_driver_core.compiler-driver-state-entry-structural-session
+                      (owned_view.compiler-owned-shared-view state))
+                    request.trace-passes
+                    (string.copy (& request.dump-ir-pass))
+                    request.verify-ir)]
                 [intern-cells : (__tl_dyn-array ci.InternCompatState)
                   (compiler_driver_core.compiler-driver-state-intern-cells
                     (owned_view.compiler-owned-shared-view state))]
@@ -768,6 +767,7 @@
                             emit-cfgs
                             (not request.no-entry))
                           output-path))))]
+                (opt.compiler-opt-debug-leave! previous-debug)
                 (compiler_driver_core.compiler-driver-state-capture-session-floors!
                   state)
                 status))
@@ -955,13 +955,14 @@
             (compiler_driver_core.compiler-driver-state-owned-lower-state
               (& state))
             request.verify-ir)
-          (opt.compiler-opt-debug-configure!
-            (compiler_driver_core.compiler-driver-state-entry-structural-session
-              (owned_view.compiler-owned-shared-view state))
-            request.trace-passes
-            (string.copy (& request.dump-ir-pass))
-            request.verify-ir)
           (let
+            [previous-debug : opt.CompilerOptDebugScope
+              (opt.compiler-opt-debug-enter!
+                (compiler_driver_core.compiler-driver-state-entry-structural-session
+                  (owned_view.compiler-owned-shared-view state))
+                request.trace-passes
+                (string.copy (& request.dump-ir-pass))
+                request.verify-ir)]
             [intern-cells : (__tl_dyn-array ci.InternCompatState)
               (compiler_driver_core.compiler-driver-state-intern-cells
                 (owned_view.compiler-owned-shared-view state))]
@@ -993,6 +994,7 @@
                     force-assembly)
                   object-path
                   assembly-path))]
+            (opt.compiler-opt-debug-leave! previous-debug)
             (compiler_driver_core.compiler-driver-state-capture-session-floors!
               state)
             result))
@@ -1545,7 +1547,7 @@
         (cli_svec.len (& stdlib-roots))
         (& cfgs.slots)
         (cli_svec.len (& cfgs))
-        request.debug
+        request.paths.debug-info
         opt-level
         true)))
   (let
@@ -1794,7 +1796,7 @@
             (cli_svec.len (& stdlib-roots))
             (& cfgs.slots)
             (cli_svec.len (& cfgs))
-            request.debug
+            request.paths.debug-info
             opt-level
             true)))]
     [_image-owner : i64
@@ -2405,7 +2407,6 @@
     [request : CompileCliRequest (compile-cli-request)]
     [action : CompileCliAction (compile-cli-dispatch count (&mut request))]
     [profile? : bool request.allocation-profile]
-    (ir.compiler-debug-info-set-enabled! request.debug)
     (if profile?
       (begin
         (allocation_profile.compiler-allocation-profile-control! 1 "" "" 0)

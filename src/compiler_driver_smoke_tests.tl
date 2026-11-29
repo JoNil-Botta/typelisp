@@ -3,6 +3,8 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.byte_buf)
 (import stdlib.string)
+(import stdlib.text_buf)
+(import cli_option_core as cli)
 (import stdlib.io)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
@@ -1171,7 +1173,8 @@
 (define (compiler-driver-generated-cfg-job-ok?
   [state : (& state driver.CompilerDriverState)]
   [target : be_state.CompilerBackendTarget]
-  [enabled : bool]) : bool
+  [enabled : bool]
+  [debug? : bool]) : bool
   (let
     [state : driver.CompilerDriverState
       (owned_view.compiler-owned-reference-shared-view state)]
@@ -1198,19 +1201,39 @@
         Scalar
         cfgs
         true)
-        [(Ok _ _) true]
+        [(Ok buffer _)
+          (let
+            [asm : String (text_buf.render buffer)]
+            [debug-location : String
+              (match target
+                [(Linux) "    .loc "]
+                [(Windows) "    .cv_loc "])]
+            (and
+              (=
+                (compiler-driver-pic-smoke-contains? (& asm) debug-location)
+                debug?)
+              (=
+                (compiler-driver-pic-smoke-contains?
+                  (& asm)
+                  "tl_backtrace_string_data_begin:")
+                debug?)))]
         [(Err diagnostic _)
           (compiler-driver-reader-context-smoke-fail
             (cdiag.compiler-diagnostic-render (deref diagnostic)))]))))
 
 (define (compiler-driver-generated-cfg-isolation-ok?) : bool
   (let
+    [paths : cli.CompilerInvocationPaths (cli.compiler-invocation-paths)]
+    [_debug : unit (set! paths.debug-info true)]
     [state-a : driver.CompilerDriverState
-      (driver.compiler-driver-state-new-for-compile)]
+      (driver.compiler-driver-state-new-for-compile-with-load-session
+        (compiler_load.compiler-load-session-state-new-with-paths
+          false
+          (& paths)))]
     [state-b : driver.CompilerDriverState
       (driver.compiler-driver-state-new-for-compile)]
     [a-enabled : bool
-      (compiler-driver-generated-cfg-job-ok? state-a Linux true)]
+      (compiler-driver-generated-cfg-job-ok? state-a Linux true true)]
     [a-intern : ci.InternCompatState
       (driver.compiler-driver-state-owned-interns state-a)]
     [a-table : i64 (ci.intern-compat-state-table-id a-intern)]
@@ -1220,7 +1243,7 @@
     [a-exprs : i64 (ast.ast-node-pool-context-expr-len a-pools)]
     [a-types : i64 (ast.ast-node-pool-context-type-len a-pools)]
     [b-disabled : bool
-      (compiler-driver-generated-cfg-job-ok? state-b Windows false)]
+      (compiler-driver-generated-cfg-job-ok? state-b Windows false false)]
     [a-unchanged : bool
       (let
         [intern : ci.InternCompatState
@@ -1232,11 +1255,12 @@
           (= (ci.intern-compat-state-pool-len intern) a-count)
           (= (ast.ast-node-pool-context-expr-len pools) a-exprs)
           (= (ast.ast-node-pool-context-type-len pools) a-types)))]
-    [a-reused : bool (compiler-driver-generated-cfg-job-ok? state-a Linux true)]
+    [a-reused : bool
+      (compiler-driver-generated-cfg-job-ok? state-a Linux true true)]
     [a-disabled : bool
-      (compiler-driver-generated-cfg-job-ok? state-a Linux false)]
+      (compiler-driver-generated-cfg-job-ok? state-a Windows false true)]
     [b-enabled : bool
-      (compiler-driver-generated-cfg-job-ok? state-b Windows true)]
+      (compiler-driver-generated-cfg-job-ok? state-b Linux true false)]
     (and a-enabled b-disabled a-unchanged a-reused a-disabled b-enabled)))
 
 (define (compiler-driver-reader-context-smoke-main [level : i64]) : i64

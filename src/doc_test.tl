@@ -1506,6 +1506,7 @@
               target
               (opt.compiler-optimize-default-level)
               (Scalar)
+              (compiler_load.compiler-load-invocation-debug-info?)
               (match execution
                 [(Standalone) (build_run_core.source-tool-link-inputs-empty)]
                 [(Package package-run)

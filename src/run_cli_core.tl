@@ -140,13 +140,13 @@
                 count
                 runtime-args))
             (cli_option.cli-args-stop! (&mut args))]))
-      (unless args.failed (ir.compiler-debug-info-set-enabled! options.debug))
       (if args.failed
         (Err args.error)
         (let
           [resolved : load.ResolvedCompilerConfig
             (load.compiler-resolve-source-config (& options))]
           [values : load.ResolvedCompilerValues resolved.values]
+          (set! options.paths.debug-info values.debug)
           (Ok
             (Config
               source
@@ -351,7 +351,6 @@
 ;; in-process.
 (define (run-run-from [start : i64] [count : i64] [producer-identity : String])
   (:cold) : i64
-  (ir.compiler-debug-info-set-enabled! false)
   (if (and (> count start) (string.eq (io.arg start) "--direct"))
     (run-direct-from (+ start 1) count producer-identity)
     (run-direct-from start count producer-identity)))

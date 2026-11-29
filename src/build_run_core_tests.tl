@@ -56,7 +56,8 @@
         [(Ok (Program decls))
           (build_run.source-tool-link-inputs-from-decls
             (& (deref decls))
-            (build_run.source-tool-link-inputs-empty))]
+            (build_run.source-tool-link-inputs-empty)
+            false)]
         [_ (return false)])]
     [explicit-inputs : build_run.SourceToolLinkInputs
       (build_run.source-tool-link-inputs-add-raw-arg
@@ -117,7 +118,8 @@
       (build_run.source-tool-windows-linker-args
         "input.obj"
         "output.exe"
-        (build_run.source-tool-link-inputs-empty))]
+        (build_run.source-tool-link-inputs-empty)
+        false)]
     (build_run.source-tool-string-list-contains?
       linker-args
       (build_run.source-tool-windows-stack-reserve-arg))))
@@ -128,25 +130,27 @@
       (build_run.source-tool-windows-linker-args
         "input.obj"
         "output.exe"
-        (build_run.source-tool-link-inputs-empty))]
+        (build_run.source-tool-link-inputs-empty)
+        false)]
     (build_run.source-tool-string-list-contains? linker-args "/Brepro")))
 
 (define (source-tool-windows-debug-linker-smoke-ok?) : bool
   (let
-    [previous : bool (ir.compiler-debug-info-enabled?)]
-    [ok : bool false]
-    (ir.compiler-debug-info-set-enabled! true)
-    (set!
-      ok
-      (let
-        [linker-args
-          (build_run.source-tool-windows-linker-args
-            "input.obj"
-            "output.exe"
-            (build_run.source-tool-link-inputs-empty))]
-        (build_run.source-tool-string-list-contains? linker-args "/DEBUG")))
-    (ir.compiler-debug-info-set-enabled! previous)
-    ok))
+    [debug-args
+      (build_run.source-tool-windows-linker-args
+        "input.obj"
+        "output.exe"
+        (build_run.source-tool-link-inputs-empty)
+        true)]
+    [release-args
+      (build_run.source-tool-windows-linker-args
+        "input.obj"
+        "output.exe"
+        (build_run.source-tool-link-inputs-empty)
+        false)]
+    (and
+      (build_run.source-tool-string-list-contains? debug-args "/DEBUG")
+      (not (build_run.source-tool-string-list-contains? release-args "/DEBUG")))))
 
 (define (source-tool-linux-direct-object-linkability-smoke-ok?) : bool
   (match (backend.compiler-backend-emit-source-object-image-for-target

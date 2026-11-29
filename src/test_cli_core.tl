@@ -3004,6 +3004,7 @@
               target
               opt-level
               backend-mode
+              invocation.compiler.debug
               link-inputs
               (owned_view.compiler-owned-shared-view files)
               "test: failed to write assembly artifact")
@@ -4232,17 +4233,30 @@
       (io.print-error message)
       1]
     [(Ok source-set)
-      (compiler_load.compiler-command-session-finish
-        (compiler_load.compiler-command-session-enter-with-manifests
-          (& cli-options.paths)
-          (compiler_load.compiler-package-acquire-local-manifests
-            (& source-set.manifest-path)
-            (& source-set.manifest)))
-        (tltest-run-package-sources source-set cli-options test-mode invocation))]))
+      (let
+        [resolved : compiler_load.ResolvedCompilerConfig
+          (compiler_load.compiler-pkg-resolve-root-config
+            (& source-set.manifest.settings)
+            (& source-set.manifest-dir)
+            (& cli-options))]
+        (set! cli-options.paths.debug-info resolved.values.debug)
+        (compiler_load.compiler-command-session-finish
+          (compiler_load.compiler-command-session-enter-with-manifests
+            (& cli-options.paths)
+            (compiler_load.compiler-package-acquire-local-manifests
+              (& source-set.manifest-path)
+              (& source-set.manifest)))
+          (tltest-run-package-sources
+            source-set
+            cli-options
+            resolved
+            test-mode
+            invocation)))]))
 
 (define (tltest-run-package-sources
   [source-set : package_source_core.PackageSourceSet]
   [cli-options : cli_option.CliCompileOptions]
+  [resolved : compiler_load.ResolvedCompilerConfig]
   [test-mode : TestMode]
   [invocation : (&mut TestInvocation)]) : i64
   (let
@@ -4250,11 +4264,6 @@
       (owned_view.compiler-owned-shared-view source-set.manifest)]
     [manifest-dir : String
       (owned_view.compiler-owned-shared-view source-set.manifest-dir)]
-    [resolved : compiler_load.ResolvedCompilerConfig
-      (compiler_load.compiler-pkg-resolve-root-config
-        (& manifest.settings)
-        (& manifest-dir)
-        (& cli-options))]
     [effective : compiler_load.ResolvedCompilerValues resolved.values]
     [target : String
       (cli_option.cli-option-target-name
@@ -4277,7 +4286,6 @@
         test-mode
         invocation)
       (return 1))
-    (ir.compiler-debug-info-set-enabled! effective.debug)
     (set! invocation.compiler.debug effective.debug)
     (set! invocation.compiler.cfgs effective.cfgs)
     (set!
@@ -5976,6 +5984,7 @@
                                               backend-target
                                               opt-level
                                               backend-mode
+                                              invocation.compiler.debug
                                               link-inputs
                                               (build_run_core.SourceToolTempFiles
                                                 (string.copy (& files.dir))
@@ -6427,7 +6436,7 @@
     [invocation : TestInvocation (tltest-invocation)]
     (match (tltest-config-from start count (&mut invocation))
       [(Ok config)
-        (ir.compiler-debug-info-set-enabled! invocation.compiler.debug)
+        (set! invocation.compiler.paths.debug-info invocation.compiler.debug)
         (compiler_load.compiler-command-session-finish
           (compiler_load.compiler-command-session-enter
             (& invocation.compiler.paths))

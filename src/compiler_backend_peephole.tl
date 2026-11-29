@@ -8570,8 +8570,9 @@
 ;; in the same function, or -1. Only a debug build carries such lines.
 (define (compiler-backend-cold-loc-before
   [v : (& v be_state.CompilerBackendPeepholeLineVec)]
-  [j : i64]) : i64
-  (if (not (compiler_ir_types.compiler-debug-info-enabled?))
+  [j : i64]
+  [debug? : bool]) : i64
+  (if (not debug?)
     (- 0 1)
     (let
       [recs : (__tl_dyn-array be_state.CompilerBackendPeepholeLineRecord)
@@ -8706,7 +8707,8 @@
 ;; checked walk forward to the continuation, and is flushed before the first
 ;; closing line after it. Nothing else in the group is examined.
 (define (compiler-backend-cold-plan
-  [v : (& v be_state.CompilerBackendPeepholeLineVec)]) : CompilerBackendColdPlan
+  [v : (& v be_state.CompilerBackendPeepholeLineVec)]
+  [debug? : bool]) : CompilerBackendColdPlan
   (let
     [recs : (__tl_dyn-array be_state.CompilerBackendPeepholeLineRecord) v.lines]
     [count : i64 v.len]
@@ -8833,7 +8835,7 @@
                       (if edge?
                         ""
                         (str_cat.str-cat cold-label ":"))]
-                    [loc : i64 (compiler-backend-cold-loc-before v j)]
+                    [loc : i64 (compiler-backend-cold-loc-before v j debug?)]
                     [loc-bytes : i64
                       (if (< loc 0)
                         0
@@ -10243,7 +10245,8 @@
 (define (compiler-backend-peephole-records-render
   [v : be_state.CompilerBackendPeepholeLineVec]
   [merge-tails? : bool]
-  [compact-branches? : bool]) : String
+  [compact-branches? : bool]
+  [debug? : bool]) : String
   (if (and (= v.abort-cand-len 0) (= v.edge-cand-len 0))
     (begin
       (when
@@ -10262,7 +10265,7 @@
         (unsafe
           (in-arena
             (arena.from-raw-handle (arena.raw-handle scratch))
-            (compiler-backend-cold-plan v)))]
+            (compiler-backend-cold-plan v debug?)))]
       [_merge : unit
         (when
           merge-tails?
@@ -18749,7 +18752,7 @@
     (be_state.compiler-backend-state-scalar-registers-enabled? backend-state)
     (not
       (be_state.compiler-backend-state-shared-object-code-model? backend-state))
-    (not (compiler_ir_types.compiler-debug-info-enabled?))))
+    (not (be_state.compiler-backend-state-debug-info? backend-state))))
 
 (define (compiler-backend-arg-entry-prepare!
   [index : be_state.CompilerBackendProgramIndex]

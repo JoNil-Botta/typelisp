@@ -17024,11 +17024,13 @@
       [left : lower.CompilerLowerState
         (lower.compiler-lower-state-new-with-intern-state-and-profile-state
           (ci.intern-compat-state-new)
-          left-profile)]
+          left-profile
+          false)]
       [right : lower.CompilerLowerState
         (lower.compiler-lower-state-new-with-intern-state-and-profile-state
           (ci.intern-compat-state-new)
-          right-profile)]
+          right-profile
+          false)]
       (lower.compiler-lower-profile-reset! left)
       (lower.compiler-lower-profile-reset! right)
       (lower.compiler-lower-profile-set!
@@ -17091,11 +17093,13 @@
       [left : lower.CompilerLowerState
         (lower.compiler-lower-state-new-with-intern-state-and-profile-state
           (ci.intern-compat-state-new)
-          left-profile)]
+          left-profile
+          false)]
       [right : lower.CompilerLowerState
         (lower.compiler-lower-state-new-with-intern-state-and-profile-state
           (ci.intern-compat-state-new)
-          right-profile)]
+          right-profile
+          false)]
       [left-names : lower.LowerNameEnv Nil]
       (lower.compiler-lower-profile-name-reset left)
       (lower.compiler-lower-profile-name-reset right)
@@ -17596,14 +17600,13 @@
     [state : lower.CompilerLowerState (lower.compiler-lower-state-new)]
     [result : lower.ResultCompilerLower
       (begin
-        (ir.compiler-debug-info-set-enabled! true)
+        (lower.compiler-lower-state-set-debug-info! state true)
         (lower.compiler-lower-state-debug-verify-set! state true)
         (lower.lower-compiler-source-with-path-mode-and-state
           state
           "<source>"
           src
           (lower.CompilerLowerMode.Scalar)))]
-    (ir.compiler-debug-info-set-enabled! false)
     (let
       [rendered : String
         (match result

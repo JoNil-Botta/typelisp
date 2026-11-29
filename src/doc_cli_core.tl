@@ -762,6 +762,7 @@
               (let
                 [config : compiler_load.ResolvedCompilerConfig
                   (compiler_load.compiler-resolve-source-config (& options))]
+                (set! options.paths.debug-info config.values.debug)
                 (Ok
                   (File paths config.stdlib-bindings options.paths prefix-stats)))))))]
     [(No)
@@ -775,6 +776,7 @@
           (let
             [config : compiler_load.ResolvedCompilerConfig
               (compiler_load.compiler-resolve-source-config (& options))]
+            (set! options.paths.debug-info config.values.debug)
             (Ok
               (File
                 input-paths
@@ -955,25 +957,28 @@
       (io.print-error (str_cat.str-cat message "\n"))
       1]
     [(Ok source-set)
-      (compiler_load.compiler-command-session-finish
-        (compiler_load.compiler-command-session-enter-with-manifests
-          (& cli-options.paths)
-          (compiler_load.compiler-package-acquire-local-manifests
-            (& source-set.manifest-path)
-            (& source-set.manifest)))
-        (doc-test-package-sources source-set cli-options))]))
+      (let
+        [resolved : compiler_load.ResolvedCompilerConfig
+          (compiler_load.compiler-pkg-resolve-root-config
+            (& source-set.manifest.settings)
+            (& source-set.manifest-dir)
+            (& cli-options))]
+        (set! cli-options.paths.debug-info resolved.values.debug)
+        (compiler_load.compiler-command-session-finish
+          (compiler_load.compiler-command-session-enter-with-manifests
+            (& cli-options.paths)
+            (compiler_load.compiler-package-acquire-local-manifests
+              (& source-set.manifest-path)
+              (& source-set.manifest)))
+          (doc-test-package-sources source-set cli-options resolved)))]))
 
 (define (doc-test-package-sources
   [source-set : package_source_core.PackageSourceSet]
-  [cli-options : cli_option.CliCompileOptions]) : i64
+  [cli-options : cli_option.CliCompileOptions]
+  [resolved : compiler_load.ResolvedCompilerConfig]) : i64
   (compiler_load.compiler-load-session-cache-enable!)
   (compiler_load.compiler-load-session-program-cache-disable!)
   (let
-    [resolved : compiler_load.ResolvedCompilerConfig
-      (compiler_load.compiler-pkg-resolve-root-config
-        (& source-set.manifest.settings)
-        (& source-set.manifest-dir)
-        (& cli-options))]
     [options : compiler_load.ResolvedCompilerValues resolved.values]
     (match (build_run_core.source-tool-build-package-deps-only!
       (& source-set.manifest-path)
@@ -1004,40 +1009,33 @@
               (io.print-error message)
               1]
             [(Ok link-inputs)
-              (let
-                [saved-debug : bool (ir.compiler-debug-info-enabled?)]
-                (ir.compiler-debug-info-set-enabled! options.debug)
-                (let
-                  [status : i64
-                    (doc-test-package-files-from
-                      source-set.sources
-                      resolved.stdlib-bindings
-                      (&
-                        (doc_test.DocTestExecution.Package
-                          (doc_test.DocTestPackageRun
-                            name
-                            source-set.manifest-dir
-                            deps
-                            options.profile
-                            backend-target
-                            options.opt-level
-                            (build_run_core.source-tool-backend-mode
-                              options.backend-mode)
-                            (compiler_check_core.compiler-check-package-config
-                              (compiler_load.compiler-pkg-graph-cfgs
-                                (target_cfg.clone-compiler-target-cfg
-                                  (& options.target))
-                                (& options.cfgs)
-                                options.debug)
-                              (compiler_load.compiler-pkg-graph-cfgs
-                                options.target
-                                (& cli-options.cfgs)
-                                cli-options.debug)
-                              cli-options.stdlib-roots)
-                            link-inputs)))
-                      0)]
-                  (ir.compiler-debug-info-set-enabled! saved-debug)
-                  status))]))])))
+              (doc-test-package-files-from
+                source-set.sources
+                resolved.stdlib-bindings
+                (&
+                  (doc_test.DocTestExecution.Package
+                    (doc_test.DocTestPackageRun
+                      name
+                      source-set.manifest-dir
+                      deps
+                      options.profile
+                      backend-target
+                      options.opt-level
+                      (build_run_core.source-tool-backend-mode
+                        options.backend-mode)
+                      (compiler_check_core.compiler-check-package-config
+                        (compiler_load.compiler-pkg-graph-cfgs
+                          (target_cfg.clone-compiler-target-cfg
+                            (& options.target))
+                          (& options.cfgs)
+                          options.debug)
+                        (compiler_load.compiler-pkg-graph-cfgs
+                          options.target
+                          (& cli-options.cfgs)
+                          cli-options.debug)
+                        cli-options.stdlib-roots)
+                      link-inputs)))
+                0)]))])))
 
 (define (doc-default-config-finish
   [input-paths : doc_svec.Vec]

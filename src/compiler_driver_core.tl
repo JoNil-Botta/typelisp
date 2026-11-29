@@ -404,7 +404,8 @@
           (__tl-project-field
             (compiler_lower.compiler-lower-state-new-with-intern-state-and-profile-state
               (owned_view.compiler-owned-shared-view intern-state)
-              profile-state)
+              profile-state
+              load-session.invocation-paths.debug-info)
             address)
           (be_state.compiler-backend-state-new-with-metrics
             (owned_view.compiler-owned-shared-view intern-state)
@@ -2742,6 +2743,15 @@
 (define (compiler-driver-target-cfgs
   [target : be_state.CompilerBackendTarget]
   [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
+  (compiler-driver-target-cfgs-with-debug
+    target
+    cfgs
+    (compiler_load.compiler-load-invocation-debug-info?)))
+
+(define (compiler-driver-target-cfgs-with-debug
+  [target : be_state.CompilerBackendTarget]
+  [cfgs : sym_i64_env.SymI64Env]
+  [debug? : bool]) : sym_i64_env.SymI64Env
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [target-cfgs : sym_i64_env.SymI64Env
@@ -2751,7 +2761,7 @@
     [backtrace-id : i64 (ci.intern "compiler-backtrace")]
     [public-cfgs : sym_i64_env.SymI64Env
       (cfg_core.compiler-cfg-remove-id target-cfgs backtrace-id)]
-    (if (compiler_ir_types.compiler-debug-info-enabled?)
+    (if debug?
       (cfg_core.compiler-cfg-enable public-cfgs "compiler-backtrace")
       public-cfgs)))
 
@@ -2776,7 +2786,7 @@
         "compiler-backtrace")]
     [public-cfgs : sym_i64_env.SymI64Env
       (cfg_core.compiler-cfg-remove-id target-cfgs backtrace-id)]
-    (if (compiler_ir_types.compiler-debug-info-enabled?)
+    (if state.load-session.invocation-paths.debug-info
       (cfg_core.compiler-cfg-enable-with-intern-state
         public-cfgs
         "compiler-backtrace"
@@ -3659,7 +3669,9 @@
                 (opt_level.opt-level-full? opt-level)
                 emit-entry
                 (not crt-entry)
-                (not (compiler_ir_types.compiler-debug-info-enabled?))))
+                (not
+                  (compiler_ir_types.compiler-source-spans-debug?
+                    (& emit-spans)))))
             (cfg
               compile-profile
               (when
@@ -5936,7 +5948,8 @@
   [manifest-dir : String]
   [deps : compiler_load.CompilerPkgDeps]
   [emit-entry : bool]
-  [include-module-holders : bool]) : ResultCompilerDriverPackagePaths
+  [include-module-holders : bool]
+  [debug? : bool]) : ResultCompilerDriverPackagePaths
   (let
     [home : arena.Arena (arena.current)]
     [parent : compiler_load.CompilerLoadSessionState
@@ -5983,9 +5996,10 @@
         [discovery-cfgs : sym_i64_env.SymI64Env
           (unsafe
             ;; unsafe: interned cfg names live in the persistent intern arena
-            (compiler-driver-target-cfgs
+            (compiler-driver-target-cfgs-with-debug
               target
-              (target_cfg.compiler-target-user-cfgs cfg-names)))]
+              (target_cfg.compiler-target-user-cfgs cfg-names)
+              debug?))]
         [_open-tli : unit
           (unsafe
             ;; unsafe: TLI bundles own their own arenas and are released below
@@ -6082,7 +6096,8 @@
     manifest-dir
     deps
     emit-entry
-    false))
+    false
+    (compiler_load.compiler-load-invocation-debug-info?)))
 
 (define (compiler-driver-load-package-preflight-paths
   [input-path : String]
@@ -6093,7 +6108,8 @@
   [stdlib-roots : svec.Vec]
   [manifest-dir : String]
   [deps : compiler_load.CompilerPkgDeps]
-  [emit-entry : bool]) : ResultCompilerDriverPackagePaths
+  [emit-entry : bool]
+  [debug? : bool]) : ResultCompilerDriverPackagePaths
   (compiler-driver-load-package-discovery-paths
     input-path
     target
@@ -6104,7 +6120,8 @@
     manifest-dir
     deps
     emit-entry
-    true))
+    true
+    debug?))
 
 (define (compiler-driver-load-package-file-with-runtime-owned-cfg
   [input-path : String]

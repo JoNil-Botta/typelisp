@@ -564,38 +564,79 @@
 (define (compiler-opt-debug-set-suppressed! [on : bool]) : unit
   (set! compiler-opt-debug-suppressed? on))
 
-(define (compiler-opt-debug-configure!
+;; Some optimizer passes still use the serial observer. Save its entire
+;; owner across the job so nested observations and failed jobs cannot retain
+;; or clear another job's buffer.
+(defstruct CompilerOptDebugScope
+  (owned CompilerOptOwnedState)
+  (trace-passes bool)
+  (verify-ir bool)
+  (suppressed bool)
+  (trace-homes bool))
+
+(define (compiler-opt-debug-enter!
   [structural-session : cis.InternStructuralSessionHandle]
   [trace-passes : bool]
   [dump-pass : String]
-  [verify-ir : bool]) : unit
-  (set! compiler-opt-debug-trace-passes trace-passes)
-  ;; RG-1: the register allocator's home tracer rides the same flag and the
-  ;; same command boundary, so `--trace-passes` turns both on and a command
-  ;; that does not ask for it leaves the allocator silent.
-  (reg.compiler-reg-debug-set-trace-homes! trace-passes)
-  (set! compiler-opt-debug-verify-ir verify-ir)
+  [verify-ir : bool]) : CompilerOptDebugScope
   ;; Pass snapshots accumulate in a segmented buffer: each observation is
   ;; O(its rendered size) instead of a whole-prefix string copy.
   ;; Publish the borrowed owner and every dependent view as one value.
   ;; Configuration is a command boundary, so no inline owner is live. Reset
   ;; that substate here as well instead of carrying an empty descriptor from
   ;; an arena the preceding command may already have retired.
-  (set!
-    compiler-opt-owned-state
-    (CompilerOptOwnedState
-      (OptInlineOwnedState
-        (unsafe
-          (arena.from-raw-handle 0))
-        (__tl_make-array i64 0)
-        (__tl_make-array i64 0)
-        (opt-global-mod-ref-none))
-      (OptDebugState
-        (arena.current)
-        structural-session
-        dump-pass
-        (compiler-opt-debug-text-buf-cell-empty)
-        ""))))
+  (let
+    [previous : CompilerOptDebugScope
+      (CompilerOptDebugScope
+        (compiler-opt-owned-state-shared-view)
+        compiler-opt-debug-trace-passes
+        compiler-opt-debug-verify-ir
+        compiler-opt-debug-suppressed?
+        (reg.compiler-reg-debug-trace-homes?))]
+    (set!
+      compiler-opt-owned-state
+      (CompilerOptOwnedState
+        (OptInlineOwnedState
+          (unsafe
+            (arena.from-raw-handle 0))
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          (opt-global-mod-ref-none))
+        (OptDebugState
+          (arena.current)
+          structural-session
+          dump-pass
+          (compiler-opt-debug-text-buf-cell-empty)
+          "")))
+    (set! compiler-opt-debug-trace-passes trace-passes)
+    (set! compiler-opt-debug-verify-ir verify-ir)
+    (set! compiler-opt-debug-suppressed? false)
+    (reg.compiler-reg-debug-set-trace-homes! trace-passes)
+    previous))
+
+(define (compiler-opt-debug-leave! [previous : CompilerOptDebugScope]) : unit
+  (set! compiler-opt-owned-state previous.owned)
+  (set! compiler-opt-debug-trace-passes previous.trace-passes)
+  (set! compiler-opt-debug-verify-ir previous.verify-ir)
+  (set! compiler-opt-debug-suppressed? previous.suppressed)
+  (reg.compiler-reg-debug-set-trace-homes! previous.trace-homes))
+
+(cfg
+  test
+  (define (compiler-opt-debug-configure!
+    [structural-session : cis.InternStructuralSessionHandle]
+    [trace-passes : bool]
+    [dump-pass : String]
+    [verify-ir : bool]) : unit
+    (let
+      [suppressed : bool compiler-opt-debug-suppressed?]
+      [_previous
+        (compiler-opt-debug-enter!
+          structural-session
+          trace-passes
+          dump-pass
+          verify-ir)]
+      (set! compiler-opt-debug-suppressed? suppressed))))
 
 (define (compiler-opt-debug-dump-result) : String
   (let
@@ -12671,21 +12712,11 @@
   [program : (& program ir.CompilerIrProgram)]) : ir.CompilerIrProgram
   (if compiler-opt-debug-verify-ir
     (let
-      [owned : CompilerOptOwnedState (compiler-opt-owned-state-shared-view)]
-      [state : OptDebugState owned.debug-state]
       [message : String
         (match (opt-verify-program-with-owners pools interns program)
           [(Ok) ""]
           [(Err verify-message) verify-message])]
-      (__tl-project-set-field
-        compiler-opt-owned-state
-        debug-state
-        (OptDebugState
-          state.dump-arena
-          state.structural-session
-          state.dump-pass
-          state.dump-buf
-          message)))
+      (set! compiler-opt-owned-state.debug-state.verify-error message))
     unit)
   (owned_view.compiler-owned-reference-shared-view program))
 
@@ -105112,31 +105143,17 @@
         (ast.clone-ast-type ret))]
     [_ (Return (No))]))
 
-;; In ordinary builds probe only abort-site keys and keep the path id. The
-;; backend needs a located entry for the abort diagnostic and uses the same
-;; lookup, including its fallback for suffixed bounds-check labels.
-(define (opt-source-spans-lookup-instr-location
-  [source-spans : (& ir.CompilerSourceSpans)]
-  [function : ir.CompilerIrSymbolId]
-  [instr : (& ir.CompilerIrInstr)]) : ir.CompilerMaybeSourceLocation
-  (match (opt-remap-spans-instr-key function instr false)
-    [(NoKey) (No)]
-    [(SomeKey _)
-      (ir.compiler-source-spans-lookup-instr-location
-        source-spans
-        function
-        instr)]))
-
-;; One clone-span probe for both build modes: a `-g` build wants every cloned
-;; instruction located, an ordinary build wants exactly the abort-site carriers
-;; the key gate admits, and both want the path id.
+;; Non-debug inlining only needs abort-site provenance. The IR lookup
+;; constructs the key once and handles suffixed bounds-check labels.
 (define (opt-inline-clone-span-location
   [source-spans : (& ir.CompilerSourceSpans)]
   [function : ir.CompilerIrSymbolId]
   [instr : (& ir.CompilerIrInstr)]) : ir.CompilerMaybeSourceLocation
-  (if (ir.compiler-source-spans-debug? source-spans)
+  (if (or
+    (ir.compiler-source-spans-debug? source-spans)
+    (opt-runtime-abort-instr? instr))
     (ir.compiler-source-spans-lookup-instr-location source-spans function instr)
-    (opt-source-spans-lookup-instr-location source-spans function instr)))
+    (No)))
 
 (defstruct OptInlineCloneCtx
   (caller i64)

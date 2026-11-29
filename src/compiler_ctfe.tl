@@ -4188,22 +4188,29 @@
 
 ;; Public String arguments also accept inspected Name values, which is how
 ;; reflected names flow through ordinary string helpers.
-;; A reflected root name is meaningful only as a reference; everywhere a value
-;; is read as a name it stands for its source spelling.
+;; Reflected root names and computed references carry extra identity for
+;; expression lookup. Their spelling operations use the original name id,
+;; which preserves generated-name components during string concatenation.
 (define (ctfe-public-name-id [name-id : i64]) : i64
   (if (>= name-id (ci.intern-structural-key-base))
     (let
       [session : cis.InternStructuralSessionHandle
         (cis.intern-structural-session-handle-from-source-names
           (ci.intern-source-name-session-capture-active-handle))]
-      (match (cis.intern-structural-session-macro-global-record-for-raw
-        session
-        name-id)
+      (match (cis.intern-expression-name-record session name-id)
         [(Some record)
-          (match record.role
-            [(or (Reflected) (ReflectedDeclaration)) record.source-name-id]
-            [_ name-id])]
-        [(No) name-id]))
+          (if (= record.origin-id 0)
+            record.source-name-id
+            name-id)]
+        [(No)
+          (match (cis.intern-structural-session-macro-global-record-for-raw
+            session
+            name-id)
+            [(Some record)
+              (match record.role
+                [(or (Reflected) (ReflectedDeclaration)) record.source-name-id]
+                [_ name-id])]
+            [(No) name-id])]))
     name-id))
 
 (define (ctfe-value-named [value : CompilerCtfeValue]) : CtfeMaybeNamed

@@ -68,6 +68,7 @@ Linux opt2 pass uses its positive case list from the CI suite manifest.
 | `crypto_chacha_sha256` | RFC 8439 ChaCha20 (20 rounds, 16x `u32` ARX state) encrypting a deterministic ~16 KB buffer in rounds chained with FIPS 180-4 SHA-256 compression. |
 | `vm_reg_interp` | 24-opcode register-file bytecode VM decoding packed 32-bit instructions with jump-table dispatch, indirect table jumps, explicit call frames, and 128 KB memory across three deterministic programs. |
 | `fp_gemm_lu` | Tile-16 blocked `f64` GEMM (`C += A * B`) coupled with in-place partial-pivoting LU factorization, triangular solve, and `< 1e-9` residual verification. |
+| `ray_bvh_trace` | Deterministic 384-triangle 3D scene with flat-array 8-bin SAH BVH construction and `128x128` primary + 1-bounce `f32` ray tracing (AABB slab test, Moller-Trumbore intersection, explicit 64-slot stack) with BVH, hit/depth, and brute-force spot-check invariants. |
 | `regex_pikevm` | Regex compiler emitting packed 64-bit NFA bytecode (anchors, byte classes, alternation, quantifiers, groups) plus lockstep PikeVM with O(1) sparse-set deduplication over a deterministic ~64 KB structured log corpus. |
 | `proto_wire_codec` | Protobuf-style binary wire codec encoding and decoding batches of nested messages (LEB128 `u64`/`i64` varints, ZigZag `sint64`, `fixed64`/`f64`, packed repeated `i32`, length-delimited strings/bytes, nested submessages) with byte-exact roundtrip verification. |
 | `lex_source` | Compiler lexer byte dispatch over a captured 2.4 MB self-compile source corpus. |

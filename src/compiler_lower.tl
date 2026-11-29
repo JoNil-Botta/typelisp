@@ -3862,7 +3862,9 @@
 (define (lower-expr-id-span
   [pools : (& pools ast.AstNodePoolContext)]
   [expr-id : i64]) : ir.CompilerMaybeSourceSpan
-  (lower-ast-expr-span pools (ast.ast-node-pool-context-expr-get pools expr-id)))
+  (lower-ast-expr-span
+    pools
+    (& (ast.ast-node-pool-context-expr-get pools expr-id))))
 
 ;; List fold for the first source span: keep a span found in an earlier child,
 ;; otherwise ask the next child.
@@ -3882,13 +3884,13 @@
 ;; child of common transformed/generated expression nodes.
 (define (lower-ast-expr-span
   [pools : (& pools ast.AstNodePoolContext)]
-  [expr : ast.AstExpr]) : ir.CompilerMaybeSourceSpan
-  (match (& expr)
+  [expr : (& ast.AstExpr)]) : ir.CompilerMaybeSourceSpan
+  (match expr
     [(Spanned _ span) (Some span)]
     [(or (MacroExpansion _ _ _) (ForOwnedState _) (ForOwnedStep _)) (No)]
     [_
       (ast.ast-expr-list-fold
-        (ast.ast-expr-child-ids expr)
+        (ast.ast-expr-child-ids (lower-clone-ast-expr expr))
         lower-first-span
         (ir.CompilerMaybeSourceSpan.No)
         lower-expr-id-span
@@ -14916,7 +14918,7 @@
   [ctx : (& ctx tc_core.TcContext)]
   [state : LowerState]
   [instr : ir.CompilerIrInstr]
-  [expr : ast.AstExpr]) : LowerState
+  [expr : (& ast.AstExpr)]) : LowerState
   (if (or
     (__tl-project-field (__tl-box-place (lower-state-box state)) debug-info)
     (and
@@ -15308,7 +15310,7 @@
   [state : LowerState]
   [value : ir.CompilerIrValue]
   [ty : ast.AstType]
-  [expr : ast.AstExpr]) : ResultLowerExpr
+  [expr : (& ast.AstExpr)]) : ResultLowerExpr
   (match (lower-state-alloc-var state)
     [(Alloc allocated var-id)
       (let
@@ -15395,26 +15397,28 @@
         (tc_core.tc-layout-info-size info))]
     [(Err _) 8]))
 
-;; Classifiers of a type's head do not need to resolve its children.
-;; Preserve the ordinary resolver for a source name or transparent wrapper.
-(define (lower-resolve-type-head
-  [ctx : tc_core.TcContext]
-  [ty : (& ast.AstType)]) : ast.AstType
-  (match ty
-    [(or (Var _) (VarArgs _ _) (Region _ _) (Invalidate _ _))
-      (tc_core.tc-resolve-type ctx (ast.clone-ast-type ty))]
-    [_ (ast.clone-ast-type ty)]))
+;; Match concrete heads in place. Name and wrapper heads keep the ordinary
+;; resolver so aliases and transparent wrappers have their checked meaning.
+(defmacro (lower-test-type-head
+  [ctx : Expr]
+  [ty : Expr]
+  [test : Expr]
+  [args : Expr ...]) : Expr
+  `(match ,ty
+    [(or (ast.AstType.Var _) (ast.AstType.VarArgs _ _) (ast.AstType.Region _ _)
+         (ast.AstType.Invalidate _ _))
+      (let
+        [resolved-head : ast.AstType
+          (tc_core.tc-type-strip-region
+            (tc_core.tc-resolve-type ,ctx (ast.clone-ast-type ,ty)))]
+        (,test ,@args (& resolved-head)))]
+    [_ (,test ,@args ,ty)]))
 
-;; Whether a reference to the type-pool node `inner` is a fat reference
-;; (`ast.ast-type-fat-referent?`): a borrowed Slice or `bytes`. Region wrappers
-;; on the referent are transparent; owning containers are not looked through.
+;; A borrowed Slice or bytes uses a fat reference.
 (define (lower-fat-reference? [ctx : tc_core.TcContext] [inner : i64]) : bool
-  (ast.ast-type-fat-referent?
-    (&
-      (tc_core.tc-type-strip-region
-        (lower-resolve-type-head
-          ctx
-          (& (tc_core.tc-context-type-get ctx inner)))))))
+  (let
+    [ty : ast.AstType (tc_core.tc-context-type-get ctx inner)]
+    (lower-test-type-head ctx (& ty) ast.ast-type-fat-referent?)))
 
 (define (lower-type-layout-measure
   [ctx : tc_core.TcContext]
@@ -16524,26 +16528,27 @@
 ;; This is the precise gate for choosing inline byte-copy / pointer-return vs.
 ;; scalar load/store, distinct from the broad lower-type-contains-inline-
 ;; aggregate? (which is used for the conservative tail-call risk check).
+(define (lower-inline-storage-head? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _) (Tuple _)
+         (Array _ _) (DynArray _))
+      true]
+    [_ false]))
+
 (define (lower-type-inline-storage?
   [ctx : tc_core.TcContext]
   [ty : (& ty ast.AstType)]) : bool
-  (let
-    [ty : ast.AstType (owned_view.compiler-owned-reference-shared-view ty)]
-    (match (tc_core.tc-type-strip-region (lower-resolve-type-head ctx ty))
-      [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _) (Tuple _)
-           (Array _ _) (DynArray _))
-        true]
-      [_ false])))
+  (lower-test-type-head ctx ty lower-inline-storage-head?))
+
+(define (lower-inline-struct-or-enum-head? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _)) true]
+    [_ false]))
 
 (define (lower-type-inline-struct-or-enum?
   [ctx : tc_core.TcContext]
   [ty : (& ty ast.AstType)]) : bool
-  (match (tc_core.tc-type-strip-region
-    (lower-resolve-type-head
-      ctx
-      (& (owned_view.compiler-owned-reference-shared-view ty))))
-    [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _)) true]
-    [_ false]))
+  (lower-test-type-head ctx ty lower-inline-struct-or-enum-head?))
 
 (define (lower-type-dyn-array?
   [ctx : tc_core.TcContext]
@@ -16572,15 +16577,7 @@
 (define (lower-type-register-resident?
   [ctx : tc_core.TcContext]
   [ty : (& ty ast.AstType)]) : bool
-  (match (tc_core.tc-type-strip-region
-    (lower-resolve-type-head
-      ctx
-      (& (owned_view.compiler-owned-reference-shared-view ty))))
-    [(String) true]
-    [(or (Ref _ inner) (MutRef _ inner)) (lower-fat-reference? ctx inner)]
-    [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
-      (> (tc_core.tc-inline-aggregate-regwords-cached ctx name) 0)]
-    [_ false]))
+  (> (lower-type-register-words-borrowed ctx ty) 0))
 
 ;; Number of machine words a register-resident aggregate occupies
 ;; (ceil(size/8)). 1 word => carried as a single scalar value; 2
@@ -16608,10 +16605,10 @@
 (define (lower-type-register-words [ctx : tc_core.TcContext] [ty : ast.AstType]) : i64
   (lower-type-register-words-borrowed ctx ty))
 
-(define (lower-type-register-words-borrowed
+(define (lower-register-words-head
   [ctx : tc_core.TcContext]
   [ty : (& ast.AstType)]) : i64
-  (match (tc_core.tc-type-strip-region (lower-resolve-type-head ctx ty))
+  (match ty
     [(String) 2]
     [(or (Ref _ inner) (MutRef _ inner))
       (if (lower-fat-reference? ctx inner)
@@ -16620,6 +16617,11 @@
     [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
       (tc_core.tc-inline-aggregate-regwords-cached ctx name)]
     [_ 0]))
+
+(define (lower-type-register-words-borrowed
+  [ctx : tc_core.TcContext]
+  [ty : (& ast.AstType)]) : i64
+  (lower-test-type-head ctx ty lower-register-words-head ctx))
 
 (define (lower-f64-register-word-field?
   [field-ty : (& ast.AstType)]
@@ -18065,27 +18067,37 @@
               [(Expr len-state len _) (Fields len-state ptr len)])])
         (lower-string-fields state value))]))
 
-(define (lower-str-ref-type? [ctx : tc_core.TcContext] [ty : (& ast.AstType)]) : bool
-  (match (tc_core.tc-type-strip-region (lower-resolve-type-head ctx ty))
+(define (lower-str-head? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(Str) true]
+    [_ false]))
+
+(define (lower-str-ref-head? [ctx : tc_core.TcContext] [ty : (& ast.AstType)]) : bool
+  (match ty
     [(Ref _ inner)
-      (match (tc_core.tc-type-strip-region
-        (lower-resolve-type-head
-          ctx
-          (& (tc_core.tc-context-type-get ctx inner))))
-        [(Str) true]
-        [_ false])]
+      (let
+        [inner-ty : ast.AstType (tc_core.tc-context-type-get ctx inner)]
+        (lower-test-type-head ctx (& inner-ty) lower-str-head?))]
+    [_ false]))
+
+(define (lower-str-ref-type? [ctx : tc_core.TcContext] [ty : (& ast.AstType)]) : bool
+  (lower-test-type-head ctx ty lower-str-ref-head? ctx))
+
+(define (lower-bytes-head? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(Bytes) true]
+    [_ false]))
+
+(define (lower-bytes-ref-head? [ctx : tc_core.TcContext] [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Ref _ inner) (MutRef _ inner))
+      (let
+        [inner-ty : ast.AstType (tc_core.tc-context-type-get ctx inner)]
+        (lower-test-type-head ctx (& inner-ty) lower-bytes-head?))]
     [_ false]))
 
 (define (lower-bytes-ref-type? [ctx : tc_core.TcContext] [ty : (& ast.AstType)]) : bool
-  (match (tc_core.tc-type-strip-region (lower-resolve-type-head ctx ty))
-    [(or (Ref _ inner) (MutRef _ inner))
-      (match (tc_core.tc-type-strip-region
-        (lower-resolve-type-head
-          ctx
-          (& (tc_core.tc-context-type-get ctx inner))))
-        [(Bytes) true]
-        [_ false])]
-    [_ false]))
+  (lower-test-type-head ctx ty lower-bytes-ref-head? ctx))
 
 (define (lower-string-handle-type? [ctx : tc_core.TcContext] [ty : ast.AstType]) : bool
   (match (tc_core.tc-type-strip-region
@@ -22191,16 +22203,19 @@
     [(or (Ref _ _) (MutRef _ _)) (lower-reference-support-message)]
     [_ (lower-unsupported-capture-message)]))
 
-(define (lower-supported-capture-type?
-  [ctx : tc_core.TcContext]
-  [ty : (& ast.AstType)]) : bool
-  (match (tc_core.tc-type-strip-region (lower-resolve-type-head ctx ty))
+(define (lower-supported-capture-head? [ty : (& ast.AstType)]) : bool
+  (match ty
     [(or (I64) (U64) (F64) (I32) (U32) (F32) (I16) (U16) (I8) (U8) (Bool) (Char)
          (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _) (CFunc _ _) (Func _ _)
          (Tuple _) (Array _ _) (Enum _) (EnumArgs _ _) (Struct _)
          (StructArgs _ _) (String) (DynArray _))
       true]
     [_ false]))
+
+(define (lower-supported-capture-type?
+  [ctx : tc_core.TcContext]
+  [ty : (& ast.AstType)]) : bool
+  (lower-test-type-head ctx ty lower-supported-capture-head?))
 
 (define (lower-capture-env-size [cursor : i64]) : i64
   (lower-align-up
@@ -25802,6 +25817,22 @@
           (&mut scan.names)
           (&mut scan.write-budget))
         (return false)))
+    (match (& expr)
+      [(ast.AstExpr.Spanned child _)
+        (when (< child 0) (return true))
+        (return
+          (lower-body-proof-node!
+            ctx
+            (lower-context-expr-get ctx child)
+            child-exposure
+            child-loop?
+            (if read-first-child?
+              (ReadPointer)
+              child-writes)
+            false
+            scan))]
+      [(or (ast.AstExpr.Var _) (ast.AstExpr.Literal _)) (return true)]
+      [_ unit])
     (let
       [start : i64 scan.child-ids.len]
       (ast.ast-expr-child-ids-into! expr (&mut scan.child-ids))
@@ -26992,7 +27023,7 @@
               ctx
               allocated
               (Mov var-id value ty)
-              (lower-context-expr-get ctx origin-box))
+              (& (lower-context-expr-get ctx origin-box)))
             (Var var-id)
             -1)])
       (Snapshot
@@ -30021,7 +30052,7 @@
   [state : LowerState]
   [lit : (& ast.AstLiteral)]
   [ty : ast.AstType]
-  [origin : ast.AstExpr]
+  [origin : (& ast.AstExpr)]
   [contextual? : bool]) : ResultLowerExpr
   (let
     [value : ir.CompilerIrValue
@@ -31329,7 +31360,7 @@
         state
         lit
         (ast.clone-ast-type expected-ty)
-        (lower-clone-ast-expr origin)
+        origin
         true)]
     ;; These forms were checked with this expected type. Recurse into their
     ;; lowering instead of checking scoped stores again in a reconstructed env.
@@ -34365,12 +34396,15 @@
 ;; Structural values use the internal convention only for Tuple/Array roots.
 ;; Keep this predicate alongside the classifier so all signature, call and
 ;; return paths agree on the same source-level gate.
+(define (lower-internal-structural-head? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Tuple _) (Array _ _)) true]
+    [_ false]))
+
 (define (lower-internal-structural-type?
   [ctx : tc_core.TcContext]
   [ty : (& ast.AstType)]) : bool
-  (match (tc_core.tc-type-strip-region (lower-resolve-type-head ctx ty))
-    [(or (Tuple _) (Array _ _)) true]
-    [_ false]))
+  (lower-test-type-head ctx ty lower-internal-structural-head?))
 
 ;; Call sites pass a type list resolved by the type checker already. Keep this
 ;; root-only check free of another per-element type resolution on the scalar
@@ -35071,11 +35105,7 @@
                 (& result-ty))]
             (lower-c-abi-finish-call-result
               ctx
-              (lower-state-emit-at-expr
-                ctx
-                allocated
-                instr
-                (lower-global-shared-view origin))
+              (lower-state-emit-at-expr ctx allocated instr origin)
               (Var var-id)
               result-ty
               (No)
@@ -35094,11 +35124,7 @@
                 (& scalar-ty))]
             (lower-c-abi-finish-call-result
               ctx
-              (lower-state-emit-at-expr
-                ctx
-                allocated
-                instr
-                (lower-global-shared-view origin))
+              (lower-state-emit-at-expr ctx allocated instr origin)
               (Var var-id)
               result-ty
               (Integer scalar-ty size)
@@ -35123,11 +35149,7 @@
                           scalar-ty)]
                       (lower-c-abi-finish-call-result
                         ctx
-                        (lower-state-emit-at-expr
-                          ctx
-                          allocated
-                          instr
-                          (lower-global-shared-view origin))
+                        (lower-state-emit-at-expr ctx allocated instr origin)
                         (Var var-id)
                         result-ty
                         (Register slots size)
@@ -35193,11 +35215,7 @@
                     (& (U64)))]
                 (lower-c-abi-finish-call-result
                   ctx
-                  (lower-state-emit-at-expr
-                    ctx
-                    allocated
-                    instr
-                    (lower-global-shared-view origin))
+                  (lower-state-emit-at-expr ctx allocated instr origin)
                   base
                   result-ty
                   (Sret size)
@@ -35224,7 +35242,7 @@
                   scope.ctx
                   allocated
                   (Mov func-var func-value fn-ty)
-                  (lower-global-shared-view origin))]
+                  origin)]
               (match (lower-c-abi-args-as scope loaded-state args param-types)
                 [(Ok args-state values)
                   (lower-c-abi-call-values
@@ -43010,7 +43028,7 @@
                           scope.ctx
                           addr-alloc
                           (AddrOf addr-var local-id 0)
-                          (lower-global-shared-view origin))
+                          origin)
                         (Var addr-var)
                         (& resolved))
                         [(Expr load-state loaded _)
@@ -44029,6 +44047,10 @@
     [writes? : bool false]
     [captures? : bool false]
     (match (& expr)
+      [(ast.AstExpr.Spanned child _)
+        (return
+          (lower-alias-scan proof child written in-call? budget child-ids))]
+      [(ast.AstExpr.Literal _) (return written)]
       [(ast.AstExpr.Var name)
         (return
           (if (lower-snapshot-name-may-denote-root?
@@ -72671,8 +72693,7 @@
           (ir.compiler-ir-symbol-typed-id
             (lower-state-current-function-id state))]
         [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
-        [span : ir.CompilerMaybeSourceSpan
-          (lower-ast-expr-span (& pools) (lower-global-shared-view body))]
+        [span : ir.CompilerMaybeSourceSpan (lower-ast-expr-span (& pools) body)]
         (for [index (iterator.range 0 (ast.ast-param-list-len (& params)))]
           (match (ast.ast-param-list-get
             (& params)

@@ -89509,15 +89509,26 @@
         (ir.compiler-ir-block-list-instruction-count (& left-blocks))
         (ir.compiler-ir-block-list-instruction-count (& right-blocks))))))
 
+(define (opt-uniform-phi-rotate-original
+  [func : ir.CompilerIrFunction]
+  [context : OptCfgContext]
+  [verdict : OptSsaVerdict]) : OptFunctionCtxResult
+  (match verdict
+    [(Refused) (Result func context)]
+    [(Accepted) (opt-rotate-ssa-function-with-context-result context true func)]
+    [(Unchecked)
+      (opt-rotate-ssa-function-with-context-result context false func)]))
+
 (define (opt-uniform-phi-rotate-with-context
   [func : ir.CompilerIrFunction]
-  [context : OptCfgContext]) : OptFunctionCtxResult
+  [context : OptCfgContext]
+  [verdict : OptSsaVerdict]) : OptFunctionCtxResult
   (match (opt-uniform-phi-function-pass
     (compiler-opt-global-shared-view func)
     (& context))
     [(Result substituted changed)
       (if (not changed)
-        (opt-rotate-ssa-function-with-context-result context false substituted)
+        (opt-uniform-phi-rotate-original substituted context verdict)
         (match (opt-rotate-ssa-function-with-context-result
           (compiler-opt-global-shared-view context)
           false
@@ -89528,13 +89539,14 @@
                 (opt-cfg-index-refresh-blocks!
                   (& context.index)
                   (& (opt-function-blocks (& func))))
-                (opt-rotate-ssa-function-with-context-result context false func))
+                (opt-uniform-phi-rotate-original func context verdict))
               (Result rotated rotated-context))]))]))
 
 (define (opt-uniform-phi-rotate-gated [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
   (match (opt-uniform-phi-rotate-with-context
     (owned_view.compiler-owned-reference-shared-view func)
-    (opt-cfg-context-build (opt-function-blocks func)))
+    (opt-cfg-context-build (opt-function-blocks func))
+    (Unchecked))
     [(Result next _) next]))
 
 ;; --- GS-1: guard-first dominator sinking -------------------------------------
@@ -97011,6 +97023,29 @@
       (opt-pass-note-verified next)
       next)))
 
+;; Value numbering replaces uses with equivalent dominating definitions.
+(define (opt-pass-with-admitted-func
+  [admitted? : bool]
+  [func : ir.CompilerIrFunction]
+  [state : OptPassState]) : OptPassState
+  (let
+    [next : OptPassState (opt-pass-with-func func state)]
+    (if admitted?
+      (opt-pass-note-verified next)
+      next)))
+
+;; An instruction pass that returns the original body on refusal and verifies
+;; every replacement can publish acceptance with the new generation.
+(define (opt-pass-with-verified-func
+  [func : ir.CompilerIrFunction]
+  [state : OptPassState]) : OptPassState
+  (let
+    [gen : i64 state.body-gen]
+    [next : OptPassState (opt-pass-with-immutable-func func state)]
+    (if (= gen next.body-gen)
+      next
+      (opt-pass-note-verified next))))
+
 (define (opt-pass-with-block-ctx
   [result : OptBlockCtxResult]
   [state : OptPassState]) : OptPassState
@@ -98049,7 +98084,8 @@
           "global_gvn"
           s
           verified?
-          (opt-pass-with-func
+          (opt-pass-with-admitted-func
+            admitted?
             (opt-global-value-number-function-with-context-cached
               type-segment-bases
               (& (opt-pass-ctx (& s)))
@@ -98060,14 +98096,17 @@
     [s
       (opt-stage
         "divrem_safety"
-        (opt-pass-with-immutable-blocks
-          (opt-divrem-safety-blocks-with-context
+        (opt-pass-with-ssa-preserving-func
+          (opt-function-with-frame-blocks
+            (& s.func)
             (opt-pass-frame s)
-            type-segment-bases
-            (& summaries.representations)
-            (opt-pass-ctx (& s))
-            (& (opt-pass-params s))
-            (opt-pass-blocks s))
+            (opt-divrem-safety-blocks-with-context
+              (opt-pass-frame s)
+              type-segment-bases
+              (& summaries.representations)
+              (opt-pass-ctx (& s))
+              (& (opt-pass-params s))
+              (opt-pass-blocks s)))
           s))]
     [s
       (opt-stage
@@ -98091,7 +98130,7 @@
     [s
       (opt-stage-unobserved
         "gep_split"
-        (opt-pass-with-immutable-func
+        (opt-pass-with-verified-func
           (opt-gep-split-function type-segment-bases (& s.func))
           s))]
     ;; Second rotation round. `flag_exit` is what makes a guarded compare loop
@@ -98142,10 +98181,12 @@
     [s
       (if summaries.optimize-for-size
         s
-        (opt-stage-loop
-          "rotate_ssa"
-          s
-          (opt-uniform-phi-rotate-with-context func ctx)))]
+        (let
+          [verdict : OptSsaVerdict (opt-pass-ssa-verdict (& s))]
+          (opt-stage-loop
+            "rotate_ssa"
+            s
+            (opt-uniform-phi-rotate-with-context func ctx verdict))))]
     ;; Sink loop-closing compares next to their branches so the backend's
     ;; compare+branch fusion fires past the flag-safe pointer-increment Gep
     ;; (the counted-fill shape's setl/movzbq/test/jne becomes cmp;jcc).

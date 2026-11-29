@@ -3874,7 +3874,8 @@
 (define (lower-diagnostic-at-expr-with-pools
   [pools : (& pools ast.AstNodePoolContext)]
   [expr : ast.AstExpr]
-  [message : String]) : cdiag.CompilerDiagnostic
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (if (tc_core.tc-encoded-error? message)
     (tc_core.tc-diag-at-start message)
     (match (lower-ast-expr-span pools expr)
@@ -3888,7 +3889,8 @@
 (define (lower-diagnostic-at-expr
   [ctx : (& ctx tc_core.TcContext)]
   [expr : ast.AstExpr]
-  [message : String]) : cdiag.CompilerDiagnostic
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (let
     [pools : ast.AstNodePoolContext
       (tc_core.tc-context-pools
@@ -3905,7 +3907,8 @@
 
 (define (lower-resetting-entry-live-session-error
   [entry : String]
-  [path : String]) : ResultCompilerLower
+  [path : String])
+  (:cold) : ResultCompilerLower
   (Err
     (box
       (lower-diagnostic-with-fallback-path
@@ -19941,7 +19944,8 @@
     [(option_i64.Some name-id) name-id]
     [(option_i64.None) fallback]))
 
-(define (lower-type-debug-kind [ty : ast.AstType]) : String
+(define (lower-type-debug-kind [ty : ast.AstType])
+  (:cold) : String
   (match (tc_core.tc-type-strip-region ty)
     [(Enum _) "enum"]
     [(EnumArgs _ _) "enum-args"]
@@ -34191,7 +34195,8 @@
 
 (define (lower-c-abi-unsupported-message
   [mode : CompilerLowerMode]
-  [ty : ast.AstType]) : String
+  [ty : ast.AstType])
+  (:cold) : String
   (str_cat.str-cat
     "lower: unsupported "
     (lower-c-abi-target-name mode)
@@ -78932,12 +78937,15 @@
                                 (lower-global-init-function-name
                                   lower-state
                                   global-symbol)]
+                              ;; Startup global initializers run at most once
+                              ;; before `main`; mark them cold so `-O2` keeps
+                              ;; their size compact and enables cold outlining.
                               (match (lower-function-escaping
                                 decl-ctx
                                 cur-local-top-env
                                 (lower-global-shared-view cur-type-cache)
                                 init-symbol
-                                false
+                                true
                                 (ast.ast-param-list-new)
                                 (lower-global-shared-view global-ty)
                                 expr
@@ -79663,7 +79671,8 @@
 (define (lower-debug-type-root!
   [owner : CompilerLowerState]
   [ctx : tc_core.TcContext]
-  [ty : ast.AstType]) : unit
+  [ty : ast.AstType])
+  (:cold) : unit
   (when
     (ir.compiler-debug-info-enabled?)
     (let
@@ -79707,14 +79716,16 @@
   [size : i64]
   [align : i64]
   [target : i64]
-  [count : i64]) : ir.CompilerDebugTypeNode
+  [count : i64])
+  (:cold) : ir.CompilerDebugTypeNode
   (ir.CompilerDebugTypeNode kind name size align target count 0 0 0))
 
 ;; The node for KEY, or -1. On a miss, the hash slot where KEY would go is the
 ;; first empty one probed.
 (define (lower-debug-type-slot
   [types : (& types LowerDebugTypes)]
-  [key : (& key str)]) : i64
+  [key : (& key str)])
+  (:cold) : i64
   (let
     [slot : i64 (stdlib.hash.string-key key)]
     [found : bool false]
@@ -79738,7 +79749,8 @@
 (define (lower-debug-type-push!
   [types : (&mut types LowerDebugTypes)]
   [key : String]
-  [node : ir.CompilerDebugTypeNode]) : i64
+  [node : ir.CompilerDebugTypeNode])
+  (:cold) : i64
   (let
     [id : i64 (ir.compiler-debug-type-graph-push-node! (&mut types.graph) node)]
     (when
@@ -79766,7 +79778,8 @@
   [name : String]
   [name-id : i64]
   [type-id : i64]
-  [offset : i64]) : unit
+  [offset : i64])
+  (:cold) : unit
   (ir.compiler-debug-type-graph-push-member!
     (&mut types.graph)
     (ir.CompilerDebugTypeMember variant name name-id type-id offset)))
@@ -79775,7 +79788,8 @@
 (define (lower-debug-type-id!
   [ctx : tc_core.TcContext]
   [types : (&mut types LowerDebugTypes)]
-  [raw : ast.AstType]) : i64
+  [raw : ast.AstType])
+  (:cold) : i64
   (let
     [ty : ast.AstType (lower-debug-type-resolve ctx raw)]
     (match (& ty)
@@ -79794,7 +79808,8 @@
   [ctx : tc_core.TcContext]
   [types : (&mut types LowerDebugTypes)]
   [ty : ast.AstType]
-  [key : String]) : i64
+  [key : String])
+  (:cold) : i64
   (let
     [layout : tc_core.TcLayoutInfo
       (lower-debug-type-layout ctx (lower-global-shared-view ty))]
@@ -79870,7 +79885,8 @@
   [ctx : tc_core.TcContext]
   [types : (&mut types LowerDebugTypes)]
   [name : String]
-  [elem : i64]) : ir.CompilerDebugTypeNode
+  [elem : i64])
+  (:cold) : ir.CompilerDebugTypeNode
   (lower-debug-node
     ir.compiler-debug-type-pointer
     name
@@ -79991,7 +80007,8 @@
   [ctx : tc_core.TcContext]
   [types : (&mut types LowerDebugTypes)]
   [name-id : i64]
-  [ty : ast.AstType]) : i64
+  [ty : ast.AstType])
+  (:cold) : i64
   (let
     [key : String (str_cat.str-cat "#" (string.int->string name-id))]
     [found : i64 (lower-debug-type-find types (& key))]
@@ -80023,7 +80040,8 @@
   [types : (&mut types LowerDebugTypes)]
   [name-id : i64]
   [ty : ast.AstType]
-  [key : String]) : i64
+  [key : String])
+  (:cold) : i64
   (let
     [name : String (tc_core.tc-nominal-name-id-display name-id)]
     [id : i64
@@ -80199,7 +80217,8 @@
   [name : (& name str)]
   [what : String]
   [graph-value : i64]
-  [expected : i64]) : unit
+  [expected : i64])
+  (:cold) : unit
   (when
     (and
       (ir.compiler-debug-type-graph-verify?)

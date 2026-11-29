@@ -6355,8 +6355,8 @@
           (set! cursor rest)]))
     out))
 
-(define (compiler-load-duplicate-module-diagnostic [path : String]) : (Box
-    cdiag.CompilerDiagnostic)
+(define (compiler-load-duplicate-module-diagnostic [path : String])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
   (box
     (cdiag.compiler-diagnostic-load
       DuplicateModule
@@ -10867,7 +10867,8 @@
 
 (define (compiler-load-missing-selected-item-message
   [module-name : String]
-  [kind : ast.AstImportKind]) : String
+  [kind : ast.AstImportKind])
+  (:cold) : String
   (match kind
     [(ModuleItem item)
       (str_cat.str-cat
@@ -15498,7 +15499,8 @@
     (string.substring address 11 (- (string.string-length address) 11))
     address))
 
-(define (compiler-load-github-address-error [alias : String]) : ResultPkgString
+(define (compiler-load-github-address-error [alias : String])
+  (:cold) : ResultPkgString
   (Err
     (str_cat.str-cat
       "manifest dependency `"
@@ -17004,7 +17006,8 @@
 ;: reader span to the source-facing diagnostic result.
 (define (compiler-load-manifest-source-error-diagnostic
   [path : String]
-  [err : (& token.SourceError)]) : cdiag.CompilerDiagnostic
+  [err : (& token.SourceError)])
+  (:cold) : cdiag.CompilerDiagnostic
   (cdiag.compiler-diagnostic-from-span
     path
     (token.SourceSpan
@@ -17017,7 +17020,8 @@
 (define (compiler-load-manifest-validation-diagnostic
   [path : String]
   [form : reader.SpannedSexpr]
-  [message : String]) : cdiag.CompilerDiagnostic
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
   (cdiag.compiler-diagnostic-from-span
     path
     (reader.spanned-sexpr-span form)
@@ -17032,7 +17036,8 @@
 (define (compiler-load-manifest-rev-error
   [path : String]
   [alias : ci.InternSyntaxId]
-  [span : token.SourceSpan]) : ResultCompilerPkgManifestDiagnostic
+  [span : token.SourceSpan])
+  (:cold) : ResultCompilerPkgManifestDiagnostic
   (Err
     (box
       (cdiag.compiler-diagnostic-from-span
@@ -17048,7 +17053,8 @@
 (define (compiler-load-manifest-validate-rev-entries
   [path : String]
   [entries : (& program (Slice reader.SpannedSexpr))]
-  [manifest : CompilerPkgManifest]) : ResultCompilerPkgManifestDiagnostic
+  [manifest : CompilerPkgManifest])
+  (:cold) : ResultCompilerPkgManifestDiagnostic
   (match entries
     [(slice entry & rest)
       (match (reader.spanned-sexpr-view entry)
@@ -17097,7 +17103,8 @@
 (define (compiler-load-manifest-validate-rev-fields
   [path : String]
   [fields : reader.SpannedSexpr]
-  [manifest : CompilerPkgManifest]) : ResultCompilerPkgManifestDiagnostic
+  [manifest : CompilerPkgManifest])
+  (:cold) : ResultCompilerPkgManifestDiagnostic
   (match (reader.spanned-sexpr-view fields)
     [(List (slice field & _) _)
       (match (reader.spanned-sexpr-view field)
@@ -17121,7 +17128,8 @@
 (define (compiler-load-manifest-validate-library-dependencies
   [path : String]
   [form : reader.SpannedSexpr]
-  [manifest : CompilerPkgManifest]) : ResultCompilerPkgManifestDiagnostic
+  [manifest : CompilerPkgManifest])
+  (:cold) : ResultCompilerPkgManifestDiagnostic
   (match (compiler-pkg-manifest-first-library-dependency (& manifest))
     [(NoDependency)
       (compiler-load-manifest-validate-rev-fields

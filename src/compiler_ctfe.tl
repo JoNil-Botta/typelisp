@@ -6578,7 +6578,8 @@
   [args : (& ast.AstExprList)]
   [expr : (& ast.AstExpr)]
   [env : CtfeEnv]
-  [fuel : i64]) : ResultCtfe
+  [fuel : i64])
+  (:cold) : ResultCtfe
   (if (= (ctfe-expr-arg-count args) 1)
     (let
       [message-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
@@ -10430,7 +10431,8 @@
   [raw-name : String]
   [raw-id : i64]
   [call-name : String]
-  [call-id : i64]) : ResultCtfe
+  [call-id : i64])
+  (:cold) : ResultCtfe
   (Err
     (box
       (ctfe-diagnostic-at-expr

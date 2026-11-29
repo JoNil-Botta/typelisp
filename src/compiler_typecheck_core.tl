@@ -3378,7 +3378,12 @@
   ;; through the view made it a mutable view (`mutable-views` of a normalized
   ;; body): lowering binds it to the viewed storage.
   (mutable-view-modules (__tl_dyn-array i64))
-  (mutable-view-exprs (__tl_dyn-array i64)))
+  (mutable-view-exprs (__tl_dyn-array i64))
+  ;; Whether a named body is being checked whose certificate can take a
+  ;; deferred synchronization owner proof, and the publication call
+  ;; expressions deferred to it (`tc-sync-proof-check`).
+  (sync-proof-open? bool)
+  (sync-proofs (__tl_dyn-array i64)))
 
 ;; Serialized identity allocation, not a registry of bodies or payloads.
 ;; Structural interner owners use a packed-key range and cannot supply this
@@ -19298,7 +19303,7 @@
   [constructed : (&mut constructed ast.AstType)]
   [collect-owners? : bool]
   [summary : (&mut summary TcCallArgumentSummary)]
-  [send? : bool]
+  [send-index : i64]
   [invalidates? : bool]
   [spawn? : bool]
   [open-start : i64]
@@ -19541,7 +19546,7 @@
                 (tc-formal-reaches-bare-arena? ctx (tc-global-shared-view want)))
               (tc-call-collect-owners! ctx env arg-id (& got) summary))
             (when
-              (and send? (= index 1))
+              (= index send-index)
               (set!
                 summary.send-type
                 (ast.AstMaybeType.Some (tc-global-shared-view got))))
@@ -20278,7 +20283,7 @@
   [lifetime? : bool]
   [spawn? : bool]
   [checked-escape? : bool]
-  [send-name : TcMaybeString]
+  [call-id : i64]
   [summary : (& summary TcCallArgumentSummary)]
   [result : ast.AstType]) : ResultTcType
   (when
@@ -20309,43 +20314,18 @@
   (let
     [payload : i64 (tc-sync-owned-payload-argument ctx key declared-params)]
     (when
-      (>= payload 0)
-      (unless
-        (tc-sync-origin-spans-store?
-          ctx
-          key
-          (tc-sync-string-origin
-            ctx
-            env
-            (ast.ast-expr-list-get args payload 0)
-            (tc-active-region env)))
-        (return
-          (Err
-            (tc-kind-message
-              (ThreadSafety)
-              "typecheck: owned heap storage needs a static/program or spanning atomic owner proof for every reachable allocation"))))))
-  (match send-name
-    [(TcMaybeString.No) unit]
-    [(TcMaybeString.Some name)
-      (when
-        (tc-thread-channel-send-result-type? ctx (ast.clone-ast-type (& ret)))
-        (unless
-          (= (ast.ast-type-list-len params) 2)
-          (return
-            (Err
-              "typecheck: channel send expects channel and message parameters")))
-        (match (& summary.send-type)
-          [(ast.AstMaybeType.Some ty)
-            (try
-              (tc-thread-channel-send-message
-                name
-                ctx
-                env
-                (ast.clone-ast-type ty)))]
-          [_
-            (return
-              (Err
-                "typecheck: channel send expects channel and message arguments"))]))])
+      (and
+        (>= payload 0)
+        (not
+          (tc-sync-static-string? ctx (ast.ast-expr-list-get args payload 0)))
+        ;; The macro pass types operands and their binders speculatively: the
+        ;; typecheck pass checks every expanded body again and decides.
+        (not
+          (tc-macro-walk-field
+            (tc-context-macro-state ctx)
+            macro-expand-scratch-enabled))
+        (not (tc-body-sync-proof-defer! (tc-context-body-state ctx) call-id)))
+      (return (Err (tc-sync-owner-proof-message)))))
   (unless
     (ast.ast-type-list-empty? (& summary.invalidate-types))
     (try
@@ -20500,14 +20480,8 @@
           lifetime?
           (not constructor?)
           (tc-call-invalidate-params? (& params)))]
-      [send-name : TcMaybeString
-        (if (or constructor? region-function? (and lifetime? (not capture?)))
-          TcMaybeString.No
-          (tc-thread-channel-send-call-name ctx (tc-global-shared-view func)))]
-      [send? : bool
-        (match (& send-name)
-          [(TcMaybeString.Some _) true]
-          [_ false])]
+      [send-index : i64
+        (tc-sync-published-argument ctx key (& declared-params))]
       [summary : TcCallArgumentSummary
         (TcCallArgumentSummary
           Nil
@@ -20586,7 +20560,7 @@
                   (ast.clone-ast-type (& result))
                   Nil))
               (&mut summary)
-              send?
+              send-index
               invalidates?
               spawn?
               open-start
@@ -20616,7 +20590,7 @@
                       lifetime?
                       spawn?
                       checked-escape?
-                      (tc-global-shared-view send-name)
+                      (tc-selected-syntax-expression (& syntax))
                       (& summary)
                       result)]
                   [checked : ResultTcType
@@ -24358,6 +24332,8 @@
         0
         0
         (__tl_make-array i64 0)
+        (__tl_make-array i64 0)
+        false
         (__tl_make-array i64 0)))
     (TcBodyState
       (cast
@@ -24382,6 +24358,52 @@
 
 (define (tc-body-state-data-set! [state : TcBodyState] [data : TcBodyStateData]) : unit
   (tc-state-cell-write! state.address TcBodyStateData data))
+
+;; Open the named body's synchronization owner proofs, or close them.
+(define (tc-body-sync-proof-open! [state : TcBodyState] [open? : bool]) : unit
+  (let
+    [data : TcBodyStateData (tc-body-state-data-value state)]
+    (set! data.sync-proof-open? open?)
+    (set! data.sync-proofs (__tl_make-array i64 0))
+    (tc-body-state-data-set! state data)))
+
+;; Defer the owner proof of publication call `call-id` to the certificate of
+;; the named body being checked. False outside one (a module initializer) and
+;; for a generated call, which no certificate can name. Once the typecheck
+;; pass has decided every body, lowering only reads types again.
+(define (tc-body-sync-proof-defer! [state : TcBodyState] [call-id : i64]) : bool
+  (let
+    [data : TcBodyStateData (tc-body-state-data-value state)]
+    [index : i64 0]
+    (when (and data.selected-lowering? data.selected-ready?) (return true))
+    (unless (and data.sync-proof-open? (>= call-id 0)) (return false))
+    (while (< index (array-length data.sync-proofs))
+      (when (= (array-ref data.sync-proofs index) call-id) (return true))
+      (set! index (+ index 1)))
+    (tc-selected-i64s-push! (&mut data.sync-proofs) call-id)
+    (tc-body-state-data-set! state data)
+    true))
+
+;; Close the named body's synchronization owner proofs. A proof no
+;; certificate discharged (an uncertified body, a call in a lambda body)
+;; fails an otherwise checked body.
+(define (tc-body-sync-proof-finish!
+  [ctx : TcContext]
+  [state : TcBodyState]
+  [result : ResultTcUnit]) : ResultTcUnit
+  (let
+    [data : TcBodyStateData (tc-body-state-data-value state)]
+    (tc-body-sync-proof-open! state false)
+    (match result
+      [(ResultTcUnit.Err message) (ResultTcUnit.Err message)]
+      [(ResultTcUnit.Ok)
+        (if (> (array-length data.sync-proofs) 0)
+          (ResultTcUnit.Err
+            (tc-locate-error-at-expr
+              (tc-context-expr-bases ctx)
+              (tc-context-expr-get ctx (array-ref data.sync-proofs 0))
+              (tc-sync-owner-proof-message)))
+          ResultTcUnit.Ok)])))
 
 (define (tc-selected-lowering-start! [state : TcBodyState]) : unit
   (let
@@ -64765,13 +64787,6 @@
     [base : String (tc-thread-source-name-base source-name)]
     (or (string.eq base "spawn") (tc-thread-legacy-safe-spawn-base? base))))
 
-(define (tc-thread-channel-send-name? [name : String]) : bool
-  (let
-    [base : String (tc-thread-source-name-base name)]
-    (and
-      (tc-string-prefix? base "channel-")
-      (tc-string-has-suffix? base "-send"))))
-
 ;; Classifying a call name for the thread-safety checks costs a qualified?
 ;; scan plus a last-dot scan over the rendered name, and both checks run for
 ;; every call expression in the program. The answers depend only on a typed
@@ -64796,13 +64811,9 @@
     data))
 
 (define (tc-thread-name-kind-compute [name : String]) : i64
-  (bit-or
-    (if (tc-thread-channel-send-name? (tc-global-shared-view name))
-      1
-      0)
-    (if (tc-thread-potential-safe-spawn-source-name? name)
-      2
-      0)))
+  (if (tc-thread-potential-safe-spawn-source-name? name)
+    2
+    0))
 
 (define (tc-thread-name-kind-owned
   [state : TcThreadNameKindState]
@@ -64892,39 +64903,6 @@
             (No))
           (No)))
       (No))))
-
-(define (tc-thread-channel-send-call-name
-  [ctx : TcContext]
-  [func : ast.AstExpr]) : TcMaybeString
-  (let
-    [nid : i64 (tc-expr-var-name-id (tc-context-expr-segment-bases ctx) func)]
-    (if (>= nid 0)
-      (let
-        [source-id : i64
-          (macro-hygiene-global-source-name-id-or
-            (tc-context-structural-session ctx)
-            nid
-            nid)]
-        [name : String (ci.intern-str source-id)]
-        (if (=
-          (bit-and
-            (tc-thread-name-kind ctx source-id (tc-global-shared-view name))
-            1)
-          1)
-          (Some name)
-          (No)))
-      (No))))
-
-(define (tc-thread-channel-send-result-name? [name : String]) : bool
-  (tc-string-has-suffix? (tc-thread-name-base name) "SendResult"))
-
-(define (tc-thread-channel-send-result-type?
-  [ctx : TcContext]
-  [ty : ast.AstType]) : bool
-  (match (tc-type-strip-region (tc-resolve-type ctx ty))
-    [(or (Enum name) (EnumArgs name _))
-      (tc-thread-channel-send-result-name? (tc-nominal-name-id-display name))]
-    [_ false]))
 
 (define (tc-thread-generated-spawn-result-module
   [ctx : TcContext]
@@ -65905,12 +65883,10 @@
           (Ok Nil)))]
     [(No) (Ok Nil)]))
 
-;; Positive evidence about the backing storage of a String. A region on
-;; its type describes possible dependencies and cannot establish this fact.
-(defenum TcSyncStringOrigin
-  (Unknown)
-  (Static)
-  (Atomic i64))
+(define (tc-sync-owner-proof-message) : String
+  (tc-kind-message
+    (ThreadSafety)
+    "typecheck: owned heap storage needs a static/program or spanning atomic owner proof for every reachable allocation"))
 
 (define (tc-sync-stdlib-declaration? [ctx : TcContext] [declared : i64]) : bool
   (=
@@ -65922,18 +65898,27 @@
         -1))
     (cload.compiler-load-provider-stdlib)))
 
-(define (tc-sync-fresh-string-call? [ctx : TcContext] [declared : i64]) : bool
+;; Whether stdlib function `declared` has the qualified name `prefix` starts.
+(define (tc-sync-stdlib-function?
+  [ctx : TcContext]
+  [declared : i64]
+  [prefix : String]) : bool
   (and
+    (>= declared 0)
     (tc-sync-stdlib-declaration? ctx declared)
     (match (csym.compiler-symbols-owner-name-at-index
       (tc-context-symbols ctx)
       declared)
-      [(CompilerSomeString name)
-        ;; Both functions write every result byte into a fresh tl_alloc buffer.
-        (or
-          (string.eq name "stdlib.string/append")
-          (string.eq name "stdlib.string/int->string"))]
+      [(CompilerSomeString name) (tc-string-prefix? (& name) prefix)]
       [_ false])))
+
+;; These functions write every result byte into a fresh buffer of the active
+;; arena, or return the static empty string.
+(define (tc-sync-fresh-string-call? [ctx : TcContext] [declared : i64]) : bool
+  (or
+    (tc-sync-stdlib-function? ctx declared "stdlib.string/append")
+    (tc-sync-stdlib-function? ctx declared "stdlib.string/concat")
+    (tc-sync-stdlib-function? ctx declared "stdlib.string/int->string")))
 
 (define (tc-sync-stdlib-generator? [ctx : TcContext] [item : i64]) : bool
   (let
@@ -65949,99 +65934,56 @@
         ctx
         (csym.compiler-symbol-handle-index handle)))))
 
-(define (tc-sync-string-origin
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [expr-id : i64]
-  [active : TcMaybeNameId]) : TcSyncStringOrigin
-  (let
-    [bases : i64 (tc-context-expr-bases ctx)]
-    (match (ast.ast-expr-unspan-with-segment-bases
-      bases
-      (& (tc-context-expr-get ctx expr-id)))
-      [(Literal (String _)) TcSyncStringOrigin.Static]
-      [(InArena arena body)
-        (if (= body.len 1)
-          (tc-sync-string-origin
-            ctx
-            env
-            (ast.ast-expr-list-get (& body) 0 0)
-            (tc-in-arena-owner bases env (tc-context-expr-get ctx arena)))
-          TcSyncStringOrigin.Unknown)]
-      [(Call callee _)
-        (match active
-          [(Some owner)
-            (when
-              (tc-atomic-arena-owner-active-id? env owner)
-              (let
-                [name : i64
-                  (tc-expr-var-name-id bases (tc-context-expr-get ctx callee))]
-                (when
-                  (and
-                    (>= name 0)
-                    (tc-sync-fresh-string-call?
-                      ctx
-                      (tc-selected-call-declared-function ctx env name)))
-                  (return
-                    (TcSyncStringOrigin.Atomic
-                      (tc-arena-owner-identity ctx env owner))))))]
-          [_ unit])
-        TcSyncStringOrigin.Unknown]
-      [_ TcSyncStringOrigin.Unknown])))
-
-(define (tc-sync-origin-spans-store?
-  [ctx : TcContext]
-  [declared : i64]
-  [origin : TcSyncStringOrigin]) : bool
-  (match origin
-    [(Static) true]
-    [(Unknown) false]
-    [(Atomic _)
-      ;; The predicate creates a private authority, closes it before returning,
-      ;; and exposes only the success bit. Its payload cannot reach another
-      ;; safe caller, even when allocation or cleanup fails.
-      (match (csym.compiler-symbols-decl-at-index
-        (tc-context-symbols ctx)
-        declared)
-        [(Ok decl)
-          (match (ast.ast-decl-generated-meta (& decl))
-            [(Some generator item _ _)
-              (and
-                (string.eq generator "stdlib.sync/mutex")
-                (string.eq item "create-initial-ok?")
-                (tc-sync-stdlib-generator? ctx (ci.intern "mutex")))]
-            [_ false])]
-        [_ false])]))
-
-;; The argument published to shared storage by this resolved declaration.
-;; Module and item import aliases have the same declaration index. The
-;; generated metadata identifies the macro independently of local names.
-(define (tc-sync-payload-argument [ctx : TcContext] [declared : i64]) : i64
+;; The checked stdlib.sync operation resolved declaration `declared` is: 1 a
+;; channel `send`, 2 a channel `recv`, 3 a mutex `create`, 4
+;; `create-initial-or`, 5 the private `create-initial-ok?`, 6 `replace!`, 0 any
+;; other declaration. Module and item import aliases have the same declaration
+;; index. The generated metadata identifies the macro independently of local
+;; names.
+(define (tc-sync-operation [ctx : TcContext] [declared : i64]) : i64
   (let
     [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
     [decls : (__tl_dyn-array ast.AstDecl) (csym.compiler-symbols-decls symbols)]
     (if (or
       (< declared 0)
       (>= declared (csym.compiler-symbols-decl-count symbols)))
-      -1
+      0
       (match (ast.ast-decl-generated-meta (& (array-ref decls declared)))
         [(Some generator item _ _)
-          (cond
-            [(and
-                (string.eq generator "stdlib.sync/channel")
-                (string.eq item "send"))
-              1]
-            [(string.eq generator "stdlib.sync/mutex")
+          (let
+            [operation : i64
               (cond
-                [(or
-                    (string.eq item "create")
-                    (string.eq item "create-initial-or")
-                    (string.eq item "create-initial-ok?"))
-                  0]
-                [(string.eq item "replace!") 1]
-                [else -1])]
-            [else -1])]
-        [_ -1]))))
+                [(string.eq generator "stdlib.sync/channel")
+                  (cond
+                    [(string.eq item "send") 1]
+                    [(string.eq item "recv") 2]
+                    [else 0])]
+                [(string.eq generator "stdlib.sync/mutex")
+                  (cond
+                    [(string.eq item "create") 3]
+                    [(string.eq item "create-initial-or") 4]
+                    [(string.eq item "create-initial-ok?") 5]
+                    [(string.eq item "replace!") 6]
+                    [else 0])]
+                [else 0])]
+            (if (and
+              (> operation 0)
+              (tc-sync-stdlib-generator?
+                ctx
+                (ci.intern
+                  (if (< operation 3)
+                    "channel"
+                    "mutex"))))
+              operation
+              0))]
+        [_ 0]))))
+
+;; The argument sync operation `operation` moves into shared storage, or -1.
+(define (tc-sync-operation-payload [operation : i64]) : i64
+  (cond
+    [(or (= operation 1) (= operation 6)) 1]
+    [(or (= operation 3) (= operation 4) (= operation 5)) 0]
+    [else -1]))
 
 ;; An allocation-free payload needs no spanning owner. For a payload with
 ;; backing storage the call must establish the ownership of the actual value.
@@ -66051,7 +65993,7 @@
   [declared : i64]
   [params : (& ast.AstTypeList)]) : i64
   (let
-    [index : i64 (tc-sync-payload-argument ctx declared)]
+    [index : i64 (tc-sync-operation-payload (tc-sync-operation ctx declared))]
     (if (or (< index 0) (>= index params.len))
       -1
       (match (tc-thread-transfer-classify-type-in-env
@@ -66062,27 +66004,588 @@
         [(Rejected _) index]
         [_ -1]))))
 
-(define (tc-thread-channel-send-message
-  [send-name : String]
+;; The owned payload a call leaves in shared storage when it returns: its
+;; atomic owners gain thread users. The private predicate closes its store
+;; before it returns.
+(define (tc-sync-published-argument
   [ctx : TcContext]
-  [env : TcTypeEnv]
-  [message-ty : ast.AstType]) : ResultTcUnit
-  (match (tc-thread-transfer-classify-type-in-env
-    ctx
-    env
-    (tc-global-shared-view message-ty))
-    [(Rejected reason)
-      (Err
-        (str_cat.str-cat
-          (cdiag.compiler-diagnostic-typecheck-tag (ThreadSafety))
-          "typecheck: "
-          send-name
-          " cannot send value of type "
-          (tc-type-render
-            (tc-type-without-regions (tc-resolve-type ctx message-ty)))
-          "; "
-          reason))]
-    [_ Ok]))
+  [declared : i64]
+  [params : (& ast.AstTypeList)]) : i64
+  (if (= (tc-sync-operation ctx declared) 5)
+    -1
+    (tc-sync-owned-payload-argument ctx declared params)))
+
+(define (tc-sync-static-string? [ctx : TcContext] [expr-id : i64]) : bool
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc-context-expr-bases ctx)
+    (& (tc-context-expr-get ctx expr-id)))
+    [(Literal (String _)) true]
+    [_ false]))
+
+(define (tc-selected-syntax-expression [syntax : (& syntax typed.TypedSyntax)]) : i64
+  (match syntax
+    [(typed.TypedSyntax.Source expression) expression]
+    [(typed.TypedSyntax.Generated) -1]))
+
+;; What declared function `declared` returns, read from the tail of its body
+;; in its own module: 1 static text, 2 a fresh allocation in the arena active
+;; at its call, 0 unknown. A tail is a literal, a call, or the last form of a
+;; `begin` or `let`; each body has one, so a query follows one bounded chain
+;; and a cycle ends at the bound.
+(define (tc-sync-return-origin [ctx : TcContext] [declared : i64] [depth : i64]) : i64
+  (cond
+    [(or (< declared 0) (> depth 16)) 0]
+    [(tc-sync-fresh-string-call? ctx declared) 2]
+    [else
+      (match (csym.compiler-symbols-decl-at-index
+        (tc-context-symbols ctx)
+        declared)
+        [(Ok decl)
+          (match decl
+            [(DefFn _ _ params _ body _)
+              (let
+                [module-id : i64
+                  (csym.compiler-symbols-owner-module-id-at-index-or
+                    (tc-context-symbols ctx)
+                    declared
+                    cbi.compiler-builtin-id-fix-empty)]
+                [bound : TcNameIdList Nil]
+                (for [index (iterator.range 0 params.len)]
+                  (match (ast.ast-param-list-get
+                    (& params)
+                    index
+                    (ast.ast-param-fallback))
+                    [(Param name _ _)
+                      (set! bound (tc-name-id-list-cons bound name))]))
+                (tc-sync-tail-origin
+                  (tc-context-with-module-id
+                    ctx
+                    (tc-env-key-name-text module-id)
+                    module-id)
+                  bound
+                  body
+                  depth))]
+            [_ 0])]
+        [_ 0])]))
+
+(define (tc-sync-tail-origin
+  [ctx : TcContext]
+  [bound : TcNameIdList]
+  [id : i64]
+  [depth : i64]) : i64
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc-context-expr-bases ctx)
+    (& (tc-context-expr-get ctx id)))
+    [(Literal (String _)) 1]
+    [(Begin body)
+      (if (> body.len 0)
+        (tc-sync-tail-origin
+          ctx
+          bound
+          (ast.ast-expr-list-get (& body) (- body.len 1) 0)
+          depth)
+        0)]
+    [(Let let-box)
+      (match (ast.ast-let-box-shared-view let-box)
+        [(Let bindings body)
+          (let
+            [inner : TcNameIdList bound]
+            (for [index (iterator.range 0 bindings.len)]
+              (match (ast.ast-let-binding-list-get
+                (& bindings)
+                index
+                (ast.ast-let-binding-fallback))
+                [(ast.AstLetBinding.Binding name _ _)
+                  (set! inner (tc-name-id-list-cons inner name))]))
+            (tc-sync-tail-origin ctx inner body depth))])]
+    [(Call callee _)
+      (let
+        [handle : i64
+          (tc-global-effect-handle
+            ctx
+            bound
+            (tc-expr-var-name-id
+              (tc-context-expr-bases ctx)
+              (tc-context-expr-get ctx callee)))]
+        (if (csym.compiler-symbols-handle-found? handle)
+          (tc-sync-return-origin
+            ctx
+            (csym.compiler-symbol-handle-index handle)
+            (+ depth 1))
+          0))]
+    [_ 0]))
+
+;; The owner proof of a certified body's synchronization payloads: the facts a
+;; backward derivation reads from the normalized nodes. Each array holds its
+;; entry plus one, so zero is absent.
+(defstruct TcSyncProof
+  ;; Per occurrence record, its node.
+  (nodes (__tl_dyn-array i64))
+  ;; Per node, the node it is a child of.
+  (parents (__tl_dyn-array i64))
+  ;; Per place, the binder whose whole value it is.
+  (binders (__tl_dyn-array i64))
+  ;; Per binder, the one node that initializes it; -1 for a binder some node
+  ;; initializes again, assigns, replaces or borrows mutably.
+  (definitions (__tl_dyn-array i64)))
+
+(define (tc-sync-proof-slot
+  [items : (& items (__tl_dyn-array i64))]
+  [index : i64]) : i64
+  (if (and (>= index 0) (< index (array-length items)))
+    (- (array-ref items index) 1)
+    -1))
+
+(define (tc-sync-proof-child
+  [proof : (& proof TcSyncProof)]
+  [body : (& body ownership_normalize.OwnershipNormalizedBody)]
+  [node : i64]
+  [at : i64]) : i64
+  (if (or
+    (< node 0)
+    (< at 0)
+    (>= at (array-length (array-ref body.nodes node).children)))
+    -1
+    (tc-sync-proof-slot
+      (& proof.nodes)
+      (array-ref (array-ref body.nodes node).children at).handle.index)))
+
+;; The binder whose whole place `node` forms, or -1.
+(define (tc-sync-proof-formed
+  [proof : (& proof TcSyncProof)]
+  [body : (& body ownership_normalize.OwnershipNormalizedBody)]
+  [node : i64]) : i64
+  (if (< node 0)
+    -1
+    (match (& (array-ref body.nodes node).operation)
+      [(ownership_normalize.NormalizeOperation.FormPlace _)
+        (tc-sync-proof-slot
+          (& proof.binders)
+          (array-ref body.nodes node).result-place)]
+      [_ -1])))
+
+(define (tc-sync-proof-define!
+  [proof : (&mut proof TcSyncProof)]
+  [binder : i64]
+  [node : i64]) : unit
+  (when
+    (and (>= binder 0) (< binder (array-length proof.definitions)))
+    (set!
+      (array-ref proof.definitions binder)
+      (if (and (>= node 0) (= (array-ref proof.definitions binder) 0))
+        (+ node 1)
+        -1))))
+
+;; The binder a write through the place `node` forms can change: the root of
+;; a projected place.
+(define (tc-sync-proof-written
+  [proof : (& proof TcSyncProof)]
+  [body : (& body ownership_normalize.OwnershipNormalizedBody)]
+  [node : i64]) : i64
+  (let
+    [place : i64
+      (if (< node 0)
+        -1
+        (array-ref body.nodes node).result-place)]
+    (if (< place 0)
+      -1
+      (tc-sync-proof-slot
+        (& proof.binders)
+        (ownership.ownership-place-root (& body.body) place)))))
+
+(define (tc-sync-proof-new
+  [body : (& body ownership_normalize.OwnershipNormalizedBody)]) : TcSyncProof
+  (let
+    [count : i64 (array-length body.nodes)]
+    [records : i64 0]
+    [binders : i64 0]
+    [index : i64 0]
+    (while (< index count)
+      (when
+        (>= (array-ref body.nodes index).handle.index records)
+        (set! records (+ (array-ref body.nodes index).handle.index 1)))
+      (set! index (+ index 1)))
+    (set! index 0)
+    (while (< index (array-length body.binders))
+      (when
+        (>= (array-ref body.binders index).handle.index binders)
+        (set! binders (+ (array-ref body.binders index).handle.index 1)))
+      (set! index (+ index 1)))
+    (let
+      [proof : TcSyncProof
+        (TcSyncProof
+          (__tl_make-array i64 records)
+          (__tl_make-array i64 count)
+          (__tl_make-array i64 (array-length body.body.places))
+          (__tl_make-array i64 binders))]
+      (set! index 0)
+      (while (< index count)
+        (set!
+          (array-ref proof.nodes (array-ref body.nodes index).handle.index)
+          (+ index 1))
+        (set! index (+ index 1)))
+      (set! index 0)
+      (while (< index (array-length body.binders))
+        (let
+          [place : i64 (array-ref body.binders index).place]
+          (when
+            (and (>= place 0) (< place (array-length proof.binders)))
+            (set!
+              (array-ref proof.binders place)
+              (+ (array-ref body.binders index).handle.index 1))))
+        (set! index (+ index 1)))
+      (set! index 0)
+      (while (< index count)
+        (let
+          [at : i64 0]
+          (while (< at (array-length (array-ref body.nodes index).children))
+            (let
+              [child : i64 (tc-sync-proof-child (& proof) body index at)]
+              (when
+                (>= child 0)
+                (set! (array-ref proof.parents child) (+ index 1))))
+            (set! at (+ at 1)))
+          (match (& (array-ref body.nodes index).operation)
+            [(ownership_normalize.NormalizeOperation.Initialize binder)
+              (tc-sync-proof-define! (&mut proof) binder.handle.index index)]
+            [(ownership_normalize.NormalizeOperation.Pattern
+                (ownership_normalize.NormalizePattern.Bind binder))
+              (tc-sync-proof-define! (&mut proof) binder.handle.index index)]
+            [(ownership_normalize.NormalizeOperation.Assign binder)
+              (tc-sync-proof-define! (&mut proof) binder.handle.index -1)]
+            [(or (ownership_normalize.NormalizeOperation.AssignPlace)
+                 (ownership_normalize.NormalizeOperation.ReplacePlace))
+              (tc-sync-proof-define!
+                (&mut proof)
+                (tc-sync-proof-written
+                  (& proof)
+                  body
+                  (tc-sync-proof-child (& proof) body index 0))
+                -1)]
+            [(ownership_normalize.NormalizeOperation.Borrow mutable)
+              (when
+                mutable
+                (tc-sync-proof-define!
+                  (&mut proof)
+                  (tc-sync-proof-written
+                    (& proof)
+                    body
+                    (tc-sync-proof-child (& proof) body index 0))
+                  -1))]
+            [_ unit]))
+        (set! index (+ index 1)))
+      proof)))
+
+;; Whether `binder` is a local atomic arena owner: initialized once, by
+;; `arena.make-atomic`.
+(define (tc-sync-proof-atomic-owner?
+  [ctx : TcContext]
+  [proof : (& proof TcSyncProof)]
+  [body : (& body ownership_normalize.OwnershipNormalizedBody)]
+  [binder : i64]) : bool
+  (let
+    [node : i64 (tc-sync-proof-slot (& proof.definitions) binder)]
+    [value : i64
+      (if (< node 0)
+        -1
+        (match (& (array-ref body.nodes node).operation)
+          [(ownership_normalize.NormalizeOperation.Initialize _)
+            (tc-sync-proof-child proof body node 0)]
+          [_ -1]))]
+    (if (< value 0)
+      false
+      (match (& (array-ref body.nodes value).operation)
+        [(ownership_normalize.NormalizeOperation.Call key _ _ indirect? _ _)
+          (and
+            (not indirect?)
+            (tc-sync-stdlib-function? ctx key "stdlib.arena/make-atomic"))]
+        [_ false]))))
+
+;; The atomic owner whose arena the in-arena target `node` selects, or -1.
+;; The checked handle read (form 123) of a shared borrow of an owner's whole
+;; place leaves the owner in place and yields only its allocation target: it
+;; has this identity as an in-arena target and nowhere else, so a handle that
+;; is bound, passed, stored or returned names no owner.
+(define (tc-sync-proof-target
+  [ctx : TcContext]
+  [proof : (& proof TcSyncProof)]
+  [body : (& body ownership_normalize.OwnershipNormalizedBody)]
+  [node : i64]) : i64
+  (let
+    [borrow : i64
+      (if (< node 0)
+        -1
+        (match (& (array-ref body.nodes node).operation)
+          [(ownership_normalize.NormalizeOperation.Primitive
+              (typed.TypedPrimitive.Builtin code _))
+            (if (= code (tc-selected-form-code-arena-handle))
+              (tc-sync-proof-child proof body node 0)
+              -1)]
+          [_ -1]))]
+    [owner : i64
+      (if (< borrow 0)
+        -1
+        (match (& (array-ref body.nodes borrow).operation)
+          [(ownership_normalize.NormalizeOperation.Borrow mutable)
+            (if mutable
+              -1
+              (tc-sync-proof-formed
+                proof
+                body
+                (tc-sync-proof-child proof body borrow 0)))]
+          [_ -1]))]
+    (if (tc-sync-proof-atomic-owner? ctx proof body owner)
+      owner
+      -1)))
+
+;; The atomic owner whose arena is the allocation target while `node` runs,
+;; or -1: the target of the nearest in-arena form whose body holds the node.
+;; The forms between them only sequence, bind, branch or pass arguments.
+(define (tc-sync-proof-ambient
+  [ctx : TcContext]
+  [proof : (& proof TcSyncProof)]
+  [body : (& body ownership_normalize.OwnershipNormalizedBody)]
+  [node : i64]) : i64
+  (let
+    [current : i64 node]
+    (while true
+      (let
+        [parent : i64 (tc-sync-proof-slot (& proof.parents) current)]
+        (when (< parent 0) (return -1))
+        (match (& (array-ref body.nodes parent).operation)
+          [(ownership_normalize.NormalizeOperation.Primitive
+            (typed.TypedPrimitive.Builtin code _))
+            (unless (= code (tc-selected-form-code-in-arena)) (return -1))
+            (when
+              (= (tc-sync-proof-child proof body parent 1) current)
+              (return
+                (tc-sync-proof-target
+                  ctx
+                  proof
+                  body
+                  (tc-sync-proof-child proof body parent 0))))]
+          [(or (ownership_normalize.NormalizeOperation.Sequence)
+               (ownership_normalize.NormalizeOperation.Initialize _)
+               (ownership_normalize.NormalizeOperation.If)
+               (ownership_normalize.NormalizeOperation.While)
+               (ownership_normalize.NormalizeOperation.Match _)
+               (ownership_normalize.NormalizeOperation.Arm)
+               (ownership_normalize.NormalizeOperation.Call _ _ _ _ _ _))
+            unit]
+          [_ (return -1)])
+        (set! current parent)))
+    -1))
+
+;; The origin of the storage the value of `node` owns: -2 static text, -3 a
+;; value a checked store handed back (its publication had this proof), the
+;; binder of the atomic owner whose arena holds every allocation, or -1.
+(define (tc-sync-proof-origin
+  [ctx : TcContext]
+  [proof : (& proof TcSyncProof)]
+  [body : (& body ownership_normalize.OwnershipNormalizedBody)]
+  [node : i64]
+  [depth : i64]) : i64
+  (if (or (< node 0) (> depth 64))
+    -1
+    (match (& (array-ref body.nodes node).operation)
+      [(ownership_normalize.NormalizeOperation.Literal
+          (ast.AstLiteral.String _))
+        -2]
+      [(ownership_normalize.NormalizeOperation.Sequence)
+        (tc-sync-proof-origin
+          ctx
+          proof
+          body
+          (tc-sync-proof-child
+            proof
+            body
+            node
+            (- (array-length (array-ref body.nodes node).children) 1))
+          (+ depth 1))]
+      [(ownership_normalize.NormalizeOperation.Primitive
+          (typed.TypedPrimitive.Builtin code _))
+        (if (= code (tc-selected-form-code-in-arena))
+          (tc-sync-proof-origin
+            ctx
+            proof
+            body
+            (tc-sync-proof-child proof body node 1)
+            (+ depth 1))
+          -1)]
+      ;; A match binds its scrutinee to a temporary first.
+      [(ownership_normalize.NormalizeOperation.Initialize _)
+        (tc-sync-proof-origin
+          ctx
+          proof
+          body
+          (tc-sync-proof-child proof body node 0)
+          (+ depth 1))]
+      [(ownership_normalize.NormalizeOperation.Read binder)
+        (tc-sync-proof-binder-origin ctx proof body binder.handle.index depth)]
+      [(ownership_normalize.NormalizeOperation.TakePlace)
+        (tc-sync-proof-binder-origin
+          ctx
+          proof
+          body
+          (tc-sync-proof-formed
+            proof
+            body
+            (tc-sync-proof-child proof body node 0))
+          depth)]
+      [(ownership_normalize.NormalizeOperation.Call key _ _ indirect? _ _)
+        (let
+          [operation : i64 (tc-sync-operation ctx key)]
+          (cond
+            [indirect? -1]
+            [(or (= operation 1) (= operation 2) (= operation 6)) -3]
+            [else
+              (match (tc-sync-return-origin ctx key 0)
+                [1 -2]
+                [2 (tc-sync-proof-ambient ctx proof body node)]
+                [_ -1])]))]
+      [_ -1])))
+
+;; The origin of the value `binder` holds: that of the one value that
+;; initializes it, or of the scrutinee a by-value pattern binds it from.
+(define (tc-sync-proof-binder-origin
+  [ctx : TcContext]
+  [proof : (& proof TcSyncProof)]
+  [body : (& body ownership_normalize.OwnershipNormalizedBody)]
+  [binder : i64]
+  [depth : i64]) : i64
+  (let
+    [node : i64 (tc-sync-proof-slot (& proof.definitions) binder)]
+    (if (< node 0)
+      -1
+      (match (& (array-ref body.nodes node).operation)
+        [(ownership_normalize.NormalizeOperation.Initialize _)
+          (tc-sync-proof-origin
+            ctx
+            proof
+            body
+            (tc-sync-proof-child proof body node 0)
+            (+ depth 1))]
+        [_
+          (let
+            [current : i64 node]
+            (while true
+              (set! current (tc-sync-proof-slot (& proof.parents) current))
+              (when (< current 0) (return -1))
+              (match (& (array-ref body.nodes current).operation)
+                [(or (ownership_normalize.NormalizeOperation.Pattern _)
+                     (ownership_normalize.NormalizeOperation.Arm))
+                  unit]
+                [(ownership_normalize.NormalizeOperation.Match borrowed)
+                  (return
+                    (if borrowed
+                      -1
+                      (tc-sync-proof-origin
+                        ctx
+                        proof
+                        body
+                        (tc-sync-proof-child proof body current 0)
+                        (+ depth 1))))]
+                [_ (return -1)]))
+            -1)]))))
+
+;; Whether publication `node` is preceded by the thread-users mark of atomic
+;; owner `owner`: the existing release checks then reject an end of the arena
+;; on every later path.
+(define (tc-sync-proof-marked?
+  [proof : (& proof TcSyncProof)]
+  [body : (& body ownership_normalize.OwnershipNormalizedBody)]
+  [node : i64]
+  [owner : i64]) : bool
+  (let
+    [parent : i64 (tc-sync-proof-slot (& proof.parents) node)]
+    [at : i64 0]
+    (when (< parent 0) (return false))
+    (match (& (array-ref body.nodes parent).operation)
+      [(ownership_normalize.NormalizeOperation.Sequence) unit]
+      [_ (return false)])
+    (while (< at (array-length (array-ref body.nodes parent).children))
+      (let
+        [child : i64 (tc-sync-proof-child proof body parent at)]
+        (when (= child node) (return false))
+        (when
+          (>= child 0)
+          (match (& (array-ref body.nodes child).operation)
+            [(ownership_normalize.NormalizeOperation.ThreadUsers binder)
+              (when (= binder.handle.index owner) (return true))]
+            [_ unit])))
+      (set! at (+ at 1)))
+    false))
+
+;; The body certificate of the deferred synchronization owner proofs
+;; `pending` (publication call expressions): every one is a call node of the
+;; certified body whose payload is static text, a value a checked store handed
+;; back, or a fresh allocation in an atomic owner's arena that the call marks
+;; as having thread users. A call the body does not hold stays unproved.
+(define (tc-sync-proof-check
+  [ctx : TcContext]
+  [body : (& body ownership_normalize.OwnershipNormalizedBody)]
+  [pending : (& pending (__tl_dyn-array i64))]) : TcMaybeString
+  (let
+    [proof : TcSyncProof (tc-sync-proof-new body)]
+    [proved : (__tl_dyn-array bool)
+      (__tl_make-array bool (array-length pending))]
+    [index : i64 0]
+    (while (< index (array-length body.nodes))
+      (match (& (array-ref body.nodes index).operation)
+        [(ownership_normalize.NormalizeOperation.Call key _ _ indirect? _ _)
+          (let
+            [operation : i64
+              (if indirect?
+                0
+                (tc-sync-operation ctx key))]
+            [at : i64 0]
+            (while (and (> operation 0) (< at (array-length pending)))
+              (when
+                (=
+                  (array-ref pending at)
+                  (array-ref body.nodes index).expression)
+                (let
+                  [origin : i64
+                    (tc-sync-proof-origin
+                      ctx
+                      (& proof)
+                      body
+                      (tc-sync-proof-child
+                        (& proof)
+                        body
+                        index
+                        (tc-sync-operation-payload operation))
+                      0)]
+                  (unless
+                    (or
+                      (< origin -1)
+                      (and
+                        (>= origin 0)
+                        (or
+                          (= operation 5)
+                          (tc-sync-proof-marked? (& proof) body index origin))))
+                    (return
+                      (TcMaybeString.Some
+                        (tc-located-error
+                          (tc-selected-source-span
+                            (& (array-ref body.nodes index).source))
+                          (tc-sync-owner-proof-message)))))
+                  (set! (array-ref proved at) true)))
+              (set! at (+ at 1))))]
+        [_ unit])
+      (set! index (+ index 1)))
+    (set! index 0)
+    (while (< index (array-length pending))
+      (unless
+        (array-ref proved index)
+        (return
+          (TcMaybeString.Some
+            (tc-locate-error-at-expr
+              (tc-context-expr-bases ctx)
+              (tc-context-expr-get ctx (array-ref pending index))
+              (tc-sync-owner-proof-message)))))
+      (set! index (+ index 1)))
+    TcMaybeString.No))
 
 ;; Call-only compatibility extensions. Keep ordinary inferred-type matching
 ;; unchanged, then admit the closed whole-array reference unsize and an owned
@@ -132427,6 +132930,10 @@
               [(ResultTcUnit.Ok) (TcSelectedAdmission.Ok false)]
               [(ResultTcUnit.Err message) (TcSelectedAdmission.Err message)])))]
       [(ownership_normalize.OwnershipNormalizeResult.Ok output)
+        (match (tc-sync-proof-check ctx (& output) (& data.sync-proofs))
+          [(TcMaybeString.Some message)
+            (return (TcSelectedAdmission.Err message))]
+          [(TcMaybeString.No) (tc-body-sync-proof-open! body-state true)])
         (tc-selected-defer-global-effects! ctx (& output.deferred))
         (let
           [index : i64 0]
@@ -137266,6 +137773,7 @@
       (begin
         (tc-body-early-exit-function-start! body-state)
         (tc-body-type-facts-start-recording! body-state)
+        (tc-body-sync-proof-open! body-state true)
         (match (tc-selected-close
           (tc-infer-selected-id
             ctx
@@ -137378,6 +137886,7 @@
                           got
                           body))]))]))]
         [(ResultTcType.Err message) (ResultTcUnit.Err message)])]
+    [result : ResultTcUnit (tc-body-sync-proof-finish! ctx body-state result)]
     (match (& result)
       [(ResultTcUnit.Ok)
         (tc-body-early-exit-function-finish! body-state body-box)]

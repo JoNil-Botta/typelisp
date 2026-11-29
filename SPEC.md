@@ -9429,6 +9429,29 @@ requires the source authority to remain live through checked import.
 The imported authority has its own lifetime and remains subject to
 registry validation.
 
+A safe store call (channel `send`, mutex `create`, `create-initial-or`,
+`create-initial-ok?` or `replace!`) whose payload has backing storage needs an
+owner proof for the value it receives (E0217 without one). A region tag is not
+that proof: `(in-arena owner x)` tags `x` and leaves its storage where it was
+allocated. The value is one of:
+
+- a string literal;
+- a value a checked store handed back: a `recv` result, the payload a `SendErr`
+  returns, or the result of `replace!`;
+- a fresh allocation in the arena of a local `arena.make-atomic` owner: inside
+  `(in-arena owner ...)`, a call to a `stdlib.string` allocator (`append`, the
+  `concat` family, `int->string`) or to a function whose body ends in such a
+  call, a string literal, or another such function.
+
+The value may pass through `let` and by-value `match` binders that are bound
+once and never assigned, replaced or borrowed mutably. Aggregates, projections
+and every other expression carry no proof. The proof is part of the checked
+function body: a call in a module initializer, in a lambda body, or in a body
+the ownership check does not cover is rejected. A publishing call other than
+the private `create-initial-ok?` gives the atomic owner thread users, so
+`arena.destroy-safe!` and `arena.rewind-safe!` reject on every later path. A
+successful `close` does not release the owner.
+
 #### Atomics
 
 Safe atomic operations exist only where the language or stdlib explicitly

@@ -62,13 +62,15 @@
 ;: Inline only the same-head owned-prefix commit fast path at each chunk-cons
 ;: call site.  All other ownership/COW recovery and allocation decisions stay
 ;: in the generated cold helper below.
+;: The caller supplies the two helper references from its own scope.
 (defmacro (text-buf-owned-store-commit!
   [store : comptime.Expr]
   [visible-count : comptime.Expr]
-  [entry : comptime.Expr]) : comptime.Expr
+  [entry : comptime.Expr]
+  [store-capacity : comptime.Expr]
+  [commit-slow : comptime.Expr]) : comptime.Expr
   `(let
-    [capacity : i64
-      (stdlib.text_buf.text-buf-store-capacity (& (box-get ,store)))]
+    [capacity : i64 (,store-capacity (& (box-get ,store)))]
     [current-head : i64 (tls-current-arena)]
     [prefix-available? : bool
       (and
@@ -90,7 +92,7 @@
           "len"
           `(+ ,visible-count 1))
         ,store)
-      (stdlib.text_buf.text-buf-store-commit-slow
+      (,commit-slow
         ,store
         ,visible-count
         ,entry
@@ -267,19 +269,28 @@
             [store : (Box TextBufStringStore)
               (stdlib.text_buf.text-buf-store-new)]
             [with-old : (Box TextBufStringStore)
-              (stdlib.text_buf_family.text-buf-owned-store-commit! store 0 old)]
+              (stdlib.text_buf_family.text-buf-owned-store-commit!
+                store
+                0
+                old
+                stdlib.text_buf.text-buf-store-capacity
+                stdlib.text_buf.text-buf-store-commit-slow)]
             [with-new : (Box TextBufStringStore)
               (stdlib.text_buf_family.text-buf-owned-store-commit!
                 with-old
                 1
-                chunk)]
+                chunk
+                stdlib.text_buf.text-buf-store-capacity
+                stdlib.text_buf.text-buf-store-commit-slow)]
             (TextBufChunkDense with-new 2))]
         [(TextBufChunkDense store old-count)
           (TextBufChunkDense
             (stdlib.text_buf_family.text-buf-owned-store-commit!
               store
               old-count
-              chunk)
+              chunk
+              stdlib.text_buf.text-buf-store-capacity
+              stdlib.text_buf.text-buf-store-commit-slow)
             (+ old-count 1))]))
     (define (append [buf : TextBuf] [chunk : String]) : TextBuf
       (let
@@ -667,7 +678,9 @@
                     (text_buf_family.text-buf-owned-store-commit!
                       store
                       visible-count
-                      old-tail-text)
+                      old-tail-text
+                      text_buf.text-buf-store-capacity
+                      text_buf.text-buf-store-commit-slow)
                     (+ visible-count 1))]
                 [(text_buf.TextBufChunkInline prefix-chunk)
                   (text_buf.chunk-cons
@@ -758,7 +771,9 @@
                           (text_buf_family.text-buf-owned-store-commit!
                             store
                             visible-count
-                            old-tail)
+                            old-tail
+                            text_buf.text-buf-store-capacity
+                            text_buf.text-buf-store-commit-slow)
                           (+ visible-count 1))]
                       [(text_buf.TextBufChunkInline prefix-chunk)
                         (text_buf.chunk-cons
@@ -876,7 +891,9 @@
                               (text_buf_family.text-buf-owned-store-commit!
                                 store
                                 visible-count
-                                old-tail)
+                                old-tail
+                                text_buf.text-buf-store-capacity
+                                text_buf.text-buf-store-commit-slow)
                               (+ visible-count 1))]
                           [(text_buf.TextBufChunkInline prefix-chunk)
                             (text_buf.chunk-cons

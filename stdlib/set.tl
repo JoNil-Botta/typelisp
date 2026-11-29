@@ -23,6 +23,7 @@
 ;# order, and it can change after resize/rehash. Walk by starting at
 ;# `(next-occupied (& set) 0)`, advancing with `(+ index 1)`, and reading each
 ;# key with `entry-at`.
+(import stdlib.clone)
 (import stdlib.comptime)
 
 ;; lint-allow: unused-import
@@ -453,7 +454,6 @@
         ,@borrowed-remove-macro))))
 
 ;; Inline test coverage.
-(cfg test (import stdlib.clone))
 (cfg test (import stdlib.eq))
 (cfg test (import stdlib.hash))
 (cfg test (import stdlib.test))

@@ -100232,16 +100232,12 @@
   (macro-name-id i64)
   (definition-module-id i64)
   (declaration-id i64)
-  ;; The expanding context's shared block, whose first word addresses its
-  ;; symbols; keeping the address instead of the symbols makes this Copy.
-  (context-shared u64))
+  (use-context TcContext))
 
 (define (macro-hygiene-symbols [hygiene : (& hygiene MacroHygieneContext)]) : (&
     hygiene
     csym.CompilerSymbols)
-  (unsafe
-    (ptr-read
-      (int->ptr hygiene.context-shared : (Ptr (& hygiene csym.CompilerSymbols))))))
+  (tc-context-symbols (& hygiene.use-context)))
 
 (defenum ResultMacroCallDecl
   (Ok MacroMaybeDecl)
@@ -110912,68 +110908,82 @@
       (let
         [alias-id : i64 (ci.intern-leading-dot-id source-name-id)]
         [tail-id : i64 (ci.intern-dotted-tail-id source-name-id)]
-        [full-module-id : i64 (ci.intern-dotted-prefix-id source-name-id)]
-        [final-id : i64 (ci.intern-dotted-final-id source-name-id)]
-        [lookup-module-id : i64
-          (if (csym.compiler-symbol-root-module-id? definition-module-id)
-            cbi.compiler-builtin-id-fix-empty
-            definition-module-id)]
-        [full-binding-owner-module-id : i64
-          (if (or (< full-module-id 0) (< final-id 0))
-            -2
-            (macro-hygiene-binding-owner-module-id-or
-              hygiene
-              full-module-id
-              final-id
-              -2))]
-        (if (>= full-binding-owner-module-id -1)
-          (macro-hygiene-global-id
-            (tc-macro-state-structural-session state)
-            full-binding-owner-module-id
-            final-id
-            false)
-          (if (or (< alias-id 0) (< tail-id 0))
-            source-name-id
-            (match (tc-lazy-import-stub-target-id-for-state
-              state
-              lookup-module-id
-              alias-id)
-              [(Some target-module-id)
-                (let
-                  [binding-owner-module-id : i64
-                    (if (<
-                      (tc-name-first-dot-id
-                        (tc-macro-state-structural-session state)
-                        tail-id)
-                      0)
-                      (macro-hygiene-binding-owner-module-id-or
-                        hygiene
-                        target-module-id
-                        tail-id
-                        target-module-id)
-                      target-module-id)]
-                  (macro-hygiene-global-id
-                    (tc-macro-state-structural-session state)
-                    binding-owner-module-id
-                    tail-id
-                    false))]
-              [(No)
-                ;; A value projection or enum variant keeps the leading
-                ;; binding's owner, wherever the macro is used.
-                (let
-                  [binding-owner-module-id : i64
+        [session : cis.InternStructuralSessionHandle
+          (tc-macro-state-structural-session state)]
+        [lookup-module-id : i64 (macro-source-module-id definition-module-id)]
+        (if (or (< alias-id 0) (< tail-id 0))
+          source-name-id
+          (match (tc-lazy-import-stub-target-id-for-state
+            state
+            lookup-module-id
+            alias-id)
+            [(Some target-module-id)
+              (let
+                [binding-owner-module-id : i64
+                  (if (< (tc-name-first-dot-id session tail-id) 0)
                     (macro-hygiene-binding-owner-module-id-or
                       hygiene
-                      definition-module-id
-                      alias-id
-                      -2)]
-                  (if (>= binding-owner-module-id -1)
+                      target-module-id
+                      tail-id
+                      target-module-id)
+                    target-module-id)]
+                (macro-hygiene-global-id
+                  session
+                  binding-owner-module-id
+                  tail-id
+                  false))]
+            [(No)
+              (let
+                [full-module-id : i64
+                  (ci.intern-dotted-prefix-id source-name-id)]
+                [final-id : i64 (ci.intern-dotted-final-id source-name-id)]
+                [full-owner-id : i64
+                  (if (or (< full-module-id 0) (< final-id 0))
+                    -2
+                    (macro-hygiene-binding-owner-module-id-or
+                      hygiene
+                      full-module-id
+                      final-id
+                      -2))]
+                (cond
+                  [(and
+                      (>= full-owner-id -1)
+                      (or
+                        (= full-module-id lookup-module-id)
+                        (tc-imported-module-identity-id?
+                          (macro-hygiene-definition-context
+                            hygiene.use-context
+                            definition-module-id)
+                          full-module-id)))
                     (macro-hygiene-global-id
-                      (tc-macro-state-structural-session state)
-                      binding-owner-module-id
-                      source-name-id
-                      false)
-                    source-name-id))])))))))
+                      session
+                      full-owner-id
+                      final-id
+                      false)]
+                  [else
+                    ;; A projection or variant keeps the leading binding's owner.
+                    (let
+                      [leading-owner-id : i64
+                        (macro-hygiene-binding-owner-module-id-or
+                          hygiene
+                          definition-module-id
+                          alias-id
+                          -2)]
+                      (cond
+                        [(>= leading-owner-id -1)
+                          (macro-hygiene-global-id
+                            session
+                            leading-owner-id
+                            source-name-id
+                            false)]
+                        [(>= full-owner-id -1)
+                          ;; Report the unresolved path in the definition context.
+                          (macro-hygiene-global-id
+                            session
+                            definition-module-id
+                            source-name-id
+                            false)]
+                        [else source-name-id]))]))]))))))
 
 ;; A free template identifier that names nothing at the definition site keeps
 ;; its plain id unless a use-site binding could capture it, so builtins, the
@@ -121386,7 +121396,7 @@
                           macro-name-id
                           definition-module-id
                           declaration-id
-                          ctx.shared)
+                          ctx)
                         (+ depth 1)
                         definition-path-id
                         expected)
@@ -121404,7 +121414,7 @@
                               macro-name-id
                               definition-module-id
                               declaration-id
-                              ctx.shared)
+                              ctx)
                             (+ depth 1)
                             definition-path-id
                             expected)]
@@ -121444,7 +121454,7 @@
                           macro-name-id
                           definition-module-id
                           declaration-id
-                          ctx.shared)
+                          ctx)
                         (+ depth 1)
                         definition-path-id
                         expected)
@@ -121462,7 +121472,7 @@
                               macro-name-id
                               definition-module-id
                               declaration-id
-                              ctx.shared)
+                              ctx)
                             (+ depth 1)
                             definition-path-id
                             expected)]
@@ -126510,7 +126520,7 @@
                                             macro-name
                                             definition-module
                                             declaration-id
-                                            call-ctx.shared)
+                                            call-ctx)
                                           params
                                           1)
                                         (tc-global-shared-view call-expr)
@@ -126859,7 +126869,7 @@
                                                   macro-name
                                                   definition-module
                                                   declaration-id
-                                                  call-ctx.shared)
+                                                  call-ctx)
                                                 params
                                                 1)
                                               (tc-global-shared-view call-expr)

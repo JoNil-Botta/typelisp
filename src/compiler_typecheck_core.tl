@@ -111076,7 +111076,8 @@
   [session : cis.InternStructuralSessionHandle]
   [hygiene : MacroHygieneContext]
   [lookup-module-id : i64]
-  [source-name-id : i64]) : i64
+  [source-name-id : i64]
+  [declared? : bool]) : i64
   (let
     [prefix : i64 (ci.intern-dotted-prefix-id source-name-id)]
     [module-id : i64 (ci.intern-dotted-prefix-id prefix)]
@@ -111090,29 +111091,38 @@
             value-id
             (csym.compiler-symbols-missing-handle))]
         (when
-          (and
-            (csym.compiler-symbols-handle-found? handle)
+          (csym.compiler-symbols-handle-found? handle)
+          (set! declared? true)
+          (when
             (or
               (= module-id lookup-module-id)
               (tc-imported-module-identity-id?
                 (macro-hygiene-definition-context
                   hygiene.use-context
                   hygiene.definition-module-id)
-                module-id)))
-          (return
-            (macro-hygiene-global-id
-              session
-              (csym.compiler-symbols-owner-module-id-at-index-or
-                (macro-hygiene-symbols hygiene)
-                (csym.compiler-symbol-handle-index handle)
-                module-id)
-              (tc-dotted-tail-after
-                source-name-id
-                (+ (tc-dotted-prefix-depth module-id) 1))
-              false))))
+                module-id))
+            (return
+              (macro-hygiene-global-id
+                session
+                (csym.compiler-symbols-owner-module-id-at-index-or
+                  (macro-hygiene-symbols hygiene)
+                  (csym.compiler-symbol-handle-index handle)
+                  module-id)
+                (tc-dotted-tail-after
+                  source-name-id
+                  (+ (tc-dotted-prefix-depth module-id) 1))
+                false)))))
       (set! prefix module-id)
       (set! module-id (ci.intern-dotted-prefix-id prefix)))
-    source-name-id))
+    ;; A value known only through other modules still resolves (and reports
+    ;; an unknown path) in the definition context, just like an exact name.
+    (if declared?
+      (macro-hygiene-global-id
+        session
+        hygiene.definition-module-id
+        source-name-id
+        false)
+      source-name-id)))
 
 (define (macro-hygiene-global-name-id
   [state : TcMacroState]
@@ -111206,26 +111216,18 @@
                           definition-module-id
                           alias-id
                           -2)]
-                      (cond
-                        [(>= leading-owner-id -1)
-                          (macro-hygiene-global-id
-                            session
-                            leading-owner-id
-                            source-name-id
-                            false)]
-                        [(>= full-owner-id -1)
-                          ;; Report the unresolved path in the definition context.
-                          (macro-hygiene-global-id
-                            session
-                            definition-module-id
-                            source-name-id
-                            false)]
-                        [else
-                          (macro-hygiene-qualified-projection-id
-                            session
-                            hygiene
-                            lookup-module-id
-                            source-name-id)]))]))]))))))
+                      (if (>= leading-owner-id -1)
+                        (macro-hygiene-global-id
+                          session
+                          leading-owner-id
+                          source-name-id
+                          false)
+                        (macro-hygiene-qualified-projection-id
+                          session
+                          hygiene
+                          lookup-module-id
+                          source-name-id
+                          (>= full-owner-id -1))))]))]))))))
 
 ;; A free template identifier that names nothing at the definition site keeps
 ;; its plain id unless a use-site binding could capture it, so builtins, the

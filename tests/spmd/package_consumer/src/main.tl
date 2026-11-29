@@ -1,6 +1,7 @@
 (module spmd_consumer)
 
 (import stdlib.arena)
+(import stdlib.math)
 (import fixture.src.lib as fixture)
 (import (fixture.package-module) as fixture-generated)
 
@@ -121,6 +122,20 @@
     (set! (array-ref out i) (fixture.add-f32 (array-ref input i) 0.25)))
   (and (= (array-ref out 0) 0.25) (= (array-ref out 69) 69.25)))
 
+(define (check-sines [n : i64]) : bool
+  (let
+    [out : (__tl_dyn-array f64) (__tl_make-array f64 n)]
+    [i : i64 0]
+    (foreach
+      ([lane : i64 0 n])
+      (set! (array-ref out lane) (fixture.ordinary-sine (cast lane : f64))))
+    (while (< i n)
+      (unless
+        (= (array-ref out i) (math.f64-sin (cast i : f64)))
+        (return false))
+      (+= i 1))
+    true))
+
 (define (main) : i64
   (let
     [n : i64 70]
@@ -198,6 +213,7 @@
       literal-uniform-ok?
       cast-uniform-ok?
       f64-ok?
-      f32-ok?)
+      f32-ok?
+      (check-sines (- n 1)))
       42
       1)))

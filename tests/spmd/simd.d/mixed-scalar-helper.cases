@@ -1,0 +1,36 @@
+target -
+opt 0
+mode avx2
+
+file mixed_helper.tl
+(import stdlib.math)
+(define table : (Array f64 2) (array 9.0 25.0))
+(define (mixed [x : i64]) : f64
+  (if (math.f64-negative? (cast x : f64))
+    7.0
+    (math.f64-sqrt (array-ref table (bit-and x 1)))))
+(define (main) : i64
+  (let [out : (Array f64 5) (make-array f64 5)]
+    (foreach ([i : i64 0 5]) (set! (array-ref out i) (mixed (- i 2))))
+    (if (and (= (array-ref out 0) 7.0) (= (array-ref out 1) 7.0)
+             (= (array-ref out 2) 3.0) (= (array-ref out 3) 5.0)
+             (= (array-ref out 4) 3.0)) 42 1)))
+end-file
+
+case mixed-scalar-helper-source
+source {{work}}/mixed_helper.tl
+args --no-prebuilt-stdlib
+do link-run
+exit 42
+
+# The SPMD gate sets the matching sysroot explicitly. Check that math came
+# from its archive as well as checking the values returned by both branches.
+case mixed-scalar-helper-prebuilt
+source {{work}}/mixed_helper.tl
+do link-run
+exit 42
+in asm
+not-match ^_tl_stdlib_math_stdlib_math_f64_sqrt:
+in fn _tl_mixed_helper_mixed
+contains call _tl_stdlib_math_stdlib_math_f64_negative_question
+contains call _tl_stdlib_math_stdlib_math_f64_sqrt

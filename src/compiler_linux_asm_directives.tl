@@ -238,15 +238,7 @@
             (and (>= size 0) (> align 0) (= 0 (bit-and align (- align 1))))
             (return (Err "invalid common allocation")))
           (if (= (array-ref image.table.entries.slots id).binding 0)
-            (let
-              [bss (asm.section-index image ".bss")]
-              [s : (&mut img asm.Section)
-                (&mut (array-ref image.items.slots bss))]
-              (try (asm.alignment! s align 0 0))
-              (set!
-                (array-ref image.table.entries.slots id).position
-                (asm.position s bss))
-              (asm.end-run! s (Fill size 0) size))
+            (try (asm.reserve-bss! image id size align))
             (set! (array-ref image.table.entries.slots id).common-align align))
           (set! (array-ref image.table.entries.slots id).kind 1)
           (set!

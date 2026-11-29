@@ -5,10 +5,10 @@ set -eu
 # code model (#8257).
 #
 # Every Linux row of tests/integration/manifest.d/*.manifest, at its default level,
-# is staged like scripts/verify-integration.sh stages it and compiled in one
-# `compile --batch` run with TYPELISP_BACKEND_CODE_MODEL=shared-object. Each
-# object is assembled and linked with both `cc -shared` and `ld -shared`, and
-# readelf must show:
+# is staged like scripts/verify-integration.sh stages it and compiled in
+# parallel `compile --batch` jobs with TYPELISP_BACKEND_CODE_MODEL=shared-object.
+# Each object is assembled and linked with both `cc -shared` and `ld -shared`,
+# and readelf must show:
 #   - no R_X86_64_TPOFF32 (local-exec TLS) relocation in the object;
 #   - no TEXTREL in the DSO, and DF_STATIC_TLS set;
 #   - no dynamic symbol the DSO defines: nothing TypeLisp is exported.
@@ -45,7 +45,10 @@ case "$SHARED_OBJECT_WORKERS" in
         exit 2
         ;;
 esac
-SHARED_OBJECT_COMPILE_WORKERS=${TYPELISP_SHARED_OBJECT_COMPILE_WORKERS:-2}
+# Compiler batches dominate wall time and can each reach about 1 GiB. Keep
+# three in flight within the gate's 3,328 MiB reservation and join before
+# starting the separate assemble/link/check pool.
+SHARED_OBJECT_COMPILE_WORKERS=${TYPELISP_SHARED_OBJECT_COMPILE_WORKERS:-3}
 case "$SHARED_OBJECT_COMPILE_WORKERS" in
     1 | 2 | 3 | 4) ;;
     *)
@@ -124,7 +127,8 @@ COMPILE_QUEUE="$WORKDIR/compile.queue"
 mkdir -p "$COMPILE_CHUNKS_DIR"
 : > "$COMPILE_QUEUE"
 
-COMPILE_CHUNK_COUNT=16
+# Smaller batches leave fewer cases queued behind a long-running batch.
+COMPILE_CHUNK_COUNT=32
 awk -v buckets="$COMPILE_CHUNK_COUNT" -v dir="$COMPILE_CHUNKS_DIR" -v queue="$COMPILE_QUEUE" '
     {
         bucket = ((NR - 1) % buckets) + 1

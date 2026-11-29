@@ -1,0 +1,2 @@
+path	required	advisory	reason
+benchmarks/spmd_image_conv/*	linux-instruction-count-baseline,stage2-benchmark-comparison-correctness,stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	-	C77 Wave 2 SPMD image convolution benchmark pair in instruction-main, benchmark, and SPMD SIMD shape suites.

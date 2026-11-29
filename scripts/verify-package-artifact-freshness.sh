@@ -161,7 +161,7 @@ check_package_export_boundary() {
         }
         mode == "lower" {
             if ($0 ~ /tli_extract[.]tli-emit-partitioned-modules!/) partitioned += 1
-            if ($0 ~ /lower[.]compiler-lower-arena-state-release!/ && partitioned && !arms) lower_released += 1
+            if ($0 ~ /\(lower[.]compiler-lower-state-release-arenas! lower-owner\)$/ && partitioned && !arms) lower_released += 1
             if ($0 ~ /\(match part-result$/) arms += 1
         }
         mode == "pipeline" {
@@ -217,9 +217,8 @@ fi
 # Lowering arenas released only on an error arm.
 awk '
     /\(match part-result$/ { moved = 1 }
-    /lower[.]compiler-lower-arena-state-release!/ && !moved && seen_part { skip = 2 }
+    /\(lower[.]compiler-lower-state-release-arenas! lower-owner\)$/ && !moved && seen_part { next }
     /tli_extract[.]tli-emit-partitioned-modules!/ { seen_part = 1 }
-    skip > 0 { skip -= 1; next }
     { print }
 ' src/build_cli_core.tl > "$WORK/ok-path-unreleased-lowering.tl"
 if check_package_export_boundary "$WORK/ok-path-unreleased-lowering.tl"; then

@@ -196,10 +196,12 @@
         backend.runtime-lower
         backend.runtime-codegen
         backend.tlci-catalog
+        opt-level.runtime-lower
         opt-level.runtime-optimize
         opt-level.runtime-codegen
-        stdlib-roots.frontend
+        stdlib-roots.discovery
         cfgs.frontend
+        cfgs.runtime-codegen
         debug.frontend
         debug.runtime-lower
         debug.runtime-optimize
@@ -209,7 +211,6 @@
           (or
             backend.frontend
             opt-level.frontend
-            cfgs.runtime-codegen
             profile.frontend
             profile.runtime-codegen)))
       "config fields must be classified by their consumers")))

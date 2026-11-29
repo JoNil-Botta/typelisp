@@ -8,7 +8,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
-DEFAULT_CASES=spmd_map,spmd_zip,spmd_reduce,spmd_scan,spmd_shuffle,spmd_short_tail,spmd_mask,spmd_foreach_2d
+DEFAULT_CASES=spmd_map,spmd_zip,spmd_reduce,spmd_scan,spmd_shuffle,spmd_short_tail,spmd_mask,spmd_foreach_2d,spmd_image_conv
 DEFAULT_MODES=scalar,sse2,avx2
 DEFAULT_SUPPORT="$ROOT/perf/spmd-mode-support.tsv"
 DEFAULT_BASELINE="$ROOT/perf/spmd-mode-insn-baseline.tsv"
@@ -43,7 +43,7 @@ Options:
   --support-table FILE  Checked support/diagnostic matrix
   --baseline FILE       Checked count baseline
   --check-baseline      Require selected rows to exactly match the baseline
-  --update-baseline     Replace the baseline from a full 8x3 matrix run
+  --update-baseline     Replace the baseline from a full 9x3 matrix run
   --self-test           Run fast shell/reporting mutation tests only
   -h, --help            Show this help
 

@@ -15127,8 +15127,92 @@ f:
     (has ", %rcx\n" ", %r9\n")
     (lacks "    movq %r9, " "    movq %rdx, %r9\n" "    movq %r10, %r9\n")))
 
+;; Keep all candidate registers occupied on this edge. The old full-width
+;; r8 must reach the spill before the immediate writes r8d. Staging the last
+;; spill then borrows the new r8 locally. The float spill can read xmm2
+;; directly even when every candidate is taken. Neither owes a later restore.
+(define (compiler-backend-phi-saturated-scalar-copy-ok?
+  [windows? : bool]
+  [r12-home? : bool]) : bool
+  (let
+    [index : be_state.CompilerBackendProgramIndex
+      (compiler-backend-program-index-build
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty))]
+    [state : be_state.CompilerBackendState index.backend-state]
+    (if windows?
+      (compiler-backend-set-current-fn-win64! state)
+      (compiler-backend-set-current-fn-linux! state))
+    (and
+      (asm-ok?
+        (compiler-backend-phi-edge-placed-asm
+          index
+          (reg-homes
+            (str_cat.str-cat
+              "%0=%r8 %1=%r9 %2=%rcx %3=%rdx %4=%r10 %5=%r11 "
+              (if r12-home?
+                "%6=%r12 "
+                "")
+              "%7=%r13 %8=%r14 %9=%r15 %10=%rbx %11=%rsi %12=%rdi %13=%rax %14=spill:-8 %15=spill:-16 %16=spill:-24 %17=%r8 %18=%xmm2 %19=spill:-32 %20=%xmm2 %21=%xmm3 %22=%xmm4 %23=%xmm5 %24=spill:-40"))
+          (irt.blocks
+            (str_cat.str-cat
+              "join:
+            %16 = phi [%17, entry] : i64
+            %0 = phi [4294967295, entry] : u32
+            %15 = phi [%14, entry] : u32
+            %1 = phi [0, entry] : i64
+            %2 = phi [0, entry] : i64
+            %3 = phi [0, entry] : i64
+            %4 = phi [0, entry] : i64
+            %5 = phi [0, entry] : i64\n"
+              (if r12-home?
+                "%6 = phi [0, entry] : i64\n"
+                "")
+              "%7 = phi [0, entry] : i64
+            %8 = phi [0, entry] : i64
+            %9 = phi [0, entry] : i64
+            %10 = phi [0, entry] : i64
+            %11 = phi [0, entry] : i64
+            %12 = phi [0, entry] : i64
+            %13 = phi [0, entry] : i64
+            %19 = phi [%18, entry] : f64
+            %20 = phi [%24, entry] : f64
+            %21 = phi [%24, entry] : f64
+            %22 = phi [%24, entry] : f64
+            %23 = phi [%24, entry] : f64"))
+          (compiler_liveness.compiler-live-set-empty)
+          25)
+        (has
+          "    movq %r8, -24(%rbp)\n"
+          "    movl $4294967295, %r8d\n"
+          (if r12-home?
+            "    pushq %r8\n"
+            "    pushq %r12\n")
+          (if r12-home?
+            "    popq %r8\n"
+            "    popq %r12\n")
+          "    movsd %xmm2, -32(%rbp)\n")
+        (lacks "    movq %r8, %xmm"))
+      (=
+        (scratch-emergency-pending-count
+          (be_state.compiler-backend-state-function-state state))
+        0))))
+
 (test
   backend-phi-edge-scratch-avoids-placed-values
+  (test.assert-true
+    (compiler-backend-phi-saturated-scalar-copy-ok? false true)
+    "System V saturated scalar copy")
+  (test.assert-true
+    (compiler-backend-phi-saturated-scalar-copy-ok? true true)
+    "Win64 saturated scalar copy")
+  (test.assert-true
+    (compiler-backend-phi-saturated-scalar-copy-ok? false false)
+    "System V preserves unplanned callee-save scratch")
+  (test.assert-true
+    (compiler-backend-phi-saturated-scalar-copy-ok? true false)
+    "Win64 preserves unplanned callee-save scratch")
   (test.assert-true
     (compiler-backend-phi-group-copy-avoids-placed-ok?)
     "group phi copy scratch avoids placed phi destinations")

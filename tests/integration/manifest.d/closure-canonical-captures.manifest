@@ -1,0 +1,18 @@
+# Native integration cases: closure captures named by a dotted field place and by
+# its canonical field node (#9097).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+closure_canonical_capture_fixed_incoming_dotted|all|0,1,2|tests/integration/closure_canonical_capture_fixed_incoming_dotted.tl|42|-|-|-|-
+closure_canonical_capture_fixed_incoming_canonical|all|0,1,2|tests/integration/closure_canonical_capture_fixed_incoming_canonical.tl|42|-|-|-|-
+closure_canonical_capture_named_independent_dotted|all|0,1,2|tests/integration/closure_canonical_capture_named_independent_dotted.tl|42|-|-|-|-
+closure_canonical_capture_named_independent_canonical|all|0,1,2|tests/integration/closure_canonical_capture_named_independent_canonical.tl|42|-|-|-|-
+closure_canonical_capture_by_value_return_write_dotted|all|0,1,2|tests/integration/closure_canonical_capture_by_value_return_write_dotted.tl|42|-|-|-|-
+closure_canonical_capture_by_value_return_write_canonical|all|0,1,2|tests/integration/closure_canonical_capture_by_value_return_write_canonical.tl|42|-|-|-|-
+closure_canonical_capture_by_value_argument_write_dotted|all|0,1,2|tests/integration/closure_canonical_capture_by_value_argument_write_dotted.tl|42|-|-|-|-
+closure_canonical_capture_by_value_argument_write_canonical|all|0,1,2|tests/integration/closure_canonical_capture_by_value_argument_write_canonical.tl|42|-|-|-|-
+closure_canonical_capture_nested_immediate_dotted|all|0,1,2|tests/integration/closure_canonical_capture_nested_immediate_dotted.tl|42|-|-|-|-
+closure_canonical_capture_nested_immediate_canonical|all|0,1,2|tests/integration/closure_canonical_capture_nested_immediate_canonical.tl|42|-|-|-|-
+closure_canonical_capture_repeated_mutable_dotted|all|0,1,2|tests/integration/closure_canonical_capture_repeated_mutable_dotted.tl|42|-|-|-|-
+closure_canonical_capture_repeated_mutable_canonical|all|0,1,2|tests/integration/closure_canonical_capture_repeated_mutable_canonical.tl|42|-|-|-|-
+closure_canonical_capture_shadowing_parameter_dotted|all|0,1,2|tests/integration/closure_canonical_capture_shadowing_parameter_dotted.tl|42|-|-|-|-
+closure_canonical_capture_shadowing_parameter_canonical|all|0,1,2|tests/integration/closure_canonical_capture_shadowing_parameter_canonical.tl|42|-|-|-|-

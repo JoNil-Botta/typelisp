@@ -50,6 +50,13 @@ owns the retained payload arena through lowering and releases it on both success
 and failure.
 Closure capture loads retain the inherited semantic bindings and owner markers;
 their slot types describe only runtime storage.
+Lambda capture classification (the capture policy, the selected capture list
+and a `let` initializer's capture class) reads the body as the node pool holds
+it at that moment, never a root read earlier: typing rewrites a local dotted
+place into its projection in place, and a capture can be named by such a place
+alone. A Query classifies after the body's one typing. A Capture check derives
+the capture list again after every body check; a changed list reruns the policy
+and the body check once and must then hold still, or the lambda is rejected.
 Physical IR storage types are derived separately with regions erased.
 Semantic queries for operands and nested calls therefore receive the same
 brands as the original checked binding. An `in-arena` body also retains its

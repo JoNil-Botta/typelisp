@@ -61,7 +61,8 @@
 
 (defenum ResultDocTestCliConfig
   (Ok DocTestCliConfig)
-  (Err String))
+  (Err String)
+  (ReadError String))
 
 (defenum DocDefaultCliConfig
   (Explicit
@@ -83,16 +84,24 @@
 
 (define (doc-print-wrote [output-path : String])
   (:cold) : unit
-  (io.print-format "{}" (str_cat.str-cat "Wrote " output-path "\n")))
+  (cli_option.cli-tool-write-report (str_cat.str-cat "Wrote " output-path "\n")))
 
 (define (doc-write-text [output-path : (& output-path str)] [contents : String])
   (:cold) : unit
-  (io.write-file output-path (byte_buf.str-as-bytes (& contents))))
+  (let
+    [status : i64
+      (io.write-file-status output-path (byte_buf.str-as-bytes (& contents)))]
+    (when
+      (!= status 0)
+      (io.panic
+        (cdiag.compiler-diagnostic-tool-message
+          (ToolWrite)
+          (io.write-file-failure-message output-path status))))))
 
 (define (doc-generate-file [input-path : String] [output-path : String])
   (:cold) : i64
   (let
-    [source : String (byte_buf.to-string (io.read-file input-path))]
+    [source : String (cli_option.cli-tool-read-source (& input-path))]
     [markdown : String
       (doc_render.doc-render-markdown (doc_extract.doc-extract-source source))]
     (doc-write-text output-path markdown)
@@ -396,7 +405,8 @@
             (io.print-error message)
             1])]
       [(Err diag)
-        (io.print-error (cdiag.compiler-diagnostic-render (deref diag)))
+        (io.print-error
+          (cdiag.compiler-diagnostic-render-tool-source (deref diag)))
         1])))
 
 (define (doc-ensure-directory [path : String])
@@ -405,12 +415,14 @@
     [(OkIoUnit) true]
     [(ErrIoUnit error)
       (io.print-error
-        (str_cat.str-cat
-          "doc: cannot create output directory '"
-          path
-          "': "
-          (io.error-message error)
-          "\n"))
+        (cdiag.compiler-diagnostic-tool-message
+          (ToolWrite)
+          (str_cat.str-cat
+            "doc: cannot create output directory '"
+            path
+            "': "
+            (io.error-message error)
+            "\n")))
       false]))
 
 (define (doc-graphical-session-origin) : String
@@ -468,8 +480,7 @@
   (match viewer
     [(NoOpen) unit]
     [(NoGraphicalSession)
-      (io.print-format
-        "{}"
+      (cli_option.cli-tool-write-report
         (str_cat.str-cat "Open skipped; generated index: " display-path "\n"))]
     [(OpenWith program _ _)
       (let
@@ -480,9 +491,9 @@
               (process.args-single
                 (owned_view.compiler-owned-shared-view index-path))))]
         (if (process.result-success? result)
-          (io.print-format "{}" (str_cat.str-cat "Opened " display-path "\n"))
-          (io.print-format
-            "{}"
+          (cli_option.cli-tool-write-report
+            (str_cat.str-cat "Opened " display-path "\n"))
+          (cli_option.cli-tool-write-report
             (str_cat.str-cat "Open failed; generated index: " display-path "\n"))))]))
 
 ;: Implicit discovery can return an absolute ancestor path. Spell the index
@@ -520,7 +531,10 @@
   (match (package_source_core.package-source-set-digest
     (owned_view.compiler-owned-shared-view source-set))
     [(Err message)
-      (io.print-error (str_cat.str-cat "doc: " message "\n"))
+      (io.print-error
+        (cdiag.compiler-diagnostic-tool-message
+          (ToolRead)
+          (str_cat.str-cat "doc: " message "\n")))
       1]
     [(Ok source-digest)
       (let
@@ -608,7 +622,10 @@
     manifest-path
     has-manifest)
     [(Err message)
-      (io.print-error (str_cat.str-cat message "\n"))
+      (io.print-error
+        (cdiag.compiler-diagnostic-tool-message
+          (ToolDiscovery)
+          (str_cat.str-cat message "\n")))
       1]
     [(Ok source-set)
       (match output-path
@@ -630,9 +647,7 @@
 (define (doc-generate-html-file [input-path : String] [output-path : String])
   (:cold) : i64
   (let
-    [source : String
-      (byte_buf.to-string
-        (io.read-file (owned_view.compiler-owned-shared-view input-path)))]
+    [source : String (cli_option.cli-tool-read-source (& input-path))]
     [html : String (doc_html.doc-html-render-source input-path source)]
     (doc-write-text output-path html)
     (doc-print-wrote output-path)
@@ -663,8 +678,7 @@
       (io.print-error advisories))
     (if (doc_test.doc-test-run-report-ok?
       (owned_view.compiler-owned-shared-view report))
-      (io.print-format
-        "{}"
+      (cli_option.cli-tool-write-report
         (str_cat.str-cat
           (doc_test.doc-test-run-report-render
             (owned_view.compiler-owned-shared-view report))
@@ -757,16 +771,21 @@
         (Err "doc: cannot combine --batch with --manifest-path")
         (if (not (doc_svec.is-empty? (& input-paths)))
           (Err "doc: cannot combine input paths with --batch")
-          (let
-            [paths (try (doc-test-batch-paths list-path))]
-            (if (doc_svec.is-empty? (& paths))
-              (Err "doc: --batch list is empty")
-              (let
-                [config : compiler_load.ResolvedCompilerConfig
-                  (compiler_load.compiler-resolve-source-config (& options))]
-                (set! options.paths.debug-info config.values.debug)
-                (Ok
-                  (File paths config.stdlib-bindings options.paths prefix-stats)))))))]
+          (match (doc-test-batch-paths list-path)
+            [(Err message) (ReadError message)]
+            [(Ok paths)
+              (if (doc_svec.is-empty? (& paths))
+                (Err "doc: --batch list is empty")
+                (let
+                  [config : compiler_load.ResolvedCompilerConfig
+                    (compiler_load.compiler-resolve-source-config (& options))]
+                  (set! options.paths.debug-info config.values.debug)
+                  (Ok
+                    (File
+                      paths
+                      config.stdlib-bindings
+                      options.paths
+                      prefix-stats))))])))]
     [(No)
       (cond
         [prefix-stats (Err "doc: --prefix-cache-stats requires --batch")]
@@ -848,8 +867,7 @@
       [file-status : i64
         (begin
           (if print-headers
-            (io.print-format
-              "{}"
+            (cli_option.cli-tool-write-report
               (str_cat.str-cat
                 "--- "
                 (owned_view.compiler-owned-shared-view input-path)
@@ -884,8 +902,7 @@
       [input-path : String (doc_svec.get (& input-paths) index "")]
       [file-status : i64
         (begin
-          (io.print-format
-            "{}"
+          (cli_option.cli-tool-write-report
             (str_cat.str-cat "--- " (string.copy (& input-path)) "\n"))
           (doc-test-print-file-report
             (doc_test.doc-test-run-package-file-with-roots
@@ -956,7 +973,10 @@
     manifest-path
     has-manifest)
     [(Err message)
-      (io.print-error (str_cat.str-cat message "\n"))
+      (io.print-error
+        (cdiag.compiler-diagnostic-tool-message
+          (ToolDiscovery)
+          (str_cat.str-cat message "\n")))
       1]
     [(Ok source-set)
       (let
@@ -988,7 +1008,8 @@
       (& cli-options)
       (& source-set.manifest))
       [(Err message)
-        (io.print-error message)
+        (io.print-error
+          (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
         1]
       [(Ok)
         (compiler_load.compiler-load-session-set-package-profile!
@@ -1008,7 +1029,8 @@
             (pkg_profile.clone-package-profile (& options.profile))
             (be_state.clone-compiler-backend-target (& backend-target)))
             [(Err message)
-              (io.print-error message)
+              (io.print-error
+                (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
               1]
             [(Ok link-inputs)
               (doc-test-package-files-from
@@ -1147,17 +1169,26 @@
 
 (define (doc-invalid-args)
   (:cold) : i64
-  (io.print-error "doc: expected input and output paths")
+  (io.print-error
+    (cdiag.compiler-diagnostic-tool-message
+      (ToolUsage)
+      "doc: expected input and output paths"))
   1)
 
 (define (doc-invalid-load-args)
   (:cold) : i64
-  (io.print-error "doc: expected --load input and output paths")
+  (io.print-error
+    (cdiag.compiler-diagnostic-tool-message
+      (ToolUsage)
+      "doc: expected --load input and output paths"))
   1)
 
 (define (doc-invalid-html-args)
   (:cold) : i64
-  (io.print-error "doc: expected --html input and output paths")
+  (io.print-error
+    (cdiag.compiler-diagnostic-tool-message
+      (ToolUsage)
+      "doc: expected --html input and output paths"))
   1)
 
 (define (doc-run-explicit-default
@@ -1239,7 +1270,12 @@
         [(Package manifest-path has-manifest options)
           (doc-test-package manifest-path has-manifest options)])]
     [(Err message)
-      (io.print-error message)
+      (io.print-error
+        (cdiag.compiler-diagnostic-tool-message (ToolUsage) message))
+      1]
+    [(ReadError message)
+      (io.print-error
+        (cdiag.compiler-diagnostic-tool-message (ToolRead) message))
       1]))
 
 (define (doc-main-html [base : i64])
@@ -1270,7 +1306,8 @@
           (cli_option.cli-args-fail-arg! (&mut args) "doc: unknown argument ")))
       (if args.failed
         (begin
-          (io.print-error args.error)
+          (io.print-error
+            (cdiag.compiler-diagnostic-tool-message (ToolUsage) args.error))
           1)
         (let
           [resolved : compiler_load.ResolvedCompilerConfig
@@ -1299,7 +1336,8 @@
               (& paths.cwd)
               no-deps?))])]
     [(Err message)
-      (io.print-error message)
+      (io.print-error
+        (cdiag.compiler-diagnostic-tool-message (ToolUsage) message))
       1]))
 
 (define (doc-main-dispatch [kind : i64] [base : i64])

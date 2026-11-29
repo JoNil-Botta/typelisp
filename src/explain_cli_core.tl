@@ -846,6 +846,207 @@ See also:
     (cast (+ (cast c : i64) 32) : char)
     c))
 
+(define (diagnostic-explain-e0601)
+  (:cold) : String
+  "E0601: invalid tool options
+
+Description:
+    The arguments, options, target or execution mode cannot be used with this
+    command.
+
+Minimal failing example:
+    Run `typelisp fmt` with the option `--unknown`.
+
+Fix:
+    Run the command with `--help` and correct the offending option or
+    combination.
+
+See also:
+    typelisp fmt `--help`; typelisp lint `--help`; typelisp doc `--help`; typelisp
+    test `--help`.
+")
+
+(define (diagnostic-explain-e0602)
+  (:cold) : String
+  "E0602: tool source discovery failed
+
+Description:
+    The command could not find or read the package manifest, enumerate source
+    files, or prepare the package dependencies it needs.
+
+Minimal failing example:
+    Run `typelisp fmt` with `--manifest-path missing.pkg`.
+
+Fix:
+    Point `--manifest-path` at a readable typelisp.pkg, or run from its package.
+    Check any dependency or source path named in the message.
+
+See also:
+    docs/diagnostic-codes.md; typelisp build `--help`.
+")
+
+(define (diagnostic-explain-e0603)
+  (:cold) : String
+  "E0603: tool input read failed
+
+Description:
+    The command could not read a source, manifest fragment or batch list it
+    uses as input. Compiler loader diagnostics such as E0301 can also appear
+    when the tool loads a source graph.
+
+Minimal failing example:
+    typelisp fmt missing.tl
+
+Fix:
+    Check that the path exists, is a readable file and resolves from the
+    current directory.
+
+See also:
+    E0301; typelisp doc `--help`; typelisp test `--help`.
+")
+
+(define (diagnostic-explain-e0604)
+  (:cold) : String
+  "E0604: tool output write failed
+
+Description:
+    A tool could not write its report to stdout, rewrite a source file, or
+    create its documentation output.
+
+Minimal failing example:
+    typelisp doc source.tl missing-dir/output.md
+
+Fix:
+    Check that stdout is writable and its reader is open. For file output,
+    check the parent directory, write permissions and available space.
+
+See also:
+    typelisp fmt `--help`; typelisp doc `--help`.
+")
+
+(define (diagnostic-explain-e0605)
+  (:cold) : String
+  "E0605: formatter could not read source syntax
+
+Description:
+    The formatter could not tokenize the input or build its concrete syntax
+    tree. The location points at the token or delimiter that stopped
+    formatting.
+
+Minimal failing example:
+    Put a single ( in bad.tl and run typelisp fmt bad.tl.
+
+Fix:
+    Correct the source syntax before formatting the file.
+
+See also:
+    E0101; E0102; typelisp fmt `--help`.
+")
+
+(define (diagnostic-explain-e0606)
+  (:cold) : String
+  "E0606: source requires formatting
+
+Description:
+    The source differs from the formatter output. Check mode reports the
+    difference and exits unsuccessfully.
+
+Minimal failing example:
+    Put (define x : i64  1) in unformatted.tl and run `typelisp fmt` with
+    `--check unformatted.tl`.
+
+Fix:
+    Run typelisp fmt on that file and review the resulting diff.
+
+See also:
+    typelisp fmt `--help`.
+")
+
+(define (diagnostic-explain-e0607)
+  (:cold) : String
+  "E0607: lint analysis failed
+
+Description:
+    Lint could not resolve an import during package analysis, or a required
+    semantic analysis failed. A nested source diagnostic identifies compiler
+    errors when available.
+
+Minimal failing example:
+    Save the following as main.tl and run typelisp lint main.tl:
+
+    (import no.such.module)
+    (define (main) : i64 (unsafe (module.missing)))
+
+Fix:
+    Fix the import or the source problem identified in the accompanying
+    message and rerun lint.
+
+See also:
+    E0303; typelisp lint `--help`.
+")
+
+(define (diagnostic-explain-e0608)
+  (:cold) : String
+  "E0608: documentation example failed
+
+Description:
+    A documentation fence is invalid, an example did not match its declared
+    result, or a runnable example could not be built or run. Nested source
+    diagnostics keep their compiler codes.
+
+Minimal failing example:
+    Put (define (bad) : i64 true) in an ordinary typelisp doc fence and run
+    `typelisp doc` with `--test` on the file.
+
+Fix:
+    Correct the fence or example. For intentionally rejected or runnable
+    examples, use the fence options that describe the expected result.
+
+See also:
+    typelisp doc `--help`; docs/testing-and-bootstrap.md.
+")
+
+(define (diagnostic-explain-e0609)
+  (:cold) : String
+  "E0609: test harness failed
+
+Description:
+    The driver could not prepare, compile, link or run the test harness, or a
+    package integration test source has no main function.
+
+Minimal failing example:
+    Put (define value : i64 1) in tests/no_main.tl in a package and run
+    typelisp test.
+
+Fix:
+    Correct the source or harness setup described by the message. For a child
+    process failure, inspect its output and exit status.
+
+See also:
+    typelisp test `--help`; docs/testing-and-bootstrap.md.
+")
+
+(define (diagnostic-explain-e0610)
+  (:cold) : String
+  "E0610: inline test failed
+
+Description:
+    A generated inline test executable finished with one or more failed tests.
+
+Minimal failing example:
+    Save the following as fail.tl and run typelisp test fail.tl:
+
+    `(import stdlib.test)`
+    `(test fails (test.assert-i64-eq 1 2 \"different numbers\"))`
+
+Fix:
+    Use the test name and its reported assertion to correct the tested
+    behavior or expected result.
+
+See also:
+    E0609; typelisp test `--help`.
+")
+
 (define (diagnostic-explain-ascii-case-eq
   [left : (& left str)]
   [right : (& right str)])
@@ -1211,6 +1412,26 @@ See also:
       (DiagnosticExplainDetailed (diagnostic-explain-e0506))]
     [(diagnostic-explain-ascii-case-eq code "E0507")
       (DiagnosticExplainDetailed (diagnostic-explain-e0507))]
+    [(diagnostic-explain-ascii-case-eq code "E0601")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0601))]
+    [(diagnostic-explain-ascii-case-eq code "E0602")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0602))]
+    [(diagnostic-explain-ascii-case-eq code "E0603")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0603))]
+    [(diagnostic-explain-ascii-case-eq code "E0604")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0604))]
+    [(diagnostic-explain-ascii-case-eq code "E0605")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0605))]
+    [(diagnostic-explain-ascii-case-eq code "E0606")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0606))]
+    [(diagnostic-explain-ascii-case-eq code "E0607")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0607))]
+    [(diagnostic-explain-ascii-case-eq code "E0608")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0608))]
+    [(diagnostic-explain-ascii-case-eq code "E0609")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0609))]
+    [(diagnostic-explain-ascii-case-eq code "E0610")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0610))]
     [else DiagnosticExplainUnknown]))
 
 (define (diagnostic-explain-print-registry-row [index : i64])

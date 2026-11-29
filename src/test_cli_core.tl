@@ -67,7 +67,8 @@
 
 (defenum ResultTestConfig
   (Ok TestConfig)
-  (Err String))
+  (Err String)
+  (ReadError String))
 
 (defenum TestMaybeString
   (No)
@@ -460,25 +461,26 @@
                 (Err "test: cannot combine --batch with --manifest-path")]
               [has-source (Err "test: cannot combine input paths with --batch")]
               [else
-                (let
-                  [paths (try (tltest-batch-paths list-path))]
-                  (if (cli_svec.is-empty? (& paths))
-                    (Err "test: --batch list is empty")
-                    (let
-                      [resolved : compiler_load.ResolvedCompilerConfig
-                        (compiler_load.compiler-resolve-source-config
-                          (& options))]
-                      [values : compiler_load.ResolvedCompilerValues
-                        resolved.values]
-                      (Ok
-                        (Batch
-                          paths
-                          (cli_option.cli-option-target-name values.target)
-                          (build_run_core.source-tool-backend-mode
-                            values.backend-mode)
-                          resolved.stdlib-bindings
-                          values.opt-level
-                          test-mode)))))])])]
+                (match (tltest-batch-paths list-path)
+                  [(Err message) (ReadError message)]
+                  [(Ok paths)
+                    (if (cli_svec.is-empty? (& paths))
+                      (Err "test: --batch list is empty")
+                      (let
+                        [resolved : compiler_load.ResolvedCompilerConfig
+                          (compiler_load.compiler-resolve-source-config
+                            (& options))]
+                        [values : compiler_load.ResolvedCompilerValues
+                          resolved.values]
+                        (Ok
+                          (Batch
+                            paths
+                            (cli_option.cli-option-target-name values.target)
+                            (build_run_core.source-tool-backend-mode
+                              values.backend-mode)
+                            resolved.stdlib-bindings
+                            values.opt-level
+                            test-mode))))])])])]
       [(No)
         (if invocation.tool.prefix-cache-stats
           (Err "test: --prefix-cache-stats requires --batch")
@@ -943,8 +945,7 @@
 (define (tltest-list-tests-from [tests : (__tl_dyn-array InlineTest)])
   (:cold) : i64
   (for [index (iterator.range 0 (array-length tests))]
-    (io.print-format
-      "{}"
+    (cli_option.cli-tool-write-report
       (tltest-list-line
         (owned_view.compiler-owned-array-element-shared-view tests index)))
     unit)
@@ -2721,7 +2722,8 @@
         false)
         [(Err tli-msg)
           (tltest-package-release-tli-and-deps!)
-          (io.print-error tli-msg)
+          (io.print-error
+            (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) tli-msg))
           1]
         [(Ok)
           (let
@@ -2944,8 +2946,7 @@
         legacy-roots
         (tltest-cfgs target invocation)))
       [(ResultCompilerTypecheck.Ok _)
-        (io.print-format
-          "{}"
+        (cli_option.cli-tool-write-report
           (str_cat.str-cat
             "TypeLisp test typecheck passed: "
             (string.int->string count)
@@ -2969,16 +2970,33 @@
         [last : char (string.string-ref text (- n 1))]
         (or (= last '\n') (= last '\r'))))))
 
+;; Code errors owned by harness compilation while preserving source diagnostics
+;; produced earlier in the same pipeline.
+(define (tltest-harness-compile-diagnostic [diag : cdiag.CompilerDiagnostic])
+  (:cold) : cdiag.CompilerDiagnostic
+  (match (cdiag.compiler-diagnostic-code (& diag))
+    [(CompilerDiagnosticSomeString _) diag]
+    [CompilerDiagnosticNoString
+      (cdiag.compiler-diagnostic-tool (TestHarness) diag)]))
+
+(define (tltest-report-inline-failure [source : (& str)]) : unit
+  (io.print-error
+    (cdiag.compiler-diagnostic-tool-message
+      (TestFailure)
+      (string.concat3-borrowed "test: inline test failed in " source "\n"))))
+
 (define (tltest-report-child-status [output : process.ProcessOutput])
   (:cold) : unit
   (if (tltest-stderr-ends-with-newline? (process.output-stderr output))
     unit
     (io.print-error "\n"))
   (io.print-error
-    (str_cat.str-cat
-      "typelisp test: test executable exited with exit status: "
-      (string.int->string (process.output-status output))
-      "\n")))
+    (cdiag.compiler-diagnostic-tool-message
+      (TestHarness)
+      (str_cat.str-cat
+        "typelisp test: test executable exited with exit status: "
+        (string.int->string (process.output-status output))
+        "\n"))))
 
 (define (tltest-diagnostic-with-source-fallback
   [source : String]
@@ -3079,7 +3097,7 @@
     temp-dir
     "'\n"))
 
-(define (tltest-stdlib-env-fixture-source? [source : String])
+(define (tltest-stdlib-env-fixture-source? [source : (& str)])
   (:cold) : bool
   (let
     [normalized : String (compiler_load.compiler-load-normalize-path source)]
@@ -3175,12 +3193,13 @@
               (owned_view.compiler-owned-shared-view files)
               "test: failed to write assembly artifact")
             (process.args-empty)
-            (if (tltest-stdlib-env-fixture-source? source)
+            (if (tltest-stdlib-env-fixture-source? (& source))
               (tltest-stdlib-env-fixture-env target)
               (process.env-empty))
             false)
             [(LinkFailed message)
-              (io.print-error message)
+              (io.print-error
+                (cdiag.compiler-diagnostic-tool-message (TestHarness) message))
               (build_run_core.source-tool-clean-temp-files files true)
               failed]
             [(Ran output)
@@ -3194,13 +3213,20 @@
                 (build_run_core.source-tool-clean-temp-files files true)
                 (cond
                   [(= status 0) 0]
-                  [(and inline-harness (= status 1)) 1]
+                  [(and inline-harness (= status 1))
+                    (tltest-report-inline-failure (& source))
+                    1]
                   [else failed]))]
             ;; Keep the artifacts of a harness that would not start.
             [(SpawnFailed error)
               (driver.compiler-driver-reset-analysis-state!)
               (io.print-error
-                (tltest-run-executable-error-message files.bin files.dir error))
+                (cdiag.compiler-diagnostic-tool-message
+                  (TestHarness)
+                  (tltest-run-executable-error-message
+                    files.bin
+                    files.dir
+                    error)))
               failed]))]
       [(Err diag)
         (compiler_load.compiler-load-tli-release!)
@@ -3210,7 +3236,7 @@
               (string.copy (& source))
               entry-path)
             diagnostic-source
-            (deref diag)))
+            (tltest-harness-compile-diagnostic (deref diag))))
         (build_run_core.source-tool-clean-temp-files files true)
         failed])))
 
@@ -3266,7 +3292,8 @@
   (match (build_run_core.source-tool-parse-target
     (owned_view.compiler-owned-shared-view target))
     [(Err message)
-      (io.print-error message)
+      (io.print-error
+        (cdiag.compiler-diagnostic-tool-message (ToolUsage) message))
       1]
     [(Ok backend-target)
       (match (build_run_core.source-tool-create-temp-dir "typelisp-test")
@@ -3286,7 +3313,9 @@
             invocation)]
         [(Err message)
           (io.print-error
-            (str_cat.str-cat "test: failed to create temp dir: " message))
+            (cdiag.compiler-diagnostic-tool-message
+              (TestHarness)
+              (str_cat.str-cat "test: failed to create temp dir: " message)))
           1])]))
 
 (define (tltest-run-direct
@@ -3332,7 +3361,8 @@
         legacy-roots
         (tltest-cfgs target invocation)))
       [(ResultCompilerTypecheck.Ok _)
-        (io.print-format "{}" "TypeLisp test typecheck passed: 0 test(s)\n")
+        (cli_option.cli-tool-write-report
+          "TypeLisp test typecheck passed: 0 test(s)\n")
         0]
       [(ResultCompilerTypecheck.Err diag)
         (io.print-error
@@ -3437,9 +3467,9 @@
           0
           (string.string-length (& text))
           true)]
-      [(ErrIoString _)
+      [(ErrIoString error)
         (if required
-          (io.panic "tl: read-file failed\n")
+          (cli_option.cli-tool-panic-read error)
           false)])))
 
 (define (tltest-source-has-inline-tests? [source : (& str)]) : bool
@@ -3634,16 +3664,17 @@
             (if (tltest-selection-set? invocation)
               unit
               (io.print-error
-                (str_cat.str-cat
-                  "test: discovered inline test marker but no inline tests in "
-                  source
-                  "\n")))
+                (cdiag.compiler-diagnostic-tool-message
+                  (TestHarness)
+                  (str_cat.str-cat
+                    "test: discovered inline test marker but no inline tests in "
+                    source
+                    "\n"))))
             (if (tltest-selection-set? invocation)
               (Ok 0 0)
               (Err 1)))
           (begin
-            (io.print-format
-              "{}"
+            (cli_option.cli-tool-write-report
               (tltest-package-source-line
                 (owned_view.compiler-owned-shared-view source)
                 count))
@@ -3725,8 +3756,7 @@
   [target : be_state.CompilerBackendTarget]
   [invocation : (& TestInvocation)])
   (:cold) : ResultTestPackageTotals
-  (io.print-format
-    "{}"
+  (cli_option.cli-tool-write-report
     (tltest-package-integration-line
       (owned_view.compiler-owned-shared-view source)))
   (if (tltest-decls-have-main? (owned_view.compiler-owned-shared-view decls))
@@ -3750,7 +3780,10 @@
                 (cdiag.compiler-diagnostic-list-first (deref diag)))))
           (Err 1)]))
     (begin
-      (io.print-error (tltest-package-integration-missing-main source))
+      (io.print-error
+        (cdiag.compiler-diagnostic-tool-message
+          (TestHarness)
+          (tltest-package-integration-missing-main source)))
       (Err 1))))
 
 (define (tltest-package-integration-run
@@ -3763,8 +3796,7 @@
   [paths : ast.AstDeclPathList]
   [invocation : (& TestInvocation)])
   (:cold) : ResultTestPackageTotals
-  (io.print-format
-    "{}"
+  (cli_option.cli-tool-write-report
     (tltest-package-integration-line
       (owned_view.compiler-owned-shared-view source)))
   (if (tltest-decls-have-main? (owned_view.compiler-owned-shared-view decls))
@@ -3786,7 +3818,10 @@
         (Ok 1 1)
         (Err status)))
     (begin
-      (io.print-error (tltest-package-integration-missing-main source))
+      (io.print-error
+        (cdiag.compiler-diagnostic-tool-message
+          (TestHarness)
+          (tltest-package-integration-missing-main source)))
       (Err 1))))
 
 (define (tltest-package-run-integration-source
@@ -3805,7 +3840,7 @@
   (if (tltest-package-integration-selected? source invocation)
     (if invocation.tool.list-only
       (begin
-        (io.print-format "{}" (str_cat.str-cat source "\n"))
+        (cli_option.cli-tool-write-report (str_cat.str-cat source "\n"))
         (Ok 1 1))
       (let
         [cfgs : sym_i64_env.SymI64Env (tltest-cfgs backend-target invocation)]
@@ -3824,7 +3859,8 @@
           (not (tltest-check-mode? test-mode)))
           [(Err tli-msg)
             (tltest-package-release-tli-and-deps!)
-            (io.print-error tli-msg)
+            (io.print-error
+              (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) tli-msg))
             (Err 1)]
           [(Ok)
             (let
@@ -4014,7 +4050,8 @@
         (not (tltest-check-mode? test-mode)))
         [(Err tli-msg)
           (tltest-package-release-tli-and-deps!)
-          (io.print-error tli-msg)
+          (io.print-error
+            (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) tli-msg))
           (Err 1)]
         [(Ok)
           (let
@@ -4303,13 +4340,11 @@
   (:cold) : i64
   (if (= failed-file-count 0)
     (begin
-      (io.print-format
-        "{}"
+      (cli_option.cli-tool-write-report
         (tltest-package-summary-line test-mode file-count test-count invocation))
       0)
     (begin
-      (io.print-format
-        "{}"
+      (cli_option.cli-tool-write-report
         (tltest-package-failed-summary-line
           file-count
           test-count
@@ -4434,7 +4469,8 @@
     manifest-path
     has-manifest)
     [(Err message)
-      (io.print-error message)
+      (io.print-error
+        (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
       1]
     [(Ok source-set)
       (let
@@ -4511,7 +4547,8 @@
         (& manifest))
         [(Ok) unit]
         [(Err message)
-          (io.print-error message)
+          (io.print-error
+            (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
           (return 1)]))
     (let
       [production-status : i64
@@ -4528,7 +4565,8 @@
           "test"
           (owned_view.compiler-owned-shared-view source-set))
           [(Err message)
-            (io.print-error message)
+            (io.print-error
+              (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
             1]
           [(Ok integration-sources)
             (match (tltest-package-run-sources
@@ -4599,8 +4637,7 @@
     (owned_view.compiler-owned-shared-view paths)
     invocation)
     [(Harness program harness-paths count)
-      (io.print-format
-        "{}"
+      (cli_option.cli-tool-write-report
         (tltest-package-source-line
           (owned_view.compiler-owned-shared-view source)
           count))
@@ -4648,7 +4685,8 @@
       false)
       [(Err tli-msg)
         (compiler_load.compiler-load-tli-release!)
-        (io.print-error tli-msg)
+        (io.print-error
+          (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) tli-msg))
         (Err 1)]
       [(Ok)
         (let
@@ -4688,8 +4726,7 @@
     paths
     invocation)
     [(Harness program harness-paths count)
-      (io.print-format
-        "{}"
+      (cli_option.cli-tool-write-report
         (tltest-package-source-line
           (owned_view.compiler-owned-shared-view source)
           count))
@@ -4742,7 +4779,8 @@
       true)
       [(Err tli-msg)
         (compiler_load.compiler-load-tli-release!)
-        (io.print-error tli-msg)
+        (io.print-error
+          (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) tli-msg))
         (Err 1)]
       [(Ok)
         (let
@@ -4865,8 +4903,7 @@
             (+= cursor 1)))))
     (if (= status 0)
       (begin
-        (io.print-format
-          "{}"
+        (cli_option.cli-tool-write-report
           (tltest-batch-summary-line files tests invocation))
         0)
       status)))
@@ -4900,7 +4937,8 @@
   (match (build_run_core.source-tool-parse-target
     (owned_view.compiler-owned-shared-view target))
     [(Err message)
-      (io.print-error message)
+      (io.print-error
+        (cdiag.compiler-diagnostic-tool-message (ToolUsage) message))
       1]
     [(Ok backend-target)
       (let
@@ -4997,8 +5035,7 @@
               (+= cursor 1))))))
     (if (= fatal-status 0)
       (begin
-        (io.print-format
-          "{}"
+        (cli_option.cli-tool-write-report
           (tltest-batch-run-summary-line files tests failed-files))
         (if (= failed-files 0)
           0
@@ -5955,7 +5992,8 @@
       true)
       [(Err tli-msg)
         (compiler_load.compiler-load-tli-release!)
-        (io.print-error tli-msg)
+        (io.print-error
+          (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) tli-msg))
         4]
       [(Ok)
         (let
@@ -6200,7 +6238,8 @@
                                           (str_cat.str-cat
                                             "test: --combined diagnostic: "
                                             (driver.compiler-driver-render-source-diagnostic
-                                              (deref diag))
+                                              (tltest-harness-compile-diagnostic
+                                                (deref diag)))
                                             "\n"))
                                         2]
                                       [(Ok ir spans lowered-state)
@@ -6233,10 +6272,12 @@
                                             [(Ok) 0]
                                             [(Err msg)
                                               (io.print-error
-                                                (str_cat.str-cat
-                                                  "test: --combined link error: "
-                                                  msg
-                                                  "\n"))
+                                                (cdiag.compiler-diagnostic-tool-message
+                                                  (TestHarness)
+                                                  (str_cat.str-cat
+                                                    "test: --combined link error: "
+                                                    msg
+                                                    "\n")))
                                               3]))])]
                                   (lower.compiler-lower-state-reset!
                                     lower-state)
@@ -6279,7 +6320,9 @@
         "typelisp-test-combined")
         [(Err message)
           (io.print-error
-            (str_cat.str-cat "test: failed to create temp dir: " message "\n"))
+            (cdiag.compiler-diagnostic-tool-message
+              (TestHarness)
+              (str_cat.str-cat "test: failed to create temp dir: " message "\n")))
           1]
         [(Ok temp-dir)
           (let
@@ -6336,8 +6379,7 @@
                     (let
                       [source : String (cli_svec.get (& paths) cursor "")]
                       [file-test-count : i64 (array-ref file-counts cursor)]
-                      (io.print-format
-                        "{}"
+                      (cli_option.cli-tool-write-report
                         (tltest-package-source-line
                           (string.copy (& source))
                           file-test-count))
@@ -6350,8 +6392,7 @@
                                 (string.copy (& files.bin))
                                 (process.args-single
                                   (string.int->string cursor)))
-                              (if (tltest-stdlib-env-fixture-source?
-                                (string.copy (& source)))
+                              (if (tltest-stdlib-env-fixture-source? (& source))
                                 (tltest-stdlib-env-fixture-env backend-target)
                                 (process.env-empty))))]
                         (match (process.output command)
@@ -6365,6 +6406,7 @@
                                   (+= ran-tests file-test-count)
                                   (+= cursor 1)]
                                 [(and (> file-test-count 0) (= status 1))
+                                  (tltest-report-inline-failure (& source))
                                   (+= ran-files 1)
                                   (+= ran-tests file-test-count)
                                   (+= failed-files 1)
@@ -6380,10 +6422,12 @@
                           [(ErrProcessOutput error)
                             (set! preserve-artifacts true)
                             (io.print-error
-                              (tltest-run-executable-error-message
-                                (string.copy (& files.bin))
-                                (string.copy (& files.dir))
-                                error))
+                              (cdiag.compiler-diagnostic-tool-message
+                                (TestHarness)
+                                (tltest-run-executable-error-message
+                                  (string.copy (& files.bin))
+                                  (string.copy (& files.dir))
+                                  error)))
                             (io.print-error
                               (str_cat.str-cat
                                 "\ntest: batch source failed: "
@@ -6395,8 +6439,7 @@
                     (build_run_core.source-tool-clean-temp-files files true))
                   (if (= fatal-status 0)
                     (begin
-                      (io.print-format
-                        "{}"
+                      (cli_option.cli-tool-write-report
                         (tltest-batch-run-summary-line
                           ran-files
                           ran-tests
@@ -6420,7 +6463,8 @@
   (match (build_run_core.source-tool-parse-target
     (owned_view.compiler-owned-shared-view target))
     [(Err message)
-      (io.print-error message)
+      (io.print-error
+        (cdiag.compiler-diagnostic-tool-message (ToolUsage) message))
       1]
     [(Ok backend-target)
       (if invocation.tool.prefix-cache-stats
@@ -6465,10 +6509,12 @@
               [(RandomSystemSeedUnavailable message)
                 (let
                   [rendered : String (str_cat.str-cat "test: " message "\n")]
-                  (io.print-error (& rendered)))])
+                  (io.print-error
+                    (cdiag.compiler-diagnostic-tool-message
+                      (TestHarness)
+                      (& rendered))))])
             (return false)]))
-      (io.print-format
-        "{}"
+      (cli_option.cli-tool-write-report
         (str_cat.str-cat
           "TypeLisp test shuffle seed: "
           (tltest-u64-decimal invocation.tool.seed)
@@ -6485,7 +6531,8 @@
       (match (build_run_core.source-tool-parse-target
         (owned_view.compiler-owned-shared-view target))
         [(Err message)
-          (io.print-error message)
+          (io.print-error
+            (cdiag.compiler-diagnostic-tool-message (ToolUsage) message))
           1]
         [(Ok backend-target)
           (let
@@ -6505,7 +6552,10 @@
               require-archive)
               [(Err tli-msg)
                 (compiler_load.compiler-load-tli-release!)
-                (io.print-error tli-msg)
+                (io.print-error
+                  (cdiag.compiler-diagnostic-tool-message
+                    (ToolDiscovery)
+                    tli-msg))
                 1]
               [(Ok)
                 (let
@@ -6519,8 +6569,7 @@
                           (let
                             [count : i64
                               (tltest-list-loaded source decls paths invocation)]
-                            (io.print-format
-                              "{}"
+                            (cli_option.cli-tool-write-report
                               (tltest-list-summary-line count))
                             0)
                           (match (tltest-build-harness
@@ -6652,7 +6701,8 @@
       (cpu.runs-avx512?))
       [(No) true]
       [(Some message)
-        (io.print-error message)
+        (io.print-error
+          (cdiag.compiler-diagnostic-tool-message (ToolUsage) message))
         false])
     true))
 
@@ -6691,5 +6741,10 @@
             (& invocation.compiler.paths))
           (tltest-run-config config (&mut invocation)))]
       [(Err message)
-        (io.print-error message)
+        (io.print-error
+          (cdiag.compiler-diagnostic-tool-message (ToolUsage) message))
+        1]
+      [(ReadError message)
+        (io.print-error
+          (cdiag.compiler-diagnostic-tool-message (ToolRead) message))
         1])))

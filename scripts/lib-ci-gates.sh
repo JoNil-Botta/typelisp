@@ -344,11 +344,13 @@ EOF
 # locks, command), or only the requested gates plus their needs closure, in
 # Kahn topological (priority desc, id asc) order.
 ci_gates_plan_dir() {
-    _cgp_dir=${1:-}
-    _cgp_host=${2:-}
-    _cgp_req=${3:-}
-    _cgp_all=$(ci_gates_load "$_cgp_dir") || return 1
-    LC_ALL=C awk -F '\t' -v host="$_cgp_host" -v request="$_cgp_req" '
+    _cgp_all=$(ci_gates_load "${1:-}") || return 1
+    ci_gates_plan_loaded "${2:-}" "${3:-}" "$_cgp_all"
+}
+
+# ci_gates_plan_loaded HOST ID,... VALIDATED_ROWS
+ci_gates_plan_loaded() {
+    LC_ALL=C awk -F '\t' -v host="$1" -v request="$2" '
         function fail(message) {
             print "ci-gates.d: " message > "/dev/stderr"
             invalid = 1
@@ -412,7 +414,7 @@ ci_gates_plan_dir() {
             for (k = 1; k <= rows; k++) if (selected[k]) print row[k]
         }
     ' <<EOF
-$_cgp_all
+$3
 EOF
 }
 

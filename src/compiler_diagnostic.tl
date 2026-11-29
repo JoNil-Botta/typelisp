@@ -783,13 +783,112 @@
         (compiler-diagnostic-typecheck-tag-length)))
     message))
 
+(defenum CompilerToolKind
+  (ToolUsage)
+  (ToolDiscovery)
+  (ToolRead)
+  (ToolWrite)
+  (FmtParse)
+  (FmtCheck)
+  (LintAnalysis)
+  (DocExample)
+  (TestHarness)
+  (TestFailure))
+
+(defstruct CompilerToolCode
+  (code String)
+  (category String)
+  (title String)
+  (owner String))
+
+(define (compiler-diagnostic-tool-code [kind : CompilerToolKind]) : CompilerToolCode
+  (match kind
+    [(ToolUsage)
+      (CompilerToolCode "E0601" "tool" "invalid tool options" "command options")]
+    [(ToolDiscovery)
+      (CompilerToolCode
+        "E0602"
+        "tool"
+        "tool source discovery failed"
+        "package source tools")]
+    [(ToolRead)
+      (CompilerToolCode "E0603" "tool" "tool input read failed" "tool input")]
+    [(ToolWrite)
+      (CompilerToolCode "E0604" "tool" "tool output write failed" "tool output")]
+    [(FmtParse)
+      (CompilerToolCode
+        "E0605"
+        "formatter"
+        "formatter could not read source syntax"
+        "formatter")]
+    [(FmtCheck)
+      (CompilerToolCode
+        "E0606"
+        "formatter"
+        "source requires formatting"
+        "formatter")]
+    [(LintAnalysis)
+      (CompilerToolCode "E0607" "lint" "lint analysis failed" "lint driver")]
+    [(DocExample)
+      (CompilerToolCode
+        "E0608"
+        "doc"
+        "documentation example failed"
+        "documentation tools")]
+    [(TestHarness)
+      (CompilerToolCode "E0609" "test" "test harness failed" "test driver")]
+    [(TestFailure)
+      (CompilerToolCode "E0610" "test" "inline test failed" "test driver")]))
+
+(define (compiler-diagnostic-tool
+  [kind : CompilerToolKind]
+  [diag : CompilerDiagnostic]) : CompilerDiagnostic
+  (let
+    [entry : CompilerToolCode (compiler-diagnostic-tool-code kind)]
+    (compiler-diagnostic-with-category
+      (& (compiler-diagnostic-with-code (& diag) entry.code))
+      entry.category)))
+
+;; Use the registry code on command-owned messages that have no source span.
+(define (compiler-diagnostic-tool-message
+  [kind : CompilerToolKind]
+  [message : (& str)])
+  (:cold) : String
+  (let
+    [entry : CompilerToolCode (compiler-diagnostic-tool-code kind)]
+    (string.concat4-borrowed "error[" (& entry.code) "]: " message)))
+
+;; The flat source renderer serves existing machine consumers. Human-facing
+;; tool errors wrap its output so the original code survives the conversion.
+(define (compiler-diagnostic-render-tool-source [diag : (& CompilerDiagnostic)])
+  (:cold) : String
+  (match (compiler-diagnostic-code diag)
+    [(CompilerDiagnosticSomeString code)
+      (str_cat.str-cat "error[" code "]: " (compiler-diagnostic-render diag))]
+    [CompilerDiagnosticNoString
+      (str_cat.str-cat "error: " (compiler-diagnostic-render diag))]))
+
+(define (compiler-diagnostic-tool-registry-entry [index : i64]) : CompilerToolCode
+  (match index
+    [41 (compiler-diagnostic-tool-code (ToolUsage))]
+    [42 (compiler-diagnostic-tool-code (ToolDiscovery))]
+    [43 (compiler-diagnostic-tool-code (ToolRead))]
+    [44 (compiler-diagnostic-tool-code (ToolWrite))]
+    [45 (compiler-diagnostic-tool-code (FmtParse))]
+    [46 (compiler-diagnostic-tool-code (FmtCheck))]
+    [47 (compiler-diagnostic-tool-code (LintAnalysis))]
+    [48 (compiler-diagnostic-tool-code (DocExample))]
+    [49 (compiler-diagnostic-tool-code (TestHarness))]
+    [50 (compiler-diagnostic-tool-code (TestFailure))]
+    [_ (CompilerToolCode "" "" "" "")]))
+
 ;; Machine-readable inventory for the public diagnostic surface. Keep this in
 ;; the module that assigns codes rather than in the `explain` frontend: tests
 ;; can then prove that every published code has exactly one registry row and a
 ;; detailed explanation. `owner` identifies the subsystem responsible for
 ;; keeping the classification and explanation current.
 (define (compiler-diagnostic-code-registry-count) : i64
-  41)
+  51)
 
 (define (compiler-diagnostic-code-registry-code [index : i64])
   (:cold) : String
@@ -837,7 +936,7 @@
     [(= index 39)
       (compiler-diagnostic-code-for-macro-kind (ComptimeEvaluation))]
     [(= index 40) (compiler-diagnostic-code-for-macro-kind (ComptimeFuel))]
-    [else ""]))
+    [else (compiler-diagnostic-tool-registry-entry index).code]))
 
 (define (compiler-diagnostic-code-registry-title [index : i64])
   (:cold) : String
@@ -883,7 +982,7 @@
     [(= index 38) "explicit compile-time error"]
     [(= index 39) "compile-time evaluation failed"]
     [(= index 40) "compile-time evaluation limit exceeded"]
-    [else ""]))
+    [else (compiler-diagnostic-tool-registry-entry index).title]))
 
 (define (compiler-diagnostic-code-or-empty [diag : (& diag CompilerDiagnostic)]) : String
   (match (compiler-diagnostic-code diag)

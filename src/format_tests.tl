@@ -34,7 +34,7 @@
         [message : String (fcli.fmt-source-error-message "bad.tl" err)]
         (if (string.eq
           message
-          "bad.tl:2:3: format cst: unexpected closing delimiter")
+          "error[E0605]: bad.tl:2:3: format cst: unexpected closing delimiter")
           unit
           (io.panic message)))]))
 

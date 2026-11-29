@@ -11,7 +11,6 @@
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
-(import stdlib.byte_buf)
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.arena)
@@ -220,19 +219,20 @@
             (string.copy help)
             (lint_core.lint-rule-suggestion (string.copy (& rule-id))))]
         [_ (lint_core.lint-rule-suggestion (string.copy (& rule-id)))])]
+    [coded : cdiag.CompilerDiagnostic
+      (cdiag.compiler-diagnostic-with-code
+        (&
+          (cdiag.compiler-diagnostic-with-level
+            (&
+              (cdiag.compiler-diagnostic-from-ast-span
+                path
+                fspan
+                finding.message))
+            CompilerDiagnosticWarning))
+        rule-id)]
     [diagnostic : cdiag.CompilerDiagnostic
       (cdiag.compiler-diagnostic-with-help
-        (&
-          (cdiag.compiler-diagnostic-with-code
-            (&
-              (cdiag.compiler-diagnostic-with-level
-                (&
-                  (cdiag.compiler-diagnostic-from-ast-span
-                    path
-                    fspan
-                    finding.message))
-                CompilerDiagnosticWarning))
-            rule-id))
+        (& (cdiag.compiler-diagnostic-with-category (& coded) "lint"))
         suggestion)]
     (match finding.fix
       [(LintFixAvailable fix)
@@ -279,8 +279,7 @@
   (if (< index 0)
     printed
     (begin
-      (io.print-format
-        "{}"
+      (cli_option.cli-tool-write-report
         (selfhost-lint-render-finding-line
           (owned_view.compiler-owned-shared-view path)
           source
@@ -1121,10 +1120,7 @@
           (io.file-exists? (owned_view.compiler-owned-shared-view normalized)))
           (match (parser.parse-ast-source-diagnostic-with-cfg-and-pools
             (owned_view.compiler-owned-shared-view normalized)
-            (&
-              (byte_buf.to-string
-                (io.read-file
-                  (owned_view.compiler-owned-shared-view normalized))))
+            (& (cli_option.cli-tool-read-source (& normalized)))
             cfgs
             (ast.ast-node-pool-compat-context-current))
             [(Ok program)
@@ -1455,7 +1451,7 @@
               0)
             (string.is-string-prefix-at message "typecheck: prebuilt macro " 0)
             (string.is-string-prefix-at message "extra tli: " 0))
-          (return (cdiag.compiler-diagnostic-render (& diag)))))))
+          (return (cdiag.compiler-diagnostic-render-tool-source (& diag)))))))
   "")
 
 (define (selfhost-lint-typed-findings
@@ -1567,7 +1563,7 @@
                     (let
                       [first
                         (cdiag.compiler-diagnostic-list-first (deref diag))]
-                      (cdiag.compiler-diagnostic-render first))
+                      (cdiag.compiler-diagnostic-render-tool-source (& first)))
                     tli-error))
                 must-use)])]
         (tc.tc-unused-unsafe-tracking-clear! unused-unsafe)
@@ -2656,7 +2652,7 @@
                   (selfhost-lint-dead-decls-empty)
                   (lint_svec.new))
                 (owned_view.compiler-owned-shared-view path)
-                (byte_buf.to-string (io.read-file path))
+                (cli_option.cli-tool-read-source (& path))
                 visible-root
                 reportable
                 invocation))]
@@ -3150,7 +3146,7 @@
               [(OkFsFileKind kind)
                 (if (fs.file-kind-regular? kind)
                   (selfhost-lint-dead-manifest-roots-from
-                    (byte_buf.to-string (io.read-file entry-path))
+                    (cli_option.cli-tool-read-source (& entry-path))
                     (string.copy manifest-dir)
                     0
                     ""
@@ -3247,7 +3243,11 @@
                 [(Err message)
                   (Err
                     (box
-                      (cdiag.compiler-diagnostic-at-start importer-path message)))]
+                      (cdiag.compiler-diagnostic-tool
+                        (LintAnalysis)
+                        (cdiag.compiler-diagnostic-at-start
+                          importer-path
+                          message))))]
                 [(Ok resolved)
                   (let
                     [resolved-id : i64
@@ -3399,9 +3399,7 @@
               ;; unsafe: interned names live in the persistent intern arena, not this one
               (parser.parse-ast-source-diagnostic-with-cfg
                 (owned_view.compiler-owned-shared-view path)
-                (&
-                  (byte_buf.to-string
-                    (io.read-file (owned_view.compiler-owned-shared-view path))))
+                (& (cli_option.cli-tool-read-source (& path)))
                 (selfhost-lint-package-dead-cfgs invocation)))
               [(Err diag) (Err diag)]
               [(Ok program)
@@ -3703,8 +3701,7 @@
             (& source.text)
             (owned_view.compiler-owned-shared-view decl)))
           (begin
-            (io.print-format
-              "{}"
+            (cli_option.cli-tool-write-report
               (selfhost-lint-render-finding-line
                 (owned_view.compiler-owned-shared-view path)
                 source
@@ -3888,9 +3885,7 @@
   [name-case : bool]
   [invocation : (& SelfhostLintInvocation)]) : i64
   (let
-    [source : String
-      (byte_buf.to-string
-        (io.read-file (owned_view.compiler-owned-shared-view input-path)))]
+    [source : String (cli_option.cli-tool-read-source (& input-path))]
     ;; Parse directly INTO the installed compat-context pools rather than the
     ;; plain `parse-ast-source-diagnostic`, whose capture-active/install! dance
     ;; is a no-op under an explicit compat context: when the parse grows
@@ -3925,8 +3920,7 @@
                 source
                 (owned_view.compiler-owned-shared-view findings)
                 invocation)
-              (io.print-format
-                "{}"
+              (cli_option.cli-tool-write-report
                 (str_cat.str-cat
                   "lint: "
                   (string.int->string
@@ -3938,10 +3932,13 @@
                 (lint_core.lint-findings-count findings)))
             (begin
               (io.print-error
-                (str_cat.str-cat-scoped selfhost-lint-typed-error "\n"))
+                (cdiag.compiler-diagnostic-tool-message
+                  (LintAnalysis)
+                  (str_cat.str-cat-scoped selfhost-lint-typed-error "\n")))
               1)))]
       [(Err diag)
-        (io.print-error (cdiag.compiler-diagnostic-render (deref diag)))
+        (io.print-error
+          (cdiag.compiler-diagnostic-render-tool-source (deref diag)))
         1])))
 
 (define (selfhost-lint-file-with-package-dead
@@ -3957,9 +3954,7 @@
   [dead-decls : SelfhostLintDeadDecls]
   [invocation : (& SelfhostLintInvocation)]) : i64
   (let
-    [source : String
-      (byte_buf.to-string
-        (io.read-file (owned_view.compiler-owned-shared-view input-path)))]
+    [source : String (cli_option.cli-tool-read-source (& input-path))]
     ;; Parse directly INTO the installed compat-context pools rather than the
     ;; plain `parse-ast-source-diagnostic`, whose capture-active/install! dance
     ;; is a no-op under an explicit compat context: when the parse grows
@@ -4002,8 +3997,7 @@
                   dead-decls
                   invocation)]
               [total-count : i64 (+ ordinary-count dead-count)]
-              (io.print-format
-                "{}"
+              (cli_option.cli-tool-write-report
                 (str_cat.str-cat
                   "lint: "
                   (string.int->string total-count)
@@ -4011,10 +4005,13 @@
               (selfhost-lint-enforce-exit enforcing total-count))
             (begin
               (io.print-error
-                (str_cat.str-cat-scoped selfhost-lint-typed-error "\n"))
+                (cdiag.compiler-diagnostic-tool-message
+                  (LintAnalysis)
+                  (str_cat.str-cat-scoped selfhost-lint-typed-error "\n")))
               1)))]
       [(Err diag)
-        (io.print-error (cdiag.compiler-diagnostic-render (deref diag)))
+        (io.print-error
+          (cdiag.compiler-diagnostic-render-tool-source (deref diag)))
         1])))
 
 (define (selfhost-lint-files-from
@@ -4035,8 +4032,7 @@
       [file-status : i64
         (begin
           (if print-headers
-            (io.print-format
-              "{}"
+            (cli_option.cli-tool-write-report
               (str_cat.str-cat
                 "--- "
                 (owned_view.compiler-owned-shared-view input-path)
@@ -4110,8 +4106,7 @@
       [file-status : i64
         (begin
           (if print-headers
-            (io.print-format
-              "{}"
+            (cli_option.cli-tool-write-report
               (str_cat.str-cat
                 "--- "
                 (owned_view.compiler-owned-shared-view input-path)
@@ -4187,7 +4182,10 @@
     manifest-path
     has-manifest)
     [(Err message)
-      (io.print-error (str_cat.str-cat message "\n"))
+      (io.print-error
+        (cdiag.compiler-diagnostic-tool-message
+          (ToolDiscovery)
+          (str_cat.str-cat message "\n")))
       1]
     [(Ok source-set)
       (compiler_load.compiler-command-session-finish
@@ -4237,7 +4235,8 @@
       (& source-set.manifest))
       [(Ok) unit]
       [(Err message)
-        (io.print-error message)
+        (io.print-error
+          (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
         (return 1)])
     (compiler_load.compiler-load-session-set-package-profile!
       (compiler_load.compiler-load-serial-test-session-state)
@@ -4289,7 +4288,8 @@
               0
               (& invocation)))]
         [(Err diag)
-          (io.print-error (cdiag.compiler-diagnostic-render (deref diag)))
+          (io.print-error
+            (cdiag.compiler-diagnostic-render-tool-source (deref diag)))
           1]))))
 
 ;; Run the `lint` command over arguments starting at `start`.
@@ -4354,5 +4354,8 @@
             name-case
             flat-output)])]
     [(Err message)
-      (io.print-error (str_cat.str-cat message "\n"))
+      (io.print-error
+        (cdiag.compiler-diagnostic-tool-message
+          (ToolUsage)
+          (str_cat.str-cat message "\n")))
       2]))

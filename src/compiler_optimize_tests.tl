@@ -4832,25 +4832,38 @@
     [div : ir.CompilerIrInstr (irt.instr "%1 = div %0, 2 : i64")]
     [add : ir.CompilerIrInstr (irt.instr "%2 = add %0, 2 : i64")]
     [bounds : ir.CompilerIrInstr (BoundsCheck (Var 0) (I64 2) 19)]
+    [name : i64 (opt-test-symbol "main")]
+    [function : ir.CompilerIrSymbolId (ir.compiler-ir-symbol-typed-id name)]
+    [spans : ir.CompilerSourceSpans
+      (ir.compiler-source-spans-insert-instr
+        (ir.compiler-source-spans-insert-instr
+          (ir.compiler-source-spans-insert-instr
+            (opt-spans-base)
+            function
+            (& div)
+            (opt-test-span 21 3))
+          function
+          (& bounds)
+          (opt-test-span 22 4))
+        function
+        (& add)
+        (opt-test-span 23 5))]
+    [program : ir.CompilerIrProgram
+      (opt-spans-program
+        (opt-test-instrs
+          (ir.clone-compiler-ir-instr (& div))
+          (ir.clone-compiler-ir-instr (& bounds))
+          (ir.clone-compiler-ir-instr (& add))))]
     [previous-debug : bool (ir.compiler-debug-info-enabled?)]
-    [function : ir.CompilerIrSymbolId (ir.compiler-ir-symbol-typed-id 7)]
-    [ok : bool
-      (begin
-        (ir.compiler-debug-info-set-enabled! false)
-        (and
-          (match (opt.opt-remap-spans-instr-key function div)
-            [(SomeKey (Value found-function 1))
-              (ir.compiler-ir-symbol-id-eq? found-function function)]
-            [_ false])
-          (match (opt.opt-remap-spans-instr-key function bounds)
-            [(SomeKey (Bounds found-function 19))
-              (ir.compiler-ir-symbol-id-eq? found-function function)]
-            [_ false])
-          (match (opt.opt-remap-spans-instr-key function add)
-            [(NoKey) true]
-            [_ false])))]
+    [_ : unit (ir.compiler-debug-info-set-enabled! false)]
+    [retained : ir.CompilerSourceSpans
+      (opt.opt-remap-spans-program spans (& program))]
     (ir.compiler-debug-info-set-enabled! previous-debug)
-    ok))
+    (and
+      (= (ir.compiler-source-spans-instr-count (& retained)) 2)
+      (opt-span-lookup-ok? retained name div 21 3)
+      (opt-span-lookup-ok? retained name bounds 22 4)
+      (opt-span-lookup-missing? retained name add))))
 
 (define (opt-bounds-span-check [label : String]) : ir.CompilerIrInstr
   (BoundsCheck (Var 0) (Var 1) (ir.compiler-ir-label (& label))))
@@ -24847,8 +24860,8 @@
 ;; parity rests on.
 ;;
 ;; With debug info off -- the configuration every corpus binary and the
-;; self-compile are built in -- opt-remap-spans-instr-key builds a key only for
-;; instructions that can abort at runtime, and `stdlib.io/panic` is one of them.
+;; self-compile are built in -- span remapping retains only instructions that
+;; can abort at runtime, including `stdlib.io/panic`.
 ;; So this is the one span in a cloned call-carrying body that survives a
 ;; release build, and it is the span the abort message prints. If the clone
 ;; dropped it or left it under the callee's key, an abort inside an inlined

@@ -2814,8 +2814,10 @@
 ;; the var region). Zero when the function has no group var.
 (define compiler-backend-function-i64-group-pair-reserve : i64
   23)
-(define compiler-backend-function-i64-count : i64
+(define compiler-backend-function-i64-abort-site-path-id : i64
   24)
+(define compiler-backend-function-i64-count : i64
+  25)
 (define compiler-backend-function-bool-current-fn-win64 : i64
   0)
 (define compiler-backend-function-bool-addr-of-forwarding-enabled : i64
@@ -2901,7 +2903,7 @@
   18)
 (define compiler-backend-function-string-shrinkwrap-bare-label : i64
   0)
-(define compiler-backend-function-string-abort-site-path : i64
+(define compiler-backend-function-string-abort-site-path-asm : i64
   1)
 
 ;; The assembly symbol of the function that owns the located abort site. A
@@ -3452,7 +3454,7 @@
       (array-ref strings compiler-backend-function-string-shrinkwrap-bare-label)
       "")
     (set!
-      (array-ref strings compiler-backend-function-string-abort-site-path)
+      (array-ref strings compiler-backend-function-string-abort-site-path-asm)
       "")
     (set!
       (array-ref strings compiler-backend-function-string-abort-site-function)
@@ -3920,7 +3922,9 @@
         compiler-backend-function-string-shrinkwrap-bare-label)
       "")
     (set!
-      (array-ref data.strings compiler-backend-function-string-abort-site-path)
+      (array-ref
+        data.strings
+        compiler-backend-function-string-abort-site-path-asm)
       "")
     (set!
       (array-ref
@@ -4909,13 +4913,12 @@
 ;; Preserve insertion order, including duplicate keys, while selecting only the
 ;; current function's instruction locations. Build once in the program arena;
 ;; pinning, remapping and instruction lookup then visit function-local entries.
-;; Non-debug emission retains its existing span path and builds no links.
 (define (compiler-backend-instr-span-index-build
   [spans : (& spans compiler_ir_types.CompilerSourceSpans)]) : CompilerBackendInstrSpanIndex
-  (if (not (compiler_ir_types.compiler-debug-info-enabled?))
-    None
-    (match spans
-      [(Spans entries instr-entries _ _)
+  (match spans
+    [(Spans entries instr-entries _ _)
+      (if (= instr-entries.len 0)
+        (None)
         (let
           [heads : backend_i64_i64_map.Map
             (backend_i64_i64_map.with-capacity (+ (* entries.len 2) 16))]
@@ -4934,7 +4937,7 @@
                   [(LookupMissing) -1]))
               (backend_i64_i64_map.insert-ref! (&mut heads) name index)
               unit))
-          (Links heads next))])))
+          (Links heads next)))]))
 
 (define (compiler-backend-function-source-spans
   [spans : compiler_ir_types.CompilerSourceSpans]
@@ -4961,7 +4964,12 @@
               (set! slot (array-ref next slot)))
             (let
               [count : i64 local.len]
-              (Spans entries local count spmd)))])]))
+              (Spans
+                entries
+                (compiler_ir_types.compiler-source-spans-instr-entry-list-index
+                  local)
+                count
+                spmd)))])]))
 
 (define (compiler-backend-source-span-index-lookup
   [index : (& index CompilerBackendSourceSpanIndex)]
@@ -5024,41 +5032,35 @@
     (compiler_liveness.compiler-live-set-empty)
     (match spans
       [(Spans _ instr-entries _ _)
-        (if (= instr-entries.len 0)
-          (compiler_liveness.compiler-live-set-empty)
-          (let
-            [words : (__tl_dyn-array i64)
-              (compiler_liveness.compiler-live-set-builder (- vars 1))]
-            [pinned : bool false]
-            (for [index (iterator.range 0 instr-entries.len)]
-              (let
-                [span-entry : compiler_ir_types.CompilerSourceSpansInstrEntry
-                  (array-ref instr-entries.slots index)]
-                [key : compiler_ir_types.CompilerSourceSpansInstrKey
-                  (compiler_ir_types.compiler-source-spans-instr-entry-key
-                    (& span-entry))]
-                (match key
-                  [(Value key-function var)
-                    (when
-                      (and
-                        (=
-                          (compiler_ir_types.compiler-ir-symbol-id-value
-                            key-function)
-                          function)
-                        (>= var 0)
-                        (< var vars))
-                      (compiler_liveness.compiler-live-set-builder-insert!
-                        (&mut words)
-                        var)
-                      (set! pinned true))]
-                  [_ unit])))
-            (if pinned
-              (let
-                [count : i64 (array-length words)]
-                (compiler_liveness.compiler-live-set-from-words-trimmed
-                  words
-                  count))
-              (compiler_liveness.compiler-live-set-empty))))])))
+        (let
+          [words : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+          (for [index (iterator.range 0 instr-entries.len)]
+            (let
+              [entry (array-ref instr-entries.slots index)]
+              [var : i64 entry.id]
+              (when
+                (and
+                  (=
+                    entry.kind
+                    (compiler_ir_types.compiler-source-spans-instr-kind-value))
+                  (= entry.function.value function)
+                  (>= var 0)
+                  (< var vars))
+                (when
+                  (= (array-length words) 0)
+                  (set!
+                    words
+                    (compiler_liveness.compiler-live-set-builder (- vars 1))))
+                (compiler_liveness.compiler-live-set-builder-insert!
+                  (&mut words)
+                  var))))
+          (if (= (array-length words) 0)
+            (compiler_liveness.compiler-live-set-empty)
+            (let
+              [count : i64 (array-length words)]
+              (compiler_liveness.compiler-live-set-from-words-trimmed
+                words
+                count))))])))
 
 (define (compiler-backend-remap-source-span-key
   [key : compiler_ir_types.CompilerSourceSpansInstrKey]
@@ -5103,9 +5105,10 @@
                 span))))
         (Spans
           entries
-          (compiler_ir_types.CompilerSourceSpansInstrEntryList
-            slots
-            instr-entries.len)
+          (compiler_ir_types.compiler-source-spans-instr-entry-list-index
+            (compiler_ir_types.compiler-source-spans-instr-entry-list-from-slots
+              slots
+              instr-entries.len))
           count
           spmd))]))
 

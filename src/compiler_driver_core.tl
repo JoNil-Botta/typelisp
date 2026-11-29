@@ -248,7 +248,7 @@
           (compiler_ir_types.CompilerSourceSpansEntryList
             entry-slots
             entry-count)
-          (compiler_ir_types.CompilerSourceSpansInstrEntryList
+          (compiler_ir_types.compiler-source-spans-instr-entry-list-from-slots
             instr-slots
             instr-count)
           count

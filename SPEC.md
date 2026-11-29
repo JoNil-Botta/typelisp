@@ -3152,6 +3152,20 @@ cannot be used afterward. The referent remains exclusively borrowed through
 the closure's last direct use under section 3.10.3. Capturing region-tagged
 owner values such as `(in r String)` is governed by section 3.9.
 
+**Lifetimes a function type owns.** A lifetime in a lambda's signature or a
+`(-> ...)` type is either fixed or owned by that function type. It is **fixed**
+when its name is visible in the lexical scope where the type is written (a
+binding, an enclosing signature lifetime, a `with-arena` region or an arena
+owner), when it occurs only in the result, or when it is `program`. It is
+**owned** when it occurs in a parameter type and its name resolves nowhere;
+every elided input lifetime is owned, and is distinct from the elided lifetimes
+of an enclosing signature. A call through a function value chooses only the
+owned lifetimes: a fixed one keeps its meaning and the argument converts to it
+under section 3.10.3. A lambda body is checked for every choice of the lifetimes
+it owns, so it cannot store such an argument through a capture or return a
+capture under such a lifetime. Binding a function value does not make an owned
+lifetime escape. Rename a binding that an owned lifetime would otherwise meet.
+
 **Borrowing a by-value capture.** Section 3.10's "storage outlives its
 borrows" applies to captures. A capture that is not a reference is a snapshot,
 read into storage of each invocation, not the enclosing source binding.

@@ -642,91 +642,217 @@
   (unsafe
     (write-string-fd-status 2 (& data))))
 
+;: Write one formatted piece, treating the optional LF as a second piece.
+(define (write-print-piece [fd : i64] [newline? : bool] [text : (& text str)]) : unit
+  (let
+    [status : i64
+      (unsafe
+        (write-string-fd-status fd text))]
+    (if (= status 0)
+      (when
+        newline?
+        (let
+          [line : String "\n"]
+          (write-print-piece fd false (& line))))
+      (platform-exit 134))))
+
+;: Format one `i64` value with default Display options and write it.
+(define (write-print-signed [fd : i64] [newline? : bool] [value : i64]) : unit
+  (let
+    [text : String (format.format-value value 32 0 0 0 0 0 0 0 0 "")]
+    (write-print-piece fd newline? (& text))))
+
+;: Format one `u64` value with default Display options and write it.
+(define (write-print-unsigned [fd : i64] [newline? : bool] [value : u64]) : unit
+  (let
+    [text : String (format.format-value value 32 0 0 0 0 0 0 0 0 "")]
+    (write-print-piece fd newline? (& text))))
+
+;: Format one `f64` value with default Display options and write it.
+(define (write-print-f64 [fd : i64] [newline? : bool] [value : f64]) : unit
+  (let
+    [text : String (format.format-value value 32 0 0 0 0 0 0 0 0 "")]
+    (write-print-piece fd newline? (& text))))
+
+;: Format one `f32` value with default Display options and write it.
+(define (write-print-f32 [fd : i64] [newline? : bool] [value : f32]) : unit
+  (let
+    [text : String (format.format-value value 32 0 0 0 0 0 0 0 0 "")]
+    (write-print-piece fd newline? (& text))))
+
+;: Format one `bool` value with default Display options and write it.
+(define (write-print-bool [fd : i64] [newline? : bool] [value : bool]) : unit
+  (let
+    [text : String (format.format-value value 32 0 0 0 0 0 0 0 0 "")]
+    (write-print-piece fd newline? (& text))))
+
+;: Format one `char` value with default Display options and write it.
+(define (write-print-char [fd : i64] [newline? : bool] [value : char]) : unit
+  (let
+    [text : String (format.format-value value 32 0 0 0 0 0 0 0 0 "")]
+    (write-print-piece fd newline? (& text))))
+
+;: Write one default-formatted primitive through its typed sink.
+(defmacro (print-default-to-fd
+  [fd : comptime.Expr]
+  [newline : comptime.Expr]
+  [argument : comptime.Expr]
+  [fallback : comptime.Expr]) : unit
+  (let
+    [source-type : comptime.Expr (comptime.expr-type argument)]
+    [source-kind : String (type-kind source-type)]
+    [borrowed? : bool
+      (if (string.eq source-kind "ref")
+        true
+        (string.eq source-kind "mut-ref"))]
+    [kind : String
+      (if borrowed?
+        (type-kind (comptime.reference-element-type source-type))
+        source-kind)]
+    [value : comptime.Expr
+      (if borrowed?
+        `(deref ,argument)
+        argument)]
+    ;; Use the same integer widening as default Display.
+    (match kind
+      ["i64" `(stdlib.io.write-print-signed ,fd ,newline ,value)]
+      ["i32" `(stdlib.io.write-print-signed ,fd ,newline (cast ,value : i64))]
+      ["i16" `(stdlib.io.write-print-signed ,fd ,newline (cast ,value : i64))]
+      ["i8" `(stdlib.io.write-print-signed ,fd ,newline (cast ,value : i64))]
+      ["u64" `(stdlib.io.write-print-unsigned ,fd ,newline ,value)]
+      ["u32" `(stdlib.io.write-print-unsigned ,fd ,newline (cast ,value : u64))]
+      ["u16" `(stdlib.io.write-print-unsigned ,fd ,newline (cast ,value : u64))]
+      ["u8" `(stdlib.io.write-print-unsigned ,fd ,newline (cast ,value : u64))]
+      ["f64" `(stdlib.io.write-print-f64 ,fd ,newline ,value)]
+      ["f32" `(stdlib.io.write-print-f32 ,fd ,newline ,value)]
+      ["bool" `(stdlib.io.write-print-bool ,fd ,newline ,value)]
+      ["char" `(stdlib.io.write-print-char ,fd ,newline ,value)]
+      ["str" `(stdlib.io.write-print-piece ,fd ,newline ,argument)]
+      ["string"
+        (if borrowed?
+          `(stdlib.io.write-print-piece ,fd ,newline ,argument)
+          (let
+            [name : String (comptime.syntax-name-fresh "__tl_print_text")]
+            [text-ref : comptime.Expr (comptime.expr-var name)]
+            (comptime.expr-shared-let-scope
+              name
+              argument
+              `(stdlib.io.write-print-piece ,fd ,newline ,text-ref))))]
+      [_ fallback])))
+
+;: Keep named argument markers on the format parser's validation path.
+(defmacro (print-positional-to-fd
+  [fd : comptime.Expr]
+  [newline : comptime.Expr]
+  [argument : comptime.Expr]
+  [fallback : comptime.Expr]) : unit
+  (let
+    [specialized : comptime.Expr
+      `(stdlib.io.print-default-to-fd ,fd ,newline ,argument ,fallback)]
+    (match argument
+      [(comptime.Expr.Call callee _)
+        (match callee
+          [(comptime.Expr.Var name)
+            (if (string.eq name "__tl_format_named_argument")
+              fallback
+              specialized)]
+          [_ specialized])]
+      [_ specialized])))
+
+;: Select the shared stdio writer for a plain literal or default primitive.
+(defmacro (print-to-fd
+  [fd : comptime.Expr]
+  [newline : comptime.Expr]
+  [write-raw : comptime.Expr]
+  [template : comptime.Expr]
+  [args : comptime.Expr ...]) : unit
+  (let
+    [fallback : comptime.Expr
+      `(match (stdlib.format.format-write-callback-dispatch
+        ,template
+        (__tl_format_arguments ,@args)
+        0
+        ,write-raw
+        (if ,newline
+          1
+          0))
+        [(stdlib.format.FormatOk) unit]
+        [(stdlib.format.FormatErr _) (stdlib.io.platform-exit 134)])]
+    [count : i64 (comptime.expr-list-length args)]
+    (if (comptime.expr-string? template)
+      (let
+        [text : String (comptime.expr-string-value template)]
+        (if (= count 0)
+          `(stdlib.format.format-select-plain-template
+            ,template
+            (let
+              [__tl_print_literal : String ,template]
+              (stdlib.io.write-print-piece ,fd ,newline (& __tl_print_literal)))
+            ,fallback)
+          (if (= count 1)
+            (if (string.eq text "{}")
+              `(stdlib.io.print-positional-to-fd
+                ,fd
+                ,newline
+                ,(comptime.expr-list-nth args 0)
+                ,fallback)
+              fallback)
+            fallback)))
+      fallback)))
+
 ;: Format a literal template directly to stdout without a combined String.
 (defmacro (print [template : comptime.Expr] [args : comptime.Expr ...]) : unit
-  `(match (stdlib.format.format-write-callback-dispatch
-    ,template
-    (__tl_format_arguments ,@args)
-    0
+  `(stdlib.io.print-to-fd
+    1
+    false
     stdlib.io.format-stdout-write-raw
-    0)
-    [(stdlib.format.FormatOk) unit]
-    [(stdlib.format.FormatErr _) (stdlib.io.platform-exit 134)]))
+    ,template
+    ,@args))
+
+;: Format a literal template directly to stderr without a combined String.
+(defmacro (eprint [template : comptime.Expr] [args : comptime.Expr ...]) : unit
+  `(stdlib.io.print-to-fd
+    2
+    false
+    stdlib.io.format-stderr-write-raw
+    ,template
+    ,@args))
+
+;: Format an optional template and its values, then append one LF.
+(defmacro (println-to-fd
+  [fd : comptime.Expr]
+  [write-raw : comptime.Expr]
+  [operands : comptime.Expr ...]) : unit
+  (let
+    [count : i64 (comptime.expr-list-length operands)]
+    (if (= count 0)
+      `(stdlib.io.print-to-fd ,fd true ,write-raw "")
+      (let
+        [template : comptime.Expr (comptime.expr-list-nth operands 0)]
+        [index : i64 count]
+        [args : comptime.ExprList (comptime.expr-list-empty)]
+        (while (> index 1)
+          (set! index (- index 1))
+          (set!
+            args
+            (comptime.expr-list-cons
+              (comptime.expr-list-nth operands index)
+              args)))
+        `(stdlib.io.print-to-fd ,fd true ,write-raw ,template ,@args)))))
 
 ;: Format a literal template directly to stdout and append exactly one newline.
 ;:
 ;: The operands are an optional literal template followed by its values. With
 ;: no operands, `(println)` writes exactly one LF byte through the same sink.
 (defmacro (println [operands : comptime.Expr ...]) : unit
-  (let
-    [empty? : bool (= (comptime.expr-list-length operands) 0)]
-    [template : comptime.Expr
-      (if empty?
-        `""
-        (comptime.expr-list-nth operands 0))]
-    [index : i64 (comptime.expr-list-length operands)]
-    [args : comptime.ExprList (comptime.expr-list-empty)]
-    (begin
-      ;; The values are every operand after the template, in source order.
-      (while (> index 1)
-        (begin
-          (set! index (- index 1))
-          (set!
-            args
-            (comptime.expr-list-cons
-              (comptime.expr-list-nth operands index)
-              args))))
-      `(match (stdlib.format.format-write-callback-dispatch
-        ,template
-        (__tl_format_arguments ,@args)
-        0
-        stdlib.io.format-stdout-write-raw
-        1)
-        [(stdlib.format.FormatOk) unit]
-        [(stdlib.format.FormatErr _) (stdlib.io.platform-exit 134)]))))
-
-;: Format a literal template directly to stderr without a combined String.
-(defmacro (eprint [template : comptime.Expr] [args : comptime.Expr ...]) : unit
-  `(match (stdlib.format.format-write-callback-dispatch
-    ,template
-    (__tl_format_arguments ,@args)
-    0
-    stdlib.io.format-stderr-write-raw
-    0)
-    [(stdlib.format.FormatOk) unit]
-    [(stdlib.format.FormatErr _) (stdlib.io.platform-exit 134)]))
+  `(stdlib.io.println-to-fd 1 stdlib.io.format-stdout-write-raw ,@operands))
 
 ;: Format a literal template directly to stderr and append exactly one newline.
 ;:
 ;: The operands are an optional literal template followed by its values. With
 ;: no operands, `(eprintln)` writes exactly one LF byte through the same sink.
 (defmacro (eprintln [operands : comptime.Expr ...]) : unit
-  (let
-    [empty? : bool (= (comptime.expr-list-length operands) 0)]
-    [template : comptime.Expr
-      (if empty?
-        `""
-        (comptime.expr-list-nth operands 0))]
-    [index : i64 (comptime.expr-list-length operands)]
-    [args : comptime.ExprList (comptime.expr-list-empty)]
-    (begin
-      ;; The values are every operand after the template, in source order.
-      (while (> index 1)
-        (begin
-          (set! index (- index 1))
-          (set!
-            args
-            (comptime.expr-list-cons
-              (comptime.expr-list-nth operands index)
-              args))))
-      `(match (stdlib.format.format-write-callback-dispatch
-        ,template
-        (__tl_format_arguments ,@args)
-        0
-        stdlib.io.format-stderr-write-raw
-        1)
-        [(stdlib.format.FormatOk) unit]
-        [(stdlib.format.FormatErr _) (stdlib.io.platform-exit 134)]))))
+  `(stdlib.io.println-to-fd 2 stdlib.io.format-stderr-write-raw ,@operands))
 
 ;: Migration alias for `print`; it does not materialize a combined String.
 (defmacro (print-format [template : comptime.Expr] [args : comptime.Expr ...]) : unit

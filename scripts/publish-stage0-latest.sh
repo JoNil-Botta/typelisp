@@ -125,28 +125,29 @@ EOF
     fi
 }
 
-select_single_optional_release_id() {
-    release_ids=$1
+select_single_optional_release() {
+    releases=$1
     tag=$2
     count=0
-    if [ -n "$release_ids" ]; then
-        count=$(printf '%s\n' "$release_ids" | wc -l | tr -d ' ')
+    if [ -n "$releases" ]; then
+        count=$(printf '%s\n' "$releases" | wc -l | tr -d ' ')
     fi
     if [ "$count" -gt 1 ]; then
-        fail "multiple releases found for tag $tag: $release_ids"
+        fail "multiple releases found for tag $tag: $releases"
         return 1
     fi
-    printf '%s\n' "$release_ids"
+    printf '%s\n' "$releases"
 }
 
 # Buffer each response so a failed attempt (including a partial paginated
 # result) cannot reach the caller. Only ref probes may treat a 404 as absence.
 stage0_api() (
     api_allow_not_found=false
-    if [ "$1" = --allow-not-found ]; then
-        api_allow_not_found=true
-        shift
-    fi
+    api_reconcile=
+    case "$1" in
+        --allow-not-found) api_allow_not_found=true; shift ;;
+        --reconcile) api_reconcile=$2; shift 2 ;;
+    esac
     api_endpoint=$1
     api_tmp=$(mktemp -d "${TMPDIR:-/tmp}/stage0-api.XXXXXX") || return 1
     trap 'rm -rf "$api_tmp"' 0
@@ -168,7 +169,6 @@ stage0_api() (
         if [ -s "$api_tmp/err" ]; then
             tail -n 20 "$api_tmp/err" | sed 's/^/[stage0-publish]   /' >&2
         fi
-        [ "$api_attempt" -lt "$api_attempts" ] || return 1
         if grep -Eq '^gh: (.* \(HTTP 4[0-9]{2}\)|HTTP 4[0-9]{2})$' "$api_tmp/err"; then
             return 1
         fi
@@ -178,8 +178,20 @@ stage0_api() (
             -e '^gh: (.* \(HTTP 5[0-9]{2}\)|HTTP 5[0-9]{2})$' \
             -e '^(gh: )?(Get|Post|Patch|Delete) "https?://[^"]+": (EOF$|unexpected EOF$|.*('"$api_transport"'))' \
             "$api_tmp/err" || return 1
-        echo "[stage0-publish] retrying gh api $api_endpoint in ${api_delay}s" >&2
-        sleep "$api_delay" || return 1
+        if [ "$api_attempt" -lt "$api_attempts" ]; then
+            echo "[stage0-publish] waiting ${api_delay}s before retrying gh api $api_endpoint" >&2
+            sleep "$api_delay" || return 1
+        fi
+        # An ambiguous write may have succeeded, even on the last attempt.
+        # A failed lookup must stop the retry because absence is unconfirmed.
+        if [ -n "$api_reconcile" ]; then
+            api_recovered=$("$api_reconcile") || return 1
+            if [ -n "$api_recovered" ]; then
+                printf '%s\n' "$api_recovered"
+                return $?
+            fi
+        fi
+        [ "$api_attempt" -lt "$api_attempts" ] || return 1
         api_attempt=$((api_attempt + 1))
         api_delay=$((api_delay * 2))
     done
@@ -235,9 +247,15 @@ EOF
     fail "cannot inspect the current $FINAL_TAG Git ref"
 }
 
+find_candidate_draft() {
+    candidate_drafts=$(stage0_api "repos/$REPO/releases?per_page=100" --paginate \
+        --jq ".[] | select(.draft and .tag_name == \"$CANDIDATE_TAG\") | $RELEASE_RECORD_JQ") || return 1
+    select_single_optional_release "$candidate_drafts" "$CANDIDATE_TAG"
+}
+
 create_candidate_release() {
     notes=$(cat "$NOTES_FILE") || return 1
-    stage0_api "repos/$REPO/releases" --method POST \
+    stage0_api --reconcile find_candidate_draft "repos/$REPO/releases" --method POST \
         -f tag_name="$CANDIDATE_TAG" \
         -f target_commitish="$EXPECTED_SHA" \
         -f name="Stage0 latest candidate" \
@@ -385,7 +403,7 @@ candidate_newer_than_latest() {
         # Finish that publication without replacing a matching/newer release.
         if [ "$#" -eq 0 ]; then
             recovery_ids=$(release_ids_for_tag) || return 2
-            recovery_id=$(select_single_optional_release_id "$recovery_ids" "$FINAL_TAG") || return 2
+            recovery_id=$(select_single_optional_release "$recovery_ids" "$FINAL_TAG") || return 2
         else
             recovery_id=$1
         fi
@@ -488,7 +506,7 @@ EOF
     # long enough for main to advance; this lookup is read-only and must not
     # widen the guarded mutation window below.
     existing_ids=$(release_ids_for_tag) || return 1
-    existing_id=$(select_single_optional_release_id "$existing_ids" "$FINAL_TAG") || return 1
+    existing_id=$(select_single_optional_release "$existing_ids" "$FINAL_TAG") || return 1
 
     # Main or the alias can move during asset upload or release discovery.
     # This second guard is immediately before the short destructive cutover; a
@@ -567,6 +585,7 @@ self_test() {
     main_counter=$test_dir/main-counter
     latest_counter=$test_dir/latest-counter
     promote_counter=$test_dir/promote-counter
+    candidate_draft_log=$test_dir/candidate-drafts
     asset_a=$test_dir/typelisp-stage0-linux
     asset_b=$test_dir/SHA256SUMS
     printf 'compiler\n' > "$asset_a"
@@ -585,6 +604,7 @@ self_test() {
     mock_release_target=from-ref
     mock_delete_failure=false
     mock_catalog_failure=false
+    mock_create_failure=
 
     sleep() {
         printf '%s\n' "$1" >> "$sleep_log"
@@ -675,6 +695,17 @@ self_test() {
                 fi
                 printf 'create-tag:%s:%s\n' "$FINAL_TAG" "$EXPECTED_SHA" >> "$action_log"
                 ;;
+            "api repos/$REPO/releases --method POST -f tag_name=$CANDIDATE_TAG -f target_commitish=$EXPECTED_SHA "*)
+                mock_create_response
+                ;;
+            "api repos/$REPO/releases?per_page=100 --paginate --jq .[] | select(.draft and .tag_name == \"$CANDIDATE_TAG\") | $RELEASE_RECORD_JQ")
+                printf 'list-candidate\n' >> "$action_log"
+                if [ "$mock_catalog_failure" = true ]; then
+                    echo 'gh: Forbidden (HTTP 403)' >&2
+                    return 1
+                fi
+                cat "$candidate_draft_log"
+                ;;
             "api repos/$REPO/releases/$CANDIDATE_ID --method PATCH "*)
                 mock_promote_response
                 ;;
@@ -705,10 +736,25 @@ self_test() {
         [ -n "$relation_row" ] || return 1
         printf '%s\n' "$relation_row"
     }
-    create_candidate_release() {
+    mock_create_response() {
+        create_failure=
+        if ! grep -Fxq create-candidate "$action_log"; then
+            create_failure=$mock_create_failure
+        fi
         printf 'create-candidate\n' >> "$action_log"
-        printf '100|true|%s|%s||https://uploads.example/releases/100/assets{?name,label}\n' \
-            "$CANDIDATE_TAG" "$EXPECTED_SHA"
+        if [ "$create_failure" = before-create ]; then
+            echo 'gh: Service Unavailable (HTTP 503)' >&2
+            return 1
+        fi
+        draft_id=$((100 + $(wc -l < "$candidate_draft_log")))
+        draft_record=$(printf '%s|true|%s|%s||https://uploads.example/releases/%s/assets{?name,label}\n' \
+            "$draft_id" "$CANDIDATE_TAG" "$EXPECTED_SHA" "$draft_id")
+        printf '%s\n' "$draft_record" >> "$candidate_draft_log"
+        case "$create_failure" in
+            after-create-503) echo 'gh: Service Unavailable (HTTP 503)' >&2; return 1 ;;
+            after-create-eof) echo 'Post "https://api.github.com/repos/example/project/releases": EOF' >&2; return 1 ;;
+        esac
+        printf '%s\n' "$draft_record"
     }
     upload_candidate_asset() {
         printf 'upload:%s\n' "$3" >> "$action_log"
@@ -746,13 +792,14 @@ self_test() {
         [ -n "$promote_draft" ] || promote_draft=false
         promote_published=$mock_promote_published
         [ "$promote_draft" != true ] || promote_published=
-        printf '100|%s|%s|%s|%s|https://uploads.example/releases/100/assets{?name,label}\n' \
-            "$promote_draft" "$FINAL_TAG" "$EXPECTED_SHA" \
-            "$promote_published"
+        printf '%s|%s|%s|%s|%s|https://uploads.example/releases/%s/assets{?name,label}\n' \
+            "$CANDIDATE_ID" "$promote_draft" "$FINAL_TAG" "$EXPECTED_SHA" \
+            "$promote_published" "$CANDIDATE_ID"
     }
     reset_case() {
         : > "$action_log"
         : > "$sleep_log"
+        : > "$candidate_draft_log"
         printf '0\n' > "$main_counter"
         printf '0\n' > "$latest_counter"
         printf '0\n' > "$promote_counter"
@@ -827,6 +874,34 @@ promote:100
 main"
     [ "$(cat "$action_log")" = "$expected_actions" ] ||
         self_test_fail "happy-path action mismatch" || return 1
+
+    # A lost response must resolve the draft before any second POST.
+    for mock_create_failure in after-create-503 after-create-eof before-create; do
+        reset_case "$expected_sha
+$expected_sha
+$expected_sha" "$older_sha
+$older_sha" "$advance"
+        run_case "$mock_create_failure" 0 || return 1
+        expected_create_actions='create-candidate
+list-candidate'
+        if [ "$mock_create_failure" = before-create ]; then
+            expected_create_actions="$expected_create_actions
+create-candidate"
+        fi
+        [ "$(grep -Ex 'create-candidate|list-candidate' "$action_log")" = "$expected_create_actions" ] &&
+            [ "$(wc -l < "$candidate_draft_log")" -eq 1 ] &&
+            grep -Fxq 'promote:100' "$action_log" ||
+            self_test_fail "$mock_create_failure did not promote exactly one draft" || return 1
+    done
+    reset_case "$expected_sha" "$older_sha" "$advance"
+    mock_create_failure=after-create-eof
+    mock_catalog_failure=true
+    run_case failed-draft-lookup 1 || return 1
+    [ "$(grep -Ex 'create-candidate|list-candidate' "$action_log")" = 'create-candidate
+list-candidate' ] ||
+        self_test_fail "failed draft lookup retried the POST" || return 1
+    mock_create_failure=
+    mock_catalog_failure=false
 
     # Main advancing past the candidate at every checkpoint is normal: the
     # candidate is still on main and newer than the alias, so it is promoted.
@@ -1155,7 +1230,7 @@ typelisp-stage0-linux|uploaded|9' \
         100 false "$FINAL_TAG" "$expected_sha" 1 >/dev/null 2>&1; then
         self_test_fail "accepted draft promotion result" || return 1
     fi
-    if select_single_optional_release_id '90
+    if select_single_optional_release '90
 91' "$FINAL_TAG" >/dev/null 2>&1; then
         self_test_fail "accepted duplicate stable releases" || return 1
     fi

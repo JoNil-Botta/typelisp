@@ -12,6 +12,7 @@
 (import compiler_diagnostic)
 (import compiler_optimize)
 (import compiler_abi)
+(import compiler_tli_types as tli)
 (import compiler_regalloc)
 (import compiler_liveness)
 (import stdlib.text_buf)
@@ -3603,7 +3604,8 @@
         ""
         (let
           [name-text : String
-            (be_state.compiler-backend-symbol-text-index program-index name)]
+            (tli.tli-package-display-name
+              (be_state.compiler-backend-symbol-text-index program-index name))]
           [path : String ""]
           [line : i64 0]
           [column : i64 0]

@@ -921,7 +921,7 @@ test -f "{{dir}}/target/dev/selfhost_pkg.s"
 stdout contains Built {{native-dir}}/target/dev/selfhost_pkg{{exe}}
 in file {{dir}}/target/dev/selfhost_pkg.s
 contains main:
-contains add_one
+contains add_2done
 exec "{{dir}}/target/dev/selfhost_pkg{{exe}}"
 exit 42
 sh rm -rf "{{dir}}/target"

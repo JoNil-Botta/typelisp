@@ -1,0 +1,134 @@
+# This fixture runs with the dependency-tlci-verification compiler.
+do none
+target -
+opt 0 1 2
+each trusted source
+
+case package-cleanup-producer-identity
+
+file foo-bar/typelisp.pkg
+(package (name "foo-bar") (version "0.1.0") (kind "lib"))
+end-file
+file foo-bar/src/first-hooks.tl
+(define total : i64 0)
+(define (close-value [value : i64]) : unit (set! total (+ total value)))
+(define (count) : i64 total)
+end-file
+file foo-bar/src/lib.tl
+(import first-hooks.close-value)
+(import first-hooks.count as hook-count)
+(defstruct Word (:cleanup drop-word) (x i64 (:cleanup close-value)))
+(define (make [x : i64]) : Word (Word x))
+(define (count) : i64 (hook-count))
+(define (unused-collision) : i64 1)
+(define (answer-first) : i64 42)
+end-file
+file foo_bar/typelisp.pkg
+(package (name "foo_bar") (version "0.1.0") (kind "lib"))
+end-file
+file foo_bar/src/second-hooks.tl
+(define total : i64 0)
+(define (close-value [value : i64]) : unit (set! total (+ total (* 2 value))))
+(define (count) : i64 total)
+end-file
+file foo_bar/src/lib.tl
+(import second-hooks.close-value as release-value)
+(import second-hooks.count as hook-count)
+(defstruct Word (:cleanup drop-word) (x i64 (:cleanup release-value)))
+(defstruct Holder (:cleanup drop-holder) (word Word (:owned)))
+(define (make [x : i64]) : Word (Word x))
+(define (make-holder [x : i64]) : Holder (Holder (Word x)))
+(define (count) : i64 (hook-count))
+(define (unused-collision) : i64 2)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin")
+  (dependencies (foo-bar "../foo-bar") (foo_bar "../foo_bar")))
+end-file
+file app/src/main.tl
+(import stdlib.test)
+(import foo-bar.src.lib as a)
+(import foo_bar.src.lib as b)
+(cfg (not (any unused-only missing-cleanup duplicate-cleanup))
+  (define (observe) : i64
+    (let [first : a.Word (a.make 18)]
+         [second : b.Word (b.make 5)]
+         [holder : b.Holder (b.make-holder 7)]
+      (a.drop-word first)
+      (b.drop-word second)
+      (b.drop-holder holder)
+      (if (and (= (a.count) 18) (= (b.count) 24)) 42 1))))
+(cfg (not (any unused-only missing-cleanup duplicate-cleanup))
+  (define (main) : i64 (observe)))
+(cfg (not (any unused-only missing-cleanup duplicate-cleanup))
+  (test producer-cleanups (test.assert-i64-eq (observe) 42 "producer hooks")))
+(cfg unused-only
+  (define (main) : i64 (a.answer-first)))
+(cfg unused-only
+  (test unused-collision (test.assert-i64-eq (a.answer-first) 42 "unique export")))
+(cfg missing-cleanup
+  (define (main) : i64 (let [word : a.Word (a.make 42)] 42)))
+(cfg duplicate-cleanup
+  (define (main) : i64
+    (let [word : a.Word (a.make 42)] (a.drop-word word) (a.drop-word word) 42)))
+end-file
+
+sh if [ "{{each}}" = source ]; then CCV_force=1; CCV_hits=0; CCV_bundles=0; else CCV_force=0; CCV_hits=2; CCV_bundles=2; fi
+step build
+exec env TYPELISP_LINUX_DIRECT_OBJECT=1 TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stderr match dependency-tlci-verification[|]phase=runtime-finished.*[|]tli-active=1[|]tli-package-bundles={{bundles}}[|]tli-hydrated-package-bundles={{bundles}}[|].*[|]tli-package-hits={{hits}}[|]tli-force-source={{force}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+step cached-producers
+sh rm -rf "{{dir}}/app/target"
+exec env TYPELISP_LINUX_DIRECT_OBJECT=1 TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout match Fresh .*foo-bar[.](a|lib)
+stdout match Fresh .*foo_bar[.](a|lib)
+stderr match dependency-tlci-verification[|]phase=runtime-finished.*[|]tli-active=1[|]tli-package-bundles={{bundles}}[|]tli-hydrated-package-bundles={{bundles}}[|].*[|]tli-package-hits={{hits}}[|]tli-force-source={{force}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+step package-test
+exec env TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" test --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stderr match dependency-tlci-verification[|]phase=runtime-finished.*[|]tli-active=1[|]tli-package-bundles={{bundles}}[|]tli-hydrated-package-bundles={{bundles}}[|].*[|]tli-package-hits={{hits}}[|]tli-force-source={{force}}
+stderr contains ok producer-cleanups
+step unused-export-build
+exec env TYPELISP_LINUX_DIRECT_OBJECT=1 TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --cfg unused-only
+stderr match dependency-tlci-verification[|]phase=runtime-finished.*[|]tli-active=1[|]tli-package-bundles={{bundles}}[|]tli-hydrated-package-bundles={{bundles}}[|].*[|]tli-package-hits={{hits}}[|]tli-force-source={{force}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+step unused-export-test
+exec env TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" test --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --cfg unused-only
+stderr match dependency-tlci-verification[|]phase=runtime-finished.*[|]tli-active=1[|]tli-package-bundles={{bundles}}[|]tli-hydrated-package-bundles={{bundles}}[|].*[|]tli-package-hits={{hits}}[|]tli-force-source={{force}}
+stderr contains ok unused-collision
+step missing-discharge
+exec env TYPELISP_LINUX_DIRECT_OBJECT=1 TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --cfg missing-cleanup
+exit 1
+stderr contains error[E0211]
+step duplicate-discharge
+exec env TYPELISP_LINUX_DIRECT_OBJECT=1 TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --cfg duplicate-cleanup
+exit 1
+stderr contains moved
+
+case package-named-stdlib
+each -
+
+file stdlib/typelisp.pkg
+(package (name "stdlib") (version "0.1.0") (kind "lib"))
+end-file
+file stdlib/src/lib.tl
+(define (answer-first) : i64 42)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin")
+  (dependencies (stdlib "../stdlib")))
+end-file
+file app/src/main.tl
+(import stdlib.src.lib as a)
+(define (main) : i64 (a.answer-first))
+end-file
+
+step build
+exec env TYPELISP_LINUX_DIRECT_OBJECT=1 TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE=0 "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stderr match dependency-tlci-verification[|]phase=runtime-finished.*[|]tli-active=1[|]tli-package-bundles=1[|]tli-hydrated-package-bundles=1[|]tli-hydrated-modules=1.*[|]tli-force-source=0
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42

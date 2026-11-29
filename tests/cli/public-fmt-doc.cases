@@ -309,6 +309,12 @@ stderr empty
 in file {{dir}}/doc_anchor_twins.html
 contains .define-function.ready_3f"
 contains .define-function.ready-63"
+step doc-generate-html-module-graph
+run doc --html "{{work}}/doc_source.tl" "{{dir}}/doc_anchor_twins.tl" "{{dir}}/doc_graph.html"
+stderr empty
+in file {{dir}}/doc_graph.html
+contains .define.answer"
+contains .define-function.ready_3f"
 
 file doc_opaque_fields.tl
 ;: An aggregate with public and opaque fields.

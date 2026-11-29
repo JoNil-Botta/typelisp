@@ -609,10 +609,13 @@
     (doc-print-wrote output-path)
     0))
 
-(define (doc-generate-html-module-graph [output-path : String])
+(define (doc-generate-html-module-graph
+  [first-input : i64]
+  [output-path : String])
   (:cold) : i64
   (let
-    [modules : doc_module_vec.Vec (doc-read-modules 2 (- (io.arg-count) 1))]
+    [modules : doc_module_vec.Vec
+      (doc-read-modules first-input (- (io.arg-count) 1))]
     (doc-write-text output-path (doc_html.doc-html-render-module-graph modules))
     (doc-print-wrote output-path)
     0))
@@ -1164,7 +1167,7 @@
   (if (= (io.arg-count) (+ base 3))
     (doc-generate-html-file (io.arg (+ base 1)) (io.arg (+ base 2)))
     (if (> (io.arg-count) (+ base 3))
-      (doc-generate-html-module-graph (io.arg (- (io.arg-count) 1)))
+      (doc-generate-html-module-graph (+ base 1) (io.arg (- (io.arg-count) 1)))
       (doc-invalid-html-args))))
 
 (define (doc-main-load [base : i64])

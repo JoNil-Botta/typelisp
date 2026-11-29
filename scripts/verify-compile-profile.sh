@@ -848,16 +848,7 @@ ROWS
     surface_fallback producer-mismatch target/build-stage0/tree-hash.txt "$MISMATCH_PRODUCER_IDENTITY"
 }
 
-run_profile_fixtures_a() {
-    PROFILE_ROWS_FILE="$WORKDIR/profile-rows-a.txt"
-    # This also compiles the extracted poison-name helpers of the dotted-constructor
-    # cache.
-    echo "[compile-profile] verify dense macro profile storage and helper layout"
-    run_logged "$WORKDIR/typecheck-smoke.stdout" "$WORKDIR/typecheck-smoke.stderr" "dense macro profile storage smoke failed" \
-        "$PROFILE_BIN" run src/tests/compiler_typecheck_smoke.tl \
-        --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) --stdlib-root stdlib \
-        --stdlib-root src --cfg compile-profile --cfg test
-
+run_comptime_host_smoke() {
     echo "[compile-profile] verify native comptime host metadata parity"
     run_logged "$COMPTIME_HOST_SMOKE_STDOUT" "$COMPTIME_HOST_SMOKE_STDERR" "native comptime host metadata smoke compile failed" \
         "$PROFILE_BIN" compile src/tests/comptime_host_smoke.tl \
@@ -879,6 +870,17 @@ run_profile_fixtures_a() {
         show_failure_logs "$COMPTIME_HOST_SMOKE_STDOUT" "$COMPTIME_HOST_SMOKE_STDERR"
         fail "native comptime host metadata smoke expected exit 42, got $COMPTIME_HOST_SMOKE_STATUS"
     fi
+}
+
+run_profile_fixtures_a() {
+    PROFILE_ROWS_FILE="$WORKDIR/profile-rows-a.txt"
+    # This also compiles the extracted poison-name helpers of the dotted-constructor
+    # cache.
+    echo "[compile-profile] verify dense macro profile storage and helper layout"
+    run_logged "$WORKDIR/typecheck-smoke.stdout" "$WORKDIR/typecheck-smoke.stderr" "dense macro profile storage smoke failed" \
+        "$PROFILE_BIN" run src/tests/compiler_typecheck_smoke.tl \
+        --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) --stdlib-root stdlib \
+        --stdlib-root src --cfg compile-profile --cfg test
 
     echo "[compile-profile] verify package-test native structural equality"
     run_logged "$BUILD_CLI_TEST_STDOUT" "$BUILD_CLI_TEST_STDERR" "profile package-test native structural equality failed" \
@@ -1157,12 +1159,7 @@ compiler_driver_pic_smoke|src/tests/compiler_driver_pic_smoke.tl'
     fi
 }
 
-run_surface_source_and_selfhost_lane() {
-    PROFILE_ROWS_FILE="$WORKDIR/profile-rows-surface.txt"
-    echo "[compile-profile] verify source-mismatched surface fallback"
-    surface_fallback source-mismatch target/embedded-stdlib-tlci/source-hash.txt \
-        "$(cat target/embedded-stdlib-tlci/source-hash.txt)-mismatch"
-
+run_selfhost_probe() {
     # A source selfhost compile exercises the compiler's embedded canonical stdlib
     # payloads and the retention/attribution invariants on the largest input. The
     # probe is Windows-only.
@@ -1342,6 +1339,17 @@ ROWS
 else
     echo "[compile-profile] selfhost allocation probe SKIPPED (windows-gated)"
 fi
+}
+
+run_surface_lane() {
+    PROFILE_ROWS_FILE="$WORKDIR/profile-rows-surface.txt"
+    # This lane takes over the detail build's full-compile slot as soon as
+    # PROFILE_BIN links. Its two main.tl compiles remain sequential.
+    run_selfhost_probe
+    echo "[compile-profile] verify source-mismatched surface fallback"
+    surface_fallback source-mismatch target/embedded-stdlib-tlci/source-hash.txt \
+        "$(cat target/embedded-stdlib-tlci/source-hash.txt)-mismatch"
+    run_comptime_host_smoke
 }
 
 run_profile_fixtures_b() {
@@ -2347,10 +2355,9 @@ ROWS
     run_tracked sh scripts/verify-stdlib-tlci-identity-differential.sh "$PROFILE_BIN"
 }
 
-# Wave 1: build PROFILE_BIN concurrently with SUMMARY_BIN + normal-compiler
-# checks + producer-mismatch fallback (at most 2 heavy src/main.tl compiles at
-# once). Once PROFILE_BIN is linked, publish its handoff and launch Wave 2
-# (isolated source-mismatch fallback + two profile-fixture workers).
+# The summary lane owns one full-compile slot through its producer fallback.
+# The detail build hands its slot to the Windows selfhost and source fallback
+# lane. At most two main.tl compiles run alongside the fixture workers.
 ( init_worker_traps; run_profile_build ) > "$WORKDIR/lane-profile-build.log" 2>&1 &
 _pid_profile_build=$!
 ( init_worker_traps; run_summary_and_compiler_lane ) > "$WORKDIR/lane-summary.log" 2>&1 &
@@ -2374,7 +2381,7 @@ if [ -n "${TYPELISP_COMPILE_PROFILE_CLI_PATH_FILE:-}" ]; then
     printf '%s\n' "$PROFILE_BIN" > "$TYPELISP_COMPILE_PROFILE_CLI_PATH_FILE"
 fi
 
-( init_worker_traps; run_surface_source_and_selfhost_lane ) > "$WORKDIR/lane-surface.log" 2>&1 &
+( init_worker_traps; run_surface_lane ) > "$WORKDIR/lane-surface.log" 2>&1 &
 _pid_surface=$!
 ( init_worker_traps; run_profile_fixtures_a ) > "$WORKDIR/lane-fixtures-a.log" 2>&1 &
 _pid_fixtures_a=$!

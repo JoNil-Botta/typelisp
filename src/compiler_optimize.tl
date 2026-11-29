@@ -20319,7 +20319,7 @@
     (when
       (>= var old)
       (let
-        [capacity : i64 (+ old 1)]
+        [capacity : i64 (+ (* old 2) 1)]
         (while (<= capacity var)
           (set! capacity (* capacity 2)))
         (let
@@ -21223,7 +21223,7 @@
               [(Some dst) (opt-licm-mark-def! (&mut defs) dst)]
               [(None) unit]))]))
     (for [at (iterator.range 0 (opt-addr-taken-count))]
-      (opt-used-array-add
+      (opt-licm-mark-def!
         (&mut defs)
         (array-ref opt-function-addr-taken.ids.slots at)))
     defs))
@@ -27567,7 +27567,7 @@
   (int? (__tl_dyn-array bool))
   (live (__tl_dyn-array bool))
   (touched (__tl_dyn-array i64))
-  (snapshot u64)
+  (valid? bool)
   (word-count i64)
   (live-out (__tl_dyn-array i64))
   (peaks-plus-one (__tl_dyn-array i64)))
@@ -27577,7 +27577,7 @@
     (__tl_make-array bool 0)
     (__tl_make-array bool 0)
     (__tl_make-array i64 1)
-    0
+    false
     0
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)))
@@ -27607,7 +27607,7 @@
             int?
             (__tl_make-array bool vars)
             (__tl_make-array i64 (+ vars 1))
-            0
+            false
             0
             (__tl_make-array i64 0)
             (__tl_make-array i64 0)))))))
@@ -27939,29 +27939,22 @@
                 (+= size 1)))))))
     out))
 
-;; LICM publishes a fresh block array on a successful rewrite. Reuse the
-;; boundary rows and lazy peaks while that array is current, then solve
-;; edge-precise liveness again before pricing loops on the rewritten IR.
+;; Reuse the boundary rows and lazy peaks until a loop rewrite invalidates
+;; them, then solve edge-precise liveness again before pricing another loop.
 (define (opt-licm-pressure-prepare!
   [scratch : (&mut scratch OptLicmPressureScratch)]
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [vars : i64]) : unit
-  (match blocks
-    [(Array seq)
-      (let
-        [snapshot : u64
-          (unsafe
-            (ptr->int (ptr-cast (__tl_array-data seq.slots) : (Ptr u8))))]
-        (unless
-          (and
-            (= snapshot scratch.snapshot)
-            (= seq.len (array-length scratch.peaks-plus-one)))
-          (let
-            [words : i64 (opt_liveness.compiler-live-var-word-count vars)]
-            (set! scratch.live-out (opt-licm-live-out-rows seq vars words))
-            (set! scratch.peaks-plus-one (__tl_make-array i64 seq.len))
-            (set! scratch.word-count words)
-            (set! scratch.snapshot snapshot))))]))
+  (unless
+    scratch.valid?
+    (match blocks
+      [(Array seq)
+        (let
+          [words : i64 (opt_liveness.compiler-live-var-word-count vars)]
+          (set! scratch.live-out (opt-licm-live-out-rows seq vars words))
+          (set! scratch.peaks-plus-one (__tl_make-array i64 seq.len))
+          (set! scratch.word-count words)
+          (set! scratch.valid? true))])))
 
 (define (opt-licm-loop-int-pressure
   [memo : (&mut memo (__tl_dyn-array OptLicmPressureScratch))]
@@ -29176,6 +29169,7 @@
         (OptBlockListPassResult.Result blocks false)
         (opt-licm-apply-loop facts frame-cell pressure guard-plans blocks loop))
         [(Result loop-blocks loop-changed)
+          (when loop-changed (set! (array-ref pressure 0).valid? false))
           (match (opt-licm-apply-loops
             facts
             frame-cell
@@ -29268,6 +29262,7 @@
     [(Dense _ _) true]))
 
 (define (opt-licm-loop-may-change?
+  [frame : i64]
   [global-promotion? : bool]
   [late? : bool]
   [loop : (& loop OptNaturalLoop)]) : bool
@@ -29278,9 +29273,7 @@
         [body-blocks : ir.CompilerIrBlockList
           (opt-natural-loop-body-blocks loop)]
         [loop-defs : (__tl_dyn-array i64)
-          (opt-licm-loop-def-rows
-            (& body-blocks)
-            (opt-licm-body-map-capacity (& body-blocks)))]
+          (opt-licm-loop-def-rows (& body-blocks) frame)]
         (or
           (opt-licm-seed-blocks?
             late?
@@ -29291,6 +29284,7 @@
             (opt-licm-body-has-global-reference? (& body-blocks)))))]))
 
 (define (opt-licm-loops-may-change?
+  [frame : i64]
   [global-promotion? : bool]
   [late? : bool]
   [loops : (& loops (Slice OptNaturalLoop))]) : bool
@@ -29298,8 +29292,8 @@
     [(slice) false]
     [(slice loop & rest)
       (or
-        (opt-licm-loop-may-change? global-promotion? late? loop)
-        (opt-licm-loops-may-change? global-promotion? late? rest))]))
+        (opt-licm-loop-may-change? frame global-promotion? late? loop)
+        (opt-licm-loops-may-change? frame global-promotion? late? rest))]))
 
 (define (opt-licm-function-with-context-result-and-direct-call-clean
   [type-segment-bases : i64]
@@ -29346,6 +29340,7 @@
                 (& blocks)
                 (opt_natural_loop_vec.view loops))
               (opt-licm-loops-may-change?
+                frame
                 (not (= global-cells.word-cell 0))
                 late?
                 (opt_natural_loop_vec.view loops))))

@@ -35563,6 +35563,41 @@
         3]
       [else 42])))
 
+(test
+  opt-licm-address-taken-high-var
+  (let
+    [frame : i64 16]
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %14 = mov 0 : i64
+           %15 = addr_of %14
+           jump loop
+         loop:
+           store_ptr %15, 100 : i64
+           %1 = add %14, 1 : i64
+           branch %0, loop, exit
+         exit:
+           return %1")]
+    [_addr-taken : unit (opt.opt-function-addr-taken-install! frame (& blocks))]
+    [loops : opt_natural_loop_vec.Vec (opt.opt-cfg-natural-loops blocks)]
+    (match (opt_natural_loop_vec.view loops)
+      [(slice loop)
+        (let
+          [body : ir.CompilerIrBlockList
+            (opt.opt-natural-loop-body-blocks loop)]
+          [body-instrs : i64 (ir.compiler-ir-block-list-instruction-count body)]
+          [defs : (__tl_dyn-array i64)
+            (opt.opt-licm-loop-def-rows (& body) body-instrs)]
+          (test.assert-true
+            (opt.opt-used-array-contains (& defs) 14)
+            "LICM def rows grow to include an address-taken local")
+          (test.assert-true
+            (not (opt.opt-licm-loop-may-change? frame false false loop))
+            "a read after a pointer store cannot seed a hoist"))]
+      [_ (test.assert-true false "fixture has one natural loop")])
+    (opt.opt-function-addr-taken-invalidate!)))
+
 (define (compiler-optimize-licm-self-test) : i64
   (let
     [symbols : OptLicmTestSymbols (opt-licm-test-symbols)]
@@ -35770,21 +35805,25 @@
       [(or
           (not
             (opt.opt-licm-loops-may-change?
+              16
               false
               true
               (opt_natural_loop_vec.view arith-loops)))
           (not
             (opt.opt-licm-loops-may-change?
+              9
               false
               false
               (opt_natural_loop_vec.view word-loops))))
         218]
       [(opt.opt-licm-loops-may-change?
+          16
           false
           false
           (opt_natural_loop_vec.view trap-loops))
         219]
       [(opt.opt-licm-loops-may-change?
+          16
           false
           false
           (opt_natural_loop_vec.view no-preheader-loops))

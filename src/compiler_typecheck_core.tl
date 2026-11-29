@@ -47210,7 +47210,10 @@
                               [(None)
                                 (if (tc-source-name-bound-exact-id? env name-id)
                                   (Ok name name-id)
-                                  (Err (tc-unresolved-dotted-name-message name)))])])])]))]))))))
+                                  (Err
+                                    (tc-kind-message
+                                      (UnboundName)
+                                      (tc-unresolved-dotted-name-message name))))])])])]))]))))))
 
 (define (tc-source-name-lookup-key-with-field-check-lookup
   [ctx : TcContext]

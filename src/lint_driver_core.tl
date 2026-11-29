@@ -278,8 +278,7 @@
   (if (< index 0)
     printed
     (begin
-      (io.print-format
-        "{}"
+      (cli_option.cli-tool-write-report
         (selfhost-lint-render-finding-line
           (owned_view.compiler-owned-shared-view path)
           source
@@ -3660,8 +3659,7 @@
             (& source.text)
             (owned_view.compiler-owned-shared-view decl)))
           (begin
-            (io.print-format
-              "{}"
+            (cli_option.cli-tool-write-report
               (selfhost-lint-render-finding-line
                 (owned_view.compiler-owned-shared-view path)
                 source
@@ -3867,8 +3865,7 @@
                 input-path
                 source
                 (owned_view.compiler-owned-shared-view findings))
-              (io.print-format
-                "{}"
+              (cli_option.cli-tool-write-report
                 (str_cat.str-cat
                   "lint: "
                   (string.int->string
@@ -3942,8 +3939,7 @@
                   source
                   dead-decls)]
               [total-count : i64 (+ ordinary-count dead-count)]
-              (io.print-format
-                "{}"
+              (cli_option.cli-tool-write-report
                 (str_cat.str-cat
                   "lint: "
                   (string.int->string total-count)
@@ -3977,8 +3973,7 @@
       [file-status : i64
         (begin
           (if print-headers
-            (io.print-format
-              "{}"
+            (cli_option.cli-tool-write-report
               (str_cat.str-cat
                 "--- "
                 (owned_view.compiler-owned-shared-view input-path)
@@ -4048,8 +4043,7 @@
       [file-status : i64
         (begin
           (if print-headers
-            (io.print-format
-              "{}"
+            (cli_option.cli-tool-write-report
               (str_cat.str-cat
                 "--- "
                 (owned_view.compiler-owned-shared-view input-path)

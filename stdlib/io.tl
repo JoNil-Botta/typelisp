@@ -140,6 +140,15 @@
       [(= fd (cast 2 : i32)) (io-win-get-std-handle (cast -12 : i32))]
       [else (cast fd : i64)])))
 
+(cfg
+  windows
+  (define (io-windows-error-status [code : i64]) : i64
+    (cond
+      [(or (= code 80) (= code 183)) 17]
+      [(= code 5) 13]
+      [(or (= code 2) (= code 3)) 2]
+      [else code])))
+
 ;: Windows `_write` replacement via WriteFile; returns bytes written or -1.
 (cfg
   windows
@@ -157,7 +166,10 @@
               (ptr-cast (__tl_array-data written) : (MutPtr i32))
               0))]
         (if (= ok (cast 0 : i32))
-          (cast -1 : i32)
+          (begin
+            (set-error-code
+              (io-windows-error-status (cast (io-win-get-last-error) : i64)))
+            (cast -1 : i32))
           (array-ref written 0))))))
 
 ;: Windows `_read` replacement via ReadFile; a broken pipe (error 109) is EOF.
@@ -177,9 +189,13 @@
               (ptr-cast (__tl_array-data nread) : (MutPtr i32))
               0))]
         (if (= ok (cast 0 : i32))
-          (if (= (io-win-get-last-error) (cast 109 : i32))
-            (cast 0 : i32)
-            (cast -1 : i32))
+          (let
+            [code : i64 (cast (io-win-get-last-error) : i64)]
+            (if (= code 109)
+              (cast 0 : i32)
+              (begin
+                (set-error-code (io-windows-error-status code))
+                (cast -1 : i32))))
           (array-ref nread 0))))))
 
 ;: Windows `_close` replacement: std handles (fd 0/1/2) are a no-op, else
@@ -251,14 +267,8 @@
             (io-win-create-file path access 0x7 0 disp 0x80 0))]
         (if (= handle -1)
           (begin
-            (let
-              [code : i64 (cast (io-win-get-last-error) : i64)]
-              (set-error-code
-                (cond
-                  [(or (= code 80) (= code 183)) 17]
-                  [(= code 5) 13]
-                  [(or (= code 2) (= code 3)) 2]
-                  [else code])))
+            (set-error-code
+              (io-windows-error-status (cast (io-win-get-last-error) : i64)))
             (cast -1 : i32))
           (cast handle : i32))))))
 
@@ -1600,7 +1610,7 @@
 
 ;: Read the entire seekable descriptor `fd` into an active-arena byte buffer.
 (unsafe
-  (define (read-fd-to-byte-buf [fd : i64] [path : (& str)]) : ResultIoBytes
+  (define (try-read-fd-to-byte-buf [fd : i64] [path : (& str)]) : ResultIoBytes
     (let
       [end : i64
         (unsafe
@@ -1647,6 +1657,14 @@
               (when (= count 0) (break))
               (+= offset count)))
           (OkIoBytes (byte_buf.from-array-prefix buf offset)))))))
+
+;: Read a seekable descriptor, leaving it open and aborting on I/O failure.
+(unsafe
+  (define (read-fd-to-byte-buf [fd : i64]) : byte_buf.ByteBuf
+    (match (unsafe
+      (try-read-fd-to-byte-buf fd ""))
+      [(OkIoBytes contents) contents]
+      [(ErrIoBytes _) (panic "tl: read-file failed\n")])))
 
 ;: Return the host status code for reading `path`.
 (define (read-file-status [path : (& path str)]) : i64
@@ -2493,7 +2511,7 @@
         (let
           [result : ResultIoBytes
             (unsafe
-              (read-fd-to-byte-buf fd path))]
+              (try-read-fd-to-byte-buf fd path))]
           (unsafe
             (platform-close fd))
           result)))))

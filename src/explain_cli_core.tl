@@ -910,15 +910,15 @@ See also:
   "E0604: tool output write failed
 
 Description:
-    The formatter could not rewrite a source file, or doc could not create or
-    write its output.
+    A tool could not write its report to stdout, rewrite a source file, or
+    create its documentation output.
 
 Minimal failing example:
     typelisp doc source.tl missing-dir/output.md
 
 Fix:
-    Create the output parent directory and check write permissions and
-    available space.
+    Check that stdout is writable and its reader is open. For file output,
+    check the parent directory, write permissions and available space.
 
 See also:
     typelisp fmt `--help`; typelisp doc `--help`.

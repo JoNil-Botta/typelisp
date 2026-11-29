@@ -258,3 +258,122 @@ run {{each}} --batch unused-list --cfg
 exit nonzero
 stderr match ^error\[E0601\]: --cfg requires a value$
 stderr count = 1 .
+
+case stdout-failure
+hosts linux
+file source.tl
+(import stdlib.io)
+(test listed (io.print "child output"))
+end-file
+step doc-report
+exec sh -c 'exec "$@" >/dev/full' fixture "{{compiler}}" doc --test /dev/null
+exit 134
+stderr contains error[E0604]: failed to write stdout
+step test-list
+exec sh -c 'exec "$@" >/dev/full' fixture "{{compiler}}" test --list "{{dir}}/source.tl"
+exit 134
+stderr contains error[E0604]: failed to write stdout
+step test-child-stdout
+exec sh -c 'exec "$@" >/dev/full' fixture "{{compiler}}" test "{{dir}}/source.tl" --target {{host-target}}
+exit 134
+stderr contains error[E0604]: failed to write stdout
+step lint-report
+exec sh -c 'exec "$@" >/dev/full' fixture "{{compiler}}" lint "{{dir}}/source.tl"
+exit 134
+stderr contains error[E0604]: failed to write stdout
+step closed-pipe
+exec bash -c 'exec 3> >(exit 0); wait $!; exec "$@" >&3' fixture "{{compiler}}" doc --test /dev/null
+exit 134
+stderr contains error[E0604]: failed to write stdout
+
+case public-read-descriptor
+sh printf abc > "{{dir}}/sample.txt"
+file read.tl
+(import stdlib.byte_buf)
+(import stdlib.io)
+(define (main) : i64
+  (unsafe
+    (let
+      [path : String (io.arg 1)]
+      [name : (__tl_dyn-array u8) (io.c-string path)]
+      [fd : i64 (io.platform-open (io.array-const-ptr name) (io.open-read-flags) 0)]
+      [data : byte_buf.ByteBuf (io.read-fd-to-byte-buf fd)]
+      [end : i64 (io.platform-lseek fd 0 1)]
+      (io.platform-close fd)
+      (if (and (= end 3) (= (byte_buf.len data) 3) (= (byte_buf.ref data 2) (cast 99 : u8)))
+        0
+        1))))
+end-file
+run build "{{dir}}/read.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" -o "{{dir}}/read{{exe}}"
+exit 0
+exec "{{dir}}/read{{exe}}" "{{dir}}/sample.txt"
+exit 0
+stderr empty
+exec "{{dir}}/read{{exe}}" "{{dir}}/missing.txt"
+exit 134
+stderr contains tl: read-file failed
+
+case windows-checked-read
+hosts windows
+file read.tl
+(import stdlib.byte_buf)
+(import stdlib.io)
+
+(unsafe
+  (extern (create-pipe
+    [reader : (MutPtr i64)]
+    [writer : (MutPtr i64)]
+    [security : i64]
+    [size : i32]) : i32 (:symbol "CreatePipe")))
+
+(define (main) : i64
+  (unsafe
+    (let
+      [path : String (io.arg 1)]
+      [name : (__tl_dyn-array u8) (io.c-string path)]
+      [fd : i64
+        (io.io-win-create-file
+          (io.array-const-ptr name)
+          0x40000000
+          7
+          0
+          3
+          0x80
+          0)]
+      [reader : i64 0]
+      [writer : i64 0]
+      [buf : (__tl_dyn-array u8) (__tl_make-array u8 1)]
+      (when (< fd 0) (return 1))
+      (io.set-error-code 0)
+      (match (io.try-read-fd-to-byte-buf fd (& path))
+        [(ErrIoBytes (IoPermissionDenied _)) unit]
+        [_ (return 2)])
+      (io.platform-close fd)
+      (match (io.try-read-file (& path))
+        [(OkIoBytes data) (unless (> (byte_buf.len data) 0) (return 3))]
+        [_ (return 4)])
+      (when
+        (=
+          (create-pipe
+            (ptr-addr-of reader)
+            (ptr-addr-of writer)
+            0
+            (cast 0 : i32))
+          (cast 0 : i32))
+        (return 5))
+      (io.platform-close writer)
+      (let
+        [count : i64 (io.platform-read reader (io.array-ptr buf) 1)]
+        (io.platform-close reader)
+        (if (= count 0)
+          0
+          6)))))
+end-file
+file sample.txt
+locked
+end-file
+run build "{{dir}}/read.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" -o "{{dir}}/read{{exe}}"
+exit 0
+exec "{{dir}}/read{{exe}}" "{{dir}}/sample.txt"
+exit 0
+stderr empty

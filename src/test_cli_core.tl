@@ -876,8 +876,7 @@
 
 (define (tltest-list-tests-from [tests : (__tl_dyn-array InlineTest)]) : i64
   (for [index (iterator.range 0 (array-length tests))]
-    (io.print-format
-      "{}"
+    (cli_option.cli-tool-write-report
       (tltest-list-line
         (owned_view.compiler-owned-array-element-shared-view tests index)))
     unit)
@@ -2745,8 +2744,7 @@
         legacy-roots
         (tltest-cfgs target)))
       [(ResultCompilerTypecheck.Ok _)
-        (io.print-format
-          "{}"
+        (cli_option.cli-tool-write-report
           (str_cat.str-cat
             "TypeLisp test typecheck passed: "
             (string.int->string count)
@@ -3136,7 +3134,8 @@
         legacy-roots
         (tltest-cfgs target)))
       [(ResultCompilerTypecheck.Ok _)
-        (io.print-format "{}" "TypeLisp test typecheck passed: 0 test(s)\n")
+        (cli_option.cli-tool-write-report
+          "TypeLisp test typecheck passed: 0 test(s)\n")
         0]
       [(ResultCompilerTypecheck.Err diag)
         (io.print-error
@@ -3423,8 +3422,7 @@
               (Ok 0 0)
               (Err 1)))
           (begin
-            (io.print-format
-              "{}"
+            (cli_option.cli-tool-write-report
               (tltest-package-source-line
                 (owned_view.compiler-owned-shared-view source)
                 count))
@@ -3495,8 +3493,7 @@
   [paths : ast.AstDeclPathList]
   [roots : cli_svec.Vec]
   [target : be_state.CompilerBackendTarget]) : ResultTestPackageTotals
-  (io.print-format
-    "{}"
+  (cli_option.cli-tool-write-report
     (tltest-package-integration-line
       (owned_view.compiler-owned-shared-view source)))
   (if (tltest-decls-have-main? (owned_view.compiler-owned-shared-view decls))
@@ -3534,8 +3531,7 @@
   [backend-mode : be_state.CompilerBackendMode]
   [decls : ast.AstDeclList]
   [paths : ast.AstDeclPathList]) : ResultTestPackageTotals
-  (io.print-format
-    "{}"
+  (cli_option.cli-tool-write-report
     (tltest-package-integration-line
       (owned_view.compiler-owned-shared-view source)))
   (if (tltest-decls-have-main? (owned_view.compiler-owned-shared-view decls))
@@ -3576,7 +3572,7 @@
   (if (tltest-package-integration-selected? source)
     (if tltest-list-only
       (begin
-        (io.print-format "{}" (str_cat.str-cat source "\n"))
+        (cli_option.cli-tool-write-report (str_cat.str-cat source "\n"))
         (Ok 1 1))
       (let
         [cfgs : sym_i64_env.SymI64Env (tltest-cfgs backend-target)]
@@ -4046,13 +4042,11 @@
   [failed-file-count : i64]) : i64
   (if (= failed-file-count 0)
     (begin
-      (io.print-format
-        "{}"
+      (cli_option.cli-tool-write-report
         (tltest-package-summary-line test-mode file-count test-count))
       0)
     (begin
-      (io.print-format
-        "{}"
+      (cli_option.cli-tool-write-report
         (tltest-package-failed-summary-line
           file-count
           test-count
@@ -4310,8 +4304,7 @@
     (owned_view.compiler-owned-shared-view decls)
     (owned_view.compiler-owned-shared-view paths))
     [(Harness program harness-paths count)
-      (io.print-format
-        "{}"
+      (cli_option.cli-tool-write-report
         (tltest-package-source-line
           (owned_view.compiler-owned-shared-view source)
           count))
@@ -4387,8 +4380,7 @@
     decls
     paths)
     [(Harness program harness-paths count)
-      (io.print-format
-        "{}"
+      (cli_option.cli-tool-write-report
         (tltest-package-source-line
           (owned_view.compiler-owned-shared-view source)
           count))
@@ -4550,7 +4542,8 @@
             (+= cursor 1)))))
     (if (= status 0)
       (begin
-        (io.print-format "{}" (tltest-batch-summary-line files tests))
+        (cli_option.cli-tool-write-report
+          (tltest-batch-summary-line files tests))
         0)
       status)))
 
@@ -4664,8 +4657,7 @@
               (+= cursor 1))))))
     (if (= fatal-status 0)
       (begin
-        (io.print-format
-          "{}"
+        (cli_option.cli-tool-write-report
           (tltest-batch-run-summary-line files tests failed-files))
         (if (= failed-files 0)
           0
@@ -5973,8 +5965,7 @@
                     (let
                       [source : String (cli_svec.get (& paths) cursor "")]
                       [file-test-count : i64 (array-ref file-counts cursor)]
-                      (io.print-format
-                        "{}"
+                      (cli_option.cli-tool-write-report
                         (tltest-package-source-line
                           (string.copy (& source))
                           file-test-count))
@@ -6034,8 +6025,7 @@
                     (build_run_core.source-tool-clean-temp-files files true))
                   (if (= fatal-status 0)
                     (begin
-                      (io.print-format
-                        "{}"
+                      (cli_option.cli-tool-write-report
                         (tltest-batch-run-summary-line
                           ran-files
                           ran-tests
@@ -6105,8 +6095,7 @@
                       (TestHarness)
                       (& rendered))))])
             (return false)]))
-      (io.print-format
-        "{}"
+      (cli_option.cli-tool-write-report
         (str_cat.str-cat
           "TypeLisp test shuffle seed: "
           (tltest-u64-decimal tltest-seed)
@@ -6155,8 +6144,7 @@
                           (let
                             [count : i64
                               (tltest-list-loaded source decls paths)]
-                            (io.print-format
-                              "{}"
+                            (cli_option.cli-tool-write-report
                               (tltest-list-summary-line count))
                             0)
                           (match (tltest-build-harness

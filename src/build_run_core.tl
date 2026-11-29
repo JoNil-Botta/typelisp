@@ -707,10 +707,6 @@
   (:cold) : io.ResultIoUnit
   (fs.try-remove-dir-if-exists path))
 
-(define (source-tool-stdout-write [text : String])
-  (:cold) : unit
-  (io.stdout-write (byte_buf.str-as-bytes (& text))))
-
 (define (source-tool-stderr-write [text : String])
   (:cold) : unit
   (io.stderr-write (byte_buf.str-as-bytes (& text))))
@@ -1087,7 +1083,7 @@
 
 (define (source-tool-forward-output [output : (& output process.ProcessOutput)])
   (:cold) : unit
-  (source-tool-stdout-write (process.output-stdout output))
+  (cli_option.cli-tool-write-report (process.output-stdout output))
   (source-tool-stderr-write (process.output-stderr output)))
 
 ;; The library a linker reported missing in `line`, or "": GNU ld's

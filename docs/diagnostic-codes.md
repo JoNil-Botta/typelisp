@@ -53,7 +53,7 @@ duplicate rows.
 | E0601 | tool | invalid tool options | command options | argument and mode validation below | detailed |
 | E0602 | tool | tool source discovery failed | package source tools | package and interface preparation below | detailed |
 | E0603 | tool | tool input read failed | tool input | checked file reads and batch lists below | detailed |
-| E0604 | tool | tool output write failed | tool output | formatter and documentation output below | detailed |
+| E0604 | tool | tool output write failed | tool output | file and stdout writes below | detailed |
 | E0605 | formatter | formatter could not read source syntax | formatter | `fmt-source-error-message` | detailed |
 | E0606 | formatter | source requires formatting | formatter | `fmt-format-file` in check mode | detailed |
 | E0607 | lint | lint analysis failed | lint driver | package import closure and required semantic analysis below | detailed |
@@ -180,6 +180,7 @@ and summaries, generated docs, and diffs retain their existing formats.
 | `fmt` | E0605 / E0606 | `fmt-source-error-message` reports formatter lexer/CST errors with their source location; `fmt-format-file` reports a required rewrite before printing the check diff. |
 | `lint` | E0601 / E0602 | `selfhost-lint-run-from` reports config errors; `selfhost-lint-package` reports package enumeration and dependency preparation errors. |
 | `lint` | E0603 | `selfhost-lint-file` and `selfhost-lint-file-with-package-dead` read input; `selfhost-lint-unsafe-surface-lookup`, dead-code scans, and compile-manifest scans read analysis inputs via `cli-tool-read-source`. |
+| `lint`, `doc`, `test` | E0604 | `cli-tool-write-report` reports a failed stdout write on stderr and exits with status 134. |
 | `lint` | E0607 | `selfhost-lint-package-dead-import-paths-from-decls` reports failure to resolve the package lint graph; the per-file drivers report required typed analysis and extra-interface failures with the nested compiler diagnostic. |
 | `lint` | E01xx, forwarded compiler codes, lint rule IDs | Per-file and package graph parse errors keep parser codes. `selfhost-lint-finding-diagnostic` uses the rule's existing suppression ID and remedy from `lint-rule-registry` in `lint_core.tl`. The lint rule registry owns the finding messages and fixes. |
 | `doc` | E0601 / E0602 | `doc-main-default`, `doc-main-load`, `doc-main-test`, and the missing-path helpers report option/usage errors. `doc-generate-package` and `doc-test-package` report discovery errors, including doctest dependency and link-input preparation. |

@@ -77,7 +77,7 @@
 
 (define (doc-print-wrote [output-path : String])
   (:cold) : unit
-  (io.print-format "{}" (str_cat.str-cat "Wrote " output-path "\n")))
+  (cli_option.cli-tool-write-report (str_cat.str-cat "Wrote " output-path "\n")))
 
 (define (doc-write-text [output-path : (& output-path str)] [contents : String])
   (:cold) : unit
@@ -454,8 +454,7 @@
 (define (doc-open-generated-index [index-path : String] [display-path : String])
   (:cold) : unit
   (if (not (doc-graphical-session?))
-    (io.print-format
-      "{}"
+    (cli_option.cli-tool-write-report
       (str_cat.str-cat "Open skipped; generated index: " display-path "\n"))
     (let
       [result : process.ResultProcessOutput
@@ -465,9 +464,9 @@
             (process.args-single
               (owned_view.compiler-owned-shared-view index-path))))]
       (if (process.result-success? result)
-        (io.print-format "{}" (str_cat.str-cat "Opened " display-path "\n"))
-        (io.print-format
-          "{}"
+        (cli_option.cli-tool-write-report
+          (str_cat.str-cat "Opened " display-path "\n"))
+        (cli_option.cli-tool-write-report
           (str_cat.str-cat "Open failed; generated index: " display-path "\n"))))))
 
 ;: Implicit discovery can return an absolute ancestor path. Spell the index
@@ -650,8 +649,7 @@
       (io.print-error advisories))
     (if (doc_test.doc-test-run-report-ok?
       (owned_view.compiler-owned-shared-view report))
-      (io.print-format
-        "{}"
+      (cli_option.cli-tool-write-report
         (str_cat.str-cat
           (doc_test.doc-test-run-report-render
             (owned_view.compiler-owned-shared-view report))
@@ -821,8 +819,7 @@
       [file-status : i64
         (begin
           (if print-headers
-            (io.print-format
-              "{}"
+            (cli_option.cli-tool-write-report
               (str_cat.str-cat
                 "--- "
                 (owned_view.compiler-owned-shared-view input-path)
@@ -857,8 +854,7 @@
       [input-path : String (doc_svec.get (& input-paths) index "")]
       [file-status : i64
         (begin
-          (io.print-format
-            "{}"
+          (cli_option.cli-tool-write-report
             (str_cat.str-cat "--- " (string.copy (& input-path)) "\n"))
           (doc-test-print-file-report
             (doc_test.doc-test-run-package-file-with-roots

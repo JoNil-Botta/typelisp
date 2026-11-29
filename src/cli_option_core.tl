@@ -459,6 +459,39 @@
           [else (cli_svec.push-ref! (&mut options.stdlib-roots) value)])
         true)]))
 
+(define (cli-tool-check-stdout [status : i64])
+  (:cold) : unit
+  (unless
+    (= status 0)
+    (io.panic
+      (cdiag.compiler-diagnostic-tool-message
+        (ToolWrite)
+        (str_cat.str-cat
+          "failed to write stdout: "
+          (string.int->string status)
+          "\n")))))
+
+(define (cli-tool-write-report [text : String])
+  (:cold) : unit
+  (when (= (string.string-length (& text)) 0) (return unit))
+  (cfg
+    windows
+    (cli-tool-check-stdout (io.format-stdout-write-raw 0 text))
+    ;; Block SIGPIPE for this thread so a closed reader reports EPIPE.
+    ;; On failure we exit with the signal still blocked.
+    (let
+      [sigpipe : i64 4096]
+      [previous : i64 0]
+      (unsafe
+        (let
+          [mask : i64
+            (io.linux-ptr-arg (ptr-cast (ptr-addr-of sigpipe) : (Ptr u8)))]
+          [old : i64
+            (io.linux-ptr-arg (ptr-cast (ptr-addr-of previous) : (Ptr u8)))]
+          (cli-tool-check-stdout (syscall 14 0 mask old 8))
+          (cli-tool-check-stdout (io.write-string-fd-status 1 (& text)))
+          (cli-tool-check-stdout (syscall 14 2 old 0 8)))))))
+
 (define (cli-tool-panic-read [error : io.IoError])
   (:cold) : never
   (io.panic

@@ -2442,6 +2442,62 @@
           OkIoUnit
           (ErrIoUnit error))))))
 
+;: Delete a Windows file entry even when its read-only attribute is set.
+;: Other hard links retain their attributes, and reparse points are not followed.
+(cfg
+  windows
+  (define (try-remove-read-only-file [path : (& str)]) : io.ResultIoUnit
+    (if (io.empty-path? path)
+      (ErrIoUnit (io.invalid-path-error path))
+      (let
+        [path-bytes : (__tl_dyn-array u8) (io.c-string path)]
+        [flags : (__tl_dyn-array u32) (__tl_make-array u32 1)]
+        ;; DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE.
+        (set! (array-ref flags 0) (cast 0x13 : u32))
+        (let
+          ;; DELETE access, share all, OPEN_EXISTING, OPEN_REPARSE_POINT.
+          [handle : i64
+            (unsafe
+              (fs-win-create-file
+                (io.array-const-ptr path-bytes)
+                0x10000
+                7
+                0
+                3
+                0x200000
+                0))]
+          (when
+            (= handle -1)
+            (return
+              (ErrIoUnit
+                (io.error-from-status
+                  path
+                  (fs-windows-nonzero-status (fs-windows-last-error-status))))))
+          (let
+            [status : i64
+              (unsafe
+                (if (=
+                  (fs-win-set-file-information
+                    handle
+                    21
+                    (ptr-cast (__tl_array-data flags) : (Ptr u8))
+                    4)
+                  0)
+                  (fs-windows-nonzero-status (fs-windows-last-error-status))
+                  io.io-status-ok))]
+            [closed : i32
+              (unsafe
+                (fs-win-close-handle handle))]
+            (cond
+              [(not (= status io.io-status-ok))
+                (ErrIoUnit (io.error-from-status path status))]
+              [(= closed 0)
+                (ErrIoUnit
+                  (io.error-from-status
+                    path
+                    (fs-windows-nonzero-status (fs-windows-last-error-status))))]
+              [else OkIoUnit])))))))
+
 ;: Remove an empty directory path, returning a structured status.
 (define (try-remove-dir [path : (& path str)]) : io.ResultIoUnit
   (let
@@ -2549,7 +2605,7 @@
 (define (regular-file-matches?
   [path : (& str)]
   [size : i64]
-  [executable : bool]) : bool
+  [_executable : bool]) : bool
   (let
     [probe : FsFileMetadataProbe (file-metadata-probe-with-links path true)]
     (and
@@ -2559,7 +2615,7 @@
       (cfg
         windows
         true
-        (if executable
+        (if _executable
           (!= (bit-and probe.mode 64) 0)
           (= (bit-and probe.mode 64) 0))))))
 

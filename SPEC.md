@@ -4471,9 +4471,10 @@ Example:
   library's own lockfile is never part of resolution: all normal remote pins are
   visible in and owned by the consuming executable root.
 - The remote package cache is a deterministic v2 root at
-  `target/typelisp/cache/packages/v2` below the package root. Entry paths are
-  derived from the normalized remote URL and an exact commit. Named pins are
-  resolved in a detached stage before key construction. Admission verifies
+  `target/typelisp/cache/packages/v2` below the package root. The entry name
+  under `git/` is the SHA-256 of the normalized remote URL, `#`, and the exact
+  commit. Named pins are resolved in a detached stage before key construction.
+  Admission verifies
   the URL, commit, completion marker and SHA-256 of the canonical inventory-v1
   bytes. The verified Git commit object binds the inventory's root tree to the
   key. Reconstructed Git trees bind the inventory's exact names and modes to

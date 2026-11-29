@@ -12,6 +12,7 @@
 (import stdlib.fs)
 (import stdlib.byte_buf)
 (import stdlib.io)
+(import stdlib.crypto_sha256 as sha256)
 (import stdlib.string)
 
 (defenum PackageCachePinKind
@@ -88,60 +89,6 @@
   (Ok PackageCachePinKind)
   (Err String))
 
-(define (package-cache-safe-code? [code : i64])
-  (:cold) : bool
-  (or
-    (and (>= code 48) (<= code 57))
-    (and (>= code 65) (<= code 90))
-    (and (>= code 97) (<= code 122))
-    (= code 45)
-    (= code 95)))
-
-(define (package-cache-hex-digit [value : i64])
-  (:cold) : String
-  (cond
-    [(= value 0) "0"]
-    [(= value 1) "1"]
-    [(= value 2) "2"]
-    [(= value 3) "3"]
-    [(= value 4) "4"]
-    [(= value 5) "5"]
-    [(= value 6) "6"]
-    [(= value 7) "7"]
-    [(= value 8) "8"]
-    [(= value 9) "9"]
-    [(= value 10) "a"]
-    [(= value 11) "b"]
-    [(= value 12) "c"]
-    [(= value 13) "d"]
-    [(= value 14) "e"]
-    [else "f"]))
-
-(define (package-cache-escape-code [code : i64])
-  (:cold) : String
-  (let
-    [byte : i64 (% code 256)]
-    [hi : i64 (/ byte 16)]
-    [lo : i64 (% byte 16)]
-    (str_cat.str-cat
-      "_x"
-      (package-cache-hex-digit hi)
-      (package-cache-hex-digit lo)
-      "_")))
-
-(define (package-cache-escape-component [text : (& text str)])
-  (:cold) : String
-  (let
-    [n : i64 (string.string-length text)]
-    [out : String ""]
-    (for [i (iterator.range 0 n)]
-      (let
-        [code : i64 (cast (string.string-ref text i) : i64)]
-        (if (package-cache-safe-code? code)
-          (set! out (str_cat.str-cat out (string.substring text i 1) ""))
-          (set! out (str_cat.str-cat out (package-cache-escape-code code) "")))))
-    out))
-
 (define (package-cache-unversioned-root [package-root : (& package-root str)])
   (:cold) : String
   (let
@@ -157,31 +104,23 @@
     [root : String (package-cache-unversioned-root package-root)]
     (fs.path-join-owned-pair root (string.copy (& package-cache-version)))))
 
-(define (package-cache-entry-url-dir
-  [root : (& root str)]
-  [key : (& key PackageCacheKey)])
-  (:cold) : String
-  (let
-    [git-dir : String (fs.path-join-owned-pair (string.copy root) "git")]
-    [url-dir : String (package-cache-escape-component (& key.url))]
-    (fs.path-join-owned-pair git-dir url-dir)))
-
-(define (package-cache-entry-rev-dir
-  [root : (& root str)]
-  [key : (& key PackageCacheKey)])
-  (:cold) : String
-  (let
-    [url-dir : String (package-cache-entry-url-dir root key)]
-    (fs.path-join-owned-pair url-dir "rev")))
+(define (package-cache-git-dir [root : (& str)]) : String
+  (fs.path-join root "git"))
 
 (define (package-cache-entry-path
   [root : (& root str)]
   [key : (& key PackageCacheKey)])
   (:cold) : String
+  ;; Canonical revisions are hexadecimal, and the remote URL excludes #.
+  ;; A fixed-size component leaves room for checkout and artifact names.
   (let
-    [rev-dir : String (package-cache-entry-rev-dir root key)]
-    [commit-dir : String (package-cache-escape-component (& key.commit))]
-    (fs.path-join-owned-pair rev-dir commit-dir)))
+    [identity : String (string.concat3-borrowed (& key.url) "#" (& key.commit))]
+    (match (sha256.digest (byte_buf.str-as-bytes (& identity)))
+      [(Sha256FinalizeOk digest)
+        (fs.path-join
+          (& (package-cache-git-dir root))
+          (& (sha256.to-hex (& digest))))]
+      [_ (io.panic "could not hash package cache key")])))
 
 (define (package-cache-staging-root [root : (& root str)])
   (:cold) : String
@@ -319,19 +258,11 @@
     [_ (try result)]
     (fs.try-mkdir-if-missing (& path))))
 
-(define (package-cache-prepare-entry-parents
-  [root : (& root str)]
-  [key : (& key PackageCacheKey)])
+(define (package-cache-prepare-entry-parents [root : (& str)])
   (:cold) : io.ResultIoUnit
-  (let
-    [git-dir : String (fs.path-join-owned-pair (string.copy root) "git")]
-    [url-dir : String (package-cache-entry-url-dir root key)]
-    [rev-dir : String (package-cache-entry-rev-dir root key)]
-    (package-cache-then-mkdir
-      (package-cache-then-mkdir
-        (package-cache-then-mkdir (fs.try-mkdir-if-missing root) git-dir)
-        url-dir)
-      rev-dir)))
+  (package-cache-then-mkdir
+    (fs.try-mkdir-if-missing root)
+    (package-cache-git-dir root)))
 
 (define (package-cache-finalize-staged
   [staged-path : String]
@@ -406,4 +337,9 @@
           [(ErrIoUnit error)
             (if (fs.file-kind-other? kind)
               (fs.try-remove-dir path)
-              (ErrIoUnit error))]))]))
+              (cfg
+                windows
+                (match error
+                  [(IoPermissionDenied _) (fs.try-remove-read-only-file path)]
+                  [_ (ErrIoUnit error)])
+                (ErrIoUnit error)))]))]))

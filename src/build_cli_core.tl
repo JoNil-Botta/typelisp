@@ -1731,9 +1731,7 @@
     [configured : String (build-configured-package-cache-root manifest-dir)]
     [root : String (build-package-cache-root manifest-dir (& configured))]
     [_ (try (build-ensure-package-cache-root (& root) alias))]
-    (match (package_cache_core.package-cache-prepare-entry-parents
-      (& root)
-      (& key))
+    (match (package_cache_core.package-cache-prepare-entry-parents (& root))
       [(ErrIoUnit error)
         (return
           (Err

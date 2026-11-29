@@ -96,7 +96,7 @@
   (let
     [entry : String (cache.package-cache-entry-path root key)]
     (cache.package-cache-then-mkdir
-      (cache.package-cache-prepare-entry-parents root key)
+      (cache.package-cache-prepare-entry-parents root)
       entry)))
 
 (define (package-cache-parse-ok?

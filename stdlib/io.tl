@@ -400,10 +400,12 @@
 
 ;; Zero means unused, -1 means a writer is allocating, and a positive
 ;; value is the published TLS index plus one. A fresh thread's value is zero.
+;; The element lives in writable static storage. Atomics address the element,
+;; so the global pointer cell stays private and there is no startup initializer.
 (cfg
   windows
-  (define io-windows-error-index : i32
-    0))
+  (define io-windows-error-index : (Array i32 1)
+    (array (cast 0 : i32))))
 
 ;; Only the first writer allocates a process-lifetime slot. This also works
 ;; when io is linked from a prebuilt archive without an io startup wrapper.
@@ -413,7 +415,7 @@
     (let
       [slot : (MutPtr i32)
         (unsafe
-          (ptr-addr-of io-windows-error-index))]
+          (ptr-addr-of (array-ref io-windows-error-index 0)))]
       [state : i32
         (unsafe
           (atomic-load slot))]
@@ -461,7 +463,7 @@
     (let
       [state : i32
         (unsafe
-          (atomic-load (ptr-addr-of io-windows-error-index)))]
+          (atomic-load (ptr-addr-of (array-ref io-windows-error-index 0))))]
       (when (<= state (cast 0 : i32)) (return 0))
       (let
         [saved : i32 (io-win-get-last-error)]

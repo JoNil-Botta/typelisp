@@ -1723,7 +1723,9 @@
             (compiler-comptime-host-session-pools)
             (Var
               (if (= arg-c 1)
-                (ci.intern-source-slice name 0 (string.string-length name))
+                (ctfe_support.ctfe-computed-reference-id
+                  (compiler-comptime-host-session-source-names-value)
+                  (ci.intern-source-slice name 0 (string.string-length name)))
                 (compiler-comptime-host-template-source-id
                   (ci.intern-source-slice name 0 (string.string-length name))))))]
         (compiler-comptime-host-push-expr! node)))))
@@ -5598,25 +5600,12 @@
       0
       false)))
 
-;; Replace a fold's two terminal operands by the folded chain. Like the
-;; interpreted fold of captured syntax, a chain whose terminals are both
-;; hygiene-inert literals is published as the exact hygiene-free root.
 (define (compiler-comptime-host-fold-push!
-  [pools : ast.AstNodePoolContext]
   [operand-value : ctfe_support.CompilerCtfeValue]
-  [first-terminal : i64]
-  [second-terminal : i64]
-  [out-node : i64]) : i64
+  [node : i64]) : i64
   (compiler-comptime-host-drop! 2)
-  (if (and
-    (ctfe_support.ctfe-hygiene-inert-literal-node? pools first-terminal)
-    (ctfe_support.ctfe-hygiene-inert-literal-node? pools second-terminal))
-    (ctfe_support.ctfe-result-hygiene-free-note-for-state!
-      (compiler-comptime-host-session-macro-state-value)
-      out-node)
-    unit)
   (compiler-comptime-host-push!
-    (compiler-comptime-host-expr-value-for-owner operand-value out-node)))
+    (compiler-comptime-host-expr-value-for-owner operand-value node)))
 
 (define (compiler-comptime-host-callback-expr-list-fold-if
   [session : i64]
@@ -5646,22 +5635,18 @@
                 (let
                   [pools : ast.AstNodePoolContext
                     (compiler-comptime-host-value-pools operand-value)]
-                  [out-node : i64
-                    (__tl-project-field
-                      (ctfe_support.ctfe-expr-list-fold-if-node
-                        pools
-                        items
-                        when-true-node
-                        when-false-node
-                        continue-on-true
-                        (ctfe_support.ctfe-expr-list-length items))
-                      node)]
-                  (compiler-comptime-host-fold-push!
-                    pools
-                    operand-value
-                    when-true-node
-                    when-false-node
-                    out-node))]
+                  [fold : ctfe_support.CtfeFold
+                    (ctfe_support.ctfe-expr-list-fold-if-node
+                      (compiler-comptime-host-session-macro-state-value)
+                      true
+                      (compiler-comptime-host-structural-session)
+                      pools
+                      items
+                      when-true-node
+                      when-false-node
+                      continue-on-true
+                      (ctfe_support.ctfe-expr-list-length items))]
+                  (compiler-comptime-host-fold-push! operand-value fold.node))]
               [(None) tlci.tlci-host-callback-status-bad-request])))))))
 
 (define (compiler-comptime-host-callback-expr-clause-list-fold-if
@@ -5691,22 +5676,17 @@
                 (let
                   [pools : ast.AstNodePoolContext
                     (compiler-comptime-host-value-pools operand-value)]
-                  [out-node : i64
-                    (__tl-project-field
-                      (ctfe_support.ctfe-expr-clause-list-fold-if-node
-                        (compiler-comptime-host-structural-session)
-                        pools
-                        items
-                        missing-node
-                        else-not-final-node
-                        (ctfe_support.ctfe-expr-clause-list-length items))
-                      node)]
-                  (compiler-comptime-host-fold-push!
-                    pools
-                    operand-value
-                    missing-node
-                    else-not-final-node
-                    out-node))]
+                  [fold : ctfe_support.CtfeFold
+                    (ctfe_support.ctfe-expr-clause-list-fold-if-node
+                      (compiler-comptime-host-session-macro-state-value)
+                      true
+                      (compiler-comptime-host-structural-session)
+                      pools
+                      items
+                      missing-node
+                      else-not-final-node
+                      (ctfe_support.ctfe-expr-clause-list-length items))]
+                  (compiler-comptime-host-fold-push! operand-value fold.node))]
               [(None) tlci.tlci-host-callback-status-bad-request])))))))
 
 (define (compiler-comptime-host-callback-commit-result

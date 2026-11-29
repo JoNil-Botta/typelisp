@@ -2463,28 +2463,58 @@
         env
         "compile-time evaluation limit exceeded"))))
 
+(define (compiler-ctfe-quote-child-provenance-ok?) : bool
+  (let
+    [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
+    [pools : ast.AstNodePoolContext (ctfe.ctfe-env-pools env)]
+    [bases : i64 (ast.ast-node-pool-context-expr-segment-bases (& pools))]
+    [session : cis.InternStructuralSessionHandle
+      (ctfe.ctfe-env-structural-session env)]
+    [name : i64 (ci.intern "quote-child")]
+    [child : i64
+      (ctfe.ctfe-ast-push
+        env
+        (Var (cis.intern-expression-name-id session 0 name name)))]
+    [quoted : i64 (ctfe.ctfe-ast-push env (Quote child))]
+    [origin : i64 (ast.ast-checked-syntax-origin -1 -1 false)]
+    [marker : i64 (ctfe.ctfe-ast-push env (MacroExpansion quoted origin -1))]
+    [projected : i64
+      (ctfe.ctfe-expr-project-child-with-pools pools marker child false)]
+    (and
+      (not (ctfe.macro-expression-pending-in-node? bases session marker))
+      (ctfe.macro-expression-pending-in-node? bases session projected)
+      (=
+        (ast.ast-syntax-pending-proof
+          (ast.ast-rebuilt-syntax-origin origin quoted child))
+        0))))
+
 (define (compiler-ctfe-checked-expr-constructors-ok?) : bool
   (let
     [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
+    [source-names : ci.InternSourceNameSessionHandle
+      (ctfe.ctfe-env-source-names env)]
+    [session : cis.InternStructuralSessionHandle
+      (cis.intern-structural-session-handle-from-source-names source-names)]
     [x-id : i64 (ctfe.ctfe-materialize-generated-name-id "x")]
     [point-id : i64 (ctfe.ctfe-materialize-generated-name-id "point")]
     [helper-id : i64
       (ctfe.ctfe-materialize-generated-name-id "counter.push-ref")]
-    [x-syntax-id : i64
-      (ctfe.ctfe-string-syntax-name-id
-        (ctfe.ctfe-env-source-names env)
-        "x"
-        x-id)]
+    [x-syntax-id : i64 (ctfe.ctfe-string-syntax-name-id source-names "x" x-id)]
     [point-syntax-id : i64
-      (ctfe.ctfe-string-syntax-name-id
-        (ctfe.ctfe-env-source-names env)
-        "point"
-        point-id)]
+      (ctfe.ctfe-string-syntax-name-id source-names "point" point-id)]
     [helper-syntax-id : i64
       (ctfe.ctfe-string-syntax-name-id
-        (ctfe.ctfe-env-source-names env)
+        source-names
         "counter.push-ref"
         helper-id)]
+    [point-reference : i64
+      (cis.intern-expression-name-id session 0 point-syntax-id point-syntax-id)]
+    [helper-reference : i64
+      (cis.intern-expression-name-id
+        session
+        0
+        helper-syntax-id
+        helper-syntax-id)]
     [true-lit : i64 (ctfe.ctfe-ast-push env (Literal (Bool true)))]
     [false-lit : i64 (ctfe.ctfe-ast-push env (Literal (Bool false)))]
     [true-expr : i64
@@ -2591,17 +2621,17 @@
     [expected-field : i64
       (ast.ast-expr-struct-get-id-with-pools
         (ctfe.ctfe-env-pools env)
-        (ctfe.ctfe-ast-push env (Var point-syntax-id))
+        (ctfe.ctfe-ast-push env (Var point-reference))
         x-syntax-id)]
     [expected-tuple-ref : i64
       (ast.ast-expr-tuple-ref-with-pools
         (ctfe.ctfe-env-pools env)
-        (ctfe.ctfe-ast-push env (Var point-syntax-id))
+        (ctfe.ctfe-ast-push env (Var point-reference))
         1)]
     [expected-field-set : i64
       (ast.ast-expr-struct-set-id-with-pools
         (ctfe.ctfe-env-pools env)
-        (ctfe.ctfe-ast-push env (Var point-syntax-id))
+        (ctfe.ctfe-ast-push env (Var point-reference))
         x-syntax-id
         true-lit)]
     [expected-mut-borrow : i64
@@ -2609,11 +2639,11 @@
         (ctfe.ctfe-env-pools env)
         true
         Inferred
-        (ctfe.ctfe-ast-push env (Var point-syntax-id)))]
+        (ctfe.ctfe-ast-push env (Var point-reference)))]
     [expected-call : i64
       (ast.ast-expr-call-with-pools
         (ctfe.ctfe-env-pools env)
-        (ctfe.ctfe-ast-push env (Var helper-syntax-id))
+        (ctfe.ctfe-ast-push env (Var helper-reference))
         (ast.ast-expr-cons
           expected-mut-borrow
           (& (ast.ast-expr-cons true-lit (& (ast.ast-expr-list-new))))))]
@@ -4606,6 +4636,7 @@
     (unless (compiler-ctfe-expr-list-fold-sketch-ok?) (return 1))
     (unless (compiler-ctfe-builtin-dispatch-reset-ok?) (return 1))
     (unless (compiler-ctfe-pattern-list-bindings-ok?) (return 1))
+    (unless (compiler-ctfe-quote-child-provenance-ok?) (return 1))
     (unless (compiler-ctfe-checked-expr-constructors-ok?) (return 1))
     (unless (compiler-ctfe-checked-expr-inspectors-ok?) (return 1))
     (unless (compiler-ctfe-checked-expr-rejects-non-bool-cond-ok?) (return 1))

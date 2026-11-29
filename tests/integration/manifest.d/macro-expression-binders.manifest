@@ -1,0 +1,2 @@
+# Structural expression names across nested macro expansion.
+macro_expression_binders|all|0,1,2|tests/integration/macro_expression_binders.tl|42|-|-|macro_expression_binders/provider.tl stdlib/comptime.tl|stage-stdlib

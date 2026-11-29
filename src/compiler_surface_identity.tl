@@ -400,7 +400,13 @@
                       (surface-identity-local-ref
                         record.source-name-id
                         source-count)]
-                    (if (or (< module-ref 0) (< macro-ref 0) (< source-ref 0))
+                    ;; A handed binder is scoped to an expression expansion.
+                    ;; The portable macro-local lane encodes template depths.
+                    (if (or
+                      (< module-ref 0)
+                      (< macro-ref 0)
+                      (< source-ref 0)
+                      (>= record.scope-id (ci.intern-structural-key-base)))
                       -2
                       (+
                         (surface-identity-portable-macro-local-offset
@@ -410,7 +416,7 @@
                             (+
                               (*
                                 (+
-                                  (* record.lexical-depth identity-count)
+                                  (* record.scope-id identity-count)
                                   module-ref)
                                 identity-count)
                               macro-ref)

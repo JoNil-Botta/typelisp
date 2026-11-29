@@ -425,10 +425,34 @@
         [_ false])]
     [_ false]))
 
-;; A String-built name, `(comptime.expr-var "...")`, keeps the plain source
-;; id interpreted CTFE gives it; only template `Var`s are template source
-;; (#9681).
-(define (producer-test-plain-var-result-ok?
+;; String-built Vars carry a computed reference in the host's source session.
+(define (producer-test-computed-reference-source
+  [source-names : ci.InternSourceNameSessionHandle]
+  [name-id : i64]) : i64
+  (match (cis.intern-expression-name-record
+    (cis.intern-structural-session-handle-from-source-names source-names)
+    name-id)
+    [(Some record)
+      (if (and
+        (= record.origin-id 0)
+        (= record.fallback-id record.source-name-id))
+        record.source-name-id
+        -1)]
+    [(No) -1]))
+
+(define (producer-test-computed-reference-spelling-ok?
+  [name-id : i64]
+  [expected : (& str)]) : bool
+  (let
+    [source-id : i64
+      (producer-test-computed-reference-source
+        (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-source-names-value)
+        name-id)]
+    (and
+      (ci.intern-renderable-id? source-id)
+      (string.eq (ci.intern-str source-id) expected))))
+
+(define (producer-test-literal-var-result-ok?
   [pools : ast.AstNodePoolContext]
   [expected-name : String]) : bool
   (match (compiler_embedded_stdlib_tlci.compiler-comptime-host-result-value)
@@ -436,7 +460,9 @@
       (match (producer-test-expr-get (& pools) node)
         [(Var name)
           (=
-            name
+            (producer-test-computed-reference-source
+              (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-source-names-value)
+              name)
             (ci.intern-source-slice
               expected-name
               0
@@ -687,7 +713,9 @@
                       (& pools)
                       (ast.ast-expr-list-get (& args) 0 -1))
                       [(Var name-id)
-                        (string.eq (ci.intern-str name-id) "test.gen.i64")]
+                        (producer-test-computed-reference-spelling-ok?
+                          name-id
+                          "test.gen.i64")]
                       [_ false]))]
                 [_ false])))]
         [_ false])]
@@ -1288,16 +1316,15 @@
 ;; `var-operand` false passes a non-identifier first operand instead, so the
 ;; shape probe's negative answer and the wildcard arm stay covered too.
 ;; Refs #5700.
-;; A computed identifier is interned from its assembled spelling, so it carries
-;; no template-source mark -- compare the text, the way the `gen` fixture's
-;; computed module name does.
+;; The computed reference retains the assembled spelling as its fallback.
 (define (producer-test-alias-result-ok?
   [pools : ast.AstNodePoolContext]
   [expected : String]) : bool
   (match (compiler_embedded_stdlib_tlci.compiler-comptime-host-result-value)
     [(Expr node _)
       (match (producer-test-expr-get (& pools) node)
-        [(Var name-id) (string.eq (ci.intern-str name-id) expected)]
+        [(Var name-id)
+          (producer-test-computed-reference-spelling-ok? name-id expected)]
         [_ false])]
     [_ false]))
 
@@ -1447,11 +1474,10 @@
               (match (compiler_embedded_stdlib_tlci.compiler-comptime-host-result-value)
                 [(Expr node _)
                   (match (producer-test-expr-get (& pools) node)
-                    ;; expr-var-from-value resolves the name through the
-                    ;; source-name session rather than the template-source
-                    ;; mark, so compare rendered text like the `gen` fixture.
                     [(Var name-id)
-                      (string.eq (ci.intern-str name-id) "picked.name")]
+                      (producer-test-computed-reference-spelling-ok?
+                        name-id
+                        "picked.name")]
                     [_ false])]
                 [_ false]))])]
       (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-close!)
@@ -1836,7 +1862,12 @@
               (match (compiler_embedded_stdlib_tlci.compiler-comptime-host-result-value)
                 [(Expr node _)
                   (match (producer-test-expr-get (& pools) node)
-                    [(Var name-id) (string.eq (ci.intern-str name-id) module)]
+                    [(Var name-id)
+                      (=
+                        (producer-test-computed-reference-source
+                          (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-source-names-value)
+                          name-id)
+                        module-id)]
                     [_ false])]
                 [_ false]))])]
       (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-close!)
@@ -3319,7 +3350,7 @@
               (compiler_embedded_stdlib_tlci.compiler-comptime-host-result-ready?)
               (if (= body-count 2)
                 (producer-test-whenlike-result-ok? pools condition first second)
-                (producer-test-plain-var-result-ok?
+                (producer-test-literal-var-result-ok?
                   pools
                   "core-when-missing-body")))])]
       (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-close!)
@@ -4236,7 +4267,12 @@
           (match (compiler_embedded_stdlib_tlci.compiler-comptime-host-result-value)
             [(Expr node _)
               (match (producer-test-expr-get (& pools) node)
-                [(Var name-id) (= name-id source-id)]
+                [(Var name-id)
+                  (=
+                    (producer-test-computed-reference-source
+                      source-names
+                      name-id)
+                    source-id)]
                 [_ false])]
             [_ false]))]
       (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-close!)
@@ -4352,7 +4388,9 @@
                 (& pools)
                 (ast.ast-expr-list-get (& args) 0 -1))
                 [(Var name-id)
-                  (string.eq (ci.intern-str name-id) "clone.module")]
+                  (producer-test-computed-reference-spelling-ok?
+                    name-id
+                    "clone.module")]
                 [_ false]))]
           [_ false])
         (match (producer-test-expr-get

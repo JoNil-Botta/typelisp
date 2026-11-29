@@ -1,0 +1,2 @@
+suites	instruction-main,realistic-kernel
+benchmark/c-scalar/compress_lz77_huff	284162799

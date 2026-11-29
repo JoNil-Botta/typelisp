@@ -879,14 +879,19 @@
             explicit-manifest)
             [(CompilerLoadNoPath)
               (io.print-error
-                "could not find typelisp.pkg from '.' or any parent directory")
+                (load.compiler-load-render-package-diagnostic
+                  (load.compiler-load-missing-package-manifest-diagnostic
+                    "could not find typelisp.pkg from '.' or any parent directory")))
               1]
             [(CompilerLoadSomePath path)
               (match (load.compiler-load-read-manifest (& path))
                 [(Err diagnostic)
                   (io.print-error
                     (str_cat.str-cat
-                      "invalid package manifest: "
+                      "error["
+                      (diag.compiler-diagnostic-code-or-empty
+                        (& (deref diagnostic)))
+                      "]: invalid package manifest: "
                       (config-redact (& path) false)
                       ":"
                       (string.int->string

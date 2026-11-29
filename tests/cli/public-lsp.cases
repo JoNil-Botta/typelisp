@@ -21,6 +21,34 @@ stdout contains "id":1
 stdout contains "capabilities"
 stdout contains "id":2
 
+case lsp-package-manifest-diagnostic
+file typelisp.pkg
+(package (name "bad") (version "1") (name "again"))
+end-file
+file main.tl
+(define (main) : i64 0)
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\"}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"version\":1,\"text\":\"(define (main) : i64 0)\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\"}}}"
+frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+end-file
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" > "{{dir}}/lsp.in"
+run lsp < "{{dir}}/lsp.in"
+stderr empty
+stdout match "method":"textDocument/publishDiagnostics".*"uri":"file:[^"]*/typelisp[.]pkg","diagnostics":\[\{"range":\{"start":\{"line":0,"character":36\},"end":\{"line":0,"character":49\}\}.*"code":"E0403"
+stdout contains "uri":"{{root-uri}}/typelisp.pkg","diagnostics":[{"range":{"start":{"line":0,"character":36}
+stdout not-contains "code":"E0100"
+stdout contains "uri":"{{root-uri}}/main.tl","diagnostics":[]
+stdout contains "uri":"{{root-uri}}/typelisp.pkg","diagnostics":[]
+
 # Linux runs REPL expressions in the corpus; this keeps one on Windows.
 case selfhost-repl-scratch-smoke
 hosts windows

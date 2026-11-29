@@ -106,6 +106,7 @@
   (dump-ir-pass String)
   (verify-ir bool)
   (trace-passes bool)
+  (prefix-cache-stats bool)
   (paths cli_option.CompilerInvocationPaths)
   (shared-object bool))
 
@@ -115,6 +116,7 @@
     false
     false
     ""
+    false
     false
     false
     (cli_option.compiler-invocation-paths)
@@ -150,7 +152,6 @@
     cli_svec.Vec
     be_state.CompilerBackendMode
     i64
-    bool
     bool
     String))
 
@@ -257,27 +258,25 @@
 
 (define (compile-cli-config-from
   [input-idx : i64]
-  [count : i64]
+  [args : cli_option.CliArgs]
   [request : (&mut CompileCliRequest)])
   (:cold) : ResultCompileCliConfig
   (cond
-    [(>= input-idx count) (Err "compile: expected source path")]
-    [(cli_option.cli-flag? (io.arg input-idx))
+    [(>= input-idx args.count) (Err "compile: expected source path")]
+    [(cli_option.cli-flag? (cli_option.cli-args-at (& args) input-idx))
       (Err "compile: expected source path before flags")]
     [else
-      (let
-        [input-path : String (io.arg input-idx)]
-        [args : cli_option.CliArgs
-          (cli_option.cli-args
-            "compile"
-            (str_cat.str-cat
-              "--stdlib-root <dir> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
+      (set!
+        args.specs
+        (str_cat.str-cat
+          "--stdlib-root <dir> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
                --debug|-g|--backtrace --backend-mode <mode> --profile-allocations
                --extra-tli <file> -o <file> --pic --no-entry --emit-ir --emit-tli
                --dump-ir --verify-ir --trace-passes "
-              (tli_cli.tli-sysroot-cli-options))
-            (+ input-idx 1)
-            count)]
+          (tli_cli.tli-sysroot-cli-options)))
+      (set! args.next (+ input-idx 1))
+      (let
+        [input-path : String (cli_option.cli-args-at (& args) input-idx)]
         [options : cli_option.CliCompileOptions
           (cli_option.cli-compile-options-with-paths
             (cli_option.clone-compiler-invocation-paths (& request.paths)))]
@@ -323,10 +322,11 @@
                 ;; An optional `after-<pass>` value selects the dump point.
                 (when
                   (and
-                    (< args.next count)
-                    (compile-cli-after-pass? (io.arg args.next)))
+                    (< args.next args.count)
+                    (compile-cli-after-pass?
+                      (cli_option.cli-args-at (& args) args.next)))
                   (let
-                    [value : String (io.arg args.next)]
+                    [value : String (cli_option.cli-args-at (& args) args.next)]
                     (set!
                       request.dump-ir-pass
                       (string.substring
@@ -392,31 +392,30 @@
 
 (define (compile-cli-batch-config-from
   [batch-path-idx : i64]
-  [count : i64]
+  [args : cli_option.CliArgs]
   [request : (&mut CompileCliRequest)])
   (:cold) : ResultCompileCliBatchConfig
   (if (or
-    (>= batch-path-idx count)
-    (cli_option.cli-flag? (io.arg batch-path-idx)))
+    (>= batch-path-idx args.count)
+    (cli_option.cli-flag? (cli_option.cli-args-at (& args) batch-path-idx)))
     (Err "compile: --batch requires a list file")
     (let
-      [batch-path : String (io.arg batch-path-idx)]
-      [args : cli_option.CliArgs
-        (cli_option.cli-args
-          "compile"
-          (str_cat.str-cat
-            "--stdlib-root <dir> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
-             --debug|-g|--backtrace --backend-mode <mode> --profile-allocations
-             --extra-tli <file> -o --emit-ir --emit-tli --pic --no-entry --verify-ir
-             --prefix-cache-stats --windows-coff-plan "
-            (tli_cli.tli-sysroot-cli-options))
-          (+ batch-path-idx 1)
-          count)]
+      [_ : unit
+        (begin
+          (set!
+            args.specs
+            (str_cat.str-cat
+              "--stdlib-root <dir> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
+                 --debug|-g|--backtrace --backend-mode <mode> --profile-allocations
+                 --extra-tli <file> -o --emit-ir --emit-tli --pic --no-entry --verify-ir
+                 --prefix-cache-stats --windows-coff-plan "
+              (tli_cli.tli-sysroot-cli-options)))
+          (set! args.next (+ batch-path-idx 1)))]
+      [batch-path : String (cli_option.cli-args-at (& args) batch-path-idx)]
       [options : cli_option.CliCompileOptions
         (cli_option.cli-compile-options-with-paths
           (cli_option.clone-compiler-invocation-paths (& request.paths)))]
       [emit-ir : bool false]
-      [prefix-cache-stats : bool false]
       [has-windows-coff-plan : bool false]
       [windows-coff-plan-path : String ""]
       (while (cli_option.cli-args-next! (&mut args))
@@ -444,7 +443,7 @@
             [(string.eq args.name "--no-entry")
               (compile-cli-no-entry-option! (&mut args) request)]
             [(string.eq args.name "--prefix-cache-stats")
-              (set! prefix-cache-stats true)]
+              (set! request.prefix-cache-stats true)]
             ;; The result path is taken by hand: a duplicate is reported
             ;; before a missing path, and a flag is no path.
             [(string.eq args.name "--windows-coff-plan")
@@ -454,13 +453,16 @@
                     (&mut args)
                     "compile: --windows-coff-plan was provided more than once")]
                 [(or
-                    (>= args.next count)
-                    (cli_option.cli-flag? (io.arg args.next)))
+                    (>= args.next args.count)
+                    (cli_option.cli-flag?
+                      (cli_option.cli-args-at (& args) args.next)))
                   (cli_option.cli-args-fail!
                     (&mut args)
                     "compile: --windows-coff-plan requires a result path")]
                 [else
-                  (set! windows-coff-plan-path (io.arg args.next))
+                  (set!
+                    windows-coff-plan-path
+                    (cli_option.cli-args-at (& args) args.next))
                   (set! has-windows-coff-plan true)
                   (+= args.next 1)])]
             [else (compile-cli-unknown-argument! (&mut args))])))
@@ -502,20 +504,21 @@
                 values.cfgs
                 (build_run_core.source-tool-backend-mode values.backend-mode)
                 values.opt-level
-                prefix-cache-stats
                 has-windows-coff-plan
                 windows-coff-plan-path))])))))
 
 ;; `compile-cli-run` serves only `typelisp compile`.
 (define (compile-cli-dispatch
-  [count : i64]
+  [args : cli_option.CliArgs]
   [request : (&mut CompileCliRequest)])
   (:cold) : CompileCliAction
-  (if (and (> count 2) (string.eq (io.arg 2) "--batch"))
-    (match (compile-cli-batch-config-from 3 count request)
+  (if (and
+    (> args.count 2)
+    (string.eq (cli_option.cli-args-at (& args) 2) "--batch"))
+    (match (compile-cli-batch-config-from 3 args request)
       [(Ok config) (Batch config)]
       [(Err message) (Error message)])
-    (match (compile-cli-config-from 2 count request)
+    (match (compile-cli-config-from 2 args request)
       [(Ok config) (Run config)]
       [(EmitTli config) (CompileCliAction.EmitTli config)]
       [(Err message) (Error message)])))
@@ -1945,7 +1948,6 @@
           cfgs
           backend-mode
           opt-level
-          prefix-cache-stats
           has-windows-coff-plan
           windows-coff-plan-path)
         (let
@@ -1994,7 +1996,7 @@
                   backend-mode
                   opt-level
                   request)))]
-          (if prefix-cache-stats
+          (if request.prefix-cache-stats
             (compiler_driver_core.compiler-driver-state-prefix-cache-print-stats
               state
               "compile-batch")
@@ -2399,7 +2401,8 @@
   (:cold) : i64
   (let
     [request : CompileCliRequest (compile-cli-request)]
-    [action : CompileCliAction (compile-cli-dispatch count (&mut request))]
+    [args : cli_option.CliArgs (cli_option.cli-args "compile" "" 2 count)]
+    [action : CompileCliAction (compile-cli-dispatch args (&mut request))]
     [profile? : bool request.allocation-profile]
     (if profile?
       (begin

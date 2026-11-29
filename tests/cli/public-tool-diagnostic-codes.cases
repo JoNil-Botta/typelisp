@@ -18,13 +18,13 @@ stdout empty
 stderr contains error[E0601]:
 stderr contains --no-such-option
 
-case tool-package-discovery
+case tool-package-manifest-read
 each fmt lint doc test
 run {{each}} --manifest-path "{{dir}}/missing.pkg"
 exit 1
 stdout empty
-stderr contains error[E0602]:
-stderr contains missing.pkg
+stderr match ^invalid package manifest: error\[E0401\]:
+stderr contains missing.pkg:1:1
 
 case tool-batch-read
 step doc-batch-read

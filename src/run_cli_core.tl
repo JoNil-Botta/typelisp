@@ -250,8 +250,8 @@
   [runtime-args : process.ProcessStringList])
   (:cold) : i64
   (match (build_cli_core.build-load-manifest (string.copy (& manifest-path)))
-    [(Err message)
-      (io.print-error (str_cat.str-cat "Error: " message))
+    [(Err failure)
+      (build_cli_core.build-package-print-failure failure)
       1]
     [(Ok manifest)
       (unless
@@ -302,7 +302,9 @@
         has-manifest)
         [(CompilerLoadNoPath)
           (io.print-error
-            "could not find typelisp.pkg from '.' or any parent directory")
+            (load.compiler-load-render-package-diagnostic
+              (load.compiler-load-missing-package-manifest-diagnostic
+                "could not find typelisp.pkg from '.' or any parent directory")))
           1]
         [(CompilerLoadSomePath path)
           (run-cli-run-package-from-path

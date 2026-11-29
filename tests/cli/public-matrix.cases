@@ -860,6 +860,7 @@ step fetched-native-input-changed
 exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/fetched/typelisp.pkg" --target linux-x86_64 --opt-level 0
 exit 1
 stdout empty
+stderr contains error[E0410]:
 stderr contains checkout inventory: changed file at `vendor/libffi_add7.a`
 sh mv "{{dir}}/native-repo.offline" "{{dir}}/native-repo"
 step fetched-native-input-refetched
@@ -869,6 +870,7 @@ same "{{archive}}" "{{dir}}/wrap/vendor/libffi_add7.a"
 step fetched-escape
 exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/escape/typelisp.pkg" --target linux-x86_64 --opt-level 0
 exit nonzero
+stderr contains error[E0410]:
 stderr contains field `linux-search-paths` path `../..` is not confined to locked checkout
 test ! -e "{{dir}}/escape/target/dev/escape_app"
 

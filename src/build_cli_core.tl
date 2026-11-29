@@ -106,9 +106,25 @@
   (Ok BuildCliConfig)
   (Err String))
 
+(defenum BuildPackageFailure
+  (ManifestFailure (Box compiler_diagnostic.CompilerDiagnostic))
+  (DependencyManifestFailure
+    String
+    (Box compiler_diagnostic.CompilerDiagnostic))
+  (PackageFailure (Box compiler_diagnostic.CompilerDiagnostic))
+  (OperationalFailure String))
+
+(defenum ResultBuildPackageString
+  (Ok String)
+  (Err BuildPackageFailure))
+
+(defenum ResultBuildPackageLockEntry
+  (Ok package_lock_core.PackageLockEntry)
+  (Err BuildPackageFailure))
+
 (defenum ResultBuildManifest
   (Ok load.CompilerPkgManifest)
-  (Err String))
+  (Err BuildPackageFailure))
 
 (defstruct BuildPackageCompileContext
   (root-compiler bool)
@@ -192,15 +208,15 @@
 
 (defenum ResultBuildPackageGraph
   (Ok BuildPackageGraph)
-  (Err String))
+  (Err BuildPackageFailure))
 
 (defenum ResultBuildPackageGraphState
   (Ok BuildPackageGraphState)
-  (Err String))
+  (Err BuildPackageFailure))
 
 (defenum ResultBuildPackageGraphNode
   (Ok BuildPackageGraphNode)
-  (Err String))
+  (Err BuildPackageFailure))
 
 (defstruct BuildGitDependency
   (remote String)
@@ -213,11 +229,11 @@
 
 (defenum ResultBuildGitDependency
   (Ok BuildGitDependency)
-  (Err String))
+  (Err BuildPackageFailure))
 
 (defenum ResultBuildResolvedGitDependency
   (Ok BuildResolvedGitDependency)
-  (Err String))
+  (Err BuildPackageFailure))
 
 (defenum ResultBuildString
   (Ok String)
@@ -235,7 +251,7 @@
 
 (defenum ResultBuildPackageLockState
   (Ok BuildPackageLockState)
-  (Err String))
+  (Err BuildPackageFailure))
 
 (defstruct BuildResolvedPkgDep
   (dep load.CompilerPkgDep)
@@ -243,7 +259,7 @@
 
 (defenum ResultBuildResolvedPkgDep
   (Ok BuildResolvedPkgDep)
-  (Err String))
+  (Err BuildPackageFailure))
 
 (defstruct BuildResolvedPkgDeps
   (deps load.CompilerPkgDepList)
@@ -252,7 +268,7 @@
 
 (defenum ResultBuildResolvedPkgDeps
   (Ok BuildResolvedPkgDeps)
-  (Err String))
+  (Err BuildPackageFailure))
 
 (defstruct BuildPackageWorkerConfig
   (manifest-path String)
@@ -276,7 +292,7 @@
 (defenum ResultBuildPackageGraphWorker
   (:cleanup cleanup-result-build-package-graph-worker)
   (Ok BuildPackageGraphWorker (:owned))
-  (Err String))
+  (Err BuildPackageFailure))
 
 (defenum BuildPackageGraphWorkerList
   (:cleanup cleanup-build-package-graph-worker-list)
@@ -300,7 +316,7 @@
 (defenum ResultBuildPackageSchedulePass
   (:cleanup cleanup-result-build-package-schedule-pass)
   (Ok BuildPackageSchedulePass (:owned))
-  (Err String))
+  (Err BuildPackageFailure))
 
 (defenum ResultBuildPackageWait
   (Ok build_string_i64_map.Map)
@@ -348,6 +364,35 @@
   (str_cat.str-cat
     "invalid package manifest: "
     (load.compiler-load-render-manifest-diagnostic diag)))
+
+(define (build-package-failure
+  [kind : compiler_diagnostic.CompilerPackageKind]
+  [path : String]
+  [message : String])
+  (:cold) : BuildPackageFailure
+  (PackageFailure
+    (box
+      (compiler_diagnostic.compiler-diagnostic-package-at-start
+        kind
+        path
+        message))))
+
+(define (build-package-render-failure [failure : BuildPackageFailure])
+  (:cold) : String
+  (match failure
+    [(ManifestFailure diag) (build-invalid-manifest-message (deref diag))]
+    [(DependencyManifestFailure alias diag)
+      (build_run_core.source-tool-dependency-error
+        (& alias)
+        (build-invalid-manifest-message (deref diag)))]
+    [(PackageFailure diag)
+      (compiler_diagnostic.compiler-diagnostic-render-tool-source
+        (& (deref diag)))]
+    [(OperationalFailure message) message]))
+
+(define (build-package-print-failure [failure : BuildPackageFailure])
+  (:cold) : unit
+  (io.print-error (build-package-render-failure failure)))
 
 (define (build-backend-mode-name [mode : be_state.CompilerBackendMode])
   (:cold) : String
@@ -861,7 +906,7 @@
   (:cold) : ResultBuildManifest
   (match (load.compiler-load-read-manifest (& manifest-path))
     [(Ok manifest) (Ok manifest)]
-    [(Err diag) (Err (build-invalid-manifest-message (deref diag)))]))
+    [(Err diag) (Err (ManifestFailure diag))]))
 
 (define (build-package-output-dir-profile
   [manifest-dir : String]
@@ -1012,21 +1057,29 @@
           (Stale "not a regular file"))]
       [(ErrFsMetadata _) (Missing)])))
 
-(define (build-package-artifact-status-error-message
+(define (build-package-artifact-status-failure
   [package-name : String]
   [role-name : String]
   [path : String]
   [state : BuildPackageArtifactState])
-  (:cold) : String
-  (str_cat.str-cat
-    "build: package dependency `"
-    package-name
-    "` did not produce "
-    role-name
-    " artifact "
-    path
-    ": "
-    (build-package-artifact-state-render state)))
+  (:cold) : BuildPackageFailure
+  (let
+    [kind : compiler_diagnostic.CompilerPackageKind
+      (match (& state)
+        [(Stale _) CacheIntegrity]
+        [_ CacheAdmission])]
+    (build-package-failure
+      kind
+      (string.copy (& path))
+      (str_cat.str-cat
+        "build: package dependency `"
+        package-name
+        "` did not produce "
+        role-name
+        " artifact "
+        path
+        ": "
+        (build-package-artifact-state-render state)))))
 
 (define (build-package-kind-lib? [kind : load.CompilerPkgKind])
   (:cold) : bool
@@ -1066,48 +1119,63 @@
     (Fetched declared.alias (build-package-dep-root manifest-dir resolved))
     (Local)))
 
+(define (build-package-checkout-result
+  [root : (& str)]
+  [result : package_source_core.ResultPackageSourceConfinedPath])
+  (:cold) : ResultBuildPackageString
+  (match result
+    [(Ok path) (Ok path)]
+    [(Err message)
+      (Err (build-package-failure CacheIntegrity (string.copy root) message))]))
+
 (define (build-package-validate-fetched-checkout-before-manifest
   [provenance : BuildPackageSourceProvenance])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (match provenance
     [(Local) (Ok "")]
     [(Fetched alias checkout-root)
       (let
         [_
           (try
-            (package_source_core.package-source-confined-existing-file
-              alias
-              "manifest"
-              "typelisp.pkg"
-              checkout-root))]
+            (build-package-checkout-result
+              (& checkout-root)
+              (package_source_core.package-source-confined-existing-file
+                alias
+                "manifest"
+                "typelisp.pkg"
+                (string.copy (& checkout-root)))))]
         (Ok ""))]))
 
 (define (build-package-validate-fetched-checkout
   [provenance : BuildPackageSourceProvenance]
   [manifest : load.CompilerPkgManifest])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (match provenance
     [(Local) (Ok "")]
     [(Fetched _ checkout-root)
       (let
         [_
           (try
-            (package_source_core.package-source-confined-existing-file
-              (owned_view.compiler-owned-shared-view manifest.name)
-              "entry"
-              manifest.entry
-              (owned_view.compiler-owned-shared-view checkout-root)))]
+            (build-package-checkout-result
+              (& checkout-root)
+              (package_source_core.package-source-confined-existing-file
+                (string.copy (& manifest.name))
+                "entry"
+                manifest.entry
+                (string.copy (& checkout-root)))))]
         (let
           [_
             (try
-              (package_source_core.package-source-fetched-checkout-audit
-                manifest.name
-                checkout-root))]
+              (build-package-checkout-result
+                (& checkout-root)
+                (package_source_core.package-source-fetched-checkout-audit
+                  manifest.name
+                  (string.copy (& checkout-root)))))]
           (Ok "")))]))
 
 (define (build-package-validate-graph-node-checkout
   [node : BuildPackageGraphNode])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (build-package-validate-fetched-checkout node.provenance node.manifest))
 
 (define (build-string-index-from
@@ -1129,30 +1197,49 @@
     "` "
     ,message))
 
-(define (build-parse-git-dependency [alias : String] [path : String])
+(define (build-parse-git-dependency
+  [manifest-dir : (& str)]
+  [alias : String]
+  [path : String])
   (:cold) : ResultBuildGitDependency
   (let
     [n : i64 (string.string-length path)]
     [hash : i64 (build-string-index-from (& path) '#' 0 n)]
     (if (<= hash 0)
-      (Err (build-git-dep-error alias "has invalid normalized path"))
+      (Err
+        (build-package-failure
+          DependencyGraph
+          (string.copy manifest-dir)
+          (build-git-dep-error alias "has invalid normalized path")))
       (let
         [remote : String (string.substring (& path) 0 hash)]
         [pin : String (string.substring (& path) (+ hash 1) (- n (+ hash 1)))]
         [pin-len : i64 (string.string-length pin)]
         [eq : i64 (build-string-index-from (& pin) '=' 0 pin-len)]
         (if (<= eq 0)
-          (Err (build-git-dep-error alias "has invalid pin"))
+          (Err
+            (build-package-failure
+              DependencyGraph
+              (string.copy manifest-dir)
+              (build-git-dep-error alias "has invalid pin")))
           (let
             [kind : String (string.substring (& pin) 0 eq)]
             [value : String
               (string.substring (& pin) (+ eq 1) (- pin-len (+ eq 1)))]
             [kind-for-check : String (string.copy (& kind))]
             (if (= (string.string-length value) 0)
-              (Err (build-git-dep-error alias "has empty pin"))
+              (Err
+                (build-package-failure
+                  DependencyGraph
+                  (string.copy manifest-dir)
+                  (build-git-dep-error alias "has empty pin")))
               (if (load.compiler-load-github-pin-kind-valid? kind-for-check)
                 (Ok (BuildGitDependency remote kind value))
-                (Err (build-git-dep-error alias "has invalid pin kind"))))))))))
+                (Err
+                  (build-package-failure
+                    DependencyGraph
+                    (string.copy manifest-dir)
+                    (build-git-dep-error alias "has invalid pin kind")))))))))))
 
 (define (build-git-dep-pin-kind
   [alias : String]
@@ -1177,18 +1264,26 @@
   (let
     [path : String (build-package-lock-path manifest-dir)]
     (match (package_lock_core.package-lock-transaction-read (string.copy path))
-      [(Err message) (Err (str_cat.str-cat "build: " message))]
+      [(Err message)
+        (Err
+          (build-package-failure
+            LockPublication
+            (string.copy (& path))
+            (str_cat.str-cat "build: " message)))]
       [(Ok snapshot)
         (if snapshot.existed
           (match (package_lock_core.package-lock-parse
             (& (string.copy snapshot.source)))
             [(Err message)
               (Err
-                (str_cat.str-cat
-                  "build: invalid package lock '"
-                  path
-                  "': "
-                  message))]
+                (build-package-failure
+                  LockFormat
+                  (string.copy (& path))
+                  (str_cat.str-cat
+                    "build: invalid package lock '"
+                    path
+                    "': "
+                    message)))]
             [(Ok lock)
               (Ok
                 (BuildPackageLockState path lock.entries true snapshot.source))])
@@ -1199,7 +1294,7 @@
   [controls : (& lock_controls.PackageLockTestControls)]
   [state : BuildPackageLockState]
   [entries : package_lock_entry_vec.Vec])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (let
     [lock : package_lock_core.PackageLockFile
       (package_lock_core.PackageLockFile
@@ -1217,7 +1312,12 @@
       snapshot
       text)
       [(Ok _) (Ok path)]
-      [(Err message) (Err (str_cat.str-cat "build: " message))])))
+      [(Err message)
+        (Err
+          (build-package-failure
+            LockPublication
+            (string.copy (& path))
+            (str_cat.str-cat "build: " message)))])))
 
 (define (build-package-lock-entry-matches?
   [entry : package_lock_core.PackageLockEntry]
@@ -1280,16 +1380,22 @@
     "` is stale; run with --update-lock to refresh typelisp.lock"))
 
 (define (build-package-lock-entry
+  [manifest-dir : (& str)]
   [alias : String]
   [dep : (& dep BuildGitDependency)]
   [commit : String])
-  (:cold) : package_lock_core.ResultPackageLockEntry
+  (:cold) : ResultBuildPackageLockEntry
   (let
     [kind
-      (try
-        (build-git-dep-pin-kind
-          (owned_view.compiler-owned-shared-view alias)
-          dep))]
+      (match (build-git-dep-pin-kind (string.copy (& alias)) dep)
+        [(Ok kind) kind]
+        [(Err message)
+          (return
+            (Err
+              (build-package-failure
+                LockFormat
+                (build-package-lock-path (string.copy manifest-dir))
+                message)))])]
     (Ok
       (package_lock_core.PackageLockEntry
         alias
@@ -1359,7 +1465,7 @@
 (define (build-run-git-dependency
   [context : String]
   [command : process.ProcessCommand])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (let
     [redirect : String
       (cond
@@ -1375,35 +1481,41 @@
         [else ""])]
     (if (> (string.string-length redirect) 0)
       (Err
-        (str_cat.str-cat
-          context
-          " refused inherited "
-          redirect
-          "; unset it to keep dependency Git metadata local"))
-      (build-run-captured context command))))
+        (OperationalFailure
+          (str_cat.str-cat
+            context
+            " refused inherited "
+            redirect
+            "; unset it to keep dependency Git metadata local")))
+      (match (build-run-captured context command)
+        [(Ok output) (Ok output)]
+        [(Err message) (Err (OperationalFailure message))]))))
 
 (define (build-trim-command-output [output : String])
   (:cold) : String
   (string.trim (& output)))
 
 (define (build-resolve-git-head [alias : String] [root : String])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (let
     [output
       (try
         (build-run-git-dependency
           (build-git-dep-error alias "git rev-parse")
-          (build-git-rev-parse-command root)))]
+          (build-git-rev-parse-command (string.copy (& root)))))]
     [commit : String (build-trim-command-output output)]
     (if (package_cache_core.package-cache-canonical-commit? (& commit))
       (Ok commit)
       (Err
-        (build-git-dep-error
-          alias
-          (str_cat.str-cat
-            "git rev-parse HEAD reported non-canonical commit `"
-            commit
-            "`; expected a full lowercase hexadecimal object ID (40 or 64 digits)"))))))
+        (build-package-failure
+          CacheIntegrity
+          root
+          (build-git-dep-error
+            alias
+            (str_cat.str-cat
+              "git rev-parse HEAD reported non-canonical commit `"
+              commit
+              "`; expected a full lowercase hexadecimal object ID (40 or 64 digits)")))))))
 
 (define (build-git-dep-rev? [dep : (& dep BuildGitDependency)])
   (:cold) : bool
@@ -1445,13 +1557,16 @@
         (build-mkdir-ok? path)))))
 
 (define (build-ensure-package-cache-root [root : (& str)] [alias : (& str)])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (if (build-ensure-directory-tree? root)
     (Ok (string.copy root))
     (Err
-      (build-git-dep-error
-        (string.copy alias)
-        "could not create package cache directory"))))
+      (build-package-failure
+        CacheAdmission
+        (string.copy root)
+        (build-git-dep-error
+          (string.copy alias)
+          "could not create package cache directory")))))
 
 (define (build-package-cache-io-error
   [alias : String]
@@ -1472,12 +1587,15 @@
   [alias : String]
   [entry-path : String]
   [attempt : i64])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (if (> attempt 16)
     (Err
-      (build-git-dep-error
-        alias
-        "package cache has no free corrupt backup path"))
+      (build-package-failure
+        CacheIntegrity
+        (string.copy (& entry-path))
+        (build-git-dep-error
+          alias
+          "package cache has no free corrupt backup path")))
     (let
       [backup : String
         (build-package-cache-conflict-backup-path
@@ -1492,15 +1610,18 @@
           [(OkIoUnit) (Ok backup)]
           [(ErrIoUnit error)
             (Err
-              (build-package-cache-io-error
-                alias
-                "package cache move corrupt entry"
-                error))])))))
+              (build-package-failure
+                CacheIntegrity
+                (string.copy (& entry-path))
+                (build-package-cache-io-error
+                  alias
+                  "package cache move corrupt entry"
+                  error)))])))))
 
 (define (build-package-cache-move-conflict
   [alias : String]
   [entry-path : String])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (match (fs.try-file-kind-no-follow (& entry-path))
     [(OkFsFileKind _)
       (build-package-cache-move-conflict-attempt alias entry-path 1)]
@@ -1515,31 +1636,37 @@
     (string.copy configured)))
 
 (define (build-package-cache-new-stage [alias : (& str)] [root : (& str)])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (let
     [parent : String (package_cache_core.package-cache-staging-root root)]
     (match (fs.try-mkdir-if-missing (& parent))
       [(ErrIoUnit error)
         (Err
-          (build-package-cache-io-error
-            (string.copy alias)
-            "create cache staging root"
-            error))]
+          (build-package-failure
+            CacheAdmission
+            (string.copy (& parent))
+            (build-package-cache-io-error
+              (string.copy alias)
+              "create cache staging root"
+              error)))]
       [(OkIoUnit)
         (match (fs.try-create-temp-dir-in (& parent) "dep")
           [(OkIoString stage) (Ok stage)]
           [(ErrIoString error)
             (Err
-              (build-package-cache-io-error
-                (string.copy alias)
-                "create cache stage"
-                error))])])))
+              (build-package-failure
+                CacheAdmission
+                (string.copy (& parent))
+                (build-package-cache-io-error
+                  (string.copy alias)
+                  "create cache stage"
+                  error)))])])))
 
 (define (build-package-cache-checkout
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
   [stage : (& str)])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (let
     [_
       (try
@@ -1561,7 +1688,7 @@
   [alias : (& str)]
   [stage : (& str)]
   [key : (& package_cache_core.PackageCacheKey)])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (let
     [raw
       (try
@@ -1587,23 +1714,46 @@
         (& raw)
         (& listing))
         [(Ok value) value]
-        [(Err reason) (return (Err (build-git-dep-error alias reason)))])]
+        [(Err reason)
+          (return
+            (Err
+              (build-package-failure
+                CacheIntegrity
+                (string.copy stage)
+                (build-git-dep-error alias reason))))])]
     [encoded
       (match (inventory_codec.git-inventory-encode (& inventory))
         [(Ok value) value]
-        [(Err reason) (return (Err (build-git-dep-error alias reason)))])]
+        [(Err reason)
+          (return
+            (Err
+              (build-package-failure
+                CacheIntegrity
+                (string.copy stage)
+                (build-git-dep-error alias reason))))])]
     (match (cache_inventory.package-inventory-verify
       stage
       (& key.commit)
       (& raw)
       (& inventory))
-      [(Err reason) (return (Err (build-git-dep-error alias reason)))]
+      [(Err reason)
+        (return
+          (Err
+            (build-package-failure
+              CacheIntegrity
+              (string.copy stage)
+              (build-git-dep-error alias reason))))]
       [(Ok _) unit])
     (unless
       (package_cache_core.package-cache-manifest-regular? stage)
       (return
         (Err
-          (build-git-dep-error alias "fetched package is missing typelisp.pkg"))))
+          (build-package-failure
+            CacheAdmission
+            (string.copy stage)
+            (build-git-dep-error
+              alias
+              "fetched package is missing typelisp.pkg")))))
     (match (package_cache_core.package-cache-write-complete-marker
       stage
       key
@@ -1612,10 +1762,13 @@
       [(OkIoUnit) (Ok (string.copy stage))]
       [(ErrIoUnit error)
         (Err
-          (build-package-cache-io-error
-            (string.copy alias)
-            "write cache proof"
-            error))])))
+          (build-package-failure
+            CacheAdmission
+            (string.copy stage)
+            (build-package-cache-io-error
+              (string.copy alias)
+              "write cache proof"
+              error)))])))
 
 (define (build-package-cache-publish
   [alias : (& str)]
@@ -1623,19 +1776,22 @@
   [entry : (& str)]
   [key : (& package_cache_core.PackageCacheKey)]
   [observed : (& str)])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (unless
     (string.eq observed (& key.commit))
     (return
       (Err
-        (build-git-dep-error
-          alias
-          (string.concat5-borrowed
-            "checkout commit mismatch: expected `"
-            (& key.commit)
-            "`, observed `"
-            observed
-            "`")))))
+        (build-package-failure
+          CacheIntegrity
+          (string.copy stage)
+          (build-git-dep-error
+            alias
+            (string.concat5-borrowed
+              "checkout commit mismatch: expected `"
+              (& key.commit)
+              "`, observed `"
+              observed
+              "`"))))))
   (let
     [_ (try (build-package-cache-create-proof alias stage key))]
     [_
@@ -1649,30 +1805,49 @@
       [(OkIoUnit) (Ok (string.copy entry))]
       [(ErrIoUnit error)
         (Err
-          (build-package-cache-io-error
-            (string.copy alias)
-            "package cache finalize"
-            error))])))
+          (build-package-failure
+            CacheAdmission
+            (string.copy entry)
+            (build-package-cache-io-error
+              (string.copy alias)
+              "package cache finalize"
+              error)))])))
 
 (define (build-package-cache-finish-stage
   [stage : (& str)]
-  [result : ResultBuildString])
-  (:cold) : ResultBuildString
+  [result : ResultBuildPackageString])
+  (:cold) : ResultBuildPackageString
   (match (package_cache_core.package-cache-remove-stage stage)
     [(OkIoUnit) result]
     [(ErrIoUnit error)
-      (match result
-        [(Err message)
-          (Err
-            (str_cat.str-cat
-              message
-              "; cache stage cleanup: "
-              (io.error-message error)))]
-        [(Ok _)
-          (Err
-            (str_cat.str-cat
-              "build: cache stage cleanup: "
-              (io.error-message error)))])]))
+      (let
+        [cleanup
+          (str_cat.str-cat "cache stage cleanup: " (io.error-message error))]
+        (match result
+          [(Err (PackageFailure diag))
+            (Err
+              (PackageFailure
+                (box
+                  (compiler_diagnostic.compiler-diagnostic-with-message
+                    (& (deref diag))
+                    (string.concat3-borrowed
+                      (compiler_diagnostic.compiler-diagnostic-message-ref
+                        (& (deref diag)))
+                      "; "
+                      (& cleanup))))))]
+          [(Err failure)
+            (Err
+              (OperationalFailure
+                (str_cat.str-cat
+                  (build-package-render-failure failure)
+                  "; "
+                  cleanup)))]
+          [(Ok _)
+            (Err
+              (build-package-failure
+                CacheAdmission
+                (string.copy stage)
+                (str_cat.str-cat "build: " cleanup)))]))]))
 
 (define (build-package-cache-populate
   [alias : (& str)]
@@ -1681,11 +1856,11 @@
   [entry : (& str)]
   [key : (& package_cache_core.PackageCacheKey)]
   [prepared : (& str)])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (if (string.eq prepared "")
     (let
       [stage (try (build-package-cache-new-stage alias root))]
-      [result : ResultBuildString
+      [result : ResultBuildPackageString
         (match (build-package-cache-checkout alias dep (& stage))
           [(Ok commit)
             (build-package-cache-publish alias (& stage) entry key (& commit))]
@@ -1701,20 +1876,23 @@
   [entry : (& str)]
   [key : (& package_cache_core.PackageCacheKey)]
   [prepared : (& str)])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (match (package_cache_core.package-cache-entry-state entry key)
     [(CompleteHit _) (Ok (string.copy entry))]
     [(Miss _) (build-package-cache-populate alias dep root entry key prepared)]
     [(PartialOrCorrupt _ reason)
       (match (build-package-cache-populate alias dep root entry key prepared)
         [(Ok path) (Ok path)]
-        [(Err message)
+        [(Err failure)
           (Err
-            (str_cat.str-cat
-              "build: corrupt package cache entry: "
-              reason
-              "\n"
-              message))])]))
+            (build-package-failure
+              CacheIntegrity
+              (string.copy entry)
+              (str_cat.str-cat
+                "build: corrupt package cache entry: "
+                reason
+                "\n"
+                (build-package-render-failure failure))))])]))
 
 (define (build-fetch-github-dependency-cached
   [manifest-dir : (& str)]
@@ -1722,7 +1900,7 @@
   [dep : (& BuildGitDependency)]
   [commit : (& str)]
   [prepared : (& str)])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (let
     [key : package_cache_core.PackageCacheKey
       (package_cache_core.PackageCacheKey
@@ -1735,10 +1913,13 @@
       [(ErrIoUnit error)
         (return
           (Err
-            (build-package-cache-io-error
-              (string.copy alias)
-              "prepare cache entry"
-              error)))]
+            (build-package-failure
+              CacheAdmission
+              (string.copy (& root))
+              (build-package-cache-io-error
+                (string.copy alias)
+                "prepare cache entry"
+                error))))]
       [(OkIoUnit) unit])
     (let
       [entry : String
@@ -1750,11 +1931,14 @@
           [(ErrFsFileLock error)
             (return
               (Err
-                (build-package-cache-io-error
-                  (string.copy alias)
-                  "lock cache entry"
-                  error)))])]
-      [result : ResultBuildString
+                (build-package-failure
+                  CacheAdmission
+                  (string.copy (& entry))
+                  (build-package-cache-io-error
+                    (string.copy alias)
+                    "lock cache entry"
+                    error))))])]
+      [result : ResultBuildPackageString
         (build-package-cache-admit
           alias
           dep
@@ -1766,10 +1950,13 @@
         [(ErrIoUnit error)
           (return
             (Err
-              (build-package-cache-io-error
-                (string.copy alias)
-                "unlock cache entry"
-                error)))]
+              (build-package-failure
+                CacheAdmission
+                (string.copy (& entry))
+                (build-package-cache-io-error
+                  (string.copy alias)
+                  "unlock cache entry"
+                  error))))]
         [(OkIoUnit) unit])
       (let
         [_ (try result)]
@@ -1820,6 +2007,7 @@
       [entry
         (try
           (build-package-lock-entry
+            (& manifest-dir)
             alias
             (& dep)
             (string.copy (& dep.pin-value))))]
@@ -1837,8 +2025,13 @@
             (match (build-package-cache-finish-stage (& stage) (Err reason))
               [(Err message) (return (Err message))]
               [(Ok _)
-                (return (Err "build: failed to resolve pinned Git checkout"))])])]
-      [result : ResultBuildString
+                (return
+                  (Err
+                    (build-package-failure
+                      CacheAdmission
+                      (string.copy (& stage))
+                      "build: failed to resolve pinned Git checkout")))])])]
+      [result : ResultBuildPackageString
         (build-fetch-github-dependency-cached
           (& manifest-dir)
           (& alias)
@@ -1846,7 +2039,8 @@
           (& commit)
           (& stage))]
       [dep-root (try (build-package-cache-finish-stage (& stage) result))]
-      [entry (try (build-package-lock-entry alias (& dep) commit))]
+      [entry
+        (try (build-package-lock-entry (& manifest-dir) alias (& dep) commit))]
       (Ok (BuildResolvedGitDependency dep-root entry)))))
 
 (define (build-resolve-github-dependency
@@ -1869,8 +2063,18 @@
             alias
             dep
             entry)]
-        [(Missing) (Err (build-package-lock-missing-message alias))]
-        [(Stale) (Err (build-package-lock-stale-message alias))])
+        [(Missing)
+          (Err
+            (build-package-failure
+              LockMismatch
+              (build-package-lock-path (string.copy (& manifest-dir)))
+              (build-package-lock-missing-message alias)))]
+        [(Stale)
+          (Err
+            (build-package-failure
+              LockMismatch
+              (build-package-lock-path (string.copy (& manifest-dir)))
+              (build-package-lock-stale-message alias)))])
       (match (build-package-lock-matching-entry
         lock-entries
         (owned_view.compiler-owned-shared-view alias)
@@ -1899,7 +2103,9 @@
         [parse-alias : String
           (string.substring alias 0 (string.string-length alias))]
         [parse-path : String (string.copy (& path))]
-        [git-dep (try (build-parse-git-dependency parse-alias parse-path))]
+        [git-dep
+          (try
+            (build-parse-git-dependency (& manifest-dir) parse-alias parse-path))]
         [resolved
           (try
             (build-resolve-github-dependency
@@ -1971,17 +2177,23 @@
   [policy : BuildPackageLockPolicy]
   [lock-state : BuildPackageLockState]
   [resolved : (& resolved BuildResolvedPkgDeps)])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (if (build-package-lock-policy-locked? policy)
     (if (and resolved.has-remote (not lock-state.has-lock))
       (Err
-        "build: --locked requires typelisp.lock for remote dependencies; run with --update-lock to refresh typelisp.lock")
+        (build-package-failure
+          LockMismatch
+          (string.copy lock-state.path)
+          "build: --locked requires typelisp.lock for remote dependencies; run with --update-lock to refresh typelisp.lock"))
       (if (and
         lock-state.has-lock
         (not
           (build-package-lock-list-eq? lock-state.entries resolved.lock-entries)))
         (Err
-          "build: package lock is stale; run with --update-lock to refresh typelisp.lock")
+          (build-package-failure
+            LockMismatch
+            (string.copy lock-state.path)
+            "build: package lock is stale; run with --update-lock to refresh typelisp.lock"))
         (Ok "")))
     (Ok "")))
 
@@ -1990,7 +2202,7 @@
   [policy : BuildPackageLockPolicy]
   [lock-state : BuildPackageLockState]
   [resolved : BuildResolvedPkgDeps])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (if (and
     (not (build-package-lock-policy-locked? policy))
     (or resolved.has-remote lock-state.has-lock))
@@ -2021,16 +2233,23 @@
       [resolved-rest
         (try
           (build-package-resolve-deps-with-lock
-            manifest-dir
+            (string.copy (& manifest-dir))
             lock-entries
             lock-policy
             deps
             (+ index 1)))]
       [next-lock-entries
-        (try
-          (build-package-lock-entry-list-add
-            resolved-rest.lock-entries
-            (owned_view.compiler-owned-shared-view resolved-dep.lock-entry)))]
+        (match (build-package-lock-entry-list-add
+          resolved-rest.lock-entries
+          (owned_view.compiler-owned-shared-view resolved-dep.lock-entry))
+          [(Ok entries) entries]
+          [(Err message)
+            (return
+              (Err
+                (build-package-failure
+                  DependencyGraph
+                  (build-package-lock-path manifest-dir)
+                  message)))])]
       (Ok
         (BuildResolvedPkgDeps
           (load.compiler-pkg-dep-list-cons
@@ -2058,11 +2277,14 @@
         [(NoDependency) (Ok manifest)]
         [(Dependency dep)
           (Err
-            (str_cat.str-cat
-              "build: "
-              (load.compiler-pkg-library-dependency-message
-                manifest.name
-                dep.alias)))])]
+            (build-package-failure
+              DependencyPolicy
+              manifest-path
+              (str_cat.str-cat
+                "build: "
+                (load.compiler-pkg-library-dependency-message
+                  manifest.name
+                  dep.alias))))])]
     [(CompilerPkgKindBin)
       (let
         [manifest-dir : String (load.compiler-load-dirname manifest-path)]
@@ -2216,11 +2438,11 @@
           (owned_view.compiler-owned-shared-view provenance)))]
     (match (build-load-manifest
       (owned_view.compiler-owned-shared-view dep-manifest-path))
-      [(Err message)
-        (Err
-          (build_run_core.source-tool-dependency-error
-            (& resolved-dep.alias)
-            message))]
+      [(Err failure)
+        (match failure
+          [(ManifestFailure diag)
+            (Err (DependencyManifestFailure resolved-dep.alias diag))]
+          [_ (Err failure)])]
       [(Ok dep-manifest)
         (let
           [_
@@ -2230,12 +2452,15 @@
                 (owned_view.compiler-owned-shared-view dep-manifest)))]
           (if (not (build-package-kind-lib? dep-manifest.kind))
             (Err
-              (str_cat.str-cat
-                "build: dependency `"
-                resolved-dep.alias
-                "` at "
-                dep-manifest-path
-                " must be a staticlib package"))
+              (build-package-failure
+                DependencyGraph
+                (string.copy (& dep-manifest-path))
+                (str_cat.str-cat
+                  "build: dependency `"
+                  resolved-dep.alias
+                  "` at "
+                  dep-manifest-path
+                  " must be a staticlib package")))
             ;; Do not resolve or read the acquired library's lock. Its
             ;; dependency-free invariant is checked when the node enters
             ;; the graph below.
@@ -2263,7 +2488,11 @@
   ;; before it can create a deeper graph edge.
   (match (load.compiler-pkg-manifest-first-library-dependency (& node.manifest))
     [(Dependency dep)
-      (Err (build-package-acquired-library-dependency-message (& node) dep))]
+      (Err
+        (build-package-failure
+          DependencyPolicy
+          (string.copy node.manifest-path)
+          (build-package-acquired-library-dependency-message (& node) dep)))]
     [(NoDependency)
       (let
         [manifest-path : String (string.copy node.manifest-path)]
@@ -2716,7 +2945,7 @@
 
 (define (build-package-validate-graph-checkouts-from
   [nodes : BuildPackageGraphNodeVec])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (for [index (iterator.range 0 (build-package-graph-node-vec-len nodes))]
     (let
       [_
@@ -2728,7 +2957,7 @@
 
 (define (build-package-validate-graph-checkouts
   [nodes : BuildPackageGraphNodeVec])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (build-package-validate-graph-checkouts-from nodes))
 
 ;; A fetched dependency's relative search paths must stay inside its locked
@@ -2737,13 +2966,13 @@
   [node : BuildPackageGraphNode]
   [field : String]
   [vec : (& vec fs.FsStringVector)])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageString
   (match node.provenance
     [(Local) (Ok "")]
     [(Fetched _ checkout-root)
       (let
         [index : i64 0]
-        [result : ResultBuildString (Ok "")]
+        [result : ResultBuildPackageString (Ok "")]
         (while (< index (fs.string-vector-len vec))
           (let
             [value : String (fs.string-vector-get vec index "")]
@@ -2756,7 +2985,13 @@
                 (owned_view.compiler-owned-shared-view checkout-root)
                 (Directory))
                 [(Err message)
-                  (set! result (Err message))
+                  (set!
+                    result
+                    (Err
+                      (build-package-failure
+                        CacheIntegrity
+                        (string.copy (& checkout-root))
+                        message)))
                   (set! index (fs.string-vector-len vec))]
                 [(Ok _) unit]))
             (+= index 1)))
@@ -2767,17 +3002,20 @@
 ;; section declares for `target`, anchored at that dependency's manifest.
 ;; Libraries, search paths and archives merge once; raw arguments stay with
 ;; each package (source-tool-link-inputs-merge-with).
+(defenum ResultBuildPackageLinkInputs
+  (Ok build_run_core.SourceToolLinkInputs)
+  (Err BuildPackageFailure))
+
 (define (build-package-graph-link-inputs
   [force-source? : bool]
   [nodes : BuildPackageGraphNodeVec]
   [profile : pkg_profile.PackageProfile]
   [target : be_state.CompilerBackendTarget])
-  (:cold) : build_run_core.ResultSourceToolLinkInputs
+  (:cold) : ResultBuildPackageLinkInputs
   (let
     [index : i64 (- (build-package-graph-node-vec-len nodes) 1)]
     [out : build_run_core.SourceToolLinkInputs
       (build_run_core.source-tool-link-inputs-empty)]
-    [error : String ""]
     (while (>= index 0)
       (let
         [node : BuildPackageGraphNode
@@ -2800,16 +3038,16 @@
           (owned_view.compiler-owned-shared-view node)
           "search-paths"
           (& link.all.search-paths))
-          [(Err message) (set! error message)]
-          [(Ok _)
-            (match (build-package-link-confine-search-paths
-              (owned_view.compiler-owned-shared-view node)
-              (match target
-                [(Linux) "linux-search-paths"]
-                [(Windows) "windows-search-paths"])
-              (& selected.search-paths))
-              [(Err message) (set! error message)]
-              [(Ok _) unit])])
+          [(Err failure) (return (Err failure))]
+          [(Ok _) unit])
+        (match (build-package-link-confine-search-paths
+          (owned_view.compiler-owned-shared-view node)
+          (match target
+            [(Linux) "linux-search-paths"]
+            [(Windows) "windows-search-paths"])
+          (& selected.search-paths))
+          [(Err failure) (return (Err failure))]
+          [(Ok _) unit])
         (set!
           out
           (let
@@ -2836,14 +3074,8 @@
               out
               node-inputs
               false)))
-        (set!
-          index
-          (if (> (string.string-length error) 0)
-            -1
-            (- index 1)))))
-    (if (> (string.string-length error) 0)
-      (Err error)
-      (Ok out))))
+        (-= index 1)))
+    (Ok out)))
 
 (define (build-package-catalog-dep-root
   [manifest-dir : String]
@@ -3565,11 +3797,11 @@
         manifest-path
         manifest-dir
         sources)
-        [(Err message)
+        [(Err failure)
           (Err
             (str_cat.str-cat
               "build: failed to compute package source digest: "
-              message))]
+              (package_source_core.package-source-render-digest-failure failure)))]
         [(Ok digest) (Ok digest)]))))
 
 ;; Only canonical text and owned catalog strings cross runtime lowering. Native
@@ -6092,8 +6324,7 @@
           lower-mode)
           [(Err diag-box)
             (tc_core.tc-checked-let-binding-facts-finish! let-facts)
-            (lower.compiler-lower-arena-state-release!
-              (lower.compiler-lower-state-arenas lower-state))
+            (lower.compiler-lower-state-release-arenas! lower-state)
             (BuildPackageLibCode.Failed
               (compiler_driver_core.compiler-driver-render-source-diagnostic
                 (deref diag-box)))]
@@ -6118,8 +6349,7 @@
                   (be_facts.compiler-backend-target-windows? target)
                   request.resolved.values.opt-level
                   false)]
-              (lower.compiler-lower-arena-state-release!
-                (lower.compiler-lower-state-arenas lower-owner))
+              (lower.compiler-lower-state-release-arenas! lower-owner)
               (match part-result
                 [(Err message) (BuildPackageLibCode.Failed message)]
                 [(Ok emitted) (BuildPackageLibCode.Emitted emitted)]))])))))
@@ -6853,8 +7083,9 @@
         (& request.graph-roots)
         request.resolved.values.opt-level
         (not is-lib))
-        [(Err tli-msg)
-          (io.print-error tli-msg)
+        [(Err diag)
+          (io.print-error
+            (load.compiler-load-render-package-diagnostic (deref diag)))
           (return (Finished 1))]
         [(Ok) unit])
       (let
@@ -7416,7 +7647,7 @@
   [graph-cfgs : (& cfg_core.CompilerCfgSnapshot)]
   [graph-roots : (& cli_svec.Vec)]
   [paths : (& cli_option.CompilerInvocationPaths)])
-  (:cold) : build_run_core.ResultSourceToolCommand
+  (:cold) : build_run_core.ResultSourceToolWorkerCommand
   (let
     [args : process.ProcessStringList
       (build-package-worker-args-with-flag
@@ -7479,8 +7710,9 @@
         graph-roots
         paths)
         [(Ok command) command]
-        [(Err message)
-          (io.print-error message)
+        [(Err failure)
+          (io.print-error
+            (build_run_core.source-tool-render-worker-manifest-failure failure))
           (return 1)])]
     (match (process.output command)
       [(OkProcessOutput output)
@@ -7703,11 +7935,12 @@
         (Ok (BuildPackageGraphWorker node artifacts child))]
       [(ErrProcessChild error)
         (Err
-          (str_cat.str-cat
-            "build: failed to start package dependency `"
-            name
-            "`: "
-            (process.error-message error)))])))
+          (OperationalFailure
+            (str_cat.str-cat
+              "build: failed to start package dependency `"
+              name
+              "`: "
+              (process.error-message error))))])))
 
 (define (build-package-schedule-pass-with
   [tools : (& native_tools.SourceToolBindings)]
@@ -7840,8 +8073,8 @@
             (if (build-package-artifact-state-dirty?
               (owned_view.compiler-owned-shared-view runtime-state))
               (begin
-                (io.print-error
-                  (build-package-artifact-status-error-message
+                (build-package-print-failure
+                  (build-package-artifact-status-failure
                     name
                     "target runtime"
                     runtime-path
@@ -7856,8 +8089,8 @@
                 (if (build-package-artifact-state-dirty?
                   (owned_view.compiler-owned-shared-view tli-state))
                   (begin
-                    (io.print-error
-                      (build-package-artifact-status-error-message
+                    (build-package-print-failure
+                      (build-package-artifact-status-failure
                         name
                         "library interface (.tli)"
                         tli-path
@@ -7941,14 +8174,17 @@
       (owned_view.compiler-owned-shared-view built)
       options
       lock-policy)
-      [(Err message)
-        (io.print-error message)
+      [(Err failure)
+        (build-package-print-failure failure)
         1]
       [(Ok pass)
         (if (build-package-graph-worker-list-empty? (& pass.workers))
           (begin
-            (io.print-error
-              "build: package dependency scheduler made no progress")
+            (build-package-print-failure
+              (build-package-failure
+                DependencyGraph
+                "."
+                "build: package dependency scheduler made no progress"))
             1)
           (match (build-package-wait-workers pass.workers built announce)
             [(Err status) status]
@@ -7995,15 +8231,15 @@
       (let
         [node : BuildPackageGraphNode
           (build-package-graph-node-vec-at nodes index)]
-        [validation : ResultBuildString
+        [validation : ResultBuildPackageString
           (build-package-validate-graph-node-checkout
             (owned_view.compiler-owned-shared-view node))]
         [manifest-path : String node.manifest-path]
         [manifest : load.CompilerPkgManifest node.manifest]
         [node-status : i64
           (match validation
-            [(Err message)
-              (io.print-error message)
+            [(Err failure)
+              (build-package-print-failure failure)
               1]
             [(Ok _)
               (let
@@ -8188,16 +8424,16 @@
       (string.copy (& normalized-path))
       (owned_view.compiler-owned-shared-view manifest)
       lock-policy)
-      [(Err message)
-        (io.print-error message)
+      [(Err failure)
+        (build-package-print-failure failure)
         1]
       [(Ok resolved-manifest)
         (match (build-package-dependency-graph
           (string.copy (& normalized-path))
           (& manifest.deps)
           (& resolved-manifest.deps))
-          [(Err message)
-            (io.print-error message)
+          [(Err failure)
+            (build-package-print-failure failure)
             1]
           [(Ok graph)
             (load.compiler-command-session-finish
@@ -8242,8 +8478,8 @@
     (unless (= dep-status 0) (return dep-status))
     (match (build-package-validate-graph-checkouts
       (owned_view.compiler-owned-shared-view nodes))
-      [(Err message)
-        (io.print-error message)
+      [(Err failure)
+        (build-package-print-failure failure)
         1]
       [(Ok _)
         (match (build-package-graph-link-inputs
@@ -8251,8 +8487,8 @@
           (owned_view.compiler-owned-shared-view nodes)
           (pkg_profile.clone-package-profile (& resolved.values.profile))
           target)
-          [(Err message)
-            (io.print-error message)
+          [(Err failure)
+            (build-package-print-failure failure)
             1]
           [(Ok dep-link-inputs)
             (let
@@ -8300,12 +8536,14 @@
         has-manifest)
         [(CompilerLoadNoPath)
           (io.print-error
-            "could not find typelisp.pkg from '.' or any parent directory")
+            (load.compiler-load-render-package-diagnostic
+              (load.compiler-load-missing-package-manifest-diagnostic
+                "could not find typelisp.pkg from '.' or any parent directory")))
           1]
         [(CompilerLoadSomePath path)
           (match (build-load-manifest (string.copy (& path)))
-            [(Err message)
-              (io.print-error (str_cat.str-cat "Error: " message))
+            [(Err failure)
+              (build-package-print-failure failure)
               1]
             [(Ok manifest)
               (let
@@ -8548,8 +8786,8 @@
   [producer-identity : String])
   (:cold) : i64
   (match (build-load-manifest (string.copy (& manifest-path)))
-    [(Err message)
-      (io.print-error (str_cat.str-cat "Error: " message))
+    [(Err failure)
+      (build-package-print-failure failure)
       1]
     [(Ok manifest)
       (let
@@ -8584,16 +8822,16 @@
       (string.copy (& normalized-path))
       (owned_view.compiler-owned-shared-view manifest)
       lock-policy)
-      [(Err message)
-        (io.print-error message)
+      [(Err failure)
+        (build-package-print-failure failure)
         1]
       [(Ok resolved-manifest)
         (match (build-package-dependency-graph
           (string.copy (& normalized-path))
           (& manifest.deps)
           (& resolved-manifest.deps))
-          [(Err message)
-            (io.print-error message)
+          [(Err failure)
+            (build-package-print-failure failure)
             1]
           [(Ok graph)
             (load.compiler-command-session-finish
@@ -8660,7 +8898,9 @@
             has-manifest)
             [(CompilerLoadNoPath)
               (io.print-error
-                "could not find typelisp.pkg from '.' or any parent directory")
+                (load.compiler-load-render-package-diagnostic
+                  (load.compiler-load-missing-package-manifest-diagnostic
+                    "could not find typelisp.pkg from '.' or any parent directory")))
               1]
             [(CompilerLoadSomePath path)
               (build-package-deps-only-emit

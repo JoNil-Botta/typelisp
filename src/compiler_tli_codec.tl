@@ -1751,10 +1751,15 @@
     [digest : (Array u8 32) (make-array u8 32)]
     (when
       (cursor.consume! (&mut rd.cursor) 32)
-      (for [index (iterator.range 0 32)]
-        (set!
-          (array-ref digest index)
-          (array-ref rd.cursor.bytes (+ rd.cursor.offset index))))
+      ;; `consume!` proved the 32 bytes present.
+      (unsafe
+        (string.str-copy-bytes-into
+          (ptr-offset
+            (ptr-cast (__tl_array-data rd.cursor.bytes) : (Ptr u8))
+            rd.cursor.offset)
+          (ptr-cast (ptr-addr-of digest) : (MutPtr u8))
+          0
+          32))
       (cursor.skip! (&mut rd.cursor) 32))
     digest))
 

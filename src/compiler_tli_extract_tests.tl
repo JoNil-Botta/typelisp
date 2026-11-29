@@ -453,7 +453,8 @@
           "0.1.0"
           (& (tlci.tlci-spmd-callables-empty))
           "provider.tl"
-          0
+          (& fn.module-name)
+          (hydrate.tli-hydrate-name (& fn.module-name))
           0
           0
           i)

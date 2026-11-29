@@ -392,7 +392,10 @@
         ;; Copy the ABI without promoting any of its payloads out of this arena.
         (let
           [hydrated : hydrate.TliHydratedFunction
-            (hydrate.tli-hydrate-function (& row))]
+            (hydrate.tli-hydrate-function
+              (& row)
+              (& row.module-name)
+              (hydrate.tli-hydrate-name (& row.module-name)))]
           (ptr-write!
             (ptr-cast (ptr-addr-of abi) : (MutPtr ast.AstExternAbi))
             hydrated.abi))))
@@ -668,7 +671,10 @@
     (for [index (iterator.range 0 (array-length row.functions))]
       (let
         [fn : hydrate.TliHydratedFunction
-          (hydrate.tli-hydrate-function (& (array-ref row.functions index)))]
+          (hydrate.tli-hydrate-function
+            (& (array-ref row.functions index))
+            (& row.name)
+            (hydrate.tli-hydrate-name (& row.name)))]
         (when
           (!= (bit-and fn.effect-flags 8) 0)
           (match (ast.ty-node-get fn.signature-id)
@@ -792,6 +798,18 @@
         "stdlib.vector.generated.i64/with-capacity")
       "_tl_stdlib_random_stdlib_vector_generated_i64_with_capacity"
       "archive symbol uses source-path prefix for generated stdlib modules")
+    (test.assert-owned-string-eq
+      (hydrate.tli-hydrate-archive-user-symbol "x.tl/a-b?@c")
+      "_tl_x_a_b_question_u40c"
+      "archive symbol drops .tl, joins separators and escapes bytes")
+    (test.assert-owned-string-eq
+      (hydrate.tli-hydrate-archive-user-symbol "/a")
+      "_tl_a"
+      "archive symbol drops a leading separator")
+    (test.assert-owned-string-eq
+      (hydrate.tli-hydrate-archive-user-symbol "main")
+      "main"
+      "archive symbol keeps main")
     (with-arena
       tli-job
       (unsafe

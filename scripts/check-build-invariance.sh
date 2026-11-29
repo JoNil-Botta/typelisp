@@ -100,13 +100,13 @@ fi
 # Concurrency is bounded by enforcement rather than by what a host tolerates:
 # every pooled job runs under a kernel-enforced cap with swap disabled, and a
 # job starts only while the caps of all running jobs fit the pool budget. The
-# complete backend-tests build (4.1 GiB measured) keeps the 8 GiB cap; the
-# chunks' classes are build_invariance_chunk_class. The budget leaves a 16 GiB
+# complete backend-tests build keeps the 8 GiB cap. The chunks' classes
+# are in build_invariance_chunk_class. The budget leaves a 16 GiB
 # runner a quarter of its memory for everything outside the pool, or with four
 # workers 2 GiB: CI grants four only to a lane where this gate runs alone or
-# reserves the lane's whole ci-verify budget (scripts/ci-lane.sh), and there
-# the 14336 MiB of caps (8192 + 3 * 2048 beside backend-tests) still bound the
-# measured peaks to under 9 GiB. The outer ci-verify scheduler reserves
+# reserves the lane's whole ci-verify budget (scripts/ci-lane.sh). The
+# 14336 MiB budget fits one 8 GiB job with two 3072 MiB jobs or three
+# 2048 MiB jobs. The outer ci-verify scheduler reserves
 # measured gate peaks separately from these hard per-process caps.
 POOL_WORKERS_MAX=4
 POOL_WORKERS=${TYPELISP_BUILD_INVARIANCE_WORKERS:-2}
@@ -330,7 +330,9 @@ check_backend_memory() {
     cat "$memory_dir/backend-tests.memory"
 }
 
-SRC_CORE_TLI_CAP_MIB=4096
+# Each producer's extraction peaks near 2.5 GiB. Both fit beside an 8 GiB
+# ownership check in the four-worker pool (8192 + 2 * 3072 = 14336 MiB).
+SRC_CORE_TLI_CAP_MIB=3072
 
 extract_src_core_tli() {
     tli_producer=$1
@@ -834,15 +836,17 @@ run_batched_comparison() {
     POOL_PAIRS="$WORKDIR/pool-pairs.txt"
     # Rows of `rank|producer|weight|order|job|cap` and
     # `rank|weight|order|left|right|cases`, sorted into the queue and the
-    # comparison order below. The longest build, backend-tests, comes first;
-    # within each rank the opt1-built producer's slower compiles start before
-    # opt2-built, ordered LPT (heaviest transitive-LOC weight first).
+    # comparison order below. The two 8 GiB jobs have first claim on the
+    # budget, starting with the opt1-built codegen smoke. The two extractions
+    # can start alongside it on four workers. As each extraction finishes,
+    # its slot can run a selfhost compile or hydrated work. Within each rank,
+    # the opt1-built producer starts first, heaviest transitive LOC first.
     pool_order="$WORKDIR/pool-order.txt"
     pair_order="$WORKDIR/pair-order.txt"
     {
-        printf '0|0|0|0|backend-tests|%s\n' "$POOL_FULL_CAP_MIB"
-        printf '0|1|0|1|src-core-tli.opt1-built|%s\n' "$SRC_CORE_TLI_CAP_MIB"
-        printf '0|2|0|2|src-core-tli.opt2-built|%s\n' "$SRC_CORE_TLI_CAP_MIB"
+        printf '1|0|0|0|backend-tests|%s\n' "$POOL_FULL_CAP_MIB"
+        printf '2|1|0|1|src-core-tli.opt1-built|%s\n' "$SRC_CORE_TLI_CAP_MIB"
+        printf '2|2|0|2|src-core-tli.opt2-built|%s\n' "$SRC_CORE_TLI_CAP_MIB"
     } > "$pool_order"
     : > "$pair_order"
     : > "$POOL_JOBS"

@@ -60,10 +60,20 @@ duplicate rows.
 | E0608 | doc | documentation example failed | documentation tools | `doc-test-run-failure-render` | detailed |
 | E0609 | test | test harness failed | test driver | harness preparation and execution below | detailed |
 | E0610 | test | inline test failed | test driver | `tltest-report-inline-failure` | detailed |
+| E0401 | package | cannot read package manifest | manifest loader | `compiler-load-capture-manifest-input`; command discovery in build, run, clean and config show; `compiler-load-package-entry-manifest-missing` | detailed |
+| E0402 | package | malformed package manifest | manifest loader | `compiler-load-manifest-source-error-diagnostic` and `compiler-load-manifest-form-error` | detailed |
+| E0403 | package | invalid package manifest | manifest loader | `compiler-load-manifest-setting-error`, `compiler-load-manifest-setting-expected`, `compiler-load-manifest-validation-diagnostic` | detailed |
+| E0404 | package | package dependency violates policy | package dependency graph | `compiler-load-manifest-rev-error`, `compiler-load-manifest-validate-library-dependencies`; the acquired-manifest guards in `build-package-resolve-manifest-deps` and `build-package-graph-add-node` | detailed |
+| E0405 | package | invalid package dependency graph | package dependency graph | `build-parse-git-dependency`, `build-package-resolve-deps-with-lock`, `build-package-load-dep-node`, `build-package-emit-graph-nodes-parallel-loop` | detailed |
+| E0406 | package | invalid package lockfile | package lock | `build-load-package-lock` parse arm; `build-resolve-github-dependency-without-lock` when constructing a lock entry | detailed |
+| E0407 | package | package lock does not match manifest | package lock | `build-resolve-github-dependency` missing/stale arms; `build-package-lock-policy-check` graph comparison | detailed |
+| E0408 | package | package lock transaction failed | package lock | `build-load-package-lock` read arm and `build-write-package-lock` commit arm | detailed |
+| E0409 | package | cannot admit package cache entry | package cache | Git checkout cache setup, staging and finalization; an absent package manifest in a checkout; missing prebuilt interface, archive or companion | detailed |
+| E0410 | package | package cache integrity failure | package cache | Commit identity, checkout confinement, corrupt cache recovery and package interface/companion validation | detailed |
 
 Rows are in registry order, which is append order. `E01..` codes are parse
 codes, `E02..` codes are typecheck codes, and `E03..` codes are loader codes.
-`E05..` codes belong to macro expansion and compile-time evaluation.
+`E04..` codes belong to the package workflow. `E05..` codes belong to macro expansion and compile-time evaluation.
 `E06..` codes belong to the public source tools.
 
 ## Macro expansion and compile-time evaluation
@@ -131,9 +141,63 @@ identity. There is no separate published E0306 code for that valid override.
 Package-qualified includes with unknown dependency aliases also use E0303;
 E0302 covers failure to read a successfully resolved include path.
 
-Package manifest, lock/cache and dependency-artifact failures are separate
-conversion boundaries, tracked by #8982. The loader codes do not classify
-forwarded macro/CTFE failures. The remaining siblings retain the #7136 scope.
+
+## Package error families
+
+`compiler-diagnostic-package` assigns the `package` category and code
+from a `CompilerPackageKind`. Manifest diagnostics are constructed in
+`compiler_load.tl`, Git, lock and graph diagnostics in `build_cli_core.tl`,
+and prebuilt dependency diagnostics in `tli_cli_core.tl` and
+`compiler_load.tl`. The lower-level readers, filesystem helpers and lock
+transaction return messages or typed status to the owner that knows which
+operation failed. The construction site selects each code from that cause.
+
+| Code | Public construction sites |
+| --- | --- |
+| E0401 | `compiler-load-capture-manifest-input` read branch, `compiler-load-parse-manifest-source` hash branch and `compiler-load-package-entry-manifest-missing`; `compiler-load-missing-package-manifest-diagnostic` for implicit discovery in build, run, clean and config show |
+| E0402 | `compiler-load-manifest-source-error-diagnostic` for lexer/reader errors, including truncated forms; `compiler-load-manifest-form-error` for an invalid outer form |
+| E0403 | `compiler-load-manifest-setting-error` and `compiler-load-manifest-setting-expected` for fields, duplicates, values, and field help; `compiler-load-manifest-validation-diagnostic` for entry/kind inference failures |
+| E0404 | `compiler-load-manifest-rev-error`, `compiler-load-manifest-validate-library-dependencies`, `build-package-resolve-manifest-deps` and `build-package-graph-add-node` |
+| E0405 | `build-parse-git-dependency` normalized declaration checks, `build-package-resolve-deps-with-lock` inconsistent resolved aliases, `build-package-load-dep-node` binary supplier rejection, `build-package-emit-graph-nodes-parallel-loop` no-progress guard |
+| E0406 | `build-load-package-lock` parse/validation branch and `build-resolve-github-dependency-without-lock` lock-entry construction |
+| E0407 | `build-resolve-github-dependency` missing and stale locked entries; `build-package-lock-policy-check` compares the resolved graph with the whole lock |
+| E0408 | `build-load-package-lock` read transaction and `build-write-package-lock` staging, validation, contention and replacement transaction |
+| E0409 | `build-ensure-github-cache-parent`, `build-ensure-package-cache-root`, `build-package-cache-staging-path`, `build-package-cache-hit-result`, `build-package-cache-finalize-staged`, `build-package-cache-write-marker`, `build-package-cache-prepare-entry-parents-result`, `build-package-cache-fetch-staged` and `build-fetch-github-dependency-legacy`; `build-package-artifact-status-failure` missing output; `compiler-load-package-dependency-import!` missing interface; `tli-open-package-bundle-for-session!`, `tli-load-package-spmd-callables`, `tli-package-source-digest` and `tli-check-overlay-dep-tlci-walk!` unreadable or missing artifact/input |
+| E0410 | `build-resolve-git-head` noncanonical object ID, `build-verify-git-head` mismatched commit, `build-package-cache-move-conflict-attempt` corrupt entry recovery, `build-package-checkout-result` and `build-package-link-confine-search-paths` checkout confinement, `build-package-artifact-status-failure` invalid output; `compiler-load-session-state-tli-hydrate-package-file!`, `tli-open-package-bundle-for-session!`, `tli-package-companion-error`, `tli-package-source-digest` and `tli-check-overlay-dep-tlci-walk!` validation/admission of an existing artifact or its source binding |
+
+Build, run and clean consume `build-load-manifest`; check, fmt, doc and
+lint use the typed package source result. Config show preserves the diagnostic
+code and coordinates in its redacted text. Package source discovery retains
+E0602 for a missing manifest or a failed source scan. The test command's
+existing tool-discovery boundary renders the manifest diagnostic inside that
+boundary. Worker input capture retains the original rendered diagnostic
+when reporting a rejected manifest.
+
+The ordinary dotted and explicit `pkg:` resolvers can return a manifest
+diagnostic. Ordinary source imports attach the requesting form as a
+secondary label. Generated imports attach their generated import location.
+Both package source import paths forward the failing manifest's diagnostic
+through the loader. Prebuilt dependency walks and their driver/check callers
+forward it across bundle and job lifetimes. Parser, loader, typecheck and
+macro diagnostics in dependency sources keep the producing subsystem's
+code and primary/secondary provenance.
+
+`--locked` mismatch never rewrites the lock. `--update-lock` still parses
+any existing lock before resolution. Cache metadata misses and recoverable
+corruption can trigger a refetch, and recoverable package-artifact staleness
+can trigger a rebuild. Those successful recoveries emit no error.
+
+| Boundary | Operational or forwarding sites |
+| --- | --- |
+| CLI and private worker options | `build-config-from`, `build-cli-config-from`, `build-package-worker-config-from`, and the run, clean, config show and source tool option handlers. Duplicate `--locked`/`--update-lock` flags are usage errors. |
+| Git invocation | `build-run-git-dependency` handles inherited Git routing overrides. `build-run-captured` reports Git startup and exit status. Commit output that fails validation receives E0410. |
+| Dependency workers | `source-tool-worker-append-input` forwards a captured manifest failure with its alias. `source-tool-build-package-deps-only!`, `build-package-wait-worker`, `build-package-emit-graph-nodes-serial-mode` and `build-package-run-doctest-worker-or-inline` preserve child text and report launch, wait or exit failures. `build-package-start-worker` carries a launch failure as `OperationalFailure`. |
+| Artifact production and cleanup | Native tool launch/exit, output staging and rollback I/O, and `build-package-dependency-catalog-finish` mapping release use their operational reports. A worker that reports success with missing or invalid output is checked by `build-package-artifact-status-failure`. |
+| Catalog fallback | `compiler-dependency-tlci-prepare-dep-transitive!` and `compiler-dependency-tlci-prepare-source-set!` record unavailable native metadata for source fallback. When a prebuilt input is required, the loader and TLI admission paths supply E0409 or E0410. |
+
+These routes use the existing command, worker and batch text framing. The
+rich borrow path rendering issue in
+[#8836](https://github.com/JoNil-Botta/typelisp/issues/8836) has its own scope.
 
 ## Parse error families
 
@@ -175,15 +239,15 @@ and summaries, generated docs, and diffs retain their existing formats.
 | Command | Code | Public construction and forwarding sites |
 | --- | --- | --- |
 | `fmt` | E0601 | `fmt-run-from` reports invalid arguments, shared compile options and incompatible path/manifest selection. |
-| `fmt` | E0602 | `fmt-package` reports package, manifest and source enumeration errors. |
+| `fmt` | E0602, E04xx | `fmt-package` reports source discovery errors and forwards manifest diagnostics. |
 | `fmt` | E0603 / E0604 | `fmt-format-file` reads via `cli-tool-read-source`; `fmt-write-formatted-file` reports rewrite failures. |
 | `fmt` | E0605 / E0606 | `fmt-source-error-message` reports formatter lexer/CST errors with their source location; `fmt-format-file` reports a required rewrite before printing the check diff. |
-| `lint` | E0601 / E0602 | `selfhost-lint-run-from` reports config errors; `selfhost-lint-package` reports package enumeration and dependency preparation errors. |
+| `lint` | E0601 / E0602, E04xx | `selfhost-lint-run-from` reports config errors. `selfhost-lint-package` reports discovery and forwards manifest diagnostics. |
 | `lint` | E0603 | `selfhost-lint-file` and `selfhost-lint-file-with-package-dead` read input; `selfhost-lint-unsafe-surface-lookup`, dead-code scans, and compile-manifest scans read analysis inputs via `cli-tool-read-source`. |
 | `lint`, `doc`, `test` | E0604 | `cli-tool-write-report` reports a failed stdout write on stderr and exits with status 134. |
 | `lint` | E0607 | `selfhost-lint-package-dead-import-paths-from-decls` reports failure to resolve the package lint graph; the per-file drivers report required typed analysis and extra-interface failures with the nested compiler diagnostic. |
 | `lint` | E01xx, forwarded compiler codes, lint rule IDs | Per-file and package graph parse errors keep parser codes. `selfhost-lint-finding-diagnostic` uses the rule's existing suppression ID and remedy from `lint-rule-registry` in `lint_core.tl`. The lint rule registry owns the finding messages and fixes. |
-| `doc` | E0601 / E0602 | `doc-main-default`, `doc-main-load`, `doc-main-test`, and the missing-path helpers report option/usage errors. `doc-generate-package` and `doc-test-package` report discovery errors, including doctest dependency and link-input preparation. |
+| `doc` | E0601 / E0602, E04xx | `doc-main-default`, `doc-main-load`, `doc-main-test`, and the missing-path helpers report option/usage errors. `doc-generate-package` and `doc-test-package` report discovery errors and forward manifest, dependency and link-input diagnostics. |
 | `doc` | E0603 | `doc-generate-file`, `doc-generate-html-file`, `doc-extract-file` (explicit, loaded and package graphs), `doc-test-run-file-with-roots`, and `doc-main-test` report source and batch-list read errors. `doc-generate-package-local-site` reports source digest read errors. |
 | `doc` | E0604 | `doc-write-text` reports Markdown, HTML and site file write errors; `doc-ensure-directory` reports directory creation errors. |
 | `doc` | E0608 and forwarded compiler codes | `doc-test-run-failure-render` reports fence extraction, expectation, target, preparation, compile, execution, status and output mismatch failures. `doc-test-public-diagnostic-render` and runnable assembly builders retain nested source codes. `doc-generate-loaded-file` and `doc_expand.tl` retain loader and generated-document expansion codes. |
@@ -201,7 +265,7 @@ documentation index can still be generated if its browser launch fails.
 Successful operations, advisory messages and best-effort probes follow their
 existing reporting paths.
 
-Package, lowering, backend, and linker diagnostics still contain uncoded
+Lowering, backend, and linker diagnostics still contain uncoded
 public paths. Add codes at their canonical conversion points before claiming
 those strings as stable API. Test-only uses of
 `compiler-diagnostic-with-code` exercise transport and rendering.

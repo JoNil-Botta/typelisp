@@ -617,15 +617,13 @@
   [cwd : (& str)]
   [no-deps? : bool])
   (:cold) : i64
-  (match (package_source_core.package-source-discover-for
+  (match (package_source_core.package-source-discover-diagnostic-for
     "doc"
     manifest-path
     has-manifest)
-    [(Err message)
+    [(Err failure)
       (io.print-error
-        (cdiag.compiler-diagnostic-tool-message
-          (ToolDiscovery)
-          (str_cat.str-cat message "\n")))
+        (package_source_core.package-source-render-tool-failure failure))
       1]
     [(Ok source-set)
       (match output-path
@@ -938,25 +936,31 @@
     [declared-deps : compiler_load.CompilerPkgDeps
       (compiler_load.clone-compiler-pkg-deps (& manifest.deps))]
     [resolved
-      (try
-        (build_cli_core.build-package-resolve-manifest-deps
-          (& paths.lock-controls)
-          (string.copy (& path))
-          manifest
-          (build_cli_core.BuildPackageLockPolicy.Default)))]
+      (match (build_cli_core.build-package-resolve-manifest-deps
+        (& paths.lock-controls)
+        (string.copy (& path))
+        manifest
+        (build_cli_core.BuildPackageLockPolicy.Default))
+        [(Ok value) value]
+        [(Err failure)
+          (return (Err (build_cli_core.build-package-render-failure failure)))])]
     [graph
-      (try
-        (build_cli_core.build-package-dependency-graph
-          path
-          (& declared-deps)
-          (& resolved.deps)))]
+      (match (build_cli_core.build-package-dependency-graph
+        path
+        (& declared-deps)
+        (& resolved.deps))
+        [(Ok value) value]
+        [(Err failure)
+          (return (Err (build_cli_core.build-package-render-failure failure)))])]
     [dep-inputs
-      (try
-        (build_cli_core.build-package-graph-link-inputs
-          paths.force-dependency-source
-          graph.order
-          profile
-          target))]
+      (match (build_cli_core.build-package-graph-link-inputs
+        paths.force-dependency-source
+        graph.order
+        profile
+        target)
+        [(Ok inputs) inputs]
+        [(Err failure)
+          (return (Err (build_cli_core.build-package-render-failure failure)))])]
     (Ok
       (build_run_core.source-tool-link-inputs-merge-with
         manifest-inputs
@@ -968,15 +972,13 @@
   [has-manifest : bool]
   [cli-options : cli_option.CliCompileOptions])
   (:cold) : i64
-  (match (package_source_core.package-source-discover-for
+  (match (package_source_core.package-source-discover-diagnostic-for
     "doc"
     manifest-path
     has-manifest)
-    [(Err message)
+    [(Err failure)
       (io.print-error
-        (cdiag.compiler-diagnostic-tool-message
-          (ToolDiscovery)
-          (str_cat.str-cat message "\n")))
+        (package_source_core.package-source-render-tool-failure failure))
       1]
     [(Ok source-set)
       (let

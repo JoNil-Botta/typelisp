@@ -1425,7 +1425,7 @@
   [graph-cfgs : sym_i64_env.SymI64Env]
   [graph-roots : (& svec.Vec)]
   [opt-level : i64]
-  [require-archive : bool]) : tli_cli.ResultTliCatalogOpen
+  [require-archive : bool]) : tli_cli.ResultTliPackageCatalogOpen
   (match (compiler-driver-open-tli-catalog-for-session!
     load-state
     entry-path
@@ -1434,9 +1434,14 @@
     cfgs
     opt-level
     require-archive)
-    [(Err msg) (tli_cli.ResultTliCatalogOpen.Err msg)]
+    [(Err msg)
+      (Err
+        (box
+          (compiler_diagnostic.compiler-diagnostic-at-start
+            (string.copy entry-path)
+            msg)))]
     [(Ok)
-      (tli_cli.tli-open-transitive-package-deps-for-session!
+      (tli_cli.tli-open-transitive-package-deps-diagnostic-for-session!
         load-state
         manifest-dir
         deps
@@ -5411,7 +5416,7 @@
   [graph-cfgs : sym_i64_env.SymI64Env]
   [graph-roots : (& svec.Vec)]
   [opt-level : i64]
-  [require-archive : bool]) : tli_cli.ResultTliCatalogOpen
+  [require-archive : bool]) : tli_cli.ResultTliPackageCatalogOpen
   (compiler-driver-open-package-tli-catalogs-for-session!
     (& scope.state.load-session)
     entry-path
@@ -5689,7 +5694,7 @@
         [_open-tli : unit
           (unsafe
             ;; unsafe: TLI bundles own their own arenas and are released below
-            (match (tli_cli.tli-open-transitive-package-deps-for-session!
+            (match (tli_cli.tli-open-transitive-package-deps-diagnostic-for-session!
               (& state)
               (& manifest-dir)
               (& deps)

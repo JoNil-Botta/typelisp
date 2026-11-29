@@ -1,0 +1,173 @@
+# Package construction codes and preservation through public workflows.
+do none
+target -
+opt -
+
+case package-manifest-diagnostic-codes
+file malformed.pkg
+(project (name "app") (version "1"))
+end-file
+file truncated.pkg
+(package (name "app") (version "1")
+end-file
+file duplicate.pkg
+(package (name "app") (version "1") (name "again"))
+end-file
+file invalid.pkg
+(package (name "app") (version "1") (kind "unknown"))
+end-file
+step missing
+run build --manifest-path "{{dir}}/missing.pkg"
+exit 1
+stdout empty
+stderr contains error[E0401]:
+stderr contains missing.pkg
+step malformed
+run build --manifest-path "{{dir}}/malformed.pkg"
+exit 1
+stdout empty
+stderr contains error[E0402]:
+stderr contains malformed.pkg:1:1
+step truncated
+run build --manifest-path "{{dir}}/truncated.pkg"
+exit 1
+stdout empty
+stderr contains error[E0402]:
+stderr contains truncated.pkg:
+step duplicate
+run check --manifest-path "{{dir}}/duplicate.pkg"
+exit 1
+stdout empty
+stderr contains error[E0403]:
+stderr contains duplicate manifest field
+stderr contains duplicate.pkg:1:
+step invalid
+run run --manifest-path "{{dir}}/invalid.pkg"
+exit 1
+stdout empty
+stderr contains error[E0403]:
+stderr contains invalid.pkg:1:
+
+case package-manifest-forwarding-jobs
+file bad/typelisp.pkg
+(package (name "bad") (version "1") (name "again"))
+end-file
+file bad/main.tl
+(import helper.answer)
+(define (main) : i64 0)
+end-file
+file good/main.tl
+(define (main) : i64 0)
+end-file
+file parser/main.tl
+(import broken)
+(define (main) : i64 0)
+end-file
+file parser/broken.tl
+(define answer : i64 (if true 1))
+end-file
+file -x paths.txt
+{{native-dir}}/bad/main.tl
+{{native-dir}}/good/main.tl
+{{native-dir}}/parser/main.tl
+{{native-dir}}/bad/main.tl
+end-file
+step cross-file
+run check "{{dir}}/bad/main.tl"
+exit 1
+stdout empty
+stderr contains error[E0403]:
+stderr contains bad/typelisp.pkg:1:
+stderr contains bad/main.tl:1:1
+stderr contains imported here
+step repeated-jobs
+run check --batch "{{dir}}/paths.txt" --target {{host-target}} > "{{dir}}/batch.out"
+stderr empty
+in file {{dir}}/batch.out
+order CHECK_BATCH_ENTRY|0|1| || error[E0403]: || CHECK_BATCH_ENTRY|1|0| || CHECK_BATCH_ENTRY|2|1| || error[E0103]: || CHECK_BATCH_ENTRY|3|1| || CHECK_BATCH_END|4
+contains parser/broken.tl:1:
+not-contains error[E0303]:
+test "$(grep -Fc 'error[E0403]:' "{{dir}}/batch.out")" -eq 2
+
+case package-dependency-diagnostic-forwarding
+file typelisp.pkg
+(package (name "app") (version "1") (kind bin)
+  (dependencies (helper "helper")))
+end-file
+file src/main.tl
+(import helper.src.lib as h)
+(define (main) : i64 (h.answer))
+end-file
+file helper/typelisp.pkg
+(package (name "helper") (version "1") (kind staticlib))
+end-file
+file helper/src/lib.tl
+(define (answer) : i64 (if true 42))
+end-file
+step parser-rejection
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0103]:
+stderr contains helper/src/lib.tl:1:
+stderr not-contains error[E04
+file helper/src/lib.tl
+(define (answer) : i64 missing-answer)
+end-file
+step typecheck-rejection
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0201]:
+stderr contains missing-answer
+stderr not-contains error[E04
+
+case package-cache-diagnostic-codes
+file typelisp.pkg
+(package (name "app") (version "1") (kind bin)
+  (dependencies (helper "helper")))
+end-file
+file src/main.tl
+(import stdlib.test)
+(import helper.src.lib as h)
+(define (main) : i64 (h.answer))
+(test dependency (test.assert-i64-eq (h.answer) 42 "helper returns 42"))
+end-file
+file helper/typelisp.pkg
+(package (name "helper") (version "1") (kind staticlib))
+end-file
+file helper/src/lib.tl
+(define (answer) : i64 42)
+end-file
+step build-dependency
+run check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+stderr empty
+sh CCV_tli="{{dir}}/helper/target/dev/helper.tli"
+test -s "{{tli}}"
+sh mv "{{tli}}" "{{tli}}.saved"
+step missing-interface
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0409]:
+stderr contains cannot read
+stderr contains helper.tli
+sh printf CORRUPT > "{{tli}}"
+step malformed-interface
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains error[E0410]:
+stderr contains helper.tli
+test "$(cat "{{tli}}")" = CORRUPT
+sh mv -f "{{tli}}.saved" "{{tli}}"
+step restored-interface
+run test --list --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+stderr empty
+stdout contains dependency
+
+case explain-package-codes
+each E0401 E0402 E0403 E0404 E0405 E0406 E0407 E0408 E0409 E0410
+run explain {{each}}
+stdout contains {{each}}:
+stdout contains Description:
+stdout contains Minimal failing example:
+stdout contains Fix:
+stdout contains See also:
+stderr empty

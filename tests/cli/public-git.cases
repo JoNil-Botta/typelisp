@@ -159,6 +159,7 @@ exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log"
 exit 1
 stdout empty
 stderr contains /typelisp.pkg:6:27
+stderr contains error[E0404]:
 stderr contains dependency `remote` rev must be a full lowercase hexadecimal object ID
 stderr contains use tag/branch or the full object ID
 test ! -f "{{dir}}/git.log"
@@ -168,6 +169,7 @@ file r/typelisp.pkg
 end-file
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 1
+stderr contains error[E0404]:
 stderr contains dependency `remote` rev must be a full lowercase hexadecimal object ID
 test ! -f "{{dir}}/git.log"
 
@@ -195,12 +197,22 @@ end-file
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 1
 stdout empty
+stderr contains error[E0406]:
 stderr contains package-lock: dependency `remote` commit must be a full lowercase hexadecimal object ID
 test ! -f "{{dir}}/git.log"
 test ! -d "{{dir}}/r/target"
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
 exit 1
 stdout empty
+stderr contains error[E0406]:
+stderr contains package-lock: dependency `remote` commit must be a full lowercase hexadecimal object ID
+test ! -f "{{dir}}/git.log"
+test ! -d "{{dir}}/r/target"
+
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
+exit 1
+stdout empty
+stderr contains error[E0406]:
 stderr contains package-lock: dependency `remote` commit must be a full lowercase hexadecimal object ID
 test ! -f "{{dir}}/git.log"
 test ! -d "{{dir}}/r/target"
@@ -381,6 +393,7 @@ exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log"
 exit 1
 stdout empty
 stderr contains /typelisp.pkg:6:13
+stderr contains error[E0404]:
 stderr contains dependency `remote` rev must be a full lowercase hexadecimal object ID
 stderr contains use tag/branch or the full object ID
 test ! -f "{{dir}}/git.log"
@@ -412,6 +425,7 @@ exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log"
 exit 1
 stdout empty
 stderr contains /typelisp.pkg:6:13
+stderr contains error[E0404]:
 stderr contains dependency `remote` rev must be a full lowercase hexadecimal object ID
 test ! -f "{{dir}}/git.log"
 test ! -f "{{dir}}/r/typelisp.lock"

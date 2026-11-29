@@ -17,6 +17,7 @@
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_load)
+(import compiler_diagnostic as cdiag)
 (import tlci_core as tlci)
 (import package_lock_core)
 
@@ -29,6 +30,31 @@
 (defenum ResultPackageSourceSet
   (Ok PackageSourceSet)
   (Err String))
+
+(defenum PackageSourceFailure
+  (ManifestFailure (Box cdiag.CompilerDiagnostic))
+  (DiscoveryFailure String))
+
+(defenum ResultPackageSourceSetDiagnostic
+  (Ok PackageSourceSet)
+  (Err PackageSourceFailure))
+
+(define (package-source-render-failure [failure : PackageSourceFailure])
+  (:cold) : String
+  (match failure
+    [(ManifestFailure diag)
+      (str_cat.str-cat
+        "invalid package manifest: "
+        (compiler_load.compiler-load-render-manifest-diagnostic (deref diag)))]
+    [(DiscoveryFailure message) message]))
+
+(define (package-source-render-tool-failure [failure : PackageSourceFailure])
+  (:cold) : String
+  (match failure
+    [(DiscoveryFailure message)
+      (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message)]
+    [(ManifestFailure diag)
+      (package-source-render-failure (ManifestFailure diag))]))
 
 (defenum ResultPackageSourceList
   (Ok svec.Vec)
@@ -153,26 +179,30 @@
       dir)))
 
 (define (package-source-load-manifest [path : String])
-  (:cold) : ResultPackageSourceSet
-  (match (compiler_load.compiler-load-read-manifest (& path))
-    [(Err diag)
-      (Err
-        (str_cat.str-cat
-          "invalid package manifest: "
-          (compiler_load.compiler-load-render-manifest-diagnostic (deref diag))))]
-    [(Ok manifest)
-      (Ok
-        (PackageSourceSet
-          (string.copy (& path))
-          (package-source-manifest-dir path)
-          manifest
-          (svec.new)))]))
+  (:cold) : ResultPackageSourceSetDiagnostic
+  (let
+    [input : compiler_load.CompilerPackageManifestInput
+      (compiler_load.compiler-load-capture-manifest-input (& path) "")]
+    (match input.value
+      [(Rejected _ diag _ present)
+        (if present
+          (Err (ManifestFailure diag))
+          (Err
+            (DiscoveryFailure
+              (cdiag.compiler-diagnostic-render (& (deref diag))))))]
+      [(Admitted manifest)
+        (Ok
+          (PackageSourceSet
+            (string.copy (& path))
+            (package-source-manifest-dir path)
+            manifest
+            (svec.new)))])))
 
 (define (package-source-resolve-manifest
   [command : String]
   [manifest-path : String]
   [has-manifest : bool])
-  (:cold) : ResultPackageSourceSet
+  (:cold) : ResultPackageSourceSetDiagnostic
   (let
     [resolved : compiler_load.CompilerLoadMaybePath
       (compiler_load.compiler-load-select-manifest-path
@@ -181,9 +211,10 @@
     (match resolved
       [(CompilerLoadNoPath)
         (Err
-          (str_cat.str-cat
-            command
-            ": could not find typelisp.pkg from '.' or any parent directory"))]
+          (DiscoveryFailure
+            (str_cat.str-cat
+              command
+              ": could not find typelisp.pkg from '.' or any parent directory")))]
       [(CompilerLoadSomePath path) (package-source-load-manifest path)])))
 
 (define (package-source-relative-join
@@ -884,11 +915,11 @@
           "'"))
       (Ok sources))))
 
-(define (package-source-discover-for
+(define (package-source-discover-diagnostic-for
   [command : String]
   [manifest-path : String]
   [has-manifest : bool])
-  (:cold) : ResultPackageSourceSet
+  (:cold) : ResultPackageSourceSetDiagnostic
   (let
     [base
       (try
@@ -897,18 +928,33 @@
           manifest-path
           has-manifest))]
     [sources
-      (try
-        (package-source-scan-manifest-for
-          command
-          (& base.manifest-path)
-          (& base.manifest-dir)
-          (& base.manifest.entry)))]
+      (match (package-source-scan-manifest-for
+        command
+        (& base.manifest-path)
+        (& base.manifest-dir)
+        (& base.manifest.entry))
+        [(Ok sources) sources]
+        [(Err message) (return (Err (DiscoveryFailure message)))])]
     (Ok
       (PackageSourceSet
         base.manifest-path
         base.manifest-dir
         base.manifest
         sources))))
+
+;; The test command's String transport is migrated with its CLI diagnostic
+;; reporting. Keep rendering at this adapter until that caller can forward it.
+(define (package-source-discover-for
+  [command : String]
+  [manifest-path : String]
+  [has-manifest : bool])
+  (:cold) : ResultPackageSourceSet
+  (match (package-source-discover-diagnostic-for
+    command
+    manifest-path
+    has-manifest)
+    [(Ok sources) (Ok sources)]
+    [(Err failure) (Err (package-source-render-failure failure))]))
 
 (define (package-source-discover-tests-for
   [command : String]

@@ -130831,14 +130831,16 @@
   (if (macro-materialize-provided-module? load-state expected seen)
     (let
       [resolved
-        (try
-          (cload.compiler-load-resolve-import-spec-with-roots
-            decl-path
-            import-root
-            kind
-            (tc-global-shared-view import-path)
-            expected
-            (& stdlib-roots)))]
+        (match (cload.compiler-load-resolve-import-spec-with-roots
+          decl-path
+          import-root
+          kind
+          (tc-global-shared-view import-path)
+          expected
+          (& stdlib-roots))
+          [(Ok resolved) resolved]
+          [(Err message) (return (Err message))]
+          [(ManifestError diag) (return (ManifestError diag))])]
       (Ok
         (cload.CompilerLoadResolvedImport
           resolved
@@ -131007,6 +131009,21 @@
                         (&
                           (CompilerDiagnosticSomeString
                             "generated import requested here")))))]))]
+          [(ManifestError diag)
+            (Err
+              (box
+                (cdiag.compiler-diagnostic-with-secondary-if-new
+                  (__tl-box-place diag)
+                  (&
+                    (cdiag.CompilerDiagnosticSpan
+                      decl-path
+                      (ast.ast-source-span-start-line span)
+                      (ast.ast-source-span-start-col span)
+                      (ast.ast-source-span-end-line span)
+                      (ast.ast-source-span-end-col span)))
+                  (&
+                    (CompilerDiagnosticSomeString
+                      "generated import requested here")))))]
           [(Err message)
             (Err
               (box (macro-materialize-import-diagnostic decl-path span message)))]))]))

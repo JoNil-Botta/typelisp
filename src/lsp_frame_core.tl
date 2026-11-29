@@ -4865,7 +4865,7 @@
     (& module-name)
     (& stdlib-roots))
     [(Ok resolved) (compiler_load.compiler-load-normalize-path resolved)]
-    [(Err _) module-name]))
+    [_ module-name]))
 
 (define (lsp-resolve-import-target-at
   [text : (& text str)]

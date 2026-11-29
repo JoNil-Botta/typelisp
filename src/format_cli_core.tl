@@ -205,15 +205,13 @@
   [manifest-path : String]
   [has-manifest : bool])
   (:cold) : i64
-  (match (package_source_core.package-source-discover-for
+  (match (package_source_core.package-source-discover-diagnostic-for
     "fmt"
     manifest-path
     has-manifest)
-    [(Err message)
+    [(Err failure)
       (io.print-error
-        (cdiag.compiler-diagnostic-tool-message
-          (ToolDiscovery)
-          (str_cat.str-cat message "\n")))
+        (package_source_core.package-source-render-tool-failure failure))
       1]
     [(Ok source-set) (fmt-package-files check source-set.sources 0)]))
 

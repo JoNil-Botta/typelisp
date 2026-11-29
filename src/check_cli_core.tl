@@ -420,8 +420,9 @@
     "check"
     manifest-path
     has-manifest)
-    [(Err message)
-      (io.print-error message)
+    [(Err failure)
+      (io.print-error
+        (package_source_core.package-source-render-tool-failure failure))
       1]
     [(Ok source-set)
       (compiler_load.compiler-command-session-finish
@@ -487,9 +488,10 @@
         cfgs
         graph-cfgs
         (& cli-options.stdlib-roots))
-        [(Err tli-msg)
+        [(Err diag)
           (compiler_check_core.compiler-check-package-finish-tli-and-deps!)
-          (io.print-error tli-msg)
+          (io.print-error
+            (compiler_load.compiler-load-render-package-diagnostic (deref diag)))
           (return 1)]
         [(Ok) unit])
       (let

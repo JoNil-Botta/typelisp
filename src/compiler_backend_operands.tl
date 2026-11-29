@@ -2349,6 +2349,25 @@
       reg
       "\n")))
 
+(define compiler-backend-raw-thread-init-symbol : String
+  "tl_thread_init")
+
+(define (compiler-backend-shared-object-thread-diagnostic) : (Box
+    compiler_diagnostic.CompilerDiagnostic)
+  (box
+    (compiler_diagnostic.compiler-diagnostic-at-start
+      ""
+      "backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads")))
+
+(define (compiler-backend-check-shared-object-symbol
+  [state : be_state.CompilerBackendState]
+  [symbol : String]) : be_state.ResultCompilerBackend
+  (if (and
+    (be_state.compiler-backend-state-emission-target-policy state).shared-object
+    (string.eq (& symbol) compiler-backend-raw-thread-init-symbol))
+    (Err (compiler-backend-shared-object-thread-diagnostic))
+    (Ok symbol)))
+
 (define (compiler-backend-emit-load-value-into
   [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -2392,8 +2411,11 @@
       (Ok "")]
     [(GlobalAddr name)
       (let
-        [symbol : String
-          (compiler-backend-state-global-symbol-id backend-state name)]
+        [symbol
+          (try
+            (compiler-backend-check-shared-object-symbol
+              backend-state
+              (compiler-backend-state-global-symbol-id backend-state name)))]
         [internal? : bool
           (unsafe
             (match (deref (be_state.compiler-backend-state-view backend-state)).emission-symbols

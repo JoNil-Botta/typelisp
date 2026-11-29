@@ -47154,6 +47154,170 @@ user_fn:
       (asm-lacks? rewritten "@tpoff" "ERR"))))
 
 (test
+  backend-shared-object-thread-init-global
+  ;; IR text mints a derived ID for this spelling. Use the builtin ID itself
+  ;; to exercise a data operand that the call resolver would emit raw.
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [name : i64 cbi.compiler-builtin-id-tl-thread-init]
+    [worker : ir.CompilerIrFunction
+      (Function
+        (ci.intern "worker")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        1
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq2
+              (Call
+                0
+                (irt.ir-text-symbol "observe")
+                (Two (GlobalAddr name) (Global name))
+                (I64))
+              (Return (Some (Var 0))))))
+        Ordinary
+        false)]
+    [program : ir.CompilerIrProgram
+      (Program
+        (compiler-backend-test-global-seq-single
+          "tl_thread_init"
+          (I64)
+          (I64 42))
+        (ir.compiler-ir-function-seq1 (& worker))
+        (ir.compiler-ir-extern-seq1
+          (irt.ir-text-extern-line
+            "extern @observe symbol \"observe\" : (-> (MutPtr i64) i64 i64) abi c"))
+        (ir.CompilerIrReturnStorageAuthority.None))]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-shared-object-code-model! state true)
+    (match (compiler-backend-test-emit-program-with-state
+      state
+      (be_state.CompilerBackendTarget.Linux)
+      (& program)
+      (& spans)
+      false)
+      [(Ok asm)
+        (test.assert-true
+          (and
+            (string.contains (& asm) "leaq _tl_tl_thread_init(%rip)")
+            (string.contains (& asm) "movq _tl_tl_thread_init(%rip)"))
+          "the address and read must both use the user data symbol")]
+      [(Err diag)
+        (io.panic (cdiag.compiler-diagnostic-message (& (deref diag))))])
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  backend-shared-object-thread-init-static-private-function
+  (let
+    [program : ir.CompilerIrProgram
+      (irt.program
+        "global @saved : (Ptr u8) = &@tl_thread_init
+extern @tl_thread_init symbol \"tl_thread_init\" : (-> unit) abi c
+function @tl_thread_init() -> unit vars 0 {
+entry:
+  return
+}
+function @address() -> (Ptr u8) vars 0 {
+entry:
+  return &@tl_thread_init
+}")]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-shared-object-code-model! state true)
+    (match (compiler-backend-test-emit-program-with-state
+      state
+      (be_state.CompilerBackendTarget.Linux)
+      (& program)
+      (& spans)
+      false)
+      [(Ok asm)
+        (test.assert-true
+          (and
+            (string.contains (& asm) ".hidden _tl_tl_thread_init\n")
+            (string.contains (& asm) ".quad _tl_tl_thread_init\n")
+            (string.contains (& asm) "leaq _tl_tl_thread_init(%rip)")
+            (not (string.contains (& asm) ".quad tl_thread_init\n")))
+          "the initializer and typed address resolve to the private function")]
+      [(Err diag)
+        (io.panic (cdiag.compiler-diagnostic-message (& (deref diag))))])
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  backend-shared-object-thread-init-static-extern
+  (let
+    [program : ir.CompilerIrProgram
+      (irt.program
+        "global @saved : (Ptr u8) = &@initialize
+extern @initialize symbol \"tl_thread_init\" : (-> unit) abi c")]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-shared-object-code-model! state true)
+    (match (compiler-backend-test-emit-program-with-state
+      state
+      (be_state.CompilerBackendTarget.Linux)
+      (& program)
+      (& spans)
+      false)
+      [(Ok _)
+        (io.panic "admitted shared-object initializer for the raw symbol")]
+      [(Err diag)
+        (test.assert-true
+          (string.eq
+            (cdiag.compiler-diagnostic-message (& (deref diag)))
+            "backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads")
+          "a static address of the raw symbol gets the admission diagnostic")])
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  backend-shared-object-thread-init-tail-call
+  (let
+    [program : ir.CompilerIrProgram
+      (irt.program
+        "extern @initialize symbol \"tl_thread_init\" : (-> unit) abi c
+function @worker() -> unit vars 0 {
+entry:
+  tailcall initialize() : unit
+}")]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (for [i (iterator.range 0 3)]
+      (let
+        [shared : bool (!= i 1)]
+        (be_state.compiler-backend-state-set-shared-object-code-model!
+          state
+          shared)
+        (match (compiler-backend-test-emit-program-with-state
+          state
+          (be_state.CompilerBackendTarget.Linux)
+          (& program)
+          (& spans)
+          false)
+          [(Ok _)
+            (when
+              shared
+              (io.panic
+                "admitted shared-object tail call to thread initializer"))]
+          [(Err diag)
+            (unless
+              (and
+                shared
+                (string.eq
+                  (cdiag.compiler-diagnostic-message (& (deref diag)))
+                  "backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads"))
+              (io.panic (cdiag.compiler-diagnostic-message (& (deref diag)))))])))
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
   backend-shared-object-code-model
   (unless
     (and

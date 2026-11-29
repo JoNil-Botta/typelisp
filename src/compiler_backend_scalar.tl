@@ -6322,9 +6322,12 @@
         (Ok
           (str_cat.str-cat
             "    leaq "
-            (be_facts.compiler-backend-function-or-global-addr-symbol
-              program-index
-              name)
+            (try
+              (be_operand.compiler-backend-check-shared-object-symbol
+                program-index.backend-state
+                (be_facts.compiler-backend-function-or-global-addr-symbol
+                  program-index
+                  name)))
             "(%rip), %rax\n"
             ""
             ""))]
@@ -6399,9 +6402,12 @@
         (Ok
           (str_cat.str-cat
             "    leaq "
-            (be_facts.compiler-backend-function-or-global-addr-symbol
-              program-index
-              name)
+            (try
+              (be_operand.compiler-backend-check-shared-object-symbol
+                program-index.backend-state
+                (be_facts.compiler-backend-function-or-global-addr-symbol
+                  program-index
+                  name)))
             "(%rip), "
             reg
             "\n"))]

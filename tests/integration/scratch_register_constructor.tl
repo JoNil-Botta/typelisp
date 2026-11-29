@@ -3,6 +3,10 @@
 (defstruct Small
   (value i64))
 
+(defstruct Pair
+  (first i64)
+  (second i64))
+
 (defenum Choice
   (Empty)
   (Number i64))
@@ -58,6 +62,27 @@
               [Choice.Empty false]
               [(Choice.Number value) (= value 3)])))))))
 
+(define (check-tagged-assignment) : bool
+  (with-arena
+    r
+    (let
+      [n : (in r i64) 3]
+      [local : (in r Small) (Small 0)]
+      [choice : (in r Choice) (Choice.Empty)]
+      (with-scratch (set! local (Small n)) (set! choice (Choice.Number n)))
+      (and
+        (= local.value 3)
+        (match choice
+          [Choice.Empty false]
+          [(Choice.Number value) (= value 3)])
+        (with-arena
+          inner
+          (let
+            [m : (in inner i64) 5]
+            [pair : (in inner Pair) (Pair 0 0)]
+            (with-scratch (set! pair (Pair n m)))
+            (and (= pair.first 3) (= pair.second 5))))))))
+
 (define (main) : i64
   (let
     [local : Small (Small 0)]
@@ -77,6 +102,7 @@
     (with-scratch (set! choice (Choice.Number 17)))
     (when (!= (profile.alloc-total) before) (return 1))
     (unless (check-tagged) (return 5))
+    (unless (check-tagged-assignment) (return 6))
     (let
       [returned : Small (early 23)]
       [scoped : Small (with-arena phase (Small 31))]

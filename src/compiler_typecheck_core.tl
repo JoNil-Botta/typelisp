@@ -43172,27 +43172,20 @@
 ;; A constructor field (see `tc-region-can-flow-into-any`).
 (define (tc-ensure-constructor-field-can-flow-into
   [env : TcTypeEnv]
-  [target-ty : (&mut target-ty ast.AstType)]
+  [target-ty : (& target-ty ast.AstType)]
   [value-ty : (& value-ty ast.AstType)]) : ResultTcUnit
   (let
     [regions (tc-type-collect-regions value-ty)]
     (if (tc-name-id-list-empty? regions)
       Ok
-      (begin
-        ;; Even a scalar field may carry explicit provenance. Restore the
-        ;; construction region before applying the usual store and join rules.
-        (match (& (deref target-ty))
-          [(or (Struct _) (Enum _))
-            (set!
-              (deref target-ty)
-              (tc-tag-active-region env (ast.clone-ast-type target-ty)))]
-          [_ unit])
-        (tc-ensure-regions-can-flow-into
-          env
-          (ast.clone-ast-type target-ty)
-          regions
-          "constructor result"
-          false)))))
+      ;; Fields must flow into the construction site. For an inline result,
+      ;; only the fields themselves contribute arena provenance.
+      (tc-ensure-regions-can-flow-into
+        env
+        (tc-tag-active-region env (ast.clone-ast-type target-ty))
+        regions
+        "constructor result"
+        false))))
 
 (define (tc-ensure-regions-can-flow-into
   [env : TcTypeEnv]

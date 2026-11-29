@@ -1,0 +1,358 @@
+# The build explanation reads a package or explicit source without building it.
+do none
+target -
+opt -
+
+file minimal/typelisp.pkg
+(package (name "config_minimal") (version "1"))
+end-file
+file minimal/src/main.tl
+(define (main) : i64 0)
+end-file
+file layered/fixture.pkg
+(package
+  (name "config_layered")
+  (version "1")
+  (target windows-x86_64)
+  (cfg "project" "same")
+  (profile release (opt-level s) (backend-mode scalar) (debug true))
+  (target-settings linux-x86_64 (cfg "target" "same"))
+  (link (libraries "base") (linux-libraries "target" "base")))
+end-file
+file layered/src/main.tl
+(define (main) : i64 0)
+end-file
+file layered/roots/config_probe.tl
+(define answer : i64 42)
+end-file
+file layered/src/root-consumer.tl
+(import stdlib.config_probe as probe)
+(define (main) : i64 probe.answer)
+end-file
+file invalid/typelisp/config.json
+{"version":1,"opt-level":"SECRET_REJECTED_VALUE"}
+end-file
+file prefs/typelisp/config.json
+{"version":1,"jobs":1,"colour":"always","verbosity":"quiet","cache-dir":"cache"}
+end-file
+
+file -x minimal.expected
+build (package)
+manifest = "typelisp.pkg" [builtin] (nearest package manifest)
+target = "{{host-target}}" [builtin] (compiler default)
+profile = "dev" [builtin] (compiler default)
+opt-level = 0 [builtin] (compiler default)
+backend-mode = "sse2" [derived] (backend inferred from the effective optimization level)
+debug = false [builtin] (compiler default)
+cfg = [] [builtin] (no configured entries)
+stdlib-root = [] [builtin] (no configured entries)
+jobs = "unlimited" [builtin] (compiler default)
+colour = "never" [builtin] (compiler default)
+verbosity = "normal" [builtin] (compiler default)
+cache-dir = "target/typelisp/cache/packages/v1" [builtin] (compiler default)
+sysroot = "auto" [builtin] (compiler image directory)
+remap-path-prefix = null [builtin] (compiler default)
+lazy-imports = true [builtin] (compiler default)
+lock-policy = "default" [builtin] (compiler default)
+deps-only = false [builtin] (compiler default)
+git = "<redacted>" [derived] (native tool lookup)
+direct-object = false [builtin] (target default)
+native-link = [] [builtin] (no configured entries)
+end-file
+file -x minimal.json
+{"schema_version":1,"command":"build","context":"package","settings":[{"key":"manifest","value":"typelisp.pkg","origin":"builtin","reason":"nearest package manifest"},{"key":"target","value":"{{host-target}}","origin":"builtin","reason":"compiler default"},{"key":"profile","value":"dev","origin":"builtin","reason":"compiler default"},{"key":"opt-level","value":0,"origin":"builtin","reason":"compiler default"},{"key":"backend-mode","value":"sse2","origin":"derived","reason":"backend inferred from the effective optimization level"},{"key":"debug","value":false,"origin":"builtin","reason":"compiler default"},{"key":"cfg","value":[],"origin":"builtin","reason":"no configured entries"},{"key":"stdlib-root","value":[],"origin":"builtin","reason":"no configured entries"},{"key":"jobs","value":"unlimited","origin":"builtin","reason":"compiler default"},{"key":"colour","value":"never","origin":"builtin","reason":"compiler default"},{"key":"verbosity","value":"normal","origin":"builtin","reason":"compiler default"},{"key":"cache-dir","value":"target/typelisp/cache/packages/v1","origin":"builtin","reason":"compiler default"},{"key":"sysroot","value":"auto","origin":"builtin","reason":"compiler image directory"},{"key":"remap-path-prefix","value":null,"origin":"builtin","reason":"compiler default"},{"key":"lazy-imports","value":true,"origin":"builtin","reason":"compiler default"},{"key":"lock-policy","value":"default","origin":"builtin","reason":"compiler default"},{"key":"deps-only","value":false,"origin":"builtin","reason":"compiler default"},{"key":"git","value":"<redacted>","origin":"derived","reason":"native tool lookup"},{"key":"direct-object","value":false,"origin":"builtin","reason":"target default"},{"key":"native-link","value":[],"origin":"builtin","reason":"no configured entries"}]}
+end-file
+file -x layered.expected
+build (package)
+manifest = "fixture.pkg" [cli] (explicit package manifest)
+target = "linux-x86_64" [cli] (explicit invocation option)
+profile = "release" [cli] (explicit invocation option)
+opt-level = 2 [cli] (explicit invocation option)
+backend-mode = "scalar" [manifest-profile] (selected manifest profile)
+debug = true [manifest-profile] (selected manifest profile)
+cfg = "same" [cli] (explicit invocation option)
+cfg = "target" [manifest-target] (selected manifest target section)
+cfg = "project" [manifest-project] (package-wide manifest setting)
+stdlib-root = "<redacted>" [environment] (TYPELISP_STDLIB_ROOT fallback)
+jobs = "unlimited" [builtin] (compiler default)
+colour = "never" [builtin] (compiler default)
+verbosity = "normal" [builtin] (compiler default)
+cache-dir = "target/typelisp/cache/packages/v1" [builtin] (compiler default)
+sysroot = "<redacted>" [environment] (TYPELISP_SYSROOT)
+remap-path-prefix = "<redacted>" [environment] (TYPELISP_REMAP_PATH_PREFIX)
+lazy-imports = true [builtin] (compiler default)
+lock-policy = "default" [builtin] (compiler default)
+deps-only = false [builtin] (compiler default)
+assembler = "<redacted>" [builtin] (in-process Linux assembler)
+linker = "<redacted>" [builtin] (target default)
+crt-linker = "<redacted>" [environment] (TYPELISP_LINUX_CC)
+archiver = "<redacted>" [builtin] (target default)
+git = "<redacted>" [derived] (native tool lookup)
+direct-object = false [builtin] (target default)
+link-library = "base" [manifest-project] (package `config_layered` (fixture.pkg) field `libraries`)
+link-library = "target" [manifest-target] (package `config_layered` (fixture.pkg) field `linux-libraries`)
+  shadowed link-library = "base" [manifest-target] (package `config_layered` (fixture.pkg) field `linux-libraries`)
+  shadowed target = "windows-x86_64" [manifest-project] (package-wide manifest setting)
+  shadowed opt-level = "s" [manifest-profile] (selected manifest profile)
+  shadowed cfg = "same" [manifest-target] (selected manifest target section)
+  shadowed cfg = "same" [manifest-project] (package-wide manifest setting)
+  shadowed target = "{{host-target}}" [builtin] (compiler default)
+  shadowed profile = "dev" [builtin] (compiler default)
+  shadowed opt-level = 2 [builtin] (compiler default)
+  shadowed debug = false [builtin] (compiler default)
+  shadowed backend-mode = "sse2" [derived] (backend inferred from the effective optimization level)
+end-file
+file -x layered.json
+{"schema_version":1,"command":"build","context":"package","settings":[{"key":"manifest","value":"fixture.pkg","origin":"cli","reason":"explicit package manifest"},{"key":"target","value":"linux-x86_64","origin":"cli","reason":"explicit invocation option"},{"key":"profile","value":"release","origin":"cli","reason":"explicit invocation option"},{"key":"opt-level","value":2,"origin":"cli","reason":"explicit invocation option"},{"key":"backend-mode","value":"scalar","origin":"manifest-profile","reason":"selected manifest profile"},{"key":"debug","value":true,"origin":"manifest-profile","reason":"selected manifest profile"},{"key":"cfg","value":"same","origin":"cli","reason":"explicit invocation option"},{"key":"cfg","value":"target","origin":"manifest-target","reason":"selected manifest target section"},{"key":"cfg","value":"project","origin":"manifest-project","reason":"package-wide manifest setting"},{"key":"stdlib-root","value":"<redacted>","origin":"environment","reason":"TYPELISP_STDLIB_ROOT fallback"},{"key":"jobs","value":"unlimited","origin":"builtin","reason":"compiler default"},{"key":"colour","value":"never","origin":"builtin","reason":"compiler default"},{"key":"verbosity","value":"normal","origin":"builtin","reason":"compiler default"},{"key":"cache-dir","value":"target/typelisp/cache/packages/v1","origin":"builtin","reason":"compiler default"},{"key":"sysroot","value":"<redacted>","origin":"environment","reason":"TYPELISP_SYSROOT"},{"key":"remap-path-prefix","value":"<redacted>","origin":"environment","reason":"TYPELISP_REMAP_PATH_PREFIX"},{"key":"lazy-imports","value":true,"origin":"builtin","reason":"compiler default"},{"key":"lock-policy","value":"default","origin":"builtin","reason":"compiler default"},{"key":"deps-only","value":false,"origin":"builtin","reason":"compiler default"},{"key":"assembler","value":"<redacted>","origin":"builtin","reason":"in-process Linux assembler"},{"key":"linker","value":"<redacted>","origin":"builtin","reason":"target default"},{"key":"crt-linker","value":"<redacted>","origin":"environment","reason":"TYPELISP_LINUX_CC"},{"key":"archiver","value":"<redacted>","origin":"builtin","reason":"target default"},{"key":"git","value":"<redacted>","origin":"derived","reason":"native tool lookup"},{"key":"direct-object","value":false,"origin":"builtin","reason":"target default"},{"key":"link-library","value":"base","origin":"manifest-project","reason":"package `config_layered` (fixture.pkg) field `libraries`"},{"key":"link-library","value":"target","origin":"manifest-target","reason":"package `config_layered` (fixture.pkg) field `linux-libraries`"}],"shadowed":[{"key":"link-library","value":"base","origin":"manifest-target","reason":"package `config_layered` (fixture.pkg) field `linux-libraries`"},{"key":"target","value":"windows-x86_64","origin":"manifest-project","reason":"package-wide manifest setting"},{"key":"opt-level","value":"s","origin":"manifest-profile","reason":"selected manifest profile"},{"key":"cfg","value":"same","origin":"manifest-target","reason":"selected manifest target section"},{"key":"cfg","value":"same","origin":"manifest-project","reason":"package-wide manifest setting"},{"key":"target","value":"{{host-target}}","origin":"builtin","reason":"compiler default"},{"key":"profile","value":"dev","origin":"builtin","reason":"compiler default"},{"key":"opt-level","value":2,"origin":"builtin","reason":"compiler default"},{"key":"debug","value":false,"origin":"builtin","reason":"compiler default"},{"key":"backend-mode","value":"sse2","origin":"derived","reason":"backend inferred from the effective optimization level"}]}
+end-file
+
+case config-show
+sh cp -R "{{work}}/minimal" "{{work}}/layered" "{{work}}/invalid" "{{work}}/prefs" "{{dir}}/"
+sh cp "{{work}}/minimal.expected" "{{work}}/minimal.json" "{{work}}/layered.expected" "{{work}}/layered.json" "{{dir}}/"
+sh CCV_cfg=$(cc_native_path "{{dir}}/empty-config")
+sh CCV_invalid=$(cc_native_path "{{dir}}/invalid")
+sh CCV_prefs=$(cc_native_path "{{dir}}/prefs")
+sh CCV_clean="TYPELISP_STDLIB_ROOT= TYPELISP_SYSROOT= TYPELISP_REMAP_PATH_PREFIX= TYPELISP_LAZY_IMPORTS= TYPELISP_LAZY_DOTTED_IMPORTS= TYPELISP_LINUX_DIRECT_OBJECT= TYPELISP_WINDOWS_DIRECT_OBJECT="
+cwd minimal
+step minimal-human
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show > "{{dir}}/actual"
+stderr empty
+sh grep -F 'assembler = "<redacted>"' "{{dir}}/actual"
+sh tr -d '\r' < "{{dir}}/actual" | grep -Ev '^(temporary-root|assembler|linker|crt-linker|archiver) = ' | diff -u "{{dir}}/minimal.expected" -
+step minimal-json
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --format json > "{{dir}}/actual"
+stderr empty
+sh jq -c 'del(.settings[] | select(.key | IN("temporary-root","assembler","linker","crt-linker","archiver")))' "{{dir}}/actual" | tr -d '\r' | diff -u "{{dir}}/minimal.json" -
+sh jq -e 'any(.settings[]; .key == "assembler" and .value == "<redacted>")' "{{dir}}/actual" > /dev/null
+sh jq -e '.schema_version == 1 and .command == "build"' "{{dir}}/actual" > /dev/null
+cwd minimal/src
+step discovered-from-subdirectory
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --format json > "{{dir}}/actual"
+stderr empty
+sh jq -e '.context == "package" and any(.settings[]; .key=="manifest" and .origin=="builtin" and (.value | endswith("typelisp.pkg")))' "{{dir}}/actual" > /dev/null
+cwd layered
+sh CCV_env="TYPELISP_STDLIB_ROOT=typelisp-credential-sentinel TYPELISP_SYSROOT=typelisp-credential-sentinel TYPELISP_REMAP_PATH_PREFIX=typelisp-credential-sentinel GITHUB_TOKEN=typelisp-credential-sentinel TYPELISP_LINUX_CC=typelisp-credential-sentinel CC=lower-priority-cc-sentinel TYPELISP_LINUX_DIRECT_OBJECT=typelisp-credential-sentinel TYPELISP_LAZY_IMPORTS= TYPELISP_LAZY_DOTTED_IMPORTS="
+step layered-human
+exec env {{env}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --manifest-path fixture.pkg --target linux-x86_64 --release --opt-level 2 --cfg same --verbose > "{{dir}}/actual"
+stderr empty
+sh tr -d '\r' < "{{dir}}/actual" | grep -v '^temporary-root = ' | diff -u "{{dir}}/layered.expected" -
+sh ! grep -E "typelisp-credential-sentinel|lower-priority-cc-sentinel" "{{dir}}/actual"
+step layered-json
+exec env {{env}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --manifest-path fixture.pkg --target linux-x86_64 --release --opt-level 2 --cfg same --verbose --format json > "{{dir}}/actual"
+stderr empty
+sh jq -c 'del(.settings[] | select(.key == "temporary-root"))' "{{dir}}/actual" | tr -d '\r' | diff -u "{{dir}}/layered.json" -
+sh ! grep -E "typelisp-credential-sentinel|lower-priority-cc-sentinel" "{{dir}}/actual"
+step shadowed-path-human
+exec env {{env}} TMPDIR=SECRET_TMP_ROOT TEMP=SECRET_TMP_ROOT XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --manifest-path fixture.pkg --stdlib-root roots --stdlib-root ./roots --sysroot https://user:SECRET_URL_PASSWORD@example.invalid/root --no-prebuilt-stdlib --verbose
+stdout contains /layered/roots" [cli]
+stdout contains shadowed stdlib-root = "
+stdout contains sysroot = "disabled" [cli] (--no-prebuilt-stdlib)
+stdout contains shadowed sysroot = "<redacted>" [cli] (--sysroot)
+stdout contains shadowed sysroot = "<redacted>" [environment] (TYPELISP_SYSROOT)
+stdout contains temporary-root = "<redacted>" [environment]
+stdout not-contains SECRET_URL_PASSWORD
+stdout not-contains SECRET_TMP_ROOT
+stdout not-contains typelisp-credential-sentinel
+stderr empty
+step shadowed-path-json
+exec env {{env}} TMPDIR=SECRET_TMP_ROOT TEMP=SECRET_TMP_ROOT XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --manifest-path fixture.pkg --stdlib-root roots --stdlib-root ./roots --sysroot https://user:SECRET_URL_PASSWORD@example.invalid/root --no-prebuilt-stdlib --verbose --format json > "{{dir}}/actual"
+stderr empty
+sh jq -e 'any(.settings[]; .key=="stdlib-root" and .origin=="cli" and (.value | endswith("/layered/roots"))) and any(.settings[]; .key=="sysroot" and .value=="disabled" and .reason=="--no-prebuilt-stdlib") and any(.shadowed[]; .key=="stdlib-root" and .origin=="cli" and (.value | endswith("/layered/roots"))) and ([.shadowed[] | select(.key=="sysroot") | [.value,.origin]] == [["<redacted>","cli"],["<redacted>","environment"]])' "{{dir}}/actual" > /dev/null
+sh jq -e 'any(.settings[]; .key=="temporary-root" and .value=="<redacted>" and .origin=="environment")' "{{dir}}/actual" > /dev/null
+sh ! grep -E 'SECRET_URL_PASSWORD|SECRET_TMP_ROOT|typelisp-credential-sentinel|lower-priority-cc-sentinel' "{{dir}}/actual"
+step credential-bearing-path
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --manifest-path fixture.pkg --stdlib-root https://user:SECRET_URL_PASSWORD@example.invalid/root --format json
+stdout not-contains SECRET_URL_PASSWORD
+stdout contains "key":"stdlib-root","value":"<redacted>","origin":"cli"
+stderr empty
+step sensitive-cfg
+sh printf '%s\n' '(package (name "probe") (version "1") (cfg "https://u:config-marker@example.invalid"))' > "{{dir}}/layered/redaction.pkg"
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --manifest-path redaction.pkg --cfg https://u:config-marker@example.invalid --verbose
+stderr empty
+stdout not-contains config-marker
+stdout contains shadowed cfg = "<redacted>" [manifest-project]
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --manifest-path redaction.pkg --cfg https://u:config-marker@example.invalid --verbose --format json
+stderr empty
+stdout not-contains config-marker
+stdout contains "key":"cfg","value":"<redacted>","origin":"manifest-project"
+step sensitive-manifest-source
+sh printf '%s\n' '(package (name "probe") (unknown-setting "https://u:diagnostic-marker@example.invalid"))' > "{{dir}}/layered/redaction.pkg"
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --manifest-path redaction.pkg
+exit 1
+stdout empty
+stderr not-contains diagnostic-marker
+stderr contains redaction.pkg:1:
+stderr contains unknown manifest field `unknown-setting`
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --manifest-path redaction.pkg --format json
+exit 1
+stdout empty
+stderr not-contains diagnostic-marker
+stderr contains redaction.pkg:1:
+stderr contains unknown manifest field `unknown-setting`
+step windows-tool-origins
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" TYPELISP_WINDOWS_CLANG=SECRET_WINDOWS_TOOL TYPELISP_WINDOWS_LINK=SECRET_WINDOWS_TOOL TYPELISP_WINDOWS_LIB=SECRET_WINDOWS_TOOL "{{compiler}}" config show --manifest-path fixture.pkg --format json > "{{dir}}/actual"
+stderr empty
+sh jq -e '([.settings[] | select(.key | IN("assembler","linker","archiver")) | [.value,.origin,.reason]] == [["<redacted>","builtin","in-process Windows assembler"],["<redacted>","environment","TYPELISP_WINDOWS_LINK"],["<redacted>","environment","TYPELISP_WINDOWS_LIB"]]) and all(.settings[]; .key != "crt-linker")' "{{dir}}/actual" > /dev/null
+sh ! grep -F SECRET_WINDOWS_TOOL "{{dir}}/actual"
+step rejected-key-human
+exec env {{clean}} XDG_CONFIG_HOME="{{invalid}}" APPDATA="{{invalid}}" "{{compiler}}" config show --manifest-path fixture.pkg
+exit 1
+stdout empty
+stderr contains unsupported user setting "opt-level"; put code-affecting settings in typelisp.pkg
+stderr not-contains SECRET_REJECTED_VALUE
+step rejected-key-json
+exec env {{clean}} XDG_CONFIG_HOME="{{invalid}}" APPDATA="{{invalid}}" "{{compiler}}" config show --manifest-path fixture.pkg --format json
+exit 1
+stdout empty
+stderr contains unsupported user setting "opt-level"; put code-affecting settings in typelisp.pkg
+stderr not-contains SECRET_REJECTED_VALUE
+step source-settings
+exec env {{clean}} XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" config show src/main.tl --opt-level 2 --link-arg SECRET_LINKER_ARGUMENT --format json > "{{dir}}/actual"
+stderr empty
+sh jq -e '.context == "source" and ([.settings[] | select(.origin=="user") | .key] == ["jobs","colour","verbosity","cache-dir"]) and any(.settings[]; .key=="opt-level" and .value==2 and .origin=="cli")' "{{dir}}/actual" > /dev/null
+sh ! grep -F SECRET_LINKER_ARGUMENT "{{dir}}/actual"
+sh jq -e 'any(.settings[]; .key=="link-arg" and .value=="<redacted>" and .origin=="cli")' "{{dir}}/actual" > /dev/null
+step source-build-with-default-verbosity
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" build src/main.tl -o normal{{exe}}
+stdout contains Built
+stderr empty
+step quiet-source-build-with-bound-root
+exec env {{clean}} XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build src/root-consumer.tl --stdlib-root roots --no-prebuilt-stdlib -o prog{{exe}}
+stdout empty
+stderr empty
+exec "{{dir}}/layered/prog{{exe}}"
+exit 42
+step coloured-check
+sh printf '(define (probe) : i64 missing-value)\n' > "{{dir}}/layered/broken.tl"
+exec env {{clean}} XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" check broken.tl 2> "{{dir}}/diagnostic"
+exit 1
+sh grep -F "$(printf '\033[31m')error$(printf '\033[0m')[E0201]" "{{dir}}/diagnostic"
+step check-with-default-colour
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" check broken.tl 2> "{{dir}}/diagnostic"
+exit 1
+sh grep -F 'error[E0201]' "{{dir}}/diagnostic"
+
+# Keep the nested checkout and its git staging paths short.
+case uc
+hosts linux
+file rc/typelisp.pkg
+(package (name "config_remote") (version "1") (kind staticlib))
+end-file
+file rc/src/lib.tl
+(define (answer) : i64 40)
+end-file
+file local/typelisp.pkg
+(package (name "config_local") (version "1") (kind staticlib))
+end-file
+file local/src/lib.tl
+(define (offset) : i64 2)
+end-file
+file pkg/src/main.tl
+(import remote.src.lib as remote)
+(import local.src.lib as local)
+(define (main) : i64 (+ (remote.answer) (local.offset)))
+end-file
+file config/typelisp/config.json
+{"version":1,"jobs":1,"verbosity":"quiet","cache-dir":"../store"}
+end-file
+file dispatch.tl
+(import build_run_core as build)
+(import cli_option_core as cli)
+(import compiler_load as load)
+(import user_config_core as user)
+(import stdlib.byte_buf)
+(import stdlib.io)
+
+(define (main) : i64
+  (when (!= (user.user-config-initialize!) 0) (return 1))
+  (let
+    [options : cli.CliCompileOptions (cli.cli-compile-options)]
+    [path : String (io.arg 1)]
+    (set! options.paths.sysroot.image-path (io.arg 2))
+    (match (load.compiler-load-read-manifest (& path))
+      [(Err _) 1]
+      [(Ok manifest)
+        (io.write-file (& (user.user-config-path)) (byte_buf.str-as-bytes "invalid"))
+        (match (build.source-tool-build-package-deps-only! (& path) Linux (& options) (& manifest))
+          [(Ok) 0]
+          [(Err message) (io.print-error message) 1])])))
+end-file
+file jobs-worker.sh
+#!/bin/sh
+set -eu
+
+if [ "${2:-}" != "--package-worker" ]; then
+  exec "$TEST_COMPILER" "$@"
+fi
+if mkdir "$TEST_ROOT/first" 2>/dev/null; then
+  if [ "$TEST_JOBS" = unlimited ]; then
+    # Keep the first worker alive until another ready dependency starts.
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      [ ! -f "$TEST_ROOT/overlap" ] || break
+      sleep 1
+    done
+    [ -f "$TEST_ROOT/overlap" ]
+  else
+    cp "$XDG_CONFIG_HOME/typelisp/config.json" "$TEST_ROOT/original.json"
+    printf '%s\n' invalid > "$XDG_CONFIG_HOME/typelisp/config.json"
+    sleep 1
+  fi
+  "$TEST_COMPILER" "$@"
+  touch "$TEST_ROOT/first-done"
+else
+  if [ "$TEST_JOBS" = unlimited ]; then
+    [ ! -f "$TEST_ROOT/first-done" ]
+    touch "$TEST_ROOT/overlap"
+  else
+    [ -f "$TEST_ROOT/first-done" ]
+  fi
+  "$TEST_COMPILER" "$@"
+  touch "$TEST_ROOT/second-done"
+fi
+end-file
+sh git -C "{{dir}}/rc" init -q && git -C "{{dir}}/rc" add .
+sh git -C "{{dir}}/rc" -c user.email=typelisp@example.invalid -c user.name=typelisp commit -q -m seed
+sh CCV_rev=$(git -C "{{dir}}/rc" rev-parse HEAD)
+file -x pkg/typelisp.pkg
+(package
+  (name "config_probe")
+  (version "1")
+  (dependencies
+    (local "../local")
+    (remote (github "c/p" (rev "{{rev}}")))))
+end-file
+file -x gitconfig
+[url "{{dir}}/rc"]
+    insteadOf = https://github.com/c/p.git
+end-file
+sh chmod +x "{{dir}}/jobs-worker.sh"
+sh mkdir "{{dir}}/limited" "{{dir}}/unlimited"
+step build-with-user-preferences
+exec env XDG_CONFIG_HOME="{{dir}}/config" GIT_CONFIG_GLOBAL="{{dir}}/gitconfig" TEST_ROOT="{{dir}}/limited" TEST_JOBS=1 TEST_COMPILER="{{compiler}}" bash -c 'exec -a "$0" "$1" build --manifest-path "$2"' "{{dir}}/jobs-worker.sh" "{{compiler}}" "{{dir}}/pkg/typelisp.pkg"
+stdout empty
+stderr empty
+test -f "{{dir}}/limited/first-done"
+test -f "{{dir}}/limited/second-done"
+sh test -n "$(find "{{dir}}/config/store" -name .typelisp-cache-complete -print)"
+test ! -e "{{dir}}/pkg/target/typelisp/cache"
+exec "{{dir}}/pkg/target/dev/config_probe"
+exit 42
+step cache-hit
+sh cp "{{dir}}/limited/original.json" "{{dir}}/config/typelisp/config.json"
+sh mv "{{dir}}/rc" "{{dir}}/rc.offline"
+exec env XDG_CONFIG_HOME="{{dir}}/config" GIT_CONFIG_GLOBAL="{{dir}}/gitconfig" "{{compiler}}" build --locked --manifest-path "{{dir}}/pkg/typelisp.pkg"
+stdout empty
+stderr empty
+step default-workers-overlap
+sh mv "{{dir}}/rc.offline" "{{dir}}/rc"
+exec env XDG_CONFIG_HOME="{{dir}}/empty-config" GIT_CONFIG_GLOBAL="{{dir}}/gitconfig" TEST_ROOT="{{dir}}/unlimited" TEST_JOBS=unlimited TEST_COMPILER="{{compiler}}" bash -c 'exec -a "$0" "$1" build --manifest-path "$2"' "{{dir}}/jobs-worker.sh" "{{compiler}}" "{{dir}}/pkg/typelisp.pkg"
+stderr empty
+test -f "{{dir}}/unlimited/overlap"
+test -f "{{dir}}/unlimited/first-done"
+test -f "{{dir}}/unlimited/second-done"
+step dependency-worker-cache-location
+sh mkdir -p "{{dir}}/check-config/typelisp"
+sh printf '%s\n' '{"version":1,"cache-dir":"../check-store"}' > "{{dir}}/check-config/typelisp/config.json"
+exec env XDG_CONFIG_HOME="{{dir}}/check-config" GIT_CONFIG_GLOBAL="{{dir}}/gitconfig" "{{compiler}}" run "{{dir}}/dispatch.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib" -- "{{dir}}/pkg/typelisp.pkg" "{{compiler}}"
+stderr empty
+sh test -n "$(find "{{dir}}/check-config/check-store" -name .typelisp-cache-complete -print)"

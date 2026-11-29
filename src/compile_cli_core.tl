@@ -47,7 +47,6 @@
 (import compiler_diagnostic as cdiag)
 (import compiler_load as load)
 (import compiler_intern as ci)
-(import compiler_ir_types as ir)
 (import compiler_lower as lower)
 (import compiler_optimize as opt)
 (cfg
@@ -100,24 +99,26 @@
   (Ok String String String)
   (Err i64))
 
-(define compile-cli-allocation-profile-requested : bool
-  false)
+(defstruct CompileCliRequest
+  (allocation-profile bool)
+  (no-entry bool)
+  (dump-ir bool)
+  (dump-ir-pass String)
+  (verify-ir bool)
+  (trace-passes bool)
+  (paths cli_option.CompilerInvocationPaths)
+  (shared-object bool))
 
-;; `--no-entry`: emit library assembly without a program entry point.
-(define compile-cli-no-entry-requested : bool
-  false)
-(define compile-cli-dump-ir-requested : bool
-  false)
-(define compile-cli-dump-ir-pass : String
-  "")
-(define compile-cli-verify-ir-requested : bool
-  false)
-(define compile-cli-trace-passes-requested : bool
-  false)
-(define compile-cli-sysroot-options : tli_cli.TliSysrootOptions
-  (tli_cli.tli-sysroot-options))
-(define compile-cli-extra-tli-paths : cli_svec.Vec
-  (cli_svec.new))
+(define (compile-cli-request) : CompileCliRequest
+  (CompileCliRequest
+    false
+    false
+    false
+    ""
+    false
+    false
+    (cli_option.compiler-invocation-paths)
+    (compile-cli-shared-object-requested?)))
 
 (defenum CompileCliConfig
   (Config
@@ -213,32 +214,28 @@
 
 (define (compile-cli-common-option!
   [options : (&mut options cli_option.CliCompileOptions)]
-  [args : (&mut args cli_option.CliArgs)])
+  [args : (&mut args cli_option.CliArgs)]
+  [request : (&mut CompileCliRequest)])
   (:cold) : bool
   (if (or
     (cli_option.cli-compile-option! options args)
-    (tli_cli.tli-sysroot-option! (&mut compile-cli-sysroot-options) args)
-    (tli_cli.tli-extra-tli-option!
-      (&mut compile-cli-extra-tli-paths)
-      args
-      "compile"))
+    (tli_cli.tli-sysroot-option! (&mut request.paths.sysroot) args)
+    (tli_cli.tli-extra-tli-option! (&mut request.paths) args "compile"))
     true
     (cond
       [(string.eq args.name "--profile-allocations")
-        (if compile-cli-allocation-profile-requested
+        (if request.allocation-profile
           (cli_option.cli-args-fail!
             args
             "compile: --profile-allocations was provided more than once")
-          (set! compile-cli-allocation-profile-requested true))
+          (set! request.allocation-profile true))
         true]
       [(string.eq args.name "--verify-ir")
-        (if compile-cli-verify-ir-requested
+        (if request.verify-ir
           (cli_option.cli-args-fail!
             args
             "compile: --verify-ir was provided more than once")
-          (begin
-            (set! compile-cli-verify-ir-requested true)
-            (ir.compiler-debug-type-graph-verify-set! true)))
+          (set! request.verify-ir true))
         true]
       [else false])))
 
@@ -248,15 +245,20 @@
     (cli_option.cli-args-fail-arg! args "compile: unknown flag ")
     (cli_option.cli-args-fail-arg! args "compile: unexpected argument ")))
 
-(define (compile-cli-no-entry-option! [args : (&mut args cli_option.CliArgs)])
+(define (compile-cli-no-entry-option!
+  [args : (&mut args cli_option.CliArgs)]
+  [request : (&mut CompileCliRequest)])
   (:cold) : unit
-  (if compile-cli-no-entry-requested
+  (if request.no-entry
     (cli_option.cli-args-fail!
       args
       "compile: --no-entry was provided more than once")
-    (set! compile-cli-no-entry-requested true)))
+    (set! request.no-entry true)))
 
-(define (compile-cli-config-from [input-idx : i64] [count : i64])
+(define (compile-cli-config-from
+  [input-idx : i64]
+  [count : i64]
+  [request : (&mut CompileCliRequest)])
   (:cold) : ResultCompileCliConfig
   (cond
     [(>= input-idx count) (Err "compile: expected source path")]
@@ -277,7 +279,8 @@
             (+ input-idx 1)
             count)]
         [options : cli_option.CliCompileOptions
-          (cli_option.cli-compile-options)]
+          (cli_option.cli-compile-options-with-paths
+            (cli_option.clone-compiler-invocation-paths (& request.paths)))]
         [output-path : String
           (compile-cli-default-output (string.copy (& input-path)))]
         [has-output : bool false]
@@ -286,7 +289,7 @@
         [pic : bool false]
         (while (cli_option.cli-args-next! (&mut args))
           (unless
-            (compile-cli-common-option! (&mut options) (&mut args))
+            (compile-cli-common-option! (&mut options) (&mut args) request)
             (cond
               [(string.eq args.name "-o")
                 (if has-output
@@ -298,7 +301,7 @@
                     (set! has-output true)))]
               [(string.eq args.name "--pic") (set! pic true)]
               [(string.eq args.name "--no-entry")
-                (compile-cli-no-entry-option! (&mut args))]
+                (compile-cli-no-entry-option! (&mut args) request)]
               [(and
                   emit-ir
                   (or
@@ -315,8 +318,8 @@
                     "compile: --emit-tli was provided more than once")
                   (set! emit-tli true))]
               [(string.eq args.name "--dump-ir")
-                (set! compile-cli-dump-ir-requested true)
-                (set! compile-cli-dump-ir-pass "")
+                (set! request.dump-ir true)
+                (set! request.dump-ir-pass "")
                 ;; An optional `after-<pass>` value selects the dump point.
                 (when
                   (and
@@ -325,7 +328,7 @@
                   (let
                     [value : String (io.arg args.next)]
                     (set!
-                      compile-cli-dump-ir-pass
+                      request.dump-ir-pass
                       (string.substring
                         value
                         6
@@ -333,61 +336,64 @@
                     (+= args.next 1)))
                 (set! emit-ir true)]
               [(string.eq args.name "--trace-passes")
-                (if compile-cli-trace-passes-requested
+                (if request.trace-passes
                   (cli_option.cli-args-fail!
                     (&mut args)
                     "compile: --trace-passes was provided more than once")
-                  (set! compile-cli-trace-passes-requested true))]
+                  (set! request.trace-passes true))]
               [else (compile-cli-unknown-argument! (&mut args))])))
-        (unless args.failed (ir.compiler-debug-info-set-enabled! options.debug))
-        (cond
-          [args.failed (Err args.error)]
-          [(and emit-tli emit-ir)
-            (Err
-              "compile: --emit-tli cannot be combined with --emit-ir or --dump-ir")]
-          [(and emit-tli pic)
-            (Err "compile: --emit-tli cannot be combined with --pic")]
-          [(and emit-tli compile-cli-no-entry-requested)
-            (Err "compile: --emit-tli cannot be combined with --no-entry")]
-          [(and emit-ir pic)
-            (Err "compile: --pic cannot be combined with --emit-ir")]
-          [(and compile-cli-no-entry-requested pic)
-            (Err
-              "compile: --no-entry cannot be combined with --pic, whose assembly never has an entry")]
-          [(and compile-cli-no-entry-requested emit-ir)
-            (Err
-              "compile: --no-entry selects assembly output and cannot be combined with --emit-ir or --dump-ir")]
-          [emit-tli
-            (ResultCompileCliConfig.EmitTli
-              (CompileCliEmitTliConfig
-                (string.copy (& input-path))
-                (if has-output
-                  output-path
-                  (compile-cli-default-tli-output input-path))
-                (build_run_core.source-tool-backend-target options.target)
-                options.stdlib-roots
-                options.cfgs))]
-          [else
-            (Ok
-              (CompileCliConfig.Config
-                (string.copy (& input-path))
-                (if (and emit-ir (not has-output))
-                  (compile-cli-default-ir-output input-path)
-                  output-path)
-                emit-ir
-                pic
-                options.has-target
-                (build_run_core.source-tool-backend-target options.target)
-                options.stdlib-roots
-                options.cfgs
-                (build_run_core.source-tool-backend-mode
-                  (cli_option.cli-compile-options-backend-mode
-                    options.backend-mode
-                    options.has-backend-mode
-                    options.opt-level))
-                options.opt-level))]))]))
+        (let
+          [resolved : compiler_load.ResolvedCompilerConfig
+            (compiler_load.compiler-resolve-source-config (& options))]
+          [values : compiler_load.ResolvedCompilerValues resolved.values]
+          (unless args.failed (set! request.paths.debug-info values.debug))
+          (cond
+            [args.failed (Err args.error)]
+            [(and emit-tli emit-ir)
+              (Err
+                "compile: --emit-tli cannot be combined with --emit-ir or --dump-ir")]
+            [(and emit-tli pic)
+              (Err "compile: --emit-tli cannot be combined with --pic")]
+            [(and emit-tli request.no-entry)
+              (Err "compile: --emit-tli cannot be combined with --no-entry")]
+            [(and emit-ir pic)
+              (Err "compile: --pic cannot be combined with --emit-ir")]
+            [(and request.no-entry pic)
+              (Err
+                "compile: --no-entry cannot be combined with --pic, whose assembly never has an entry")]
+            [(and request.no-entry emit-ir)
+              (Err
+                "compile: --no-entry selects assembly output and cannot be combined with --emit-ir or --dump-ir")]
+            [emit-tli
+              (ResultCompileCliConfig.EmitTli
+                (CompileCliEmitTliConfig
+                  (string.copy (& input-path))
+                  (if has-output
+                    output-path
+                    (compile-cli-default-tli-output input-path))
+                  (build_run_core.source-tool-backend-target values.target)
+                  resolved.stdlib-bindings
+                  values.cfgs))]
+            [else
+              (Ok
+                (CompileCliConfig.Config
+                  (string.copy (& input-path))
+                  (if (and emit-ir (not has-output))
+                    (compile-cli-default-ir-output input-path)
+                    output-path)
+                  emit-ir
+                  pic
+                  options.has-target
+                  (build_run_core.source-tool-backend-target values.target)
+                  resolved.stdlib-bindings
+                  values.cfgs
+                  (build_run_core.source-tool-backend-mode values.backend-mode)
+                  values.opt-level))])))]))
 
-(define (compile-cli-batch-config-from [batch-path-idx : i64] [count : i64])
+(define (compile-cli-batch-config-from
+  [batch-path-idx : i64]
+  [count : i64]
+  [request : (&mut CompileCliRequest)])
   (:cold) : ResultCompileCliBatchConfig
   (if (or
     (>= batch-path-idx count)
@@ -406,14 +412,16 @@
             (tli_cli.tli-sysroot-cli-options))
           (+ batch-path-idx 1)
           count)]
-      [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
+      [options : cli_option.CliCompileOptions
+        (cli_option.cli-compile-options-with-paths
+          (cli_option.clone-compiler-invocation-paths (& request.paths)))]
       [emit-ir : bool false]
       [prefix-cache-stats : bool false]
       [has-windows-coff-plan : bool false]
       [windows-coff-plan-path : String ""]
       (while (cli_option.cli-args-next! (&mut args))
         (unless
-          (compile-cli-common-option! (&mut options) (&mut args))
+          (compile-cli-common-option! (&mut options) (&mut args) request)
           (cond
             [(string.eq args.name "-o")
               (cli_option.cli-args-fail!
@@ -434,7 +442,7 @@
                 (&mut args)
                 "compile: --batch does not support --pic")]
             [(string.eq args.name "--no-entry")
-              (compile-cli-no-entry-option! (&mut args))]
+              (compile-cli-no-entry-option! (&mut args) request)]
             [(string.eq args.name "--prefix-cache-stats")
               (set! prefix-cache-stats true)]
             ;; The result path is taken by hand: a duplicate is reported
@@ -456,54 +464,58 @@
                   (set! has-windows-coff-plan true)
                   (+= args.next 1)])]
             [else (compile-cli-unknown-argument! (&mut args))])))
-      (unless args.failed (ir.compiler-debug-info-set-enabled! options.debug))
-      (cond
-        [args.failed (Err args.error)]
-        [(and compile-cli-no-entry-requested emit-ir)
-          (Err
-            "compile: --no-entry selects assembly output and cannot be combined with --emit-ir or --dump-ir")]
-        [(and has-windows-coff-plan emit-ir)
-          (Err "compile: --windows-coff-plan cannot be combined with --emit-ir")]
-        [(and
-            has-windows-coff-plan
-            (or
-              (not options.has-target)
-              (not
-                (be_facts.compiler-backend-target-windows?
-                  (build_run_core.source-tool-backend-target options.target)))))
-          (Err "compile: --windows-coff-plan requires --target windows-x86_64")]
-        [(and
-            has-windows-coff-plan
-            (string.eq batch-path windows-coff-plan-path))
-          (Err
-            "compile: --windows-coff-plan result path must differ from the batch input")]
-        [else
-          (Ok
-            (CompileCliBatchConfig.Config
-              batch-path
-              emit-ir
-              options.has-target
-              (build_run_core.source-tool-backend-target options.target)
-              options.stdlib-roots
-              options.cfgs
-              (build_run_core.source-tool-backend-mode
-                (cli_option.cli-compile-options-backend-mode
-                  options.backend-mode
-                  options.has-backend-mode
-                  options.opt-level))
-              options.opt-level
-              prefix-cache-stats
+      (let
+        [resolved : compiler_load.ResolvedCompilerConfig
+          (compiler_load.compiler-resolve-source-config (& options))]
+        [values : compiler_load.ResolvedCompilerValues resolved.values]
+        (unless args.failed (set! request.paths.debug-info values.debug))
+        (cond
+          [args.failed (Err args.error)]
+          [(and request.no-entry emit-ir)
+            (Err
+              "compile: --no-entry selects assembly output and cannot be combined with --emit-ir or --dump-ir")]
+          [(and has-windows-coff-plan emit-ir)
+            (Err
+              "compile: --windows-coff-plan cannot be combined with --emit-ir")]
+          [(and
               has-windows-coff-plan
-              windows-coff-plan-path))]))))
+              (or
+                (not options.has-target)
+                (not
+                  (be_facts.compiler-backend-target-windows?
+                    (build_run_core.source-tool-backend-target values.target)))))
+            (Err
+              "compile: --windows-coff-plan requires --target windows-x86_64")]
+          [(and
+              has-windows-coff-plan
+              (string.eq batch-path windows-coff-plan-path))
+            (Err
+              "compile: --windows-coff-plan result path must differ from the batch input")]
+          [else
+            (Ok
+              (CompileCliBatchConfig.Config
+                batch-path
+                emit-ir
+                options.has-target
+                (build_run_core.source-tool-backend-target values.target)
+                resolved.stdlib-bindings
+                values.cfgs
+                (build_run_core.source-tool-backend-mode values.backend-mode)
+                values.opt-level
+                prefix-cache-stats
+                has-windows-coff-plan
+                windows-coff-plan-path))])))))
 
 ;; `compile-cli-run` serves only `typelisp compile`.
-(define (compile-cli-dispatch [count : i64])
+(define (compile-cli-dispatch
+  [count : i64]
+  [request : (&mut CompileCliRequest)])
   (:cold) : CompileCliAction
   (if (and (> count 2) (string.eq (io.arg 2) "--batch"))
-    (match (compile-cli-batch-config-from 3 count)
+    (match (compile-cli-batch-config-from 3 count request)
       [(Ok config) (Batch config)]
       [(Err message) (Error message)])
-    (match (compile-cli-config-from 2 count)
+    (match (compile-cli-config-from 2 count request)
       [(Ok config) (Run config)]
       [(EmitTli config) (CompileCliAction.EmitTli config)]
       [(Err message) (Error message)])))
@@ -620,7 +632,8 @@
   [cfgs : (& cfgs cli_svec.Vec)]
   [backend-mode : be_state.CompilerBackendMode]
   [opt-level : i64]
-  [inline-preflight : bool])
+  [inline-preflight : bool]
+  [request : (& CompileCliRequest)])
   (:cold) : i64
   (begin
     ;; Doctest and inline preflight still enter the standalone compiler-check
@@ -671,16 +684,21 @@
             (begin
               (compiler_driver_core.compiler-driver-state-reset-file-state!
                 (owned_view.compiler-owned-shared-view state))
-              (opt.compiler-opt-debug-configure!
-                (compiler_driver_core.compiler-driver-state-entry-structural-session
-                  (owned_view.compiler-owned-shared-view state))
-                compile-cli-trace-passes-requested
-                (string.copy (& compile-cli-dump-ir-pass))
-                compile-cli-verify-ir-requested)
+              (lower.compiler-lower-state-debug-verify-set!
+                (compiler_driver_core.compiler-driver-state-owned-lower-state
+                  (& state))
+                request.verify-ir)
               (be_state.compiler-backend-state-set-shared-object-code-model!
                 (compiler_driver_core.compiler-driver-state-backend (& state))
-                (compile-cli-shared-object-requested?))
+                request.shared-object)
               (let
+                [previous-debug : opt.CompilerOptDebugScope
+                  (opt.compiler-opt-debug-enter!
+                    (compiler_driver_core.compiler-driver-state-entry-structural-session
+                      (owned_view.compiler-owned-shared-view state))
+                    request.trace-passes
+                    (string.copy (& request.dump-ir-pass))
+                    request.verify-ir)]
                 [intern-cells : (__tl_dyn-array ci.InternCompatState)
                   (compiler_driver_core.compiler-driver-state-intern-cells
                     (owned_view.compiler-owned-shared-view state))]
@@ -702,7 +720,7 @@
                     (if emit-ir
                       (compile-cli-write-result-with-ir-verification
                         (owned_view.compiler-owned-shared-view state)
-                        (if compile-cli-dump-ir-requested
+                        (if request.dump-ir
                           (compiler_driver_core.compiler-driver-state-emit-ir-text-file-with-target-roots-level-mode-and-cfg
                             (owned_view.compiler-owned-shared-view state)
                             input-path
@@ -711,7 +729,7 @@
                             opt-level
                             backend-mode
                             emit-cfgs
-                            (string.copy (& compile-cli-dump-ir-pass)))
+                            (string.copy (& request.dump-ir-pass)))
                           (compiler_driver_core.compiler-driver-state-emit-ir-summary-file-with-target-roots-level-mode-and-cfg
                             (owned_view.compiler-owned-shared-view state)
                             input-path
@@ -745,8 +763,9 @@
                             opt-level
                             backend-mode
                             emit-cfgs
-                            (not compile-cli-no-entry-requested))
+                            (not request.no-entry))
                           output-path))))]
+                (opt.compiler-opt-debug-leave! previous-debug)
                 (compiler_driver_core.compiler-driver-state-capture-session-floors!
                   state)
                 status))
@@ -891,7 +910,8 @@
   [stdlib-roots : cli_svec.Vec]
   [cfgs : (& cfgs cli_svec.Vec)]
   [backend-mode : be_state.CompilerBackendMode]
-  [opt-level : i64])
+  [opt-level : i64]
+  [request : (& CompileCliRequest)])
   (:cold) : ResultCompileCliWindowsBatchEntry
   (begin
     ;; Match the legacy batch entry lifecycle exactly through the one-lowering
@@ -925,13 +945,18 @@
             unit)
           (compiler_driver_core.compiler-driver-state-reset-file-state!
             (owned_view.compiler-owned-shared-view state))
-          (opt.compiler-opt-debug-configure!
-            (compiler_driver_core.compiler-driver-state-entry-structural-session
-              (owned_view.compiler-owned-shared-view state))
-            compile-cli-trace-passes-requested
-            (string.copy (& compile-cli-dump-ir-pass))
-            compile-cli-verify-ir-requested)
+          (lower.compiler-lower-state-debug-verify-set!
+            (compiler_driver_core.compiler-driver-state-owned-lower-state
+              (& state))
+            request.verify-ir)
           (let
+            [previous-debug : opt.CompilerOptDebugScope
+              (opt.compiler-opt-debug-enter!
+                (compiler_driver_core.compiler-driver-state-entry-structural-session
+                  (owned_view.compiler-owned-shared-view state))
+                request.trace-passes
+                (string.copy (& request.dump-ir-pass))
+                request.verify-ir)]
             [intern-cells : (__tl_dyn-array ci.InternCompatState)
               (compiler_driver_core.compiler-driver-state-intern-cells
                 (owned_view.compiler-owned-shared-view state))]
@@ -959,10 +984,11 @@
                     opt-level
                     backend-mode
                     emit-cfgs
-                    (not compile-cli-no-entry-requested)
+                    (not request.no-entry)
                     force-assembly)
                   object-path
                   assembly-path))]
+            (opt.compiler-opt-debug-leave! previous-debug)
             (compiler_driver_core.compiler-driver-state-capture-session-floors!
               state)
             result))
@@ -1300,7 +1326,8 @@
   [cfgs : (& cfgs cli_svec.Vec)]
   [backend-mode : be_state.CompilerBackendMode]
   [opt-level : i64]
-  [previous-compat-arena : i64])
+  [previous-compat-arena : i64]
+  [request : (& CompileCliRequest)])
   (:cold) : i64
   (if (>= index (cli_svec.len entries))
     0
@@ -1342,7 +1369,8 @@
             cfgs
             backend-mode
             opt-level
-            false))]
+            false
+            request))]
       [_profile-emit : unit
         (cfg
           compile-profile
@@ -1426,7 +1454,8 @@
             cfgs
             backend-mode
             opt-level
-            (arena.raw-handle compat))
+            (arena.raw-handle compat)
+            request)
           (begin
             (io.print-error
               (str_cat.str-cat
@@ -1496,21 +1525,23 @@
   [stdlib-roots : cli_svec.Vec]
   [cfgs : cli_svec.Vec]
   [backend-mode : be_state.CompilerBackendMode]
-  [opt-level : i64])
+  [opt-level : i64]
+  [request : (& CompileCliRequest)])
   (:cold) : i64
   (compile-cli-batch-persistent-table-storage-ensure!
     (owned_view.compiler-owned-shared-view state)
     (/ (cli_svec.len (& entries)) 2))
   (when
-    (and (not emit-ir) (not (compile-cli-shared-object-requested?)))
+    (and (not emit-ir) (not request.shared-object))
     (with-scratch
       (tli_cli.tli-batch-cache-warm-for-names!
+        (& request.paths)
         (compiler_driver_core.compiler-driver-target-cfg-from-backend target)
         (& stdlib-roots.slots)
         (cli_svec.len (& stdlib-roots))
         (& cfgs.slots)
         (cli_svec.len (& cfgs))
-        (ir.compiler-debug-info-enabled?)
+        request.paths.debug-info
         opt-level
         true)))
   (let
@@ -1528,7 +1559,8 @@
         cfgs
         backend-mode
         opt-level
-        0)]
+        0
+        request)]
     (cfg
       embedded-stdlib-tlci
       (embedded_tlci.compiler-embedded-stdlib-tlci-forget-decoded! _image-owner)
@@ -1544,7 +1576,8 @@
   [backend-mode : be_state.CompilerBackendMode]
   [opt-level : i64]
   [previous-compat-arena : i64]
-  [results : (&mut results cli_svec.Vec)])
+  [results : (&mut results cli_svec.Vec)]
+  [request : (& CompileCliRequest)])
   (:cold) : i64
   (if (>= index (cli_svec.len entries))
     0
@@ -1579,7 +1612,8 @@
             (owned_view.compiler-owned-shared-view stdlib-roots)
             cfgs
             backend-mode
-            opt-level))]
+            opt-level
+            request))]
       [_profile-emit : unit
         (cfg
           compile-profile
@@ -1676,7 +1710,8 @@
             backend-mode
             opt-level
             (arena.raw-handle compat)
-            results)
+            results
+            request)
           (begin
             (io.print-error
               (str_cat.str-cat
@@ -1735,7 +1770,8 @@
   [stdlib-roots : cli_svec.Vec]
   [cfgs : cli_svec.Vec]
   [backend-mode : be_state.CompilerBackendMode]
-  [opt-level : i64])
+  [opt-level : i64]
+  [request : (& CompileCliRequest)])
   (:cold) : i64
   (let
     [results : cli_svec.Vec (cli_svec.new)]
@@ -1745,15 +1781,16 @@
         (/ (cli_svec.len (& entries)) 4))]
     [_warm-tli : unit
       (when
-        (not (compile-cli-shared-object-requested?))
+        (not request.shared-object)
         (with-scratch
           (tli_cli.tli-batch-cache-warm-for-names!
+            (& request.paths)
             (target_cfg.CompilerTargetCfg.Windows)
             (& stdlib-roots.slots)
             (cli_svec.len (& stdlib-roots))
             (& cfgs.slots)
             (cli_svec.len (& cfgs))
-            (ir.compiler-debug-info-enabled?)
+            request.paths.debug-info
             opt-level
             true)))]
     [_image-owner : i64
@@ -1768,7 +1805,8 @@
         backend-mode
         opt-level
         0
-        (&mut results))]
+        (&mut results)
+        request)]
     (cfg
       embedded-stdlib-tlci
       (embedded_tlci.compiler-embedded-stdlib-tlci-forget-decoded! _image-owner)
@@ -1788,7 +1826,8 @@
   [stdlib-roots : cli_svec.Vec]
   [cfgs : cli_svec.Vec]
   [backend-mode : be_state.CompilerBackendMode]
-  [opt-level : i64])
+  [opt-level : i64]
+  [request : (& CompileCliRequest)])
   (:cold) : i64
   (match (compile-cli-batch-parse-entries-from
     (owned_view.compiler-owned-shared-view text)
@@ -1823,7 +1862,8 @@
             stdlib-roots
             cfgs
             backend-mode
-            opt-level)
+            opt-level
+            request)
           inline-test-status))]
     [(Err status) status]))
 
@@ -1837,7 +1877,8 @@
   [stdlib-roots : cli_svec.Vec]
   [cfgs : cli_svec.Vec]
   [backend-mode : be_state.CompilerBackendMode]
-  [opt-level : i64])
+  [opt-level : i64]
+  [request : (& CompileCliRequest)])
   (:cold) : i64
   (match (compile-cli-windows-batch-parse-entries-from
     text
@@ -1864,7 +1905,8 @@
             stdlib-roots
             cfgs
             backend-mode
-            opt-level)
+            opt-level
+            request)
           inline-test-status))]
     [(Err status) status]))
 
@@ -1882,12 +1924,17 @@
           "\n"))
       1]))
 
-(define (compile-cli-run-batch [config : CompileCliBatchConfig])
+(define (compile-cli-run-batch
+  [config : CompileCliBatchConfig]
+  [request : (& CompileCliRequest)])
   (:cold) : i64
   (let
     [state : compiler_driver_core.CompilerDriverState
       (compiler_driver_core.compiler-driver-state-session-program-cache-disable
-        (compiler_driver_core.compiler-driver-state-new-for-compile))]
+        (compiler_driver_core.compiler-driver-state-new-for-compile-with-load-session
+          (load.compiler-load-session-state-new-with-paths
+            false
+            (& request.paths))))]
     (match config
       [(Config
           batch-path
@@ -1913,7 +1960,7 @@
               (tli_cli.tli-batch-cache-begin!)
               (be_state.compiler-backend-state-set-shared-object-code-model!
                 (compiler_driver_core.compiler-driver-state-backend (& state))
-                (compile-cli-shared-object-requested?))
+                request.shared-object)
               (if has-windows-coff-plan
                 (let
                   [remove-status : i64
@@ -1931,7 +1978,8 @@
                       stdlib-roots
                       cfgs
                       backend-mode
-                      opt-level)
+                      opt-level
+                      request)
                     remove-status))
                 (compile-cli-run-batch-from
                   (owned_view.compiler-owned-shared-view state)
@@ -1944,7 +1992,8 @@
                   stdlib-roots
                   cfgs
                   backend-mode
-                  opt-level)))]
+                  opt-level
+                  request)))]
           (if prefix-cache-stats
             (compiler_driver_core.compiler-driver-state-prefix-cache-print-stats
               state
@@ -2280,7 +2329,9 @@
       "compile: --emit-tli requires checked frontend surface support\n")
     1))
 
-(define (compile-cli-run-action [action : CompileCliAction])
+(define (compile-cli-run-action
+  [action : CompileCliAction]
+  [request : (& CompileCliRequest)])
   (:cold) : i64
   (match action
     [(Run config)
@@ -2308,7 +2359,10 @@
                   (startup_profile.compiler-startup-profile-mark-driver-state-begin!)
                   unit)]
               [state : compiler_driver_core.CompilerDriverState
-                (compiler_driver_core.compiler-driver-state-new-for-compile)]
+                (compiler_driver_core.compiler-driver-state-new-for-compile-with-load-session
+                  (load.compiler-load-session-state-new-with-paths
+                    false
+                    (& request.paths)))]
               [_state-end : unit
                 (cfg
                   compile-startup-profile
@@ -2327,7 +2381,8 @@
                   cfgs
                   backend-mode
                   opt-level
-                  true)]
+                  true
+                  request)]
               (begin
                 (cfg
                   compile-startup-profile
@@ -2335,7 +2390,7 @@
                   unit)
                 status))]))]
     [(EmitTli config) (compile-cli-run-emit-tli config)]
-    [(Batch config) (compile-cli-run-batch config)]
+    [(Batch config) (compile-cli-run-batch config request)]
     [(Error message)
       (io.print-error message)
       1]))
@@ -2343,29 +2398,9 @@
 (define (compile-cli-run [count : i64])
   (:cold) : i64
   (let
-    [action : CompileCliAction
-      (begin
-        (set! compile-cli-allocation-profile-requested false)
-        (set! compile-cli-no-entry-requested false)
-        (set! compile-cli-dump-ir-requested false)
-        (set! compile-cli-dump-ir-pass "")
-        (set! compile-cli-verify-ir-requested false)
-        (set! compile-cli-trace-passes-requested false)
-        (set! compile-cli-sysroot-options (tli_cli.tli-sysroot-options))
-        (set! compile-cli-extra-tli-paths (cli_svec.new))
-        (tli_cli.tli-reset-active-sysroot-options!)
-        (tli_cli.tli-reset-active-extra-tli-paths!)
-        (ir.compiler-debug-info-set-enabled! false)
-        (ir.compiler-debug-type-graph-verify-set! false)
-        (ir.compiler-debug-path-remap-clear!)
-        (let
-          [parsed : CompileCliAction (compile-cli-dispatch count)]
-          (tli_cli.tli-set-active-sysroot-options!
-            (& compile-cli-sysroot-options))
-          (tli_cli.tli-set-active-extra-tli-paths!
-            (& compile-cli-extra-tli-paths))
-          parsed))]
-    [profile? : bool compile-cli-allocation-profile-requested]
+    [request : CompileCliRequest (compile-cli-request)]
+    [action : CompileCliAction (compile-cli-dispatch count (&mut request))]
+    [profile? : bool request.allocation-profile]
     (if profile?
       (begin
         (allocation_profile.compiler-allocation-profile-control! 1 "" "" 0)
@@ -2373,7 +2408,10 @@
           "start"))
       unit)
     (let
-      [status : i64 (compile-cli-run-action action)]
+      [status : i64
+        (load.compiler-command-session-finish
+          (load.compiler-command-session-enter (& request.paths))
+          (compile-cli-run-action action (& request)))]
       (if profile?
         (begin
           ;; Diagnostics do not all include a trailing newline. Keep the

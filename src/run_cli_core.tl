@@ -15,7 +15,6 @@
 (import build_run_core)
 (import compiler_driver_core as driver)
 (import tli_cli_core as tli_cli)
-(import compiler_ir_types as ir)
 (import compiler_load as load)
 (import build_cli_core)
 (import doc_test)
@@ -33,7 +32,8 @@
     cli_svec.Vec
     process.ProcessStringList
     i64
-    build_run_core.SourceToolLinkInputs)
+    build_run_core.SourceToolLinkInputs
+    cli_option.CompilerInvocationPaths)
   (Package build_cli_core.BuildConfig process.ProcessStringList))
 
 (defenum ResultRunCliConfig
@@ -101,12 +101,13 @@
       [runtime-args : process.ProcessStringList (process.args-empty)]
       [link-inputs : build_run_core.SourceToolLinkInputs
         (build_run_core.source-tool-link-inputs-empty)]
-      [sysroot : tli_cli.TliSysrootOptions (tli_cli.tli-sysroot-options)]
       [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
-      (tli_cli.tli-reset-active-sysroot-options!)
       (while (cli_option.cli-args-next! (&mut args))
         (cond
-          [(tli_cli.tli-sysroot-option! (&mut sysroot) (&mut args)) unit]
+          [(tli_cli.tli-sysroot-option!
+              (&mut options.paths.sysroot)
+              (&mut args))
+            unit]
           [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
           [(string.eq args.name "--link-lib")
             (set!
@@ -138,26 +139,24 @@
                 count
                 runtime-args))
             (cli_option.cli-args-stop! (&mut args))]))
-      (unless
-        args.failed
-        (ir.compiler-debug-info-set-enabled! options.debug)
-        (tli_cli.tli-set-active-sysroot-options! (& sysroot)))
       (if args.failed
         (Err args.error)
-        (Ok
-          (Config
-            source
-            (build_run_core.source-tool-backend-target options.target)
-            (build_run_core.source-tool-backend-mode
-              (cli_option.cli-compile-options-backend-mode
-                options.backend-mode
-                options.has-backend-mode
-                options.opt-level))
-            options.stdlib-roots
-            options.cfgs
-            runtime-args
-            options.opt-level
-            link-inputs))))))
+        (let
+          [resolved : load.ResolvedCompilerConfig
+            (load.compiler-resolve-source-config (& options))]
+          [values : load.ResolvedCompilerValues resolved.values]
+          (set! options.paths.debug-info values.debug)
+          (Ok
+            (Config
+              source
+              (build_run_core.source-tool-backend-target values.target)
+              (build_run_core.source-tool-backend-mode values.backend-mode)
+              resolved.stdlib-bindings
+              values.cfgs
+              runtime-args
+              values.opt-level
+              link-inputs
+              options.paths)))))))
 
 (define (run-cli-run-source-with-doctests
   [source : String]
@@ -261,20 +260,29 @@
         (return 1))
       (let
         [graph-options : cli_option.CliCompileOptions
-          (build_cli_core.build-package-graph-options (& manifest) options)]
+          (build_cli_core.build-package-graph-options
+            (& manifest)
+            (cli_option.clone-cli-compile-options (& options)))]
+        [resolved : load.ResolvedCompilerConfig
+          (load.compiler-pkg-resolve-root-config
+            (& manifest.settings)
+            (& (load.compiler-load-dirname (& manifest-path)))
+            (& options))]
         [target : be_state.CompilerBackendTarget
-          (build_run_core.source-tool-backend-target graph-options.target)]
+          (build_run_core.source-tool-backend-target
+            (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
         [artifact-path : String
           (run-cli-package-artifact-path
             (string.copy (& manifest-path))
             (& manifest)
-            graph-options.profile
+            (pkg_profile.clone-package-profile (& resolved.values.profile))
             target)]
         [build-status : i64
           (build_cli_core.build-package-emit
             (string.copy (& manifest-path))
             manifest
             (& graph-options)
+            resolved
             lock-policy
             producer-identity
             false)]
@@ -318,16 +326,19 @@
             cfgs
             runtime-args
             opt-level
-            link-inputs)
-          (run-cli-run-source-with-doctests
-            source
-            target
-            stdlib-roots
-            cfgs
-            runtime-args
-            opt-level
-            mode
-            link-inputs)]
+            link-inputs
+            paths)
+          (load.compiler-command-session-finish
+            (load.compiler-command-session-enter (& paths))
+            (run-cli-run-source-with-doctests
+              source
+              target
+              stdlib-roots
+              cfgs
+              runtime-args
+              opt-level
+              mode
+              link-inputs))]
         [(Package package-config runtime-args)
           (run-cli-run-package package-config producer-identity runtime-args)])]
     [(Err message)
@@ -339,8 +350,6 @@
 ;; in-process.
 (define (run-run-from [start : i64] [count : i64] [producer-identity : String])
   (:cold) : i64
-  (ir.compiler-debug-info-set-enabled! false)
-  (ir.compiler-debug-path-remap-clear!)
   (if (and (> count start) (string.eq (io.arg start) "--direct"))
     (run-direct-from (+ start 1) count producer-identity)
     (run-direct-from start count producer-identity)))

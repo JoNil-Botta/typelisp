@@ -64,6 +64,10 @@ Linux opt2 pass uses its positive case list from the CI suite manifest.
 | `radix_sort` | 8-bit LSD radix sort over `(u64 key, i64 val)` pairs with 256-bucket prefix sums and double-buffered scatter. |
 | `fp_stencil_2d` | 5-point 2D Jacobi heat-diffusion stencil over `f64` grids with clamped Dirichlet borders and ping-pong buffers. |
 | `btree_arena` | Arena-backed order-16 B-tree inserting deterministic keys with proactive internal/leaf splits plus mixed point and range queries. |
+| `compress_lz77_huff` | DEFLATE-style LZ77 hash-chain match finder and canonical Huffman encode/decode roundtrip over a deterministic ~64 KB structured byte buffer with overlapping copies. |
+| `crypto_chacha_sha256` | RFC 8439 ChaCha20 (20 rounds, 16x `u32` ARX state) encrypting a deterministic ~16 KB buffer in rounds chained with FIPS 180-4 SHA-256 compression. |
+| `vm_reg_interp` | 24-opcode register-file bytecode VM decoding packed 32-bit instructions with jump-table dispatch, indirect table jumps, explicit call frames, and 128 KB memory across three deterministic programs. |
+| `fp_gemm_lu` | Tile-16 blocked `f64` GEMM (`C += A * B`) coupled with in-place partial-pivoting LU factorization, triangular solve, and `< 1e-9` residual verification. |
 | `lex_source` | Compiler lexer byte dispatch over a captured 2.4 MB self-compile source corpus. |
 | `intern_table` | Compiler interner hash, probe, growth, and copy-on-miss behavior over a captured identifier stream. |
 | `liveness_scan` | Ordinary and edge-precise compiler liveness fixpoints over captured function CFGs and use/def sets. |

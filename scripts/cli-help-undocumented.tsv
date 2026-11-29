@@ -8,10 +8,27 @@
 #
 # command<TAB>flag<TAB>reason
 build	--direct	internal: bypasses the manifest path when the driver re-enters itself
+build	--package-deps-worker	internal: builds the dependency graph acquired by a package command
 build	--package-worker	internal: subprocess protocol for building one dependency package
 build	--package-doctest-worker	internal: subprocess protocol for one package's doctests
 build	--graph-cfg	internal: passes graph-wide cfgs to the doctest worker
 build	--graph-stdlib-root	internal: passes graph-wide stdlib roots to the doctest worker
 build	--resolved-dep	internal: passes an already-resolved dependency path to a worker
+build	--graph-debug	internal: preserves the parent graph debug setting to the package worker
+build	--package-metadata	internal: passes the acquired manifest identity and digest to the package worker
+build	--package-link	internal: passes a manifest native link declaration to the package worker
+build	--worker-lock-controls	internal: passes the submitting command's package lock test controls
+build	--worker-extra-tli	internal: transfers a captured extra TLI location to a package worker
+build	--worker-entry-boundary	internal: preserves the admitted package entry directory boundary
+build	--worker-manifest-input	internal: describes a captured dependency manifest in the worker stdin stream
+build	--worker-config-origins	internal: passes the resolved scalar origins and manifest directory to the worker
+build	--worker-root-origin	internal: passes the origin of one resolved stdlib root to the worker
+build	--worker-cfg-origin	internal: passes the origin of one resolved cfg to the worker
+build	--worker-logical-root	internal: passes the logical identity of a bound stdlib root to the package worker
+build	--worker-sysroot-env	internal: passes the captured sysroot fallback to the package worker
+build	--worker-stdlib-env	internal: passes the captured stdlib fallback to the package worker
+build	--worker-invocation	internal: passes the parent invocation path bindings to the package worker
+build	--worker-tools	internal: passes resolved native tools to the package worker
+build	--worker-tool-env	internal: passes a captured native tool environment entry to the package worker
 build	--version	handled by the root CLI, not a build option
 run	--direct	internal: bypasses the manifest path when the driver re-enters itself

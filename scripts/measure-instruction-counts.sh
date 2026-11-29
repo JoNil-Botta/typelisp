@@ -40,6 +40,14 @@ set -eu
 # `benchmark/c-scalar/<name>`, a scalar-fair comparison point alongside the
 # auto-vectorized clang -O2 baseline. It remains opt-in for ad-hoc measurement;
 # check-instruction-counts.sh enables it for the per-PR scalar gate.
+#
+# The `--c-fma` mode (opt-in, informational, never enabled by CI or
+# check-instruction-counts.sh) additionally builds each C baseline with
+# `clang -O2 -mavx2 -mfma -mno-avx512f -ffp-contract=fast` and measures it as
+# `benchmark/c-fma/<name>`, checking exit status and stderr parity against
+# TypeLisp (allowing FP-rounding stdout differences vs TypeLisp while keeping
+# self-parity across `c-fma`'s own Cachegrind and `--cycles` runs) and keeping
+# `c-fma` out of `c-provenance.json`.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -58,6 +66,7 @@ OPT_LEVEL=${TYPELISP_IR_OPT_LEVEL:-1}
 BENCH_OPT_LEVEL=${TYPELISP_IR_BENCH_OPT_LEVEL:-2}
 C_OPT=-O2
 C_SCALAR=${TYPELISP_IR_MEASURE_C_SCALAR:-0}
+C_FMA=0
 MEASURE_BENCHMARKS=1
 MEASURE_SELF_COMPILE=1
 SELF_TEST=0
@@ -72,7 +81,8 @@ usage: scripts/measure-instruction-counts.sh [options] [typelisp-seed]
 Options:
   --runs N              Repeated cachegrind runs per case (default: 3)
   --jobs N              Parallel benchmark worker count (default: 1)
-  --cycles              Also measure whole-process perf stat user cycles
+  --cycles              Also measure whole-process perf stat user hardware
+                        counters (cycles, instructions, branches, misses)
   --cycle-runs N        Native samples per binary with --cycles (default: 5)
   --filter TEXT         Run benchmark names containing TEXT
   --cases LIST          Run exact comma-separated benchmark names
@@ -86,6 +96,10 @@ Options:
   --c-scalar            Also build each C baseline with clang vectorization
                         disabled (-fno-vectorize -fno-slp-vectorize) and
                         measure it as benchmark/c-scalar/<name> (opt-in)
+  --c-fma               Also build each C baseline with AVX2+FMA contraction
+                        (-mavx2 -mfma -mno-avx512f -ffp-contract=fast) and
+                        measure it as benchmark/c-fma/<name> (opt-in,
+                        informational; excluded from c-provenance.json)
   --self-test           Verify the C measured region, observable-output parity,
                         and ratio reports; does not require a TypeLisp compiler
   -h, --help            Show this help
@@ -185,6 +199,10 @@ while [ "$#" -gt 0 ]; do
             ;;
         --c-scalar)
             C_SCALAR=1
+            shift
+            ;;
+        --c-fma)
+            C_FMA=1
             shift
             ;;
         --self-test)
@@ -367,6 +385,32 @@ assert_observable_outputs_match() {
     if command -v diff >/dev/null 2>&1; then
         diff -u "$2" "$5" >&2 || true
         diff -u "$3" "$6" >&2 || true
+    fi
+    exit 1
+}
+
+status_and_stderr_match() {
+    _ssm_left_status=$1
+    _ssm_left_stderr=$2
+    _ssm_right_status=$3
+    _ssm_right_stderr=$4
+
+    [ "$_ssm_left_status" = "$_ssm_right_status" ] &&
+        cmp -s "$_ssm_left_stderr" "$_ssm_right_stderr"
+}
+
+assert_status_and_stderr_match() {
+    _assm_label=$1
+    shift
+    if status_and_stderr_match "$@"; then
+        return 0
+    fi
+
+    echo "[ir-count] exit status or stderr differs: $_assm_label" >&2
+    echo "[ir-count] left:  status=$1 stderr=$2" >&2
+    echo "[ir-count] right: status=$3 stderr=$4" >&2
+    if command -v diff >/dev/null 2>&1; then
+        diff -u "$2" "$4" >&2 || true
     fi
     exit 1
 }
@@ -566,6 +610,22 @@ build_benchmark_pair() {
     else
         echo "[ir-count] benchmark $name observable output matches across TypeLisp and C"
     fi
+    if [ "$C_FMA" -eq 1 ]; then
+        build_measured c-fma no "$name" "$out.c-fma" "failed to build AVX2+FMA C benchmark $name $wrapper" \
+            clang "$C_OPT" -mavx2 -mfma -mno-avx512f -ffp-contract=fast \
+            "-Dmain=$C_REGION_MAIN" \
+            "$baseline_c" "$C_REGION_WRAPPER" \
+            -o "$out.c-fma"
+        assert_status_and_stderr_match \
+            "benchmark $name TypeLisp vs AVX2+FMA C" \
+            "$TL_STATUS" "$TL_STDERR" \
+            "$LAST_SUMMARY_STATUS" "$LAST_SUMMARY_STDERR"
+        if cmp -s "$TL_STDOUT" "$LAST_SUMMARY_STDOUT"; then
+            echo "[ir-count] benchmark $name AVX2+FMA C matches TypeLisp exit status, stderr, and stdout"
+        else
+            echo "[ir-count] benchmark $name AVX2+FMA C matches TypeLisp exit status and stderr (stdout differs due to FMA contraction)"
+        fi
+    fi
 }
 
 benchmark_selected() {
@@ -680,7 +740,8 @@ generate_benchmark_ratios() {
     summary=$1
     output=$2
     require_scalar=$3
-    awk -F '\t' -v require_scalar="$require_scalar" '
+    require_fma=${4:-0}
+    awk -F '\t' -v require_scalar="$require_scalar" -v require_fma="$require_fma" '
         function problem(message) {
             print "[ir-count] " message > "/dev/stderr"
             failed = 1
@@ -693,7 +754,8 @@ generate_benchmark_ratios() {
         }
         $1 == "benchmark/typelisp" ||
         $1 == "benchmark/c" ||
-        $1 == "benchmark/c-scalar" {
+        $1 == "benchmark/c-scalar" ||
+        $1 == "benchmark/c-fma" {
             implementation = $1
             sub(/^benchmark\//, "", implementation)
             key = implementation SUBSEP $2
@@ -711,17 +773,27 @@ generate_benchmark_ratios() {
                 typelisp_seen[$2] = 1
             } else {
                 comparison_seen[$2] = 1
+                if (implementation == "c-fma") fma_seen = 1
             }
         }
         END {
-            print "benchmark", "typelisp_ir", "clang_auto_ir", \
-                "clang_scalar_ir", "typelisp_over_clang_auto_x", \
-                "typelisp_over_clang_scalar_x"
+            has_fma = (require_fma == 1 || fma_seen == 1)
+            if (has_fma) {
+                print "benchmark", "typelisp_ir", "clang_auto_ir", \
+                    "clang_scalar_ir", "typelisp_over_clang_auto_x", \
+                    "typelisp_over_clang_scalar_x", \
+                    "clang_fma_ir", "typelisp_over_clang_fma_x"
+            } else {
+                print "benchmark", "typelisp_ir", "clang_auto_ir", \
+                    "clang_scalar_ir", "typelisp_over_clang_auto_x", \
+                    "typelisp_over_clang_scalar_x"
+            }
             for (i = 1; i <= benchmark_count; i++) {
                 benchmark = benchmark_order[i]
                 tl = count["typelisp" SUBSEP benchmark]
                 auto = count["c" SUBSEP benchmark]
                 scalar = count["c-scalar" SUBSEP benchmark]
+                fma = count["c-fma" SUBSEP benchmark]
                 valid = 1
                 if (auto == "") {
                     problem("missing auto-vectorized clang row for " benchmark)
@@ -731,14 +803,20 @@ generate_benchmark_ratios() {
                     problem("missing scalar-fair clang row for " benchmark)
                     valid = 0
                 }
+                if (require_fma == 1 && fma == "") {
+                    problem("missing AVX2+FMA clang row for " benchmark)
+                    valid = 0
+                }
                 if (valid) {
-                    if (scalar == "") {
-                        print benchmark, tl, auto, "-", \
-                            sprintf("%.6f", (tl + 0.0) / auto), "-"
+                    auto_ratio = sprintf("%.6f", (tl + 0.0) / auto)
+                    scalar_col = (scalar == "" ? "-" : scalar)
+                    scalar_ratio = (scalar == "" ? "-" : sprintf("%.6f", (tl + 0.0) / scalar))
+                    if (has_fma) {
+                        fma_col = (fma == "" ? "-" : fma)
+                        fma_ratio = (fma == "" ? "-" : sprintf("%.6f", (tl + 0.0) / fma))
+                        print benchmark, tl, auto, scalar_col, auto_ratio, scalar_ratio, fma_col, fma_ratio
                     } else {
-                        print benchmark, tl, auto, scalar, \
-                            sprintf("%.6f", (tl + 0.0) / auto), \
-                            sprintf("%.6f", (tl + 0.0) / scalar)
+                        print benchmark, tl, auto, scalar_col, auto_ratio, scalar_ratio
                     }
                 }
             }
@@ -766,10 +844,15 @@ report_realistic_kernel_ir() {
                 scalar_log += log($2 / $4)
                 scalar_pairs++
             }
+            if (NF >= 8 && $7 != "-") {
+                fma_log += log($2 / $7)
+                fma_pairs++
+            }
         }
         END {
             if (auto_pairs) printf "c\t%d\t%.6f\n", auto_pairs, exp(auto_log / auto_pairs)
             if (scalar_pairs) printf "c-scalar\t%d\t%.6f\n", scalar_pairs, exp(scalar_log / scalar_pairs)
+            if (fma_pairs) printf "c-fma\t%d\t%.6f\n", fma_pairs, exp(fma_log / fma_pairs)
         }
     ' "$RATIOS_TSV" > "$WORKDIR/realistic-kernel-ir-geomeans.tsv"
     echo "[ir-count] realistic-kernel Ir geomeans"
@@ -789,8 +872,9 @@ run_ratio_self_test() {
     generate_benchmark_ratios "$ratio_summary" "$ratio_output" 1 ||
         fail "ratio self-test could not generate paired report"
     awk -F '\t' '
+        NR == 1 && NF != 6 { exit 1 }
         $1 == "demo" && $2 == 100 && $3 == 25 && $4 == 50 &&
-        $5 == "4.000000" && $6 == "2.000000" { found = 1 }
+        $5 == "4.000000" && $6 == "2.000000" && NF == 6 { found = 1 }
         END { exit found ? 0 : 1 }
     ' "$ratio_output" || fail "ratio self-test paired values"
 
@@ -802,9 +886,23 @@ run_ratio_self_test() {
         fail "ratio self-test rejected optional scalar-fair row"
     awk -F '\t' '
         $1 == "demo" && $2 == 100 && $3 == 25 && $4 == "-" &&
-        $5 == "4.000000" && $6 == "-" { found = 1 }
+        $5 == "4.000000" && $6 == "-" && NF == 6 { found = 1 }
         END { exit found ? 0 : 1 }
     ' "$ratio_output" || fail "ratio self-test optional values"
+
+    if generate_benchmark_ratios "$ratio_summary" "$ratio_output" 1 1 2>/dev/null; then
+        fail "ratio self-test accepted a missing c-fma row"
+    fi
+    printf 'benchmark/c-fma\tdemo\t20\t20\t20\t2\t1\n' >> "$ratio_summary"
+    generate_benchmark_ratios "$ratio_summary" "$ratio_output" 1 1 ||
+        fail "ratio self-test could not generate c-fma report"
+    awk -F '\t' '
+        NR == 1 && ($7 != "clang_fma_ir" || $8 != "typelisp_over_clang_fma_x" || NF != 8) { exit 1 }
+        $1 == "demo" && $2 == 100 && $3 == 25 && $4 == 50 &&
+        $5 == "4.000000" && $6 == "2.000000" &&
+        $7 == 20 && $8 == "5.000000" && NF == 8 { found = 1 }
+        END { exit found ? 0 : 1 }
+    ' "$ratio_output" || fail "ratio self-test c-fma values"
     echo "[ir-count] benchmark ratio self-test passed"
 }
 
@@ -827,17 +925,31 @@ run_observable_output_self_test() {
         0 "$observable_dir/right.stdout" "$observable_dir/right.stderr"; then
         fail "observable-output self-test accepted different stdout"
     fi
+    status_and_stderr_match \
+        0 "$observable_dir/left.stderr" \
+        0 "$observable_dir/right.stderr" ||
+        fail "observable-output self-test rejected matching status/stderr for c-fma"
     printf 'same output\n' > "$observable_dir/right.stdout"
     if observable_outputs_match \
         0 "$observable_dir/left.stdout" "$observable_dir/left.stderr" \
         1 "$observable_dir/right.stdout" "$observable_dir/right.stderr"; then
         fail "observable-output self-test accepted different exit status"
     fi
+    if status_and_stderr_match \
+        0 "$observable_dir/left.stderr" \
+        1 "$observable_dir/right.stderr"; then
+        fail "observable-output self-test accepted different exit status for c-fma"
+    fi
     printf 'unexpected diagnostic\n' > "$observable_dir/right.stderr"
     if observable_outputs_match \
         0 "$observable_dir/left.stdout" "$observable_dir/left.stderr" \
         0 "$observable_dir/right.stdout" "$observable_dir/right.stderr"; then
         fail "observable-output self-test accepted different stderr"
+    fi
+    if status_and_stderr_match \
+        0 "$observable_dir/left.stderr" \
+        0 "$observable_dir/right.stderr"; then
+        fail "observable-output self-test accepted different stderr for c-fma"
     fi
     echo "[ir-count] observable-output self-test passed"
 }
@@ -895,6 +1007,9 @@ if [ "$MEASURE_BENCHMARKS" -eq 1 ]; then
     if [ "$C_SCALAR" -eq 1 ]; then
         echo "[ir-count] scalar C baseline: clang $C_OPT -fno-vectorize -fno-slp-vectorize"
     fi
+    if [ "$C_FMA" -eq 1 ]; then
+        echo "[ir-count] AVX2+FMA C baseline: clang $C_OPT -mavx2 -mfma -mno-avx512f -ffp-contract=fast (informational)"
+    fi
 fi
 echo "[ir-count] output: $WORKDIR"
 echo "[ir-count] runs per case: $RUNS"
@@ -910,7 +1025,7 @@ if [ "$MEASURE_BENCHMARKS" -eq 1 ]; then
     fi
     c_provenance_init
     measure_benchmarks
-    generate_benchmark_ratios "$SUMMARY_TSV" "$RATIOS_TSV" "$C_SCALAR" ||
+    generate_benchmark_ratios "$SUMMARY_TSV" "$RATIOS_TSV" "$C_SCALAR" "$C_FMA" ||
         fail "could not generate benchmark ratio report"
     c_provenance_complete
     echo "[ir-count] C comparison provenance: $C_PROVENANCE"

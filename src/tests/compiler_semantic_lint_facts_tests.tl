@@ -1153,7 +1153,8 @@
 (test bad-tail (Marked 3))"]
     [cfgs
       (parser.compiler-cfg-enable
-        (lint_driver.selfhost-lint-language-cfgs)
+        (lint_driver.selfhost-lint-language-cfgs
+          (& (lint_driver.selfhost-lint-default-invocation true)))
         "test")]
     [before : i64 tc_api.compiler-typecheck-pipeline-runs]
     [with-fallback : lint_core.LintFindings

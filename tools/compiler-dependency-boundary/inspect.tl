@@ -16,7 +16,6 @@
 (import stdlib.vector)
 (import (vector.vector String) as strings)
 (import stdlib.io)
-(import stdlib.env)
 (import stdlib.iterator)
 
 (define (failure [boxed : (Box diag.CompilerDiagnostic)]) : i64
@@ -38,31 +37,34 @@
 (define (inspect [root : String] [cfgs : sym_i64_env.SymI64Env]) : i64
   ;; Architecture covers the complete import closure, including unused aliases.
   ;; The canonical eager-load mode keeps their transitive edges observable.
-  (unless
-    (env.set! "TYPELISP_LAZY_IMPORTS" "0")
-    (io.print-error
-      "dependency inspect: cannot enable complete import loading\n")
-    (return 2))
   (let
-    [roots : strings.Vec (strings.new)]
-    (strings.push-ref! (&mut roots) "stdlib")
-    (strings.push-ref! (&mut roots) "src")
-    (match (driver.compiler-driver-load-file-with-runtime
-      root
-      (owned.compiler-owned-shared-view roots)
-      (sym_i64_env.sym-i64-shared-view (& cfgs)))
-      [(load.ResultCompilerLoadWithPaths.Err error) (failure error)]
-      [(load.ResultCompilerLoadWithPaths.Ok decls paths modules _)
-        (match (typecheck.typecheck-compiler-program-with-paths-cache
-          (ast.ast-program decls)
-          (ast.ast-decl-path-list-with-modules paths (& modules))
-          roots
-          cfgs
-          "core-ir-dependency-boundary")
-          [(tc.ResultCompilerTypecheck.Err errors) (check-failure errors)]
-          [(tc.ResultCompilerTypecheck.Ok _)
-            (trace.compiler-dependency-trace "done" "")
-            0])])))
+    [paths : cli_option.CompilerInvocationPaths
+      (cli_option.compiler-invocation-paths)]
+    (set! paths.lazy-imports false)
+    (let
+      [session : load.CompilerCommandSession
+        (load.compiler-command-session-enter (& paths))]
+      [roots : strings.Vec (strings.new)]
+      (strings.push-ref! (&mut roots) "stdlib")
+      (strings.push-ref! (&mut roots) "src")
+      (load.compiler-command-session-finish
+        session
+        (match (driver.compiler-driver-load-file-with-runtime
+          root
+          (owned.compiler-owned-shared-view roots)
+          (sym_i64_env.sym-i64-shared-view (& cfgs)))
+          [(load.ResultCompilerLoadWithPaths.Err error) (failure error)]
+          [(load.ResultCompilerLoadWithPaths.Ok decls paths modules _)
+            (match (typecheck.typecheck-compiler-program-with-paths-cache
+              (ast.ast-program decls)
+              (ast.ast-decl-path-list-with-modules paths (& modules))
+              roots
+              cfgs
+              "core-ir-dependency-boundary")
+              [(tc.ResultCompilerTypecheck.Err errors) (check-failure errors)]
+              [(tc.ResultCompilerTypecheck.Ok _)
+                (trace.compiler-dependency-trace "done" "")
+                0])])))))
 
 (define (inspect-main) : i64
   (if (< (io.arg-count) 3)

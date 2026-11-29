@@ -2207,7 +2207,7 @@
       (ir.compiler-source-spans-insert-instr
         (ir.compiler-source-spans-insert-instr
           (ir.compiler-source-spans-insert-instr
-            (ot.opt-spans-base)
+            (ot.opt-spans-base true)
             main-symbol
             (& call)
             (ot.opt-test-span 161 31))

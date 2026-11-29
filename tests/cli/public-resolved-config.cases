@@ -1,0 +1,291 @@
+# CLI and LSP use the same nearest package and selected target on both hosts.
+do none
+target -
+opt -
+
+file outer.pkg
+(package (name "outer") (version "1") (target windows-x86_64) (cfg "wrong-package"))
+end-file
+file inner.pkg
+(package
+  (name "inner")
+  (version "1")
+  (dependencies (dep "vendor/dep"))
+  (target linux-x86_64)
+  (cfg "project")
+  (profile dev (debug true))
+  (target-settings linux-x86_64 (cfg "only-linux") (stdlib-root "roots/linux"))
+  (target-settings windows-x86_64 (cfg "only-windows") (stdlib-root "roots/windows")))
+end-file
+file main.tl
+(import stdlib.config_marker as marker)
+(import dep.src.lib as dep)
+(cfg (all linux only-linux (not only-windows))
+  (define selected : i64 marker.linux-value))
+(cfg (all windows only-windows (not only-linux))
+  (define selected : i64 marker.windows-value))
+(cfg (all project compiler-backtrace editor (not wrong-package))
+  (define project-ready : i64 3))
+(define (main) : i64 (+ selected (+ project-ready (unsafe (dep.value)))))
+end-file
+file linux-marker.tl
+(define linux-value : i64 1)
+end-file
+file windows-marker.tl
+(define windows-value : i64 2)
+end-file
+
+file dep.pkg
+(package
+  (name "dep")
+  (version "1")
+  (cfg "dependency")
+  (profile dev (debug true))
+  (stdlib-root "roots"))
+end-file
+file dep.tl
+(import stdlib.config_dep as helper)
+(cfg (not compiler-backtrace) (define (without-debug) : i64 7))
+(cfg (all dependency (not project)) (define (value) : i64 helper.value))
+end-file
+file dep-marker.tl
+(define value : i64 5)
+end-file
+
+file lsp-frames.sh
+#!/bin/sh
+set -eu
+
+root="$(printf %s "$1" | sed 's|^/||')"
+uri="file:///$root/nested/src/main.tl"
+text="$(sed ':a;N;$!ba;s/\n/\\n/g' "$2")"
+
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+
+check() {
+  frame "{\"jsonrpc\":\"2.0\",\"id\":$1,\"method\":\"tl/check\",\"params\":{\"uri\":\"$uri\"}}"
+}
+
+update() {
+  frame "{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeConfiguration\",\"params\":{\"settings\":{\"typelisp\":$1}}}"
+}
+
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"file:///$root\",\"initializationOptions\":{\"cfg\":[\"editor\"]}}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$uri\",\"version\":1,\"text\":\"$text\"}}}"
+
+check 2
+check 3
+update '{"target":"windows-x86_64"}'
+check 4
+check 5
+update '{"cfg":[]}'
+check 6
+check 7
+update '{"cfg":["editor"]}'
+check 8
+check 9
+update '{"profile":"release"}'
+check 10
+update '{"profile":"dev"}'
+check 11
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"$uri\",\"version\":2},\"contentChanges\":[{\"text\":\"(import dep.src.lib as dep) (define (main) : i64 (unsafe (dep.without-debug)))\"}]}}"
+check 12
+update '{"debug":false}'
+check 13
+update '{"debug":true}'
+check 14
+end-file
+
+file worker-parent.pkg
+(package
+  (name "worker_parent")
+  (version "1")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (dep "dep")))
+end-file
+
+file worker-dep.pkg
+(package
+  (name "worker_dep")
+  (version "1")
+  (kind "lib")
+  (entry "src/lib.tl")
+  (profile dev (opt-level 2))
+  (target-settings linux-x86_64 (cfg "worker-linux")))
+end-file
+
+file worker-parent.tl
+(import dep.src.lib as dep)
+;: ```typelisp
+;: (import dep.src.lib as example)
+;: (define (probe) : i64 (unsafe (example.value)))
+;: ```
+(define (main) : i64 (unsafe (dep.value)))
+end-file
+
+file worker-dep.tl
+(cfg worker-linux (define (value) : i64 (+ 2 3)))
+end-file
+
+file frozen-worker.sh
+#!/bin/sh
+set -eu
+
+check_worker_origins() {
+  worker=$1
+  shift
+  [ "$#" -eq 3 ]
+  # Save the full stream for the compiler, and inspect only its JSON header.
+  cat > "$TEST_ROOT/$worker.frame"
+  head -c "$3" "$TEST_ROOT/$worker.frame" > "$TEST_ROOT/$worker.json"
+  jq -e --arg mode "$worker" '
+    index("--worker-config-origins") as $i |
+    $i != null and ($mode != "native" or .[$i+4] == "selected manifest profile")
+  ' "$TEST_ROOT/$worker.json" > /dev/null
+  jq -e --arg mode "$worker" '
+    . as $a | any(range(length); $a[.] == "--worker-root-origin" and $a[.+1] == "explicit invocation option") and
+    ($mode != "native" or any(range(length); $a[.] == "--worker-cfg-origin" and $a[.+1] == "selected manifest target section"))
+  ' "$TEST_ROOT/$worker.json" > /dev/null
+  exec < "$TEST_ROOT/$worker.frame"
+}
+
+if [ "$#" -gt 1 ] && [ "$2" = "--package-worker" ]; then
+  check_worker_origins native "$@"
+  manifest="$TEST_ROOT/dep/typelisp.pkg"
+  mv "$manifest" "$manifest.saved"
+  printf '%s\n' invalid > "$TEST_ROOT/dep/src/typelisp.pkg"
+  printf '%s\n' 'this is an invalid package manifest' > "$manifest"
+  printf '%s\n' "worker intercepted" > "$TEST_ROOT/worker.log"
+  COMPILER_PATH=late-native-input LIBRARY_PATH=changing-native-input PATH="$TEST_ROOT/wrong-tool:$PATH" TYPELISP_LINUX_DIRECT_OBJECT=1 "$TEST_COMPILER" "$@"
+elif [ "$#" -gt 1 ] && [ "$2" = "--package-doctest-worker" ] && [ -f "$TEST_ROOT/dep/typelisp.pkg.saved" ]; then
+  check_worker_origins doctest "$@"
+  printf '%s\n' 'doctest worker intercepted' > "$TEST_ROOT/doctest-worker.log"
+  exec "$TEST_COMPILER" "$@"
+else
+  exec "$TEST_COMPILER" "$@"
+fi
+end-file
+
+file inherited-ar.sh
+#!/bin/sh
+set -eu
+if [ "${LIBRARY_PATH:-}" != original-native-input ]; then
+  echo 'native archiver observed worker environment after dispatch' >&2
+  exit 77
+fi
+if printenv COMPILER_PATH >/dev/null; then
+  echo 'native archiver inherited a variable absent at dispatch' >&2
+  exit 78
+fi
+command -p ar "$@"
+end-file
+
+file wrong-ar.sh
+#!/bin/sh
+exit 97
+end-file
+
+file mutate-after-archive.sh
+#!/bin/sh
+set -eu
+command -p ar "$@"
+if [ "${1:-}" = "rcsD" ]; then
+  root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+  printf '%s\n' invalid > "$root/dep/typelisp.pkg"
+  printf '%s\n' invalid > "$root/typelisp.pkg"
+  printf '%s\n' 'archived dependency' > "$root/archiver.log"
+fi
+end-file
+
+case resolved-config-cli-lsp
+sh mkdir -p "{{dir}}/outer/nested/src" "{{dir}}/outer/nested/roots/linux" "{{dir}}/outer/nested/roots/windows"
+sh cp "{{work}}/outer.pkg" "{{dir}}/outer/typelisp.pkg" && cp "{{work}}/inner.pkg" "{{dir}}/outer/nested/typelisp.pkg"
+sh cp "{{work}}/main.tl" "{{dir}}/outer/nested/src/main.tl"
+sh mkdir -p "{{dir}}/outer/nested/vendor/dep/src" "{{dir}}/outer/nested/vendor/dep/roots"
+sh cp "{{work}}/dep.pkg" "{{dir}}/outer/nested/vendor/dep/typelisp.pkg" && cp "{{work}}/dep.tl" "{{dir}}/outer/nested/vendor/dep/src/lib.tl" && cp "{{work}}/dep-marker.tl" "{{dir}}/outer/nested/vendor/dep/roots/config_dep.tl"
+sh cp "{{work}}/linux-marker.tl" "{{dir}}/outer/nested/roots/linux/config_marker.tl" && cp "{{work}}/windows-marker.tl" "{{dir}}/outer/nested/roots/windows/config_marker.tl"
+cwd outer/nested/src
+step cli-manifest-target
+run check --cfg editor --no-prebuilt-stdlib
+stderr empty
+step cli-explicit-target
+run check --target windows-x86_64 --cfg editor --no-prebuilt-stdlib
+stderr empty
+step cli-removes-editor-cfg
+run check --target windows-x86_64 --no-prebuilt-stdlib
+exit 1
+stderr contains unbound name project-ready
+cwd .
+step lsp-warmed-caches
+sh root="$(cd "{{dir}}/outer" && (pwd -W 2>/dev/null || pwd))" && sh "{{work}}/lsp-frames.sh" "$root" "{{work}}/main.tl" > "{{dir}}/lsp.in"
+run lsp < "{{dir}}/lsp.in"
+stderr empty
+stdout contains "id":2,"result":{"success":true}
+stdout contains "id":3,"result":{"success":true}
+stdout contains "id":4,"result":{"success":true}
+stdout contains "id":5,"result":{"success":true}
+stdout contains "id":6,"result":{"success":false
+stdout contains "id":7,"result":{"success":false
+stdout contains "id":8,"result":{"success":true}
+stdout contains "id":9,"result":{"success":true}
+stdout contains "id":10,"result":{"success":false
+stdout contains "id":11,"result":{"success":true}
+stdout contains "id":12,"result":{"success":false
+stdout contains "id":13,"result":{"success":true}
+stdout contains "id":14,"result":{"success":false
+
+case resolved-config-frozen-native-worker
+if-host linux
+sh mkdir -p "{{dir}}/src" "{{dir}}/dep/src" "{{dir}}/wrong-tool"
+sh cp "{{work}}/worker-parent.pkg" "{{dir}}/typelisp.pkg" && cp "{{work}}/worker-dep.pkg" "{{dir}}/dep/typelisp.pkg"
+sh cp "{{work}}/worker-parent.tl" "{{dir}}/src/main.tl" && cp "{{work}}/worker-dep.tl" "{{dir}}/dep/src/lib.tl"
+sh cp "{{work}}/frozen-worker.sh" "{{dir}}/worker.sh" && cp "{{work}}/wrong-ar.sh" "{{dir}}/wrong-tool/ar"
+sh chmod +x "{{dir}}/worker.sh" "{{dir}}/wrong-tool/ar"
+# A dependency manifest can exceed the maximum size of a single exec argument.
+sh awk 'BEGIN { for (i = 0; i < 8192; i++) print "; frozen manifest input" }' >> "{{dir}}/dep/typelisp.pkg"
+sh mkdir -p "{{dir}}/original-tools" && cp "{{work}}/inherited-ar.sh" "{{dir}}/original-tools/ar" && chmod +x "{{dir}}/original-tools/ar"
+step serial-package
+exec env -u COMPILER_PATH LIBRARY_PATH=original-native-input PATH="{{dir}}/original-tools:$PATH" TYPELISP_LINUX_DIRECT_OBJECT= bash -c 'exec -a "$0" "$1" build --manifest-path "$2" --stdlib-root "$3" --no-prebuilt-stdlib' "{{dir}}/unavailable-worker" "{{compiler}}" "{{dir}}/typelisp.pkg" "{{root}}/stdlib"
+stderr empty
+sh mv "{{dir}}/dep/target/dev" "{{dir}}/serial"
+sh mv "{{dir}}/target/dev" "{{dir}}/serial-parent"
+step parallel-package-with-changed-worker-inputs
+exec env -u COMPILER_PATH LIBRARY_PATH=original-native-input PATH="{{dir}}/original-tools:$PATH" TYPELISP_LINUX_DIRECT_OBJECT= TEST_ROOT="{{dir}}" TEST_COMPILER="{{compiler}}" bash -c 'exec -a "$0" "$1" build --manifest-path "$2" --stdlib-root "$3" --no-prebuilt-stdlib' "{{dir}}/worker.sh" "{{compiler}}" "{{dir}}/typelisp.pkg" "{{root}}/stdlib"
+stderr empty
+sh mv "{{dir}}/dep/typelisp.pkg.saved" "{{dir}}/dep/typelisp.pkg"
+sh cmp "{{dir}}/serial-parent/worker_parent.runtime-inputs" "{{dir}}/target/dev/worker_parent.runtime-inputs"
+in file {{dir}}/worker.log
+contains worker intercepted
+in file {{dir}}/doctest-worker.log
+contains doctest worker intercepted
+sh cmp "{{dir}}/dep/target/dev/libworker_dep.a" "{{dir}}/serial/libworker_dep.a"
+sh cmp "{{dir}}/dep/target/dev/libworker_dep.a.runtime-inputs" "{{dir}}/serial/libworker_dep.a.runtime-inputs"
+sh ! grep -Fq original-native-input "{{dir}}/dep/target/dev/libworker_dep.a.runtime-inputs" "{{dir}}/target/dev/worker_parent.runtime-inputs"
+end-if
+
+case resolved-config-frozen-package-check
+if-host linux
+sh mkdir -p "{{dir}}/src" "{{dir}}/dep/src" "{{dir}}/tools"
+sh cp "{{work}}/worker-parent.pkg" "{{dir}}/typelisp.pkg" && cp "{{work}}/worker-dep.pkg" "{{dir}}/dep/typelisp.pkg"
+sh cp "{{work}}/worker-parent.tl" "{{dir}}/src/main.tl" && cp "{{work}}/worker-dep.tl" "{{dir}}/dep/src/lib.tl"
+sh cp "{{work}}/mutate-after-archive.sh" "{{dir}}/tools/ar" && chmod +x "{{dir}}/tools/ar"
+cwd src
+step check-after-dependency-dispatch
+exec env PATH="{{dir}}/tools:$PATH" "{{compiler}}" check --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+stderr empty
+in file {{dir}}/archiver.log
+contains archived dependency
+end-if
+
+case resolved-config-large-windows-job
+sh mkdir -p "{{dir}}/src" "{{dir}}/dep/src"
+sh cp "{{work}}/worker-parent.tl" "{{dir}}/src/main.tl" && cp "{{work}}/worker-dep.pkg" "{{dir}}/dep/typelisp.pkg"
+sh printf '%s\n' '(define (value) : i64 5)' > "{{dir}}/dep/src/lib.tl"
+sh awk 'BEGIN {printf "(package (name \"wide\") (version \"1\") (kind bin) (dependencies (dep \"dep\")) (link (linux-args \""; for(i=0;i<140000;i++) printf "x"; print "\")))"}' > "{{dir}}/typelisp.pkg"
+sh awk 'BEGIN {for(i=0;i<30000;i++) print ";...................................................................................................."}' >> "{{dir}}/dep/typelisp.pkg"
+step check-windows-package
+run check --target windows-x86_64 --no-prebuilt-stdlib
+stderr empty

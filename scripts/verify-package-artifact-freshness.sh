@@ -398,7 +398,9 @@ run_serial() {
     out="$WORK/$tag.out"
     err="$WORK/$tag.err"
     set +e
-    "$COMPILER" build --package-worker --manifest-path "$WORK/serial/typelisp.pkg" >"$out" 2>"$err"
+    "$COMPILER" build --package-worker --manifest-path "$WORK/serial/typelisp.pkg" \
+        --package-metadata fresh_serial 0.1.0 lib src/lib.tl \
+        4c7f90ec8f0702feabe4914572e7df6a01c3faaf4bc084d47be1a58e272aa827 >"$out" 2>"$err"
     code=$?
     set -e
 }

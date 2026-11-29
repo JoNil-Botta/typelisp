@@ -1,3 +1,4 @@
+(import stdlib.byte_buf)
 (import stdlib.env)
 (import stdlib.io)
 (import stdlib.msvc)
@@ -163,6 +164,25 @@
     (process.command "/usr/bin/true" (process.args-empty))
     (process-runtime-large-stdin)))
 
+(define (process-runtime-echo-stdin) : i64
+  (while (not (io.stdin-eof?))
+    (let
+      [chunk : byte_buf.ByteBuf (io.read-stdin-bytes 65536)]
+      (io.stdout-write (byte_buf.as-bytes (& chunk)))))
+  0)
+
+(define (process-runtime-check-stdin [input : String]) : unit
+  (let
+    [command : process.ProcessCommand
+      (process.command (io.arg 0) (process.args-single "echo-stdin"))]
+    (assert-process-ok
+      (process.output
+        (process.command-with-stdin command (string.copy (& input))))
+      0
+      input
+      ""
+      "process stdin bytes through EOF")))
+
 (define (process-runtime-windows-command) : process.ProcessCommand
   (process.command
     "C:\\Windows\\System32\\cmd.exe"
@@ -248,7 +268,58 @@
           "windows msvc process env output")]
       [(ErrMsvcTool _) unit])))
 
+(define (process-runtime-report-env) : i64
+  (match (env.get "TYPELISP_PROCESS_RUNTIME_REMOVED")
+    [(EnvNoString) (io.println "absent")]
+    [(EnvSomeString value) (io.println "present:{}" value)])
+  0)
+
+(define (process-runtime-check-env-removal) : unit
+  (let
+    [parent-name : String
+      (cfg
+        windows
+        "typelisp_process_runtime_removed"
+        "TYPELISP_PROCESS_RUNTIME_REMOVED")]
+    [name : String "TYPELISP_PROCESS_RUNTIME_REMOVED"]
+    [command : process.ProcessCommand
+      (process.command (io.arg 0) (process.args-single "report-env"))]
+    (test.assert-true (env.set! (& parent-name) "late") "install a late value")
+    (assert-process-ok
+      (process.output
+        (process.command-with-env-unsets
+          (process.command (io.arg 0) (process.args-single "report-env"))
+          (process.args-single (string.copy (& name)))))
+      0
+      "absent\n"
+      ""
+      "child removes an inherited value")
+    (assert-process-ok
+      (process.output
+        (process.command-with-env-unsets
+          (process.command-with-env command name "")
+          (process.args-single "TYPELISP_PROCESS_RUNTIME_REMOVED")))
+      0
+      "present:\n"
+      ""
+      "an explicit empty override wins over removal")
+    (test.assert-true
+      (string.eq (env.var-value (& parent-name)) "late")
+      "child removal leaves the parent intact")
+    (env.unset! (& parent-name))
+    unit))
+
 (define (main) : i64
+  (when
+    (and (> (io.arg-count) 1) (string.eq (io.arg 1) "echo-stdin"))
+    (return (process-runtime-echo-stdin)))
+  (when
+    (and (> (io.arg-count) 1) (string.eq (io.arg 1) "report-env"))
+    (return (process-runtime-report-env)))
+  (process-runtime-check-stdin
+    (process-runtime-large-stdin-from "stdin\0\r\n!" 0))
+  (process-runtime-check-stdin "")
+  (process-runtime-check-env-removal)
   (if (string.eq (env.path-list-separator) ";")
     (begin
       (test.assert-true

@@ -2258,7 +2258,8 @@
 ;; narrow immutable recipe and selects a platform leaf once for each composed
 ;; data, function, and extern fragment.
 (define (compiler-backend-runtime-features
-  [plan : be_state.CompilerBackendRuntimePlan]) : runtime_common.CompilerBackendRuntimeFeatures
+  [plan : be_state.CompilerBackendRuntimePlan]
+  [debug? : bool]) : runtime_common.CompilerBackendRuntimeFeatures
   (cbi.compiler-builtin-refresh!)
   (match plan
     [(Plan alloc _ _ _ _ region-mark region-reset tail-plan)
@@ -2270,7 +2271,7 @@
         (be_state.compiler-backend-runtime-tail-profile? tail-plan)
         (be_state.compiler-backend-runtime-tail-tlci-macro-entry? tail-plan)
         (be_state.compiler-backend-runtime-tail-startup-profile? tail-plan)
-        (compiler_ir_types.compiler-debug-info-enabled?)
+        debug?
         31)]))
 
 ;; These leaves have no incoming edges from the always-emitted runtime. Keep
@@ -2348,7 +2349,9 @@
   [emit-entry : bool]) : runtime_common.CompilerBackendRuntimeFeatures
   (let
     [features : runtime_common.CompilerBackendRuntimeFeatures
-      (compiler-backend-runtime-features plan)]
+      (compiler-backend-runtime-features
+        plan
+        (be_state.compiler-backend-state-debug-info? backend-state))]
     (when
       emit-entry
       (let
@@ -3113,9 +3116,11 @@
         (Ok buf))]
     [(Err message) (Err message)]))
 
-(define (compiler-backend-entry-call-main [global-inits : String]) : String
+(define (compiler-backend-entry-call-main
+  [global-inits : String]
+  [debug? : bool]) : String
   (x64_catalog.compiler-x64-template-render-assembly
-    (if (compiler_ir_types.compiler-debug-info-enabled?)
+    (if debug?
       (LinuxStartupTailBacktrace)
       (LinuxStartupTail))
     (LinuxX64)
@@ -3139,20 +3144,20 @@
     testq %rax, %rax
     js .L_tl_main_stack_protect_abort
 "
-      (if (compiler_ir_types.compiler-debug-info-enabled?)
+      (if debug?
         "    movq %r8, %fs:tl_backtrace_stack_low@tpoff
 "
         "")
       "    leaq 0x40000000(%r8), %rax
     andq $-16, %rax
 "
-      (if (compiler_ir_types.compiler-debug-info-enabled?)
+      (if debug?
         "    movq %rax, %fs:tl_backtrace_stack_high@tpoff
 "
         "")
       "    movq %rax, %rsp
 "
-      (if (compiler_ir_types.compiler-debug-info-enabled?)
+      (if debug?
         "    xorl %ebp, %ebp
 "
         "")
@@ -3190,7 +3195,8 @@
   [capture-env : bool]
   [startup-profile : bool]
   [init-null-arena : bool]
-  [global-inits : String]) : String
+  [global-inits : String]
+  [debug? : bool]) : String
   (let
     [null-arena-init-asm : String
       (if init-null-arena
@@ -3239,7 +3245,7 @@
 "
               "")
             "    call tl_thread_init\n"))
-        (compiler-backend-entry-call-main global-inits))
+        (compiler-backend-entry-call-main global-inits debug?))
       (str_cat.str-cat
         (x64_catalog.compiler-x64-template-render-assembly
           (if startup-profile
@@ -3253,7 +3259,7 @@
             null-arena-init-asm
             startup-profile-asm
             "    call tl_thread_init\n"))
-        (compiler-backend-entry-call-main global-inits)))))
+        (compiler-backend-entry-call-main global-inits debug?)))))
 
 (define (compiler-backend-entry-for-target-with-crt
   [type-segment-bases : i64]
@@ -3278,7 +3284,9 @@
             type-segment-bases
             target
             globals
-            program-index)))]
+            program-index)
+          (be_state.compiler-backend-state-debug-info?
+            program-index.backend-state)))]
     [(be_state.CompilerBackendTarget.Windows) ""]))
 
 (define (compiler-backend-emit-program-prefix-buffer

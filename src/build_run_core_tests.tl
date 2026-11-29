@@ -1,3 +1,5 @@
+(import native_tool_config_core as native_tools)
+
 ;; build_run_core_tests.tl - White-box tests for source-tool builds: link
 ;; inputs, direct-object linkability and the Windows linker options.
 (import stdlib.iterator)
@@ -5,7 +7,6 @@
 (import stdlib.vector)
 (import (vector.vector String) as cli_svec)
 (import compiler_backend as backend)
-(import compiler_ir_types as ir)
 (import compiler_object as cobj)
 (import compiler_parse_core as parser)
 (import compiler_windows_coff_core)
@@ -219,7 +220,8 @@
       (build_run.source-tool-windows-linker-args
         "input.obj"
         "output.exe"
-        (build_run.source-tool-link-inputs-empty))]
+        (build_run.source-tool-link-inputs-empty)
+        false)]
     (build_run.source-tool-string-list-contains?
       linker-args
       (build_run.source-tool-windows-stack-reserve-arg))))
@@ -230,25 +232,27 @@
       (build_run.source-tool-windows-linker-args
         "input.obj"
         "output.exe"
-        (build_run.source-tool-link-inputs-empty))]
+        (build_run.source-tool-link-inputs-empty)
+        false)]
     (build_run.source-tool-string-list-contains? linker-args "/Brepro")))
 
 (define (source-tool-windows-debug-linker-smoke-ok?) : bool
   (let
-    [previous : bool (ir.compiler-debug-info-enabled?)]
-    [ok : bool false]
-    (ir.compiler-debug-info-set-enabled! true)
-    (set!
-      ok
-      (let
-        [linker-args
-          (build_run.source-tool-windows-linker-args
-            "input.obj"
-            "output.exe"
-            (build_run.source-tool-link-inputs-empty))]
-        (build_run.source-tool-string-list-contains? linker-args "/DEBUG")))
-    (ir.compiler-debug-info-set-enabled! previous)
-    ok))
+    [debug-args
+      (build_run.source-tool-windows-linker-args
+        "input.obj"
+        "output.exe"
+        (build_run.source-tool-link-inputs-empty)
+        true)]
+    [release-args
+      (build_run.source-tool-windows-linker-args
+        "input.obj"
+        "output.exe"
+        (build_run.source-tool-link-inputs-empty)
+        false)]
+    (and
+      (build_run.source-tool-string-list-contains? debug-args "/DEBUG")
+      (not (build_run.source-tool-string-list-contains? release-args "/DEBUG")))))
 
 (define (source-tool-linux-direct-object-linkability-smoke-ok?) : bool
   (match (backend.compiler-backend-emit-source-object-image-for-target
@@ -501,14 +505,17 @@
 (test
   source-tool-deterministic-archive-argv
   (let
+    [tools : native_tools.SourceToolBindings
+      (native_tools.bindings (& (native_tools.capture ".")) Linux)]
     [command : process.ProcessCommand
       (build_run.source-tool-archiver-command
+        (& tools)
         "input object.o"
         "output archive.a")]
     (if (and
       (string.eq
         (process.command-executable (& command))
-        (build_run.source-tool-resolve-command "ar"))
+        (process.command-executable (& tools.archiver)))
       (source-tool-string-list-eq?
         (process.command-argv (& command))
         (process.args-cons

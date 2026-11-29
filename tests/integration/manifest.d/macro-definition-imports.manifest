@@ -1,0 +1,2 @@
+# Definition-site module paths, aliases and own declarations coexist with caller splices.
+macro_definition_imports|all|0,1,2|tests/integration/macro_definition_imports/main.tl|42|-|-|provider.tl deps/values.tl dep.tl stdlib/comptime.tl|-

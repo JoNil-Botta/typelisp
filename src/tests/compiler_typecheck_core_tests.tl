@@ -600,7 +600,12 @@
             rename?
             (set! env (tc_core.macro-hygiene-env-bind-raw env name renamed)))]
         [context : tc_core.MacroHygieneContext
-          (tc_core.MacroHygieneContext -1 -1 -1 0)]
+          (tc_core.MacroHygieneContext
+            -1
+            -1
+            -1
+            (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0)
+            false)]
         [_scratch : unit
           (unsafe
             (arena.set! scratch))]

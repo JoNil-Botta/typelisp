@@ -4707,10 +4707,22 @@
         source-id)]
     ;; Local ids never read the expanding context's symbols, so these hygiene
     ;; contexts carry no shared block.
+    [unused-context : tc_core.TcContext
+      (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0)]
     [hygiene : tc_core.MacroHygieneContext
-      (tc_core.MacroHygieneContext source-id root-module-id declaration-id 0)]
+      (tc_core.MacroHygieneContext
+        source-id
+        root-module-id
+        declaration-id
+        unused-context
+        false)]
     [surface-hygiene : tc_core.MacroHygieneContext
-      (tc_core.MacroHygieneContext source-id root-module-id -1 0)]
+      (tc_core.MacroHygieneContext
+        source-id
+        root-module-id
+        -1
+        unused-context
+        false)]
     [direct-local-id : i64
       (tc_core.macro-hygiene-local-id session-a hygiene 3 source-id)]
     [surface-local-id : i64
@@ -4722,7 +4734,8 @@
           (+ source-id 1)
           root-module-id
           declaration-id
-          0)
+          unused-context
+          false)
         3
         source-id)]
     [deep-local-id : i64

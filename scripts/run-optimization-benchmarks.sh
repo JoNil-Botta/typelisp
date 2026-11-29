@@ -36,6 +36,8 @@ Options:
   --tl-opt-level N  In correctness mode, compile TypeLisp cases with --opt-level N
   --selfhost       In timing mode, compile through src/main.tl `compile` (default)
   -h, --help       Show this help
+
+TYPELISP_OPT_BENCH_CORRECTNESS_WORKERS controls correctness concurrency (default 4, range 1-8).
 EOF
 }
 
@@ -172,6 +174,11 @@ fi
 GATE_FAIL_PREFIX='FAIL: '
 . "$ROOT/scripts/lib-gate.sh"
 . "$ROOT/scripts/lib-benchmark.sh"
+if [ "$CORRECTNESS" -eq 1 ]; then
+    . "$ROOT/scripts/lib-correctness-pool.sh"
+    CORRECTNESS_WORKERS=${TYPELISP_OPT_BENCH_CORRECTNESS_WORKERS-4}
+    correctness_pool_validate_workers TYPELISP_OPT_BENCH_CORRECTNESS_WORKERS "$CORRECTNESS_WORKERS"
+fi
 gate_compiler
 gate_require_compiler
 
@@ -513,6 +520,82 @@ build_c_correctness() {
     fi
 }
 
+correctness_pool_job() {
+    _name=${1#case-}
+    _case_dir="$ROOT/benchmarks/$_name"
+    read_optimization_metadata "$_case_dir/optimization.tsv" "$_name"
+    _args=$CASE_ARGS
+
+    _tl_src="$_case_dir/bench.tl"
+    _c_src="$_case_dir/baseline.c"
+    [ -f "$_tl_src" ] || fail "missing TypeLisp benchmark: $_tl_src"
+    [ -f "$_c_src" ] || fail "missing C benchmark: $_c_src"
+
+    _tl_asm="$WORKDIR/$_name.tl.s"
+    _tl_obj="$WORKDIR/$_name.tl.o"
+    _tl_bin="$WORKDIR/$_name.tl$EXE"
+    _c_bin="$WORKDIR/$_name.c$EXE"
+
+    compile_tl_correctness "$_tl_src" "$_tl_asm" "$_tl_obj" "$_tl_bin" "$WORKDIR/$_name.tl.build.stdout" "$WORKDIR/$_name.tl.build.stderr"
+    build_c_correctness "$_c_src" "$_c_bin" "$WORKDIR/$_name.c.build.stdout" "$WORKDIR/$_name.c.build.stderr"
+
+    # Manifest args are intentionally simple space-separated benchmark knobs.
+    # shellcheck disable=SC2086
+    run_capture_once "$_tl_bin" "$WORKDIR/$_name.tl.once.stdout" "$WORKDIR/$_name.tl.once.stderr" $_args
+    # shellcheck disable=SC2086
+    run_capture_once "$_c_bin" "$WORKDIR/$_name.c.once.stdout" "$WORKDIR/$_name.c.once.stderr" $_args
+    normalize_stdout_for_compare "$WORKDIR/$_name.tl.once.stdout" "$WORKDIR/$_name.tl.once.norm.stdout"
+    normalize_stdout_for_compare "$WORKDIR/$_name.c.once.stdout" "$WORKDIR/$_name.c.once.norm.stdout"
+    if ! cmp -s "$WORKDIR/$_name.tl.once.norm.stdout" "$WORKDIR/$_name.c.once.norm.stdout"; then
+        echo "FAIL: output mismatch for $_name" >&2
+        if command -v diff >/dev/null 2>&1; then
+            diff -u "$WORKDIR/$_name.c.once.norm.stdout" "$WORKDIR/$_name.tl.once.norm.stdout" >&2 || true
+        fi
+        if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$_tl_asm" "$_c_bin" "$_tl_bin" >&2 || true
+        fi
+        if command -v awk >/dev/null 2>&1; then
+            echo "TypeLisp generated assembly for $_name:" >&2
+            awk -v label="_tl_${_name}_" '
+                index($0, label) == 1 { show = 1; count = 0 }
+                show && count < 220 { print; count++ }
+                show && /^([[:space:]]*\.seh_endproc|\.L_tl_seh_end_[0-9]+:)/ { show = 0 }
+                show && /^[[:space:]]*\.size/ { show = 0 }
+            ' "$_tl_asm" >&2 || true
+        fi
+        _objdump=
+        if command -v llvm-objdump >/dev/null 2>&1; then
+            _objdump=llvm-objdump
+        elif command -v objdump >/dev/null 2>&1; then
+            _objdump=objdump
+        fi
+        if [ -n "$_objdump" ] && command -v awk >/dev/null 2>&1; then
+            echo "TypeLisp linked disassembly near remainder for $_name:" >&2
+            "$_objdump" -d "$_tl_bin" | awk '
+                {
+                    ring[NR % 32] = $0
+                    lower = tolower($0)
+                    if (index(lower, "3b9aca07") || index($0, "1000000007")) {
+                        start = NR - 24
+                        for (i = start; i < NR; i++) {
+                            if (i > 0 && ((i % 32) in ring)) print ring[i % 32]
+                        }
+                        print
+                        after = 48
+                        next
+                    }
+                    if (after > 0) {
+                        print
+                        after--
+                    }
+                }
+            ' >&2 || true
+        fi
+        exit 1
+    fi
+    printf 'correctness OK: %s\n' "$_name"
+}
+
 SELFHOST_DRIVER=
 if [ "$CORRECTNESS" -eq 0 ] && [ "$USE_SELFHOST" -eq 1 ]; then
     SELFHOST_DRIVER="$WORKDIR/compiler_driver"
@@ -551,11 +634,14 @@ for _metadata in "$ROOT"/benchmarks/*/optimization.tsv; do
         case_matches_filter "$_name" "$_legacy_name" "$FILTER" || continue
     fi
     printf '%s\n' "$_name" >> "$MATCHED_CASES"
+    matched=$((matched + 1))
+    if [ "$CORRECTNESS" -eq 1 ]; then
+        continue
+    fi
     read_optimization_metadata "$_metadata" "$_name"
     _category=$CASE_CATEGORY
     _args=$CASE_ARGS
 
-    matched=$((matched + 1))
     _tl_src="$_case_dir/bench.tl"
     _c_src="$_case_dir/baseline.c"
     [ -f "$_tl_src" ] || fail "missing TypeLisp benchmark: $_tl_src"
@@ -566,68 +652,6 @@ for _metadata in "$ROOT"/benchmarks/*/optimization.tsv; do
     _tl_bin="$WORKDIR/$_name.tl$EXE"
     _c_asm="$WORKDIR/$_name.c.s"
     _c_bin="$WORKDIR/$_name.c$EXE"
-
-    if [ "$CORRECTNESS" -eq 1 ]; then
-        compile_tl_correctness "$_tl_src" "$_tl_asm" "$_tl_obj" "$_tl_bin" "$WORKDIR/$_name.tl.build.stdout" "$WORKDIR/$_name.tl.build.stderr"
-        build_c_correctness "$_c_src" "$_c_bin" "$WORKDIR/$_name.c.build.stdout" "$WORKDIR/$_name.c.build.stderr"
-
-        # Manifest args are intentionally simple space-separated benchmark knobs.
-        # shellcheck disable=SC2086
-        run_capture_once "$_tl_bin" "$WORKDIR/$_name.tl.once.stdout" "$WORKDIR/$_name.tl.once.stderr" $_args
-        # shellcheck disable=SC2086
-        run_capture_once "$_c_bin" "$WORKDIR/$_name.c.once.stdout" "$WORKDIR/$_name.c.once.stderr" $_args
-        normalize_stdout_for_compare "$WORKDIR/$_name.tl.once.stdout" "$WORKDIR/$_name.tl.once.norm.stdout"
-        normalize_stdout_for_compare "$WORKDIR/$_name.c.once.stdout" "$WORKDIR/$_name.c.once.norm.stdout"
-        if ! cmp -s "$WORKDIR/$_name.tl.once.norm.stdout" "$WORKDIR/$_name.c.once.norm.stdout"; then
-            echo "FAIL: output mismatch for $_name" >&2
-            if command -v diff >/dev/null 2>&1; then
-                diff -u "$WORKDIR/$_name.c.once.norm.stdout" "$WORKDIR/$_name.tl.once.norm.stdout" >&2 || true
-            fi
-            if command -v sha256sum >/dev/null 2>&1; then
-                sha256sum "$_tl_asm" "$_c_bin" "$_tl_bin" >&2 || true
-            fi
-            if command -v awk >/dev/null 2>&1; then
-                echo "TypeLisp generated assembly for $_name:" >&2
-                awk -v label="_tl_${_name}_" '
-                    index($0, label) == 1 { show = 1; count = 0 }
-                    show && count < 220 { print; count++ }
-                    show && /^([[:space:]]*\.seh_endproc|\.L_tl_seh_end_[0-9]+:)/ { show = 0 }
-                    show && /^[[:space:]]*\.size/ { show = 0 }
-                ' "$_tl_asm" >&2 || true
-            fi
-            _objdump=
-            if command -v llvm-objdump >/dev/null 2>&1; then
-                _objdump=llvm-objdump
-            elif command -v objdump >/dev/null 2>&1; then
-                _objdump=objdump
-            fi
-            if [ -n "$_objdump" ] && command -v awk >/dev/null 2>&1; then
-                echo "TypeLisp linked disassembly near remainder for $_name:" >&2
-                "$_objdump" -d "$_tl_bin" | awk '
-                    {
-                        ring[NR % 32] = $0
-                        lower = tolower($0)
-                        if (index(lower, "3b9aca07") || index($0, "1000000007")) {
-                            start = NR - 24
-                            for (i = start; i < NR; i++) {
-                                if (i > 0 && ((i % 32) in ring)) print ring[i % 32]
-                            }
-                            print
-                            after = 48
-                            next
-                        }
-                        if (after > 0) {
-                            print
-                            after--
-                        }
-                    }
-                ' >&2 || true
-            fi
-            exit 1
-        fi
-        printf 'correctness OK: %s\n' "$_name"
-        continue
-    fi
 
     if [ "$USE_SELFHOST" -eq 1 ]; then
         compile_tl_selfhost "$SELFHOST_DRIVER" "$_tl_src" "$_tl_asm" "$WORKDIR/$_name.tl.compile.stdout" "$WORKDIR/$_name.tl.compile.stderr"
@@ -686,6 +710,10 @@ done
 
 if [ "$matched" -eq 0 ]; then
     fail "no benchmark cases matched (filter='$FILTER', cases='$CASES')"
+fi
+
+if [ "$CORRECTNESS" -eq 1 ]; then
+    correctness_pool_cases "$WORKDIR" "$CORRECTNESS_WORKERS" "$MATCHED_CASES"
 fi
 
 if [ -n "$CASES" ]; then

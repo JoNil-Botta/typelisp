@@ -51,6 +51,7 @@ Timing options:
 
 Environment mirrors: BENCH_RUNS, BENCH_CPU, BENCH_OUT, BENCH_CASES,
 BENCH_FILTER, and TYPELISP_BIN.
+TYPELISP_BENCH_CORRECTNESS_WORKERS controls correctness concurrency (default 4, range 1-8).
 EOF
 }
 
@@ -537,6 +538,9 @@ fi
 # when BENCH_CPU happens to be set in a caller environment.
 if [ "$CORRECTNESS" -eq 1 ]; then
     CPU=
+    . "$ROOT/scripts/lib-correctness-pool.sh"
+    CORRECTNESS_WORKERS=${TYPELISP_BENCH_CORRECTNESS_WORKERS-4}
+    correctness_pool_validate_workers TYPELISP_BENCH_CORRECTNESS_WORKERS "$CORRECTNESS_WORKERS"
 fi
 if [ -n "$CPU" ]; then
     if [ "$HOST_OS" != linux ]; then
@@ -720,47 +724,50 @@ else
     SELECTION_REQUEST=-
 fi
 
+correctness_pool_job() {
+    name=${1#case-}
+    dir="benchmarks/$name"
+    bench_metadata "$dir/optimization.tsv"
+    bench_args=$BENCH_ARGS
+    tl_bin="$WORKDIR/$name.typelisp$EXE"
+    c_bin="$WORKDIR/$name.clang_auto$EXE"
+    run_build "$WORKDIR/$name.typelisp" \
+        "$COMPILER" build "$dir/bench.tl" -o "$tl_bin" $TARGET_ARGS
+    # shellcheck disable=SC2086
+    run_build "$WORKDIR/$name.clang_auto" \
+        clang $AUTO_FLAGS "$dir/baseline.c" -o "$c_bin"
+
+    # shellcheck disable=SC2086
+    tl_status=$(run_status "$LOGDIR/$name.typelisp.stdout" \
+        "$LOGDIR/$name.typelisp.stderr" "$tl_bin" $bench_args)
+    # shellcheck disable=SC2086
+    c_status=$(run_status "$LOGDIR/$name.clang_auto.stdout" \
+        "$LOGDIR/$name.clang_auto.stderr" "$c_bin" $bench_args)
+    normalize_output "$LOGDIR/$name.typelisp.stdout" \
+        "$WORKDIR/$name.typelisp.stdout.normalized"
+    normalize_output "$LOGDIR/$name.typelisp.stderr" \
+        "$WORKDIR/$name.typelisp.stderr.normalized"
+    normalize_output "$LOGDIR/$name.clang_auto.stdout" \
+        "$WORKDIR/$name.clang_auto.stdout.normalized"
+    normalize_output "$LOGDIR/$name.clang_auto.stderr" \
+        "$WORKDIR/$name.clang_auto.stderr.normalized"
+    if [ "$tl_status" != "$c_status" ] ||
+       ! cmp -s "$WORKDIR/$name.typelisp.stdout.normalized" \
+           "$WORKDIR/$name.clang_auto.stdout.normalized" ||
+       ! cmp -s "$WORKDIR/$name.typelisp.stderr.normalized" \
+           "$WORKDIR/$name.clang_auto.stderr.normalized"; then
+        echo "FAIL: $name observable output differs (typelisp status $tl_status, clang status $c_status)" >&2
+        exit 1
+    fi
+    printf 'correctness OK: %s -- exact stdout/stderr and exit %s agree\n' \
+        "$name" "$tl_status"
+}
+
 if [ "$CORRECTNESS" -eq 1 ]; then
     echo "TypeLisp benchmark harness (host=$HOST_OS, mode=correctness, no timing)"
     echo "compiler: $COMPILER"
     echo
-    while IFS= read -r name; do
-        dir="benchmarks/$name"
-        bench_metadata "$dir/optimization.tsv"
-        bench_args=$BENCH_ARGS
-        tl_bin="$WORKDIR/$name.typelisp$EXE"
-        c_bin="$WORKDIR/$name.clang_auto$EXE"
-        run_build "$WORKDIR/$name.typelisp" \
-            "$COMPILER" build "$dir/bench.tl" -o "$tl_bin" $TARGET_ARGS
-        # shellcheck disable=SC2086
-        run_build "$WORKDIR/$name.clang_auto" \
-            clang $AUTO_FLAGS "$dir/baseline.c" -o "$c_bin"
-
-        # shellcheck disable=SC2086
-        tl_status=$(run_status "$LOGDIR/$name.typelisp.stdout" \
-            "$LOGDIR/$name.typelisp.stderr" "$tl_bin" $bench_args)
-        # shellcheck disable=SC2086
-        c_status=$(run_status "$LOGDIR/$name.clang_auto.stdout" \
-            "$LOGDIR/$name.clang_auto.stderr" "$c_bin" $bench_args)
-        normalize_output "$LOGDIR/$name.typelisp.stdout" \
-            "$WORKDIR/$name.typelisp.stdout.normalized"
-        normalize_output "$LOGDIR/$name.typelisp.stderr" \
-            "$WORKDIR/$name.typelisp.stderr.normalized"
-        normalize_output "$LOGDIR/$name.clang_auto.stdout" \
-            "$WORKDIR/$name.clang_auto.stdout.normalized"
-        normalize_output "$LOGDIR/$name.clang_auto.stderr" \
-            "$WORKDIR/$name.clang_auto.stderr.normalized"
-        if [ "$tl_status" != "$c_status" ] ||
-           ! cmp -s "$WORKDIR/$name.typelisp.stdout.normalized" \
-               "$WORKDIR/$name.clang_auto.stdout.normalized" ||
-           ! cmp -s "$WORKDIR/$name.typelisp.stderr.normalized" \
-               "$WORKDIR/$name.clang_auto.stderr.normalized"; then
-            echo "FAIL: $name observable output differs (typelisp status $tl_status, clang status $c_status)" >&2
-            exit 1
-        fi
-        printf 'correctness OK: %s -- exact stdout/stderr and exit %s agree\n' \
-            "$name" "$tl_status"
-    done <"$SELECTED"
+    correctness_pool_cases "$WORKDIR" "$CORRECTNESS_WORKERS" "$SELECTED"
     echo "benchmark correctness completed: $FOUND benchmark(s)"
     exit 0
 fi

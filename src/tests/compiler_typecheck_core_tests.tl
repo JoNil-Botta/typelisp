@@ -8386,32 +8386,27 @@
         (tc_core.tc-job-state-thread-name-kind job-b)]
       [name-id : ci.InternId
         (ci.intern-id-from-renderable (ci.intern "thread-kind-owned"))]
-      [a-channel : i64
-        (tc_core.tc-thread-name-kind-owned
-          state-a
-          301
-          401
-          name-id
-          "channel-worker-send")]
+      [a-ordinary : i64
+        (tc_core.tc-thread-name-kind-owned state-a 301 401 name-id "ordinary")]
       [b-spawn : i64
         (tc_core.tc-thread-name-kind-owned state-b 301 401 name-id "spawn")]
       [a-cached : i64
         (tc_core.tc-thread-name-kind-owned state-a 301 401 name-id "spawn")]
       ;; Reusing a numeric ID under a different owner must invalidate A's entry.
       [a-new-owner : i64
-        (tc_core.tc-thread-name-kind-owned state-a 302 402 name-id "ordinary")]
+        (tc_core.tc-thread-name-kind-owned state-a 302 402 name-id "spawn")]
       (tc-job-state-set-thread-name-kind-enabled! job-a false)
       (let
         [uncached : i64
-          (tc_core.tc-thread-name-kind-owned state-a 302 402 name-id "spawn")]
+          (tc_core.tc-thread-name-kind-owned state-a 302 402 name-id "ordinary")]
         [data : tc_core.TcThreadNameKindStateData
           (tc_core.tc-thread-name-kind-state-data state-a)]
         (and
-          (= a-channel 1)
+          (= a-ordinary 0)
           (= b-spawn 2)
-          (= a-cached 1)
-          (= a-new-owner 0)
-          (= uncached 2)
+          (= a-cached 0)
+          (= a-new-owner 2)
+          (= uncached 0)
           (= (tc_i64_i64_map.len (& data.kinds)) 1)
           (< (tc_i64_i64_map.capacity (& data.kinds)) (ci.intern-capacity)))))))
 

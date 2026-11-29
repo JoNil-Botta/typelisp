@@ -1361,6 +1361,85 @@
   [convention : compiler_abi.CompilerCallConvention]) : i64
   (be_facts.compiler-backend-call-register-count target convention))
 
+(define (compiler-backend-object-group-arg?
+  [state : be_state.CompilerBackendState]
+  [value : (& compiler_ir_types.CompilerIrValue)]) : bool
+  (match value
+    [(Var id) (>= (be_operand.compiler-backend-group-rank state id) 0)]
+    [_ false]))
+
+;; The raw integer object encoder keeps group words in their own frame slots.
+;; Use the same physical word order at both ends of an internal call. A SysV
+;; pair that cannot fit wholly in registers goes on the stack, leaving the last
+;; register available to a later scalar. Win64 assigns consecutive positions.
+(define (compiler-backend-object-internal-arg-words
+  [state : be_state.CompilerBackendState]
+  [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
+  [args : compiler_ir_types.CompilerIrCallArgs]) : compiler_ir_types.CompilerIrCallArgs
+  (match convention
+    [(Platform) (return args)]
+    [(Internal) unit])
+  (let
+    [count : i64 (compiler_ir_types.compiler-ir-call-args-count (& args))]
+    [pairs : i64 0]
+    (for [i (iterator.range 0 count)]
+      (let
+        [value (be_facts.compiler-backend-call-arg-at args i)]
+        (when (compiler-backend-object-group-arg? state (& value)) (+= pairs 1))))
+    (when (= pairs 0) (return args))
+    (let
+      [regs : i64 (compiler-backend-object-call-reg-count target convention)]
+      [sysv? : bool
+        (be_state.compiler-backend-target-sysv-aggregates? target convention)]
+      [words : (__tl_dyn-array compiler_ir_types.CompilerIrValue)
+        (__tl_make-array
+          compiler_ir_types.CompilerIrValue
+          (+ (+ count pairs) 1))]
+      [gp : i64 0]
+      [stack : i64 0]
+      (for [i (iterator.range 0 count)]
+        (let
+          [value (be_facts.compiler-backend-call-arg-at args i)]
+          [group? : bool (compiler-backend-object-group-arg? state (& value))]
+          [spill-pair? : bool (and sysv? group? (> (+ gp 2) regs))]
+          (when
+            (and spill-pair? (< gp regs))
+            (set! (array-ref words gp) (I64 0)))
+          (for [sub
+            (iterator.range
+              0
+              (if group?
+                2
+                1))]
+            (let
+              [slot : i64
+                (if (or spill-pair? (>= gp regs))
+                  (let
+                    [at : i64 (+ regs stack)]
+                    (+= stack 1)
+                    at)
+                  (let
+                    [at : i64 gp]
+                    (+= gp 1)
+                    at))]
+              (set!
+                (array-ref words slot)
+                (match (& value)
+                  [(Var var)
+                    (if group?
+                      (compiler_ir_types.CompilerIrValue.Var
+                        (compiler-backend-object-group-word-var state var sub))
+                      (compiler_ir_types.CompilerIrValue.Var var))]
+                  [_ (be_facts.compiler-backend-call-arg-at args i)]))))))
+      (compiler_ir_types.compiler-ir-call-args-from-seq
+        (&
+          (compiler_ir_types.CompilerIrValueSeq
+            words
+            (if (> stack 0)
+              (+ regs stack)
+              gp)))))))
+
 (define (compiler-backend-object-call-stack-word-count
   [target : be_state.CompilerBackendTarget]
   [convention : compiler_abi.CompilerCallConvention]
@@ -1376,14 +1455,12 @@
   [target : be_state.CompilerBackendTarget]
   [convention : compiler_abi.CompilerCallConvention]
   [args : compiler_ir_types.CompilerIrCallArgs]) : i64
-  (if (compiler-backend-object-stack-args? target)
-    (be_operand.compiler-backend-round-up-16
-      (+
-        (be_facts.compiler-backend-outgoing-shadow-space target convention)
-        (*
-          8
-          (compiler-backend-object-call-stack-word-count target convention args))))
-    0))
+  (be_operand.compiler-backend-round-up-16
+    (+
+      (be_facts.compiler-backend-outgoing-shadow-space target convention)
+      (*
+        8
+        (compiler-backend-object-call-stack-word-count target convention args)))))
 
 (define (compiler-backend-object-call-stack-arg
   [parts : object_target.CompilerBackendObjectTargetParts]
@@ -1420,23 +1497,21 @@
       (be_state.compiler-backend-global-shared-view args)))
     parts
     (if (>= index (compiler-backend-object-call-reg-count target convention))
-      (if (compiler-backend-object-stack-args? target)
-        (compiler-backend-object-call-arg-moves
-          (compiler-backend-object-call-stack-arg
-            parts
-            target
-            convention
-            (be_state.compiler-backend-global-shared-view site)
-            (be_facts.compiler-backend-call-arg-at args index)
-            (- index (compiler-backend-object-call-reg-count target convention))
-            program-index)
+      (compiler-backend-object-call-arg-moves
+        (compiler-backend-object-call-stack-arg
+          parts
           target
           convention
-          site
-          args
-          (+ index 1)
+          (be_state.compiler-backend-global-shared-view site)
+          (be_facts.compiler-backend-call-arg-at args index)
+          (- index (compiler-backend-object-call-reg-count target convention))
           program-index)
-        parts)
+        target
+        convention
+        site
+        args
+        (+ index 1)
+        program-index)
       (compiler-backend-object-call-arg-moves
         (compiler-backend-object-load-value-to-reg
           parts
@@ -1486,66 +1561,57 @@
         (Call symbol))
       (compiler-backend-object-add-rsp-bytes space))))
 
-(define (compiler-backend-object-param-spills-from
-  [parts : object_target.CompilerBackendObjectTargetParts]
-  [target : be_state.CompilerBackendTarget]
-  [params : (& compiler_ir_types.CompilerIrParamSeq)]
-  [int-index : i64]
-  [param-index : i64]) : object_target.CompilerBackendObjectTargetParts
-  (if (>= param-index params.len)
-    parts
-    (match (compiler_ir_types.compiler-ir-param-seq-borrow params param-index)
-      [(Param _ ty var-id)
-        (if (be_operand.compiler-backend-float-type? ty)
-          (compiler-backend-object-param-spills-from
-            parts
-            target
-            params
-            int-index
-            (+ param-index 1))
-          (if (>=
-            int-index
-            (compiler-backend-object-call-reg-count target (Internal)))
-            (compiler-backend-object-param-spills-from
-              (if (compiler-backend-object-stack-args? target)
-                (compiler-backend-object-store-reg-to-var
-                  (compiler-backend-object-add-nonempty-bytes
-                    parts
-                    (compiler-backend-object-load-rbp-disp-bytes
-                      (be_facts.compiler-backend-incoming-stack-arg-offset
-                        target
-                        (-
-                          int-index
-                          (compiler-backend-object-call-reg-count
-                            target
-                            (Internal))))
-                      "%rax"))
-                  var-id
-                  "%rax")
-                parts)
-              target
-              params
-              (+ int-index 1)
-              (+ param-index 1))
-            (compiler-backend-object-param-spills-from
-              (compiler-backend-object-store-reg-to-var
-                parts
-                var-id
-                (compiler-backend-object-call-arg-reg
-                  target
-                  (Internal)
-                  int-index))
-              target
-              params
-              (+ int-index 1)
-              (+ param-index 1))))])))
-
 (define (compiler-backend-object-param-spills
   [parts : object_target.CompilerBackendObjectTargetParts]
   [target : be_state.CompilerBackendTarget]
   [params : (& params compiler_ir_types.CompilerIrParamSeq)]
-  [int-index : i64]) : object_target.CompilerBackendObjectTargetParts
-  (compiler-backend-object-param-spills-from parts target params int-index 0))
+  [state : be_state.CompilerBackendState]) : object_target.CompilerBackendObjectTargetParts
+  (let
+    [values : (__tl_dyn-array compiler_ir_types.CompilerIrValue)
+      (__tl_make-array compiler_ir_types.CompilerIrValue params.len)]
+    [count : i64 0]
+    (for [i (iterator.range 0 params.len)]
+      (match (compiler_ir_types.compiler-ir-param-seq-borrow params i)
+        [(Param _ ty var)
+          (unless
+            (be_operand.compiler-backend-float-type? ty)
+            (set! (array-ref values count) (Var var))
+            (+= count 1))]))
+    (let
+      [words
+        (compiler-backend-object-internal-arg-words
+          state
+          target
+          (Internal)
+          (compiler_ir_types.compiler-ir-call-args-from-seq
+            (& (compiler_ir_types.CompilerIrValueSeq values count))))]
+      [regs : i64 (compiler-backend-object-call-reg-count target (Internal))]
+      [out parts]
+      (for [i
+        (iterator.range
+          0
+          (compiler_ir_types.compiler-ir-call-args-count (& words)))]
+        (match (be_facts.compiler-backend-call-arg-at words i)
+          [(Var slot)
+            (set!
+              out
+              (if (< i regs)
+                (compiler-backend-object-store-reg-to-var
+                  out
+                  slot
+                  (compiler-backend-object-call-arg-reg target (Internal) i))
+                (compiler-backend-object-store-reg-to-var
+                  (compiler-backend-object-add-nonempty-bytes
+                    out
+                    (compiler-backend-object-load-rbp-disp-bytes
+                      (be_facts.compiler-backend-incoming-stack-arg-offset
+                        target
+                        (- i regs))
+                      "%rax"))
+                  slot
+                  "%rax")))]
+          [_ unit]))
+      out)))
 
 ;; --- object-image phi edge copies --------------------------------------------
 ;;
@@ -2016,6 +2082,8 @@
             "%rax")))]
     [(compiler_ir_types.CompilerIrInstr.Call dst name args _)
       (let
+        [convention
+          (compiler_regalloc.compiler-reg-direct-call-convention name)]
         [call-target : String
           (be_operand.compiler-backend-call-symbol-index
             name
@@ -2025,10 +2093,14 @@
           (compiler-backend-object-direct-call
             parts
             target
-            (compiler_regalloc.compiler-reg-direct-call-convention name)
+            convention
             function
             call-target
-            args
+            (compiler-backend-object-internal-arg-words
+              program-index.backend-state
+              target
+              convention
+              args)
             program-index)
           dst
           "%rax"))]
@@ -2097,18 +2169,28 @@
       (let
         [convention : compiler_abi.CompilerCallConvention
           (compiler_regalloc.compiler-reg-direct-call-convention name)]
+        [words
+          (compiler-backend-object-internal-arg-words
+            program-index.backend-state
+            target
+            convention
+            args)]
         [call-target : String
           (be_operand.compiler-backend-call-symbol-index
             name
             plan
             program-index)]
-        (if (=
-          (be_facts.compiler-backend-direct-call-outgoing-shadow-space
-            target
-            convention
-            program-index
-            name)
-          (be_facts.compiler-backend-outgoing-shadow-space target (Internal)))
+        (if (and
+          (<=
+            (compiler_ir_types.compiler-ir-call-args-count (& words))
+            (compiler-backend-object-call-reg-count target convention))
+          (=
+            (be_facts.compiler-backend-direct-call-outgoing-shadow-space
+              target
+              convention
+              program-index
+              name)
+            (be_facts.compiler-backend-outgoing-shadow-space target (Internal))))
           (object_target.compiler-backend-object-add-text
             (object_target.compiler-backend-object-add-text-relocation
               (compiler-backend-object-add-nonempty-bytes
@@ -2117,7 +2199,7 @@
                   target
                   convention
                   (be_state.compiler-backend-global-shared-view function)
-                  args
+                  words
                   0
                   program-index)
                 (compiler-backend-object-leave-bytes))
@@ -2132,7 +2214,7 @@
               convention
               function
               call-target
-              args
+              words
               program-index)
             (compiler-backend-object-leave-ret-bytes))))]
     [(compiler_ir_types.CompilerIrInstr.Store name value ty)
@@ -2963,7 +3045,7 @@
                       (* 2 (compiler_liveness.compiler-live-set-count groups))))))
               target
               (& params)
-              0)
+              program-index.backend-state)
             target
             symbol
             label-scope
@@ -4539,19 +4621,10 @@
       category
       (str_cat.str-cat category "|" context))))
 
-;; Whether this target's direct-object encoder passes arguments past the
-;; integer registers on the stack. COFF's positional path does; the legacy ELF
-;; path passes register arguments only (see compiler-backend-object-abi-capacity).
-(define (compiler-backend-object-stack-args?
-  [target : be_state.CompilerBackendTarget]) : bool
-  (not (be_state.compiler-backend-target-elf? target)))
-
 (define (compiler-backend-object-abi-capacity
   [target : be_state.CompilerBackendTarget]) : i64
-  ;; The legacy ELF object path has no incoming or outgoing stack-argument
-  ;; implementation. Six integer registers are its complete proven subset.
-  ;; COFF has a tested positional GP stack path through the eleven-argument
-  ;; NtCreateFile fixture. Do not silently widen either legacy subset here.
+  ;; Keep admission at the proven scalar ABI limits. Raw internal group
+  ;; arguments use the same stack transport after their GP registers fill.
   (if (be_state.compiler-backend-target-elf? target)
     6
     11))

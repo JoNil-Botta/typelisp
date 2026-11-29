@@ -452,8 +452,15 @@ assert_macro_profile_counts \
 # path contributes three conjunctions. The formatter's public-options
 # validation (negative width or precision) adds one conjunction and one
 # disjunction, and the fixed-float shape check one more disjunction.
+CORE_AND_CALLS=85
+if [ "$NL_HOST_OS" = windows ]; then
+    # stdlib.io adds one conjunction for the first-writer TLS slot CAS
+    # and one for the TlsGetValue error check in every batch entry.
+    CORE_AND_CALLS=87
+fi
 assert_macro_profile_counts \
-    "$NATIVE_STDERR" stdlib.core_macros/and 2 85 85 "$ROW_COUNT"
+    "$NATIVE_STDERR" stdlib.core_macros/and 2 \
+    "$CORE_AND_CALLS" "$CORE_AND_CALLS" "$ROW_COUNT"
 # The Windows open-error mapping contributes two more `or` expansions
 # than Linux for every Windows compiler batch entry.
 CORE_OR_CALLS=22

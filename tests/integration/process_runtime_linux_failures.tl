@@ -8,7 +8,7 @@
 (import stdlib.thread)
 (import stdlib.time)
 (import (thread.handle i64) as reservation_thread)
-(import tests.integration.process_runtime_linux_hooks as process_linux_test_hooks)
+(import process_runtime_linux_hooks as process_linux_test_hooks)
 
 (define process-fd-scan-limit : i64
   4096)
@@ -1356,42 +1356,46 @@
       [(ProcessWaitTimeout _) unit]
       [_ (io.panic "expected timeout to own child on drop")]))
   (assert-no-resource-growth baseline-fds "timeout result drop cleanup")
-  (process_linux_test_hooks.reset!)
-  (with
-    ([child
-        (child-or-panic
-          (process.start (bounded-command "exit 39"))
-          "start natural termination")
-        process.cleanup-process-child])
-    (let
-      [pid : i64 (process_linux_test_hooks.last-child-pid)]
-      [attempts : i64 0]
-      (while (=
-        (unsafe
-          (process_runtime.linux-observe-child pid))
-        0)
-        (test.assert-true (< attempts 400) "child did not exit")
-        (match (time.sleep-ms 10)
-          [(time.OkTimeUnit) unit]
-          [(time.ErrTimeUnit _) (io.panic "fixture sleep failed")])
-        (+= attempts 1))
-      (test.assert-i64-eq
-        (unsafe
-          (process_runtime.linux-observe-child pid))
-        1
-        "exited leader remains waitable")
-      (assert-output-ok
-        (process.terminate-and-wait (&mut child))
-        39
-        ""
-        ""
-        "termination preserves natural status")
-      (test.assert-i64-eq
-        (process_linux_test_hooks.call-count
-          process_runtime.process-linux-syscall-kill)
-        0
-        "completed leader is never signaled")))
-  (assert-no-resource-growth baseline-fds "natural termination cleanup")
+  (cfg
+    (not windows)
+    (begin
+      (process_linux_test_hooks.reset!)
+      (with
+        ([child
+            (child-or-panic
+              (process.start (bounded-command "exit 39"))
+              "start natural termination")
+            process.cleanup-process-child])
+        (let
+          [pid : i64 (process_linux_test_hooks.last-child-pid)]
+          [attempts : i64 0]
+          (while (=
+            (unsafe
+              (process_runtime.linux-observe-child pid))
+            0)
+            (test.assert-true (< attempts 400) "child did not exit")
+            (match (time.sleep-ms 10)
+              [(time.OkTimeUnit) unit]
+              [(time.ErrTimeUnit _) (io.panic "fixture sleep failed")])
+            (+= attempts 1))
+          (test.assert-i64-eq
+            (unsafe
+              (process_runtime.linux-observe-child pid))
+            1
+            "exited leader remains waitable")
+          (assert-output-ok
+            (process.terminate-and-wait (&mut child))
+            39
+            ""
+            ""
+            "termination preserves natural status")
+          (test.assert-i64-eq
+            (process_linux_test_hooks.call-count
+              process_runtime.process-linux-syscall-kill)
+            0
+            "completed leader is never signaled")))
+      (assert-no-resource-growth baseline-fds "natural termination cleanup"))
+    unit)
   (let
     [round : i64 0]
     (while (< round 24)

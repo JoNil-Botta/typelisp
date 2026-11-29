@@ -10237,8 +10237,10 @@
     out))
 
 ;; The event index lists exactly the module/import rows of the program, in
-;; program order: the prefix's positions, then each unprocessed node's slot
-;; positions from the cursor on.
+;; program order, as (position, marker module id) pairs: the prefix's pairs,
+;; then each unprocessed node's slot pairs from the cursor on. A bare module
+;; marker pairs with its module, every other event with
+;; tc_core.macro-event-no-module.
 (define (macro-segmented-events-match-flat? [state : tc_core.TcJobState]) : bool
   (let
     [data : tc_core.MacroSegmentedProgramViewData
@@ -10247,9 +10249,9 @@
       (tc_core.macro-segmented-program-flatten-raw state)]
     [flat-decls : ast.AstDeclList flat.decls]
     [count : i64 (ast.ast-decl-list-len (& flat-decls))]
-    [expected : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
+    [expected : (__tl_dyn-array i64) (__tl_make-array i64 (* (+ count 1) 2))]
     [expected-count : i64 0]
-    [actual : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
+    [actual : (__tl_dyn-array i64) (__tl_make-array i64 (* (+ count 1) 2))]
     [actual-count : i64 0]
     [base : i64 (ast.ast-decl-list-len (& data.prefix-rev))]
     [node-address : i64 data.head]
@@ -10259,29 +10261,43 @@
     (while (< index count)
       (when
         (tc_core.macro-decl-list-event-at? (& flat-decls) index)
-        (set! (array-ref expected expected-count) index)
+        (set! (array-ref expected (* expected-count 2)) index)
+        (set!
+          (array-ref expected (+ (* expected-count 2) 1))
+          (ast.ast-decl-list-module-id-at
+            (& flat-decls)
+            index
+            tc_core.macro-event-no-module))
         (+= expected-count 1))
       (+= index 1))
     (set! index 0)
-    (while (< index data.prefix-event-count)
+    (while (< index (* data.prefix-event-count 2))
       (set!
-        (array-ref actual actual-count)
+        (array-ref actual (* actual-count 2))
         (array-ref data.prefix-events index))
+      (set!
+        (array-ref actual (+ (* actual-count 2) 1))
+        (array-ref data.prefix-events (+ index 1)))
       (+= actual-count 1)
-      (+= index 1))
+      (+= index 2))
     (while (and ok (> node-address 0))
       (let
         [node : tc_core.MacroProgramSegmentNodeData
           (tc_core.macro-program-segment-node-data node-address)]
         [first : i64 (+ node.decls.offset start)]
         [end : i64 (+ node.decls.offset (ast.ast-decl-list-len (& node.decls)))]
-        (for [event (iterator.range 0 (array-length node.events))]
+        (for [event (iterator.range 0 (/ (array-length node.events) 2))]
           (let
-            [slot : i64 (array-ref node.events event)]
+            [slot : i64 (array-ref node.events (* event 2))]
             (if (and (>= slot first) (< slot end))
               (if (< actual-count count)
                 (begin
-                  (set! (array-ref actual actual-count) (+ base (- slot first)))
+                  (set!
+                    (array-ref actual (* actual-count 2))
+                    (+ base (- slot first)))
+                  (set!
+                    (array-ref actual (+ (* actual-count 2) 1))
+                    (array-ref node.events (+ (* event 2) 1)))
                   (+= actual-count 1))
                 (set! ok false))
               unit)))
@@ -10290,7 +10306,7 @@
         (set! start 0)))
     (set! ok (and ok (= actual-count expected-count) (= base count)))
     (set! index 0)
-    (while (and ok (< index expected-count))
+    (while (and ok (< index (* expected-count 2)))
       (set! ok (= (array-ref actual index) (array-ref expected index)))
       (+= index 1))
     ok))

@@ -14102,8 +14102,10 @@
     [left : i64]
     [right : i64]) : bool
     (let
-      [left-root : i64 (array-ref map.parents left)]
-      [right-root : i64 (array-ref map.parents right)]
+      [left-root : i64
+        (reg.compiler-reg-coalesce-map-root-from-parents (& map.parents) left)]
+      [right-root : i64
+        (reg.compiler-reg-coalesce-map-root-from-parents (& map.parents) right)]
       (if (= left-root right-root)
         false
         (begin
@@ -14138,10 +14140,18 @@
         (let
           [scanned : i64 0]
           (for [var (iterator.range 0 n)]
-            (if (= (array-ref map.parents var) root)
+            (if (=
+              (reg.compiler-reg-coalesce-map-root-from-parents
+                (& map.parents)
+                var)
+              root)
               (+= scanned 1)
               unit))
-          (if (= (array-ref map.parents root) root)
+          (if (=
+            (reg.compiler-reg-coalesce-map-root-from-parents
+              (& map.parents)
+              root)
+            root)
             (let
               [member : i64 root]
               [walked : i64 0]
@@ -14150,7 +14160,11 @@
                 (set!
                   ok
                   (and
-                    (= (array-ref map.parents member) root)
+                    (=
+                      (reg.compiler-reg-coalesce-map-root-from-parents
+                        (& map.parents)
+                        member)
+                      root)
                     (not (array-ref seen member))))
                 (set! (array-ref seen member) true)
                 (set! last member)
@@ -14269,7 +14283,9 @@
           (array-ref heads third))
         (compiler-reg-coalesce-test-chains-match-scan? (& map))
         (= (array-ref map.sizes 0) 6)
-        (= (array-ref map.parents 5) 0)))))
+        (=
+          (reg.compiler-reg-coalesce-map-root-from-parents (& map.parents) 5)
+          0)))))
 
 (cfg
   test
@@ -14283,7 +14299,7 @@
       (compiler-reg-coalesce-chains-order-case-ok? 2 1 0))))
 
 ;; A join of two vars that already share a class is declined before any
-;; interval or fact is read, and leaves every array as it was.
+;; interval or fact is read, and leaves the class membership intact.
 (cfg
   test
   (define (compiler-reg-coalesce-chains-self-merge-declined-ok?) : bool
@@ -14321,6 +14337,7 @@
             (owned_view.compiler-owned-shared-view map.tail)
             (owned_view.compiler-owned-shared-view map.starts)
             (owned_view.compiler-owned-shared-view map.ends)
+            (&mut (reg.compiler-reg-coalesce-geometry-empty))
             (& intervals)
             (& facts)
             3
@@ -14388,6 +14405,86 @@
       (compiler-reg-coalesce-chains-self-merge-declined-ok?)
       (compiler-reg-coalesce-chains-generated-ok?))
     "coalescing class chains enumerate exactly the members a full scan of parents finds"))
+
+(cfg
+  test
+  (define (compiler-reg-coalesce-tree-matches-scan?) : bool
+    (let
+      [starts : (Array i64 7) (array 4 0 2 6 3 8 6)]
+      [ends : (Array i64 7) (array 10 0 2 8 4 9 11)]
+      [tags : (Array i64 7) (array 0 1 2 0 2 1 2)]
+      [nodes : (__tl_dyn-array reg.CompilerRegCoalesceNode)
+        (__tl_make-array reg.CompilerRegCoalesceNode 8)]
+      [tree : i64 0]
+      (set! (array-ref nodes 0).end -9223372036854775808)
+      (for [i (iterator.range 0 7)]
+        (set!
+          tree
+          (reg.compiler-reg-coalesce-tree-add!
+            (&mut nodes)
+            tree
+            (+ i 1)
+            (array-ref starts i)
+            (array-ref ends i)
+            (array-ref tags i)))
+        (for [start (iterator.range 0 12)]
+          (for [end (iterator.range start 12)]
+            (for [tag (iterator.range 0 4)]
+              (let
+                [expected : bool false]
+                (for [entry (iterator.range 0 (+ i 1))]
+                  (when
+                    (and
+                      (not (= (array-ref tags entry) tag))
+                      (reg.compiler-reg-interval-overlap?
+                        (reg.CompilerRegInterval 0 start end)
+                        (reg.CompilerRegInterval
+                          1
+                          (array-ref starts entry)
+                          (array-ref ends entry))))
+                    (set! expected true)))
+                (unless
+                  (=
+                    expected
+                    (reg.compiler-reg-coalesce-tree-hits?
+                      (& nodes)
+                      tree
+                      (reg.compiler-reg-coalesce-effective-start start)
+                      end
+                      tag))
+                  (return false)))))))
+      true)))
+
+(test
+  regalloc-coalesce-tree-matches-scan
+  (test.assert-true
+    (compiler-reg-coalesce-tree-matches-scan?)
+    "indexed overlap matches pairwise overlap with the same-value exemption"))
+
+(test
+  regalloc-liveness-worklist-priority
+  (let
+    [pending : live.CompilerLiveWorklist (live.compiler-live-worklist-new 8)]
+    (for [i (iterator.range 0 4)]
+      (test.assert-i64-eq
+        (live.compiler-live-worklist-pick! (&mut pending))
+        (- 7 i)
+        "highest pending block"))
+    (live.compiler-live-worklist-enqueue! (&mut pending) 5)
+    (live.compiler-live-worklist-enqueue! (&mut pending) 7)
+    (live.compiler-live-worklist-enqueue! (&mut pending) 7)
+    (live.compiler-live-worklist-enqueue! (&mut pending) 4)
+    (live.compiler-live-worklist-enqueue! (&mut pending) 2)
+    (live.compiler-live-worklist-enqueue! (&mut pending) 6)
+    (for [i (iterator.range 0 8)]
+      (test.assert-i64-eq
+        (live.compiler-live-worklist-pick! (&mut pending))
+        (- 7 i)
+        "highest pending block"))
+    (test.assert-i64-eq
+      (live.compiler-live-worklist-pick! (&mut pending))
+      -1
+      "empty worklist")))
 
 (define (compiler-reg-plan-function-stack-only
   [func : (& ir.CompilerIrFunction)]) : reg.CompilerRegPlan

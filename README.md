@@ -128,6 +128,8 @@ Inline tests may start with `(:ignore "reason")` and/or `(:slow)` metadata.
 `--include-slow`, `--exact <name>` for a complete-name selection, and
 `--shuffle --seed <u64>` to replay a shuffled order. Repeatable `--cfg <name>`
 values compose with the automatic `test` and target cfg predicates.
+Use `(:should-fail "rationale")` to keep running a known failing test. A
+completed assertion failure passes and an unexpected pass fails the suite.
 
 Pass `--backtrace` (or `--debug`/`-g`) to `compile`, `build`, or `run` to
 embed fatal-error symbol metadata. Such binaries default to a full trace;

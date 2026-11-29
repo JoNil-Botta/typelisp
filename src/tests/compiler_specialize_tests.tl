@@ -1720,20 +1720,35 @@
             (ast.ast-decl-test-metadata-id
               name
               body
-              (ast.ast-test-metadata-new No true)
+              (ast.ast-test-metadata-new No true "")
+              span))))
+      (not
+        (spec.gen-decl-eq?
+          (& (ast.ast-decl-test-id name body span))
+          (&
+            (ast.ast-decl-test-metadata-id
+              name
+              body
+              (ast.ast-test-metadata-new No false "different expectation")
               span))))
       (spec.gen-decl-eq?
         (&
           (ast.ast-decl-test-metadata-id
             name
             body
-            (ast.ast-test-metadata-new (Some "same reason") false)
+            (ast.ast-test-metadata-new
+              (Some "same reason")
+              false
+              "same expectation")
             span))
         (&
           (ast.ast-decl-test-metadata-id
             name
             body
-            (ast.ast-test-metadata-new (Some "same reason") false)
+            (ast.ast-test-metadata-new
+              (Some "same reason")
+              false
+              "same expectation")
             span))))))
 
 (define (compiler-specialize-generated-symbol-records-growth-ok?) : bool

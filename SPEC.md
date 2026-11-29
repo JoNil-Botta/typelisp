@@ -4279,11 +4279,14 @@ contain one or more expressions; multiple expressions are sequenced like
 - `(:ignore "reason")` marks a test ignored. The reason must be a non-empty
   string.
 - `(:slow)` marks a slow test.
+- `(:should-fail "rationale")` expects an assertion failure. The rationale must
+  be a non-empty string and is printed whenever the case runs.
 
 Each key may appear at most once. Unknown keys, malformed values, and metadata
 after the first body expression are errors. Ignored and slow may be combined;
 an ignored test remains ignored until `--include-ignored`, after which its slow
-state still requires `--include-slow`.
+state still requires `--include-slow`. Either skip marker may be combined
+with `:should-fail`. The expectation is evaluated when the test runs.
 
 Production commands (`check`, `compile`, `build`, and `run`) type-check inline
 tests owned by the explicitly named source. Package `check` and `build` check
@@ -4309,9 +4312,13 @@ slow-skipped, and total counts in declaration order. Ignored and slow tests are
 parsed and type-checked but do not execute by default; `--include-ignored` and
 `--include-slow` opt into their execution. Assertion helpers in `stdlib.test`
 record failures while a generated test harness is active; outside that harness
-they retain aborting behavior. A run exits `1` when assertions failed. A hard
-panic, trap, or other unexpected harness termination stops the process and is
-reported by the test command with exit `2`.
+they retain aborting behavior. A completed `:should-fail` test with one or
+more recorded assertion failures is reported as an expected failure and counted
+as passed. If it completes without an assertion failure, the runner reports
+an unexpected pass and counts it as failed. The rationale is explanatory and
+may differ from every assertion message. A run exits `1` for failed assertions
+in ordinary cases and unexpected passes. A hard panic, trap, or premature
+harness exit cannot satisfy an expectation and is reported with exit `2`.
 
 `typelisp test --filter <substring>` selects inline-test names containing the
 case-sensitive substring. In package mode the same filter selects integration

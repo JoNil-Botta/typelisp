@@ -90,7 +90,7 @@
 (clone_gen.gen-clone InlineTestSelection)
 
 (defenum InlineTest
-  (Case String String i64 i64 i64 i64 String i64 i64 InlineTestSelection))
+  (Case String String i64 i64 i64 i64 String i64 i64 InlineTestSelection String))
 
 (clone_gen.gen-clone InlineTest)
 
@@ -98,7 +98,7 @@
   (Collect ast.AstDeclList ast.AstDeclPathList (__tl_dyn-array InlineTest)))
 
 (defenum InlineHarness
-  (Harness ast.AstProgram ast.AstDeclPathList i64))
+  (Harness ast.AstProgram ast.AstDeclPathList i64 bool))
 
 (defenum InlineRuntimeDecls
   (Decls ast.AstDeclList ast.AstDeclPathList))
@@ -351,11 +351,13 @@
 
 (define (tltest-runtime-case-finish-id)
   (:cold) : i64
-  (ci.intern "runtime-test-case-finish!"))
+  (ci.intern "runtime-test-case-finish-with-expectation!"))
 
-(define (tltest-runtime-suite-finish-id)
+(define (tltest-runtime-suite-finish-id [expects-failure : bool])
   (:cold) : i64
-  (ci.intern "runtime-test-suite-finish-with-skips"))
+  (if expects-failure
+    (ci.intern "runtime-test-suite-finish-with-expectations")
+    (ci.intern "runtime-test-suite-finish-with-skips")))
 
 (define (tltest-runtime-import-alias-id)
   (:cold) : i64
@@ -721,7 +723,7 @@
       true)))
 
 (define (tltest-test-selection-with
-  [metadata : ast.AstTestMetadata]
+  [metadata : (& ast.AstTestMetadata)]
   [include-ignored : bool]
   [include-slow : bool])
   (:cold) : InlineTestSelection
@@ -738,7 +740,7 @@
         Run)]))
 
 (define (tltest-test-selection
-  [metadata : ast.AstTestMetadata]
+  [metadata : (& ast.AstTestMetadata)]
   [invocation : (& TestInvocation)])
   (:cold) : InlineTestSelection
   (tltest-test-selection-with
@@ -875,7 +877,8 @@
                         private-name
                         private-id
                         (tltest-private-call-id current-module private-id)
-                        (tltest-test-selection metadata invocation))))
+                        (tltest-test-selection (& metadata) invocation)
+                        (ast.ast-test-metadata-should-fail metadata))))
                   unit)]
               [(Module name)
                 (set! current-module name)
@@ -931,7 +934,7 @@
 (define (tltest-list-line [test : InlineTest])
   (:cold) : String
   (match test
-    [(Case name path _ _ line _ _ _ _ selection)
+    [(Case name path _ _ line _ _ _ _ selection _)
       (str_cat.str-cat
         name
         " "
@@ -995,11 +998,14 @@
 (define (tltest-runtime-suite-finish-expr
   [count : i64]
   [ignored : i64]
-  [slow-skipped : i64])
+  [slow-skipped : i64]
+  [expects-failure : bool])
   (:cold) : i64
   (ast.ast-expr-call
     (ast.ast-node-push
-      (Var (tltest-runtime-call-id (tltest-runtime-suite-finish-id))))
+      (Var
+        (tltest-runtime-call-id
+          (tltest-runtime-suite-finish-id expects-failure))))
     (ast.ast-expr-cons
       (ast.ast-node-push (Literal (ast.ast-lit-int count)))
       (&
@@ -1019,26 +1025,35 @@
 (define (tltest-running-line [test : (& InlineTest)])
   (:cold) : String
   (match test
-    [(Case name path _ _ line _ _ _ _ _)
+    [(Case name path _ _ line _ _ _ _ _ should-fail)
       (str_cat.str-cat
         "test "
         (string.copy name)
         " "
         (tltest-location path line)
-        "\n")]))
+        (if (string.eq should-fail "")
+          "\n"
+          (str_cat.str-cat " [should-fail: " (string.copy should-fail) "]\n")))]))
 
 (define (tltest-ok-line [test : (& InlineTest)])
   (:cold) : String
   (match test
-    [(Case name _ _ _ _ _ _ _ _ _)
-      (str_cat.str-cat "ok " (string.copy name) "\n")]))
+    [(Case name _ _ _ _ _ _ _ _ _ should-fail)
+      (str_cat.str-cat
+        (if (string.eq should-fail "")
+          "ok "
+          "expected failure ")
+        (string.copy name)
+        "\n")]))
 
 (define (tltest-failed-line [test : (& InlineTest)])
   (:cold) : String
   (match test
-    [(Case name path _ _ line _ _ _ _ _)
+    [(Case name path _ _ line _ _ _ _ _ should-fail)
       (str_cat.str-cat
-        "FAILED "
+        (if (string.eq should-fail "")
+          "FAILED "
+          "FAILED unexpected pass ")
         (string.copy name)
         " "
         (tltest-location path line)
@@ -1332,7 +1347,7 @@
   (if (< index 0)
     out
     (match (& (array-ref tests index))
-      [(Case _ _ _ _ _ _ _ _ call-id selection)
+      [(Case _ _ _ _ _ _ _ _ call-id selection should-fail)
         (match selection
           [(Run)
             (tltest-main-exprs-from
@@ -1350,8 +1365,16 @@
                         (&
                           (ast.ast-expr-cons
                             (ast.ast-expr-if
-                              (tltest-runtime-call-expr-id
-                                (tltest-runtime-case-finish-id))
+                              (ast.ast-expr-call
+                                (ast.ast-node-push
+                                  (Var
+                                    (tltest-runtime-call-id
+                                      (tltest-runtime-case-finish-id))))
+                                (ast.ast-expr-cons
+                                  (ast.ast-node-push
+                                    (Literal
+                                      (Bool (not (string.eq should-fail "")))))
+                                  (& (ast.ast-expr-list-new))))
                               (tltest-print-expr
                                 (tltest-failed-line (& (array-ref tests index))))
                               (tltest-print-expr
@@ -1367,7 +1390,7 @@
     [count : i64 0]
     (for [index (iterator.range 0 (array-length tests))]
       (match (owned_view.compiler-owned-element-view tests index)
-        [(Case _ _ _ _ _ _ _ _ _ selection)
+        [(Case _ _ _ _ _ _ _ _ _ selection _)
           (let
             [kind : i64
               (match selection
@@ -1388,6 +1411,15 @@
   (:cold) : i64
   (tltest-selection-counts tests 2))
 
+(define (tltest-runs-expected-case? [tests : (& (__tl_dyn-array InlineTest))])
+  (:cold) : bool
+  (for [index (iterator.range 0 (array-length tests))]
+    (match (& (array-ref tests index))
+      [(Case _ _ _ _ _ _ _ _ _ (Run) reason)
+        (when (not (string.eq reason "")) (return true))]
+      [_ unit]))
+  false)
+
 (define (tltest-main-exprs [tests : (& (__tl_dyn-array InlineTest))])
   (:cold) : ast.AstExprList
   (let
@@ -1401,7 +1433,11 @@
           tests
           (- count 1)
           (ast.ast-expr-cons
-            (tltest-runtime-suite-finish-expr count ignored slow-skipped)
+            (tltest-runtime-suite-finish-expr
+              count
+              ignored
+              slow-skipped
+              (tltest-runs-expected-case? tests))
             (& (ast.ast-expr-list-new))))))))
 
 (define (tltest-test-decls-onto
@@ -1412,7 +1448,7 @@
   (if (< index 0)
     out
     (match (& (array-ref tests index))
-      [(Case _ _ module-id _ _ body _ private-id _ _)
+      [(Case _ _ module-id _ _ body _ private-id _ _ _)
         (tltest-test-decls-onto
           tests
           (- index 1)
@@ -1502,7 +1538,7 @@
   (if (< index 0)
     out
     (match (& (array-ref tests index))
-      [(Case _ path module-id provenance-id _ _ _ _ _ _)
+      [(Case _ path module-id provenance-id _ _ _ _ _ _ _)
         (tltest-test-paths-onto
           tests
           (- index 1)
@@ -1858,7 +1894,7 @@
       (let
         [body : i64
           (match (& (array-ref tests i))
-            [(Case _ _ _ _ _ b _ _ _ _) b])]
+            [(Case _ _ _ _ _ b _ _ _ _ _) b])]
         (set! result (tltest-reach-mark-expr session body result))))
     result))
 
@@ -1906,7 +1942,9 @@
         (set! result (tltest-reach-mark-runtime-helper-root decl result))))
     result))
 
-(define (tltest-reach-mark-test-harness-runtime [names : tltest_name_map.Map])
+(define (tltest-reach-mark-test-harness-runtime
+  [names : tltest_name_map.Map]
+  [expects-failure : bool])
   (:cold) : tltest_name_map.Map
   (tltest-reach-mark-name-id
     (tltest-reach-mark-name-id
@@ -1914,7 +1952,7 @@
         (tltest-reach-mark-name-id names (tltest-runtime-suite-begin-id))
         (tltest-runtime-case-begin-id))
       (tltest-runtime-case-finish-id))
-    (tltest-runtime-suite-finish-id)))
+    (tltest-runtime-suite-finish-id expects-failure)))
 
 (define (tltest-reach-mark-struct-cleanup
   [cleanup : ast.AstStructCleanup]
@@ -2168,7 +2206,8 @@
           (tltest-reach-mark-tests
             session
             tests
-            (tltest_name_map.with-capacity 64)))))))
+            (tltest_name_map.with-capacity 64))
+          (tltest-runs-expected-case? tests))))))
 
 (define (tltest-reachable-runtime-decl?
   [session : cis.InternStructuralSessionHandle]
@@ -2327,6 +2366,7 @@
         [(Decls pruned-decls pruned-paths)
           (let
             [count : i64 (array-length tests)]
+            [expects-failure : bool (tltest-runs-expected-case? (& tests))]
             (Harness
               (ast.ast-program
                 (compiler_load.compiler-load-decl-list-append
@@ -2337,7 +2377,8 @@
               (compiler_load.compiler-load-decl-path-list-append
                 (& pruned-paths)
                 (& (tltest-generated-test-paths source tests)))
-              count))])]))
+              count
+              expects-failure))])]))
 
 ;; Standalone tltest runs serially. Keep the active-session capture at this
 ;; outer adapter; every reachability predicate below it receives and validates
@@ -2405,7 +2446,7 @@
                 (tltest_name_map.with-capacity (* 2 (array-length tests)))]
               (for [index (iterator.range 0 (array-length tests))]
                 (match (& (array-ref tests index))
-                  [(Case _ _ _ _ _ _ _ private-id _ _)
+                  [(Case _ _ _ _ _ _ _ private-id _ _ _)
                     (tltest_name_map.insert-ref!
                       (&mut index-by-name)
                       private-id
@@ -3141,6 +3182,26 @@
   (:cold) : lower.CompilerLowerMode
   (driver.compiler-driver-lower-mode-for-target target backend-mode))
 
+;; Consuming the marker clears it before a combined harness can run again.
+(define (tltest-completed-suite-status
+  [bin : (& str)]
+  [expects-failure : bool]
+  [status : i64])
+  (:cold) : i64
+  (if expects-failure
+    (let
+      [marker : String (str_cat.str-cat (string.copy bin) ".r")]
+      (match (fs.try-remove-file (& marker))
+        [(OkIoUnit) status]
+        [(ErrIoUnit _)
+          (if (or (= status 0) (= status 1))
+            (begin
+              (io.print-error
+                "test: inline harness exited before suite completion\n")
+              2)
+            status)]))
+    status))
+
 (define (tltest-run-harness-in-temp-with-lower-state
   [lower-state : lower.CompilerLowerState]
   [source : String]
@@ -3153,6 +3214,7 @@
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
   [inline-harness : bool]
+  [expects-failure : bool]
   [temp-dir : String]
   [invocation : (& TestInvocation)])
   (:cold) : i64
@@ -3209,10 +3271,14 @@
               (build_run_core.source-tool-clean-temp-files files true)
               failed]
             [(Ran output)
+              (driver.compiler-driver-reset-analysis-state!)
+              (build_run_core.source-tool-forward-output output)
               (let
-                [status : i64 (process.output-status output)]
-                (driver.compiler-driver-reset-analysis-state!)
-                (build_run_core.source-tool-forward-output output)
+                [status : i64
+                  (tltest-completed-suite-status
+                    (& files.bin)
+                    expects-failure
+                    (process.output-status output))]
                 (if (or (= status 0) (and inline-harness (= status 1)))
                   unit
                   (tltest-report-child-status output))
@@ -3257,6 +3323,7 @@
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
   [inline-harness : bool]
+  [expects-failure : bool]
   [temp-dir : String]
   [invocation : (& TestInvocation)])
   (:cold) : i64
@@ -3275,6 +3342,7 @@
         opt-level
         backend-mode
         inline-harness
+        expects-failure
         temp-dir
         invocation)]
     (lower.compiler-lower-state-reset! lower-state)
@@ -3293,6 +3361,7 @@
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
   [inline-harness : bool]
+  [expects-failure : bool]
   [invocation : (& TestInvocation)])
   (:cold) : i64
   (match (build_run_core.source-tool-parse-target
@@ -3315,6 +3384,7 @@
             opt-level
             backend-mode
             inline-harness
+            expects-failure
             temp-dir
             invocation)]
         [(Err message)
@@ -3332,6 +3402,7 @@
   [target : String]
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
+  [expects-failure : bool]
   [invocation : (& TestInvocation)])
   (:cold) : i64
   (tltest-run-direct-with-entry
@@ -3345,6 +3416,7 @@
     opt-level
     backend-mode
     true
+    expects-failure
     invocation))
 
 (define (tltest-no-tests-check
@@ -3400,6 +3472,7 @@
     target
     opt-level
     backend-mode
+    false
     invocation))
 
 (define (tltest-source-prefix-space? [c : char]) : bool
@@ -3656,7 +3729,7 @@
     (owned_view.compiler-owned-shared-view decls)
     (owned_view.compiler-owned-shared-view paths)
     invocation)
-    [(Harness program harness-paths count)
+    [(Harness program harness-paths count expects-failure)
       (if invocation.tool.list-only
         (let
           [listed : i64 (tltest-list-loaded source decls paths invocation)]
@@ -3709,6 +3782,7 @@
                       opt-level
                       backend-mode
                       true
+                      expects-failure
                       invocation)])]
               (if (= status 0)
                 (Ok 1 count)
@@ -3818,6 +3892,7 @@
           target
           opt-level
           backend-mode
+          false
           false
           invocation)]
       (if (= status 0)
@@ -4642,7 +4717,7 @@
     (owned_view.compiler-owned-shared-view decls)
     (owned_view.compiler-owned-shared-view paths)
     invocation)
-    [(Harness program harness-paths count)
+    [(Harness program harness-paths count _)
       (cli_option.cli-tool-write-report
         (tltest-package-source-line
           (owned_view.compiler-owned-shared-view source)
@@ -4731,7 +4806,7 @@
     decls
     paths
     invocation)
-    [(Harness program harness-paths count)
+    [(Harness program harness-paths count expects-failure)
       (cli_option.cli-tool-write-report
         (tltest-package-source-line
           (owned_view.compiler-owned-shared-view source)
@@ -4756,6 +4831,7 @@
               target
               opt-level
               backend-mode
+              expects-failure
               invocation))]
         (if (= status 0)
           (Ok count)
@@ -5725,7 +5801,8 @@
                                 (tltest-private-call-id
                                   current-module
                                   private-id)
-                                (tltest-test-selection metadata invocation)))
+                                (tltest-test-selection (& metadata) invocation)
+                                (ast.ast-test-metadata-should-fail metadata)))
                             (__tl_array-push! test-file-indices file-idx))))]
                     [_ unit])]
                 [(= kind 1)
@@ -5973,6 +6050,7 @@
   [roots : (& cli_svec.Vec)]
   [files : (& build_run_core.SourceToolTempFiles)]
   [file-counts : (&mut (__tl_dyn-array i64))]
+  [file-expects-failure : (&mut (__tl_dyn-array bool))]
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
   [backend-target : be_state.CompilerBackendTarget]
@@ -6103,6 +6181,7 @@
                                         _
                                         private-id
                                         _
+                                        _
                                         _)
                                         (ast.ast-decl-list-push
                                           (&mut harness-decls)
@@ -6171,6 +6250,10 @@
                                     (set!
                                       (array-ref file-counts f)
                                       (array-length file-tests))
+                                    (set!
+                                      (array-ref file-expects-failure f)
+                                      (tltest-runs-expected-case?
+                                        (& file-tests)))
                                     (let
                                       [runner-id : i64
                                         (tltest-combined-file-runner-id f)]
@@ -6338,6 +6421,8 @@
                 "combined_harness.tl"
                 backend-target)]
             [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+            [file-expects-failure : (__tl_dyn-array bool)
+              (__tl_make-array bool count)]
             [entry : TlTestEntry (tltest-entry-new)]
             [entry-result : i64
               (in-arena
@@ -6347,6 +6432,7 @@
                   (& roots)
                   (& files)
                   (&mut file-counts)
+                  (&mut file-expects-failure)
                   opt-level
                   backend-mode
                   backend-target
@@ -6403,9 +6489,13 @@
                                 (process.env-empty))))]
                         (match (process.output command)
                           [(OkProcessOutput output)
+                            (build_run_core.source-tool-forward-output output)
                             (let
-                              [status : i64 (process.output-status output)]
-                              (build_run_core.source-tool-forward-output output)
+                              [status : i64
+                                (tltest-completed-suite-status
+                                  (& files.bin)
+                                  (array-ref file-expects-failure cursor)
+                                  (process.output-status output))]
                               (cond
                                 [(= status 0)
                                   (+= ran-files 1)
@@ -6583,7 +6673,11 @@
                             (owned_view.compiler-owned-shared-view decls)
                             (owned_view.compiler-owned-shared-view paths)
                             invocation)
-                            [(Harness program harness-paths count)
+                            [(Harness
+                                program
+                                harness-paths
+                                count
+                                expects-failure)
                               (if (= count 0)
                                 (match test-mode
                                   [(Check)
@@ -6627,6 +6721,7 @@
                                       target
                                       opt-level
                                       backend-mode
+                                      expects-failure
                                       invocation)]))]))]
                       [(Err diag)
                         (io.print-error

@@ -308,6 +308,7 @@ Options:
 
 Summary:
     Run or typecheck inline `(test ...)` declarations.
+    `(:should-fail \"rationale\")` expects a completed assertion failure.
 
 Options:
     --check                        Typecheck inline tests without running them

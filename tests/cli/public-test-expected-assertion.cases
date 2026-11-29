@@ -1,0 +1,136 @@
+# Expected assertion failures use completed runtime assertions in every harness.
+do none
+target -
+opt -
+
+file expected.tl
+(import stdlib.test)
+
+(test known (:should-fail "rounding issue")
+  (test.assert-true false "values differ"))
+
+(test ignored (:ignore "waiting") (:should-fail "ignored rationale")
+  (test.assert-true false "ignored assertion"))
+
+(test slow (:should-fail "slow rationale") (:slow)
+  (test.assert-true false "slow assertion"))
+
+(test later unit)
+end-file
+
+file unexpected.tl
+(test surprise (:should-fail "stale issue") unit)
+(test later unit)
+end-file
+
+file panic.tl
+(import stdlib.io)
+(import stdlib.test)
+
+(test hard (:should-fail "panic rationale")
+  (test.assert-true false "failure before panic")
+  (io.panic "panic after assertion"))
+end-file
+
+file exit.tl
+(import stdlib.io)
+(import stdlib.test)
+
+(test exits (:should-fail "exit rationale")
+  (test.assert-true false "failure before exit")
+  (io.platform-exit 0))
+end-file
+
+file batch.list
+expected.tl
+unexpected.tl
+end-file
+
+case expected-assertion-failure
+cwd {{work}}
+step expected
+run test expected.tl --shuffle --seed 42 --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr contains [should-fail: rounding issue]
+stderr contains values differ
+stderr contains expected failure known
+stderr contains ok later
+stderr contains TypeLisp tests: 2 passed; 0 failed; 1 ignored; 1 slow-skipped; 4 total
+stderr not-contains ignored rationale
+stderr not-contains slow rationale
+step include-ignored
+run test expected.tl --exact ignored --include-ignored --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr contains [should-fail: ignored rationale]
+stderr contains expected failure ignored
+step include-slow
+run test expected.tl --exact slow --include-slow --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr contains [should-fail: slow rationale]
+stderr contains expected failure slow
+
+case unexpected-pass
+cwd {{work}}
+run test unexpected.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains [should-fail: stale issue]
+stderr contains FAILED unexpected pass surprise
+stderr contains ok later
+stderr contains TypeLisp tests: 1 passed; 1 failed; 0 ignored; 0 slow-skipped; 2 total
+
+case hard-failure
+cwd {{work}}
+step check
+run test --check panic.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr empty
+stdout contains TypeLisp test typecheck passed: 1 test(s)
+step panic
+run test panic.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 2
+stderr contains [should-fail: panic rationale]
+stderr contains failure before panic
+stderr contains panic after assertion
+stderr not-contains expected failure hard
+step zero-exit
+run test exit.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 2
+stderr contains [should-fail: exit rationale]
+stderr contains failure before exit
+stderr contains inline harness exited before suite completion
+stderr not-contains expected failure exits
+
+case expected-failure-combined
+cwd {{work}}
+run test --batch batch.list --combined --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains expected failure known
+stderr contains FAILED unexpected pass surprise
+stderr not-contains fallback to single-file mode
+
+case malformed-expectation
+file empty.tl
+(test bad (:should-fail "") unit)
+end-file
+file wrong-type.tl
+(test bad (:should-fail 42) unit)
+end-file
+file duplicate.tl
+(test bad (:should-fail "one") (:slow) (:should-fail "two") unit)
+end-file
+file misplaced.tl
+(test bad unit (:should-fail "late"))
+end-file
+cwd {{dir}}
+step empty
+run test --check empty.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains test :should-fail rationale must not be empty
+step wrong-type
+run test --check wrong-type.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains test :should-fail metadata expects one string rationale
+step duplicate
+run test --check duplicate.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains duplicate test :should-fail metadata
+step misplaced
+run test --check misplaced.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains test metadata must appear before body expressions

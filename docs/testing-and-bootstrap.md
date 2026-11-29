@@ -24,6 +24,10 @@ failures, prints `ok` or `FAILED` for each executed test, and finishes with
 passed, failed, ignored, slow-skipped, and total counts. Tests may begin with
 `(:ignore "reason")` and/or `(:slow)` metadata and are skipped unless their
 corresponding `--include-ignored` / `--include-slow` option is present.
+Use `(:should-fail "rationale")` for a known assertion failure. The runner
+prints the non-empty rationale when the test executes. A completed case with
+a recorded assertion failure counts as passed. An unexpected pass counts as
+failed. Panic, trap, and early exit still fail the run.
 `--filter <substring>` selects inline-test names (and package integration
 paths); `--exact <name>` selects a complete name or normalized integration path
 instead. `--list` prints names, locations, skip states, and ignore reasons.

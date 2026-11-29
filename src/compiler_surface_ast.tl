@@ -1142,18 +1142,26 @@
     (:cold) : unit
     (match (deref metadata.value)
       [(None) (codec.surface-ast-write-i64! out 0)]
-      [(Metadata ignore-reason slow)
-        (codec.surface-ast-write-i64! out 1)
-        (match ignore-reason
-          [(No) (codec.surface-ast-write-i64! out 0)]
-          [(Some reason)
-            (codec.surface-ast-write-i64! out 1)
-            (codec.surface-ast-write-string! out reason)])
-        (codec.surface-ast-write-i64!
-          out
-          (if slow
-            1
-            0))])))
+      [(Metadata ignore-reason slow should-fail)
+        (let
+          [expected : bool
+            (not (surface_identity.surface-identity-string-eq? should-fail ""))]
+          (codec.surface-ast-write-i64!
+            out
+            (if expected
+              2
+              1))
+          (match ignore-reason
+            [(No) (codec.surface-ast-write-i64! out 0)]
+            [(Some reason)
+              (codec.surface-ast-write-i64! out 1)
+              (codec.surface-ast-write-string! out reason)])
+          (codec.surface-ast-write-i64!
+            out
+            (if slow
+              1
+              0))
+          (when expected (codec.surface-ast-write-string! out should-fail)))])))
 
 (define (surface-ast-read-test-metadata!
   [reader : (&mut reader codec.SurfaceAstReader)])
@@ -1162,7 +1170,7 @@
     [tag : i64 (codec.surface-ast-read-i64! reader)]
     (cond
       [(= tag 0) (ast.ast-test-metadata-none-shared-view)]
-      [(= tag 1)
+      [(or (= tag 1) (= tag 2))
         (let
           [ignore-tag : i64 (codec.surface-ast-read-i64! reader)]
           [ignore-reason : ast.AstTestIgnoreReason
@@ -1192,7 +1200,18 @@
                   reader
                   "surface ast: invalid test slow metadata")
                 false])]
-          (ast.ast-test-metadata-new ignore-reason slow))]
+          [should-fail : String
+            (if (= tag 2)
+              (let
+                [reason : String (codec.surface-ast-read-string! reader)]
+                (when
+                  (surface_identity.surface-identity-string-eq? reason "")
+                  (codec.surface-ast-reader-fail!
+                    reader
+                    "surface ast: empty test :should-fail rationale"))
+                reason)
+              "")]
+          (ast.ast-test-metadata-new ignore-reason slow should-fail))]
       [else
         (codec.surface-ast-reader-fail!
           reader

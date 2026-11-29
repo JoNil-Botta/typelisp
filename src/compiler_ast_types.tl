@@ -6160,7 +6160,7 @@
 
 (defenum AstTestMetadataValue
   (None)
-  (Metadata AstTestIgnoreReason bool))
+  (Metadata AstTestIgnoreReason bool String))
 
 ;; Keep test metadata pointer-sized in `AstDecl`: ordinary declarations share
 ;; the allocation-free `None` value, while annotated tests own one boxed row.
@@ -6177,27 +6177,37 @@
 
 (define (ast-test-metadata-new
   [ignore-reason : AstTestIgnoreReason]
-  [slow : bool]) : AstTestMetadata
+  [slow : bool]
+  [should-fail : String]) : AstTestMetadata
   (match ignore-reason
     [(No)
-      (if slow
-        (AstTestMetadata (box (AstTestMetadataValue.Metadata No true)))
+      (if (or slow (> (string.string-length should-fail) 0))
+        (AstTestMetadata
+          (box (AstTestMetadataValue.Metadata No slow should-fail)))
         (ast-test-metadata-none-shared-view))]
     [(Some reason)
-      (AstTestMetadata (box (AstTestMetadataValue.Metadata (Some reason) slow)))]))
+      (AstTestMetadata
+        (box (AstTestMetadataValue.Metadata (Some reason) slow should-fail)))]))
 
 (define (ast-test-metadata-ignore-reason
   [metadata : (& metadata AstTestMetadata)]) : AstTestIgnoreReason
   (match (& (__tl-box-place metadata.value))
     [(None) No]
     ;; A shallow view: the reason's text stays owned by the metadata row.
-    [(Metadata reason _)
+    [(Metadata reason _ _)
       (owned_view.compiler-owned-reference-shared-view reason)]))
 
 (define (ast-test-metadata-slow? [metadata : (& metadata AstTestMetadata)]) : bool
   (match (__tl-box-place metadata.value)
     [(None) false]
-    [(Metadata _ slow) slow]))
+    [(Metadata _ slow _) slow]))
+
+;; The empty string is the unannotated state. Explicit rationales are nonempty.
+(define (ast-test-metadata-should-fail
+  [metadata : (& metadata AstTestMetadata)]) : String
+  (match (& (__tl-box-place metadata.value))
+    [(None) ""]
+    [(Metadata _ _ reason) (string.copy reason)]))
 
 ;; `AstExternMetadata` is larger than the other `AstDecl.Extern` fields
 ;; combined. Keeping it inline made Extern the layout ceiling for every
@@ -6478,7 +6488,7 @@
 (define (clone-ast-test-metadata [metadata : (& AstTestMetadata)]) : AstTestMetadata
   (match (& (__tl-box-place metadata.value))
     [(AstTestMetadataValue.None) (ast-test-metadata-none-shared-view)]
-    [(AstTestMetadataValue.Metadata ignore-reason slow)
+    [(AstTestMetadataValue.Metadata ignore-reason slow should-fail)
       (AstTestMetadata
         (box
           (AstTestMetadataValue.Metadata
@@ -6486,7 +6496,8 @@
               [(AstTestIgnoreReason.No) AstTestIgnoreReason.No]
               [(AstTestIgnoreReason.Some reason)
                 (AstTestIgnoreReason.Some (string.copy reason))])
-            slow)))]))
+            slow
+            (string.copy should-fail))))]))
 
 (define (clone-ast-import-spec [spec : (& AstImportSpec)]) : AstImportSpec
   (match spec
@@ -12804,14 +12815,15 @@
 (define (ast-compaction-remap-test-metadata [metadata : AstTestMetadata]) : AstTestMetadata
   (match (__tl-box-place metadata.value)
     [(None) (ast-test-metadata-none-shared-view)]
-    [(Metadata ignore-reason slow)
+    [(Metadata ignore-reason slow should-fail)
       (AstTestMetadata
         (box
           (AstTestMetadataValue.Metadata
             (match ignore-reason
               [(No) No]
               [(Some reason) (Some (ast-compaction-copy-string reason))])
-            slow)))]))
+            slow
+            (ast-compaction-copy-string should-fail))))]))
 
 (define (ast-compaction-remap-decl
   [remap : (& remap AstProgramCompactionRemap)]

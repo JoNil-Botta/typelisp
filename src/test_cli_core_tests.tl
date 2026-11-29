@@ -98,25 +98,25 @@
       [_ false])
     (tltest-shuffle-golden-permutation-ok?)
     (match (tltest.tltest-test-selection-with
-      (ast.ast-test-metadata-new (Some "reason") false)
+      (& (ast.ast-test-metadata-new (Some "reason") false ""))
       false
       false)
       [(Ignored reason) (string.eq reason "reason")]
       [_ false])
     (match (tltest.tltest-test-selection-with
-      (ast.ast-test-metadata-new No true)
+      (& (ast.ast-test-metadata-new No true ""))
       false
       false)
       [(SlowSkipped) true]
       [_ false])
     (match (tltest.tltest-test-selection-with
-      (ast.ast-test-metadata-new (Some "reason") true)
+      (& (ast.ast-test-metadata-new (Some "reason") true ""))
       true
       false)
       [(SlowSkipped) true]
       [_ false])
     (match (tltest.tltest-test-selection-with
-      (ast.ast-test-metadata-new (Some "reason") true)
+      (& (ast.ast-test-metadata-new (Some "reason") true ""))
       true
       true)
       [(Run) true]
@@ -236,7 +236,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (and
@@ -289,7 +289,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program harness-paths count)
+      [(Harness program harness-paths count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -361,7 +361,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -535,7 +535,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -604,7 +604,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -672,7 +672,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -733,7 +733,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program harness-paths count)
+      [(Harness program harness-paths count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -802,7 +802,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (match (ast.ast-decl-list-step (deref harness-decls-box))
@@ -887,7 +887,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -962,7 +962,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -1048,7 +1048,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -1110,7 +1110,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -1171,7 +1171,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -1269,7 +1269,7 @@
     decls
     paths
     (& (tltest.tltest-invocation)))
-    [(Harness program harness-paths count)
+    [(Harness program harness-paths count _)
       (unless (= count 3) (return false))
       (unless
         (tltest-nested-module-macro-vector-typecheck-ok?
@@ -1388,7 +1388,7 @@
     decls
     paths
     (& (tltest.tltest-invocation)))
-    [(Harness program harness-paths count)
+    [(Harness program harness-paths count _)
       (unless (= count 1) (return false))
       (tltest-nested-module-macro-vector-typecheck-ok?
         program
@@ -1505,7 +1505,7 @@
                     decls
                     paths
                     (& (tltest.tltest-invocation)))
-                    [(Harness _ _ count) (= count 1)]))])))])
+                    [(Harness _ _ count _) (= count 1)]))])))])
     (io.panic "test CLI package loader did not enable test cfg")))
 
 (test
@@ -2178,6 +2178,8 @@
               "combined_iso.tl"
               target)]
           [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+          [file-expects-failure : (__tl_dyn-array bool)
+            (__tl_make-array bool 2)]
           (tltest-write-text
             (& file-a)
             "(import stdlib.test)\n(define shared-counter : i64 0)\n(define (local-value) : i64 11)\n(test iso-a\n  (test.assert-i64-eq shared-counter 0 \"a initial\")\n  (set! shared-counter 99)\n  (test.assert-i64-eq shared-counter 99 \"a mutated\")\n  (test.assert-i64-eq (local-value) 11 \"a helper\"))\n")
@@ -2197,6 +2199,7 @@
                   (& roots)
                   (& files)
                   (&mut file-counts)
+                  (&mut file-expects-failure)
                   0
                   (Scalar)
                   target
@@ -2255,6 +2258,8 @@
               "combined_bad.tl"
               target)]
           [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+          [file-expects-failure : (__tl_dyn-array bool)
+            (__tl_make-array bool 2)]
           [bad-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
           (tltest-write-text
             (& pass-file)
@@ -2277,6 +2282,7 @@
                   (& roots)
                   (& files)
                   (&mut file-counts)
+                  (&mut file-expects-failure)
                   0
                   (Scalar)
                   target
@@ -2310,6 +2316,7 @@
                     (& roots)
                     (& bad-files)
                     (&mut bad-counts)
+                    (&mut file-expects-failure)
                     0
                     (Scalar)
                     target
@@ -2348,6 +2355,8 @@
               "single_demo_a.tl"
               target)]
           [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+          [file-expects-failure : (__tl_dyn-array bool)
+            (__tl_make-array bool 2)]
           [single-counts : (__tl_dyn-array i64) (__tl_make-array i64 1)]
           (tltest-write-text
             (& file-a)
@@ -2369,6 +2378,7 @@
                   (& roots)
                   (& files)
                   (&mut file-counts)
+                  (&mut file-expects-failure)
                   0
                   (Scalar)
                   target
@@ -2386,6 +2396,7 @@
                     (& roots)
                     (& single-files)
                     (&mut single-counts)
+                    (&mut file-expects-failure)
                     0
                     (Scalar)
                     target
@@ -2438,6 +2449,8 @@
               "combined_stem.tl"
               target)]
           [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+          [file-expects-failure : (__tl_dyn-array bool)
+            (__tl_make-array bool 2)]
           (tltest-write-text
             (& src-foo)
             "(import stdlib.test)\n(define (local-val) : i64 42)\n(test src-foo-ok (test.assert-i64-eq (local-val) 42 \"src foo\"))\n")
@@ -2458,6 +2471,7 @@
                   (& roots)
                   (& files)
                   (&mut file-counts)
+                  (&mut file-expects-failure)
                   0
                   (Scalar)
                   target
@@ -2515,6 +2529,8 @@
               "combined_duppath.tl"
               target)]
           [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+          [file-expects-failure : (__tl_dyn-array bool)
+            (__tl_make-array bool 2)]
           (tltest-write-text
             (& file-a)
             "(import stdlib.test)\n(test dup-ok (test.assert-i64-eq 3 3 \"ok\"))\n")
@@ -2535,6 +2551,7 @@
                   (& roots)
                   (& files)
                   (&mut file-counts)
+                  (&mut file-expects-failure)
                   0
                   (Scalar)
                   target
@@ -2549,6 +2566,7 @@
                   (& roots)
                   (& files)
                   (&mut file-counts)
+                  (&mut file-expects-failure)
                   0
                   (Scalar)
                   target

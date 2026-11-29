@@ -1722,7 +1722,8 @@
           (ctfe 327 "expr-call-args")
           ;; The by-name struct pattern head (compiler_parse_core.tl).
           (ctfe 328 "fields")
-          (ctfe 329 "current-module")))
+          (ctfe 329 "current-module")
+          (ctfe 330 ":should-fail")))
         [(comptime.Expr.Call _ items) items]
         [_
           (comptime.comptime-error
@@ -2379,6 +2380,9 @@
         (ci.intern-source-slice ":ignore" 0 7))
       (= (compiler-builtin-ctfe ":slow") (ci.intern-source-slice ":slow" 0 5))
       (=
+        (compiler-builtin-ctfe ":should-fail")
+        (ci.intern-source-slice ":should-fail" 0 12))
+      (=
         (compiler-builtin-ctfe ":must-use")
         (ci.intern-source-slice ":must-use" 0 9))
       (=
@@ -2442,6 +2446,10 @@
           (ci.intern-generated-canonical-name ":slow")))
       (not
         (=
+          (compiler-builtin-ctfe ":should-fail")
+          (ci.intern-generated-canonical-name ":should-fail")))
+      (not
+        (=
           (compiler-builtin-ctfe ":must-use")
           (ci.intern-generated-canonical-name ":must-use")))
       (not
@@ -2483,6 +2491,7 @@
       (compiler-builtin-ctfe-set! 297 -1)
       (compiler-builtin-ctfe-set! 298 -1)
       (compiler-builtin-ctfe-set! 299 -1)
+      (compiler-builtin-ctfe-set! 330 -1)
       (state-install! snapshot)
       (unless (compiler-builtin-parser-syntax-ids-current-ok?) (return false)))
     (ci.intern-reset!)

@@ -11978,13 +11978,15 @@
   [ignore-reason : (& ast.AstTestIgnoreReason)]
   [seen-ignore : bool]
   [slow : bool]
-  [seen-slow : bool]) : ResultAstTestMetadataForms
+  [seen-slow : bool]
+  [should-fail : (& str)]) : ResultAstTestMetadataForms
   (match (reader.spanned-sexpr-view forms)
     [(List (slice) _)
       (Ok
         (ast.ast-test-metadata-new
           (owned_view.compiler-owned-reference-shared-view ignore-reason)
-          slow)
+          slow
+          (string.copy should-fail))
         forms)]
     [(List (slice item & _) _)
       (let
@@ -12013,7 +12015,8 @@
                               (& (Some reason))
                               true
                               slow
-                              seen-slow)))]
+                              seen-slow
+                              should-fail)))]
                       [_
                         (Err
                           (parse-kind-message
@@ -12032,12 +12035,41 @@
                           ignore-reason
                           seen-ignore
                           true
-                          true)]
+                          true
+                          should-fail)]
                       [_
                         (Err
                           (parse-kind-message
                             (MalformedForm)
                             "parse: test :slow metadata takes no values"))]))]
+                [(=
+                    (ci.intern-syntax-id-value key)
+                    (cbi.compiler-builtin-ctfe ":should-fail"))
+                  (if (> (string.string-length should-fail) 0)
+                    (Err "parse: duplicate test :should-fail metadata")
+                    (match after-key
+                      [(slice (Str reason-id _))
+                        (let
+                          [reason : String
+                            (compiler-parse-dispatch-copy-id-str
+                              dispatch
+                              reason-id)]
+                          (if (= (string.string-length reason) 0)
+                            (Err
+                              "parse: test :should-fail rationale must not be empty")
+                            (parse-ast-test-metadata-forms
+                              dispatch
+                              tail
+                              ignore-reason
+                              seen-ignore
+                              slow
+                              seen-slow
+                              (& reason))))]
+                      [_
+                        (Err
+                          (parse-kind-message
+                            (MalformedForm)
+                            "parse: test :should-fail metadata expects one string rationale"))]))]
                 [else
                   (Err
                     (str_cat.str-cat
@@ -12052,7 +12084,8 @@
             (Ok
               (ast.ast-test-metadata-new
                 (owned_view.compiler-owned-reference-shared-view ignore-reason)
-                slow)
+                slow
+                (string.copy should-fail))
               forms)
             (Err
               (parse-kind-message
@@ -12079,7 +12112,8 @@
           (& (No))
           false
           false
-          false)
+          false
+          "")
           [(Err message) (Err message)]
           [(Ok metadata parsed-body-forms)
             (match (reader.spanned-sexpr-view parsed-body-forms)

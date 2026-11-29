@@ -1165,12 +1165,28 @@
       (abort-write message)
       (os-exit 134))))
 
-;: Finish the current case and return whether any assertion failed.
+;: Classify a completed case from its assertion status and expectation.
+(define (runtime-test-completed-case-failed?
+  [assertion-failed : bool]
+  [expects-assertion-failure : bool]) : bool
+  (!= assertion-failed expects-assertion-failure))
+
+;: Finish a case that returned and record whether it failed its expectation.
+(define (runtime-test-case-finish-with-expectation!
+  [expects-assertion-failure : bool]) : bool
+  (let
+    [failed : bool
+      (runtime-test-completed-case-failed?
+        runtime-test-case-failed
+        expects-assertion-failure)]
+    (if failed
+      (set! runtime-test-failed-count (+ runtime-test-failed-count 1))
+      unit)
+    failed))
+
+;: Finish a case from a bootstrap harness that has no expectation metadata.
 (define (runtime-test-case-finish!) : bool
-  (if runtime-test-case-failed
-    (set! runtime-test-failed-count (+ runtime-test-failed-count 1))
-    unit)
-  runtime-test-case-failed)
+  (runtime-test-case-finish-with-expectation! false))
 
 ;: Shared finish path. `include-skips` keeps the shipped one-argument runtime
 ;: entry point source-compatible with bootstrap compilers while the current
@@ -1212,6 +1228,123 @@
   [ignored : i64]
   [slow-skipped : i64]) : i64
   (runtime-test-suite-finish-counts total ignored slow-skipped true))
+
+;; The launcher owns the executable's private temporary directory. A suite
+;; containing an executed expectation must leave this marker on normal
+;; completion, since a test can otherwise exit early with status 0 or 1.
+(cfg
+  windows
+  (unsafe
+    (extern (runtime-test-module-path
+      [module : i64]
+      [path : (MutPtr u16)]
+      [cap : u32]) : u32 (:symbol "GetModuleFileNameW"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (runtime-test-create-marker
+      [path : (Ptr u16)]
+      [access : u32]
+      [share : u32]
+      [security : i64]
+      [disposition : u32]
+      [attributes : u32]
+      [template : i64]) : i64 (:symbol "CreateFileW"))))
+
+(cfg
+  windows
+  (extern (runtime-test-close-marker [handle : i64]) : i32 (:symbol "CloseHandle")))
+
+(cfg
+  windows
+  (define (runtime-test-mark-suite-complete!) : bool
+    (let
+      [path : (Array u16 32768) (make-array u16 32768)]
+      [len : i64
+        (cast
+          (unsafe
+            (runtime-test-module-path
+              0
+              (__tl_array-data path)
+              (cast 32768 : u32)))
+          : i64)]
+      (if (or (= len 0) (> len 32765))
+        false
+        (begin
+          (set! (array-ref path len) (cast '.' : u16))
+          (set! (array-ref path (+ len 1)) (cast 'r' : u16))
+          (set! (array-ref path (+ len 2)) (cast 0 : u16))
+          (let
+            [handle : i64
+              (unsafe
+                (runtime-test-create-marker
+                  (ptr-cast (__tl_array-data path) : (Ptr u16))
+                  (cast 0x40000000 : u32)
+                  (cast 0 : u32)
+                  0
+                  (cast 1 : u32)
+                  (cast 0x80 : u32)
+                  0))]
+            (and
+              (!= handle -1)
+              (!= (runtime-test-close-marker handle) (cast 0 : i32)))))))))
+
+(cfg
+  (not windows)
+  (define (runtime-test-mark-suite-complete!) : bool
+    (let
+      [path : (Array u8 4096) (make-array u8 4096)]
+      [argv : (Ptr (Ptr u8))
+        (unsafe
+          (program-argv))]
+      [executable : (Ptr u8)
+        (unsafe
+          (ptr-read argv))]
+      [len : i64 0]
+      [byte : u8
+        (unsafe
+          (ptr-read executable))]
+      (while (and (!= byte (cast 0 : u8)) (< len 4093))
+        (set! (array-ref path len) byte)
+        (set! len (+ len 1))
+        (set!
+          byte
+          (unsafe
+            (ptr-read (ptr-offset executable len)))))
+      (if (or (= len 0) (!= byte (cast 0 : u8)))
+        false
+        (begin
+          (set! (array-ref path len) (cast '.' : u8))
+          (set! (array-ref path (+ len 1)) (cast 'r' : u8))
+          (let
+            ;; openat(AT_FDCWD, path, O_WRONLY|O_CREAT|O_EXCL, 0600).
+            [fd : i64
+              (unsafe
+                (syscall
+                  257
+                  -100
+                  (ptr-arg (ptr-cast (__tl_array-data path) : (Ptr u8)))
+                  193
+                  384))]
+            (and
+              (>= fd 0)
+              (=
+                (unsafe
+                  (syscall 3 fd))
+                0))))))))
+
+;: Finish an inline suite and publish its completion independently of output.
+(define (runtime-test-suite-finish-with-expectations
+  [total : i64]
+  [ignored : i64]
+  [slow-skipped : i64]) : i64
+  (let
+    [status : i64
+      (runtime-test-suite-finish-with-skips total ignored slow-skipped)]
+    (if (runtime-test-mark-suite-complete!)
+      status
+      2)))
 
 ;: Render an integer into a fresh active-arena decimal string.
 (define (int-to-string [value : i64])

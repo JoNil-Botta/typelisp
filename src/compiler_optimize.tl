@@ -122222,7 +122222,7 @@
 ;; then answer with whichever definition the walk saw last, not the one that
 ;; reaches the read. Every lookup below therefore demands a count of exactly 1
 ;; (one definition means one value everywhere), and a descriptor PARAMETER
-;; demands a count of 0 -- never reassigned.
+;; demands exactly its entry definition -- never reassigned.
 (define (opt-nonneg-defs-fill-instr!
   [defs : (&mut defs (__tl_dyn-array OptBoolBranchDef))]
   [counts : (&mut counts (__tl_dyn-array i64))]
@@ -122287,7 +122287,7 @@
         (>= var 0)
         (< var (array-length param-header))
         (array-ref param-header var)
-        (= (array-ref counts var) 0))]
+        (= (array-ref counts var) 1))]
     [_ false]))
 
 ;; The signed length is the i64 at byte offset 8 of a descriptor. Lowering
@@ -122396,19 +122396,20 @@
               [_ (Bad)])])]
       [_ (Bad)])))
 
-(define (opt-nonneg-param-header-fill!
+(define (opt-nonneg-param-defs-fill!
   [type-segment-bases : i64]
   [params : (& ir.CompilerIrParamSeq)]
-  [header : (&mut header (__tl_dyn-array bool))]) : unit
+  [header : (&mut header (__tl_dyn-array bool))]
+  [counts : (&mut counts (__tl_dyn-array i64))]) : unit
   (for [position (iterator.range 0 params.len)]
     (match (ir.compiler-ir-param-seq-borrow params position)
       [(Param _ ty var)
-        (if (and
-          (>= var 0)
-          (< var (array-length header))
-          (opt-load-header-param-type? type-segment-bases (& ty)))
-          (set! (array-ref header var) true)
-          unit)])))
+        (when
+          (and (>= var 0) (< var (array-length header)))
+          (set! (array-ref counts var) (+ 1 (array-ref counts var)))
+          (set!
+            (array-ref header var)
+            (opt-load-header-param-type? type-segment-bases (& ty))))])))
 
 ;; One block sequence's stores into candidate globals, classified.
 (define (opt-nonneg-scan-instr!
@@ -122486,10 +122487,11 @@
                 (&mut defs)
                 (&mut counts))]
             [_params : unit
-              (opt-nonneg-param-header-fill!
+              (opt-nonneg-param-defs-fill!
                 type-segment-bases
                 (& params)
-                (&mut param-header))]
+                (&mut param-header)
+                (&mut counts))]
             (opt-blocks-visit
               blocks
               opt-nonneg-scan-instr!

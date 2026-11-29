@@ -12125,7 +12125,17 @@
 (define (opt-nonneg-test-globals [symbols : OptNonnegTestSymbols]) : ir.CompilerIrGlobalSeq
   (let
     [builder : ir.CompilerIrGlobalBuilder
-      (ir.compiler-ir-global-builder-with-capacity 12)]
+      (ir.compiler-ir-global-builder-with-capacity 14)]
+    (opt-test-global-builder-push!
+      (&mut builder)
+      (opt-test-symbol "nn_param_word")
+      (I64)
+      (I64 0))
+    (opt-test-global-builder-push!
+      (&mut builder)
+      (opt-test-symbol "nn_local_word")
+      (I64)
+      (I64 0))
     (opt-test-global-builder-push! (&mut builder) symbols.lit (I64) (I64 0))
     (opt-test-global-builder-push! (&mut builder) symbols.neg (I64) (I64 0))
     (opt-test-global-builder-push! (&mut builder) symbols.len (I64) (I64 0))
@@ -12194,7 +12204,21 @@
   (let
     [symbols : OptNonnegTestSymbols (opt-nonneg-test-symbols)]
     [globals : ir.CompilerIrGlobalSeq (opt-nonneg-test-globals symbols)]
-    [functions : ir.CompilerIrFunctionSeq (opt-nonneg-test-functions symbols)]
+    [functions : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (&
+          (irt.func
+            "function @nn_pair(p=%0:Pair) -> i64 vars 4 {
+           entry:
+             %1 = word %0, 1 : i64
+             store @nn_param_word, %1 : i64
+             %0 = pack [0, 7] : Pair
+             %2 = pack [0, 11] : Pair
+             %3 = word %2, 1 : i64
+             store @nn_local_word, %3 : i64
+             return %3
+           }"))
+        (& (opt-nonneg-test-functions symbols)))]
     [cell : opt.OptGlobalCellSummary
       (opt.opt-global-cell-summary-build
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -12220,8 +12244,15 @@
       ;; a descriptor global is not a scalar i64 candidate at all
       [(opt_i64_i64_map.contains? (& table) symbols.text) 12]
       ;; the table built in its scratch arena and cloned out holds exactly the
-      ;; six admitted globals
-      [(not (= (opt_i64_i64_map.len (& table)) 6)) 13]
+      ;; seven admitted globals, including the word of the fresh local pack.
+      [(not (= (opt_i64_i64_map.len (& table)) 7)) 13]
+      [(opt_i64_i64_map.contains? (& table) (opt-test-symbol "nn_param_word"))
+        14]
+      [(not
+          (opt_i64_i64_map.contains?
+            (& table)
+            (opt-test-symbol "nn_local_word")))
+        15]
       [else 42])))
 
 ;; Two maps with the same length and capacity whose slots hold the same entries

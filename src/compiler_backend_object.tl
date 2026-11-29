@@ -814,6 +814,28 @@
       (compiler-backend-object-group-word-var backend-state var word-index)
       reg)))
 
+(define (compiler-backend-object-load-result-pair
+  [state : be_state.CompilerBackendState]
+  [parts : object_target.CompilerBackendObjectTargetParts]
+  [var : i64]) : object_target.CompilerBackendObjectTargetParts
+  (compiler-backend-object-load-group-word-to-reg
+    state
+    (compiler-backend-object-load-group-word-to-reg state parts var 0 "%rax")
+    var
+    1
+    "%rdx"))
+
+(define (compiler-backend-object-store-result-pair
+  [state : be_state.CompilerBackendState]
+  [parts : object_target.CompilerBackendObjectTargetParts]
+  [dst : i64]) : object_target.CompilerBackendObjectTargetParts
+  (compiler-backend-object-store-reg-to-group-word
+    state
+    (compiler-backend-object-store-reg-to-group-word state parts dst 0 "%rax")
+    dst
+    1
+    "%rdx"))
+
 (define (compiler-backend-object-move-group-value-to-var
   [parts : object_target.CompilerBackendObjectTargetParts]
   [site : String]
@@ -822,27 +844,13 @@
   [program-index : be_state.CompilerBackendProgramIndex]) : object_target.CompilerBackendObjectTargetParts
   (match (& src)
     [(Var src-var)
-      (compiler-backend-object-store-reg-to-group-word
+      (compiler-backend-object-store-result-pair
         program-index.backend-state
-        (compiler-backend-object-store-reg-to-group-word
+        (compiler-backend-object-load-result-pair
           program-index.backend-state
-          (compiler-backend-object-load-group-word-to-reg
-            program-index.backend-state
-            (compiler-backend-object-load-group-word-to-reg
-              program-index.backend-state
-              parts
-              src-var
-              0
-              "%rax")
-            src-var
-            1
-            "%rdx")
-          dst
-          0
-          "%rax")
-        dst
-        1
-        "%rdx")]
+          parts
+          src-var)
+        dst)]
     [_ (compiler-backend-object-value-ref parts site (& src) program-index)]))
 
 (define (compiler-backend-object-pack-to-var
@@ -852,27 +860,20 @@
   [words : compiler_ir_types.CompilerIrValueSeq]
   [program-index : be_state.CompilerBackendProgramIndex]) : object_target.CompilerBackendObjectTargetParts
   (if (>= words.len 2)
-    (compiler-backend-object-store-reg-to-group-word
+    (compiler-backend-object-store-result-pair
       program-index.backend-state
-      (compiler-backend-object-store-reg-to-group-word
-        program-index.backend-state
+      (compiler-backend-object-load-value-to-reg
         (compiler-backend-object-load-value-to-reg
-          (compiler-backend-object-load-value-to-reg
-            parts
-            (be_state.compiler-backend-global-shared-view site)
-            (compiler_ir_types.compiler-ir-value-seq-ref words 0)
-            "%rax"
-            program-index)
-          site
-          (compiler_ir_types.compiler-ir-value-seq-ref words 1)
-          "%rdx"
+          parts
+          (be_state.compiler-backend-global-shared-view site)
+          (compiler_ir_types.compiler-ir-value-seq-ref words 0)
+          "%rax"
           program-index)
-        dst
-        0
-        "%rax")
-      dst
-      1
-      "%rdx")
+        site
+        (compiler_ir_types.compiler-ir-value-seq-ref words 1)
+        "%rdx"
+        program-index)
+      dst)
     (compiler-backend-object-value-seq-ref parts site words program-index)))
 
 (define (compiler-backend-object-word-to-var
@@ -2089,7 +2090,7 @@
             name
             plan
             program-index)]
-        (compiler-backend-object-store-reg-to-var
+        [called
           (compiler-backend-object-direct-call
             parts
             target
@@ -2101,9 +2102,17 @@
               target
               convention
               args)
-            program-index)
-          dst
-          "%rax"))]
+            program-index)]
+        (if (>=
+          (be_operand.compiler-backend-group-rank
+            program-index.backend-state
+            dst)
+          0)
+          (compiler-backend-object-store-result-pair
+            program-index.backend-state
+            called
+            dst)
+          (compiler-backend-object-store-reg-to-var called dst "%rax")))]
     [(compiler_ir_types.CompilerIrInstr.CallIndirectC dst callee args _)
       ;; Mirror object-direct-call, with the callee loaded into %r11 after
       ;; the argument moves (load-value-to-reg scratches through %rax, and
@@ -2427,12 +2436,26 @@
                 (compiler-backend-object-zero-eax-bytes))
               parts)]
           [(compiler_ir_types.CompilerIrMaybeValue.Some inner)
-            (compiler-backend-object-load-value-to-reg
-              parts
-              function
-              inner
-              "%rax"
-              program-index)])
+            (let
+              [var : i64
+                (match (& inner)
+                  [(Var id) id]
+                  [_ -1])]
+              (if (>=
+                (be_operand.compiler-backend-group-rank
+                  program-index.backend-state
+                  var)
+                0)
+                (compiler-backend-object-load-result-pair
+                  program-index.backend-state
+                  parts
+                  var)
+                (compiler-backend-object-load-value-to-reg
+                  parts
+                  function
+                  inner
+                  "%rax"
+                  program-index)))])
         (compiler-backend-object-leave-ret-bytes))]
     ;; Edge copies are emitted by the Jump/Branch terminators that target this
     ;; block, so the phi itself emits nothing.

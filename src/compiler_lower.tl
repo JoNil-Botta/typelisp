@@ -3918,19 +3918,83 @@
 (define (lower-reference-support-message) : String
   "lower: reference-typed programs require borrow/reference lowering support")
 
-(define (lower-view-from-parts-name? [name : String]) : bool
+(define (lower-bytes-from-parts-base? [base : (& str)]) : bool
+  (or
+    (string.eq base "tl_bytes_view_from_str_parts")
+    (string.eq base "tl_bytes_view_from_buf_parts")
+    (string.eq base "tl_bytes_mut_view_from_buf_parts")
+    (string.eq base "tl_bytes_view_from_bytes_parts")
+    (string.eq base "tl_bytes_mut_view_from_bytes_parts")))
+
+(define (lower-view-from-parts-call?
+  [ctx : tc_core.TcContext]
+  [env : sym_i64_env.SymI64Env]
+  [lookup-id : i64]
+  [name : String]) : bool
   (let
     [base : String
       (if (tc_core.tc-name-qualified? name)
         (tc_core.tc-qualified-name-base name)
         name)]
-    (or
-      (string.eq base "tl_str_from_parts")
-      (string.eq base "tl_bytes_view_from_str_parts")
-      (string.eq base "tl_bytes_view_from_buf_parts")
-      (string.eq base "tl_bytes_mut_view_from_buf_parts")
-      (string.eq base "tl_bytes_view_from_bytes_parts")
-      (string.eq base "tl_bytes_mut_view_from_bytes_parts"))))
+    (if (string.eq base "tl_str_from_parts")
+      (let
+        [symbols : (& ctx csym.CompilerSymbols)
+          (tc_core.tc-context-symbols ctx)]
+        [handle
+          (csym.compiler-symbols-lookup-value-id-or
+            symbols
+            lookup-id
+            (csym.compiler-symbols-missing-handle))]
+        (and
+          (not (sym_i64_env.sym-i64-contains-id env lookup-id))
+          (csym.compiler-symbols-handle-found? handle)
+          (=
+            (csym.compiler-symbol-handle-kind handle)
+            (csym.compiler-symbol-kind-extern))
+          (=
+            (tc_core.tc-move-global-owner-module-id ctx handle)
+            (ci.intern "stdlib.string"))
+          (match (csym.compiler-symbols-decl-at-index
+            symbols
+            (csym.compiler-symbol-handle-index handle))
+            [(Ok (Extern _ declared (Function) metadata ty))
+              (and
+                (string.eq
+                  (lower-context-intern-str ctx declared)
+                  "tl_str_from_parts")
+                (lower-str-from-parts-signature? ctx ty)
+                (ast.ast-extern-metadata-symbol-matches-source?
+                  (& (deref metadata)))
+                (ast.ast-extern-abi-c?
+                  (& (ast.ast-extern-metadata-abi (deref metadata)))))]
+            [_ false])))
+      (lower-bytes-from-parts-base? base))))
+
+(define (lower-str-from-parts-signature?
+  [ctx : tc_core.TcContext]
+  [ty : ast.AstType]) : bool
+  (match ty
+    [(Func params ret)
+      (let
+        [types : ast.AstTypeList (deref params)]
+        (and
+          (= (ast.ast-type-list-len (& types)) 3)
+          (match (tc_core.tc-context-type-get
+            ctx
+            (ast.ast-type-list-get (& types) 0 -1))
+            [(Ptr inner)
+              (match (tc_core.tc-context-type-get ctx inner)
+                [(U8) true]
+                [_ false])]
+            [_ false])
+          (match (tc_core.tc-context-type-get
+            ctx
+            (ast.ast-type-list-get (& types) 1 -1))
+            [(I64) true]
+            [_ false])
+          (lower-str-ref-type? ctx (tc_core.tc-context-type-get ctx ret))
+          (tc_core.tc-type-eq-id ret (ast.ast-type-list-get (& types) 2 -1))))]
+    [_ false]))
 
 (define (lower-atomic-buffer-extern-name? [name : String]) : bool
   (let
@@ -3951,12 +4015,20 @@
 (define (lower-supported-reference-extern?
   [ctx : tc_core.TcContext]
   [name : i64]
-  [ty : ast.AstType]) : bool
+  [ty : ast.AstType]
+  [str-extern? : bool]) : bool
   (let
-    [_ : tc_core.TcContext ctx]
-    [_ty : ast.AstType ty]
+    [base : String (tc_core.tc-env-key-name-text name)]
     (or
-      (lower-view-from-parts-name? (tc_core.tc-env-key-name-text name))
+      (and
+        (string.eq base "tl_str_from_parts")
+        str-extern?
+        (= (tc_core.tc-context-module-id ctx) (ci.intern "stdlib.string"))
+        (lower-str-from-parts-signature? ctx ty))
+      (lower-bytes-from-parts-base?
+        (if (tc_core.tc-name-qualified? base)
+          (tc_core.tc-qualified-name-base base)
+          base))
       (lower-atomic-buffer-extern-name? (tc_core.tc-env-key-name-text name)))))
 
 (define (lower-name-env-lookup-symbol-id
@@ -36433,7 +36505,11 @@
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
-  (if (lower-view-from-parts-name? (lower-global-shared-view name))
+  (if (lower-view-from-parts-call?
+    ctx
+    env
+    lookup-id
+    (lower-global-shared-view name))
     (lower-view-from-parts-call ctx state env type-env args result-ty origin)
     (match (lower-lookup-type-id
       ctx
@@ -73330,7 +73406,11 @@
       (or
         (lower-symbol-function-define-id? ctx name-id)
         (lower-symbol-typelisp-extern-function-id? ctx name-id)))
-    (lower-view-from-parts-name? (lower-global-shared-view name))
+    (lower-view-from-parts-call?
+      ctx
+      env
+      name-id
+      (lower-global-shared-view name))
     (lower-c-abi-extern-call?
       ctx
       state
@@ -78811,7 +78891,16 @@
                       (lower-supported-reference-extern?
                         decl-ctx
                         name
-                        (lower-global-shared-view resolved-ty))))
+                        (lower-global-shared-view resolved-ty)
+                        (and
+                          (match (& decl)
+                            [(Unsafe _) true]
+                            [_ false])
+                          (match (& kind)
+                            [(Function) true]
+                            [_ false])
+                          (ast.ast-extern-metadata-symbol-matches-source?
+                            (& (deref metadata)))))))
                     (begin
                       (set!
                         result

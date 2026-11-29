@@ -6,6 +6,9 @@
 (define (qualified-length [_arena : arena.Arena] [value : (& value str)]) : i64
   (text.string-length value))
 
+(define (view-identity [value : (& value str)]) : (& value str)
+  value)
+
 (define (view-at-register-boundary
   [_a : i64]
   [_b : i64]
@@ -14,7 +17,9 @@
   [_e : i64]
   [value : (& value str)]
   [expected : char]) : bool
-  (and (= (size value) 3) (= (text.string-ref value 0) expected)))
+  (let
+    [returned (view-identity value)]
+    (and (= (size returned) 3) (= (text.string-ref returned 0) expected))))
 
 (cfg
   linux

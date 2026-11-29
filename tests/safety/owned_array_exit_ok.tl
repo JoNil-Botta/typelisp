@@ -10,14 +10,18 @@
 
 (define (run) : unit
   (for [token : Token (array (Token 1) (Token 2))]
-    (while true
+    (for [inner (array 0 1)]
       (break))
     (cleanup-token token)
     (continue))
   (for [last : Token (array (Token 3))]
     (cleanup-token last)
-    (break)))
+    (break))
+  (for [token (array (Token 4) (Token 5))]
+    (cleanup-token token)))
 
 (define (main) : i64
   (run)
-  cleaned)
+  (if (= cleaned 12345)
+    42
+    1))

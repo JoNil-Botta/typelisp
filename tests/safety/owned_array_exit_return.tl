@@ -11,6 +11,7 @@
 (define (main) : i64
   (for [token : Token (array (Token 1) (Token 2))]
     (cleanup-token token)
-    (while true
+    (for [inner (array (Token 0))]
+      (cleanup-token inner)
       (return cleaned)))
   cleaned)

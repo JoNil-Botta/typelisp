@@ -1,0 +1,2 @@
+io_thread_error|all|0,1,2|tests/integration/io_thread_error.tl|42|-|-|stdlib/io.tl stdlib/thread.tl stdlib/arena.tl|-
+io_error_status|all|0,1,2|tests/integration/io_error_status.tl|42|-|-|stdlib/io.tl stdlib/fs.tl|-

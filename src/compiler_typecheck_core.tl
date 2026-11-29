@@ -77471,16 +77471,6 @@
     (csym.compiler-symbol-module-key-id-by-id module-id name-id)
     position))
 
-(define (tc-program-enum-index-bind-decl!
-  [positions : (&mut positions tc_i64_i64_map.Map)]
-  [module-id : i64]
-  [decl : ast.AstDecl]
-  [position : i64]) : unit
-  (match decl
-    [(or (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _))
-      (tc-program-enum-index-bind-name! positions module-id name position)]
-    [_ unit]))
-
 (define (tc-program-enum-index-ensure! [decls : (& decls ast.AstDeclList)]) : unit
   (if (and
     tc-program-enum-index-ready
@@ -77492,7 +77482,6 @@
       [_reset : unit (tc-program-enum-index-reset!)]
       [count : i64 decls.len]
       [decl-offset : i64 decls.offset]
-      [decl-slots : (__tl_dyn-array ast.AstDecl) decls.slots]
       [prev-arena : i64 (arena.tl_arena_current)]
       [index-arena : i64 (arena.tl_arena_make)]
       [_switch : unit
@@ -77500,20 +77489,18 @@
           (arena.tl_arena_set index-arena))]
       [positions : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 8192)]
       [module-id : i64 (csym.compiler-symbol-root-module-id)]
+      ;; Tags are read through a borrow: no row is copied to find the few
+      ;; module markers and enum definitions among them.
       (for [position (iterator.range 0 count)]
-        (let
-          [decl : ast.AstDecl
-            (tc-global-array-element-shared-view
-              decl-slots
-              (+ decl-offset position))]
-          (match (tc-global-shared-view decl)
-            [(Module next-module) (set! module-id next-module)]
-            [_
-              (tc-program-enum-index-bind-decl!
-                (&mut positions)
-                module-id
-                decl
-                position)])))
+        (match (ast.ast-decl-list-ref-borrowed decls position)
+          [(Module next-module) (set! module-id next-module)]
+          [(or (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _))
+            (tc-program-enum-index-bind-name!
+              (&mut positions)
+              module-id
+              name
+              position)]
+          [_ unit]))
       (set! tc-program-enum-index-positions positions)
       (set! tc-program-enum-index-decl-count count)
       (set! tc-program-enum-index-decl-offset decl-offset)
@@ -103661,10 +103648,11 @@
 (defstruct MacroProgramSegmentNodeData
   (decls ast.AstDeclList)
   (paths ast.AstDeclPathList)
-  ;; The ascending slot positions (`decls.offset + index`) of the declarations
-  ;; that are, once unwrapped, a module marker or an import
-  ;; (macro-decl-list-events). A zero-copy suffix slice shares its parent's
-  ;; array: the slots are the same, and positions outside the slice are ignored.
+  ;; The declarations that are, once unwrapped, a module marker or an import,
+  ;; as (slot position `decls.offset + index`, marker module id) pairs in
+  ;; ascending position (macro-decl-list-events). A zero-copy suffix slice
+  ;; shares its parent's array: the slots are the same, and positions outside
+  ;; the slice are ignored.
   (events (__tl_dyn-array i64))
   ;; All rows of one splice have the same expansion depth, including rows
   ;; after a module marker. The suspended suffix keeps its own depth.
@@ -103686,8 +103674,9 @@
   (cursor i64)
   (queue-len i64)
   (generation i64)
-  ;; The prefix's event positions in program order (0 is the first emitted
-  ;; declaration), for the first `prefix-scanned` declarations of it
+  ;; The prefix's events in program order (0 is the first emitted
+  ;; declaration), `prefix-event-count` pairs in the layout of a segment's
+  ;; `events`, for the first `prefix-scanned` declarations of it
   ;; (macro-segmented-prefix-events-sync!). The prefix only ever grows at its
   ;; logical end, so the positions stay valid. `storage` is the arena the view
   ;; and these arrays live in.
@@ -103740,14 +103729,30 @@
         (+= found 1)
         unit))
     (let
-      [events : (__tl_dyn-array i64) (__tl_make-array i64 found)]
+      [events : (__tl_dyn-array i64) (__tl_make-array i64 (* found 2))]
       [slot : i64 0]
       (for [index (iterator.range 0 count)]
         (when
           (macro-decl-list-event-at? decls index)
           (set! (array-ref events slot) (+ decls.offset index))
-          (+= slot 1)))
+          (set!
+            (array-ref events (+ slot 1))
+            (macro-decl-list-event-module-at decls index))
+          (+= slot 2)))
       events)))
+
+;; The second half of an event pair: an event that is not a bare module
+;; marker.
+(define macro-event-no-module : i64
+  -1)
+
+;; The module a bare module marker row chooses, else macro-event-no-module.
+;; Only bare markers change module in the segmented walks; one wrapped in
+;; `unsafe` is read like any other row.
+(define (macro-decl-list-event-module-at
+  [decls : (& decls ast.AstDeclList)]
+  [index : i64]) : i64
+  (ast.ast-decl-list-module-id-at decls index macro-event-no-module))
 
 (define (macro-program-segment-node-new-current
   [decls : ast.AstDeclList]
@@ -104452,6 +104457,28 @@
 ;; Extend the prefix's event positions over the rows emitted since the last
 ;; sync, and return the updated view. Logical position `p` is reversed index
 ;; `len - 1 - p`.
+;; `positions` with `value` stored at `count`, regrown when full.
+(define (macro-positions-push
+  [positions : (__tl_dyn-array i64)]
+  [count : i64]
+  [value : i64]) : (__tl_dyn-array i64)
+  (let
+    [out : (__tl_dyn-array i64) positions]
+    (unless
+      (< count (array-length out))
+      (let
+        [grown : (__tl_dyn-array i64)
+          (__tl_make-array
+            i64
+            (if (< count 8)
+              16
+              (* count 2)))]
+        (for [index (iterator.range 0 count)]
+          (set! (array-ref grown index) (array-ref out index)))
+        (set! out grown)))
+    (set! (array-ref out count) value)
+    out))
+
 (define (macro-segmented-prefix-events-sync! [state : TcJobState]) : MacroSegmentedProgramViewData
   (let
     [address : i64 (tc-job-state-macro-program-view-address state)]
@@ -104478,21 +104505,15 @@
           (while (< position len)
             (when
               (macro-decl-list-event-at? (& prefix) (- (- len 1) position))
-              (if (< count (array-length events))
-                unit
-                (let
-                  [grown : (__tl_dyn-array i64)
-                    (__tl_make-array
-                      i64
-                      (if (< count 8)
-                        16
-                        (* count 2)))]
-                  [index : i64 0]
-                  (while (< index count)
-                    (set! (array-ref grown index) (array-ref events index))
-                    (set! index (+ index 1)))
-                  (set! events grown)))
-              (set! (array-ref events count) position)
+              (set! events (macro-positions-push events (* count 2) position))
+              (set!
+                events
+                (macro-positions-push
+                  events
+                  (+ (* count 2) 1)
+                  (macro-decl-list-event-module-at
+                    (& prefix)
+                    (- (- len 1) position))))
               (set! count (+ count 1)))
             (set! position (+ position 1)))
           (set! data.prefix-events events)
@@ -104503,30 +104524,161 @@
             (tc-global-shared-view data))
           data)))))
 
-;; The first index of the ascending `events` whose position is at least `bound`.
+;; The first pair of the `events` (macro-decl-list-events) whose position is at
+;; least `bound`.
 (define (macro-events-lower-bound
   [events : (& events (__tl_dyn-array i64))]
   [bound : i64]) : i64
   (let
     [low : i64 0]
-    [high : i64 (array-length events)]
+    [high : i64 (/ (array-length events) 2)]
     (while (< low high)
       (let
         [middle : i64 (/ (+ low high) 2)]
-        (if (< (array-ref events middle) bound)
+        (if (< (array-ref events (* middle 2)) bound)
           (set! low (+ middle 1))
           (set! high middle))))
     low))
 
+;; A cursor over one list of the segmented program (the emitted prefix in
+;; logical positions, or one segment in slot positions) that yields the pieces
+;; of one module. A piece is the rows `[lo, hi)` between bare module markers;
+;; `marker?` says a marker of the module ends right before it.
+;; `current-module` carries from one list to the next. The cursor reads only
+;; the list's event pairs (macro-decl-list-events): imports and the markers of
+;; other modules are passed by their pairs alone, so a walk that needs one
+;; module's rows reads no other row.
+(defstruct MacroSegmentedPieces
+  (prefix? bool)
+  (event-end i64)
+  (next-event i64)
+  (position i64)
+  (end i64)
+  (after-marker? bool)
+  (current-module i64)
+  (lo i64)
+  (hi i64)
+  (marker? bool))
+
+(define (macro-segmented-pieces-new) : MacroSegmentedPieces
+  (MacroSegmentedPieces
+    true
+    0
+    0
+    1
+    0
+    false
+    cbi.compiler-builtin-id-fix-empty
+    0
+    0
+    false))
+
+;; Start the list whose rows are positions `[start, end)`; its event pairs
+;; `[next-event, event-end)` are the candidates.
+(define (macro-segmented-pieces-enter!
+  [pieces : (&mut pieces MacroSegmentedPieces)]
+  [prefix? : bool]
+  [start : i64]
+  [end : i64]
+  [next-event : i64]
+  [event-end : i64]) : unit
+  (set! pieces.prefix? prefix?)
+  (set! pieces.position start)
+  (set! pieces.end end)
+  (set! pieces.next-event next-event)
+  (set! pieces.event-end event-end)
+  (set! pieces.after-marker? false))
+
+;; The row index within the list `decls` of a position of the current piece.
+(define (macro-segmented-piece-row
+  [pieces : (& pieces MacroSegmentedPieces)]
+  [decls : (& decls ast.AstDeclList)]
+  [position : i64]) : i64
+  (if pieces.prefix?
+    (- (- pieces.end 1) position)
+    (- position decls.offset)))
+
+;; Whether event pair `pair` lies in the list and its row is a bare marker of a
+;; module other than `module-id`, or not a marker at all: one the cursor
+;; passes while it looks for `module-id`'s next marker.
+(define (macro-segmented-pieces-passes?
+  [pieces : (& pieces MacroSegmentedPieces)]
+  [events : (& events (__tl_dyn-array i64))]
+  [pair : i64]
+  [module-id : i64]) : bool
+  (and
+    (< pair pieces.event-end)
+    (< (array-ref events (* pair 2)) pieces.end)
+    (not (= (array-ref events (+ (* pair 2) 1)) module-id))))
+
+;; Whether event pair `pair` lies in the list but is not a bare module marker.
+(define (macro-segmented-pieces-non-marker?
+  [pieces : (& pieces MacroSegmentedPieces)]
+  [events : (& events (__tl_dyn-array i64))]
+  [pair : i64]) : bool
+  (and
+    (< pair pieces.event-end)
+    (< (array-ref events (* pair 2)) pieces.end)
+    (= (array-ref events (+ (* pair 2) 1)) macro-event-no-module)))
+
+;; Cut the next piece of module `module-id` in the list, or return false when
+;; it has none left.
+(define (macro-segmented-pieces-next!
+  [pieces : (&mut pieces MacroSegmentedPieces)]
+  [events : (& events (__tl_dyn-array i64))]
+  [module-id : i64]) : bool
+  (let
+    [found : bool false]
+    (while (and (not found) (<= pieces.position pieces.end))
+      (if (= pieces.current-module module-id)
+        ;; The piece runs to the next marker of any module.
+        (while (macro-segmented-pieces-non-marker?
+          pieces
+          events
+          pieces.next-event)
+          (+= pieces.next-event 1))
+        ;; Pass imports and the markers of other modules.
+        (while (macro-segmented-pieces-passes?
+          pieces
+          events
+          pieces.next-event
+          module-id)
+          (+= pieces.next-event 1)))
+      (let
+        [at : i64
+          (if (and
+            (< pieces.next-event pieces.event-end)
+            (< (array-ref events (* pieces.next-event 2)) pieces.end))
+            (array-ref events (* pieces.next-event 2))
+            pieces.end)]
+        (when
+          (= pieces.current-module module-id)
+          (set! pieces.lo pieces.position)
+          (set! pieces.hi at)
+          (set! pieces.marker? pieces.after-marker?)
+          (set! found true))
+        ;; Step over the marker that ends this stretch, if any.
+        (if (< at pieces.end)
+          (begin
+            (set!
+              pieces.current-module
+              (array-ref events (+ (* pieces.next-event 2) 1)))
+            (set! pieces.after-marker? true)
+            (set! pieces.position (+ at 1))
+            (+= pieces.next-event 1))
+          (begin
+            (set! pieces.after-marker? false)
+            (set! pieces.position (+ pieces.end 1))))))
+    found))
+
 ;; One pass of a module's local environment build over the segmented program,
 ;; in program order: the rows of module `interest` are added to the environment
-;; the pass threads through (`add?`) or noted as root shadows. Every row a
-;; module marker can hide in is an event, so the walk reads the event rows and
-;; the rows of `interest`'s regions only.
+;; the pass threads through (`add?`) or noted as root shadows. The walk reads
+;; the module markers and the rows of `interest`'s pieces only
+;; (MacroSegmentedPieces).
 (defstruct MacroSegmentedModuleWalk
   (interest i64)
   (add? bool)
-  (module i64)
   (ok bool)
   (message String)
   (carry? bool))
@@ -104538,43 +104690,56 @@
   [env : TcTypeEnv]
   [decls : (& decls ast.AstDeclList)]
   [index : i64]) : TcTypeEnv
-  (match (ast.ast-decl-list-ref-borrowed decls index)
-    [(Module _)
+  ;; Never a module marker: those bound the pieces the rows come from.
+  (cond
+    [(not walk.ok) env]
+    [walk.add?
+      (match (ast.ast-decl-list-ref-borrowed decls index)
+        [(Import _ (Spec _ _ _ (Some alias) _))
+          (when
+            (= alias cbi.compiler-builtin-id-fix-empty)
+            (set! walk.carry? false))]
+        [_ unit])
+      (match (tc-module-local-env-add-decl
+        ctx
+        env
+        seen
+        (ast.ast-decl-list-ref (deref decls) index))
+        [(Ok next-env) next-env]
+        [(Err message)
+          (set! walk.message message)
+          (set! walk.ok false)
+          env])]
+    [else
+      (tc-module-local-root-shadow-decl-note!
+        (tc-context-structural-session ctx)
+        seen
+        (tc-global-array-element-shared-view decls.slots (+ decls.offset index)))
+      env]))
+
+;; The rows of a piece of module `walk.interest`. A row of any other module,
+;; an import included, leaves the walk unchanged, so callers pass only those
+;; pieces and the environment is not threaded through the others.
+(define (macro-segmented-module-walk-piece!
+  [ctx : TcContext]
+  [walk : (&mut walk MacroSegmentedModuleWalk)]
+  [seen : (&mut seen tc_i64_i64_map.Map)]
+  [env : TcTypeEnv]
+  [pieces : (& pieces MacroSegmentedPieces)]
+  [decls : (& decls ast.AstDeclList)]) : TcTypeEnv
+  (let
+    [cur-env : TcTypeEnv env]
+    (for [position (iterator.range pieces.lo pieces.hi)]
       (set!
-        walk.module
-        (ast.ast-decl-list-module-id-at
+        cur-env
+        (macro-segmented-module-walk-row!
+          ctx
+          walk
+          seen
+          cur-env
           decls
-          index
-          cbi.compiler-builtin-id-fix-empty))
-      env]
-    [_
-      (cond
-        [(or (not walk.ok) (not (= walk.module walk.interest))) env]
-        [walk.add?
-          (match (ast.ast-decl-list-ref-borrowed decls index)
-            [(Import _ (Spec _ _ _ (Some alias) _))
-              (when
-                (= alias cbi.compiler-builtin-id-fix-empty)
-                (set! walk.carry? false))]
-            [_ unit])
-          (match (tc-module-local-env-add-decl
-            ctx
-            env
-            seen
-            (ast.ast-decl-list-ref (deref decls) index))
-            [(Ok next-env) next-env]
-            [(Err message)
-              (set! walk.message message)
-              (set! walk.ok false)
-              env])]
-        [else
-          (tc-module-local-root-shadow-decl-note!
-            (tc-context-structural-session ctx)
-            seen
-            (tc-global-array-element-shared-view
-              decls.slots
-              (+ decls.offset index)))
-          env])]))
+          (macro-segmented-piece-row pieces decls position))))
+    cur-env))
 
 (define (macro-segmented-module-walk!
   [ctx : TcContext]
@@ -104584,93 +104749,58 @@
   [env : TcTypeEnv]) : TcTypeEnv
   (let
     [cur-env : TcTypeEnv env]
+    [pieces : MacroSegmentedPieces (macro-segmented-pieces-new)]
     [prefix : ast.AstDeclList data.prefix-rev]
-    [len : i64 (ast.ast-decl-list-len (& prefix))]
-    [position : i64 0]
+    [prefix-events : (__tl_dyn-array i64) data.prefix-events]
     [node-address : i64 data.head]
     [start : i64 data.cursor]
-    ;; The emitted prefix: logical positions, stored reversed. The rows up
-    ;; to each event belong to the module the walk is in; the event row may
-    ;; change it.
-    (for [event (iterator.range 0 (+ data.prefix-event-count 1))]
-      (let
-        [at : i64
-          (if (< event data.prefix-event-count)
-            (array-ref data.prefix-events event)
-            len)]
-        (if (= walk.module walk.interest)
-          (while (< position at)
-            (set!
-              cur-env
-              (macro-segmented-module-walk-row!
-                ctx
-                walk
-                seen
-                cur-env
-                (& prefix)
-                (- (- len 1) position)))
-            (+= position 1))
-          unit)
-        (if (< event data.prefix-event-count)
-          (set!
-            cur-env
-            (macro-segmented-module-walk-row!
-              ctx
-              walk
-              seen
-              cur-env
-              (& prefix)
-              (- (- len 1) at)))
-          unit)
-        (set! position (+ at 1))))
-    ;; The unprocessed segments: slot positions.
+    (macro-segmented-pieces-enter!
+      (&mut pieces)
+      true
+      0
+      (ast.ast-decl-list-len (& prefix))
+      0
+      data.prefix-event-count)
+    (while (macro-segmented-pieces-next!
+      (&mut pieces)
+      (& prefix-events)
+      walk.interest)
+      (set!
+        cur-env
+        (macro-segmented-module-walk-piece!
+          ctx
+          walk
+          seen
+          cur-env
+          (& pieces)
+          (& prefix))))
     (while (> node-address 0)
       (let
         [node : MacroProgramSegmentNodeData
           (macro-program-segment-node-data node-address)]
         [decls : ast.AstDeclList node.decls]
         [events : (__tl_dyn-array i64) node.events]
-        [event-count : i64 (array-length events)]
-        [end : i64 (+ decls.offset (ast.ast-decl-list-len (& decls)))]
-        [slot : i64 (+ decls.offset start)]
-        [next-event : i64
-          (macro-events-lower-bound (& events) (+ decls.offset start))]
-        [more? : bool true]
-        (while more?
-          (let
-            [at : i64
-              (if (and
-                (< next-event event-count)
-                (< (array-ref events next-event) end))
-                (array-ref events next-event)
-                end)]
-            (if (= walk.module walk.interest)
-              (while (< slot at)
-                (set!
-                  cur-env
-                  (macro-segmented-module-walk-row!
-                    ctx
-                    walk
-                    seen
-                    cur-env
-                    (& decls)
-                    (- slot decls.offset)))
-                (+= slot 1))
-              unit)
-            (if (< at end)
-              (begin
-                (set!
-                  cur-env
-                  (macro-segmented-module-walk-row!
-                    ctx
-                    walk
-                    seen
-                    cur-env
-                    (& decls)
-                    (- at decls.offset)))
-                (set! slot (+ at 1))
-                (+= next-event 1))
-              (set! more? false))))
+        [first : i64 (+ decls.offset start)]
+        (macro-segmented-pieces-enter!
+          (&mut pieces)
+          false
+          first
+          (+ decls.offset (ast.ast-decl-list-len (& decls)))
+          (macro-events-lower-bound (& events) first)
+          (/ (array-length events) 2))
+        (while (macro-segmented-pieces-next!
+          (&mut pieces)
+          (& events)
+          walk.interest)
+          (set!
+            cur-env
+            (macro-segmented-module-walk-piece!
+              ctx
+              walk
+              seen
+              cur-env
+              (& pieces)
+              (& decls))))
         (set! node-address node.next)
         (set! start 0)))
     cur-env))
@@ -104703,20 +104833,13 @@
       (MacroSegmentedModuleWalk
         cbi.compiler-builtin-id-fix-empty
         false
-        cbi.compiler-builtin-id-fix-empty
         true
         ""
         true)]
     [_shadows : TcTypeEnv
       (macro-segmented-module-walk! ctx (& data) (&mut shadows) (&mut seen) env)]
     [adds : MacroSegmentedModuleWalk
-      (MacroSegmentedModuleWalk
-        target-module-id
-        true
-        cbi.compiler-builtin-id-fix-empty
-        true
-        ""
-        true)]
+      (MacroSegmentedModuleWalk target-module-id true true "" true)]
     [local-env : TcTypeEnv
       (macro-segmented-module-walk! ctx (& data) (&mut adds) (&mut seen) env)]
     (if adds.ok
@@ -106834,90 +106957,121 @@
       (set! index (+ index 1)))
     (macro-decl-list-reverse out-rev)))
 
-(define (macro-segmented-find-module-body-decls
-  [state : TcJobState]
-  [target-module : (& str)]) : MacroMaybeDeclList
+;; The rows of the current piece prepended to `out-rev`. A full row is copied
+;; only when it is appended.
+(define (macro-segmented-module-body-piece
+  [pieces : (& pieces MacroSegmentedPieces)]
+  [decls : (& decls ast.AstDeclList)]
+  [out-rev : ast.AstDeclList]) : ast.AstDeclList
   (let
-    [iter : MacroSegmentedProgramIter (macro-segmented-program-iter state)]
-    [module : String ""]
+    [out : ast.AstDeclList out-rev]
+    (for [position (iterator.range pieces.lo pieces.hi)]
+      (set!
+        out
+        (ast.ast-decl-list-prepend-builder
+          (tc-global-array-element-shared-view
+            decls.slots
+            (+ decls.offset (macro-segmented-piece-row pieces decls position)))
+          out)))
+    out))
+
+;; Whether a marker of module `target-module-id` exists and, when `collect?`,
+;; that module's rows in program order. Module ids name modules one to one, so
+;; this matches the marker name comparison of macro-collect-module-body-decls.
+(define (macro-segmented-module-body-scan
+  [state : TcJobState]
+  [target-module-id : i64]
+  [collect? : bool]) : MacroMaybeDeclList
+  (let
+    [data : MacroSegmentedProgramViewData
+      (macro-segmented-prefix-events-sync! state)]
+    [pieces : MacroSegmentedPieces (macro-segmented-pieces-new)]
+    [prefix : ast.AstDeclList data.prefix-rev]
+    [prefix-events : (__tl_dyn-array i64) data.prefix-events]
+    [node-address : i64 data.head]
+    [start : i64 data.cursor]
     [found : bool false]
     [out-rev : ast.AstDeclList (ast.ast-decl-list-new)]
-    (while iter.has-current
+    (macro-segmented-pieces-enter!
+      (&mut pieces)
+      true
+      0
+      (ast.ast-decl-list-len (& prefix))
+      0
+      data.prefix-event-count)
+    (while (macro-segmented-pieces-next!
+      (&mut pieces)
+      (& prefix-events)
+      target-module-id)
+      (when pieces.marker? (set! found true))
+      (when
+        collect?
+        (set!
+          out-rev
+          (macro-segmented-module-body-piece (& pieces) (& prefix) out-rev))))
+    (while (> node-address 0)
       (let
-        [decls : ast.AstDeclList (tc-global-shared-view iter.decls)]
-        [index : i64 iter.index]
-        ;; This pass is tag-only for almost every declaration. The iterator
-        ;; owns the current row descriptor until the final in-place advance;
-        ;; a full row is copied only when it is appended to `out-rev`.
-        (match (ast.ast-decl-list-ref-borrowed (& decls) index)
-          [(Module _)
+        [node : MacroProgramSegmentNodeData
+          (macro-program-segment-node-data node-address)]
+        [decls : ast.AstDeclList node.decls]
+        [events : (__tl_dyn-array i64) node.events]
+        [first : i64 (+ decls.offset start)]
+        (macro-segmented-pieces-enter!
+          (&mut pieces)
+          false
+          first
+          (+ decls.offset (ast.ast-decl-list-len (& decls)))
+          (macro-events-lower-bound (& events) first)
+          (/ (array-length events) 2))
+        (while (macro-segmented-pieces-next!
+          (&mut pieces)
+          (& events)
+          target-module-id)
+          (when pieces.marker? (set! found true))
+          (when
+            collect?
             (set!
-              module
-              (tc-env-key-name-text
-                (ast.ast-decl-list-module-id-at
-                  (& decls)
-                  index
-                  cbi.compiler-builtin-id-fix-empty)))
-            (if (string.eq module target-module)
-              (set! found true)
-              unit)]
-          [_
-            (if (string.eq module target-module)
-              (set!
-                out-rev
-                (ast.ast-decl-list-prepend-builder
-                  (tc-global-array-element-shared-view
-                    decls.slots
-                    (+ decls.offset index))
-                  out-rev))
-              unit)])
-        (macro-segmented-program-iter-advance! (&mut iter))))
+              out-rev
+              (macro-segmented-module-body-piece (& pieces) (& decls) out-rev))))
+        (set! node-address node.next)
+        (set! start 0)))
     (if found
       (Some (macro-decl-list-reverse out-rev))
       (No))))
 
+(define (macro-segmented-find-module-body-decls
+  [state : TcJobState]
+  [target-module-id : i64]) : MacroMaybeDeclList
+  (macro-segmented-module-body-scan state target-module-id true))
+
 (define (macro-segmented-module-exists?
   [state : TcJobState]
-  [target-module : (& str)]) : bool
-  (let
-    [iter : MacroSegmentedProgramIter (macro-segmented-program-iter state)]
-    (while iter.has-current
-      (let
-        [decls : ast.AstDeclList (tc-global-shared-view iter.decls)]
-        [index : i64 iter.index]
-        (match (ast.ast-decl-list-ref-borrowed (& decls) index)
-          [(Module _)
-            (when
-              (string.eq
-                (tc-env-key-name-text
-                  (ast.ast-decl-list-module-id-at
-                    (& decls)
-                    index
-                    cbi.compiler-builtin-id-fix-empty))
-                target-module)
-              (return true))]
-          [_ unit])
-        (macro-segmented-program-iter-advance! (&mut iter))))
-    false))
+  [target-module-id : i64]) : bool
+  (match (macro-segmented-module-body-scan state target-module-id false)
+    [(Some _) true]
+    [(No) false]))
 
 ;; A memo hit needs only the presence of the target's marker, not the body it
-;; would collect and discard.
+;; would collect and discard. `target-module` is the name of
+;; `target-module-id`.
 (define (macro-module-present-in-context?
   [ctx : TcContext]
   [decls : ast.AstDeclList]
-  [target-module : (& str)]) : bool
+  [target-module : (& str)]
+  [target-module-id : i64]) : bool
   (if (macro-segmented-program-active? (tc-context-job-state ctx))
-    (macro-segmented-module-exists? (tc-context-job-state ctx) target-module)
+    (macro-segmented-module-exists? (tc-context-job-state ctx) target-module-id)
     (macro-module-exists? decls target-module)))
 
 (define (macro-find-module-body-decls-in-context
   [ctx : TcContext]
   [decls : ast.AstDeclList]
-  [target-module : (& str)]) : MacroMaybeDeclList
+  [target-module : (& str)]
+  [target-module-id : i64]) : MacroMaybeDeclList
   (if (macro-segmented-program-active? (tc-context-job-state ctx))
     (macro-segmented-find-module-body-decls
       (tc-context-job-state ctx)
-      target-module)
+      target-module-id)
     (if (macro-module-exists? decls target-module)
       (Some (macro-collect-module-body-decls decls target-module ""))
       (No))))
@@ -114719,12 +114873,12 @@
           (macro-alias-cache-index-at!
             state
             (& prefix)
-            (- (- len 1) (array-ref data.prefix-events event))
+            (- (- len 1) (array-ref data.prefix-events (* event 2)))
             cur-module-id)
           (macro-imported-macro-alias-replay-at!
             state
             (& prefix)
-            (- (- len 1) (array-ref data.prefix-events event))
+            (- (- len 1) (array-ref data.prefix-events (* event 2)))
             cur-module-id
             remove-bare?))))
     (while (> node-address 0)
@@ -114737,20 +114891,20 @@
         [next-event : i64
           (macro-events-lower-bound (& events) (+ decls.offset start))]
         (while (and
-          (< next-event (array-length events))
-          (< (array-ref events next-event) end))
+          (< next-event (/ (array-length events) 2))
+          (< (array-ref events (* next-event 2)) end))
           (set!
             cur-module-id
             (if index-module-aliases?
               (macro-alias-cache-index-at!
                 state
                 (& decls)
-                (- (array-ref events next-event) decls.offset)
+                (- (array-ref events (* next-event 2)) decls.offset)
                 cur-module-id)
               (macro-imported-macro-alias-replay-at!
                 state
                 (& decls)
-                (- (array-ref events next-event) decls.offset)
+                (- (array-ref events (* next-event 2)) decls.offset)
                 cur-module-id
                 remove-bare?)))
           (+= next-event 1))
@@ -121341,6 +121495,30 @@
           (ast.ast-decl-list-box-shared-view body-box)))]
     [_ decl]))
 
+;; Whether `decls` hold an import of a macro call: the only declarations
+;; macro-rewrite-generated-import-decls changes, and the only ones it looks up
+;; in the program for. Without one its result equals `decls`, so callers skip
+;; building the whole-program lookup list.
+(define (macro-decls-have-macro-call-import?
+  [decls : (& decls ast.AstDeclList)]) : bool
+  (let
+    [count : i64 (ast.ast-decl-list-len decls)]
+    (for [index (iterator.range 0 count)]
+      (when
+        (macro-decl-has-macro-call-import?
+          (ast.ast-decl-list-ref-borrowed decls index))
+        (return true)))
+    false))
+
+(define (macro-decl-has-macro-call-import? [decl : (& ast.AstDecl)]) : bool
+  (match decl
+    [(Import _ (Spec (or (Macro _ _) (MacroDecls _ _)) _ _ _ _)) true]
+    [(Unsafe inner-box)
+      (macro-decl-has-macro-call-import? (& (deref inner-box)))]
+    [(ModuleBody _ body-box)
+      (macro-decls-have-macro-call-import? (& (deref body-box)))]
+    [_ false]))
+
 (define (macro-rewrite-generated-import-decls-with-env
   [ctx : TcContext]
   [orig-decls : ast.AstDeclList]
@@ -126413,7 +126591,8 @@
       (match (macro-find-module-body-decls-in-context
         ctx
         orig-decls
-        target-module)
+        target-module
+        target-module-id)
         [(Some existing-body)
           (cond
             [(tc-tli-hydrated-module? ctx target-module-id)
@@ -126593,7 +126772,10 @@
                           body-rest
                           definition-module-id)]
                       [final-body : ast.AstDeclList
-                        (if rewrite-imports?
+                        (if (and
+                          rewrite-imports?
+                          (macro-decls-have-macro-call-import?
+                            (& contextual-body)))
                           (let
                             [rewrite-decls : ast.AstDeclList
                               (ast.ast-decl-list-prepend-builder
@@ -126650,7 +126832,9 @@
                       body-rest
                       definition-module-id)]
                   [final-body : ast.AstDeclList
-                    (if rewrite-imports?
+                    (if (and
+                      rewrite-imports?
+                      (macro-decls-have-macro-call-import? (& contextual-body)))
                       (let
                         [rewrite-decls : ast.AstDeclList
                           (ast.ast-decl-list-prepend-builder
@@ -127106,7 +127290,8 @@
                                           (if (macro-module-present-in-context?
                                             ctx
                                             orig-decls
-                                            (& target-module))
+                                            (& target-module)
+                                            target-id)
                                             marker
                                             (macro-decl-list-append
                                               (&

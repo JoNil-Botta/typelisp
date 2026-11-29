@@ -63,19 +63,14 @@
       (sanitize.runtime-sanitize-data data)
       data)))
 
-;; The OS command line has at most 32767 UTF-16 code units. Its narrow UTF-8
-;; copy plus 32768 pointers fits the 524288-byte boot pool. Decoding compacts
-;; bytes with write<=read and retains argv[0] pathname quoting separately.
-(define (compiler-backend-runtime-windows-libc-shim-functions
-  [startup-profile : bool]
-  [init-null-arena : bool]) : String
-  (str_cat.str-cat
-    "    .globl __chkstk
+(define (compiler-backend-runtime-windows-stack-probe) : String
+  ;; Two saved registers and the return address separate us from the caller's RSP.
+  "    .globl __chkstk
 __chkstk:
     pushq %rcx
     pushq %rax
     movq %rax, %rcx
-    leaq 16(%rsp), %rax
+    leaq 24(%rsp), %rax
 .L_tl_ck_loop:
     cmpq $4096, %rcx
     jb .L_tl_ck_done
@@ -90,7 +85,17 @@ __chkstk:
     popq %rcx
     ret
 
-    .globl tl_setup_argv
+")
+
+;; The OS command line has at most 32767 UTF-16 code units. Its narrow UTF-8
+;; copy plus 32768 pointers fits the 524288-byte boot pool. Decoding compacts
+;; bytes with write<=read and retains argv[0] pathname quoting separately.
+(define (compiler-backend-runtime-windows-libc-shim-functions
+  [startup-profile : bool]
+  [init-null-arena : bool]) : String
+  (str_cat.str-cat
+    (compiler-backend-runtime-windows-stack-probe)
+    "    .globl tl_setup_argv
 tl_setup_argv:
     pushq %rbp
     movq %rsp, %rbp

@@ -25,7 +25,7 @@
 (define (compiler-backend-object-chkstk-bytes) : String
   (compiler-backend-object-registered-bytes
     (x64_template.CompilerX64ExecutableTemplateId.WindowsObjectChkstkBytes)
-    "51504889c1488d4424104881f9001000007212482d00100000c600004881e900100000ebe54829c8c600005859c3"))
+    "51504889c1488d4424184881f9001000007212482d00100000c600004881e900100000ebe54829c8c600005859c3"))
 
 (define (compiler-backend-object-setup-pre-getcmd-bytes) : String
   (compiler-backend-object-registered-bytes

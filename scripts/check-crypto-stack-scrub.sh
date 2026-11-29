@@ -41,7 +41,8 @@ function valid_slot(offset, size) { return offset>=0 && offset%8==0 && offset+8<
 function known_chkstk(  code,steps,i,num,line) {
     line=label["__chkstk"]
     if (!line) return 0
-    code="pushq %rcx;pushq %rax;movq %rax, %rcx;leaq 16(%rsp), %rax;"
+    # Match the runtime probe, including the return address and two saved registers.
+    code="pushq %rcx;pushq %rax;movq %rax, %rcx;leaq 24(%rsp), %rax;"
     code=code ".L_tl_ck_loop:;cmpq $4096, %rcx;jb .L_tl_ck_done;subq $4096, %rax;"
     code=code "movb $0, (%rax);subq $4096, %rcx;jmp .L_tl_ck_loop;.L_tl_ck_done:;"
     code=code "subq %rcx, %rax;movb $0, (%rax);popq %rax;popq %rcx;ret"

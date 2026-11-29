@@ -9374,11 +9374,7 @@
     ;; A raw walk is off-pipeline: it installs the set for its own fixture.
     [_addr-taken : unit (opt.opt-function-addr-taken-install! 32 (& blocks))]
     [sunk : ir.CompilerIrBlockList
-      (match (opt.opt-store-addr-sink-blocks
-        32
-        (&mut (opt.opt-use-cache-new))
-        blocks)
-        [(Result next _) next])]
+      (opt.opt-store-addr-sink-blocks 32 (&mut (opt.opt-use-cache-new)) blocks)]
     (match (ir.compiler-ir-block-list-view sunk)
       [(slice block & _)
         (owned_view.compiler-owned-reference-shared-view block)]

@@ -17972,50 +17972,74 @@
     blocks
     (& (opt-cfg-context-build-borrowed blocks))))
 
-;; A context's natural-loop topology: the loops it found and the block count
-;; they were found in.
+;; A context's natural-loop topology: the loops it found, the block count they
+;; were found in, and their member block ids, loop after loop in block order.
 (defstruct OptCfgLoopTopology
   (loops opt_natural_loop_vec.Vec)
-  (block-count i64))
+  (block-count i64)
+  (member-ids opt_dense_i64_vec.Vec))
 
 (defenum OptCfgLoops
   (Unknown)
   (Known OptCfgLoopTopology))
+
+(define (opt-cfg-loop-topology
+  [loops : (& loops opt_natural_loop_vec.Vec)]
+  [seq : (& ir.CompilerIrBlockSeq)]) : OptCfgLoopTopology
+  (let
+    [block-count : i64 (ir.compiler-ir-block-seq-count seq)]
+    [ids : opt_dense_i64_vec.Vec (opt_dense_i64_vec.new)]
+    (for [loop (opt_natural_loop_vec.view loops)]
+      (let
+        [members : (__tl_dyn-array bool)
+          (opt-loop-body-members (opt-natural-loop-body-info loop))]
+        (for [id (iterator.range 0 block-count)]
+          (when
+            (opt-loop-body-member-array-contains-id? (& members) id)
+            (opt_dense_i64_vec.push-ref! (&mut ids) id)))))
+    (OptCfgLoopTopology
+      (owned_view.compiler-owned-reference-shared-view loops)
+      block-count
+      ids)))
 
 ;; The cached loops with the bodies of the current `seq`: the blocks a fresh
 ;; query would collect, since an instruction rewrite keeps every block id.
 (define (opt-cfg-loop-topology-loops
   [topology : (& topology OptCfgLoopTopology)]
   [seq : (& ir.CompilerIrBlockSeq)]) : opt_natural_loop_vec.Vec
-  (let
-    [out : opt_natural_loop_vec.Vec
-      (opt_natural_loop_vec.with-capacity
-        (opt_natural_loop_vec.len (& topology.loops)))]
-    (for [loop (opt_natural_loop_vec.view (& topology.loops))]
-      (match (owned_view.compiler-owned-reference-shared-view loop)
-        [(Loop header latch body preheader latch-count)
-          (let
-            [builder : ir.CompilerIrBlockBuilder
-              (ir.compiler-ir-block-builder-with-capacity
-                (ir.compiler-ir-block-list-count (& body.blocks)))]
-            (for [id (iterator.range 0 topology.block-count)]
-              (when
-                (opt-loop-body-member-array-contains-id? (& body.members) id)
+  (if (= (opt_natural_loop_vec.len (& topology.loops)) 0)
+    (opt-natural-loops-empty)
+    (let
+      [out : opt_natural_loop_vec.Vec
+        (opt_natural_loop_vec.with-capacity
+          (opt_natural_loop_vec.len (& topology.loops)))]
+      [at : i64 0]
+      (for [loop (opt_natural_loop_vec.view (& topology.loops))]
+        (match (owned_view.compiler-owned-reference-shared-view loop)
+          [(Loop header latch body preheader latch-count)
+            (let
+              [builder : ir.CompilerIrBlockBuilder
+                (ir.compiler-ir-block-builder-with-capacity
+                  (ir.compiler-ir-block-list-count (& body.blocks)))]
+              (for [_ (ir.compiler-ir-block-list-view (& body.blocks))]
                 (ir.compiler-ir-block-builder-push!
                   (&mut builder)
-                  (ir.compiler-ir-block-seq-ref seq id))))
-            (opt_natural_loop_vec.push-ref!
-              (&mut out)
-              (Loop
-                header
-                latch
-                (OptLoopBody
-                  body.labels
-                  body.members
-                  (ir.compiler-ir-block-builder-to-list builder))
-                preheader
-                latch-count)))]))
-    out))
+                  (ir.compiler-ir-block-seq-ref
+                    seq
+                    (opt_dense_i64_vec.get (& topology.member-ids) at 0)))
+                (+= at 1))
+              (opt_natural_loop_vec.push-ref!
+                (&mut out)
+                (Loop
+                  header
+                  latch
+                  (OptLoopBody
+                    body.labels
+                    body.members
+                    (ir.compiler-ir-block-builder-to-list builder))
+                  preheader
+                  latch-count)))]))
+      out)))
 
 ;; The natural loops of `blocks`, whose CFG `context` describes. Loop topology
 ;; reads the CFG alone, and an instruction-only rewrite keeps the context
@@ -18042,10 +18066,7 @@
               (owned_view.compiler-owned-cell-set!
                 context.loops
                 0
-                (Known
-                  (OptCfgLoopTopology
-                    (owned_view.compiler-owned-reference-shared-view (& loops))
-                    (ir.compiler-ir-block-seq-count (& seq))))))
+                (Known (opt-cfg-loop-topology (& loops) (& seq)))))
             loops)])]))
 
 ;; --- safe loop preheader synthesis ------------------------------------------
@@ -87257,7 +87278,7 @@
 (define (opt-store-addr-sink-blocks
   [frame : i64]
   [uses : (&mut uses OptUseCache)]
-  [blocks : ir.CompilerIrBlockList]) : OptBlockListPassResult
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (match (& blocks)
     [(Array seq)
       (let
@@ -87273,7 +87294,7 @@
             (set! wanted true))
           (set! index (+ index 1)))
         (if (not wanted)
-          (Result blocks false)
+          blocks
           (let
             [_addr-taken : unit (opt-addr-taken-refresh! frame (& blocks))]
             [use-counts (opt-use-cache-counts uses frame (& blocks))]
@@ -87290,19 +87311,20 @@
                   (when block-changed (set! changed true))])
               (set! index (+ index 1)))
             (if changed
-              (Result (Array (ir.CompilerIrBlockSeq out count)) true)
-              (Result blocks false)))))]))
+              (Array (ir.CompilerIrBlockSeq out count))
+              blocks))))]))
 
-;; Store address sinking, then load sinking on its output: the two share the
-;; use counts of the blocks the first leaves in place.
+;; Store address sinking, then load sinking on its output: the first only
+;; reorders instructions inside a block, so the two share one generation of use
+;; counts.
 (define (opt-sink-stores-and-loads
   [frame : i64]
   [uses : (&mut OptUseCache)]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (match (opt-store-addr-sink-blocks frame uses blocks)
-    [(Result next changed?)
-      (when changed? (opt-use-cache-bump! uses))
-      (opt-load-sink-blocks frame uses next)]))
+  (opt-load-sink-blocks
+    frame
+    uses
+    (opt-store-addr-sink-blocks frame uses blocks)))
 
 ;; --- late compare sinking and duplication ------------------------------------
 ;;
@@ -96861,24 +96883,25 @@
     ,next))
 
 ;; Show a state's function to `--trace-passes`/`--dump-ir` as `pass`'s output.
-(define (opt-pass-observed [state : OptPassState] [pass : String]) : OptPassState
-  (compiler-opt-debug-observe-function
-    state.type-segment-bases
-    pass
-    (opt-pass-func state))
-  state)
+(defmacro (opt-pass-observed [state : Expr] [pass : Expr]) : Expr
+  `(let
+    [observed : OptPassState ,state]
+    (compiler-opt-debug-observe-function!
+      observed.type-segment-bases
+      ,pass
+      (& observed.func))
+    observed))
 
 ;; Note `pass`'s compile-profile row for a state's function.
-(define (opt-pass-noted
-  [state : OptPassState]
-  [_pass : String]
-  [_start-ms : i64]) : OptPassState
-  (compiler-opt-profile-pass-note
-    state.profile-state
-    _pass
-    (opt-function-name (__tl-project-field state func))
-    _start-ms)
-  state)
+(defmacro (opt-pass-noted [state : Expr] [pass : Expr] [start-ms : Expr]) : Expr
+  `(let
+    [noted : OptPassState ,state]
+    (compiler-opt-profile-pass-note
+      noted.profile-state
+      ,pass
+      (opt-function-name (& noted.func))
+      ,start-ms)
+    noted))
 
 ;; Keep the topology and update the dense block table after an instruction rewrite.
 (define (opt-pass-with-func
@@ -97140,18 +97163,18 @@
     (ir.compiler-ir-function-builder-to-seq builder)))
 
 ;; Constructor then slot forwarding, which both pipelines run below the fold.
-(define (opt-pass-forward [type-segment-bases : i64] [s : OptPassState]) : OptPassState
-  (let
+(defmacro (opt-pass-forward [type-segment-bases : Expr] [state : Expr]) : Expr
+  `(let
     [s
       (opt-stage-effect
         "ctor_fwd"
         (opt-pass-with-blocks
           (opt-ctor-fwd-function-blocks
-            type-segment-bases
-            (opt-pass-frame s)
-            (opt-pass-params s)
-            (opt-pass-blocks s))
-          s))]
+            ,type-segment-bases
+            (opt-pass-frame ,state)
+            (opt-pass-params ,state)
+            (opt-pass-blocks ,state))
+          ,state))]
     [s
       (opt-stage-effect
         "slot_fwd"

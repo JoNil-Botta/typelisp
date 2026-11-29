@@ -668,8 +668,13 @@
           (owned_view.compiler-owned-shared-view stdlib-roots))]
       (if (= doctest-status 0)
         (let
+          ;; The target cfgs (and their builtin-id table) are built only for
+          ;; a file with inline tests to check.
           [inline-test-status : i64
-            (if inline-preflight
+            (if (and
+              inline-preflight
+              (test_cli_core.tltest-readable-source-has-inline-tests?
+                (& input-path)))
               (test_cli_core.tltest-inline-typecheck-file-with-cfg
                 (owned_view.compiler-owned-shared-view input-path)
                 (owned_view.compiler-owned-shared-view stdlib-roots)

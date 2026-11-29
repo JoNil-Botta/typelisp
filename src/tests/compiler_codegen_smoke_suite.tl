@@ -7,7 +7,7 @@
 (import compiler_lower_tests)
 (import compiler_lower_package_tests)
 (import compiler_backend_tests)
-(import compiler_backend_object_target_tests as object_target_tests)
+(import compiler_backend_final_tests as final_tests)
 (import compiler_x64_executable_template_tests as x64_template_tests)
 (import compiler_driver_smoke_tests)
 (import compiler_builtin_ids as cbi)
@@ -59,8 +59,8 @@
     [(string.eq name "backend")
       (cbi.compiler-builtin-initialize-for-parse!)
       (compiler_backend_tests.compiler-backend-self-test)]
-    [(string.eq name "backend-object-target")
-      (object_target_tests.compiler-backend-object-target-tests-main)]
+    [(string.eq name "backend-final-native-entry")
+      (final_tests.compiler-backend-final-tests-main)]
     [(string.eq name "x64-template-registry")
       (x64_template_tests.compiler-x64-template-tests-main)]
     [(string.eq name "lower-symbol-identity")
@@ -116,8 +116,8 @@
         "backend"
         "compiler smoke suite: compiler_backend_smoke failed")
       (compiler-smoke-suite-require-child
-        "backend-object-target"
-        "compiler smoke suite: compiler_backend_object_target_smoke failed")
+        "backend-final-native-entry"
+        "compiler smoke suite: compiler_backend_final_native_entry failed")
       (compiler-smoke-suite-require-child
         "x64-template-registry"
         "compiler smoke suite: compiler_x64_template_registry failed")

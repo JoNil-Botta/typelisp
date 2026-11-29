@@ -838,8 +838,10 @@
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [init-node : i64 (host-smoke-var pools "with-capacity")]
     [type-node : i64 (host-smoke-var pools "Vec")]
+    ;; A bare `unit` operand requested as type syntax is the unit type; an
+    ;; integer literal is no type.
     [bad-type-node : i64
-      (ast.ast-node-pool-context-expr-push pools (Literal (Unit)))]
+      (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 0)))]
     [operands : (__tl_dyn-array ctfe.CompilerCtfeValue)
       (__tl_make-array ctfe.CompilerCtfeValue 3)]
     [binding-name : String "out"]

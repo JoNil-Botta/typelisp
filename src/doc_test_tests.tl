@@ -1205,18 +1205,16 @@ typecheck: return type mismatch"))]
     (return
       (io.panic "source-tool: windows reproducible linker smoke regressed")))
   (unless
-    (build_run_tests.source-tool-linux-direct-object-linkability-smoke-ok?)
-    (return (io.panic "source-tool: linux direct object smoke regressed")))
+    (build_run_tests.source-tool-linux-assembly-object-smoke-ok?)
+    (return (io.panic "source-tool: Linux assembly object smoke regressed")))
   (unless
-    (build_run_tests.source-tool-windows-direct-object-linkability-smoke-ok?)
-    (return (io.panic "source-tool: windows direct object smoke regressed")))
+    (build_run_tests.source-tool-windows-assembly-object-smoke-ok?)
+    (return (io.panic "source-tool: Windows assembly object smoke regressed")))
   (unless
-    (build_run_tests.source-tool-windows-direct-object-runtime-fallback-smoke-ok?)
+    (build_run_tests.source-tool-windows-allocation-object-smoke-ok?)
+    (return (io.panic "source-tool: Windows allocation object smoke regressed")))
+  (unless
+    (build_run_tests.source-tool-windows-extern-relocations-smoke-ok?)
     (return
-      (io.panic "source-tool: windows direct object fallback smoke regressed")))
-  (unless
-    (build_run_tests.source-tool-windows-direct-object-relocation-gate-smoke-ok?)
-    (return
-      (io.panic
-        "source-tool: windows direct object relocation gate smoke regressed")))
+      (io.panic "source-tool: Windows external relocation smoke regressed")))
   (doc-test-run-smoke))

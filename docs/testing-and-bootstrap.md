@@ -104,7 +104,7 @@ after its exhaustive producer gates. The checked manifest at
 [`../tests/cross-mode/corpus.tsv`](../tests/cross-mode/corpus.tsv) pairs
 high-risk routes across optimizer levels, internal/C ABI calls, bootstrap
 generations, source/native comptime, scalar/SIMD lowering, Windows
-assembly/direct-object emission, and platform-independent target behavior.
+final assembly and object serialization, and platform-independent target behavior.
 The shared `verify-cross-mode-differential.sh` oracle canonicalizes only the
 declared observations—exit status, exact stdout/stderr, normalized diagnostic,
 or artifact digest—rather than requiring unrelated machine code to be

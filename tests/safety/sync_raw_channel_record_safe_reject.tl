@@ -1,10 +1,9 @@
-;; The raw send API requires unsafe even when passed an existing channel.
+;; Publishing a reserved raw slot requires unsafe even with an existing lease.
 (import stdlib.sync)
+(import stdlib.concurrency_registry as registry)
 
-(define (send [channel : sync.SyncI64Channel]) : i64
-  (match (sync.i64-channel-send channel 1)
-    [(sync.SyncI64ChannelSendOk) 1]
-    [(sync.SyncI64ChannelSendErr _) 0]))
+(define (publish [lease : registry.ConcurrencyLease]) : bool
+  (sync.channel-commit lease true 0))
 
 (define (main) : i64
   42)

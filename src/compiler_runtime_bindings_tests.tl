@@ -1,25 +1,17 @@
 ;; compiler_runtime_bindings_tests.tl - The runtime binding table against its
-;; producers and the Windows object route (#8318).
-(cfg test (import compiler_backend_state as be_state))
-(import stdlib.iterator)
+;; producers and native Win64 relocations.
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.test)
 (import compiler_runtime_bindings as bindings)
+(import compiler_backend_source_tests as source_tests)
+(import compiler_backend_final_tests as final_tests)
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_runtime_linux as runtime_linux)
 (import compiler_backend_runtime_windows as runtime_windows)
-(import compiler_backend_object_target as object_target)
-(import compiler_backend_object_target_windows as object_windows)
-(import compiler_backend as backend)
-(cfg test (import compiler_backend_object as be_object))
-(import compiler_object as cobj)
-(import compiler_windows_coff_core as coff)
 
-;; The external names the object ABI fixtures call (the COFF batch gate's
-;; eleven-argument `nt_create_file` program and the relocation-gate smoke in
-;; build_run_core_tests): their only producer outside the runtime.
+;; The COFF batch ABI fixture calls NtCreateFile.
 (define (runtime-bindings-test-fixture-externs) : String
   "NtCreateFile\n")
 
@@ -173,25 +165,6 @@
   (runtime-bindings-test-text-externals
     (& (runtime-bindings-test-runtime-text features))))
 
-;; The external symbols the Windows object startup declares.
-(define (runtime-bindings-test-startup-externals) : String
-  (let
-    [image : cobj.CompilerObjectImage
-      (object_windows.compiler-backend-object-target-windows-image
-        (object_target.compiler-backend-object-parts-empty)
-        false
-        true
-        false
-        false)]
-    [count : i64 (cobj.compiler-object-symbol-list-count (& image.symbols))]
-    [out : String ""]
-    (for [index (iterator.range 0 count)]
-      (match (cobj.compiler-object-symbol-list-ref (& image.symbols) index)
-        [(Symbol name (Extern) _ _)
-          (set! out (runtime-bindings-test-set-add out name))]
-        [_ unit]))
-    out))
-
 ;; The binding table's rows for `target` with `feature` (or any feature for
 ;; ""), as a name set.
 (define (runtime-bindings-test-rows-in
@@ -278,83 +251,75 @@
   runtime-bindings-reject-malformed-rows
   (let
     [row : String
-      "windows-x86_64\tGetStdHandle\tfunction\tkernel32.lib\talways\tobject"]
+      "windows-x86_64\tGetStdHandle\tfunction\tkernel32.lib\talways"]
     (test.assert-true
       (string.eq (runtime-bindings-test-error (& row)) "")
       "one valid row")
     (test.assert-true
       (string.eq
-        (runtime-bindings-test-error
-          "linux-x86_64\tfoo\tdata\t-\talways\tassembly\n")
+        (runtime-bindings-test-error "linux-x86_64\tfoo\tdata\t-\talways\n")
         "")
       "a Linux row names no provider")
     (test.assert-true
       (string.eq
         (runtime-bindings-test-error
-          "windows-x86_64\tGetStdHandle\tfunction\tkernel32.lib\talways")
-        "row 1: expected 6 tab-separated fields")
-      "five fields")
+          "windows-x86_64\tGetStdHandle\tfunction\tkernel32.lib")
+        "row 1: expected 5 tab-separated fields")
+      "four fields")
     (test.assert-true
       (string.eq
         (runtime-bindings-test-error
-          "windows-x86_64\tGetStdHandle\tfunction\tkernel32.lib\talways\tobject\textra")
-        "row 1: expected 6 tab-separated fields")
-      "seven fields")
+          "windows-x86_64\tGetStdHandle\tfunction\tkernel32.lib\talways\textra")
+        "row 1: expected 5 tab-separated fields")
+      "six fields")
     (test.assert-true
       (string.eq
         (runtime-bindings-test-error
-          "macos-arm64\tGetStdHandle\tfunction\tkernel32.lib\talways\tobject")
+          "macos-arm64\tGetStdHandle\tfunction\tkernel32.lib\talways")
         "row 1: unknown target")
       "unknown target")
     (test.assert-true
       (string.eq
         (runtime-bindings-test-error
-          "windows-x86_64\t\tfunction\tkernel32.lib\talways\tobject")
+          "windows-x86_64\t\tfunction\tkernel32.lib\talways")
         "row 1: empty name")
       "empty name")
     (test.assert-true
       (string.eq
         (runtime-bindings-test-error
-          "windows-x86_64\tGetStdHandle\tvariable\tkernel32.lib\talways\tobject")
+          "windows-x86_64\tGetStdHandle\tvariable\tkernel32.lib\talways")
         "row 1: unknown kind")
       "unknown kind")
     (test.assert-true
       (string.eq
         (runtime-bindings-test-error
-          "windows-x86_64\tGetStdHandle\tfunction\tkernel32.dll\talways\tobject")
+          "windows-x86_64\tGetStdHandle\tfunction\tkernel32.dll\talways")
         "row 1: unknown provider")
       "a Windows provider is an import library")
     (test.assert-true
       (string.eq
         (runtime-bindings-test-error
-          "windows-x86_64\tGetStdHandle\tfunction\t.lib\talways\tobject")
+          "windows-x86_64\tGetStdHandle\tfunction\t.lib\talways")
         "row 1: unknown provider")
       "an import library has a name")
     (test.assert-true
       (string.eq
-        (runtime-bindings-test-error
-          "linux-x86_64\tfoo\tdata\tlibc.so\talways\tobject")
+        (runtime-bindings-test-error "linux-x86_64\tfoo\tdata\tlibc.so\talways")
         "row 1: unknown provider")
       "a Linux row names no provider")
     (test.assert-true
       (string.eq
         (runtime-bindings-test-error
-          "windows-x86_64\tGetStdHandle\tfunction\tkernel32.lib\tsometimes\tobject")
+          "windows-x86_64\tGetStdHandle\tfunction\tkernel32.lib\tsometimes")
         "row 1: unknown feature")
       "unknown feature")
-    (test.assert-true
-      (string.eq
-        (runtime-bindings-test-error
-          "windows-x86_64\tGetStdHandle\tfunction\tkernel32.lib\talways\tmaybe")
-        "row 1: unknown route")
-      "unknown route")
     (test.assert-true
       (string.eq
         (runtime-bindings-test-error
           (&
             (str_cat.str-cat
               (string.copy (& row))
-              "\nwindows-x86_64\tGetLastError\tfunction\tkernel32.lib\talways\tassembly\n"
+              "\nwindows-x86_64\tGetLastError\tfunction\tkernel32.lib\talways\n"
               (string.copy (& row))
               "\n")))
         "row 3: duplicate binding GetStdHandle")
@@ -365,7 +330,7 @@
           (&
             (str_cat.str-cat
               (string.copy (& row))
-              "\nlinux-x86_64\tGetStdHandle\tfunction\t-\talways\tassembly\n")))
+              "\nlinux-x86_64\tGetStdHandle\tfunction\t-\talways\n")))
         "")
       "the same name on another target is a separate binding")
     (test.assert-true
@@ -376,55 +341,7 @@
         "row 2: empty row")
       "an empty row")))
 
-(test
-  runtime-bindings-route-lookup
-  (test.assert-true
-    (bindings.compiler-runtime-binding-object-route?
-      "windows-x86_64"
-      "GetStdHandle"
-      "function")
-    "an admitted function")
-  (test.assert-true
-    (bindings.compiler-runtime-binding-object-route?
-      "windows-x86_64"
-      "NtCreateFile"
-      "function")
-    "the ABI fixture's function")
-  (test.assert-false
-    (bindings.compiler-runtime-binding-object-route?
-      "windows-x86_64"
-      "GetLastError"
-      "function")
-    "a declared binding is not admitted to the object route by its row")
-  (test.assert-true
-    (string.eq
-      (bindings.compiler-runtime-binding-route
-        (& bindings.compiler-runtime-bindings-text)
-        "windows-x86_64"
-        "GetLastError"
-        "function")
-      "assembly")
-    "GetLastError is an assembly-route binding")
-  (test.assert-false
-    (bindings.compiler-runtime-binding-object-route?
-      "windows-x86_64"
-      "GetStdHandle"
-      "data")
-    "the kind must match")
-  (test.assert-false
-    (bindings.compiler-runtime-binding-object-route?
-      "windows-x86_64"
-      "NtOpenFile"
-      "function")
-    "an undeclared name")
-  (test.assert-false
-    (bindings.compiler-runtime-binding-object-route?
-      "linux-x86_64"
-      "GetStdHandle"
-      "function")
-    "Linux declares no bindings"))
-
-;; Every name the runtime text, the object startup or an ABI fixture uses has a
+;; Every name the runtime text or an ABI fixture uses has a
 ;; row, and every row has such a producer: a new `.extern`, call or startup
 ;; import fails here until it is declared, and so does a row nothing uses.
 (test
@@ -436,14 +353,8 @@
     [all : String
       (runtime-bindings-test-runtime-externals
         (runtime-bindings-test-features true true))]
-    [startup : String (runtime-bindings-test-startup-externals)]
     [fixtures : String (runtime-bindings-test-fixture-externs)]
-    [runtime-and-startup : String
-      (runtime-bindings-test-union (& all) (& startup))]
-    [plain-and-startup : String
-      (runtime-bindings-test-union (& plain) (& startup))]
-    [produced : String
-      (runtime-bindings-test-union (& runtime-and-startup) (& fixtures))]
+    [produced : String (runtime-bindings-test-union (& all) (& fixtures))]
     [rows : String (runtime-bindings-test-rows "windows-x86_64" "")]
     [unbound : String
       (runtime-bindings-test-first-missing (& produced) (& rows))]
@@ -462,21 +373,21 @@
       (string.eq
         (runtime-bindings-test-first-missing
           (& (runtime-bindings-test-rows "windows-x86_64" "always"))
-          (& plain-and-startup))
+          (& plain))
         "")
       "an `always` row is used without optional runtime features")
     (test.assert-true
       (string.eq
         (runtime-bindings-test-first-missing
           (& (runtime-bindings-test-rows "windows-x86_64" "startup-profile"))
-          (& plain-and-startup))
+          (& plain))
         "QueryPerformanceCounter")
       "a `startup-profile` row is only used with that feature")
     (test.assert-true
       (string.eq
         (runtime-bindings-test-first-missing
           (& (runtime-bindings-test-rows "windows-x86_64" "abi-fixture"))
-          (& runtime-and-startup))
+          (& all))
         "NtCreateFile")
       "an `abi-fixture` row is used by no runtime or startup text")
     (test.assert-true
@@ -494,27 +405,6 @@
       (test.assert-true
         (string.eq (runtime-bindings-test-text-externals (& linux-text)) "")
         "the Linux runtime text uses no external name"))))
-
-(test
-  runtime-bindings-startup-imports-are-object-route
-  (let
-    [startup : String (runtime-bindings-test-startup-externals)]
-    [start : i64 0]
-    (test.assert-true
-      (> (string.string-length (& startup)) 0)
-      "startup imports")
-    (while (< start (string.string-length (& startup)))
-      (let
-        [end : i64
-          (bindings.compiler-runtime-binding-line-end (& startup) start)]
-        [name : String (string.substring (& startup) start (- end start))]
-        (test.assert-true
-          (bindings.compiler-runtime-binding-object-route?
-            "windows-x86_64"
-            (& name)
-            "function")
-          (str_cat.str-cat "a startup import outside the object route: " name))
-        (set! start (+ end 1))))))
 
 (test
   runtime-bindings-providers-feed-link-libs
@@ -537,16 +427,16 @@
   runtime-bindings-providers-not-capped
   (let
     [text : String
-      "windows-x86_64\tA1\tfunction\ta1.lib\talways\tobject
-windows-x86_64\tA2\tfunction\ta2.lib\talways\tobject
-windows-x86_64\tA3\tfunction\ta3.lib\talways\tobject
-windows-x86_64\tA4\tfunction\ta4.lib\talways\tobject
-windows-x86_64\tA5\tfunction\ta5.lib\talways\tobject
-windows-x86_64\tA6\tfunction\ta6.lib\talways\tobject
-windows-x86_64\tA7\tfunction\ta7.lib\talways\tobject
-windows-x86_64\tA8\tfunction\ta8.lib\talways\tobject
-windows-x86_64\tA9\tfunction\ta9.lib\talways\tobject
-windows-x86_64\tB9\tfunction\ta9.lib\talways\tobject"]
+      "windows-x86_64\tA1\tfunction\ta1.lib\talways
+windows-x86_64\tA2\tfunction\ta2.lib\talways
+windows-x86_64\tA3\tfunction\ta3.lib\talways
+windows-x86_64\tA4\tfunction\ta4.lib\talways
+windows-x86_64\tA5\tfunction\ta5.lib\talways
+windows-x86_64\tA6\tfunction\ta6.lib\talways
+windows-x86_64\tA7\tfunction\ta7.lib\talways
+windows-x86_64\tA8\tfunction\ta8.lib\talways
+windows-x86_64\tA9\tfunction\ta9.lib\talways
+windows-x86_64\tB9\tfunction\ta9.lib\talways"]
     [providers : (__tl_dyn-array String)
       (bindings.compiler-runtime-binding-providers-in (& text) "windows-x86_64")]
     (test.assert-true (= (array-length providers) 9) "nine distinct providers")
@@ -554,100 +444,57 @@ windows-x86_64\tB9\tfunction\ta9.lib\talways\tobject"]
       (string.eq (array-ref providers 8) "a9.lib")
       "the ninth provider is kept")))
 
-;; --- the Windows object route ----------------------------------------------
-(define (runtime-bindings-test-image [source : String]) : cobj.CompilerObjectImage
-  (match (backend.compiler-backend-emit-source-object-image-for-target
-    source
-    (Windows))
-    [(Ok image) image]
-    [(Err _) (io.panic "the object image did not build")]))
-
-(define (runtime-bindings-test-extern-program [symbol : String]) : String
-  (str_cat.str-cat
-    "(extern (win-external [kind : i64]) : u64 (:symbol \""
-    symbol
-    "\"))\n\n(define (main) : i64\n  (cast (win-external -11) : i64))"))
+(test
+  runtime-bindings-final-coff-externals
+  ;; The assembler records referenced symbols. Import libraries and additional
+  ;; linker inputs decide resolution. An unused declaration leaves no entry.
+  (let
+    [source
+      "(extern (get-std-handle [kind : i64]) : u64 (:symbol \"GetStdHandle\"))
+(extern (get-last-error) : i32 (:symbol \"GetLastError\"))
+(extern (custom) : i64 (:symbol \"custom_fixture_symbol\"))
+(extern (unused) : i64 (:symbol \"unused_fixture_symbol\"))
+(define (main) : i64
+  (+ (cast (get-std-handle -11) : i64) (cast (get-last-error) : i64) (custom)))"]
+    (match (source_tests.assemble-source-for-target source (Windows))
+      [(Err _) (io.panic "the Windows external fixture did not assemble")]
+      [(Ok obj)
+        (test.assert-true
+          (final_tests.coff-text-relocation-to? (& obj) "GetStdHandle")
+          "kernel32 import has a COFF REL32 relocation")
+        (test.assert-true
+          (final_tests.coff-text-relocation-to? (& obj) "GetLastError")
+          "a runtime-only import supports ordinary relocation")
+        (test.assert-true
+          (final_tests.coff-text-relocation-to? (& obj) "custom_fixture_symbol")
+          "explicit linker inputs can resolve application symbols")
+        (test.assert-false
+          (string.contains (& obj) "unused_fixture_symbol")
+          "an unused declaration does not become a COFF symbol")])))
 
 (test
-  runtime-bindings-object-route-admits-declared-externals
-  (match (coff.compiler-windows-coff-linkability
-    (runtime-bindings-test-image
-      (runtime-bindings-test-extern-program "GetStdHandle")))
-    [(Linkable) unit]
-    [(Unavailable reason)
-      (io.panic
-        (str_cat.str-cat
-          "GetStdHandle should link: "
-          (be_object.compiler-direct-object-fallback-transcript reason)))]))
-
-(test
-  runtime-bindings-object-route-rejects-undeclared-external
-  (match (coff.compiler-windows-coff-linkability
-    (runtime-bindings-test-image
-      (runtime-bindings-test-extern-program "CreateFileW")))
-    [(Unavailable (UndeclaredExternal section label offset symbol))
-      (test.assert-true (string.eq section ".text") "in .text")
-      (test.assert-true
-        (> (string.string-length (& label)) 0)
-        "the containing label")
-      (test.assert-true (>= offset 0) "the label's offset")
-      (test.assert-true
-        (string.eq symbol "CreateFileW")
-        "the undeclared symbol")
+  runtime-bindings-runtime-definition-is-not-a-binding
+  (let
+    [names
+      (array
+        "tl_alloc"
+        "tl_tlci_call_image_entry"
+        "_tl_stdlib_runtime_os_write")]
+    (for [name (& names)]
       (test.assert-true
         (string.eq
-          (be_object.compiler-direct-object-fallback-category
-            (UndeclaredExternal section label offset symbol))
-          "unsupported-external-relocation")
-        "the batch plan keeps its reason")]
-    [(Unavailable reason)
-      (io.panic
-        (str_cat.str-cat
-          "unexpected fallback: "
-          (be_object.compiler-direct-object-fallback-transcript reason)))]
-    [(Linkable) (io.panic "an undeclared external must not link")]))
-
-(test
-  runtime-bindings-object-route-rejects-assembly-binding
-  (match (coff.compiler-windows-coff-linkability
-    (runtime-bindings-test-image
-      (runtime-bindings-test-extern-program "GetLastError")))
-    [(Unavailable (UndeclaredExternal _ _ _ symbol))
-      (test.assert-true
-        (string.eq symbol "GetLastError")
-        "a declared assembly-route binding is not object-linkable")]
-    [_ (io.panic "GetLastError must stay on the assembly route")]))
-
-;; A runtime definition the plan provides but the image has not materialized
-;; cannot be bound externally instead: the table refuses every name the object
-;; runtime plans. Materializing those bodies is #8317's.
-(test
-  runtime-bindings-planned-runtime-definition-is-not-a-binding
-  (let
-    [planned : be_state.BackendStringSeq
-      (be_object.compiler-backend-object-runtime-symbols-list)]
-    (test.assert-true (> planned.len 0) "the object runtime plans definitions")
-    (for [index (iterator.range 0 planned.len)]
-      (let
-        [name : String (string.copy (& (array-ref planned.slots index)))]
-        (test.assert-true
-          (string.eq
-            (runtime-bindings-test-error
-              (str_cat.str-cat
-                "windows-x86_64\t"
-                (string.copy (& name))
-                "\tfunction\tkernel32.lib\talways\tobject"))
-            (str_cat.str-cat "row 1: compiler-owned runtime name " name))
-          "a planned runtime definition is not an external binding")))
-    (test.assert-true
-      (string.eq
-        (runtime-bindings-test-error
-          "windows-x86_64\t_tl_stdlib_runtime_os_write\tfunction\tkernel32.lib\talways\tobject")
-        "row 1: compiler-owned runtime name _tl_stdlib_runtime_os_write")
-      "nor is a stdlib runtime function")
-    (test.assert-true
-      (string.eq
-        (runtime-bindings-test-error
-          "windows-x86_64\ttl\tfunction\tkernel32.lib\talways\tobject")
-        "")
-      "a name shorter than the prefix is not compiler-owned")))
+          (runtime-bindings-test-error
+            (str_cat.str-cat
+              "windows-x86_64\t"
+              (string.copy name)
+              "\tfunction\tkernel32.lib\talways"))
+          (str_cat.str-cat
+            "row 1: compiler-owned runtime name "
+            (string.copy name)))
+        "compiler-owned definitions cannot be runtime bindings")))
+  (test.assert-true
+    (string.eq
+      (runtime-bindings-test-error
+        "windows-x86_64\ttl\tfunction\tkernel32.lib\talways")
+      "")
+    "a name shorter than the prefix is not compiler-owned"))

@@ -91,12 +91,12 @@
     [event-count : i64
       (x64_events.compiler-x64-template-event-count-transcript (& events))]
     (x64_evidence.compiler-x64-template-row
-      (LinuxObjectStartContribution)
+      (LinuxStartupPrefix)
       "test:producer"
       target
       (SystemV)
       (NativeEntry)
-      (StructuredObject)
+      (Assembly)
       (Startup)
       entry
       ""
@@ -144,7 +144,6 @@
     [event-bytes : i64 0]
     [pinned-payloads : i64 0]
     [unpinned-assembly : i64 0]
-    [unpinned-structured : i64 0]
     [events-valid : bool true]
     (begin
       (test.assert-i64-eq
@@ -196,10 +195,7 @@
             (begin
               (+= pinned-payloads 1)
               (when (< row.expected-rendered-hash 0) (set! events-valid false)))
-            (match row.render-kind
-              [(Assembly) (+= unpinned-assembly 1)]
-              [(StructuredObject) (+= unpinned-structured 1)]
-              [(OpaqueBytes) (set! events-valid false)]))
+            (+= unpinned-assembly 1))
           (while (and events-valid (< event-at row.event-count))
             (match (x64_events.compiler-x64-template-event-ref
               (& parsed-events)
@@ -208,31 +204,27 @@
               [(Err _) (set! events-valid false)])
             (+= event-at 1))
           (+= at 1)))
-      (test.assert-i64-eq ids.len 105 "closed executable-template row count")
+      (test.assert-i64-eq ids.len 71 "closed executable-template row count")
       (test.assert-i64-eq
         (array-length ids.slots)
-        112
+        71
         "bounded all-row construction capacity")
       (test.assert-i64-eq
         event-count
-        4467
+        4341
         "reviewed ordered control/frame event count")
       (test.assert-i64-eq
         event-bytes
-        27980
+        26223
         "reviewed event-transcript byte count")
       (test.assert-i64-eq
         pinned-payloads
-        92
-        "fixed assembly and opaque payloads are pinned")
+        67
+        "fixed assembly payloads are pinned")
       (test.assert-i64-eq
         unpinned-assembly
         4
         "dynamic compiler entry fragments remain caller-identified")
-      (test.assert-i64-eq
-        unpinned-structured
-        9
-        "structured object contributions are caller-identified")
       (test.assert-true
         events-valid
         "every event token parses into a closed event kind")
@@ -313,15 +305,6 @@
         [windows-bundle : x64_evidence.CompilerX64ExecutableTemplate
           (x64_evidence.compiler-x64-template-registry-row
             (WindowsRuntimeLibcShim))]
-        [windows-start : x64_evidence.CompilerX64ExecutableTemplate
-          (x64_evidence.compiler-x64-template-registry-row
-            (WindowsObjectStartContribution))]
-        [windows-fiber : x64_evidence.CompilerX64ExecutableTemplate
-          (x64_evidence.compiler-x64-template-registry-row
-            (WindowsObjectMainFiberContribution))]
-        [windows-filter : x64_evidence.CompilerX64ExecutableTemplate
-          (x64_evidence.compiler-x64-template-registry-row
-            (WindowsObjectOverflowFilterContribution))]
         (test.assert-i64-eq
           (compiler-x64-template-test-event-count-kind
             windows-bundle.events
@@ -334,24 +317,6 @@
             (ExternalCallbackEntry))
           2
           "assembly startup records both external callbacks")
-        (test.assert-i64-eq
-          (compiler-x64-template-test-event-count-kind
-            windows-start.events
-            (ExternalContextSwitch))
-          1
-          "direct-object startup records SwitchToFiber")
-        (test.assert-i64-eq
-          (compiler-x64-template-test-event-count-kind
-            windows-fiber.events
-            (ExternalCallbackEntry))
-          1
-          "direct-object fiber has external entry origin")
-        (test.assert-i64-eq
-          (compiler-x64-template-test-event-count-kind
-            windows-filter.events
-            (HardwareReturn))
-          1
-          "overflow callback records canonical hardware return")
         (test.assert-true
           (and
             (string.contains
@@ -360,10 +325,12 @@
             (string.eq windows-bundle.end-anchor "tl_boot_off"))
           "Windows assembly bundle pins its local callback range anchors")
         (test.assert-true
-          (string.contains
-            (& windows-start.related-data)
-            "xdata-size=8|xdata-hash=2141552412")
-          "Windows object range pins its shared unwind-data relation"))
+          (>
+            (compiler-x64-template-test-event-count-kind
+              windows-bundle.events
+              (HardwareReturn))
+            0)
+          "Windows assembly bundle records hardware returns"))
       (let
         [base : String
           (x64_identity.compiler-x64-template-semantic-identity
@@ -511,8 +478,6 @@
           (x64_evidence.compiler-x64-template-registry-row (LinuxRuntimeMemcpy))]
         [linux-row-wrong-target : x64_evidence.CompilerX64ExecutableTemplate
           (x64_evidence.compiler-x64-template-registry-row (LinuxRuntimeMemcpy))]
-        [linux-row-wrong-kind : x64_evidence.CompilerX64ExecutableTemplate
-          (x64_evidence.compiler-x64-template-registry-row (LinuxRuntimeMemcpy))]
         (test.assert-true
           (x64_evidence.compiler-x64-template-row-valid-for?
             linux-row
@@ -525,14 +490,7 @@
               linux-row-wrong-target
               (WindowsX64)
               (Assembly)))
-          "target mismatch fails closed")
-        (test.assert-true
-          (not
-            (x64_evidence.compiler-x64-template-row-valid-for?
-              linux-row-wrong-kind
-              (LinuxX64)
-              (OpaqueBytes)))
-          "data/code render confusion fails closed"))
+          "target mismatch fails closed"))
       (let
         [missing-anchor : x64_evidence.CompilerX64ExecutableTemplate
           (compiler-x64-template-test-custom-row (LinuxX64) "" "C:main\nR")]
@@ -556,14 +514,14 @@
             (x64_evidence.compiler-x64-template-row-valid-for?
               missing-anchor
               (LinuxX64)
-              (StructuredObject)))
+              (Assembly)))
           "unmatched contribution anchors fail closed")
         (test.assert-true
           (not
             (x64_evidence.compiler-x64-template-row-valid-for?
               wrong-abi
               (WindowsX64)
-              (StructuredObject)))
+              (Assembly)))
           "target and ABI must agree")
         (test.assert-true
           (not

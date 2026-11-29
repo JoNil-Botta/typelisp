@@ -1,5 +1,6 @@
 (import stdlib.arena)
 (import stdlib.sync)
+(import (sync.channel String) as texts)
 (import stdlib.thread)
 (import stdlib.string)
 
@@ -21,28 +22,29 @@
         (ptr-offset (sync-string-integration-addr->mut-i64 addr) slot)
         : (Ptr i64)))))
 
-(define (sync-string-integration-channel-from-ctx [ctx : i64] [offset : i64]) : sync.ChannelString
-  (sync.ChannelString
-    (sync-string-integration-read-i64 ctx offset)
-    (sync-string-integration-read-i64 ctx (+ offset 1))
-    (sync-string-integration-read-i64 ctx (+ offset 2))
-    (sync-string-integration-read-i64 ctx (+ offset 3))
-    (sync-string-integration-read-i64 ctx (+ offset 4))
-    (sync-string-integration-read-i64 ctx (+ offset 5))
-    (sync-string-integration-read-i64 ctx (+ offset 6))))
+(define (sync-string-integration-share-from-ctx [ctx : i64]) : texts.ShareResult
+  (let
+    [raw : (__tl_dyn-array i64) (__tl_make-array i64 (texts.raw-field-count))]
+    [i : i64 0]
+    (while (< i (texts.raw-field-count))
+      (set! (array-ref raw i) (sync-string-integration-read-i64 ctx i))
+      (set! i (+ i 1)))
+    (unsafe
+      (texts.load-raw (& raw) 0))))
 
-(define (sync-string-integration-send-ok?
-  [result : sync.ChannelStringSendResult]) : bool
+(define (sync-string-integration-send-ok? [result : texts.SendResult]) : bool
   (match result
-    [(ChannelStringSendOk) true]
-    [(ChannelStringSendErr _) false]))
+    [(SendOk) true]
+    [(SendCommittedPoisoned) true]
+    [(SendErr _ _) false]))
 
 (define (sync-string-integration-recv-value-or
-  [result : sync.ChannelStringRecvResult]
+  [result : texts.RecvResult]
   [fallback : String]) : String
   (match result
-    [(ChannelStringRecvOk value) value]
-    [(ChannelStringRecvErr _) fallback]))
+    [(RecvOk value) value]
+    [(RecvCommittedPoisoned value) value]
+    [(RecvErr _) fallback]))
 
 (define (sync-string-integration-message [index : i64]) : String
   (string.append "message:" (string.int->string index)))
@@ -59,29 +61,30 @@
     sum))
 
 (define (sync-string-integration-consumer [ctx : i64]) : i64
-  (let
-    [channel : sync.ChannelString
-      (sync-string-integration-channel-from-ctx ctx 0)]
-    [count : i64
-      (sync-string-integration-read-i64 ctx sync.channel-string-raw-field-count)]
-    [i : i64 0]
-    [sum : i64 0]
-    [ok : bool true]
-    (while (and ok (< i count))
+  (match (sync-string-integration-share-from-ctx ctx)
+    [(ShareErr) -1]
+    [(Shared channel)
       (let
-        [value : String
-          (sync-string-integration-recv-value-or
-            (sync.channel-string-recv channel)
-            "missing")]
-        [expected : String (sync-string-integration-message i)]
-        (if (string.eq value expected)
-          (begin
-            (set! sum (+ sum (string-length value)))
-            (set! i (+ i 1)))
-          (set! ok false))))
-    (if ok
-      sum
-      -1)))
+        [count : i64
+          (sync-string-integration-read-i64 ctx (texts.raw-field-count))]
+        [i : i64 0]
+        [sum : i64 0]
+        [ok : bool true]
+        (while (and ok (< i count))
+          (let
+            [value : String
+              (sync-string-integration-recv-value-or
+                (texts.recv (& channel))
+                "missing")]
+            [expected : String (sync-string-integration-message i)]
+            (if (string.eq value expected)
+              (begin
+                (set! sum (+ sum (string-length value)))
+                (set! i (+ i 1)))
+              (set! ok false))))
+        (if ok
+          sum
+          -1))]))
 
 (define (sync-string-integration-join-code [result : ThreadJoinResult]) : i64
   (match result
@@ -90,31 +93,40 @@
 
 (define (sync-string-integration-pack-context!
   [ctx : (&mut ctx (__tl_dyn-array i64))]
-  [channel : sync.ChannelString]
-  [count : i64]) : unit
+  [channel : (& texts.Channel)]
+  [count : i64]) : bool
+  (set! (array-ref ctx (texts.raw-field-count)) count)
   (unsafe
-    (sync.channel-string-store-raw! channel ctx 0))
-  (set! (array-ref ctx sync.channel-string-raw-field-count) count))
+    (texts.store-raw! channel ctx 0)))
 
-(define (sync-string-integration-run [channel : sync.ChannelString]) : i64
+;; The caller keeps its authority alive while workers import and use shares.
+(define (sync-string-integration-run [channel : (& texts.Channel)]) : i64
   (let
     [owner : arena.Arena (arena.make-atomic)]
     [ctx : (__tl_dyn-array i64)
-      (__tl_make-array i64 (+ sync.channel-string-raw-field-count 1))]
+      (__tl_make-array i64 (+ (texts.raw-field-count) 1))]
     [expected : i64
       (sync-string-integration-expected-sum sync-string-integration-count)]
     [sent : i64 0]
     [i : i64 0]
     [ok : bool true]
-    (sync-string-integration-pack-context!
-      (&mut ctx)
-      channel
-      sync-string-integration-count)
+    (when
+      (not
+        (sync-string-integration-pack-context!
+          (&mut ctx)
+          channel
+          sync-string-integration-count))
+      (return
+        (begin
+          (texts.close channel)
+          8)))
     (match (unsafe
       (thread.spawn
         sync-string-integration-consumer
         (sync-string-integration-array-i64-addr ctx)))
-      [(ThreadSpawnErr _) 2]
+      [(ThreadSpawnErr _)
+        (texts.close channel)
+        2]
       [(ThreadSpawnOk worker)
         (while (and ok (< i sync-string-integration-count))
           (let
@@ -122,7 +134,7 @@
               (string-length (sync-string-integration-message i))]
             [message-sent : bool
               (sync-string-integration-send-ok?
-                (sync.channel-string-send
+                (texts.send
                   channel
                   (in-arena owner (sync-string-integration-message i))))]
             (if message-sent
@@ -135,7 +147,7 @@
             (sync-string-integration-join-code
               (unsafe
                 (thread.join worker)))]
-          [closed : bool (sync.channel-string-close channel)]
+          [closed : bool (texts.close channel)]
           (cond
             [(not ok) 3]
             [(not closed) 4]
@@ -144,6 +156,6 @@
             [else 42]))])))
 
 (define (main) : i64
-  (match (sync.channel-string-create 4)
-    [(ChannelStringCreateErr _) 1]
-    [(ChannelStringCreateOk channel) (sync-string-integration-run channel)]))
+  (match (texts.create 4)
+    [(CreateErr _) 1]
+    [(CreateOk channel) (sync-string-integration-run (& channel))]))

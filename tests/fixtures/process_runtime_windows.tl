@@ -1,3 +1,5 @@
+(import stdlib.env)
+(import stdlib.fs)
 (import stdlib.io)
 (import stdlib.process)
 (import stdlib.process_runtime)
@@ -162,8 +164,64 @@
                 (set! offset (+ offset 1))))))
         (test.assert-i64-eq index expected "stdin length")))))
 
+;; The first child cannot read before the second starts, and the second cannot
+;; exit before the first reads through EOF. The parent waits for second first.
+(unsafe
+  (define (async-peer [first? : bool]) : i64
+    (unsafe
+      (let
+        [name : String (io.arg 2)]
+        [ready : i64 (release-event (& name))]
+        [done : i64
+          (release-event (& (str_cat.str-cat (string.copy (& name)) "-done")))]
+        (if first?
+          (begin
+            (test.assert-i64-eq
+              (cast (wait-single ready 15000) : i64)
+              0
+              "second child started")
+            (test.assert-string-eq
+              (& (io.arg 3))
+              "arg with \"quotes\" and trailing slash\\"
+              "async argv")
+            (test.assert-string-eq
+              (& (fs.current-dir))
+              (& (env.var-value "TEMP"))
+              "async cwd")
+            (test.assert-string-eq
+              (& (env.var-value "TYPELISP_ASYNC_INHERITED"))
+              "parent"
+              "async inherited env")
+            (test.assert-string-eq
+              (& (env.var-value "TYPELISP_ASYNC_OVERRIDDEN"))
+              "child"
+              "async env override")
+            (verify-input payload-size)
+            (io.print "one stdout")
+            (io.eprint "one stderr")
+            (test.assert-true (!= (set-event done) 0) "first stdin drained"))
+          (begin
+            (test.assert-true (!= (set-event ready) 0) "release first child")
+            (test.assert-i64-eq
+              (cast (wait-single done 15000) : i64)
+              0
+              "first child got EOF")
+            (io.print "two stdout")
+            (io.eprint "two stderr")))
+        (test.assert-true (!= (close-handle done) 0) "close done event")
+        (test.assert-true (!= (close-handle ready) 0) "close ready event")
+        (if first?
+          3221225477
+          37)))))
+
 (define (child [mode : String]) : i64
   (cond
+    [(string.eq (& mode) "async-one")
+      (unsafe
+        (async-peer true))]
+    [(string.eq (& mode) "async-two")
+      (unsafe
+        (async-peer false))]
     [(string.eq (& mode) "launch-holder")
       (unsafe
         (launch-holder (io.arg 2)))]
@@ -283,6 +341,115 @@
 (define (success) : unit
   (expect (process.output (command "simple")) 12 "stdout" "stderr"))
 
+(define (start-child [command : process.ProcessCommand]) : process.ProcessChild
+  (match (process.start command)
+    [(OkProcessChild child) child]
+    [(ErrProcessChild error) (io.panic (process.error-message error))]))
+
+(unsafe
+  (define (assert-async-overlap) : unit
+    (unsafe
+      (let
+        [name : String
+          (str_cat.str-cat
+            "TypeLispAsync-"
+            (string.int->string (cast (get-pid) : i64)))]
+        [ready : i64 (release-event (& name))]
+        [done : i64
+          (release-event (& (str_cat.str-cat (string.copy (& name)) "-done")))]
+        (test.assert-true
+          (env.set! "TYPELISP_ASYNC_INHERITED" "parent")
+          "set inherited env")
+        (test.assert-true
+          (env.set! "TYPELISP_ASYNC_OVERRIDDEN" "parent")
+          "set overridden env")
+        (with
+          ([first
+              (start-child
+                (process.command-with-stdin
+                  (process.command-with-env
+                    (process.command-with-cwd
+                      (process.command-with-arg
+                        (process.command-with-arg
+                          (command "async-one")
+                          (string.copy (& name)))
+                        "arg with \"quotes\" and trailing slash\\")
+                      (env.var-value "TEMP"))
+                    "TYPELISP_ASYNC_OVERRIDDEN"
+                    "child")
+                  (payload)))
+              process.cleanup-process-child]
+            [second
+              (start-child
+                (process.command-with-arg (command "async-two") name))
+              process.cleanup-process-child])
+          (expect (process.wait (&mut second)) 37 "two stdout" "two stderr")
+          (expect
+            (process.wait (&mut first))
+            3221225477
+            "one stdout"
+            "one stderr"))
+        (test.assert-true (!= (close-handle done) 0) "close parent done event")
+        (test.assert-true
+          (!= (close-handle ready) 0)
+          "close parent ready event")))))
+
+(define (assert-async-drop) : unit
+  (with
+    ([child
+        (start-child (process.command-with-stdin (command "capture") (payload)))
+        process.cleanup-process-child])
+    unit))
+
+(cfg
+  process-windows-test-hooks
+  (define (assert-async-failures) : unit
+    (process_runtime.windows-test-arm 15 1 24)
+    (match (process.start (command "simple"))
+      [(OkProcessChild _) (io.panic "injected create succeeded")]
+      [(ErrProcessChild error)
+        (test.assert-string-eq
+          (& (process.error-message error))
+          "process: CreateProcessA failed (1234); cleanup: CloseHandle(stdin reader) failed (1235)"
+          "async create error")])
+    (process_runtime.windows-test-arm 30 1 0)
+    (match (process.start
+      (process.command-with-stdin (command "capture") (payload)))
+      [(OkProcessChild _) (io.panic "injected worker launch succeeded")]
+      [(ErrProcessChild error)
+        (test.assert-string-eq
+          (& (process.error-message error))
+          "process: CreateThread(stdin) failed (1234)"
+          "async worker launch error")])
+    (let
+      [operations : (Array i64 4) (array 17 22 16 31)]
+      [messages : (Array String 4)
+        (array
+          "process: WaitForSingleObject failed (1234)"
+          "process: ReadFile(stdout) failed (1234)"
+          "process: WriteFile(stdin) failed (1234)"
+          "process: WaitForSingleObject(stdin worker) failed (1234)")]
+      [i : i64 0]
+      (while (< i 4)
+        (let
+          [operation : i64 (array-ref operations i)]
+          (process_runtime.windows-test-arm operation 1 0)
+          (with
+            ([child
+                (start-child
+                  (if (>= i 2)
+                    (process.command-with-stdin (command "simple") (payload))
+                    (command "simple")))
+                process.cleanup-process-child])
+            (match (process.wait (&mut child))
+              [(OkProcessOutput _) (io.panic "injected async wait succeeded")]
+              [(ErrProcessOutput error)
+                (test.assert-string-eq
+                  (& (process.error-message error))
+                  (& (array-ref messages i))
+                  "async wait error")]))
+          (set! i (+ i 1)))))))
+
 (unsafe
   (define (handle-count) : i64
     (unsafe
@@ -323,7 +490,7 @@
         (test.assert-true (!= (close-handle sentinel) 0) "close sentinel")))))
 
 (unsafe
-  (define (assert-ambient-stdin) : unit
+  (define (assert-ambient-stdin [async? : bool]) : unit
     (unsafe
       (let
         [previous : i64 (get-std-handle -10)]
@@ -351,7 +518,13 @@
           (test.assert-true
             (!= (set-std-handle -10 reader) 0)
             "install caller stdin")
-          (expect (process.output (command "ambient")) 9 "" "")
+          (if async?
+            (with
+              ([child
+                  (start-child (command "ambient"))
+                  process.cleanup-process-child])
+              (expect (process.wait (&mut child)) 9 "" ""))
+            (expect (process.output (command "ambient")) 9 "" ""))
           (test.assert-i64-eq
             (get-std-handle -10)
             reader
@@ -551,15 +724,28 @@
       ""
       "")
     (unsafe
+      (assert-async-overlap))
+    (with
+      ([empty
+          (start-child (process.command-with-stdin (command "empty") ""))
+          process.cleanup-process-child]
+        [early
+          (start-child (process.command-with-stdin (command "early") (payload)))
+          process.cleanup-process-child])
+      (expect (process.wait (&mut early)) 10 "" "")
+      (expect (process.wait (&mut empty)) 8 "" ""))
+    (unsafe
       (assert-descendant-stdin))
     (unsafe
-      (assert-ambient-stdin))
+      (assert-ambient-stdin false)
+      (assert-ambient-stdin true))
     (unsafe
       (assert-allowlist))
     (cfg
       process-windows-test-hooks
       (begin
         (faults)
+        (assert-async-failures)
         (process_runtime.windows-test-arm 25 1 0)
         (expect
           (process.output
@@ -575,7 +761,12 @@
     (let
       [jobs : i64 0]
       (while (< jobs 32)
-        (success)
+        (assert-async-drop)
+        (with
+          ([child
+              (start-child (command "simple"))
+              process.cleanup-process-child])
+          (expect (process.wait (&mut child)) 12 "stdout" "stderr"))
         (set! jobs (+ jobs 1))))
     (test.assert-i64-eq
       (unsafe

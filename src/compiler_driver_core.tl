@@ -466,8 +466,9 @@
   (if (=
     (compiler_ast_types.ast-node-pool-owner-arena-handle)
     (compiler_ast_types.ast-node-pool-context-owner-arena pools))
-    (compiler_ast_types.ast-node-pool-context-install!
-      (array-ref compiler-driver-detached-compat-pools 0))
+    (unsafe
+      (compiler_ast_types.ast-node-pool-context-install!
+        (array-ref compiler-driver-detached-compat-pools 0)))
     unit))
 
 (define (compiler-driver-state-new-for-compile-with-load-session
@@ -607,8 +608,9 @@
   (set!
     (array-ref compiler-driver-active-state-surface-arena 0)
     (compiler-driver-state-surface-arena state))
-  (compiler_ast_types.ast-node-pool-context-install!
-    (compiler-driver-state-pool-context state)))
+  (unsafe
+    (compiler_ast_types.ast-node-pool-context-install!
+      (compiler-driver-state-pool-context state))))
 
 ;; The most recently installed driver state's own pool arena, or 0 when no
 ;; state is installed. The allocation snapshot reports this as `state-pool-arena`
@@ -2951,8 +2953,8 @@
   (compiler_lower.compiler-lower-arena-state-release-scratch!
     (& (compiler_lower.compiler-lower-state-arenas lower-state))))
 
-;; Package builds may run TLci, direct-object, and doctest passes after an
-;; assembly emit while keeping the loaded AST alive. A full file-state reset
+;; Package builds may run TLCI and doctest passes after an assembly emit while
+;; keeping the loaded AST alive. A full file-state reset
 ;; would invalidate those loaded pools, but the lowered IR has already been
 ;; consumed by the backend and can be dropped at any opt level.
 (define (compiler-driver-release-lower-arenas-after-emit!
@@ -5274,7 +5276,7 @@
 (define (compiler-driver-restore-parent-session!
   [home : arena.Arena]
   [parent : compiler_load.CompilerLoadSessionState]
-  [pools : compiler_ast_types.AstNodePoolContext]
+  [pools : compiler_ast_types.AstPoolSelection]
   [interns : ci.InternCompatState]
   [builtins : cbi.CompilerBuiltinIdsState]) : unit
   (in-arena
@@ -5283,8 +5285,7 @@
       ;; unsafe: installs global intern state; replaced before this arena ends
       (ci.intern-compat-state-install! interns))
     (unsafe
-      ;; unsafe: installs global AST pool state; replaced before this arena ends
-      (compiler_ast_types.ast-node-pool-context-install! pools))
+      (compiler_ast_types.ast-pool-selection-restore! pools))
     (if (array-ref parent.intern-state-ready 0)
       (unsafe
         ;; unsafe: installs the global load session; replaced before this arena ends
@@ -5306,7 +5307,7 @@
   (state CompilerDriverState)
   (frontend-arena (__tl_dyn-array i64))
   (home arena.Arena)
-  (home-pools compiler_ast_types.AstNodePoolContext)
+  (home-pools compiler_ast_types.AstPoolSelection)
   (home-interns ci.InternCompatState)
   (home-builtins cbi.CompilerBuiltinIdsState)
   (parent compiler_load.CompilerLoadSessionState)
@@ -5324,8 +5325,8 @@
   [home : arena.Arena]
   [paths : (& cli_option.CompilerInvocationPaths)]) : CompilerDriverPackageRuntimeScope
   (let
-    [home-pools : compiler_ast_types.AstNodePoolContext
-      (compiler_ast_types.ast-node-pool-context-capture-active)]
+    [home-pools : compiler_ast_types.AstPoolSelection
+      (compiler_ast_types.ast-pool-selection-save)]
     [home-interns : ci.InternCompatState
       (ci.intern-compat-state-capture-active)]
     [home-builtins : cbi.CompilerBuiltinIdsState (cbi.state-capture)]
@@ -5666,8 +5667,8 @@
     [home : arena.Arena (arena.current)]
     [parent : compiler_load.CompilerLoadSessionState
       (compiler_load.compiler-load-active-session-state-shared-view)]
-    [home-pools : compiler_ast_types.AstNodePoolContext
-      (compiler_ast_types.ast-node-pool-context-capture-active)]
+    [home-pools : compiler_ast_types.AstPoolSelection
+      (compiler_ast_types.ast-pool-selection-save)]
     [home-interns : ci.InternCompatState
       (ci.intern-compat-state-capture-active)]
     [home-builtins : cbi.CompilerBuiltinIdsState (cbi.state-capture)]
@@ -5685,7 +5686,6 @@
             (& parent.invocation-paths))]
         [_install-pools : unit
           (unsafe
-            ;; unsafe: installs global AST pool state; replaced before this arena ends
             (compiler_ast_types.ast-node-pool-context-install! pools))]
         [_install-interns : unit
           (unsafe

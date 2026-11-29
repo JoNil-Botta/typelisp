@@ -63,35 +63,13 @@
         "process async missing executable spawn failed")
       (assert-owned-string-eq
         (process.error-message error)
-        "process: spawn failed"
+        (cfg
+          windows
+          "process: CreateProcessA failed (2)"
+          "process: spawn failed")
         "process async spawn failed message")]
     [(OkProcessChild _)
       (io.panic "process async missing executable should fail")]))
-
-(define (assert-process-child-unsupported [result : process.ResultProcessChild]) : unit
-  (match result
-    [(ErrProcessChild error)
-      (test.assert-true
-        (process.error-unsupported? (process.clone-process-error (& error)))
-        "process async unsupported")
-      (assert-owned-string-eq
-        (process.error-message error)
-        "process: async child handles are not supported by this runtime"
-        "process async unsupported message")]
-    [(OkProcessChild _) (io.panic "process async should be unsupported")]))
-
-(define (assert-process-output-unsupported
-  [result : process.ResultProcessOutput]) : unit
-  (match result
-    [(ErrProcessOutput error)
-      (test.assert-true
-        (process.error-unsupported? (process.clone-process-error (& error)))
-        "process async wait unsupported")
-      (assert-owned-string-eq
-        (process.error-message error)
-        "process: async child handles are not supported by this runtime"
-        "process async wait unsupported message")]
-    [(OkProcessOutput _) (io.panic "process async wait should be unsupported")]))
 
 (define (assert-process-output-invalid-child
   [result : process.ResultProcessOutput]
@@ -304,13 +282,36 @@
         ""
         "")
       (assert-process-spawn-failed (process.output (windows-missing-command)))
-      (assert-process-child-unsupported
-        (process.start (windows-process-command)))
+      (assert-process-child-spawn-failed
+        (process.start (windows-missing-command)))
       (with
-        ([fabricated
-            (process.ProcessChild (box 0))
+        ([first
+            (assert-process-child-result
+              (process.start (windows-process-command)))
+            process.cleanup-process-child]
+          [second
+            (assert-process-child-result
+              (process.start (windows-high-exit-command)))
+            process.cleanup-process-child]
+          [fabricated
+            (process.ProcessChild (box (deref first.authority)))
             process.cleanup-process-child])
-        (assert-process-output-unsupported (process.wait (&mut fabricated))))
+        (assert-process-output-invalid-child
+          (process.wait (&mut fabricated))
+          "fabricated live token")
+        (assert-process-output-result
+          (process.wait (&mut second))
+          3221225477
+          ""
+          "")
+        (assert-process-output-result
+          (process.wait (&mut first))
+          7
+          "stdout=ok\r\n"
+          "stderr=err\r\n")
+        (assert-process-output-invalid-child
+          (process.wait (&mut first))
+          "repeated child wait"))
       42)
     (begin
       (assert-process-output-result

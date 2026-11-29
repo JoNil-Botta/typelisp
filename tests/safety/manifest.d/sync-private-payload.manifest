@@ -1,0 +1,2 @@
+sync_mutex_private_atomic_string_ok|run-exit|tests/safety/sync_mutex_private_atomic_string_ok.tl|42|-
+sync_mutex_private_retag_reject|check-fail|tests/safety/sync_mutex_private_retag_reject.tl|-|owner proof for every reachable allocation

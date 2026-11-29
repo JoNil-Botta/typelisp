@@ -6704,20 +6704,24 @@
       (if (string.eq src-home "")
         0
         1)]
+    ;; This copy brackets its own staging register. Booking a second save on
+    ;; the terminator would restore its pre-edge value over a later phi.
     [reg : String
       (if (string.eq dst-home "")
         (if (be_operand.compiler-backend-float-type? ty)
-          (be_operand.compiler-backend-scavenge-xmm-reg
+          (be_operand.compiler-backend-scavenge-xmm-reg-for-staging
             dst
             exclude
             exclude-n
             "%xmm2"
+            be_operand.CompilerBackendXmmStaging.LocalPhi
             backend-state)
-          (be_operand.compiler-backend-scavenge-reg
+          (be_operand.compiler-backend-scavenge-reg-pick
             dst
             exclude
             exclude-n
             "%r8"
+            false
             backend-state))
         (owned_view.compiler-owned-shared-view dst-home))]
     ;; The scavenged staging register may host a value live through the edge even

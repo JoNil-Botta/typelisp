@@ -1,3 +1,5 @@
+(import build_run_core as build_run)
+
 ;; Single-pass embedded stdlib sysroot builder.
 ;; Loads, typechecks, and lowers the embedded stdlib ONCE, sharing the exact
 ;; checked program between `stdlib.tli` extraction and per-module `.s` emission
@@ -269,7 +271,61 @@
             embedded-stdlib-tlci
             (tlci.compiler-embedded-stdlib-tlci-session-close!))]))))
 
+(define (archive-modules!
+  [target-name : (& str)]
+  [asm-dir : (& str)]
+  [manifest : String]
+  [archive-path : (& str)]) : unit
+  (let
+    [target
+      (cond
+        [(string.eq target-name "linux-x86_64")
+          (be_state.CompilerBackendTarget.Linux)]
+        [(string.eq target-name "windows-x86_64")
+          (be_state.CompilerBackendTarget.Windows)]
+        [else (io.panic "build-stdlib-sysroot: unsupported archive target")])]
+    [text (byte_buf.to-string (io.read-file manifest))]
+    [count : i64 0]
+    [size (string.string-length (& text))]
+    (for [i (iterator.range 0 size)]
+      (when (= (string.string-ref (& text) i) '\n') (+= count 1)))
+    (let
+      [files (__tl_make-array String count)]
+      [start : i64 0]
+      [row : i64 0]
+      (for [i (iterator.range 0 size)]
+        (when
+          (= (string.string-ref (& text) i) '\n')
+          (set!
+            (array-ref files row)
+            (string.substring (& text) start (- i start)))
+          (set! start (+ i 1))
+          (+= row 1)))
+      (unless
+        (= start size)
+        (io.panic "build-stdlib-sysroot: unterminated module manifest"))
+      (match (build_run.source-tool-assemble-module-archive
+        target
+        asm-dir
+        (& files)
+        "stdlib.s"
+        archive-path)
+        [(Ok) unit]
+        [(Err message) (io.panic message)]))))
+
 (define (main) : i64
+  (when
+    (= (io.arg-count) 6)
+    (let
+      [command (io.arg 1)]
+      (when
+        (string.eq (& command) "--archive")
+        (archive-modules!
+          (& (io.arg 2))
+          (& (io.arg 3))
+          (io.arg 4)
+          (& (io.arg 5)))
+        (return 0))))
   (when
     (!= (io.arg-count) 7)
     (io.panic

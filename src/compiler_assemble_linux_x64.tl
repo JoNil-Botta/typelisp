@@ -5,6 +5,7 @@
 (import compiler_linux_asm_symbols as sym)
 (import compiler_linux_asm_resolve as resolve)
 (import compiler_object_elf as elf)
+(import compiler_object_archive as archive)
 (import compiler_object_layout as layout)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.byte_le)
@@ -28,7 +29,8 @@
   (symbols buf.ByteBufBuilder)
   (strings buf.ByteBufBuilder)
   (indices (__tl_dyn-array i64))
-  (first-global i64))
+  (first-global i64)
+  (exports archive.ExportSummary))
 
 (defenum ResultTables
   (Ok Tables)
@@ -38,13 +40,18 @@
   [image : (& img asm.Image)]
   [values : (&mut vals resolve.Values)]
   [signatures : (& (__tl_dyn-array i64))]
-  [first-section : i64]) : ResultTables
+  [first-section : i64]
+  [archive? : bool]) : ResultTables
   (let
     [n image.table.entries.len]
     [syms (buf.byte-buf-builder-new)]
     [strs (buf.byte-buf-builder-new)]
     [indices (__tl_make-array i64 n)]
     [first-global : i64 0]
+    [exports (archive.empty-summary)]
+    (when
+      (and archive? (> n archive.max-symbols))
+      (return (Err "archive assembly exceeds symbol row limit")))
     (elf.push-symbol! (&mut syms) 0 0 0 0 0 0)
     (buf.byte-buf-builder-push (&mut strs) (cast 0 : u8))
     (for [i (iterator.range 0 image.items.len)]
@@ -95,6 +102,9 @@
               (unless
                 (= size.section resolve.absolute)
                 (return (Err "symbol size is not absolute")))
+              (when
+                (and archive? (!= shndx 0) (!= binding 0))
+                (try (archive.record-export! (&mut exports) (& s.name) i)))
               (set! (array-ref indices i) (/ syms.len 24))
               (elf.push-symbol!
                 (&mut syms)
@@ -107,7 +117,7 @@
               (elf.compiler-object-elf-push-shstrtab-name!
                 (&mut strs)
                 (& s.name)))))))
-    (Ok (Tables syms strs indices first-global))))
+    (Ok (Tables syms strs indices first-global exports))))
 
 (define (link-order [image : (& img asm.Image)] [name : (& str)]) : i64
   (let
@@ -153,7 +163,10 @@
         (+= addend v.offset))
       (elf.push-rela! out r.offset target r.ty addend))))
 
-(define (assemble-image [image : (&mut img asm.Image)] [debug : (& dbg.Debug)]) : elf.ResultCompilerObjectElf
+(define (assemble-image
+  [image : (&mut img asm.Image)]
+  [debug : (& dbg.Debug)]
+  [archive? : bool]) : archive.ResultObject
   (for [i (iterator.range 0 image.items.len)]
     (try (asm.relax! (&mut (array-ref image.items.slots i)) i (& image.table))))
   (let
@@ -195,7 +208,13 @@
             (+= next 1))))
       (let
         [tables
-          (try (symbol-tables image (&mut values) (& groups) first-section))]
+          (try
+            (symbol-tables
+              image
+              (&mut values)
+              (& groups)
+              first-section
+              archive?))]
         [symtab next]
         [total (+ symtab 3)]
         [rows (__tl_make-array elf.ElfSectionHeader total)]
@@ -337,13 +356,19 @@
               (buf.byte-buf-builder-finish-string (& names))
               headers
               symtab)]
-          (elf.serialize (& plan) (Assembled (& contents))))))))
+          [bytes (try (elf.serialize (& plan) (Assembled (& contents))))]
+          (Ok (archive.Object bytes tables.exports)))))))
 
 ;; The caller owns a scratch scope covering assembly and the object write.
-(define (assemble-linux-x64 [final-text : (& str)]) : elf.ResultCompilerObjectElf
+(define (assemble-linux-x64-object [final-text : (& str)] [archive? : bool]) : archive.ResultObject
   (let
     [parser (reader.new-reader)]
     (try (reader.parse-final! (&mut parser) final-text))
     (try
       (asm.select-section! (&mut parser.image) ".note.GNU-stack" 0 0 0 -1 ""))
-    (assemble-image (&mut parser.image) (& parser.debug))))
+    (assemble-image (&mut parser.image) (& parser.debug) archive?)))
+
+(define (assemble-linux-x64 [final-text : (& str)]) : elf.ResultCompilerObjectElf
+  (let
+    [object (try (assemble-linux-x64-object final-text false))]
+    (Ok object.bytes)))

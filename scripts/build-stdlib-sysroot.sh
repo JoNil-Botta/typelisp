@@ -26,7 +26,7 @@ from a single typecheck + lower pass over the embedded stdlib.
 Options:
   --target <linux-x86_64|windows-x86_64>  Target platform (default: host target)
   --opt-level <0|1|2>                     Optimization level (default: 2)
-  --jobs <N>                              Parallel assembly jobs (default: auto)
+  --jobs <N>                              Legacy assembly job limit; archive assembly now runs in one process
 EOF
 }
 
@@ -75,11 +75,9 @@ done
 case "$TARGET" in
     linux-x86_64)
         TRIPLE=x86_64-unknown-linux-gnu
-        TARGET_OBJ_EXT=o
         ;;
     windows-x86_64)
         TRIPLE=x86_64-pc-windows-msvc
-        TARGET_OBJ_EXT=obj
         ;;
     *)
         echo "build-stdlib-sysroot: unsupported target: $TARGET" >&2
@@ -95,16 +93,7 @@ case "$OPT_LEVEL" in
         ;;
 esac
 
-if [ -z "$JOBS" ]; then
-    if command -v nproc >/dev/null 2>&1; then
-        JOBS=$(nproc)
-    else
-        JOBS=4
-    fi
-    if [ "$JOBS" -gt 8 ]; then
-        JOBS=8
-    fi
-fi
+: "${JOBS:=1}"
 case "$JOBS" in
     '' | *[!0-9]* | 0*)
         echo "build-stdlib-sysroot: --jobs must be a positive integer: $JOBS" >&2
@@ -128,24 +117,6 @@ fi
 
 # Configure host toolchain for building the host-runnable builder tool.
 configure_toolchain linker-only
-
-# Check the target toolchain before doing heavy work.
-TARGET_AR=
-TARGET_AR_KIND=
-if [ "$TARGET" = linux-x86_64 ]; then
-    command -v ar >/dev/null 2>&1 || fail "build-stdlib-sysroot: linux target requires 'ar'"
-    TARGET_AR=ar
-    TARGET_AR_KIND=gnu
-else
-    if TARGET_AR=$(resolve_llvm_ar); then
-        TARGET_AR_KIND=llvm-coff
-    elif command -v lib.exe >/dev/null 2>&1; then
-        TARGET_AR=$(command -v lib.exe)
-        TARGET_AR_KIND=msvc-lib
-    else
-        fail "build-stdlib-sysroot: windows target requires 'llvm-ar' or 'lib.exe'"
-    fi
-fi
 
 # Query target compiler's producer identity so stdlib.tli matches it exactly.
 if PRODUCER_IDENTITY=$("$COMPILER" --producer-identity 2>/dev/null); then
@@ -179,7 +150,7 @@ TOOL_SOURCE_HASHES=$(
 )
 TOOL_SOURCE_HASH=$(printf '%s\n' "$TOOL_SOURCE_HASHES" | LC_ALL=C sort | ci_compiler_artifact_sha256_stdin)
 COMPILER_HASH=$(ci_compiler_artifact_sha256_stdin < "$COMPILER")
-TOOL_KEY=$(printf '%s\n' "$COMPILER_HASH" "$TOOL_SOURCE_HASH" "$NL_HOST_OS" "$TLCI_HASH" "tool-opt-1-typelisp-assembler" |
+TOOL_KEY=$(printf '%s\n' "$COMPILER_HASH" "$TOOL_SOURCE_HASH" "$NL_HOST_OS" "$TLCI_HASH" "tool-opt-1-owned-archive-v1" |
     ci_compiler_artifact_sha256_stdin)
 TOOL_CACHE="$ROOT/target/build-stdlib-sysroot/tools/$TOOL_KEY"
 BUILDER_BIN="$TOOL_CACHE/build-stdlib-sysroot$NL_BIN_EXT"
@@ -224,16 +195,16 @@ if [ ! -x "$BUILDER_BIN" ]; then
     trap - EXIT HUP INT TERM
 fi
 
-mkdir -p "$ROOT/target/build-stdlib-sysroot"
-WORKDIR=$(mktemp -d "$ROOT/target/build-stdlib-sysroot/run.XXXXXX")
+DEST_DIR="$OUT_DIR/lib/$TRIPLE"
+mkdir -p "$DEST_DIR"
+WORKDIR=$(mktemp -d "$DEST_DIR/.stage.XXXXXX")
 trap 'rm -rf -- "$WORKDIR"' EXIT HUP INT TERM
 
 ASM_DIR="$WORKDIR/asm"
-OBJ_DIR="$WORKDIR/obj"
 MANIFEST="$WORKDIR/manifest.txt"
 TLI_TMP="$WORKDIR/stdlib.tli"
 LIB_TMP="$WORKDIR/libstdlib.a"
-mkdir -p "$ASM_DIR" "$OBJ_DIR"
+mkdir -p "$ASM_DIR"
 
 echo "[build-stdlib-sysroot] lowering and emitting per-module assembly ($TARGET, opt-level $OPT_LEVEL, producer=$PRODUCER_IDENTITY)"
 "$BUILDER_BIN" "$TLI_TMP" "$ASM_DIR" "$MANIFEST" "$TARGET" "$OPT_LEVEL" "$PRODUCER_IDENTITY"
@@ -241,61 +212,8 @@ echo "[build-stdlib-sysroot] lowering and emitting per-module assembly ($TARGET,
 [ -s "$TLI_TMP" ] || fail "build-stdlib-sysroot: builder emitted no stdlib.tli"
 [ -s "$MANIFEST" ] || fail "build-stdlib-sysroot: builder emitted empty module manifest"
 
-echo "[build-stdlib-sysroot] assembling modules (jobs=$JOBS)"
-ASM_QUEUE="$WORKDIR/asm-pool.queue"
-ASM_POOL="$WORKDIR/asm-pool"
-: > "$ASM_QUEUE"
-while IFS= read -r asm_name; do
-    [ -n "$asm_name" ] || continue
-    printf '%s|1\n' "$asm_name" >> "$ASM_QUEUE"
-done < "$MANIFEST"
-
-bounded_pool_run_job() {
-    _asm_file=$1
-    _obj_file="${_asm_file%.s}.$TARGET_OBJ_EXT"
-    if [ "$TARGET" = linux-x86_64 ]; then
-        "$COMPILER" assemble "$ASM_DIR/$_asm_file" -o "$OBJ_DIR/$_obj_file"
-    else
-        "$COMPILER" assemble "$ASM_DIR/$_asm_file" -o "$OBJ_DIR/$_obj_file" --target "$TARGET"
-    fi
-}
-
-BOUNDED_POOL_LABEL=sysroot-asm
-bounded_pool_init "$ASM_POOL" "$JOBS" "$ASM_QUEUE" || exit 1
-bounded_pool_start "$ASM_POOL" "$JOBS"
-bounded_pool_join "$ASM_POOL" || exit 1
-
-echo "[build-stdlib-sysroot] archiving deterministic libstdlib.a ($TARGET_AR_KIND)"
-rm -f "$LIB_TMP"
-OBJ_LIST_FILE="$WORKDIR/objects.txt"
-: > "$OBJ_LIST_FILE"
-while IFS= read -r asm_name; do
-    [ -n "$asm_name" ] || continue
-    obj_name="${asm_name%.s}.$TARGET_OBJ_EXT"
-    [ -s "$OBJ_DIR/$obj_name" ] || fail "build-stdlib-sysroot: missing assembled object $obj_name"
-    printf '%s\n' "$obj_name" >> "$OBJ_LIST_FILE"
-done < "$MANIFEST"
-
-(
-    cd "$OBJ_DIR"
-    set --
-    while IFS= read -r obj_name; do
-        [ -n "$obj_name" ] || continue
-        set -- "$@" "$obj_name"
-    done < "$OBJ_LIST_FILE"
-    case "$TARGET_AR_KIND" in
-        gnu)
-            "$TARGET_AR" rcsD "$LIB_TMP" "$@"
-            ;;
-        llvm-coff)
-            "$TARGET_AR" --format=coff rcsD "$LIB_TMP" "$@"
-            ;;
-        msvc-lib)
-            lib_tmp_win=$(to_windows_path "$LIB_TMP")
-            MSYS2_ARG_CONV_EXCL='*' "$TARGET_AR" /NOLOGO /Brepro "/OUT:$lib_tmp_win" "$@"
-            ;;
-    esac
-)
+echo "[build-stdlib-sysroot] assembling and archiving deterministic libstdlib.a ($TARGET)"
+"$BUILDER_BIN" --archive "$TARGET" "$ASM_DIR" "$MANIFEST" "$LIB_TMP"
 
 [ -s "$LIB_TMP" ] || fail "build-stdlib-sysroot: archiver emitted empty libstdlib.a"
 chmod 0644 "$TLI_TMP" "$LIB_TMP" 2>/dev/null || true
@@ -314,8 +232,6 @@ elif [ "$TARGET" = windows-x86_64 ] && command -v llvm-nm >/dev/null 2>&1; then
     fi
 fi
 
-DEST_DIR="$OUT_DIR/lib/$TRIPLE"
-mkdir -p "$DEST_DIR"
 mv -f "$TLI_TMP" "$DEST_DIR/stdlib.tli"
 mv -f "$LIB_TMP" "$DEST_DIR/libstdlib.a"
 

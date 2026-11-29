@@ -5,10 +5,11 @@
 (import compiler_linux_asm_layout as asm)
 (import compiler_linux_asm_resolve as resolve)
 (import compiler_object_coff as coff)
+(import compiler_object_archive as archive)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.iterator)
 
-(define (assemble-windows-x64 [final-text : (& str)]) : coff.ResultCompilerObjectCoff
+(define (assemble-windows-x64-object [final-text : (& str)] [archive? : bool]) : archive.ResultObject
   (let
     [parser (reader.new-windows-reader)]
     (try (reader.parse-final! (&mut parser) final-text))
@@ -42,4 +43,9 @@
               (&mut (array-ref raw i)))))
         (try (unwind.generate! (& parser.unwind) image (&mut raw)))
         (try (cv.generate! (& parser.codeview) image (& values) (&mut raw)))
-        (object.serialize image (& values) raw)))))
+        (object.serialize image (& values) raw archive?)))))
+
+(define (assemble-windows-x64 [final-text : (& str)]) : coff.ResultCompilerObjectCoff
+  (let
+    [object (try (assemble-windows-x64-object final-text false))]
+    (Ok object.bytes)))

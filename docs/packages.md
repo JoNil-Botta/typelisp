@@ -293,13 +293,22 @@ pool reset and image release/remap cycles.
 resolution and build profile rules, then executes `bin` package artifacts;
 runtime arguments are passed after `--`.
 
-Windows `staticlib` archives are byte-reproducible when their COFF object input
-is unchanged. TypeLisp invokes discovered MSVC `lib.exe` with `/Brepro`, or
-falls back to `llvm-ar --format=coff rcsD`. `TYPELISP_WINDOWS_LIB` may override
-the executable with a path or PATH-resolved name whose basename is
-`lib[.exe]` or `llvm-ar[.exe]`; TypeLisp selects the corresponding deterministic
-argument contract. Other basenames, including `llvm-lib`, are rejected rather
-than silently producing a timestamp-bearing archive.
+TypeLisp writes GNU `.a` archives on Linux and Microsoft COFF `.lib`
+archives on Windows. The in-process assemblers provide the object bytes and
+their defined external symbols. The archive writer preserves module order and
+uses logical member names derived from package and module identities. The GNU
+index follows member order and each member's export order. The Microsoft
+library adds a second index sorted by symbol bytes, with ties in first-index
+order. Both profiles use zero timestamps, user IDs and group IDs and fixed
+member modes.
+
+The package freshness record includes the archive profile and a fingerprint of
+the published archive, including its members and indexes. A failed render or
+staged write preserves the previous generation. Owned archives require no
+external archiver. `TYPELISP_WINDOWS_LIB` remains visible in native-tool
+configuration reports for the external tool binding. Explicit native archives,
+including C-wrapper libraries, are passed to the final linker in manifest
+order.
 
 Dependencies may be local paths or git/GitHub pins (`rev`, `tag`, or
 `branch`). Remote pins resolve through `typelisp.lock` — a deterministic

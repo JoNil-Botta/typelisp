@@ -1,4 +1,5 @@
 (import compiler_object_coff as coff)
+(import compiler_object_archive as archive)
 (import compiler_linux_asm_layout as asm)
 (import compiler_linux_asm_resolve as resolve)
 (import compiler_linux_asm_symbols as sym)
@@ -92,13 +93,14 @@
 (defstruct SymbolIndex
   (sections (__tl_dyn-array i64))
   (names (__tl_dyn-array i64))
+  (section-prefix i64)
   (count i64))
 
 (define (symbol-index [image : (& img asm.Image)] [values : (& resolve.Values)]) : SymbolIndex
   (let
     [n image.items.len]
     [m image.table.entries.len]
-    [index (SymbolIndex (__tl_make-array i64 n) (__tl_make-array i64 m) 0)]
+    [index (SymbolIndex (__tl_make-array i64 n) (__tl_make-array i64 m) 0 0)]
     (for [i (iterator.range 0 m)]
       (set! (array-ref index.names i) -1))
     (for [i (iterator.range 0 n)]
@@ -110,6 +112,7 @@
           (and (>= s.group 0) (!= s.entry-size 5))
           (set! (array-ref index.names s.group) index.count)
           (+= index.count 1))))
+    (set! index.section-prefix index.count)
     (for [i (iterator.range 0 m)]
       (let
         [s : (& img sym.Symbol) (& (array-ref image.table.entries.slots i))]
@@ -172,10 +175,12 @@
 (define (serialize
   [image : (& img asm.Image)]
   [values : (& vals resolve.Values)]
-  [raw : (__tl_dyn-array buf.ByteBufBuilder)]) : coff.ResultCompilerObjectCoff
+  [raw : (__tl_dyn-array buf.ByteBufBuilder)]
+  [archive? : bool]) : archive.ResultObject
   (let
     [n image.items.len]
     [m image.table.entries.len]
+    [exports (archive.empty-summary)]
     [index (symbol-index image values)]
     [rows (__tl_make-array coff.CoffSectionHeader n)]
     [names (__tl_make-array String n)]
@@ -186,6 +191,9 @@
     [offset (+ 20 (* n 40))]
     (when (> n 32767) (return (Err "too many COFF sections")))
     (byte_le.push-u32! (&mut strings) 0)
+    (when
+      (and archive? (> m archive.max-symbols))
+      (return (Err "archive assembly exceeds symbol row limit")))
     (for [i (iterator.range 0 n)]
       (let
         [s : (& img asm.Section) (& (array-ref image.items.slots i))]
@@ -251,14 +259,27 @@
         [s : (& img sym.Symbol) (& (array-ref image.table.entries.slots i))]
         [v : (& vals resolve.Value) (& (array-ref values.items i))]
         [sec v.section]
+        [emitted (array-ref index.names i)]
+        [external?
+          (or (> s.binding 0) (= sec resolve.undefined) (= sec resolve.common))]
         (when
           (and
             (= sec resolve.undefined)
             (temporary? (& s.name))
             (not s.is-alias))
           (return (Err "undefined local COFF symbol")))
+        ;; COMDAT keys are real public definitions emitted with section rows.
+        ;; Collect them here in source order along with ordinary externals.
         (when
-          (= (array-ref index.names i) (/ symbols.len 18))
+          (and
+            archive?
+            (>= emitted 0)
+            (or
+              (< emitted index.section-prefix)
+              (and external? (!= sec resolve.undefined))))
+          (try (archive.record-export! (&mut exports) (& s.name) i)))
+        (when
+          (= emitted (/ symbols.len 18))
           (when (= s.binding 2) (return (Err "unsupported COFF weak symbol")))
           (symbol!
             (&mut symbols)
@@ -268,10 +289,7 @@
               s.size.constant
               v.offset)
             (cond [(>= sec 0) (+ sec 1)] [(= sec resolve.absolute) -1] [else 0])
-            (if (or
-              (> s.binding 0)
-              (= sec resolve.undefined)
-              (= sec resolve.common))
+            (if external?
               2
               3)
             0))))
@@ -290,9 +308,12 @@
             (set! row.relocs 0))))
       (let
         [assembled (coff.CoffAssembly names raw relocs symbols strings)]
-        (coff.serialize
-          (& rows)
-          size
-          sym-offset
-          index.count
-          (Assembled (& assembled)))))))
+        [bytes
+          (try
+            (coff.serialize
+              (& rows)
+              size
+              sym-offset
+              index.count
+              (Assembled (& assembled))))]
+        (Ok (archive.Object bytes exports))))))

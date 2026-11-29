@@ -18,6 +18,8 @@
 (import compiler_profile_state as profile_state)
 (import compiler_lower)
 (import compiler_backend as backend)
+(import compiler_archive as archive)
+(import compiler_object_archive as archive_object)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_ast_types as ast)
@@ -1592,21 +1594,185 @@
           (source-tool-assemble-text target (& asm-path) (& obj-path) asm)))]
     (source-tool-link tools target obj-path bin-path link-inputs debug?)))
 
-(define (source-tool-assemble-and-archive
-  [tools : (& native_tools.SourceToolBindings)]
+(define (source-tool-archive-profile [target : be_state.CompilerBackendTarget]) : String
+  (archive.profile-name target))
+
+(define (source-tool-archive-member-name
+  [asm-name : (& str)]
+  [target : be_state.CompilerBackendTarget]) : String
+  (let
+    [n (string.string-length asm-name)]
+    [stem
+      (if (and (> n 2) (string.is-string-prefix-at asm-name ".s" (- n 2)))
+        (string.substring asm-name 0 (- n 2))
+        (string.copy asm-name))]
+    (str_cat.str-cat
+      stem
+      (match target
+        [(Linux) ".o"]
+        [(Windows) ".obj"]))))
+
+(define (source-tool-assemble-archive-member-text
   [target : be_state.CompilerBackendTarget]
+  [name : String]
+  [asm : (& str)])
+  (:cold) : archive_object.ResultMember
+  (let
+    [object
+      (try
+        (match target
+          [(Linux) (linux_asm.assemble-linux-x64-object asm true)]
+          [(Windows) (windows_asm.assemble-windows-x64-object asm true)]))]
+    (archive_object.member name target object archive.max-archive-bytes)))
+
+(define (source-tool-assemble-archive-member
+  [target : be_state.CompilerBackendTarget]
+  [name : String]
+  [asm-path : (& str)])
+  (:cold) : archive_object.ResultMember
+  (with-scratch
+    (match (io.try-read-file asm-path)
+      [(ErrIoBytes error)
+        (Err
+          (str_cat.str-cat
+            "Error: cannot read assembly "
+            (string.copy asm-path)
+            ": "
+            (io.error-message error)))]
+      [(OkIoBytes contents)
+        (match (source-tool-assemble-archive-member-text
+          target
+          name
+          (& (byte_buf.bytes-to-string (byte_buf.as-bytes (& contents)))))
+          [(Ok member) (Ok member)]
+          [(Err reason)
+            (Err
+              (str_cat.str-cat
+                "Error: cannot assemble archive member from "
+                (string.copy asm-path)
+                ": "
+                reason))])])))
+
+(define (source-tool-write-owned-archive
+  [target : be_state.CompilerBackendTarget]
+  [members : (__tl_dyn-array archive_object.Member)]
+  [archive-path : (& str)])
+  (:cold) : SourceToolCommandStatus
+  (match (archive.encode members target (archive.default-limits))
+    [(Err reason)
+      (Err
+        (str_cat.str-cat
+          "Error: cannot render archive "
+          (string.copy archive-path)
+          ": "
+          reason))]
+    [(Ok bytes)
+      (match (io.try-write-file archive-path (byte_buf.as-bytes (& bytes)))
+        [(OkIoUnit) Ok]
+        [(ErrIoUnit error)
+          (Err
+            (str_cat.str-cat
+              "Error: cannot write archive "
+              (string.copy archive-path)
+              ": "
+              (io.error-message error)))])]))
+
+(define (source-tool-assemble-and-archive-staged
+  [target : be_state.CompilerBackendTarget]
+  [member-name : String]
   [asm-path : String]
   [obj-path : String]
   [archive-path : String])
   (:cold) : SourceToolCommandStatus
   (let
-    [_
+    [member
       (try
-        (source-tool-assemble
-          target
-          asm-path
-          (owned_view.compiler-owned-shared-view obj-path)))]
-    (source-tool-archive tools target obj-path archive-path)))
+        (source-tool-assemble-archive-member target member-name (& asm-path)))]
+    [members (__tl_make-array archive_object.Member 1)]
+    (try
+      (source-tool-write-file
+        (& obj-path)
+        (& member.object.bytes)
+        "Error: cannot write staged archive object"))
+    (set! (array-ref members 0) member)
+    (source-tool-write-owned-archive target members (& archive-path))))
+
+(define (source-tool-assemble-and-archive
+  [target : be_state.CompilerBackendTarget]
+  [member-name : String]
+  [asm-path : String]
+  [obj-path : String]
+  [archive-path : String])
+  (:cold) : SourceToolCommandStatus
+  (with-scratch
+    (source-tool-assemble-and-archive-staged
+      target
+      member-name
+      asm-path
+      obj-path
+      archive-path)))
+
+(define (source-tool-assemble-module-archive-staged
+  [target : be_state.CompilerBackendTarget]
+  [asm-dir : (& dir str)]
+  [asm-files : (& files (__tl_dyn-array String))]
+  [empty-name : String]
+  [archive-path : (& path str)])
+  (:cold) : SourceToolCommandStatus
+  (let
+    [count (array-length asm-files)]
+    (when
+      (> count archive.max-archive-members)
+      (return (Err "Error: archive module count exceeds the profile limit")))
+    (let
+      [members
+        (__tl_make-array
+          archive_object.Member
+          (if (= count 0)
+            1
+            count))]
+      [total : i64 0]
+      (if (= count 0)
+        (set!
+          (array-ref members 0)
+          (try
+            (source-tool-assemble-archive-member-text
+              target
+              (source-tool-archive-member-name (& empty-name) target)
+              ".text\n")))
+        (for [i (iterator.range 0 count)]
+          (let
+            [asm-name : (& files str) (& (array-ref asm-files i))]
+            [path (fs.path-join asm-dir asm-name)]
+            [member
+              (try
+                (source-tool-assemble-archive-member
+                  target
+                  (source-tool-archive-member-name asm-name target)
+                  (& path)))]
+            (+= total (string.string-length (& member.object.bytes)))
+            (when
+              (> total archive.max-archive-bytes)
+              (return
+                (Err
+                  "Error: combined archive objects exceed the archive size limit")))
+            (set! (array-ref members i) member))))
+      (source-tool-write-owned-archive target members archive-path))))
+
+(define (source-tool-assemble-module-archive
+  [target : be_state.CompilerBackendTarget]
+  [asm-dir : (& dir str)]
+  [asm-files : (& files (__tl_dyn-array String))]
+  [empty-name : String]
+  [archive-path : (& path str)])
+  (:cold) : SourceToolCommandStatus
+  (with-scratch
+    (source-tool-assemble-module-archive-staged
+      target
+      asm-dir
+      asm-files
+      empty-name
+      archive-path)))
 
 ;; --- One link route ----------------------------------------------------------
 ;;

@@ -2463,6 +2463,31 @@
         env
         "compile-time evaluation limit exceeded"))))
 
+(define (compiler-ctfe-quote-child-provenance-ok?) : bool
+  (let
+    [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
+    [pools : ast.AstNodePoolContext (ctfe.ctfe-env-pools env)]
+    [bases : i64 (ast.ast-node-pool-context-expr-segment-bases (& pools))]
+    [session : cis.InternStructuralSessionHandle
+      (ctfe.ctfe-env-structural-session env)]
+    [name : i64 (ci.intern "quote-child")]
+    [child : i64
+      (ctfe.ctfe-ast-push
+        env
+        (Var (cis.intern-expression-name-id session 0 name name)))]
+    [quoted : i64 (ctfe.ctfe-ast-push env (Quote child))]
+    [origin : i64 (ast.ast-checked-syntax-origin -1 -1 false)]
+    [marker : i64 (ctfe.ctfe-ast-push env (MacroExpansion quoted origin -1))]
+    [projected : i64
+      (ctfe.ctfe-expr-project-child-with-pools pools marker child false)]
+    (and
+      (not (ctfe.macro-expression-pending-in-node? bases session marker))
+      (ctfe.macro-expression-pending-in-node? bases session projected)
+      (=
+        (ast.ast-syntax-pending-proof
+          (ast.ast-rebuilt-syntax-origin origin quoted child))
+        0))))
+
 (define (compiler-ctfe-checked-expr-constructors-ok?) : bool
   (let
     [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
@@ -4611,6 +4636,7 @@
     (unless (compiler-ctfe-expr-list-fold-sketch-ok?) (return 1))
     (unless (compiler-ctfe-builtin-dispatch-reset-ok?) (return 1))
     (unless (compiler-ctfe-pattern-list-bindings-ok?) (return 1))
+    (unless (compiler-ctfe-quote-child-provenance-ok?) (return 1))
     (unless (compiler-ctfe-checked-expr-constructors-ok?) (return 1))
     (unless (compiler-ctfe-checked-expr-inspectors-ok?) (return 1))
     (unless (compiler-ctfe-checked-expr-rejects-non-bool-cond-ok?) (return 1))

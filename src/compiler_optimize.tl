@@ -116133,7 +116133,7 @@
           0
           (& ty)
           64)
-          [(Some value) (Mov dst value (I64))]
+          [(Some value) (Mov dst value (ast.clone-ast-type (& ty)))]
           [(No) instr])
         instr)]
     [_ instr]))

@@ -744,7 +744,7 @@
     (for [index (iterator.range 0 count)]
       (match (opt.opt-copy-instr
         (&mut (ir.compiler-ir-instr-rewrite-new))
-        (& state)
+        (replace! state (opt.opt-copy-env-empty))
         (& (array-ref instrs.slots index)))
         [(Result next-state rewritten)
           (set! (array-ref instrs.slots index) rewritten)

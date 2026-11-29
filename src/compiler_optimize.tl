@@ -635,7 +635,7 @@
 
 (define (compiler-opt-debug-pass-selected?
   [state : (& state OptDebugState)]
-  [pass : String]) : bool
+  [pass : (& pass str)]) : bool
   (and
     (> (string.string-length state.dump-pass) 0)
     (string.eq state.dump-pass pass)))
@@ -674,7 +674,7 @@
           (compiler-opt-global-shared-view compiler-opt-owned-state.debug-state)]
         (if (and
           (not compiler-opt-debug-suppressed?)
-          (compiler-opt-debug-pass-selected? state (string.copy (& pass))))
+          (compiler-opt-debug-pass-selected? state (& pass)))
           (in-arena
             state.dump-arena
             ;; The liveness-tracked cell moves the buffer out exactly once,
@@ -2650,12 +2650,11 @@
             (Cast dst src from-ty to-ty))])]
     [(BinOp dst op l r ty)
       (let
-        [rhs-operand-ty : ast.AstType
-          (match (& op)
-            [(or (Shl count-ty) (Shr count-ty)) (ast.clone-ast-type count-ty)]
-            [_ (ast.clone-ast-type (& ty))])]
         [resolved-rhs : OptKnownConst
-          (opt-resolve-known env (& r) rhs-operand-ty)]
+          (match (& op)
+            [(or (Shl count-ty) (Shr count-ty))
+              (opt-resolve-known env (& r) count-ty)]
+            [_ (opt-resolve-known env (& r) (& ty))])]
         (match (opt-fold-binop
           type-segment-bases
           (& op)
@@ -6350,6 +6349,7 @@
     (= (ast.ast-lifetime-list-len a) (ast.ast-lifetime-list-len b))
     (opt-lifetime-list-eq-at a b)))
 
+;; Equal variants must also agree on scalar fields and recursively on type ids.
 (define (opt-type-eq
   [type-segment-bases : i64]
   [a : (& ast.AstType)]
@@ -6392,36 +6392,145 @@
             (= count other-count)
             (opt-type-ids-eq? type-segment-bases item other-item))]
         [_ false])]
-    [_
-      (and
-        (= (ast.ast-type-tag a) (ast.ast-type-tag b))
-        (match a
-          [(or (DynArray item) (Slice item) (Box item) (Ptr item) (MutPtr item))
-            (match b
-              [(or (DynArray other) (Slice other) (Box other) (Ptr other)
-                   (MutPtr other))
-                (opt-type-ids-eq? type-segment-bases item other)]
-              [_ false])]
-          [(or (Ref region item) (MutRef region item) (Region region item)
-               (Invalidate region item))
-            (match b
-              [(or (Ref other-region other) (MutRef other-region other)
-                   (Region other-region other) (Invalidate other-region other))
-                (and
-                  (= region other-region)
-                  (opt-type-ids-eq? type-segment-bases item other))]
-              [_ false])]
-          [(or (Enum name) (Struct name) (Var name))
-            (match b
-              [(or (Enum other) (Struct other) (Var other)) (= name other)]
-              [_ false])]
-          [(or (EnumArgs name args) (StructArgs name args) (VarArgs name args))
-            (match b
-              [(or (EnumArgs other other-args) (StructArgs other other-args)
-                   (VarArgs other other-args))
-                (and (= name other) (opt-lifetime-list-eq args other-args))]
-              [_ false])]
-          [_ true]))]))
+    [(Ptr item)
+      (match b
+        [(Ptr other) (opt-type-ids-eq? type-segment-bases item other)]
+        [_ false])]
+    [(MutPtr item)
+      (match b
+        [(MutPtr other) (opt-type-ids-eq? type-segment-bases item other)]
+        [_ false])]
+    [(Slice item)
+      (match b
+        [(Slice other) (opt-type-ids-eq? type-segment-bases item other)]
+        [_ false])]
+    [(Box item)
+      (match b
+        [(Box other) (opt-type-ids-eq? type-segment-bases item other)]
+        [_ false])]
+    [(DynArray item)
+      (match b
+        [(DynArray other) (opt-type-ids-eq? type-segment-bases item other)]
+        [_ false])]
+    [(Enum name)
+      (match b
+        [(Enum other) (= name other)]
+        [_ false])]
+    [(Struct name)
+      (match b
+        [(Struct other) (= name other)]
+        [_ false])]
+    [(Var name)
+      (match b
+        [(Var other) (= name other)]
+        [_ false])]
+    [(Ref region item)
+      (match b
+        [(Ref other-region other)
+          (and
+            (= region other-region)
+            (opt-type-ids-eq? type-segment-bases item other))]
+        [_ false])]
+    [(MutRef region item)
+      (match b
+        [(MutRef other-region other)
+          (and
+            (= region other-region)
+            (opt-type-ids-eq? type-segment-bases item other))]
+        [_ false])]
+    [(Region region item)
+      (match b
+        [(Region other-region other)
+          (and
+            (= region other-region)
+            (opt-type-ids-eq? type-segment-bases item other))]
+        [_ false])]
+    [(Invalidate region item)
+      (match b
+        [(Invalidate other-region other)
+          (and
+            (= region other-region)
+            (opt-type-ids-eq? type-segment-bases item other))]
+        [_ false])]
+    [(EnumArgs name args)
+      (match b
+        [(EnumArgs other other-args)
+          (and (= name other) (opt-lifetime-list-eq args other-args))]
+        [_ false])]
+    [(StructArgs name args)
+      (match b
+        [(StructArgs other other-args)
+          (and (= name other) (opt-lifetime-list-eq args other-args))]
+        [_ false])]
+    [(VarArgs name args)
+      (match b
+        [(VarArgs other other-args)
+          (and (= name other) (opt-lifetime-list-eq args other-args))]
+        [_ false])]
+    [(I32)
+      (match b
+        [(I32) true]
+        [_ false])]
+    [(U8)
+      (match b
+        [(U8) true]
+        [_ false])]
+    [(Unit)
+      (match b
+        [(Unit) true]
+        [_ false])]
+    [(I16)
+      (match b
+        [(I16) true]
+        [_ false])]
+    [(I8)
+      (match b
+        [(I8) true]
+        [_ false])]
+    [(U32)
+      (match b
+        [(U32) true]
+        [_ false])]
+    [(U16)
+      (match b
+        [(U16) true]
+        [_ false])]
+    [(F64)
+      (match b
+        [(F64) true]
+        [_ false])]
+    [(F32)
+      (match b
+        [(F32) true]
+        [_ false])]
+    [(Char)
+      (match b
+        [(Char) true]
+        [_ false])]
+    [(String)
+      (match b
+        [(String) true]
+        [_ false])]
+    [(Str)
+      (match b
+        [(Str) true]
+        [_ false])]
+    [(Bytes)
+      (match b
+        [(Bytes) true]
+        [_ false])]
+    [(Never)
+      (match b
+        [(Never) true]
+        [_ false])]
+    [(Expr)
+      (match b
+        [(Expr) true]
+        [_ false])]
+    [(ExprList)
+      (match b
+        [(ExprList) true]
+        [_ false])]))
 
 ;; `opt-type-eq` of the types two type ids name.
 (define (opt-type-ids-eq? [type-segment-bases : i64] [a : i64] [b : i64]) : bool
@@ -7584,7 +7693,7 @@
 
 ;; Truncation declares every longer snapshot of this lineage dead. Callers
 ;; clear only a consumed block-local environment; retained GVN/phi snapshots
-;; use ordinary pushes and invalidation, which preserve their live prefixes.
+;; use ordinary pushes, which preserve their live prefixes.
 (define (opt-copy-env-truncate [s : OptCopyEnv] [mark : i64]) : OptCopyEnv
   (let
     [n : i64
@@ -7638,6 +7747,8 @@
     [(Copy id value) (or (= id var) (opt-value-is-var? value var))]
     [(PackWord group _ value) (or (= group var) (opt-value-is-var? value var))]))
 
+;; The block-local walk consumes the old environment, so surviving entries
+;; can move into the new prefix.
 (define (opt-copy-invalidate-var [env : OptCopyEnv] [var : i64]) : OptCopyEnv
   (let
     [count : i64 env.len]
@@ -7651,20 +7762,18 @@
       (let
         [kept : OptCopyEnv (opt-copy-env-with-capacity count)]
         (for [index (iterator.range 0 count)]
-          (if (opt-copy-entry-mentions-var? (& (array-ref env.slots index)) var)
-            unit
+          (unless
+            (and
+              (>= index first)
+              (opt-copy-entry-mentions-var? (& (array-ref env.slots index)) var))
             (set!
               kept
               (opt-copy-env-push
                 kept
-                (match (& (array-ref env.slots index))
-                  [(Copy dst value)
-                    (OptCopyEntry.Copy dst (ir.compiler-ir-clone-value value))]
-                  [(PackWord group word value)
-                    (OptCopyEntry.PackWord
-                      group
-                      word
-                      (ir.compiler-ir-clone-value value))])))))
+                (replace!
+                  (array-ref env.slots index)
+                  (OptCopyEntry.Copy -1 (Unit)))))
+            unit))
         kept))))
 
 ;; Only var copies and unambiguous scalar literals are safe to propagate in this
@@ -7948,19 +8057,15 @@
 
 (define (opt-copy-instr
   [rw : (&mut rw ir.CompilerIrInstrRewrite)]
-  [env : (& OptCopyEnv)]
+  [env : OptCopyEnv]
   [instr : (& ir.CompilerIrInstr)]) : OptCopyResult
   (let
     [rewritten : ir.CompilerIrInstr
       (opt-copy-subst-instr
         rw
-        env
+        (& env)
         (owned_view.compiler-owned-reference-shared-view instr))]
-    (Result
-      (opt-copy-update-env
-        (owned_view.compiler-owned-reference-shared-view env)
-        rewritten)
-      rewritten)))
+    (Result (opt-copy-update-env env rewritten) rewritten)))
 
 ;; --- block-local redundant bounds-check elimination -------------------------
 ;;
@@ -15766,7 +15871,7 @@
   [block-id : i64]
   [pos : i64]
   [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
-  (match (& instr)
+  (match instr
     ;; The scalar operands of these SIMD forms keep their vars, and a shuffle,
     ;; a gather and a tail mask keep all of theirs.
     [(or (VectorPrefix _) (VectorStore _) (PredicatedStore _)
@@ -15781,23 +15886,20 @@
     [(BinOp dst op lhs rhs ty)
       (let
         [resolved-lhs : ir.CompilerIrValue
-          (opt-global-copy-resolve facts doms block-id pos lhs)]
+          (opt-global-copy-resolve facts doms block-id pos (& lhs))]
         [resolved-rhs : ir.CompilerIrValue
-          (opt-global-copy-resolve facts doms block-id pos rhs)]
+          (opt-global-copy-resolve facts doms block-id pos (& rhs))]
         (BinOp
           dst
-          (ir.clone-compiler-ir-bin-op op)
-          (opt-global-copy-keep-wide-left
-            (ir.compiler-ir-clone-value lhs)
-            resolved-lhs
-            (& resolved-rhs))
+          op
+          (opt-global-copy-keep-wide-left lhs resolved-lhs (& resolved-rhs))
           resolved-rhs
-          (ast.clone-ast-type ty)))]
+          ty))]
     [(Phi dst inputs ty)
       (Phi
         dst
-        (opt-rewrite-phi-inputs (CopyEdge facts doms uses) inputs)
-        (ast.clone-ast-type ty))]
+        (opt-rewrite-phi-inputs (CopyEdge facts doms uses) (& inputs))
+        ty)]
     ;; The group is read through its copies first. A group reaches its readers
     ;; through a copy as often as not -- `(slice-view ...)` binds its `pack`
     ;; to a `let` var, so the loop preheader reads `word %v, 1` of `%v = mov
@@ -15806,7 +15908,7 @@
     ;; `word`, and an element check `bounds_check i, (word %v, 1)` never meets
     ;; the loop guard `i < len` that already proves it.
     [(Word dst src index ty)
-      (match (opt-global-copy-resolve facts doms block-id pos src)
+      (match (opt-global-copy-resolve facts doms block-id pos (& src))
         [(Var group)
           (match (opt-global-fact-lookup
             0
@@ -15815,9 +15917,9 @@
             doms
             block-id
             pos)
-            [(Some value) (Mov dst value (ast.clone-ast-type ty))]
-            [(No) (Word dst (Var group) index (ast.clone-ast-type ty))])]
-        [_ instr])]
+            [(Some value) (Mov dst value ty)]
+            [(No) (Word dst (Var group) index ty)])]
+        [_ (Word dst src index ty)])]
     [_
       (opt-rewrite-instr rw (GlobalCopy facts doms block-id pos false) instr -1)]))
 
@@ -15905,17 +16007,12 @@
             block-id
             pos)
             [(Some earlier)
-              (match (& instr)
+              (match instr
                 [(or (Mov _ _ ty) (Gep _ _ _ ty) (Cast _ _ _ ty)
                      (UnOp _ _ _ ty))
-                  (Mov dst earlier (ast.clone-ast-type ty))]
+                  (Mov dst earlier ty)]
                 [(BinOp _ op _ _ ty)
-                  (Mov
-                    dst
-                    earlier
-                    (ir.compiler-ir-binop-result-type
-                      op
-                      (ast.clone-ast-type ty)))]
+                  (Mov dst earlier (ir.compiler-ir-binop-result-type (& op) ty))]
                 [_ instr])]
             [(No) instr])]
         [(None) instr])]
@@ -57474,7 +57571,10 @@
                 load-input)
               (OptLoadCseResult.Result load-state load-input))
               [(Result next-load loaded)
-                (match (opt-copy-instr (&mut rw) (& copy-state) (& loaded))
+                (match (opt-copy-instr
+                  (&mut rw)
+                  (replace! copy-state (opt-copy-env-empty))
+                  (& loaded))
                   [(Result next-copy rewritten)
                     (ir.compiler-ir-instr-seq-set! instrs index rewritten)
                     (set! load-state next-load)

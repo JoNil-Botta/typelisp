@@ -1,7 +1,7 @@
 ;; #9098: a closure forwards its arguments through a function value whose type
 ;; owns `o1` and `o2`; `first` owns both of its lifetimes, so it is accepted and
 ;; the result is tied to `far` alone.
-(define (first [x : (& a i64)] [y : (& b i64)]) : (& a i64)
+(define (first [x : (& a i64)] [_y : (& b i64)]) : (& a i64)
   x)
 
 (define (app

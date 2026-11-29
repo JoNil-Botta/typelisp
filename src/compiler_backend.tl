@@ -24642,7 +24642,7 @@
         ;; full-width homes under debug info. Scalar debug keeps its raw IDs.
         ;; Stack-only (-O0/-O1) scalar functions also keep their raw IDs, one
         ;; private home per value, unless that uncolored frame would exceed
-        ;; 2 KiB: coloring is paid only where it bounds frame growth.
+        ;; ≈2 KiB: coloring is paid only where it bounds frame growth.
         ;; Stdlib crypto functions (`_tl_stdlib_crypto_`, the namespace the
         ;; outliner and frame anchor already leave alone) always color: the
         ;; fixed reclaim windows in stdlib/crypto_stack_scrub.tl are sized

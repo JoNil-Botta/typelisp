@@ -102655,6 +102655,24 @@
       ""
       (ci.intern-str path-id))))
 
+;; A spliced operand can already carry a path for its span when another
+;; macro captures it. The current invocation path belongs to the surrounding
+;; template in that case.
+(define (macro-captured-operand-path-id
+  [ctx : TcContext]
+  [operand : (& ast.AstExpr)]) : i64
+  (match operand
+    [(Spanned inner _)
+      (match (tc-context-expr-get ctx inner)
+        [(MacroExpansion _ provenance-id name)
+          (if (< name 0)
+            (macro-expansion-origin-path-id provenance-id)
+            (macro-expansion-invocation-path-id provenance-id))]
+        [_ (macro-invocation-path-id ctx)])]
+    [(MacroExpansion _ provenance-id _)
+      (macro-expansion-origin-path-id provenance-id)]
+    [_ (macro-invocation-path-id ctx)]))
+
 (define (macro-definition-path-record!
   [ctx : TcContext]
   [module-id : i64]
@@ -116470,6 +116488,7 @@
   (let
     [init-id : i64 clause.init]
     [init : ast.AstExpr (tc-context-expr-get ctx init-id)]
+    [init-path-id : i64 (macro-captured-operand-path-id ctx (& init))]
     [raw-init-produced : ast.AstType
       (if capture-expr-types
         (macro-captured-binding-init-produced-type ctx env init)
@@ -116478,7 +116497,7 @@
       (macro-caller-origin-expr-type-with-context
         ctx
         raw-init-produced
-        (macro-invocation-path-id ctx))]
+        init-path-id)]
     ;; The origin/type payload is appended through the explicit context while
     ;; the variadic environment still observes the previously installed pool.
     ;; Publish it before another clause is checked or the transformer projects
@@ -116879,32 +116898,28 @@
             (Literal (String string-id)))]
         [_ arg-id])]
     (if record-caller-origin
-      (match (tc-expr-maybe-span (tc-context-expr-bases ctx) arg-expr)
-        [(Some span)
-          (tc-context-expr-push-cell-addresses
-            expr-cell-address
-            type-cell-address
-            (Spanned
-              (tc-context-expr-push-cell-addresses
-                expr-cell-address
-                type-cell-address
-                (MacroExpansion
-                  captured
-                  (macro-expansion-provenance-id
-                    -1
-                    (macro-invocation-path-id ctx))
-                  (if compact?
-                    (ctfe_support.ctfe-compact-caller-origin-name)
-                    -1)))
-              span))]
-        [(No)
+      (let
+        [provenance-id : i64
+          (macro-expansion-provenance-id
+            -1
+            (macro-captured-operand-path-id ctx (& arg-expr)))]
+        [marker : i64
           (tc-context-expr-push-cell-addresses
             expr-cell-address
             type-cell-address
             (MacroExpansion
               captured
-              (macro-expansion-provenance-id -1 (macro-invocation-path-id ctx))
-              -1))])
+              provenance-id
+              (if compact?
+                (ctfe_support.ctfe-compact-caller-origin-name)
+                -1)))]
+        (match (tc-expr-maybe-span (tc-context-expr-bases ctx) arg-expr)
+          [(Some span)
+            (tc-context-expr-push-cell-addresses
+              expr-cell-address
+              type-cell-address
+              (Spanned marker span))]
+          [(No) marker]))
       captured)))
 
 (define (macro-env-extend-captured-param

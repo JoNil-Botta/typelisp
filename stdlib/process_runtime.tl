@@ -1339,6 +1339,38 @@
   (ProcessLinuxCaptureOk byte_buf.ByteBuf)
   (ProcessLinuxCaptureFailed i64))
 
+;: A private final-read snapshot of one stream and its owned binary prefix.
+(defstruct ProcessCapturePrefix
+  (bytes byte_buf.ByteBuf)
+  (observed i64)
+  (retained i64)
+  (exceeded bool))
+
+;: A failed final read cannot publish partial bytes.
+(defenum ProcessCaptureError
+  (CaptureInvalidCap i64)
+  (CaptureSeekFailed i64)
+  (CapturePositionChanged i64 i64)
+  (CaptureSizeChanged i64 i64)
+  (CaptureReadFailed i64)
+  (CaptureShortRead i64 i64)
+  (CaptureInvalidReadCount i64 i64))
+
+;: The owned snapshot or the reason it could not be produced.
+(defenum ProcessCapturePrefixResult
+  (CapturePrefixOk ProcessCapturePrefix)
+  (CapturePrefixFailed ProcessCaptureError))
+
+;: Completion of the exact read into already allocated storage.
+(defenum ProcessCaptureReadStatus
+  (CaptureReadComplete)
+  (CaptureReadIncomplete ProcessCaptureError))
+
+;: Retained storage uses a signed 32-bit byte ceiling on both hosts. Observed
+;: lengths are independent of that ceiling and retain the full seek range.
+(define process-capture-max-retained : i64
+  2147483647)
+
 ;: First execution failure plus the first later cleanup failure. Raw negative
 ;: syscall results stay private and no acquired descriptor or child identity is
 ;: retained in diagnostics.
@@ -2924,8 +2956,160 @@
             (stdlib.process_runtime.linux-raw-capture-seek fd offset whence))))
       result)))
 
-;: Read one seekable capture exactly. Short reads advance, EINTR retries, and
-;: early EOF or impossible progress becomes an explicit typed failure.
+;: Preserve the native Windows status as a negative code in the raw adapters.
+(cfg
+  windows
+  (define (windows-capture-error) : i64
+    (let
+      [code : i64 (cast (cast (io.io-win-get-last-error) : u32) : i64)]
+      (if (= code 0)
+        -1
+        (neg code)))))
+
+(unsafe
+  (define (capture-seek [file : i64] [whence : i64]) : i64
+    (unsafe
+      (cfg
+        windows
+        (let
+          [position : i64 0]
+          [out : (MutPtr i64) (ptr-addr-of position)]
+          [ok : i32
+            (cond
+              [(= whence 0) (win-set-file-pointer-ex file 0 out 0)]
+              [(= whence 1) (win-set-file-pointer-ex file 0 out 1)]
+              [else (win-set-file-pointer-ex file 0 out 2)])]
+          (if (= ok 0)
+            (windows-capture-error)
+            position))
+        (linux-capture-seek-retry file 0 whence)))))
+
+(unsafe
+  (define (capture-read-chunk
+    [file : i64]
+    [dest : (MutPtr u8)]
+    [requested : i64]) : i64
+    (unsafe
+      (cfg
+        windows
+        (let
+          [count : i32 0]
+          (if (=
+            (win-read-file
+              file
+              dest
+              (cast requested : i32)
+              (ptr-addr-of count)
+              0)
+            0)
+            (windows-capture-error)
+            (cast (cast count : u32) : i64)))
+        (let
+          [address : i64 (cast (ptr->int dest) : i64)]
+          [count : i64 -4]
+          (while (= count -4)
+            (set! count (linux-raw-capture-read file address requested)))
+          count)))))
+
+;: Fill exactly the allocated prefix. The legacy Linux reader can assemble
+;: the whole result across positive short reads, as before.
+(unsafe
+  (define (capture-read-exact
+    [file : i64]
+    [buf : (&mut (__tl_dyn-array u8))]
+    [bounded : bool]) : ProcessCaptureReadStatus
+    (unsafe
+      (let
+        [length : i64 (array-length buf)]
+        [offset : i64 0]
+        (while (< offset length)
+          (let
+            [remaining : i64 (- length offset)]
+            ;; Keep requests below Linux MAX_RW_COUNT and the Win32 DWORD limit.
+            [requested : i64
+              (if (and bounded (> remaining 1048576))
+                1048576
+                remaining)]
+            [count : i64
+              (capture-read-chunk
+                file
+                (ptr-offset
+                  (ptr-cast (__tl_array-data (deref buf)) : (MutPtr u8))
+                  offset)
+                requested)]
+            (cond
+              [(< count 0)
+                (return (CaptureReadIncomplete (CaptureReadFailed count)))]
+              [(> count requested)
+                (return
+                  (CaptureReadIncomplete
+                    (CaptureInvalidReadCount requested count)))]
+              [(or (= count 0) (and bounded (< count requested)))
+                (return
+                  (CaptureReadIncomplete (CaptureShortRead requested count)))]
+              [else (set! offset (+ offset count))])))
+        (CaptureReadComplete)))))
+
+;: Read the prefix of a completed, exclusively accessed capture file. The
+;: caller owns the descriptor or HANDLE and must close it on either outcome.
+;: This operation changes the cursor and checks the final cursor and length.
+(unsafe
+  (define (read-capture-prefix [file : i64] [cap : i64]) : ProcessCapturePrefixResult
+    (unsafe
+      (when
+        (or (< cap 0) (> cap process-capture-max-retained))
+        (return (CapturePrefixFailed (CaptureInvalidCap cap))))
+      (let
+        [observed : i64 (capture-seek file 2)]
+        (when
+          (< observed 0)
+          (return (CapturePrefixFailed (CaptureSeekFailed observed))))
+        (let
+          [rewound : i64 (capture-seek file 0)]
+          (cond
+            [(< rewound 0)
+              (return (CapturePrefixFailed (CaptureSeekFailed rewound)))]
+            [(!= rewound 0)
+              (return (CapturePrefixFailed (CapturePositionChanged 0 rewound)))]
+            [else unit]))
+        (let
+          [retained : i64
+            (if (< observed cap)
+              observed
+              cap)]
+          [buf : (__tl_dyn-array u8)
+            (if (= retained 0)
+              (__tl_make-array u8 0)
+              (__tl_make-array u8 retained))]
+          (match (capture-read-exact file (&mut buf) true)
+            [(CaptureReadIncomplete error) (return (CapturePrefixFailed error))]
+            [(CaptureReadComplete) unit])
+          (let
+            [position : i64 (capture-seek file 1)]
+            (cond
+              [(< position 0)
+                (return (CapturePrefixFailed (CaptureSeekFailed position)))]
+              [(!= position retained)
+                (return
+                  (CapturePrefixFailed
+                    (CapturePositionChanged retained position)))]
+              [else unit]))
+          (let
+            [final-size : i64 (capture-seek file 2)]
+            (cond
+              [(< final-size 0)
+                (CapturePrefixFailed (CaptureSeekFailed final-size))]
+              [(!= final-size observed)
+                (CapturePrefixFailed (CaptureSizeChanged observed final-size))]
+              [else
+                (CapturePrefixOk
+                  (ProcessCapturePrefix
+                    (byte_buf.from-array buf)
+                    observed
+                    retained
+                    (> observed cap)))])))))))
+
+;: Preserve the unbounded Linux output path and its errno-style diagnostics.
 (unsafe
   ;; lint-allow: unused-variable -- Linux-only runtime parameter
   (define (linux-read-capture [fd : i64]) : ProcessLinuxCaptureResult
@@ -2934,44 +3118,22 @@
       (ProcessLinuxCaptureFailed -38)
       (unsafe
         (let
-          [end : i64 (stdlib.process_runtime.linux-capture-seek-retry fd 0 2)]
-          (if (< end 0)
-            (ProcessLinuxCaptureFailed end)
-            (let
-              [rewound : i64
-                (stdlib.process_runtime.linux-capture-seek-retry fd 0 0)]
-              (if (< rewound 0)
-                (ProcessLinuxCaptureFailed rewound)
-                (if (not (= rewound 0))
-                  (ProcessLinuxCaptureFailed -71)
-                  (let
-                    [buf : (__tl_dyn-array u8) (__tl_make-array u8 end)]
-                    [offset : i64 0]
-                    [failure-result : i64 0]
-                    [done : bool false]
-                    (while (and (not done) (< offset end))
-                      (let
-                        [requested : i64 (- end offset)]
-                        [count : i64
-                          (stdlib.process_runtime.linux-raw-capture-read
-                            fd
-                            (+
-                              (stdlib.process_runtime.array-u8-addr (& buf))
-                              offset)
-                            requested)]
-                        (cond
-                          [(= count -4) unit]
-                          [(< count 0)
-                            (set! failure-result count)
-                            (set! done true)]
-                          [(or (= count 0) (> count requested))
-                            (set! failure-result -71)
-                            (set! done true)]
-                          [else (set! offset (+ offset count))])))
-                    (if (< failure-result 0)
-                      (ProcessLinuxCaptureFailed failure-result)
-                      (ProcessLinuxCaptureOk
-                        (byte_buf.from-array-prefix buf end)))))))))))))
+          [end : i64 (linux-capture-seek-retry fd 0 2)]
+          (when (< end 0) (return (ProcessLinuxCaptureFailed end)))
+          (let
+            [rewound : i64 (linux-capture-seek-retry fd 0 0)]
+            (cond
+              [(< rewound 0) (return (ProcessLinuxCaptureFailed rewound))]
+              [(!= rewound 0) (return (ProcessLinuxCaptureFailed -71))]
+              [else unit]))
+          (let
+            [buf : (__tl_dyn-array u8) (__tl_make-array u8 end)]
+            (match (capture-read-exact fd (&mut buf) false)
+              [(CaptureReadComplete)
+                (ProcessLinuxCaptureOk (byte_buf.from-array buf))]
+              [(CaptureReadIncomplete (CaptureReadFailed code))
+                (ProcessLinuxCaptureFailed code)]
+              [(CaptureReadIncomplete _) (ProcessLinuxCaptureFailed -71)])))))))
 
 ;: Fold an exact exec-channel outcome into the bounded failure state. The
 ;: returned flag is true only when close-on-exec EOF proved successful exec.

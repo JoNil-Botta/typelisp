@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-process-capture-prefix	75	all	stage2 bounded process capture prefixes	bootstrap-compiler	stage2	512	-	scripts/verify-process-capture-prefix.sh	linux-2	windows-1	compiler,stdlib,corpus	Exercises typed native capture prefix reads under a process-tree memory limit.

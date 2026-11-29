@@ -5661,57 +5661,6 @@
         "(define (main) : String
   (with-arena phase (string.int->string 42)))")
       "typecheck: region-tagged value cannot escape with-arena 'phase'")
-    (compiler-typecheck-ok?
-      "(import stdlib.arena)
-(import stdlib.sync)
-(import (sync.channel String) as texts)
-(import stdlib.string)
-(define (main) : i64
-  (let
-    [owner : arena.Arena (arena.make-atomic)]
-    (match (texts.create 1)
-      [(texts.CreateErr _) 1]
-      [(texts.CreateOk channel)
-        (let
-          [message (in-arena owner (string.append \"atom\" \"ic\"))]
-          (match (texts.send (& channel) message)
-            [(texts.SendOk) 42]
-            [(texts.SendCommittedPoisoned) 42]
-            [(texts.SendErr _ _) 2]))])))")
-    (compiler-typecheck-ok?
-      "(import stdlib.arena)
-(import stdlib.sync)
-(import (sync.channel String) as texts)
-(import stdlib.string)
-(define (main) : i64
-  (let
-    [owner : arena.Arena (arena.make-atomic)]
-    (match (texts.create 1)
-      [(texts.CreateErr _) 1]
-      [(texts.CreateOk channel)
-        (let
-          [message (in-arena owner (string.append \"atom\" \"ic\"))]
-          [sent : texts.SendResult (texts.send (& channel) message)]
-          (match sent
-            [(texts.SendOk) 42]
-            [(texts.SendCommittedPoisoned) 42]
-            [(texts.SendErr _ _) 2]))])))")
-    (compiler-typecheck-error-ok?
-      "(import stdlib.arena)
-(import stdlib.sync)
-(import (sync.channel String) as texts)
-(import stdlib.string)
-(define (main) : i64
-  (let
-    [owner : arena.Arena (arena.make)]
-    (match (texts.create 1)
-      [(texts.CreateErr _) 1]
-      [(texts.CreateOk channel)
-        (let
-          [message (in-arena owner (string.append \"ordinary\" \"arena\"))]
-          [sent : texts.SendResult (texts.send (& channel) message)]
-          42)])))"
-      "typecheck: cannot pass region-tagged value to function parameter; region value would escape")
     (compiler-typecheck-ok? (compiler-typecheck-with-escape-string-source))))
 
 (define (compiler-typecheck-reference-render-ok?) : bool

@@ -5,3 +5,6 @@ sync_channel_received_live_destroy_reject|check-fail|tests/safety/sync_channel_r
 sync_channel_payload_retag_reject|check-fail|tests/safety/sync_channel_payload_retag_reject.tl|-|owner proof for every reachable allocation
 sync_payload_initializer_reject|check-fail|tests/safety/sync_payload_initializer_reject.tl|-|owner proof for every reachable allocation
 sync_payload_lambda_body_reject|check-fail|tests/safety/sync_payload_lambda_body_reject.tl|-|owner proof for every reachable allocation
+sync_channel_string_bound_send_ok|check-ok|tests/safety/sync_channel_string_bound_send_ok.tl|-|-
+sync_channel_string_bound_result_ok|check-ok|tests/safety/sync_channel_string_bound_result_ok.tl|-|-
+sync_channel_string_ordinary_bound_reject|check-fail|tests/safety/sync_channel_string_ordinary_bound_reject.tl|-|cannot pass region-tagged value to function parameter; region value would escape

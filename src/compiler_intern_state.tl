@@ -84,7 +84,8 @@
 
 (defstruct InternMacroLocalRecord
   (macro-definition InternMacroDefinitionIdentity)
-  (lexical-depth i64)
+  ;; A template's depth, or a structural (depth, handed origin) key.
+  (scope-id i64)
   (source-name-id i64))
 
 (defenum InternMaybeMacroDefinitionRecord
@@ -106,6 +107,61 @@
 (defenum InternMaybeMacroLocalRecord
   (No)
   (Some InternMacroLocalRecord))
+
+;; An expression name carries its spelling and its resolution outside any
+;; scope a receiving macro may introduce. A template origin matches a handed
+;; binder exactly. A computed expr-var name (origin 0) matches by spelling.
+(defstruct InternExpressionNameRecord
+  (origin-id i64)
+  (fallback-id i64)
+  (source-name-id i64))
+
+(defenum InternMaybeExpressionNameRecord
+  (No)
+  (Some InternExpressionNameRecord))
+
+;; Once issued, these names can appear in a macro result without a macro call.
+(define intern-expression-names-issued? : bool
+  false)
+
+(define (intern-expression-name-id
+  [session : InternStructuralSessionHandle]
+  [origin : i64]
+  [fallback : i64]
+  [source : i64]) : i64
+  (set! intern-expression-names-issued? true)
+  (intern-structural-key-raw
+    (intern-structural-session-key
+      session
+      (ci.intern-structural-kind-expression-name)
+      origin
+      fallback
+      source)))
+
+(define (intern-expression-name-record
+  [session : InternStructuralSessionHandle]
+  [name : i64]) : InternMaybeExpressionNameRecord
+  (if (< name (ci.intern-structural-key-base))
+    (InternMaybeExpressionNameRecord.No)
+    (match (intern-structural-session-record-for-raw session name)
+      [(Some record)
+        (if (= record.kind (ci.intern-structural-kind-expression-name))
+          (InternMaybeExpressionNameRecord.Some
+            (InternExpressionNameRecord
+              record.left-id
+              record.middle-id
+              record.right-id))
+          (InternMaybeExpressionNameRecord.No))]
+      [(No) (InternMaybeExpressionNameRecord.No)])))
+
+(define (intern-expression-name-fallback-id
+  [session : InternStructuralSessionHandle]
+  [name : i64]) : i64
+  (if intern-expression-names-issued?
+    (match (intern-expression-name-record session name)
+      [(Some record) record.fallback-id]
+      [(No) name])
+    name))
 
 ;; Arena-phase identities are internal structural records, never renderable
 ;; source-name ids. Each variant names both the role and the components that
@@ -1052,10 +1108,10 @@
 (define (intern-structural-session-macro-local-identity
   [handle : InternStructuralSessionHandle]
   [macro-definition : InternMacroDefinitionIdentity]
-  [lexical-depth : i64]
+  [scope-id : i64]
   [source-name-id : i64]) : InternMacroLocalIdentity
   (if (or
-    (< lexical-depth 0)
+    (< scope-id 0)
     (match (intern-structural-session-macro-definition-record
       handle
       macro-definition)
@@ -1069,7 +1125,7 @@
           handle
           (ci.intern-structural-kind-macro-local)
           (intern-macro-definition-identity-raw macro-definition)
-          lexical-depth
+          scope-id
           source-name-id)))))
 
 (define (intern-structural-session-macro-local-record
@@ -1391,6 +1447,8 @@
                   (InternMacroDefinitionIdentity record.left-id))
                   [(Some _) record.right-id]
                   [(No) fallback])]
+              [(= record.kind (ci.intern-structural-kind-expression-name))
+                record.right-id]
               [else fallback])])))))
 
 (define (intern-structural-session-arena-phase-identity-for-components

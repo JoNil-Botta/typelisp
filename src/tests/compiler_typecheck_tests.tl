@@ -9265,13 +9265,22 @@
           (tc_core.macro-hygiene-env-lookup pattern-with-bind 10)
           101)
         (compiler-typecheck-hygiene-name-is?
-          (tc_core.macro-hygiene-env-lookup-pattern-name pattern-with-bind 10)
+          (tc_core.macro-hygiene-env-lookup-kind
+            pattern-with-bind
+            10
+            (tc_core.macro-hygiene-env-pattern-name-kind))
           100)
         (compiler-typecheck-hygiene-name-is?
-          (tc_core.macro-hygiene-env-lookup-pattern-name pattern-shadow 10)
+          (tc_core.macro-hygiene-env-lookup-kind
+            pattern-shadow
+            10
+            (tc_core.macro-hygiene-env-pattern-name-kind))
           102)
         (compiler-typecheck-hygiene-name-missing?
-          (tc_core.macro-hygiene-env-lookup-pattern-name left 8))
+          (tc_core.macro-hygiene-env-lookup-kind
+            left
+            8
+            (tc_core.macro-hygiene-env-pattern-name-kind)))
         (compiler-typecheck-hygiene-name-is?
           (tc_core.macro-hygiene-env-lookup parent 7)
           70)

@@ -1,0 +1,2 @@
+# Both handed origins remain distinct when the two binders share a spelling.
+macro_handed_origins|all|0,1,2|tests/integration/macro_expression_binders/handed_origins.tl|42|-|-|stdlib/comptime.tl|stage-stdlib

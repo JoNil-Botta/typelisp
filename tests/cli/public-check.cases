@@ -2115,6 +2115,75 @@ end-file
 run run "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib"
 exit 42
 
+# #9742: each caller checks and runs independently of the runtime prelude.
+case check-macro-template-string-length-authority
+file mac.tl
+(defmacro (length-of-abc) : i64
+  `(string-length "abc"))
+end-file
+file owned.tl
+(define (string-length [_text : String]) : i64 42)
+
+(defmacro (length-of-abc) : i64
+  `(string-length "abc"))
+end-file
+file unshadowed.tl
+(import mac)
+
+(define (main) : i64 (mac.length-of-abc))
+end-file
+file value.tl
+(import mac)
+
+(define string-length : i64 7)
+
+(define (main) : i64
+  (if (= string-length 7) (mac.length-of-abc) 1))
+end-file
+file compatible.tl
+(import mac)
+
+(define (string-length [_text : String]) : i64 7)
+
+(define (main) : i64
+  (if (= (string-length "abc") 7) (mac.length-of-abc) 1))
+end-file
+file incompatible.tl
+(import mac)
+(import owned)
+
+(define (string-length [x : i64]) : i64 x)
+
+(define (main) : i64
+  (if (and (= (string-length 7) 7) (= (owned.length-of-abc) 42))
+    (mac.length-of-abc)
+    1))
+end-file
+step check-unshadowed
+run check "{{dir}}/unshadowed.tl"
+stderr empty
+step run-unshadowed
+run run "{{dir}}/unshadowed.tl"
+exit 3
+step check-value
+run check "{{dir}}/value.tl"
+stderr empty
+step run-value
+run run "{{dir}}/value.tl"
+exit 3
+step check-compatible
+run check "{{dir}}/compatible.tl"
+stderr empty
+step run-compatible
+run run "{{dir}}/compatible.tl"
+exit 3
+step check-incompatible
+run check "{{dir}}/incompatible.tl"
+stderr empty
+step run-incompatible
+run run "{{dir}}/incompatible.tl"
+exit 3
+
 # A handed binder spelled like a builtin binds a call head as well: the call in
 # the body refers to the binder, under a caller local or a use-site global.
 case run-macro-template-handed-callable-binder-under-caller-local

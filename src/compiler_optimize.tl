@@ -106440,19 +106440,38 @@
 ;; original instruction position so function declaration order never changes
 ;; inline decisions. Selected sites are cloned in one cloner pass with one
 ;; phi repair and one SSA reconstruction per caller.
+(define opt-inline-static-program-instrs : i64
+  0)
+
+;; Whole-program L2 I-cache pressure scale (0 for compact programs under 64K IR
+;; instructions; grows linearly with total program IR size, 100% commutative
+;; and invariant under function declaration order).
+(define (opt-inline-static-icache-scale) : i64
+  (/ opt-inline-static-program-instrs 65536))
+
 (define (opt-inline-static-max-callees) : i64
-  12)
+  (if (>= (opt-inline-static-icache-scale) 4)
+    4
+    12))
 
 (define (opt-inline-static-max-caller-sites) : i64
-  24)
+  (if (>= (opt-inline-static-icache-scale) 4)
+    4
+    24))
 
 (define (opt-inline-static-max-caller-instrs [specializing? : bool]) : i64
-  (if specializing?
-    1280
-    960))
+  (if (>= (opt-inline-static-icache-scale) 4)
+    (if specializing?
+      256
+      192)
+    (if specializing?
+      1280
+      960)))
 
 (define (opt-inline-static-max-caller-vars) : i64
-  1536)
+  (if (>= (opt-inline-static-icache-scale) 4)
+    512
+    1536))
 
 (define (opt-inline-static-max-generations) : i64
   2)
@@ -106781,7 +106800,8 @@
 
 (define (opt-inline-callee-summaries-reset!) : unit
   (set! opt-inline-callee-summaries-active? false)
-  (set! opt-inline-callee-summary-count 0))
+  (set! opt-inline-callee-summary-count 0)
+  (set! opt-inline-static-program-instrs 0))
 
 (define (opt-inline-param-bit [value : (& ir.CompilerIrValue)] [np : i64]) : i64
   (match value
@@ -106990,12 +107010,23 @@
                           (ir.compiler-ir-instr-seq-borrow iseq ii)))
                       (when (> acc.block-cost 3) (set! branch-chain? false)))]))])
           (let
+            [large-scale? : bool (>= (opt-inline-static-icache-scale) 4)]
+            [summary-body-cap : i64
+              (if large-scale?
+                64
+                (opt-inline-checked-max-body))]
+            [static-eligible-size? : bool
+              (and
+                (not cold?)
+                (<= block-count (opt-inline-checked-max-blocks))
+                (<= acc.instr-count summary-body-cap)
+                (or (not large-scale?) (= acc.non-trap-calls 0)))]
             [acyclic? : bool
               (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)]
             [max-loop-depth : i64 0]
             [loop-count : i64 0]
             [loop-instrs : i64
-              (if acyclic?
+              (if (or acyclic? (not static-eligible-size?))
                 0
                 (begin
                   (opt-inline-census-depths-build! blocks)
@@ -107017,7 +107048,9 @@
                                   (+= lacc (opt-inline-cost-instrs (& iseq)))]))))
                         lacc)])))]
             [live : OptInlineCallerLivePressure
-              (opt-inline-compute-live-pressure vars np blocks false)]
+              (if static-eligible-size?
+                (opt-inline-compute-live-pressure vars np blocks false)
+                (opt-inline-caller-live-pressure-empty))]
             (OptInlineCalleeSummary
               version
               name
@@ -107054,6 +107087,13 @@
     (opt-inline-callee-summaries-reset!)
     (when
       (> count 0)
+      (let
+        [total-instrs : i64 0]
+        (for [slot (iterator.range 0 count)]
+          (match (& (array-ref index.values slot))
+            [(Function _ _ _ _ blocks _ _)
+              (+= total-instrs (opt-inline-multiblock-cost-instrs (& blocks)))]))
+        (set! opt-inline-static-program-instrs total-instrs))
       (opt-inline-callee-summaries-reserve! count)
       (for [slot (iterator.range 0 count)]
         (let
@@ -108115,7 +108155,9 @@
       (if (> summary.call-count 0)
         (if (= site-depth 0)
           3
-          (+ 1 (/ summary.call-count 2)))
+          (if (and (> summary.non-trap-call-count 3) (> summary.instr-count 64))
+            (+ 3 summary.non-trap-call-count)
+            (+ 1 (/ summary.call-count 2))))
         0)]
     ;; Low-frequency depth-1 single-arg trap-bearing wrappers (e.g. slice view
     ;; helpers) in compact driver loops with no absorbed inner loops: inlining
@@ -108165,9 +108207,71 @@
 
 ;; Explicit per-caller residual block budget.
 (define (opt-inline-static-max-caller-blocks [specializing? : bool]) : i64
-  (if specializing?
-    256
-    120))
+  (if (>= (opt-inline-static-icache-scale) 4)
+    (if specializing?
+      48
+      32)
+    (if specializing?
+      256
+      120)))
+
+;; Order-independent site admission budget: bounds program-wide callee
+;; duplication (refs * added-instrs), cold multi-ref depth-0 expansion, and
+;; scales residual body/depth/generation thresholds smoothly with whole-program
+;; IR size (L2 I-cache working-set pressure). Zero cross-caller fuel.
+(define (opt-inline-static-site-budget-ok?
+  [summary : (& OptInlineCalleeSummary)]
+  [refs : i64]
+  [site-depth : i64]
+  [frequency : i64]
+  [lit-credit : i64]
+  [added-instrs : i64]) : bool
+  (let
+    [scale : i64 (opt-inline-static-icache-scale)]
+    [raw-copy-cap : i64 (/ 2048 (+ 1 scale))]
+    [copy-cap : i64
+      (if (< raw-copy-cap 128)
+        128
+        raw-copy-cap)]
+    [copy-ok? : bool (or (<= refs 1) (<= (* refs added-instrs) copy-cap))]
+    [cold-d0-ok? : bool
+      (not (and (= site-depth 0) (>= refs 8) (<= frequency 8) (= lit-credit 0)))]
+    [scale-ok? : bool
+      (cond
+        [(<= scale 0) true]
+        [(< scale 4)
+          (let
+            [raw-body : i64 (/ 512 (+ 1 scale))]
+            [body-cap : i64
+              (if (< raw-body 24)
+                24
+                raw-body)]
+            [raw-deep : i64 (/ 512 (+ 1 (/ scale 2)))]
+            [deep-cap : i64
+              (if (< raw-deep 64)
+                64
+                raw-deep)]
+            (<=
+              added-instrs
+              (if (or (>= site-depth 2) (= refs 1) (>= lit-credit 6))
+                deep-cap
+                body-cap)))]
+        [else
+          (let
+            [raw-body : i64 (/ 512 (+ 1 scale))]
+            [body-cap : i64
+              (if (< raw-body 24)
+                24
+                raw-body)]
+            (and
+              (= opt-inline-checked-generation 1)
+              (>= site-depth 1)
+              (= summary.non-trap-call-count 0)
+              (or
+                (and (= refs 1) (<= added-instrs 64))
+                (and (>= site-depth 2) (<= added-instrs 64) (<= refs 4))
+                (and summary.acyclic? (<= added-instrs body-cap) (<= refs 4)))))])]
+    (and copy-ok? cold-d0-ok? scale-ok?)))
 
 ;; Sort candidates canonically and select all that fit explicit per-caller
 ;; instruction, block, live-pressure, frame-var, and distinct-callee budgets.
@@ -109188,249 +109292,319 @@
       [(Some slot)
         (let
           [callee (& (array-ref inputs.index.values slot))]
-          [site-ctx : OptInlineSpanSiteCtx
-            (OptInlineSpanSiteCtx
-              st.func-name
-              st.caller-blocks
-              st.caller-scc
-              label
-              label
-              0
-              icount
-              0
-              st.sim-vars
-              st.sim-added)]
-          (match (opt-inline-multiblock-site-plan
-            callee
-            cargs
-            tail-site?
-            (& site-ctx)
-            pos
-            inputs.census
-            inputs.index)
-            [(SitePlan plan)
-              ;; Band claims this site: mirror band fuel, skip residual pool.
-              (set!
-                st.sim-added
-                (opt-inline-site-charge! (& plan) st.sim-added))
-              (+= st.sim-band-total plan.added-blocks)]
-            [(NoSitePlan)
-              ;; Residual site: check static eligibility and score.
+          [large-skip? : bool
+            (and
+              (>= (opt-inline-static-icache-scale) 4)
+              (< st.caller-blocks 896)
+              opt-inline-callee-summaries-active?
+              (< slot opt-inline-callee-summary-count)
               (let
-                [summary : OptInlineCalleeSummary
-                  (opt-inline-callee-summary-for inputs.index cname callee)]
-                [np : i64 summary.param-count]
-                [refs : i64
-                  (opt-inline-census-refcount inputs.index inputs.census cname)]
-                [added-blocks : i64
-                  (+
-                    summary.block-count
-                    (if tail-site?
-                      0
-                      1))]
-                [tail-only? : bool
-                  (and (<= summary.return-count 0) summary.has-tail-call?)]
-                (when
-                  (and
-                    (not summary.tailrec-converted?)
-                    (>= refs 1)
-                    (opt-inline-arity-ok? cargs np)
-                    (not
-                      (opt-inline-census-address-taken?
+                [s : OptInlineCalleeSummary
+                  (array-ref opt-inline-callee-summaries slot)]
+                (or
+                  s.tailrec-converted?
+                  (> s.non-trap-call-count 0)
+                  (> s.instr-count 64)
+                  (> s.block-count (opt-inline-checked-max-blocks)))))]
+          (unless
+            large-skip?
+            (let
+              [site-ctx : OptInlineSpanSiteCtx
+                (OptInlineSpanSiteCtx
+                  st.func-name
+                  st.caller-blocks
+                  st.caller-scc
+                  label
+                  label
+                  0
+                  icount
+                  0
+                  st.sim-vars
+                  st.sim-added)]
+              (match (opt-inline-multiblock-site-plan
+                callee
+                cargs
+                tail-site?
+                (& site-ctx)
+                pos
+                inputs.census
+                inputs.index)
+                [(SitePlan plan)
+                  ;; Band claims this site: mirror band fuel, skip residual pool.
+                  (set!
+                    st.sim-added
+                    (opt-inline-site-charge! (& plan) st.sim-added))
+                  (+= st.sim-band-total plan.added-blocks)]
+                [(NoSitePlan)
+                  ;; Residual site: check static eligibility and score.
+                  (let
+                    [summary : OptInlineCalleeSummary
+                      (opt-inline-callee-summary-for inputs.index cname callee)]
+                    [np : i64 summary.param-count]
+                    [refs : i64
+                      (opt-inline-census-refcount
                         inputs.index
                         inputs.census
-                        cname))
-                    (<= summary.instr-count (opt-inline-checked-max-body))
-                    (<= summary.block-count (opt-inline-checked-max-blocks))
-                    (or (> summary.block-count 1) (<= summary.instr-count 96))
-                    (or (not st.caller-tailrec?) summary.acyclic?))
-                  (opt-inline-checked-record-literals! cargs)
-                  (let
-                    [lit-count : i64 (opt-inline-checked-literal-count-now)]
+                        cname)]
+                    [added-blocks : i64
+                      (+
+                        summary.block-count
+                        (if tail-site?
+                          0
+                          1))]
+                    [tail-only? : bool
+                      (and (<= summary.return-count 0) summary.has-tail-call?)]
                     (when
-                      (or (not tail-only?) (> lit-count 0))
-                      (unless
-                        st.depths-ready?
-                        (opt-inline-census-depths-build! blocks)
-                        (set! st.depths-ready? true))
-                      (set! opt-inline-checked-site-position bi)
-                      (let
-                        [site-depth : i64 (opt-inline-census-depth-at bi)]
-                        [site-weight : i64
-                          (opt-inline-census-depth-weight site-depth)]
-                        [frequency : i64
-                          (opt-inline-checked-site-frequency
+                      (and
+                        (not summary.tailrec-converted?)
+                        (>= refs 1)
+                        (opt-inline-arity-ok? cargs np)
+                        (not
+                          (opt-inline-census-address-taken?
                             inputs.index
                             inputs.census
-                            site-weight)]
-                        [raw-pos-class : i64
-                          (if (and
-                            (= site-depth 0)
-                            (>=
-                              frequency
-                              (opt-inline-checked-depth-relaxed-frequency)))
-                            (opt-inline-checked-position-class blocks bi label)
-                            (if (= bi 0)
-                              (opt-inline-checked-pos-entry)
-                              (opt-inline-checked-pos-none)))]
-                        [pos-class : i64
-                          (if (and
-                            (= raw-pos-class (opt-inline-checked-pos-dispatch))
-                            (not summary.acyclic?))
-                            (opt-inline-checked-pos-none)
-                            raw-pos-class)]
-                        [eff-min-depth : i64
-                          (opt-inline-checked-effective-min-site-depth
-                            frequency
-                            (opt-inline-checked-entry-equivalent? pos-class)
-                            (= summary.call-count 0))]
-                        [lit-credit : i64
-                          (opt-inline-static-literal-fold-credit (& summary))]
-                        [rescan-cold-large? : bool
+                            cname))
+                        (<= summary.instr-count (opt-inline-checked-max-body))
+                        (<= summary.block-count (opt-inline-checked-max-blocks))
+                        (or
+                          (> summary.block-count 1)
+                          (<= summary.instr-count 96))
+                        (or (not st.caller-tailrec?) summary.acyclic?)
+                        (or
+                          (< (opt-inline-static-icache-scale) 4)
                           (and
-                            (> opt-inline-checked-generation 1)
-                            (> site-depth 0)
-                            (or
+                            (= opt-inline-checked-generation 1)
+                            (= summary.non-trap-call-count 0)
+                            (<= summary.instr-count 64)
+                            (<= refs 4))))
+                      (opt-inline-checked-record-literals! cargs)
+                      (let
+                        [lit-count : i64 (opt-inline-checked-literal-count-now)]
+                        (when
+                          (or (not tail-only?) (> lit-count 0))
+                          (unless
+                            st.depths-ready?
+                            (opt-inline-census-depths-build! blocks)
+                            (set! st.depths-ready? true))
+                          (set! opt-inline-checked-site-position bi)
+                          (let
+                            [site-depth : i64 (opt-inline-census-depth-at bi)]
+                            [site-weight : i64
+                              (opt-inline-census-depth-weight site-depth)]
+                            [frequency : i64
+                              (opt-inline-checked-site-frequency
+                                inputs.index
+                                inputs.census
+                                site-weight)]
+                            [raw-pos-class : i64
+                              (if (and
+                                (= site-depth 0)
+                                (= summary.call-count 0)
+                                (< (opt-inline-static-icache-scale) 4)
+                                (>=
+                                  frequency
+                                  (opt-inline-checked-depth-relaxed-frequency)))
+                                (opt-inline-checked-position-class
+                                  blocks
+                                  bi
+                                  label)
+                                (if (= bi 0)
+                                  (opt-inline-checked-pos-entry)
+                                  (opt-inline-checked-pos-none)))]
+                            [pos-class : i64
+                              (if (and
+                                (=
+                                  raw-pos-class
+                                  (opt-inline-checked-pos-dispatch))
+                                (not summary.acyclic?))
+                                (opt-inline-checked-pos-none)
+                                raw-pos-class)]
+                            [eff-min-depth : i64
+                              (opt-inline-checked-effective-min-site-depth
+                                frequency
+                                (opt-inline-checked-entry-equivalent? pos-class)
+                                (= summary.call-count 0))]
+                            [lit-credit : i64
+                              (opt-inline-static-literal-fold-credit
+                                (& summary))]
+                            [rescan-cold-large? : bool
                               (and
-                                (not summary.acyclic?)
-                                (> frequency 0)
-                                (<= frequency 64)
-                                (or summary.has-alloc? (>= added-blocks 16)))
-                              (and
-                                (= site-depth 1)
-                                (= lit-credit 0)
-                                (<= frequency 512)
+                                (> opt-inline-checked-generation 1)
+                                (> site-depth 0)
                                 (or
-                                  (>= added-blocks 32)
-                                  (>= summary.instr-count 240)
                                   (and
                                     (not summary.acyclic?)
+                                    (> frequency 0)
+                                    (<= frequency 64)
+                                    (or summary.has-alloc? (>= added-blocks 16)))
+                                  (and
+                                    (= site-depth 1)
+                                    (= lit-credit 0)
+                                    (<= frequency 512)
                                     (or
-                                      summary.has-alloc?
+                                      (>= added-blocks 32)
+                                      (>= summary.instr-count 240)
                                       (and
-                                        (> summary.non-trap-call-count 0)
-                                        (>= summary.instr-count 32))))))))]
-                        (when
-                          (and
-                            (>= frequency (opt-inline-checked-min-frequency))
-                            (< site-depth eff-min-depth)
-                            (= site-depth 0)
-                            (>=
-                              frequency
-                              (opt-inline-checked-depth-relaxed-frequency))
-                            (= raw-pos-class (opt-inline-checked-pos-none)))
-                          (set! opt-inline-checked-position-refused? true))
-                        (when
-                          (and
-                            (>= frequency (opt-inline-checked-min-frequency))
-                            (>= site-depth eff-min-depth)
-                            (not rescan-cold-large?))
-                          (unless
-                            st.live.ready?
-                            (set!
-                              st.live
-                              (opt-inline-compute-live-pressure
-                                st.caller-vars
-                                st.caller-np
-                                blocks
-                                true)))
-                          (let
-                            [flat-pos : i64
-                              (+ (array-ref st.live.block-starts bi) pos)]
-                            [caller-site-live : i64
-                              (if (and
-                                (>= flat-pos 0)
-                                (< flat-pos st.live.total-instrs))
-                                (array-ref st.live.live-at flat-pos)
-                                0)]
-                            [abi-boundary : i64
-                              (+
-                                (opt-inline-checked-boundary-cost np)
-                                summary.sret-copy-words)]
-                            [penalty : i64
-                              (opt-inline-static-pressure-penalty
-                                (& summary)
-                                st.caller-blocks
-                                st.caller-instrs
-                                (opt-inline-caller-loop-free?)
-                                caller-site-live
-                                site-depth
-                                frequency
-                                lit-credit)]
-                            [raw-margin : i64
-                              (- (+ abi-boundary lit-credit) penalty)]
-                            [added-instrs : i64
-                              (let
-                                [eff : i64 (- summary.instr-count lit-credit)]
-                                (if (< eff 1)
-                                  1
-                                  eff))]
-                            [added-vars : i64
-                              (opt-inline-frame-growth summary.var-count np)]
-                            [combined-live : i64
-                              (+ caller-site-live summary.live-pressure)]
-                            (if (> raw-margin 0)
-                              (let
-                                [net-benefit : i64
-                                  (opt-inline-synth-mul frequency raw-margin)]
-                                [score : i64
-                                  (/ (* net-benefit 64) added-instrs)]
-                                (when
-                                  (>= st.cand-count st.cand-cap)
+                                        (not summary.acyclic?)
+                                        (or
+                                          summary.has-alloc?
+                                          (and
+                                            (> summary.non-trap-call-count 0)
+                                            (>= summary.instr-count 32))))))))]
+                            (when
+                              (and
+                                (>=
+                                  frequency
+                                  (opt-inline-checked-min-frequency))
+                                (< site-depth eff-min-depth)
+                                (= site-depth 0)
+                                (>=
+                                  frequency
+                                  (opt-inline-checked-depth-relaxed-frequency))
+                                (= raw-pos-class (opt-inline-checked-pos-none)))
+                              (set! opt-inline-checked-position-refused? true))
+                            (when
+                              (and
+                                (>=
+                                  frequency
+                                  (opt-inline-checked-min-frequency))
+                                (>= site-depth eff-min-depth)
+                                (not rescan-cold-large?)
+                                (opt-inline-static-site-budget-ok?
+                                  (& summary)
+                                  refs
+                                  site-depth
+                                  frequency
+                                  lit-credit
                                   (let
-                                    [new-cap : i64 (* st.cand-cap 2)]
-                                    [grown : (__tl_dyn-array
-                                      OptInlineStaticCandidate)
-                                      (__tl_make-array
-                                        OptInlineStaticCandidate
-                                        new-cap)]
-                                    (for [ci (iterator.range 0 st.cand-count)]
-                                      (set!
-                                        (array-ref grown ci)
-                                        (opt-inline-static-cand-copy
-                                          (& (array-ref st.cands ci)))))
-                                    (set! st.cands grown)
-                                    (set! st.cand-cap new-cap)))
+                                    [eff : i64
+                                      (- summary.instr-count lit-credit)]
+                                    (if (< eff 1)
+                                      1
+                                      eff))))
+                              (unless
+                                st.live.ready?
                                 (set!
-                                  (array-ref st.cands st.cand-count)
-                                  (OptInlineStaticCandidate
-                                    slot
-                                    cname
-                                    bi
-                                    label
-                                    pos
-                                    tail-site?
-                                    summary.acyclic?
+                                  st.live
+                                  (opt-inline-compute-live-pressure
+                                    st.caller-vars
+                                    st.caller-np
+                                    blocks
+                                    true)))
+                              (when
+                                (< st.caller-instrs 0)
+                                (set!
+                                  st.caller-instrs
+                                  (opt-inline-multiblock-cost-instrs blocks))
+                                (when
+                                  (= opt-inline-checked-generation 1)
+                                  (set!
+                                    opt-inline-static-caller-initial-instrs
+                                    st.caller-instrs)))
+                              (let
+                                [flat-pos : i64
+                                  (+ (array-ref st.live.block-starts bi) pos)]
+                                [caller-site-live : i64
+                                  (if (and
+                                    (>= flat-pos 0)
+                                    (< flat-pos st.live.total-instrs))
+                                    (array-ref st.live.live-at flat-pos)
+                                    0)]
+                                [abi-boundary : i64
+                                  (+
+                                    (opt-inline-checked-boundary-cost np)
+                                    summary.sret-copy-words)]
+                                [penalty : i64
+                                  (opt-inline-static-pressure-penalty
+                                    (& summary)
+                                    st.caller-blocks
+                                    st.caller-instrs
+                                    (opt-inline-caller-loop-free?)
+                                    caller-site-live
                                     site-depth
                                     frequency
-                                    score
-                                    net-benefit
+                                    lit-credit)]
+                                [raw-margin : i64
+                                  (- (+ abi-boundary lit-credit) penalty)]
+                                [added-instrs : i64
+                                  (let
+                                    [eff : i64
+                                      (- summary.instr-count lit-credit)]
+                                    (if (< eff 1)
+                                      1
+                                      eff))]
+                                [added-vars : i64
+                                  (opt-inline-frame-growth summary.var-count np)]
+                                [combined-live : i64
+                                  (+ caller-site-live summary.live-pressure)]
+                                (if (> raw-margin 0)
+                                  (let
+                                    [net-benefit : i64
+                                      (opt-inline-synth-mul
+                                        frequency
+                                        raw-margin)]
+                                    [score : i64
+                                      (/ (* net-benefit 64) added-instrs)]
+                                    (when
+                                      (>= st.cand-count st.cand-cap)
+                                      (let
+                                        [new-cap : i64
+                                          (if (<= st.cand-cap 0)
+                                            16
+                                            (* st.cand-cap 2))]
+                                        [grown : (__tl_dyn-array
+                                          OptInlineStaticCandidate)
+                                          (__tl_make-array
+                                            OptInlineStaticCandidate
+                                            new-cap)]
+                                        (for [ci
+                                          (iterator.range 0 st.cand-count)]
+                                          (set!
+                                            (array-ref grown ci)
+                                            (opt-inline-static-cand-copy
+                                              (& (array-ref st.cands ci)))))
+                                        (set! st.cands grown)
+                                        (set! st.cand-cap new-cap)))
+                                    (set!
+                                      (array-ref st.cands st.cand-count)
+                                      (OptInlineStaticCandidate
+                                        slot
+                                        cname
+                                        bi
+                                        label
+                                        pos
+                                        tail-site?
+                                        summary.acyclic?
+                                        site-depth
+                                        frequency
+                                        score
+                                        net-benefit
+                                        lit-credit
+                                        penalty
+                                        added-instrs
+                                        added-blocks
+                                        added-vars
+                                        combined-live
+                                        lit-count
+                                        (<
+                                          site-depth
+                                          (opt-inline-checked-min-site-depth))
+                                        (> summary.call-count 0)
+                                        summary.has-alloc?))
+                                    (+= st.cand-count 1))
+                                  (opt-inline-static-trace-site!
+                                    cname
+                                    label
+                                    site-depth
+                                    frequency
+                                    0
+                                    raw-margin
                                     lit-credit
                                     penalty
+                                    combined-live
                                     added-instrs
                                     added-blocks
-                                    added-vars
-                                    combined-live
-                                    lit-count
-                                    (<
-                                      site-depth
-                                      (opt-inline-checked-min-site-depth))
-                                    (> summary.call-count 0)
-                                    summary.has-alloc?))
-                                (+= st.cand-count 1))
-                              (opt-inline-static-trace-site!
-                                cname
-                                label
-                                site-depth
-                                frequency
-                                0
-                                raw-margin
-                                lit-credit
-                                penalty
-                                combined-live
-                                added-instrs
-                                added-blocks
-                                "unprofitable")))))))))]))]
+                                    "unprofitable")))))))))]))))]
       [(None) unit])))
 
 (define (opt-inline-static-plan-instr!
@@ -109487,7 +109661,19 @@
     (or
       (not opt-inline-checked-active?)
       inputs.census.optimize-for-size
-      (opt-inline-caller-is-cold? inputs.index func-name))
+      (opt-inline-caller-is-cold? inputs.index func-name)
+      (and
+        (>= (opt-inline-static-icache-scale) 4)
+        (or
+          (> opt-inline-checked-generation 1)
+          (and
+            opt-inline-callee-summaries-active?
+            (match (opt-function-index-slot inputs.index func-name)
+              [(Some cslot)
+                (and
+                  (< cslot opt-inline-callee-summary-count)
+                  (array-ref opt-inline-callee-summaries cslot).acyclic?)]
+              [(None) false])))))
     (return 0))
   (let
     [caller-blocks : i64 (ir.compiler-ir-block-list-count blocks)]
@@ -109497,20 +109683,17 @@
         caller-blocks
         (opt-inline-param-count caller-params)
         caller-vars
-        (opt-inline-multiblock-cost-instrs blocks)
+        (- 0 1)
         caller-scc
         (opt-inline-tailrec-converted-slot? inputs.index func-name)
         false
         (opt-inline-caller-live-pressure-empty)
-        (__tl_make-array OptInlineStaticCandidate 16)
-        16
+        (__tl_make-array OptInlineStaticCandidate 0)
+        0
         0
         caller-vars
         0
         0)]
-    (when
-      (= opt-inline-checked-generation 1)
-      (set! opt-inline-static-caller-initial-instrs st.caller-instrs))
     (match blocks
       [(Array seq)
         (for [bi (iterator.range 0 caller-blocks)]
@@ -110395,6 +110578,7 @@
             (and
               rewrote?
               opt-inline-checked-active?
+              (< (opt-inline-static-icache-scale) 4)
               (<
                 opt-inline-checked-generation
                 (opt-inline-static-max-generations))

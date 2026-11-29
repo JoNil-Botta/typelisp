@@ -18578,21 +18578,63 @@
       [sel-live? : bool (opt.opt-inline-static-selected? a 103 1)]
       [sel-blocks? : bool (opt.opt-inline-static-selected? b 104 1)]
       (opt.opt-inline-static-caller-begin!)
-      (and
-        (opt.opt-inline-static-candidate-better? (& c-hi) (& c-lo))
-        (not (opt.opt-inline-static-candidate-better? (& c-lo) (& c-hi)))
-        ;; Equal score, block-idx, site-pos: canonical symbol text breaks ties
-        (opt.opt-inline-static-candidate-better? (& c-tie-a) (& c-tie-b))
-        (not (opt.opt-inline-static-candidate-better? (& c-tie-b) (& c-tie-a)))
-        (< (opt.opt-inline-symbol-text-cmp a b) 0)
-        (> (opt.opt-inline-symbol-text-cmp b a) 0)
-        (= (opt.opt-inline-symbol-text-cmp a a) 0)
-        (= selected 3)
-        sel-hi?
-        sel-tie?
-        sel-lo?
-        (not sel-live?)
-        (not sel-blocks?)))))
+      (let
+        [s-leaf : opt.OptInlineCalleeSummary
+          (opt.OptInlineCalleeSummary
+            0
+            a
+            2
+            4
+            32
+            4
+            1
+            0
+            0
+            false
+            false
+            true
+            0
+            0
+            0
+            false
+            false
+            false
+            0
+            false
+            4
+            0
+            0
+            0
+            false
+            false)]
+        [budget-copy-ok? : bool
+          (opt.opt-inline-static-site-budget-ok? (& s-leaf) 4 1 64 0 32)]
+        [budget-copy-over? : bool
+          (opt.opt-inline-static-site-budget-ok? (& s-leaf) 100 1 64 0 32)]
+        [budget-cold-d0-ok? : bool
+          (opt.opt-inline-static-site-budget-ok? (& s-leaf) 5 0 9 0 22)]
+        [budget-cold-d0-reject? : bool
+          (opt.opt-inline-static-site-budget-ok? (& s-leaf) 10 0 8 0 10)]
+        (and
+          (opt.opt-inline-static-candidate-better? (& c-hi) (& c-lo))
+          (not (opt.opt-inline-static-candidate-better? (& c-lo) (& c-hi)))
+          ;; Equal score, block-idx, site-pos: canonical symbol text breaks ties
+          (opt.opt-inline-static-candidate-better? (& c-tie-a) (& c-tie-b))
+          (not
+            (opt.opt-inline-static-candidate-better? (& c-tie-b) (& c-tie-a)))
+          (< (opt.opt-inline-symbol-text-cmp a b) 0)
+          (> (opt.opt-inline-symbol-text-cmp b a) 0)
+          (= (opt.opt-inline-symbol-text-cmp a a) 0)
+          (= selected 3)
+          sel-hi?
+          sel-tie?
+          sel-lo?
+          (not sel-live?)
+          (not sel-blocks?)
+          budget-copy-ok?
+          (not budget-copy-over?)
+          budget-cold-d0-ok?
+          (not budget-cold-d0-reject?))))))
 
 ;; Order-independence unit test: runs the full static inliner on a multi-function
 ;; program containing multiple callers, shared call-carrying & leaf callees,

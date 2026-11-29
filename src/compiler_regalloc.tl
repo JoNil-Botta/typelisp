@@ -25916,13 +25916,15 @@
   [reg : i64]) : bool
   (match split
     [(CompilerRegCallSplit _ shadow-regs regions _)
-      (compiler-reg-group-pair-shadow-reg-conflicts-regions?
-        interval-index
-        members
-        count
-        (& shadow-regs)
-        (& regions)
-        reg)]))
+      (if (<= regions.len 0)
+        false
+        (compiler-reg-group-pair-shadow-reg-conflicts-regions?
+          interval-index
+          members
+          count
+          (& shadow-regs)
+          (& regions)
+          reg))]))
 
 (define (compiler-reg-group-pair-shadow-reg-conflicts-regions?
   [interval-index : (& interval-index CompilerRegIntervalIndex)]

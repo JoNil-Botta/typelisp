@@ -2115,6 +2115,75 @@ end-file
 run run "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib"
 exit 42
 
+# #9742: each caller checks and runs independently of the runtime prelude.
+case check-macro-template-string-length-authority
+file mac.tl
+(defmacro (length-of-abc) : i64
+  `(string-length "abc"))
+end-file
+file owned.tl
+(define (string-length [_text : String]) : i64 42)
+
+(defmacro (length-of-abc) : i64
+  `(string-length "abc"))
+end-file
+file unshadowed.tl
+(import mac)
+
+(define (main) : i64 (mac.length-of-abc))
+end-file
+file value.tl
+(import mac)
+
+(define string-length : i64 7)
+
+(define (main) : i64
+  (if (= string-length 7) (mac.length-of-abc) 1))
+end-file
+file compatible.tl
+(import mac)
+
+(define (string-length [_text : String]) : i64 7)
+
+(define (main) : i64
+  (if (= (string-length "abc") 7) (mac.length-of-abc) 1))
+end-file
+file incompatible.tl
+(import mac)
+(import owned)
+
+(define (string-length [x : i64]) : i64 x)
+
+(define (main) : i64
+  (if (and (= (string-length 7) 7) (= (owned.length-of-abc) 42))
+    (mac.length-of-abc)
+    1))
+end-file
+step check-unshadowed
+run check "{{dir}}/unshadowed.tl"
+stderr empty
+step run-unshadowed
+run run "{{dir}}/unshadowed.tl"
+exit 3
+step check-value
+run check "{{dir}}/value.tl"
+stderr empty
+step run-value
+run run "{{dir}}/value.tl"
+exit 3
+step check-compatible
+run check "{{dir}}/compatible.tl"
+stderr empty
+step run-compatible
+run run "{{dir}}/compatible.tl"
+exit 3
+step check-incompatible
+run check "{{dir}}/incompatible.tl"
+stderr empty
+step run-incompatible
+run run "{{dir}}/incompatible.tl"
+exit 3
+
 # A handed binder spelled like a builtin binds a call head as well: the call in
 # the body refers to the binder, under a caller local or a use-site global.
 case run-macro-template-handed-callable-binder-under-caller-local
@@ -2351,11 +2420,8 @@ end-file
 run run "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib"
 exit 42
 
-# KNOWN LIMIT, not a statement of correct behaviour: a template that hands a
-# builtin spelling to a macro as a binder and then, outside that binder's scope,
-# calls the real builtin under a same-spelled caller local reports E0201. Hygiene
-# cannot tell the two uses apart. See the PR body for the follow-up.
-case check-macro-template-handed-binder-then-real-builtin-known-limit
+# A builtin call outside the binder introduced by a receiving macro.
+case run-macro-template-handed-binder-then-real-builtin
 file mac.tl
 (import stdlib.comptime)
 
@@ -2376,11 +2442,8 @@ file main.tl
   (let [array-length : i64 9]
     (mac.both)))
 end-file
-run check "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib"
-exit nonzero
-stdout empty
-stderr contains error[E0201]: typecheck: unbound name array-length
-stderr not-contains <structural
+run run "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib"
+exit 4
 
 # A macro can read its binder from the head of a call form it receives, so that
 # head and the calls in its body are the binder, not the builtin.
@@ -2462,11 +2525,8 @@ end-file
 run run "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib"
 exit 42
 
-# KNOWN LIMIT, not a statement of correct behaviour (#9738): a real builtin call
-# inside an operand of a user macro, under a same-spelled caller local, reports
-# E0201, as it does without this repair. The macro might read that head as a
-# binder, and hygiene cannot see which.
-case check-macro-template-builtin-in-user-macro-operand-known-limit
+# Passing a builtin call through another macro keeps its definition-site meaning.
+case run-macro-template-builtin-in-user-macro-operand
 file mac.tl
 (defmacro (pass [e : Expr]) : i64
   e)
@@ -2481,15 +2541,11 @@ file main.tl
   (let [array-length : i64 9]
     (mac.call-through)))
 end-file
-run check "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib"
-exit nonzero
-stdout empty
-stderr contains error[E0201]: typecheck: unbound name array-length
-stderr not-contains <structural
+run run "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib"
+exit 42
 
-# KNOWN LIMIT, not a statement of correct behaviour (#9738): the real builtin
-# written before the handed binder reports E0201 the same way, under a caller local.
-case check-macro-template-real-builtin-then-handed-binder-known-limit
+# The builtin can also precede the handed binder in the template.
+case run-macro-template-real-builtin-then-handed-binder
 file mac.tl
 (import stdlib.comptime)
 
@@ -2510,11 +2566,8 @@ file main.tl
   (let [array-length : i64 9]
     (mac.both)))
 end-file
-run check "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib"
-exit nonzero
-stdout empty
-stderr contains error[E0201]: typecheck: unbound name array-length
-stderr not-contains <structural
+run run "{{dir}}/main.tl" --stdlib-root "{{root}}/stdlib"
+exit 4
 
 # A use-site macro with a prelude spelling does not capture the template's call.
 case run-macro-template-prelude-under-use-site-macro

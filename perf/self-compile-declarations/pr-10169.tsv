@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+4687.819	Handed and computed references require structural origin and lexical resolution. Checked capture provenance skips clean forwarded syntax. Same-host Cachegrind measured 118,814,128,796 Ir on main 5a6e6d4ac, 119,519,911,975 on merged PR head 3a6970377, and 119,371,107,880 on the repair (+556,979,084 Ir against main).

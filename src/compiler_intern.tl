@@ -798,6 +798,9 @@
 (define (intern-structural-kind-macro-definition) : i64
   9)
 
+(define (intern-structural-kind-expression-name) : i64
+  10)
+
 (define (intern-structural-kind-valid? [kind : i64]) : bool
   (and (> kind 0) (<= kind 255)))
 
@@ -958,6 +961,8 @@
               (intern-composite-left-id-unchecked raw)
               -1)
             (intern-structural-kind-macro-definition))]
+        [(and macro-names? (= kind (intern-structural-kind-expression-name)))
+          true]
         [else false])]
     (if valid?
       (let

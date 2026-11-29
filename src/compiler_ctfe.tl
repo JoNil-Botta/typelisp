@@ -161,10 +161,18 @@
       (deref (compiler-ctfe-macro-state-ptr state)).result-hygiene-free-node
       node)))
 
-(define (ctfe-result-hygiene-free-node-id-for-state
+(define (ctfe-result-hygiene-free-encoded-for-state
   [state : CompilerCtfeMacroState]) : i64
   (unsafe
     (deref (compiler-ctfe-macro-state-view state)).result-hygiene-free-node))
+
+(define (ctfe-result-hygiene-free-node-id-for-state
+  [state : CompilerCtfeMacroState]) : i64
+  (let
+    [encoded : i64 (ctfe-result-hygiene-free-encoded-for-state state)]
+    (if (< encoded -1)
+      (- -2 encoded)
+      encoded)))
 
 ;; `expr-type`'s failed-operand channel (#8871). The noted operand belongs to the
 ;; failing transformer evaluation: the macro walk takes it on that call's error
@@ -1051,6 +1059,68 @@
         ty)]
     [_ ty]))
 
+(define (macro-expression-name-id?
+  [session : cis.InternStructuralSessionHandle]
+  [name : i64]) : bool
+  (and
+    cis.intern-expression-names-issued?
+    (>= name (ci.intern-structural-key-base))
+    (=
+      (cis.intern-structural-session-record-kind-for-structural-or
+        session
+        name
+        -1)
+      (ci.intern-structural-kind-expression-name))))
+
+(define (macro-expression-name-pending?
+  [session : cis.InternStructuralSessionHandle]
+  [name : i64]) : bool
+  (and
+    (>= name (ci.intern-structural-key-base))
+    (or
+      (macro-expression-name-id? session name)
+      (and
+        ctfe-reflected-root-names-issued
+        (>= (cis.intern-macro-global-source-id-or-neg session name 1) 0)))))
+
+;; Checked expansion boundaries summarize the enclosed syntax. Inspect the
+;; actual Var and Set identities only below an unchecked boundary or on a
+;; newly built subtree whose pending references have yet to be classified.
+(define (macro-expression-pending-in-node?
+  [expr-bases : i64]
+  [session : cis.InternStructuralSessionHandle]
+  [id : i64]) : bool
+  (let
+    [expr : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases id)]
+    (match (& expr)
+      [(MacroExpansion inner origin _)
+        (match (ast.ast-syntax-pending-proof origin)
+          [0 (macro-expression-pending-in-node? expr-bases session inner)]
+          [2 true]
+          [_ false])]
+      [(Spanned inner _)
+        (macro-expression-pending-in-node? expr-bases session inner)]
+      [(Literal _) false]
+      [(Var name) (macro-expression-name-pending? session name)]
+      [(Set name rhs)
+        (or
+          (macro-expression-name-pending? session name)
+          (macro-expression-pending-in-node? expr-bases session rhs))]
+      [(or (Quote _) (Quasiquote _) (Unquote _) (UnquoteSplicing _)
+           (CloneOut _ _))
+        false]
+      [_
+        (let
+          [children : ast.AstExprList (ast.ast-expr-child-ids expr)]
+          (for [i (iterator.range 0 children.len)]
+            (when
+              (macro-expression-pending-in-node?
+                expr-bases
+                session
+                (ast.ast-expr-list-get (& children) i -1))
+              (return true)))
+          false)])))
+
 ;; The macro name of a compact caller-origin marker. A macro that captures a
 ;; spanned operand marks it with one that sits directly over the operand's
 ;; semantic node, under the Spanned view that carries the operand's span
@@ -1071,26 +1141,35 @@
     [path-id : i64 (ctfe-caller-origin-expr-type-path-id ty)]
     (if (< path-id 0)
       node
-      (match (ast.ast-node-pool-context-expr-get pools node)
-        [(Spanned inner span)
-          (ast.ast-expr-spanned-with-pools
-            pools
+      (let
+        [origin : i64
+          (match ty
+            [(Region _ context)
+              (ast.ast-syntax-origin
+                -1
+                path-id
+                (ast.ast-syntax-pending-proof context))]
+            [_ (ci.intern-composite-pair-id -1 path-id)])]
+        (match (ast.ast-node-pool-context-expr-get pools node)
+          [(Spanned inner span)
+            (ast.ast-expr-spanned-with-pools
+              pools
+              (ast.ast-node-pool-context-expr-push
+                pools
+                (MacroExpansion
+                  (match (ast.ast-node-pool-context-expr-get pools inner)
+                    [(MacroExpansion _ _ name)
+                      (if (= name (ctfe-compact-caller-origin-name))
+                        node
+                        inner)]
+                    [_ inner])
+                  origin
+                  -1))
+              span)]
+          [_
             (ast.ast-node-pool-context-expr-push
               pools
-              (MacroExpansion
-                (match (ast.ast-node-pool-context-expr-get pools inner)
-                  [(MacroExpansion _ _ name)
-                    (if (= name (ctfe-compact-caller-origin-name))
-                      node
-                      inner)]
-                  [_ inner])
-                (ci.intern-composite-pair-id -1 path-id)
-                -1))
-            span)]
-        [_
-          (ast.ast-node-pool-context-expr-push
-            pools
-            (MacroExpansion node (ci.intern-composite-pair-id -1 path-id) -1))]))))
+              (MacroExpansion node origin -1))])))))
 
 (define (ctfe-expr-has-macro-expansion-wrapper-with-pools?
   [pools : ast.AstNodePoolContext]
@@ -1105,6 +1184,7 @@
   [pools : ast.AstNodePoolContext]
   [wrapper-node : i64]
   [child : i64]
+  [inherit-clean? : bool]
   [has-span? : bool]
   [span : ast.AstSourceSpan]) : i64
   (match (ast.ast-node-pool-context-expr-get pools wrapper-node)
@@ -1113,6 +1193,7 @@
         pools
         inner
         child
+        inherit-clean?
         has-span?
         span)]
     [(MacroExpansion inner provenance-id macro-name-id)
@@ -1122,6 +1203,7 @@
             pools
             inner
             child
+            inherit-clean?
             has-span?
             span)]
         [effective-name : i64
@@ -1131,16 +1213,24 @@
         [marker : i64
           (ast.ast-node-pool-context-expr-push
             pools
-            (MacroExpansion rewrapped provenance-id effective-name))]
+            (MacroExpansion
+              rewrapped
+              (if (or
+                (not inherit-clean?)
+                (= (ast.ast-syntax-pending-proof provenance-id) 2))
+                (ast.ast-unchecked-syntax-origin provenance-id)
+                provenance-id)
+              effective-name))]
         (if has-span?
           (ast.ast-expr-spanned-with-pools pools marker span)
           marker))]
     [_ child]))
 
-(define (ctfe-expr-rewrap-macro-expansions-with-pools
+(define (ctfe-expr-project-child-with-pools
   [pools : ast.AstNodePoolContext]
   [wrapper-node : i64]
-  [child : i64]) : i64
+  [child : i64]
+  [inherit-clean? : bool]) : i64
   (match (ast.ast-node-pool-context-expr-get pools child)
     [(Literal _) child]
     [(Spanned inner span)
@@ -1151,6 +1241,7 @@
             pools
             wrapper-node
             child
+            inherit-clean?
             true
             span)])]
     [_
@@ -1158,8 +1249,15 @@
         pools
         wrapper-node
         child
+        inherit-clean?
         false
         (ast.ast-source-span 0 0 0 0))]))
+
+(define (ctfe-expr-rewrap-macro-expansions-with-pools
+  [pools : ast.AstNodePoolContext]
+  [wrapper-node : i64]
+  [child : i64]) : i64
+  (ctfe-expr-project-child-with-pools pools wrapper-node child true))
 
 (define (ctfe-expr-list-rewrap-macro-expansions-with-pools
   [pools : ast.AstNodePoolContext]
@@ -4186,22 +4284,29 @@
 
 ;; Public String arguments also accept inspected Name values, which is how
 ;; reflected names flow through ordinary string helpers.
-;; A reflected root name is meaningful only as a reference; everywhere a value
-;; is read as a name it stands for its source spelling.
+;; Reflected root names and computed references carry extra identity for
+;; expression lookup. Their spelling operations use the original name id,
+;; which preserves generated-name components during string concatenation.
 (define (ctfe-public-name-id [name-id : i64]) : i64
   (if (>= name-id (ci.intern-structural-key-base))
     (let
       [session : cis.InternStructuralSessionHandle
         (cis.intern-structural-session-handle-from-source-names
           (ci.intern-source-name-session-capture-active-handle))]
-      (match (cis.intern-structural-session-macro-global-record-for-raw
-        session
-        name-id)
+      (match (cis.intern-expression-name-record session name-id)
         [(Some record)
-          (match record.role
-            [(or (Reflected) (ReflectedDeclaration)) record.source-name-id]
-            [_ name-id])]
-        [(No) name-id]))
+          (if (= record.origin-id 0)
+            record.source-name-id
+            name-id)]
+        [(No)
+          (match (cis.intern-structural-session-macro-global-record-for-raw
+            session
+            name-id)
+            [(Some record)
+              (match record.role
+                [(or (Reflected) (ReflectedDeclaration)) record.source-name-id]
+                [_ name-id])]
+            [(No) name-id])]))
     name-id))
 
 (define (ctfe-value-named [value : CompilerCtfeValue]) : CtfeMaybeNamed
@@ -4249,7 +4354,23 @@
   [value : (& CompilerCtfeValue)]) : CtfeMaybeNameId
   (match value
     [(Name _ name-id) (Some (ctfe-reference-by-name-id name-id))]
-    [_ (ctfe-value-syntax-name-id source-names value)]))
+    [(String text string-id)
+      (Some
+        (ctfe-computed-reference-id
+          source-names
+          (ctfe-string-syntax-name-id source-names (& text) string-id)))]
+    [_ (None)]))
+
+(define (ctfe-computed-reference-id
+  [source-names : ci.InternSourceNameSessionHandle]
+  [name : i64]) : i64
+  (if (ci.intern-renderable-id? name)
+    (cis.intern-expression-name-id
+      (cis.intern-structural-session-handle-from-source-names source-names)
+      0
+      name
+      name)
+    name))
 
 (define (ctfe-reference-by-name-id [name-id : i64]) : i64
   (if (>= name-id (ci.intern-structural-key-base))
@@ -5248,7 +5369,14 @@
           fuel))]
     [(Literal lit)
       (ctfe-eval-literal (& lit) expr (ctfe-env-structural-session env) fuel)]
-    [(Var name) (ctfe-eval-var name expr env fuel)]
+    [(Var name)
+      (ctfe-eval-var
+        (cis.intern-expression-name-fallback-id
+          (ctfe-env-structural-session env)
+          name)
+        expr
+        env
+        fuel)]
     [(Binary op left-box right-box)
       (let
         [left : ast.AstExpr (ctfe-ast-get env left-box)]
@@ -8846,6 +8974,22 @@
   (node i64)
   (fuel i64))
 
+(define (ctfe-fold-finish
+  [state : CompilerCtfeMacroState]
+  [node : i64]
+  [fuel : i64]
+  [hygiene-free? : bool]
+  [pending? : bool]) : CtfeFold
+  ;; The CTFE handoff uses -1 for no root and -2 - node for a pending root.
+  (when
+    (and hygiene-free? (>= node 0))
+    (ctfe-result-hygiene-free-note-for-state!
+      state
+      (if pending?
+        (- -2 node)
+        node)))
+  (CtfeFold node fuel))
+
 (define (ctfe-fold-result
   [fold : CtfeFold]
   [expr : (& ast.AstExpr)]
@@ -8863,6 +9007,9 @@
 ;; to left: each item becomes the condition of an `if` whose continuing branch
 ;; is the chain built so far.
 (define (ctfe-expr-list-fold-if-node
+  [state : CompilerCtfeMacroState]
+  [captured? : bool]
+  [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
   [items : (& items ast.AstExprList)]
   [when-true-node : i64]
@@ -8875,26 +9022,43 @@
       (if continue-on-true
         when-true-node
         when-false-node)]
+    [bases : i64 (ast.ast-node-pool-context-expr-segment-bases (& pools))]
+    [hygiene-free? : bool
+      (and
+        captured?
+        (ctfe-hygiene-inert-literal-node? pools when-true-node)
+        (ctfe-hygiene-inert-literal-node? pools when-false-node))]
+    [pending? : bool false]
     [remaining-fuel : i64 fuel]
     (while (and (>= index 0) (> remaining-fuel 0))
-      (set!
-        out-node
-        (ast.ast-expr-if-with-pools
-          pools
-          (ctfe-expr-list-nth items index)
-          (if continue-on-true
-            out-node
-            when-true-node)
-          (if continue-on-true
-            when-false-node
-            out-node)))
+      (let
+        [item : i64 (ctfe-expr-list-nth items index)]
+        (when
+          hygiene-free?
+          (set!
+            pending?
+            (or pending? (macro-expression-pending-in-node? bases session item))))
+        (set!
+          out-node
+          (ast.ast-expr-if-with-pools
+            pools
+            item
+            (if continue-on-true
+              out-node
+              when-true-node)
+            (if continue-on-true
+              when-false-node
+              out-node))))
       (-= index 1)
       (-= remaining-fuel 1))
-    (CtfeFold
+    (ctfe-fold-finish
+      state
       (if (>= index 0)
         -1
         out-node)
-      remaining-fuel)))
+      remaining-fuel
+      hygiene-free?
+      pending?)))
 
 (define (ctfe-expr-list-fold-if-terminal-type-error [expr : (& ast.AstExpr)]) : ResultCtfe
   (Err
@@ -8926,6 +9090,9 @@
                 (let
                   [fold : CtfeFold
                     (ctfe-expr-list-fold-if-node
+                      (ctfe-env-macro-state env)
+                      false
+                      (ctfe-env-structural-session env)
                       (ctfe-env-pools env)
                       (& items)
                       when-true-node
@@ -8973,24 +9140,15 @@
                       when-false-pools)]
                   [fold : CtfeFold
                     (ctfe-expr-list-fold-if-node
+                      (ctfe-env-macro-state env)
+                      true
+                      (ctfe-env-structural-session env)
                       build-pools
                       items
                       when-true-node
                       when-false-node
                       continue-on-true
                       fuel)]
-                  (if (and
-                    (>= fold.node 0)
-                    (ctfe-hygiene-inert-literal-node?
-                      build-pools
-                      when-true-node)
-                    (ctfe-hygiene-inert-literal-node?
-                      build-pools
-                      when-false-node))
-                    (ctfe-result-hygiene-free-note-for-state!
-                      (ctfe-env-macro-state env)
-                      fold.node)
-                    unit)
                   (ctfe-fold-result
                     fold
                     expr
@@ -9090,6 +9248,8 @@
 ;; otherwise), then right to left each clause wraps an `if`, and a non-final
 ;; `else` collapses to `else-not-final`.
 (define (ctfe-expr-clause-list-fold-if-node
+  [state : CompilerCtfeMacroState]
+  [captured? : bool]
   [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
   [items : (& items ast.AstExprClauseList)]
@@ -9100,33 +9260,55 @@
     [final-index : i64 (- (ctfe-expr-clause-list-length items) 1)]
     [index : i64 final-index]
     [out-node : i64 missing-node]
+    [bases : i64 (ast.ast-node-pool-context-expr-segment-bases (& pools))]
+    [hygiene-free? : bool
+      (and
+        captured?
+        (ctfe-hygiene-inert-literal-node? pools missing-node)
+        (ctfe-hygiene-inert-literal-node? pools else-not-final-node))]
+    [pending? : bool false]
     [remaining-fuel : i64 fuel]
     (while (and (>= index 0) (> remaining-fuel 0))
       (let
         [clause : ast.AstExprClause (ctfe-expr-clause-list-nth items index)]
         [test-node : i64 (ctfe-expr-clause-first clause)]
         [else? : bool (ctfe-expr-else-with-pools? session (& pools) test-node)]
-        (set!
-          out-node
+        (let
+          [value : i64 (ctfe-expr-clause-second clause)]
           (cond
             [(= index final-index)
-              (if else?
-                (ctfe-expr-clause-second clause)
-                out-node)]
-            [else? else-not-final-node]
+              (when
+                else?
+                (set! out-node value)
+                (when
+                  hygiene-free?
+                  (set!
+                    pending?
+                    (macro-expression-pending-in-node? bases session value))))]
+            [else?
+              (set! out-node else-not-final-node)
+              (set! pending? false)]
             [else
-              (ast.ast-expr-if-with-pools
-                pools
-                test-node
-                (ctfe-expr-clause-second clause)
-                out-node)]))
+              (when
+                (and hygiene-free? (not pending?))
+                (set!
+                  pending?
+                  (or
+                    (macro-expression-pending-in-node? bases session test-node)
+                    (macro-expression-pending-in-node? bases session value))))
+              (set!
+                out-node
+                (ast.ast-expr-if-with-pools pools test-node value out-node))]))
         (-= index 1)
         (-= remaining-fuel 1)))
-    (CtfeFold
+    (ctfe-fold-finish
+      state
       (if (>= index 0)
         -1
         out-node)
-      remaining-fuel)))
+      remaining-fuel
+      hygiene-free?
+      pending?)))
 
 (define (ctfe-expr-clause-list-fold-if-terminal-error [expr : (& ast.AstExpr)]) : ResultCtfe
   (Err
@@ -9154,6 +9336,8 @@
                 (let
                   [fold : CtfeFold
                     (ctfe-expr-clause-list-fold-if-node
+                      (ctfe-env-macro-state env)
+                      false
                       (ctfe-env-structural-session env)
                       (ctfe-env-pools env)
                       items
@@ -9176,20 +9360,14 @@
                 (let
                   [fold : CtfeFold
                     (ctfe-expr-clause-list-fold-if-node
+                      (ctfe-env-macro-state env)
+                      true
                       (ctfe-env-structural-session env)
                       pools
                       items
                       missing-node
                       else-not-final-node
                       fuel)]
-                  (if (and
-                    (>= fold.node 0)
-                    (ctfe-hygiene-inert-literal-node? pools missing-node)
-                    (ctfe-hygiene-inert-literal-node? pools else-not-final-node))
-                    (ctfe-result-hygiene-free-note-for-state!
-                      (ctfe-env-macro-state env)
-                      fold.node)
-                    unit)
                   (ctfe-fold-result
                     fold
                     expr
@@ -10498,8 +10676,12 @@
       (let
         [inner : ast.AstExpr (ctfe-ast-get env inner-box)]
         (ctfe-eval-call (& inner) args expr env fuel))]
-    [(Var name)
+    [(Var candidate)
       (let
+        [name : i64
+          (cis.intern-expression-name-fallback-id
+            (ctfe-env-structural-session env)
+            candidate)]
         [raw-id : i64
           (match (cis.intern-structural-session-macro-global-record-for-raw
             (ctfe-env-structural-session env)
@@ -11770,10 +11952,7 @@
               (ctfe-value-list1
                 (&
                   (Expr
-                    (ctfe-expr-rewrap-macro-expansions-with-pools
-                      pools
-                      node
-                      inner)
+                    (ctfe-expr-project-child-with-pools pools node inner false)
                     (ctfe-untyped-expr-type)))))
             env))
         (No))]
@@ -11787,10 +11966,7 @@
               (ctfe-value-list1
                 (&
                   (Expr
-                    (ctfe-expr-rewrap-macro-expansions-with-pools
-                      pools
-                      node
-                      inner)
+                    (ctfe-expr-project-child-with-pools pools node inner false)
                     (ctfe-untyped-expr-type)))))
             env))
         (No))]
@@ -11804,10 +11980,7 @@
               (ctfe-value-list1
                 (&
                   (Expr
-                    (ctfe-expr-rewrap-macro-expansions-with-pools
-                      pools
-                      node
-                      inner)
+                    (ctfe-expr-project-child-with-pools pools node inner false)
                     (ctfe-untyped-expr-type)))))
             env))
         (No))]
@@ -11821,10 +11994,7 @@
               (ctfe-value-list1
                 (&
                   (Expr
-                    (ctfe-expr-rewrap-macro-expansions-with-pools
-                      pools
-                      node
-                      inner)
+                    (ctfe-expr-project-child-with-pools pools node inner false)
                     (ctfe-untyped-expr-type)))))
             env))
         (No))]
@@ -12793,45 +12963,67 @@
     env
     (owned_view.compiler-owned-reference-shared-view expr))
     [(TypeLiteral ty-id) (Ok (ctfe-ty-get env ty-id) fuel)]
-    [(Var name) (Ok (ctfe-type-name-id-to-type name) fuel)]
+    [(Var name)
+      (Ok
+        (ctfe-type-name-id-to-type
+          (cis.intern-expression-name-fallback-id
+            (ctfe-env-structural-session env)
+            name))
+        fuel)]
     [(Call func-box args)
       (let
         [func : ast.AstExpr (ctfe-ast-get env func-box)]
         (match (ctfe-expr-unspan env func)
-          [(Var name)
-            (cond
-              [(= name (ctfe-internal-resolved-struct-type-marker-id))
-                (ctfe-expr-resolved-nominal-type (& args) origin env fuel true)]
-              [(= name (ctfe-internal-resolved-enum-type-marker-id))
-                (ctfe-expr-resolved-nominal-type (& args) origin env fuel false)]
-              [(= name (ctfe-builtin "->"))
-                (ctfe-expr-func-type (& args) origin env fuel)]
-              [(= name (ctfe-builtin "CFunc"))
-                (ctfe-expr-c-function-type (& args) origin env fuel)]
-              [(= name (ctfe-builtin "Array"))
-                (ctfe-expr-array-type (& args) origin env fuel)]
-              [(or
-                  (= name (ctfe-builtin "__tl_dyn-array"))
-                  (=
-                    name
-                    cbi.compiler-builtin-id-comptime-type-info-slice-variant)
-                  (= name cbi.compiler-builtin-id-fix-Box)
-                  (= name (ctfe-builtin "Ptr"))
-                  (= name (ctfe-builtin "MutPtr")))
-                (ctfe-expr-unary-type name (& args) origin env fuel)]
-              [(= name (ctfe-builtin "&"))
-                (ctfe-expr-reference-type (& args) origin env fuel false)]
-              [(= name (ctfe-builtin "&mut"))
-                (ctfe-expr-reference-type (& args) origin env fuel true)]
-              [(= name (ctfe-builtin "in"))
-                (ctfe-expr-region-type (& args) origin env fuel false)]
-              [(= name (cbi.compiler-builtin-ctfe ":invalidate"))
-                (ctfe-expr-region-type (& args) origin env fuel true)]
-              [(= name (ctfe-builtin "Tuple"))
-                (match (ctfe-expr-list-to-type-list (& args) origin env fuel)
-                  [(Ok elems next-fuel) (Ok (ast.ast-ty-tuple elems) next-fuel)]
-                  [(Err diag) (Err diag)])]
-              [else (ctfe-type-expr-error origin)])]
+          [(Var candidate)
+            (let
+              [name : i64
+                (cis.intern-expression-name-fallback-id
+                  (ctfe-env-structural-session env)
+                  candidate)]
+              (cond
+                [(= name (ctfe-internal-resolved-struct-type-marker-id))
+                  (ctfe-expr-resolved-nominal-type
+                    (& args)
+                    origin
+                    env
+                    fuel
+                    true)]
+                [(= name (ctfe-internal-resolved-enum-type-marker-id))
+                  (ctfe-expr-resolved-nominal-type
+                    (& args)
+                    origin
+                    env
+                    fuel
+                    false)]
+                [(= name (ctfe-builtin "->"))
+                  (ctfe-expr-func-type (& args) origin env fuel)]
+                [(= name (ctfe-builtin "CFunc"))
+                  (ctfe-expr-c-function-type (& args) origin env fuel)]
+                [(= name (ctfe-builtin "Array"))
+                  (ctfe-expr-array-type (& args) origin env fuel)]
+                [(or
+                    (= name (ctfe-builtin "__tl_dyn-array"))
+                    (=
+                      name
+                      cbi.compiler-builtin-id-comptime-type-info-slice-variant)
+                    (= name cbi.compiler-builtin-id-fix-Box)
+                    (= name (ctfe-builtin "Ptr"))
+                    (= name (ctfe-builtin "MutPtr")))
+                  (ctfe-expr-unary-type name (& args) origin env fuel)]
+                [(= name (ctfe-builtin "&"))
+                  (ctfe-expr-reference-type (& args) origin env fuel false)]
+                [(= name (ctfe-builtin "&mut"))
+                  (ctfe-expr-reference-type (& args) origin env fuel true)]
+                [(= name (ctfe-builtin "in"))
+                  (ctfe-expr-region-type (& args) origin env fuel false)]
+                [(= name (cbi.compiler-builtin-ctfe ":invalidate"))
+                  (ctfe-expr-region-type (& args) origin env fuel true)]
+                [(= name (ctfe-builtin "Tuple"))
+                  (match (ctfe-expr-list-to-type-list (& args) origin env fuel)
+                    [(Ok elems next-fuel)
+                      (Ok (ast.ast-ty-tuple elems) next-fuel)]
+                    [(Err diag) (Err diag)])]
+                [else (ctfe-type-expr-error origin)]))]
           [_ (ctfe-type-expr-error origin)]))]
     ;; In an `Expr` operand, `(& a T)` and `(& T)` parse as borrows (#8581).
     [(Borrow mutable lifetime-id operand-box)

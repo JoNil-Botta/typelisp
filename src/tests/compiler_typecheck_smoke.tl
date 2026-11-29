@@ -4806,7 +4806,7 @@
           deep-local-id)
           [(Some record)
             (and
-              (= record.lexical-depth 1024)
+              (= record.scope-id 1024)
               (= record.source-name-id source-id)
               (match (cis.intern-structural-session-macro-definition-record
                 session-a

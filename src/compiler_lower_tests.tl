@@ -1362,7 +1362,7 @@
     [found-span : ir.CompilerMaybeSourceSpan
       (lower.lower-ast-expr-span
         pools
-        (ast.ast-node-get (ast.ast-expr-return spanned-inner)))]
+        (& (ast.ast-node-get (ast.ast-expr-return spanned-inner))))]
     [diag-ok : bool
       (and
         (string.eq
@@ -1468,78 +1468,81 @@
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     (and
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span pools (Binary (Add) plain spanned-inner))
+        (lower.lower-ast-expr-span pools (& (Binary (Add) plain spanned-inner)))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
         (lower.lower-ast-expr-span
           pools
-          (SpmdCompact
-            (box
-              (ast.AstSpmdCompact.Compact
-                i-id
-                (I64)
-                plain
-                plain
-                prefix-id
-                (I64)
-                plain
-                plain
-                spanned-inner))))
+          (&
+            (SpmdCompact
+              (box
+                (ast.AstSpmdCompact.Compact
+                  i-id
+                  (I64)
+                  plain
+                  plain
+                  prefix-id
+                  (I64)
+                  plain
+                  plain
+                  spanned-inner)))))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
         (lower.lower-ast-expr-span
           pools
-          (Call plain (owned_view.compiler-owned-shared-view items)))
+          (& (Call plain (owned_view.compiler-owned-shared-view items))))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span pools (If plain plain spanned-inner))
-        17
-        5)
-      (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span
-          pools
-          (Let (box (ast.AstLet.Let bindings plain))))
+        (lower.lower-ast-expr-span pools (& (If plain plain spanned-inner)))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
         (lower.lower-ast-expr-span
           pools
-          (Match (box (ast.AstMatch.Match plain arms))))
+          (& (Let (box (ast.AstLet.Let bindings plain)))))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
         (lower.lower-ast-expr-span
           pools
-          (WithResource
-            (box
-              (ast.AstWithResource.WithResource
-                resources
-                (owned_view.compiler-owned-shared-view items)))))
+          (& (Match (box (ast.AstMatch.Match plain arms)))))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
         (lower.lower-ast-expr-span
           pools
-          (SpmdScan
-            (box
-              (ast.AstSpmdScan.Scan
-                (Sum)
-                i-id
-                (I64)
-                plain
-                plain
-                prefix-id
-                (I64)
-                plain
-                plain
-                spanned-inner))))
+          (&
+            (WithResource
+              (box
+                (ast.AstWithResource.WithResource
+                  resources
+                  (owned_view.compiler-owned-shared-view items))))))
         17
         5)
       (compiler-lower-maybe-span-start-ok?
-        (lower.lower-ast-expr-span pools (Syscall items))
+        (lower.lower-ast-expr-span
+          pools
+          (&
+            (SpmdScan
+              (box
+                (ast.AstSpmdScan.Scan
+                  (Sum)
+                  i-id
+                  (I64)
+                  plain
+                  plain
+                  prefix-id
+                  (I64)
+                  plain
+                  plain
+                  spanned-inner)))))
+        17
+        5)
+      (compiler-lower-maybe-span-start-ok?
+        (lower.lower-ast-expr-span pools (& (Syscall items)))
         17
         5))))
 
@@ -1858,7 +1861,8 @@
         carrier-budget
         carrier-budget
         (lower_i64_i64_map.new)
-        (lower_i64_i64_map.new))]
+        (lower_i64_i64_map.new)
+        (ast.ast-expr-list-empty-shared))]
     [canonical : bool
       (lower.lower-exposure-has-address?
         ctx

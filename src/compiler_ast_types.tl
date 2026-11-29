@@ -7918,6 +7918,52 @@
 (define (ast-expr-spanned [inner : i64] [span : AstSourceSpan]) : i64
   (ast-node-push (Spanned inner span)))
 
+;; A checked boundary keeps the invocation and definition paths in their
+;; original lanes. Middle lane 1 means clean, 2 means pending. Ordinary pairs
+;; (including hydrated boundaries) have no checked proof.
+(define (ast-syntax-origin [path : i64] [origin : i64] [proof : i64]) : i64
+  (if (= proof 0)
+    (ci.intern-composite-pair-id path origin)
+    (ci.intern-composite-triple-id path proof origin)))
+
+(define (ast-unchecked-syntax-origin [origin : i64]) : i64
+  (if (ci.intern-composite-triple-id? origin)
+    (ci.intern-composite-pair-id
+      (ci.intern-composite-left-id-unchecked origin)
+      (ci.intern-composite-right-id-unchecked origin))
+    origin))
+
+(define (ast-checked-syntax-origin
+  [path : i64]
+  [origin : i64]
+  [pending? : bool]) : i64
+  (ci.intern-composite-triple-id
+    path
+    (if pending?
+      2
+      1)
+    origin))
+
+(define (ast-syntax-pending-proof [origin : i64]) : i64
+  (if (ci.intern-composite-triple-id? origin)
+    (ci.intern-composite-middle-id-unchecked origin)
+    0))
+
+(define (ast-rebuilt-syntax-origin [origin : i64] [old : i64] [next : i64]) : i64
+  (if (= old next)
+    origin
+    (ast-unchecked-syntax-origin origin)))
+
+(define (ast-settled-syntax-origin [origin : i64] [pending? : bool]) : i64
+  (if (or
+    (ci.intern-composite-pair-id? origin)
+    (ci.intern-composite-triple-id? origin))
+    (ast-checked-syntax-origin
+      (ci.intern-composite-left-id-unchecked origin)
+      (ci.intern-composite-right-id-unchecked origin)
+      pending?)
+    origin))
+
 (define (ast-expr-macro-expansion
   [inner : i64]
   [provenance-id : i64]
@@ -8811,7 +8857,12 @@
       [(AstExpr.ForOwnedStep items)
         (AstExpr.ForOwnedStep (ast-for-owned-slots-map items ,e ,@x))]
       [(AstExpr.MacroExpansion a provenance name)
-        (AstExpr.MacroExpansion (,e ,@x a) provenance name)]
+        (let
+          [child : i64 (,e ,@x a)]
+          (AstExpr.MacroExpansion
+            child
+            (ast-rebuilt-syntax-origin provenance a child)
+            name))]
       [(AstExpr.ForeachActive lane a) (AstExpr.ForeachActive lane (,e ,@x a))]
       [(AstExpr.LaneValue a) (AstExpr.LaneValue (,e ,@x a))]
       [(AstExpr.CloneOut a b) (AstExpr.CloneOut (,e ,@x a) (,e ,@x b))])))
@@ -9778,7 +9829,14 @@
       [(AstExpr.MacroExpansion a0 p0 n0)
         (match ,r
           [(AstExpr.MacroExpansion b0 p1 n1)
-            (and (,e ,@x a0 b0) (= p0 p1) (= n0 n1))]
+            (and
+              (,e ,@x a0 b0)
+              (= n0 n1)
+              (or
+                (= p0 p1)
+                (=
+                  (ast-unchecked-syntax-origin p0)
+                  (ast-unchecked-syntax-origin p1))))]
           [_ false])]
       [(AstExpr.ForeachActive n0 a0)
         (match ,r

@@ -120328,8 +120328,17 @@
                 (ast.ast-decl-unwrapped
                   (ast.ast-decl-list-ref-borrowed decls index))]
               (match (& decl)
-                [(DefMacro _ name _ _ _)
-                  (when (= name macro-name) (return decl))]
+                [(DefMacro _ name _ _ body)
+                  (when
+                    (= name macro-name)
+                    ;; Interface replay retains only the selected transformer.
+                    ;; Resolve its expression references before copying it out.
+                    (let
+                      [_deferred? : bool
+                        (and
+                          (> depth 0)
+                          (macro-decl-settle-expr! ctx body false))]
+                      (return decl)))]
                 [_ unit])))]))
     (ast.ast-decl-fallback)))
 

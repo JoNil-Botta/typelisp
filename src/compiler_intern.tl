@@ -556,20 +556,32 @@
 (define (intern-id-eq? [left : InternId] [right : InternId]) : bool
   (= (intern-id-value left) (intern-id-value right)))
 
-;; Name-bearing syntax crosses two identity domains: ordinary renderable pool
-;; names and session-owned structural names used by macro hygiene and compiler
-;; rewrites. Keep that mixed boundary nominal and one word. Consumers must
-;; either preserve identity with `intern-syntax-id-value` or explicitly reduce
-;; it to a renderable source spelling; a structural key cannot call
-;; `intern-id-str` directly.
 (defstruct InternSyntaxId
   (value u64))
 
-(defmacro (intern-syntax-id-value [id : Expr]) : i64
+;; Generated declaration syntax has two readings until the parser assigns a
+;; role to the token. A signature or grammar token uses its defining name.
+;; A variable or set! target retains its pending output-scope lookup.
+(defmacro (intern-syntax-reference-id [id : Expr]) : i64
   `(cast (__tl-project-field-name ,id "value") : i64))
 
+(define (intern-decl-reference? [id : i64]) : bool
+  (and
+    (>= id (intern-structural-key-base))
+    (=
+      (intern-active-structural-record-kind-or id -1)
+      (intern-structural-kind-decl-reference))))
+
+(define (intern-syntax-id-value [id : InternSyntaxId]) : i64
+  (let
+    [raw : i64 (intern-syntax-reference-id id)]
+    (if (intern-decl-reference? raw)
+      (intern-composite-right-id-unchecked
+        (intern-composite-left-id-unchecked raw))
+      raw)))
+
 (define (intern-syntax-id-eq? [left : InternSyntaxId] [right : InternSyntaxId]) : bool
-  (= (intern-syntax-id-value left) (intern-syntax-id-value right)))
+  (= (intern-syntax-reference-id left) (intern-syntax-reference-id right)))
 
 (define (intern-syntax-id-from-renderable [id : InternId]) : InternSyntaxId
   (InternSyntaxId (cast (intern-id-value id) : u64)))
@@ -801,6 +813,9 @@
 (define (intern-structural-kind-expression-name) : i64
   10)
 
+(define (intern-structural-kind-decl-reference) : i64
+  11)
+
 (define (intern-structural-kind-valid? [kind : i64]) : bool
   (and (> kind 0) (<= kind 255)))
 
@@ -961,7 +976,11 @@
               (intern-composite-left-id-unchecked raw)
               -1)
             (intern-structural-kind-macro-definition))]
-        [(and macro-names? (= kind (intern-structural-kind-expression-name)))
+        [(and
+            macro-names?
+            (or
+              (= kind (intern-structural-kind-expression-name))
+              (= kind (intern-structural-kind-decl-reference))))
           true]
         [else false])]
     (if valid?

@@ -10855,6 +10855,18 @@
             (ctfe-eval-expr-shared-let-scope-call args expr env fuel)]
           [(= call-id (ctfe-builtin "expr-list-type-nth"))
             (ctfe-eval-expr-list-type-nth-call args expr env fuel)]
+          [(not (ci.intern-renderable-id? raw-id))
+            (let
+              [display : String
+                (ctfe-name-text-for-session
+                  (ctfe-env-structural-session env)
+                  raw-id)]
+              (ctfe-unsupported-call
+                expr
+                (string.copy (& display))
+                raw-id
+                display
+                call-id))]
           [else
             (let
               [raw-name : String (ci.intern-str raw-id)]

@@ -7459,7 +7459,7 @@
                 pools
                 (ast.ast-expr-set-id-with-pools
                   pools
-                  (ci.intern-syntax-id-value name)
+                  (ci.intern-syntax-reference-id name)
                   parsed-value)
                 (ast-source-span-from-source-span
                   (reader.spanned-sexpr-span target-node))))]
@@ -9681,7 +9681,7 @@
                 [(= tag (compiler-parse-tag-unit)) (Literal Unit)]
                 [else
                   (compiler-parse-semantic-dotted-field-origins! name span)
-                  (Var name-id)])]
+                  (Var (ci.intern-syntax-reference-id name))])]
             (Ok
               (ast.ast-expr-push-with-source-span
                 pools

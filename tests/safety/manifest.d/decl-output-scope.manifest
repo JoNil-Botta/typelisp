@@ -1,0 +1,2 @@
+decl_output_free_name|check-fail|tests/safety/decl_output_free_name/main.tl|tests/safety/decl_output_free_name/provider.tl:3:6|typecheck: unbound name limit
+decl_output_late_free_name|check-fail|tests/safety/decl_output_free_name/late.tl|tests/safety/decl_output_free_name/provider.tl:3:6|typecheck: unbound name limit

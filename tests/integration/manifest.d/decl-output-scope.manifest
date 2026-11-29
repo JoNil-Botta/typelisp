@@ -1,0 +1,2 @@
+decl_output_flat_scope|all|0,2|tests/integration/decl_output_flat_scope.tl|11|-|-|decl_output_flat_scope_macros.tl|-
+decl_output_late_scope|all|0,2|tests/integration/decl_output_late_scope.tl|11|-|-|decl_output_flat_scope_macros.tl|-

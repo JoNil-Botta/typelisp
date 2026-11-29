@@ -1447,7 +1447,9 @@
                   (InternMacroDefinitionIdentity record.left-id))
                   [(Some _) record.right-id]
                   [(No) fallback])]
-              [(= record.kind (ci.intern-structural-kind-expression-name))
+              [(or
+                  (= record.kind (ci.intern-structural-kind-expression-name))
+                  (= record.kind (ci.intern-structural-kind-decl-reference)))
                 record.right-id]
               [else fallback])])))))
 

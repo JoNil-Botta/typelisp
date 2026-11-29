@@ -99932,9 +99932,7 @@
   (macro-name-id i64)
   (definition-module-id i64)
   (declaration-id i64)
-  (use-context TcContext)
-  ;; Declaration output can refer to bindings in the module it is emitting into.
-  (declaration-output? bool))
+  (use-context TcContext))
 
 (define (macro-hygiene-symbols [hygiene : (& hygiene MacroHygieneContext)]) : (&
     hygiene
@@ -110651,11 +110649,6 @@
                       (>= full-owner-id -1)
                       (or
                         (= full-module-id lookup-module-id)
-                        (and
-                          hygiene.declaration-output?
-                          (=
-                            full-module-id
-                            (tc-context-module-id hygiene.use-context)))
                         (tc-imported-module-identity-id?
                           (macro-hygiene-definition-context
                             hygiene.use-context
@@ -121101,8 +121094,7 @@
                           macro-name-id
                           definition-module-id
                           declaration-id
-                          ctx
-                          false)
+                          ctx)
                         (+ depth 1)
                         definition-path-id
                         expected)
@@ -121120,8 +121112,7 @@
                               macro-name-id
                               definition-module-id
                               declaration-id
-                              ctx
-                              false)
+                              ctx)
                             (+ depth 1)
                             definition-path-id
                             expected)]
@@ -121161,8 +121152,7 @@
                           macro-name-id
                           definition-module-id
                           declaration-id
-                          ctx
-                          false)
+                          ctx)
                         (+ depth 1)
                         definition-path-id
                         expected)
@@ -121180,8 +121170,7 @@
                               macro-name-id
                               definition-module-id
                               declaration-id
-                              ctx
-                              false)
+                              ctx)
                             (+ depth 1)
                             definition-path-id
                             expected)]
@@ -126229,8 +126218,7 @@
                                             macro-name
                                             definition-module
                                             declaration-id
-                                            call-ctx
-                                            true)
+                                            call-ctx)
                                           params
                                           1)
                                         (tc-global-shared-view call-expr)
@@ -126579,8 +126567,7 @@
                                                   macro-name
                                                   definition-module
                                                   declaration-id
-                                                  call-ctx
-                                                  true)
+                                                  call-ctx)
                                                 params
                                                 1)
                                               (tc-global-shared-view call-expr)

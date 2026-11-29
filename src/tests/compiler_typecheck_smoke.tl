@@ -1772,6 +1772,18 @@
 
 (define (compiler-typecheck-smoke-decls-macro-generated-tests-ok?) : bool
   (and
+    (tc_tests.compiler-typecheck-error-ok?
+      "(module producer)
+(defmacro (emit [name : Expr]) : Decls
+  `(define (,name) : i64 (consumer.answer)))
+(module consumer)
+(import producer)
+(define (answer) : i64 42)
+(producer.emit generated)
+(module app)
+(import consumer)
+(define (main) : i64 (consumer.generated))"
+      "typecheck: unknown qualified name consumer.answer; import the module or use a visible dotted module alias")
     (tc_tests.compiler-typecheck-ok?
       "(defmacro (bundle [T : type] [version : String]) : Decls
   `(begin
@@ -4714,15 +4726,9 @@
         source-id
         root-module-id
         declaration-id
-        unused-context
-        false)]
+        unused-context)]
     [surface-hygiene : tc_core.MacroHygieneContext
-      (tc_core.MacroHygieneContext
-        source-id
-        root-module-id
-        -1
-        unused-context
-        false)]
+      (tc_core.MacroHygieneContext source-id root-module-id -1 unused-context)]
     [direct-local-id : i64
       (tc_core.macro-hygiene-local-id session-a hygiene 3 source-id)]
     [surface-local-id : i64
@@ -4734,8 +4740,7 @@
           (+ source-id 1)
           root-module-id
           declaration-id
-          unused-context
-          false)
+          unused-context)
         3
         source-id)]
     [deep-local-id : i64

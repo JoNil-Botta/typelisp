@@ -14375,8 +14375,7 @@
           (ci.intern "test-macro")
           (ci.intern "test-module")
           1360
-          (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0)
-          false)]
+          (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0))]
       [hyg-when-id : i64
         (tc_core.macro-hygiene-local-id session hygiene-ctx 1 when-id)]
       [hyg-x-id : i64

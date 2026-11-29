@@ -1,0 +1,2 @@
+# A declaration macro can refer to its own generated sibling by module path.
+macro_definition_import_decls_generated_sibling|all|0,1,2|tests/integration/macro_definition_imports/generated_main.tl|42|-|-|generated_consumer.tl provider.tl deps/values.tl stdlib/comptime.tl|-

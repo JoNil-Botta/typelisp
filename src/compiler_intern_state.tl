@@ -84,7 +84,8 @@
 
 (defstruct InternMacroLocalRecord
   (macro-definition InternMacroDefinitionIdentity)
-  (lexical-depth i64)
+  ;; A template's depth, or a structural (depth, handed origin) key.
+  (scope-id i64)
   (source-name-id i64))
 
 (defenum InternMaybeMacroDefinitionRecord
@@ -1107,10 +1108,10 @@
 (define (intern-structural-session-macro-local-identity
   [handle : InternStructuralSessionHandle]
   [macro-definition : InternMacroDefinitionIdentity]
-  [lexical-depth : i64]
+  [scope-id : i64]
   [source-name-id : i64]) : InternMacroLocalIdentity
   (if (or
-    (< lexical-depth 0)
+    (< scope-id 0)
     (match (intern-structural-session-macro-definition-record
       handle
       macro-definition)
@@ -1124,7 +1125,7 @@
           handle
           (ci.intern-structural-kind-macro-local)
           (intern-macro-definition-identity-raw macro-definition)
-          lexical-depth
+          scope-id
           source-name-id)))))
 
 (define (intern-structural-session-macro-local-record

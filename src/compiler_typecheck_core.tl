@@ -43939,7 +43939,7 @@
               (cis.intern-structural-session-macro-local-identity
                 session
                 record.macro-definition
-                record.lexical-depth
+                record.scope-id
                 source-id))]
           [(No)
             (let
@@ -110156,7 +110156,7 @@
 (define (macro-hygiene-local-id
   [session : cis.InternStructuralSessionHandle]
   [hygiene : MacroHygieneContext]
-  [depth : i64]
+  [scope-id : i64]
   [source-name-id : i64]) : i64
   (let
     [definition : cis.InternMacroDefinitionIdentity
@@ -110168,7 +110168,7 @@
       (cis.intern-structural-session-macro-local-identity
         session
         definition
-        depth
+        scope-id
         source-name-id))))
 
 (define (macro-hygiene-local-id?
@@ -111098,6 +111098,12 @@
         (if (>= reference-depth 0)
           (macro-hygiene-settle-operand-id env name-id)
           name-id))]
+    (when
+      (and
+        (>= reference-depth 0)
+        (macro-expression-may-settle? env.state result))
+      (ctfe_support.ctfe-result-may-contain-macro-note-for-state!
+        (tc-macro-ctfe-state env.state)))
     result))
 
 ;; Only references with an explicit expression origin cross a splicing
@@ -111174,6 +111180,62 @@
           id
           rebuilt))]))
 
+(defmacro (macro-expression-ignore-pending [_ignored : Expr ...]) : Expr
+  `false)
+
+;; Hygiene normally inspects the result's Var and Set nodes as it rewrites
+;; them. Captured syntax and hygiene-free folds retain their existing nodes,
+;; so inspect those opaque subtrees for references that still need settling.
+(define (macro-expression-pending-in-node?
+  [expr-bases : i64]
+  [session : cis.InternStructuralSessionHandle]
+  [id : i64]) : bool
+  (let
+    [expr : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases id)]
+    (match (& expr)
+      [(Var name) (macro-expression-name-pending? session name)]
+      [(Set name rhs)
+        (or
+          (macro-expression-name-pending? session name)
+          (macro-expression-pending-in-node? expr-bases session rhs))]
+      [(or (Quote _) (Quasiquote _) (Unquote _) (UnquoteSplicing _)
+           (CloneOut _ _))
+        false]
+      [_
+        (ast.ast-expr-fold-children
+          expr
+          ast.ast-fold-or
+          false
+          macro-expression-pending-in-node?
+          macro-expression-ignore-pending
+          macro-expression-ignore-pending
+          macro-expression-ignore-pending
+          expr-bases
+          session)])))
+
+(define (macro-hygiene-note-opaque-result!
+  [state : TcMacroState]
+  [expr-bases : i64]
+  [id : i64]) : unit
+  (when
+    (and
+      (or
+        cis.intern-expression-names-issued?
+        ctfe_support.ctfe-reflected-root-names-issued)
+      (= (tc-macro-walk-field state macro-expression-operand-depth) 0))
+    (let
+      [ctfe-state : ctfe_support.CompilerCtfeMacroState
+        (tc-macro-ctfe-state state)]
+      (when
+        (and
+          (not
+            (ctfe_support.ctfe-result-may-contain-macro-for-state? ctfe-state))
+          (macro-expression-pending-in-node?
+            expr-bases
+            (tc-macro-state-structural-session state)
+            id))
+        (ctfe_support.ctfe-result-may-contain-macro-note-for-state! ctfe-state)))))
+
 (define (macro-hygiene-settle-operand
   [expr-bases : i64]
   [inner-box : i64]
@@ -111188,6 +111250,7 @@
         (>= (macro-hygiene-env-head env) 0))
         (macro-hygiene-settle-operand-walk expr-bases env inner-box)
         inner-box)]
+    (macro-hygiene-note-opaque-result! env.state expr-bases next)
     (if (= next inner-box)
       (ast.ast-node-pool-context-expr-push env.pools expr)
       (macro-hygiene-expr-push
@@ -111492,7 +111555,11 @@
               (macro-hygiene-local-id
                 session
                 macro-name
-                (+ depth 2048)
+                (cis.intern-structural-key-raw
+                  (cis.intern-structural-session-composite-pair-key
+                    session
+                    depth
+                    record.origin-id))
                 record.source-name-id)]
             (Name
               renamed
@@ -112398,14 +112465,19 @@
     expanded
     (ctfe_support.ctfe-result-hygiene-free-node-id-for-state
       (tc-context-ctfe-macro-state ctx)))
-    (macro-expand-produced-node-in
-      ctx
-      type-env
-      decls
-      depth
-      expanded
-      path-id
-      expected)
+    (begin
+      (macro-hygiene-note-opaque-result!
+        (tc-context-macro-state ctx)
+        (ast.ast-node-pool-active-expr-segment-bases)
+        expanded)
+      (macro-expand-produced-node-in
+        ctx
+        type-env
+        decls
+        depth
+        expanded
+        path-id
+        expected))
     (let
       [state : TcMacroState (tc-context-macro-state ctx)]
       [_root : unit (macro-hygiene-env-root-begin! state)]
@@ -121128,12 +121200,9 @@
     ;; read-only fire scan.
     [expr-bases : i64 (ast.ast-node-pool-active-expr-segment-bases)]
     [expr : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases expr-id)]
-    (if (and
-      (not cis.intern-expression-names-issued?)
-      (not ctfe_support.ctfe-reflected-root-names-issued)
-      (not
-        (ctfe_support.ctfe-result-may-contain-macro-for-state?
-          (tc-macro-ctfe-state state))))
+    (if (not
+      (ctfe_support.ctfe-result-may-contain-macro-for-state?
+        (tc-macro-ctfe-state state)))
       (begin
         (cfg
           compile-profile
@@ -124332,18 +124401,24 @@
     name
     (macro-expression-probe-name-id ctx env name)))
 
+(define (macro-expression-name-pending?
+  [session : cis.InternStructuralSessionHandle]
+  [name : i64]) : bool
+  (and
+    (>= name (ci.intern-structural-key-base))
+    (or
+      (macro-expression-name-id? session name)
+      (and
+        ctfe_support.ctfe-reflected-root-names-issued
+        (>= (cis.intern-macro-global-source-id-or-neg session name 1) 0)))))
+
 (define (macro-expression-may-settle? [state : TcMacroState] [name : i64]) : bool
   (and
     (>= name (ci.intern-structural-key-base))
     (= (tc-macro-walk-field state macro-expression-operand-depth) 0)
-    (let
-      [session : cis.InternStructuralSessionHandle
-        (tc-macro-state-structural-session state)]
-      (or
-        (!= name (cis.intern-expression-name-fallback-id session name))
-        (and
-          ctfe_support.ctfe-reflected-root-names-issued
-          (>= (cis.intern-macro-global-source-id-or-neg session name 1) 0))))))
+    (macro-expression-name-pending?
+      (tc-macro-state-structural-session state)
+      name)))
 
 (define (macro-expand-expr-fire-expected
   [ctx : TcContext]

@@ -1,0 +1,2 @@
+# Pending references survive direct construction, forwarding and splicing.
+macro_result_provenance|all|0,1,2|tests/integration/macro_expression_binders/result_provenance.tl|42|-|-|stdlib/comptime.tl|stage-stdlib

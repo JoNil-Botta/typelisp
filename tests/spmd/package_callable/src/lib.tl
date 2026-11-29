@@ -1,5 +1,7 @@
 (module spmd_fixture)
 
+(import stdlib.math)
+
 ;; The consumer package exercises dependency-catalog selection after ordinary
 ;; qualified resolution chooses these physical source declarations. The three
 ;; result policies share one native dependency catalog and must stay byte-for-
@@ -225,3 +227,6 @@
       (index-param none)))
   : f32
   (+ x scale))
+
+(define (ordinary-sine [x : f64]) : f64
+  (math.f64-sin x))

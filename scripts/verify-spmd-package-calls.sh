@@ -74,6 +74,8 @@ verify_mode() {
 
     grep -E 'call[q]? .*_tl_.*spmd_pkg_' "$CONSUMER_ASM" >/dev/null \
         || fail "$mode consumer does not call an imported package helper"
+    grep -E 'call[q]? .*spmd_fixture_ordinary_sine' "$CONSUMER_ASM" >/dev/null \
+        || fail "$mode consumer does not call the ordinary archive function"
     grep -a -E 'spmd_pkg_' "$PRODUCER_ARCHIVE" >/dev/null \
         || fail "$mode producer archive does not define a package helper"
     if grep -E '^\.globl .*spmd_pkg_' "$CONSUMER_ASM" >/dev/null; then

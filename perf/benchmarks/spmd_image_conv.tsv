@@ -1,0 +1,3 @@
+suites	benchmark,instruction-main
+benchmark/c/spmd_image_conv	75959306
+benchmark/c-scalar/spmd_image_conv	279932821

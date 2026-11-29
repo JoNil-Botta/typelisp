@@ -88,6 +88,7 @@ Linux opt2 pass uses its positive case list from the CI suite manifest.
 | `spmd_scan` | Range-wide inclusive i64 prefix sum via `spmd-scan`, seeded per pass and stored contiguously, vs the equivalent scalar recurrence (refs #5349). |
 | `spmd_shuffle` | Identity intra-gang permutation of `a[i] + r`, exercising ordered selector validation and native AVX2/AVX-512 shuffle codegen against an observable-equivalent C map (refs #5351). |
 | `spmd_short_tail` | Data-parallel elementwise map over a non-lane-aligned length (1000) exercising the SIMD remainder/tail (refs #1125). |
+| `spmd_image_conv` | 5-tap separable 2D `f32` Gaussian blur + 3x3 Sobel gradient magnitude (`sqrt(gx*gx + gy*gy)`) over a `256x256` image (~768 KB working set) via explicit `foreach` SPMD vs auto-vectorized `clang -O2`. |
 | `opt_arithmetic_loops` | Optimizer-sensitive scalar recurrence. |
 | `opt_array_sum` | Optimizer-corpus array fill and sum case, distinct from the generic `array_sum` benchmark. |
 | `opt_string_scan` | Optimizer-corpus command-line string scan, distinct from the generic `string_scan` benchmark. |

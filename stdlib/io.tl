@@ -1476,7 +1476,7 @@
         (unsafe
           (copy-c-string raw))))))
 
-;: Read the entire seekable descriptor `fd` into an active-arena byte buffer.
+;: Return the host status of a one-byte read from `fd`.
 (unsafe
   (define (probe-read-fd-status [fd : i64]) : i64
     (let
@@ -1488,6 +1488,7 @@
         (stdlib.io.last-error-code)
         0))))
 
+;: Read the entire seekable descriptor `fd` into an active-arena byte buffer.
 (unsafe
   (define (read-fd-to-byte-buf [fd : i64] [path : (& str)]) : ResultIoBytes
     (let
@@ -1502,17 +1503,23 @@
               (stdlib.io.platform-lseek fd 0 0))
             0))
         (return (ErrIoBytes (error-from-status path (last-error-code)))))
-      ;; Some hosts report a seek length of zero for directories. A read
-      ;; still distinguishes that error from a regular empty file.
+      ;; A directory's end offset can be a filesystem cursor. Check that
+      ;; the descriptor is readable before using its offset as a byte size.
+      (let
+        [status : i64
+          (unsafe
+            (probe-read-fd-status fd))]
+        (when
+          (!= status 0)
+          (return (ErrIoBytes (error-from-status path status)))))
       (when
-        (= end 0)
-        (let
-          [status : i64
+        (and
+          (> end 0)
+          (<
             (unsafe
-              (probe-read-fd-status fd))]
-          (when
-            (!= status 0)
-            (return (ErrIoBytes (error-from-status path status))))))
+              (stdlib.io.platform-lseek fd 0 0))
+            0))
+        (return (ErrIoBytes (error-from-status path (last-error-code)))))
       (let
         [buf : (__tl_dyn-array u8) (__tl_make-array u8 end)]
         [offset : i64 0]

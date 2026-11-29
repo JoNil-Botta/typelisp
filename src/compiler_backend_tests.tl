@@ -5847,9 +5847,12 @@
         [windows? : bool (be_facts.compiler-backend-target-windows? target)]
         [frame : String
           (if windows?
+            ;; Located abort setup leaves %rsp stable, so Win64 can omit the
+            ;; frame pointer. The allocation now includes the eight bytes
+            ;; formerly consumed by pushq %rbp.
             (if (= level 0)
-              "    subq $304, %rsp\n"
-              "    subq $288, %rsp\n")
+              "    subq $312, %rsp\n    .seh_stackalloc 312\n"
+              "    subq $296, %rsp\n    .seh_stackalloc 296\n")
             (if (= level 0)
               "    subq $280, %rsp\n"
               "    subq $264, %rsp\n"))]
@@ -5865,6 +5868,7 @@
           ;; coloring disabled) must not appear.
           (asm-has? body frame)
           (or (= level 0) (asm-lacks? body uncolored-frame))
+          (or (not windows?) (asm-lacks? body "%rbp"))
           ;; The stack-only policy is unchanged: compaction must not smuggle
           ;; scalar allocation or callee-saved homes into opt0/opt1.
           (asm-lacks? body "%r12")
@@ -12334,7 +12338,7 @@ high:
     "    # tl_abort_operand_stage\n"
     "    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_oob_abort_at\n"
     ".L_tl_abort_site_1_bounds:\n"
-    "    .tl_abort_row .L_tl_abort_site_1_bounds, .L_tl_str_fat, 4, 9, tl_oob_abort_at\n"
+    "    .tl_abort_row f, .L_tl_abort_site_1_bounds, .L_path, \"f.tl\", 16393, tl_oob_abort_at\n"
     ".Lf0_bounds_ok.1:\n"
     "    testq %r8, %r8\n    jne 1f\n    call tl_div_abort\n1:\n"
     "    cmpq $0, %rax\n    jb .Lf0_mixed\n    testq %rcx, %rcx\n"
@@ -12356,7 +12360,7 @@ high:
     [bounds-stub-at : i64
       (backend.compiler-backend-string-find-from
         out
-        ".Lf0_bounds_ok.1.cold:\n    pushq %r9\n"
+        ".Lf0_bounds_ok.1.cold:\n    movq %rdi, %rsi\n    movq %r9, %rdx\n"
         0)]
     [div-stub-at : i64
       (backend.compiler-backend-string-find-from
@@ -12390,7 +12394,8 @@ high:
       ;; function range. The noreturn call needs no jump to the continuation.
       (asm-has?
         out
-        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n    .tl_abort_row .L_tl_abort_site_1_bounds, .L_tl_str_fat, 4, 9, tl_oob_abort_at\n.Lf0_bounds_ok.1.stub1.cold:\n")
+        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n    .tl_abort_row f, .L_tl_abort_site_1_bounds, .L_path, \"f.tl\", 16393, tl_oob_abort_at\n.Lf0_bounds_ok.1.stub1.cold:\n")
+      (asm-lacks? out "    pushq " "    popq ")
       (asm-lacks? out "_bounds_end")
       (asm-lacks? out ".back")
       (> ret-at 0)
@@ -12435,6 +12440,40 @@ high:
       (asm-has?
         out
         "    jae .Lf1_a.cold\n.Lf1_a:\n    ret\n.Lf1_a.cold:\n    call tl_oob_abort\n    .size g, . - g\n"))))
+
+(test
+  peephole-cold-shares-only-equivalent-located-aborts
+  (let
+    [input : String
+      (str_cat.str-cat
+        ".text\n.globl f\n    .type f,@function\nf:\n"
+        "    cmpq %r9, %rdi\n    jb .Lf0_a\n    movq %r9, %rdx\n"
+        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_1_bounds:\n"
+        "    .tl_abort_row f, .L_tl_abort_site_1_bounds, .L_path, \"f.tl\", 4097, tl_oob_abort_at\n.Lf0_a:\n"
+        "    cmpq %r9, %rdi\n    jb .Lf0_b\n    movq %r9, %rdx\n"
+        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_2_bounds:\n"
+        "    .tl_abort_row f, .L_tl_abort_site_2_bounds, .L_path, \"f.tl\", 4097, tl_oob_abort_at\n.Lf0_b:\n"
+        "    cmpq %r9, %rdi\n    jb .Lf0_c\n    movq %r9, %rdx\n"
+        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_3_bounds:\n"
+        "    .tl_abort_row f, .L_tl_abort_site_3_bounds, .L_path, \"f.tl\", 4098, tl_oob_abort_at\n.Lf0_c:\n"
+        "    cmpq %r8, %rdi\n    jb .Lf0_d\n    movq %r8, %rdx\n"
+        "    call .L_tl_abort_tl_oob_abort_at\n.L_tl_abort_site_4_bounds:\n"
+        "    .tl_abort_row f, .L_tl_abort_site_4_bounds, .L_path, \"f.tl\", 4097, tl_oob_abort_at\n.Lf0_d:\n"
+        "    ret\n    .size f, . - f\n")]
+    [out : String
+      (text_buf.render
+        (compiler-backend-peephole-text-buf-once
+          (text_buf.append (text_buf.empty) input)))]
+    (test.assert-true
+      (and
+        (asm-has?
+          out
+          "    jae .Lf0_a.cold\n.Lf0_b:\n"
+          ".L_tl_abort_site_1_bounds:"
+          ".L_tl_abort_site_3_bounds:"
+          ".L_tl_abort_site_4_bounds:")
+        (asm-lacks? out ".L_tl_abort_site_2_bounds" ".Lf0_b.cold"))
+      "share equal locations and operand setup, keeping different coordinates and operands separate")))
 
 ;; COLD-EDGE: a jump over a cold edge block is inverted and the block moves to
 ;; the end of its function under its own label, so the in-loop side falls
@@ -16910,7 +16949,8 @@ f:
         ".seh_proc calls\ncalls:\n    .seh_endprologue\n    call g\n    ret\n    .seh_endproc\n\n"
         ".seh_proc big\nbig:\n    movl $8192, %eax\n    callq __chkstk\n    subq %rax, %rsp\n    .seh_stackalloc 8192\n    .seh_endprologue\n    ret\n    .seh_endproc\n\n"
         ".seh_proc huge\nhuge:\n    subq $1048576, %rsp\n    .seh_stackalloc 1048576\n    .seh_endprologue\n    ret\n    .seh_endproc\n\n"
-        ".seh_proc framed\nframed:\n    pushq %rbp\n    .seh_pushreg %rbp\n    movq %rsp, %rbp\n    .seh_setframe %rbp, 0\n    .seh_endprologue\n    leave\n    ret\n    .seh_endproc\n")]
+        ".seh_proc framed\nframed:\n    pushq %rbp\n    .seh_pushreg %rbp\n    movq %rsp, %rbp\n    .seh_setframe %rbp, 0\n    .seh_endprologue\n    leave\n    ret\n    .seh_endproc\n\n"
+        ".seh_proc savereg\nsavereg:\n    subq $40, %rsp\n    .seh_stackalloc 40\n    movq %rbx, 16(%rsp)\n    .seh_savereg %rbx, 16\n    .seh_endprologue\n    movq 16(%rsp), %rbx\n    addq $40, %rsp\n    ret\n    .seh_endproc\n")]
     [lowered : String
       (be_peephole.compiler-backend-win64-lower-unwind
         stream
@@ -16934,8 +16974,11 @@ f:
         "huge:\n    subq $1048576, %rsp\n    ret\n"
         ".L_tl_seh_end_4:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_3:\n    .byte 1, 7, 3, 0\n    .byte 7, 17, 0, 0, 16, 0    # UWOP_ALLOC_LARGE 1048576\n    .byte 0, 0\n    .popsection\n"
         "    .pushsection .pdata,\"dr\"\n    .rva huge, .L_tl_seh_end_4, .L_tl_xdata_3\n    .popsection\n\n"
-        ".seh_proc framed\nframed:\n    pushq %rbp\n    .seh_pushreg %rbp\n    movq %rsp, %rbp\n    .seh_setframe %rbp, 0\n    .seh_endprologue\n    leave\n    ret\n    .seh_endproc\n")
-      "push/alloc/probe prologues share interned records, leaves drop, frames keep directives")
+        "framed:\n    pushq %rbp\n    movq %rsp, %rbp\n    leave\n    ret\n"
+        ".L_tl_seh_end_5:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_4:\n    .byte 1, 4, 2, 5\n    .byte 4, 3    # UWOP_SET_FPREG %rbp, 0\n    .byte 1, 80    # UWOP_PUSH_NONVOL %rbp\n    .popsection\n"
+        "    .pushsection .pdata,\"dr\"\n    .rva framed, .L_tl_seh_end_5, .L_tl_xdata_4\n    .popsection\n\n"
+        ".seh_proc savereg\nsavereg:\n    subq $40, %rsp\n    .seh_stackalloc 40\n    movq %rbx, 16(%rsp)\n    .seh_savereg %rbx, 16\n    .seh_endprologue\n    movq 16(%rsp), %rbx\n    addq $40, %rsp\n    ret\n    .seh_endproc\n")
+      "push/alloc/probe/setframe prologues share interned records, leaves drop, savereg keeps directives")
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
@@ -16976,6 +17019,54 @@ f:
         plain-body
         ".L_tl_seh_end_2:\n    .pushsection .pdata,\"dr\"\n    .rva c, .L_tl_seh_end_2, .L_tl_xdata_0\n    .popsection\n")
       "COMDAT functions get associative .pdata rows; plain .text keeps a plain row")
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  win64-unwind-lowering-associates-discard-comdat-and-guards-ifdef-xdata
+  (let
+    [state
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [stream (be_state.compiler-backend-state-stream-state state)]
+    [pro : String
+      "    pushq %rbp\n    .seh_pushreg %rbp\n    subq $64, %rsp\n    .seh_stackalloc 64\n    leaq 64(%rsp), %rbp\n    .seh_setframe %rbp, 64\n    .seh_endprologue\n    ud2\n    .seh_endproc\n"]
+    [plain-pro : String
+      "    pushq %rbp\n    subq $64, %rsp\n    leaq 64(%rsp), %rbp\n    ud2\n"]
+    [text : String
+      (str_cat.str-cat
+        "    .ifdef .L_tl_abort_table\n"
+        "    .section .text,\"xr\",discard,tl_abort_lookup\n"
+        "    .globl tl_abort_lookup\n"
+        "    .seh_proc tl_abort_lookup\n"
+        "tl_abort_lookup:\n"
+        pro
+        "    .text\n"
+        "    .endif\n"
+        "    .seh_proc after_ifdef\n"
+        "after_ifdef:\n"
+        pro)]
+    [lowered : String
+      (be_peephole.compiler-backend-win64-lower-unwind
+        stream
+        text
+        (arena.current))]
+    (test.assert-owned-string-eq
+      lowered
+      (str_cat.str-cat
+        "    .ifdef .L_tl_abort_table\n"
+        "    .section .text,\"xr\",discard,tl_abort_lookup\n"
+        "    .globl tl_abort_lookup\n"
+        "tl_abort_lookup:\n"
+        plain-pro
+        ".L_tl_seh_end_0:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_0:\n    .byte 1, 10, 3, 69\n    .byte 10, 3    # UWOP_SET_FPREG %rbp, 64\n    .byte 5, 114    # UWOP_ALLOC_SMALL 64\n    .byte 1, 80    # UWOP_PUSH_NONVOL %rbp\n    .byte 0, 0\n    .popsection\n"
+        "    .pushsection .pdata,\"dr\",associative,tl_abort_lookup\n    .rva tl_abort_lookup, .L_tl_seh_end_0, .L_tl_xdata_0\n    .popsection\n"
+        "    .text\n"
+        "    .endif\n"
+        "after_ifdef:\n"
+        plain-pro
+        ".L_tl_seh_end_1:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_1:\n    .byte 1, 10, 3, 69\n    .byte 10, 3    # UWOP_SET_FPREG %rbp, 64\n    .byte 5, 114    # UWOP_ALLOC_SMALL 64\n    .byte 1, 80    # UWOP_PUSH_NONVOL %rbp\n    .byte 0, 0\n    .popsection\n"
+        "    .pushsection .pdata,\"dr\"\n    .rva after_ifdef, .L_tl_seh_end_1, .L_tl_xdata_1\n    .popsection\n")
+      "discard COMDAT gets associative .pdata and .ifdef xdata is not published to unconditional callers")
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
@@ -32492,9 +32583,9 @@ entry:
 (define (main) : i64
   (+ (div64 42 6) (mod64 22 7)))")
 
-;; An abort row names its path's own NUL-terminated bytes, defined once per
-;; object in a mergeable string section (`.rdata` on COFF), and the lookup
-;; counts the path's length. Each ELF abort kind's jump has its own section.
+;; An abort row names its path's own NUL-terminated bytes. ELF merges paths;
+;; fixed COFF objects pool them in the row section. The lookup counts the
+;; path's length. Each ELF abort kind's jump has its own section.
 (test
   compiler-backend-abort-row-path-and-kind-sections
   (match (backend.compiler-backend-emit-source
@@ -32520,11 +32611,13 @@ entry:
       (test.assert-true
         (asm-has?
           asm
-          "    .ifndef \\path\n    .pushsection .rdata,\"dr\"\n\\path:\n    .asciz \"\\text\"\n"
+          "    .pushsection .rdata$TLAS,\"dr\"\n"
+          "    .ifndef \\path\n    .long 1, 9f - .\n\\path:\n    .asciz \"\\text\"\n    .balign 4\n9:\n"
+          "    cmpq $1, %rcx\n    jne 8f\n    movl 4(%r10), %ecx\n    leaq 4(%r10,%rcx), %r10\n"
           "    .section .text\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
           "    movq %rax, (%rcx)\n"
           "    movq %r10, 8(%rcx)\n")
-        "COFF abort rows name NUL-terminated .rdata paths")]
+        "COFF abort rows and skippable paths share .rdata$TLAS")]
     [(Err _) (test.assert-true false "COFF abort-row source emits")]))
 
 (define (compiler-backend-scalar-div-mod-ok?) : bool
@@ -32533,8 +32626,8 @@ entry:
     [(Ok asm)
       (and
         (be_state.backend-and8
-          ;; COLD-1: both abort stubs are out of line; the INT_MIN test
-          ;; still skips the -1 test through the kept `1:`.
+          ;; Both guards share a cold stub because they report the same
+          ;; location and operands. INT_MIN still selects the -1 test.
           (asm-has?
             asm
             "    testq %r8, %r8\n    je .L_tl_abort_site_1_div_zero.cold\n1:\n")
@@ -32542,12 +32635,16 @@ entry:
           (asm-has? asm "    cmpq $1, %rax\n    jno 1f\n")
           (asm-has?
             asm
-            "    cmpq $-1, %r8\n    je .L_tl_abort_site_2_div_overflow.cold\n1:\n    cqto\n")
+            "    cmpq $-1, %r8\n    je .L_tl_abort_site_1_div_zero.cold\n1:\n    cqto\n")
           (asm-has? asm "    cqto\n")
           (asm-has? asm "    idivq %r8\n")
           (asm-has? asm "    movq %rdx, %rax\n")
           (asm-has? asm ", 4142, tl_div_abort_at\n"))
-        (asm-lacks? asm "    call tl_div_abort\n" ".globl tl_div_abort\n")
+        (asm-lacks?
+          asm
+          "_div_overflow.cold"
+          "    call tl_div_abort\n"
+          ".globl tl_div_abort\n")
         (not
           (let
             [needle (compiler-backend-todo-marker)]
@@ -33105,18 +33202,13 @@ entry:
     [(string.eq suffix "l") "%r8d"]
     [else "%r8"]))
 
-(define (compiler-backend-shift-count-push-reg [suffix : String]) : String
-  (if (string.eq suffix "q")
-    "%r8"
-    "%r11"))
-
 (define (compiler-backend-shift-guard-body-ok?
   [body : String]
   [suffix : String]
   [width : String]
   [signed? : bool]
   [extension : String]
-  [flag-reg : (& flag-reg str)]) : bool
+  [windows? : bool]) : bool
   (let
     [reg : String (compiler-backend-shift-count-reg suffix)]
     [test : String
@@ -33137,26 +33229,53 @@ entry:
         ", "
         reg
         "\n    jae .L_tl_abort_site_")]
-    [count-push : String
-      (str_cat.str-cat
-        "    pushq "
-        (compiler-backend-shift-count-push-reg suffix)
-        "\n")]
-    [normalized-push : String
-      (if (string.eq extension "")
-        count-push
-        (str_cat.str-cat extension "\n    pushq %r11\n"))]
-    [zero-flag : String (str_cat.str-cat "    movq $0, " flag-reg "\n")]
-    [one-flag : String (str_cat.str-cat "    movq $1, " flag-reg "\n")]
+    [stage : String
+      (if (and windows? (string.eq suffix "q"))
+        (str_cat.str-cat
+          "    # tl_abort_operand_stage\n    movq %r8, %rdx\n    movq $"
+          width
+          ", %r8\n")
+        (str_cat.str-cat
+          "    pushq $"
+          width
+          "\n"
+          (if (string.eq extension "")
+            "    pushq %r8\n"
+            (str_cat.str-cat extension "\n    pushq %r11\n"))
+          "    # tl_abort_operand_stage\n"
+          (if windows?
+            "    popq %rdx\n    popq %r8\n"
+            "    popq %rsi\n    popq %rdx\n")))]
+    [flag-reg : String
+      (if windows?
+        "%r9"
+        "%rcx")]
+    [flag : String
+      (if signed?
+        "0"
+        "1")]
+    [wrong-flag : String
+      (if signed?
+        "1"
+        "0")]
     (and
       (> (string.string-length body) 0)
-      (asm-has? body cmp normalized-push)
+      (asm-has? body cmp)
+      (asm-has?
+        body
+        (str_cat.str-cat
+          stage
+          "    movq $"
+          flag
+          ", "
+          (string.copy (& flag-reg))
+          "\n    call .L_tl_abort_tl_shift_abort_at\n"))
+      (asm-lacks?
+        body
+        (str_cat.str-cat "    movq $" wrong-flag ", " flag-reg "\n"))
       (if signed?
-        (and (asm-has? body test zero-flag) (asm-lacks? body one-flag))
-        (and
-          (asm-lacks? body test "_shift_negative.cold")
-          (asm-has? body one-flag)
-          (asm-lacks? body zero-flag))))))
+        (and (asm-has? body test) (asm-lacks? body "_shift_large.cold"))
+        (asm-lacks? body test "_shift_negative.cold")))))
 
 (define (compiler-backend-scalar-shift-matrix-target-ok?
   [target : be_state.CompilerBackendTarget]) : bool
@@ -33181,10 +33300,7 @@ entry:
           (compiler-backend-asm-function-body asm "_tl_shift_si64")]
         [ui64 : String
           (compiler-backend-asm-function-body asm "_tl_shift_ui64")]
-        [flag-reg : String
-          (if (be_facts.compiler-backend-target-windows? target)
-            "%r9"
-            "%rcx")]
+        [windows? : bool (be_facts.compiler-backend-target-windows? target)]
         (and
           ;; All helpers stay on stable direct user symbols so body extraction
           ;; is independent of compact-name slot assignment.
@@ -33206,50 +33322,50 @@ entry:
             "8"
             true
             "    movsbq %r8b, %r11"
-            flag-reg)
+            windows?)
           (compiler-backend-shift-guard-body-ok?
             ui8
             "b"
             "8"
             false
             "    movzbl %r8b, %r11d"
-            flag-reg)
+            windows?)
           (compiler-backend-shift-guard-body-ok?
             si16
             "w"
             "16"
             true
             "    movswq %r8w, %r11"
-            flag-reg)
+            windows?)
           (compiler-backend-shift-guard-body-ok?
             ui16
             "w"
             "16"
             false
             "    movzwl %r8w, %r11d"
-            flag-reg)
+            windows?)
           (compiler-backend-shift-guard-body-ok?
             si32
             "l"
             "32"
             true
             "    movslq %r8d, %r11"
-            flag-reg)
+            windows?)
           (compiler-backend-shift-guard-body-ok?
             ui32
             "l"
             "32"
             false
             "    movl %r8d, %r11d"
-            flag-reg)
-          (compiler-backend-shift-guard-body-ok? si64 "q" "64" true "" flag-reg)
+            windows?)
+          (compiler-backend-shift-guard-body-ok? si64 "q" "64" true "" windows?)
           (compiler-backend-shift-guard-body-ok?
             ui64
             "q"
             "64"
             false
             ""
-            flag-reg)))]
+            windows?)))]
     [(Err _) false]))
 
 (define (compiler-backend-scalar-shift-matrix-ok?) : bool
@@ -33272,13 +33388,13 @@ entry:
           "    testq %r8, %r8\n    jl .L_tl_abort_site_1_shift_negative.cold\n")
         (asm-has?
           asm
-          "    cmpq $64, %r8\n    jae .L_tl_abort_site_2_shift_large.cold\n")
+          "    cmpq $64, %r8\n    jae .L_tl_abort_site_1_shift_negative.cold\n")
         (asm-has? asm "    call .L_tl_abort_tl_shift_abort_at\n")
         (asm-lacks? asm ".globl tl_shift_abort\n")
         (asm-lacks? asm ".L_tl_shift_msg:")
         (asm-lacks? asm "    shlq $-1, %rax\n")
         (and
-          (asm-lacks? asm "    call tl_shift_abort\n")
+          (asm-lacks? asm "_shift_large.cold" "    call tl_shift_abort\n")
           (not
             (let
               [needle (compiler-backend-todo-marker)]
@@ -38962,6 +39078,7 @@ entry:
       0
       (string.string-length text)
       return-label
+      false
       ok)))
 
 (define (compiler-backend-swb-dup-tail-bound-ok?) : bool
@@ -39071,7 +39188,8 @@ entry:
     return-label
     (compiler-backend-swb-fix-prologue-mask)
     form-a-saving-label
-    (compiler-backend-swb-fix-block-list labels)))
+    (compiler-backend-swb-fix-block-list labels)
+    false))
 
 ;; A bare return and an edge to the shared epilogue both read ABI result
 ;; registers implicitly.  The entry guard deliberately names none of the
@@ -39092,7 +39210,8 @@ entry:
       (__tl_make-array
         (ir.compiler-ir-label "entry")
         (ir.compiler-ir-label "body")
-        (ir.compiler-ir-label "early")))))
+        (ir.compiler-ir-label "early")))
+    false))
 
 (define (compiler-backend-swb-implicit-return-kind-ok? [shared : bool]) : bool
   (let
@@ -51105,12 +51224,27 @@ user_fn:
 (test
   c60-cold-compact-switch-and-direct-object-fallback
   (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [state-o2 : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
     [state-o1 : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
+    [index-o2 : be_state.CompilerBackendProgramIndex
+      (be_facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+        state-o2
+        bases
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty)
+        (profile_state.compiler-profile-state-new))]
+    [index-o1 : be_state.CompilerBackendProgramIndex
+      (be_facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+        state-o1
+        bases
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty)
+        (profile_state.compiler-profile-state-new))]
     [switch-blocks : ir.CompilerIrBlockList
       (irt.blocks
         "entry:
@@ -51135,23 +51269,57 @@ user_fn:
            return %0
          }")]
     (be_state.compiler-backend-state-set-opt-level! state-o2 2)
+    (be_state.compiler-backend-state-set-absolute-switch-ok! state-o2 true)
     (be_state.compiler-backend-state-set-opt-level! state-o1 1)
+    (be_state.compiler-backend-state-set-absolute-switch-ok! state-o1 true)
     (match (& switch-blocks)
       [(Array seq)
         (test.assert-true
-          (be_facts.compiler-backend-compact-switch-blocks? state-o2 seq true)
-          "cold function gets compact .word switch table at -O2")
+          (be_facts.compiler-backend-compact-switch-blocks?
+            bases
+            index-o2
+            -1
+            seq
+            true)
+          "cold function gets compact .word switch table at -O2 on non-PIC ELF")
         (test.assert-true
           (not
             (be_facts.compiler-backend-compact-switch-blocks?
-              state-o2
+              bases
+              index-o2
+              -1
               seq
               false))
-          "warm function keeps standard switch table at -O2")
+          "warm function keeps 2-insn absolute switch table at -O2 on non-PIC ELF")
+        (be_state.compiler-backend-state-set-absolute-switch-ok! state-o2 false)
+        (test.assert-true
+          (be_facts.compiler-backend-compact-switch-blocks?
+            bases
+            index-o2
+            -1
+            seq
+            false)
+          "warm function gets compact .word switch table at -O2 on Win64/PIC")
+        (be_state.compiler-backend-state-set-absolute-switch-ok! state-o2 true)
         (test.assert-true
           (not
-            (be_facts.compiler-backend-compact-switch-blocks? state-o1 seq true))
-          "cold function skips compact switch table at -O1")])
+            (be_facts.compiler-backend-compact-switch-blocks?
+              bases
+              index-o1
+              -1
+              seq
+              true))
+          "cold function skips compact switch table at -O1")
+        (be_state.compiler-backend-state-set-absolute-switch-ok! state-o1 false)
+        (test.assert-true
+          (not
+            (be_facts.compiler-backend-compact-switch-blocks?
+              bases
+              index-o1
+              -1
+              seq
+              false))
+          "warm function skips compact switch table at -O1 even on Win64/PIC")])
     (test.assert-true
       (match (backend.compiler-backend-object-program-eligibility-with-pools-and-profile-state
         state-o2
@@ -51174,6 +51342,219 @@ user_fn:
       "cold function at -O1 keeps direct-object route")
     (backend.compiler-backend-state-release-final-arenas! state-o2)
     (backend.compiler-backend-state-release-final-arenas! state-o1)))
+
+(test
+  c60-swb-plan-refuses-anchored-rbp-frame-store-bypass
+  (let
+    [labels : (__tl_dyn-array i64)
+      (__tl_make-array
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-label "body")
+        (ir.compiler-ir-label "early"))]
+    [store-text : String
+      ".Lswbanchor_entry:\n    cmpq %rdx, %rsi\n    jge .Lswbanchor_early\n.Lswbanchor_body:\n    callq _tl_swbfix_opaque\n    jmp .Lswbanchor_ret\n.Lswbanchor_early:\n    movq %rdi, 16(%rbp)\n    addq $240, %rsp\n    popq %rbp\n    ret\n"]
+    [clean-text : String
+      ".Lswbanchor_entry:\n    cmpq %rdx, %rsi\n    jge .Lswbanchor_early\n.Lswbanchor_body:\n    callq _tl_swbfix_opaque\n    jmp .Lswbanchor_ret\n.Lswbanchor_early:\n    xorl %eax, %eax\n    addq $240, %rsp\n    popq %rbp\n    ret\n"]
+    [reload-text : String
+      ".Lswbanchor_entry:\n    cmpq %rdx, %rsi\n    jge .Lswbanchor_early\n.Lswbanchor_body:\n    callq _tl_swbfix_opaque\n    jmp .Lswbanchor_ret\n.Lswbanchor_early:\n    movq -8(%rbp), %r12\n    addq $240, %rsp\n    popq %rbp\n    ret\n"]
+    [store-fpo : backend.CompilerBackendSwbPlan
+      (backend.compiler-backend-swb-plan-for
+        store-text
+        "swbanchor"
+        ".Lswbanchor_ret"
+        0
+        (ir.compiler-ir-label-none)
+        (compiler-backend-swb-fix-block-list
+          (__tl_make-array
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-label "body")
+            (ir.compiler-ir-label "early")))
+        false)]
+    [store-framed : backend.CompilerBackendSwbPlan
+      (backend.compiler-backend-swb-plan-for
+        store-text
+        "swbanchor"
+        ".Lswbanchor_ret"
+        0
+        (ir.compiler-ir-label-none)
+        (compiler-backend-swb-fix-block-list
+          (__tl_make-array
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-label "body")
+            (ir.compiler-ir-label "early")))
+        true)]
+    [clean-fpo : backend.CompilerBackendSwbPlan
+      (backend.compiler-backend-swb-plan-for
+        clean-text
+        "swbanchor"
+        ".Lswbanchor_ret"
+        0
+        (ir.compiler-ir-label-none)
+        (compiler-backend-swb-fix-block-list
+          (__tl_make-array
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-label "body")
+            (ir.compiler-ir-label "early")))
+        false)]
+    [reload-fpo : backend.CompilerBackendSwbPlan
+      (backend.compiler-backend-swb-plan-for
+        reload-text
+        "swbanchor"
+        ".Lswbanchor_ret"
+        0
+        (ir.compiler-ir-label-none)
+        (compiler-backend-swb-fix-block-list
+          (__tl_make-array
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-label "body")
+            (ir.compiler-ir-label "early")))
+        false)]
+    [reload-framed : backend.CompilerBackendSwbPlan
+      (backend.compiler-backend-swb-plan-for
+        reload-text
+        "swbanchor"
+        ".Lswbanchor_ret"
+        0
+        (ir.compiler-ir-label-none)
+        (compiler-backend-swb-fix-block-list labels)
+        true)]
+    (test.assert-true
+      (not (ir.compiler-ir-label-some? store-fpo.label))
+      "swb refuses bare bypass on anchored %rbp frame store (FPO/anchored mode)")
+    (test.assert-true
+      (not (ir.compiler-ir-label-some? store-framed.label))
+      "swb refuses bare bypass on %rbp frame store even with movq CSR epilogues enabled")
+    (test.assert-true
+      (= clean-fpo.label (ir.compiler-ir-label "body"))
+      "swb still places on body when early return only has addq/popq/ret epilogue")
+    (test.assert-true
+      (not (ir.compiler-ir-label-some? reload-fpo.label))
+      "swb does not treat movq D(%rbp), %CSR as epilogue under FPO/anchored frames")
+    (test.assert-true
+      (= reload-framed.label (ir.compiler-ir-label "body"))
+      "swb still recognizes movq D(%rbp), %CSR epilogue reloads on traditional %rbp frames")))
+
+(test
+  c60-compact-switch-bails-on-large-sysv-memory-call-args
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [big-mem-ty : ast.AstType
+      (Struct (ir.compiler-ir-symbol "__tl_internal_abi_mem_s16384__big"))]
+    [callee-big : i64 (ir.compiler-ir-test-symbol "take_big_sysv_mem")]
+    [callee-small : i64 (ir.compiler-ir-test-symbol "take_small_i64")]
+    [fn-big : ir.CompilerIrFunction
+      (ir.CompilerIrFunction.Function
+        callee-big
+        (ir.compiler-ir-param-seq-prepend
+          (ir.CompilerIrParam.Param "p" big-mem-ty 0)
+          (ir.compiler-ir-param-seq-empty))
+        (ast.AstType.I64)
+        1
+        (ir.compiler-ir-block-list-empty)
+        Ordinary
+        false)]
+    [fn-small : ir.CompilerIrFunction
+      (ir.CompilerIrFunction.Function
+        callee-small
+        (ir.compiler-ir-param-seq-prepend
+          (ir.CompilerIrParam.Param "p" (ast.AstType.I64) 0)
+          (ir.compiler-ir-param-seq-empty))
+        (ast.AstType.I64)
+        1
+        (ir.compiler-ir-block-list-empty)
+        Ordinary
+        false)]
+    [functions : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (& fn-big)
+        (&
+          (ir.compiler-ir-function-seq-prepend
+            (& fn-small)
+            (& (ir.compiler-ir-function-seq-empty)))))]
+    [index : be_state.CompilerBackendProgramIndex
+      (be_facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+        state
+        bases
+        functions
+        (ir.compiler-ir-extern-seq-empty)
+        (profile_state.compiler-profile-state-new))]
+    [big-direct-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0
+         c0:
+           %1 = call take_big_sysv_mem(%0) : i64
+           return %1
+         c1:
+           return 1
+         c2:
+           return 2
+         c3:
+           return 3")]
+    [small-direct-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0
+         c0:
+           %1 = call take_small_i64(%0) : i64
+           return %1
+         c1:
+           return 1
+         c2:
+           return 2
+         c3:
+           return 3")]
+    [c-marker-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           switch %0 base 0 [0:c0, 1:c1, 2:c2, 3:c3] default c0
+         c0:
+           %1 = call_c* %0(%0, 16384, unit) : i64
+           return %1
+         c1:
+           return 1
+         c2:
+           return 2
+         c3:
+           return 3")]
+    (be_state.compiler-backend-state-set-opt-level! state 2)
+    (be_state.compiler-backend-state-set-absolute-switch-ok! state false)
+    (match (& big-direct-blocks)
+      [(Array seq)
+        (test.assert-true
+          (not
+            (be_facts.compiler-backend-compact-switch-blocks?
+              bases
+              index
+              -1
+              seq
+              false))
+          "compact .word switch bails out when direct callee takes large SysV Memory-class arg")])
+    (match (& small-direct-blocks)
+      [(Array seq)
+        (test.assert-true
+          (be_facts.compiler-backend-compact-switch-blocks?
+            bases
+            index
+            -1
+            seq
+            false)
+          "compact .word switch stays enabled when direct callee only takes scalar arg")])
+    (match (& c-marker-blocks)
+      [(Array seq)
+        (test.assert-true
+          (not
+            (be_facts.compiler-backend-compact-switch-blocks?
+              bases
+              index
+              -1
+              seq
+              false))
+          "compact .word switch bails out when C-ABI call carries large memory-aggregate marker")])
+    (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
   c60-cold-filtered-machine-outline-ranges
@@ -51497,6 +51878,330 @@ user_fn:
           (backend.compiler-backend-state-release-final-arenas! state)
           (lower.compiler-lower-arena-state-release!
             (lower.compiler-lower-state-arenas lower-owner)))]
+      [(Err diag)
+        (test.assert-true
+          false
+          (cdiag.compiler-diagnostic-message (__tl-box-place diag)))])))
+
+(test
+  c60-rbp-anchor-rebase-selection-and-dip-invariance
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [no-push : (__tl_dyn-array String)
+      (be_peephole.compiler-backend-rsp-rebase-make-push-regs)]
+    ;; Frame = 240 bytes (`sub-s = 248` with 0 pushes, `sub-s = 240` with 1
+    ;; push `%rbp`). Slots `-8(%rbp) .. -112(%rbp)` land at `128..232(%rsp)`
+    ;; under plain `%rsp` FPO (disp32 + SIB), and at `0..104(%rbp)` under
+    ;; `anchor = 128` (`%rbp = %rsp + 128`, disp8 with no SIB).
+    [body : String
+      (str_cat.str-cat
+        "    movq %rdi, -8(%rbp)\n"
+        "    movq %rsi, -16(%rbp)\n"
+        "    movq %rdx, -24(%rbp)\n"
+        "    movq %rcx, -32(%rbp)\n"
+        "    movq -8(%rbp), %rax\n"
+        "    addq -16(%rbp), %rax\n"
+        "    addq -24(%rbp), %rax\n"
+        "    addq -32(%rbp), %rax\n"
+        "    pushq %rax\n"
+        "    movq -8(%rbp), %r10\n"
+        "    popq %rax\n"
+        "    addq %r10, %rax\n"
+        "    leave\n"
+        "    ret\n")]
+    [probe : be_peephole.CompilerBackendRspRebaseAnchoredResult
+      (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
+        (& body)
+        240
+        true
+        (& no-push)
+        0
+        (& no-push)
+        0
+        30
+        0
+        -1
+        state)]
+    [anchor : i64
+      (be_peephole.compiler-backend-rsp-rebase-anchor-choose
+        (& probe.anchor-plan)
+        state
+        240
+        0
+        8)]
+    [anchor-regs : (__tl_dyn-array String)
+      (be_peephole.compiler-backend-rsp-rebase-with-rbp-push (& no-push))]
+    [anchored : be_peephole.CompilerBackendRspRebaseAnchoredResult
+      (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
+        (& body)
+        240
+        true
+        (& anchor-regs)
+        1
+        (& no-push)
+        0
+        30
+        0
+        anchor
+        state)]
+    ;; If `%rbp` is used as a non-frame register in the body, anchor selection
+    ;; must refuse cleanly.
+    [rbp-used-body : String
+      (str_cat.str-cat
+        "    movq %rdi, %rbp\n"
+        "    movq %rbp, -8(%rbp)\n"
+        "    movq -8(%rbp), %rax\n"
+        "    leave\n"
+        "    ret\n")]
+    [rbp-used-probe : be_peephole.CompilerBackendRspRebaseAnchoredResult
+      (be_peephole.compiler-backend-rsp-rebase-full-result-with-saves-anchored
+        (& rbp-used-body)
+        240
+        true
+        (& no-push)
+        0
+        (& no-push)
+        0
+        30
+        0
+        -1
+        state)]
+    (test.assert-true probe.ok "probe FPO rebase succeeds")
+    (test.assert-true
+      (or (= anchor 112) (= anchor 128))
+      "biased anchor selects 112 or 128 for upper-frame disp8 coverage")
+    (test.assert-true anchored.ok "anchored rebase succeeds")
+    (test.assert-true
+      (string.contains (& anchored.text) "(%rbp)")
+      "anchored body addresses frame via (%rbp)")
+    (test.assert-true
+      (string.contains (& anchored.text) "    addq $240, %rsp\n    popq %rbp\n")
+      "anchored bare-leave epilogue restores %rsp and pops %rbp")
+    ;; The `-8(%rbp)` access inside the `pushq %rax ... popq %rax` dip window
+    ;; must use the exact same `(%rbp)` offset as outside the dip window
+    ;; because `%rbp` does not move during transient `%rsp` dips.
+    (let
+      [expected-ref : String
+        (str_cat.str-cat (string.int->string (- 232 anchor)) "(%rbp)")]
+      (test.assert-true
+        (string.contains
+          (& anchored.text)
+          (str_cat.str-cat "    movq %rdi, " expected-ref "\n"))
+        "slot -8 outside dip rewrites to (232 - anchor)(%rbp)")
+      (test.assert-true
+        (string.contains
+          (& anchored.text)
+          (str_cat.str-cat
+            "    pushq %rax\n    movq "
+            expected-ref
+            ", %r10\n    popq %rax\n"))
+        "slot -8 inside pushq/popq dip keeps invariant %rbp offset"))
+    (test.assert-true
+      rbp-used-probe.anchor-plan.rbp-used
+      "non-frame %rbp use marks anchor plan rbp-used")
+    (test.assert-i64-eq
+      (be_peephole.compiler-backend-rsp-rebase-anchor-choose
+        (& rbp-used-probe.anchor-plan)
+        state
+        240
+        0
+        8)
+      -1
+      "anchor chooser rejects function that uses %rbp as a non-frame register")
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  c60-rbp-anchor-win64-prologue-and-unwind-lowering
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [stream (be_state.compiler-backend-state-stream-state state)]
+    [_win : unit (compiler-backend-set-current-fn-win64! state)]
+    [policy
+      (be_state.compiler-backend-target-policy-new
+        (be_state.CompilerBackendTarget.Windows))]
+    [regs : (__tl_dyn-array String)
+      (be_peephole.compiler-backend-rsp-rebase-with-rbp-push
+        (& (be_peephole.compiler-backend-rsp-rebase-make-push-regs)))]
+    [assignments : regalloc.CompilerRegAssignmentTable
+      (regalloc.compiler-reg-assignment-table-new
+        (__tl_make-array i64 0)
+        (__tl_make-array regalloc.CompilerRegLocation 0))]
+    [pro112 : String
+      (be_scalar.compiler-backend-emit-function-entry-fpo-windows-anchored
+        policy
+        state
+        "f_anchor_112"
+        240
+        assignments
+        30
+        (& regs)
+        1
+        112)]
+    [pro128 : String
+      (be_scalar.compiler-backend-emit-function-entry-fpo-windows-anchored
+        policy
+        state
+        "f_anchor_128"
+        240
+        assignments
+        30
+        (& regs)
+        1
+        128)]
+    [asm : String
+      (str_cat.str-cat
+        pro112
+        "    addq $240, %rsp\n    popq %rbp\n    ret\n    .seh_endproc\n\n"
+        pro128
+        "    addq $240, %rsp\n    popq %rbp\n    ret\n    .seh_endproc\n")]
+    [lowered : String
+      (be_peephole.compiler-backend-win64-lower-unwind
+        stream
+        asm
+        (arena.current))]
+    (test.assert-true
+      (string.contains
+        (& pro112)
+        "    leaq 112(%rsp), %rbp\n    .seh_setframe %rbp, 112\n")
+      "Win64 anchored prologue emits leaq 112(%rsp), %rbp + .seh_setframe")
+    (test.assert-true
+      (string.contains
+        (& pro128)
+        "    leaq 128(%rsp), %rbp\n    .seh_setframe %rbp, 128\n")
+      "Win64 anchored prologue emits leaq 128(%rsp), %rbp + .seh_setframe")
+    ;; FrameRegister=5 (%rbp), FrameOffset=112/16=7 => frame-byte = 7*16+5 = 117.
+    ;; Prologue bytes: pushq %rbp (1) + subq $240, %rsp (7) + leaq 112(%rsp), %rbp (5) = 13.
+    (test.assert-true
+      (string.contains
+        (& lowered)
+        "    .byte 1, 13, 4, 117\n    .byte 13, 3    # UWOP_SET_FPREG %rbp, 112\n")
+      "Win64 unwind lowering encodes UWOP_SET_FPREG %rbp, 112 with frame-byte 117")
+    ;; FrameRegister=5 (%rbp), FrameOffset=128/16=8 => frame-byte = 8*16+5 = 133.
+    ;; Prologue bytes: pushq %rbp (1) + subq $240, %rsp (7) + leaq 128(%rsp), %rbp (8) = 16.
+    (test.assert-true
+      (string.contains
+        (& lowered)
+        "    .byte 1, 16, 4, 133\n    .byte 16, 3    # UWOP_SET_FPREG %rbp, 128\n")
+      "Win64 unwind lowering encodes UWOP_SET_FPREG %rbp, 128 with frame-byte 133")
+    (test.assert-true
+      (not (string.contains (& lowered) ".seh_setframe"))
+      "Win64 unwind lowering replaces .seh_setframe directives with interned .xdata")
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  c60-rbp-anchor-cold-stage-b-end-to-end
+  ;; A (:cold) function with many live locals across calls reserves %rbp out
+  ;; of the CSR pool (Stage B) and emits a biased %rbp frame anchor on both
+  ;; Linux and Win64 at -O2.
+  (let
+    [src : String
+      "(define (sink [x : i64]) (:cold) : i64 (+ x 1))
+       (define (big-cold [a : i64] [b : i64]) (:cold) : i64
+         (let
+           [v0 : i64 (sink (+ a 0))]   [v1 : i64 (sink (+ b 1))]
+           [v2 : i64 (sink (+ a 2))]   [v3 : i64 (sink (+ b 3))]
+           [v4 : i64 (sink (+ a 4))]   [v5 : i64 (sink (+ b 5))]
+           [v6 : i64 (sink (+ a 6))]   [v7 : i64 (sink (+ b 7))]
+           [v8 : i64 (sink (+ a 8))]   [v9 : i64 (sink (+ b 9))]
+           [v10 : i64 (sink (+ a 10))] [v11 : i64 (sink (+ b 11))]
+           [v12 : i64 (sink (+ a 12))] [v13 : i64 (sink (+ b 13))]
+           [v14 : i64 (sink (+ a 14))] [v15 : i64 (sink (+ b 15))]
+           [v16 : i64 (sink (+ a 16))] [v17 : i64 (sink (+ b 17))]
+           [v18 : i64 (sink (+ a 18))] [v19 : i64 (sink (+ b 19))]
+           [v20 : i64 (sink (+ a 20))] [v21 : i64 (sink (+ b 21))]
+           [v22 : i64 (sink (+ a 22))] [v23 : i64 (sink (+ b 23))]
+           [v24 : i64 (sink (+ a 24))] [v25 : i64 (sink (+ b 25))]
+           [v26 : i64 (sink (+ a 26))] [v27 : i64 (sink (+ b 27))]
+           [v28 : i64 (sink (+ a 28))] [v29 : i64 (sink (+ b 29))]
+           [v30 : i64 (sink (+ a 30))] [v31 : i64 (sink (+ b 31))]
+           (+ (+ (+ (+ (+ (+ v0 v1) (+ v2 v3)) (+ (+ v4 v5) (+ v6 v7)))
+                    (+ (+ (+ v8 v9) (+ v10 v11)) (+ (+ v12 v13) (+ v14 v15))))
+                 (+ (+ (+ (+ v16 v17) (+ v18 v19)) (+ (+ v20 v21) (+ v22 v23)))
+                    (+ (+ (+ v24 v25) (+ v26 v27)) (+ (+ v28 v29) (+ v30 v31)))))
+              a)))
+       (define (main) : i64 (big-cold 3 5))"]
+    (match (lower.lower-compiler-source src)
+      [(Ok prog spans lower-owner)
+        (let
+          [state-lin : be_state.CompilerBackendState
+            (be_state.compiler-backend-state-new
+              (ci.intern-compat-state-capture-active))]
+          (be_state.compiler-backend-state-set-opt-level! state-lin 2)
+          (match (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
+            state-lin
+            (ast.ast-node-pool-context-capture-active)
+            prog
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendMode.Scalar)
+            spans
+            true
+            false
+            (profile_state.compiler-profile-state-new))
+            [(Ok buf)
+              (let
+                [asm : String (text_buf.render buf)]
+                (test.assert-true
+                  (or
+                    (string.contains (& asm) "    leaq 112(%rsp), %rbp\n")
+                    (string.contains (& asm) "    leaq 128(%rsp), %rbp\n")
+                    (string.contains (& asm) "    leaq 240(%rsp), %rbp\n"))
+                  "Linux (:cold) large-frame function gets biased %rbp anchor at -O2"))]
+            [(Err diag)
+              (test.assert-true
+                false
+                (cdiag.compiler-diagnostic-message (__tl-box-place diag)))])
+          (backend.compiler-backend-state-release-final-arenas! state-lin)
+          (lower.compiler-lower-arena-state-release!
+            (lower.compiler-lower-state-arenas lower-owner)))]
+      [(Err diag)
+        (test.assert-true
+          false
+          (cdiag.compiler-diagnostic-message (__tl-box-place diag)))])
+    (match (lower.lower-compiler-source-with-path-mode
+      "c60_rbp_anchor_win.tl"
+      src
+      (backend.compiler-backend-lower-mode-for-target
+        (be_state.CompilerBackendTarget.Windows)
+        (be_state.CompilerBackendMode.Scalar)))
+      [(Ok prog-win spans-win lower-owner-win)
+        (let
+          [state-win : be_state.CompilerBackendState
+            (be_state.compiler-backend-state-new
+              (ci.intern-compat-state-capture-active))]
+          (be_state.compiler-backend-state-set-opt-level! state-win 2)
+          (match (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
+            state-win
+            (ast.ast-node-pool-context-capture-active)
+            prog-win
+            (be_state.CompilerBackendTarget.Windows)
+            (be_state.CompilerBackendMode.Scalar)
+            spans-win
+            true
+            false
+            (profile_state.compiler-profile-state-new))
+            [(Ok buf)
+              (let
+                [asm : String (text_buf.render buf)]
+                (test.assert-true
+                  (or
+                    (string.contains (& asm) "    leaq 112(%rsp), %rbp\n")
+                    (string.contains (& asm) "    leaq 128(%rsp), %rbp\n")
+                    (string.contains (& asm) "    leaq 240(%rsp), %rbp\n"))
+                  "Win64 (:cold) large-frame function gets biased %rbp anchor at -O2")
+                (test.assert-true
+                  (string.contains (& asm) "UWOP_SET_FPREG %rbp,")
+                  "Win64 (:cold) biased %rbp anchor lowers to UWOP_SET_FPREG .xdata"))]
+            [(Err diag)
+              (test.assert-true
+                false
+                (cdiag.compiler-diagnostic-message (__tl-box-place diag)))])
+          (backend.compiler-backend-state-release-final-arenas! state-win)
+          (lower.compiler-lower-arena-state-release!
+            (lower.compiler-lower-state-arenas lower-owner-win)))]
       [(Err diag)
         (test.assert-true
           false

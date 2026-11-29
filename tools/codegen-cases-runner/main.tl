@@ -2049,8 +2049,8 @@
                       ".only-"
                       (util.sanitize-only-suffix (& only-glob))))]
                 [workers : i64 (default-workers)]
-                ;; SPMD fragments use disjoint work directories. Other corpora
-                ;; keep their original per-fragment setup and execution order.
+                ;; Audited corpora with disjoint work directories may share
+                ;; workers across fragments. Other corpora drain each fragment.
                 [share-fragments : bool
                   (string.eq
                     (env-or "TYPELISP_CODEGEN_CASES_SHARE_FRAGMENTS" "0")
@@ -2207,6 +2207,7 @@
                                       (set! pi (+ pi 1))))
                                   ;; Build variant job list (applying --only, hosts, and SIMD_MODE_FILTER)
                                   (let
+                                    [first-job : i64 (jobvec.len (& wave-jobs))]
                                     [fragment-index : i64
                                       (fragments.len (& wave-fragments))]
                                     [nc : i64 (parser.parsed-cases-len (& pf))]
@@ -2343,6 +2344,12 @@
                                                     (set! oi (+ oi 1))))
                                                 (set! ti (+ ti 1)))))))
                                       (set! ci (+ ci 1)))
+                                    (when
+                                      (> (jobvec.len (& wave-jobs)) first-job)
+                                      (exec.prepare-fixture!
+                                        (& wave-cfg)
+                                        (& work-dir)
+                                        (& pf.prepare-script)))
                                     (fragments.push-ref!
                                       (&mut wave-fragments)
                                       (Fragment pf work-dir native-work-dir))

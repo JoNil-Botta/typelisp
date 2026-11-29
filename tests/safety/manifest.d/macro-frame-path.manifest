@@ -1,0 +1,3 @@
+macro_frame_path_direct|check-fail|tests/safety/macro_frame_path/direct.tl|tests/safety/macro_frame_path/direct.tl:4:36|error[E0206]: typecheck: integer operator expects matching integer operands: expected i64, found String
+macro_frame_path_nested|check-fail|tests/safety/macro_frame_path/nested.tl|tests/safety/macro_frame_path/nested.tl:4:33|error[E0206]: typecheck: integer operator expects matching integer operands: expected i64, found String
+macro_frame_path_local|check-fail|tests/safety/macro_frame_path/local.tl|tests/safety/macro_frame_path/local.tl:8:14|error[E0206]: typecheck: integer operator expects matching integer operands: expected i64, found String

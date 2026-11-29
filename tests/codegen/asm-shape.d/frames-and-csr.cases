@@ -126,7 +126,12 @@ count = 0 ^[[:space:]]+addq \$[0-9]+, %rsp$
 count = 0 \.seh_stackalloc[ ]
 in fn tl_dfb_abort_only$typelisp
 match call (\.L_tl_abort_)?tl_oob_abort
-match \.seh_stackalloc[ ]
+match ^[[:space:]]+subq \$[0-9]+, %rsp$
+metric call-alignment:pushes = ok
+capture abort_unwind ^[[:space:]]+\.rva tl_dfb_abort_only[$]typelisp, \.L_tl_seh_end_[0-9]+, (\.L_tl_xdata_[0-9]+)$
+in asm
+narrow ranges:^{{abort_unwind}}:$~^[[:space:]]+\.popsection$
+match # UWOP_ALLOC_(SMALL|LARGE) [0-9]+$
 in fn _tl_dead_frame_boundary_dfb_returning
 contains call _tl_dead_frame_boundary_dfb_probe
 metric call-alignment:pushes = ok

@@ -26,6 +26,7 @@
 (import compiler_cfg_core as cfg_core)
 (import compiler_target_cfg_core as target_cfg)
 (import compiler_diagnostic)
+(import compiler_embedded_stdlib as embedded_stdlib)
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
 (import compiler_load)
@@ -247,7 +248,7 @@
           (compiler_ir_types.CompilerSourceSpansEntryList
             entry-slots
             entry-count)
-          (compiler_ir_types.CompilerSourceSpansInstrEntryList
+          (compiler_ir_types.compiler-source-spans-instr-entry-list-from-slots
             instr-slots
             instr-count)
           count
@@ -6524,7 +6525,13 @@
       ""
       (match (io.try-read-file path)
         [(OkIoBytes source) (byte_buf.to-string source)]
-        [(ErrIoBytes _) ""]))))
+        [(ErrIoBytes _)
+          (if (compiler_load.compiler-load-embedded-stdlib-provider-path? path)
+            (match (compiler_load.compiler-load-embedded-stdlib-source-for-path
+              path)
+              [(embedded_stdlib.CompilerEmbeddedStdlibSomeSource text) text]
+              [(embedded_stdlib.CompilerEmbeddedStdlibNoSource) ""])
+            "")]))))
 
 ;; The slot holding `path`'s indexed text, reading and indexing it first when
 ;; no earlier diagnostic named it.
@@ -6579,15 +6586,51 @@
   [sources : (&mut sources CompilerDriverDiagnosticSources)]
   [diag : compiler_diagnostic.CompilerDiagnostic]) : String
   (let
-    [slot : i64
-      (compiler-driver-diagnostic-sources-slot
-        sources
-        (compiler_load.compiler-load-prelude-source-path
-          (& (compiler_diagnostic.compiler-diagnostic-path diag))
-          (compiler_diagnostic.compiler-diagnostic-load-failure? (& diag))))]
-    (compiler_diagnostic.compiler-diagnostic-render-indexed-source
-      (& diag)
-      (& (array-ref sources.sources slot)))))
+    [path : String (compiler_diagnostic.compiler-diagnostic-path (& diag))]
+    [load-failure? : bool
+      (compiler_diagnostic.compiler-diagnostic-load-failure? (& diag))]
+    [labels : compiler_diagnostic.CompilerDiagnosticLabelList
+      (compiler_diagnostic.compiler-diagnostic-secondary-spans (& diag))]
+    [rendered : text_buf.TextBuf (text_buf.empty)]
+    (for [index
+      (iterator.range
+        0
+        (compiler_diagnostic.compiler-diagnostic-label-list-count (& labels)))]
+      (let
+        [entry : compiler_diagnostic.CompilerDiagnosticLabel
+          (compiler_diagnostic.compiler-diagnostic-label-list-get
+            (& labels)
+            index)]
+        [label-path : String
+          (compiler_diagnostic.compiler-diagnostic-span-path (& entry.span))]
+        [source-path : String
+          (if (string.eq label-path "")
+            (string.copy (& path))
+            label-path)]
+        [slot : i64
+          (compiler-driver-diagnostic-sources-slot
+            sources
+            (compiler_load.compiler-load-prelude-source-path
+              (& source-path)
+              load-failure?))]
+        (text_buf.append!
+          rendered
+          (compiler_diagnostic.compiler-diagnostic-render-secondary-span
+            (& path)
+            (& (array-ref sources.sources slot))
+            (& source-path)
+            entry))))
+    (let
+      [slot : i64
+        (compiler-driver-diagnostic-sources-slot
+          sources
+          (compiler_load.compiler-load-prelude-source-path
+            (& path)
+            load-failure?))]
+      (compiler_diagnostic.compiler-diagnostic-render-indexed-source-with-labels
+        (& diag)
+        (& (array-ref sources.sources slot))
+        (text_buf.render rendered)))))
 
 (define (compiler-driver-append-advisories
   [advisories : (& advisories compiler_diagnostic.CompilerAdvisoryList)]

@@ -37,11 +37,111 @@ file git-stub.tl
     90))
 end-file
 
+file git-env.tl
+(import stdlib.io)
+(import stdlib.env)
+(cfg
+  windows
+  (extern (raw-environment) : (Ptr u8) (:symbol "GetEnvironmentStringsA")))
+(define (report-exact [name : (& name str)]) : unit
+  (when (env.var-exists? name) (io.eprintln "env {}={}" name (env.var-value name))))
+(define (main) : i64
+  (let [i : i64 1]
+    (while (< i (io.arg-count))
+      (io.eprintln "arg {}" (io.arg i))
+      (set! i (+ i 1))))
+  (cfg
+    windows
+    (unsafe
+      (let [p : (Ptr u8) (raw-environment)]
+        (while (not (= (ptr-read p) (cast 0 : u8)))
+          (when (not (ptr-null? (env.match-entry "GIT_DIR" p true)))
+            (io.eprintln "env {}" (env.copy-c-string p)))
+          (set! p (ptr-offset p (+ (env.c-string-length p) 1))))))
+    (begin (report-exact "GIT_DIR") (report-exact "git_dir") (report-exact "Git_Dir")))
+  128)
+end-file
+
+file git-fixtures
+set -eu
+compiler=$1
+host_target=$2
+exe=$3
+
+build_stub() {
+    "$compiler" build "../$1.tl" --target "$host_target" --opt-level 0 -o "$2$exe" 2> stub.stderr ||
+        { cat stub.stderr >&2; exit 1; }
+    if [ -s stub.stderr ]; then
+        cat stub.stderr >&2
+        exit 1
+    fi
+}
+
+commit() {
+    git -C "$1" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "$2"
+}
+
+app_source() {
+    mkdir -p "$1/src"
+    printf '(package (name "root") (version "1") (kind bin) (dependencies (remote (github "a/b" (%s "stable")))))\n' "$2" > "$1/typelisp.pkg"
+    printf '%s\n' '(import remote.src.lib as remote)' '(define (main) : i64 (remote.answer))' > "$1/src/main.tl"
+    git init -q --initial-branch=main "$1"
+    git -C "$1" add typelisp.pkg src/main.tl
+}
+
+dependency_source() {
+    mkdir -p "$1/src"
+    printf '%s\n' '(package (name "dep") (version "1") (kind staticlib))' > "$1/typelisp.pkg"
+    printf '%s\n' '(define (answer) : i64 42)' > "$1/src/lib.tl"
+    git init -q --initial-branch=main "$1"
+    git -C "$1" add .
+}
+
+build_stub git-stub git
+build_stub git-env git-env
+rm stub.stderr
+
+for pin in tag branch; do
+    app_source "parent-$pin" "$pin"
+    commit "parent-$pin" parent
+
+    app="gx-$pin"
+    app_source "$app" "$pin"
+    printf '%s\n' 'target/' 'typelisp.lock' > "$app/.gitignore"
+    printf '%s\n' old > "$app/sentinel"
+    git -C "$app" add .gitignore sentinel
+    commit "$app" old
+    git -C "$app" tag stable
+    git -C "$app" update-ref refs/remotes/origin/stable HEAD
+    printf '%s\n' current > "$app/sentinel"
+    git -C "$app" add sentinel
+    commit "$app" current
+    printf '%s\n' 'staged application change' > "$app/staged"
+    printf '%s\n' 'untracked application change' > "$app/untracked"
+    git -C "$app" add staged
+
+    dep="go-$pin"
+    dependency_source "$dep"
+    commit "$dep" dependency
+    git -C "$dep" "$pin" stable
+done
+
+dependency_source gx-dep
+commit gx-dep pinned
+git -C gx-dep tag stable
+git -C gx-dep branch stable
+git -C gx-dep rev-parse HEAD > gx-commit
+printf '%s\n' '(define (answer) : i64 43)' > gx-dep/src/lib.tl
+git -C gx-dep add .
+commit gx-dep later
+end-file
+prepare git-fixtures
+
 case gp1
 each short upper nonhex ref n39 n41
 sh case "{{each}}" in short) CCV_bad=abc123 ;; upper) CCV_bad=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ;; nonhex) CCV_bad=gggggggggggggggggggggggggggggggggggggggg ;; ref) CCV_bad=main ;; n39) CCV_bad=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;; n41) CCV_bad=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;; esac
 sh mkdir -p "{{dir}}/bin"
-run build "{{work}}/git-stub.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
+exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
 file -x r/typelisp.pkg
 (package
@@ -75,7 +175,7 @@ case gp2
 each short upper nonhex
 sh case "{{each}}" in short) CCV_bad=abc123 ;; upper) CCV_bad=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ;; nonhex) CCV_bad=gggggggggggggggggggggggggggggggggggggggg ;; esac
 sh mkdir -p "{{dir}}/bin"
-run build "{{work}}/git-stub.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
+exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
 file -x r/typelisp.pkg
 (package
@@ -107,7 +207,7 @@ test ! -d "{{dir}}/r/target"
 
 case gp3
 sh mkdir -p "{{dir}}/bin"
-run build "{{work}}/git-stub.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
+exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
 file -x r/typelisp.pkg
 (package
@@ -134,7 +234,7 @@ case gp4
 each short upper nonhex empty
 sh case "{{each}}" in short) CCV_bad=abc123 ;; upper) CCV_bad=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ;; nonhex) CCV_bad=gggggggggggggggggggggggggggggggggggggggg ;; empty) CCV_bad=empty ;; esac
 sh mkdir -p "{{dir}}/bin"
-run build "{{work}}/git-stub.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
+exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
 file -x r/typelisp.pkg
 (package
@@ -160,7 +260,7 @@ test -z "{{published}}"
 case gp5
 each tag branch
 sh mkdir -p "{{dir}}/bin"
-run build "{{work}}/git-stub.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
+exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
 file -x r/typelisp.pkg
 (package
@@ -186,7 +286,7 @@ test -z "{{published}}"
 case gp6
 each tag branch
 sh mkdir -p "{{dir}}/bin"
-run build "{{work}}/git-stub.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
+exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
 file -x r/typelisp.pkg
 (package
@@ -210,7 +310,7 @@ case gp7
 each h40 h64
 sh CCV_project="{{dir}}/r"; CCV_known_host=; case "{{each}}" in h40) CCV_project="{{work}}/p"; CCV_rev=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;; h64) CCV_rev=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; CCV_known_host=windows ;; esac
 sh mkdir -p "{{dir}}/bin"
-run build "{{work}}/git-stub.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
+exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
 file -x {{project}}/typelisp.pkg
 (package
@@ -263,7 +363,7 @@ case g8
 each short upper nonhex ref n39 n41 empty space multi
 sh case "{{each}}" in short) CCV_bad=abc123 ;; upper) CCV_bad=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ;; nonhex) CCV_bad=gggggggggggggggggggggggggggggggggggggggg ;; ref) CCV_bad=main ;; n39) CCV_bad=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;; n41) CCV_bad=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;; empty) CCV_bad= ;; space) CCV_bad=" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa " ;; multi) CCV_bad='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' ;; esac
 sh mkdir -p "{{dir}}/bin"
-run build "{{work}}/git-stub.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
+exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
 file -x r/typelisp.pkg
 (package
@@ -288,7 +388,7 @@ test ! -d "{{dir}}/r/target"
 
 case g9
 sh mkdir -p "{{dir}}/bin"
-run build "{{work}}/git-stub.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
+exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
 file -x r/typelisp.pkg
 (package
@@ -321,7 +421,7 @@ case ga
 each h40 h64
 sh CCV_project="{{dir}}/r"; CCV_known_host=; case "{{each}}" in h40) CCV_project="{{work}}/q"; CCV_rev=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;; h64) CCV_rev=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; CCV_known_host=windows ;; esac
 sh mkdir -p "{{dir}}/bin"
-run build "{{work}}/git-stub.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
+exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
 file -x {{project}}/typelisp.pkg
 (package
@@ -372,7 +472,7 @@ end-if
 case gb
 each tag branch
 sh mkdir -p "{{dir}}/bin"
-run build "{{work}}/git-stub.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
+exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
 file -x r/typelisp.pkg
 (package
@@ -395,7 +495,7 @@ contains (commit "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
 
 case gc
 sh mkdir -p "{{dir}}/bin"
-run build "{{work}}/git-stub.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
+exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
 file r/typelisp.pkg
 (package (name "local_control") (version "1") (kind bin) (dependencies (remote "v#rev=main")))
@@ -423,7 +523,7 @@ case gd
 each explicit inferred
 sh case "{{each}}" in explicit) CCV_kind="(kind staticlib)" ;; inferred) CCV_kind= ;; esac
 sh mkdir -p "{{dir}}/bin"
-run build "{{work}}/git-stub.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
+exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
 file -x r/typelisp.pkg
 (package
@@ -449,22 +549,13 @@ test ! -d "{{dir}}/r/target"
 case gn
 each t b et eb
 sh case "{{each}}" in t|et) CCV_pin=tag ;; b|eb) CCV_pin=branch ;; esac
-file -x r/typelisp.pkg
-(package (name "root") (version "1") (kind bin) (dependencies (remote (github "a/b" ({{pin}} "stable")))))
-end-file
-file r/src/main.tl
-(import remote.src.lib as remote)
-(define (main) : i64 (remote.answer))
-end-file
+sh cp -pR "{{fixture}}/parent-{{pin}}" "{{dir}}/r"
 file r/target/typelisp/git-deps/remote/typelisp.pkg
 (package (name "dep") (version "1") (kind staticlib))
 end-file
 file r/target/typelisp/git-deps/remote/src/lib.tl
 (define (answer) : i64 42)
 end-file
-sh git init -q --initial-branch=main "{{dir}}/r"
-sh git -C "{{dir}}/r" add typelisp.pkg src/main.tl
-sh git -C "{{dir}}/r" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m parent
 # et/eb also supply an enclosing GIT_DIR; the child override must replace it.
 exec sh -c 'case "$1" in et|eb) export GIT_DIR="$2/r/.git" ;; esac; export GIT_TRACE="$2/trace"; exec "$3" build --manifest-path "$4" --target "$5" --opt-level 0' fixture "{{each}}" "{{native-dir}}" "{{compiler}}" "{{dir}}/r/typelisp.pkg" {{host-target}}
 exit 1
@@ -496,48 +587,15 @@ case gm
 each lt lb mt mb
 sh case "{{each}}" in ?t) CCV_pin=tag ;; ?b) CCV_pin=branch ;; esac
 sh case "{{each}}" in l?) CCV_spell=git_dir ;; m?) CCV_spell=Git_Dir ;; esac
-file git-env.tl
-(import stdlib.io)
-(import stdlib.env)
-(cfg
-  windows
-  (extern (raw-environment) : (Ptr u8) (:symbol "GetEnvironmentStringsA")))
-(define (report-exact [name : (& name str)]) : unit
-  (when (env.var-exists? name) (io.eprintln "env {}={}" name (env.var-value name))))
-(define (main) : i64
-  (let [i : i64 1]
-    (while (< i (io.arg-count))
-      (io.eprintln "arg {}" (io.arg i))
-      (set! i (+ i 1))))
-  (cfg
-    windows
-    (unsafe
-      (let [p : (Ptr u8) (raw-environment)]
-        (while (not (= (ptr-read p) (cast 0 : u8)))
-          (when (not (ptr-null? (env.match-entry "GIT_DIR" p true)))
-            (io.eprintln "env {}" (env.copy-c-string p)))
-          (set! p (ptr-offset p (+ (env.c-string-length p) 1))))))
-    (begin (report-exact "GIT_DIR") (report-exact "git_dir") (report-exact "Git_Dir")))
-  128)
-end-file
-file -x r/typelisp.pkg
-(package (name "root") (version "1") (kind bin) (dependencies (remote (github "a/b" ({{pin}} "stable")))))
-end-file
-file r/src/main.tl
-(import remote.src.lib as remote)
-(define (main) : i64 (remote.answer))
-end-file
+sh cp -pR "{{fixture}}/parent-{{pin}}" "{{dir}}/r"
 file r/target/typelisp/git-deps/remote/typelisp.pkg
 (package (name "dep") (version "1") (kind staticlib))
 end-file
 file r/target/typelisp/git-deps/remote/src/lib.tl
 (define (answer) : i64 42)
 end-file
-sh git init -q --initial-branch=main "{{dir}}/r"
-sh git -C "{{dir}}/r" add typelisp.pkg src/main.tl
-sh git -C "{{dir}}/r" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m parent
 sh mkdir -p "{{dir}}/bin"
-run build "{{dir}}/git-env.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
+exec cp -p "{{fixture}}/git-env{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
 exec sh -c 'unset GIT_DIR; export "$1=$2/r/.git"; export PATH="$3:$PATH"; exec "$4" build --manifest-path "$5" --target "$6" --opt-level 0' fixture "{{spell}}" "{{native-dir}}" "{{dir}}/bin" "{{compiler}}" "{{dir}}/r/typelisp.pkg" {{host-target}}
 exit 1
@@ -567,50 +625,11 @@ test -z "{{marker}}"
 case gx
 each e-t e-b h-t h-b u-t u-b l-t l-b m-t m-b w-t w-b c-t c-b g-t g-b i-t i-b o-t o-b a-t a-b
 sh case "{{each}}" in *-t) CCV_pin=tag ;; *-b) CCV_pin=branch ;; esac
-file -x r/typelisp.pkg
-(package (name "root") (version "1") (kind bin) (dependencies (remote (github "a/b" ({{pin}} "stable")))))
-end-file
-file r/.gitignore
-target/
-typelisp.lock
-end-file
-file r/src/main.tl
-(import remote.src.lib as remote)
-(define (main) : i64 (remote.answer))
-end-file
-file r/sentinel
-old
-end-file
-sh git init -q --initial-branch=main "{{dir}}/r"
-sh git -C "{{dir}}/r" add .
-sh git -C "{{dir}}/r" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m old
-sh git -C "{{dir}}/r" tag stable && git -C "{{dir}}/r" update-ref refs/remotes/origin/stable HEAD
-file r/sentinel
-current
-end-file
-sh git -C "{{dir}}/r" add sentinel && git -C "{{dir}}/r" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m current
-file r/staged
-staged application change
-end-file
-file r/untracked
-untracked application change
-end-file
-sh git -C "{{dir}}/r" add staged
+sh cp -pR "{{fixture}}/gx-{{pin}}" "{{dir}}/r"
 sh git -C "{{dir}}/r" rev-parse HEAD > "{{dir}}/before-commit" && git -C "{{dir}}/r" status --porcelain > "{{dir}}/before-status"
 sh cp "{{dir}}/r/.git/HEAD" "{{dir}}/before-head" && cp "{{dir}}/r/.git/index" "{{dir}}/before-index" && cp "{{dir}}/r/sentinel" "{{dir}}/before-sentinel"
-file d/typelisp.pkg
-(package (name "dep") (version "1") (kind staticlib))
-end-file
-file d/src/lib.tl
-(define (answer) : i64 42)
-end-file
-sh git init -q --initial-branch=main "{{dir}}/d"
-sh git -C "{{dir}}/d" add . && git -C "{{dir}}/d" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m pinned
-sh git -C "{{dir}}/d" tag stable && git -C "{{dir}}/d" branch stable && CCV_commit=$(git -C "{{dir}}/d" rev-parse HEAD)
-file d/src/lib.tl
-(define (answer) : i64 43)
-end-file
-sh git -C "{{dir}}/d" add . && git -C "{{dir}}/d" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m later
+sh cp -pR "{{fixture}}/gx-dep" "{{dir}}/d"
+sh CCV_commit=$(cat "{{fixture}}/gx-commit")
 sh CCV_dep="{{dir}}/r/target/typelisp/git-deps/remote"
 sh mkdir -p "{{dir}}/r/target/typelisp/git-deps"
 sh case "{{each}}" in e-*) mkdir -p "{{dep}}/.git" ;; h-*) git init -q "{{dep}}" && mv "{{dep}}/.git/HEAD" "{{dep}}/.git/saved-HEAD" ;; *) git clone -q --local --no-checkout "{{dir}}/d" "{{dep}}" ;; esac
@@ -639,27 +658,9 @@ sh if [ "{{reject}}" = no ]; then CCV_result=0; "{{dir}}/r/target/dev/root{{exe}
 case go
 each d-t d-b f-t f-b w-t w-b
 sh case "{{each}}" in *-t) CCV_pin=tag ;; *-b) CCV_pin=branch ;; esac
-file -x r/typelisp.pkg
-(package (name "root") (version "1") (kind bin) (dependencies (remote (github "a/b" ({{pin}} "stable")))))
-end-file
-file r/src/main.tl
-(import remote.src.lib as remote)
-(define (main) : i64 (remote.answer))
-end-file
-file d/typelisp.pkg
-(package (name "dep") (version "1") (kind staticlib))
-end-file
-file d/src/lib.tl
-(define (answer) : i64 42)
-end-file
-sh git init -q --initial-branch=main "{{dir}}/r"
-sh git -C "{{dir}}/r" add typelisp.pkg src/main.tl
-sh git -C "{{dir}}/r" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m parent
+sh cp -pR "{{fixture}}/parent-{{pin}}" "{{dir}}/r"
+sh cp -pR "{{fixture}}/go-{{pin}}" "{{dir}}/d"
 sh CCV_parent=$(git -C "{{dir}}/r" rev-parse HEAD)
-sh git init -q --initial-branch=main "{{dir}}/d"
-sh git -C "{{dir}}/d" add typelisp.pkg src/lib.tl
-sh git -C "{{dir}}/d" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m dependency
-sh case "{{pin}}" in tag) git -C "{{dir}}/d" tag stable ;; branch) git -C "{{dir}}/d" branch stable ;; esac
 sh CCV_commit=$(git -C "{{dir}}/d" rev-parse HEAD)
 test "{{commit}}" != "{{parent}}"
 # Branch resolution uses the checkout's origin ref, including linked worktrees.

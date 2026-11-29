@@ -321,6 +321,43 @@
                 (process.error-message err)
                 "\n"))])))))
 
+(define (fixture-dir [work-dir : (& work-dir str)]) : String
+  (str_cat.str-cat (string.copy work-dir) "/.fixtures"))
+
+(define (prepare-fixture!
+  [cfg : (& cfg RunnerConfig)]
+  [work-dir : (& work-dir str)]
+  [script : (& script str)]) : unit
+  (when
+    (> (string.string-length script) 0)
+    (let
+      [dir : String (fixture-dir work-dir)]
+      [argv : svec.Vec (svec.new)]
+      (util.ensure-dir! (& dir))
+      (svec.push-ref! (&mut argv) (str_cat.str-cat "../" (string.copy script)))
+      (svec.push-ref! (&mut argv) (string.copy (& cfg.compiler)))
+      (svec.push-ref! (&mut argv) (string.copy (& cfg.host-target)))
+      (svec.push-ref! (&mut argv) (string.copy (& cfg.exe-ext)))
+      (let
+        [res : ProcResult
+          (run-process-direct
+            (& cfg.sh-bin)
+            (& argv)
+            (& dir)
+            (& (svec.new))
+            (& (svec.new))
+            false
+            "")]
+        (when
+          (!= res.exit-code 0)
+          (io.panic
+            (str_cat.str-cat
+              "case fixture setup failed in "
+              dir
+              "\n"
+              res.stdout
+              res.stderr)))))))
+
 (define (record-ci-timing!
   [cfg : (& cfg RunnerConfig)]
   [case-id : (& case-id str)]
@@ -4117,6 +4154,7 @@
     (util.var-table-set! (&mut st.vars) "native-root" (& cfg.native-root))
     (util.var-table-set! (&mut st.vars) "work" work-dir)
     (util.var-table-set! (&mut st.vars) "native-work" native-work-dir)
+    (util.var-table-set! (&mut st.vars) "fixture" (& (fixture-dir work-dir)))
     (util.var-table-set! (&mut st.vars) "dir" (& dir))
     (util.var-table-set! (&mut st.vars) "native-dir" (& native-dir))
     (util.var-table-set! (&mut st.vars) "target" target)

@@ -356,6 +356,12 @@ sc_download_artifact() {
     done
 }
 
+# sc_list_reference_runs COMMIT RESPONSE  ->  zero or present, or fails.
+sc_list_reference_runs() {
+    sc_api "repos/$GITHUB_REPOSITORY/actions/workflows/$(basename "$SC_REFERENCE_WORKFLOW")/runs?event=push&branch=main&head_sha=$1&per_page=50" "$2" &&
+        sc_reference_runs_state "$2"
+}
+
 # sc_fetch_run_artifact KIND COMMIT JOB ARTIFACT DEST
 #   Locate the newest push-to-main run of the reference workflow for COMMIT,
 #   require JOB (in that run's latest attempt) to be completed, and download
@@ -373,8 +379,7 @@ sc_fetch_run_artifact() {
     SC_RUN_ID=
     SC_RUN_ATTEMPT=
     SC_JOB_CONCLUSION=
-    if ! sc_api "repos/$GITHUB_REPOSITORY/actions/workflows/$(basename "$SC_REFERENCE_WORKFLOW")/runs?event=push&branch=main&head_sha=$_sfra_commit&per_page=50" \
-        "$_sfra_dest/runs.json"; then
+    if ! _sfra_runs=$(sc_list_reference_runs "$_sfra_commit" "$_sfra_dest/runs.json"); then
         SC_RUN_STATUS=api-error
         echo "$_sfra_kind: listing reference runs for $_sfra_commit failed" >> "$_sfra_dest/reasons"
         return 0
@@ -385,8 +390,13 @@ sc_fetch_run_artifact() {
         return 0
     fi
     if [ -z "$_sfra_sel" ]; then
-        SC_RUN_STATUS=absent
-        echo "$_sfra_kind: no push-to-main run of $SC_REFERENCE_WORKFLOW for $_sfra_commit" >> "$_sfra_dest/reasons"
+        if [ "$_sfra_runs" = zero ]; then
+            SC_RUN_STATUS=absent
+            echo "$_sfra_kind: no push-to-main run of $SC_REFERENCE_WORKFLOW for $_sfra_commit" >> "$_sfra_dest/reasons"
+        else
+            SC_RUN_STATUS=rejected
+            echo "$_sfra_kind: the run listing has no matching push-to-main run for $_sfra_commit" >> "$_sfra_dest/reasons"
+        fi
         return 0
     fi
     SC_RUN_ID=$(printf '%s' "$_sfra_sel" | cut -f1)
@@ -1390,21 +1400,36 @@ sc_ledger_reproduce() {
         sc_ledger_measure_pair_here "$_slr_c" "$(cat "$_slr_dest/parent")" "$_slr_dest" ||
             { _slr_problem "measuring the pair on the ledger runner failed"; return 1; }
         SC_PAIR_SOURCE="parent and commit measured on the ledger runner (to reproduce the PR comparison)"
-        if sc_records_comparable "$_slr_dest/pr-head.tsv" "$_slr_dest/landed.tsv" >/dev/null &&
-            sc_records_comparable "$_slr_dest/pr-base.tsv" "$_slr_dest/landed.tsv" >/dev/null; then
+        if sc_ledger_pr_comparable "$_slr_dest"; then
             return 0
         fi
     fi
-    _slr_b=$(sc_record_get "$_slr_dest/pr.tsv" base)
-    _slr_merge_b=$(sc_record_get "$_slr_dest/pr.tsv" merge_base 2>/dev/null || printf '%s' "$_slr_b")
-    _slr_h=$(sc_record_get "$_slr_dest/pr.tsv" head)
-    _slr_pr=$(sc_record_get "$_slr_dest/pr.tsv" pr 2>/dev/null || true)
-    _slr_tt=$(sc_record_get "$_slr_dest/pr-head.tsv" tree)
-    sc_is_sha "$_slr_b" && sc_is_sha "$_slr_merge_b" && sc_is_sha "$_slr_h" && sc_is_sha "$_slr_tt" ||
-        { _slr_problem "the PR record lacks its tested base, head or tree"; return 1; }
-    sc_run_fallback "$_slr_b" "$_slr_c" "$_slr_dest/rep-base.tsv" base-fallback ||
-        { _slr_problem "measuring the tested base $_slr_b on the ledger runner failed"; return 1; }
-    sc_ledger_reproduce_head "$_slr_c" "$_slr_c" "$_slr_dest" "$_slr_merge_b" "$_slr_h" "$_slr_pr" "$_slr_tt"
+    sc_ledger_reproduce_pr "$_slr_c" "$_slr_c" "$_slr_dest"
+}
+
+sc_ledger_pr_comparable() {
+    sc_records_comparable "$1/pr-head.tsv" "$1/landed.tsv" >/dev/null &&
+        sc_records_comparable "$1/pr-base.tsv" "$1/landed.tsv" >/dev/null
+}
+
+# sc_ledger_reproduce_pr TARGET CHECKOUT INPUTS
+#   Reproduce the tested PR pair without altering the measured landed pair.
+sc_ledger_reproduce_pr() {
+    _slrp_dir=$3
+    _slrp_b=$(sc_record_get "$_slrp_dir/pr.tsv" base) &&
+        _slrp_merge_b=$(sc_record_get "$_slrp_dir/pr.tsv" merge_base 2>/dev/null || printf '%s' "$_slrp_b") &&
+        _slrp_h=$(sc_record_get "$_slrp_dir/pr.tsv" head) &&
+        _slrp_pr=$(sc_record_get "$_slrp_dir/pr.tsv" pr) &&
+        _slrp_tt=$(sc_record_get "$_slrp_dir/pr-head.tsv" tree) &&
+        sc_is_sha "$_slrp_b" && sc_is_sha "$_slrp_merge_b" && sc_is_sha "$_slrp_h" && sc_is_sha "$_slrp_tt" || {
+            echo "the PR record lacks its tested base, head or tree" > "$_slrp_dir/reproduction-problem"
+            return 1
+        }
+    sc_run_fallback "$_slrp_b" "$2" "$_slrp_dir/rep-base.tsv" base-fallback || {
+        echo "measuring the tested base $_slrp_b on the ledger runner failed" > "$_slrp_dir/reproduction-problem"
+        return 1
+    }
+    sc_ledger_reproduce_head "$1" "$2" "$_slrp_dir" "$_slrp_merge_b" "$_slrp_h" "$_slrp_pr" "$_slrp_tt"
 }
 
 # sc_ledger_attach_pr PR_DIR IN PARENT  ->  the merged PR's records in the
@@ -1454,6 +1479,7 @@ sc_ledger_walk_line() {
     _slwl_account=none
     _slwl_entry=missing
     case "$SC_RUN_STATUS" in
+        absent) _slwl_entry=zero-run ;;
         pending) _slwl_entry=pending ;;
         api-error) echo "reading the ledger of $_slwl_x failed" > "$_slwl_dest/api-error" ;;
         ok)
@@ -1472,6 +1498,183 @@ sc_ledger_walk_line() {
     esac
     printf '%s\tyes\t%s\t%s\t%s\n' "$_slwl_x" "$_slwl_account" "$_slwl_entry" "$_slwl_checkpoint"
 }
+
+# sc_ledger_backfill_child HEAD BASE M WORK
+#   The effective-parent walk can skip real first parents. Count absences
+#   on the actual interval before constructing M, and print its actual child.
+#   Returns 1 on an API error and 2 on a continuity failure, with a diagnostic.
+sc_ledger_backfill_child() (
+    _slbc_child=$1
+    _slbc_sha=$(sc_first_parent "$1") || return 2
+    _slbc_found=
+    while [ "$_slbc_sha" != "$2" ]; do
+        _slbc_runs=$4/walk/$_slbc_sha/runs.json
+        if [ -f "$_slbc_runs" ]; then
+            _slbc_state=$(sc_reference_runs_state "$_slbc_runs") || _slbc_state=error
+        else
+            _slbc_runs=$4/range-$_slbc_sha.json
+            _slbc_state=$(sc_list_reference_runs "$_slbc_sha" "$_slbc_runs") || _slbc_state=error
+        fi
+        case "$_slbc_state" in
+            error) echo "listing push runs for $_slbc_sha failed"; return 1 ;;
+            zero)
+                [ "$_slbc_sha" = "$3" ] || {
+                    echo "$3 and $_slbc_sha have no push runs"
+                    return 2
+                }
+                _slbc_found=$_slbc_child
+                ;;
+            present)
+                _slbc_match=$(sc_select_reference_run "$_slbc_runs" "$GITHUB_REPOSITORY" "$_slbc_sha") &&
+                    [ -n "$_slbc_match" ] || {
+                        echo "the push run listing does not match $_slbc_sha"
+                        return 1
+                    }
+                ;;
+        esac
+        _slbc_child=$_slbc_sha
+        _slbc_sha=$(sc_first_parent "$_slbc_sha") || return 2
+    done
+    [ -n "$_slbc_found" ] || { echo "no first-parent gap at $3"; return 2; }
+
+    if [ "$_slbc_found" = "$1" ]; then
+        # The preparation and pair paths may have checked this same SHA.
+        for _slbc_dir in "$4"/pair/parent-reference-* "$4"/parent-ledger; do
+            [ -d "$_slbc_dir" ] || continue
+            _slbc_state=$(sc_reference_runs_state "$_slbc_dir/runs.json") || {
+                echo "preparing the push run lookup for $3 failed"
+                return 1
+            }
+            [ "$_slbc_state" = zero ] || { echo "$3 already had a push run"; return 2; }
+        done
+    fi
+    printf '%s\n' "$_slbc_found"
+)
+
+# sc_ledger_backfill_entry M HEAD CHILD_ARTIFACT WORK
+#   Reconstruct M with its actual parent and the same measured M that the
+#   child's entry subtracts. The child's local or run-bound artifact supplies
+#   the boundary count. Returns 1 on API errors and 2 on invalid evidence.
+sc_ledger_backfill_entry() (
+    _slbe_m=$1
+    _slbe_head=$2
+    _slbe_child=$3
+    _slbe_work=$4
+    _slbe_in=$_slbe_work/inputs
+    mkdir -p "$_slbe_in" || return 2
+    sc_ledger_repair_parent "$_slbe_m" /dev/null "$_slbe_in" || return 2
+    _slbe_p=$SC_REPAIR_PARENT
+    _slbe_ce=$_slbe_child/entry.tsv
+    _slbe_cl=$_slbe_child/entry-inputs/landed.tsv
+    _slbe_cp=$_slbe_child/entry-inputs/parent.tsv
+    _slbe_producer=$_slbe_child/producer.tsv
+    _slbe_c=$(sc_record_get "$_slbe_ce" commit) &&
+        [ "$(sc_record_get "$_slbe_producer" commit)" = "$_slbe_c" ] &&
+        [ "$(sc_record_get "$_slbe_producer" run.sha)" = "$_slbe_c" ] &&
+        [ "$(sc_record_get "$_slbe_producer" run.repository)" = "$GITHUB_REPOSITORY" ] &&
+        [ "$(sc_record_get "$_slbe_producer" run.event)" = push ] &&
+        [ "$(sc_record_get "$_slbe_producer" run.workflow_ref)" = "$GITHUB_REPOSITORY/$SC_REFERENCE_WORKFLOW@refs/heads/main" ] &&
+        [ "$(sc_first_parent "$_slbe_c")" = "$_slbe_m" ] &&
+        [ "$(sc_record_get "$_slbe_ce" parent)" = "$_slbe_m" ] &&
+        _slbe_ir=$(sc_record_get "$_slbe_ce" m_parent) &&
+        sc_is_count "$_slbe_ir" &&
+        sc_record_validate "$_slbe_cl" gate >/dev/null &&
+        [ "$(sc_record_get "$_slbe_cl" commit)" = "$_slbe_c" ] &&
+        [ "$(sc_record_get "$_slbe_cl" tree)" = "$(sc_commit_tree "$_slbe_c")" ] &&
+        [ "$(sc_record_get "$_slbe_cl" ir_count)" = "$(sc_record_get "$_slbe_ce" m_commit)" ] &&
+        [ "$(sc_record_get "$_slbe_ce" step)" = "$(sc_bn sub "$(sc_record_get "$_slbe_cl" ir_count)" "$_slbe_ir")" ] || {
+            echo "the child's entry does not establish a measured boundary at $_slbe_m"
+            return 2
+        }
+    _slbe_source="parent record from $_slbe_c"
+    if [ -f "$_slbe_cp" ]; then
+        cp "$_slbe_cp" "$_slbe_in/landed.tsv" || return 2
+    else
+        [ "${TYPELISP_SELF_COMPILE_TOOLS_READY:-}" = true ] &&
+            sc_run_fallback "$_slbe_m" "$_slbe_head" "$_slbe_in/landed.tsv" parent-fallback || {
+                echo "could not measure $_slbe_m"
+                return 2
+            }
+        _slbe_source="remeasured against the boundary recorded by $_slbe_c"
+    fi
+    sc_record_validate "$_slbe_in/landed.tsv" gate parent-fallback >/dev/null &&
+        [ "$(sc_record_get "$_slbe_in/landed.tsv" commit)" = "$_slbe_m" ] &&
+        [ "$(sc_record_get "$_slbe_in/landed.tsv" tree)" = "$(cat "$_slbe_in/tree.commit")" ] &&
+        [ "$(sc_record_get "$_slbe_in/landed.tsv" ir_count)" = "$_slbe_ir" ] &&
+        sc_records_comparable "$_slbe_in/landed.tsv" "$_slbe_cl" >/dev/null || {
+            echo "the measurement of $_slbe_m disagrees with the child's boundary"
+            return 2
+        }
+
+    SC_LEDGER_INFRA=
+    if ! sc_fetch_pr_record "$_slbe_m" "$_slbe_work/pr"; then
+        cat "$_slbe_work/pr/attribution-problem"
+        [ -z "$SC_LEDGER_INFRA" ] || return 1
+        return 2
+    fi
+    sc_ledger_attach_pr "$_slbe_work/pr" "$_slbe_in" "$_slbe_p" || return 2
+    sc_records_comparable "$_slbe_in/pr-head.tsv" "$_slbe_in/pr-base.tsv" >/dev/null || {
+        echo "the PR measurement records for $_slbe_m are incomparable"
+        return 2
+    }
+    _slbe_d=$(sc_record_get "$_slbe_in/pr.tsv" declared_ppm) || return 2
+    if [ "$_slbe_d" != none ] && ! printf '%s\n' "$_slbe_d" | awk '
+        /^[+-]?[0-9]+(\.[0-9]+)?$/ { valid = 1 }
+        END { exit !(valid && NR == 1) }
+    '; then
+        echo "invalid declaration for $_slbe_m"
+        return 2
+    fi
+    sc_gate_decide "$_slbe_in/pr-head.tsv" "$_slbe_in/pr-base.tsv" "$_slbe_d" > "$_slbe_work/pr-gate.tsv" || return 2
+    _slbe_gate=$(sc_record_get "$_slbe_work/pr-gate.tsv" status)
+    case "$_slbe_gate" in
+        ok | declared-ok) ;;
+        *) echo "the PR declaration or window for $_slbe_m failed validation ($_slbe_gate)"; return 2 ;;
+    esac
+    [ "$(sc_record_get "$_slbe_in/pr.tsv" declaration_problems)" = - ] &&
+        [ "$(sc_record_get "$_slbe_in/pr.tsv" status)" = "$_slbe_gate" ] || {
+            echo "the PR result for $_slbe_m disagrees with its declaration or recomputed gate"
+            return 2
+        }
+
+    sc_resolve_reference "$_slbe_p" "$_slbe_in/landed.tsv" "$_slbe_work/reference"
+    case "$SC_REF_STATUS" in
+        api-error) echo "resolving the reference for $_slbe_p failed"; return 1 ;;
+        ok) cp "$_slbe_work/reference/record.tsv" "$_slbe_in/parent.tsv" || return 2 ;;
+    esac
+    if [ ! -f "$_slbe_in/parent.tsv" ] || ! sc_ledger_pr_comparable "$_slbe_in"; then
+        [ "${TYPELISP_SELF_COMPILE_TOOLS_READY:-}" = true ] &&
+            sc_this_runner_record "$_slbe_work/runner.tsv" "$_slbe_in/landed.tsv" &&
+            sc_records_comparable "$_slbe_in/landed.tsv" "$_slbe_work/runner.tsv" >/dev/null || {
+                echo "the ledger runner cannot reproduce the measurement identity of $_slbe_m"
+                return 2
+            }
+        if [ ! -f "$_slbe_in/parent.tsv" ]; then
+            sc_run_fallback "$_slbe_p" "$_slbe_head" "$_slbe_in/parent.tsv" parent-fallback || {
+                echo "could not measure the first parent $_slbe_p of $_slbe_m"
+                return 2
+            }
+        fi
+        if ! sc_ledger_pr_comparable "$_slbe_in"; then
+            sc_ledger_reproduce_pr "$_slbe_m" "$_slbe_head" "$_slbe_in" || {
+                cat "$_slbe_in/reproduction-problem"
+                return 2
+            }
+        fi
+    fi
+    sc_ledger_binary_checks "$_slbe_in"
+    sc_ledger_entry "$_slbe_in" > "$_slbe_work/entry.tsv" || return 2
+    case "$(sc_record_get "$_slbe_work/entry.tsv" outcome)" in
+        ok | warning) ;;
+        *) echo "$(sc_record_get "$_slbe_work/entry.tsv" outcome) for $_slbe_m ($(sc_record_get "$_slbe_work/entry.tsv" failures))"; return 2 ;;
+    esac
+    {
+        sc_record_line pair_source "$_slbe_source"
+        sc_record_line backfill_child "$_slbe_c"
+        sc_record_line backfill_child_run "$(sc_record_get "$_slbe_producer" run.id)"
+        sc_record_line backfill_child_attempt "$(sc_record_get "$_slbe_producer" run.attempt)"
+    } >> "$_slbe_work/entry.tsv"
+)
 
 # sc_ledger_repair_entries ACCOUNT WORK OUT [HEAD_COMMIT]
 #   An entry without an accounted step is replaced when its commit's ledger has
@@ -1732,10 +1935,7 @@ sc_cmd_ledger_prepare() {
     fi
     _scl_tools=no
     if [ "$_scl_pair_rc" -eq 4 ] || {
-        [ -z "$_scl_outcome" ] && [ -f "$_scl_in/pr.tsv" ] && {
-            ! sc_records_comparable "$_scl_in/pr-head.tsv" "$_scl_in/landed.tsv" >/dev/null ||
-            ! sc_records_comparable "$_scl_in/pr-base.tsv" "$_scl_in/landed.tsv" >/dev/null
-        }
+        [ -z "$_scl_outcome" ] && [ -f "$_scl_in/pr.tsv" ] && ! sc_ledger_pr_comparable "$_scl_in"
     }; then
         _scl_tools=yes
     fi
@@ -1826,8 +2026,7 @@ sc_cmd_ledger() {
         fi
     fi
     if [ -z "$_scl_outcome" ] && [ -f "$_scl_in/pr.tsv" ]; then
-        if ! sc_records_comparable "$_scl_in/pr-head.tsv" "$_scl_in/landed.tsv" >/dev/null ||
-            ! sc_records_comparable "$_scl_in/pr-base.tsv" "$_scl_in/landed.tsv" >/dev/null; then
+        if ! sc_ledger_pr_comparable "$_scl_in"; then
             sc_ledger_reproduce "$_scl_c" "$_scl_in" "$_scl_work/reproduce" ||
                 sc_log "could not reproduce the PR comparison: $(cat "$_scl_in/reproduction-problem" 2>/dev/null)"
         fi
@@ -1876,12 +2075,24 @@ sc_cmd_ledger() {
         _scl_i=$((_scl_i + 1))
         _scl_line=$(sc_ledger_walk_line "$_scl_x" "$_scl_work/walk/$_scl_x-0")
         _scl_waited=0
+        if [ "$(printf '%s' "$_scl_line" | cut -f4-5)" = "$(printf 'zero-run\tno')" ] &&
+            [ "$SC_WAIT_SECONDS" -gt 0 ]; then
+            # Give a newly created run time to appear in the listing.
+            _scl_waited=$SC_JOB_SETTLE_SECONDS
+            [ "$_scl_waited" -le "$SC_WAIT_SECONDS" ] || _scl_waited=$SC_WAIT_SECONDS
+            sleep "$_scl_waited"
+            _scl_line=$(sc_ledger_walk_line "$_scl_x" "$_scl_work/walk/$_scl_x-$_scl_waited")
+        fi
         # The parent's ledger usually finishes first; wait for it briefly.
         while [ "$_scl_i" -eq 1 ] && [ "$(printf '%s' "$_scl_line" | cut -f4)" = pending ] &&
             [ "$_scl_waited" -lt "$SC_WAIT_SECONDS" ]; do
             sleep "$SC_POLL_SECONDS"
             _scl_waited=$((_scl_waited + SC_POLL_SECONDS))
             _scl_line=$(sc_ledger_walk_line "$_scl_x" "$_scl_work/walk/$_scl_x-$_scl_waited")
+            if [ "$(printf '%s' "$_scl_line" | cut -f4)" = zero-run ]; then
+                # A run observed in an earlier poll cannot be a dropped push.
+                _scl_line=$(printf '%s\n' "$_scl_line" | awk -F '\t' 'BEGIN { OFS = FS } { $4 = "missing"; print }')
+            fi
         done
         if [ -d "$_scl_work/walk/$_scl_x-$_scl_waited" ]; then
             mv "$_scl_work/walk/$_scl_x-$_scl_waited" "$_scl_work/walk/$_scl_x"
@@ -1907,13 +2118,12 @@ sc_cmd_ledger() {
     done
     printf '%s\n' "$_scl_plan" > "$_scl_out/plan.tsv"
     _scl_plan_outcome=$(awk -F '\t' '$1 == "outcome" { print $2 ": " $3 }' "$_scl_out/plan.tsv")
+    _scl_backfill=$(awk -F '\t' '$1 == "backfill" { print $2 }' "$_scl_out/plan.tsv")
     for _scl_marker in "$_scl_work"/walk/*/api-error; do
         [ -f "$_scl_marker" ] || continue
-        case "$_scl_plan_outcome" in
-            continuity-failure*)
-                _scl_plan_outcome="infrastructure-failure: $(cat "$_scl_marker")"
-                ;;
-        esac
+        if [ -n "$_scl_backfill" ] || [ "${_scl_plan_outcome#continuity-failure}" != "$_scl_plan_outcome" ]; then
+            _scl_plan_outcome="infrastructure-failure: $(cat "$_scl_marker")"
+        fi
     done
     if [ -z "$_scl_plan_outcome" ]; then
         _scl_kind=$(awk -F '\t' '$1 == "base" { print $2 }' "$_scl_out/plan.tsv")
@@ -1937,25 +2147,74 @@ sc_cmd_ledger() {
                 ;;
         esac
     fi
+    if [ -z "$_scl_plan_outcome" ] && [ -n "$_scl_backfill" ]; then
+        _scl_backfill_rc=0
+        case "$_scl_outcome" in
+            ok | warning) ;;
+            *) _scl_plan_outcome="continuity-failure: current entry cannot extend a backfilled account" ;;
+        esac
+        if [ -z "$_scl_plan_outcome" ]; then
+            _scl_child=$(sc_ledger_backfill_child "$_scl_c" "$_scl_base" "$_scl_backfill" "$_scl_work") || _scl_backfill_rc=$?
+            if [ "$_scl_backfill_rc" -eq 0 ]; then
+                _scl_child_artifact=$_scl_work/walk/$_scl_child/artifact
+                [ "$_scl_child" != "$_scl_c" ] || _scl_child_artifact=$_scl_out
+                _scl_problem=$(sc_ledger_backfill_entry "$_scl_backfill" "$_scl_c" "$_scl_child_artifact" "$_scl_work/backfill") ||
+                    _scl_backfill_rc=$?
+            else
+                _scl_problem=$_scl_child
+            fi
+            case "$_scl_backfill_rc" in
+                0) ;;
+                1) _scl_plan_outcome="infrastructure-failure: backfill of $_scl_backfill: $_scl_problem" ;;
+                *) _scl_plan_outcome="continuity-failure: backfill of $_scl_backfill: $_scl_problem" ;;
+            esac
+        fi
+    fi
     if [ -z "$_scl_plan_outcome" ]; then
         mkdir -p "$_scl_work/account-steps" "$_scl_work/repair"
         sc_ledger_repair_entries "$_scl_work/account-base.tsv" "$_scl_work/repair" "$_scl_work/account-steps/0.tsv" "$_scl_c"
         _scl_n=0
         for _scl_g in $(awk -F '\t' '$1 == "gap" { print $2 }' "$_scl_out/plan.tsv"); do
-            if [ "$_scl_g" = "$_scl_c" ]; then
-                _scl_e=$_scl_out/entry.tsv
-            else
-                _scl_e=$_scl_work/walk/$_scl_g/artifact/entry.tsv
+            case "$_scl_g" in
+                "$_scl_c") _scl_e=$_scl_out/entry.tsv ;;
+                "$_scl_backfill") _scl_e=$_scl_work/backfill/entry.tsv ;;
+                *) _scl_e=$_scl_work/walk/$_scl_g/artifact/entry.tsv ;;
+            esac
+            if [ -n "$_scl_backfill" ] &&
+                [ "$(sc_record_get "$_scl_e" parent 2>/dev/null || true)" != "$(sc_record_get "$_scl_work/account-steps/$_scl_n.tsv" last.commit)" ]; then
+                _scl_plan_outcome="continuity-failure: entry $_scl_g does not follow the staged account"
+                break
             fi
             sc_account_apply "$_scl_work/account-steps/$_scl_n.tsv" "$_scl_e" \
                 > "$_scl_work/account-steps/$((_scl_n + 1)).tsv"
             _scl_n=$((_scl_n + 1))
         done
+    fi
+    if [ -z "$_scl_plan_outcome" ]; then
+        _scl_account=$_scl_work/account-final.tsv
+        _scl_sum=$_scl_work/summary-final.tsv
         sc_account_resolve "$_scl_work/account-steps/$_scl_n.tsv" "$SC_RESOLUTIONS_FILE" \
-            > "$_scl_out/account.tsv"
-        sc_account_summary "$_scl_out/account.tsv" > "$_scl_out/summary.tsv"
-        _scl_account_outcome=$(sc_account_outcome "$_scl_out/account.tsv")
-    else
+            > "$_scl_account"
+        sc_account_summary "$_scl_account" > "$_scl_sum"
+        if [ -n "$_scl_backfill" ]; then
+            if ! sc_account_backfill_complete "$_scl_sum" || ! sc_account_valid "$_scl_account" "$_scl_c"; then
+                _scl_plan_outcome="continuity-failure: the account with $_scl_backfill is incomplete or unresolved"
+            elif ! _scl_state=$(sc_list_reference_runs "$_scl_backfill" "$_scl_work/backfill/final-runs.json"); then
+                _scl_plan_outcome="infrastructure-failure: confirming the absence of a push run for $_scl_backfill failed"
+            elif [ "$_scl_state" != zero ]; then
+                _scl_plan_outcome="continuity-failure: a push run appeared for $_scl_backfill"
+            else
+                mkdir -p "$_scl_out/backfill"
+                cp "$_scl_work/backfill/entry.tsv" "$_scl_work/backfill/inputs/"*.tsv "$_scl_out/backfill/"
+            fi
+        fi
+        if [ -z "$_scl_plan_outcome" ]; then
+            mv "$_scl_account" "$_scl_out/account.tsv"
+            mv "$_scl_sum" "$_scl_out/summary.tsv"
+            _scl_account_outcome=$(sc_account_outcome "$_scl_out/account.tsv")
+        fi
+    fi
+    if [ -n "$_scl_plan_outcome" ]; then
         _scl_chain=$_scl_plan_outcome
     fi
 

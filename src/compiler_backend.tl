@@ -24643,6 +24643,10 @@
         ;; Stack-only (-O0/-O1) scalar functions also keep their raw IDs, one
         ;; private home per value, unless that uncolored frame would exceed
         ;; 2 KiB: coloring is paid only where it bounds frame growth.
+        ;; Stdlib crypto functions (`_tl_stdlib_crypto_`, the namespace the
+        ;; outliner and frame anchor already leave alone) always color: the
+        ;; fixed reclaim windows in stdlib/crypto_stack_scrub.tl are sized
+        ;; against their colored opt1 frames.
         [color-stack-slots? : bool
           (or
             (not scalar-pipeline?)
@@ -24651,7 +24655,16 @@
               (not
                 (be_state.compiler-backend-state-debug-info?
                   program-index.backend-state))
-              (or scalar-registers-enabled (> (* 8 rewritten-vars) 2048))))]
+              (or
+                scalar-registers-enabled
+                (> (* 8 rewritten-vars) 2048)
+                (string.is-string-prefix-at
+                  (&
+                    (be_operand.compiler-backend-function-symbol-index
+                      program-index
+                      name))
+                  "_tl_stdlib_crypto_"
+                  0))))]
         ;; Address temps the gep fusion peepholes fold into their consumer.
         ;; Computed on the exact blocks and assignments the coloring pass reads,
         ;; so the ids line up; see compiler-backend-gep-fusion-pinned-vars.

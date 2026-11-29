@@ -1257,7 +1257,8 @@
                   ctx
                   expanded-decls
                   targets)))])]
-      [(Err diag) (Err (cdiag.compiler-diagnostic-render (deref diag)))])))
+      [(Err diag)
+        (Err (cdiag.compiler-diagnostic-render-tool-source (deref diag)))])))
 
 (define (doc-expand-find-prefix
   [text : (& text str)]
@@ -1411,4 +1412,5 @@
                     pools
                     intern-state)]
                 [(Err diag)
-                  (Err (cdiag.compiler-diagnostic-render (deref diag)))])))))]))
+                  (Err
+                    (cdiag.compiler-diagnostic-render-tool-source (deref diag)))])))))]))

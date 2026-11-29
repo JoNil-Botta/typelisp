@@ -3,17 +3,13 @@
 # Shared so both the bootstrap fixpoint gate
 # (scripts/check-bootstrap-fixpoint.sh) and the stage0 self-build
 # (scripts/build-stage0.sh, used by .github/workflows/bootstrap-stage0.yml)
-# drive the same proven native flow:
-#   - Linux: `as` + `ld` (libc dynamic link).
-#   - Windows (Git Bash/MSYS/Cygwin): `clang --target=x86_64-pc-windows-msvc -c`
-#     to assemble, then a Windows COFF linker (`lld-link` by default,
-#     overridable via TYPELISP_WINDOWS_CLANG / TYPELISP_WINDOWS_LINK).
+# assemble with TypeLisp, then link with the host linker. Only a published
+# seed without the target assembler uses GNU as or clang.
 #
 # Source it (not exec): `. "$ROOT/scripts/lib-native-link.sh"`. POSIX sh only.
-# Callers must set ROOT (repo root) before sourcing. After sourcing, call
-# `native_link_detect_host` (sets NL_HOST_OS / NL_OBJ_EXT / NL_BIN_EXT /
-# NL_BOOTSTRAP_TARGET) and `configure_toolchain` once, then `assemble_and_link`,
-# or `link_native_object` for a serialized object.
+# Callers must set ROOT and call native_link_detect_host and configure_toolchain
+# before assembling and linking. Legacy Linux probes can use assemble_and_link
+# to keep GNU as as their assembler.
 #
 # Stack reserve: a 256 MiB PE entry-stack setting, kept for compatibility with
 # existing link paths. The freestanding Windows entry uses it only for bounded
@@ -156,6 +152,41 @@ EOF
     return 1
 }
 
+resolve_llvm_ar() {
+    if command -v llvm-ar >/dev/null 2>&1; then
+        command -v llvm-ar
+        return 0
+    fi
+    if command -v llvm-ar.exe >/dev/null 2>&1; then
+        command -v llvm-ar.exe
+        return 0
+    fi
+
+    for candidate_dir in \
+        "/c/Program Files/LLVM/bin" \
+        "/c/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Tools/Llvm/x64/bin" \
+        "/c/Program Files/Microsoft Visual Studio/2022/Professional/VC/Tools/Llvm/x64/bin" \
+        "/c/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/Llvm/x64/bin" \
+        "/c/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/Llvm/x64/bin"; do
+        if [ -x "$candidate_dir/llvm-ar.exe" ]; then
+            printf '%s\n' "$candidate_dir/llvm-ar.exe"
+            return 0
+        fi
+    done
+
+    if command -v powershell.exe >/dev/null 2>&1; then
+        ps_llvm_ar=$(powershell.exe -NoProfile -Command '$cmd = Get-Command llvm-ar.exe -ErrorAction SilentlyContinue; if ($cmd) { $cmd.Source }' |
+            tr -d '\r' |
+            sed -n '1p')
+        if [ -n "$ps_llvm_ar" ]; then
+            to_unix_path "$ps_llvm_ar"
+            return 0
+        fi
+    fi
+
+    return 1
+}
+
 configure_windows_clang_env() {
     if [ -n "${TYPELISP_WINDOWS_CLANG:-}" ]; then
         TYPELISP_WINDOWS_CLANG_POSIX=$(to_unix_path "$TYPELISP_WINDOWS_CLANG") || return $?
@@ -189,7 +220,6 @@ configure_toolchain() {
         fi
         command -v ld >/dev/null 2>&1 || fail "native link requires 'ld'"
     else
-        configure_windows_clang_env || return $?
         configure_windows_linker
     fi
 }
@@ -242,6 +272,8 @@ run_with_heartbeat_capture() {
     return "$heartbeat_status"
 }
 
+NL_STDLIB_ARCHIVE_REFERENCE='(^|[[:space:]])(tl_oom_abort|tl_region_abort|tl_windows_allocation_abort|tl_oob_abort|tl_oob_abort_at|tl_c_fn_null_abort|tl_panic_at|_tl_stdlib_|_tl___tl_mod_init_|tl_alloc$|tl_exit$)'
+
 native_link_find_stdlib_archive() {
     _nl_asm=$1
     if [ "${TYPELISP_SYSROOT:-}" = "none" ]; then
@@ -257,9 +289,13 @@ native_link_find_stdlib_archive() {
     if grep -q '^tl_oom_abort:$' "$_nl_asm" 2>/dev/null; then
         return 0
     fi
-    if ! grep -qE '(^|[[:space:]])(tl_oom_abort|tl_region_abort|tl_windows_allocation_abort|tl_oob_abort|tl_oob_abort_at|tl_c_fn_null_abort|tl_panic_at|_tl_stdlib_|_tl___tl_mod_init_|tl_alloc$|tl_exit$)' "$_nl_asm" 2>/dev/null; then
+    if ! grep -qE "$NL_STDLIB_ARCHIVE_REFERENCE" "$_nl_asm" 2>/dev/null; then
         return 0
     fi
+    native_link_resolve_stdlib_archive
+}
+
+native_link_resolve_stdlib_archive() {
     if [ "$NL_HOST_OS" = windows ]; then
         _nl_triple="x86_64-pc-windows-msvc"
     else
@@ -293,47 +329,10 @@ link_native_object() {
         obj_win=$(to_windows_path "$obj") || return $?
         bin_win=$(to_windows_path "$bin") || return $?
         stdlib_archive_win=
-        opt_ref_arg=
         if [ -n "$_stdlib_archive" ]; then
             stdlib_archive_win=$(to_windows_path "$_stdlib_archive") || return $?
-            opt_ref_arg=/OPT:REF
         fi
-        repro_arg=
-        if [ "${TYPELISP_WINDOWS_LINK_REPRO:-}" = 1 ]; then
-            repro_arg=/Brepro
-        fi
-        # TYPELISP_WINDOWS_LINK_TIMESTAMP=N writes N as the COFF TimeDateStamp
-        # instead of the link time (lld-link /timestamp), with no other change.
-        stamp_arg=
-        case "${TYPELISP_WINDOWS_LINK_TIMESTAMP:-}" in
-            "") ;;
-            *[!0-9]*)
-                echo "[native-link] TYPELISP_WINDOWS_LINK_TIMESTAMP must be a decimal integer" >&2
-                return 2
-                ;;
-            *) stamp_arg=/timestamp:$TYPELISP_WINDOWS_LINK_TIMESTAMP ;;
-        esac
-        echo "[native-link] link $label with Windows COFF linker (freestanding: no CRT)" || return $?
-        # Freestanding Win32: the backend emits its own entry (_tl_start) plus
-        # kernel32-backed shims for the CRT-ABI symbols the runtime/stdlib use plus
-        # the audited ntdll rooted-filesystem boundary, so the binary links against
-        # no C runtime (no vcruntime140/ucrt/msvcrt).
-        # /NODEFAULTLIB keeps link.exe from pulling a default CRT for the entry.
-        MSYS2_ARG_CONV_EXCL='*' "$TYPELISP_WINDOWS_LINK_POSIX" \
-            /NOLOGO \
-            ${repro_arg:+"$repro_arg"} \
-            ${opt_ref_arg:+"$opt_ref_arg"} \
-            ${stamp_arg:+"$stamp_arg"} \
-            "$obj_win" \
-            ${stdlib_archive_win:+"$stdlib_archive_win"} \
-            "/OUT:$bin_win" \
-            /SUBSYSTEM:CONSOLE \
-            /ENTRY:_tl_start \
-            /NODEFAULTLIB \
-            /DYNAMICBASE:NO \
-            "/STACK:$NL_WINDOWS_STACK_RESERVE" \
-            kernel32.lib \
-            ntdll.lib
+        link_native_object_windows "$label" "$obj_win" "$bin_win" "$stdlib_archive_win"
     else
         echo "[native-link] link $label with ld (freestanding: no libc, no loader)" || return $?
         # Runtime syscalls and libc-ABI shims are emitted in the object; this
@@ -346,64 +345,115 @@ link_native_object() {
     fi
 }
 
-assemble_and_link_windows() {
+# Object, executable and archive paths are already in native Windows form.
+link_native_object_windows() {
     label=$1
-    asm=$2
-    obj=$3
-    bin=$4
-    _stdlib_archive=${5:-}
+    obj_win=$2
+    bin_win=$3
+    stdlib_archive_win=$4
+    opt_ref_arg=
+    [ -z "$stdlib_archive_win" ] || opt_ref_arg=/OPT:REF
+    repro_arg=
+    if [ "${TYPELISP_WINDOWS_LINK_REPRO:-}" = 1 ]; then
+        repro_arg=/Brepro
+    fi
+    # TYPELISP_WINDOWS_LINK_TIMESTAMP=N writes N as the COFF TimeDateStamp
+    # instead of the link time (lld-link /timestamp), with no other change.
+    stamp_arg=
+    case "${TYPELISP_WINDOWS_LINK_TIMESTAMP:-}" in
+        "") ;;
+        *[!0-9]*)
+            echo "[native-link] TYPELISP_WINDOWS_LINK_TIMESTAMP must be a decimal integer" >&2
+            return 2
+            ;;
+        *) stamp_arg=/timestamp:$TYPELISP_WINDOWS_LINK_TIMESTAMP ;;
+    esac
+    echo "[native-link] link $label with Windows COFF linker (freestanding: no CRT)" || return $?
+    # Freestanding Win32: the backend emits its own entry (_tl_start) plus
+    # kernel32-backed shims for the CRT-ABI symbols the runtime/stdlib use plus
+    # the audited ntdll rooted-filesystem boundary, so the binary links against
+    # no C runtime (no vcruntime140/ucrt/msvcrt).
+    # /NODEFAULTLIB keeps link.exe from pulling a default CRT for the entry.
+    MSYS2_ARG_CONV_EXCL='*' "$TYPELISP_WINDOWS_LINK_POSIX" \
+        /NOLOGO \
+        ${repro_arg:+"$repro_arg"} \
+        ${opt_ref_arg:+"$opt_ref_arg"} \
+        ${stamp_arg:+"$stamp_arg"} \
+        "$obj_win" \
+        ${stdlib_archive_win:+"$stdlib_archive_win"} \
+        "/OUT:$bin_win" \
+        /SUBSYSTEM:CONSOLE \
+        /ENTRY:_tl_start \
+        /NODEFAULTLIB \
+        /DYNAMICBASE:NO \
+        "/STACK:$NL_WINDOWS_STACK_RESERVE" \
+        kernel32.lib \
+        ntdll.lib
+}
 
-    # ci_timing_run disables errexit; each prerequisite must forward its own
-    # failure before a stale object or a later successful step can hide it.
-    echo "[native-link] assemble $label with clang" || return $?
-    "$TYPELISP_WINDOWS_CLANG_POSIX" --target=x86_64-pc-windows-msvc -c "$asm" -o "$obj" || return $?
-
-    link_native_object "$label" "$obj" "$bin" "_tl_start" "$_stdlib_archive"
+assemble_linux_assembly() {
+    echo "[native-link] assemble $1 with as" || return $?
+    as "$2" -o "$3"
 }
 
 assemble_and_link() {
-    label=$1
-    asm=$2
-    obj=$3
-    bin=$4
-    _stdlib_archive=$(native_link_find_stdlib_archive "$asm")
-
     if [ "$NL_HOST_OS" = windows ]; then
-        assemble_and_link_windows "$label" "$asm" "$obj" "$bin" "$_stdlib_archive"
+        assemble_compiler_output_and_link "$@"
     else
-        echo "[native-link] assemble $label with as" || return $?
-        as "$asm" -o "$obj" || return $?
-        _entry=$(linux_entry_symbol_for_asm "$asm") || return $?
-        link_native_object "$label" "$obj" "$bin" "$_entry" "$_stdlib_archive"
+        shift # compiler; the existing Linux callers use GNU as
+        label=$1
+        asm=$2
+        obj=$3
+        bin=$4
+        assemble_linux_assembly "$label" "$asm" "$obj" || return $?
+        link_compiler_output "$label" "$asm" "$obj" "$bin"
     fi
 }
 
-# Link the object assembled by the compiler from its final Linux assembly.
-# Windows keeps the existing COFF assembly and link path.
+link_compiler_output() {
+    _entry=_tl_start
+    if [ "$NL_HOST_OS" = linux ]; then
+        _entry=$(linux_entry_symbol_for_asm "$2") || return $?
+    fi
+    _stdlib_archive=$(native_link_find_stdlib_archive "$2")
+    link_native_object "$1" "$3" "$4" "$_entry" "$_stdlib_archive"
+}
+
+assemble_compiler_output() {
+    echo "[native-link] assemble $2 with TypeLisp" || return $?
+    if [ "$NL_HOST_OS" = windows ]; then
+        "$1" assemble "$3" -o "$4" --target windows-x86_64
+    else
+        "$1" assemble "$3" -o "$4"
+    fi
+}
+
 assemble_compiler_output_and_link() {
-    _compiler=$1
-    label=$2
-    asm=$3
-    obj=$4
-    bin=$5
-    if [ "$NL_HOST_OS" = windows ]; then
-        assemble_and_link "$label" "$asm" "$obj" "$bin"
-    else
-        echo "[native-link] assemble $label with TypeLisp" || return $?
-        "$_compiler" assemble "$asm" -o "$obj" || return $?
-        _entry=$(linux_entry_symbol_for_asm "$asm") || return $?
-        _stdlib_archive=$(native_link_find_stdlib_archive "$asm")
-        link_native_object "$label" "$obj" "$bin" "$_entry" "$_stdlib_archive"
-    fi
+    # ci_timing_run disables errexit, so forward assembly failures before linking.
+    assemble_compiler_output "$1" "$2" "$3" "$4" || return $?
+    link_compiler_output "$2" "$3" "$4" "$5"
 }
 
-# Only the published bootstrap seed may predate the TypeLisp assembler.
+windows_seed_has_assembler() {
+    _seed_assemble_help=$("$1" assemble --help 2>/dev/null) || return 1
+    case "$_seed_assemble_help" in
+        *windows-x86_64*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Only the published bootstrap seed may predate the target assembler.
 assemble_seed_output_and_link() {
     _seed=$1
     shift
-    if [ "$NL_HOST_OS" = linux ] && ! "$_seed" assemble --help >/dev/null 2>&1; then
+    if [ "$NL_HOST_OS" = windows ] && ! windows_seed_has_assembler "$_seed"; then
+        configure_windows_clang_env || return $?
+        echo "[native-link] assemble $1 with clang (published seed)" || return $?
+        "$TYPELISP_WINDOWS_CLANG_POSIX" --target=x86_64-pc-windows-msvc -c "$2" -o "$3" || return $?
+        link_compiler_output "$@"
+    elif [ "$NL_HOST_OS" = linux ] && ! "$_seed" assemble --help >/dev/null 2>&1; then
         command -v as >/dev/null 2>&1 || fail "the published bootstrap seed requires 'as'"
-        assemble_and_link "$@"
+        assemble_and_link "$_seed" "$@"
     else
         assemble_compiler_output_and_link "$_seed" "$@"
     fi

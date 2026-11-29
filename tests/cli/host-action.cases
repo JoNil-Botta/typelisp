@@ -340,8 +340,8 @@ stdout contains Built {{dir}}/pkg/vendor/math/target/release/stage1_math.tlci
 stdout not-contains stage1_pkg.tlci
 in file {{dir}}/pkg/target/release/stage1_pkg.s
 contains main:
-contains .extern _tl_stage1_math_src_lib_lib_add_one
-not-contains _tl_stage1_math_src_lib_lib_add_one:
+contains .extern _tl___tl_package_stage1_5fmath_2fsrc_2flib_2etl_3a_3alib_2fadd_2done
+not-contains _tl___tl_package_stage1_5fmath_2fsrc_2flib_2etl_3a_3alib_2fadd_2done:
 step producer-identity
 run --producer-identity
 stdout capture producer ^([0-9a-f]{40})$
@@ -825,7 +825,7 @@ end-file
 run test --target linux-x86_64 --manifest-path "{{dir}}/diag-pkg/typelisp.pkg"
 exit 1
 stdout contains TypeLisp integration test file:
-stderr contains error: Expr value is compile-time only
+stderr contains error[E0609]: Expr value is compile-time only
 stderr contains quote_runtime_value.tl:3:5
 stderr contains '(+ 1 2)
 stderr contains |     ^
@@ -866,7 +866,7 @@ sh cp "{{dir}}/fmt-changed.tl" "{{dir}}/fmt-changed.expected"
 # The canonical form has no final newline, so the old trailing empty line is
 # removed and the last formatted line is the final segment.
 file fmt-check-changed.expected-stderr
-fmt: would reformat fmt-changed.tl
+error[E0606]: fmt: would reformat fmt-changed.tl
 --- a/fmt-changed.tl
 +++ b/fmt-changed.tl
 @@ -1,4 +1,4 @@

@@ -1,4 +1,4 @@
-;; Build this unchanged tool against each compiler source tree for object
+;; Build this tool against each compiler source tree for object
 ;; identity. Source roots under test are supplied separately from its backend.
 (import compiler_backend_state as be_state)
 (import build_run_core as build)
@@ -6,7 +6,6 @@
 (import (vector.vector String) as roots)
 (import sym_i64_env as cfg)
 (import stdlib.io)
-(import stdlib.byte_buf)
 (import stdlib.string)
 
 (define (main) : i64
@@ -21,16 +20,23 @@
         (be_state.CompilerBackendTarget.Linux))]
     (roots.push-ref! (&mut search) (io.arg 5))
     (roots.push-ref! (&mut search) (io.arg 6))
-    (match (build.source-tool-emit-object
+    (match (build.source-tool-emit-program-assembly
       (io.arg 2)
       (build.SourceToolProgram.Source search (cfg.sym-i64-empty) "")
       target
       (string.>int (io.arg 3))
       (be_state.CompilerBackendMode.Scalar)
       (&mut link-inputs))
-      [(Ok bytes)
-        (io.write-file (io.arg 4) (byte_buf.str-as-bytes (& bytes)))
-        0]
+      [(Ok text)
+        (match (build.source-tool-assemble-text
+          target
+          (io.arg 2)
+          (io.arg 4)
+          (& text))
+          [(Ok) 0]
+          [(Err message)
+            (io.eprintln "{}" message)
+            1])]
       [(Err message)
         (io.eprintln "{}" message)
         1])))

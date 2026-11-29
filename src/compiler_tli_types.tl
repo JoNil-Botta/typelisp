@@ -1,3 +1,4 @@
+(import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 
@@ -6,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  5)
+  6)
 (define tli-header-size : i64
   144)
 
@@ -113,6 +114,9 @@
   (Struct (__tl_dyn-array TliField))
   (Enum (__tl_dyn-array TliVariant)))
 
+(define tli-type-has-cleanup : i64
+  16)
+
 (defstruct TliTypeDecl
   (name String)
   (module-name String)
@@ -122,6 +126,7 @@
   (repr-kind i64)
   (repr-align i64)
   (cleanup TliCleanup)
+  (cleanup-link-symbol String)
   (lifetimes (__tl_dyn-array String))
   (body TliTypeBody))
 
@@ -474,9 +479,90 @@
   (record-len i64)
   (module-sha256 (Array u8 32)))
 
+(define tli-package-symbol-prefix : String
+  "__tl_package::")
+
+;; The regular backend mangles punctuation and path boundaries lossily. Archive
+;; names must keep the full producer identity when two packages are linked.
+;; Keep the logical qualification marker so direct objects use public symbols.
+(define (tli-package-runtime-name [logical : (& str)]) : String
+  (let
+    [digits : String "0123456789abcdef"]
+    [len : i64 (string.string-length logical)]
+    [output : (MutPtr u8) (string.string-runtime-alloc (* 3 len))]
+    [offset : i64 0]
+    (for [index (iterator.range 0 len)]
+      (let
+        [c : char (string.string-ref logical index)]
+        [byte : i64 (cast c : i64)]
+        (unsafe
+          (if (or
+            (and (>= c 'a') (<= c 'z'))
+            (and (>= c 'A') (<= c 'Z'))
+            (and (>= c '0') (<= c '9')))
+            (begin
+              (ptr-write! (ptr-offset output offset) (cast byte : u8))
+              (+= offset 1))
+            (begin
+              (ptr-write! (ptr-offset output offset) (cast '_' : u8))
+              (ptr-write!
+                (ptr-offset output (+ offset 1))
+                (cast (string.string-ref (& digits) (/ byte 16)) : u8))
+              (ptr-write!
+                (ptr-offset output (+ offset 2))
+                (cast (string.string-ref (& digits) (% byte 16)) : u8))
+              (+= offset 3))))))
+    (str_cat.str-cat
+      (string.copy (& tli-package-symbol-prefix))
+      (unsafe
+        (string-from-bytes (ptr-cast output : (Ptr u8)) offset)))))
+
+(define (tli-package-symbol-hex-digit [c : char]) : i64
+  (cond
+    [(and (>= c '0') (<= c '9')) (- (cast c : i64) 48)]
+    [(and (>= c 'a') (<= c 'f')) (- (cast c : i64) 87)]
+    [else -1]))
+
+;; Backtraces display the source declaration even when its archive name needs
+;; escaping. Outside the package namespace the spelling is already printable.
+(define (tli-package-display-name [name : String]) : String
+  (unless
+    (string.is-string-prefix-at (& name) (& tli-package-symbol-prefix) 0)
+    (return name))
+  (let
+    [len : i64 (string.string-length (& name))]
+    [index : i64 (string.string-length (& tli-package-symbol-prefix))]
+    [output : (MutPtr u8) (string.string-runtime-alloc (- len index))]
+    [offset : i64 0]
+    (while (< index len)
+      (let
+        [c : char (string.string-ref (& name) index)]
+        [byte : i64 (cast c : i64)]
+        (+= index 1)
+        (when
+          (= c '_')
+          (when (>= (+ index 1) len) (return name))
+          (let
+            [high : i64
+              (tli-package-symbol-hex-digit (string.string-ref (& name) index))]
+            [low : i64
+              (tli-package-symbol-hex-digit
+                (string.string-ref (& name) (+ index 1)))]
+            (when (or (< high 0) (< low 0)) (return name))
+            (set! byte (+ (* 16 high) low))
+            (+= index 2)))
+        (unsafe
+          (ptr-write! (ptr-offset output offset) (cast byte : u8)))
+        (+= offset 1)))
+    (unsafe
+      (string-from-bytes (ptr-cast output : (Ptr u8)) offset))))
+
 ;; Shared spelling for the interface producer and the archive producer.
 (define (tli-module-init-symbol [module-name : (& str)]) : String
   (str_cat.str-cat "__tl_mod_init_" (string.copy module-name)))
+
+(define (tli-package-module-init-symbol [module-name : (& str)]) : String
+  (tli-package-runtime-name (& (tli-module-init-symbol module-name))))
 
 ;; Canonical wire tags for AstMacroTypeKindList entries (matching the bit
 ;; positions in `tc-macro-abstract-kind-bit` so `.tli` files never serialize

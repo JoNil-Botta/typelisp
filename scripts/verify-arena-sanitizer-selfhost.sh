@@ -140,7 +140,7 @@ bounded build-instrumented "$COMPILER" compile src/main.tl \
     --stdlib-root stdlib --stdlib-root src --opt-level 2
 grep -F 'call tl_arena_sanitize_enable' "$WORKDIR/sanitized.s" >/dev/null ||
     fail "instrumented compiler does not enable the arena sanitizer"
-assemble_and_link arena-sanitizer-compiler "$WORKDIR/sanitized.s" \
+assemble_and_link "$COMPILER" arena-sanitizer-compiler "$WORKDIR/sanitized.s" \
     "$WORKDIR/sanitized.$NL_OBJ_EXT" "$WORKDIR/sanitized$NL_BIN_EXT" \
     > "$WORKDIR/link.stdout"
 

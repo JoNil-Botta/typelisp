@@ -46,10 +46,8 @@ if grep -Eq '^\(defmacro \((format|named|format-value|format-expand|format-expan
     exit 1
 fi
 
-# Linux verifies through the GNU `as`/`ld` pipeline with libc linked for stdlib
-# host FFI bindings; Windows (Git Bash / MSYS / Cygwin on the CI runner)
-# verifies through the host-default native toolchain (`typelisp build` ->
-# `clang`/`lld-link`).
+# Linux verifies through GNU as and ld. Windows verifies through the TypeLisp
+# COFF assembler and the host COFF linker.
 HOST_OS=linux
 case "$(uname -s)" in
     Linux*) HOST_OS=linux ;;
@@ -62,54 +60,6 @@ esac
 
 . "$ROOT/scripts/lib-native-link.sh"
 native_link_detect_host
-STDLIB_NATIVE_LINK_CONFIGURED=0
-STDLIB_ORIGINAL_LIB_SET=0
-STDLIB_ORIGINAL_INCLUDE_SET=0
-STDLIB_ORIGINAL_LIB=
-STDLIB_ORIGINAL_INCLUDE=
-if [ "${LIB+x}" = x ]; then
-    STDLIB_ORIGINAL_LIB_SET=1
-    STDLIB_ORIGINAL_LIB=$LIB
-fi
-if [ "${INCLUDE+x}" = x ]; then
-    STDLIB_ORIGINAL_INCLUDE_SET=1
-    STDLIB_ORIGINAL_INCLUDE=$INCLUDE
-fi
-
-stdlib_configure_native_link() {
-    if [ "$STDLIB_NATIVE_LINK_CONFIGURED" -eq 0 ]; then
-        configure_toolchain
-        STDLIB_NATIVE_LINK_CONFIGURED=1
-    fi
-}
-
-stdlib_restore_fixture_tool_env() {
-    if [ "$HOST_OS" = windows ]; then
-        if [ "$STDLIB_ORIGINAL_LIB_SET" -eq 1 ]; then
-            LIB=$STDLIB_ORIGINAL_LIB
-            export LIB
-        else
-            unset LIB
-        fi
-        if [ "$STDLIB_ORIGINAL_INCLUDE_SET" -eq 1 ]; then
-            INCLUDE=$STDLIB_ORIGINAL_INCLUDE
-            export INCLUDE
-        else
-            unset INCLUDE
-        fi
-    fi
-}
-
-stdlib_run_fixture_binary() {
-    _bin=$1
-    _stdin=$2
-    _stdout=$3
-    _stderr=$4
-    (
-        stdlib_restore_fixture_tool_env
-        "$_bin" < "$_stdin" > "$_stdout" 2> "$_stderr"
-    )
-}
 
 stdlib_host_path() {
     if [ "$HOST_OS" = windows ] && command -v cygpath >/dev/null 2>&1; then
@@ -154,47 +104,6 @@ if [ -n "$legacy_hashmap_matches" ]; then
     printf '%s\n' "$legacy_hashmap_matches" >&2
     exit 1
 fi
-
-# Build a fixture .tl to a runnable binary (host-aware). Linux uses GNU as/ld;
-# Windows builds a native executable via clang/lld-link. Build/link output is
-# captured to <stem>.build.out / <stem>.build.err and `build_status` is set.
-stdlib_build_fixture() {
-    _src=$1
-    _stem=$2
-    shift 2
-    build_status=0
-    : > "$_stem.build.err"
-    stdlib_configure_native_link
-    set +e
-    "$COMPILER" compile "$_src" --target "$NL_BOOTSTRAP_TARGET" \
-        $(native_target_cfg_args) \
-        --stdlib-root "$ROOT/stdlib" -o "$_stem.s" "$@" \
-        > "$_stem.build.out" 2> "$_stem.build.err"
-    build_status=$?
-    if [ "$build_status" -eq 0 ]; then
-        assemble_and_link "$_src" "$_stem.s" "$_stem.$NL_OBJ_EXT" "$_stem$NL_BIN_EXT" \
-            >> "$_stem.build.out" 2>> "$_stem.build.err"
-        build_status=$?
-    fi
-    set -e
-}
-
-# Build a fixture .tl to a runnable binary and run it with the supplied stdin
-# file, capturing the program exit code in `got` and writing program
-# stdout/stderr to <stem>.stdout / <stem>.stderr.
-stdlib_build_run() {
-    _src=$1
-    _stem=$2
-    _stdin=$3
-    shift 3
-    stdlib_build_fixture "$_src" "$_stem" "$@"
-    if [ "$build_status" -eq 0 ]; then
-        set +e
-        stdlib_run_fixture_binary "$_stem$NL_BIN_EXT" "$_stdin" "$_stem.stdout" "$_stem.stderr"
-        got=$?
-        set -e
-    fi
-}
 
 stdlib_runtime_gap_applies() {
     _gap_host=$1
@@ -696,38 +605,18 @@ compare_stream() {
     fi
 
     case "$_spec" in
-        literal:*)
-            _expected_literal=${_spec#literal:}
-            if ! printf '%s' "$_expected_literal" | cmp -s - "$_actual"; then
-                echo "FAIL: $_case $_kind differed from inline literal expectation" >&2
+        literal:* | printf:* | host-line:*)
+            _expected_inline="$_actual.expected"
+            materialize_stream "$_case" "$_kind" "$_spec" "$_expected_inline" || return 1
+            if ! cmp -s "$_expected_inline" "$_actual"; then
+                case "$_spec" in
+                    literal:*) _expectation="inline literal" ;;
+                    printf:*) _expectation="inline printf" ;;
+                    host-line:*) _expectation="host-line" ;;
+                esac
+                echo "FAIL: $_case $_kind differed from $_expectation expectation" >&2
                 show_streams "$_stdout" "$_stderr"
                 return 1
-            fi
-            return 0
-            ;;
-        printf:*)
-            _expected_printf=${_spec#printf:}
-            if ! printf '%b' "$_expected_printf" | cmp -s - "$_actual"; then
-                echo "FAIL: $_case $_kind differed from inline printf expectation" >&2
-                show_streams "$_stdout" "$_stderr"
-                return 1
-            fi
-            return 0
-            ;;
-        host-line:*)
-            _expected_line=${_spec#host-line:}
-            if [ "$HOST_OS" = windows ]; then
-                if ! printf '%s\r\n' "$_expected_line" | cmp -s - "$_actual"; then
-                    echo "FAIL: $_case $_kind differed from host-line expectation" >&2
-                    show_streams "$_stdout" "$_stderr"
-                    return 1
-                fi
-            else
-                if ! printf '%s\n' "$_expected_line" | cmp -s - "$_actual"; then
-                    echo "FAIL: $_case $_kind differed from host-line expectation" >&2
-                    show_streams "$_stdout" "$_stderr"
-                    return 1
-                fi
             fi
             return 0
             ;;
@@ -795,9 +684,56 @@ POOL_QUEUE="$WORKDIR/pool.queue"
 mkdir -p "$RUN_ROOT" "$POOL_JOBS_DIR"
 : > "$POOL_QUEUE"
 
-# Hoist toolchain discovery once before launching workers so Windows does not
-# re-probe clang/lld-link inside each worker subshell.
-stdlib_configure_native_link
+# Keep native path conversion and toolchain discovery outside the fixture loop.
+configure_toolchain
+STDLIB_ROOT_HOST=$(stdlib_host_path "$ROOT")
+RUN_ROOT_HOST=$(stdlib_host_path "$RUN_ROOT")
+POOL_JOBS_HOST=$(stdlib_host_path "$POOL_JOBS_DIR")
+STDLIB_TARGET_CFG=$(native_target_cfg_args)
+STDLIB_LINK_ARCHIVE=
+STDLIB_FORCE_ARCHIVE=0
+if [ "${TYPELISP_SYSROOT:-}" != none ]; then
+    if [ -n "${TYPELISP_NATIVE_LINK_STDLIB_ARCHIVE:-}" ] && [ -f "$TYPELISP_NATIVE_LINK_STDLIB_ARCHIVE" ]; then
+        STDLIB_LINK_ARCHIVE=$TYPELISP_NATIVE_LINK_STDLIB_ARCHIVE
+        STDLIB_FORCE_ARCHIVE=1
+    else
+        STDLIB_LINK_ARCHIVE=$(native_link_resolve_stdlib_archive)
+    fi
+    if [ "$HOST_OS" = windows ] && [ -n "$STDLIB_LINK_ARCHIVE" ]; then
+        STDLIB_LINK_ARCHIVE=$(stdlib_host_path "$STDLIB_LINK_ARCHIVE")
+    fi
+fi
+
+# Classify both manifests in one pass using the original module-declaration
+# pattern. A file that cannot be read must fail fixture planning.
+PROVIDER_PATHS="$WORKDIR/source-provider-paths.txt"
+awk -F '|' '
+    /^[[:space:]]*#/ || $0 == "" { next }
+    {
+        while ((rc = (getline line < $1)) > 0) {
+            if (line ~ /^\(module stdlib\./) {
+                print $1
+                break
+            }
+        }
+        close($1)
+        if (rc < 0) {
+            print "FAIL: cannot read stdlib fixture: " $1 > "/dev/stderr"
+            exit 1
+        }
+    }
+' "$TEST_MANIFEST" "$CHECK_MANIFEST" > "$PROVIDER_PATHS"
+provider_paths=''
+while IFS= read -r fixture; do
+    provider_paths="$provider_paths|$fixture|"
+done < "$PROVIDER_PATHS"
+
+stdlib_fixture_needs_source_provider() {
+    case "$provider_paths" in
+        *"|$1|"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
 
 PATH_SEP=:
 [ "$HOST_OS" = windows ] && PATH_SEP=';'
@@ -822,7 +758,11 @@ else
 fi
 export WindowsSDKVersion="$SDK_VERSION"
 
+# Round-robin the common flags across the workers. Fault-injection fixtures
+# share a separate source-stdlib batch with the test cfg enabled.
 run_count=0
+run_shards=0
+set --
 while IFS='|' read -r fixture want stdout_spec stderr_spec stdin_spec extra; do
     case "$fixture" in
         '' | \#*) continue ;;
@@ -880,13 +820,29 @@ while IFS='|' read -r fixture want stdout_spec stderr_spec stdin_spec extra; do
     fi
 
     run_count=$((run_count + 1))
-    job_id=$(printf 'run-%03d' "$run_count")
+    if gate_stdlib_needs_test_cfg "$fixture"; then
+        shard=run-test
+    else
+        shard=run-$((run_shards % STDLIB_WORKERS + 1))
+        run_shards=$((run_shards + 1))
+    fi
+    if [ ! -f "$POOL_JOBS_DIR/$shard.list" ]; then
+        printf '%s|1\n' "$shard" >> "$POOL_QUEUE"
+    fi
+    job="fixture-$run_count"
+    if stdlib_fixture_needs_source_provider "$fixture"; then
+        source_path="$STDLIB_ROOT_HOST/$fixture"
+    else
+        set -- "$@" "$RUN_ROOT/copy-$job/${fixture%/*}"
+        source_path="$RUN_ROOT_HOST/copy-$job/$fixture"
+    fi
+    printf '%s|%s/%s.s\n' "$source_path" "$RUN_ROOT_HOST" "$job" >> "$POOL_JOBS_DIR/$shard.list"
     printf '%s|%s|%s|%s|%s|%s|%s|%s\n' \
-        "$fixture" "$want" "$stdout_spec" "$stderr_spec" "$stdin_spec" \
-        "$runtime_gap_host" "$runtime_gap_issue" "$runtime_gap_stderr" \
-        > "$POOL_JOBS_DIR/$job_id.row"
-    printf '%s|1\n' "$job_id" >> "$POOL_QUEUE"
+        "$job" "$fixture" "$want" "$stdout_spec" "$stderr_spec" "$stdin_spec" \
+        "$runtime_gap_host" "$runtime_gap_issue" >> "$POOL_JOBS_DIR/$shard.rows"
 done < "$TEST_MANIFEST"
+
+[ "$#" -eq 0 ] || mkdir -p "$@"
 
 printf 'pipe-001|1\n' >> "$POOL_QUEUE"
 
@@ -895,12 +851,6 @@ CHECK_ROWS="$WORKDIR/check-rows.psv"
 CHECK_PROVIDER_PATHS="$WORKDIR/check-provider-paths.psv"
 : > "$CHECK_ROWS"
 : > "$CHECK_PROVIDER_PATHS"
-
-# White-box family fixtures need the stdlib provider (#8733). The other
-# fixtures run from copies to check the ordinary external consumer route.
-stdlib_fixture_needs_source_provider() {
-    grep -q '^(module stdlib\.' "$1"
-}
 
 while IFS='|' read -r fixture want stderr_snippet extra; do
     case "$fixture" in
@@ -949,7 +899,7 @@ while IFS='|' read -r fixture want stderr_snippet extra; do
 
     check_count=$((check_count + 1))
     if stdlib_fixture_needs_source_provider "$fixture"; then
-        printf '%s|%s\n' "$fixture" "$(stdlib_host_path "$ROOT/$fixture")" >> "$CHECK_PROVIDER_PATHS"
+        printf '%s|%s\n' "$fixture" "$STDLIB_ROOT_HOST/$fixture" >> "$CHECK_PROVIDER_PATHS"
     fi
     printf '%s|%s|%s\n' "$fixture" "$want" "$stderr_snippet" >> "$CHECK_ROWS"
 done < "$CHECK_MANIFEST"
@@ -960,7 +910,7 @@ if [ "$check_count" -gt 0 ]; then
     CHECK_COPIES_ROOT="$RUN_ROOT/check-copies"
     mkdir -p "$CHECK_COPIES_ROOT/stdlib"
     cp -R "$ROOT/stdlib/tests" "$CHECK_COPIES_ROOT/stdlib/tests"
-    CHECK_COPIES_HOST=$(stdlib_host_path "$CHECK_COPIES_ROOT")
+    CHECK_COPIES_HOST="$RUN_ROOT_HOST/check-copies"
     check_batch_count=$(awk -F '|' \
         -v chunk_size="$STDLIB_CHECK_CHUNK_SIZE" \
         -v jobs_dir="$POOL_JOBS_DIR" \
@@ -999,61 +949,148 @@ if [ "$check_count" -gt 0 ]; then
     ' "$CHECK_ROWS")
 fi
 
-run_stdlib_runnable_job() {
-    _job=$1
-    _job_out="$POOL_JOBS_DIR/$_job.stdout"
-    _job_err="$POOL_JOBS_DIR/$_job.stderr"
-    IFS='|' read -r fixture want stdout_spec stderr_spec stdin_spec \
-        runtime_gap_host runtime_gap_issue runtime_gap_stderr < "$POOL_JOBS_DIR/$_job.row"
-
-    case_id=$(printf '%s' "$fixture" | sed 's#/#_#g;s#\.tl$##')
-    _job_dir="$RUN_ROOT/$_job"
-    if stdlib_fixture_needs_source_provider "$fixture"; then
-        source_path="$ROOT/$fixture"
-        mkdir -p "$_job_dir"
-    else
-        source_path="$_job_dir/$fixture"
-        mkdir -p "$(dirname "$source_path")"
-        cp "$fixture" "$source_path"
-    fi
-
-    stem="$_job_dir/$case_id"
+# Link and run each fixture in its own process, with the same native toolchain
+# and byte comparisons used for a standalone compile.
+run_stdlib_runnable_fixture() {
+    stem="$RUN_ROOT/$job"
     stdout="$stem.stdout"
     stderr="$stem.stderr"
     stdin="$stem.stdin"
-    if ! materialize_stream "$fixture" stdin "$stdin_spec" "$stdin" >> "$_job_out" 2>> "$_job_err"; then
+    if ! materialize_stream "$fixture" stdin "$stdin_spec" "$stdin"; then
+        return 1
+    fi
+    if ! stdlib_link_fixture "$fixture" "$job" "$entry" "$archive" > "$stem.build.out" 2> "$stem.build.err"; then
+        echo "FAIL: $fixture failed to build" >&2
+        sed 's/^/  /' "$stem.build.err" >&2 || true
         return 1
     fi
 
-    set --
-    if gate_stdlib_needs_test_cfg "$fixture"; then
-        set -- --no-prebuilt-stdlib --cfg test
-    fi
-    echo "[stdlib] building+running $fixture (--stdlib-root${*:+ $*})" >> "$_job_out"
-    stdlib_build_run "$source_path" "$stem" "$stdin" "$@" >> "$_job_out" 2>> "$_job_err"
-
-    if [ "$build_status" -ne 0 ]; then
-        {
-            echo "FAIL: $fixture failed to build"
-            sed 's/^/  /' "$stem.build.err" || true
-        } >> "$_job_err"
-        return 1
-    fi
+    got=0
+    "$stem$NL_BIN_EXT" < "$stdin" > "$stdout" 2> "$stderr" || got=$?
 
     if [ "$got" -ne "$want" ]; then
-        {
-            echo "FAIL: $fixture expected exit $want, got $got"
-            show_streams "$stdout" "$stderr"
-        } >> "$_job_err" 2>&1
+        echo "FAIL: $fixture expected exit $want, got $got" >&2
+        show_streams "$stdout" "$stderr"
         return 1
     fi
 
-    compare_stream "$fixture" stdout "$stdout_spec" "$stdout" "$stdout" "$stderr" >> "$_job_out" 2>> "$_job_err" || return 1
-    compare_stream "$fixture" stderr "$stderr_spec" "$stderr" "$stdout" "$stderr" >> "$_job_out" 2>> "$_job_err" || return 1
+    compare_stream "$fixture" stdout "$stdout_spec" "$stdout" "$stdout" "$stderr" || return 1
+    compare_stream "$fixture" stderr "$stderr_spec" "$stderr" "$stdout" "$stderr" || return 1
     if [ -n "$runtime_gap_issue" ] && stdlib_runtime_gap_applies "$runtime_gap_host" "$HOST_OS"; then
-        echo "[stdlib] NOTE: $fixture passed with known runtime gap marker $runtime_gap_issue; remove the requires-runtime-gap marker" >> "$_job_err"
+        echo "[stdlib] NOTE: $fixture passed with known runtime gap marker $runtime_gap_issue; remove the requires-runtime-gap marker" >&2
     fi
-    return 0
+}
+
+# Do the archive/entry scan for the whole shard, keeping the native link helper
+# policies. A Windows shard only needs to scan when it can use an archive.
+stdlib_scan_link_inputs() {
+    awk -F '|' \
+        -v root="$RUN_ROOT" -v host="$HOST_OS" \
+        -v find_archive="$1" -v force_archive="$STDLIB_FORCE_ARCHIVE" \
+        -v reference="$NL_STDLIB_ARCHIVE_REFERENCE" '
+        {
+            asm = root "/" $1 ".s"
+            primary_entry = legacy_entry = 0
+            has_runtime = references_runtime = 0
+            rc = 0
+            if (host == "linux" || (find_archive && !force_archive)) {
+                while ((rc = (getline line < asm)) > 0) {
+                    if (line == "_tl_start:") {
+                        primary_entry = 1
+                        if (!find_archive || force_archive) break
+                    } else if (line == "_start:") legacy_entry = 1
+                    if (line == "tl_oom_abort:") has_runtime = 1
+                    if (line ~ reference) references_runtime = 1
+                }
+                close(asm)
+            }
+            if (rc < 0) exit 1
+            entry = (legacy_entry && !primary_entry) ? "_start" : "_tl_start"
+            print $1 "|" entry "|" (force_archive || (references_runtime && !has_runtime))
+        }
+    ' "$2"
+}
+
+stdlib_link_fixture() {
+    _link_fixture=$1
+    _link_job=$2
+    _link_entry=$3
+    _link_archive=$4
+    _link_stem="$RUN_ROOT/$_link_job"
+    _link_obj="$_link_stem.$NL_OBJ_EXT"
+    _link_bin="$_link_stem$NL_BIN_EXT"
+    if [ "$HOST_OS" = windows ]; then
+        _link_host_stem="$RUN_ROOT_HOST/$_link_job"
+        assemble_compiler_output "$COMPILER" "$_link_fixture" \
+            "$_link_host_stem.s" "$_link_host_stem.$NL_OBJ_EXT" || return $?
+        link_native_object_windows "$_link_fixture" "$_link_host_stem.$NL_OBJ_EXT" \
+            "$_link_host_stem$NL_BIN_EXT" "$_link_archive"
+    else
+        assemble_linux_assembly "$_link_fixture" "$_link_stem.s" "$_link_obj" || return $?
+        link_native_object "$_link_fixture" "$_link_obj" "$_link_bin" "$_link_entry" "$_link_archive"
+    fi
+}
+
+run_stdlib_runnable_batch() {
+    _run_batch=$1
+    _run_rows="$POOL_JOBS_DIR/$_run_batch.rows"
+    _run_err="$POOL_JOBS_DIR/$_run_batch.compile.stderr"
+    _run_links="$POOL_JOBS_DIR/$_run_batch.links"
+    set --
+    if [ "$_run_batch" = run-test ]; then
+        set -- --no-prebuilt-stdlib --cfg test
+    fi
+    while IFS='|' read -r job fixture _rest; do
+        if ! stdlib_fixture_needs_source_provider "$fixture"; then
+            cp "$fixture" "$RUN_ROOT/copy-$job/$fixture" || return 1
+        fi
+    done < "$_run_rows"
+
+    if ! "$COMPILER" compile --batch "$POOL_JOBS_HOST/$_run_batch.list" \
+        --target "$NL_BOOTSTRAP_TARGET" $STDLIB_TARGET_CFG \
+        --stdlib-root "$STDLIB_ROOT_HOST/stdlib" "$@" \
+        < /dev/null > "$POOL_JOBS_DIR/$_run_batch.compile.stdout" 2> "$_run_err"; then
+        _run_failed_fixture=
+        while IFS='|' read -r job fixture _rest; do
+            if [ ! -s "$RUN_ROOT/$job.s" ]; then
+                _run_failed_fixture=$fixture
+                break
+            fi
+        done < "$_run_rows"
+        if [ -n "$_run_failed_fixture" ]; then
+            echo "FAIL: $_run_failed_fixture failed to build" >&2
+        else
+            echo "FAIL: stdlib compile batch $_run_batch failed" >&2
+        fi
+        sed 's/^/  /' "$_run_err" >&2 || true
+        return 1
+    fi
+    while IFS='|' read -r job fixture _rest; do
+        if [ ! -s "$RUN_ROOT/$job.s" ]; then
+            echo "FAIL: $fixture failed to build" >&2
+            echo "  compile batch produced no assembly" >&2
+            sed 's/^/  /' "$_run_err" >&2 || true
+            return 1
+        fi
+    done < "$_run_rows"
+    stdlib_scan_link_inputs "${STDLIB_LINK_ARCHIVE:+1}" "$_run_rows" > "$_run_links" || return 1
+
+    _run_passed=0
+    _run_failed=0
+    while IFS='|' read -r job fixture want stdout_spec stderr_spec stdin_spec runtime_gap_host runtime_gap_issue; do
+        IFS='|' read -r _link_row entry use_archive <&3 || return 1
+        [ "$_link_row" = "$job" ] || return 1
+        archive=
+        [ "$use_archive" = 0 ] || archive=$STDLIB_LINK_ARCHIVE
+        echo "[stdlib] building+running $fixture (--stdlib-root${*:+ $*})"
+        if run_stdlib_runnable_fixture; then
+            _run_passed=$((_run_passed + 1))
+        else
+            _run_failed=1
+        fi
+    done < "$_run_rows" 3< "$_run_links"
+    printf '%s\n' "$_run_passed" > "$POOL_JOBS_DIR/$_run_batch.passed" || return 1
+    return "$_run_failed"
 }
 
 run_stdlib_pipe_job() {
@@ -1071,8 +1108,11 @@ run_stdlib_pipe_job() {
     cp "$fixture" "$copied"
 
     echo "[stdlib] building+running $fixture through native pipe (--stdlib-root)" >> "$_job_out"
-    stdlib_build_fixture "$copied" "$stem" >> "$_job_out" 2>> "$_job_err"
-    if [ "$build_status" -ne 0 ]; then
+    if ! {
+        "$COMPILER" compile "$copied" --target "$NL_BOOTSTRAP_TARGET" $STDLIB_TARGET_CFG \
+            --stdlib-root "$ROOT/stdlib" -o "$stem.s" &&
+        assemble_and_link "$COMPILER" "$copied" "$stem.s" "$stem.$NL_OBJ_EXT" "$stem$NL_BIN_EXT"
+    } > "$stem.build.out" 2> "$stem.build.err"; then
         {
             echo "FAIL: $fixture pipe regression failed to build"
             sed 's/^/  /' "$stem.build.err" || true
@@ -1083,10 +1123,7 @@ run_stdlib_pipe_job() {
     set +e
     dd if=/dev/zero bs=4096 count=512 2>/dev/null |
         tr '\000' x |
-        (
-            stdlib_restore_fixture_tool_env
-            "$stem$NL_BIN_EXT" > "$stdout" 2> "$stderr"
-        )
+        "$stem$NL_BIN_EXT" > "$stdout" 2> "$stderr"
     got=$?
     set -e
 
@@ -1107,8 +1144,7 @@ run_stdlib_check_batch_job() {
     _job_out="$POOL_JOBS_DIR/$_job.stdout"
     _job_err="$POOL_JOBS_DIR/$_job.stderr"
     _rows="$POOL_JOBS_DIR/$_job.rows"
-    _list="$POOL_JOBS_DIR/$_job.list"
-    _list_host=$(stdlib_host_path "$_list")
+    _list_host="$POOL_JOBS_HOST/$_job.list"
     _job_dir="$RUN_ROOT/$_job"
     mkdir -p "$_job_dir"
     _batch_out="$_job_dir/batch.stdout"
@@ -1274,7 +1310,10 @@ bounded_pool_run_job() {
     : > "$POOL_JOBS_DIR/$_bp_job.stderr"
     _job_rc=0
     case "$_bp_job" in
-        run-*) run_stdlib_runnable_job "$_bp_job" || _job_rc=$? ;;
+        run-*)
+            run_stdlib_runnable_batch "$_bp_job" \
+                >> "$POOL_JOBS_DIR/$_bp_job.stdout" 2>> "$POOL_JOBS_DIR/$_bp_job.stderr" || _job_rc=$?
+            ;;
         pipe-001) run_stdlib_pipe_job "$_bp_job" || _job_rc=$? ;;
         chk-batch-*) run_stdlib_check_batch_job "$_bp_job" || _job_rc=$? ;;
         *)
@@ -1293,18 +1332,17 @@ pool_status=0
 bounded_pool_join "$POOL_DIR" || pool_status=$?
 
 passed=0
-replay_idx=0
-while [ "$replay_idx" -lt "$run_count" ]; do
-    replay_idx=$((replay_idx + 1))
-    job_id=$(printf 'run-%03d' "$replay_idx")
+while IFS='|' read -r job_id _cap; do
+    case "$job_id" in run-*) ;; *) continue ;; esac
     [ ! -s "$POOL_JOBS_DIR/$job_id.stdout" ] || cat "$POOL_JOBS_DIR/$job_id.stdout"
     [ ! -s "$POOL_JOBS_DIR/$job_id.stderr" ] || cat "$POOL_JOBS_DIR/$job_id.stderr" >&2
     if [ -f "$POOL_JOBS_DIR/$job_id.status" ]; then
         read -r _rc < "$POOL_JOBS_DIR/$job_id.status"
         [ "$_rc" -eq 0 ] || exit 1
-        passed=$((passed + 1))
+        read -r _batch_passed < "$POOL_JOBS_DIR/$job_id.passed"
+        passed=$((passed + _batch_passed))
     fi
-done
+done < "$POOL_QUEUE"
 
 pipe_regressions=0
 [ ! -s "$POOL_JOBS_DIR/pipe-001.stdout" ] || cat "$POOL_JOBS_DIR/pipe-001.stdout"

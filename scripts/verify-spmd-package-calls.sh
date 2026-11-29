@@ -45,6 +45,8 @@ PRODUCER_ARCHIVE="$PRODUCER_TARGET/${ARCHIVE_PREFIX}spmd_fixture$ARCHIVE_SUFFIX"
 PRODUCER_TLCI="$PRODUCER_TARGET/spmd_fixture.tlci"
 CONSUMER_ASM="$CONSUMER_TARGET/spmd_consumer.s"
 CONSUMER_BIN="$CONSUMER_TARGET/spmd_consumer$EXE_SUFFIX"
+# The archive export escapes the producer path and qualified declaration.
+ORDINARY_SINE_SYMBOL=_tl___tl_package_spmd_5ffixture_2fsrc_2flib_2etl_3a_3aspmd_5ffixture_2fordinary_2dsine
 
 run_consumer() {
     mode=$1
@@ -74,7 +76,7 @@ verify_mode() {
 
     grep -E 'call[q]? .*_tl_.*spmd_pkg_' "$CONSUMER_ASM" >/dev/null \
         || fail "$mode consumer does not call an imported package helper"
-    grep -E 'call[q]? .*spmd_fixture_ordinary_sine' "$CONSUMER_ASM" >/dev/null \
+    grep -Eq "^[[:space:]]*callq?[[:space:]]+$ORDINARY_SINE_SYMBOL[[:space:]]*$" "$CONSUMER_ASM" \
         || fail "$mode consumer does not call the ordinary archive function"
     grep -a -E 'spmd_pkg_' "$PRODUCER_ARCHIVE" >/dev/null \
         || fail "$mode producer archive does not define a package helper"

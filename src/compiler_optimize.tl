@@ -105112,6 +105112,13 @@
         (ast.clone-ast-type ret))]
     [_ (Return (No))]))
 
+(define (opt-runtime-abort-instr? [instr : (& instr ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(BoundsCheck _ _ _) true]
+    [(BinOp _ op _ _ _) (ir.compiler-ir-binop-may-fault? op)]
+    [(Call _ name _ _) (opt-inline-abort-site-callee? name)]
+    [_ false]))
+
 ;; In ordinary builds probe only abort-site keys and keep the path id. The
 ;; backend needs a located entry for the abort diagnostic and uses the same
 ;; lookup, including its fallback for suffixed bounds-check labels.
@@ -105119,13 +105126,9 @@
   [source-spans : (& ir.CompilerSourceSpans)]
   [function : ir.CompilerIrSymbolId]
   [instr : (& ir.CompilerIrInstr)]) : ir.CompilerMaybeSourceLocation
-  (match (opt-remap-spans-instr-key function instr)
-    [(NoKey) (No)]
-    [(SomeKey _)
-      (ir.compiler-source-spans-lookup-instr-location
-        source-spans
-        function
-        instr)]))
+  (if (opt-runtime-abort-instr? instr)
+    (ir.compiler-source-spans-lookup-instr-location source-spans function instr)
+    (No)))
 
 ;; One clone-span probe for both build modes: a `-g` build wants every cloned
 ;; instruction located, an ordinary build wants exactly the abort-site carriers
@@ -106587,11 +106590,9 @@
 ;; Safe argument staging for `-Os` sole-site absorption: keep param-mutating
 ;; bodies and call-carrying sret bodies fail-closed (see the reproducer below),
 ;; while permitting global-only staging and call-free sret bodies.
-;; Size-mode sole-site absorption: moving the only call site retires the
-;; standalone function body. Acyclic shallow callees keep their existing
-;; heavy-gate budget (bounded in vars to avoid disp32 frame blowup); cyclic or
-;; deep-in-loop sole-site callees absorb when the merged caller stays within
-;; compact block and variable bounds so the combined stack frame stays small.
+;; Size-mode sole-site absorption retires the standalone function body.
+;; Keep loops out of line: merging their frame into the caller can widen
+;; displacements and increase spills even when there is only one call site.
 ;; Charge body cost and frame growth even when the callee will disappear:
 ;; moving a large frame into the caller can widen its stack displacements.
 (define (opt-inline-size-absorption-cost-ok?
@@ -106611,7 +106612,9 @@
   [body-cost : i64]) : bool
   (and
     (= absorb-class 1)
+    (<= body-cost 32)
     (opt-inline-size-absorption-cost-ok? body-cost frame-growth)
+    (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)
     (not staging.all?)
     (or (not staging.values?) (opt-inline-blocks-call-free? blocks))
     (let
@@ -113245,7 +113248,9 @@
   [spans : ir.CompilerSourceSpans]) : OptInlineSpanProgram
   (if (not (opt_level.opt-level-full? level))
     (if (= level 1)
-      (opt-inline-tiny-leaf-program-functions-with-spans (& functions) spans)
+      (opt-inline-tiny-leaf-program-functions-with-spans
+        (& functions)
+        (ir.compiler-source-spans-index-instrs spans))
       (Program functions spans))
     (let
       ;; The input's names by lower-sequence position, read before any stage
@@ -113324,7 +113329,7 @@
                 (compiler-opt-global-shared-view index)
                 (& census)
                 scc-result
-                spans)]
+                (ir.compiler-source-spans-index-instrs spans))]
             [out : OptInlineSpanProgram
               (Program (opt-function-index-to-seq index) next-spans)]
             (when
@@ -123629,101 +123634,94 @@
                               function-abi
                               cold?))))))]))))])))
 
-(define (opt-remap-spans-prepend-entry
+;; Only a few direct callees need an instruction span in a release build.
+;; Classify each declaration once, including calls resolved through externs.
+(define (opt-remap-abort-callees
+  [funcs : (& ir.CompilerIrFunctionSeq)]
+  [externs : (& ir.CompilerIrExternSeq)]) : opt_i64_i64_map.Map
+  (let
+    [callees : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
+    (for [i (iterator.range 0 funcs.len)]
+      (match (ir.compiler-ir-function-seq-borrow funcs i)
+        [(Function name _ _ _ _ _ _)
+          (when
+            (opt-inline-abort-site-callee? name)
+            (opt_i64_i64_map.insert-ref! (&mut callees) name 1))]))
+    (for [i (iterator.range 0 externs.len)]
+      (match (ir.compiler-ir-extern-seq-borrow externs i)
+        [(Extern name _ _ _ _ _ _ _ _ _ _ _)
+          (when
+            (opt-inline-abort-site-callee? name)
+            (opt_i64_i64_map.insert-ref! (&mut callees) name 1))]))
+    callees))
+
+(define (opt-remap-span
+  [instr-entries : (& ir.CompilerSourceSpansInstrEntryList)]
   [spans : ir.CompilerSourceSpans]
-  [key : ir.CompilerSourceSpansInstrKey]
-  [path-id : i64]
-  [span : ast.AstSourceSpan]) : ir.CompilerSourceSpans
-  (ir.compiler-source-spans-insert-instr-entry-located spans key path-id span))
-
-;; Span keys are typed (function id, var/name id) pairs, so building one is a
-;; couple of integer moves and probing an entry is two integer compares; only
-;; instructions whose kind can carry a span build a key at all. The key arms
-;; mirror the kinds the replaced per-instruction prepend matcher accepted:
-;; indirect-call destinations were looked up and then dropped by its
-;; fall-through, so skipping their lookups cannot change the produced spans.
-;; The entry-list probe stays the linear first-match scan: entries are
-;; bounded by the 2049 fast-path cutoff.
-(defenum OptRemapSpanKey
-  (NoKey)
-  (SomeKey ir.CompilerSourceSpansInstrKey))
-
-(define (opt-runtime-abort-instr? [instr : (& instr ir.CompilerIrInstr)]) : bool
-  (match instr
-    [(BoundsCheck _ _ _) true]
-    [(BinOp _ op _ _ _) (ir.compiler-ir-binop-may-fault? op)]
-    [(Call _ name _ _)
-      (let
-        [text : String (ir.compiler-ir-symbol-text name)]
-        (or
-          (string.eq text "stdlib/io.tl::stdlib.io/panic")
-          (string.eq text "stdlib\\io.tl::stdlib.io/panic")
-          (string.eq text "stdlib.io/panic")
-          (string.eq text "_tl_stdlib_io_stdlib_io_panic")))]
-    [_ false]))
-
-(define (opt-remap-spans-instr-key
-  [function : ir.CompilerIrSymbolId]
-  [instr : (& instr ir.CompilerIrInstr)]) : OptRemapSpanKey
-  (if (or (ir.compiler-debug-info-enabled?) (opt-runtime-abort-instr? instr))
-    (match instr
-      [(BoundsCheck _ _ ok-label) (SomeKey (Bounds function ok-label))]
-      [(Store name _ _) (SomeKey (Store function name))]
-      [(or (CallIndirect _ _ _ _) (CallIndirectC _ _ _ _)) (NoKey)]
-      [_
-        (match (opt-instr-def-var instr)
-          [(Some dst) (SomeKey (Value function dst))]
-          [(None) (NoKey)])])
-    (NoKey)))
-
-(define (opt-remap-spans-instr
-  [instr-entries : (& ir.CompilerSourceSpansInstrEntryList)]
-  [out : ir.CompilerSourceSpans]
-  [function : ir.CompilerIrSymbolId]
-  [instr : (& ir.CompilerIrInstr)]) : ir.CompilerSourceSpans
-  (match (opt-remap-spans-instr-key function instr)
-    [(NoKey) out]
-    [(SomeKey key)
-      (match (ir.compiler-source-spans-instr-entry-list-lookup
-        instr-entries
-        key)
-        [(Some (ir.CompilerSourceLocation path-id span))
-          (opt-remap-spans-prepend-entry out key path-id span)]
-        [(No) out]
-        [_ out])]
-    [_ out]))
-
-(define (opt-remap-spans-instr-seq-from
-  [instr-entries : (& ir.CompilerSourceSpansInstrEntryList)]
-  [out : ir.CompilerSourceSpans]
-  [function : ir.CompilerIrSymbolId]
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [index : i64]) : ir.CompilerSourceSpans
-  (if (>= index (ir.compiler-ir-instr-seq-count instrs))
-    out
-    (opt-remap-spans-instr-seq-from
-      instr-entries
-      (opt-remap-spans-instr
-        instr-entries
-        out
-        function
-        (ir.compiler-ir-instr-seq-borrow instrs index))
-      function
-      instrs
-      (+ index 1))))
+  [key : ir.CompilerSourceSpansInstrKey]) : ir.CompilerSourceSpans
+  (match (ir.compiler-source-spans-instr-entry-list-lookup instr-entries key)
+    [(Some (ir.CompilerSourceLocation path-id span))
+      (ir.compiler-source-spans-insert-instr-entry-located
+        spans
+        key
+        path-id
+        span)]
+    [(No) spans]))
 
 (define (opt-remap-spans-instr-seq
   [instr-entries : (& ir.CompilerSourceSpansInstrEntryList)]
   [out : ir.CompilerSourceSpans]
   [function : ir.CompilerIrSymbolId]
-  [instrs : (& ir.CompilerIrInstrSeq)]) : ir.CompilerSourceSpans
-  (opt-remap-spans-instr-seq-from instr-entries out function instrs 0))
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [debug? : bool]
+  [abort-callees : (& opt_i64_i64_map.Map)]) : ir.CompilerSourceSpans
+  (let
+    [spans : ir.CompilerSourceSpans out]
+    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
+    (for [index (iterator.range 0 count)]
+      (match (ir.compiler-ir-instr-seq-borrow instrs index)
+        [(BoundsCheck _ _ label)
+          (set!
+            spans
+            (opt-remap-span instr-entries spans (Bounds function label)))]
+        [(Call dst name _ _)
+          (when
+            (or debug? (opt_i64_i64_map.contains? abort-callees name))
+            (set!
+              spans
+              (opt-remap-span instr-entries spans (Value function dst))))]
+        [(BinOp dst op _ _ _)
+          (when
+            (or debug? (ir.compiler-ir-binop-may-fault? op))
+            (set!
+              spans
+              (opt-remap-span instr-entries spans (Value function dst))))]
+        [(Store name _ _)
+          (when
+            debug?
+            (set!
+              spans
+              (opt-remap-span instr-entries spans (Store function name))))]
+        [(or (CallIndirect _ _ _ _) (CallIndirectC _ _ _ _)) unit]
+        [_
+          (when
+            debug?
+            (match (opt-instr-def-var
+              (ir.compiler-ir-instr-seq-borrow instrs index))
+              [(Some dst)
+                (set!
+                  spans
+                  (opt-remap-span instr-entries spans (Value function dst)))]
+              [(None) unit]))]))
+    spans))
 
 (define (opt-remap-spans-blocks
   [instr-entries : (& ir.CompilerSourceSpansInstrEntryList)]
   [out : ir.CompilerSourceSpans]
   [function : ir.CompilerIrSymbolId]
-  [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerSourceSpans
+  [blocks : (& ir.CompilerIrBlockList)]
+  [debug? : bool]
+  [abort-callees : (& opt_i64_i64_map.Map)]) : ir.CompilerSourceSpans
   (match blocks
     ;; Read-only walk over the blocks; the spans accumulator is threaded
     ;; forward.
@@ -123740,56 +123738,68 @@
                   instr-entries
                   acc
                   function
-                  (& instrs)))]))
+                  (& instrs)
+                  debug?
+                  abort-callees))]))
         acc)]))
 
-(define (opt-remap-spans-function
-  [instr-entries : (& ir.CompilerSourceSpansInstrEntryList)]
-  [out : ir.CompilerSourceSpans]
-  [func : (& ir.CompilerIrFunction)]) : ir.CompilerSourceSpans
-  (match func
-    [(Function name _ _ _ blocks _ _)
-      (opt-remap-spans-blocks
-        instr-entries
-        out
-        (ir.compiler-ir-symbol-typed-id name)
-        (& blocks))]))
-
 (define (opt-remap-spans-functions
-  [instr-entries : (& ir.CompilerSourceSpansInstrEntryList)]
+  [instr-entries : (& instr-entries ir.CompilerSourceSpansInstrEntryList)]
   [out : ir.CompilerSourceSpans]
-  [funcs : (& ir.CompilerIrFunctionSeq)]) : ir.CompilerSourceSpans
+  [funcs : (& funcs ir.CompilerIrFunctionSeq)]
+  [externs : (& ir.CompilerIrExternSeq)]) : ir.CompilerSourceSpans
+  (when (= instr-entries.len 0) (return out))
   (let
+    [located : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity funcs.len)]
+    [debug? : bool (ir.compiler-debug-info-enabled?)]
+    [abort-callees : opt_i64_i64_map.Map
+      (if debug?
+        (opt_i64_i64_map.with-capacity 0)
+        (opt-remap-abort-callees funcs externs))]
     [spans : ir.CompilerSourceSpans out]
+    [previous : i64 -1]
+    (for [slot (iterator.range 0 instr-entries.len)]
+      (let
+        [function : i64 (array-ref instr-entries.slots slot).function.value]
+        (unless
+          (= function previous)
+          (opt_i64_i64_map.insert-ref! (&mut located) function 1)
+          (set! previous function))))
     (for [index (iterator.range 0 funcs.len)]
-      (set!
-        spans
-        (opt-remap-spans-function
-          instr-entries
-          spans
-          (& (array-ref funcs.slots index)))))
+      (let
+        [func : (& funcs ir.CompilerIrFunction)
+          (& (array-ref funcs.slots index))]
+        (match func
+          [(Function name _ _ _ blocks _ _)
+            (when
+              (opt_i64_i64_map.contains? (& located) name)
+              (set!
+                spans
+                (opt-remap-spans-blocks
+                  instr-entries
+                  spans
+                  (ir.compiler-ir-symbol-typed-id name)
+                  (& blocks)
+                  debug?
+                  (& abort-callees))))])))
     spans))
 
-(define (opt-remap-spans-fast-path? [source-spans : (& ir.CompilerSourceSpans)]) : bool
-  (and
-    (not (ir.compiler-debug-info-enabled?))
-    (ir.compiler-source-spans-instr-count-at-least? source-spans 2049)))
-
 (define (opt-remap-spans-program
-  [source-spans : (& ir.CompilerSourceSpans)]
+  [source-spans : ir.CompilerSourceSpans]
   [program : (& ir.CompilerIrProgram)]) : ir.CompilerSourceSpans
-  (if (opt-remap-spans-fast-path? source-spans)
-    (ir.compiler-source-spans-clear-instrs
-      (owned_view.compiler-owned-reference-shared-view source-spans))
-    (match source-spans
-      [(Spans _ instr-entries _ _)
-        (match program
-          [(Program _ functions _ _authority)
-            (opt-remap-spans-functions
-              (& instr-entries)
-              (ir.compiler-source-spans-clear-instrs
-                (owned_view.compiler-owned-reference-shared-view source-spans))
-              (& functions))])])))
+  (match (ir.compiler-source-spans-index-instrs source-spans)
+    [(Spans entries instr-entries _ facts)
+      (match program
+        [(Program _ functions externs _authority)
+          (opt-remap-spans-functions
+            (& instr-entries)
+            (Spans
+              entries
+              (ir.compiler-source-spans-instr-entry-list-empty)
+              0
+              facts)
+            (& functions)
+            (& externs))])]))
 
 ;; Collect all `body-available` extern name-ids in `externs`.
 (define (opt-available-externally-set [externs : (& ir.CompilerIrExternSeq)]) : opt_i64_i64_map.Map
@@ -123931,7 +123941,7 @@
               (ir.compiler-ir-clone-return-storage-authority pools authority))]
           (Program
             (compiler-opt-debug-finish-program pools interns (& retained))
-            (opt-remap-spans-program (& spans) (& retained))))
+            (opt-remap-spans-program spans (& retained))))
         (begin
           (cfg compile-profile (compiler-opt-profile-start profile-state))
           ;; Everything the inline stage builds -- the devirtualized function
@@ -124035,11 +124045,13 @@
                     compile-profile
                     (compiler-opt-profile-start profile-state))
                   (let
-                    ;; The one inline-stage result that must survive the arena:
-                    ;; the spans table is consumed after the destroy, by
-                    ;; `opt-remap-spans-program` at the tail of this function.
+                    ;; Full optimization releases the inline arena before
+                    ;; visiting the bodies. At level 1 the final remap can
+                    ;; still read the inline table and its existing index.
                     [inline-spans : ir.CompilerSourceSpans
-                      (ir.compiler-source-spans-escape (& inline-arena-spans))]
+                      (if (= carrier 0)
+                        inline-arena-spans
+                        (ir.compiler-source-spans-escape (& inline-arena-spans)))]
                     [pruned : OptPrunedProgram
                       (opt-prune-unreachable-program
                         type-segment-bases
@@ -124101,28 +124113,12 @@
                         (& summaries)
                         (&mut optimizer-input)
                         (& avail-externs))]
-                    ;; No live pointer into the optimizer-input arenas remains
-                    ;; here; the loop has already released every chunk it
-                    ;; passed. Every function in `optimized-functions` was
-                    ;; deep-cloned into the enclosing arena on its way out of the
-                    ;; escaping optimizer -- level 2 through
-                    ;; `compiler-ir-clone-function`, level 1 through the
-                    ;; equivalent DCE block escape -- `inline-spans` was copied
-                    ;; out above, and `globals`/`externs` are the driver's program
-                    ;; shell, which the inline stage only reads. That leaves
-                    ;; `reachable-functions`, `pruned`/`pruned-functions`,
-                    ;; `optimizer-functions`, `optimizer-input`, `summaries`, the
-                    ;; function index and the census as the arenas' only
-                    ;; referents, and all of them
-                    ;; are dead from here on: nothing below this binding reads
-                    ;; them. `summaries` carries only i64/i64 maps and the
-                    ;; profile-state struct, never a body pointer, so the
-                    ;; compile-profile-summary emit below stays valid.
+                    ;; The optimized bodies live in the enclosing arena.
+                    ;; The summaries below carry no body pointers, so the
+                    ;; full optimizer's input carrier can be released here.
                     [_release-optimizer-input : unit
-                      (if (= carrier 0)
-                        (opt-release-optimizer-input-arena
-                          "optimize-inline"
-                          inline-arena)
+                      (when
+                        (not (= carrier 0))
                         (opt-optimizer-input-release-all!
                           (&mut optimizer-input)))]
                     (begin
@@ -124208,6 +124204,14 @@
                                 (ir.compiler-ir-clone-return-storage-authority
                                   pools
                                   authority))])]
+                        [remapped-spans : ir.CompilerSourceSpans
+                          (opt-remap-spans-program inline-spans (& optimized))]
+                        [_release-inline-arena : unit
+                          (when
+                            (= carrier 0)
+                            (opt-release-optimizer-input-arena
+                              "optimize-inline"
+                              inline-arena))]
                         [_clear-ext : unit (opt-external-summaries-clear!)]
                         (begin
                           (cfg
@@ -124220,9 +124224,7 @@
                               pools
                               interns
                               optimized)
-                            (opt-remap-spans-program
-                              (& inline-spans)
-                              (& optimized))))))))]))))]))
+                            remapped-spans))))))]))))]))
 
 ;; Optional authority to retire source function storage at the end of the
 ;; level-2 inline walk, once every surviving body is placed in the

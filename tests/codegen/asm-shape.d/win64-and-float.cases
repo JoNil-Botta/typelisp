@@ -67,8 +67,9 @@ not-contains UWOP_SAVE
 
 # #7564: Windows has no red zone, so a function that saves callee registers
 # keeps an allocation covering them instead of storing them below %rsp, and
-# the saves are described at nonnegative offsets. return-f32 then passes FPO;
-# the shrink-wrapped saving path of reference-bits stays framed.
+# the saves are described at nonnegative offsets. Compact located-abort setup
+# leaves %rsp stable, so both return-f32 and the shrink-wrapped saving path of
+# reference-bits pass FPO.
 case win64-callee-saves-allocated
 source tests/integration/float_comparisons.tl
 target windows-x86_64
@@ -118,7 +119,13 @@ case win64-shrinkwrap-saves-allocated
 source tests/integration/bit_length_loop.tl
 target windows-x86_64
 in fn _tl_bit_length_loop_reference_bits
-match \.seh_stackalloc[ ]
-count = 1 ^[[:space:]]+\.seh_savereg %r[a-z0-9]+, [0-9]+$
+count = 1 ^[[:space:]]+pushq %r[a-z0-9]+$
+count = 1 ^[[:space:]]+popq %r[a-z0-9]+$
+capture sw_unwind ^[[:space:]]+\.rva \.[A-Za-z0-9_.]*__shrinkwrap_save, \.L_tl_seh_end_[0-9]+, (\.L_tl_xdata_[0-9]+)$
 not-contains .seh_setframe
+not-contains movq %rsp, %rbp
 not-match -[0-9]+\(%rbp\)
+not-match -[0-9]+\(%rsp\)
+in asm
+narrow ranges:^{{sw_unwind}}:$~^[[:space:]]+\.popsection$
+count = 1 # UWOP_PUSH_NONVOL %r

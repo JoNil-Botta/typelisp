@@ -81,9 +81,13 @@ ci_gates_plan() {
 # Every command must name something that exists: the scripts/ files it runs
 # and the gate_* functions defined in this file.
 ci_gates_check_commands() {
+    _ci_command_rows=$(ci_gates_load "$GATES_DIR") || return 1
+    ci_gates_check_loaded_commands "$_ci_command_rows"
+}
+
+ci_gates_check_loaded_commands() {
     _ci_missing=0
-    _ci_loaded=$(ci_gates_load "$GATES_DIR") || return 1
-    for _ci_word in $(printf '%s\n' "$_ci_loaded" | awk -F '\t' '{ print $9 }' |
+    for _ci_word in $(printf '%s\n' "$1" | awk -F '\t' '{ print $9 }' |
         tr -d '\r"' | tr ' ' '\n' |
         grep -E '^(gate_[a-z0-9_]+|scripts/[A-Za-z0-9._/-]+)$' | sort -u); do
         case "$_ci_word" in
@@ -101,12 +105,16 @@ ci_verify_error() {
     echo "[ci-verify] ERROR: $*" >&2
 }
 
-# ci_host_tools_plan HOST [ID,...]
+# ci_host_tools_plan HOST [ID,...] [VALIDATED_ROWS]
 #   Validate the whole host-tool table against the gate table, then print the
 #   HOST rows of the selected gates: tool, the selected gates that run it, check
 #   and install.
 ci_host_tools_plan() {
-    _ci_ht_gates=$(ci_gates_load "$GATES_DIR") || return 1
+    if [ "$#" -ge 3 ]; then
+        _ci_ht_gates=$3
+    else
+        _ci_ht_gates=$(ci_gates_load "$GATES_DIR") || return 1
+    fi
     awk -F '\t' -v host="$1" -v selection=",${2:-}," '
         function fail(message) {
             print "ci-host-tools.tsv: " message > "/dev/stderr"
@@ -331,10 +339,10 @@ gate_bootstrap_compiler() {
         echo "[ci-verify] stage2 compile->assemble->ld->run capability confirmed"
     else
         if ! stage2_can_compile_native_windows "$STAGE2_BIN"; then
-            required_gate_unavailable "Windows stage2 compile->clang->lld-link->run probe" \
+            required_gate_unavailable "Windows stage2 compile->assemble->lld-link->run probe" \
                 "safety, integration, and examples run-assert tiers depend on this probe"
         fi
-        echo "[ci-verify] stage2 compile->clang->lld-link->run capability confirmed"
+        echo "[ci-verify] stage2 compile->assemble->lld-link->run capability confirmed"
     fi
     if [ -n "$CI_LOCAL_CACHE_ENTRY" ] && ! ci_local_cache_valid "$CI_LOCAL_CACHE_ENTRY"; then
         ci_local_cache_store "$CI_LOCAL_CACHE_ENTRY" "$ROOT" "$(dirname -- "$STAGE2_BIN")" "$STAGE2_BIN" || return 1
@@ -428,7 +436,7 @@ stage2_safety_corpus_supported() {
 }
 
 # Windows analog of stage2_safety_corpus_supported: can the bootstrapped Windows
-# stage1 compile -> clang -> lld-link -> RUN a native program? Uses a normal
+# stage2 compile -> assemble -> lld-link -> RUN a native program? Uses a normal
 # exit-42 fixture (not a trap: bare hardware traps surface as Windows structured
 # exceptions whose shell exit code is unstable under MSYS/Git Bash).
 stage2_can_compile_native_windows() {
@@ -446,7 +454,7 @@ stage2_can_compile_native_windows() {
         sed 's/^/  /' "$probe_dir/compile.out" >&2 || true
         return 1
     fi
-    if ! clang --target=x86_64-pc-windows-msvc -c "$asm" -o "$obj" \
+    if ! "$compiler" assemble "$asm" -o "$obj" --target windows-x86_64 \
         > "$probe_dir/asm.out" 2>&1; then
         echo "[ci-verify] windows stage2 compile-native probe assemble failed"
         sed 's/^/  /' "$probe_dir/asm.out" >&2 || true
@@ -659,9 +667,10 @@ case "${1:-}" in
             exit 2
         fi
         # Validate the whole table before printing anything.
-        ci_gates_check_commands
-        CI_VERIFY_PLAN=$(ci_gates_plan "$2" "${4:-}")
-        ci_host_tools_plan "$2" > /dev/null
+        gate_rows=$(ci_gates_load "$GATES_DIR")
+        ci_gates_check_loaded_commands "$gate_rows"
+        CI_VERIFY_PLAN=$(ci_gates_plan_loaded "$2" "${4:-}" "$gate_rows")
+        ci_host_tools_plan "$2" "" "$gate_rows" > /dev/null
         printf 'id\thosts\tlabel\tneeds\tmemory\tlocks\n'
         printf '%s\n' "$CI_VERIFY_PLAN" | cut -f 1-4,6,7
         exit 0
@@ -814,7 +823,7 @@ case "${TYPELISP_CI_COMPILER_ENVELOPES:-0}" in
         if [ "$TYPELISP_CI_COMPILER_ENVELOPES" = local ]; then envelope_init=init-local; fi
         ci_timing_run compiler-envelope artifact-init \
             scripts/ci-compiler-artifact.sh "$envelope_init" "$ROOT" "$CI_COMPILER_ENVELOPE_DIR" "$HOST_OS" \
-            "$CI_VERIFY_PLAN_FILE" "$CI_VERIFY_GATES"
+            "$CI_VERIFY_PLAN_FILE" "$CI_VERIFY_GATES" "$SEED_TYPELISP_BIN"
         ;;
     *) ci_verify_error "invalid compiler envelope mode"; exit 2 ;;
 esac

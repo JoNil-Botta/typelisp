@@ -77,7 +77,7 @@ cc_native_path() {
 # ---------------------------------------------------------------- front end (--list / --list-fixtures / stub-only)
 
 cc_translate() {
-    awk -v file="$1" -v fixtures="$CC_FIXTURES" -v root="${CODEGEN_CASES_FIXTURE_ROOT:-$ROOT}" '
+    awk -v file="$1" -v fixtures="$CC_FIXTURES" -v list="$CC_LIST" -v root="${CODEGEN_CASES_FIXTURE_ROOT:-$ROOT}" '
     function sq(s) { gsub(/\047/, "\047\\\047\047", s); return "\047" s "\047" }
     function die(msg) { printf "%s:%d: %s\n", file, NR, msg > "/dev/stderr"; bad = 1; exit 1 }
     function words(s, arr) { return split(s, arr, /[ \t]+/) }
@@ -287,6 +287,13 @@ cc_translate() {
             next
         }
         if (kw == "case") { start_case(rest); next }
+        if (kw == "prepare") {
+            if (ncase > 0 || prepared || rest !~ /^[A-Za-z0-9_-]+$/)
+                die("expected one prepare SCRIPT before the first case")
+            if (!list) die("prepare requires the native cases runner")
+            prepared = 1
+            next
+        }
         if (kw == "source" || kw == "target" || kw == "opt" || kw == "mode" || kw == "each" || kw == "args" || kw == "do" || kw == "hosts") {
             set_default(kw, rest); next
         }
@@ -532,6 +539,7 @@ source {{work}}/local_b.tl
 EOF
     cat > "$ST_DIR/valid.d/01-first.cases" <<'EOF'
 opt 1
+prepare list-only
 file local_a.tl
 (define (main) : i64 1)
 end-file
@@ -638,6 +646,32 @@ EOF
         echo "verify-codegen-cases --self-test: runner accepted duplicate fixture source across directory" >&2
         exit 1
     fi
+
+    # Prepare runs once before the selected variants, even in the shared queue.
+    cat > "$ST_DIR/prepared.cases" <<'EOF'
+do none
+file init
+set -eu
+test ! -e ready
+printf '%s\n' ready > ready
+end-file
+prepare init
+case prepared
+each one two
+test -s "{{fixture}}/ready"
+EOF
+    cat > "$ST_DIR/unselected.cases" <<'EOF'
+do none
+file init
+exit 42
+end-file
+prepare init
+case unselected
+test -s "{{fixture}}/missing"
+EOF
+    CODEGEN_CASES_WORKDIR="$ST_DIR/w-prepared" TYPELISP_CODEGEN_CASES_SHARE_FRAGMENTS=1 \
+        sh "$ROOT/scripts/verify-codegen-cases.sh" --only prepared \
+        "$ST_ARG/prepared.cases" "$ST_ARG/unselected.cases"
 
     echo "[verify-codegen-cases] self-test passed"
     exit 0

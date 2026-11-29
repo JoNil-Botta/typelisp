@@ -26,9 +26,47 @@ sha256sum "$COMPILER" "$0" scripts/check-crypto-stack-scrub.sh \
     stdlib/crypto_stack_scrub.tl \
     tests/fixtures/crypto-aes/stack-residue.tl \
     tests/fixtures/crypto-aes/stack-residue-mutants.tsv > "$work/inputs.sha256"
+set --
 while IFS= read -r input; do
-    sha256sum "$input" >> "$work/inputs.sha256"
+    set -- "$@" "$input"
 done < "$work/inline-files.txt"
+sha256sum "$@" >> "$work/inputs.sha256"
+
+run_probe() {
+    probe_output="$work/opt$1-$2"
+    scripts/check-crypto-stack-scrub.sh "$work/opt$1.s" "$probe_output" "$NL_BOOTSTRAP_TARGET" "$1" "$3"
+    assemble_and_link "$COMPILER" crypto-stack-residue "$probe_output/probe.s" "$probe_output/probe.$NL_OBJ_EXT" "$probe_output/probe$NL_BIN_EXT"
+    status=0
+    "$probe_output/probe$NL_BIN_EXT" > "$probe_output/stdout" 2> "$probe_output/stderr" || status=$?
+    printf '%s\t%s\t%s\t%s\n' "$NL_BOOTSTRAP_TARGET" "$1" "$2" "$status" > "$probe_output/result.tsv"
+    if [ "$status" != "$4" ] || [ -s "$probe_output/stdout" ] || [ -s "$probe_output/stderr" ]; then
+        echo "residue probe failed: target=$NL_BOOTSTRAP_TARGET opt=$1 mutant=$2 exit=$status expected=$4" >&2
+        exit 1
+    fi
+}
+
+# Wait for the whole wave and publish outputs in manifest order. If more
+# than one job fails, the first failure is the one the serial gate reported.
+finish_probes() {
+    first_failure=0
+    for job do
+        pid=${job%%:*}
+        job_name=${job#*:}
+        job_output="$work/opt$opt-$job_name"
+        job_status=0
+        wait "$pid" || job_status=$?
+        [ "$first_failure" -eq 0 ] || continue
+        [ ! -s "$job_output.out" ] || cat "$job_output.out"
+        [ ! -s "$job_output.err" ] || cat "$job_output.err" >&2
+        if [ -f "$job_output/result.tsv" ]; then
+            IFS= read -r result < "$job_output/result.tsv"
+            printf '%s\n' "$result" >> "$work/results.tsv"
+        fi
+        first_failure=$job_status
+    done
+    return "$first_failure"
+}
+
 printf 'target\topt\tmutant\texit\n' > "$work/results.tsv"
 tab=$(printf '\t')
 
@@ -115,20 +153,21 @@ for opt in 1 2; do
         --target "$NL_BOOTSTRAP_TARGET" \
         --opt-level "$opt" -o "$work/opt$opt.s"
     verify_rep_rejections "$work/opt$opt.s" "$opt"
+    # Keep fixture compilation serial. Independent assembly audits,
+    # assembly, links and executions share the four probe slots.
+    set --
     while IFS="$tab" read -r name phase expected; do
         case "$name" in ''|\#*) continue ;; esac
-        case "$phase" in 0|1|2|3|4|5|6|7|8|-1|-2|-3|-4|-5|-6|-7|-8) ;; *) echo 'invalid residue mutant phase' >&2; exit 1 ;; esac
-        case "$name" in *[!a-z0-9-]*) echo 'invalid residue mutant name' >&2; exit 1 ;; esac
+        case "$phase" in 0|1|2|3|4|5|6|7|8|-1|-2|-3|-4|-5|-6|-7|-8) ;; *) finish_probes "$@"; echo 'invalid residue mutant phase' >&2; exit 1 ;; esac
+        case "$name" in *[!a-z0-9-]*) finish_probes "$@"; echo 'invalid residue mutant name' >&2; exit 1 ;; esac
         output="$work/opt$opt-$name"
-        scripts/check-crypto-stack-scrub.sh "$work/opt$opt.s" "$output" "$NL_BOOTSTRAP_TARGET" "$opt" "$phase"
-        assemble_and_link crypto-stack-residue "$output/probe.s" "$output/probe.$NL_OBJ_EXT" "$output/probe$NL_BIN_EXT"
-        status=0
-        "$output/probe$NL_BIN_EXT" > "$output/stdout" 2> "$output/stderr" || status=$?
-        printf '%s\t%s\t%s\t%s\n' "$NL_BOOTSTRAP_TARGET" "$opt" "$name" "$status" >> "$work/results.tsv"
-        if [ "$status" != "$expected" ] || [ -s "$output/stdout" ] || [ -s "$output/stderr" ]; then
-            echo "residue probe failed: target=$NL_BOOTSTRAP_TARGET opt=$opt mutant=$name exit=$status expected=$expected" >&2
-            exit 1
+        run_probe "$opt" "$name" "$phase" "$expected" > "$output.out" 2> "$output.err" &
+        set -- "$@" "$!:$name"
+        if [ "$#" -eq 4 ]; then
+            finish_probes "$@"
+            set --
         fi
     done < tests/fixtures/crypto-aes/stack-residue-mutants.tsv
+    finish_probes "$@"
 done
 echo "crypto stack residue coverage: both native optimization levels and 32 pinned negative probes passed ($work)"

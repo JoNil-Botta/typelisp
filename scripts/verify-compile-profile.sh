@@ -732,7 +732,7 @@ surface_fallback() {
         show_failure_logs "$_sf-build.stdout" "$_sf-build.stderr"
         fail "$1 profile CLI compile failed"
     }
-    if ! assemble_and_link "surface-$1-profile-cli" "$_sf-profile.s" "$_sf-profile.$NL_OBJ_EXT" \
+    if ! assemble_and_link "$COMPILER" "surface-$1-profile-cli" "$_sf-profile.s" "$_sf-profile.$NL_OBJ_EXT" \
         "$_sf-profile$NL_BIN_EXT" >> "$_sf-build.stdout" 2>> "$_sf-build.stderr"; then
         show_failure_logs "$_sf-build.stdout" "$_sf-build.stderr"
         fail "$1 profile CLI link failed"
@@ -760,7 +760,7 @@ run_profile_build() {
         --cfg tlci-native-route-stress --cfg dependency-tlci-verification
 
     echo "[compile-profile] link profile-enabled CLI"
-    if ! assemble_and_link compile-profile-cli "$PROFILE_ASM" "$PROFILE_OBJ" "$PROFILE_BIN" \
+    if ! assemble_and_link "$COMPILER" compile-profile-cli "$PROFILE_ASM" "$PROFILE_OBJ" "$PROFILE_BIN" \
         >> "$BUILD_STDOUT" 2>> "$BUILD_STDERR"; then
         show_failure_logs "$BUILD_STDOUT" "$BUILD_STDERR"
         fail "profile-enabled CLI link failed"
@@ -774,7 +774,7 @@ run_summary_and_compiler_lane() {
         "$COMPILER" compile src/main.tl -o "$SUMMARY_ASM" --target "$NL_BOOTSTRAP_TARGET" \
         $(native_target_cfg_args) --stdlib-root stdlib --stdlib-root src \
         --cfg compile-profile --cfg compile-profile-summary
-    if ! assemble_and_link compile-profile-summary-cli \
+    if ! assemble_and_link "$COMPILER" compile-profile-summary-cli \
         "$SUMMARY_ASM" "$SUMMARY_OBJ" "$SUMMARY_BIN" \
         >> "$SUMMARY_BUILD_STDOUT" 2>> "$SUMMARY_BUILD_STDERR"; then
         show_failure_logs "$SUMMARY_BUILD_STDOUT" "$SUMMARY_BUILD_STDERR"
@@ -854,7 +854,7 @@ run_comptime_host_smoke() {
         "$PROFILE_BIN" compile src/tests/comptime_host_smoke.tl \
         -o "$COMPTIME_HOST_SMOKE_ASM" --target "$NL_BOOTSTRAP_TARGET" \
         $(native_target_cfg_args) --stdlib-root stdlib --stdlib-root src
-    if ! assemble_and_link \
+    if ! assemble_and_link "$PROFILE_BIN" \
         comptime-host-smoke \
         "$COMPTIME_HOST_SMOKE_ASM" \
         "$COMPTIME_HOST_SMOKE_OBJ" \
@@ -1016,7 +1016,8 @@ printf '%s|%s\n%s|%s\n' \
 run_logged "$BATCH_STDOUT" "$BATCH_STDERR" "profile batch fixture failed" \
     "$PROFILE_BIN" compile --batch "$BATCH_LIST" --target "$NL_BOOTSTRAP_TARGET" \
     $(native_target_cfg_args) --stdlib-root stdlib
-profile_rows "$BATCH_STDOUT" "$BATCH_STDERR" <<'ROWS'
+assert_batch_memory_boundaries() {
+profile_rows "$1" "$2" <<'ROWS'
 lines 1 compile-batch-profile|entry_ordinal|marker|
 lines 1 compile-batch-profile|0|entry-start|
 lines 1 compile-batch-profile|0|emit-complete|
@@ -1059,8 +1060,8 @@ if ! awk -F'|' '
         rows++
     }
     END { exit rows == 12 && !bad ? 0 : 1 }
-' "$BATCH_STDERR"; then
-    show_failure_logs "$BATCH_STDOUT" "$BATCH_STDERR"
+' "$2"; then
+    show_failure_logs "$1" "$2"
     fail "batch profile rows do not match the stable nine-field schema"
 fi
 if ! awk -F'|' '
@@ -1069,8 +1070,8 @@ if ! awk -F'|' '
         if (($7 + 0) > 1048576) bad = 1
     }
     END { exit rows == 2 && !bad ? 0 : 1 }
-' "$BATCH_STDERR"; then
-    show_failure_logs "$BATCH_STDOUT" "$BATCH_STDERR"
+' "$2"; then
+    show_failure_logs "$1" "$2"
     fail "post-emission pool release rematerialized more than 1 MiB"
 fi
 if ! awk -F'|' '
@@ -1085,10 +1086,38 @@ if ! awk -F'|' '
         if (drift > 4194304) bad = 1
     }
     END { exit starts == 1 && steady == 2 && !bad ? 0 : 1 }
-' "$BATCH_STDERR"; then
-    show_failure_logs "$BATCH_STDOUT" "$BATCH_STDERR"
+' "$2"; then
+    show_failure_logs "$1" "$2"
     fail "batch absolute live baseline drift exceeded 4 MiB"
 fi
+}
+assert_batch_memory_boundaries "$BATCH_STDOUT" "$BATCH_STDERR"
+
+echo "[compile-profile] verify COFF batch plan memory boundaries"
+COFF_BATCH_LIST="$WORKDIR/profile-coff-batch.txt"
+COFF_BATCH_PLAN="$WORKDIR/profile-coff-batch.plan"
+COFF_BATCH_STDOUT="$WORKDIR/profile-coff-batch.stdout"
+COFF_BATCH_STDERR="$WORKDIR/profile-coff-batch.stderr"
+: > "$COFF_BATCH_LIST"
+: > "$COFF_BATCH_PLAN.expected"
+for coff_fixture in tests/integration/arithmetic.tl tests/integration/functions.tl; do
+    coff_name=$(basename "$coff_fixture" .tl)
+    coff_source=$(batch_path "$ROOT/$coff_fixture")
+    coff_object=$(batch_path "$WORKDIR/profile-coff-$coff_name.obj")
+    coff_assembly=$(batch_path "$WORKDIR/profile-coff-$coff_name.s")
+    printf '%s|%s|%s\n' "$coff_source" "$coff_object" "$coff_assembly" >> "$COFF_BATCH_LIST"
+    printf '%s|coff-object|%s|none|none\n' "$coff_source" "$coff_object" >> "$COFF_BATCH_PLAN.expected"
+done
+run_logged "$COFF_BATCH_STDOUT" "$COFF_BATCH_STDERR" "profile COFF batch fixture failed" \
+    "$PROFILE_BIN" compile --batch "$COFF_BATCH_LIST" --windows-coff-plan "$COFF_BATCH_PLAN" \
+    --target windows-x86_64 --cfg windows --cfg target-windows --cfg os-windows \
+    --no-prebuilt-stdlib --stdlib-root stdlib
+assert_batch_memory_boundaries "$COFF_BATCH_STDOUT" "$COFF_BATCH_STDERR"
+profile_rows "$COFF_BATCH_STDOUT" "$COFF_BATCH_STDERR" <<'ROWS'
+lines 2 compile-profile|assemble.coff-object|
+ROWS
+cmp "$COFF_BATCH_PLAN.expected" "$COFF_BATCH_PLAN" ||
+    fail "profile COFF batch did not exercise two object rows"
 if ! run_tracked "$PROFILE_BIN" compile tests/integration/arithmetic.tl \
     -o "$BATCH_SINGLE_ARITH" --target "$NL_BOOTSTRAP_TARGET" \
     $(native_target_cfg_args) --stdlib-root stdlib \
@@ -1746,7 +1775,7 @@ route_same() {
 # route_native_exit LABEL: the embedded route's program links and exits 42.
 route_native_exit() {
     _rn=$STDLIB_TLCI_DIR/$1-embedded
-    if ! assemble_and_link "$1-native" "$_rn.s" "$_rn.$NL_OBJ_EXT" "$_rn$NL_BIN_EXT" \
+    if ! assemble_and_link "$PROFILE_BIN" "$1-native" "$_rn.s" "$_rn.$NL_OBJ_EXT" "$_rn$NL_BIN_EXT" \
         >> "$_rn.stdout" 2>> "$_rn.stderr"; then
         show_failure_logs "$_rn.stdout" "$_rn.stderr"
         fail "native $1 fixture link failed"

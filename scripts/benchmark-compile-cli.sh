@@ -374,7 +374,7 @@ build_shared_stage1() {
     SHARED_STAGE1_BIN="$shareddir/stage1$NL_BIN_EXT"
 
     compile_cli_to_asm 2 "seed-to-shared-stage1" "$SEED" "$SHARED_STAGE1_ASM" "$shareddir"
-    measure_step 2 "shared-stage1-link" assemble_and_link \
+    measure_step 2 "shared-stage1-link" assemble_seed_output_and_link "$SEED" \
         "shared-stage1-opt2" \
         "$SHARED_STAGE1_ASM" \
         "$SHARED_STAGE1_OBJ" \
@@ -393,7 +393,7 @@ run_opt_level() {
     stage3_asm="$optdir/stage3.s"
 
     compile_cli_to_asm "$opt_level" "shared-stage1-to-stage2" "$SHARED_STAGE1_BIN" "$stage2_asm" "$optdir"
-    measure_step "$opt_level" "stage2-link" assemble_and_link \
+    measure_step "$opt_level" "stage2-link" assemble_and_link "$SHARED_STAGE1_BIN" \
         "stage2-opt$opt_level" "$stage2_asm" "$stage2_obj" "$stage2_bin"
     strip_if_needed "$stage2_bin"
 
@@ -441,7 +441,7 @@ build_profile_driver() {
     end=$(now_ms)
     record_timing "$build_opt_level" "profile-driver-build" "$((end - start))"
     [ -s "$PROFILE_ASM" ] || fail "profile driver build did not produce assembly: $PROFILE_ASM"
-    measure_step "$build_opt_level" "profile-driver-link" assemble_and_link \
+    measure_step "$build_opt_level" "profile-driver-link" assemble_and_link "$build_bin" \
         "compile-profile-opt$build_opt_level" "$PROFILE_ASM" "$PROFILE_OBJ" "$PROFILE_BIN"
     strip_if_needed "$PROFILE_BIN"
 }

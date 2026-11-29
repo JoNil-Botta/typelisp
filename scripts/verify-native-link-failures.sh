@@ -9,9 +9,9 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 nl_real_tr=$(command -v tr)
 nl_root=${1:-"$ROOT/target/exp/native-link-failure-self-test"}
 nl_plans='linux windows'
-nl_case_count=120
+nl_case_count=132
 case "$(uname -s)" in
-    MINGW* | MSYS* | CYGWIN*) nl_plans=windows; nl_case_count=64 ;;
+    MINGW* | MSYS* | CYGWIN*) nl_plans=windows; nl_case_count=76 ;;
 esac
 # Linux keeps both plans. Windows keeps every control for its own plan,
 # including the real entry/path/discovery leaves below, in both timer modes.
@@ -24,7 +24,24 @@ nl_step() {
     [ "$nl_failure" != "$1" ] || return "${nl_step_status:-23}"
 }
 as() { nl_step assemble; }
-nl_clang() { nl_step assemble; }
+nl_clang() {
+    [ "$*" = '--target=x86_64-pc-windows-msvc -c fixture.s -o fixture.obj' ] || return 24
+    nl_step clang-assemble
+}
+nl_compiler() {
+    case "$*" in
+        'assemble --help')
+            nl_step assemble-help || return $?
+            if [ "$nl_mode" = old-seed ]; then
+                printf '%s\n' 'typelisp assemble <file.s> -o <file.o>'
+            else
+                printf '%s\n' 'typelisp assemble --target windows-x86_64'
+            fi
+            ;;
+        'assemble fixture.s -o fixture.obj --target windows-x86_64') nl_step assemble ;;
+        *) return 24 ;;
+    esac
+}
 ld() { nl_step link; }
 nl_linker() { nl_step link; }
 linux_entry_symbol_for_asm() { nl_step entry || return $?; printf '%s\n' _tl_start; }
@@ -84,7 +101,8 @@ command() {
 
 nl_flow() {
     case "$nl_route" in
-        assemble) assemble_and_link fixture fixture.s fixture.obj fixture.exe || return $? ;;
+        assemble) assemble_and_link nl_compiler fixture fixture.s fixture.obj fixture.exe || return $? ;;
+        seed) assemble_seed_output_and_link nl_compiler fixture fixture.s fixture.obj fixture.exe || return $? ;;
         object) link_native_object fixture fixture.obj fixture.exe || return $? ;;
         toolchain) configure_toolchain || return $? ;;
         clang) configure_windows_clang_env || return $? ;;
@@ -92,7 +110,7 @@ nl_flow() {
         find) find_clang || return $? ;;
         real-entry)
             NL_HOST_OS=linux
-            assemble_and_link fixture fixture.s fixture.obj fixture.exe || return $?
+            assemble_and_link nl_compiler fixture fixture.s fixture.obj fixture.exe || return $?
             ;;
         short-output)
             short_windows_path fixture-clang || return $?
@@ -104,6 +122,7 @@ nl_flow() {
             ;;
         powershell)
             NL_HOST_OS=windows
+            configure_windows_clang_env || return $?
             configure_toolchain || return $?
             ;;
     esac
@@ -131,7 +150,7 @@ nl_check() {
         # A background child keeps ordinary set -e semantics; wait's status
         # capture cannot disable errexit inside it. Four real call-shape checks.
         (set -e; ci_timing_run "$nl_case" native-link \
-            assemble_and_link fixture fixture.s fixture.obj fixture.exe; nl_step continued) \
+            assemble_and_link nl_compiler fixture fixture.s fixture.obj fixture.exe; nl_step continued) \
             >> "$nl_root/stdout" 2>> "$nl_root/stderr" &
         nl_pid=$!
         wait "$nl_pid" || nl_rc=$?
@@ -165,7 +184,7 @@ for nl_plan in $nl_plans; do
             nl_check object object-path object-path
             nl_check object binary-path 'object-path binary-path'
             nl_check toolchain unix-path unix-path
-            nl_check toolchain success 'unix-path unix-path linker-notice continued'
+            nl_check toolchain success 'unix-path linker-notice continued'
         else
             nl_middle=entry
             nl_check assemble entry "$nl_prefix entry"
@@ -189,6 +208,14 @@ for nl_plan in $nl_plans; do
         nl_check clang short-path 'discovery short-path'
         nl_check clang success 'discovery short-path clang-notice continued'
         nl_check find discovery discovery
+        if [ "$nl_plan" = windows ]; then
+            nl_check seed success "assemble-help $nl_prefix $nl_middle $nl_tail"
+            nl_check seed assemble "assemble-help $nl_prefix"
+            nl_check seed success 'assemble-help unix-path assemble-notice clang-assemble object-path binary-path link-notice link continued' -old old-seed
+            nl_check seed clang-assemble 'assemble-help unix-path assemble-notice clang-assemble' -old old-seed
+            nl_check seed unix-path 'assemble-help unix-path' -old old-seed
+            nl_check seed assemble-notice 'assemble-help unix-path assemble-notice' -old old-seed
+        fi
         if [ "$nl_timing" -eq 0 ] && [ -e "$nl_root/timing-$nl_plan-0.tsv" ]; then
             printf 'FAIL: timing-off native-link fixture wrote timing rows\n' >&2
             exit 1

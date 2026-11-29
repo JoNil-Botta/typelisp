@@ -151,24 +151,25 @@ inline_test_plan_chunks() {
             print last "|" chunk_cap >> queue
         }
         function resolve_mod(mod,    p, _line) {
+            if (mod in resolved_modules) return resolved_modules[mod]
             p = "src/" mod ".tl"
             if ((getline _line < p) >= 0) {
                 close(p)
-                return p
+                return resolved_modules[mod] = p
             }
             p = "src" "/tests/" mod ".tl"
             if ((getline _line < p) >= 0) {
                 close(p)
-                return p
+                return resolved_modules[mod] = p
             }
             p = mod
             gsub(/\./, "/", p)
             p = p ".tl"
             if ((getline _line < p) >= 0) {
                 close(p)
-                return p
+                return resolved_modules[mod] = p
             }
-            return ""
+            return resolved_modules[mod] = ""
         }
         function scan_file(path,    line, n, mod, dep, name, i, in_str, ch, esc, k, len) {
             if (path in scanned) return
@@ -589,16 +590,27 @@ inline_test_settle_chunk() {
     _settle_report="$_settle_dir/$_settle_job.memory"
     if [ ! -s "$_settle_status" ] || [ ! -s "$_settle_list" ]; then
         echo "inline test $_settle_job left no status" >&2
-        exit 1
+        return 1
     fi
-    _settle_rc=$(cat "$_settle_status")
+    # Match the status file as a whole. A second nonempty line must make
+    # the report ineligible, and trailing empty lines were ignored by cat.
+    _settle_rc=
+    {
+        IFS= read -r _settle_rc || :
+        while IFS= read -r _settle_extra || [ -n "$_settle_extra" ]; do
+            if [ -n "$_settle_extra" ]; then
+                _settle_rc=invalid
+                break
+            fi
+        done
+    } < "$_settle_status" || return 1
     if ! bounded_pool_read_report "$_settle_report" "$_settle_rc" "$_settle_cap" "$HOST_OS"; then
         echo "inline test $_settle_job $BOUNDED_POOL_REPORT_FAILURE" \
             "(reason=$BOUNDED_POOL_REPORT_REASON," \
             "cap $_settle_cap MiB," \
             "timeout $INLINE_TEST_JOB_TIMEOUT_SECONDS s)" >&2
         show_streams "$_settle_stdout" "$_settle_stderr"
-        exit 1
+        return 1
     fi
     _settle_peak=$BOUNDED_POOL_REPORT_PEAK
     if [ "$_settle_peak" -gt "$INLINE_TEST_PEAK_BYTES" ]; then
@@ -609,32 +621,53 @@ inline_test_settle_chunk() {
     if [ "$_settle_rc" != 0 ]; then
         echo "inline test batch execution failed in $_settle_job" >&2
         show_streams "$_settle_stdout" "$_settle_stderr"
-        exit 1
+        return 1
     fi
     _settle_paths="$_settle_dir/$_settle_job.paths"
-    sed -n 's/^TypeLisp test file: \(.*\) ([0-9][0-9]* test(s))$/\1/p' \
-        "$_settle_stdout" | tr -d '\r' > "$_settle_paths"
-    if ! cmp -s "$_settle_list" "$_settle_paths"; then
+    : > "$_settle_paths" || return 1
+    if ! _settle_summary=$(awk -v paths="$_settle_paths" '
+        NR == FNR { files++; next }
+        /^TypeLisp test file: .* \([0-9]+ test\(s\)\)$/ {
+            path = $0
+            sub(/^TypeLisp test file: /, "", path)
+            sub(/ \([0-9]+ test\(s\)\)$/, "", path)
+            gsub(/\r/, "", path)
+            print path > paths
+            count = $0
+            sub(/^.* \(/, "", count)
+            tests += count + 0
+        }
+        {
+            # The old fixed-text check allowed logging around the summary.
+            marker = index($0, "TypeLisp test batch passed: ")
+            if (marker) summaries[++ns] = substr($0, marker)
+        }
+        END {
+            expected = "TypeLisp test batch passed: " (tests + 0) " test(s) in " files " file(s)"
+            found = 0
+            for (i = 1; i <= ns; i++) if (index(summaries[i], expected)) found = 1
+            print (tests + 0) "|" files "|" found
+        }
+    ' "$_settle_list" "$_settle_stdout") ||
+        ! cmp -s "$_settle_list" "$_settle_paths"; then
         echo "inline test $_settle_job output paths disagreed with its list" >&2
         show_streams "$_settle_stdout" "$_settle_stderr"
-        exit 1
+        return 1
     fi
-    _settle_files=$(wc -l < "$_settle_list" | tr -d ' ')
-    _settle_tests=$(sed -n 's/^TypeLisp test file: .* (\([0-9][0-9]*\) test(s))$/\1/p' \
-        "$_settle_stdout" | tr -d '\r' | awk '{ total += $1 } END { print total + 0 }')
-    if ! grep -qF \
-        "TypeLisp test batch passed: $_settle_tests test(s) in $_settle_files file(s)" \
-        "$_settle_stdout"; then
+    _settle_tests=${_settle_summary%%|*}
+    _settle_summary=${_settle_summary#*|}
+    _settle_files=${_settle_summary%%|*}
+    if [ "${_settle_summary#*|}" != 1 ]; then
         echo "inline test $_settle_job did not report the expected aggregate" \
             "($_settle_tests test(s) in $_settle_files file(s))" >&2
         show_streams "$_settle_stdout" "$_settle_stderr"
-        exit 1
+        return 1
     fi
     if [ -f "$_settle_dir/$_settle_job.combined" ] &&
         grep -qF 'test: --combined fallback to single-file mode' "$_settle_stderr"; then
         echo "[inline-tests] warning: $_settle_job fell back to single-file mode" >&2
     fi
-    cat "$_settle_stdout" >> "$_settle_combined_stdout"
+    cat "$_settle_stdout" >> "$_settle_combined_stdout" || return 1
     cat "$_settle_stderr" >> "$_settle_combined_stderr"
 }
 
@@ -681,8 +714,7 @@ inline_test_check_combined() {
 # Fabricated chunk results for the accounting above: a well-formed set must
 # pass, and each single mutation of it must fail.
 inline_test_self_test_fixture() {
-    _fixture_dir=$(mktemp -d "$INLINE_TEST_SELF_TEST_ROOT/case.XXXXXX")
-    _self_dir=$_fixture_dir
+    _fixture_dir=$1
     printf ';; light\n' > "$_fixture_dir/a.tl"
     printf ';; light\n' > "$_fixture_dir/b.tl"
     awk 'BEGIN { for (i = 0; i < 200; i++) print ";; heavy" }' > "$_fixture_dir/c.tl"
@@ -694,23 +726,35 @@ inline_test_self_test_fixture() {
     inline_test_plan_chunks "$_fixture_dir/discovered.txt" "$_fixture_dir" "$_fixture_dir/queue"
     INLINE_TEST_CHUNK_FILES=$_fixture_saved_size
     INLINE_TEST_CHUNK_TARGET_COUNT=$_fixture_saved_target
+    inline_test_write_fixture_results "$_fixture_dir"
+}
+
+inline_test_write_fixture_results() {
+    _fixture_dir=$1
+    _fixture_mutation=${2:-}
     for _fixture_job in chunk-001 chunk-002; do
-        : > "$_fixture_dir/$_fixture_job.stdout"
-        : > "$_fixture_dir/$_fixture_job.stderr"
-        _fixture_tests=0
+        _fixture_name="$_fixture_dir/$_fixture_job"
         _fixture_files=0
-        while IFS= read -r _fixture_source; do
-            printf 'TypeLisp test file: %s (2 test(s))\n' "$_fixture_source" \
-                >> "$_fixture_dir/$_fixture_job.stdout"
-            printf 'TypeLisp tests: 2 passed; 0 failed; 0 ignored; 0 slow-skipped; 2 total\n' \
-                >> "$_fixture_dir/$_fixture_job.stderr"
-            _fixture_tests=$((_fixture_tests + 2))
-            _fixture_files=$((_fixture_files + 1))
-        done < "$_fixture_dir/$_fixture_job.list"
-        printf 'TypeLisp test batch passed: %s test(s) in %s file(s)\n' \
-            "$_fixture_tests" "$_fixture_files" >> "$_fixture_dir/$_fixture_job.stdout"
-        bounded_completion_fixture "$_fixture_dir/$_fixture_job.memory" \
-            "$_fixture_dir/$_fixture_job.status" "$HOST_OS" "$INLINE_TEST_CHUNK_CAP_MIB" success
+        _fixture_failed=0
+        [ "$_fixture_job:$_fixture_mutation" != chunk-002:failed-test ] || _fixture_failed=1
+        : > "$_fixture_name.stderr"
+        {
+            while IFS= read -r _fixture_source; do
+                if [ "$_fixture_job:$_fixture_mutation" = chunk-002:path-mismatch ]; then
+                    _fixture_source=z.tl
+                fi
+                printf 'TypeLisp test file: %s (2 test(s))\n' "$_fixture_source"
+                printf 'TypeLisp tests: 2 passed; %s failed; 0 ignored; 0 slow-skipped; 2 total\n' \
+                    "$_fixture_failed" >> "$_fixture_name.stderr"
+                _fixture_files=$((_fixture_files + 1))
+            done < "$_fixture_name.list"
+            _fixture_tests=$((_fixture_files * 2))
+            [ "$_fixture_job:$_fixture_mutation" != chunk-001:aggregate ] || _fixture_files=1
+            printf 'TypeLisp test batch passed: %s test(s) in %s file(s)\n' \
+                "$_fixture_tests" "$_fixture_files"
+        } > "$_fixture_name.stdout"
+        bounded_completion_fixture "$_fixture_name.memory" \
+            "$_fixture_name.status" "$HOST_OS" "$INLINE_TEST_CHUNK_CAP_MIB" success
     done
 }
 
@@ -720,7 +764,7 @@ inline_test_self_test_settle_all() {
     : > "$_all_dir/combined.stderr"
     while IFS='|' read -r _all_job _all_cap; do
         inline_test_settle_chunk "$_all_job" "$_all_dir" \
-            "$_all_dir/combined.stdout" "$_all_dir/combined.stderr" "$_all_cap"
+            "$_all_dir/combined.stdout" "$_all_dir/combined.stderr" "$_all_cap" || return 1
     done < "$_all_dir/queue"
     inline_test_check_combined "$_all_dir/discovered.txt" \
         "$_all_dir/combined.stdout" "$_all_dir/combined.stderr" \
@@ -777,7 +821,8 @@ inline_test_self_test_chunks() {
     . "$ROOT/scripts/lib-bounded-completion-fixtures.sh"
     mkdir -p "$ROOT/target/exp/inline-test-verify-self-test"
     INLINE_TEST_SELF_TEST_ROOT=$(mktemp -d "$ROOT/target/exp/inline-test-verify-self-test/run.XXXXXX")
-    _self_dir=$INLINE_TEST_SELF_TEST_ROOT
+    _self_dir="$INLINE_TEST_SELF_TEST_ROOT/accounting"
+    mkdir -p "$_self_dir"
     inline_test_self_test_fixture "$_self_dir"
     printf 'chunk-001|%s\nchunk-002|%s\n' "$INLINE_TEST_CHUNK_CAP_MIB" \
         "$INLINE_TEST_CHUNK_CAP_MIB" > "$_self_dir/expected-queue"
@@ -898,42 +943,40 @@ inline_test_self_test_chunks() {
         exit 1
     fi
 
-    inline_test_self_test_fixture "$_self_dir"
     mv "$_self_dir/chunk-002.status" "$_self_dir/chunk-002.status.saved"
     inline_test_self_test_expect_failure "a chunk without a status" "$_self_dir"
 
-    inline_test_self_test_fixture "$_self_dir"
+    inline_test_write_fixture_results "$_self_dir"
     printf '1\n' > "$_self_dir/chunk-001.status"
     inline_test_self_test_expect_failure "a failed chunk" "$_self_dir"
 
-    inline_test_self_test_fixture "$_self_dir"
+    inline_test_write_fixture_results "$_self_dir"
     printf 'reason=memory-limit\npeak_memory_bytes=1048576\n' > "$_self_dir/chunk-002.memory"
     inline_test_self_test_expect_failure "a chunk stopped by its cap" "$_self_dir"
 
-    inline_test_self_test_fixture "$_self_dir"
+    inline_test_write_fixture_results "$_self_dir"
     mv "$_self_dir/chunk-001.memory" "$_self_dir/chunk-001.memory.saved"
     inline_test_self_test_expect_failure "a chunk without a memory report" "$_self_dir"
 
-    inline_test_self_test_fixture "$_self_dir"
-    sed -i.bak 's/in 2 file(s)/in 1 file(s)/' "$_self_dir/chunk-001.stdout"
+    inline_test_write_fixture_results "$_self_dir" aggregate
     inline_test_self_test_expect_failure "a chunk aggregate that disagrees with its list" "$_self_dir"
 
-    inline_test_self_test_fixture "$_self_dir"
+    IFS= read -r _original_source < "$_self_dir/chunk-002.list"
     printf 'z.tl\n' > "$_self_dir/chunk-002.list"
-    sed -i.bak 's|[^ ]*b\.tl|z.tl|' "$_self_dir/chunk-002.stdout"
+    inline_test_write_fixture_results "$_self_dir"
     inline_test_self_test_expect_failure "a chunk that ran a source outside the discovered list" "$_self_dir"
+    printf '%s\n' "$_original_source" > "$_self_dir/chunk-002.list"
 
-    inline_test_self_test_fixture "$_self_dir"
-    sed -i.bak 's|[^ ]*b\.tl|z.tl|' "$_self_dir/chunk-002.stdout"
+    inline_test_write_fixture_results "$_self_dir" path-mismatch
     inline_test_self_test_expect_failure "a chunk whose output paths disagreed with its list" "$_self_dir"
 
-    inline_test_self_test_fixture "$_self_dir"
+    inline_test_write_fixture_results "$_self_dir"
     printf 'chunk-001|%s\nchunk-001|%s\n' "$INLINE_TEST_CHUNK_CAP_MIB" \
         "$INLINE_TEST_CHUNK_CAP_MIB" > "$_self_dir/queue"
     inline_test_self_test_expect_failure "duplicate chunk skipping a discovered source" "$_self_dir"
 
-    inline_test_self_test_fixture "$_self_dir"
-    sed -i.bak 's/ 0 failed;/ 1 failed;/' "$_self_dir/chunk-002.stderr"
+    cp "$_self_dir/expected-queue" "$_self_dir/queue"
+    inline_test_write_fixture_results "$_self_dir" failed-test
     inline_test_self_test_expect_failure "a source whose tests did not all pass" "$_self_dir"
 
     # Plausible passing stdout must not survive a cancelled or invalid attempt.
@@ -981,8 +1024,8 @@ inline_test_self_test_chunks() {
                 : > "$_self_dir/combined.stdout"
                 : > "$_self_dir/combined.stderr"
                 _completion_rc=0
-                ( inline_test_settle_chunk chunk-001 "$_self_dir" \
-                    "$_self_dir/combined.stdout" "$_self_dir/combined.stderr" ) \
+                inline_test_settle_chunk chunk-001 "$_self_dir" \
+                    "$_self_dir/combined.stdout" "$_self_dir/combined.stderr" \
                     > "$_self_dir/reader.log" 2>&1 || _completion_rc=$?
                 if [ "$_completion_case" = success ]; then
                     [ "$_completion_rc" -eq 0 ] && [ -s "$_self_dir/combined.stdout" ] || exit 1
@@ -1125,7 +1168,7 @@ inline_test_merge_pool_timing required
 : > "$run_stdout"
 : > "$run_stderr"
 while IFS='|' read -r settle_job settle_cap; do
-    inline_test_settle_chunk "$settle_job" "$WORKDIR" "$run_stdout" "$run_stderr" "$settle_cap"
+    inline_test_settle_chunk "$settle_job" "$WORKDIR" "$run_stdout" "$run_stderr" "$settle_cap" || exit 1
 done < "$INLINE_TEST_QUEUE"
 inline_test_check_combined "$DISCOVERED" "$run_stdout" "$run_stderr" \
     "$run_counts" "$run_paths"

@@ -32,69 +32,7 @@ if [ ! -x "$COMPILER" ]; then
     exit 1
 fi
 
-. "$ROOT/scripts/lib-gate.sh"
-
-to_unix_path() {
-    if command -v cygpath >/dev/null 2>&1; then
-        cygpath -u "$1"
-    else
-        printf '%s\n' "$1"
-    fi
-}
-
-to_windows_path() {
-    if command -v cygpath >/dev/null 2>&1; then
-        cygpath -w "$1"
-    else
-        printf '%s\n' "$1"
-    fi
-}
-
-short_windows_path() {
-    if command -v cygpath >/dev/null 2>&1; then
-        short_path=$(cygpath -d "$1" 2>/dev/null || true)
-        if [ -n "$short_path" ]; then
-            printf '%s\n' "$short_path"
-            return 0
-        fi
-    fi
-    to_windows_path "$1"
-}
-
-resolve_llvm_ar() {
-    if command -v llvm-ar >/dev/null 2>&1; then
-        command -v llvm-ar
-        return 0
-    fi
-    if command -v llvm-ar.exe >/dev/null 2>&1; then
-        command -v llvm-ar.exe
-        return 0
-    fi
-
-    for candidate_dir in \
-        "/c/Program Files/LLVM/bin" \
-        "/c/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Tools/Llvm/x64/bin" \
-        "/c/Program Files/Microsoft Visual Studio/2022/Professional/VC/Tools/Llvm/x64/bin" \
-        "/c/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/Llvm/x64/bin" \
-        "/c/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/Llvm/x64/bin"; do
-        if [ -x "$candidate_dir/llvm-ar.exe" ]; then
-            printf '%s\n' "$candidate_dir/llvm-ar.exe"
-            return 0
-        fi
-    done
-
-    if command -v powershell.exe >/dev/null 2>&1; then
-        ps_llvm_ar=$(powershell.exe -NoProfile -Command '$cmd = Get-Command llvm-ar.exe -ErrorAction SilentlyContinue; if ($cmd) { $cmd.Source }' |
-            tr -d '\r' |
-            sed -n '1p')
-        if [ -n "$ps_llvm_ar" ]; then
-            to_unix_path "$ps_llvm_ar"
-            return 0
-        fi
-    fi
-
-    return 1
-}
+. "$ROOT/scripts/lib-native-link.sh"
 
 resolve_lld_link_command() {
     if command -v lld-link >/dev/null 2>&1; then
@@ -104,41 +42,6 @@ resolve_lld_link_command() {
     if command -v lld-link.exe >/dev/null 2>&1; then
         printf '%s\n' "lld-link.exe"
         return 0
-    fi
-
-    return 1
-}
-
-find_clang() {
-    if command -v clang.exe >/dev/null 2>&1; then
-        command -v clang.exe
-        return 0
-    fi
-    if command -v clang >/dev/null 2>&1; then
-        command -v clang
-        return 0
-    fi
-
-    for candidate_dir in \
-        "/c/Program Files/LLVM/bin" \
-        "/c/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Tools/Llvm/x64/bin" \
-        "/c/Program Files/Microsoft Visual Studio/2022/Professional/VC/Tools/Llvm/x64/bin" \
-        "/c/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/Llvm/x64/bin" \
-        "/c/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/Llvm/x64/bin"; do
-        if [ -x "$candidate_dir/clang.exe" ]; then
-            printf '%s\n' "$candidate_dir/clang.exe"
-            return 0
-        fi
-    done
-
-    if command -v powershell.exe >/dev/null 2>&1; then
-        ps_clang=$(powershell.exe -NoProfile -Command '$cmd = Get-Command clang.exe -ErrorAction SilentlyContinue; if ($cmd) { $cmd.Source }' |
-            tr -d '\r' |
-            sed -n '1p')
-        if [ -n "$ps_clang" ]; then
-            to_unix_path "$ps_clang"
-            return 0
-        fi
     fi
 
     return 1
@@ -162,19 +65,6 @@ assert_contains() {
         exit 1
     fi
 }
-
-if [ -z "${TYPELISP_WINDOWS_CLANG:-}" ]; then
-    CLANG_PATH=$(find_clang || true)
-    if [ -z "$CLANG_PATH" ]; then
-        fail "missing assembler: clang"
-    fi
-    TYPELISP_WINDOWS_CLANG=$(short_windows_path "$CLANG_PATH")
-fi
-case "$TYPELISP_WINDOWS_CLANG" in
-    *" "*) fail "assembler path contains spaces after short-path conversion: $TYPELISP_WINDOWS_CLANG" ;;
-esac
-export TYPELISP_WINDOWS_CLANG
-echo "[windows-native-link] assembler=$TYPELISP_WINDOWS_CLANG"
 
 run_windows_link_smoke() {
     SMOKE_NAME=$1
@@ -253,13 +143,10 @@ if command -v cygpath >/dev/null 2>&1; then
     NOASM_BIN_DISPLAY=$(cygpath -m "$NOASM_BIN")
 fi
 
-echo "[windows-native-link] build --direct direct-object without assembler"
-# Prebuilt-stdlib programs intentionally fall back to assembly (they call into
-# the sysroot archive), so the direct-object contract is checked with
-# --no-prebuilt-stdlib.
+echo "[windows-native-link] build --direct with the internal COFF assembler"
+# Compile the runtime from source in this lane.
 set +e
-TYPELISP_WINDOWS_DIRECT_OBJECT=1 \
-    TYPELISP_WINDOWS_CLANG=__typelisp_unexpected_assembler_fallback__.exe \
+TYPELISP_WINDOWS_CLANG=__typelisp_unexpected_external_assembler__.exe \
     "$COMPILER" build \
     --direct "$SRC" --target windows-x86_64 -o "$NOASM_BIN" \
     --stdlib-root "$ROOT/stdlib" --no-prebuilt-stdlib \
@@ -295,8 +182,8 @@ cat > "$FALLBACK_SOURCE" <<'EOF'
   (if (= (io.arg-count) 1) 42 1))
 EOF
 
-echo "[windows-native-link] source unsupported semantics use assembler fallback"
-if ! TYPELISP_WINDOWS_CLANG=__typelisp_unexpected_assembler__.exe TYPELISP_WINDOWS_DIRECT_OBJECT=1 \
+echo "[windows-native-link] build source with aggregate globals"
+if ! TYPELISP_WINDOWS_CLANG=__typelisp_unexpected_assembler__.exe \
     "$COMPILER" build --direct "$FALLBACK_SOURCE" --target windows-x86_64 \
     -o "$FALLBACK_SOURCE_BIN" --stdlib-root "$ROOT/stdlib" --no-prebuilt-stdlib \
     > "$WORKDIR/build-source-fallback.stdout" \
@@ -360,15 +247,11 @@ assert_contains "$WORKDIR/build-package-direct-object.stdout" "Built $PACKAGE_BI
 [ ! -e "$PACKAGE_OUTPUT_DIR/windows_direct_object_pkg.tlci" ] || \
     fail "package direct-object build wrote an unexpected tlci artifact"
 [ -x "$PACKAGE_BIN" ] || fail "package direct-object build did not write $PACKAGE_BIN"
-PACKAGE_ASSEMBLER=$(find_clang || true)
-if [ -z "$PACKAGE_ASSEMBLER" ]; then
-    fail "missing assembler for package side-artifact validation"
-fi
-"$PACKAGE_ASSEMBLER" --target=x86_64-pc-windows-msvc -c \
+"$COMPILER" assemble \
     "$PACKAGE_OUTPUT_DIR/windows_direct_object_pkg.s" \
-    -o "$WORKDIR/windows_direct_object_pkg-side.obj"
-[ -s "$WORKDIR/windows_direct_object_pkg-side.obj" ] || \
-    fail "package structured assembly side artifact did not assemble"
+    -o "$WORKDIR/windows_direct_object_pkg-side.obj" --target windows-x86_64
+cmp "$PACKAGE_OUTPUT_DIR/windows_direct_object_pkg.obj" "$WORKDIR/windows_direct_object_pkg-side.obj" || \
+    fail "package COFF object differs from replay of its assembly"
 set +e
 "$PACKAGE_BIN" > "$WORKDIR/package-direct-object.stdout" \
     2> "$WORKDIR/package-direct-object.stderr"
@@ -398,7 +281,7 @@ cat > "$FALLBACK_PACKAGE_DIR/src/main.tl" <<'EOF'
   (if (= (io.arg-count) 1) 42 1))
 EOF
 
-echo "[windows-native-link] package unsupported semantics use assembler fallback"
+echo "[windows-native-link] package build with aggregate globals"
 if ! TYPELISP_WINDOWS_CLANG=__typelisp_unexpected_assembler__.exe "$COMPILER" build --manifest-path "$FALLBACK_PACKAGE_DIR/typelisp.pkg" \
     --target windows-x86_64 --stdlib-root "$ROOT/stdlib" --no-prebuilt-stdlib \
     > "$WORKDIR/build-package-fallback.stdout" \
@@ -426,10 +309,9 @@ fi
 assert_empty "$WORKDIR/package-fallback.stdout"
 assert_empty "$WORKDIR/package-fallback.stderr"
 
-echo "[windows-native-link] run --direct direct-object without assembler"
+echo "[windows-native-link] run --direct with the internal COFF assembler"
 set +e
-TYPELISP_WINDOWS_DIRECT_OBJECT=1 \
-    TYPELISP_WINDOWS_CLANG=__typelisp_unexpected_assembler_fallback__.exe \
+TYPELISP_WINDOWS_CLANG=__typelisp_unexpected_external_assembler__.exe \
     "$COMPILER" run \
     --direct "$SRC" --target windows-x86_64 --stdlib-root "$ROOT/stdlib" \
     --no-prebuilt-stdlib \
@@ -449,8 +331,8 @@ cat > "$TEST_SRC" <<'EOF'
 (cfg test (test direct-object-smoke unit))
 EOF
 
-echo "[windows-native-link] test unsupported semantics use assembler fallback"
-if ! TYPELISP_WINDOWS_CLANG=__typelisp_unexpected_assembler__.exe TYPELISP_WINDOWS_DIRECT_OBJECT=1 \
+echo "[windows-native-link] test with aggregate globals"
+if ! TYPELISP_WINDOWS_CLANG=__typelisp_unexpected_assembler__.exe \
     "$COMPILER" test "$TEST_SRC" --target windows-x86_64 \
     --stdlib-root "$ROOT/stdlib" --no-prebuilt-stdlib \
     > "$WORKDIR/test-fallback.stdout" 2> "$WORKDIR/test-fallback.stderr"; then
@@ -496,12 +378,8 @@ LLVM_AR_PATH=$(resolve_llvm_ar || true)
 if [ -z "$LLVM_AR_PATH" ]; then
     fail "missing deterministic COFF archiver: llvm-ar"
 fi
-CLANG_RUN_PATH=$(find_clang || true)
-if [ -z "$CLANG_RUN_PATH" ]; then
-    CLANG_RUN_PATH=$TYPELISP_WINDOWS_CLANG
-fi
-"$CLANG_RUN_PATH" --target=x86_64-pc-windows-msvc -c \
-    "$LINK_LIB_DIR/ffi_add7.s" -o "$LINK_LIB_DIR/ffi_add7.obj"
+"$COMPILER" assemble "$LINK_LIB_DIR/ffi_add7.s" \
+    -o "$LINK_LIB_DIR/ffi_add7.obj" --target windows-x86_64
 "$LLVM_AR_PATH" --format=coff rcsD \
     "$LINK_LIB_DIR/ffi_add7.lib" \
     "$LINK_LIB_DIR/ffi_add7.obj" \

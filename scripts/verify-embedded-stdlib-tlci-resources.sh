@@ -198,7 +198,7 @@ if [ "${1:-}" = --internal-build-compiler ]; then
         --cfg compiler-build-identity \
         --cfg compile-profile \
         --cfg embedded-stdlib-tlci
-    assemble_and_link "resource opt$_build_opt compiler" \
+    assemble_and_link "$_build_compiler" "resource opt$_build_opt compiler" \
         "$_build_asm" "$_build_obj" "$_build_bin"
     [ -s "$_build_bin" ] || fail "internal opt$_build_opt build emitted no compiler"
     exit 0
@@ -589,7 +589,7 @@ metadata_add "$METADATA" bash "$($BASH_EXE --version | sed -n '1p')"
 if [ "$NL_HOST_OS" = linux ]; then
     metadata_add "$METADATA" native_tool "$(as --version | sed -n '1p')"
 else
-    metadata_add "$METADATA" native_tool "$("$TYPELISP_WINDOWS_CLANG_POSIX" --version | sed -n '1p')"
+    metadata_add "$METADATA" native_tool "$("$COMPILER" --version | sed -n '1p')"
 fi
 
 assertion_add memory-cap required pass "all production workloads use $CAP_BYTES bytes"

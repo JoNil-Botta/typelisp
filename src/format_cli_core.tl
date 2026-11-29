@@ -11,6 +11,7 @@
 (import stdlib.vector)
 (import (vector.vector String) as fmt_svec)
 (import cli_option_core as cli_option)
+(import compiler_diagnostic as cdiag)
 (import format_tokens as tokens)
 (import format_rules)
 (import unified_diff_core as unified_diff)
@@ -43,7 +44,10 @@
   (match (fmt-try-write-formatted-file path formatted)
     [(Ok) 0]
     [(Err message)
-      (io.print-error (str_cat.str-cat message "\n"))
+      (io.print-error
+        (cdiag.compiler-diagnostic-tool-message
+          (ToolWrite)
+          (str_cat.str-cat message "\n")))
       1]))
 
 (define (fmt-source-error-message
@@ -54,14 +58,15 @@
     [span : tokens.FormatSourceSpan
       (tokens.format-source-error-span
         (owned_view.compiler-owned-shared-view err))]
-    (str_cat.str-cat
-      path
-      ":"
-      (string.int->string (tokens.format-source-span-start-line span))
-      ":"
-      (string.int->string (tokens.format-source-span-start-col span))
-      ": "
-      (tokens.format-source-error-message err))))
+    (cdiag.compiler-diagnostic-render-tool-source
+      (&
+        (cdiag.compiler-diagnostic-tool
+          (FmtParse)
+          (cdiag.compiler-diagnostic-simple
+            path
+            (tokens.format-source-span-start-line span)
+            (tokens.format-source-span-start-col span)
+            (tokens.format-source-error-message err)))))))
 
 (define (fmt-config-from [start : i64] [count : i64])
   (:cold) : ResultFmtConfig
@@ -122,9 +127,7 @@
 (define (fmt-format-file [check : bool] [path : String])
   (:cold) : i64
   (let
-    [source : String
-      (byte_buf.to-string
-        (io.read-file (owned_view.compiler-owned-shared-view path)))]
+    [source : String (cli_option.cli-tool-read-source (& path))]
     (match (format_rules.format-rules-render-source-width-result
       (owned_view.compiler-owned-shared-view source)
       80)
@@ -134,10 +137,9 @@
             0
             (begin
               (io.print-error
-                (str_cat.str-cat
-                  "fmt: would reformat "
-                  (owned_view.compiler-owned-shared-view path)
-                  "\n"))
+                (cdiag.compiler-diagnostic-tool-message
+                  (FmtCheck)
+                  (str_cat.str-cat-scoped "fmt: would reformat " path "\n")))
               (fmt-check-diff path source formatted)))
           (if (string.eq source formatted)
             0
@@ -208,7 +210,10 @@
     manifest-path
     has-manifest)
     [(Err message)
-      (io.print-error (str_cat.str-cat message "\n"))
+      (io.print-error
+        (cdiag.compiler-diagnostic-tool-message
+          (ToolDiscovery)
+          (str_cat.str-cat message "\n")))
       1]
     [(Ok source-set) (fmt-package-files check source-set.sources 0)]))
 
@@ -223,5 +228,8 @@
         [(Package check manifest-path has-manifest)
           (fmt-package check manifest-path has-manifest)])]
     [(Err message)
-      (io.print-error (str_cat.str-cat message "\n"))
+      (io.print-error
+        (cdiag.compiler-diagnostic-tool-message
+          (ToolUsage)
+          (str_cat.str-cat message "\n")))
       1]))

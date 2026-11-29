@@ -80,7 +80,7 @@ run_program() {
             tail -n 5 "$_log" 2>/dev/null | sed 's/^/  /' >&2 || true
             fail "$_source: opt$_level compile failed (log: $_log)"
         fi
-        if ! assemble_and_link "$_name.opt$_level" "$_asm" "$_obj" "$_bin" \
+        if ! assemble_and_link "$COMPILER" "$_name.opt$_level" "$_asm" "$_obj" "$_bin" \
             >> "$_log" 2>&1; then
             tail -n 5 "$_log" 2>/dev/null | sed 's/^/  /' >&2 || true
             fail "$_source: opt$_level assemble/link failed (log: $_log)"

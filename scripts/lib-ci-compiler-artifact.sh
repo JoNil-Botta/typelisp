@@ -567,7 +567,19 @@ cica_publish() {
     mv "$_dir" "$_draft/roles/$_role"
     printf '[ci-compiler-artifact] snapshot %s %sms\n' "$_role" "$(($(date +%s%3N)-_started))" >&2
 }
-# cica_init SCOPE PLAN [REQUEST]: PLAN is ci-verify.sh's plan (gate IDs
+cica_record_tool() {
+    _exe=$2
+    # The seed's override can be an executable name or an absolute path.
+    case "$_exe" in
+        */*) ;;
+        *) _exe=$(command -v "$_exe") || cica_fail "missing provenance tool: $1" ;;
+    esac
+    _tool_hash=$(cica_sha "$_exe") || cica_fail "cannot hash provenance tool: $1"
+    _tool_version=$("$_exe" --version) || cica_fail "cannot identify provenance tool: $1"
+    cica_jq -cn --arg k "$1" --arg h "$_tool_hash" --arg v "$_tool_version" '{key:$k,value:{sha256:$h,version:$v}}'
+}
+
+# cica_init SCOPE PLAN [REQUEST] [SEED]: PLAN is ci-verify.sh's plan (gate IDs
 # first) and REQUEST its --gates selection, empty for the whole host table.
 cica_init() {
     [ ! -e "$CICA_WORK" ] || cica_fail 'envelope root is not fresh'
@@ -578,13 +590,28 @@ cica_init() {
     printf '%s\n' "${3:-}" | tr ',' '\n' | sed '/^$/d' | LC_ALL=C sort -u > "$CICA_WORK/draft/lane/requested.txt"
     [ -s "$CICA_WORK/draft/lane/plan.txt" ] && cica_lane_ids_ok "$CICA_WORK/draft/lane" || cica_fail 'unsafe or empty lane plan'
     cica_sources > "$CICA_WORK/draft/source-set.sha256"
-    case "$CICA_HOST" in linux) _tools='as ld' ;; windows) _tools='clang lld-link' ;; esac
-    for _tool in $_tools; do
-        _exe=$(command -v "$_tool")
-        case "$_tool" in clang) _exe=${TYPELISP_WINDOWS_CLANG:-$_exe} ;; lld-link) _exe=${TYPELISP_WINDOWS_LINK:-$_exe} ;; esac
-        if command -v cygpath >/dev/null 2>&1; then _exe=$(cygpath -u "$_exe"); fi
-        cica_jq -cn --arg k "$_tool" --arg h "$(cica_sha "$_exe")" --arg v "$("$_exe" --version)" '{key:$k,value:{sha256:$h,version:$v}}'
-    done > "$CICA_SCRATCH/tools"
+    case "$CICA_HOST" in
+        linux)
+            cica_record_tool as "$(command -v as)"
+            cica_record_tool ld "$(command -v ld)"
+            ;;
+        windows)
+            (
+                ROOT=$CICA_ROOT
+                . "$ROOT/scripts/lib-native-link.sh"
+                if [ -n "${TYPELISP_WINDOWS_LINK:-}" ]; then
+                    _linker=$(to_unix_path "$TYPELISP_WINDOWS_LINK")
+                else
+                    _linker=$(command -v lld-link || command -v lld-link.exe)
+                fi
+                cica_record_tool lld-link "$_linker"
+                if [ -n "${4:-}" ] && ! windows_seed_has_assembler "$4"; then
+                    configure_windows_clang_env >&2
+                    cica_record_tool clang "$TYPELISP_WINDOWS_CLANG_POSIX"
+                fi
+            )
+            ;;
+    esac > "$CICA_SCRATCH/tools"
     cica_jq -sS from_entries "$CICA_SCRATCH/tools" > "$CICA_WORK/draft/toolchain.json"
 }
 # The lane receipt: the plan and request recorded at init, every planned

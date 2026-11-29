@@ -260,9 +260,8 @@ build_invariance_write_src_weights() {
 # from the producer's byte-verified `src_core.tli` via `--extra-tli`. Those
 # entries never mix with full-source src/ entries or non-src/ test programs,
 # and pack up to 10 cases per chunk so 4 workers run them in parallel well
-# within 2048 MiB. Selfhost main compiles, the 8 GiB codegen/backend memory
-# gates, and the three tests invoking `: Decls`-generated macros stay on full
-# source.
+# within 2048 MiB. Selfhost main and the complete codegen smoke stay on full
+# source. The separate 8 GiB backend-tests build also uses full source.
 build_invariance_source_uses_src_core_tli() {
     _bib_tli_name=$1
     _bib_tli_source=$2
@@ -274,12 +273,7 @@ build_invariance_source_uses_src_core_tli() {
         *) return 1 ;;
     esac
     case "$_bib_tli_source" in
-        src/main.tl | \
-        src/tests/compiler_codegen_smoke_suite.tl | \
-        src/tests/compiler_backend_smoke.tl | \
-        src/tests/compiler_frontend_smoke_suite.tl | \
-        src/tests/compiler_parse_smoke.tl | \
-        src/tests/tlci_loader_smoke.tl)
+        src/main.tl | src/tests/compiler_codegen_smoke_suite.tl)
             return 1
             ;;
     esac
@@ -294,11 +288,7 @@ build_invariance_chunk_uses_src_core_tli() {
         $1 ~ /^selfhost_main_/ { exit 1 }
         $2 !~ /^src\// { exit 1 }
         $2 == "src/main.tl" ||
-            $2 == "src/tests/compiler_codegen_smoke_suite.tl" ||
-            $2 == "src/tests/compiler_backend_smoke.tl" ||
-            $2 == "src/tests/compiler_frontend_smoke_suite.tl" ||
-            $2 == "src/tests/compiler_parse_smoke.tl" ||
-            $2 == "src/tests/tlci_loader_smoke.tl" { exit 1 }
+            $2 == "src/tests/compiler_codegen_smoke_suite.tl" { exit 1 }
         END { if (NR == 0) exit 1 }
     ' "$1"
 }
@@ -348,11 +338,7 @@ build_invariance_write_chunks() {
             if (name ~ /^selfhost_main_/) return 0
             if (!compiler_source(source)) return 0
             if (source == "src/main.tl" ||
-                source == "src/tests/compiler_codegen_smoke_suite.tl" ||
-                source == "src/tests/compiler_backend_smoke.tl" ||
-                source == "src/tests/compiler_frontend_smoke_suite.tl" ||
-                source == "src/tests/compiler_parse_smoke.tl" ||
-                source == "src/tests/tlci_loader_smoke.tl") {
+                source == "src/tests/compiler_codegen_smoke_suite.tl") {
                 return 0
             }
             return 1
@@ -414,11 +400,12 @@ build_invariance_chunk_is_codegen_smoke() {
 }
 
 # Pool admission of one producer's chunk, printed as `CAP_MIB RANK`. Every
-# chunk runs under its hard cap; the classes follow measured hosted peaks with
-# >= 1.8x headroom. The opt1-built complete codegen smoke (3.5 GiB) keeps the
-# full 8 GiB ownership-regression cap; whole-compiler opt2 selfhost compiles
-# (3.7 GiB) get 6 GiB; the opt1 selfhost compile (1.1 GiB) and opt2-built
-# codegen smoke get 4 GiB. Hydrated `src/` test chunks using `--extra-tli
+# chunk runs under its hard cap. The opt1-built complete codegen smoke keeps
+# the 8 GiB ownership-regression cap and starts first (rank 0). The opt2
+# selfhost compiles and the opt2-built codegen smoke peak near 2.5 GiB and
+# get 3072 MiB (rank 3). The opt1 selfhost compile peaks near 1.1 GiB and
+# gets 2048 MiB (rank 4).
+# Hydrated `src/` test chunks using `--extra-tli
 # src_core.tli` (measured <= 1.05 GiB across all 43 entries at once) get
 # 2048 MiB (rank 5). Full-source `src/` chunks use 3-tier right-sized caps by
 # max transitive LOC across their src/ entries (fail-closed to 4 GiB if any
@@ -436,14 +423,14 @@ build_invariance_chunk_class() {
     _bib_class_src_core_tli=${5:-0}
     if build_invariance_chunk_is_codegen_smoke "$_bib_class_chunk"; then
         if [ "$_bib_class_producer" = opt1-built ]; then
-            printf '8192 2\n'
+            printf '8192 0\n'
         else
-            printf '4096 2\n'
+            printf '3072 3\n'
         fi
     elif build_invariance_chunk_is_selfhost "$_bib_class_chunk"; then
         case "$(awk -F'|' 'NR == 1 { print $1; exit }' "$_bib_class_chunk")" in
-            selfhost_main_opt2) printf '6144 1\n' ;;
-            *) printf '4096 4\n' ;;
+            selfhost_main_opt2) printf '3072 3\n' ;;
+            *) printf '2048 4\n' ;;
         esac
     elif [ "$_bib_class_src_core_tli" -eq 1 ] && build_invariance_chunk_uses_src_core_tli "$_bib_class_chunk"; then
         printf '2048 5\n'

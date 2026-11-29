@@ -4826,8 +4826,21 @@
     session
     (if (< compiler-comptime-host-stack-len 1)
       tlci.tlci-host-callback-status-bad-request
-      (compiler-comptime-host-expr-string-value-step!
-        (compiler-comptime-host-stack-value 1)))))
+      (let
+        [value : ctfe_support.CompilerCtfeValue
+          (compiler-comptime-host-stack-value 1)]
+        (match value
+          [(String _ _) tlci.tlci-host-callback-status-ok]
+          [(Name text name-id)
+            (compiler-comptime-host-replace!
+              1
+              (String
+                (string.copy text)
+                (ctfe_support.ctfe-name-text-id
+                  (compiler-comptime-host-structural-session)
+                  (& text)
+                  name-id)))]
+          [_ (compiler-comptime-host-expr-string-value-step! value)])))))
 
 ;; The `comptime.expr-string?` guard, answering the same 1/0-as-data the
 ;; interpreted inspector answers for an Expr operand. Refs #5701.
@@ -5251,10 +5264,8 @@
               (string.substring text arg-b _arg-c))))]
       [(None) tlci.tlci-host-callback-status-bad-request])))
 
-;; expr-string-from-value: pop a comptime String and push the string
-;; literal expression `ctfe-eval-expr-string-call` builds -- the popped
-;; value's own intern id and the `String` expression type, so a template
-;; embeds exactly the literal interpretation would.
+;; Build the same string literal as interpreted CTFE, projecting a Name's
+;; spelling when the operand came from syntax inspection.
 (define (compiler-comptime-host-callback-expr-string-from-value
   [session : i64]
   [_arg-a : i64]
@@ -5264,9 +5275,10 @@
     session
     (if (< compiler-comptime-host-stack-len 1)
       tlci.tlci-host-callback-status-bad-request
-      (match (ctfe_support.ctfe-value-named
-        (compiler-comptime-host-stack-value 1))
-        [(Some _ string-id)
+      (match (ctfe_support.ctfe-value-string-literal-id
+        (compiler-comptime-host-structural-session)
+        (& (compiler-comptime-host-stack-value 1)))
+        [(Some string-id)
           (let
             [env : ctfe_support.CtfeEnv (compiler-comptime-host-ctfe-env)]
             (compiler-comptime-host-replace!

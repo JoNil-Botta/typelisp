@@ -318,7 +318,7 @@ resolve_stage_observation() {
         sed 's/^/  /' "$_cm_stage_compile_stderr" >&2 || true
         fail "$_cm_stage_name compiler could not emit the stage witness"
     fi
-    if ! assemble_and_link \
+    if ! assemble_and_link "$_cm_stage_compiler" \
         "cross-mode-$_cm_stage_name" \
         "$_cm_stage_asm" \
         "$_cm_stage_obj" \

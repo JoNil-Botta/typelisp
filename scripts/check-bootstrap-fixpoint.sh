@@ -226,6 +226,14 @@ if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ]; then
     fi
     echo "[bootstrap] isolated stdlib mutation prepared: stdlib.core_macros/when"
 fi
+# Fatal sites retain source paths in release builds. Use the same logical
+# path when the parity compile addresses the sources from its isolated cwd.
+BOOTSTRAP_REMAP_ROOT=$BOOTSTRAP_SOURCE_ROOT
+if [ "$HOST_OS" = windows ]; then
+    BOOTSTRAP_REMAP_ROOT=$(cygpath -am "$BOOTSTRAP_REMAP_ROOT")
+fi
+BOOTSTRAP_REMAP_PATH_PREFIX="$BOOTSTRAP_REMAP_ROOT/="
+
 BOOTSTRAP_STDLIB_ROOT="$BOOTSTRAP_SOURCE_ROOT/stdlib"
 BOOTSTRAP_COMPILER_ROOT="$BOOTSTRAP_SOURCE_ROOT/src"
 BOOTSTRAP_SRC_ABS="$BOOTSTRAP_COMPILER_ROOT/main.tl"
@@ -300,9 +308,9 @@ run_bootstrap_compile() {
     shift
     if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ]; then
         run_with_heartbeat \
-            "$_btc_label" env -C "$BOOTSTRAP_SOURCE_ROOT" TYPELISP_SYSROOT=none "$@" || return $?
+            "$_btc_label" env -C "$BOOTSTRAP_SOURCE_ROOT" TYPELISP_SYSROOT=none TYPELISP_REMAP_PATH_PREFIX="$BOOTSTRAP_REMAP_PATH_PREFIX" "$@" || return $?
     else
-        run_with_heartbeat "$_btc_label" env TYPELISP_SYSROOT=none "$@" || return $?
+        run_with_heartbeat "$_btc_label" env TYPELISP_SYSROOT=none TYPELISP_REMAP_PATH_PREFIX="$BOOTSTRAP_REMAP_PATH_PREFIX" "$@" || return $?
     fi
     if [ -n "${TYPELISP_CI_BOOTSTRAP_ENVELOPE_DIR:-}" ]; then
         [ "$BOOTSTRAP_TLCI_MUTATION" -eq 0 ] || return 1
@@ -512,10 +520,7 @@ check_stage1_compile_cli() {
         assert_contains "$STAGE1_CLI_DEBUG_ASM" ".cv_loc "
         assert_contains "$STAGE1_CLI_DEBUG_ASM" ".cv_filechecksums"
         assert_contains "$STAGE1_CLI_DEBUG_ASM" ".cv_linetable "
-        "$TYPELISP_WINDOWS_CLANG_POSIX" \
-            --target=x86_64-pc-windows-msvc \
-            -c "$STAGE1_CLI_DEBUG_ASM" \
-            -o "$STAGE1_CLI_DEBUG_OBJ"
+        "$STAGE1_BIN" assemble "$STAGE1_CLI_DEBUG_ASM" -o "$STAGE1_CLI_DEBUG_OBJ" --target windows-x86_64
     else
         assert_contains "$STAGE1_CLI_DEBUG_ASM" ".file "
         assert_contains "$STAGE1_CLI_DEBUG_ASM" ".loc "
@@ -765,6 +770,11 @@ bootstrap_compiler_phase() {
     bootstrap_step stage3 link assemble_compiler_output_and_link "$STAGE2_BIN" "stage3" "$STAGE3_ASM" "$STAGE3_OBJ" "$STAGE3_BIN"
 
     bootstrap_resolve_fixpoint
+    case "$BOOTSTRAP_COMPILER_STAGE" in
+        stage3) bootstrap_step stage3 object-parity cmp "$STAGE2_OBJ" "$STAGE3_OBJ" || return $? ;;
+        stage4) bootstrap_step stage4 object-parity cmp "$STAGE3_OBJ" "$STAGE4_OBJ" || return $? ;;
+    esac
+    echo "[bootstrap] converged objects are identical"
     bootstrap_mutation_step "$BOOTSTRAP_COMPILER_STAGE" image \
         build_bootstrap_embedded_stdlib "$BOOTSTRAP_COMPILER_BIN"
     bootstrap_mutation_step "$BOOTSTRAP_COMPILER_STAGE" snapshot \
@@ -804,7 +814,7 @@ bootstrap_parity_phase() {
     fi
     echo "[bootstrap] stage2 embedded-provenance parity"
     EMBEDDED_PARITY_ASM="$WORKDIR/stage3-embedded.s"
-    bootstrap_step stage2 parity run_with_heartbeat "stage2 embedded parity" env -u TYPELISP_STDLIB_ROOT -C "$WORKDIR" TYPELISP_SYSROOT=none "$STAGE2_BIN" compile "$BOOTSTRAP_SRC_ABS" -o "$EMBEDDED_PARITY_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
+    bootstrap_step stage2 parity run_with_heartbeat "stage2 embedded parity" env -u TYPELISP_STDLIB_ROOT -C "$WORKDIR" TYPELISP_SYSROOT=none TYPELISP_REMAP_PATH_PREFIX="$BOOTSTRAP_REMAP_PATH_PREFIX" "$STAGE2_BIN" compile "$BOOTSTRAP_SRC_ABS" -o "$EMBEDDED_PARITY_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
     if ! cmp -s "$STAGE3_ASM" "$EMBEDDED_PARITY_ASM"; then
         echo "embedded-provenance stage2 output differs from stage3.s" >&2
         exit 1

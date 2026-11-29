@@ -308,5 +308,5 @@
       (fe-assert
         (string.eq
           (fcli.fmt-source-error-message "bad.tl" err)
-          "bad.tl:2:3: format lexer: malformed number literal")
+          "error[E0605]: bad.tl:2:3: format lexer: malformed number literal")
         "CLI malformed exponent path diagnostic changed")]))

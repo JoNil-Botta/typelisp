@@ -1,0 +1,3 @@
+# A loaded module must also be imported by the macro's definition module.
+macro_definition_import_caller_only|check-fail|tests/safety/macro_definition_imports/caller_only.tl|-|unknown qualified name deps.values.answer
+macro_definition_import_loaded_elsewhere|check-fail|tests/safety/macro_definition_imports/loaded_elsewhere.tl|-|unknown qualified name deps.values.answer

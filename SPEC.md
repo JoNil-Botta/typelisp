@@ -10690,37 +10690,21 @@ compiles them in one compiler process; with a batch, `--no-entry` applies to
 every entry.
 
 With `--windows-coff-plan <result-plan>` and
-`--target windows-x86_64`, batch input rows instead use
-`input|object|assembly[|force-assembly]`. An automatic row writes a COFF object
-when object lowering is semantically complete for every source instruction and
-the compiler-owned image is serializable and linkable by the freestanding
-Windows runtime contract; otherwise it writes assembly. `force-assembly`
-bypasses the object attempt and preserves the legacy assembly bytes.
+`--target windows-x86_64`, batch input rows use
+`input|object|assembly[|force-assembly]`. The compiler emits final Windows
+assembly once per row. An automatic row with an entry point assembles that
+text in-process into the requested COFF object. `force-assembly` and
+`--no-entry` select the assembly output path.
 
-After every row succeeds, the compiler writes deterministic
-`source|kind|path|reason|archive` result rows in input order. `kind` is `coff-object` or
-`assembly`; an object uses reason `none`, a forced row uses
-`forced-assembly`, and automatic fallback uses one of
-`unsupported-object-semantics`, `unsupported-coff-image`,
-`unsupported-external-relocation`,
-`missing-entry-symbol`, `missing-runtime-entry`, `empty-text-section`,
-`unsupported-object-abi:windows-x86_64:call`,
-`unsupported-object-abi:windows-x86_64:function-entry`, or
-`unsupported-object-abi:windows-x86_64:function-return`. The three
-target-scoped ABI reasons identify, respectively, an ordinary call, a function
-entry signature, or a returned value whose ABI shape is outside the temporary
-proven subset accepted by direct Windows object lowering.
-An external relocation target is linkable only when the compiler's per-target
-runtime binding table declares it with the object route. That table also
-supplies the import libraries Windows source builds link. A relocation against
-any other external symbol falls back with `unsupported-external-relocation`.
-The table never names a compiler-owned runtime symbol (`tl_` or `_tl_`).
-`archive` is `stdlib-archive` when the row was lowered against the prebuilt
-stdlib, so its link must add the sysroot `libstdlib.a`, and `none` otherwise.
-Compile, type, backend, object-serialization, and file-write errors fail the
-batch and do not produce the result plan. Each source is loaded, checked,
-lowered, and optimized once; an automatic assembly fallback renders from that
-same optimized program.
+After every row succeeds, the compiler writes
+`source|kind|path|reason|archive` result rows in input order. `kind` is
+`coff-object` or `assembly`. An object uses reason `none`, a forced row
+uses `forced-assembly`, and an automatic no-entry row uses
+`missing-entry-symbol`. `archive` is `stdlib-archive` when lowering used
+the prebuilt stdlib, so the linker must include the sysroot `libstdlib.a`.
+Other rows use `none`. Each row is loaded, checked, lowered, and optimized
+once. A compile, assembly, or file-write error aborts the batch before it
+publishes the result plan.
 
 A compiler built with `--cfg compile-profile` additionally writes
 `compile-batch-profile` rows to stderr at stable per-entry boundaries: entry
@@ -10870,9 +10854,9 @@ computed ifs, folds) and explicit fallback shells for unsupported bodies in
 the same profile directory. `inspect` validates and
 renders `.tlci` files without executing or loading contained code.
 
-Linux native build/run uses `as` and `ld`. Windows native build/run uses
-`clang --target=x86_64-pc-windows-msvc` and `lld-link`, links against the
-CRT, and emits a console `.exe`.
+TypeLisp's native build/run assembles ELF objects for Linux and COFF objects
+for Windows. Linux links with `ld`. Windows links with a COFF linker,
+uses the freestanding `_tl_start` entry, and emits a console `.exe`.
 
 `typelisp repl` supports `.help`, `.type <expr>`, `.load <file>`, and `.exit`.
 Top-level declarations are remembered for later commands. `.load` reads a

@@ -130,7 +130,6 @@ fi
 configure_toolchain linker-only
 
 # Check the target toolchain before doing heavy work.
-TARGET_CLANG=
 TARGET_AR=
 TARGET_AR_KIND=
 if [ "$TARGET" = linux-x86_64 ]; then
@@ -138,32 +137,7 @@ if [ "$TARGET" = linux-x86_64 ]; then
     TARGET_AR=ar
     TARGET_AR_KIND=gnu
 else
-    if [ -n "${TYPELISP_WINDOWS_CLANG_POSIX:-}" ]; then
-        TARGET_CLANG=$TYPELISP_WINDOWS_CLANG_POSIX
-    elif [ -n "${TYPELISP_WINDOWS_CLANG:-}" ]; then
-        TARGET_CLANG=$(to_unix_path "$TYPELISP_WINDOWS_CLANG")
-    else
-        TARGET_CLANG=$(find_clang) || fail "build-stdlib-sysroot: windows target requires 'clang'"
-    fi
-    TARGET_CLANG_RESOLVED=$TARGET_CLANG
-    case "$TARGET_CLANG_RESOLVED" in
-        */*) ;;
-        *)
-            TARGET_CLANG_RESOLVED=$(command -v "$TARGET_CLANG_RESOLVED" 2>/dev/null || printf '%s' "$TARGET_CLANG_RESOLVED")
-            ;;
-    esac
-    TARGET_CLANG_DIR=$(dirname -- "$TARGET_CLANG_RESOLVED")
-    if [ -x "$TARGET_CLANG_DIR/llvm-ar.exe" ]; then
-        TARGET_AR="$TARGET_CLANG_DIR/llvm-ar.exe"
-        TARGET_AR_KIND=llvm-coff
-    elif [ -x "$TARGET_CLANG_DIR/llvm-ar" ]; then
-        TARGET_AR="$TARGET_CLANG_DIR/llvm-ar"
-        TARGET_AR_KIND=llvm-coff
-    elif command -v llvm-ar >/dev/null 2>&1; then
-        TARGET_AR=$(command -v llvm-ar)
-        TARGET_AR_KIND=llvm-coff
-    elif command -v llvm-ar.exe >/dev/null 2>&1; then
-        TARGET_AR=$(command -v llvm-ar.exe)
+    if TARGET_AR=$(resolve_llvm_ar); then
         TARGET_AR_KIND=llvm-coff
     elif command -v lib.exe >/dev/null 2>&1; then
         TARGET_AR=$(command -v lib.exe)
@@ -205,7 +179,7 @@ TOOL_SOURCE_HASHES=$(
 )
 TOOL_SOURCE_HASH=$(printf '%s\n' "$TOOL_SOURCE_HASHES" | LC_ALL=C sort | ci_compiler_artifact_sha256_stdin)
 COMPILER_HASH=$(ci_compiler_artifact_sha256_stdin < "$COMPILER")
-TOOL_KEY=$(printf '%s\n' "$COMPILER_HASH" "$TOOL_SOURCE_HASH" "$NL_HOST_OS" "$TLCI_HASH" "tool-opt-1" |
+TOOL_KEY=$(printf '%s\n' "$COMPILER_HASH" "$TOOL_SOURCE_HASH" "$NL_HOST_OS" "$TLCI_HASH" "tool-opt-1-typelisp-assembler" |
     ci_compiler_artifact_sha256_stdin)
 TOOL_CACHE="$ROOT/target/build-stdlib-sysroot/tools/$TOOL_KEY"
 BUILDER_BIN="$TOOL_CACHE/build-stdlib-sysroot$NL_BIN_EXT"
@@ -282,7 +256,7 @@ bounded_pool_run_job() {
     if [ "$TARGET" = linux-x86_64 ]; then
         "$COMPILER" assemble "$ASM_DIR/$_asm_file" -o "$OBJ_DIR/$_obj_file"
     else
-        "$TARGET_CLANG" --target=x86_64-pc-windows-msvc -c "$ASM_DIR/$_asm_file" -o "$OBJ_DIR/$_obj_file"
+        "$COMPILER" assemble "$ASM_DIR/$_asm_file" -o "$OBJ_DIR/$_obj_file" --target "$TARGET"
     fi
 }
 

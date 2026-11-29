@@ -413,7 +413,8 @@
   [instruction : i64]
   [place : i64]
   [source : (& source OwnershipSource)]
-  [message : String]) : OwnershipResult
+  [message : String])
+  (:cold) : OwnershipResult
   (OwnershipResult.Err
     (OwnershipFailure
       kind
@@ -436,7 +437,8 @@
   [loan : i64]
   [conflicting : i64]
   [source : (& source OwnershipSource)]
-  [message : String]) : OwnershipResult
+  [message : String])
+  (:cold) : OwnershipResult
   (match (ownership-failure
     OwnershipFailureKind.Loan
     block
@@ -2034,7 +2036,8 @@
 (define (ownership-liveness-exhausted
   [body : (& body OwnershipBody)]
   [block : i64]
-  [instruction : i64]) : OwnershipFailure
+  [instruction : i64])
+  (:cold) : OwnershipFailure
   (let
     [source : OwnershipSource
       (if (ownership-index? block (array-length body.blocks))
@@ -3569,7 +3572,8 @@
 (define (ownership-held-summary
   [body : (& body OwnershipBody)]
   [state : (& state (__tl_dyn-array i64))]
-  [root : i64]) : i64
+  [root : i64])
+  (:cold) : i64
   (let
     [count : i64 (array-length body.places)]
     [parent? : (__tl_dyn-array bool) (__tl_make-array bool count)]
@@ -6584,7 +6588,8 @@
   [source : (& source OwnershipSource)]
   [instruction : i64]
   [work : (&mut work i64)]
-  [limits : OwnershipLimits]) : bool
+  [limits : OwnershipLimits])
+  (:cold) : bool
   (ownership-cleanup-emit!
     output
     (OwnershipOperation.CleanupFailure 0)

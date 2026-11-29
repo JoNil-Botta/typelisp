@@ -731,28 +731,23 @@
   [seconds : i64]) : bool
   (let
     [asm : String (string.append stem ".s")]
-    [obj : String
-      (string.append
-        stem
-        (cfg
-          windows
-          (if spmd
-            ".o"
-            ".obj")
-          ".o"))]
+    [obj : String (string.append stem (cfg windows ".obj" ".o"))]
     [exe : String (program-path stem)]
     [as-stem : String (string.append stem ".assemble")]
     [ld-stem : String (string.append stem ".link")]
     [as-args : words.Vec (words.new)]
     (cfg
       windows
-      (begin
-        (words.push-ref! (&mut as-args) "--target=x86_64-pc-windows-msvc")
-        (words.push-ref! (&mut as-args) "-c"))
+      (words.push-ref! (&mut as-args) "assemble")
       (when spmd (words.push-ref! (&mut as-args) "assemble")))
     (words.push-ref! (&mut as-args) (string.copy (& asm)))
     (words.push-ref! (&mut as-args) "-o")
     (words.push-ref! (&mut as-args) (string.copy (& obj)))
+    (cfg
+      windows
+      (begin
+        (words.push-ref! (&mut as-args) "--target")
+        (words.push-ref! (&mut as-args) "windows-x86_64")))
     (let
       [status : i64 (run (& tools.assembler) (& as-args) (& as-stem) seconds)]
       (unless

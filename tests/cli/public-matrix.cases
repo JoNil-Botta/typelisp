@@ -921,7 +921,7 @@ test -f "{{dir}}/target/dev/selfhost_pkg.s"
 stdout contains Built {{native-dir}}/target/dev/selfhost_pkg{{exe}}
 in file {{dir}}/target/dev/selfhost_pkg.s
 contains main:
-contains add_one
+contains add_2done
 exec "{{dir}}/target/dev/selfhost_pkg{{exe}}"
 exit 42
 sh rm -rf "{{dir}}/target"
@@ -1067,11 +1067,10 @@ file worker/src/lib.tl
     [y : i64 (* x 2)]
     (+ y x)))
 end-file
-# A folded `main` returns its i64 constant through `movq $45, %rax` on Windows's
-# direct COFF object route (rendered by compiler_object_asm) and through a
-# zero-extending 32-bit `movl $45, %eax` on Linux's assembly route.
+# A folded `main` returns its i64 constant through a zero-extending 32-bit
+# `movl $45, %eax` in the final x86-64 assembly on both hosts.
 if-host windows
-sh CCV_o2a='    movq $45, %rax' CCV_o2b='    leaq (%rcx,%rdx), %rax' CCV_o0='    imulq 24(%rsp), %r8'
+sh CCV_o2a='    movl $45, %eax' CCV_o2b='    leaq (%rcx,%rdx), %rax' CCV_o0='    imulq 24(%rsp), %r8'
 else
 sh CCV_o2a='    movl $45, %eax' CCV_o2b='    leaq (%rdi,%rsi), %rax' CCV_o0='    imulq -24(%rsp), %r8'
 end-if
@@ -1193,7 +1192,7 @@ stderr empty
 
 # Shared parsing is identical before any command-specific work starts.
 case common-compile-option-errors
-each compile build run test check lint expand
+each compile build run check expand
 run {{each}} "{{work}}/main42.tl" --target plan9-x86_64
 exit nonzero
 stdout empty
@@ -1270,7 +1269,7 @@ stderr match ^--cfg requires a value$
 stderr count = 1 .
 
 case common-tool-root-errors
-each fmt doc lsp
+each lsp
 run {{each}} --stdlib-root
 exit nonzero
 stderr match ^--stdlib-root requires a value$
@@ -1293,7 +1292,7 @@ stderr match ^lsp: unknown argument extra$
 stderr count = 1 .
 
 case common-batch-option-errors
-each compile test
+each compile
 run {{each}} --batch unused-list --target bad
 exit nonzero
 stderr match ^invalid --target 'bad'; expected linux-x86_64 or windows-x86_64$

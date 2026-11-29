@@ -133,7 +133,7 @@ build_current_cli_for_format() {
         exit 1
     }
 
-    assemble_and_link "current-formatter" "$CURRENT_CLI_ASM" "$CURRENT_CLI_OBJ" "$CURRENT_CLI_BIN"
+    assemble_seed_output_and_link "$COMPILER" "current-formatter" "$CURRENT_CLI_ASM" "$CURRENT_CLI_OBJ" "$CURRENT_CLI_BIN"
 }
 
 select_current_cli_for_format() {
@@ -178,6 +178,15 @@ if [ "$SELF_TEST_CURRENT_COMPILER_MODE" -eq 1 ]; then
     echo "TypeLisp format compiler selection self-test passed."
     exit 0
 fi
+
+FORMAT_WORKERS=${TYPELISP_FORMAT_WORKERS:-4}
+case "$FORMAT_WORKERS" in
+    1 | 2 | 3 | 4) ;;
+    *)
+        echo "TYPELISP_FORMAT_WORKERS must be an integer from 1 to 4" >&2
+        exit 2
+        ;;
+esac
 
 # Check every git-tracked *.tl file in the repository so TypeLisp code in any
 # directory (including tools/, benchmarks/) meets the same formatting standard.
@@ -235,13 +244,35 @@ if [ -s "$CHECK_FILES" ] && ! xargs "$COMPILER" fmt --check < "$CHECK_FILES"; th
     exit 1
 fi
 
+check_current_format_batches() {
+    if [ "$FORMAT_WORKERS" -eq 1 ]; then
+        xargs -n "$FORMAT_BATCH_SIZE" "$CURRENT_CLI_BIN" fmt --check < "$METADATA_FILES"
+        return $?
+    fi
+
+    # Git Bash xargs starts the native formatter directly. Keep its successful
+    # path free of per-batch shell launches and replay failures in file order.
+    if xargs -P "$FORMAT_WORKERS" -n "$FORMAT_BATCH_SIZE" "$CURRENT_CLI_BIN" fmt --check \
+        < "$METADATA_FILES" > "$WORKDIR/parallel.stdout" 2> "$WORKDIR/parallel.stderr"; then
+        [ ! -s "$WORKDIR/parallel.stdout" ] || cat "$WORKDIR/parallel.stdout"
+        [ ! -s "$WORKDIR/parallel.stderr" ] || cat "$WORKDIR/parallel.stderr" >&2
+        return 0
+    fi
+    if xargs -n "$FORMAT_BATCH_SIZE" "$CURRENT_CLI_BIN" fmt --check < "$METADATA_FILES"; then
+        # Fail closed if the failure only occurs with concurrent batches.
+        cat "$WORKDIR/parallel.stdout"
+        cat "$WORKDIR/parallel.stderr" >&2
+    fi
+    return 1
+}
+
 if [ -s "$METADATA_FILES" ]; then
     echo "Checking current-syntax-aware TypeLisp formatting for $metadata_count file(s) in batches of up to $FORMAT_BATCH_SIZE."
     select_current_cli_for_format
     # Batch the driver invocations: one process per batch keeps the formatter's
     # arena bounded, which Windows runners enforce as a system commit limit
     # (error 1455) when a single invocation spans the whole tree.
-    if ! xargs -n "$FORMAT_BATCH_SIZE" "$CURRENT_CLI_BIN" fmt --check < "$METADATA_FILES"; then
+    if ! check_current_format_batches; then
         echo "Current-syntax-aware TypeLisp format check failed." >&2
         echo "Run: $CURRENT_CLI_BIN fmt --check \$(cat $METADATA_FILES)" >&2
         exit 1

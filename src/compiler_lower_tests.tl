@@ -14375,7 +14375,7 @@
           (ci.intern "test-macro")
           (ci.intern "test-module")
           1360
-          0)]
+          (tc_core.TcContext 0 (tc_core.TcJobState 0) 0 0 0 0 0))]
       [hyg-when-id : i64
         (tc_core.macro-hygiene-local-id session hygiene-ctx 1 when-id)]
       [hyg-x-id : i64
@@ -19124,8 +19124,43 @@
         ok)]
     [(Err _) false]))
 
+(define (lower-test-function-cold?
+  [funcs : (& funcs ir.CompilerIrFunctionSeq)]
+  [name : String]) : bool
+  (match (lower-test-function-seq-find funcs name)
+    [(No) false]
+    [(Some func)
+      (match func
+        [(Function _ _ _ _ _ _ cold?) cold?])]))
+
+(define (compiler-lower-global-init-cold-ok?) : bool
+  (match (lower.lower-compiler-source (compiler-lower-inline-global-source))
+    [(Ok program _ lower-owner)
+      (let
+        [ok : bool
+          (match program
+            [(Program globals functions _ _authority)
+              (and
+                (lower-test-function-cold?
+                  (& functions)
+                  (lower-test-global-init-name (& globals) "triple"))
+                (lower-test-function-cold?
+                  (& functions)
+                  (lower-test-global-init-name (& globals) "pair"))
+                (not (lower-test-function-cold? (& functions) "main")))])]
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        ok)]
+    [(Err _) false]))
+
 (test
   compiler-lower-inline-global-shape
   (test.assert-true
     (compiler-lower-inline-global-shape-ok?)
     "memory-class globals are inline cells written through the initializer's sret"))
+
+(test
+  compiler-lower-global-init-cold
+  (test.assert-true
+    (compiler-lower-global-init-cold-ok?)
+    "generated __global_init_* functions are lowered with cold? = true while main stays warm"))

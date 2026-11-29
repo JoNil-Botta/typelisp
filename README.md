@@ -74,7 +74,8 @@ $tl fmt --check examples/hello.tl
 $tl run examples/hello.tl
 ```
 
-Linux builds require `as` and `ld`. The example prints:
+Linux builds use TypeLisp's ELF assembler and GNU `ld`. A published bootstrap
+seed without the ELF assembler needs GNU `as` for the first stage. The example prints:
 
 ```text
 Hello, TypeLisp!
@@ -97,7 +98,9 @@ $tl = "target/stage0/typelisp.exe"
 & $tl run examples\hello.tl
 ```
 
-Windows builds require `clang`, MSVC `link.exe`, and a Windows SDK.
+Windows builds use TypeLisp's COFF assembler, MSVC `link.exe` or `lld-link`,
+and a Windows SDK. A published bootstrap seed without the COFF assembler needs
+Clang for the first stage.
 
 ### Common commands
 

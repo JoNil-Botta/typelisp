@@ -1366,16 +1366,13 @@ functions and generated package SPMD specializations escape through
 `lower-function-seq-escape-to-ir-arena` before checked frontend retirement.
 The generated specialization path must retain complete parameter, block and
 instruction storage, even when no ordinary function contains an SPMD call.
-Complete object bytes, side assembly, diagnostics, export source and encoded
-checked surfaces
+Final assembly, diagnostics, export source and encoded checked surfaces
 belong to the enclosing arena before scope release. Release restores parent
-selectors in that arena, then destroys only child-owned storage, including the
-backend's private lazy/representation arenas. It is idempotent so early loader
-errors and the final artifact path share one cleanup owner. The backend's
-terminal release API forbids later emission through that state and never
-releases its borrowed emission or carrier arenas. Linux direct-object emission
-also releases its temporary side-assembly backend after rendering; that state
-has private lazy storage separate from the runtime scope's primary backend.
+selectors in that arena, then destroys child-owned storage, including the
+backend's private lazy and representation arenas. It is idempotent so early
+loader errors and the final artifact path share one cleanup owner. The
+backend's terminal release API forbids later emission through that state and
+leaves its borrowed emission and carrier arenas with their owners.
 Native export compilation starts only after runtime cleanup. A failed checked
 lower releases a still-live source/checked pool before replacement; a rollover
 abort must not revisit its already destroyed original context.
@@ -2583,22 +2580,14 @@ emission implementation. Runtime diagnostics and checked-surface failures still
 precede deferred export metadata errors. The export lifetime tests destroy and
 reuse the original parser/interner storage before emitting both target images.
 
-`build-package-prepare-owned-runtime` in `build_cli_core.tl` selects the
-package route from one `BuildPackageDirectObjectRequest`: target, artifact kind,
-backend mode, debug policy, resource policy, strict policy, and loaded inputs.
-Its result contains object bytes and complete side assembly, valid fallback
-assembly with a closed `CompilerDirectObjectFallbackReason`, or a diagnostic.
-Callers must not recheck eligibility or infer the route from diagnostic text.
-The strict helper rejects every fallback before external tools or publication.
-
-Package policy is distinct from serializer capability. Source and package ELF
-consumers share `source-tool-linux-direct-object-eligibility` and
-`source-tool-render-linux-direct-object` in `build_run_core.tl`; package code
-only translates the artifact kind. COFF capability remains owned by
-`compiler_windows_coff_core.tl`. Reason categories and bounded context are
-rendered centrally in `compiler_backend.tl`, without parsing serializer errors.
-The package freshness gate checks the shared ELF boundary, including mutations
-that bypass it; inline tests cover policy combinations and malformed images.
+Source builds and package binaries assemble the final backend text with the
+target's in-process assembler. Package binaries stage that same text as their
+`.s` artifact. The runtime fingerprint includes target and toolchain identity,
+assembly, object and linked output. Partitioned libraries assemble each module
+in manifest order before creating the deterministic archive. Windows COFF
+batch rows keep assembly and object encoding in the row's allocation scope.
+Forced assembly and no-entry rows publish assembly. The plan records which
+rows used the prebuilt stdlib archive.
 
 The common `ar` byte-container boundary lives in `src/linker_archive_core.tl`
 (#7392). `scan` accepts immutable arbitrary-byte `str`, caller-assigned input

@@ -1232,6 +1232,7 @@
 ;; The launcher owns the executable's private temporary directory. A suite
 ;; containing an executed expectation must leave this marker on normal
 ;; completion, since a test can otherwise exit early with status 0 or 1.
+;; Use core forms so loading the runtime does not require macro expansion.
 (cfg
   windows
   (unsafe
@@ -1269,7 +1270,9 @@
               (__tl_array-data path)
               (cast 32768 : u32)))
           : i64)]
-      (if (or (= len 0) (> len 32765))
+      (if (if (= len 0)
+        true
+        (> len 32765))
         false
         (begin
           (set! (array-ref path len) (cast '.' : u16))
@@ -1286,8 +1289,8 @@
                   (cast 1 : u32)
                   (cast 0x80 : u32)
                   0))]
-            (and
-              (!= handle -1)
+            (if (= handle -1)
+              false
               (!= (runtime-test-close-marker handle) (cast 0 : i32)))))))))
 
 (cfg
@@ -1305,14 +1308,18 @@
       [byte : u8
         (unsafe
           (ptr-read executable))]
-      (while (and (!= byte (cast 0 : u8)) (< len 4093))
+      (while (if (= byte (cast 0 : u8))
+        false
+        (< len 4093))
         (set! (array-ref path len) byte)
         (set! len (+ len 1))
         (set!
           byte
           (unsafe
             (ptr-read (ptr-offset executable len)))))
-      (if (or (= len 0) (!= byte (cast 0 : u8)))
+      (if (if (= len 0)
+        true
+        (!= byte (cast 0 : u8)))
         false
         (begin
           (set! (array-ref path len) (cast '.' : u8))
@@ -1327,8 +1334,8 @@
                   (ptr-arg (ptr-cast (__tl_array-data path) : (Ptr u8)))
                   193
                   384))]
-            (and
-              (>= fd 0)
+            (if (< fd 0)
+              false
               (=
                 (unsafe
                   (syscall 3 fd))

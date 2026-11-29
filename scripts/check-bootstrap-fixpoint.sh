@@ -17,8 +17,8 @@ set -eu
 # converged compiler envelope, so
 # TYPELISP_BOOTSTRAP_PHASE=compiler stops right after the compare (and after
 # TYPELISP_BOOTSTRAP_STAGE1_PATH_FILE / TYPELISP_BOOTSTRAP_STAGE2_PATH_FILE are
-# written) and TYPELISP_BOOTSTRAP_PHASE=parity re-reads that workdir to build
-# the images and prove the parity. CI runs the two phases as two gates, so the
+# written) and TYPELISP_BOOTSTRAP_PHASE=parity re-reads that workdir to prove
+# embedded parity. CI runs the two phases as two gates, so the
 # downstream gates start on the converged compiler while the proof finishes.
 # The default phase `all` runs both in one process, in the historical order.
 #
@@ -265,6 +265,15 @@ STAGE3_BIN="$WORKDIR/stage3$BIN_EXT"
 STAGE4_ASM="$WORKDIR/stage4.s"
 STAGE4_OBJ="$WORKDIR/stage4.$OBJ_EXT"
 STAGE4_BIN="$WORKDIR/stage4$BIN_EXT"
+# GNU ld records the input object basename in the ELF symbol table. Use the
+# same basename for each independent link so equal objects yield equal
+# binaries and can share the exact-binary TLCI tool cache.
+if [ "$HOST_OS" = linux ] && [ "$BOOTSTRAP_PHASE" != parity ]; then
+    mkdir -p "$WORKDIR/stage2-object" "$WORKDIR/stage3-object" "$WORKDIR/stage4-object"
+    STAGE2_OBJ="$WORKDIR/stage2-object/compiler.$OBJ_EXT"
+    STAGE3_OBJ="$WORKDIR/stage3-object/compiler.$OBJ_EXT"
+    STAGE4_OBJ="$WORKDIR/stage4-object/compiler.$OBJ_EXT"
+fi
 STAGE1_CLI_SRC="$WORKDIR/stage1_cli_smoke.tl"
 STAGE1_CLI_ASM="$WORKDIR/stage1_cli_smoke.s"
 STAGE1_CLI_DEBUG_ASM="$WORKDIR/stage1_cli_debug.s"
@@ -555,7 +564,7 @@ check_stage2_embedded_stdlib() {
         "$STAGE2_BIN" inspect embedded:stdlib.tlci
     assert_contains \
         "$WORKDIR/stage2-inspect-embedded-stdlib-tlci.stdout" \
-        "embedded-loader-macro-count: 170"
+        "embedded-loader-macro-count: 175"
     assert_contains \
         "$WORKDIR/stage2-inspect-embedded-stdlib-tlci.stdout" \
         "package-name: stdlib"
@@ -776,9 +785,26 @@ bootstrap_parity_phase() {
     # self-compile from the workdir (which has no stdlib directory beneath it) so
     # every stdlib module genuinely loads from the embedded payload with the
     # native macro route active, and require byte parity with stage3.s.
+    if [ -e "$WORKDIR/stdlib" ] || [ -L "$WORKDIR/stdlib" ]; then
+        echo "bootstrap parity workdir contains a stdlib path: $WORKDIR/stdlib" >&2
+        return 1
+    fi
+    if [ -e "$STAGE4_ASM" ] || [ -L "$STAGE4_ASM" ]; then
+        if ! cmp -s "$STAGE3_ASM" "$STAGE4_ASM"; then
+            bootstrap_report_stage3_stage4_mismatch
+            return 1
+        fi
+    elif ! cmp -s "$STAGE2_ASM" "$STAGE3_ASM"; then
+        echo "bootstrap parity requires matching stage2.s and stage3.s or a proven stage4" >&2
+        return 1
+    fi
+    if ! "$STAGE2_BIN" inspect embedded:stdlib.tlci >/dev/null; then
+        echo "bootstrap parity requires a readable embedded stdlib TLCI in stage2" >&2
+        return 1
+    fi
     echo "[bootstrap] stage2 embedded-provenance parity"
     EMBEDDED_PARITY_ASM="$WORKDIR/stage3-embedded.s"
-    bootstrap_step stage2 parity run_with_heartbeat "stage2 embedded parity" env -C "$WORKDIR" TYPELISP_SYSROOT=none "$STAGE2_BIN" compile "$BOOTSTRAP_SRC_ABS" -o "$EMBEDDED_PARITY_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
+    bootstrap_step stage2 parity run_with_heartbeat "stage2 embedded parity" env -u TYPELISP_STDLIB_ROOT -C "$WORKDIR" TYPELISP_SYSROOT=none "$STAGE2_BIN" compile "$BOOTSTRAP_SRC_ABS" -o "$EMBEDDED_PARITY_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
     if ! cmp -s "$STAGE3_ASM" "$EMBEDDED_PARITY_ASM"; then
         echo "embedded-provenance stage2 output differs from stage3.s" >&2
         exit 1

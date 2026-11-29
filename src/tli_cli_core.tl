@@ -324,7 +324,6 @@
   (Error String)
   (Active
     tli_codec.TliDirectory
-    (Array u8 32)
     (__tl_dyn-array tli.TliModuleRecord)
     (__tl_dyn-array bool)
     (__tl_dyn-array i64)))
@@ -332,7 +331,6 @@
 (defstruct TliBatchExtraEntry
   (path String)
   (target target_cfg.CompilerTargetCfg)
-  (cfg-digest (Array u8 32))
   (outcome TliBatchExtraOutcome))
 
 (defstruct TliBatchCacheBox
@@ -808,17 +806,14 @@
 (define (tli-batch-extra-entry-matches?
   [entry : (& TliBatchExtraEntry)]
   [path : (& str)]
-  [target : target_cfg.CompilerTargetCfg]
-  [cfg-digest : (& (Array u8 32))]) : bool
+  [target : target_cfg.CompilerTargetCfg]) : bool
   (and
     (string.eq (& entry.path) path)
-    (tli-sysroot-target-eq? (& entry.target) target)
-    (tli_codec.tli-digest-eq? (& entry.cfg-digest) cfg-digest)))
+    (tli-sysroot-target-eq? (& entry.target) target)))
 
 (define (tli-batch-cache-lookup-or-open-extra!
   [path : (& str)]
-  [target : target_cfg.CompilerTargetCfg]
-  [cfg-digest : (& (Array u8 32))]) : i64
+  [target : target_cfg.CompilerTargetCfg]) : i64
   (let
     [addr : i64 (tli-batch-cache-ensure-box!)]
     [existing-count : i64
@@ -832,8 +827,7 @@
               (tli-batch-extra-entry-matches?
                 (& (array-ref holder.extra-slots i))
                 path
-                target
-                cfg-digest)
+                target)
               (return i)))
           holder.extra-count))]
     (when (>= existing-count tli-batch-cache-max-extra-slots) (return -1))
@@ -897,16 +891,11 @@
                             ": TLI catalog exceeds the owned-byte limit\n"))
                         (TliBatchExtraOutcome.Active
                           directory
-                          (deref cfg-digest)
                           (__tl_make-array tli.TliModuleRecord count)
                           (__tl_make-array bool count)
                           (__tl_make-array owned)))))])])]
         [entry : TliBatchExtraEntry
-          (TliBatchExtraEntry
-            (string.copy path)
-            target
-            (deref cfg-digest)
-            outcome)]
+          (TliBatchExtraEntry (string.copy path) target outcome)]
         (unsafe
           ;; lint-allow: raw-arena-op -- restore caller arena after storing extra batch cache entry.
           (arena.tl_arena_set enclosing)
@@ -942,6 +931,25 @@
 
 (define tli-active-extra-tli-paths-state : svec.Vec
   (svec.new))
+(define tli-active-extra-tli-select-cfg : bool
+  false)
+(define tli-extra-tli-selection-failed : bool
+  false)
+
+(define (tli-extra-tli-option!
+  [paths : (&mut svec.Vec)]
+  [args : (&mut cli.CliArgs)]
+  [tool : String]) : bool
+  (if (string.eq (& args.name) "--extra-tli")
+    (let
+      [path : String (cli.cli-args-value args)]
+      (if (= (string.string-length (& path)) 0)
+        (cli.cli-args-fail!
+          args
+          (str_cat.str-cat tool ": --extra-tli requires a non-empty file path"))
+        (svec.push-ref! paths path))
+      true)
+    false))
 
 (define (tli-set-active-extra-tli-paths! [paths : (& svec.Vec)]) : unit
   (let
@@ -950,8 +958,20 @@
       (svec.push-ref! (&mut copy) (string.copy (& (array-ref paths.slots i)))))
     (set! tli-active-extra-tli-paths-state copy)))
 
+(define (tli-set-active-extra-tli-candidates! [paths : (& svec.Vec)]) : unit
+  (tli-set-active-extra-tli-paths! paths)
+  (set! tli-active-extra-tli-select-cfg true))
+
 (define (tli-reset-active-extra-tli-paths!) : unit
-  (set! tli-active-extra-tli-paths-state (svec.new)))
+  (set! tli-active-extra-tli-paths-state (svec.new))
+  (set! tli-active-extra-tli-select-cfg false)
+  (set! tli-extra-tli-selection-failed false))
+
+(define (tli-extra-tli-active?) : bool
+  (not (svec.is-empty? (& tli-active-extra-tli-paths-state))))
+
+(define (tli-extra-tli-selection-failed?) : bool
+  tli-extra-tli-selection-failed)
 
 (define (tli-batch-cache-warm-for-names!
   [target : target_cfg.CompilerTargetCfg]
@@ -999,22 +1019,12 @@
           (& cfg-digest)
           opt-level
           require-archive)
-        (let
-          [extra-count : i64 (svec.len (& tli-active-extra-tli-paths-state))]
-          (when
-            (> extra-count 0)
-            (let
-              [extra-digest : (Array u8 32)
-                (hydrate.tli-hydrate-cfg-digest-for-names
-                  is-windows
-                  (& effective-cfgs)
-                  effective-cfg-count)]
-              (for [i (iterator.range 0 extra-count)]
-                (tli-batch-cache-lookup-or-open-extra!
-                  (& (array-ref tli-active-extra-tli-paths-state.slots i))
-                  target
-                  (& extra-digest))
-                unit)))))
+        (for [i
+          (iterator.range 0 (svec.len (& tli-active-extra-tli-paths-state)))]
+          (tli-batch-cache-lookup-or-open-extra!
+            (& (array-ref tli-active-extra-tli-paths-state.slots i))
+            target)
+          unit))
       unit)))
 
 ;; Sysroot options of the running command; every compile it starts opens the
@@ -1035,6 +1045,11 @@
   (Ok)
   (Err String))
 
+(defenum TliExtraCatalogOpen
+  (Ok)
+  (DifferentCfg)
+  (Err String))
+
 ;; Open one metadata-only `--extra-tli <path>` bundle (`require-archive=false`)
 ;; and attach it to `load-state`, reusing `tli-batch-cache-arena` during
 ;; `compile --batch`.
@@ -1042,14 +1057,13 @@
   [load-state : (& compiler_load.CompilerLoadSessionState)]
   [tli-path : (& str)]
   [target : target_cfg.CompilerTargetCfg]
-  [cfgs : sym_i64_env.SymI64Env]) : ResultTliCatalogOpen
+  [cfgs : sym_i64_env.SymI64Env]) : TliExtraCatalogOpen
   (let
     [cfg-digest : (Array u8 32) (hydrate.tli-hydrate-cfg-digest cfgs)]
     (when
       tli-batch-cache-enabled
       (let
-        [slot : i64
-          (tli-batch-cache-lookup-or-open-extra! tli-path target (& cfg-digest))]
+        [slot : i64 (tli-batch-cache-lookup-or-open-extra! tli-path target)]
         (when
           (>= slot 0)
           (let
@@ -1069,8 +1083,16 @@
                         slot))]
                   (match entry.outcome
                     [(Error message)
-                      (ResultTliCatalogOpen.Err (string.copy (& message)))]
-                    [(Active directory digest records decoded owned-cell)
+                      (TliExtraCatalogOpen.Err (string.copy (& message)))]
+                    [(Active directory records decoded owned-cell)
+                      (when
+                        (and
+                          tli-active-extra-tli-select-cfg
+                          (not
+                            (tli_codec.tli-directory-cfg-matches?
+                              (& directory)
+                              (& cfg-digest))))
+                        (return TliExtraCatalogOpen.DifferentCfg))
                       (match (compiler_load.compiler-load-session-state-tli-attach-borrowed-bundle!
                         load-state
                         tli-batch-cache-arena
@@ -1080,14 +1102,14 @@
                         ""
                         ""
                         directory
-                        (& digest)
+                        (& cfg-digest)
                         cfgs
                         records
                         decoded
                         owned-cell)
-                        [(Ok _) ResultTliCatalogOpen.Ok]
+                        [(Ok _) TliExtraCatalogOpen.Ok]
                         [(Err msg)
-                          (ResultTliCatalogOpen.Err
+                          (TliExtraCatalogOpen.Err
                             (str_cat.str-cat
                               "extra tli: "
                               (string.copy tli-path)
@@ -1103,10 +1125,10 @@
         ;; lint-allow: raw-arena-op -- per-bundle arena destroyed deterministically at job end.
         (arena.tl_arena_set bundle-arena))
       (let
-        [result : ResultTliCatalogOpen
+        [result : TliExtraCatalogOpen
           (match (tli-inspect-read-file tli-path)
             [(Err error)
-              (ResultTliCatalogOpen.Err
+              (TliExtraCatalogOpen.Err
                 (str_cat.str-cat
                   "extra tli: cannot read '"
                   (string.copy tli-path)
@@ -1120,7 +1142,7 @@
                 (& triple)
                 true)
                 [(Err failure)
-                  (ResultTliCatalogOpen.Err
+                  (TliExtraCatalogOpen.Err
                     (str_cat.str-cat
                       "extra tli: "
                       (string.copy tli-path)
@@ -1130,45 +1152,59 @@
                       (string.int->string failure.offset)
                       "\n"))]
                 [(Ok directory)
-                  (if (!= (bit-and directory.flags tli.tli-is-stdlib-bundle) 0)
-                    (ResultTliCatalogOpen.Err
-                      (str_cat.str-cat
-                        "extra tli: "
-                        (string.copy tli-path)
-                        ": unexpected stdlib bundle flag\n"))
-                    (match (compiler_load.compiler-load-session-state-tli-attach-bundle!
-                      load-state
-                      bundle-arena
-                      false
-                      ""
-                      ""
-                      ""
-                      ""
-                      (tlci.tlci-spmd-callables-empty)
-                      directory
-                      (& cfg-digest)
-                      cfgs)
-                      [(Ok _) ResultTliCatalogOpen.Ok]
-                      [(Err msg)
-                        (ResultTliCatalogOpen.Err
-                          (str_cat.str-cat
-                            "extra tli: "
-                            (string.copy tli-path)
-                            ": "
-                            msg
-                            "\n"))]))])])]
+                  (cond
+                    [(!= (bit-and directory.flags tli.tli-is-stdlib-bundle) 0)
+                      (TliExtraCatalogOpen.Err
+                        (str_cat.str-cat
+                          "extra tli: "
+                          (string.copy tli-path)
+                          ": unexpected stdlib bundle flag\n"))]
+                    [(and
+                        tli-active-extra-tli-select-cfg
+                        (not
+                          (tli_codec.tli-directory-cfg-matches?
+                            (& directory)
+                            (& cfg-digest))))
+                      TliExtraCatalogOpen.DifferentCfg]
+                    [else
+                      (match (compiler_load.compiler-load-session-state-tli-attach-bundle!
+                        load-state
+                        bundle-arena
+                        false
+                        ""
+                        ""
+                        ""
+                        ""
+                        (tlci.tlci-spmd-callables-empty)
+                        directory
+                        (& cfg-digest)
+                        cfgs)
+                        [(Ok _) TliExtraCatalogOpen.Ok]
+                        [(Err msg)
+                          (TliExtraCatalogOpen.Err
+                            (str_cat.str-cat
+                              "extra tli: "
+                              (string.copy tli-path)
+                              ": "
+                              msg
+                              "\n"))])])])])]
         (unsafe
           ;; lint-allow: raw-arena-op -- restore caller arena.
           (arena.tl_arena_set enclosing))
         (match result
-          [(Ok) ResultTliCatalogOpen.Ok]
+          [(Ok) TliExtraCatalogOpen.Ok]
+          [(DifferentCfg)
+            (unsafe
+              ;; lint-allow: raw-arena-op -- the unmatched bundle was never attached.
+              (arena.tl_arena_destroy bundle-arena))
+            TliExtraCatalogOpen.DifferentCfg]
           [(Err msg)
             (let
               [owned-msg : String (string.copy (& msg))]
               (unsafe
                 ;; lint-allow: raw-arena-op -- destroy failed bundle arena.
                 (arena.tl_arena_destroy bundle-arena))
-              (ResultTliCatalogOpen.Err owned-msg))])))))
+              (TliExtraCatalogOpen.Err owned-msg))])))))
 
 (define (tli-open-extra-tli-bundles-for-session!
   [load-state : (& compiler_load.CompilerLoadSessionState)]
@@ -1176,6 +1212,7 @@
   [cfgs : sym_i64_env.SymI64Env]) : ResultTliCatalogOpen
   (let
     [count : i64 (svec.len (& tli-active-extra-tli-paths-state))]
+    [matched : bool false]
     (for [i (iterator.range 0 count)]
       (match (tli-open-extra-tli-file-for-session!
         load-state
@@ -1183,10 +1220,17 @@
         target
         cfgs)
         [(Err msg)
+          (set! tli-extra-tli-selection-failed tli-active-extra-tli-select-cfg)
           (compiler_load.compiler-load-session-state-tli-release! load-state)
           (return (ResultTliCatalogOpen.Err msg))]
-        [(Ok) unit]))
-    ResultTliCatalogOpen.Ok))
+        [(DifferentCfg) unit]
+        [(Ok) (set! matched true)]))
+    (if (or (= count 0) matched)
+      ResultTliCatalogOpen.Ok
+      (begin
+        (set! tli-extra-tli-selection-failed true)
+        (compiler_load.compiler-load-session-state-tli-release! load-state)
+        (ResultTliCatalogOpen.Err "TLI configuration fingerprint mismatch")))))
 
 ;; Attach the active options' catalog to `load-state` in its own arena, or
 ;; leave the session without one when prebuilt stdlib is inactive.
@@ -1198,6 +1242,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [opt-level : i64]
   [require-archive : bool]) : ResultTliCatalogOpen
+  (set! tli-extra-tli-selection-failed false)
   (compiler_load.compiler-load-session-state-tli-release! load-state)
   ;; A prebuilt stdlib serves stdlib modules without reading a configured root,
   ;; and a source under one still has the stdlib provider (#8733).

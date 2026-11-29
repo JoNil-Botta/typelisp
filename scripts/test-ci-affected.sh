@@ -644,6 +644,7 @@ cache_fixture() {
     for stage in stage1 stage2 stage3; do printf '#!/bin/sh\necho %s\n' "$stage" > "$1/target/bootstrap-fixpoint/$stage"; done
     chmod +x "$1/target/bootstrap-fixpoint/"stage[123]
     printf 'fixpoint\n' > "$1/target/bootstrap-fixpoint/stage3.s"
+    cp "$1/target/bootstrap-fixpoint/stage3.s" "$1/target/bootstrap-fixpoint/stage2.s"
     printf 'object\n' > "$1/target/bootstrap-fixpoint/stage3.o"
     printf 'sysroot\n' > "$1/target/bootstrap-fixpoint/lib/triple/stdlib.tli"
     printf 'commit' > "$1/target/build-stage0/git-hash.txt"
@@ -674,6 +675,9 @@ ci_local_cache_restore "$cache_entry" "$repo" "$repo/target/bootstrap-fixpoint" 
 [ "$(cat "$work/stage1.path")" = "$repo/target/bootstrap-fixpoint/stage1" ] || fail 'restore wrote the wrong stage1 handoff'
 [ "$(cat "$work/stage2.path")" = "$repo/target/bootstrap-fixpoint/stage3" ] || fail 'restore wrote the wrong converged handoff'
 [ -x "$repo/target/bootstrap-fixpoint/stage3" ] || fail 'restore lost the converged compiler'
+# Without stage4.s, embedded parity checks stage2.s against stage3.s.
+cmp -s "$repo/target/bootstrap-fixpoint/stage2.s" "$repo/target/bootstrap-fixpoint/stage3.s" ||
+    fail 'restore lost the stage2/stage3 assembly fixpoint'
 cmp "$repo/target/bootstrap-fixpoint/lib/triple/stdlib.tli" "$cache_entry/bootstrap-fixpoint/lib/triple/stdlib.tli" || fail 'restore lost the sysroot'
 [ "$(cat "$repo/target/build-stage0/git-hash.txt")" = commit ] || fail 'restore lost the build identity'
 [ -f "$repo/target/embedded-stdlib-tlci/stdlib.tlci" ] || fail 'restore lost the embedded image'

@@ -1940,7 +1940,7 @@ end
 
 (define (selfhost-lint-typed-unused-unsafe-error-shared-view) : String
   (unsafe
-    (ptr-read (ptr-addr-of lint_driver.selfhost-lint-typed-unused-unsafe-error))))
+    (ptr-read (ptr-addr-of lint_driver.selfhost-lint-typed-error))))
 
 (define (selfhost-lint-unsafe-surface-cache-parse-count) : i64
   lint_driver.selfhost-lint-unsafe-surface-parse-count)

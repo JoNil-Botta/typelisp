@@ -559,7 +559,10 @@ that a lane runs only because its owned gates need it is a duplicate, and
 its lane column must declare it (`OWNER+LANE`). `bootstrap-compiler` runs in both
 lanes of each host that way, and `bootstrap-fixpoint` is declared with `LANE!`:
 the lane requests it, so both runners of a host bootstrap and prove the fixpoint
-and the aggregator compares their converged compilers.
+and the aggregator compares their converged compilers. Lane 1 also proves
+same-producer embedded parity. The aggregate requires its successful parity
+receipt and matches the stage2 producer and `stage3.s` digests across lanes.
+Standalone and mutation bootstraps run their own embedded parity checks.
 
 `ci-lane.sh check` fails when a gate is unassigned, assigned twice, unknown or
 assigned to a host it does not run on, when a duplicate is undeclared or a
@@ -637,8 +640,8 @@ attempt that executed the lane's job, successful producer job metadata,
 artifact creation window and content/provenance keys. A later attempt can use
 an earlier attempt's bundle only when its lane job is a copy of the one that
 produced it; a lane that re-ran must supply its own. Missing or partial data
-fails. Each aggregator runs on its host and verifies its own exact checkout
-bytes, including text paths that Git can materialize as CRLF on Windows. This
+fails. Both aggregators run on Ubuntu and verify the producer host's exact
+checkout bytes. The Windows aggregate enables Git's CRLF checkout conversion. This
 avoids a separate normalized-source identity. The workflow has six jobs: four
 lanes and two aggregators, whose setup cost counts toward the runner-minute
 budget. The complete fixture suite runs on Linux, including static Windows

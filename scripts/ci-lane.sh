@@ -319,6 +319,8 @@ lane_aggregate() {
     mkdir -p "$_la_out"
     _la_lanes=$(awk -F '\t' -v h="$_la_host" '$1 == h { print $2 }' "$LANE_WORK/lanes.tsv")
     [ -n "$_la_lanes" ] || lane_fail "no $_la_host lanes"
+    _la_parity_label=$(awk -F '\t' -v h="$_la_host" '$1 == h && $2 == "bootstrap-fixpoint" && $3 == h "-1" {print $5}' "$LANE_WORK/cells.tsv")
+    [ -n "$_la_parity_label" ] || lane_fail "$_la_host-1 must own embedded parity"
     : > "$LANE_WORK/proof-lanes.jsonl"
     : > "$LANE_WORK/timing-args"
     for _la_lane in $_la_lanes; do
@@ -348,16 +350,22 @@ lane_aggregate() {
         cmp -s "$LANE_WORK/planned-$_la_lane" "$_la_bundle/lane/plan.txt" ||
             lane_fail "$_la_job planned gates other than its assignment's needs closure"
         printf '%s\t%s\t%s\n' "$_la_lane" "$LANE_WORK/planned-$_la_lane" "$_la_bundle/lane/timing.tsv" >> "$LANE_WORK/timing-args"
-        _la_seed='null'
         _la_role=$_la_bundle/roles/bootstrap-converged/manifest.json
-        [ ! -f "$_la_role" ] || _la_seed=$(jq -c .proof.seed "$_la_role")
+        [ -f "$_la_role" ] || lane_fail "missing bootstrap proof for $_la_lane"
+        _la_bootstrap=$(jq -c '.proof | {seed, parity_mode, stage2_sha256: .stage3_disk_record.producer_sha256, stage3_asm: .["stage3.s"]}' "$_la_role")
+        if [ "$_la_lane" = "$_la_host-1" ]; then
+            awk -F '\t' -v label="$_la_parity_label" -v host="$_la_host" '
+                $1 == label && $2 == "stage2" && $3 == "parity" { count++; if (NF != 6 || $4 !~ /^[0-9]+$/ || $5 != "0" || $6 != host) exit 1 }
+                END { if (count != 1) exit 1 }' "$_la_bundle/lane/timing.tsv" ||
+                lane_fail "missing successful embedded parity receipt for $_la_lane"
+        fi
         jq -cn --arg lane "$_la_lane" --arg job "$_la_job" --argjson attempt "$_la_attempt" --arg digest "$_la_digest" \
-            --argjson seed "$_la_seed" --rawfile owned "$LANE_WORK/owned-$_la_lane" --rawfile planned "$LANE_WORK/planned-$_la_lane" \
+            --argjson bootstrap "$_la_bootstrap" --rawfile owned "$LANE_WORK/owned-$_la_lane" --rawfile planned "$LANE_WORK/planned-$_la_lane" \
             --rawfile handoffs "$_la_bundle/lane/handoffs.tsv" --rawfile checkout "$_la_bundle/lane/checkout.txt" \
             --slurpfile toolchain "$_la_bundle/toolchain.json" '
             ($owned | split("\n") | map(select(length > 0))) as $o |
             ($planned | split("\n") | map(select(length > 0))) as $p |
-            {lane: $lane, job: $job, attempt: $attempt, bundle_sha256: $digest, seed: $seed, checkout: ($checkout | rtrimstr("\n")),
+            {lane: $lane, job: $job, attempt: $attempt, bundle_sha256: $digest, seed: $bootstrap.seed, bootstrap_parity: ($bootstrap|del(.seed)), checkout: ($checkout | rtrimstr("\n")),
              toolchain: $toolchain[0],
              owned: ($o | length), planned: ($p | length), duplicates: ($p - $o),
              handoffs: ($handoffs | split("\n") | map(select(length > 0) | split("\t") | {key: .[0], value: {sha256: .[1]}}) | from_entries)}' \
@@ -371,6 +379,11 @@ lane_aggregate() {
             lane_fail "$_la_id is not in the receipt of its owning lane $_la_owner"
     done < "$LANE_WORK/gates.tsv"
     jq -s '.' "$LANE_WORK/proof-lanes.jsonl" > "$LANE_WORK/proof-lanes.json"
+    jq -e --arg host "$_la_host" '
+        sort_by(.lane) |
+        (map(.lane) == [$host+"-1",$host+"-2"]) and
+        (map(.bootstrap_parity.parity_mode) == ["full","sibling"])' "$LANE_WORK/proof-lanes.json" >/dev/null ||
+        lane_fail "embedded parity lane or sibling proof missing for $_la_host"
     # The converged compiler embeds its checkout path, so a host's lanes must
     # share one; a different path fails here rather than being masked.
     jq -e '[.[].checkout] | unique | length == 1' "$LANE_WORK/proof-lanes.json" > /dev/null || {
@@ -388,6 +401,11 @@ lane_aggregate() {
         fi
         lane_fail "stage2 identity differs between $_la_host lanes: a determinism defect (do not re-run it away)"
     }
+    # In a stage4 fallback the parity producer is still stage2, which is
+    # distinct from the selected converged compiler checked above.
+    jq -e '(map(.bootstrap_parity.stage2_sha256)|unique|length)==1 and
+        (map(.bootstrap_parity.stage3_asm)|unique|length)==1' "$LANE_WORK/proof-lanes.json" >/dev/null ||
+        lane_fail "stage2 producer or stage3.s differs between $_la_host lanes"
     jq -e '[.[] | select(.handoffs["compile-profile"]) | .handoffs["compile-profile"].sha256] | (unique | length) <= 1' \
         "$LANE_WORK/proof-lanes.json" > /dev/null ||
         lane_fail "compile-profile compiler identity differs between $_la_host lanes"

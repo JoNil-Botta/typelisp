@@ -19,6 +19,7 @@
 (import compiler_lower)
 (import compiler_backend as backend)
 (import compiler_assemble_linux_x64 as linux_asm)
+(import linker_elf_static as static_elf)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
@@ -1500,16 +1501,44 @@
   (:cold) : SourceToolCommandStatus
   (match target
     [(Linux)
-      (source-tool-run-command-for
-        tools
-        "linker"
-        target
-        (source-tool-linker-command
+      (let
+        ;; Only the implicitly hydrated stdlib uses the owned archive resolver.
+        ;; Package archives and explicit native declarations keep the toolchain
+        ;; semantics under which the compiler chose their startup code.
+        [count : i64 (process.args-count link-inputs.archives)]
+        [archive : String
+          (if (= count 1)
+            (process.args-ref link-inputs.archives 0)
+            "")]
+        [hydrated : String
+          (compiler_driver_core.compiler-driver-last-hydrated-archive-path)]
+        (when
+          (and
+            (not (fs.windows?))
+            (not debug?)
+            (not (source-tool-linux-crt-entry? target (& link-inputs)))
+            (or
+              (= count 0)
+              (and
+                (= count 1)
+                (compiler_driver_core.compiler-driver-last-hydrated-stdlib?)
+                (string.eq (& archive) (& hydrated)))))
+          (return
+            (with-scratch
+              (match (static_elf.link (& obj-path) (& archive) (& bin-path))
+                [(Ok) (Ok)]
+                [(Err message)
+                  (Err (str_cat.str-cat "Error: static ELF link: " message))]))))
+        (source-tool-run-command-for
           tools
-          obj-path
-          bin-path
-          (owned_view.compiler-owned-shared-view link-inputs))
-        link-inputs)]
+          "linker"
+          target
+          (source-tool-linker-command
+            tools
+            obj-path
+            bin-path
+            (owned_view.compiler-owned-shared-view link-inputs))
+          link-inputs))]
     [(Windows)
       (let
         [command

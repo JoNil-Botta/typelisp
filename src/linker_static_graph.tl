@@ -1,0 +1,169 @@
+;; Selected input sections and symbol identities for a static link. ELF
+;; adapters assign storage classes and relocation kinds; graph traversal does
+;; not interpret either. Local relocation targets retain their object index.
+(import stdlib.vector)
+(import stdlib.hashmap)
+(import stdlib.string)
+(import stdlib.str_cat_runtime as cat)
+(import (hashmap.hashmap String i64) as names)
+(import (vector.vector LinkSection core) as sections)
+(import (vector.vector LinkSymbol core) as symbols)
+(import (vector.vector LinkEdge core) as edges)
+(import (vector.vector i64 core) as queue)
+
+(defstruct LinkSection
+  (name String)
+  (class i64)
+  (alignment i64)
+  (size i64)
+  (bytes (__tl_dyn-array u8))
+  (first-edge i64)
+  (first-child i64)
+  (next-child i64)
+  (live bool)
+  (offset i64))
+
+(defstruct LinkSymbol
+  (name String)
+  (section i64)
+  (value i64)
+  (global bool)
+  (weak bool)
+  (tls bool)
+  (common bool)
+  (info i64)
+  (other i64)
+  (size i64))
+
+(defstruct LinkEdge
+  (symbol i64)
+  (offset i64)
+  (kind i64)
+  (addend i64)
+  (next i64))
+
+(defstruct Graph
+  (sections sections.Vec)
+  (symbols symbols.Vec)
+  (edges edges.Vec)
+  (globals names.Map))
+
+(defenum Status
+  (Ok)
+  (Err String))
+
+(define undefined : i64
+  -1)
+(define absolute : i64
+  -2)
+(define absent : i64
+  -3)
+
+(define (new) : Graph
+  (Graph (sections.new) (symbols.new) (edges.new) (names.with-capacity 256)))
+
+(define (global [g : (& Graph)] [name : (& str)]) : i64
+  (names.lookup-value-or (names.get-borrowed (& g.globals) name) absent))
+
+(define (add-section! [g : (&mut Graph)] [s : LinkSection]) : unit
+  (sections.push-ref! (&mut g.sections) s))
+
+(define (associate! [g : (&mut Graph)] [owner : i64] [child : i64]) : unit
+  (let
+    [previous : i64 (array-ref g.sections.slots owner).first-child]
+    (set! (array-ref g.sections.slots child).next-child previous)
+    (set! (array-ref g.sections.slots owner).first-child child)))
+
+(define (add-edge! [g : (&mut Graph)] [source : i64] [edge : LinkEdge]) : unit
+  (set! edge.next (array-ref g.sections.slots source).first-edge)
+  (set! (array-ref g.sections.slots source).first-edge g.edges.len)
+  (edges.push-ref! (&mut g.edges) edge))
+
+(define (add-symbol! [g : (&mut Graph)] [s : LinkSymbol]) : Status
+  (when
+    s.global
+    (let
+      [prior : i64 (global g (& s.name))]
+      (cond
+        [(= s.section undefined)
+          (when
+            (and (= prior absent) (not s.weak))
+            (names.insert-ref!
+              (&mut g.globals)
+              (string.copy (& s.name))
+              undefined))]
+        [(< prior 0)
+          (names.insert-ref!
+            (&mut g.globals)
+            (string.copy (& s.name))
+            g.symbols.len)]
+        [(and s.common (array-ref g.symbols.slots prior).common)
+          (let
+            [section : i64 (array-ref g.symbols.slots prior).section]
+            [alignment : i64 (array-ref g.sections.slots s.section).alignment]
+            (when
+              (> alignment (array-ref g.sections.slots section).alignment)
+              (set! (array-ref g.sections.slots section).alignment alignment))
+            (when
+              (> s.size (array-ref g.sections.slots section).size)
+              (set! (array-ref g.sections.slots section).size s.size)
+              (set! (array-ref g.symbols.slots prior).size s.size)))]
+        [(and
+            (not s.weak)
+            (or
+              (array-ref g.symbols.slots prior).weak
+              (and (not s.common) (array-ref g.symbols.slots prior).common)))
+          (names.insert-ref!
+            (&mut g.globals)
+            (string.copy (& s.name))
+            g.symbols.len)]
+        [(and (not s.weak) (not s.common))
+          (return (Err (cat.str-cat "duplicate symbol: " s.name)))]
+        [else unit])))
+  (symbols.push-ref! (&mut g.symbols) s)
+  (Ok))
+
+(define (winner [g : (& local Graph)] [index : i64]) : i64
+  (let
+    [s : (& local LinkSymbol) (& (array-ref g.symbols.slots index))]
+    (if s.global
+      (global g (& s.name))
+      index)))
+
+(define (enqueue! [g : (&mut Graph)] [work : (&mut queue.Vec)] [section : i64]) : unit
+  (unless
+    (array-ref g.sections.slots section).live
+    (set! (array-ref g.sections.slots section).live true)
+    (queue.push-ref! work section)))
+
+(define (select! [g : (&mut Graph)] [entry : i64]) : Status
+  (let
+    [work : queue.Vec (queue.new)]
+    [index : i64 0]
+    (enqueue! g (&mut work) entry)
+    (while (< index work.len)
+      (let
+        [source : i64 (array-ref work.slots index)]
+        [child : i64 (array-ref g.sections.slots source).first-child]
+        [edge : i64 (array-ref g.sections.slots source).first-edge]
+        (while (>= child 0)
+          (enqueue! g (&mut work) child)
+          (set! child (array-ref g.sections.slots child).next-child))
+        (while (>= edge 0)
+          (let
+            [ref : i64 (array-ref g.edges.slots edge).symbol]
+            [id : i64 (winner g ref)]
+            (if (< id 0)
+              (unless
+                (array-ref g.symbols.slots ref).weak
+                (return
+                  (Err
+                    (cat.str-cat
+                      "undefined reference to "
+                      (string.copy (& (array-ref g.symbols.slots ref).name))))))
+              (let
+                [section : i64 (array-ref g.symbols.slots id).section]
+                (when (>= section 0) (enqueue! g (&mut work) section))))
+            (set! edge (array-ref g.edges.slots edge).next))))
+      (+= index 1))
+    (Ok)))

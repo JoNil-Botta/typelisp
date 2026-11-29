@@ -10180,7 +10180,7 @@
     (while (< index data.prefix-event-count)
       (set!
         (array-ref actual actual-count)
-        (array-ref data.prefix-events index))
+        (array-ref data.prefix-events (* index 2)))
       (+= actual-count 1)
       (+= index 1))
     (while (and ok (> node-address 0))
@@ -10189,9 +10189,9 @@
           (tc_core.macro-program-segment-node-data node-address)]
         [first : i64 (+ node.decls.offset start)]
         [end : i64 (+ node.decls.offset (ast.ast-decl-list-len (& node.decls)))]
-        (for [event (iterator.range 0 (array-length node.events))]
+        (for [event (iterator.range 0 (/ (array-length node.events) 2))]
           (let
-            [slot : i64 (array-ref node.events event)]
+            [slot : i64 (array-ref node.events (* event 2))]
             (if (and (>= slot first) (< slot end))
               (if (< actual-count count)
                 (begin

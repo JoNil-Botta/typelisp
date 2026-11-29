@@ -7,8 +7,10 @@
 (import tlci_core)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)
+(import prelude_surface_producer)
 (import stdlib.byte_buf)
 (import stdlib.clone)
+(import stdlib.fs)
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
@@ -383,24 +385,24 @@
                   " native)\n"))
               0)]))]))
 
-(define (main) : i64
-  (if (and (!= (io.arg-count) 7) (!= (io.arg-count) 8))
+(define (build-image) : i64
+  (if (and (!= (io.arg-count) 8) (!= (io.arg-count) 9))
     (begin
       (io.print-error
-        "usage: build <module-manifest> <stdlib-root> <output.tlci> <linux|windows> <build-hash> <surface-rodata> [--full-blockers|--identity-manifest]\n")
+        "usage: build image <module-manifest> <stdlib-root> <output.tlci> <linux|windows> <build-hash> <surface-rodata> [--full-blockers|--identity-manifest]\n")
       2)
     (let
-      [manifest-path : String (io.arg 1)]
-      [root : String (io.arg 2)]
-      [output : String (io.arg 3)]
-      [target : String (io.arg 4)]
-      [build-hash : String (io.arg 5)]
-      [rodata-path : String (io.arg 6)]
-      [diagnostics-mode : bool (= (io.arg-count) 8)]
+      [manifest-path : String (io.arg 2)]
+      [root : String (io.arg 3)]
+      [output : String (io.arg 4)]
+      [target : String (io.arg 5)]
+      [build-hash : String (io.arg 6)]
+      [rodata-path : String (io.arg 7)]
+      [diagnostics-mode : bool (= (io.arg-count) 9)]
       [full-blockers : bool
-        (and diagnostics-mode (string.eq (io.arg 7) "--full-blockers"))]
+        (and diagnostics-mode (string.eq (io.arg 8) "--full-blockers"))]
       [identity-manifest : bool
-        (and diagnostics-mode (string.eq (io.arg 7) "--identity-manifest"))]
+        (and diagnostics-mode (string.eq (io.arg 8) "--identity-manifest"))]
       [_report-mode : unit
         (compiler_tlci_native_producer.embedded-native-full-blocker-report-set!
           full-blockers)]
@@ -412,7 +414,7 @@
           (io.print-error
             (str_cat.str-cat
               "embedded stdlib tlci: invalid diagnostics mode: "
-              (io.arg 7)
+              (io.arg 8)
               "\n"))
           2]
         [(not (or (string.eq target "linux") (string.eq target "windows")))
@@ -470,3 +472,93 @@
                   full-blockers
                   identity-manifest
                   (& captures)))))]))))
+
+;; Surface and image production run in separate processes and exchange
+;; relocatable bytes, so their compiler-internal state stays independent.
+(define (generate-prelude-surface) : i64
+  (when
+    (!= (io.arg-count) 7)
+    (io.print-error
+      "usage: build surface <stdlib-root> <output> <linux|windows> <build-hash> <source-hash>\n")
+    (return 2))
+  (let
+    [root : String (io.arg 2)]
+    [output : String (io.arg 3)]
+    [target : String (io.arg 4)]
+    [build-hash : String (io.arg 5)]
+    [source-hash : String (io.arg 6)]
+    (unless
+      (or (string.eq target "linux") (string.eq target "windows"))
+      (io.print-error (str_cat.str-cat "invalid host target: " target "\n"))
+      (return 2))
+    (match (prelude_surface_producer.prelude-surface-build
+      root
+      source-hash
+      build-hash
+      (string.eq target "windows"))
+      [(Err message)
+        (io.print-error (str_cat.str-cat "prelude surface: " message "\n"))
+        1]
+      [(Ok bytes)
+        (let
+          [contents : byte_buf.ByteBuf (byte_buf.from-array bytes)]
+          (io.write-file output (byte_buf.as-bytes (& contents)))
+          0)])))
+
+(define (write-source-hash-preimage) : i64
+  (when
+    (!= (io.arg-count) 5)
+    (io.print-error
+      "usage: build image --source-hash-preimage <module-manifest> <stdlib-root>\n")
+    (return 2))
+  (let
+    [manifest : String (byte_buf.to-string (io.read-file (io.arg 3)))]
+    [root : String (io.arg 4)]
+    [nul : byte_buf.ByteBuf (byte_buf.push (byte_buf.new) 0)]
+    [start : i64 0]
+    [length : i64 (string.string-length manifest)]
+    (while (< start length)
+      (let
+        [end : i64 (embedded-stdlib-tlci-line-end (& manifest) start)]
+        ;; The shell manifest reader consumed LF-terminated paths verbatim.
+        (when (= end length) (break))
+        (let
+          [suffix : String (string.substring manifest start (- end start))]
+          [path : String
+            (str_cat.str-cat
+              (string.copy (& root))
+              "/"
+              (string.copy (& suffix)))]
+          [regular : bool
+            (match (fs.try-file-kind (& path))
+              [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
+              [_ false])]
+          (unless
+            regular
+            (io.print-error
+              (str_cat.str-cat "embedded stdlib module is missing: " path "\n"))
+            (return 1))
+          (let
+            [source : byte_buf.ByteBuf (io.read-file path)]
+            [size : String (string.int->string (byte_buf.len (& source)))]
+            (io.stdout-write (byte_buf.str-as-bytes (& suffix)))
+            (io.stdout-write (byte_buf.as-bytes (& nul)))
+            (io.stdout-write (byte_buf.str-as-bytes (& size)))
+            (io.stdout-write (byte_buf.as-bytes (& nul)))
+            (io.stdout-write (byte_buf.as-bytes (& source)))))
+        (set! start (+ end 1))))
+    0))
+
+(define (main) : i64
+  (cond
+    [(and (> (io.arg-count) 1) (string.eq (io.arg 1) "surface"))
+      (generate-prelude-surface)]
+    [(and (> (io.arg-count) 1) (string.eq (io.arg 1) "image"))
+      (if (and
+        (> (io.arg-count) 2)
+        (string.eq (io.arg 2) "--source-hash-preimage"))
+        (write-source-hash-preimage)
+        (build-image))]
+    [else
+      (io.print-error "usage: build <surface|image> ...\n")
+      2]))

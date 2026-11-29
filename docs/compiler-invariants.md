@@ -1392,8 +1392,8 @@ and copied error text belong to the result arena selected when capture starts.
 Taking a result detaches its value before clearing the cell, so both success
 and failure can leave an inactive state after the former result arena retires.
 
-The standalone prelude producer is owned beside
-`tools/embedded-stdlib-tlci/build-surface.tl`. Its cold loader, typechecking,
+The standalone prelude producer is invoked by the surface command in
+`tools/embedded-stdlib-tlci/build.tl`. Its cold loader, typechecking,
 result carriers and payload encoder must not be duplicated in the root compiler
 package. `compiler_prelude_surface_producer.tl` shares only deterministic
 module-set construction with the package producer: deduplicate paths and sort

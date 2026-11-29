@@ -81,7 +81,7 @@ TOOL_SOURCE_DIR="$ROOT/tools/embedded-stdlib-tlci"
 TOOL_STDLIB_ROOT=stdlib
 TOOL_COMPILER_ROOT=src
 SURFACE_CFG=compiler-surface-producer
-# Include the source roots used by the tools' transitive imports. The optional
+# Include the source roots used by the builder's transitive imports. The optional
 # source tree can contain local mutations even when the compiler is unchanged.
 TOOL_SOURCE_HASHES=$(
     cd "$SOURCE_ROOT"
@@ -95,27 +95,18 @@ TOOL_KEY=$(printf '%s\n' "$COMPILER_HASH" "$TOOL_SOURCE_HASH" "$HOST_TARGET" "$S
 TOOL_CACHE="$ROOT/target/embedded-stdlib-tlci/tools/$TOOL_KEY"
 BIN_EXT=
 [ "$HOST_TARGET" != windows ] || BIN_EXT=.exe
-SURFACE_TOOL="$TOOL_CACHE/build-surface$BIN_EXT"
-IMAGE_TOOL="$TOOL_CACHE/build$BIN_EXT"
+BUILDER_TOOL="$TOOL_CACHE/build$BIN_EXT"
 
 TOOL_LOCK_HELD=0
 TOOL_TEMP=
-TOOL_PIDS=
 ACTIVE_CHILD_PID=
 cleanup_build_script() {
-    for _tp in $TOOL_PIDS; do
-        kill "$_tp" 2>/dev/null || true
-    done
     if [ -n "$ACTIVE_CHILD_PID" ]; then
         kill "$ACTIVE_CHILD_PID" 2>/dev/null || true
     fi
-    for _tp in $TOOL_PIDS; do
-        wait "$_tp" 2>/dev/null || true
-    done
     if [ -n "$ACTIVE_CHILD_PID" ]; then
         wait "$ACTIVE_CHILD_PID" 2>/dev/null || true
     fi
-    TOOL_PIDS=
     ACTIVE_CHILD_PID=
     if [ -n "$TOOL_TEMP" ]; then
         rm -rf -- "$TOOL_TEMP"
@@ -156,23 +147,7 @@ build_cached_tool() {
     mv -- "$_tool_temp" "$_tool_dest"
 }
 
-run_build_cached_tool_worker() {
-    TOOL_LOCK_HELD=0
-    TOOL_PIDS=
-    ACTIVE_CHILD_PID=
-    cleanup_tool_worker() {
-        if [ -n "$ACTIVE_CHILD_PID" ]; then
-            kill "$ACTIVE_CHILD_PID" 2>/dev/null || true
-            wait "$ACTIVE_CHILD_PID" 2>/dev/null || true
-            ACTIVE_CHILD_PID=
-        fi
-    }
-    trap 'cleanup_tool_worker' EXIT
-    trap 'trap "" HUP INT TERM; cleanup_tool_worker; exit 1' HUP INT TERM
-    build_cached_tool "$@"
-}
-
-if [ ! -x "$SURFACE_TOOL" ] || [ ! -x "$IMAGE_TOOL" ]; then
+if [ ! -x "$BUILDER_TOOL" ]; then
     cd "$SOURCE_ROOT"
     mkdir -p "$TOOL_CACHE/embedded-image"
     # CI serializes the image gates. Lock publication here as well for
@@ -182,26 +157,7 @@ if [ ! -x "$SURFACE_TOOL" ] || [ ! -x "$IMAGE_TOOL" ]; then
     BOUNDED_POOL_LOCK_SECONDS=900 bounded_pool_lock "$TOOL_CACHE/embedded-image"
     TOOL_LOCK_HELD=1
     TOOL_TEMP=$(mktemp -d "$TOOL_CACHE/.build.XXXXXX")
-    if [ ! -x "$SURFACE_TOOL" ] && [ ! -x "$IMAGE_TOOL" ]; then
-        ( run_build_cached_tool_worker "$SURFACE_TOOL" "$TOOL_SOURCE_DIR/build-surface.tl" --cfg "$SURFACE_CFG" ) \
-            2> "$TOOL_TEMP/surface.stderr" &
-        _surface_pid=$!
-        ( run_build_cached_tool_worker "$IMAGE_TOOL" "$TOOL_SOURCE_DIR/build.tl" ) \
-            2> "$TOOL_TEMP/image.stderr" &
-        _image_pid=$!
-        TOOL_PIDS="$_surface_pid $_image_pid"
-        _surface_rc=0
-        _image_rc=0
-        wait "$_surface_pid" || _surface_rc=$?
-        wait "$_image_pid" || _image_rc=$?
-        TOOL_PIDS=
-        cat "$TOOL_TEMP/surface.stderr" >&2 || true
-        cat "$TOOL_TEMP/image.stderr" >&2 || true
-        [ "$_surface_rc" -eq 0 ] && [ "$_image_rc" -eq 0 ] || exit 1
-    else
-        build_cached_tool "$SURFACE_TOOL" "$TOOL_SOURCE_DIR/build-surface.tl" --cfg "$SURFACE_CFG"
-        build_cached_tool "$IMAGE_TOOL" "$TOOL_SOURCE_DIR/build.tl"
-    fi
+    build_cached_tool "$BUILDER_TOOL" "$TOOL_SOURCE_DIR/build.tl" --cfg "$SURFACE_CFG"
     rm -rf -- "$TOOL_TEMP"
     TOOL_TEMP=
     bounded_pool_unlock "$TOOL_CACHE/embedded-image"
@@ -210,7 +166,7 @@ if [ ! -x "$SURFACE_TOOL" ] || [ ! -x "$IMAGE_TOOL" ]; then
 fi
 
 if [ "$ENSURE_TOOLS_ONLY" -eq 1 ]; then
-    printf 'SURFACE_TOOL=%s\nIMAGE_TOOL=%s\n' "$SURFACE_TOOL" "$IMAGE_TOOL"
+    printf 'BUILDER_TOOL=%s\n' "$BUILDER_TOOL"
     exit 0
 fi
 
@@ -268,18 +224,21 @@ if ! printf '%s\n' "$PRODUCER_IDENTITY" | grep -Eq '^[0-9a-f]{40}$'; then
     echo "compiler reported malformed producer identity: $PRODUCER_IDENTITY" >&2
     exit 1
 fi
-SOURCE_HASH=$(
-    while IFS= read -r MODULE_PATH; do
-        SOURCE_PATH="$SOURCE_ROOT/stdlib/$MODULE_PATH"
-        [ -f "$SOURCE_PATH" ] || {
-            echo "embedded stdlib module is missing: $SOURCE_PATH" >&2
-            exit 1
-        }
-        SOURCE_SIZE=$(wc -c < "$SOURCE_PATH" | tr -d ' ')
-        printf '%s\000%s\000' "$MODULE_PATH" "$SOURCE_SIZE"
-        cat "$SOURCE_PATH"
-    done < "$MANIFEST" | git hash-object --stdin
-)
+run_builder() {
+    _run_rc=0
+    "$BUILDER_TOOL" "$@" &
+    ACTIVE_CHILD_PID=$!
+    wait "$ACTIVE_CHILD_PID" || _run_rc=$?
+    ACTIVE_CHILD_PID=
+    return "$_run_rc"
+}
+
+# Materialize the preimage so a producer failure cannot be hidden by a
+# successful git hash-object on partial input.
+SOURCE_PREIMAGE="$WORKDIR/source-hash.preimage"
+run_builder image --source-hash-preimage "$MANIFEST" "$SOURCE_ROOT/stdlib" > "$SOURCE_PREIMAGE"
+SOURCE_HASH=$(git hash-object --stdin < "$SOURCE_PREIMAGE")
+rm -f -- "$SOURCE_PREIMAGE"
 printf '%s' "$SOURCE_HASH" > "$SOURCE_HASH_FILE"
 
 # The frontend surface records each prelude declaration's source path and the
@@ -289,21 +248,8 @@ printf '%s' "$SOURCE_HASH" > "$SOURCE_HASH_FILE"
 # not depend on the absolute checkout location (#9667). The selected root is
 # also the cwd, so cwd-relative stdlib lookups read that tree, never another one.
 cd "$SOURCE_ROOT"
-_run_rc=0
-"$SURFACE_TOOL" \
-    stdlib "$SURFACE" "$HOST_TARGET" \
-    "$PRODUCER_IDENTITY" "$SOURCE_HASH" &
-ACTIVE_CHILD_PID=$!
-wait "$ACTIVE_CHILD_PID" || _run_rc=$?
-ACTIVE_CHILD_PID=
-[ "$_run_rc" -eq 0 ] || exit "$_run_rc"
-"$IMAGE_TOOL" \
-    "$MANIFEST" stdlib "$OUTPUT" "$HOST_TARGET" \
-    "$PRODUCER_IDENTITY" "$SURFACE" &
-ACTIVE_CHILD_PID=$!
-wait "$ACTIVE_CHILD_PID" || _run_rc=$?
-ACTIVE_CHILD_PID=
-[ "$_run_rc" -eq 0 ] || exit "$_run_rc"
+run_builder surface stdlib "$SURFACE" "$HOST_TARGET" "$PRODUCER_IDENTITY" "$SOURCE_HASH"
+run_builder image "$MANIFEST" stdlib "$OUTPUT" "$HOST_TARGET" "$PRODUCER_IDENTITY" "$SURFACE"
 cd "$ROOT"
 
 [ -s "$OUTPUT" ] || {

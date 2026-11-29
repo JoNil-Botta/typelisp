@@ -1,7 +1,6 @@
 (import native_tool_config_core as native_tools)
 (import build_run_core)
 (import build_cli_core)
-(import compiler_ir_types as ir)
 (import compiler_backend_state as be_state)
 (import package_profile_core as pkg_profile)
 

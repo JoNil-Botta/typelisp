@@ -15,7 +15,6 @@
 (import build_run_core)
 (import compiler_driver_core as driver)
 (import tli_cli_core as tli_cli)
-(import compiler_ir_types as ir)
 (import compiler_load as load)
 (import build_cli_core)
 (import doc_test)

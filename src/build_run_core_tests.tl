@@ -7,7 +7,6 @@
 (import stdlib.vector)
 (import (vector.vector String) as cli_svec)
 (import compiler_backend as backend)
-(import compiler_ir_types as ir)
 (import compiler_object as cobj)
 (import compiler_parse_core as parser)
 (import compiler_windows_coff_core)

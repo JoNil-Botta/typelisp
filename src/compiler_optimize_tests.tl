@@ -3202,29 +3202,26 @@
         (opt-test-span 81 15))]
     [cloned-call : ir.CompilerIrInstr
       (Call 1 symbols.opaque (One (I64 7)) (I64))]
-    [ok : bool
-      (begin
-        (match (with-test-inline-mode
-          (opt.optimize-program-with-spans-and-level
-            (& (opt-inline-span-program symbols))
-            spans
-            2))
-          [(Program _ optimized-spans)
-            (and
-              (opt-span-lookup-ok?
-                optimized-spans
-                (opt-test-symbol "main")
-                cloned-call
-                71
-                13)
-              (opt-location-lookup-ok?
-                optimized-spans
-                (opt-test-symbol "main")
-                cloned-call
-                701
-                71
-                13))]))]
-    ok))
+    (match (with-test-inline-mode
+      (opt.optimize-program-with-spans-and-level
+        (& (opt-inline-span-program symbols))
+        spans
+        2))
+      [(Program _ optimized-spans)
+        (and
+          (opt-span-lookup-ok?
+            optimized-spans
+            (opt-test-symbol "main")
+            cloned-call
+            71
+            13)
+          (opt-location-lookup-ok?
+            optimized-spans
+            (opt-test-symbol "main")
+            cloned-call
+            701
+            71
+            13))])))
 
 (define (compiler-optimize-spans-inline-fallback-ok?) : bool
   (let

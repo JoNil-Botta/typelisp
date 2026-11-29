@@ -48,7 +48,6 @@
 (import compiler_diagnostic as cdiag)
 (import compiler_load as load)
 (import compiler_intern as ci)
-(import compiler_ir_types as ir)
 (import compiler_lower as lower)
 (import compiler_optimize as opt)
 (cfg

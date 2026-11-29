@@ -17607,21 +17607,20 @@
           "<source>"
           src
           (lower.CompilerLowerMode.Scalar)))]
-    (let
-      [rendered : String
-        (match result
-          [(lower.ResultCompilerLower.Ok _ _ _)
-            (let
-              [graph : ir.CompilerDebugTypeGraph
-                (lower.compiler-lower-state-debug-type-graph state)]
-              (ir.compiler-debug-type-graph-render (& graph)))]
-          [(lower.ResultCompilerLower.Err diag)
-            (str_cat.str-cat
-              "error: "
-              (cdiag.compiler-diagnostic-render (deref diag)))])]
-      (lower.compiler-lower-arena-state-release!
-        (lower.compiler-lower-state-arenas state))
-      rendered)))
+    [rendered : String
+      (match result
+        [(lower.ResultCompilerLower.Ok _ _ _)
+          (let
+            [graph : ir.CompilerDebugTypeGraph
+              (lower.compiler-lower-state-debug-type-graph state)]
+            (ir.compiler-debug-type-graph-render (& graph)))]
+        [(lower.ResultCompilerLower.Err diag)
+          (str_cat.str-cat
+            "error: "
+            (cdiag.compiler-diagnostic-render (deref diag)))])]
+    (lower.compiler-lower-arena-state-release!
+      (lower.compiler-lower-state-arenas state))
+    rendered))
 
 ;; Every scalar width, nested and register-pair structs, a tuple, an enum with
 ;; unit, scalar and aggregate payloads, a fixed array of structs, a recursive

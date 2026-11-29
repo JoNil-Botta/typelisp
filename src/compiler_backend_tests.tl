@@ -24396,28 +24396,25 @@ entry:
         (ir.compiler-ir-symbol-typed-id (ci.intern "main"))
         (& phi)
         (compiler-backend-test-span 55 13))]
-    [ok : bool
-      (begin
-        (match (opt.optimize-program-with-spans-and-level
-          (& program)
-          spans
-          (opt.compiler-optimize-default-level))
-          [(Program optimized optimized-spans)
-            (match (backend.compiler-backend-emit-program-target-with-mode
-              optimized
-              (be_state.CompilerBackendTarget.Linux)
-              (Scalar)
-              optimized-spans
-              true)
-              [(Err diag)
-                (and
-                  (string.eq
-                    (cdiag.compiler-diagnostic-message (__tl-box-place diag))
-                    "backend: f64 values are not supported yet")
-                  (= (cdiag.compiler-diagnostic-line (__tl-box-place diag)) 55)
-                  (= (cdiag.compiler-diagnostic-col (__tl-box-place diag)) 13))]
-              [(Ok _) false])]))]
-    ok))
+    (match (opt.optimize-program-with-spans-and-level
+      (& program)
+      spans
+      (opt.compiler-optimize-default-level))
+      [(Program optimized optimized-spans)
+        (match (backend.compiler-backend-emit-program-target-with-mode
+          optimized
+          (be_state.CompilerBackendTarget.Linux)
+          (Scalar)
+          optimized-spans
+          true)
+          [(Err diag)
+            (and
+              (string.eq
+                (cdiag.compiler-diagnostic-message (__tl-box-place diag))
+                "backend: f64 values are not supported yet")
+              (= (cdiag.compiler-diagnostic-line (__tl-box-place diag)) 55)
+              (= (cdiag.compiler-diagnostic-col (__tl-box-place diag)) 13))]
+          [(Ok _) false])])))
 
 (define (compiler-backend-test-runtime-plan-for-instr
   [_instr : (& _instr ir.CompilerIrInstr)]

@@ -178,8 +178,9 @@ rejected.
 The root `.git` and cache bookkeeping are outside the inventory. Additional
 files under the root `target/` directory are derived outputs. Tracked files
 there still have to match the commit, and a nested `target/` elsewhere receives
-no exclusion. Version 1 and older alias-keyed checkouts are ignored. A corrupt
-entry is quarantined after a complete replacement is fetched and verified. If
+no exclusion. Version 1 and older alias-keyed checkouts are ignored. A corrupt entry is quarantined after a complete replacement is
+fetched and verified. On Windows the final paths for the verified checkout and
+its proof files must fit the host file APIs before the cache entry is published. If
 the remote is unavailable, verification failure stops the build and reports
 the corruption.
 
@@ -350,7 +351,8 @@ loss.
 Every dependency package must be a dependency-free static library. The graph
 is therefore exactly one level deep, with every normal edge and remote pin
 visible in the executable root manifest. Direct libraries may build
-concurrently where the host supports it. Inside a package build, an import
+concurrently where the host supports it. A package build holds its libraries' profile artifacts
+through catalog admission and linking. Inside a package build, an import
 whose leading segment is a dependency alias, such as `(import math.src.lib)`,
 resolves from that dependency root.
 
@@ -359,8 +361,9 @@ not a TypeLisp package edge, so it is valid in a `staticlib` manifest. A
 wrapper library's section states what its consumers need: an executable that
 depends on it links with the wrapper's all-target inputs and its inputs for the
 executable's target, so the executable's manifest does not repeat them. The
-wrapper's relative search paths resolve against its own manifest, and a
-fetched wrapper's must stay inside its locked checkout. Libraries and search
+wrapper's relative search paths resolve against its own manifest. A fetched
+wrapper's declared search paths must name committed directories outside the
+root `target/` and cache bookkeeping. Libraries and search
 paths requested by several packages link once, raw arguments stay with each
 package, and on Linux the dependency section is one linker group, so vendored
 archives may reference each other. A missing native library is reported with

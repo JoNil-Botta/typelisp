@@ -7,6 +7,7 @@
 (import stdlib.byte_buf_core as buffer)
 (import stdlib.crypto_sha1_git as sha1)
 (import stdlib.crypto_sha256 as sha256)
+(cfg windows (import stdlib.env))
 (import stdlib.fs)
 (import stdlib.hashmap)
 (import stdlib.io)
@@ -34,6 +35,86 @@
     (string.eq name (& package-cache-commit-proof-name))
     (string.eq name (& package-cache-metadata-name))
     (string.eq name (& package-cache-complete-marker-name))))
+
+;; The root target directory permits generated files alongside tracked entries.
+(define (package-inventory-build-output? [normalized : (& str)])
+  (:cold) : bool
+  (let
+    [size : i64 (string.string-length normalized)]
+    (unless
+      (or (= size 6) (and (> size 6) (= (git.git-object-byte normalized 6) 47)))
+      (return false))
+    (for [i (iterator.range 0 6)]
+      (let
+        [byte : i64 (git.git-object-byte normalized i)]
+        (unless
+          (=
+            (cfg windows (cast (env.ascii-fold (cast byte : u8)) : i64) byte)
+            (git.git-object-byte "target" i))
+          (return false))))
+    true))
+
+(define (package-inventory-native-search-path? [normalized : (& str)])
+  (:cold) : bool
+  (let
+    [separator : i64 (string.index-of-byte normalized 0 (cast 47 : u8))]
+    [first : String
+      (if (< separator 0)
+        (string.copy normalized)
+        (string.substring normalized 0 separator))]
+    (and
+      (not (package-inventory-build-output? normalized))
+      (not (package-cache-inventory-bookkeeping? (& first))))))
+
+;; Count the terminating NUL and reserve the two-character wildcard suffix
+;; used by the Windows directory reader.
+(define (package-inventory-windows-path-fits? [units : i64] [directory : bool])
+  (:cold) : bool
+  (and
+    (> units 0)
+    (<=
+      units
+      (if directory
+        258
+        260))))
+
+(cfg
+  windows
+  (define (package-inventory-windows-destination-error
+    [entry : (& str)]
+    [inventory : (& owner inv.GitCheckoutInventory)])
+    (:cold) : String
+    (unless
+      (package-inventory-windows-path-fits?
+        (fs.windows-full-path-units entry)
+        true)
+      (return (string.copy entry)))
+    (let
+      [names : (Array String 4)
+        (array
+          (string.copy (& package-cache-inventory-name))
+          (string.copy (& package-cache-commit-proof-name))
+          (string.copy (& package-cache-metadata-name))
+          (string.copy (& package-cache-complete-marker-name)))]
+      (for [name (& names)]
+        (let
+          [path : String (fs.path-join entry name)]
+          (unless
+            (package-inventory-windows-path-fits?
+              (fs.windows-full-path-units (& path))
+              false)
+            (return path)))))
+    (for [index (iterator.range 0 (array-length inventory.entries))]
+      (let
+        [record : (& owner inv.GitInventoryEntry)
+          (& (array-ref inventory.entries index))]
+        [path : String (fs.path-join entry (& record.path))]
+        (unless
+          (package-inventory-windows-path-fits?
+            (fs.windows-full-path-units (& path))
+            (= (inv.git-inventory-kind-tag (& record.kind)) 1))
+          (return path))))
+    ""))
 
 (define (package-inventory-commit-format [commit : (& str)])
   (:cold) : git.GitObjectFormat
@@ -307,7 +388,7 @@
                 (+ parent-length 1)
                 (- (string.string-length (& entry.path)) (+ parent-length 1)))]
             [directory : bool (= (inv.git-inventory-kind-tag (& entry.kind)) 1)]
-            [target : bool (and root (string.eq name "target"))]
+            [target : bool (and root (package-inventory-build-output? name))]
             (unless
               (and
                 (name_map.contains-borrowed? (& actual) name)
@@ -541,3 +622,27 @@
             decoded.tree.binary
             entries))
         (Err "checkout inventory: unterminated Git tree listing")))))
+
+(test
+  package-inventory-destination-path-budget
+  (unless
+    (and
+      (package-inventory-windows-path-fits? 258 true)
+      (not (package-inventory-windows-path-fits? 259 true))
+      (package-inventory-windows-path-fits? 260 false)
+      (not (package-inventory-windows-path-fits? 261 false))
+      (not (package-inventory-windows-path-fits? 0 false)))
+    (io.panic
+      "Windows checkout path budget must include the terminator and directory wildcard")))
+
+(test
+  package-inventory-native-search-root-policy
+  (unless
+    (and
+      (package-inventory-native-search-path? "vendor/lib")
+      (package-inventory-native-search-path? "vendor/target")
+      (not (package-inventory-native-search-path? "target"))
+      (not (package-inventory-native-search-path? "target/dev"))
+      (not (package-inventory-native-search-path? ".git/objects")))
+    (io.panic
+      "native search roots must be outside checkout inventory exclusions")))

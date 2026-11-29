@@ -4657,8 +4657,8 @@ Example:
     and its inputs for the executable's target, without repeating them in its
     own manifest. The library's relative search paths resolve against the
     library's manifest directory. For a fetched library they must name an
-    existing directory inside its locked checkout, like every other
-    package-controlled path; absolute search paths are used as written.
+    committed directory inside its locked checkout outside root `target/`
+    and cache bookkeeping. Local packages can also declare absolute paths.
   - Libraries and search paths that several packages request link once, which
     never changes what the linker resolves. Raw arguments are kept per package,
     since one may be half of a positional pair such as `--whole-archive`. On

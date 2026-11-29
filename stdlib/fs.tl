@@ -435,6 +435,11 @@
   (unsafe
     (extern (fs-win-close-handle [arg0 : i64]) : i32 (:symbol "CloseHandle"))))
 
+(cfg
+  windows
+  (unsafe
+    (extern (fs-win-get-file-information [handle : i64] [info : (MutPtr u8)]) : i32 (:symbol "GetFileInformationByHandle"))))
+
 ;: Audited x64 `winternl.h` ABI for the one native NT boundary used by rooted
 ;: filesystem operations. Keep the pointer-shaped fields as integer words so
 ;: the representation stays explicit and the public surface does not expose
@@ -736,6 +741,47 @@
         (if (= (fs-win-move-file-ex source destination (cast 9 : i32)) 0)
           (fs-windows-nonzero-status (fs-windows-last-error-status))
           0)))))
+
+;; Legacy file and directory APIs interpret paths using the current file-API
+;; codepage. Resolve the full name to measure its Win32 UTF-16 path budget.
+(cfg
+  windows
+  (define (windows-full-path-units [path : (& str)]) : i64
+    (unsafe
+      (let
+        [bytes : (__tl_dyn-array u8) (io.c-string path)]
+        [ptr : (Ptr u8) (io.array-const-ptr bytes)]
+        [codepage : u32
+          (cast
+            (if (= (fs-win-are-file-apis-ansi) 0)
+              1
+              0)
+            : u32)]
+        [units : i64 (fs-windows-rename-path-units codepage ptr)]
+        (when (<= units 0) (return 0))
+        (let
+          [wide : (__tl_dyn-array u16) (__tl_make-array u16 units)]
+          [wide-ptr : (MutPtr u16) (__tl_array-data wide)]
+          (unless
+            (=
+              (cast
+                (fs-win-multi-byte-to-wide-char
+                  codepage
+                  8
+                  ptr
+                  -1
+                  wide-ptr
+                  (cast units : i32))
+                : i64)
+              units)
+            (return 0))
+          (cast
+            (fs-win-get-full-path-name
+              (ptr-cast wide-ptr : (Ptr u16))
+              0
+              (int->ptr (cast 0 : u64) : (MutPtr u16))
+              (int->ptr (cast 0 : u64) : (MutPtr (Ptr u16))))
+            : i64))))))
 
 ;; Both native statuses are captured at their calls. A primary rename error
 ;; survives cleanup. A negative status reports a close failure after commit.
@@ -1844,6 +1890,76 @@
                 (cast (bit-or low (shl high 32)) : i64)
                 0)
               0)))))))
+
+;: Identity of a filesystem object, including the device or volume that owns it.
+(defstruct FsFileIdentity
+  (device u64)
+  (file u64))
+
+;: Filesystem identity on success or the host error for the requested path.
+(defenum ResultFsFileIdentity
+  (OkFsFileIdentity FsFileIdentity)
+  (ErrFsFileIdentity io.IoError))
+
+(cfg
+  windows
+  (unsafe
+    (define (file-identity-from-path [ptr : (Ptr u8)] [path : (& str)]) : ResultFsFileIdentity
+      (unsafe
+        (let
+          ;; FILE_FLAG_BACKUP_SEMANTICS permits a metadata-only directory open.
+          [handle : i64 (fs-win-create-file ptr 0 7 0 3 0x02000000 0)]
+          (when
+            (= handle -1)
+            (return
+              (ErrFsFileIdentity
+                (io.error-from-status path (fs-windows-last-error-status)))))
+          (let
+            ;; BY_HANDLE_FILE_INFORMATION: volume serial at 28, file index at 44.
+            [data : (__tl_dyn-array u8) (__tl_make-array u8 52)]
+            [ok : i32 (fs-win-get-file-information handle (io.array-ptr data))]
+            [status : i64
+              (if (= ok 0)
+                (fs-windows-last-error-status)
+                0)]
+            [closed : i32 (fs-win-close-handle handle)]
+            (cond
+              [(= ok 0) (ErrFsFileIdentity (io.error-from-status path status))]
+              [(= closed 0)
+                (ErrFsFileIdentity
+                  (io.error-from-status path (fs-windows-last-error-status)))]
+              [else
+                (OkFsFileIdentity
+                  (FsFileIdentity
+                    (cast (metadata-read-u32-from (& data) 28) : u64)
+                    (bit-or
+                      (shl (cast (metadata-read-u32-from (& data) 44) : u64) 32)
+                      (cast (metadata-read-u32-from (& data) 48) : u64))))])))))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (file-identity-from-path [ptr : (Ptr u8)] [path : (& str)]) : ResultFsFileIdentity
+      (unsafe
+        (let
+          [data : (__tl_dyn-array u8)
+            (__tl_make-array u8 fs-linux-stat-buffer-size)]
+          [status : i64
+            (status-from-result
+              (linux-syscall-newfstatat ptr (io.array-ptr data) 0))]
+          (if (= status 0)
+            (OkFsFileIdentity
+              (FsFileIdentity
+                (cast (metadata-read-i64-from (& data) 0) : u64)
+                (cast (metadata-read-i64-from (& data) 8) : u64)))
+            (ErrFsFileIdentity (io.error-from-status path status))))))))
+
+;: Identify a filesystem object through any path that resolves to it.
+(define (file-identity [path : (& str)]) : ResultFsFileIdentity
+  (unsafe
+    (let
+      [bytes : (__tl_dyn-array u8) (io.c-string path)]
+      (file-identity-from-path (io.array-const-ptr bytes) path))))
 
 ;: Probe path metadata and return status, kind sentinel, and regular-file size.
 (define (file-metadata-probe-with-links

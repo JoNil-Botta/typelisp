@@ -1516,8 +1516,7 @@
         (string.eq (process.args-ref origins.values 2) "root/wb/vendor"))
       (io.panic "build: dependency link propagation smoke failed"))))
 
-;; A fetched dependency's relative search path must exist inside its locked
-;; checkout; an absolute search path is a system location, used as written.
+;; Fetched search paths must name committed checkout directories.
 (test
   build-package-graph-link-fetched-confinement
   (let
@@ -1527,6 +1526,12 @@
     [missing : String
       (build-package-graph-test-link-error
         (build-package-graph-test-fetched-wrapper "no-such-vendor-dir"))]
+    [absolute : String
+      (build-package-graph-test-link-error
+        (build-package-graph-test-fetched-wrapper "/usr/lib"))]
+    [derived : String
+      (build-package-graph-test-link-error
+        (build-package-graph-test-fetched-wrapper "target/dev"))]
     (unless
       (and
         (string.contains
@@ -1535,10 +1540,10 @@
         (string.contains
           (& missing)
           "path `no-such-vendor-dir` is not confined")
-        (string.eq
-          (build-package-graph-test-link-error
-            (build-package-graph-test-fetched-wrapper "/usr/lib"))
-          ""))
+        (string.contains (& absolute) "path `/usr/lib` is not confined")
+        (string.contains
+          (& derived)
+          "path `target/dev` is outside the committed checkout inventory"))
       (io.panic "build: fetched dependency link confinement smoke failed"))))
 
 (test

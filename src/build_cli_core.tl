@@ -1146,6 +1146,94 @@
                 (string.copy (& checkout-root)))))]
         (Ok ""))]))
 
+(define (build-package-fetched-search-paths
+  [root : (& str)]
+  [name : (& str)]
+  [field : (& str)]
+  [paths : (& fs.FsStringVector)])
+  (:cold) : ResultBuildPackageString
+  (for [index (iterator.range 0 (fs.string-vector-len paths))]
+    (let
+      [path : String (fs.string-vector-get paths index "")]
+      [normalized : String (fs.path-normalize (& path))]
+      (unless
+        (cache_inventory.package-inventory-native-search-path? (& normalized))
+        (return
+          (Err
+            (build-package-failure
+              CacheIntegrity
+              (string.copy root)
+              (str_cat.str-cat-scoped
+                "build: fetched package `"
+                (string.copy name)
+                "` field `"
+                (string.copy field)
+                "` path `"
+                (string.copy (& path))
+                "` is outside the committed checkout inventory")))))
+      (let
+        [_
+          (try
+            (build-package-checkout-result
+              root
+              (package_source_core.package-source-confined-existing-path
+                (string.copy name)
+                (string.copy field)
+                (string.copy (& path))
+                (string.copy root)
+                (Directory))))]
+        (unless
+          (package_source_core.package-source-fetched-directory-spelling?
+            root
+            (& normalized))
+          (return
+            (Err
+              (build-package-failure
+                CacheIntegrity
+                (string.copy root)
+                (package_source_core.package-source-fetched-boundary-message
+                  (string.copy name)
+                  (string.copy field)
+                  path
+                  (string.copy root)))))))))
+  (Ok ""))
+
+(define (build-package-validate-fetched-native-link
+  [checkout-root : (& str)]
+  [manifest : (& load.CompilerPkgManifest)])
+  (:cold) : ResultBuildPackageString
+  (let
+    [_
+      (try
+        (build-package-fetched-search-paths
+          checkout-root
+          (& manifest.name)
+          "search-paths"
+          (& manifest.link.all.search-paths)))]
+    [_
+      (try
+        (build-package-fetched-search-paths
+          checkout-root
+          (& manifest.name)
+          "linux-search-paths"
+          (& manifest.link.linux.search-paths)))]
+    [_
+      (try
+        (build-package-fetched-search-paths
+          checkout-root
+          (& manifest.name)
+          "windows-search-paths"
+          (& manifest.link.windows.search-paths)))]
+    (Ok "")))
+
+(define (build-package-validate-fetched-links-at [root : (& str)])
+  (:cold) : ResultBuildPackageString
+  (match (build-load-manifest (fs.path-join root "typelisp.pkg"))
+    [(Ok manifest)
+      (build-package-validate-fetched-native-link root (& manifest))]
+    ;; The graph loader reports rejected manifests with their dependency alias.
+    [(Err _) (Ok "")]))
+
 (define (build-package-validate-fetched-checkout
   [provenance : BuildPackageSourceProvenance]
   [manifest : load.CompilerPkgManifest])
@@ -1687,6 +1775,7 @@
 (define (build-package-cache-create-proof
   [alias : (& str)]
   [stage : (& str)]
+  [_entry : (& str)]
   [key : (& package_cache_core.PackageCacheKey)])
   (:cold) : ResultBuildPackageString
   (let
@@ -1744,6 +1833,26 @@
               (string.copy stage)
               (build-git-dep-error alias reason))))]
       [(Ok _) unit])
+    (cfg
+      windows
+      (let
+        [path : String
+          (cache_inventory.package-inventory-windows-destination-error
+            _entry
+            (& inventory))]
+        (unless
+          (string.eq (& path) "")
+          (return
+            (Err
+              (build-package-failure
+                CacheAdmission
+                (string.copy (& path))
+                (build-git-dep-error
+                  alias
+                  (str_cat.str-cat-scoped
+                    "package cache destination path is unsupported on Windows: "
+                    (string.copy (& path)))))))))
+      unit)
     (unless
       (package_cache_core.package-cache-manifest-regular? stage)
       (return
@@ -1793,7 +1902,8 @@
               observed
               "`"))))))
   (let
-    [_ (try (build-package-cache-create-proof alias stage key))]
+    [_ (try (build-package-cache-create-proof alias stage entry key))]
+    [_ (try (build-package-validate-fetched-links-at stage))]
     [_
       (try
         (build-package-cache-move-conflict
@@ -1878,7 +1988,10 @@
   [prepared : (& str)])
   (:cold) : ResultBuildPackageString
   (match (package_cache_core.package-cache-entry-state entry key)
-    [(CompleteHit _) (Ok (string.copy entry))]
+    [(CompleteHit _)
+      (let
+        [_ (try (build-package-validate-fetched-links-at entry))]
+        (Ok (string.copy entry)))]
     [(Miss _) (build-package-cache-populate alias dep root entry key prepared)]
     [(PartialOrCorrupt _ reason)
       (match (build-package-cache-populate alias dep root entry key prepared)
@@ -2960,42 +3073,16 @@
   (:cold) : ResultBuildPackageString
   (build-package-validate-graph-checkouts-from nodes))
 
-;; A fetched dependency's relative search paths must stay inside its locked
-;; checkout (#6998); absolute search paths are system locations, used as written.
 (define (build-package-link-confine-search-paths
-  [node : BuildPackageGraphNode]
-  [field : String]
-  [vec : (& vec fs.FsStringVector)])
+  [provenance : (& BuildPackageSourceProvenance)]
+  [name : (& str)]
+  [field : (& str)]
+  [paths : (& fs.FsStringVector)])
   (:cold) : ResultBuildPackageString
-  (match node.provenance
+  (match provenance
     [(Local) (Ok "")]
     [(Fetched _ checkout-root)
-      (let
-        [index : i64 0]
-        [result : ResultBuildPackageString (Ok "")]
-        (while (< index (fs.string-vector-len vec))
-          (let
-            [value : String (fs.string-vector-get vec index "")]
-            (if (load.compiler-load-absolute-path? value)
-              unit
-              (match (package_source_core.package-source-confined-existing-path
-                (owned_view.compiler-owned-shared-view node.manifest.name)
-                (owned_view.compiler-owned-shared-view field)
-                value
-                (owned_view.compiler-owned-shared-view checkout-root)
-                (Directory))
-                [(Err message)
-                  (set!
-                    result
-                    (Err
-                      (build-package-failure
-                        CacheIntegrity
-                        (string.copy (& checkout-root))
-                        message)))
-                  (set! index (fs.string-vector-len vec))]
-                [(Ok _) unit]))
-            (+= index 1)))
-        result)]))
+      (build-package-fetched-search-paths checkout-root name field paths)]))
 
 ;; The dependency section of a binary's link (#6982): every direct
 ;; dependency's static archive, and the native requirements its `(link ...)`
@@ -3020,11 +3107,6 @@
       (let
         [node : BuildPackageGraphNode
           (build-package-graph-node-vec-at nodes index)]
-        [link : load.CompilerPkgLink node.manifest.link]
-        [selected : load.CompilerPkgLinkSet
-          (match target
-            [(Linux) (owned_view.compiler-owned-shared-view link.linux)]
-            [(Windows) (owned_view.compiler-owned-shared-view link.windows)])]
         [owner : String
           (build-package-link-owner
             (owned_view.compiler-owned-shared-view node.manifest.name)
@@ -3034,14 +3116,21 @@
             (owned_view.compiler-owned-shared-view node)
             profile
             target)]
+        [link : load.CompilerPkgLink node.manifest.link]
+        [selected : load.CompilerPkgLinkSet
+          (match target
+            [(Linux) (owned_view.compiler-owned-shared-view link.linux)]
+            [(Windows) (owned_view.compiler-owned-shared-view link.windows)])]
         (match (build-package-link-confine-search-paths
-          (owned_view.compiler-owned-shared-view node)
+          (& node.provenance)
+          (& node.manifest.name)
           "search-paths"
           (& link.all.search-paths))
           [(Err failure) (return (Err failure))]
           [(Ok _) unit])
         (match (build-package-link-confine-search-paths
-          (owned_view.compiler-owned-shared-view node)
+          (& node.provenance)
+          (& node.manifest.name)
           (match target
             [(Linux) "linux-search-paths"]
             [(Windows) "windows-search-paths"])
@@ -7942,6 +8031,14 @@
               "`: "
               (process.error-message error))))])))
 
+(define (build-package-drain-workers [workers : BuildPackageGraphWorkerList])
+  (:cold) : unit
+  (match workers
+    [(Empty) unit]
+    [(More worker rest)
+      (process.wait (&mut worker.child))
+      (build-package-drain-workers (deref rest))]))
+
 (define (build-package-schedule-pass-with
   [tools : (& native_tools.SourceToolBindings)]
   [nodes : BuildPackageGraphNodeVec]
@@ -7985,7 +8082,11 @@
           remaining)
         (let
           [worker
-            (try (build-package-start-worker tools node options lock-policy))]
+            (match (build-package-start-worker tools node options lock-policy)
+              [(Ok worker) worker]
+              [(Err failure)
+                (build-package-drain-workers workers)
+                (return (Err failure))])]
           (build-string-index-map-put! (&mut scheduled) manifest-path 1)
           (build-package-schedule-pass-with
             tools
@@ -8392,6 +8493,133 @@
             (& node.manifest)))))
     (load.compiler-command-session-enter-with-manifests paths inputs)))
 
+(defstruct BuildPackageGraphGuard
+  (identity fs.FsFileIdentity)
+  (path String))
+
+(defenum ResultBuildPackageGraphGuard
+  (Ok BuildPackageGraphGuard)
+  (Err io.IoError))
+
+(define (build-package-graph-guard
+  [manifest-path : (& str)]
+  [profile : (& pkg_profile.PackageProfile)])
+  (:cold) : ResultBuildPackageGraphGuard
+  (let
+    [directory : String
+      (fs.path-join (& (load.compiler-load-dirname manifest-path)) "target")]
+    (match (fs.try-mkdir-if-missing (& directory))
+      [(ErrIoUnit error) (return (Err error))]
+      [(OkIoUnit) unit])
+    (match (fs.file-identity (& directory))
+      [(ErrFsFileIdentity error) (Err error)]
+      [(OkFsFileIdentity identity)
+        (Ok
+          (BuildPackageGraphGuard
+            identity
+            (fs.path-join
+              (& directory)
+              (&
+                (str_cat.str-cat
+                  (pkg_profile.package-profile-name
+                    (pkg_profile.clone-package-profile profile))
+                  ".g")))))])))
+
+(define (build-package-graph-guard-less?
+  [left : (& BuildPackageGraphGuard)]
+  [right : (& BuildPackageGraphGuard)])
+  (:cold) : bool
+  (or
+    (< left.identity.device right.identity.device)
+    (and
+      (= left.identity.device right.identity.device)
+      (< left.identity.file right.identity.file))))
+
+(defenum BuildPackageGraphLocks
+  (Empty)
+  (Held fs.FsFileLock (Box BuildPackageGraphLocks)))
+
+(define (build-package-graph-release-guards
+  [locks : BuildPackageGraphLocks]
+  [status : i64])
+  (:cold) : i64
+  (match locks
+    [(Empty) status]
+    [(Held lock rest)
+      (let
+        [result : i64
+          (match (fs.file-lock-release lock)
+            [(OkIoUnit) status]
+            [(ErrIoUnit error)
+              (io.print-error
+                (str_cat.str-cat
+                  "build: unlock package graph: "
+                  (io.error-message error)))
+              1])]
+        (build-package-graph-release-guards (deref rest) result))]))
+
+(defenum ResultBuildPackageGraphLocks
+  (Ok BuildPackageGraphLocks)
+  (Err io.IoError))
+
+;; Lock in physical directory order, since two graphs may name the same
+;; library through different aliases. Within a graph the workers still emit
+;; in parallel and use their per-attempt artifact guards.
+(define (build-package-graph-acquire-guards
+  [nodes : (& nodes BuildPackageGraphNodeVec)]
+  [root-library : (& nodes str)]
+  [profile : (& pkg_profile.PackageProfile)])
+  (:cold) : ResultBuildPackageGraphLocks
+  (let
+    [count : i64 (build-package-graph-node-vec-len nodes)]
+    [total : i64
+      (if (string.eq root-library "")
+        count
+        (+ count 1))]
+    [guards : (__tl_dyn-array BuildPackageGraphGuard)
+      (__tl_make-array BuildPackageGraphGuard total)]
+    [order : (__tl_dyn-array i64) (__tl_make-array i64 total)]
+    [locks : BuildPackageGraphLocks (Empty)]
+    (for [index (iterator.range 0 total)]
+      (let
+        [path : (& nodes str)
+          (if (= index count)
+            root-library
+            (& (array-ref nodes.slots index).manifest-path))]
+        [guard (try (build-package-graph-guard path profile))]
+        [slot : i64 index]
+        (while (and
+          (> slot 0)
+          (build-package-graph-guard-less?
+            (& guard)
+            (& (array-ref guards (array-ref order (- slot 1))))))
+          (set! (array-ref order slot) (array-ref order (- slot 1)))
+          (-= slot 1))
+        (set! (array-ref order slot) index)
+        (set! (array-ref guards index) guard)))
+    (for [index (iterator.range 0 total)]
+      (let
+        [guard : (& guards BuildPackageGraphGuard)
+          (& (array-ref guards (array-ref order index)))]
+        (when
+          (or
+            (= index 0)
+            (build-package-graph-guard-less?
+              (& (array-ref guards (array-ref order (- index 1))))
+              guard))
+          (match (fs.file-lock-acquire (& guard.path))
+            [(ErrFsFileLock error)
+              (build-package-graph-release-guards locks 1)
+              (return (Err error))]
+            [(OkFsFileLock lock) (set! locks (Held lock (box locks)))]))))
+    (Ok locks)))
+
+(define (build-package-graph-locks-error [error : io.IoError])
+  (:cold) : i64
+  (io.print-error
+    (str_cat.str-cat "build: lock package graph: " (io.error-message error)))
+  1)
+
 (define (build-package-emit-owned
   [manifest-path : String]
   [manifest : load.CompilerPkgManifest]
@@ -8442,20 +8670,55 @@
                 (& normalized-path)
                 (& resolved-manifest)
                 (& graph.order))
-              (build-package-dependency-catalog-finish
-                (build-package-emit-resolved-graph
-                  (& tools)
-                  normalized-path
-                  resolved-manifest
-                  graph.order
-                  graph-options
-                  resolved
-                  target
-                  lock-policy
-                  producer-identity
-                  announce)))])])))
+              (build-package-emit-resolved-graph
+                (& tools)
+                normalized-path
+                resolved-manifest
+                graph.order
+                graph-options
+                resolved
+                target
+                lock-policy
+                producer-identity
+                announce))])])))
 
 (define (build-package-emit-resolved-graph
+  [tools : (& native_tools.SourceToolBindings)]
+  [normalized-path : String]
+  [resolved-manifest : load.CompilerPkgManifest]
+  [nodes : BuildPackageGraphNodeVec]
+  [graph-options : (& cli_option.CliCompileOptions)]
+  [resolved : load.ResolvedCompilerConfig]
+  [target : be_state.CompilerBackendTarget]
+  [lock-policy : BuildPackageLockPolicy]
+  [producer-identity : String]
+  [announce : bool]) : i64
+  (match (build-package-graph-acquire-guards
+    (& nodes)
+    (&
+      (if (build-package-kind-lib? resolved-manifest.kind)
+        (string.copy (& normalized-path))
+        ""))
+    (& resolved.values.profile))
+    [(Err error) (build-package-graph-locks-error error)]
+    [(Ok locks)
+      (let
+        [status : i64
+          (build-package-dependency-catalog-finish
+            (build-package-emit-guarded-graph
+              tools
+              normalized-path
+              resolved-manifest
+              nodes
+              graph-options
+              resolved
+              target
+              lock-policy
+              producer-identity
+              announce))]
+        (build-package-graph-release-guards locks status))]))
+
+(define (build-package-emit-guarded-graph
   [tools : (& native_tools.SourceToolBindings)]
   [normalized-path : String]
   [resolved-manifest : load.CompilerPkgManifest]
@@ -8840,22 +9103,47 @@
                 (& normalized-path)
                 (& resolved-manifest)
                 (& graph.order))
-              (if (build-package-target-is-host? target)
-                (build-package-emit-graph-nodes
-                  tools
-                  graph.order
-                  (& graph-options)
-                  lock-policy
-                  producer-identity
-                  false)
-                (build-package-emit-graph-nodes-serial-mode
-                  tools
-                  graph.order
-                  (& graph-options)
-                  lock-policy
-                  producer-identity
-                  false
-                  true)))])])))
+              (build-package-deps-only-emit-guarded
+                tools
+                graph.order
+                graph-options
+                target
+                lock-policy
+                producer-identity))])])))
+
+(define (build-package-deps-only-emit-guarded
+  [tools : (& native_tools.SourceToolBindings)]
+  [nodes : BuildPackageGraphNodeVec]
+  [graph-options : (& cli_option.CliCompileOptions)]
+  [target : be_state.CompilerBackendTarget]
+  [lock-policy : BuildPackageLockPolicy]
+  [producer-identity : String])
+  (:cold) : i64
+  (match (build-package-graph-acquire-guards
+    (& nodes)
+    ""
+    (& graph-options.profile))
+    [(Err error) (build-package-graph-locks-error error)]
+    [(Ok locks)
+      (let
+        [status : i64
+          (if (build-package-target-is-host? target)
+            (build-package-emit-graph-nodes
+              tools
+              nodes
+              graph-options
+              lock-policy
+              producer-identity
+              false)
+            (build-package-emit-graph-nodes-serial-mode
+              tools
+              nodes
+              graph-options
+              lock-policy
+              producer-identity
+              false
+              true))]
+        (build-package-graph-release-guards locks status))]))
 
 (define (build-package-deps-worker-run-from
   [idx : i64]

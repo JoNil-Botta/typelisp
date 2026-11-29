@@ -4231,7 +4231,23 @@
   [value : (& CompilerCtfeValue)]) : CtfeMaybeNameId
   (match value
     [(Name _ name-id) (Some (ctfe-reference-by-name-id name-id))]
-    [_ (ctfe-value-syntax-name-id source-names value)]))
+    [(String text string-id)
+      (Some
+        (ctfe-computed-reference-id
+          source-names
+          (ctfe-string-syntax-name-id source-names (& text) string-id)))]
+    [_ (None)]))
+
+(define (ctfe-computed-reference-id
+  [source-names : ci.InternSourceNameSessionHandle]
+  [name : i64]) : i64
+  (if (ci.intern-renderable-id? name)
+    (cis.intern-expression-name-id
+      (cis.intern-structural-session-handle-from-source-names source-names)
+      0
+      name
+      name)
+    name))
 
 (define (ctfe-reference-by-name-id [name-id : i64]) : i64
   (if (>= name-id (ci.intern-structural-key-base))
@@ -5230,7 +5246,14 @@
           fuel))]
     [(Literal lit)
       (ctfe-eval-literal (& lit) expr (ctfe-env-structural-session env) fuel)]
-    [(Var name) (ctfe-eval-var name expr env fuel)]
+    [(Var name)
+      (ctfe-eval-var
+        (cis.intern-expression-name-fallback-id
+          (ctfe-env-structural-session env)
+          name)
+        expr
+        env
+        fuel)]
     [(Binary op left-box right-box)
       (let
         [left : ast.AstExpr (ctfe-ast-get env left-box)]
@@ -10465,8 +10488,12 @@
       (let
         [inner : ast.AstExpr (ctfe-ast-get env inner-box)]
         (ctfe-eval-call (& inner) args expr env fuel))]
-    [(Var name)
+    [(Var candidate)
       (let
+        [name : i64
+          (cis.intern-expression-name-fallback-id
+            (ctfe-env-structural-session env)
+            candidate)]
         [raw-id : i64
           (match (cis.intern-structural-session-macro-global-record-for-raw
             (ctfe-env-structural-session env)
@@ -12760,45 +12787,67 @@
     env
     (owned_view.compiler-owned-reference-shared-view expr))
     [(TypeLiteral ty-id) (Ok (ctfe-ty-get env ty-id) fuel)]
-    [(Var name) (Ok (ctfe-type-name-id-to-type name) fuel)]
+    [(Var name)
+      (Ok
+        (ctfe-type-name-id-to-type
+          (cis.intern-expression-name-fallback-id
+            (ctfe-env-structural-session env)
+            name))
+        fuel)]
     [(Call func-box args)
       (let
         [func : ast.AstExpr (ctfe-ast-get env func-box)]
         (match (ctfe-expr-unspan env func)
-          [(Var name)
-            (cond
-              [(= name (ctfe-internal-resolved-struct-type-marker-id))
-                (ctfe-expr-resolved-nominal-type (& args) origin env fuel true)]
-              [(= name (ctfe-internal-resolved-enum-type-marker-id))
-                (ctfe-expr-resolved-nominal-type (& args) origin env fuel false)]
-              [(= name (ctfe-builtin "->"))
-                (ctfe-expr-func-type (& args) origin env fuel)]
-              [(= name (ctfe-builtin "CFunc"))
-                (ctfe-expr-c-function-type (& args) origin env fuel)]
-              [(= name (ctfe-builtin "Array"))
-                (ctfe-expr-array-type (& args) origin env fuel)]
-              [(or
-                  (= name (ctfe-builtin "__tl_dyn-array"))
-                  (=
-                    name
-                    cbi.compiler-builtin-id-comptime-type-info-slice-variant)
-                  (= name cbi.compiler-builtin-id-fix-Box)
-                  (= name (ctfe-builtin "Ptr"))
-                  (= name (ctfe-builtin "MutPtr")))
-                (ctfe-expr-unary-type name (& args) origin env fuel)]
-              [(= name (ctfe-builtin "&"))
-                (ctfe-expr-reference-type (& args) origin env fuel false)]
-              [(= name (ctfe-builtin "&mut"))
-                (ctfe-expr-reference-type (& args) origin env fuel true)]
-              [(= name (ctfe-builtin "in"))
-                (ctfe-expr-region-type (& args) origin env fuel false)]
-              [(= name (cbi.compiler-builtin-ctfe ":invalidate"))
-                (ctfe-expr-region-type (& args) origin env fuel true)]
-              [(= name (ctfe-builtin "Tuple"))
-                (match (ctfe-expr-list-to-type-list (& args) origin env fuel)
-                  [(Ok elems next-fuel) (Ok (ast.ast-ty-tuple elems) next-fuel)]
-                  [(Err diag) (Err diag)])]
-              [else (ctfe-type-expr-error origin)])]
+          [(Var candidate)
+            (let
+              [name : i64
+                (cis.intern-expression-name-fallback-id
+                  (ctfe-env-structural-session env)
+                  candidate)]
+              (cond
+                [(= name (ctfe-internal-resolved-struct-type-marker-id))
+                  (ctfe-expr-resolved-nominal-type
+                    (& args)
+                    origin
+                    env
+                    fuel
+                    true)]
+                [(= name (ctfe-internal-resolved-enum-type-marker-id))
+                  (ctfe-expr-resolved-nominal-type
+                    (& args)
+                    origin
+                    env
+                    fuel
+                    false)]
+                [(= name (ctfe-builtin "->"))
+                  (ctfe-expr-func-type (& args) origin env fuel)]
+                [(= name (ctfe-builtin "CFunc"))
+                  (ctfe-expr-c-function-type (& args) origin env fuel)]
+                [(= name (ctfe-builtin "Array"))
+                  (ctfe-expr-array-type (& args) origin env fuel)]
+                [(or
+                    (= name (ctfe-builtin "__tl_dyn-array"))
+                    (=
+                      name
+                      cbi.compiler-builtin-id-comptime-type-info-slice-variant)
+                    (= name cbi.compiler-builtin-id-fix-Box)
+                    (= name (ctfe-builtin "Ptr"))
+                    (= name (ctfe-builtin "MutPtr")))
+                  (ctfe-expr-unary-type name (& args) origin env fuel)]
+                [(= name (ctfe-builtin "&"))
+                  (ctfe-expr-reference-type (& args) origin env fuel false)]
+                [(= name (ctfe-builtin "&mut"))
+                  (ctfe-expr-reference-type (& args) origin env fuel true)]
+                [(= name (ctfe-builtin "in"))
+                  (ctfe-expr-region-type (& args) origin env fuel false)]
+                [(= name (cbi.compiler-builtin-ctfe ":invalidate"))
+                  (ctfe-expr-region-type (& args) origin env fuel true)]
+                [(= name (ctfe-builtin "Tuple"))
+                  (match (ctfe-expr-list-to-type-list (& args) origin env fuel)
+                    [(Ok elems next-fuel)
+                      (Ok (ast.ast-ty-tuple elems) next-fuel)]
+                    [(Err diag) (Err diag)])]
+                [else (ctfe-type-expr-error origin)]))]
           [_ (ctfe-type-expr-error origin)]))]
     ;; In an `Expr` operand, `(& a T)` and `(& T)` parse as borrows (#8581).
     [(Borrow mutable lifetime-id operand-box)

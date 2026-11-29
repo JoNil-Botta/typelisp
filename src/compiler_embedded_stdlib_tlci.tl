@@ -1723,7 +1723,9 @@
             (compiler-comptime-host-session-pools)
             (Var
               (if (= arg-c 1)
-                (ci.intern-source-slice name 0 (string.string-length name))
+                (ctfe_support.ctfe-computed-reference-id
+                  (compiler-comptime-host-session-source-names-value)
+                  (ci.intern-source-slice name 0 (string.string-length name)))
                 (compiler-comptime-host-template-source-id
                   (ci.intern-source-slice name 0 (string.string-length name))))))]
         (compiler-comptime-host-push-expr! node)))))

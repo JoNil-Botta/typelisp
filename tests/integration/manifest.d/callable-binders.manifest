@@ -1,0 +1,14 @@
+# Native integration cases: lifetimes a function type owns (#9098).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+callable_binder_repeat|all|0,1,2|tests/integration/callable_binder_repeat.tl|42|-|-|-|-
+callable_binder_sibling|all|0,1,2|tests/integration/callable_binder_sibling.tl|42|-|-|-|-
+callable_binder_copy_alias|all|0,1,2|tests/integration/callable_binder_copy_alias.tl|42|-|-|-|-
+callable_binder_elided_repeat|all|0,1,2|tests/integration/callable_binder_elided_repeat.tl|42|-|-|-|-
+callable_binder_elided_repeat_side_effects|all|0,1,2|tests/integration/callable_binder_elided_repeat_side_effects.tl|42|-|-|-|-
+callable_binder_elided_unused_repeat|all|0,1,2|tests/integration/callable_binder_elided_unused_repeat.tl|42|-|-|-|-
+callable_binder_named_repeat|all|0,1,2|tests/integration/callable_binder_named_repeat.tl|42|-|-|-|-
+callable_binder_scoped_let_return|all|0,1,2|tests/integration/callable_binder_scoped_let_return.tl|42|-|-|-|-
+callable_binder_scoped_arena_return|all|0,1,2|tests/integration/callable_binder_scoped_arena_return.tl|42|-|-|-|-
+callable_binder_elided_identity|all|0,1,2|tests/integration/callable_binder_elided_identity.tl|42|-|-|-|-
+callable_binder_arena_owned_result|all|0,1,2|tests/integration/callable_binder_arena_owned_result.tl|42|-|-|stdlib/arena.tl stdlib/string.tl|-

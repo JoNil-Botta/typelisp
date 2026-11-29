@@ -1,0 +1,26 @@
+# Safety corpus cases: lifetimes a function type owns and lifetimes fixed by its scope (#9098).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+callable_binder_nested_short_canonical_reject|check-fail|tests/safety/callable_binder_nested_short_canonical_reject.tl|-|call `put` argument 1 type mismatch: expected (& keep i64), found (& short i64)
+callable_binder_nested_short_dotted_reject|check-fail|tests/safety/callable_binder_nested_short_dotted_reject.tl|-|call `put` argument 1 type mismatch: expected (& keep i64), found (& short i64)
+callable_binder_fixed_rechosen_direct_reject|check-fail|tests/safety/callable_binder_fixed_rechosen_direct_reject.tl|-|type mismatch: expected (& s i64), found (& keep i64); source lifetime `keep` does not outlive required lifetime `s`
+callable_binder_fixed_rechosen_let_reject|check-fail|tests/safety/callable_binder_fixed_rechosen_let_reject.tl|-|call `select` argument 1 type mismatch: expected (& s i64), found (& keep i64)
+callable_binder_fixed_rechosen_shared_reject|check-fail|tests/safety/callable_binder_fixed_rechosen_shared_reject.tl|-|call `select` argument 1 type mismatch: expected (& s i64), found (& keep i64)
+callable_binder_elided_capture_return_reject|check-fail|tests/safety/callable_binder_elided_capture_return_reject.tl|-|lambda return type mismatch
+callable_binder_elided_capture_store_reject|check-fail|tests/safety/callable_binder_elided_capture_store_reject.tl|-|lambda return type mismatch
+callable_binder_nested_elided_result_capture_reject|check-fail|tests/safety/callable_binder_nested_elided_result_capture_reject.tl|-|lambda return type mismatch
+callable_binder_nested_lambda_elided_capture_reject|check-fail|tests/safety/callable_binder_nested_lambda_elided_capture_reject.tl|-|lambda return type mismatch
+callable_binder_owned_result_from_capture_reject|check-fail|tests/safety/callable_binder_owned_result_from_capture_reject.tl|-|lambda return type mismatch: expected (& fresh i64), found (& keep i64)
+callable_binder_owned_argument_capture_store_reject|check-fail|tests/safety/callable_binder_owned_argument_capture_store_reject.tl|-|struct field assignment type mismatch: expected (& keep i64), found (& independent i64)
+callable_binder_elided_argument_capture_store_reject|check-fail|tests/safety/callable_binder_elided_argument_capture_store_reject.tl|-|struct field assignment type mismatch: expected (& inner i64), found (& i64)
+callable_binder_owned_result_store_reject|check-fail|tests/safety/callable_binder_owned_result_store_reject.tl|-|assignment type mismatch: expected (& inner i64), found (& later i64)
+callable_binder_local_fixed_short_store_reject|check-fail|tests/safety/callable_binder_local_fixed_short_store_reject.tl|-|call `put` argument 1 type mismatch: expected (& inner i64), found (& later i64)
+callable_binder_anchored_callback_reject|check-fail|tests/safety/callable_binder_anchored_callback_reject.tl|-|call `cb` argument 1 type mismatch: expected (& a i64), found (& x i64)
+callable_binder_scoped_let_name_reject|check-fail|tests/safety/callable_binder_scoped_let_name_reject.tl|-|reference value would escape lexical scope
+callable_binder_scoped_arena_name_reject|check-fail|tests/safety/callable_binder_scoped_arena_name_reject.tl|-|region-tagged value cannot escape with-arena 'r'
+callable_binder_scoped_arena_capture_reject|check-fail|tests/safety/callable_binder_scoped_arena_capture_reject.tl|-|lambda cannot capture region-tagged value; region value would escape
+callable_binder_scoped_nested_capture_reject|check-fail|tests/safety/callable_binder_scoped_nested_capture_reject.tl|-|reference-capturing closure value would escape lexical scope
+callable_binder_arena_end_owned_result_reject|check-fail|tests/safety/callable_binder_arena_end_owned_result_reject.tl|-|use of moved value `view`
+callable_binder_arena_end_capture_call_reject|check-fail|tests/safety/callable_binder_arena_end_capture_call_reject.tl|-|use of moved value `len`
+callable_binder_callback_result_escape_reject|check-fail|tests/safety/callable_binder_callback_result_escape_reject.tl|-|cannot return a reference to local `x`
+callable_binder_callback_alias_result_escape_reject|check-fail|tests/safety/callable_binder_callback_alias_result_escape_reject.tl|-|cannot return a reference to local `x`

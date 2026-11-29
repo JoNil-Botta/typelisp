@@ -1626,6 +1626,7 @@
   (:cold) : bool
   (let
     [bounds : TliTemplateGraphBounds (TliTemplateGraphBounds 0 0 true)]
+    [children : ast.AstExprChildList (ast.ast-expr-child-list-with-capacity 0)]
     [types : i64 (ast.ast-node-pool-context-type-len pools)]
     [exprs : i64 (ast.ast-node-pool-context-expr-len pools)]
     (for [index (iterator.range 0 types)]
@@ -1636,13 +1637,20 @@
     (set! bounds.type-limit types)
     (for [index (iterator.range 0 exprs)]
       (set! bounds.expr-limit index)
-      (ast.ast-expr-for-each-child
+      (ast.ast-expr-child-list-truncate! (&mut children) 0)
+      (ast.ast-expr-children-into!
         (ast.ast-node-pool-context-expr-get pools index)
-        tli-template-check-expr-id!
-        tli-template-check-type-id!
-        tli-template-check-type!
-        tli-template-check-pattern!
-        (&mut bounds)))
+        (&mut children))
+      (for [child (iterator.range 0 children.len)]
+        (match (ast.ast-expr-child-list-get
+          (& children)
+          child
+          (ast.ast-expr-child-fallback))
+          [(Expr id) (tli-template-check-expr-id! (&mut bounds) id)]
+          [(TypeId id) (tli-template-check-type-id! (&mut bounds) id)]
+          [(Type ty) (tli-template-check-type! (&mut bounds) ty)]
+          [(Pattern pattern)
+            (tli-template-check-pattern! (&mut bounds) pattern)])))
     (set! bounds.expr-limit exprs)
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (let

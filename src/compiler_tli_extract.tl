@@ -3099,51 +3099,55 @@
   (None)
   (Expanded ast.AstProgram ast.AstDeclPathList symbols.CompilerSymbols))
 
-(define (tli-extract-add-package-template-sources
-  [captured : (& TliPackageTemplates)]
-  [sources : (__tl_dyn-array TliSource)])
-  (:cold) : (__tl_dyn-array TliSource)
-  (match captured
-    [(None) sources]
-    [(Expanded program paths table)
-      (tli-extract-add-program-sources
-        (& table)
-        (& program)
-        (& paths)
-        (& sources)
-        false)]))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (tli-extract-add-package-template-sources
+    [captured : (& TliPackageTemplates)]
+    [sources : (__tl_dyn-array TliSource)])
+    (:cold) : (__tl_dyn-array TliSource)
+    (match captured
+      [(None) sources]
+      [(Expanded program paths table)
+        (tli-extract-add-program-sources
+          (& table)
+          (& program)
+          (& paths)
+          (& sources)
+          false)])))
 
-(define (tli-package-specialize
-  [program : ast.AstProgram]
-  [paths : ast.AstDeclPathList]
-  [pools : ast.AstNodePoolContext]
-  [interns : (&mut intern.InternCompatState)]
-  [templates : (&mut TliPackageTemplates)])
-  (:cold) : spec.ResultSpecProgramWithPaths
-  (match (symbols.build-compiler-symbols-diagnostic-with-paths
-    (& program)
-    (& paths))
-    [(Err diagnostic) (Err diagnostic)]
-    [(Ok table)
-      (ast.ast-node-pool-context-capture-active! pools)
-      (intern.intern-compat-state-capture-from-globals! interns)
-      (let
-        [result : spec.ResultSpecProgramWithPaths
-          (spec.compiler-specialize-program-with-paths-and-pools-and-intern-state
-            (& program)
-            (& paths)
-            ""
-            pools
-            interns)]
-        (set!
-          (deref templates)
-          (TliPackageTemplates.Expanded program paths table))
-        result)]))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (tli-package-specialize
+    [program : ast.AstProgram]
+    [paths : ast.AstDeclPathList]
+    [pools : ast.AstNodePoolContext]
+    [interns : (&mut intern.InternCompatState)]
+    [templates : (&mut TliPackageTemplates)])
+    (:cold) : spec.ResultSpecProgramWithPaths
+    (match (symbols.build-compiler-symbols-diagnostic-with-paths
+      (& program)
+      (& paths))
+      [(Err diagnostic) (Err diagnostic)]
+      [(Ok table)
+        (ast.ast-node-pool-context-capture-active! pools)
+        (intern.intern-compat-state-capture-from-globals! interns)
+        (let
+          [result : spec.ResultSpecProgramWithPaths
+            (spec.compiler-specialize-program-with-paths-and-pools-and-intern-state
+              (& program)
+              (& paths)
+              ""
+              pools
+              interns)]
+          (set!
+            (deref templates)
+            (TliPackageTemplates.Expanded program paths table))
+          result)])))
 
 (define (tli-typecheck-for-extract-and-lower-with-templates
   [request : api.TypecheckRequest]
-  [capture-templates? : bool]
-  [templates : (&mut TliPackageTemplates)])
+  [_capture-templates? : bool]
+  [_templates : (&mut TliPackageTemplates)])
   (:cold) : tc.ResultCompilerTypecheckChecked
   (let
     [observer-job : tc.TcJobState request.job-state]
@@ -3219,17 +3223,23 @@
                       [(Ok expanded expanded-paths)
                         (let
                           [checked-input : spec.ResultSpecProgramWithPaths
-                            (if (and
-                              capture-templates?
-                              (spec.compiler-specialize-needed-with-pools
-                                (& expanded)
-                                pools))
-                              (tli-package-specialize
-                                expanded
-                                expanded-paths
-                                pools
-                                (&mut intern-state)
-                                templates)
+                            (cfg
+                              (any
+                                compiler-surface-producer
+                                compiler-build-identity
+                                embedded-stdlib-tlci)
+                              (if (and
+                                _capture-templates?
+                                (spec.compiler-specialize-needed-with-pools
+                                  (& expanded)
+                                  pools))
+                                (tli-package-specialize
+                                  expanded
+                                  expanded-paths
+                                  pools
+                                  (&mut intern-state)
+                                  _templates)
+                                (Ok expanded expanded-paths))
                               (Ok expanded expanded-paths))]
                           (ast.ast-node-pool-context-install! pools)
                           (intern.intern-compat-state-install! (& intern-state))

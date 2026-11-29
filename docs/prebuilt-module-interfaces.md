@@ -10,13 +10,14 @@ dependency without reading its source: the `.tli` binary module interface, the
 
 | Artifact | Holds | Never holds |
 | --- | --- | --- |
-| `.tli` | Semantic exports: types with layout/cleanup/lifetimes, functions with ABI and effect summaries, values, macro handles, dispatch tables, import edges, interface digests. | Parsed, expanded, typechecked or lowered dependency bodies; source text; intern ids; pointers. |
+| `.tli` | Semantic exports: types with layout/cleanup/lifetimes, functions with ABI and effect summaries, values, macro handles, dispatch tables, import edges, interface digests, and portable package comptime templates. | Ordinary runtime function bodies, source text, process-local intern IDs, or pointers. |
 | `.tlci` | The existing native macro CTFE image: macro entry points, their compiled transformers, the sorted macro identity catalog. | Types, layouts, effect summaries, import edges. |
 | `.a` / `.lib` | Stage 2 precompiled code: one `.o` member per module, one section group per function (`--gc-sections` / `/OPT:REF`), plus module data and global-init symbols. | Any interface fact; those stay in `.tli`. |
 
-A `.tli` reader consumes exports only: it never parses, typechecks, lowers or
-re-verifies a dependency body, so consumer correctness rests on the recorded
-digests and on the writer emitting them from checked facts.
+A `.tli` reader uses the recorded exports and digests for ordinary runtime
+dependencies. For a package function with comptime parameters, it hydrates
+the portable template so the consumer can specialize and check instances using
+its compile-time arguments.
 
 A macro handle carries a deterministic `tlci_entry_index` and the companion's
 `tlci_catalog_sha256`; the `.tlci` stays the executable image and the handle is
@@ -71,17 +72,17 @@ rows and the 15,000,000-byte limit from
   `Utf8`, `Limit`, `StringIdOutOfRange`, `UnknownTag`, `DigestMismatch`,
   `CfgFingerprintMismatch`, `CompilerBuildMismatch`, `TargetMismatch`,
   `TrailingBytes`). Nothing is left partially decoded into a useable state.
-  `schema_version` is `6` and there is no compatibility reader, so a newer
+  `schema_version` is `7` and there is no compatibility reader, so a newer
   reader rejects an older version instead of guessing.
 - **Lazy, job-scoped decoding.** The Module Directory alone answers
   `inspect`-style summaries. A record decodes on first use into the current
-  job's scratch arena and is dropped with that job; only projected semantic names and types enter
-  the interner and type pool; the wire bytes, string pool and decoded records
-  stay in the job arena, so
+  job's scratch arena. Its semantic names, types, and package templates
+  project into the consumer's active compiler pools. The wire bytes, string
+  pool and decoded records stay in the job arena, so
   `scripts/verify-compile-profile.sh` keeps its `<= 1 MiB` post-emission pool
   release and `<= 4 MiB` batch-live drift bounds.
 
-## `.tli` v6 wire format
+## `.tli` v7 wire format
 
 Bytes are packed in this order with no padding and no gaps: header, string
 pool, module directory, module records, compact IR. Offsets and lengths are
@@ -92,7 +93,7 @@ absolute from byte `0`.
 | Bytes | Field | Meaning |
 | --- | --- | --- |
 | `[0..4]` | `magic` | `"TLI\0"` (`0x00494C54`, little-endian) |
-| `[4..8]` | `schema_version: u32` | `6` |
+| `[4..8]` | `schema_version: u32` | `7` |
 | `[8..12]` | `flags: u32` | bit0 `IS_STDLIB_BUNDLE`, bit1 `HAS_COMPACT_IR`, bit2 `HAS_TLCI_COMPANION`; other bits `0` |
 | `[12..16]` | `module_count: u32` | directory entries |
 | `[16..24]` | `total_byte_len: u64` | must equal the file length |
@@ -130,7 +131,7 @@ the strict order.
 ```
 u32 module_name_str_id
 u32 module_flags        ; bit0 HAS_GLOBAL_INIT, bit1 HAS_MACROS, bit2 HAS_OPAQUE_TYPES,
-                        ; bit3 HAS_EXTERN_LINKS, bit4 IS_PRELUDE
+                        ; bit3 HAS_EXTERN_LINKS, bit4 IS_PRELUDE, bit5 HAS_TEMPLATES
 u64 record_offset
 u64 record_len
 u8  module_sha256[32]   ; SHA-256 over record bytes only
@@ -149,12 +150,19 @@ u8  cfg_fingerprint_sha256[32]
 u32 module_flags
 list<import> list<s:global_init> list<type> list<fn>
 list<value> list<macro> list<dispatch>
+[blob<surface_identity> blob<surface_ast>] ; when HAS_TEMPLATES
 ```
 
 `list<T>` is `u32 count` plus `count` items. `s:x` is a string-pool id; `t` is a
 nested `TliType`; `s:nominal` is the canonical nominal type name string id
 matching `AstType.(Struct id)` / `AstType.(Enum id)` (portable across files
 without cross-file table indices).
+
+The two length-prefixed blobs use the versioned surface identity and AST
+codecs. They carry the package module's expanded comptime-parameter function
+declarations, including their bodies and definition-site identities. The
+module record digest covers both blobs, and its source and cfg digests bind
+them to the same build inputs as the module's runtime exports.
 
 a) `imports`: `import = s:module u8:kind s:alias s:item sha256:import_tli_sha256`, where
    `kind` is the `AstImportKind` tag (0 `Module`, 1 `ModuleAll`,

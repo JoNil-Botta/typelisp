@@ -2,8 +2,14 @@
 (import compiler_tli_hydrate as hydrate)
 (import compiler_tli_codec as codec)
 (import compiler_tli_types as tli)
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_incremental_binary as binary))
 (import tlci_core as tlci)
 (import compiler_intern as intern)
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_intern_state as intern_state))
 (import compiler_tli_extract as extract)
 (import compiler_ast_types as ast)
 (import compiler_cfg_core as cfg_core)
@@ -48,7 +54,168 @@
       (__tl_make-array tli.TliFnDecl 0)
       (__tl_make-array tli.TliValueDecl 0)
       (__tl_make-array tli.TliMacroHandle 0)
-      (__tl_make-array tli.TliDispatchDecl 0))))
+      (__tl_make-array tli.TliDispatchDecl 0)
+      (tli.tli-template-payload-empty))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (test
+    tli-package-template-hydrates-into-nonempty-pools
+    (let
+      [record : tli.TliModuleRecord
+        (tli-hydrate-fixture-module "fixture.lib" "" 0)]
+      [source : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 4 4)]
+      [decls : ast.AstDeclList (ast.ast-decl-list-new)]
+      [param : i64 (intern.intern "template-test-param")]
+      [name : i64 (intern.intern "template-test-fn")]
+      [arg : i64 (intern.intern "template-test-arg")]
+      [module-id : i64 (intern.intern "fixture.lib")]
+      [macro-id : i64 (intern.intern "template-test-macro")]
+      [lifetime-name : i64 (intern.intern "template-test-lifetime")]
+      [session : intern_state.InternStructuralSessionHandle
+        (hydrate.tli-template-structural-session)]
+      [definition : intern_state.InternMacroDefinitionIdentity
+        (intern_state.intern-structural-session-macro-definition-identity
+          session
+          module-id
+          macro-id)]
+      [lifetime : i64
+        (intern_state.intern-macro-local-identity-raw
+          (intern_state.intern-structural-session-macro-local-identity
+            session
+            definition
+            2
+            lifetime-name))]
+      [inner : i64 (ast.ast-node-pool-context-type-push source I64)]
+      [body : i64
+        (ast.ast-node-pool-context-expr-push source (ast.AstExpr.Var arg))]
+      [params : ast.AstParamList
+        (ast.AstParamList
+          (__tl_make-array
+            (ast.ast-comptime-param-id param (Var (intern.intern "type")))
+            (ast.ast-param-id arg (Ref lifetime inner) false))
+          2)]
+      (ast.ast-decl-list-push
+        (&mut decls)
+        (ast.ast-decl-def-fn-id name params (Ref lifetime inner) body))
+      (set! record.source-path "fixture/src/lib.tl")
+      (set! record.flags tli.tli-module-has-templates)
+      (match (hydrate.tli-template-encode
+        (& record)
+        "fixture"
+        "build"
+        (& decls)
+        source)
+        [(Err message) (io.panic message)]
+        [(Ok payload) (set! record.templates payload)])
+      (intern.intern "/unrelated/checkout/src/unused.tl")
+      (match (hydrate.tli-template-encode
+        (& record)
+        "fixture"
+        "build"
+        (& decls)
+        source)
+        [(Err message) (io.panic message)]
+        [(Ok payload)
+          (test.assert-true
+            (binary.compiler-incremental-binary-bytes-eq?
+              (& record.templates.identity)
+              (& payload.identity))
+            "unrelated producer identities do not affect the table")
+          (test.assert-true
+            (binary.compiler-incremental-binary-bytes-eq?
+              (& record.templates.ast)
+              (& payload.ast))
+            "canonical AST payload")])
+      (intern.intern-reset!)
+      (let
+        [_unrelated : i64 (intern.intern "unrelated-consumer-name")]
+        [dest : ast.AstNodePoolContext
+          (ast.ast-node-pool-context-new-with-capacities 4 4)]
+        [existing : i64
+          (ast.ast-node-pool-context-expr-push dest (ast.AstExpr.Literal Unit))]
+        (match (hydrate.tli-template-decode
+          (& record)
+          "fixture"
+          "other-build"
+          dest)
+          [(Err _) unit]
+          [(Ok _) (io.panic "accepted payload from wrong producer")])
+        (match (hydrate.tli-template-decode (& record) "fixture" "build" dest)
+          [(Err message) (io.panic message)]
+          [(Ok templates)
+            (test.assert-i64-eq
+              (ast.ast-decl-list-len (& templates))
+              1
+              "template count")
+            (match (ast.ast-decl-list-ref (& templates) 0)
+              [(DefFn
+                _
+                decoded-name
+                decoded-params
+                (Ref decoded-life decoded-inner)
+                decoded-body
+                _)
+                (test.assert-owned-string-eq
+                  (intern.intern-str decoded-name)
+                  "template-test-fn"
+                  "function identity")
+                (test.assert-true
+                  (match (ast.ast-param-list-get
+                    (& decoded-params)
+                    0
+                    (ast.ast-param-fallback))
+                    [(Param pname (Var type-name) comptime?)
+                      (and
+                        comptime?
+                        (string.eq
+                          (intern.intern-str pname)
+                          "template-test-param")
+                        (string.eq (intern.intern-str type-name) "type"))]
+                    [_ false])
+                  "comptime parameter class")
+                (test.assert-true
+                  (match (ast.ast-param-list-get
+                    (& decoded-params)
+                    1
+                    (ast.ast-param-fallback))
+                    [(Param _ (Ref arg-life arg-inner) false)
+                      (and
+                        (= arg-life decoded-life)
+                        (= arg-inner decoded-inner))]
+                    [_ false])
+                  "parameter and return retain one structural lifetime")
+                (match (intern_state.intern-structural-session-macro-local-record-for-raw
+                  (hydrate.tli-template-structural-session)
+                  decoded-life)
+                  [(No) (io.panic "expected a structural lifetime")]
+                  [(Some local)
+                    (test.assert-owned-string-eq
+                      (intern.intern-str local.source-name-id)
+                      "template-test-lifetime"
+                      "lifetime origin")
+                    (test.assert-i64-eq local.scope-id 2 "lifetime scope")])
+                (test.assert-true (> decoded-body existing) "body id rebased")
+                (test.assert-true
+                  (match (ast.ast-node-pool-context-expr-get dest decoded-body)
+                    [(Var id)
+                      (string.eq (intern.intern-str id) "template-test-arg")]
+                    [_ false])
+                  "body retained")]
+              [_ (io.panic "expected a template function")])])))))
+
+(test
+  tli-package-template-rejects-cyclic-ast-ids
+  (let
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 4 4)]
+    [decls : ast.AstDeclList (ast.ast-decl-list-new)]
+    [_body : i64
+      (ast.ast-node-pool-context-expr-push pools (ast.AstExpr.Binary Add 0 0))]
+    (test.assert-true
+      (not (hydrate.tli-template-graph-valid? pools (& decls)))
+      "a template surface cannot point to its own expression row")))
 
 (define (tli-hydrate-fixture [dep-cfg : i64] [valid-pin : bool]) : (__tl_dyn-array
     u8)
@@ -1079,7 +1246,8 @@
         fns
         (__tl_make-array tli.TliValueDecl 0)
         (__tl_make-array tli.TliMacroHandle 0)
-        (__tl_make-array tli.TliDispatchDecl 0)))
+        (__tl_make-array tli.TliDispatchDecl 0)
+        (tli.tli-template-payload-empty)))
     (set!
       (array-ref bodies 0)
       (tli.TliCompactBodyEntry
@@ -1294,7 +1462,8 @@
         (__tl_make-array fn-row)
         (__tl_make-array tli.TliValueDecl 0)
         (__tl_make-array tli.TliMacroHandle 0)
-        (__tl_make-array tli.TliDispatchDecl 0))]
+        (__tl_make-array tli.TliDispatchDecl 0)
+        (tli.tli-template-payload-empty))]
     [bundle : tli.TliBundle
       (tli.TliBundle
         0

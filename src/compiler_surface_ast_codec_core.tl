@@ -26,7 +26,8 @@
     (invalid-name (__tl_dyn-array i64))
     (structural-session cis.InternStructuralSessionHandle)
     (source-identity-count i64)
-    (identity-count i64)))
+    (identity-count i64)
+    (reference-map identity.SurfaceIdentityReferenceMap)))
 
 (defstruct SurfaceAstReader
   (cursor byte_reader.ByteReader)
@@ -54,7 +55,8 @@
         invalid-name
         structural-session
         source-identity-count
-        identity-count))))
+        identity-count
+        (identity.SurfaceIdentityReferenceMap (__tl_make-array i64 0) false)))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -117,12 +119,13 @@
     (:cold) : unit
     (let
       [portable : i64
-        (identity.surface-identity-portable-id
+        (identity.surface-identity-portable-id-indexed
           (owned_view.compiler-owned-reference-shared-view
             (& context.structural-session))
           name
           context.source-identity-count
-          context.identity-count)]
+          context.identity-count
+          (&mut context.reference-map))]
       (when
         (< portable 0)
         (when
@@ -257,7 +260,9 @@
   (:cold) : i64
   (let
     [count : i64 (surface-ast-read-i64! reader)]
-    (if (surface-ast-count-valid? count)
+    (if (and
+      (surface-ast-count-valid? count)
+      (byte_reader.available? (& reader.cursor) count))
       count
       (begin
         (surface-ast-reader-fail!

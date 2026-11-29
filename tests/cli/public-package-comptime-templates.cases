@@ -1,0 +1,119 @@
+do none
+target -
+opt 0 2
+
+case package-comptime-templates
+file provider/typelisp.pkg
+(package (name "picks") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file provider/src/lib.tl
+(module picks.src.lib)
+
+(define (bump [x : i64]) : i64
+  (+ x 1))
+
+(define (pick [comptime T : type] [x : T]) : T
+  x)
+
+(define (addn [comptime n : i64] [x : i64]) : i64
+  (bump (+ x n)))
+
+(define (wrapped [x : i64]) : i64
+  (pick (type i64) (addn 2 x)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (picks "../provider")))
+end-file
+file app/src/main.tl
+(import picks.src.lib as first)
+(import picks.src.lib as second)
+
+(define (main) : i64
+  (+ (+ (first.wrapped 8) (first.addn 2 9)) (second.pick (type i64) 19)))
+end-file
+file rejected/typelisp.pkg
+(package (name "rejected") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (picks "../provider")))
+end-file
+file rejected/src/main.tl
+(import picks.src.lib as p)
+
+(define (runtime [n : i64]) : i64
+  (p.addn n 40))
+
+(define (main) : i64
+  (runtime 2))
+end-file
+step source-entry
+run build "{{dir}}/app/src/main.tl" -o "{{dir}}/source{{exe}}" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/source{{exe}}"
+exit 42
+step manifest-cold
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+test -s "{{dir}}/provider/target/dev/picks.tli"
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+step manifest-warm
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stdout contains Fresh
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+step runtime-value-rejected
+run build --manifest-path "{{dir}}/rejected/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains E0506
+stderr contains cannot reference runtime variable
+step interface-only-without-provider-source
+sh cp "{{dir}}/app/src/main.tl" "{{dir}}/offline.tl" && mv "{{dir}}/provider/src/lib.tl" "{{dir}}/provider/src/lib.saved"
+run compile "{{dir}}/offline.tl" --extra-tli "{{dir}}/provider/target/dev/picks.tli" -o "{{dir}}/offline.s" --target {{host-target}} --opt-level {{opt}}
+test -s "{{dir}}/offline.s"
+sh mv "{{dir}}/provider/src/lib.saved" "{{dir}}/provider/src/lib.tl"
+
+case package-template-only-module-record
+file typelisp.pkg
+(package (name "mixed") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+(module nested
+  (define (pick [comptime T : type] [value : T]) : T
+    value))
+
+(define (ordinary [value : i64]) : i64
+  value)
+end-file
+step build
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+step interface
+run inspect "{{dir}}/target/dev/mixed.tli"
+stdout contains nested: flags=32
+
+case package-template-body-change-invalidates-consumer
+file dep/typelisp.pkg
+(package (name "lib") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file dep/src/lib.tl
+(define (addn [comptime n : i64] [x : i64]) : i64
+  (+ n x))
+end-file
+file replacement.tl
+(define (addn [comptime n : i64] [x : i64]) : i64
+  (+ 1 (+ n x)))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (lib "../dep")))
+end-file
+file app/src/main.tl
+(import lib.src.lib as lib)
+(define (main) : i64 (lib.addn 2 40))
+end-file
+step initial
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 42
+step edit
+sh cp "{{dir}}/replacement.tl" "{{dir}}/dep/src/lib.tl"
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 43

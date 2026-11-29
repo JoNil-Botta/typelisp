@@ -1734,6 +1734,11 @@
   [original : (& ast.AstDecl)]
   [unsafe-decl : bool])
   (:cold) : unit
+  ;; The archive keeps its private instance for provider calls. Importers
+  ;; specialize the template independently, so there is no callable export.
+  (when
+    (and package-archive (spec.spec-specialization-instance-id? name))
+    (return unit))
   (let
     [signature : tc.TcElidedSignature
       (match (tc.tc-elide-function-signature
@@ -2333,7 +2338,8 @@
           (tli-extract-finish-vector tli.TliFnDecl fns)
           (tli-extract-finish-vector tli.TliValueDecl vals)
           (tli-extract-finish-vector tli.TliMacroHandle macs)
-          (tli-extract-finish-vector tli.TliDispatchDecl disps)))]))
+          (tli-extract-finish-vector tli.TliDispatchDecl disps)
+          (tli.tli-template-payload-empty)))]))
 
 (define (tli-extract-empty-module [path : (& str)])
   (:cold) : TliExtractModule
@@ -2487,21 +2493,20 @@
     (when (string.eq path (& (array-ref sources index).path)) (return index)))
   -1)
 
-(define (tli-extract-add-generated-sources
-  [ctx : tc.TcContext]
+(define (tli-extract-add-program-sources
+  [table : (& symbols.CompilerSymbols)]
+  [program : (& ast.AstProgram)]
   [paths : (& ast.AstDeclPathList)]
-  [sources : (& sources (__tl_dyn-array TliSource))])
+  [sources : (& sources (__tl_dyn-array TliSource))]
+  [include-stdlib? : bool])
   (:cold) : (__tl_dyn-array TliSource)
   (let
     [seen : sym_i64_env.SymI64Env (sym_i64_env.sym-i64-empty)]
     [out : source_rows.Vec (source_rows.new)]
-    [decls : ast.AstDeclList
-      (match (tc.tc-context-program ctx)
-        [(Program decls) (deref decls)])]
-    [count : i64
-      (symbols.compiler-symbols-decl-count (tc.tc-context-symbols (& ctx)))]
+    [count : i64 (symbols.compiler-symbols-decl-count table)]
     [decl-paths : (__tl_dyn-array String)
-      (tli-extract-decl-paths-by-index (& decls) paths count)]
+      (match program
+        [(Program decls) (tli-extract-decl-paths-by-index decls paths count)])]
     (for [index (iterator.range 0 (array-length sources))]
       (let
         [source (& (array-ref sources index))]
@@ -2513,7 +2518,11 @@
             source.digest))))
     (for [index (iterator.range 0 count)]
       (let
-        [id : i64 (tli-extract-owner ctx index)]
+        [id : i64
+          (symbols.compiler-symbols-owner-module-id-at-index-or
+            table
+            index
+            (symbols.compiler-symbol-root-module-id))]
         (when
           (and
             (not (symbols.compiler-symbol-root-module-id? id))
@@ -2534,10 +2543,8 @@
                   ;; A specialization can be materialized first by stdlib
                   ;; source omitted from a metadata-only bundle. Its owner
                   ;; still needs an interface if other records import it.
-                  [else
-                    (match (symbols.compiler-symbols-decl-at-index
-                      (tc.tc-context-symbols (& ctx))
-                      index)
+                  [include-stdlib?
+                    (match (symbols.compiler-symbols-decl-at-index table index)
                       [(Ok decl)
                         (match (ast.ast-decl-generated-meta (& decl))
                           [(Some _ _ _ _)
@@ -2557,8 +2564,21 @@
                                         (byte_buf.str-as-bytes (& source)))))]
                                 [(ErrIoString _) unit]))]
                           [(No) unit])]
-                      [(Err _) unit])])))))))
+                      [(Err _) unit])]
+                  [else unit])))))))
     (tli-extract-finish-vector TliSource out)))
+
+(define (tli-extract-add-generated-sources
+  [ctx : tc.TcContext]
+  [paths : (& ast.AstDeclPathList)]
+  [sources : (& (__tl_dyn-array TliSource))])
+  (:cold) : (__tl_dyn-array TliSource)
+  (tli-extract-add-program-sources
+    (tc.tc-context-symbols (& ctx))
+    (& (tc.tc-context-program ctx))
+    paths
+    sources
+    true))
 
 (define (tli-extract-extend-records
   [original : (__tl_dyn-array TliExtractModule)]
@@ -3074,7 +3094,55 @@
                         (&mut uses)))]))])]))
     (TliPartitionModuleRefs refs)))
 
-(define (tli-typecheck-for-extract-and-lower [request : api.TypecheckRequest])
+(defenum TliPackageTemplates
+  (None)
+  (Expanded ast.AstProgram ast.AstDeclPathList symbols.CompilerSymbols))
+
+(define (tli-extract-add-package-template-sources
+  [captured : (& TliPackageTemplates)]
+  [sources : (__tl_dyn-array TliSource)])
+  (:cold) : (__tl_dyn-array TliSource)
+  (match captured
+    [(None) sources]
+    [(Expanded program paths table)
+      (tli-extract-add-program-sources
+        (& table)
+        (& program)
+        (& paths)
+        (& sources)
+        false)]))
+
+(define (tli-package-specialize
+  [program : ast.AstProgram]
+  [paths : ast.AstDeclPathList]
+  [pools : ast.AstNodePoolContext]
+  [interns : (&mut intern.InternCompatState)]
+  [templates : (&mut TliPackageTemplates)])
+  (:cold) : spec.ResultSpecProgramWithPaths
+  (match (symbols.build-compiler-symbols-diagnostic-with-paths
+    (& program)
+    (& paths))
+    [(Err diagnostic) (Err diagnostic)]
+    [(Ok table)
+      (ast.ast-node-pool-context-capture-active! pools)
+      (intern.intern-compat-state-capture-from-globals! interns)
+      (let
+        [result : spec.ResultSpecProgramWithPaths
+          (spec.compiler-specialize-program-with-paths-and-pools-and-intern-state
+            (& program)
+            (& paths)
+            ""
+            pools
+            interns)]
+        (set!
+          (deref templates)
+          (TliPackageTemplates.Expanded program paths table))
+        result)]))
+
+(define (tli-typecheck-for-extract-and-lower-with-templates
+  [request : api.TypecheckRequest]
+  [capture-templates? : bool]
+  [templates : (&mut TliPackageTemplates)])
   (:cold) : tc.ResultCompilerTypecheckChecked
   (let
     [observer-job : tc.TcJobState request.job-state]
@@ -3148,21 +3216,132 @@
                         (tc.ResultCompilerTypecheckChecked.Err
                           (diag.compiler-diagnostic-list-box-single diag-box))]
                       [(Ok expanded expanded-paths)
-                        (tc.tc-typecheck-specialized-program-with-selected-lowering
-                          load-state
-                          prefix-cache
-                          job-state
-                          expanded
-                          expanded-paths
-                          stdlib-roots
-                          cache-scope
-                          pools
-                          (intern.intern-source-name-session-handle
-                            (intern.intern-source-name-session-from-state
-                              (& intern-state)))
-                          (intern.intern-compat-state-capture-active)
-                          true
-                          retain-global-call-effects)]))]))))])))
+                        (let
+                          [checked-input : spec.ResultSpecProgramWithPaths
+                            (if (and
+                              capture-templates?
+                              (spec.compiler-specialize-needed-with-pools
+                                (& expanded)
+                                pools))
+                              (tli-package-specialize
+                                expanded
+                                expanded-paths
+                                pools
+                                (&mut intern-state)
+                                templates)
+                              (Ok expanded expanded-paths))]
+                          (ast.ast-node-pool-context-install! pools)
+                          (intern.intern-compat-state-install! (& intern-state))
+                          (match checked-input
+                            [(Err diag-box)
+                              (tc.ResultCompilerTypecheckChecked.Err
+                                (diag.compiler-diagnostic-list-box-single
+                                  diag-box))]
+                            [(Ok specialized specialized-paths)
+                              (tc.tc-typecheck-specialized-program-with-selected-lowering
+                                load-state
+                                prefix-cache
+                                job-state
+                                specialized
+                                specialized-paths
+                                stdlib-roots
+                                cache-scope
+                                pools
+                                (intern.intern-source-name-session-handle-from-state
+                                  (& intern-state))
+                                (intern.intern-compat-state-capture-active)
+                                true
+                                retain-global-call-effects)]))]))]))))])))
+
+(define (tli-typecheck-for-extract-and-lower [request : api.TypecheckRequest])
+  (:cold) : tc.ResultCompilerTypecheckChecked
+  (let
+    [templates : TliPackageTemplates (None)]
+    (tli-typecheck-for-extract-and-lower-with-templates
+      request
+      false
+      (&mut templates))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (defenum TliPackageTemplateExportResult
+    (Ok)
+    (Err String)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (tli-extract-package-templates!
+    [bundle : (&mut bundle tli.TliBundle)]
+    [sources : (& (__tl_dyn-array TliSource))]
+    [package-name : (& str)]
+    [captured : (& TliPackageTemplates)]
+    [pools : ast.AstNodePoolContext])
+    (:cold) : TliPackageTemplateExportResult
+    (match captured
+      [(None) (Ok)]
+      [(Expanded program paths table)
+        (let
+          [count : i64 (symbols.compiler-symbols-decl-count (& table))]
+          [decl-paths : (__tl_dyn-array String)
+            (match (& program)
+              [(Program decls)
+                (tli-extract-decl-paths-by-index decls (& paths) count)])]
+          [modules : i64 (array-length bundle.modules)]
+          [groups : (__tl_dyn-array ast.AstDeclList)
+            (__tl_make-array ast.AstDeclList modules)]
+          (for [slot (iterator.range 0 modules)]
+            (set! (array-ref groups slot) (ast.ast-decl-list-new)))
+          (for [index (iterator.range 0 count)]
+            (match (symbols.compiler-symbols-decl-at-index (& table) index)
+              [(Err _) unit]
+              [(Ok decl)
+                (when
+                  (hydrate.tli-template-decl? (& decl))
+                  (let
+                    [path (& (array-ref decl-paths index))]
+                    [origin : i64 (tli-extract-source-for-path sources path)]
+                    (when
+                      (>= origin 0)
+                      (let
+                        [owner : i64
+                          (symbols.compiler-symbols-owner-module-id-at-index-or
+                            (& table)
+                            index
+                            (symbols.compiler-symbol-root-module-id))]
+                        [slot : i64
+                          (if (symbols.compiler-symbol-root-module-id? owner)
+                            origin
+                            (tli-extract-find-module
+                              sources
+                              (& (tli-extract-module-name owner))))]
+                        (when
+                          (< slot 0)
+                          (return
+                            (Err
+                              "TLI comptime template has no package module record")))
+                        (ast.ast-decl-list-push
+                          (&mut (array-ref groups slot))
+                          decl)))))]))
+          (for [slot (iterator.range 0 modules)]
+            (let
+              [group (& (array-ref groups slot))]
+              (when
+                (> (ast.ast-decl-list-len group) 0)
+                (match (hydrate.tli-template-encode
+                  (& (array-ref bundle.modules slot))
+                  package-name
+                  (& bundle.compiler-build)
+                  group
+                  pools)
+                  [(Err message) (return (Err message))]
+                  [(Ok payload)
+                    (set! (array-ref bundle.modules slot).templates payload)
+                    (set!
+                      (array-ref bundle.modules slot).flags
+                      (bit-or
+                        (array-ref bundle.modules slot).flags
+                        tli.tli-module-has-templates))]))))
+          (Ok))])))
 
 (define (tli-partition-owner-slot
   [name-to-slot : (& str_map.Map)]

@@ -1536,12 +1536,24 @@
   [values : (& values SpecValueList)]) : String
   (spec-values-key-with-owner-at owner values 0))
 
+(define (spec-specialized-name-prefix) : String
+  "__tl_specialized_")
+
+(define (spec-specialization-instance-id? [id : i64])
+  (:cold) : bool
+  (and
+    (spec_ci.intern-generated-id-active? id)
+    (let
+      [name : String (spec_ci.intern-str id)]
+      [prefix : String (spec-specialized-name-prefix)]
+      (string.is-string-prefix-at (& name) (& prefix) 0))))
+
 (define (spec-specialized-name-with-owner
   [owner : (& owner SpecOwnerContext)]
   [name : String]
   [values : (& values SpecValueList)]) : String
   (str_cat.str-cat
-    "__tl_specialized_"
+    (spec-specialized-name-prefix)
     name
     "_"
     (spec-values-key-with-owner owner values)))

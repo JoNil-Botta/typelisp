@@ -29,6 +29,9 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import stdlib.byte_le))
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import stdlib.string))
 
 (defstruct SurfaceIdentityKey
   (package-name String)
@@ -229,11 +232,36 @@
 ;; count the complete portable layout ends below 3.5e18, within signed i64.
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (surface-identity-portable-id
+  (defstruct SurfaceIdentityReferenceMap
+    (slots (__tl_dyn-array i64))
+    (collecting? bool)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (surface-identity-indexed-local-ref
+    [id : i64]
+    [source-count : i64]
+    [mapping : (&mut mapping SurfaceIdentityReferenceMap)])
+    (:cold) : i64
+    (let
+      [original : i64 (surface-identity-local-ref id source-count)]
+      [count : i64 (array-length mapping.slots)]
+      (cond
+        [(or (< original 0) (= count 0)) original]
+        [(>= original count) -2]
+        [mapping.collecting?
+          (set! (array-ref mapping.slots original) 1)
+          original]
+        [else (array-ref mapping.slots original)]))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (surface-identity-portable-id-indexed
     [session : cis.InternStructuralSessionHandle]
     [id : i64]
     [source-count : i64]
-    [identity-count : i64])
+    [identity-count : i64]
+    [mapping : (&mut SurfaceIdentityReferenceMap)])
     (:cold) : i64
     (let
       [session-stride : i64 (ci.intern-capacity)]
@@ -244,17 +272,20 @@
         [(ci.intern-composite-triple-id? id)
           (let
             [left-ref : i64
-              (surface-identity-local-ref
+              (surface-identity-indexed-local-ref
                 (ci.intern-composite-left-id-unchecked id)
-                source-count)]
+                source-count
+                mapping)]
             [middle-ref : i64
-              (surface-identity-local-ref
+              (surface-identity-indexed-local-ref
                 (ci.intern-composite-middle-id-unchecked id)
-                source-count)]
+                source-count
+                mapping)]
             [right-ref : i64
-              (surface-identity-local-ref
+              (surface-identity-indexed-local-ref
                 (ci.intern-composite-right-id-unchecked id)
-                source-count)]
+                source-count
+                mapping)]
             (if (or (< left-ref 0) (< middle-ref 0) (< right-ref 0))
               -2
               (+
@@ -267,13 +298,15 @@
         [(ci.intern-composite-pair-id? id)
           (let
             [left-ref : i64
-              (surface-identity-local-ref
+              (surface-identity-indexed-local-ref
                 (ci.intern-composite-left-id-unchecked id)
-                source-count)]
+                source-count
+                mapping)]
             [right-ref : i64
-              (surface-identity-local-ref
+              (surface-identity-indexed-local-ref
                 (ci.intern-composite-right-id-unchecked id)
-                source-count)]
+                source-count
+                mapping)]
             (if (or (< left-ref 0) (< right-ref 0))
               -2
               (+ identity-count (+ (* left-ref identity-count) right-ref))))]
@@ -283,13 +316,20 @@
           (let
             [raw : i64 (- id session-triple-offset)]
             [module-ref : i64
-              (surface-identity-local-ref (/ raw session-stride2) source-count)]
+              (surface-identity-indexed-local-ref
+                (/ raw session-stride2)
+                source-count
+                mapping)]
             [enum-ref : i64
-              (surface-identity-local-ref
+              (surface-identity-indexed-local-ref
                 (% (/ raw session-stride) session-stride)
-                source-count)]
+                source-count
+                mapping)]
             [variant-ref : i64
-              (surface-identity-local-ref (% raw session-stride) source-count)]
+              (surface-identity-indexed-local-ref
+                (% raw session-stride)
+                source-count
+                mapping)]
             (if (or (< module-ref 0) (< enum-ref 0) (< variant-ref 0))
               -2
               (+
@@ -303,9 +343,15 @@
           (let
             [raw : i64 (- id session-stride)]
             [module-ref : i64
-              (surface-identity-local-ref (/ raw session-stride) source-count)]
+              (surface-identity-indexed-local-ref
+                (/ raw session-stride)
+                source-count
+                mapping)]
             [name-ref : i64
-              (surface-identity-local-ref (% raw session-stride) source-count)]
+              (surface-identity-indexed-local-ref
+                (% raw session-stride)
+                source-count
+                mapping)]
             (if (or (< module-ref 0) (< name-ref 0))
               -2
               (+ identity-count (+ (* module-ref identity-count) name-ref))))]
@@ -321,9 +367,10 @@
             [(Some record)
               (let
                 [source-ref : i64
-                  (surface-identity-local-ref
+                  (surface-identity-indexed-local-ref
                     record.source-name-id
-                    source-count)]
+                    source-count
+                    mapping)]
                 (if (< source-ref 0)
                   -2
                   (+
@@ -347,13 +394,15 @@
                     [(Legacy) 0]
                     [_ 1])]
                 [module-ref : i64
-                  (surface-identity-local-ref
+                  (surface-identity-indexed-local-ref
                     record.definition-module-id
-                    source-count)]
+                    source-count
+                    mapping)]
                 [source-ref : i64
-                  (surface-identity-local-ref
+                  (surface-identity-indexed-local-ref
                     record.source-name-id
-                    source-count)]
+                    source-count
+                    mapping)]
                 (match record.role
                   ;; The image has no reflected role: its plain spelling, as a
                   ;; dependency's own source names it.
@@ -389,17 +438,20 @@
                 [(Some definition)
                   (let
                     [module-ref : i64
-                      (surface-identity-local-ref
+                      (surface-identity-indexed-local-ref
                         definition.definition-module-id
-                        source-count)]
+                        source-count
+                        mapping)]
                     [macro-ref : i64
-                      (surface-identity-local-ref
+                      (surface-identity-indexed-local-ref
                         definition.macro-name-id
-                        source-count)]
+                        source-count
+                        mapping)]
                     [source-ref : i64
-                      (surface-identity-local-ref
+                      (surface-identity-indexed-local-ref
                         record.source-name-id
-                        source-count)]
+                        source-count
+                        mapping)]
                     ;; A handed binder is scoped to an expression expansion.
                     ;; The portable macro-local lane encodes template depths.
                     (if (or
@@ -434,9 +486,10 @@
             [(Some record)
               (let
                 [source-ref : i64
-                  (surface-identity-local-ref
+                  (surface-identity-indexed-local-ref
                     record.source-name-id
-                    source-count)]
+                    source-count
+                    mapping)]
                 (if (or
                   (< source-ref 0)
                   (< record.ordinal 0)
@@ -448,7 +501,25 @@
                     (surface-identity-portable-fresh-local-offset
                       identity-count)
                     (+ (* record.ordinal identity-count) source-ref))))])]
-        [else (surface-identity-local-ref id source-count)]))))
+        [else (surface-identity-indexed-local-ref id source-count mapping)]))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (surface-identity-portable-id
+    [session : cis.InternStructuralSessionHandle]
+    [id : i64]
+    [source-count : i64]
+    [identity-count : i64])
+    (:cold) : i64
+    (let
+      [mapping : SurfaceIdentityReferenceMap
+        (SurfaceIdentityReferenceMap (__tl_make-array i64 0) false)]
+      (surface-identity-portable-id-indexed
+        session
+        id
+        source-count
+        identity-count
+        (&mut mapping)))))
 
 (define (surface-identity-resolve-portable-id
   [session : cis.InternStructuralSessionHandle]
@@ -869,6 +940,85 @@
             (ci.intern-generated-id-at-allocation-index index)
             source-count)))
       (SurfaceIdentityPayload key source-names generated))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (surface-identity-compact!
+    [payload : SurfaceIdentityPayload]
+    [mapping : (&mut mapping SurfaceIdentityReferenceMap)])
+    (:cold) : ResultSurfaceIdentityPayload
+    (match payload
+      [(SurfaceIdentityPayload key sources generated)
+        (let
+          [source-count : i64 (array-length sources)]
+          [generated-count : i64 (array-length generated)]
+          ;; A generated identity can only refer to earlier entries.
+          (for [offset (iterator.range 0 generated-count)]
+            (let
+              [index : i64 (- generated-count (+ offset 1))]
+              [slot : i64 (+ source-count index)]
+              (when
+                (= (array-ref mapping.slots slot) 1)
+                (let
+                  [record (& (array-ref generated index))]
+                  (for [ref (array record.ref0 record.ref1 record.ref2)]
+                    (when
+                      (>= ref slot)
+                      (return
+                        (Err "surface identity: invalid generated reference")))
+                    (when (>= ref 0) (set! (array-ref mapping.slots ref) 1)))))))
+          (let
+            [next : i64 0]
+            [kept-sources : i64 0]
+            (for [index (iterator.range 0 (array-length mapping.slots))]
+              (if (= (array-ref mapping.slots index) 1)
+                (begin
+                  (set! (array-ref mapping.slots index) next)
+                  (+= next 1)
+                  (when (< index source-count) (+= kept-sources 1)))
+                (set! (array-ref mapping.slots index) -1)))
+            (let
+              [new-sources : (__tl_dyn-array String)
+                (__tl_make-array String kept-sources)]
+              [new-generated : (__tl_dyn-array SurfaceGeneratedIdentity)
+                (__tl_make-array SurfaceGeneratedIdentity (- next kept-sources))]
+              (for [index (iterator.range 0 source-count)]
+                (let
+                  [dest : i64 (array-ref mapping.slots index)]
+                  (when
+                    (>= dest 0)
+                    (set!
+                      (array-ref new-sources dest)
+                      (string.copy (& (array-ref sources index)))))))
+              (for [index (iterator.range 0 generated-count)]
+                (let
+                  [dest : i64 (array-ref mapping.slots (+ source-count index))]
+                  (when
+                    (>= dest 0)
+                    (let
+                      [record (& (array-ref generated index))]
+                      (set!
+                        (array-ref new-generated (- dest kept-sources))
+                        (SurfaceGeneratedIdentity
+                          (string.copy (& record.name))
+                          record.canonical
+                          record.qualified
+                          record.dotted
+                          (surface-identity-compact-ref mapping record.ref0)
+                          (surface-identity-compact-ref mapping record.ref1)
+                          (surface-identity-compact-ref mapping record.ref2)))))))
+              (set! mapping.collecting? false)
+              (Ok (SurfaceIdentityPayload key new-sources new-generated)))))])))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (surface-identity-compact-ref
+    [mapping : (& mapping SurfaceIdentityReferenceMap)]
+    [ref : i64])
+    (:cold) : i64
+    (if (< ref 0)
+      ref
+      (array-ref mapping.slots ref))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)

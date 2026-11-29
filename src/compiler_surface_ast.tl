@@ -1592,22 +1592,25 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (surface-ast-encode
-    [structural-session : cis.InternStructuralSessionHandle]
+  (define (surface-ast-encode-with-context!
+    [context : (&mut context codec.SurfaceAstWriteContext)]
     [decls : (& ast.AstDeclList)]
     [paths : (& ast.AstDeclPathList)]
     [modules : (& modules ast.AstDeclModuleList)]
     [seen : sym_i64_env.SymI64Env]
-    [source-pools : ast.AstNodePoolContext]
-    [source-identity-count : i64]
-    [identity-count : i64])
+    [source-pools : ast.AstNodePoolContext])
     (:cold) : ResultSurfaceAstBytes
     (let
       [surface-arena : arena.Arena (arena.make)]
+      [selecting? : bool (> (array-length context.reference-map.slots) 0)]
       [dest-pools : ast.AstNodePoolContext
         (ast.ast-node-pool-context-new-with-capacities-in-arena
-          (ast.ast-node-pool-context-expr-len source-pools)
-          (ast.ast-node-pool-context-type-len source-pools)
+          (if selecting?
+            0
+            (ast.ast-node-pool-context-expr-len source-pools))
+          (if selecting?
+            0
+            (ast.ast-node-pool-context-type-len source-pools))
           (arena.raw-handle surface-arena))]
       [compaction : ast.AstProgramCompaction
         (ast.ast-program-compact-with-pools
@@ -1617,17 +1620,12 @@
             (ast.ast-program
               (owned_view.compiler-owned-reference-shared-view decls)))
           false)]
-      [context : codec.SurfaceAstWriteContext
-        (codec.surface-ast-write-context-new
-          structural-session
-          source-identity-count
-          identity-count)]
       [out : byte_buf_core.ByteBufBuilder (byte_buf_core.byte-buf-builder-new)]
       (match compaction
         [(AstProgramCompaction compacted-program compacted-pools)
           (surface-ast-write-compacted!
             (&mut out)
-            (&mut context)
+            context
             (& compacted-program)
             paths
             modules
@@ -1636,13 +1634,41 @@
       (let
         [bytes : (__tl_dyn-array u8)
           (byte_buf_core.byte-buf-builder-finish-array (& out))]
+        (ast.ast-node-pool-context-destroy-storage! dest-pools)
         (arena.destroy-safe! surface-arena)
-        (if (codec.surface-ast-write-valid? (& context))
+        (if (codec.surface-ast-write-valid? context)
           (Ok bytes)
           (Err
             (surface-ast-invalid-identity-message
-              structural-session
-              (codec.surface-ast-write-invalid-name (& context)))))))))
+              (cis.InternStructuralSessionHandle
+                context.structural-session.address)
+              (codec.surface-ast-write-invalid-name context))))))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (surface-ast-encode
+    [structural-session : cis.InternStructuralSessionHandle]
+    [decls : (& ast.AstDeclList)]
+    [paths : (& ast.AstDeclPathList)]
+    [modules : (& ast.AstDeclModuleList)]
+    [seen : sym_i64_env.SymI64Env]
+    [source-pools : ast.AstNodePoolContext]
+    [source-identity-count : i64]
+    [identity-count : i64])
+    (:cold) : ResultSurfaceAstBytes
+    (let
+      [context : codec.SurfaceAstWriteContext
+        (codec.surface-ast-write-context-new
+          structural-session
+          source-identity-count
+          identity-count)]
+      (surface-ast-encode-with-context!
+        (&mut context)
+        decls
+        paths
+        modules
+        seen
+        source-pools))))
 
 (define (surface-ast-decode-pools!
   [reader : (&mut reader codec.SurfaceAstReader)]
@@ -1693,6 +1719,11 @@
     [identity-count : i64 (codec.surface-ast-read-i64! (&mut reader))]
     [type-count : i64 (codec.surface-ast-read-count! (&mut reader))]
     [expr-count : i64 (codec.surface-ast-read-count! (&mut reader))]
+    (when
+      (>
+        (+ type-count expr-count)
+        (/ (- byte-count (codec.surface-ast-reader-offset (& reader))) 8))
+      (return (Err "surface ast: node count exceeds remaining payload")))
     (if (or
       (not (= magic surface-ast-magic))
       (not (= schema surface-ast-schema-version))

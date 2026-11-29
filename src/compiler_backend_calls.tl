@@ -5706,7 +5706,7 @@
           (compiler-backend-parallel-reg-id-resource reg)]
         [(or (Spill offset) (SpillPair offset _))
           (compiler-backend-parallel-spill-resource offset)]
-        [(Remat _) 0])]
+        [(or (Remat _) (RematLoad _)) 0])]
     [(No) (+ 1000000 var)]))
 
 (define (compiler-backend-var-parallel-resource1
@@ -6132,7 +6132,7 @@
               (be_operand.compiler-backend-frame-offset-with-backend-state
                 backend-state
                 offset))]
-          [(Remat _)
+          [(or (Remat _) (RematLoad _))
             (Err
               (box
                 (compiler_diagnostic.compiler-diagnostic-at-start
@@ -6847,7 +6847,9 @@
                         "\n"))]
                   ;; Remat src: no slot/register to copy from -> defer to the
                   ;; load-store fallback, which recomputes it.
-                  [(or (RegisterPair _ _) (SpillPair _ _) (Remat _)) (No)])]
+                  [(or (RegisterPair _ _) (SpillPair _ _) (Remat _)
+                       (RematLoad _))
+                    (No)])]
               [(No)
                 (Some
                   (str_cat.str-cat
@@ -6942,7 +6944,7 @@
                         "\n"))]
                   [_ (No)])]
               [(No) (No)])]
-          [(Remat _) (No)]
+          [(or (Remat _) (RematLoad _)) (No)]
           [(Spill dst-offset)
             (match (be_operand.compiler-backend-emit-assignment-lookup
               backend-state

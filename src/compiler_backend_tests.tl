@@ -47359,6 +47359,166 @@ entry:
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
+  backend-shared-object-thread-init-load
+  (let
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    (for [mode (iterator.range 0 4)]
+      (for [kind (iterator.range 0 3)]
+        (let
+          [private-count : i64 (bit-and mode 1)]
+          [raw? : bool (< mode 2)]
+          [private-load? : bool (and (= private-count 1) (< kind 2))]
+          [program : ir.CompilerIrProgram
+            (irt.program
+              (str_cat.str-cat
+                (if raw?
+                  "extern @subject symbol \"tl_thread_init\" : (-> unit) abi c\n"
+                  "extern @subject symbol \"subject_word\" : (-> unit) abi c\n")
+                (if (= private-count 1)
+                  "function @subject() -> unit vars 0 {
+entry:
+  return
+}
+"
+                  "")
+                (cond
+                  [(= kind 0)
+                    "function @read() -> u8 vars 1 {
+entry:
+  %0 = load &@subject : u8
+  return %0
+}"]
+                  [(= kind 1)
+                    ;; All word reads are simultaneously live before the summation.
+                    "function @read() -> u64 vars 39 {
+entry:
+  %0 = load &@subject : u64
+  %1 = load &@subject : u64
+  %2 = load &@subject : u64
+  %3 = load &@subject : u64
+  %4 = load &@subject : u64
+  %5 = load &@subject : u64
+  %6 = load &@subject : u64
+  %7 = load &@subject : u64
+  %8 = load &@subject : u64
+  %9 = load &@subject : u64
+  %10 = load &@subject : u64
+  %11 = load &@subject : u64
+  %12 = load &@subject : u64
+  %13 = load &@subject : u64
+  %14 = load &@subject : u64
+  %15 = load &@subject : u64
+  %16 = load &@subject : u64
+  %17 = load &@subject : u64
+  %18 = load &@subject : u64
+  %19 = load &@subject : u64
+  %20 = add %0, %1 : u64
+  %21 = add %20, %2 : u64
+  %22 = add %21, %3 : u64
+  %23 = add %22, %4 : u64
+  %24 = add %23, %5 : u64
+  %25 = add %24, %6 : u64
+  %26 = add %25, %7 : u64
+  %27 = add %26, %8 : u64
+  %28 = add %27, %9 : u64
+  %29 = add %28, %10 : u64
+  %30 = add %29, %11 : u64
+  %31 = add %30, %12 : u64
+  %32 = add %31, %13 : u64
+  %33 = add %32, %14 : u64
+  %34 = add %33, %15 : u64
+  %35 = add %34, %16 : u64
+  %36 = add %35, %17 : u64
+  %37 = add %36, %18 : u64
+  %38 = add %37, %19 : u64
+  return %38
+}"]
+                  [else
+                    "function @read() -> u64 vars 0 {
+entry:
+  return @subject
+}"])))]
+          [state : be_state.CompilerBackendState
+            (be_state.compiler-backend-state-new
+              (ci.intern-compat-state-capture-active))]
+          (be_state.compiler-backend-state-set-scalar-registers-enabled!
+            state
+            true)
+          (be_state.compiler-backend-state-set-shared-object-code-model!
+            state
+            true)
+          (when
+            (= kind 1)
+            (match (& program)
+              [(Program _ functions _ _)
+                (let
+                  [plan : regalloc.CompilerRegPlan
+                    (regalloc.compiler-reg-plan-function-scalar
+                      (ir.compiler-ir-function-seq-borrow
+                        functions
+                        private-count))]
+                  [registers : i64 0]
+                  [reloads : i64 0]
+                  (for [v (iterator.range 0 20)]
+                    (match (regalloc.compiler-reg-assignment-table-lookup
+                      (regalloc.compiler-reg-plan-assignments (& plan))
+                      v)
+                      [(Some (RematLoad name))
+                        (when
+                          (= name (irt.ir-text-symbol "subject"))
+                          (+= reloads 1))]
+                      [(Some (Register _)) (+= registers 1)]
+                      [_ unit]))
+                  (test.assert-true
+                    (and (> registers 0) (> reloads 0))
+                    "register pressure must rematerialize a load through its original address"))]))
+          (match (compiler-backend-test-emit-program-with-state
+            state
+            (be_state.CompilerBackendTarget.Linux)
+            (& program)
+            (& spans)
+            false)
+            [(Ok asm)
+              (let
+                [operand : String
+                  (if private-load?
+                    "_tl_subject(%rip)"
+                    "subject_word@GOTPCREL(%rip)")]
+                (test.assert-true
+                  (and
+                    (or (not raw?) private-load?)
+                    (not (string.contains (& asm) " tl_thread_init(%rip)"))
+                    (not (string.contains (& asm) " tl_thread_init@GOTPCREL"))
+                    (not
+                      (string.contains
+                        (& asm)
+                        (if private-load?
+                          " subject_word@GOTPCREL(%rip)"
+                          " _tl_subject(%rip)")))
+                    (string.contains (& asm) (& operand))
+                    (cond
+                      [(= kind 0) (string.contains (& asm) "movzb")]
+                      [(and private-load? (= kind 1))
+                        (string.contains
+                          (& asm)
+                          (str_cat.str-cat "addq " operand))]
+                      [else
+                        (string.contains
+                          (& asm)
+                          (str_cat.str-cat "movq " operand))]))
+                  "byte loads, spilled words and direct data reads use their resolved symbol"))]
+            [(Err diag)
+              (test.assert-true
+                (and
+                  raw?
+                  (not private-load?)
+                  (string.eq
+                    (cdiag.compiler-diagnostic-message (& (deref diag)))
+                    "backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads"))
+                "literal loads follow address precedence and direct data reads follow data precedence")])
+          (backend.compiler-backend-state-release-final-arenas! state))))))
+
+(test
   backend-shared-object-thread-init-tail-call
   (let
     [program : ir.CompilerIrProgram

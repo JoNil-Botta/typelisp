@@ -4320,6 +4320,11 @@
                 reg)]
             ;; Rematerialise the value into `reg` (constants/addresses are i64-class,
             ;; so the immediate/leaq materialisation is width-correct for any use).
+            [(RematLoad name)
+              (be_operand.compiler-backend-remat-load-asm
+                backend-state
+                name
+                reg)]
             [(Remat value)
               (be_operand.compiler-backend-load-value-asm
                 (compiler_regalloc.compiler-reg-assignment-table-empty)
@@ -4701,7 +4706,7 @@
                   "\n"))]
             ;; Rematerialised dst: this immediate store IS its (single) def, and the
             ;; value is recomputed at every use, so the store is dead -> emit nothing.
-            [(Remat _) (Some "")])]
+            [(or (Remat _) (RematLoad _)) (Some "")])]
         [(No)
           (Some
             (str_cat.str-cat
@@ -5358,7 +5363,7 @@
                 (compiler_diagnostic.compiler-diagnostic-at-start
                   ""
                   "backend: register-group var assigned scalar register home")))]
-          [(Remat _)
+          [(or (Remat _) (RematLoad _))
             (Err
               (box
                 (compiler_diagnostic.compiler-diagnostic-at-start
@@ -11398,39 +11403,11 @@
   [value : compiler_ir_types.CompilerIrValue]
   [backend-state : be_state.CompilerBackendState]) : String
   (match (& value)
-    [(Var id)
-      (match (be_operand.compiler-backend-emit-assignment-lookup
-        backend-state
+    [(Var _)
+      (be_operand.compiler-backend-value-read-memory-operand
         assignments
-        id)
-        [(Some location)
-          (match location
-            [(Remat remat)
-              (match remat
-                ;; IAG-1: an inline aggregate global's cell no longer holds the
-                ;; value a read produces, so `sym(%rip)` is not that read's
-                ;; memory operand.
-                [(Global name)
-                  (if (be_state.compiler-backend-inline-aggregate-global?
-                    backend-state
-                    name)
-                    ""
-                    (str_cat.str-cat
-                      (be_operand.compiler-backend-state-global-symbol-id
-                        backend-state
-                        name)
-                      "(%rip)"))]
-                [_ ""])]
-            [_
-              (be_operand.compiler-backend-value-stack-address
-                assignments
-                value
-                backend-state)])]
-        [(No)
-          (be_operand.compiler-backend-value-stack-address
-            assignments
-            value
-            backend-state)])]
+        value
+        backend-state)]
     [(Global name)
       (if (be_state.compiler-backend-inline-aggregate-global?
         backend-state
@@ -20539,7 +20516,7 @@
     var-id)
     [(Some location)
       (match location
-        [(Remat _) true]
+        [(or (Remat _) (RematLoad _)) true]
         [_ false])]
     [(No) false]))
 

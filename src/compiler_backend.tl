@@ -634,7 +634,7 @@
                         "")))]
                 ;; The address-of result is defined by CompilerIrInstr.AddrOf, never a remat
                 ;; Mov; unreachable.
-                [(or (SpillPair _ _) (Remat _)) ""])]
+                [(or (SpillPair _ _) (Remat _) (RematLoad _)) ""])]
             [(No)
               (let
                 [addr-reg : String

@@ -3599,15 +3599,6 @@
       collections]
     [(LaneId _ lanes elem-ty)
       (compiler-backend-collect-lane-id-collections collections lanes elem-ty)]
-    ;; The allocator can rematerialise a load from a literal address as a
-    ;; read of the named data cell.
-    [(Load _ (GlobalAddr name) _)
-      (compiler-backend-collect-global-addr-collections
-        collections
-        name
-        (bit-or
-          be_state.compiler-backend-reference-address
-          be_state.compiler-backend-reference-data))]
     [(or (Mov _ index _) (Branch index _ _) (TotalEnumBranch index _ _)
          (Load _ index _) (Bitcast _ index _ _) (Splat _ index _ _)
          (VectorReduce _ _ index _ _) (MaskNot _ index _)

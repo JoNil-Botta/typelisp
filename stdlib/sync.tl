@@ -941,7 +941,7 @@
 
 ;: Linux pollfd layout for a single bounded wait.
 (cfg
-  linux
+  (not windows)
   (defstruct ChannelPollFd
     (:repr c)
     (fd i32)

@@ -1,0 +1,4 @@
+path	required	advisory	reason
+tools/embedded-stdlib-tlci/*.tl	bootstrap-compiler,tlci-mutation-bootstrap-fixpoint,embedded-stdlib-tlci-bounded-resource-report,embedded-stdlib-tlci-image	-	Native builder, source-hash framing and tool cache inputs shared by all four TLCI lanes.
+scripts/build-embedded-stdlib-tlci.sh	bootstrap-compiler,tlci-mutation-bootstrap-fixpoint,embedded-stdlib-tlci-bounded-resource-report,embedded-stdlib-tlci-image	-	Native builder cache and image production wrapper used by all four TLCI lanes.
+scripts/verify-embedded-stdlib-tlci.sh	embedded-stdlib-tlci-image	-	Image determinism, native coverage, mutation and provenance witnesses.

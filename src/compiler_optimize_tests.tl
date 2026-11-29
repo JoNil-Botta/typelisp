@@ -9182,7 +9182,8 @@
   (let
     ;; A raw walk is off-pipeline: it installs the set for its own fixture.
     [_addr-taken : unit (opt.opt-function-addr-taken-install! 32 (& blocks))]
-    [sunk : ir.CompilerIrBlockList (opt.opt-load-sink-blocks 32 blocks)]
+    [sunk : ir.CompilerIrBlockList
+      (opt.opt-load-sink-blocks 32 (&mut (opt.opt-use-cache-new)) blocks)]
     (match (ir.compiler-ir-block-list-view sunk)
       [(slice block & _)
         (owned_view.compiler-owned-reference-shared-view block)]
@@ -9372,7 +9373,8 @@
   (let
     ;; A raw walk is off-pipeline: it installs the set for its own fixture.
     [_addr-taken : unit (opt.opt-function-addr-taken-install! 32 (& blocks))]
-    [sunk : ir.CompilerIrBlockList (opt.opt-store-addr-sink-blocks 32 blocks)]
+    [sunk : ir.CompilerIrBlockList
+      (opt.opt-store-addr-sink-blocks 32 (&mut (opt.opt-use-cache-new)) blocks)]
     (match (ir.compiler-ir-block-list-view sunk)
       [(slice block & _)
         (owned_view.compiler-owned-reference-shared-view block)]
@@ -9589,6 +9591,7 @@
         [actual
           (opt.opt-load-sink-blocks
             32
+            (&mut (opt.opt-use-cache-new))
             (ir.clone-compiler-ir-block-list (& fixture)))]
         (test.assert-true
           (opt.opt-block-list-eq
@@ -33884,9 +33887,7 @@
     [context : opt.OptCfgContext
       (opt.opt-cfg-context-build (opt.compiler-opt-global-shared-view blocks))]
     [loops : opt_natural_loop_vec.Vec
-      (opt.opt-cfg-natural-loops-with-context
-        (opt.compiler-opt-global-shared-view blocks)
-        context)]
+      (opt.opt-cfg-natural-loops-with-context (& blocks) context)]
     (match (opt.opt-natural-loop-find
       (opt_natural_loop_vec.view loops)
       (ir.compiler-ir-label "outer")
@@ -52547,7 +52548,7 @@ exit:
             (irt.blocks (string.copy (& (array-ref sources id)))))]
         [loops : opt_natural_loop_vec.Vec
           (opt.opt-cfg-natural-loops-with-context
-            (irt.blocks (string.copy (& (array-ref sources id))))
+            (& (irt.blocks (string.copy (& (array-ref sources id)))))
             context)]
         [seq (opt_natural_loop_vec.view loops)]
         [work : opt.OptNaturalLoopWork
@@ -52605,7 +52606,7 @@ exit:
       [start : i64
         (allocation_profile.compiler-allocation-profile-arena-bump-bytes home)]
       [_loops : opt_natural_loop_vec.Vec
-        (opt.opt-cfg-natural-loops-with-context blocks context)]
+        (opt.opt-cfg-natural-loops-with-context (& blocks) context)]
       (-
         (allocation_profile.compiler-allocation-profile-arena-bump-bytes home)
         start))))
@@ -54369,7 +54370,7 @@ done:
       (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
     [loops
       (opt.opt-cfg-natural-loops-with-context
-        (opt.opt-function-blocks func)
+        (& (opt.opt-function-blocks func))
         context)]
     (opt.opt-function-addr-taken-install!
       frame
@@ -84155,7 +84156,7 @@ done:
     [result : opt.OptFunctionRewriteResult
       (opt.opt-branch-function-rewrite
         "transaction_test"
-        (owned_view.compiler-owned-shared-view func)
+        func
         context
         false
         candidate?

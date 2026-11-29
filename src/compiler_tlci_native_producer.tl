@@ -16,11 +16,11 @@
 (import compiler_owned_view as owned_view)
 (import compiler_ast_types)
 (import compiler_diagnostic)
-(import compiler_object as cobj)
 (import compiler_backend)
-(import compiler_backend_object as be_object)
 (import compiler_lower)
 (import compiler_optimize)
+(import compiler_profile_state as profile_state)
+(import stdlib.text_buf)
 (import compiler_tlci_native_image)
 (import tlci_core)
 (import compiler_intern as ci)
@@ -8748,7 +8748,8 @@
     (source_buf.byte-buf-builder-finish-string (& out))))
 
 (define (embedded-native-entry-offsets
-  [image : (& cobj.CompilerObjectImage)]
+  [assembly : (& compiler_tlci_native_image.CompilerTlciNativeAssembly)]
+  [layout : (& compiler_tlci_native_image.CompilerTlciNativeLayout)]
   [count : i64])
   (:cold) : (__tl_dyn-array i64)
   (let
@@ -8759,10 +8760,9 @@
       (let
         [offset : i64
           (compiler_tlci_native_image.compiler-tlci-native-entry-offset
-            image
-            ;; The host calls the Platform entry, not the private Internal
-            ;; body. This also works in a compiler built by a pre-cutover seed.
-            (str_cat.str-cat "tlci_macro_entry_" (string.int->string index)))]
+            assembly
+            layout
+            (& (str_cat.str-cat "tlci_macro_entry_" (string.int->string index))))]
         (if (< offset 0)
           (set! ok false)
           (begin
@@ -8792,15 +8792,8 @@
     (owned_view.compiler-owned-shared-view names)
     (embedded-native-source context names captures)))
 
-;; The generated entries are chains of host calls, each bound to a temporary and
-;; tested for a nonzero status. Straight from lowering, every argument and
-;; status is a separately stored temporary, and the object backend gives each
-;; one a stack slot. The opt-1 pipeline propagates the constant arguments and
-;; drops the copies. That shrinks the stdlib image's code section
-;; substantially, and every compile expands and hashes the whole image.
-;; Keep this at 1: switch formation runs at opt 2, and the object backend's
-;; switch emitter emits no phi edge copies, so a switch whose targets open with
-;; phis would miscompile.
+;; Opt 1 propagates constants and drops temporary copies in the generated
+;; host calls, reducing the bytes expanded and hashed on the native route.
 (define (embedded-native-opt-level)
   (:cold) : i64
   1)
@@ -8809,32 +8802,38 @@
   [source : String]
   [target : be_state.CompilerBackendTarget])
   (:cold) : compiler_lower.ResultCompilerLower
-  (match (compiler_backend.compiler-backend-lower-source-for-target-in-session
-    source
-    target)
-    [(Ok program spans lower-state)
-      (compiler_lower.compiler-lower-arena-state-release-scratch!
-        (& (compiler_lower.compiler-lower-state-arenas lower-state)))
-      (match (compiler_optimize.optimize-program-with-spans-and-level
-        (& program)
-        spans
-        (embedded-native-opt-level))
-        [(Program optimized optimized-spans)
-          (compiler_lower.compiler-lower-arena-state-release-ir!
-            (& (compiler_lower.compiler-lower-state-arenas lower-state)))
-          (Ok optimized optimized-spans lower-state)])]
-    [(Err diag) (Err diag)]))
+  (let
+    [request
+      (compiler_lower.compiler-lower-request
+        (compiler_backend.compiler-backend-lower-mode-for-target
+          target
+          (Scalar)))]
+    (set! request.in-session true)
+    ;; The core macro prelude is sufficient. The executable prelude supplies
+    ;; runtime source that would otherwise be compiled into the image.
+    (match (compiler_lower.lower-compiler-source-with-request
+      "<source>"
+      source
+      (& request))
+      [(Ok program spans lower-state)
+        (compiler_lower.compiler-lower-arena-state-release-scratch!
+          (& (compiler_lower.compiler-lower-state-arenas lower-state)))
+        (match (compiler_optimize.optimize-program-with-spans-and-level
+          (& program)
+          spans
+          (embedded-native-opt-level))
+          [(Program optimized optimized-spans)
+            (compiler_lower.compiler-lower-arena-state-release-ir!
+              (& (compiler_lower.compiler-lower-state-arenas lower-state)))
+            (Ok optimized optimized-spans lower-state)])]
+      [(Err diag) (Err diag)])))
 
-;; The source string is the complete transformer input. Callers may capture it
-;; while source AST pools are live and compile it after those pools are retired.
-(define (embedded-native-emit-package-source
-  [metadata-text : String]
-  [build-hash : String]
-  [windows-target : bool]
-  [rodata : (__tl_dyn-array u8)]
-  [names : (__tl_dyn-array String)]
-  [source : String])
-  (:cold) : ResultProducerBytes
+;; Additive lowering and final-dialect emission share the caller's compiler
+;; session. No process startup or runtime is emitted for a transformer image.
+(define (embedded-native-compile-source
+  [source : String]
+  [windows-target : bool])
+  (:cold) : compiler_tlci_native_image.ResultCompilerTlciNativeAssembly
   (let
     [target : be_state.CompilerBackendTarget
       (if windows-target
@@ -8847,46 +8846,77 @@
             "generated source rejected: "
             (compiler_diagnostic.compiler-diagnostic-render (deref diag))))]
       [(ResultCompilerLower.Ok program spans _lower-state)
-        (match (be_object.compiler-backend-emit-program-object-image-target-with-mode-and-crt
-          program
-          target
-          (Scalar)
-          spans
-          false
-          false)
-          [(Err diag)
-            (Err
-              (str_cat.str-cat
-                "object emission failed: "
-                (compiler_diagnostic.compiler-diagnostic-render (deref diag))))]
-          [(Ok image)
-            (let
-              [layout
-                (try
-                  (compiler_tlci_native_image.compiler-tlci-native-layout-image
-                    (owned_view.compiler-owned-shared-view image)))]
-              [entry-offsets : (__tl_dyn-array i64)
-                (embedded-native-entry-offsets (& image) (array-length names))]
-              (if (not (= (array-length entry-offsets) (array-length names)))
-                (Err "entry count does not match catalog")
-                (let
-                  [imports
-                    (try
-                      (compiler_tlci_native_image.compiler-tlci-native-emit-imports
-                        (& layout)))]
-                  (Ok
-                    (try
-                      (compiler_tlci_native_image.compiler-tlci-native-package
-                        metadata-text
-                        build-hash
-                        (if windows-target
-                          tlci_core.tlci-host-platform-x86-64-windows
-                          tlci_core.tlci-host-platform-x86-64-linux)
-                        rodata
-                        layout.bytes
-                        imports
-                        layout.fixup-offsets
-                        layout.fixup-count
-                        (owned_view.compiler-owned-shared-view names)
-                        entry-offsets
-                        (array-length names)))))))])])))
+        (let
+          [backend-state
+            (be_state.compiler-backend-state-new
+              (ci.intern-compat-state-capture-active))]
+          [emitted
+            (compiler_backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+              backend-state
+              (compiler_ast_types.ast-node-pool-reader-type-segment-bases)
+              program
+              target
+              (Scalar)
+              spans
+              false
+              false
+              (profile_state.compiler-profile-state-new))]
+          (compiler_backend.compiler-backend-state-release-final-arenas!
+            backend-state)
+          (match emitted
+            [(Err diag)
+              (Err
+                (str_cat.str-cat
+                  "assembly emission failed: "
+                  (compiler_diagnostic.compiler-diagnostic-render (deref diag))))]
+            [(Ok text)
+              (let
+                [source (text_buf.render text)]
+                (compiler_tlci_native_image.compiler-tlci-native-assemble
+                  (& source)
+                  windows-target))]))])))
+
+;; The source string is the complete transformer input. Callers may capture it
+;; while source AST pools are live and compile it after those pools are retired.
+(define (embedded-native-emit-package-source
+  [metadata-text : String]
+  [build-hash : String]
+  [windows-target : bool]
+  [rodata : (__tl_dyn-array u8)]
+  [names : (__tl_dyn-array String)]
+  [source : String])
+  (:cold) : ResultProducerBytes
+  (let
+    [assembly (try (embedded-native-compile-source source windows-target))]
+    [layout
+      (try
+        (compiler_tlci_native_image.compiler-tlci-native-layout-image
+          (&mut assembly.image)
+          (&mut assembly.values)))]
+    [count (array-length names)]
+    [entry-offsets
+      (embedded-native-entry-offsets (& assembly) (& layout) count)]
+    (unless
+      (= (array-length entry-offsets) count)
+      (return (Err "entry count does not match catalog")))
+    (let
+      [imports
+        (try
+          (compiler_tlci_native_image.compiler-tlci-native-emit-imports
+            (& layout)))]
+      (Ok
+        (try
+          (compiler_tlci_native_image.compiler-tlci-native-package
+            metadata-text
+            build-hash
+            (if windows-target
+              tlci_core.tlci-host-platform-x86-64-windows
+              tlci_core.tlci-host-platform-x86-64-linux)
+            rodata
+            layout.bytes
+            imports
+            layout.fixup-offsets
+            layout.fixup-count
+            names
+            entry-offsets
+            count))))))

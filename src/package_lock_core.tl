@@ -755,7 +755,7 @@
       [(EnvNoString) false]
       [(EnvSomeString value) (string.eq value phase)])))
 
-(define (package-lock-transaction-pause? [phase : String])
+(define (package-lock-transaction-pause? [phase : (& str)])
   (:cold) : bool
   (let
     [name : String "TYPELISP_PACKAGE_LOCK_TEST_PAUSE"]
@@ -790,9 +790,13 @@
 
 (define (package-lock-transaction-maybe-pause [phase : String])
   (:cold) : ResultPackageLockString
-  (if (package-lock-transaction-pause? phase)
+  (if (package-lock-transaction-pause? (& phase))
     (let
       [name : String "TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE"]
+      (when
+        (string.eq phase "after-sharing-failure")
+        (io.stdout-write-line
+          (byte_buf.str-as-bytes "observed sharing failure")))
       (match (env.get (& name))
         [(EnvNoString)
           (match (time.sleep-ms 2000)
@@ -1035,13 +1039,19 @@
     [(OkIoUnit) (Ok destination)]
     [(ErrIoUnit error)
       (if (and (< attempt 100) (package-lock-io-retryable-replace? (& error)))
-        (match (time.sleep-ms 10)
-          [(ErrTimeUnit sleep-error) (Err (time.error-message sleep-error))]
-          [(OkTimeUnit)
-            (package-lock-atomic-replace-attempt
-              stage
-              destination
-              (+ attempt 1))])
+        (let
+          [_
+            (try
+              (if (= attempt 0)
+                (package-lock-transaction-maybe-pause "after-sharing-failure")
+                (ResultPackageLockString.Ok "")))]
+          (match (time.sleep-ms 10)
+            [(ErrTimeUnit sleep-error) (Err (time.error-message sleep-error))]
+            [(OkTimeUnit)
+              (package-lock-atomic-replace-attempt
+                stage
+                destination
+                (+ attempt 1))]))
         (Err (io.error-message error)))]))
 
 (define (package-lock-transaction-under-lock

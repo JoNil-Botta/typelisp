@@ -789,10 +789,11 @@ stdout contains Built {{dir}}/package/vendor/math/target/dev/libdirect_object_ma
 stdout contains Built {{dir}}/package/target/dev/direct_object_pkg
 test -s "{{dir}}/package/vendor/math/target/dev/libdirect_object_math.a"
 test -x "{{dir}}/package/target/dev/direct_object_pkg"
+# Package archive symbols hex-escape hyphens in the declaration name.
 exec nm "{{dir}}/package/vendor/math/target/dev/libdirect_object_math.a"
-stdout contains unused_archive_fn
+stdout contains unused_2darchive_2dfn
 exec nm "{{dir}}/package/target/dev/direct_object_pkg"
-stdout not-contains unused_archive_fn
+stdout not-contains unused_2darchive_2dfn
 exec "{{dir}}/package/target/dev/direct_object_pkg"
 exit 42
 step semantic-probe

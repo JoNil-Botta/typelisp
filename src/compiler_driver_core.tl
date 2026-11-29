@@ -3277,6 +3277,21 @@
 (defenum CompilerDriverEmitted
   (Emitted ResultCompilerDriverEmit compiler_diagnostic.CompilerAdvisoryList))
 
+(define (compiler-driver-set-closed-executable!
+  [backend-state : be_state.CompilerBackendState]
+  [closed-executable : bool]
+  [opt-level : i64]
+  [emit-entry : bool]
+  [crt-entry : bool]) : unit
+  (be_state.compiler-backend-state-set-closed-executable!
+    backend-state
+    (and
+      closed-executable
+      (opt_level.opt-level-full? opt-level)
+      emit-entry
+      (not crt-entry)
+      (not (compiler_ir_types.compiler-debug-info-enabled?)))))
+
 ;; One lowered result's emit: keep the program shells retirement needs,
 ;; retire the lowered source arena around the route's emit body, then drop
 ;; the lower arenas. Only Assembly and Buffer record the retain phases, and
@@ -3359,14 +3374,12 @@
         [out : CompilerDriverEmitted
           (begin
             (compiler_ast_types.ast-node-pool-reader-use! pools)
-            (be_state.compiler-backend-state-set-closed-executable!
+            (compiler-driver-set-closed-executable!
               backend-state
-              (and
-                closed-executable
-                (opt_level.opt-level-full? opt-level)
-                emit-entry
-                (not crt-entry)
-                (not (compiler_ir_types.compiler-debug-info-enabled?))))
+              closed-executable
+              opt-level
+              emit-entry
+              crt-entry)
             (cfg
               compile-profile
               (when
@@ -5115,6 +5128,21 @@
         crt-entry
         closed-executable))))
 
+;; COFF uses the closed-image opt-in for cold machine outlining.
+(define (compiler-driver-closed-executable-image?
+  [target : be_state.CompilerBackendTarget]
+  [opt-level : i64]
+  [cfgs : sym_i64_env.SymI64Env]
+  [emit-entry : bool]) : bool
+  (and
+    emit-entry
+    (or
+      (be_state.compiler-backend-target-elf? target)
+      (and
+        (be_state.compiler-backend-target-coff? target)
+        (opt_level.opt-level-speed? opt-level)))
+    (cfg_core.compiler-cfg-enabled? cfgs (ci.intern "closed-executable-image"))))
+
 (define (compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
   [state : CompilerDriverState]
   [input-path : String]
@@ -5153,17 +5181,11 @@
         mode
         opt-level
         emit-entry
-        ;; COFF uses the closed-image opt-in for cold machine outlining.
-        (and
-          emit-entry
-          (or
-            (be_state.compiler-backend-target-elf? target)
-            (and
-              (be_state.compiler-backend-target-coff? target)
-              (opt_level.opt-level-speed? opt-level)))
-          (cfg_core.compiler-cfg-enabled?
-            cfgs
-            (ci.intern "closed-executable-image")))))))
+        (compiler-driver-closed-executable-image?
+          target
+          opt-level
+          cfgs
+          emit-entry)))))
 
 (define (compiler-driver-state-emit-file-pic-with-target-roots-level-mode-and-cfg
   [state : CompilerDriverState]

@@ -127,6 +127,54 @@ replay_coff() (
 )
 replay_coff "$FORCED_ASSEMBLY" "$AGGREGATE_OBJECT"
 
+# Compare with ordinary compilation so both batch routes must honor the
+# closed executable opt-in and the entry and debug exclusions.
+verify_cold_outline_parity() (
+    variant=$1
+    shift
+    source=tests/integration/c60_cold_opt.tl
+    paths="$WORKDIR/cold-$variant"
+    if [ "$variant" = no-entry ]; then
+        auto_kind=assembly
+        auto_path="$paths.auto.s"
+        auto_reason=missing-entry-symbol
+    else
+        auto_kind=coff-object
+        auto_path="$paths.auto.obj"
+        auto_reason=none
+    fi
+    printf '%s|%s|%s\n' "$source" "$paths.auto.obj" "$paths.auto.s" > "$paths.list"
+    printf '%s|%s|%s|force-assembly\n' "$source" "$paths.forced.obj" "$paths.forced.s" >> "$paths.list"
+    printf '%s|%s|%s|%s|none\n' "$source" "$auto_kind" "$auto_path" "$auto_reason" > "$paths.expected"
+    printf '%s|assembly|%s|forced-assembly|none\n' "$source" "$paths.forced.s" >> "$paths.expected"
+
+    set -- --target windows-x86_64 --opt-level 2 --cfg closed-executable-image \
+        --stdlib-root stdlib --no-prebuilt-stdlib "$@"
+    "$COMPILER" compile "$source" -o "$paths.ordinary.s" "$@"
+    "$COMPILER" compile --batch "$paths.list" --windows-coff-plan "$paths.plan" "$@"
+    cmp "$paths.expected" "$paths.plan" || fail "unexpected cold outline batch plan ($variant)"
+    [ ! -e "$paths.forced.obj" ] || fail "forced cold outline row wrote an object ($variant)"
+    cmp "$paths.ordinary.s" "$paths.forced.s" || fail "cold outline assembly differs from ordinary compile ($variant)"
+
+    if [ "$variant" = closed ]; then
+        grep -q '^    call _tl_outline_' "$paths.forced.s" || fail "closed Win64 executable did not outline"
+    else
+        ! grep -q '^    call _tl_outline_' "$paths.forced.s" || fail "unexpected cold outline call ($variant)"
+    fi
+    if [ "$variant" = no-entry ]; then
+        [ ! -e "$paths.auto.obj" ] && ! grep -q '^_tl_start:' "$paths.forced.s" ||
+            fail "no-entry cold outline row published an executable entry or object"
+        cmp "$paths.ordinary.s" "$paths.auto.s" || fail "no-entry auto assembly differs from ordinary compile"
+    else
+        [ ! -e "$paths.auto.s" ] || fail "auto cold outline row wrote assembly ($variant)"
+        replay_coff "$paths.ordinary.s" "$paths.auto.obj"
+    fi
+    echo "[compile-batch-windows-coff] cold outline parity ($variant)"
+)
+verify_cold_outline_parity closed
+verify_cold_outline_parity no-entry --no-entry
+verify_cold_outline_parity debug --debug
+
 printf '%s|%s|%s\n' "$DIRECT_SOURCE" "$WORKDIR/no-entry.obj" "$WORKDIR/no-entry.s" > "$WORKDIR/no-entry.list"
 "$COMPILER" compile --batch "$WORKDIR/no-entry.list" \
     --windows-coff-plan "$WORKDIR/no-entry.plan" --target windows-x86_64 \

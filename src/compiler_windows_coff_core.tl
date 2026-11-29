@@ -366,6 +366,7 @@
   [mode : be_state.CompilerBackendMode]
   [opt-level : i64]
   [emit-entry : bool]
+  [closed-executable : bool]
   [force-assembly : bool]) : ResultCompilerWindowsBatchArtifact
   (match lowered
     [(Ok
@@ -392,6 +393,12 @@
         [out : ResultCompilerWindowsBatchArtifact
           (begin
             (compiler_ast_types.ast-node-pool-reader-use! pools)
+            (compiler_driver_core.compiler-driver-set-closed-executable!
+              backend-state
+              closed-executable
+              opt-level
+              emit-entry
+              false)
             (if (>= opt-level 1)
               (compiler_driver_core.compiler-driver-retire-lowered-source-arena!)
               unit)
@@ -457,4 +464,9 @@
         mode
         opt-level
         emit-entry
+        (compiler_driver_core.compiler-driver-closed-executable-image?
+          target
+          opt-level
+          cfgs
+          emit-entry)
         force-assembly))))

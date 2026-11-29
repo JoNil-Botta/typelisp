@@ -763,8 +763,8 @@ bootstrap_compiler_phase() {
 
     bootstrap_resolve_fixpoint
     case "$BOOTSTRAP_COMPILER_STAGE" in
-        stage3) cmp "$STAGE2_OBJ" "$STAGE3_OBJ" ;;
-        stage4) cmp "$STAGE3_OBJ" "$STAGE4_OBJ" ;;
+        stage3) bootstrap_step stage3 object-parity cmp "$STAGE2_OBJ" "$STAGE3_OBJ" || return $? ;;
+        stage4) bootstrap_step stage4 object-parity cmp "$STAGE3_OBJ" "$STAGE4_OBJ" || return $? ;;
     esac
     echo "[bootstrap] converged objects are identical"
     bootstrap_mutation_step "$BOOTSTRAP_COMPILER_STAGE" image \

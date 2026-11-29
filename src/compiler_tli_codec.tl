@@ -2448,6 +2448,11 @@
           (bit-or tli.tli-fn-has-inline-ir tli.tli-fn-spmd-inlineable))
         0)]
     (when
+      (and
+        (!= (bit-and effect-flags tli.tli-fn-spmd-lane-safe) 0)
+        (> (array-length writes) 0))
+      (tli-fail! rd tli-error-flags "TLI lane-safe function writes a global"))
+    (when
       (not (= call-clean-raw (bit-and call-clean-raw 15)))
       (tli-fail!
         rd
@@ -2500,7 +2505,15 @@
     [ret : tli.TliType (tli-read-type! rd pool true 1)]
     [effect-flags : i64 (tli-read-flags! rd tli.tli-fn-effect-flags-mask)]
     (when
-      (!= (bit-and effect-flags tli.tli-fn-spmd-scalar) 0)
+      (and
+        (!= (bit-and effect-flags tli.tli-fn-spmd-scalar) 0)
+        (= (bit-and effect-flags tli.tli-fn-spmd-lane-safe) 0))
+      (tli-fail!
+        rd
+        tli-error-flags
+        "TLI ordinary SPMD call requires a lane-safe proof"))
+    (when
+      (!= (bit-and effect-flags tli.tli-fn-spmd-lane-safe) 0)
       (when
         (or
           extern?
@@ -2732,7 +2745,7 @@
         (-
           tli.tli-fn-effect-flags-mask
           (bit-or
-            tli.tli-fn-spmd-scalar
+            (bit-or tli.tli-fn-spmd-scalar tli.tli-fn-spmd-lane-safe)
             (bit-or tli.tli-fn-has-inline-ir tli.tli-fn-spmd-inlineable))))
       directory)))
 

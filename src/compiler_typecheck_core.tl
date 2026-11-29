@@ -71280,10 +71280,15 @@
   (remaining i64)
   (needs-scalar bool))
 
-(define (tc-spmd-imported-scalar? [ctx : TcContext] [canonical-id : i64]) : bool
+(define (tc-spmd-imported-proof-flags [ctx : TcContext] [index : i64]) : i64
   (let
-    [flags : i64 (tc-tli-hydrated-fn-summary-flags ctx canonical-id)]
-    (and (>= flags 0) (!= (bit-and flags tli.tli-fn-spmd-scalar) 0))))
+    [flags : i64
+      (tc-tli-hydrated-fn-summary-flags
+        ctx
+        (tc-tli-hydrated-decl-canonical-id ctx index))]
+    (if (< flags 0)
+      0
+      flags)))
 
 (define (tc-spmd-scalar-handle
   [ctx : TcContext]
@@ -71366,13 +71371,12 @@
           [_ (return false)]))
       true]
     [(Ok (Extern _ _ (Function) _ _))
-      (if (tc-spmd-imported-scalar?
-        ctx
-        (tc-tli-hydrated-decl-canonical-id ctx index))
-        (begin
-          (set! proof.needs-scalar true)
-          true)
-        false)]
+      (let
+        [flags : i64 (tc-spmd-imported-proof-flags ctx index)]
+        (when
+          (!= (bit-and flags tli.tli-fn-spmd-scalar) 0)
+          (set! proof.needs-scalar true))
+        (!= (bit-and flags tli.tli-fn-spmd-lane-safe) 0))]
     [_ false]))
 
 (define (tc-spmd-scalar-expr?
@@ -71484,32 +71488,36 @@
           (return false))))
     true))
 
-(define (tc-spmd-scalar-function?
+(define (tc-spmd-scalar-proof-flags
   [ctx : TcContext]
   [env : TcTypeEnv]
   [index : i64]
-  [ret : ast.AstType]) : bool
-  (and
-    (tc-spmd-plain-lane-type? ret)
-    (let
-      [proof : TcSpmdScalarProof (TcSpmdScalarProof 8192 false)]
-      (and
-        (tc-spmd-scalar-decl? ctx env index Nil (&mut proof))
-        proof.needs-scalar))))
+  [ret : ast.AstType]) : i64
+  (let
+    [proof : TcSpmdScalarProof (TcSpmdScalarProof 8192 false)]
+    (if (and
+      (tc-spmd-plain-lane-type? ret)
+      (tc-spmd-scalar-decl? ctx env index Nil (&mut proof)))
+      (bit-or
+        tli.tli-fn-spmd-lane-safe
+        (if proof.needs-scalar
+          tli.tli-fn-spmd-scalar
+          0))
+      0)))
 
 (define (tc-spmd-scalar-callee?
   [ctx : TcContext]
   [env : TcTypeEnv]
   [index : i64]
   [decl : (& ast.AstDecl)]) : bool
-  (match decl
-    [(DefFn _ _ _ ret _ (No))
-      (tc-spmd-scalar-function? ctx env index (ast.clone-ast-type ret))]
-    [(Extern _ _ (Function) _ _)
-      (tc-spmd-imported-scalar?
-        ctx
-        (tc-tli-hydrated-decl-canonical-id ctx index))]
-    [_ false]))
+  (let
+    [flags : i64
+      (match decl
+        [(DefFn _ _ _ ret _ (No))
+          (tc-spmd-scalar-proof-flags ctx env index (ast.clone-ast-type ret))]
+        [(Extern _ _ (Function) _ _) (tc-spmd-imported-proof-flags ctx index)]
+        [_ 0])]
+    (!= (bit-and flags tli.tli-fn-spmd-scalar) 0)))
 
 (define (tc-spmd-inline-helper-from-decl
   [ctx : TcContext]

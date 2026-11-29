@@ -203,10 +203,13 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    SPMD inline expression tree, bit10 `NO_MODULE_INITS` when the function's
    whole-library call/global graph cannot reach any runtime module initializer,
    bit11 `COLD`, bit12 `SPMD_SCALAR` for the ordinary active-lane call
-   described in SPEC 5.15). The producer checks the same transitive body
-   property as a source consumer. This flag requires an ordinary runtime
-   TypeLisp definition with scalar lane parameters and result. It permits
-   calling the archive symbol without an inline body or private specialization.
+   described in SPEC 5.15, bit13 `SPMD_LANE_SAFE` for an ordinary runtime
+   TypeLisp definition with scalar lane parameters and result, a lane-safe
+   call graph and an empty global write list). The producer checks the same
+   transitive body property as a source consumer. A caller can use a
+   lane-safe callee as part of its own proof. `SPMD_SCALAR` additionally
+   requires `SPMD_LANE_SAFE` and records that a reachable intrinsic needs
+   the ordinary active-lane call route.
    The remaining summary fields are
    `u64 arena_arg_store_mask` (params 0..63),
    `list<u32> arena_arg_store_extra` (params >= 64),
@@ -253,7 +256,7 @@ g) `dispatches` (`TliDispatchDecl`): `s:name`, `s:module`, `s:link_symbol`,
    variants, so the summary is their join: `PURE` and `NEVER` only when every
    variant has them, every other effect, arena-argument store and global
    write when any variant has it. A dispatch summary never carries a compact
-   body: `HAS_INLINE_IR`, `SPMD_INLINEABLE` and `SPMD_SCALAR` are rejected,
+   body: `HAS_INLINE_IR`, `SPMD_INLINEABLE`, `SPMD_SCALAR` and `SPMD_LANE_SAFE` are rejected,
    `call_memory` is `-1`, and the inline-IR slice and digest are zero. O2
    external summaries cover a dispatch's archive symbol like a function's.
 

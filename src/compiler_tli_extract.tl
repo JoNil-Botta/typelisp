@@ -1765,10 +1765,12 @@
         (not unsafe-decl)
         (= meta-kind 0)
         (= (bit-and summary.effect-flags 3) 0)
-        (tc.tc-spmd-scalar-function? ctx env index result))
+        (= (array-length summary.global-writes) 0))
       (set!
         summary.effect-flags
-        (bit-or summary.effect-flags tli.tli-fn-spmd-scalar)))
+        (bit-or
+          summary.effect-flags
+          (tc.tc-spmd-scalar-proof-flags ctx env index result))))
     ;; Only the stdlib bundle carries compact bodies; package bundles keep
     ;; `tli-has-compact-ir` clear so loads skip the compact-IR decode.
     (when

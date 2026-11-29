@@ -650,7 +650,8 @@
 ;; address.
 (defstruct CompilerLowerStateSeed
   (intern-state ci.InternCompatState)
-  (profile-state profile_state.CompilerProfileState))
+  (profile-state profile_state.CompilerProfileState)
+  (debug-info bool))
 
 ;; The lower state's private fields, in slot order. The profile owner is stored
 ;; in every build; only profiling builds read it.
@@ -741,6 +742,7 @@
   [pointer-proof-request
     : pointer_proof.PointerProofRequest
     (unobserved pointer_proof.PointerProofRequest.Disabled)]
+  [debug-info : bool seed.debug-info]
   [debug-types : LowerDebugTypes (unobserved (lower-debug-types-empty))]
   [module-ownership-enabled : bool false]
   [module-ownership
@@ -750,21 +752,25 @@
 
 (define (compiler-lower-state-new-with-intern-state-and-profile-state
   [intern-state : ci.InternCompatState]
-  [profile-state : profile_state.CompilerProfileState]) : CompilerLowerState
+  [profile-state : profile_state.CompilerProfileState]
+  [debug-info : bool]) : CompilerLowerState
   (compiler-lower-state-from-seed
-    (CompilerLowerStateSeed intern-state profile-state)))
+    (CompilerLowerStateSeed intern-state profile-state debug-info)))
 
 (define (compiler-lower-state-new-with-intern-state
   [intern-state : ci.InternCompatState]) : CompilerLowerState
   (compiler-lower-state-new-with-intern-state-and-profile-state
     intern-state
-    (profile_state.compiler-profile-state-new)))
+    (profile_state.compiler-profile-state-new)
+    false))
 
 ;; Serial/test compatibility adapter. Driver-owned jobs construct the lower
 ;; carrier with their explicit intern capability instead.
 (define (compiler-lower-state-new) : CompilerLowerState
-  (compiler-lower-state-new-with-intern-state
-    (ci.intern-compat-state-capture-active)))
+  (compiler-lower-state-new-with-intern-state-and-profile-state
+    (ci.intern-compat-state-capture-active)
+    (profile_state.compiler-profile-state-new)
+    (load.compiler-load-invocation-debug-info?)))
 
 (define (compiler-lower-state-use-advisory-sink!
   [state : CompilerLowerState]
@@ -2230,6 +2236,7 @@
   ;; Tail-call-safe current function parameter var range: [start, end).
   (tail-param-start i64)
   (tail-param-end i64)
+  (debug-info bool)
   ;; Slice-pattern rest views preserve their source's external storage. The
   ;; persistent set also keeps cloned control-flow states independent.
   (tail-external-vars LowerIdSet)
@@ -2309,43 +2316,47 @@
   [address-taken : lower_i64_i64_map.Map]
   [tail-param-start : i64]
   [tail-param-end : i64]) : LowerState
-  (lower-state-from-box
-    (box
-      (LowerStateData
-        next-var
-        next-label
-        next-lambda
-        current-label
-        current-instrs
-        blocks
-        functions
-        function
-        spans
-        names
-        type-cache
-        function-state
-        mode
-        address-taken
-        tail-param-start
-        tail-param-end
-        (lower-id-set-empty)
-        (No)
-        (No)
-        (lower_i64_i64_map.with-capacity 1)
-        -1
-        0
-        (lower_i64_i64_map.with-capacity 8)
-        (lower_i64_i64_map.with-capacity 8)
-        (lower_i64_i64_map.with-capacity 8)
-        (lower_i64_i64_map.with-capacity 4)
-        (lower_i64_i64_map.with-capacity 4)
-        (No)
-        -1
-        1
-        -1
-        -1
-        -1
-        false))))
+  (let
+    [debug-info : bool
+      (ir.compiler-source-spans-debug? (& (__tl-box-place spans)))]
+    (lower-state-from-box
+      (box
+        (LowerStateData
+          next-var
+          next-label
+          next-lambda
+          current-label
+          current-instrs
+          blocks
+          functions
+          function
+          spans
+          names
+          type-cache
+          function-state
+          mode
+          address-taken
+          tail-param-start
+          tail-param-end
+          debug-info
+          (lower-id-set-empty)
+          (No)
+          (No)
+          (lower_i64_i64_map.with-capacity 1)
+          -1
+          0
+          (lower_i64_i64_map.with-capacity 8)
+          (lower_i64_i64_map.with-capacity 8)
+          (lower_i64_i64_map.with-capacity 8)
+          (lower_i64_i64_map.with-capacity 4)
+          (lower_i64_i64_map.with-capacity 4)
+          (No)
+          -1
+          1
+          -1
+          -1
+          -1
+          false)))))
 
 ;; Most lowering transitions consume their state linearly. A few control-flow
 ;; builders deliberately fork from a shared snapshot; clone only at those
@@ -2803,7 +2814,8 @@
   (stdlib-roots svec.Vec)
   (cfg-names svec.Vec)
   (in-session bool)
-  (executable bool))
+  (executable bool)
+  (debug-info bool))
 
 (define (compiler-lower-request [mode : CompilerLowerMode]) : CompilerLowerRequest
   (CompilerLowerRequest
@@ -2813,7 +2825,8 @@
     (svec.new)
     (svec.new)
     false
-    false))
+    false
+    (load.compiler-load-invocation-debug-info?)))
 
 (define (lower-request-mode-abi [request : (& request CompilerLowerRequest)]) : LowerModeAbi
   (match (& request.mode-abi)
@@ -14905,7 +14918,7 @@
   [instr : ir.CompilerIrInstr]
   [expr : ast.AstExpr]) : LowerState
   (if (or
-    (ir.compiler-debug-info-enabled?)
+    (__tl-project-field (__tl-box-place (lower-state-box state)) debug-info)
     (and
       (not (lower-state-current-decl-generated? state))
       (lower-runtime-abort-instr? instr)))
@@ -14947,7 +14960,8 @@
         (owned_view.compiler-owned-reference-shared-view ctx))]
     (if (and
       (lower-state-current-decl-generated? state)
-      (not (ir.compiler-debug-info-enabled?)))
+      (not
+        (__tl-project-field (__tl-box-place (lower-state-box state)) debug-info)))
       state
       (match (lower-ast-expr-span (& pools) expr)
         [(No) state]
@@ -76274,7 +76288,7 @@
   [body : (& ast.AstExpr)]) : ir.CompilerSourceSpans
   (match (lower-function-body-span pools body)
     [(Some span)
-      (if (ir.compiler-debug-info-enabled?)
+      (if (ir.compiler-source-spans-debug? (& spans))
         (ir.compiler-source-spans-insert-located
           spans
           name
@@ -79737,6 +79751,7 @@
   (keys (__tl_dyn-array String))
   (index lower_i64_i64_map.Map)
   (error String)
+  (verify bool)
   (graph ir.CompilerDebugTypeGraph))
 
 (define (lower-debug-types-empty) : LowerDebugTypes
@@ -79745,7 +79760,16 @@
     (__tl_make-array String 0)
     (lower_i64_i64_map.with-capacity 64)
     ""
+    false
     (ir.compiler-debug-type-graph-empty)))
+
+(define (compiler-lower-state-debug-verify-set!
+  [state : CompilerLowerState]
+  [verify : bool]) : unit
+  (let
+    [types : LowerDebugTypes (compiler-lower-state-debug-types state)]
+    (set! types.verify verify)
+    (compiler-lower-state-set-debug-types! state types)))
 
 ;; Intern TY into the debug type graph; a no-op without debug info.
 (define (lower-debug-type-root!
@@ -79753,7 +79777,7 @@
   [ctx : tc_core.TcContext]
   [ty : ast.AstType]) : unit
   (when
-    (ir.compiler-debug-info-enabled?)
+    (compiler-lower-state-debug-info owner)
     (let
       [types : LowerDebugTypes (compiler-lower-state-debug-types owner)]
       (in-arena
@@ -79769,7 +79793,7 @@
   [params : (& ast.AstParamList)]
   [ret : ast.AstType]) : unit
   (when
-    (ir.compiler-debug-info-enabled?)
+    (compiler-lower-state-debug-info owner)
     (for [index (iterator.range 0 (ast.ast-param-list-len params))]
       (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
         [(ast.AstParam.Param _ ty _) (lower-debug-type-root! owner ctx ty)]))
@@ -80283,7 +80307,7 @@
 
 ;; The first layout disagreement `--verify-ir` found, or "".
 (define (lower-debug-types-error [owner : CompilerLowerState]) : String
-  (if (ir.compiler-debug-info-enabled?)
+  (if (compiler-lower-state-debug-info owner)
     (let
       [types : LowerDebugTypes (compiler-lower-state-debug-types owner)]
       (string.copy (& types.error)))
@@ -80300,7 +80324,7 @@
   (:cold) : unit
   (when
     (and
-      (ir.compiler-debug-type-graph-verify?)
+      types.verify
       (= (string.string-length (& types.error)) 0)
       (!= graph-value expected))
     (set!
@@ -80324,7 +80348,7 @@
   [name-id : i64]
   [ty : ast.AstType]) : unit
   (when
-    (ir.compiler-debug-type-graph-verify?)
+    types.verify
     (let
       [node : ir.CompilerDebugTypeNode
         (owned_view.compiler-owned-array-element-shared-view
@@ -80420,7 +80444,8 @@
                 (ir.compiler-ir-global-seq-empty)
                 (ir.compiler-ir-function-seq-empty)
                 (ir.compiler-ir-extern-seq-empty)
-                (ir.compiler-source-spans-empty)
+                (ir.compiler-source-spans-empty-with-debug
+                  (compiler-lower-state-debug-info lower-state))
                 names
                 mode)
                 [(Ok payload)
@@ -81898,7 +81923,11 @@
   [src : String]
   [request : (& request CompilerLowerRequest)]) : ResultCompilerLower
   (let
-    [state : CompilerLowerState (compiler-lower-state-new)]
+    [state : CompilerLowerState
+      (compiler-lower-state-new-with-intern-state-and-profile-state
+        (ci.intern-compat-state-capture-active)
+        (profile_state.compiler-profile-state-new)
+        request.debug-info)]
     (compiler-lower-state-use-request! state request)
     (match (& request.pointer-proof)
       [(Disabled) unit]

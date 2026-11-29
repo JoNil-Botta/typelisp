@@ -37,7 +37,7 @@ exit nonzero
 stderr not-contains not yet available
 
 case help
-each assemble build run check fmt lint test doc compile inspect expand explain repl new init clean lsp
+each assemble build run check fmt lint test doc compile config inspect expand explain repl new init clean lsp
 step {{each}}-help
 run {{each}} --help
 stdout empty
@@ -50,6 +50,13 @@ stdout empty
 stderr contains Usage:
 stderr contains typelisp {{each}}
 stderr contains Summary:
+
+case config-show-help
+run config show --help
+stdout empty
+stderr contains typelisp config show
+stderr contains --format <human|json>
+stderr contains --verbose
 
 case package-profile-help
 each build run check test lint doc

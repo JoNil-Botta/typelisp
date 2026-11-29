@@ -9768,66 +9768,39 @@
 ;; The table is a deterministic dense sequence keyed by function symbol ID;
 ;; rendering is reserved for diagnostics. Entries are appended in lowering order
 ;; and lookup scans newest-to-oldest.
-(define compiler-debug-info-enabled : bool
-  false)
-(define compiler-debug-path-remap-from : String
-  "")
-(define compiler-debug-path-remap-to : String
-  "")
+(defstruct CompilerDebugPathRemap
+  (from String)
+  (to String))
 
-(define (compiler-debug-info-set-enabled! [enabled : bool]) : unit
-  (set! compiler-debug-info-enabled enabled))
-
-(define (compiler-debug-info-enabled?) : bool
-  compiler-debug-info-enabled)
-
-;; Set with debug info under `--verify-ir`: lowering then checks every debug
-;; type graph layout against the typechecker and fails on a mismatch.
-(define compiler-debug-type-graph-verify : bool
-  false)
-
-(define (compiler-debug-type-graph-verify-set! [enabled : bool]) : unit
-  (set! compiler-debug-type-graph-verify enabled))
-
-(define (compiler-debug-type-graph-verify?) : bool
-  compiler-debug-type-graph-verify)
-
-(define (compiler-debug-path-remap-clear!) : unit
-  (set! compiler-debug-path-remap-from "")
-  (set! compiler-debug-path-remap-to ""))
-
-;; Configure the reproducible-build mapping spelled FROM=TO. The first equals
-;; sign is the separator so replacement prefixes may themselves contain `=`.
-(define (compiler-debug-path-remap-set! [spec : (& str)]) : bool
+;; The first equals sign is the separator so the replacement may contain '='.
+(define (compiler-debug-path-remap-parse [spec : (& str)]) : CompilerDebugPathRemap
   (let
     [length : i64 (string.string-length spec)]
     [index : i64 0]
     (while (and (< index length) (not (= (string.string-ref spec index) '=')))
       (+= index 1))
     (if (or (= index 0) (>= index length))
-      false
-      (begin
-        (set! compiler-debug-path-remap-from (string.substring spec 0 index))
-        (set!
-          compiler-debug-path-remap-to
-          (string.substring spec (+ index 1) (- length (+ index 1))))
-        true))))
+      (CompilerDebugPathRemap "" "")
+      (CompilerDebugPathRemap
+        (string.substring spec 0 index)
+        (string.substring spec (+ index 1) (- length (+ index 1)))))))
 
-(define (compiler-debug-path-remap-enabled?) : bool
-  (> (string.string-length compiler-debug-path-remap-from) 0))
-
-(define (compiler-debug-path-remap-matches? [path : (& str)]) : bool
+(define (compiler-debug-path-remap-matches?
+  [remap : (& CompilerDebugPathRemap)]
+  [path : (& str)]) : bool
   (and
-    (compiler-debug-path-remap-enabled?)
-    (string.is-string-prefix-at path (& compiler-debug-path-remap-from) 0)))
+    (> (string.string-length (& remap.from)) 0)
+    (string.is-string-prefix-at path (& remap.from) 0)))
 
-(define (compiler-debug-path-remap [path : String])
+(define (compiler-debug-path-remap
+  [remap : (& CompilerDebugPathRemap)]
+  [path : String])
   (:cold) : String
-  (if (compiler-debug-path-remap-matches? (& path))
+  (if (compiler-debug-path-remap-matches? remap (& path))
     (let
-      [from-length (string.string-length compiler-debug-path-remap-from)]
+      [from-length (string.string-length (& remap.from))]
       (str_cat.str-cat
-        (string.copy (& compiler-debug-path-remap-to))
+        (string.copy (& remap.to))
         (string.substring
           (& path)
           from-length
@@ -9932,7 +9905,8 @@
 (defstruct CompilerSourceSpansInstrEntryList
   (slots (__tl_dyn-array CompilerSourceSpansInstrEntry))
   (len i64)
-  (index (__tl_dyn-array i64)))
+  (index (__tl_dyn-array i64))
+  (debug? bool))
 
 ;; Source SPMD identities are independent of instruction numbering and survive
 ;; optimization, register remapping and backend specialization unchanged.
@@ -10216,25 +10190,40 @@
 
 (define (compiler-source-spans-instr-entry-list-from-slots
   [slots : (__tl_dyn-array CompilerSourceSpansInstrEntry)]
-  [len : i64]) : CompilerSourceSpansInstrEntryList
-  (CompilerSourceSpansInstrEntryList slots len (__tl_make-array i64 0)))
+  [len : i64]
+  [debug? : bool]) : CompilerSourceSpansInstrEntryList
+  (CompilerSourceSpansInstrEntryList slots len (__tl_make-array i64 0) debug?))
 
-(define (compiler-source-spans-instr-entry-list-empty) : CompilerSourceSpansInstrEntryList
+(define (compiler-source-spans-instr-entry-list-empty [debug? : bool]) : CompilerSourceSpansInstrEntryList
   (compiler-source-spans-instr-entry-list-from-slots
     (__tl_make-array CompilerSourceSpansInstrEntry 0)
-    0))
+    0
+    debug?))
 
-(define (compiler-source-spans-empty) : CompilerSourceSpans
+(define (compiler-source-spans-empty-with-debug [debug? : bool]) : CompilerSourceSpans
   (Spans
     (compiler-source-spans-entry-list-empty)
-    (compiler-source-spans-instr-entry-list-empty)
+    (compiler-source-spans-instr-entry-list-empty debug?)
     0
     (compiler-spmd-decisions-empty)))
 
+(define (compiler-source-spans-empty) : CompilerSourceSpans
+  (compiler-source-spans-empty-with-debug false))
+
+;; Instruction-span policy is captured at lowering and follows the job's spans
+;; through optimizer remaps. An empty or cleared table still has that policy.
+(define (compiler-source-spans-debug? [spans : (& CompilerSourceSpans)]) : bool
+  (match spans
+    [(Spans _ instructions _ _) instructions.debug?]))
+
 (define (compiler-source-spans-clear-instrs [spans : CompilerSourceSpans]) : CompilerSourceSpans
   (match spans
-    [(Spans entries _ _ spmd)
-      (Spans entries (compiler-source-spans-instr-entry-list-empty) 0 spmd)]))
+    [(Spans entries instructions _ spmd)
+      (Spans
+        entries
+        (compiler-source-spans-instr-entry-list-empty instructions.debug?)
+        0
+        spmd)]))
 
 (define (compiler-source-spans-entry-list-count
   [entries : (& entries CompilerSourceSpansEntryList)]) : i64
@@ -10340,7 +10329,7 @@
             next-base
             slot))
         (set! (array-ref index 0) len)
-        (CompilerSourceSpansInstrEntryList slots len index)))))
+        (CompilerSourceSpansInstrEntryList slots len index entries.debug?)))))
 
 (define (compiler-source-spans-index-instrs [spans : CompilerSourceSpans]) : CompilerSourceSpans
   (match spans
@@ -10388,7 +10377,7 @@
               len)
             (set! (array-ref index 0) (+ len 1))))
         (set! (array-ref slots len) entry)
-        (CompilerSourceSpansInstrEntryList slots (+ len 1) index))
+        (CompilerSourceSpansInstrEntryList slots (+ len 1) index entries.debug?))
       (let
         [new-cap : i64
           (compiler-source-spans-entry-list-capacity-for (+ len 1))]
@@ -10402,7 +10391,10 @@
         (set! (array-ref bigger len) entry)
         (let
           [grown : CompilerSourceSpansInstrEntryList
-            (compiler-source-spans-instr-entry-list-from-slots bigger (+ len 1))]
+            (compiler-source-spans-instr-entry-list-from-slots
+              bigger
+              (+ len 1)
+              entries.debug?)]
           (if indexed?
             (compiler-source-spans-instr-entry-list-index grown)
             grown))))))
@@ -10439,7 +10431,10 @@
       (& entries.slots)
       0
       entries.len)
-    (compiler-source-spans-instr-entry-list-from-slots copy entries.len)))
+    (compiler-source-spans-instr-entry-list-from-slots
+      copy
+      entries.len
+      entries.debug?)))
 
 (define (compiler-source-spans-escape [spans : (& spans CompilerSourceSpans)]) : CompilerSourceSpans
   (match spans

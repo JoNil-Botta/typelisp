@@ -29,7 +29,10 @@
     (string.copy "src/macros.tl")
     (load.compiler-pkg-deps-empty)
     (load.compiler-pkg-link-empty)
-    (load.compiler-pkg-settings-empty)))
+    (load.compiler-pkg-settings-empty)
+    ""
+    ""
+    ""))
 
 (define (export-test-sources [manifest : load.CompilerPkgManifest]) : source_set.PackageSourceSet
   (let
@@ -117,7 +120,8 @@
                           mode
                           decls
                           paths
-                          sources))))])])]
+                          (& sources.manifest-dir)
+                          (& sources.sources)))))])])]
         [retired-pools : ast.AstNodePoolContext
           (ast.ast-node-pool-context-capture-active)]
         [intern-arena : i64 (ci.intern-persistent-arena-handle)]

@@ -1,3 +1,5 @@
+(import cli_option_core as cli_option)
+
 ;; compiler_driver_core.tl - Import-aware selfhost compiler driver helpers.
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
@@ -249,7 +251,8 @@
             entry-count)
           (compiler_ir_types.compiler-source-spans-instr-entry-list-from-slots
             instr-slots
-            instr-count)
+            instr-count
+            instructions.debug?)
           count
           (compiler_ir_types.CompilerSpmdDecisions
             (compiler_ir_types.CompilerSpmdDecisionList
@@ -379,11 +382,13 @@
           (__tl-project-field
             (compiler_lower.compiler-lower-state-new-with-intern-state-and-profile-state
               (owned_view.compiler-owned-shared-view intern-state)
-              profile-state)
+              profile-state
+              load-session.invocation-paths.debug-info)
             address)
           (be_state.compiler-backend-state-new-with-metrics
             (owned_view.compiler-owned-shared-view intern-state)
-            (profile_state.compiler-profile-state-metrics profile-state))))]
+            (profile_state.compiler-profile-state-metrics profile-state)
+            (& load-session.invocation-paths.debug-path-remap))))]
     (match surface-state
       [(State typecheck-state lower-state-address backend-state)
         (set! (array-ref expr-cell 0) expr-pool)
@@ -1242,7 +1247,8 @@
     [backend-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new-with-metrics
         (ci.intern-compat-state-capture-active)
-        (profile_state.compiler-profile-state-metrics profile-state))]
+        (profile_state.compiler-profile-state-metrics profile-state)
+        (& (compiler_load.compiler-load-invocation-debug-path-remap)))]
     (compiler-driver-lowered-from-active-pools-and-profile-state-and-backend-state
       program
       spans
@@ -2715,6 +2721,15 @@
 (define (compiler-driver-target-cfgs
   [target : be_state.CompilerBackendTarget]
   [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
+  (compiler-driver-target-cfgs-with-debug
+    target
+    cfgs
+    (compiler_load.compiler-load-invocation-debug-info?)))
+
+(define (compiler-driver-target-cfgs-with-debug
+  [target : be_state.CompilerBackendTarget]
+  [cfgs : sym_i64_env.SymI64Env]
+  [debug? : bool]) : sym_i64_env.SymI64Env
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [target-cfgs : sym_i64_env.SymI64Env
@@ -2724,7 +2739,7 @@
     [backtrace-id : i64 (ci.intern "compiler-backtrace")]
     [public-cfgs : sym_i64_env.SymI64Env
       (cfg_core.compiler-cfg-remove-id target-cfgs backtrace-id)]
-    (if (compiler_ir_types.compiler-debug-info-enabled?)
+    (if debug?
       (cfg_core.compiler-cfg-enable public-cfgs "compiler-backtrace")
       public-cfgs)))
 
@@ -2749,7 +2764,7 @@
         "compiler-backtrace")]
     [public-cfgs : sym_i64_env.SymI64Env
       (cfg_core.compiler-cfg-remove-id target-cfgs backtrace-id)]
-    (if (compiler_ir_types.compiler-debug-info-enabled?)
+    (if state.load-session.invocation-paths.debug-info
       (cfg_core.compiler-cfg-enable-with-intern-state
         public-cfgs
         "compiler-backtrace"
@@ -2773,7 +2788,8 @@
     [backend-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new-with-metrics
         (ci.intern-compat-state-capture-active)
-        (profile_state.compiler-profile-state-metrics profile-state))]
+        (profile_state.compiler-profile-state-metrics profile-state)
+        (& (compiler_load.compiler-load-invocation-debug-path-remap)))]
     [_apply-tli : unit
       (compiler-driver-apply-cached-tli-to-backend! backend-state)]
     [result : ResultCompilerDriver
@@ -3283,7 +3299,8 @@
   [closed-executable : bool]
   [opt-level : i64]
   [emit-entry : bool]
-  [crt-entry : bool]) : unit
+  [crt-entry : bool]
+  [debug? : bool]) : unit
   (be_state.compiler-backend-state-set-closed-executable!
     backend-state
     (and
@@ -3291,7 +3308,7 @@
       (opt_level.opt-level-full? opt-level)
       emit-entry
       (not crt-entry)
-      (not (compiler_ir_types.compiler-debug-info-enabled?)))))
+      (not debug?))))
 
 ;; One lowered result's emit: keep the program shells retirement needs,
 ;; retire the lowered source arena around the route's emit body, then drop
@@ -3380,7 +3397,8 @@
               closed-executable
               opt-level
               emit-entry
-              crt-entry)
+              crt-entry
+              (compiler_ir_types.compiler-source-spans-debug? (& emit-spans)))
             (cfg
               compile-profile
               (when
@@ -5272,6 +5290,13 @@
   (released (__tl_dyn-array bool)))
 
 (define (compiler-driver-package-runtime-scope-new [home : arena.Arena]) : CompilerDriverPackageRuntimeScope
+  (compiler-driver-package-runtime-scope-new-with-paths
+    home
+    (& (compiler_load.compiler-load-active-invocation-paths))))
+
+(define (compiler-driver-package-runtime-scope-new-with-paths
+  [home : arena.Arena]
+  [paths : (& cli_option.CompilerInvocationPaths)]) : CompilerDriverPackageRuntimeScope
   (let
     [home-pools : compiler_ast_types.AstNodePoolContext
       (compiler_ast_types.ast-node-pool-context-capture-active)]
@@ -5288,7 +5313,8 @@
     [state : CompilerDriverState
       (compiler-driver-state-new-for-compile-with-load-session
         (compiler_load.compiler-load-session-state-new-for-package-child
-          (& parent)))]
+          (& parent)
+          paths))]
     [frontend : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     (set! (array-ref frontend 0) (arena.tl_arena_make))
     (compiler-driver-state-install-pools! state)
@@ -5608,7 +5634,8 @@
   [manifest-dir : String]
   [deps : compiler_load.CompilerPkgDeps]
   [emit-entry : bool]
-  [include-module-holders : bool]) : ResultCompilerDriverPackagePaths
+  [include-module-holders : bool]
+  [debug? : bool]) : ResultCompilerDriverPackagePaths
   (let
     [home : arena.Arena (arena.current)]
     [parent : compiler_load.CompilerLoadSessionState
@@ -5628,7 +5655,8 @@
         [interns : ci.InternCompatState (ci.intern-compat-state-new)]
         [state : compiler_load.CompilerLoadSessionState
           (compiler_load.compiler-load-session-state-new-for-package-child
-            (& parent))]
+            (& parent)
+            (& parent.invocation-paths))]
         [_install-pools : unit
           (unsafe
             ;; unsafe: installs global AST pool state; replaced before this arena ends
@@ -5654,9 +5682,10 @@
         [discovery-cfgs : sym_i64_env.SymI64Env
           (unsafe
             ;; unsafe: interned cfg names live in the persistent intern arena
-            (compiler-driver-target-cfgs
+            (compiler-driver-target-cfgs-with-debug
               target
-              (target_cfg.compiler-target-user-cfgs cfg-names)))]
+              (target_cfg.compiler-target-user-cfgs cfg-names)
+              debug?))]
         [_open-tli : unit
           (unsafe
             ;; unsafe: TLI bundles own their own arenas and are released below
@@ -5753,7 +5782,8 @@
     manifest-dir
     deps
     emit-entry
-    false))
+    false
+    (compiler_load.compiler-load-invocation-debug-info?)))
 
 (define (compiler-driver-load-package-preflight-paths
   [input-path : String]
@@ -5764,7 +5794,8 @@
   [stdlib-roots : svec.Vec]
   [manifest-dir : String]
   [deps : compiler_load.CompilerPkgDeps]
-  [emit-entry : bool]) : ResultCompilerDriverPackagePaths
+  [emit-entry : bool]
+  [debug? : bool]) : ResultCompilerDriverPackagePaths
   (compiler-driver-load-package-discovery-paths
     input-path
     target
@@ -5775,7 +5806,8 @@
     manifest-dir
     deps
     emit-entry
-    true))
+    true
+    debug?))
 
 (define (compiler-driver-load-package-file-with-runtime-owned-cfg
   [input-path : String]

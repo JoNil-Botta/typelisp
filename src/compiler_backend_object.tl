@@ -5016,6 +5016,7 @@
           (compiler_diagnostic.compiler-diagnostic-at-start
             ""
             "backend: direct objects do not support the shared-object code model; use the assembly route")))))
+  (be_state.compiler-backend-state-set-debug-info! backend-state false)
   (be_state.compiler-backend-state-set-emission-target-policy!
     backend-state
     (be_state.compiler-backend-target-policy-new target))

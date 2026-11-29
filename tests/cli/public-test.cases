@@ -351,6 +351,23 @@ stderr contains error[E0206]
 stderr contains --> a/imported.tl:2:26
 stderr contains 2 | (define (bad) : i64 (+ 2 false))
 
+step absolute-foreign-root
+run check --cfg check-inline-diagnostics --manifest-path pkg/typelisp.pkg --target {{host-target}} --stdlib-root "{{dir}}/a" --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains --> {{dir}}/a/imported.tl:2:26
+stderr contains 2 | (define (bad) : i64 (+ 2 false))
+
+file pkg/src/inl.tl
+(import imported)
+(define (imported-body) : i64 (imported.bad))
+end-file
+cwd {{dir}}/pkg
+step relative-foreign-root-without-inline-tests
+run check --cfg check-inline-diagnostics --target {{host-target}} --stdlib-root ../a --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains --> ../a/imported.tl:2:26
+stderr contains 2 | (define (bad) : i64 (+ 2 false))
+
 # Single-file runtime paths are already physical. Harness rows have linkage
 # owners in their legacy provenance lane and must not become source mappings.
 case package-inline-diagnostic-single-file-imports

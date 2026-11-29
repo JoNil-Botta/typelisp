@@ -1,5 +1,6 @@
 ;; package_lock_smoke.tl - Inline package lockfile helper tests.
 (import package_lock_core)
+(cfg test (import package_lock_controls_core as lock_controls))
 (cfg test (import stdlib.byte_buf))
 (cfg test (import stdlib.env))
 (cfg test (import stdlib.fs))
@@ -198,7 +199,10 @@
     [snapshot : package_lock_core.PackageLockSnapshot]
     [source : String]
     [kind : i64]) : unit
-    (match (package_lock_core.package-lock-transaction-commit snapshot source)
+    (match (package_lock_core.package-lock-transaction-commit
+      (& (lock_controls.capture (& (fs.current-dir))))
+      snapshot
+      source)
       [(Err message) (package-lock-transaction-test-fail message)]
       [(Ok outcome)
         (let
@@ -218,7 +222,10 @@
     [snapshot : package_lock_core.PackageLockSnapshot]
     [source : String]
     [needle : String]) : unit
-    (match (package_lock_core.package-lock-transaction-commit snapshot source)
+    (match (package_lock_core.package-lock-transaction-commit
+      (& (lock_controls.capture (& (fs.current-dir))))
+      snapshot
+      source)
       [(Ok _)
         (package-lock-transaction-test-fail
           "package-lock transaction unexpectedly succeeded")]

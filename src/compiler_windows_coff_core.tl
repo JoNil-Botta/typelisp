@@ -356,7 +356,8 @@
             entries.len)
           (compiler_ir_types.compiler-source-spans-instr-entry-list-from-slots
             instr-slots
-            instructions.len)
+            instructions.len
+            instructions.debug?)
           count
           (compiler_ir_types.compiler-spmd-decisions-escape facts)))]))
 
@@ -398,7 +399,8 @@
               closed-executable
               opt-level
               emit-entry
-              false)
+              false
+              (compiler_ir_types.compiler-source-spans-debug? (& emit-spans)))
             (if (>= opt-level 1)
               (compiler_driver_core.compiler-driver-retire-lowered-source-arena!)
               unit)

@@ -564,38 +564,79 @@
 (define (compiler-opt-debug-set-suppressed! [on : bool]) : unit
   (set! compiler-opt-debug-suppressed? on))
 
-(define (compiler-opt-debug-configure!
+;; Some optimizer passes still use the serial observer. Save its entire
+;; owner across the job so nested observations and failed jobs cannot retain
+;; or clear another job's buffer.
+(defstruct CompilerOptDebugScope
+  (owned CompilerOptOwnedState)
+  (trace-passes bool)
+  (verify-ir bool)
+  (suppressed bool)
+  (trace-homes bool))
+
+(define (compiler-opt-debug-enter!
   [structural-session : cis.InternStructuralSessionHandle]
   [trace-passes : bool]
   [dump-pass : String]
-  [verify-ir : bool]) : unit
-  (set! compiler-opt-debug-trace-passes trace-passes)
-  ;; RG-1: the register allocator's home tracer rides the same flag and the
-  ;; same command boundary, so `--trace-passes` turns both on and a command
-  ;; that does not ask for it leaves the allocator silent.
-  (reg.compiler-reg-debug-set-trace-homes! trace-passes)
-  (set! compiler-opt-debug-verify-ir verify-ir)
+  [verify-ir : bool]) : CompilerOptDebugScope
   ;; Pass snapshots accumulate in a segmented buffer: each observation is
   ;; O(its rendered size) instead of a whole-prefix string copy.
   ;; Publish the borrowed owner and every dependent view as one value.
   ;; Configuration is a command boundary, so no inline owner is live. Reset
   ;; that substate here as well instead of carrying an empty descriptor from
   ;; an arena the preceding command may already have retired.
-  (set!
-    compiler-opt-owned-state
-    (CompilerOptOwnedState
-      (OptInlineOwnedState
-        (unsafe
-          (arena.from-raw-handle 0))
-        (__tl_make-array i64 0)
-        (__tl_make-array i64 0)
-        (opt-global-mod-ref-none))
-      (OptDebugState
-        (arena.current)
-        structural-session
-        dump-pass
-        (compiler-opt-debug-text-buf-cell-empty)
-        ""))))
+  (let
+    [previous : CompilerOptDebugScope
+      (CompilerOptDebugScope
+        (compiler-opt-owned-state-shared-view)
+        compiler-opt-debug-trace-passes
+        compiler-opt-debug-verify-ir
+        compiler-opt-debug-suppressed?
+        (reg.compiler-reg-debug-trace-homes?))]
+    (set!
+      compiler-opt-owned-state
+      (CompilerOptOwnedState
+        (OptInlineOwnedState
+          (unsafe
+            (arena.from-raw-handle 0))
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          (opt-global-mod-ref-none))
+        (OptDebugState
+          (arena.current)
+          structural-session
+          dump-pass
+          (compiler-opt-debug-text-buf-cell-empty)
+          "")))
+    (set! compiler-opt-debug-trace-passes trace-passes)
+    (set! compiler-opt-debug-verify-ir verify-ir)
+    (set! compiler-opt-debug-suppressed? false)
+    (reg.compiler-reg-debug-set-trace-homes! trace-passes)
+    previous))
+
+(define (compiler-opt-debug-leave! [previous : CompilerOptDebugScope]) : unit
+  (set! compiler-opt-owned-state previous.owned)
+  (set! compiler-opt-debug-trace-passes previous.trace-passes)
+  (set! compiler-opt-debug-verify-ir previous.verify-ir)
+  (set! compiler-opt-debug-suppressed? previous.suppressed)
+  (reg.compiler-reg-debug-set-trace-homes! previous.trace-homes))
+
+(cfg
+  test
+  (define (compiler-opt-debug-configure!
+    [structural-session : cis.InternStructuralSessionHandle]
+    [trace-passes : bool]
+    [dump-pass : String]
+    [verify-ir : bool]) : unit
+    (let
+      [suppressed : bool compiler-opt-debug-suppressed?]
+      [_previous
+        (compiler-opt-debug-enter!
+          structural-session
+          trace-passes
+          dump-pass
+          verify-ir)]
+      (set! compiler-opt-debug-suppressed? suppressed))))
 
 (define (compiler-opt-debug-dump-result) : String
   (let
@@ -12671,21 +12712,11 @@
   [program : (& program ir.CompilerIrProgram)]) : ir.CompilerIrProgram
   (if compiler-opt-debug-verify-ir
     (let
-      [owned : CompilerOptOwnedState (compiler-opt-owned-state-shared-view)]
-      [state : OptDebugState owned.debug-state]
       [message : String
         (match (opt-verify-program-with-owners pools interns program)
           [(Ok) ""]
           [(Err verify-message) verify-message])]
-      (__tl-project-set-field
-        compiler-opt-owned-state
-        debug-state
-        (OptDebugState
-          state.dump-arena
-          state.structural-session
-          state.dump-pass
-          state.dump-buf
-          message)))
+      (set! compiler-opt-owned-state.debug-state.verify-error message))
     unit)
   (owned_view.compiler-owned-reference-shared-view program))
 
@@ -105137,7 +105168,7 @@
   [source-spans : (& ir.CompilerSourceSpans)]
   [function : ir.CompilerIrSymbolId]
   [instr : (& ir.CompilerIrInstr)]) : ir.CompilerMaybeSourceLocation
-  (if (ir.compiler-debug-info-enabled?)
+  (if (ir.compiler-source-spans-debug? source-spans)
     (ir.compiler-source-spans-lookup-instr-location source-spans function instr)
     (opt-source-spans-lookup-instr-location source-spans function instr)))
 
@@ -123751,7 +123782,7 @@
   (when (= instr-entries.len 0) (return out))
   (let
     [located : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity funcs.len)]
-    [debug? : bool (ir.compiler-debug-info-enabled?)]
+    [debug? : bool instr-entries.debug?]
     [abort-callees : opt_i64_i64_map.Map
       (if debug?
         (opt_i64_i64_map.with-capacity 0)
@@ -123795,7 +123826,8 @@
             (& instr-entries)
             (Spans
               entries
-              (ir.compiler-source-spans-instr-entry-list-empty)
+              (ir.compiler-source-spans-instr-entry-list-empty
+                instr-entries.debug?)
               0
               facts)
             (& functions)
@@ -124192,7 +124224,8 @@
                               type-segment-bases
                               final-globals
                               late-functions
-                              (& stripped-externs))
+                              (& stripped-externs)
+                              (ir.compiler-source-spans-debug? (& inline-spans)))
                             (Merged final-globals late-functions))]
                         [optimized : ir.CompilerIrProgram
                           (match merged
@@ -126147,10 +126180,9 @@
   [type-segment-bases : i64]
   [globals : ir.CompilerIrGlobalSeq]
   [functions : ir.CompilerIrFunctionSeq]
-  [externs : (& externs ir.CompilerIrExternSeq)]) : OptMergedProgram
-  (if (or
-    (ir.compiler-debug-info-enabled?)
-    (not (opt-function-seq-defines? (& functions) "main")))
+  [externs : (& externs ir.CompilerIrExternSeq)]
+  [debug? : bool]) : OptMergedProgram
+  (if (or debug? (not (opt-function-seq-defines? (& functions) "main")))
     (Merged globals functions)
     (let
       [observed : opt_i64_i64_map.Map

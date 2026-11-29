@@ -15,6 +15,8 @@
     [index : i64 0]
     [warm-live : i64 0]
     [target : String (cfg windows "windows-x86_64" "linux-x86_64")]
+    ;; A batch captures host config once and borrows it for every entry.
+    [invocation : tltest.TestInvocation (tltest.tltest-invocation)]
     [backend-target : be_state.CompilerBackendTarget
       (cfg
         windows
@@ -32,7 +34,8 @@
             (tltest_tests.tltest-roots-for-self-test)
             1
             (Scalar)
-            backend-target)
+            backend-target
+            (& invocation))
           1)
         (io.panic "test CLI entry memory: inline entry did not pass one test"))
       (+= index 1)

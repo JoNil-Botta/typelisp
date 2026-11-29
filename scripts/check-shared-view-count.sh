@@ -77,9 +77,9 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-SCRIPT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")
 FIXTURE_METRICS_TOOLS=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-ROOT=${SHARED_VIEW_COUNT_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}
+SCRIPT=$FIXTURE_METRICS_TOOLS/${0##*/}
+ROOT=${SHARED_VIEW_COUNT_ROOT:-$(CDPATH= cd -- "$FIXTURE_METRICS_TOOLS/.." && pwd)}
 if [ "$BASE_CLI_SET" -eq 1 ]; then
     BASE_OVERRIDE=$BASE_CLI
 else
@@ -102,8 +102,7 @@ source_files() {
 }
 
 count_uses() {
-    _cu_root=$1
-    source_files "$_cu_root" | awk -v name="$NAME_RE" '
+    awk -v name="$NAME_RE" '
         BEGIN {
             heads = 0
             definitions = 0
@@ -129,7 +128,7 @@ count_uses() {
             }
             close(file)
         }
-        END { print heads - definitions }'
+        END { print heads - definitions }' "$1"
 }
 
 # Report only: the views weighted by how often the code holding them runs a
@@ -152,8 +151,8 @@ count_uses() {
 WEIGHTED_SCAN='
     function scan_line() {
         line = text
-        gsub(/"([^"\\]|\\.)*"/, "\"\"", line)
-        sub(/;.*/, "", line)
+        if (index(line, "\"")) gsub(/"([^"\\]|\\.)*"/, "\"\"", line)
+        if (index(line, ";")) sub(/;.*/, "", line)
         definition = 0
         if (line ~ /^\(/) {
             current = ""
@@ -168,13 +167,15 @@ WEIGHTED_SCAN='
 '
 
 count_weighted() {
-    _cw_root=$1
+    _cw_files=$1
     _wrappers=$METRICS_WORK/wrappers
     # Pass 1: the transparent wrappers.
-    source_files "$_cw_root" |
-        LC_ALL=C awk "$WEIGHTED_SCAN"'
+    LC_ALL=C awk "$WEIGHTED_SCAN"'
             function scan_text() {
                 scan_line()
+                # Counts only grow. A name with four inner calls, or a
+                # shared-view name itself, cannot enter the transparent set.
+                if (current == "" || inner[current] > 3 || index(current, "-shared-view")) return
                 rest = line
                 first = definition
                 while (match(rest, /\([A-Za-z0-9_.\/?!*<>=+-]+/)) {
@@ -184,13 +185,14 @@ count_weighted() {
                         first = 0
                         continue
                     }
-                    if (current == "" || head == "&" || head == "&mut" || head ~ /^[A-Z]/) {
+                    if (head == "&" || head == "&mut" || head ~ /^[A-Z]/) {
                         continue
                     }
-                    if (head ~ /-shared-view/) {
+                    if (index(head, "-shared-view")) {
                         views[current]++
                     }
                     inner[current]++
+                    if (inner[current] > 3) return
                 }
             }
             {
@@ -204,26 +206,28 @@ count_weighted() {
                         print name
                     }
                 }
-            }' > "$_wrappers"
+            }' "$_cw_files" > "$_wrappers"
     # Pass 2: views and wrapper call sites, by the call sites of their holder.
-    source_files "$_cw_root" |
-        LC_ALL=C awk -v wrappers="$_wrappers" "$WEIGHTED_SCAN"'
+    LC_ALL=C awk -v wrappers="$_wrappers" "$WEIGHTED_SCAN"'
             BEGIN {
                 while ((getline name < wrappers) > 0) {
                     transparent[name] = 1
                 }
             }
-            function scan_text() {
+            function scan_text(   n, i, chunks, head, base, holder_hidden, view) {
                 scan_line()
-                rest = line
-                while (match(rest, /\([A-Za-z0-9_.\/?!*<>=+-]+/)) {
-                    head = substr(rest, RSTART + 1, RLENGTH - 1)
-                    rest = substr(rest, RSTART + RLENGTH)
+                if (!index(line, "(")) return
+                holder_hidden = index(current, "-shared-view") || (current in transparent)
+                n = split(line, chunks, /\(/)
+                for (i = 2; i <= n; i++) {
+                    if (!match(chunks[i], /^[A-Za-z0-9_.\/?!*<>=+-]+/)) continue
+                    head = substr(chunks[i], 1, RLENGTH)
                     base = head
-                    sub(/^.*\./, "", base)
+                    if (index(base, ".")) sub(/^.*\./, "", base)
                     heads[base]++
-                    if (current ~ /-shared-view/ || (current in transparent)) {
-                        if (head ~ /-shared-view/) {
+                    view = index(head, "-shared-view")
+                    if (holder_hidden) {
+                        if (view) {
                             hidden[current]++
                         }
                         continue
@@ -231,7 +235,7 @@ count_weighted() {
                     if (definition && head == current) {
                         continue
                     }
-                    if (head ~ /-shared-view/ || (base in transparent)) {
+                    if (view || (base in transparent)) {
                         sites[current]++
                     }
                 }
@@ -262,7 +266,7 @@ count_weighted() {
                     }
                 }
                 printf "%d\n", total + 0.5
-            }'
+            }' "$_cw_files"
 }
 
 # True when the working tree differs from HEAD in any tracked or untracked
@@ -272,7 +276,7 @@ has_dirty_tl_sources() {
         {
             git -C "$ROOT" -c core.quotePath=false diff --name-only HEAD -- src stdlib 2>/dev/null || true
             git -C "$ROOT" -c core.quotePath=false ls-files --others --exclude-standard -- src stdlib 2>/dev/null || true
-        } | tr -d '\r' | grep -E '\.tl$' || true
+        } | awk '{ gsub(/\r/, ""); if (/\.tl$/) print }'
     )
     [ -n "$_dirty" ]
 }
@@ -376,14 +380,8 @@ count_uses_at_commit() {
     _cuc_rev=$1
     _cuc_tree=$METRICS_WORK/base-tree
     _cuc_tar=$METRICS_WORK/base.tar
-    rm -rf -- "$_cuc_tree" "$_cuc_tar"
-    mkdir -p "$_cuc_tree"
-    _cuc_paths=""
-    for _cuc_dir in src stdlib; do
-        if git -C "$ROOT" cat-file -e "$_cuc_rev:$_cuc_dir" 2>/dev/null; then
-            _cuc_paths="$_cuc_paths $_cuc_dir"
-        fi
-    done
+    mkdir "$_cuc_tree"
+    _cuc_paths=$(git -C "$ROOT" ls-tree --name-only --full-tree "$_cuc_rev" -- src stdlib 2>/dev/null || true)
     if [ -n "$_cuc_paths" ]; then
         # shellcheck disable=SC2086
         git -C "$ROOT" archive --format=tar "$_cuc_rev" -- $_cuc_paths > "$_cuc_tar" || {
@@ -395,9 +393,8 @@ count_uses_at_commit() {
             exit 1
         }
     fi
-    _cuc_count=$(count_uses "$_cuc_tree")
-    rm -rf -- "$_cuc_tree" "$_cuc_tar"
-    printf '%s\n' "$_cuc_count"
+    source_files "$_cuc_tree" > "$METRICS_WORK/base-files"
+    count_uses "$METRICS_WORK/base-files"
 }
 
 run_check() {
@@ -412,8 +409,9 @@ run_check() {
     fi
     resolve_base_commit
     _rc_base_uses=$(count_uses_at_commit "$RESOLVED_BASE_COMMIT")
-    _rc_uses=$(count_uses "$ROOT")
-    echo "check-shared-view-count: weighted by call sites of the enclosing function or macro, thin wrappers transparent: $(count_weighted "$ROOT") (report only)"
+    source_files "$ROOT" > "$METRICS_WORK/current-files"
+    _rc_uses=$(count_uses "$METRICS_WORK/current-files")
+    echo "check-shared-view-count: weighted by call sites of the enclosing function or macro, thin wrappers transparent: $(count_weighted "$METRICS_WORK/current-files") (report only)"
     if [ "$_rc_uses" -gt "$_rc_base_uses" ]; then
         echo "check-shared-view-count: $_rc_uses shared-view uses exceed base $_rc_base_uses ($RESOLVED_BASE_LABEL)." >&2
         echo "check-shared-view-count: borrow with (& x), (&mut x), (& (array-ref items i)) or a pattern instead of adding a *-shared-view call." >&2

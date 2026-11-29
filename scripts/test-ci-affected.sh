@@ -18,11 +18,23 @@ esac
 
 # Exercise Git's actual Windows checkout filter, including the provenance
 # tables and byte-compared historical paths. Their LF attributes must win.
-for path in scripts/ci-gates.d/*.tsv scripts/ci-affected-paths.d/*.tsv tests/fixtures/ci-affected/*.paths tests/fixtures/ci-affected/history.tsv tests/integration/manifest.d/*.manifest src/compile_manifest.d/*.manifest tests/safety/manifest.d/*.manifest scripts/codegen-target-dispatch.d/*.tsv tools/embedded-stdlib-tlci/identity-fixtures.d/*.tsv tests/codegen/asm-shape.d/*.cases tests/spmd/simd.d/*.cases; do
-    git cat-file blob ":$path" > "$work/checkout.expected"
-    git -c core.autocrlf=true cat-file --filters --path="$path" ":$path" > "$work/checkout.actual"
-    cmp "$work/checkout.actual" "$work/checkout.expected" || fail "Windows checkout changed line endings: $path"
-done
+set -- scripts/ci-gates.d/*.tsv scripts/ci-affected-paths.d/*.tsv tests/fixtures/ci-affected/*.paths tests/fixtures/ci-affected/history.tsv tests/integration/manifest.d/*.manifest src/compile_manifest.d/*.manifest tests/safety/manifest.d/*.manifest scripts/codegen-target-dispatch.d/*.tsv tools/embedded-stdlib-tlci/identity-fixtures.d/*.tsv tests/codegen/asm-shape.d/*.cases tests/spmd/simd.d/*.cases
+printf '%s\n' "$@" > "$work/checkout.paths"
+batch_format='%(objectname) %(objecttype) %(objectsize) %(rest)'
+# Batch mode separates the object from the filter path at whitespace.
+if ! awk -v expected="$#" '/[[:space:]]/ { exit 1 } { print ":" $0 " " $0 } END { if (NR != expected) exit 1 }' "$work/checkout.paths" > "$work/checkout.batch" ||
+   ! git cat-file --batch-check="$batch_format" < "$work/checkout.batch" > "$work/checkout.objects" ||
+   ! awk '$2 != "blob" || NF < 4 { exit 1 }' "$work/checkout.objects" ||
+   ! git cat-file --batch="$batch_format" < "$work/checkout.batch" > "$work/checkout.expected" ||
+   ! git -c core.autocrlf=true cat-file --batch="$batch_format" --filters < "$work/checkout.batch" > "$work/checkout.actual" ||
+   ! cmp -s "$work/checkout.actual" "$work/checkout.expected"; then
+    # Isolate the first offending path and retain its original byte evidence.
+    for path do
+        git cat-file blob ":$path" > "$work/checkout.expected"
+        git -c core.autocrlf=true cat-file --filters --path="$path" ":$path" > "$work/checkout.actual"
+        cmp "$work/checkout.actual" "$work/checkout.expected" || fail "Windows checkout changed line endings: $path"
+    done
+fi
 
 ci_gates_load "$ROOT/scripts/ci-gates.d" > "$work/gates-full.tsv" || fail 'gate table load failed'
 ci_affected_paths_load "$ROOT/scripts/ci-affected-paths.d" > "$work/affected-paths.tsv" || fail 'affected-paths load failed'
@@ -309,8 +321,11 @@ done
 # Exercise the same inventory reader against Git actual Windows checkout bytes.
 mkdir -p "$work/crlf-inputs"
 { cut -f 1 "$work/inventory-owners.tsv"; cat "$work/manifest-fragment-files"; } | sort -u > "$work/inventory-files"
+sed 's,/[^/]*$,,' "$work/inventory-files" | sort -u > "$work/inventory-dirs"
+while IFS= read -r affected_dir; do
+    mkdir -p "$work/crlf-inputs/$affected_dir"
+done < "$work/inventory-dirs"
 while IFS= read -r affected_inventory; do
-    mkdir -p "$work/crlf-inputs/$(dirname "$affected_inventory")"
     git -c core.autocrlf=true cat-file --filters --path="$affected_inventory" ":$affected_inventory" > "$work/crlf-inputs/$affected_inventory"
 done < "$work/inventory-files"
 inventory_inputs "$work/crlf-inputs" "$work/crlf-plans" > "$work/primary-crlf.raw" || fail 'Windows primary input extraction failed'
@@ -381,10 +396,12 @@ for host in linux windows; do
                 has_gate "$work/trigger.ids" integration-manifest-validator-self-tests ;;
         esac
         has_gate "$work/trigger.ids" zero-cons-fixture-and-embedded-source-invariant
-        awk -F '\t' '$6 != "-" {print $1}' "$work/gates-full.tsv" |
-        while IFS= read -r gate; do
-            if grep -Fx "$gate" "$work/$host.full" >/dev/null; then has_gate "$work/trigger.ids" "$gate"; fi
-        done
+        missing=$(awk -F '\t' '
+            FILENAME == ARGV[1] { active[$0] = 1; next }
+            FILENAME == ARGV[2] { present[$0] = 1; next }
+            $6 != "-" && ($1 in active) && !($1 in present) { print $1; exit }
+        ' "$work/$host.full" "$work/trigger.ids" "$work/gates-full.tsv")
+        [ -z "$missing" ] || fail "missing $missing in $work/trigger.ids"
         [ "$(wc -l < "$work/trigger.ids")" -lt "$(wc -l < "$work/$host.full")" ] || fail "source class selected the full table: $path"
         if grep -Fx linux-resident-memory-limit-helper-self-tests "$work/trigger.ids" >/dev/null; then
             fail 'source class includes unrelated memory-helper fixtures'
@@ -400,18 +417,30 @@ for host in linux windows; do
     # Every literal corpus input in a canonical gate command has an owning
     # required trigger, independently of the advisory input classifications.
     awk -F '\t' '{n = split($9, words, " "); for (i = 1; i <= n; i++) if (words[i] ~ /^tests\/[A-Za-z0-9._\/-]+$/) print words[i] "\t" $1}' "$work/gates-full.tsv" > "$work/literal-inputs.tsv"
+    awk -F '\t' '
+        FILENAME == ARGV[1] { active[$0] = 1; next }
+        FILENAME == ARGV[2] { directory[$0] = 1; next }
+        $2 in active {
+            if ($1 in directory) $1 = $1 "/__ci_affected_directory_probe__.cases"
+            print $1 "\t" $2
+        }
+    ' "$work/$host.full" "$work/tracked-directories" "$work/literal-inputs.tsv" > "$work/literal-replay.tsv"
     while IFS=$TAB read -r path gate; do
-        if ! grep -Fx "$gate" "$work/$host.full" >/dev/null; then continue; fi
-        if grep -Fx "$path" "$work/tracked-directories" >/dev/null; then
-            path="$path/__ci_affected_directory_probe__.cases"
-        fi
         batched=$((batched + 1))
         printf '@@\t%s\trequired\t%s\n%s\n' "$host" "$work/$host-replay.$batched.ids" "$path" >> "$work/$host-replay.batch"
         printf '%s\t%s\t%s\n' "$batched" "$path" "$gate" >> "$work/$host-replay.rows"
-    done < "$work/literal-inputs.tsv"
-    while IFS=$TAB read -r path gate; do
-        if ! grep -Fx "$gate" "$work/$host.full" >/dev/null; then continue; fi
-        path=${path%/}
+    done < "$work/literal-replay.tsv"
+    awk -F '\t' '
+        FILENAME == ARGV[1] { active[$0] = 1; next }
+        FILENAME == ARGV[2] { file[$0] = 1; next }
+        FILENAME == ARGV[3] { directory[$0] = 1; next }
+        $2 in active {
+            sub(/\/$/, "", $1)
+            if ($1 in file) print $1 "\t" $2 "\tfile"
+            else if ($1 in directory) print $1 "\t" $2 "\tdirectory"
+        }
+    ' "$work/$host.full" "$work/tracked-inputs" "$work/tracked-directories" "$work/script-inputs.tsv" > "$work/script-replay.tsv"
+    while IFS=$TAB read -r path gate input_kind; do
         case "$path:$gate" in
             src/main.tl:*) continue ;; # Produced CLI workload: bootstrap plus advisory compiler consumers.
             src/sym_i64_env.tl:stage2-opt1-opt2-build-invariance) continue ;; # Staged supporting module, not a primary comparison fixture.
@@ -419,8 +448,7 @@ for host in linux windows; do
             stdlib/cpu.tl:stage2-spmd-runtime-dispatch | stdlib/cpu.tl:stage2-sde-fallback-*) continue ;; # Imported ISA-detector support; timestamp invalidates its artifact, no direct fixture contract.
             src/tests/compiler_codegen_smoke_suite.tl:stage2-opt1-opt2-build-invariance) continue ;; # Nested pool self-test uses this name as synthetic job data, not as compiled source.
         esac
-        if ! grep -Fx "$path" "$work/tracked-inputs" >/dev/null; then
-            if ! grep -Fx "$path" "$work/tracked-directories" >/dev/null; then continue; fi
+        if [ "$input_kind" = directory ]; then
             case "$path:$gate" in
                 src:cli-tools-benchmark-repetition-self-test | src:zero-cons-structural-classifier-self-tests | stdlib:zero-cons-structural-classifier-self-tests | tests:zero-cons-structural-classifier-self-tests | examples:zero-cons-structural-classifier-self-tests | stdlib:docs-site-search-manifest-validator-self-tests) continue ;; # Self-test modes consume synthetic trees instead of repository content.
                 src:stage2-inline-typelisp-tests | stdlib:stage2-inline-typelisp-tests | examples:stage2-inline-typelisp-tests) continue ;; # Broad inline discovery remains advisory; named units retain explicit owners.
@@ -435,7 +463,7 @@ for host in linux windows; do
         batched=$((batched + 1))
         printf '@@\t%s\trequired\t%s\n%s\n' "$host" "$work/$host-replay.$batched.ids" "$path" >> "$work/$host-replay.batch"
         printf '%s\t%s\t%s\n' "$batched" "$path" "$gate" >> "$work/$host-replay.rows"
-    done < "$work/script-inputs.tsv"
+    done < "$work/script-replay.tsv"
     # Constructed script inputs and the reported independent source guards.
     for row in 'tests/spmd/package_callable/src/lib.tl package-native-tlci-dependency-macros' 'tests/spmd/package_consumer/src/main.tl package-native-tlci-dependency-macros' 'stdlib/tests/json_sequence_api.tl stage2-stdlib-selfhost-verifier' 'tests/integration/tail_call_stack_forward.tl stage2-regalloc-backend-asm-shape-gates' 'src/tests/compiler_typed_occurrence_smoke.tl stage2-native-integration-corpus' 'tests/safety/global_mut_borrow_deref_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_field_overlap_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_initializer_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_noncall_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_store_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/mut_borrow_forwarded_diagnostic_location_reject.tl stage2-public-tool-cli-transcripts-3' 'stdlib/json.tl stage2-docs-pages-build-path' 'stdlib/json.tl stage2-stdlib-documentation' 'stdlib/json.tl stage2-stdlib-modules-and-fixtures' 'stdlib/json.tl stage2-repository-doctests' 'src/build_cli_core.tl stage2-public-tool-corpora' 'src/compiler_driver_core.tl stage2-public-tool-corpora' 'src/compiler_lower.tl stage2-public-tool-corpora' 'src/lsp_frame_core.tl stage2-public-tool-corpora' 'src/main.tl cli-help-surface' 'src/compile_cli_core.tl cli-help-surface'; do
         path=${row% *}
@@ -446,9 +474,16 @@ for host in linux windows; do
         printf '%s\t%s\t%s\n' "$batched" "$path" "$gate" >> "$work/$host-replay.rows"
     done
     "$selector" --batch "$work/$host-replay.batch"
-    while IFS=$TAB read -r batched path gate; do
-        has_gate "$work/$host-replay.$batched.ids" "$gate" "$path"
-    done < "$work/$host-replay.rows"
+    missing=$(awk -F '\t' -v prefix="$work/$host-replay." '
+        {
+            file = prefix $1 ".ids"
+            present = 0
+            while ((getline id < file) > 0) if (id == $3) { present = 1; break }
+            close(file)
+            if (!present) { print "missing " $3 " in " file " for " $2; exit }
+        }
+    ' "$work/$host-replay.rows")
+    [ -z "$missing" ] || fail "$missing"
     # A batched record must match its single-query replay, in both tiers.
     IFS=$TAB read -r batched path gate < "$work/$host-replay.rows"
     printf '%s\n' "$path" > "$work/paths"

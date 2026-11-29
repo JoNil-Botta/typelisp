@@ -348,6 +348,46 @@ resolve_plans() {
     done < "$work/keys"
 }
 
+# Batch queries already have the validated, host-projected dependency table
+# from --list-gates. Close each distinct request over those same ordered rows.
+resolve_batch_plans() {
+    cut -f 1,3 "$1" | LC_ALL=C sort -u > "$work/keys"
+    awk -F '\t' -v cache="$work" '
+        function load(host,   file, line, fields, row) {
+            file = cache "/inventory." host
+            getline line < file
+            while ((getline line < file) > 0) {
+                split(line, fields, FS)
+                id[host, ++row] = fields[1]
+                if (fields[4] != "-") needs[host, row] = fields[4]
+            }
+            close(file)
+            rows[host] = row
+        }
+        {
+            host = $1
+            if (!(host in rows)) load(host)
+            count = split($2, requested, ",")
+            for (i = 1; i <= count; i++) selected[requested[i]] = NR
+            for (row = rows[host]; row >= 1; row--) {
+                if (selected[id[host, row]] != NR || !((host, row) in needs)) continue
+                count = split(needs[host, row], required, ",")
+                for (i = 1; i <= count; i++) selected[required[i]] = NR
+            }
+            csv = ""
+            for (row = 1; row <= rows[host]; row++) {
+                gate = id[host, row]
+                if (selected[gate] == NR) csv = (csv == "" ? gate : csv "," gate)
+            }
+            if (csv == "") {
+                print "[ci-affected] missing plan for: " host > "/dev/stderr"
+                exit 1
+            }
+            print host "\t" $2 "\t" csv
+        }
+    ' "$work/keys" > "$2"
+}
+
 # Writes each job's planned selection to its output file; "-" is stdout.
 emit_plans() {
     awk -F '\t' '
@@ -408,7 +448,7 @@ if [ -n "$batch" ]; then
         expand_map "$each" "$work/map.$each"
     done < "$work/tiers"
     match_queries < "$batch" > "$work/jobs"
-    resolve_plans "$work/jobs" "$work/plans"
+    resolve_batch_plans "$work/jobs" "$work/plans"
     emit_plans "$work/plans" "$work/jobs"
 else
     inventory "$host" "$work/inventory.$host"

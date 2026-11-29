@@ -1606,12 +1606,13 @@
         (unsafe
           (stdlib.io.platform-lseek fd 0 2))]
       (when
-        (or
-          (< end 0)
-          (<
-            (unsafe
-              (stdlib.io.platform-lseek fd 0 0))
-            0))
+        (< end 0)
+        (return (ErrIoBytes (error-from-status path (last-error-code)))))
+      (when
+        (<
+          (unsafe
+            (stdlib.io.platform-lseek fd 0 0))
+          0)
         (return (ErrIoBytes (error-from-status path (last-error-code)))))
       ;; A directory's end offset can be a filesystem cursor. Read before
       ;; allocating from that offset, and keep the first byte on success.
@@ -1624,8 +1625,11 @@
           (< offset 0)
           (return (ErrIoBytes (error-from-status path (last-error-code)))))
         (when
-          (or (= offset 0) (= end 0))
+          (= offset 0)
           (return (OkIoBytes (byte_buf.from-array-prefix first 0))))
+        (when
+          (<= end offset)
+          (return (OkIoBytes (byte_buf.from-array-prefix first end))))
         (let
           [buf : (__tl_dyn-array u8) (__tl_make-array u8 end)]
           (set! (array-ref buf 0) (array-ref first 0))

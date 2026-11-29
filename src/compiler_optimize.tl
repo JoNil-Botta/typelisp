@@ -7607,8 +7607,8 @@
 ;; Snapshots keep slots[0..len) immutable. A lineage's arena-allocated top
 ;; cell is live whenever capacity is nonzero; zeroed empty snapshots never
 ;; read it. Push appends only at that top, otherwise it copies the live prefix.
-;; Entry values belong to compiler arenas and have no cleanup, so growth may
-;; shallow-copy their inline storage into a fresh typed array.
+;; Entry values belong to compiler arenas and have no cleanup, so growth and
+;; invalidation may shallow-copy their inline storage into a fresh typed array.
 (defstruct OptCopyEnv
   (slots (__tl_dyn-array OptCopyEntry))
   (len i64)
@@ -7747,8 +7747,6 @@
     [(Copy id value) (or (= id var) (opt-value-is-var? value var))]
     [(PackWord group _ value) (or (= group var) (opt-value-is-var? value var))]))
 
-;; The block-local walk consumes the old environment, so surviving entries
-;; can move into the new prefix.
 (define (opt-copy-invalidate-var [env : OptCopyEnv] [var : i64]) : OptCopyEnv
   (let
     [count : i64 env.len]
@@ -7770,9 +7768,9 @@
               kept
               (opt-copy-env-push
                 kept
-                (replace!
-                  (array-ref env.slots index)
-                  (OptCopyEntry.Copy -1 (Unit)))))
+                ;; The old slots can still be visible to retained snapshots.
+                (unsafe
+                  (ptr-read (ptr-offset (__tl_array-data env.slots) index)))))
             unit))
         kept))))
 

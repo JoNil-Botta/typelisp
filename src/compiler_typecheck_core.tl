@@ -105540,6 +105540,17 @@
       (macro-program-segment-node-data data.head).expansion-depth)
     0))
 
+;; Whether the current row belongs to the program the walk began with: its
+;; segment, or that segment's suffix after a splice, has generation 0, while
+;; every splice is numbered from 1.
+(define (macro-segmented-program-current-input-row? [state : TcJobState]) : bool
+  (if (macro-segmented-program-active? state)
+    (let
+      [data : MacroSegmentedProgramViewData
+        (macro-segmented-program-normalize-head! state)]
+      (= (macro-program-segment-node-data data.head).expansion-generation 0))
+    false))
+
 (define (macro-segmented-program-next-generation [state : TcJobState]) : i64
   (let
     [address : i64 (tc-job-state-macro-program-view-address state)]
@@ -111614,12 +111625,17 @@
     names))
 
 (define (macro-expr-uses-expr-type? [expr-bases : i64] [expr : ast.AstExpr]) : bool
-  (tc-expr-uses-free-names?
-    expr-bases
-    expr
-    (macro-expr-type-helper-names)
-    Nil
-    false))
+  ;; A literal names nothing (a hydrated macro's body is one); skip building
+  ;; the helper-name list for it.
+  (match expr
+    [(Literal _) false]
+    [_
+      (tc-expr-uses-free-names?
+        expr-bases
+        expr
+        (macro-expr-type-helper-names)
+        Nil
+        false)]))
 
 (define (macro-collect-expr-type-decl-name
   [expr-bases : i64]
@@ -130207,6 +130223,34 @@
 
 ;; Profile-instrumented wrapper for the per-decl share gate; non-profile
 ;; builds see a plain call.
+;; Declaration kinds of a hydrated `.tli` module that the expander passes
+;; through unchanged. `macro-decl-uses-macro?` is false for every Extern,
+;; struct, enum, dispatch and non-generative import declaration; a hydrated
+;; macro's body is the hydrate's dummy literal and a hydrated value's body is
+;; its constant literal, and a literal cannot fire. `.tli` declarations were expanded
+;; when the interface was built, and their module environment was built then
+;; too, so sharing them skips only the per-declaration expansion generation and
+;; the module-local macro environment that nothing in the module reads.
+(define (macro-hydrated-decl-inert-kind?
+  [expr-bases : i64]
+  [decl : (& decl ast.AstDecl)]) : bool
+  (match decl
+    [(or (Extern _ _ _ _ _) (DefStruct _ _ _ _ _)
+         (DefStructLifetimes _ _ _ _ _ _) (DefEnum _ _ _ _)
+         (DefEnumLifetimes _ _ _ _ _) (DefDispatch _ _ _))
+      true]
+    [(Import _ (Spec kind _ _ _ _))
+      (match kind
+        [(or (Macro _ _) (MacroDecls _ _)) false]
+        [_ true])]
+    [(or (DefMacro _ _ _ _ body-box) (Def _ _ _ body-box))
+      (match (ast.ast-expr-segment-bases-get expr-bases body-box)
+        [(Literal _) true]
+        [_ false])]
+    [(Unsafe inner-box)
+      (macro-hydrated-decl-inert-kind? expr-bases (& (deref inner-box)))]
+    [_ false]))
+
 (define (macro-decl-cannot-fire-gate?
   [state : TcMacroState]
   [expr-bases : i64]
@@ -131147,6 +131191,10 @@
     [cur-ctx : TcContext ctx]
     [cur-top-env : TcTypeEnv top-env]
     [cur-can-share : bool can-share]
+    ;; Whether `cur-module-id` was hydrated from a prebuilt `.tli`, cached
+    ;; for the module id it was computed for.
+    [hydrated-module-id : i64 cbi.compiler-builtin-id-fix-empty]
+    [hydrated-module? : bool false]
     [out-rev : ast.AstDeclList initial-out-rev]
     [out-paths-rev : ast.AstDeclPathList initial-out-paths-rev]
     [result : ResultMacroDeclsWithPaths
@@ -131756,10 +131804,31 @@
                               (set! done true)])))]
                     [(and
                         cur-can-share
-                        (macro-decl-cannot-fire-gate?
-                          macro-state
-                          (tc-context-expr-bases cur-ctx)
-                          (tc-global-shared-view decl)))
+                        (or
+                          (macro-decl-cannot-fire-gate?
+                            macro-state
+                            (tc-context-expr-bases cur-ctx)
+                            (tc-global-shared-view decl))
+                          (and
+                            ;; Rows spliced during this walk, loader results
+                            ;; included, live in the pass scratch until the
+                            ;; expansion arm copies them out; share only rows
+                            ;; of the walk's input program.
+                            (macro-segmented-program-current-input-row?
+                              walk-state)
+                            (macro-hydrated-decl-inert-kind?
+                              (tc-context-expr-bases cur-ctx)
+                              (& decl))
+                            (begin
+                              (when
+                                (!= hydrated-module-id cur-module-id)
+                                (set! hydrated-module-id cur-module-id)
+                                (set!
+                                  hydrated-module?
+                                  (tc-tli-hydrated-module?
+                                    cur-ctx
+                                    cur-module-id)))
+                              hydrated-module?))))
                       ;; Predict-skip: a macro-free value decl can never fire a
                       ;; macro, so share it unchanged (like the AstDecl.Module
                       ;; arm) instead of copying it through the expander. This
@@ -131768,6 +131837,9 @@
                       ;; `macro-expand-decl-with-path` would otherwise retain in
                       ;; the installed pools. A non-module value decl never
                       ;; changes the active module, so `cur-module` is unchanged.
+                      ;; Declarations hydrated from a prebuilt `.tli` whose
+                      ;; kind the expander passes through unchanged share the
+                      ;; same way (see `macro-hydrated-decl-inert-kind?`).
                       (begin
                         (cfg
                           compile-profile

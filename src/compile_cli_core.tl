@@ -218,18 +218,13 @@
   (:cold) : bool
   (if (or
     (cli_option.cli-compile-option! options args)
-    (tli_cli.tli-sysroot-option! (&mut compile-cli-sysroot-options) args))
+    (tli_cli.tli-sysroot-option! (&mut compile-cli-sysroot-options) args)
+    (tli_cli.tli-extra-tli-option!
+      (&mut compile-cli-extra-tli-paths)
+      args
+      "compile"))
     true
     (cond
-      [(string.eq args.name "--extra-tli")
-        (let
-          [path : String (cli_option.cli-args-value args)]
-          (if (= (string.string-length (& path)) 0)
-            (cli_option.cli-args-fail!
-              args
-              "compile: --extra-tli requires a non-empty file path")
-            (cli_svec.push-ref! (&mut compile-cli-extra-tli-paths) path)))
-        true]
       [(string.eq args.name "--profile-allocations")
         (if compile-cli-allocation-profile-requested
           (cli_option.cli-args-fail!

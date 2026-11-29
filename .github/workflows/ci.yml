@@ -395,9 +395,9 @@ jobs:
   # rather than be skipped. It passes only when every lane job succeeded and
   # scripts/ci-lane.sh aggregate proves, for this run and the attempt that
   # executed each lane, that every host gate passed in its owning lane, reads
-  # each lane's envelope back on its host (this replaces the separate
-  # readback jobs) and finds one converged compiler across the lanes. It then
-  # writes the host's merged ci-timing artifact.
+  # each envelope against the host's checkout bytes, and matches both the
+  # converged compiler and the disk parity inputs across the lanes. The first
+  # lane supplies the embedded parity result. The aggregate also merges timing.
   aggregate:
     name: ${{ matrix.name }}
     needs: lane
@@ -415,7 +415,7 @@ jobs:
           - name: Test + Integration (windows-latest)
             host: Windows
             host_id: windows
-            os: windows-latest
+            os: ubuntu-24.04
     steps:
       - name: Require every lane job to succeed
         shell: bash
@@ -424,6 +424,11 @@ jobs:
         run: |
           echo "CI lane jobs: $LANES_RESULT"
           [ "$LANES_RESULT" = success ]
+
+      - name: Match Windows source checkout bytes
+        if: matrix.host_id == 'windows'
+        shell: bash
+        run: git config --global core.autocrlf true
 
       - uses: actions/checkout@v4
         with:

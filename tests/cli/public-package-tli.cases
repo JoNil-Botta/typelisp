@@ -251,8 +251,8 @@ exit 42
 
 # `: Decls`-generated dependency macros reach the companion .tlci, and the
 # interpreted fallback re-reads a prebuilt macro's body only from its own
-# module, under the dependency's cfgs, with its `(type ...)` literals resolved;
-# a macro with neither a runnable entry nor a source body fails closed.
+# module, under the dependency's cfgs, with its `(type ...)` literals resolved.
+# A hygienic generated macro also works through source replay.
 case package-tli-generated-and-fallback-macros
 file gen/typelisp.pkg
 (package (name "genlib") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
@@ -286,7 +286,9 @@ file hygapp/typelisp.pkg
 end-file
 file hygapp/src/main.tl
 (import hyglib.src.lib as h)
-(define (main) : i64 (h.peek 5))
+(define (main) : i64
+  (let [n : i64 5]
+    (+ (* 10 (h.peek n)) (+ (h.peek 5) n))))
 end-file
 file fb/typelisp.pkg
 (package (name "fblib") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
@@ -321,10 +323,10 @@ end-file
 step generated-build
 run run --manifest-path "{{dir}}/genapp/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 8
-step generated-hygienic-fails-closed
-run check --manifest-path "{{dir}}/hygapp/typelisp.pkg"
-exit nonzero
-stderr contains prebuilt macro hyglib.src.lib/peek has no runnable .tlci entry and its source body is unavailable
+step generated-hygienic-source-replay
+run run --manifest-path "{{dir}}/hygapp/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 26
+stderr empty
 step fallback-default-cfgs
 run run --manifest-path "{{dir}}/fbapp/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 26

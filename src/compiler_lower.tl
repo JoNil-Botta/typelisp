@@ -9813,8 +9813,8 @@
   (match expr
     [(or (Spanned _ _) (Binary _ _ _) (Unary _ _) (If _ _ _) (Begin _) (Ann _ _)
          (Cast _ _) (ArrayRef _ _) (ArraySet _ _ _) (ArrayTake _ _ _)
-         (Replace _ _) (StructSet _ _ _) (SpmdScan _) (SpmdCompact _)
-         (SpmdBroadcast _ _) (SpmdShuffle _ _))
+         (Replace _ _) (StructGet _ _) (StructSet _ _ _) (SpmdScan _)
+         (SpmdCompact _) (SpmdBroadcast _ _) (SpmdShuffle _ _))
       true]
     [_ false]))
 

@@ -241,7 +241,7 @@ Options:
 (define (cli-lint-help-text)
   (:cold) : String
   "Usage:
-    typelisp lint [<file.tl>...] [--check] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
+    typelisp lint [<file.tl>...] [--check] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...]
 
 Summary:
     Lint source files or every source in a package.
@@ -263,6 +263,7 @@ Options:
     --opt-level <0|1|2|s>|-Os            Validate optimizer selection; no code is emitted
     --debug, -g, --backtrace        Accept debug selection; no code is emitted
     --stdlib-root <dir>            Search root for stdlib/... imports
+    --extra-tli <file>             Load dependency interfaces that match each file's cfg
 ")
 
 (define (cli-test-help-text)

@@ -105014,19 +105014,38 @@
   [env : ctfe_support.CtfeEnv]
   [fuel : i64]
   [call-expr : ast.AstExpr]) : spec.ResultGenKey
-  (macro-identity-key-params-at
-    ctx
-    decls
-    fallback-module
-    fallback-module-id
-    macro-name
-    (& params)
-    (& args)
-    0
-    0
-    env
-    fuel
-    call-expr))
+  ;; The identity contract tries value evaluation even for Expr parameters.
+  ;; Expose the bindings available to that probe, then hand the transformer
+  ;; its original syntax, including references to still-pending siblings.
+  (let
+    [state : TcMacroState (tc-context-macro-state ctx)]
+    [mark : i64
+      (if (and (> args.len 0) (!= (tc-macro-walk-field state decl-scopes) 0))
+        (let
+          [start : i64 (tc-dotted-macro-journal-start! state)]
+          (for [i (iterator.range 0 args.len)]
+            (macro-decl-settle-expr!
+              ctx
+              (ast.ast-expr-list-get (& args) i -1)
+              false))
+          start)
+        -1)]
+    [result : spec.ResultGenKey
+      (macro-identity-key-params-at
+        ctx
+        decls
+        fallback-module
+        fallback-module-id
+        macro-name
+        (& params)
+        (& args)
+        0
+        0
+        env
+        fuel
+        call-expr)]
+    (when (>= mark 0) (tc-dotted-macro-journal-restore-to! state mark))
+    result))
 
 (define (macro-identity-key-fixed-param
   [ctx : TcContext]
@@ -111845,6 +111864,16 @@
                 (return true))))
           (let
             [resolved : i64 (macro-decl-resolve-reference ctx name)]
+            (when
+              (>
+                (tc-macro-walk-field
+                  (tc-context-macro-state ctx)
+                  dotted-macro-journal-depth)
+                0)
+              (tc-dotted-macro-journal-record!
+                (tc-context-macro-state ctx)
+                id
+                (tc-context-expr-get ctx id)))
             (match (& expr)
               [(Var _)
                 (ast.ast-node-pool-context-expr-set!

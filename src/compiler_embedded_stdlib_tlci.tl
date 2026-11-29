@@ -248,7 +248,11 @@
       (allocation_profile.compiler-allocation-profile-arena-bump-bytes
         compiler-embedded-stdlib-tlci-group-cache-owner)
       (allocation_profile.compiler-allocation-profile-arena-bump-bytes
-        compiler-comptime-host-batch-cache-arena))))
+        compiler-comptime-host-batch-cache-arena)
+      ;; The fixed LZSS model is built on the first embedded source decoded,
+      ;; so its process-lifetime tables land inside the measured compile.
+      (allocation_profile.compiler-allocation-profile-arena-bump-bytes
+        lzss.compiler-lzss-fixed-model-owner))))
 
 (define (compiler-embedded-stdlib-tlci-frames-ensure!) : bool
   (if (> compiler-embedded-stdlib-tlci-table-owner 0)

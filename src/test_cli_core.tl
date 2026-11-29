@@ -16,6 +16,7 @@
 (import stdlib.arena)
 (import stdlib.byte_buf)
 (import stdlib.cpu)
+(import stdlib.crypto_random)
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.process)
@@ -98,7 +99,7 @@
   (Collect ast.AstDeclList ast.AstDeclPathList (__tl_dyn-array InlineTest)))
 
 (defenum InlineHarness
-  (Harness ast.AstProgram ast.AstDeclPathList i64 bool))
+  (Harness ast.AstProgram ast.AstDeclPathList i64 i64))
 
 (defenum InlineRuntimeDecls
   (Decls ast.AstDeclList ast.AstDeclPathList))
@@ -353,11 +354,9 @@
   (:cold) : i64
   (ci.intern "runtime-test-case-finish-with-expectation!"))
 
-(define (tltest-runtime-suite-finish-id [expects-failure : bool])
+(define (tltest-runtime-suite-finish-id)
   (:cold) : i64
-  (if expects-failure
-    (ci.intern "runtime-test-suite-finish-with-expectations")
-    (ci.intern "runtime-test-suite-finish-with-skips")))
+  (ci.intern "runtime-test-suite-finish-with-skips"))
 
 (define (tltest-runtime-import-alias-id)
   (:cold) : i64
@@ -998,14 +997,11 @@
 (define (tltest-runtime-suite-finish-expr
   [count : i64]
   [ignored : i64]
-  [slow-skipped : i64]
-  [expects-failure : bool])
+  [slow-skipped : i64])
   (:cold) : i64
   (ast.ast-expr-call
     (ast.ast-node-push
-      (Var
-        (tltest-runtime-call-id
-          (tltest-runtime-suite-finish-id expects-failure))))
+      (Var (tltest-runtime-call-id (tltest-runtime-suite-finish-id))))
     (ast.ast-expr-cons
       (ast.ast-node-push (Literal (ast.ast-lit-int count)))
       (&
@@ -1420,12 +1416,54 @@
       [_ unit]))
   false)
 
-(define (tltest-main-exprs [tests : (& (__tl_dyn-array InlineTest))])
+;; A fresh token binds the final stderr record to this one child. Zero denotes
+;; an ordinary suite. An entropy failure must never disable the completion check.
+(define (tltest-completion-token [tests : (& (__tl_dyn-array InlineTest))])
+  (:cold) : i64
+  (if (tltest-runs-expected-case? tests)
+    (let
+      [bytes : byte_buf.ByteBuf (byte_buf.from-array (__tl_make-array u8 8))]
+      (match (crypto_random.fill-random! (byte_buf.as-mut-bytes (&mut bytes)))
+        [(OkFillRandom)
+          (let
+            [token : i64 0]
+            (for [i (iterator.range 0 8)]
+              (set!
+                token
+                (bit-or (shl token 8) (cast (byte_buf.ref (& bytes) i) : i64))))
+            (bit-or 1 (bit-and token 9223372036854775807)))]
+        [(ErrFillRandom _) -1]))
+    0))
+
+(define (tltest-completion-record [token : i64] [status : i64])
+  (:cold) : String
+  (str_cat.str-cat
+    "tltest-complete "
+    (string.int->string token)
+    " "
+    (string.int->string status)
+    "\n"))
+
+(define (tltest-return-completed-status [token : i64] [status : i64])
+  (:cold) : i64
+  (ast.ast-node-push
+    (Begin
+      (ast.ast-expr-cons
+        (tltest-print-expr (tltest-completion-record token status))
+        (&
+          (ast.ast-expr-cons
+            (ast.ast-node-push (Literal (ast.ast-lit-int status)))
+            (& (ast.ast-expr-list-new))))))))
+
+(define (tltest-main-exprs
+  [tests : (& (__tl_dyn-array InlineTest))]
+  [token : i64])
   (:cold) : ast.AstExprList
   (let
     [count : i64 (array-length tests)]
     [ignored : i64 (tltest-ignored-count tests)]
     [slow-skipped : i64 (tltest-slow-skipped-count tests)]
+    [finish : i64 (tltest-runtime-suite-finish-expr count ignored slow-skipped)]
     (ast.ast-expr-cons
       (tltest-runtime-call-expr-id (tltest-runtime-suite-begin-id))
       (&
@@ -1433,11 +1471,15 @@
           tests
           (- count 1)
           (ast.ast-expr-cons
-            (tltest-runtime-suite-finish-expr
-              count
-              ignored
-              slow-skipped
-              (tltest-runs-expected-case? tests))
+            (if (> token 0)
+              (ast.ast-expr-if
+                (ast.ast-expr-binary
+                  (Eq)
+                  finish
+                  (ast.ast-node-push (Literal (ast.ast-lit-int 0))))
+                (tltest-return-completed-status token 0)
+                (tltest-return-completed-status token 1))
+              finish)
             (& (ast.ast-expr-list-new))))))))
 
 (define (tltest-test-decls-onto
@@ -1462,7 +1504,9 @@
                 body)
               out)))])))
 
-(define (tltest-main-decls [tests : (& tests (__tl_dyn-array InlineTest))])
+(define (tltest-main-decls
+  [tests : (& tests (__tl_dyn-array InlineTest))]
+  [token : i64])
   (:cold) : ast.AstDeclList
   (ast.ast-decl-cons
     (& (ast.ast-decl-module-id (tltest-empty-name-id)))
@@ -1479,7 +1523,7 @@
               (box (ast.ast-decl-span-fallback)))))
         (&
           (ast.ast-decl-cons
-            (& (tltest-main-decl tests))
+            (& (tltest-main-decl tests token))
             (& (ast.ast-decl-list-new))))))))
 
 (define (tltest-main-paths [source : String])
@@ -1498,12 +1542,14 @@
         (tltest-generated-harness-provenance-id)
         (ast.ast-decl-path-list-new)))))
 
-(define (tltest-generated-test-decls [tests : (__tl_dyn-array InlineTest)])
+(define (tltest-generated-test-decls
+  [tests : (__tl_dyn-array InlineTest)]
+  [token : i64])
   (:cold) : ast.AstDeclList
   (tltest-test-decls-onto
     (& tests)
     (- (array-length tests) 1)
-    (tltest-main-decls (& tests))))
+    (tltest-main-decls (& tests) token)))
 
 (define (tltest-generated-typecheck-decls
   [tests : (& tests (__tl_dyn-array InlineTest))])
@@ -1552,13 +1598,15 @@
               provenance-id
               out)))])))
 
-(define (tltest-main-decl [tests : (& tests (__tl_dyn-array InlineTest))])
+(define (tltest-main-decl
+  [tests : (& tests (__tl_dyn-array InlineTest))]
+  [token : i64])
   (:cold) : ast.AstDecl
   (ast.ast-decl-def-fn-id
     (tltest-main-id)
     (ast.ast-param-list-new)
     (I64)
-    (ast.ast-node-push (Begin (tltest-main-exprs tests)))))
+    (ast.ast-node-push (Begin (tltest-main-exprs tests token)))))
 
 (define (tltest-reach-mark-name-id
   [names : tltest_name_map.Map]
@@ -1942,9 +1990,7 @@
         (set! result (tltest-reach-mark-runtime-helper-root decl result))))
     result))
 
-(define (tltest-reach-mark-test-harness-runtime
-  [names : tltest_name_map.Map]
-  [expects-failure : bool])
+(define (tltest-reach-mark-test-harness-runtime [names : tltest_name_map.Map])
   (:cold) : tltest_name_map.Map
   (tltest-reach-mark-name-id
     (tltest-reach-mark-name-id
@@ -1952,7 +1998,7 @@
         (tltest-reach-mark-name-id names (tltest-runtime-suite-begin-id))
         (tltest-runtime-case-begin-id))
       (tltest-runtime-case-finish-id))
-    (tltest-runtime-suite-finish-id expects-failure)))
+    (tltest-runtime-suite-finish-id)))
 
 (define (tltest-reach-mark-struct-cleanup
   [cleanup : ast.AstStructCleanup]
@@ -2206,8 +2252,7 @@
           (tltest-reach-mark-tests
             session
             tests
-            (tltest_name_map.with-capacity 64))
-          (tltest-runs-expected-case? tests))))))
+            (tltest_name_map.with-capacity 64)))))))
 
 (define (tltest-reachable-runtime-decl?
   [session : cis.InternStructuralSessionHandle]
@@ -2366,19 +2411,20 @@
         [(Decls pruned-decls pruned-paths)
           (let
             [count : i64 (array-length tests)]
-            [expects-failure : bool (tltest-runs-expected-case? (& tests))]
+            [token : i64 (tltest-completion-token (& tests))]
             (Harness
               (ast.ast-program
                 (compiler_load.compiler-load-decl-list-append
                   (& pruned-decls)
                   (&
                     (tltest-generated-test-decls
-                      (owned_view.compiler-owned-shared-view tests)))))
+                      (owned_view.compiler-owned-shared-view tests)
+                      token))))
               (compiler_load.compiler-load-decl-path-list-append
                 (& pruned-paths)
                 (& (tltest-generated-test-paths source tests)))
               count
-              expects-failure))])]))
+              token))])]))
 
 ;; Standalone tltest runs serially. Keep the active-session capture at this
 ;; outer adapter; every reachability predicate below it receives and validates
@@ -3182,25 +3228,42 @@
   (:cold) : lower.CompilerLowerMode
   (driver.compiler-driver-lower-mode-for-target target backend-mode))
 
-;; Consuming the marker clears it before a combined harness can run again.
-(define (tltest-completed-suite-status
-  [bin : (& str)]
-  [expects-failure : bool]
-  [status : i64])
+(define (tltest-completion-matches?
+  [token : i64]
+  [output : (& process.ProcessOutput)])
+  (:cold) : bool
+  (and
+    (> token 0)
+    (or (= output.status 0) (= output.status 1))
+    (source_text.ends-with?
+      (& output.stderr)
+      (& (tltest-completion-record token output.status)))))
+
+;; Forward the child's own output, consuming only a matching final record.
+(define (tltest-forward-suite-output
+  [token : i64]
+  [output : (& process.ProcessOutput)])
   (:cold) : i64
-  (if expects-failure
+  (if (tltest-completion-matches? token output)
     (let
-      [marker : String (str_cat.str-cat (string.copy bin) ".r")]
-      (match (fs.try-remove-file (& marker))
-        [(OkIoUnit) status]
-        [(ErrIoUnit _)
-          (if (or (= status 0) (= status 1))
-            (begin
-              (io.print-error
-                "test: inline harness exited before suite completion\n")
-              2)
-            status)]))
-    status))
+      [record : String (tltest-completion-record token output.status)]
+      (cli_option.cli-tool-write-report (process.output-stdout output))
+      (build_run_core.source-tool-stderr-write
+        (string.substring
+          (& output.stderr)
+          0
+          (- (string-length output.stderr) (string-length record))))
+      output.status)
+    (begin
+      (build_run_core.source-tool-forward-output output)
+      (if (and (!= token 0) (or (= output.status 0) (= output.status 1)))
+        (begin
+          (io.print-error
+            (if (< token 0)
+              "test: could not generate suite completion token\n"
+              "test: inline harness exited before suite completion\n"))
+          2)
+        output.status))))
 
 (define (tltest-run-harness-in-temp-with-lower-state
   [lower-state : lower.CompilerLowerState]
@@ -3214,7 +3277,7 @@
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
   [inline-harness : bool]
-  [expects-failure : bool]
+  [token : i64]
   [temp-dir : String]
   [invocation : (& TestInvocation)])
   (:cold) : i64
@@ -3272,13 +3335,8 @@
               failed]
             [(Ran output)
               (driver.compiler-driver-reset-analysis-state!)
-              (build_run_core.source-tool-forward-output output)
               (let
-                [status : i64
-                  (tltest-completed-suite-status
-                    (& files.bin)
-                    expects-failure
-                    (process.output-status output))]
+                [status : i64 (tltest-forward-suite-output token output)]
                 (if (or (= status 0) (and inline-harness (= status 1)))
                   unit
                   (tltest-report-child-status output))
@@ -3323,7 +3381,7 @@
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
   [inline-harness : bool]
-  [expects-failure : bool]
+  [token : i64]
   [temp-dir : String]
   [invocation : (& TestInvocation)])
   (:cold) : i64
@@ -3342,7 +3400,7 @@
         opt-level
         backend-mode
         inline-harness
-        expects-failure
+        token
         temp-dir
         invocation)]
     (lower.compiler-lower-state-reset! lower-state)
@@ -3361,7 +3419,7 @@
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
   [inline-harness : bool]
-  [expects-failure : bool]
+  [token : i64]
   [invocation : (& TestInvocation)])
   (:cold) : i64
   (match (build_run_core.source-tool-parse-target
@@ -3384,7 +3442,7 @@
             opt-level
             backend-mode
             inline-harness
-            expects-failure
+            token
             temp-dir
             invocation)]
         [(Err message)
@@ -3402,7 +3460,7 @@
   [target : String]
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
-  [expects-failure : bool]
+  [token : i64]
   [invocation : (& TestInvocation)])
   (:cold) : i64
   (tltest-run-direct-with-entry
@@ -3416,7 +3474,7 @@
     opt-level
     backend-mode
     true
-    expects-failure
+    token
     invocation))
 
 (define (tltest-no-tests-check
@@ -3472,7 +3530,7 @@
     target
     opt-level
     backend-mode
-    false
+    0
     invocation))
 
 (define (tltest-source-prefix-space? [c : char]) : bool
@@ -3729,7 +3787,7 @@
     (owned_view.compiler-owned-shared-view decls)
     (owned_view.compiler-owned-shared-view paths)
     invocation)
-    [(Harness program harness-paths count expects-failure)
+    [(Harness program harness-paths count token)
       (if invocation.tool.list-only
         (let
           [listed : i64 (tltest-list-loaded source decls paths invocation)]
@@ -3782,7 +3840,7 @@
                       opt-level
                       backend-mode
                       true
-                      expects-failure
+                      token
                       invocation)])]
               (if (= status 0)
                 (Ok 1 count)
@@ -3893,7 +3951,7 @@
           opt-level
           backend-mode
           false
-          false
+          0
           invocation)]
       (if (= status 0)
         (Ok 1 1)
@@ -4806,7 +4864,7 @@
     decls
     paths
     invocation)
-    [(Harness program harness-paths count expects-failure)
+    [(Harness program harness-paths count token)
       (cli_option.cli-tool-write-report
         (tltest-package-source-line
           (owned_view.compiler-owned-shared-view source)
@@ -4831,7 +4889,7 @@
               target
               opt-level
               backend-mode
-              expects-failure
+              token
               invocation))]
         (if (= status 0)
           (Ok count)
@@ -6050,7 +6108,7 @@
   [roots : (& cli_svec.Vec)]
   [files : (& build_run_core.SourceToolTempFiles)]
   [file-counts : (&mut (__tl_dyn-array i64))]
-  [file-expects-failure : (&mut (__tl_dyn-array bool))]
+  [file-tokens : (&mut (__tl_dyn-array i64))]
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
   [backend-target : be_state.CompilerBackendTarget]
@@ -6251,9 +6309,8 @@
                                       (array-ref file-counts f)
                                       (array-length file-tests))
                                     (set!
-                                      (array-ref file-expects-failure f)
-                                      (tltest-runs-expected-case?
-                                        (& file-tests)))
+                                      (array-ref file-tokens f)
+                                      (tltest-completion-token (& file-tests)))
                                     (let
                                       [runner-id : i64
                                         (tltest-combined-file-runner-id f)]
@@ -6266,7 +6323,9 @@
                                           (I64)
                                           (ast.ast-node-push
                                             (Begin
-                                              (tltest-main-exprs (& file-tests)))))))
+                                              (tltest-main-exprs
+                                                (& file-tests)
+                                                (array-ref file-tokens f)))))))
                                     (ast.ast-decl-path-list-push-with-owner-and-provenance-id
                                       (&mut harness-paths)
                                       file-source
@@ -6421,8 +6480,7 @@
                 "combined_harness.tl"
                 backend-target)]
             [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-            [file-expects-failure : (__tl_dyn-array bool)
-              (__tl_make-array bool count)]
+            [file-tokens : (__tl_dyn-array i64) (__tl_make-array i64 count)]
             [entry : TlTestEntry (tltest-entry-new)]
             [entry-result : i64
               (in-arena
@@ -6432,7 +6490,7 @@
                   (& roots)
                   (& files)
                   (&mut file-counts)
-                  (&mut file-expects-failure)
+                  (&mut file-tokens)
                   opt-level
                   backend-mode
                   backend-target
@@ -6489,13 +6547,11 @@
                                 (process.env-empty))))]
                         (match (process.output command)
                           [(OkProcessOutput output)
-                            (build_run_core.source-tool-forward-output output)
                             (let
                               [status : i64
-                                (tltest-completed-suite-status
-                                  (& files.bin)
-                                  (array-ref file-expects-failure cursor)
-                                  (process.output-status output))]
+                                (tltest-forward-suite-output
+                                  (array-ref file-tokens cursor)
+                                  output)]
                               (cond
                                 [(= status 0)
                                   (+= ran-files 1)
@@ -6673,11 +6729,7 @@
                             (owned_view.compiler-owned-shared-view decls)
                             (owned_view.compiler-owned-shared-view paths)
                             invocation)
-                            [(Harness
-                                program
-                                harness-paths
-                                count
-                                expects-failure)
+                            [(Harness program harness-paths count token)
                               (if (= count 0)
                                 (match test-mode
                                   [(Check)
@@ -6721,7 +6773,7 @@
                                       target
                                       opt-level
                                       backend-mode
-                                      expects-failure
+                                      token
                                       invocation)]))]))]
                       [(Err diag)
                         (io.print-error

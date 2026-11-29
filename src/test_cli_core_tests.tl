@@ -52,6 +52,30 @@
     unit
     (io.panic "test: batch path vector self-test mismatch")))
 
+(test
+  test-cli-completion-requires-matching-child-record-and-status
+  (let
+    [record : String (tltest.tltest-completion-record 17 1)]
+    [completed : process.ProcessOutput
+      (process.ProcessOutput 1 "" (string.copy (& record)))]
+    (unless
+      (and
+        (tltest.tltest-completion-matches? 17 (& completed))
+        (not (tltest.tltest-completion-matches? 19 (& completed)))
+        (not
+          (tltest.tltest-completion-matches?
+            17
+            (& (process.ProcessOutput 0 "" (string.copy (& record))))))
+        (not
+          (tltest.tltest-completion-matches?
+            17
+            (& (process.ProcessOutput 1 "" ""))))
+        (not
+          (tltest.tltest-completion-matches?
+            17
+            (& (process.ProcessOutput 1 "" "tltest-complete 17 invalid\n")))))
+      (io.panic "test: completion record validation mismatch"))))
+
 (define (tltest-shuffle-golden-permutation-ok?) : bool
   (let
     [items : (__tl_dyn-array i64) (__tl_make-array i64 5)]
@@ -2178,8 +2202,7 @@
               "combined_iso.tl"
               target)]
           [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-          [file-expects-failure : (__tl_dyn-array bool)
-            (__tl_make-array bool 2)]
+          [file-tokens : (__tl_dyn-array i64) (__tl_make-array i64 2)]
           (tltest-write-text
             (& file-a)
             "(import stdlib.test)\n(define shared-counter : i64 0)\n(define (local-value) : i64 11)\n(test iso-a\n  (test.assert-i64-eq shared-counter 0 \"a initial\")\n  (set! shared-counter 99)\n  (test.assert-i64-eq shared-counter 99 \"a mutated\")\n  (test.assert-i64-eq (local-value) 11 \"a helper\"))\n")
@@ -2199,7 +2222,7 @@
                   (& roots)
                   (& files)
                   (&mut file-counts)
-                  (&mut file-expects-failure)
+                  (&mut file-tokens)
                   0
                   (Scalar)
                   target
@@ -2258,8 +2281,7 @@
               "combined_bad.tl"
               target)]
           [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-          [file-expects-failure : (__tl_dyn-array bool)
-            (__tl_make-array bool 2)]
+          [file-tokens : (__tl_dyn-array i64) (__tl_make-array i64 2)]
           [bad-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
           (tltest-write-text
             (& pass-file)
@@ -2282,7 +2304,7 @@
                   (& roots)
                   (& files)
                   (&mut file-counts)
-                  (&mut file-expects-failure)
+                  (&mut file-tokens)
                   0
                   (Scalar)
                   target
@@ -2316,7 +2338,7 @@
                     (& roots)
                     (& bad-files)
                     (&mut bad-counts)
-                    (&mut file-expects-failure)
+                    (&mut file-tokens)
                     0
                     (Scalar)
                     target
@@ -2355,8 +2377,7 @@
               "single_demo_a.tl"
               target)]
           [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-          [file-expects-failure : (__tl_dyn-array bool)
-            (__tl_make-array bool 2)]
+          [file-tokens : (__tl_dyn-array i64) (__tl_make-array i64 2)]
           [single-counts : (__tl_dyn-array i64) (__tl_make-array i64 1)]
           (tltest-write-text
             (& file-a)
@@ -2378,7 +2399,7 @@
                   (& roots)
                   (& files)
                   (&mut file-counts)
-                  (&mut file-expects-failure)
+                  (&mut file-tokens)
                   0
                   (Scalar)
                   target
@@ -2396,7 +2417,7 @@
                     (& roots)
                     (& single-files)
                     (&mut single-counts)
-                    (&mut file-expects-failure)
+                    (&mut file-tokens)
                     0
                     (Scalar)
                     target
@@ -2449,8 +2470,7 @@
               "combined_stem.tl"
               target)]
           [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-          [file-expects-failure : (__tl_dyn-array bool)
-            (__tl_make-array bool 2)]
+          [file-tokens : (__tl_dyn-array i64) (__tl_make-array i64 2)]
           (tltest-write-text
             (& src-foo)
             "(import stdlib.test)\n(define (local-val) : i64 42)\n(test src-foo-ok (test.assert-i64-eq (local-val) 42 \"src foo\"))\n")
@@ -2471,7 +2491,7 @@
                   (& roots)
                   (& files)
                   (&mut file-counts)
-                  (&mut file-expects-failure)
+                  (&mut file-tokens)
                   0
                   (Scalar)
                   target
@@ -2529,8 +2549,7 @@
               "combined_duppath.tl"
               target)]
           [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
-          [file-expects-failure : (__tl_dyn-array bool)
-            (__tl_make-array bool 2)]
+          [file-tokens : (__tl_dyn-array i64) (__tl_make-array i64 2)]
           (tltest-write-text
             (& file-a)
             "(import stdlib.test)\n(test dup-ok (test.assert-i64-eq 3 3 \"ok\"))\n")
@@ -2551,7 +2570,7 @@
                   (& roots)
                   (& files)
                   (&mut file-counts)
-                  (&mut file-expects-failure)
+                  (&mut file-tokens)
                   0
                   (Scalar)
                   target
@@ -2566,7 +2585,7 @@
                   (& roots)
                   (& files)
                   (&mut file-counts)
-                  (&mut file-expects-failure)
+                  (&mut file-tokens)
                   0
                   (Scalar)
                   target

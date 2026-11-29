@@ -41,6 +41,18 @@ file exit.tl
   (io.platform-exit 0))
 end-file
 
+file exit-one.tl
+(import stdlib.io)
+(test exits-one (:should-fail "exit one")
+  (io.print-error "tltest-complete 0 1\n")
+  (io.platform-exit 1))
+end-file
+
+file interrupted.list
+expected.tl
+exit-one.tl
+end-file
+
 file batch.list
 expected.tl
 unexpected.tl
@@ -53,6 +65,7 @@ run test expected.tl --shuffle --seed 42 --target {{host-target}} --stdlib-root 
 stderr contains [should-fail: rounding issue]
 stderr contains values differ
 stderr contains expected failure known
+stderr not-contains tltest-complete
 stderr contains ok later
 stderr contains TypeLisp tests: 2 passed; 0 failed; 1 ignored; 1 slow-skipped; 4 total
 stderr not-contains ignored rationale
@@ -95,6 +108,20 @@ stderr contains [should-fail: exit rationale]
 stderr contains failure before exit
 stderr contains inline harness exited before suite completion
 stderr not-contains expected failure exits
+
+step one-exit
+run test exit-one.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 2
+stderr contains inline harness exited before suite completion
+stderr contains tltest-complete 0 1
+
+case interrupted-combined
+cwd {{work}}
+run test --batch interrupted.list --combined --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 2
+stderr contains expected failure known
+stderr contains inline harness exited before suite completion
+stderr not-contains fallback to single-file mode
 
 case expected-failure-combined
 cwd {{work}}

@@ -4485,7 +4485,8 @@ Example:
   `typelisp-cache-entry.txt`, `.typelisp-cache-complete`,
   `.typelisp-cache-commit`, and `.typelisp-cache-inventory`.
   Additional entries under the root `target/` directory are
-  derived output. Tracked entries there still have to match, and no other
+  derived output. A fetched manifest entry must use the exact path of a regular
+  or executable file in the verified inventory. Tracked entries there still have to match, and no other
   directory has this exclusion. Complete entries can be checked without Git
   or a network connection, including during locked replay. Older cache
   layouts are ignored. Partial or corrupt entries are replaced only after a
@@ -4656,9 +4657,11 @@ Example:
     executable that depends on it links with the library's all-target inputs
     and its inputs for the executable's target, without repeating them in its
     own manifest. The library's relative search paths resolve against the
-    library's manifest directory. For a fetched library they must name an
+    library's manifest directory. For a fetched library they must name a
     committed directory inside its locked checkout outside root `target/`
-    and cache bookkeeping. Local packages can also declare absolute paths.
+    and cache bookkeeping. In a fetched manifest, each structured library name
+    begins with an ASCII letter, digit or underscore. Subsequent characters may
+    also include hyphens, periods and plus signs. Local packages can also declare absolute paths.
   - Libraries and search paths that several packages request link once, which
     never changes what the linker resolves. Raw arguments are kept per package,
     since one may be half of a positional pair such as `--whole-archive`. On

@@ -1198,38 +1198,95 @@
                   (string.copy root)))))))))
   (Ok ""))
 
+(define (build-package-native-library-name? [name : (& str)])
+  (:cold) : bool
+  (let
+    [size : i64 (string.string-length name)]
+    (when (= size 0) (return false))
+    (for [i (iterator.range 0 size)]
+      (let
+        [c : char (string.string-ref name i)]
+        (unless
+          (or
+            (and (load.compiler-load-package-name-char? c) (!= c '-'))
+            (and (> i 0) (or (= c '-') (= c '.') (= c '+'))))
+          (return false))))
+    true))
+
+(define (build-package-fetched-link-set
+  [root : (& str)]
+  [name : (& str)]
+  [prefix : (& str)]
+  [set : (& load.CompilerPkgLinkSet)])
+  (:cold) : ResultBuildPackageString
+  (for [i (iterator.range 0 (fs.string-vector-len (& set.libraries)))]
+    (let
+      [library : String (fs.string-vector-get (& set.libraries) i "")]
+      (unless
+        (build-package-native-library-name? (& library))
+        (return
+          (Err
+            (build-package-failure
+              CacheIntegrity
+              (string.copy root)
+              (str_cat.str-cat-scoped
+                "build: fetched package `"
+                (string.copy name)
+                "` field `"
+                (string.copy prefix)
+                "libraries` requires a plain native library name, got `"
+                library
+                "`")))))))
+  (build-package-fetched-search-paths
+    root
+    name
+    (& (str_cat.str-cat-scoped prefix "search-paths"))
+    (& set.search-paths)))
+
 (define (build-package-validate-fetched-native-link
-  [checkout-root : (& str)]
+  [root : (& str)]
   [manifest : (& load.CompilerPkgManifest)])
   (:cold) : ResultBuildPackageString
   (let
     [_
       (try
-        (build-package-fetched-search-paths
-          checkout-root
+        (build-package-fetched-link-set
+          root
           (& manifest.name)
-          "search-paths"
-          (& manifest.link.all.search-paths)))]
+          ""
+          (& manifest.link.all)))]
     [_
       (try
-        (build-package-fetched-search-paths
-          checkout-root
+        (build-package-fetched-link-set
+          root
           (& manifest.name)
-          "linux-search-paths"
-          (& manifest.link.linux.search-paths)))]
-    [_
-      (try
-        (build-package-fetched-search-paths
-          checkout-root
-          (& manifest.name)
-          "windows-search-paths"
-          (& manifest.link.windows.search-paths)))]
-    (Ok "")))
+          "linux-"
+          (& manifest.link.linux)))]
+    (build-package-fetched-link-set
+      root
+      (& manifest.name)
+      "windows-"
+      (& manifest.link.windows))))
 
-(define (build-package-validate-fetched-links-at [root : (& str)])
+(define (build-package-validate-fetched-manifest
+  [root : (& str)]
+  [inventory : (& inventory_codec.GitCheckoutInventory)])
   (:cold) : ResultBuildPackageString
   (match (build-load-manifest (fs.path-join root "typelisp.pkg"))
     [(Ok manifest)
+      (unless
+        (inventory_codec.git-inventory-has-file? inventory (& manifest.entry))
+        (return
+          (Err
+            (build-package-failure
+              CacheIntegrity
+              (string.copy root)
+              (str_cat.str-cat-scoped
+                "build: fetched package `"
+                manifest.name
+                "` field `entry` path `"
+                manifest.entry
+                "` does not name a committed file in the checkout inventory")))))
       (build-package-validate-fetched-native-link root (& manifest))]
     ;; The graph loader reports rejected manifests with their dependency alias.
     [(Err _) (Ok "")]))
@@ -1863,21 +1920,23 @@
             (build-git-dep-error
               alias
               "fetched package is missing typelisp.pkg")))))
-    (match (package_cache_core.package-cache-write-complete-marker
-      stage
-      key
-      (& raw)
-      (& encoded))
-      [(OkIoUnit) (Ok (string.copy stage))]
-      [(ErrIoUnit error)
-        (Err
-          (build-package-failure
-            CacheAdmission
-            (string.copy stage)
-            (build-package-cache-io-error
-              (string.copy alias)
-              "write cache proof"
-              error)))])))
+    (let
+      [_ (try (build-package-validate-fetched-manifest stage (& inventory)))]
+      (match (package_cache_core.package-cache-write-complete-marker
+        stage
+        key
+        (& raw)
+        (& encoded))
+        [(OkIoUnit) (Ok (string.copy stage))]
+        [(ErrIoUnit error)
+          (Err
+            (build-package-failure
+              CacheAdmission
+              (string.copy stage)
+              (build-package-cache-io-error
+                (string.copy alias)
+                "write cache proof"
+                error)))]))))
 
 (define (build-package-cache-publish
   [alias : (& str)]
@@ -1903,7 +1962,6 @@
               "`"))))))
   (let
     [_ (try (build-package-cache-create-proof alias stage entry key))]
-    [_ (try (build-package-validate-fetched-links-at stage))]
     [_
       (try
         (build-package-cache-move-conflict
@@ -1988,10 +2046,8 @@
   [prepared : (& str)])
   (:cold) : ResultBuildPackageString
   (match (package_cache_core.package-cache-entry-state entry key)
-    [(CompleteHit _)
-      (let
-        [_ (try (build-package-validate-fetched-links-at entry))]
-        (Ok (string.copy entry)))]
+    [(CompleteHit inventory)
+      (build-package-validate-fetched-manifest entry (& inventory))]
     [(Miss _) (build-package-cache-populate alias dep root entry key prepared)]
     [(PartialOrCorrupt _ reason)
       (match (build-package-cache-populate alias dep root entry key prepared)
@@ -3073,17 +3129,6 @@
   (:cold) : ResultBuildPackageString
   (build-package-validate-graph-checkouts-from nodes))
 
-(define (build-package-link-confine-search-paths
-  [provenance : (& BuildPackageSourceProvenance)]
-  [name : (& str)]
-  [field : (& str)]
-  [paths : (& fs.FsStringVector)])
-  (:cold) : ResultBuildPackageString
-  (match provenance
-    [(Local) (Ok "")]
-    [(Fetched _ checkout-root)
-      (build-package-fetched-search-paths checkout-root name field paths)]))
-
 ;; The dependency section of a binary's link (#6982): every direct
 ;; dependency's static archive, and the native requirements its `(link ...)`
 ;; section declares for `target`, anchored at that dependency's manifest.
@@ -3116,33 +3161,20 @@
             (owned_view.compiler-owned-shared-view node)
             profile
             target)]
-        [link : load.CompilerPkgLink node.manifest.link]
-        [selected : load.CompilerPkgLinkSet
-          (match target
-            [(Linux) (owned_view.compiler-owned-shared-view link.linux)]
-            [(Windows) (owned_view.compiler-owned-shared-view link.windows)])]
-        (match (build-package-link-confine-search-paths
-          (& node.provenance)
-          (& node.manifest.name)
-          "search-paths"
-          (& link.all.search-paths))
-          [(Err failure) (return (Err failure))]
-          [(Ok _) unit])
-        (match (build-package-link-confine-search-paths
-          (& node.provenance)
-          (& node.manifest.name)
-          (match target
-            [(Linux) "linux-search-paths"]
-            [(Windows) "windows-search-paths"])
-          (& selected.search-paths))
-          [(Err failure) (return (Err failure))]
-          [(Ok _) unit])
+        (match (& node.provenance)
+          [(Local) unit]
+          [(Fetched _ checkout-root)
+            (match (build-package-validate-fetched-native-link
+              checkout-root
+              (& node.manifest))
+              [(Err failure) (return (Err failure))]
+              [(Ok _) unit])])
         (set!
           out
           (let
             [manifest-inputs : build_run_core.SourceToolLinkInputs
               (build-package-manifest-link-inputs
-                (& link)
+                (& node.manifest.link)
                 (load.compiler-load-dirname
                   (owned_view.compiler-owned-shared-view node.manifest-path))
                 owner

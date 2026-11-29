@@ -39,7 +39,7 @@
 
 (defenum PackageCacheEntryState
   (Miss String)
-  (CompleteHit String)
+  (CompleteHit codec.GitCheckoutInventory)
   (PartialOrCorrupt String String))
 
 (define package-cache-version : String
@@ -188,7 +188,7 @@
 (define (package-cache-verify-entry
   [entry-path : (& str)]
   [key : (& PackageCacheKey)])
-  (:cold) : ResultPackageCacheProof
+  (:cold) : codec.ResultGitCheckoutInventory
   (unless
     (inventory.package-inventory-directory? entry-path)
     (return (Err "checkout inventory: cache root is not a physical directory")))
@@ -238,7 +238,7 @@
           (& key.commit)
           (& raw)
           (& decoded))
-          [(Ok _) (Ok (string.copy entry-path))]
+          [(Ok _) (Ok decoded)]
           [(Err message) (Err message)])))))
 
 (define (package-cache-entry-state
@@ -248,7 +248,7 @@
   (match (fs.try-file-kind-no-follow entry-path)
     [(OkFsFileKind _)
       (match (package-cache-verify-entry entry-path key)
-        [(Ok _) (CompleteHit (string.copy entry-path))]
+        [(Ok inventory) (CompleteHit inventory)]
         [(Err reason) (PartialOrCorrupt (string.copy entry-path) reason)])]
     [(ErrFsFileKind _) (Miss (string.copy entry-path))]))
 

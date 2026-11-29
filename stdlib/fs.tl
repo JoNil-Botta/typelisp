@@ -1444,7 +1444,7 @@
             (__tl_make-array u8 fs-read-dir-buffer-size)]
           [out : byte_buf_core.ByteBufBuilder
             (byte_buf_core.ByteBufBuilder (__tl_make-array u8 0) 0)]
-          [ok : bool true]
+          [status : i64 io.io-status-ok]
           [done : bool false]
           (while (not done)
             (let
@@ -1456,7 +1456,7 @@
                     fs-read-dir-buffer-size))]
               (if (< read-count 0)
                 (begin
-                  (set! ok false)
+                  (set! status (status-from-result read-count))
                   (set! done true))
                 (if (= read-count 0)
                   (set! done true)
@@ -1467,14 +1467,13 @@
                         read-count
                         (&mut out)
                         delimiter))
-                    (set! ok false)
+                    (set! status io.io-status-invalid)
                     (set! done true))))))
           (unsafe
             (io.linux-syscall-close fd))
-          (if ok
+          (if (= status io.io-status-ok)
             (OkIoString (read-dir-bytes-string (&mut out)))
-            (ErrIoString
-              (io.error-from-label "directory listing" io.io-status-invalid))))))))
+            (ErrIoString (io.error-from-label "directory listing" status))))))))
 
 ;: Map a Windows `GetLastError` value to an errno-style stdlib status.
 (cfg

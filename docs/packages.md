@@ -177,7 +177,8 @@ rejected.
 
 The root `.git` and cache bookkeeping are outside the inventory. Additional
 files under the root `target/` directory are derived outputs. Tracked files
-there still have to match the commit, and a nested `target/` elsewhere receives
+there can serve as the manifest entry when its spelling matches the recorded path.
+All tracked files still have to match the commit, and a nested `target/` elsewhere receives
 no exclusion. Version 1 and older alias-keyed checkouts are ignored. A corrupt entry is quarantined after a complete replacement is
 fetched and verified. On Windows the final paths for the verified checkout and
 its proof files must fit the host file APIs before the cache entry is published. If
@@ -363,7 +364,8 @@ depends on it links with the wrapper's all-target inputs and its inputs for the
 executable's target, so the executable's manifest does not repeat them. The
 wrapper's relative search paths resolve against its own manifest. A fetched
 wrapper's declared search paths must name committed directories outside the
-root `target/` and cache bookkeeping. Libraries and search
+root `target/` and cache bookkeeping. In all three fetched library lists, use
+plain names such as `raylib`, `stdc++` or `kernel32`. Libraries and search
 paths requested by several packages link once, raw arguments stay with each
 package, and on Linux the dependency section is one linker group, so vendored
 archives may reference each other. A missing native library is reported with

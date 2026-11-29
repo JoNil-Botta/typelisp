@@ -52,6 +52,22 @@
     [(Regular) 2]
     [(Executable) 3]))
 
+(define (git-inventory-has-file?
+  [inventory : (& owner GitCheckoutInventory)]
+  [path : (& str)])
+  (:cold) : bool
+  (for [i (iterator.range 0 (array-length inventory.entries))]
+    (let
+      [entry : (& owner GitInventoryEntry) (& (array-ref inventory.entries i))]
+      (when
+        (string.eq (& entry.path) path)
+        (return
+          (match (& entry.kind)
+            [(Directory) false]
+            [(Regular) true]
+            [(Executable) true])))))
+  false)
+
 (define (git-inventory-path-valid? [path : (& str)])
   (:cold) : bool
   (let

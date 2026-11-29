@@ -1498,6 +1498,22 @@
         (string.eq (process.args-ref origins.values 2) "root/wb/vendor"))
       (io.panic "build: dependency link propagation smoke failed"))))
 
+(test
+  build-package-graph-fetched-library-names
+  (unless
+    (and
+      (build.build-package-native-library-name? "X11")
+      (build.build-package-native-library-name? "kernel32")
+      (build.build-package-native-library-name? "vendor_2-1.0")
+      (build.build-package-native-library-name? "stdc++")
+      (not (build.build-package-native-library-name? ""))
+      (not (build.build-package-native-library-name? "vendor/sample"))
+      (not (build.build-package-native-library-name? "vendor\\sample"))
+      (not (build.build-package-native-library-name? ":sample"))
+      (not (build.build-package-native-library-name? "-sample"))
+      (not (build.build-package-native-library-name? "@sample")))
+    (io.panic "fetched structured libraries require plain names")))
+
 ;; Fetched search paths must name committed checkout directories.
 (test
   build-package-graph-link-fetched-confinement

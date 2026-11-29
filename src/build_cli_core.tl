@@ -7777,21 +7777,23 @@
           (+ index 1)
           count
           remaining)
-        (let
-          [worker
-            (try (build-package-start-worker tools node options lock-policy))]
-          (build-string-index-map-put! (&mut scheduled) manifest-path 1)
-          (build-package-schedule-pass-with
-            tools
-            nodes
-            scheduled
-            built
-            options
-            lock-policy
-            (More worker (box workers))
-            (+ index 1)
-            count
-            (- remaining 1)))))))
+        (match (build-package-start-worker tools node options lock-policy)
+          [(Err message)
+            (cleanup-build-package-graph-worker-list workers)
+            (Err message)]
+          [(Ok worker)
+            (build-string-index-map-put! (&mut scheduled) manifest-path 1)
+            (build-package-schedule-pass-with
+              tools
+              nodes
+              scheduled
+              built
+              options
+              lock-policy
+              (More worker (box workers))
+              (+ index 1)
+              count
+              (- remaining 1))])))))
 
 (define (build-package-schedule-pass
   [tools : (& native_tools.SourceToolBindings)]

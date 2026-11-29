@@ -69513,15 +69513,16 @@
                           (typed.TypedBinderKind.WithOwner cleanup)]
                         [_
                           (cond
-                            [(if (match (& mode)
-                                [(TcSelectedBindingMode.ArrayItem) true]
-                                [_ false])
-                                (tc-type-reaches-cleanup?
-                                  ctx
-                                  (tc-global-shared-view binding-ty))
-                                (tc-cleanup-owning-aggregate-type?
-                                  ctx
-                                  binding-ty))
+                            [(let
+                                [owner-type : ast.AstType
+                                  (tc-global-shared-view binding-ty)]
+                                (match (& mode)
+                                  [(TcSelectedBindingMode.ArrayItem)
+                                    (tc-type-reaches-cleanup? ctx owner-type)]
+                                  [_
+                                    (tc-cleanup-owning-aggregate-type?
+                                      ctx
+                                      owner-type)]))
                               typed.TypedBinderKind.Owner]
                             [(tc-selected-affine-binding?
                                 ctx

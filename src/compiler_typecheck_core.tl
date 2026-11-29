@@ -397,6 +397,7 @@
   (owner-arena i64)
   (slots (__tl_dyn-array i64))
   (epoch i64)
+  (observed-next-type-revision i64)
   (type-pool-revision i64)
   (type-segment-bases i64)
   (outlives-slots (__tl_dyn-array TcLifetimeOutlivesMemoEntry))
@@ -962,6 +963,7 @@
         (arena.tl_arena_current)
         (__tl_make-array i64 0)
         1
+        0
         0
         0
         (__tl_make-array TcLifetimeOutlivesMemoEntry 0)
@@ -2800,6 +2802,7 @@
       (tc-type-resolution-cache-state-ptr state)]
     (unsafe
       (set! (deref data).epoch (+ (deref data).epoch 1))
+      (set! (deref data).observed-next-type-revision 0)
       (set! (deref data).type-pool-revision 0)
       (set! (deref data).type-segment-bases 0)
       ;; A job reset also retires every `tc-selected-holds-memo-bind!` entry:
@@ -26669,29 +26672,23 @@
 (define (tc-context-capture-active-pools! [ctx : TcContext]) : unit
   (if (ast.ast-node-pool-compat-context-active?)
     unit
-    (ast.ast-node-pool-context-capture-active! (tc-context-pools-live ctx))))
-
-(define (tc-context-install-pools! [ctx : TcContext]) : unit
-  (if (ast.ast-node-pool-compat-context-active?)
-    unit
-    (let
-      [pools : ast.AstNodePoolContext (tc-context-pools-live ctx)]
-      ;; Operand checks may append types through the installed snapshot
-      ;; while caller-origin wrappers advance this context's expression
-      ;; cell. Preserve both changes without rewinding the type prefix.
-      (ast.ast-node-pool-context-type-adopt-active! (& pools))
-      (ast.ast-node-pool-context-install! pools))))
-
-;; Install `ctx` after first adopting any pool the globals are further along.
-;; Use it where either side may be ahead, such as after a check that pushed
-;; through both `ctx` and the global pushers.
-(define (tc-context-publish-newer-pools! [ctx : TcContext]) : unit
-  (ast.ast-node-pool-context-publish-newer! (tc-context-pools-live ctx)))
+    (ast.ast-node-pool-context-capture-writes! (tc-context-pools-live ctx))))
 
 (define (tc-install-pools! [pools : ast.AstNodePoolContext]) : unit
-  (if (ast.ast-node-pool-compat-context-active?)
-    unit
-    (ast.ast-node-pool-context-install! pools)))
+  (unless
+    (ast.ast-node-pool-compat-context-active?)
+    (ast.ast-node-pool-context-publish-to-compat! pools)))
+
+(define (tc-context-install-pools! [ctx : TcContext]) : unit
+  (tc-install-pools! (tc-context-pools-live ctx)))
+
+(define (tc-context-publish-newer-pools! [ctx : TcContext]) : unit
+  (unless
+    (ast.ast-node-pool-compat-context-active?)
+    (let
+      [pools : ast.AstNodePoolContext (tc-context-pools-live ctx)]
+      (ast.ast-node-pool-context-adopt-active-expr! pools)
+      (ast.ast-node-pool-context-publish-to-compat! pools))))
 
 (define (tc-context-type-get [ctx : TcContext] [id : i64]) : ast.AstType
   (let
@@ -38251,20 +38248,13 @@
 
 (define (tc-stdlib-comptime-surface-ok [ctx : TcContext]) : ResultTcUnit
   (let
-    [prev : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
-    [_install : unit (tc-context-install-pools! ctx)]
-    ;; The well-known spec builder pushes fresh type nodes (e.g. the
-    ;; `(Box Expr)` payload of Expr.Splice) into this context's type-node pool.
-    ;; In a long-lived `test --check --batch` process the captured pool snapshot
-    ;; inherits a dedup index whose entries can point at slot ids that a later
-    ;; batch entry's nodes now occupy, so a deduped spec push would resolve to a
-    ;; slot holding an unrelated node and the well-known compare spuriously
-    ;; mismatches. Drop the dedup index here (no live nodes are truncated) so
-    ;; spec pushes rebuild it against the current entry's nodes only.
-    [_dedup : unit
-      (ast.ast-node-pool-context-type-dedup-clear! (tc-context-pools ctx))]
+    [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    [_install : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! (tc-context-pools-live ctx)))]
     [result : ResultTcUnit (tc-stdlib-comptime-surface-ok-impl ctx)]
-    (tc-install-pools! prev)
+    (unsafe
+      (ast.ast-pool-selection-restore! saved))
     result))
 
 (define (tc-stdlib-comptime-macro-surface-ok-reset! [state : TcMacroState]) : unit
@@ -43514,6 +43504,9 @@
     [data : (MutPtr TcTypeResolutionCacheStateData)
       (tc-type-resolution-cache-state-ptr state)]
     (unsafe
+      (set!
+        (deref data).observed-next-type-revision
+        ast.ast-type-pool-next-revision)
       (unless
         (and
           (= (deref data).type-pool-revision type-pool-revision)
@@ -43541,12 +43534,27 @@
 
 (define (tc-type-resolution-cache-ensure-bound-for-state!
   [state : TcTypeResolutionCacheState]) : unit
-  (if (=
+  ;; An environment can retain its explicit owner while another reader is
+  ;; installed. Observe revision issuance without retaining a cursor pointer.
+  (let
+    [data : (MutPtr TcTypeResolutionCacheStateData)
+      (tc-type-resolution-cache-state-ptr state)]
     (unsafe
-      (deref (tc-type-resolution-cache-state-view state)).type-segment-bases)
-    0)
-    (tc-type-resolution-cache-bind-active-for-state! state)
-    unit))
+      (when
+        (!=
+          (deref data).observed-next-type-revision
+          ast.ast-type-pool-next-revision)
+        (if (or
+          (= (deref data).type-segment-bases 0)
+          (=
+            (deref data).type-segment-bases
+            (ast.ast-node-pool-reader-type-segment-bases)))
+          (tc-type-resolution-cache-bind-active-for-state! state)
+          (begin
+            (set! (deref data).epoch (+ (deref data).epoch 1))
+            (set!
+              (deref data).observed-next-type-revision
+              ast.ast-type-pool-next-revision)))))))
 
 (define (tc-type-list-needs-resolution-for-state?
   [state : TcTypeResolutionCacheState]
@@ -51421,18 +51429,17 @@
   (if ast.ast-node-pool-reader-explicit?
     (ast.ast-node-pool-context-type-stamp
       (& (ast.ast-node-pool-reader-context-current)))
-    (if (and
-      (> ast.ty-node-pool-revision 0)
-      (=
-        ast.ty-node-pool-revision
-        (ast.ast-type-pool-cursor-live-revision ast.ty-node-pool-revision-cell)))
-      (Some
-        (ast.AstTypePoolStamp
-          ast.ty-node-pool-revision-cell
-          ast.ty-node-pool-revision
-          ast.ty-node-pool-segment-bases
-          ast.ty-node-pool-count))
-      No)))
+    (let
+      [revision : i64
+        (ast.ast-type-pool-cursor-live-revision ast.ty-node-pool-revision-cell)]
+      (if (> revision 0)
+        (Some
+          (ast.AstTypePoolStamp
+            ast.ty-node-pool-revision-cell
+            revision
+            ast.ty-node-pool-segment-bases
+            (ast.ty-node-pool-len)))
+        No))))
 
 (define (tc-variance-epoch [ctx : TcContext]) : TcMaybeVarianceEpoch
   (cfg test (when (> tc-variance-test-mode 0) (return Missing)))
@@ -110583,7 +110590,7 @@
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [result : parser.ResultAstMaybeDecl
       (parser.parse-ast-decl-maybe-with-pools dispatch pools form)]
-    (ast.ast-node-pool-context-install! pools)
+    (tc-install-pools! pools)
     (match result
       [(SomeDecl decl)
         (Ok (ast.ast-decl-cons (& decl) (& (ast.ast-decl-list-new))))]
@@ -121168,8 +121175,12 @@
             compile-profile
             (counters.bump! tc-profile-prepare-pools-installs)
             unit)
-          (tc-context-install-pools! ctx))
-        (tc-context-capture-active-pools! ctx)))))
+          ;; Preparation selects the transformer's owner for subsequent reads.
+          (unsafe
+            (ast.ast-node-pool-context-install! owned-pools)))
+        ;; Here the installed pools won the length comparison. Adopt their
+        ;; state even when the context still refers to different storage.
+        (ast.ast-node-pool-context-capture-active! owned-pools)))))
 
 (define (macro-adopt-transformer-env-pools!
   [ctx : TcContext]
@@ -129216,7 +129227,7 @@
 ;;
 ;; Only the ambient arena changes. The node pools stay installed and shared, so
 ;; the type pool's hash-consing table keeps seeing every declaration -- and
-;; because `ast-type-node-pool-state-push-raw` persists a type node's payload
+;; because `ast-type-pool-append!` persists a type node's payload
 ;; into the pool's base arena BEFORE writing the row, a type node pushed while
 ;; the generation is current is already committed. The copy-out therefore shares
 ;; every type id and pushes no new type node at all; only expression rows, whose
@@ -129417,11 +129428,12 @@
           (- (profile.alloc-live) _profile-stable-context-start)
           0)]
       [_capture-expanded : unit
-        (ast.ast-node-pool-context-capture-active!
+        (ast.ast-node-pool-context-capture-writes!
           (ast.ast-node-pool-context-shared-view (& pools)))]
       [_install-stable : unit
-        (ast.ast-node-pool-context-install!
-          (ast.ast-node-pool-context-shared-view (& pools)))]
+        (unsafe
+          (ast.ast-node-pool-context-install!
+            (ast.ast-node-pool-context-shared-view (& pools))))]
       [_leave : unit
         (unsafe
           (arena.tl_arena_set enclosing))]
@@ -129495,7 +129507,8 @@
         (cfg compile-profile (counters.bump! tc-profile-decl-generations))
         (unsafe
           (arena.tl_arena_set enclosing))
-        (ast.ast-node-pool-context-install! pools)
+        (unsafe
+          (ast.ast-node-pool-context-install! pools))
         escaped))))
 
 (define (macro-module-generated-key? [key : (& str)]) : bool
@@ -132833,228 +132846,242 @@
   [cfgs : sym_i64_env.SymI64Env]
   [intern-state-input : ci.InternCompatState]) : ResultMacroExpand
   (let
+    [saved-selection : ast.AstPoolSelection (ast.ast-pool-selection-save)]
     [intern-state : ci.InternCompatState intern-state-input]
-    (begin
-      (cfg compile-profile (compiler-tc-macro-lifetime-start! job-state pools))
-      (tc-macro-state-bind-source-names!
-        (tc-job-state-macro-state job-state)
-        source-names)
-      (tc-job-state-set-tli-facts-ptr!
-        job-state
-        (cload.compiler-load-session-state-tli-facts-ptr (& load-state)))
-      (tc-macro-walk-set!
-        (tc-job-state-macro-state job-state)
-        macro-dependency-catalog-handle
-        (cload.compiler-load-session-state-dependency-catalog-handle
-          (& load-state)))
-      ;; The cache key is a source-name provenance index and the cached value
-      ;; belongs to this exact catalog snapshot. Reset at the phase boundary so
-      ;; job reuse cannot observe a prior source table or catalog generation.
-      (macro-dependency-catalog-slot-cache-reset!
-        (tc-job-state-macro-state job-state))
-      (macro-provider-caches-reset! (tc-job-state-macro-state job-state))
-      ;; Snapshot this load session's exact intern-owned module trust set before
-      ;; macro dispatch. Another job may reset or replace its own provenance
-      ;; carrier without changing this walk's routing decisions.
-      (tc-macro-walk-set!
-        (tc-job-state-macro-state job-state)
-        macro-expand-stdlib-tlci-module-ids
-        (cload.compiler-load-session-state-embedded-module-ids-shared-view
-          (tc-global-shared-view load-state)))
-      (tc-dependency-tlci-route-counters-reset!
-        (tc-job-state-macro-state job-state))
-      ;; Legacy macro expansion still reads compatibility globals; bridge the
-      ;; compile-owned pool and interner state at the phase boundary.
-      (ast.ast-node-pool-context-install! pools)
-      (ci.intern-compat-state-install! intern-state)
-      (macro-expand-program-structural-change-reset!
-        (tc-job-state-macro-state job-state))
-      ;; The route is a property of the compiler's embedded image plus the exact
-      ;; source provenance observed by this load session. Embedded source marks
-      ;; the session directly; byte-identical disk source may mark individual
-      ;; modules through the content-equivalence cache. Extra non-stdlib roots
-      ;; (for example `src` during a self-compile) do not disable the route, while
-      ;; modified/untrusted stdlib source never receives embedded provenance.
-      ;; Production routing uses this same policy on every host. The
-      ;; stress-only cfg controls durable telemetry, not route selection.
-      (tc-macro-walk-set!
-        (tc-job-state-macro-state job-state)
-        macro-expand-stdlib-tlci-route-active
+    [phase-result : ResultMacroExpand
+      (begin
+        (cfg
+          compile-profile
+          (compiler-tc-macro-lifetime-start! job-state pools))
+        (tc-macro-state-bind-source-names!
+          (tc-job-state-macro-state job-state)
+          source-names)
+        (tc-job-state-set-tli-facts-ptr!
+          job-state
+          (cload.compiler-load-session-state-tli-facts-ptr (& load-state)))
+        (tc-macro-walk-set!
+          (tc-job-state-macro-state job-state)
+          macro-dependency-catalog-handle
+          (cload.compiler-load-session-state-dependency-catalog-handle
+            (& load-state)))
+        ;; The cache key is a source-name provenance index and the cached value
+        ;; belongs to this exact catalog snapshot. Reset at the phase boundary so
+        ;; job reuse cannot observe a prior source table or catalog generation.
+        (macro-dependency-catalog-slot-cache-reset!
+          (tc-job-state-macro-state job-state))
+        (macro-provider-caches-reset! (tc-job-state-macro-state job-state))
+        ;; Snapshot this load session's exact intern-owned module trust set before
+        ;; macro dispatch. Another job may reset or replace its own provenance
+        ;; carrier without changing this walk's routing decisions.
+        (tc-macro-walk-set!
+          (tc-job-state-macro-state job-state)
+          macro-expand-stdlib-tlci-module-ids
+          (cload.compiler-load-session-state-embedded-module-ids-shared-view
+            (tc-global-shared-view load-state)))
+        (tc-dependency-tlci-route-counters-reset!
+          (tc-job-state-macro-state job-state))
+        ;; Legacy macro expansion still reads compatibility globals; bridge the
+        ;; compile-owned pool and interner state at the phase boundary.
+        (unsafe
+          (ast.ast-node-pool-context-install! pools))
+        (ci.intern-compat-state-install! intern-state)
+        (macro-expand-program-structural-change-reset!
+          (tc-job-state-macro-state job-state))
+        ;; The route is a property of the compiler's embedded image plus the exact
+        ;; source provenance observed by this load session. Embedded source marks
+        ;; the session directly; byte-identical disk source may mark individual
+        ;; modules through the content-equivalence cache. Extra non-stdlib roots
+        ;; (for example `src` during a self-compile) do not disable the route, while
+        ;; modified/untrusted stdlib source never receives embedded provenance.
+        ;; Production routing uses this same policy on every host. The
+        ;; stress-only cfg controls durable telemetry, not route selection.
+        (tc-macro-walk-set!
+          (tc-job-state-macro-state job-state)
+          macro-expand-stdlib-tlci-route-active
+          (cfg
+            embedded-stdlib-tlci
+            (or
+              (cload.compiler-load-session-state-embedded-stdlib-source-used?
+                (& load-state))
+              (cload.compiler-load-session-state-embedded-provenance-noted?
+                (& load-state))
+              (cload.compiler-load-session-state-tli-hydrated-any?
+                (& load-state)))
+            false))
         (cfg
           embedded-stdlib-tlci
-          (or
-            (cload.compiler-load-session-state-embedded-stdlib-source-used?
-              (& load-state))
-            (cload.compiler-load-session-state-embedded-provenance-noted?
-              (& load-state))
-            (cload.compiler-load-session-state-tli-hydrated-any? (& load-state)))
-          false))
-      (cfg
-        embedded-stdlib-tlci
-        (embedded_tlci.compiler-embedded-stdlib-tlci-session-close!))
-      (cfg
-        compile-profile
-        (compiler-tc-macro-profile-reset-program-counters job-state))
-      (cfg
-        (all embedded-stdlib-tlci tlci-native-route-stress)
-        (compiler-tc-tlci-native-stress-pass-start!
-          pools
-          (tc-macro-walk-field
-            (tc-job-state-macro-state job-state)
-            macro-expand-stdlib-tlci-route-active)))
-      (tc-stdlib-comptime-macro-surface-ok-reset!
-        (tc-job-state-macro-state job-state))
-      (tc-macro-identity-reset-for-state! (tc-job-state-macro-state job-state))
-      (macro-generated-module-memo-reset! (tc-job-state-macro-state job-state))
-      (macro-generated-decls-memo-reset! (tc-job-state-macro-state job-state))
-      ;; Reset the CTFE base-env cache once per program (plan P2). The pass
-      ;; rebuilds it via macro-expand-ctfe-env-build-once!; it is then reused by
-      ;; every in-pass splice rebuild and by the downstream typecheck/lower
-      ;; comptime, never rebuilt per splice. This is the "build the CTFE-env
-      ;; once, after expansion" boundary.
-      (compiler-typecheck-ctfe-env-cache-clear!
-        (tc-job-state-macro-state job-state))
-      ;; Reset the live symbols/registries cache once per program (plan P2): the
-      ;; pass rebuilds them and in-pass splice rebuilds reuse or refresh them.
-      (macro-live-symbols-reset! (tc-job-state-macro-state job-state))
-      ;; Reset the hoisted whole-program prescans: computed at
-      ;; pass setup and refreshed only when a generated file import loads new
-      ;; declarations mid-walk.
-      (macro-live-prescan-reset! (tc-job-state-macro-state job-state))
-      (let
-        [macro-result : ResultMacroExpand
-          (macro-expand-program-pass-with-paths-and-pools
-            load-state
-            (tc-global-shared-view program)
-            (tc-global-shared-view paths)
+          (embedded_tlci.compiler-embedded-stdlib-tlci-session-close!))
+        (cfg
+          compile-profile
+          (compiler-tc-macro-profile-reset-program-counters job-state))
+        (cfg
+          (all embedded-stdlib-tlci tlci-native-route-stress)
+          (compiler-tc-tlci-native-stress-pass-start!
             pools
-            source-names
-            job-state
-            stdlib-roots
-            cfgs)]
-        ;; Publish all legacy macro mutations before the copy-out observes pool
-        ;; lengths or either public result.
-        [_capture-macro-pools : unit
-          (ast.ast-node-pool-context-capture-active! pools)]
-        [_capture-macro-interns : unit
-          (ci.intern-compat-state-capture-from-globals! (&mut intern-state))]
-        [stable-macro-result : ResultMacroExpand
-          (macro-expand-result-stabilize
-            (tc-job-state-macro-state job-state)
-            program
-            paths
-            pools
-            macro-result)]
-        [checked-macro-result : ResultMacroExpand
-          (macro-check-expanded-imports stable-macro-result)]
-        ;; The canonical alias rule interns composite namespace keys. Publish
-        ;; those mutations to this job's owner before normalization uses it.
-        [_capture-import-validation-interns : unit
-          (ci.intern-compat-state-capture-from-globals! (&mut intern-state))]
-        (match checked-macro-result
-          [(Ok expanded expanded-paths)
-            (begin
-              (cfg
-                embedded-stdlib-tlci
-                (embedded_tlci.compiler-embedded-stdlib-tlci-session-close!))
-              (cfg
-                (all embedded-stdlib-tlci tlci-native-route-stress)
-                (compiler-tc-tlci-native-stress-pass-finish! pools 0))
-              (let
-                [_profile-retention-sample : unit
-                  (cfg
-                    compile-profile
+            (tc-macro-walk-field
+              (tc-job-state-macro-state job-state)
+              macro-expand-stdlib-tlci-route-active)))
+        (tc-stdlib-comptime-macro-surface-ok-reset!
+          (tc-job-state-macro-state job-state))
+        (tc-macro-identity-reset-for-state!
+          (tc-job-state-macro-state job-state))
+        (macro-generated-module-memo-reset!
+          (tc-job-state-macro-state job-state))
+        (macro-generated-decls-memo-reset! (tc-job-state-macro-state job-state))
+        ;; Reset the CTFE base-env cache once per program (plan P2). The pass
+        ;; rebuilds it via macro-expand-ctfe-env-build-once!; it is then reused by
+        ;; every in-pass splice rebuild and by the downstream typecheck/lower
+        ;; comptime, never rebuilt per splice. This is the "build the CTFE-env
+        ;; once, after expansion" boundary.
+        (compiler-typecheck-ctfe-env-cache-clear!
+          (tc-job-state-macro-state job-state))
+        ;; Reset the live symbols/registries cache once per program (plan P2): the
+        ;; pass rebuilds them and in-pass splice rebuilds reuse or refresh them.
+        (macro-live-symbols-reset! (tc-job-state-macro-state job-state))
+        ;; Reset the hoisted whole-program prescans: computed at
+        ;; pass setup and refreshed only when a generated file import loads new
+        ;; declarations mid-walk.
+        (macro-live-prescan-reset! (tc-job-state-macro-state job-state))
+        (let
+          [macro-result : ResultMacroExpand
+            (macro-expand-program-pass-with-paths-and-pools
+              load-state
+              (tc-global-shared-view program)
+              (tc-global-shared-view paths)
+              pools
+              source-names
+              job-state
+              stdlib-roots
+              cfgs)]
+          ;; Publish all legacy macro mutations before the copy-out observes pool
+          ;; lengths or either public result.
+          [_capture-macro-pools : unit
+            (ast.ast-node-pool-context-capture-writes! pools)]
+          [_capture-macro-interns : unit
+            (ci.intern-compat-state-capture-from-globals! (&mut intern-state))]
+          [stable-macro-result : ResultMacroExpand
+            (macro-expand-result-stabilize
+              (tc-job-state-macro-state job-state)
+              program
+              paths
+              pools
+              macro-result)]
+          [checked-macro-result : ResultMacroExpand
+            (macro-check-expanded-imports stable-macro-result)]
+          ;; The canonical alias rule interns composite namespace keys. Publish
+          ;; those mutations to this job's owner before normalization uses it.
+          [_capture-import-validation-interns : unit
+            (ci.intern-compat-state-capture-from-globals! (&mut intern-state))]
+          (unsafe
+            (ast.ast-node-pool-context-install! pools))
+          (match checked-macro-result
+            [(Ok expanded expanded-paths)
+              (begin
+                (cfg
+                  embedded-stdlib-tlci
+                  (embedded_tlci.compiler-embedded-stdlib-tlci-session-close!))
+                (cfg
+                  (all embedded-stdlib-tlci tlci-native-route-stress)
+                  (compiler-tc-tlci-native-stress-pass-finish! pools 0))
+                (let
+                  [_profile-retention-sample : unit
+                    (cfg
+                      compile-profile
+                      (compiler-tc-macro-retention-sample!
+                        (tc-job-state-macro-state job-state))
+                      unit)]
+                  [_profile-lifetime-pre-detach : unit
+                    (cfg
+                      compile-profile
+                      (compiler-tc-macro-lifetime-emit!
+                        job-state
+                        pools
+                        "macro.pre-detach")
+                      unit)]
+                  [_profile-owners : unit
+                    (macro-expand-allocation-profile-snapshot!
+                      (tc-job-state-macro-state job-state)
+                      0)]
+                  [_release-scratch : unit
+                    (begin
+                      (macro-expand-scratch-release!
+                        (tc-job-state-macro-state job-state))
+                      (tc-job-state-reset-derived-caches! job-state))]
+                  [_profile-lower-handoff : unit
+                    (cfg
+                      compile-profile
+                      (compiler-tc-macro-lifetime-emit!
+                        job-state
+                        pools
+                        "macro.lower-handoff")
+                      unit)]
+                  (if (spec.compiler-specialize-needed-with-pools
+                    (& expanded)
+                    pools)
+                    (begin
+                      (macro-expand-program-structural-change-note!
+                        (tc-job-state-macro-state job-state)
+                        8)
+                      (let
+                        [owner : spec.SpecOwnerContext
+                          (spec.spec-owner-context-new pools intern-state)]
+                        [normalized-result : spec.ResultGenProgramWithPaths
+                          (spec.gen-normalize-program-with-paths-and-pools-and-intern-state
+                            (& expanded)
+                            (& expanded-paths)
+                            (tc-decl-path-list-last
+                              (tc-global-shared-view expanded-paths)
+                              "")
+                            owner)]
+                        ;; Explicit normalization mutates owner cells directly;
+                        ;; publish them before matching either result.
+                        (unsafe
+                          (ast.ast-node-pool-context-install! pools))
+                        (ci.intern-compat-state-install! intern-state)
+                        (match normalized-result
+                          [(Ok normalized normalized-paths)
+                            (Ok normalized normalized-paths)]
+                          [(Err diag) (Err diag)])))
+                    (Ok expanded expanded-paths))))]
+            [(Err diag)
+              (begin
+                (cfg
+                  embedded-stdlib-tlci
+                  (embedded_tlci.compiler-embedded-stdlib-tlci-session-close!))
+                (cfg
+                  (all embedded-stdlib-tlci tlci-native-route-stress)
+                  (compiler-tc-tlci-native-stress-pass-finish! pools 1))
+                ;; A failed walk has no continuing context consumer. A
+                ;; replacement registry that failed during top-env/CTFE setup
+                ;; may still have its predecessor in the retired slot; reclaim
+                ;; that predecessor before publishing the failure boundary.
+                (macro-live-symbols-reclaim-retired!
+                  (tc-job-state-macro-state job-state))
+                (cfg
+                  compile-profile
+                  (begin
                     (compiler-tc-macro-retention-sample!
                       (tc-job-state-macro-state job-state))
-                    unit)]
-                [_profile-lifetime-pre-detach : unit
-                  (cfg
-                    compile-profile
                     (compiler-tc-macro-lifetime-emit!
                       job-state
                       pools
-                      "macro.pre-detach")
-                    unit)]
-                [_profile-owners : unit
-                  (macro-expand-allocation-profile-snapshot!
-                    (tc-job-state-macro-state job-state)
-                    0)]
-                [_release-scratch : unit
-                  (begin
-                    (macro-expand-scratch-release!
-                      (tc-job-state-macro-state job-state))
-                    (tc-job-state-reset-derived-caches! job-state))]
-                [_profile-lower-handoff : unit
-                  (cfg
-                    compile-profile
-                    (compiler-tc-macro-lifetime-emit!
-                      job-state
-                      pools
-                      "macro.lower-handoff")
-                    unit)]
-                (if (spec.compiler-specialize-needed-with-pools
-                  (& expanded)
-                  pools)
-                  (begin
-                    (macro-expand-program-structural-change-note!
-                      (tc-job-state-macro-state job-state)
-                      8)
-                    (let
-                      [owner : spec.SpecOwnerContext
-                        (spec.spec-owner-context-new pools intern-state)]
-                      [normalized-result : spec.ResultGenProgramWithPaths
-                        (spec.gen-normalize-program-with-paths-and-pools-and-intern-state
-                          (& expanded)
-                          (& expanded-paths)
-                          (tc-decl-path-list-last
-                            (tc-global-shared-view expanded-paths)
-                            "")
-                          owner)]
-                      ;; Explicit normalization mutates owner cells directly;
-                      ;; publish them before matching either result.
-                      (ast.ast-node-pool-context-install! pools)
-                      (ci.intern-compat-state-install! intern-state)
-                      (match normalized-result
-                        [(Ok normalized normalized-paths)
-                          (Ok normalized normalized-paths)]
-                        [(Err diag) (Err diag)])))
-                  (Ok expanded expanded-paths))))]
-          [(Err diag)
-            (begin
-              (cfg
-                embedded-stdlib-tlci
-                (embedded_tlci.compiler-embedded-stdlib-tlci-session-close!))
-              (cfg
-                (all embedded-stdlib-tlci tlci-native-route-stress)
-                (compiler-tc-tlci-native-stress-pass-finish! pools 1))
-              ;; A failed walk has no continuing context consumer. A
-              ;; replacement registry that failed during top-env/CTFE setup
-              ;; may still have its predecessor in the retired slot; reclaim
-              ;; that predecessor before publishing the failure boundary.
-              (macro-live-symbols-reclaim-retired!
-                (tc-job-state-macro-state job-state))
-              (cfg
-                compile-profile
-                (begin
-                  (compiler-tc-macro-retention-sample!
-                    (tc-job-state-macro-state job-state))
+                      "macro.pre-detach")))
+                (macro-expand-allocation-profile-snapshot!
+                  (tc-job-state-macro-state job-state)
+                  0)
+                (macro-expand-scratch-release!
+                  (tc-job-state-macro-state job-state))
+                (tc-job-state-reset-derived-caches! job-state)
+                (cfg
+                  compile-profile
                   (compiler-tc-macro-lifetime-emit!
                     job-state
                     pools
-                    "macro.pre-detach")))
-              (macro-expand-allocation-profile-snapshot!
-                (tc-job-state-macro-state job-state)
-                0)
-              (macro-expand-scratch-release!
-                (tc-job-state-macro-state job-state))
-              (tc-job-state-reset-derived-caches! job-state)
-              (cfg
-                compile-profile
-                (compiler-tc-macro-lifetime-emit!
-                  job-state
-                  pools
-                  "macro.lower-handoff"))
-              (Err diag))])))))
+                    "macro.lower-handoff"))
+                (Err diag))])))]
+    (unsafe
+      (ast.ast-pool-selection-restore! saved-selection))
+    phase-result))
 
 (define (macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state
   [load-state : cload.CompilerLoadSessionState]
@@ -134347,7 +134374,7 @@
 ;; and lazy import stubs; `tc-top-env-resolution-inputs-changed!`), the
 ;; installed intern table and its generation, the symbol and field maps' owner
 ;; and revision (owners are never reused and every map mutation advances its
-;; revision), the declaration count, and the segment tables of the context's
+;; revision), the declaration count, and the live revisions of the context's
 ;; type pool and of the installed reader (`ast.ty-node-get`). When a
 ;; stamp word moves, or the job's derived caches are reset
 ;; (`tc-type-resolution-cache-state-reset!`), the table's generation advances
@@ -134379,8 +134406,9 @@
     [field-owner : i64 (cast resolution.field-revision.owner : i64)]
     [field-revision : i64 (cast resolution.field-revision.revision : i64)]
     [decls : i64 (csym.compiler-symbols-decl-count (tc-context-symbols ctx))]
-    [type-bases : i64 (tc-context-type-bases ctx)]
-    [reader-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [type-revision : i64
+      (ast.ast-node-pool-context-type-live-revision (tc-context-pools-ref ctx))]
+    [reader-revision : i64 (ast.ast-node-pool-reader-type-live-revision)]
     [intern-owner : i64 (ci.intern-active-table-id)]
     [intern-generation : i64 (ci.intern-generation)]
     [address : u64
@@ -134424,8 +134452,8 @@
           (= (ptr-read (ptr-offset header 7)) field-owner)
           (= (ptr-read (ptr-offset header 8)) field-revision)
           (= (ptr-read (ptr-offset header 9)) decls)
-          (= (ptr-read (ptr-offset header 10)) type-bases)
-          (= (ptr-read (ptr-offset header 11)) reader-bases))
+          (= (ptr-read (ptr-offset header 10)) type-revision)
+          (= (ptr-read (ptr-offset header 11)) reader-revision))
         (ptr-write! writer (+ (ptr-read header) 1))
         (ptr-write! (ptr-offset writer 1) 1)
         (ptr-write! (ptr-offset writer 2) tc-top-env-resolution-generation)
@@ -134436,8 +134464,8 @@
         (ptr-write! (ptr-offset writer 7) field-owner)
         (ptr-write! (ptr-offset writer 8) field-revision)
         (ptr-write! (ptr-offset writer 9) decls)
-        (ptr-write! (ptr-offset writer 10) type-bases)
-        (ptr-write! (ptr-offset writer 11) reader-bases)))
+        (ptr-write! (ptr-offset writer 10) type-revision)
+        (ptr-write! (ptr-offset writer 11) reader-revision)))
     (cast address : i64)))
 
 ;; The entry offset (in words, from the header) of a declaration's slot.
@@ -140736,9 +140764,12 @@
   [capture-lowering? : bool]
   [retain-global-call-effects : bool]) : ResultCompilerTypecheckChecked
   (let
+    [saved-selection : ast.AstPoolSelection (ast.ast-pool-selection-save)]
     [intern-state : ci.InternCompatState intern-state-input]
     ;; Publish owner-generated IDs before the legacy body/typecheck state runs.
-    [_install-pools : unit (ast.ast-node-pool-context-install! pools)]
+    [_install-pools : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools))]
     [_install-intern-state : unit
       (ci.intern-compat-state-install! intern-state)]
     [_bind-source-names : unit
@@ -140779,39 +140810,56 @@
     (unless
       retain-global-call-effects
       (tc-global-call-effects-finish! job-state))
-    (ast.ast-node-pool-context-capture-active! pools)
+    (ast.ast-node-pool-context-capture-writes! pools)
     (ci.intern-compat-state-capture-from-globals! (&mut intern-state))
-    (match checked
-      [(ResultCompilerTypecheckChecked.Ok summary ctx top-env checked-paths)
-        (when
-          (!= semantic-observer.address 0)
-          (tc-context-set-semantic-observer! ctx (TcSemanticObserver 0))
-          (tc-scoped-state-set-semantic-observer!
-            (tc-job-state-type-env-scoped-state job-state)
-            (TcSemanticObserver 0)))
-        (tc-body-early-exit-facts-finish! body-state)
-        (when capture-lowering? (tc-selected-lowering-finish! body-state))
-        (ResultCompilerTypecheckChecked.Ok summary ctx top-env checked-paths)]
-      [(ResultCompilerTypecheckChecked.Partial diag ctx top-env checked-paths)
-        (when
-          (!= semantic-observer.address 0)
-          (tc-context-set-semantic-observer! ctx (TcSemanticObserver 0))
-          (tc-scoped-state-set-semantic-observer!
-            (tc-job-state-type-env-scoped-state job-state)
-            (TcSemanticObserver 0)))
-        ;; Recovery has completed its one declaration walk. Publish the
-        ;; facts proven by that walk just like a successful check; poisoned
-        ;; or unresolved expressions have no fact for index consumers.
-        (tc-body-early-exit-facts-finish! body-state)
-        (ResultCompilerTypecheckChecked.Partial diag ctx top-env checked-paths)]
-      [(ResultCompilerTypecheckChecked.Err diag)
-        (when
-          (!= semantic-observer.address 0)
-          (tc-scoped-state-set-semantic-observer!
-            (tc-job-state-type-env-scoped-state job-state)
-            (TcSemanticObserver 0)))
-        (tc-body-early-exit-facts-abort! body-state)
-        (ResultCompilerTypecheckChecked.Err diag)])))
+    (let
+      [phase-result : ResultCompilerTypecheckChecked
+        (match checked
+          [(ResultCompilerTypecheckChecked.Ok summary ctx top-env checked-paths)
+            (when
+              (!= semantic-observer.address 0)
+              (tc-context-set-semantic-observer! ctx (TcSemanticObserver 0))
+              (tc-scoped-state-set-semantic-observer!
+                (tc-job-state-type-env-scoped-state job-state)
+                (TcSemanticObserver 0)))
+            (tc-body-early-exit-facts-finish! body-state)
+            (when capture-lowering? (tc-selected-lowering-finish! body-state))
+            (ResultCompilerTypecheckChecked.Ok
+              summary
+              ctx
+              top-env
+              checked-paths)]
+          [(ResultCompilerTypecheckChecked.Partial
+            diag
+            ctx
+            top-env
+            checked-paths)
+            (when
+              (!= semantic-observer.address 0)
+              (tc-context-set-semantic-observer! ctx (TcSemanticObserver 0))
+              (tc-scoped-state-set-semantic-observer!
+                (tc-job-state-type-env-scoped-state job-state)
+                (TcSemanticObserver 0)))
+            ;; Recovery has completed its one declaration walk. Publish the
+            ;; facts proven by that walk just like a successful check; poisoned
+            ;; or unresolved expressions have no fact for index consumers.
+            (tc-body-early-exit-facts-finish! body-state)
+            (ResultCompilerTypecheckChecked.Partial
+              diag
+              ctx
+              top-env
+              checked-paths)]
+          [(ResultCompilerTypecheckChecked.Err diag)
+            (when
+              (!= semantic-observer.address 0)
+              (tc-scoped-state-set-semantic-observer!
+                (tc-job-state-type-env-scoped-state job-state)
+                (TcSemanticObserver 0)))
+            (tc-body-early-exit-facts-abort! body-state)
+            (ResultCompilerTypecheckChecked.Err diag)])]
+      (unsafe
+        (ast.ast-pool-selection-restore! saved-selection))
+      phase-result)))
 
 (define (compiler-typecheck-clear-macro-expanded-source-caches-for-job!
   [job-state : TcJobState]) : unit

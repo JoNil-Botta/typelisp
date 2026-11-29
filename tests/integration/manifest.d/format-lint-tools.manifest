@@ -10,7 +10,7 @@ intern_structural_generation_poison|all|-|tests/integration/intern_structural_ge
 lexer|all|-|tests/integration/lexer.tl|12|-|-|stdlib/io.tl stdlib/string.tl|-
 nested_eval|all|-|tests/integration/nested_eval.tl|7|-|-|stdlib/io.tl stdlib/string.tl|-
 parser|all|-|tests/integration/parser.tl|14|-|-|-|-
-read_file_missing_trap|all|-|tests/integration/read_file_missing_trap.tl|134|-|-|-|expected-stderr:tl: @loc{stdlib/io.tl;8;      (panic "tl: read-file failed\n")}: panic: tl: read-file failed\n
+read_file_missing_trap|all|-|tests/integration/read_file_missing_trap.tl|134|-|-|-|expected-stderr:tl: @loc{stdlib/io.tl;22;    [(ErrIoBytes _) (panic "tl: read-file failed\n")]))}: panic: tl: read-file failed\n
 format_precision_counts|all|-|tests/integration/format_precision_counts.tl|42|-|-|stdlib/format.tl stdlib/profile.tl stdlib/string.tl|-
 format_writer_sinks|all|-|tests/integration/format_writer_sinks.tl|42|-|-|format_owner_point.tl stdlib/byte_buf.tl stdlib/format.tl stdlib/format_writer_core.tl stdlib/profile.tl stdlib/string.tl stdlib/text_buf.tl|stage-stdlib
 format_writer_capabilities|all|-|tests/integration/format_writer_capabilities.tl|42|-|-|stdlib/byte_buf.tl stdlib/format.tl stdlib/format_writer_core.tl stdlib/string.tl stdlib/text_buf.tl stdlib/thread.tl|stage-stdlib

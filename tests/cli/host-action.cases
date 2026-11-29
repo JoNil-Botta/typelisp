@@ -825,7 +825,7 @@ end-file
 run test --target linux-x86_64 --manifest-path "{{dir}}/diag-pkg/typelisp.pkg"
 exit 1
 stdout contains TypeLisp integration test file:
-stderr contains error: Expr value is compile-time only
+stderr contains error[E0609]: Expr value is compile-time only
 stderr contains quote_runtime_value.tl:3:5
 stderr contains '(+ 1 2)
 stderr contains |     ^
@@ -866,7 +866,7 @@ sh cp "{{dir}}/fmt-changed.tl" "{{dir}}/fmt-changed.expected"
 # The canonical form has no final newline, so the old trailing empty line is
 # removed and the last formatted line is the final segment.
 file fmt-check-changed.expected-stderr
-fmt: would reformat fmt-changed.tl
+error[E0606]: fmt: would reformat fmt-changed.tl
 --- a/fmt-changed.tl
 +++ b/fmt-changed.tl
 @@ -1,4 +1,4 @@

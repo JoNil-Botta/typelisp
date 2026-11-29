@@ -23,7 +23,6 @@
 (import compiler_ir_types as ir)
 (import compiler_load as load)
 (import compiler_runtime_bindings as runtime_bindings)
-(import stdlib.env)
 (import stdlib.byte_buf)
 (import stdlib.json)
 (import stdlib.fs)

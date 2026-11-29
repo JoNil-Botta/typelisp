@@ -2466,25 +2466,30 @@
 (define (compiler-ctfe-checked-expr-constructors-ok?) : bool
   (let
     [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
+    [source-names : ci.InternSourceNameSessionHandle
+      (ctfe.ctfe-env-source-names env)]
+    [session : cis.InternStructuralSessionHandle
+      (cis.intern-structural-session-handle-from-source-names source-names)]
     [x-id : i64 (ctfe.ctfe-materialize-generated-name-id "x")]
     [point-id : i64 (ctfe.ctfe-materialize-generated-name-id "point")]
     [helper-id : i64
       (ctfe.ctfe-materialize-generated-name-id "counter.push-ref")]
-    [x-syntax-id : i64
-      (ctfe.ctfe-string-syntax-name-id
-        (ctfe.ctfe-env-source-names env)
-        "x"
-        x-id)]
+    [x-syntax-id : i64 (ctfe.ctfe-string-syntax-name-id source-names "x" x-id)]
     [point-syntax-id : i64
-      (ctfe.ctfe-string-syntax-name-id
-        (ctfe.ctfe-env-source-names env)
-        "point"
-        point-id)]
+      (ctfe.ctfe-string-syntax-name-id source-names "point" point-id)]
     [helper-syntax-id : i64
       (ctfe.ctfe-string-syntax-name-id
-        (ctfe.ctfe-env-source-names env)
+        source-names
         "counter.push-ref"
         helper-id)]
+    [point-reference : i64
+      (cis.intern-expression-name-id session 0 point-syntax-id point-syntax-id)]
+    [helper-reference : i64
+      (cis.intern-expression-name-id
+        session
+        0
+        helper-syntax-id
+        helper-syntax-id)]
     [true-lit : i64 (ctfe.ctfe-ast-push env (Literal (Bool true)))]
     [false-lit : i64 (ctfe.ctfe-ast-push env (Literal (Bool false)))]
     [true-expr : i64
@@ -2591,17 +2596,17 @@
     [expected-field : i64
       (ast.ast-expr-struct-get-id-with-pools
         (ctfe.ctfe-env-pools env)
-        (ctfe.ctfe-ast-push env (Var point-syntax-id))
+        (ctfe.ctfe-ast-push env (Var point-reference))
         x-syntax-id)]
     [expected-tuple-ref : i64
       (ast.ast-expr-tuple-ref-with-pools
         (ctfe.ctfe-env-pools env)
-        (ctfe.ctfe-ast-push env (Var point-syntax-id))
+        (ctfe.ctfe-ast-push env (Var point-reference))
         1)]
     [expected-field-set : i64
       (ast.ast-expr-struct-set-id-with-pools
         (ctfe.ctfe-env-pools env)
-        (ctfe.ctfe-ast-push env (Var point-syntax-id))
+        (ctfe.ctfe-ast-push env (Var point-reference))
         x-syntax-id
         true-lit)]
     [expected-mut-borrow : i64
@@ -2609,11 +2614,11 @@
         (ctfe.ctfe-env-pools env)
         true
         Inferred
-        (ctfe.ctfe-ast-push env (Var point-syntax-id)))]
+        (ctfe.ctfe-ast-push env (Var point-reference)))]
     [expected-call : i64
       (ast.ast-expr-call-with-pools
         (ctfe.ctfe-env-pools env)
-        (ctfe.ctfe-ast-push env (Var helper-syntax-id))
+        (ctfe.ctfe-ast-push env (Var helper-reference))
         (ast.ast-expr-cons
           expected-mut-borrow
           (& (ast.ast-expr-cons true-lit (& (ast.ast-expr-list-new))))))]

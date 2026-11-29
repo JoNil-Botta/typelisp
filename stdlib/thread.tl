@@ -392,14 +392,6 @@
         (ptr->int (ptr-cast (__tl_array-data (deref buf)) : (Ptr u8)))
         : i64))))
 
-;: Return the integer address of a private dynamic i32 backing buffer.
-(unsafe
-  (define (array-i32-addr [buf : (& buf (__tl_dyn-array i32))]) : i64
-    (unsafe
-      (cast
-        (ptr->int (ptr-cast (__tl_array-data (deref buf)) : (Ptr u8)))
-        : i64))))
-
 ;: Return the integer address of a private dynamic String backing buffer.
 (unsafe
   (define (array-string-addr [buf : (& buf (__tl_dyn-array String))]) : i64
@@ -711,47 +703,50 @@
           (thread-windows-switch-to-thread)
           unit)))))
 
+;: Start the backend trampoline with caller-owned result storage. The result
+;: cell must remain live until the trampoline stores the entry's result.
+;: On failure, the caller can read GetLastError immediately.
+(cfg
+  windows
+  (unsafe
+    (define (thread-windows-start-native
+      [entry : (-> i64 i64)]
+      [arg : i64]
+      [result-addr : i64]) : i64
+      (unsafe
+        (let
+          [started : i32 0]
+          [started-addr : i64 (cast (ptr->int (ptr-addr-of started)) : i64)]
+          [context : (Array u64 4)
+            (array
+              (cast entry : u64)
+              (cast arg : u64)
+              (cast result-addr : u64)
+              (cast started-addr : u64))]
+          [handle : i64
+            (thread-windows-create-thread
+              0
+              0
+              thread-windows-entry
+              (cast (ptr->int (__tl_array-data context)) : i64)
+              (cast 0 : i32)
+              0)]
+          (when (!= handle 0) (thread-windows-wait-started started-addr))
+          handle)))))
+
 ;: Windows implementation of `spawn`.
 (cfg
   windows
   (unsafe
     (define (thread-windows-spawn [entry : (-> i64 i64)] [arg : i64]) : ThreadSpawnResult
-      (let
-        [context : (__tl_dyn-array u64) (__tl_make-array u64 4)]
-        [started-cell : (__tl_dyn-array i32) (__tl_make-array i32 1)]
-        [result-cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-        [context-addr : i64
-          (unsafe
-            (array-u64-addr context))]
-        [started-addr : i64
-          (unsafe
-            (array-i32-addr started-cell))]
-        [result-addr : i64
-          (unsafe
-            (array-i64-addr result-cell))]
-        (set!
-          (array-ref context 0)
-          (unsafe
-            (cast entry : u64)))
-        (set! (array-ref context 1) (cast arg : u64))
-        (set! (array-ref context 2) (cast result-addr : u64))
-        (set! (array-ref context 3) (cast started-addr : u64))
+      (unsafe
         (let
-          [handle : i64
-            (unsafe
-              (thread-windows-create-thread
-                0
-                0
-                thread-windows-entry
-                context-addr
-                (cast 0 : i32)
-                0))]
+          [result-cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+          [result-addr : i64 (array-i64-addr result-cell)]
+          [handle : i64 (thread-windows-start-native entry arg result-addr)]
           (if (= handle 0)
             (ThreadSpawnErr "thread: spawn failed")
-            (begin
-              (unsafe
-                (thread-windows-wait-started started-addr))
-              (ThreadSpawnOk (Thread handle 0 result-addr "")))))))))
+            (ThreadSpawnOk (Thread handle 0 result-addr ""))))))))
 
 ;: Spawn `entry`, passing `arg`; the result can be joined exactly once.
 (unsafe

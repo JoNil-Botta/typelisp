@@ -330,8 +330,9 @@ or external runtime orchestration. Pure stdlib API coverage that can run through
   lifetime.
 - `process_runtime.tl` covers backend process execution for stdout, argv and
   env propagation through list-backed and vector-backed command builders,
-  nonzero status, failed spawn, and async start/wait on Linux, plus the
-  structured unsupported async result on Windows. `process_runtime_stderr.tl`
+  nonzero status, failed spawn, and async start and wait on both targets. The
+  Windows native fixture covers overlap, reverse-order waits, and cleanup.
+  `process_runtime_stderr.tl`
   separately covers runtime-backed stderr extraction through the public
   one-pass result helper. The Linux-only
   `tests/integration/process_runtime_linux_failures.tl` native gate injects

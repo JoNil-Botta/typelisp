@@ -777,12 +777,17 @@
   [phase : String])
   (:cold) : ResultPackageLockString
   (if (string.eq (& controls.pause) phase)
-    (match (& controls.release-file)
-      [(EnvNoString)
-        (match (time.sleep-ms 2000)
-          [(ErrTimeUnit error) (Err (time.error-message error))]
-          [(OkTimeUnit) (Ok "")])]
-      [(EnvSomeString path) (package-lock-transaction-wait-release path)])
+    (begin
+      (when
+        (string.eq phase "after-sharing-failure")
+        (io.stdout-write-line
+          (byte_buf.str-as-bytes "observed sharing failure")))
+      (match (& controls.release-file)
+        [(EnvNoString)
+          (match (time.sleep-ms 2000)
+            [(ErrTimeUnit error) (Err (time.error-message error))]
+            [(OkTimeUnit) (Ok "")])]
+        [(EnvSomeString path) (package-lock-transaction-wait-release path)]))
     (Ok "")))
 
 (define (package-lock-stage-next-sequence)
@@ -1018,6 +1023,7 @@
       [(OkIoUnit) result])))
 
 (define (package-lock-atomic-replace-attempt
+  [controls : (& lock_controls.PackageLockTestControls)]
   [stage : (& str)]
   [destination : String]
   [attempt : i64])
@@ -1026,13 +1032,22 @@
     [(OkIoUnit) (Ok destination)]
     [(ErrIoUnit error)
       (if (and (< attempt 100) (package-lock-io-retryable-replace? (& error)))
-        (match (time.sleep-ms 10)
-          [(ErrTimeUnit sleep-error) (Err (time.error-message sleep-error))]
-          [(OkTimeUnit)
-            (package-lock-atomic-replace-attempt
-              stage
-              destination
-              (+ attempt 1))])
+        (let
+          [_
+            (try
+              (if (= attempt 0)
+                (package-lock-transaction-maybe-pause
+                  controls
+                  "after-sharing-failure")
+                (ResultPackageLockString.Ok "")))]
+          (match (time.sleep-ms 10)
+            [(ErrTimeUnit sleep-error) (Err (time.error-message sleep-error))]
+            [(OkTimeUnit)
+              (package-lock-atomic-replace-attempt
+                controls
+                stage
+                destination
+                (+ attempt 1))]))
         (Err (io.error-message error)))]))
 
 (define (package-lock-transaction-under-lock
@@ -1075,6 +1090,7 @@
                 "injected test failure")))]
         [else
           (match (package-lock-atomic-replace-attempt
+            controls
             (& (string.copy stage))
             (string.copy snapshot.path)
             0)

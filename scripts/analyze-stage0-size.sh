@@ -17,6 +17,7 @@ Options:
   --compiler-sources <files>  other compiler source files to inventory
                               (default: all top-level src/*.tl modules)
 
+Batch payload reports: scripts/analyze-stage0-size.sh --payload-batch <cases.tsv> <new-output-dir>
 The section report uses llvm-readobj when available, then readelf, then objdump.
 It reports only the supplied binary format; Linux and Windows binaries can be
 measured independently on hosts with a compatible section reader.
@@ -25,6 +26,44 @@ EOF
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
+. "$ROOT/scripts/lib-stage0-declarations.sh"
+. "$ROOT/scripts/lib-stage0-lzss.sh"
+
+tab=$(printf '\t')
+
+# Batch the payload portion of the report. Each manifest row gives a case ID,
+# binary, embedded declaration source and compiler declaration source. Paths
+# are relative to the manifest's directory and statuses are per case.
+if [ "${1:-}" = --payload-batch ]; then
+    [ "$#" -eq 3 ] || { usage >&2; exit 2; }
+    batch_root=$(CDPATH= cd -- "$(dirname -- "$2")" && pwd)
+    batch_input="$batch_root/${2##*/}"
+    reports=$3
+    mkdir -- "$reports"
+    : > "$reports/scanner-input.tsv"
+    : > "$reports/source-list.tsv"
+    : > "$reports/case-list.tsv"
+    while IFS="$tab" read -r id binary manifest sources extra || [ -n "$id" ]; do
+        case "$id" in
+            '' | *[!A-Za-z0-9_-]*) echo "invalid payload batch case: $id" >&2; exit 2 ;;
+        esac
+        if [ -z "$binary" ] || [ -z "$manifest" ] || [ -z "$sources" ] || [ -n "$extra" ]; then
+            echo "invalid payload batch row: $id" >&2
+            exit 2
+        fi
+        printf '%s\t%s\n' "$id" "$binary" >> "$reports/scanner-input.tsv"
+        printf '%s\tmanifest\t%s\n%s\tcompiler\t%s\n' \
+            "$id" "$batch_root/$manifest" "$id" "$batch_root/$sources" >> "$reports/source-list.tsv"
+        printf '%s\t%s\t%s\n' "$id" "$batch_root/$manifest" "$batch_root/$sources" >> "$reports/case-list.tsv"
+    done < "$batch_input"
+    [ -s "$reports/case-list.tsv" ] || { echo "empty payload batch" >&2; exit 2; }
+    scanner=${STAGE0_PAYLOAD_SCANNER:-}
+    if [ -z "$scanner" ]; then scanner=$(stage0_payload_scanner); fi
+    "$scanner" "$reports/scanner-input.tsv" batch "$batch_root" > "$reports/scanner-results.tsv"
+    stage0_payload_reports "$reports/scanner-results.tsv" "$reports/source-list.tsv" \
+        "$reports/case-list.tsv" "$reports"
+    exit 0
+fi
 
 # Every compiler-owned compressed stream in the binary must be accounted for
 # here or the stream counts below reject the report. Source fallback modules use
@@ -106,11 +145,6 @@ tmp_dir=$(mktemp -d "$tmp_root/tl-stage0-size.XXXXXX")
 trap 'rm -rf "$tmp_dir"' EXIT HUP INT TERM
 
 sections_tsv="$tmp_dir/sections.tsv"
-payload_paths="$tmp_dir/payload-paths.txt"
-payloads_tsv="$tmp_dir/payloads.tsv"
-lzss_declarations="$tmp_dir/lzss-declarations.tsv"
-tab=$(printf '\t')
-: > "$payloads_tsv"
 
 parse_llvm_readobj_sections() {
     "$SECTION_TOOL" --sections "$BINARY" | awk -v out="$sections_tsv" '
@@ -332,113 +366,25 @@ done
     exit 1
 }
 
-. "$ROOT/scripts/lib-stage0-declarations.sh"
-declarations="$tmp_dir/declarations.tsv"
-stage0_payload_declarations "$EMBEDDED_STDLIB" "$COMPILER_SOURCES" > "$declarations"
-awk -F '\t' '{ print $4 }' "$declarations" | sort > "$payload_paths"
-
-[ -s "$payload_paths" ] || {
-    echo "embedded stdlib build-input declaration list is empty" >&2
+printf 'binary\tok\t' > "$tmp_dir/scanner-results.tsv"
+scan_stage0_payloads "$BINARY" both >> "$tmp_dir/scanner-results.tsv"
+printf 'binary\t%s\t%s\n' "$EMBEDDED_STDLIB" "$COMPILER_SOURCES" > "$tmp_dir/case-list.tsv"
+{
+    for source in $EMBEDDED_STDLIB; do printf 'binary\tmanifest\t%s\n' "$source"; done
+    for source in $COMPILER_SOURCES; do printf 'binary\tcompiler\t%s\n' "$source"; done
+} > "$tmp_dir/source-list.tsv"
+stage0_payload_reports "$tmp_dir/scanner-results.tsv" "$tmp_dir/source-list.tsv" \
+    "$tmp_dir/case-list.tsv" "$tmp_dir"
+IFS= read -r report_status < "$tmp_dir/binary.status"
+if [ "$report_status" != 0 ]; then
+    cat "$tmp_dir/binary.err" >&2
     exit 1
-}
-expected_payload_streams=$(wc -l < "$payload_paths" | tr -d ' ')
-expected_tlch_streams=$(awk -F '\t' '$1 == "include-bin" { n++ } END { print n + 0 }' "$declarations")
-awk -F '\t' '$1 == "include-str-lzss" { print $2 "\t" $3 "\t" $4 }' "$declarations" | sort > "$lzss_declarations"
-expected_lzss_streams=$(wc -l < "$lzss_declarations" | tr -d ' ')
-[ "$expected_lzss_streams" -gt 0 ] || {
-    echo "compiler-owned LZSS declaration inventory is empty" >&2
-    exit 1
-}
-manifest_lzss_streams=$(awk -F '\t' '$1 == "embedded_stdlib_manifest" { n++ } END { print n + 0 }' "$lzss_declarations")
-other_lzss_streams=$(awk -F '\t' '$1 == "other_compiler_owned" { n++ } END { print n + 0 }' "$lzss_declarations")
-
-# Recover every bounded static LZSS source frame and TLCH catalog envelope
-# directly from the linked binary.
-. "$ROOT/scripts/lib-stage0-lzss.sh"
-. "$ROOT/scripts/lib-stage0-tlch.sh"
-payload_counts=$(scan_stage0_payloads "$BINARY" both) || exit 1
-set -- $payload_counts
-payload_streams=$1
-compressed_payload_bytes=$2
-static_payload_bytes=$3
-lzss_v3_streams=$4
-lzss_raw_bytes=$5
-tlch_payload_streams=$6
-tlch_raw_bytes=$7
-tlch_bitstream_bytes=$8
-tlch_static_bytes=$9
-encoded_payload_bytes=0
-[ "$payload_streams" -eq "$expected_lzss_streams" ] || {
-    echo "expected $expected_lzss_streams compiler-owned LZSS payloads from source declarations ($manifest_lzss_streams embedded stdlib, $other_lzss_streams other), found $payload_streams" >&2
-    echo "binary and source declaration sets must match; use the source checkout that built the binary" >&2
-    exit 1
-}
-[ "$tlch_payload_streams" -eq "$expected_tlch_streams" ] || {
-    echo "expected $expected_tlch_streams embedded stdlib TLCH payloads in binary, found $tlch_payload_streams" >&2
-    exit 1
-}
-static_payload_bytes=$((static_payload_bytes + tlch_static_bytes))
-
-[ $((expected_lzss_streams + expected_tlch_streams)) -eq "$expected_payload_streams" ] || {
-    echo "embedded stdlib payload declaration accounting mismatch" >&2
-    exit 1
-}
-
-payload_index="$tmp_dir/payload-index.tsv"
-awk -F '\t' '
-    FILENAME == ARGV[1] { if ($1 == "other_compiler_owned") owned[$3] = 1; next }
-    { printf "%d\t%s\n", ($0 in owned), $0 }
-' "$lzss_declarations" "$payload_paths" > "$payload_index"
-while IFS="$tab" read -r compiler_owned path; do
-    [ -n "$path" ] || continue
-    if [ ! -f "$path" ]; then
-        # Generated build inputs live under target/ and are absent from a fresh
-        # checkout, so measuring a downloaded binary must not fail on them. The
-        # stream is still counted above; only its expanded size is unknown.
-        # Normalize declaration-relative paths such as src/../target/ first.
-        generated_path=$(printf '%s\n' "$path" | awk '
-            {
-                n = split($0, parts, "/")
-                for (i = 1; i <= n; i++) {
-                    if (parts[i] == "" || parts[i] == ".") continue
-                    if (parts[i] == ".." && depth && stack[depth] != "..") depth--
-                    else stack[++depth] = parts[i]
-                }
-                if (substr($0, 1, 1) == "/") printf "/"
-                for (i = 1; i <= depth; i++) printf "%s%s", (i > 1 ? "/" : ""), stack[i]
-                print ""
-            }
-        ')
-        case "$generated_path" in
-            target/* | "$ROOT"/target/*)
-                printf '%s\t%s\t%s\n' generated_unavailable 0 "$path" \
-                    >> "$payloads_tsv"
-                continue
-                ;;
-        esac
-        echo "embedded stdlib payload not found: $path" >&2
-        exit 1
-    fi
-    bytes=$(wc -c < "$path")
-    case "$path" in
-        stdlib/tests/*) bucket=stdlib_tests ;;
-        stdlib/*.tl) bucket=stdlib_top_level_modules ;;
-        stdlib/*) bucket=stdlib_other ;;
-        target/* | */target/*) bucket=generated_images ;;
-        *) bucket=other ;;
-    esac
-    if [ "$compiler_owned" -eq 1 ]; then
-        bucket=other_compiler_owned
-    fi
-    printf '%s\t%s\t%s\n' "$bucket" "$((bytes + 0))" "$path" >> "$payloads_tsv"
-done < "$payload_index"
+fi
 
 format=$(cat "$sections_tsv.format" 2>/dev/null || printf 'unknown')
 binary_bytes=$(wc -c < "$BINARY" | tr -d ' ')
 section_raw_total=$(awk -F '\t' '{ total += $3 } END { printf "%d\n", total }' "$sections_tsv")
 section_virtual_total=$(awk -F '\t' '{ total += $4 } END { printf "%d\n", total }' "$sections_tsv")
-payload_total=$(awk -F '\t' '{ total += $2 } END { printf "%d\n", total }' "$payloads_tsv" 2>/dev/null || printf '0')
-payload_files=$(wc -l < "$payloads_tsv" 2>/dev/null | tr -d ' ' || printf '0')
 
 echo "stage0_binary_size"
 printf 'binary\t%s\n' "$BINARY"
@@ -455,43 +401,4 @@ sort -n -t "$tab" -k1,1 "$sections_tsv" \
     | awk -F '\t' '{ printf "%s\t%s\t%s\n", $2, $3, $4 }'
 
 echo
-echo "all_compiler_owned_payloads"
-printf 'source_manifest\t%s\n' "$EMBEDDED_STDLIB"
-printf 'compiler_source_inventory\t%s\n' "$COMPILER_SOURCES"
-printf 'embedded_stdlib_manifest_lzss_declarations\t%s\n' "$manifest_lzss_streams"
-printf 'other_compiler_owned_lzss_declarations\t%s\n' "$other_lzss_streams"
-printf 'total_files\t%s\n' "$payload_files"
-printf 'expanded_source_bytes\t%s\n' "$payload_total"
-printf 'lzss_payload_streams\t%s\n' "$payload_streams"
-printf 'lzss_v3_streams\t%s\n' "$lzss_v3_streams"
-printf 'lzss_raw_bytes\t%s\n' "$lzss_raw_bytes"
-printf 'compressed_token_bytes\t%s\n' "$compressed_payload_bytes"
-printf 'tlci_envelope_raw_bytes\t%s\n' "$tlch_raw_bytes"
-printf 'tlci_envelope_bitstream_bytes\t%s\n' "$tlch_bitstream_bytes"
-printf 'tlci_envelope_static_bytes\t%s\n' "$tlch_static_bytes"
-printf 'static_payload_bytes\t%s\n' "$static_payload_bytes"
-printf 'encoded_payload_bytes\t%s\n' "$encoded_payload_bytes"
-printf 'bucket\tfiles\tbytes\n'
-for bucket in stdlib_top_level_modules stdlib_tests stdlib_other \
-    generated_images generated_unavailable other other_compiler_owned; do
-    awk -F '\t' -v bucket="$bucket" '
-$1 == bucket {
-    files += 1
-    bytes += $2
-}
-END {
-    printf "%s\t%d\t%d\n", bucket, files, bytes
-}
-' "$payloads_tsv"
-done
-
-echo
-echo "compiler_owned_lzss_declarations"
-printf 'category\tdeclaration_source\tinput_path\n'
-cat "$lzss_declarations"
-
-echo
-echo "compiler_owned_payload_files"
-printf 'bytes\tbucket\tpath\n'
-sort -t "$tab" -k3,3 "$payloads_tsv" \
-    | awk -F '\t' '{ printf "%s\t%s\t%s\n", $2, $1, $3 }'
+cat "$tmp_dir/binary.out"

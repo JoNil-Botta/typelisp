@@ -134,8 +134,7 @@ fi
 
 # The corpora part is the series below: everything the single gate ran after
 # its transcripts, unchanged and in the same order.
-BOUNDED_POOL_LABEL=spec-corpus
-. "$ROOT/scripts/lib-bounded-pool.sh"
+. "$ROOT/scripts/lib-ci-timing.sh"
 
 SPEC_CORPUS_WORKERS=${TYPELISP_SPEC_CORPUS_WORKERS:-4}
 case "$SPEC_CORPUS_WORKERS" in
@@ -153,18 +152,41 @@ esac
 
 require_compiler
 
+start_public_phase() {
+    if ci_timing_enabled; then
+        ci_timing_set_now_ms
+        public_phase_started=$CI_TIMING_NOW_MS
+    fi
+}
+
+finish_public_phase() {
+    if ci_timing_enabled; then
+        ci_timing_set_now_ms
+        ci_timing_record_elapsed "$1" "$2" "$((CI_TIMING_NOW_MS - public_phase_started))" 0
+    fi
+}
+
 echo "[public-tools] package artifact freshness"
+start_public_phase
 sh scripts/verify-package-artifact-freshness.sh
+finish_public_phase package freshness
 echo "[public-tools] LSP transcript batch manifest contract"
+start_public_phase
 sh scripts/verify-lsp-transcript-batch.sh
+finish_public_phase lsp batch-contract
 echo "[public-tools] corpus result-check self-test"
+start_public_phase
 sh tests/public-tools/test-result-checks.sh
+finish_public_phase corpus result-check-self-test
 echo "[public-tools] LSP corpus"
 sh tests/public-tools/run-corpus.sh lsp
 echo "[public-tools] REPL corpus"
+start_public_phase
 sh tests/public-tools/run-corpus.sh repl
+finish_public_phase repl corpus
 
 echo "[public-tools] SPEC metadata examples"
+start_public_phase
 SPEC_WORK="$ROOT/target/public-tool-verify/spec"
 rm -rf "$SPEC_WORK"
 mkdir -p "$SPEC_WORK"
@@ -385,14 +407,9 @@ END {
 }
 ' SPEC.md > "$SPEC_MANIFEST"
 
-SPEC_POOL_DIR="$SPEC_WORK/pool"
-SPEC_POOL_JOBS="$SPEC_WORK/pool-jobs"
-SPEC_POOL_QUEUE="$SPEC_WORK/pool.queue"
-mkdir -p "$SPEC_POOL_JOBS"
-: > "$SPEC_POOL_QUEUE"
-
 spec_active_count=0
 spec_ignored_count=0
+spec_shard=0
 while IFS='|' read -r spec_name spec_mode spec_value; do
     [ -n "$spec_name" ] || continue
     case "$spec_mode" in
@@ -404,16 +421,11 @@ while IFS='|' read -r spec_name spec_mode spec_value; do
         *) fail "unknown SPEC manifest mode for $spec_name: $spec_mode" ;;
     esac
     spec_active_count=$((spec_active_count + 1))
-    job_id=$(printf 'spec-%03d' "$spec_active_count")
-    printf '%s|%s|%s\n' "$spec_name" "$spec_mode" "$spec_value" > "$SPEC_POOL_JOBS/$job_id.row"
-    printf '%s|1\n' "$job_id" >> "$SPEC_POOL_QUEUE"
+    printf '%s|%s|%s\n' "$spec_name" "$spec_mode" "$spec_value" >> "$SPEC_WORK/shard-$spec_shard"
+    spec_shard=$(((spec_shard + 1) % SPEC_CORPUS_WORKERS))
 done < "$SPEC_MANIFEST"
 
 run_spec_example_job() {
-    _job=$1
-    _job_err="$SPEC_POOL_JOBS/$_job.err"
-    : > "$_job_err"
-    IFS='|' read -r spec_name spec_mode spec_value < "$SPEC_POOL_JOBS/$_job.row"
     out="$SPEC_WORK/$spec_name.out"
     err="$SPEC_WORK/$spec_name.err"
     case "$spec_mode" in
@@ -421,69 +433,75 @@ run_spec_example_job() {
         compile) set -- compile "$SPEC_WORK/$spec_name.tl" -o "$SPEC_WORK/$spec_name.s"; spec_value=0 ;;
         run) set -- run "$SPEC_WORK/$spec_name.tl" ;;
         *)
-            echo "FAIL: unknown SPEC manifest mode for $spec_name: $spec_mode" > "$_job_err"
+            echo "FAIL: unknown SPEC manifest mode for $spec_name: $spec_mode"
             return 1
             ;;
     esac
-    set +e
-    "$COMPILER" "$@" > "$out" 2> "$err"
-    code=$?
-    set -e
+    code=0
+    "$COMPILER" "$@" > "$out" 2> "$err" || code=$?
     if [ "$code" -ne "$spec_value" ]; then
         {
             sed 's/^/  /' "$out" "$err" || true
             echo "FAIL: spec-$spec_name expected exit $spec_value, got $code"
-        } > "$_job_err"
+        }
         return 1
     fi
     [ "$spec_mode" = run ] || return 0
-    cp "$SPEC_WORK/$spec_name.stdout" "$out.expected"
+    expected="$SPEC_WORK/$spec_name.stdout"
     if [ "$SPEC_IS_WINDOWS" -eq 1 ]; then
-        tr -d '\r' < "$out" > "$out.lf" && mv "$out.lf" "$out"
-        tr -d '\r' < "$SPEC_WORK/$spec_name.stdout" > "$out.expected"
+        tr -d '\r' < "$out" > "$out.lf" || return 1
+        tr -d '\r' < "$expected" > "$out.expected" || return 1
+        out="$out.lf"
+        expected="$SPEC_WORK/$spec_name.out.expected"
     fi
-    if ! cmp -s "$out" "$out.expected"; then
-        echo "FAIL: spec-$spec_name produced unexpected stdout" > "$_job_err"
+    if ! cmp -s "$out" "$expected"; then
+        echo "FAIL: spec-$spec_name produced unexpected stdout"
         return 1
     fi
     if [ -s "$err" ]; then
-        echo "FAIL: spec-$spec_name wrote unexpected stderr: $(cat "$err")" > "$_job_err"
+        echo "FAIL: spec-$spec_name wrote unexpected stderr: $(cat "$err")"
         return 1
     fi
     return 0
 }
 
-bounded_pool_run_job() {
-    _bp_job=$1
-    _job_rc=0
-    run_spec_example_job "$_bp_job" || _job_rc=$?
-    printf '%s\n' "$_job_rc" > "$SPEC_POOL_JOBS/$_bp_job.status"
-    return "$_job_rc"
+run_spec_shard() {
+    while IFS='|' read -r spec_name spec_mode spec_value <&3; do
+        spec_status=0
+        run_spec_example_job 3<&- </dev/null > "$SPEC_WORK/$spec_name.replay" 2>&1 || spec_status=$?
+        printf '%s\n' "$spec_status" > "$SPEC_WORK/$spec_name.status"
+    done 3< "$1"
 }
 
 if [ "$spec_active_count" -gt 0 ]; then
     echo "[public-tools] running $spec_active_count SPEC example(s) ($spec_ignored_count ignored) with $SPEC_CORPUS_WORKERS worker(s)"
-    bounded_pool_init "$SPEC_POOL_DIR" "$SPEC_CORPUS_WORKERS" "$SPEC_POOL_QUEUE" || exit 1
-    bounded_pool_start "$SPEC_POOL_DIR" "$SPEC_CORPUS_WORKERS"
-    spec_pool_status=0
-    bounded_pool_join "$SPEC_POOL_DIR" || spec_pool_status=$?
-
-    spec_passed=0
-    replay_idx=0
-    while [ "$replay_idx" -lt "$spec_active_count" ]; do
-        replay_idx=$((replay_idx + 1))
-        job_id=$(printf 'spec-%03d' "$replay_idx")
-        [ ! -s "$SPEC_POOL_JOBS/$job_id.err" ] || cat "$SPEC_POOL_JOBS/$job_id.err" >&2
-        if [ -f "$SPEC_POOL_JOBS/$job_id.status" ]; then
-            read -r _rc < "$SPEC_POOL_JOBS/$job_id.status"
-            [ "$_rc" -eq 0 ] || exit 1
-            spec_passed=$((spec_passed + 1))
-        fi
+    spec_pids=
+    for shard in "$SPEC_WORK"/shard-*; do
+        (run_spec_shard "$shard") &
+        spec_pids="$spec_pids $!"
+    done
+    spec_worker_failed=0
+    for worker in $spec_pids; do
+        wait "$worker" || spec_worker_failed=1
     done
 
-    if [ "$spec_pool_status" -ne 0 ] || [ "$spec_passed" -ne "$spec_active_count" ]; then
-        fail "SPEC metadata worker pool did not complete all examples ($spec_passed/$spec_active_count)"
+    spec_passed=0
+    while IFS='|' read -r spec_name spec_mode spec_value; do
+        [ "$spec_mode" != ignore ] || continue
+        [ ! -s "$SPEC_WORK/$spec_name.replay" ] || cat "$SPEC_WORK/$spec_name.replay" >&2
+        if [ -f "$SPEC_WORK/$spec_name.status" ] &&
+            IFS= read -r spec_status < "$SPEC_WORK/$spec_name.status" &&
+            [ "$spec_status" = 0 ]; then
+            spec_passed=$((spec_passed + 1))
+        else
+            echo "FAIL: spec-$spec_name did not report success" >&2
+        fi
+    done < "$SPEC_MANIFEST"
+
+    if [ "$spec_worker_failed" -ne 0 ] || [ "$spec_passed" -ne "$spec_active_count" ]; then
+        fail "SPEC metadata shards did not complete all examples ($spec_passed/$spec_active_count)"
     fi
 fi
+finish_public_phase spec examples
 
 echo "public tool verification passed"

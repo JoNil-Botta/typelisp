@@ -1173,6 +1173,7 @@
   [state : CompilerLowerState]
   [intern-state : ci.InternCompatState]
   [source-names : ci.InternSourceNameSessionHandle]) : unit
+  (lower-canonical-path-memo-reset! state)
   (compiler-lower-state-set-interns! state intern-state)
   (compiler-lower-state-set-structural-session!
     state
@@ -6541,22 +6542,9 @@
             false]
           [else true])))))
 
-;; --- proven-canonical path memo ---------------------------------------
-;; lower-normalize-path returns its argument unchanged when the path is
-;; already canonical, and that is what nearly every module path of a normal
-;; compile is. The asks come one per declaration per lowering walk over the
-;; program's few distinct module paths, so lower-path-canonical? would keep
-;; re-reading the same strings byte by byte.
-;; Remembering which path strings are already proven canonical answers the
-;; repeats with a length compare instead of a scan.
-;;
-;; Two slots, because both decl-level callers (lower-decl-entry-path? and
-;; lower-module-id) normalize the fixed entry path and the current decl path
-;; back to back, and the pair only changes at a module boundary. A remembered
-;; path is only ever used as a comparison key -- lower-normalize-path returns
-;; the caller's own argument on a hit -- so nothing here extends a String's
-;; lifetime past the call that supplied it, and the lower job reset drops
-;; the keys with the rest of the per-file lowering state.
+;; The two memo slots cover the entry path and current declaration path.
+;; Copy each key into the persistent intern arena because normalization may
+;; run in a scratch arena that is retired before the next declaration walk.
 (define (lower-canonical-path-recent-current [lower-state : CompilerLowerState]) : String
   (compiler-lower-state-canonical-path-recent lower-state))
 
@@ -6591,13 +6579,15 @@
 
 (define (lower-canonical-path-remember!
   [lower-state : CompilerLowerState]
-  [path : String]) : unit
+  [path : (& str)]) : unit
   (let
     [count : i64 (compiler-lower-state-canonical-path-count lower-state)]
     (lower-canonical-path-prior-set!
       lower-state
       (lower-canonical-path-recent-current lower-state))
-    (lower-canonical-path-recent-set! lower-state path)
+    (lower-canonical-path-recent-set!
+      lower-state
+      (ci.intern-persistent-copy path))
     (if (< count 2)
       (compiler-lower-state-set-canonical-path-count! lower-state (+ count 1))
       unit)))
@@ -6615,8 +6605,8 @@
   (cond
     [(lower-canonical-path-remembered? lower-state (& path)) path]
     [(lower-path-canonical? (& path))
-      (lower-canonical-path-remember! lower-state path)
-      (lower-canonical-path-recent-current lower-state)]
+      (lower-canonical-path-remember! lower-state (& path))
+      path]
     [else (lower-normalize-noncanonical-path (& path))]))
 
 (define (lower-normalize-noncanonical-path [path : (& str)]) : String

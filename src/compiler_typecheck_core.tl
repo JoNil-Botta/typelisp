@@ -46004,6 +46004,10 @@
       (tc-lazy-import-state-ptr lazy-state)]
     [source-names : ci.InternSourceNameSessionHandle
       (tc-macro-state-source-names state)]
+    ;; Index slots are written only with a record, so with none they are zero.
+    [recorded? : bool
+      (unsafe
+        (> (deref data).record-count 0))]
     (unsafe
       (set! (deref data).record-count 0)
       (set! (deref data).summary-backed-count 0)
@@ -46014,7 +46018,7 @@
       (set!
         (deref data).intern-generation
         (ci.intern-source-name-session-handle-reset-generation source-names)))
-    (tc-lazy-import-stub-index-reset! lazy-state)))
+    (when recorded? (tc-lazy-import-stub-index-reset! lazy-state))))
 
 (define (tc-lazy-import-stubs-reset-for-job! [state : TcJobState]) : unit
   (tc-lazy-import-stubs-reset-for-state! (tc-job-state-macro-state state)))
@@ -78869,13 +78873,11 @@
           (set!
             (deref data).agg-layout-cache
             (__tl_make-array TcAggLayoutCacheSlot tc-agg-layout-cache-capacity))
-          ;; A fresh table holds no valid slots, so its first reset fills it
-          ;; all.
-          (let
-            [filled : (__tl_dyn-array i64)
-              (__tl_make-array i64 (+ tc-agg-layout-cache-log-capacity 1))]
-            (set! (array-ref filled 0) (+ tc-agg-layout-cache-log-capacity 1))
-            (set! (deref data).agg-layout-filled filled)))))))
+          ;; A fresh table is zeroed storage, and the zero slot is `Empty`
+          ;; (tag 0, the first variant), so it has no filled slots to reset.
+          (set!
+            (deref data).agg-layout-filled
+            (__tl_make-array i64 (+ tc-agg-layout-cache-log-capacity 1))))))))
 
 (define (tc-agg-layout-cache-table-storage-ensure-for-job!
   [job-state : TcJobState]) : unit

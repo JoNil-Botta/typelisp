@@ -7758,16 +7758,34 @@
             [place-node : i64
               (ctfe-syntax-expr-value-node (& place-value) (& env))]
             (if (>= place-node 0)
-              (Ok
-                (ctfe-syntax-expr-value
-                  env
-                  (ast.ast-expr-borrow-with-pools
-                    (ctfe-env-syntax-pool-context-live env)
-                    mutable
-                    Inferred
-                    place-node)
-                  (ctfe-untyped-expr-type))
-                place-fuel)
+              (match place-value
+                [(CapturedExpr _ _ place-pools)
+                  ;; A captured operand's own context owns the parent, as in
+                  ;; `expr-call`; an unrelated retained binding must not.
+                  (let
+                    [owner : ast.AstNodePoolContext
+                      (ctfe-list-builder-pools (& env) place-pools place-pools)]
+                    [node : i64
+                      (ast.ast-expr-borrow-with-pools
+                        owner
+                        mutable
+                        Inferred
+                        place-node)]
+                    (ctfe-list-builder-publish-pools! (& env) owner place-pools)
+                    (Ok
+                      (CapturedExpr node (ctfe-untyped-expr-type) owner)
+                      place-fuel))]
+                [_
+                  (Ok
+                    (ctfe-syntax-expr-value
+                      env
+                      (ast.ast-expr-borrow-with-pools
+                        (ctfe-env-syntax-pool-context-live env)
+                        mutable
+                        Inferred
+                        place-node)
+                      (ctfe-untyped-expr-type))
+                    place-fuel)])
               (Err
                 (box
                   (ctfe-diagnostic-at-expr

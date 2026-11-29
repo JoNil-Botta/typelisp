@@ -2950,8 +2950,8 @@
   (compiler_lower.compiler-lower-arena-state-release-scratch!
     (& (compiler_lower.compiler-lower-state-arenas lower-state))))
 
-;; Package builds may run TLci, direct-object, and doctest passes after an
-;; assembly emit while keeping the loaded AST alive. A full file-state reset
+;; Package builds may run TLCI and doctest passes after an assembly emit while
+;; keeping the loaded AST alive. A full file-state reset
 ;; would invalidate those loaded pools, but the lowered IR has already been
 ;; consumed by the backend and can be dropped at any opt level.
 (define (compiler-driver-release-lower-arenas-after-emit!

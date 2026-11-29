@@ -26,7 +26,7 @@
   ;; contract.
   (let
     [index : i64 (x64.compiler-x64-template-enum-tag id)]
-    (if (or (< index 0) (>= index 105))
+    (if (or (< index 0) (>= index 71))
       (io.panic "x64 executable template: id tag is out of range")
       index)))
 
@@ -137,13 +137,9 @@
           (ptr-cast (ptr-addr-of tag) : (Ptr x64.CompilerX64TemplateTarget)))))))
 
 (define (compiler-x64-template-render-kind-from-catalog [value : (& value str)]) : x64.CompilerX64TemplateRenderKind
-  (let
-    [tag : i64 (compiler-x64-template-catalog-tag value)]
-    (if (or (< tag 0) (>= tag 3))
-      (io.panic "x64 executable template: unknown catalog render kind")
-      (unsafe
-        (ptr-read
-          (ptr-cast (ptr-addr-of tag) : (Ptr x64.CompilerX64TemplateRenderKind)))))))
+  (if (string.eq value "0:Assembly")
+    (Assembly)
+    (io.panic "x64 executable template: unknown catalog render kind")))
 
 (define (compiler-x64-template-registry-gate
   [id : x64.CompilerX64ExecutableTemplateId]) : CompilerX64ExecutableTemplateGate
@@ -224,25 +220,6 @@
     (compiler-x64-template-require-kind! row target (Assembly))
     (compiler-x64-template-require-rendered-payload! row (& rendered))
     rendered))
-
-(define (compiler-x64-template-render-bytes
-  [id : x64.CompilerX64ExecutableTemplateId]
-  [target : x64.CompilerX64TemplateTarget]
-  [rendered : String]) : String
-  (let
-    [row : CompilerX64ExecutableTemplateGate
-      (compiler-x64-template-registry-gate id)]
-    (compiler-x64-template-require-kind! row target (OpaqueBytes))
-    (compiler-x64-template-require-rendered-payload! row (& rendered))
-    rendered))
-
-(define (compiler-x64-template-assert-structured!
-  [id : x64.CompilerX64ExecutableTemplateId]
-  [target : x64.CompilerX64TemplateTarget]) : unit
-  (let
-    [row : CompilerX64ExecutableTemplateGate
-      (compiler-x64-template-registry-gate id)]
-    (compiler-x64-template-require-kind! row target (StructuredObject))))
 
 (define (compiler-x64-template-select-four
   [plain : x64.CompilerX64ExecutableTemplateId]

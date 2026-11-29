@@ -51,14 +51,14 @@
 (define (compiler-x64-template-render-kind-name
   [kind : x64.CompilerX64TemplateRenderKind]) : String
   (compiler-x64-template-enum-name-at
-    "assembly|opaque-bytes|structured-object"
+    "assembly"
     (x64.compiler-x64-template-enum-tag kind)
     3))
 
 (define (compiler-x64-template-contribution-kind-name
   [kind : evidence.CompilerX64TemplateContributionKind]) : String
   (compiler-x64-template-enum-name-at
-    "runtime-functions|startup|tlci-bridge|external-fiber-callback|external-exception-callback|byte-fragment|mixed-runtime-bundle"
+    "runtime-functions|startup|tlci-bridge|external-fiber-callback|external-exception-callback|mixed-runtime-bundle"
     (x64.compiler-x64-template-enum-tag kind)
     7))
 

@@ -23,14 +23,17 @@ when the four exit codes disagree or differ from the program's declared exit
 CLI, package,
 batch and LSP services orchestrate these stages.
 
-`compiler_backend` drives emission and imports the nine helpers below;
+`compiler_backend` drives emission and imports the helpers below;
 division planning comes through `compiler_backend_scalar`. The imports are
 acyclic and rooted at it. `compiler_backend_state` holds shared state and
 `compiler_backend_div_magic` plans constant division, without backend imports.
 `compiler_backend_operands` builds on state, `compiler_backend_program_facts`
 on operands, `compiler_backend_program_data` owns program literals,
-globals and runtime plans, and `compiler_backend_object` encodes instructions,
-symbols and sections above it. `compiler_backend_peephole` owns post-emission
+globals and runtime plans. The final assembly is the compiler's object
+emission boundary. The target assemblers share x86-64 instruction encoding,
+section layout and symbol resolution, then serialize ELF or COFF. PIC and
+native TLCI images consume the resolved section and relocation facts from
+the same assembler. `compiler_backend_peephole` owns post-emission
 passes, `compiler_backend_simd` AVX2/AVX-512, `compiler_backend_scalar`
 scalar, frame-slot and cast, and `compiler_backend_calls`
 call and switch emission; all four use operands and program facts, scalar
@@ -91,7 +94,7 @@ the singleton `Begin` rule alongside the `While` body-list contract.
 | SSA rename state | [optimizer](../src/compiler_optimize.tl) | Index block/phi lookup, restore per-variable definitions along the dominator path, and capture only requested predecessor-edge values under the [SSA contract](compiler-invariants.md#ssa-renaming). |
 | Post-regalloc stack facts | [typed boundary](../src/compiler_stack_traffic.tl), [existing CFG](../src/compiler_liveness.tl) | #7236 supplies ownership and source regions; #7294 consumes ordered same-home write/read witnesses before the next header visit. SCC access counts are a separate inventory. Keep classification separate from warning policy under the [SPMD contract](compiler-invariants.md). |
 | Target predicates | [target cfg builder](../src/compiler_target_cfg_core.tl) | Use the shared target presets and [target dispatch guard](../scripts/check-codegen-target-dispatch.sh). |
-| Immutable literal storage | [backend literal records](../src/compiler_backend.tl) | Assembly and direct objects consume the same owned payload/label/header plan; preserve the [emission lifetime contract](compiler-invariants.md#architecture). |
+| Immutable literal storage | [backend literal records](../src/compiler_backend.tl) | Final assembly consumes the owned payload/label/header plan; preserve the [emission lifetime contract](compiler-invariants.md#architecture). |
 | Calling conventions and C entries | [ABI facts](../src/compiler_abi.tl), [backend](../src/compiler_backend.tl) | Preserve the distinction between Internal bodies and Platform entries; both output routes share the lowered-signature forwarding plan and the [ABI invariants](compiler-invariants.md#architecture). |
 | Relocatable object sections | [object image](../src/compiler_object.tl), [section layout](../src/compiler_object_layout.tl) | Symbols and relocations carry image-local IDs. Targets declare names, format attributes, alignment and storage. Builders order sections by order class and ID. Both targets declare empty base sections and Windows attaches optional metadata when it has payload. Serializers validate the declarations before assigning file indices. |
 | ELF relocatable input syntax | [ELF reader](../src/linker_elf_object_reader.tl) | Preserve the input/content owner, physical IDs and borrowed spans under the [input contract](compiler-invariants.md#elf-relocatable-object-input); #7101 owns admission and linking policy. |
@@ -126,18 +129,18 @@ with explicit macro-spelling policy; see the [rendering invariants](compiler-inv
 [Native TLCI source generation](../src/compiler_tlci_native_producer.tl) reads
 captured nodes and names through `TlciNativeSourceContext`. Its source owners
 remain live until canonical transformer text is captured; the
-[package capture boundary](compiler-invariants.md#package-direct-object-routing)
+[package capture boundary](compiler-invariants.md#package-assembly-routing)
 defines what may cross their retirement.
 
 The [detailed invariants](../docs/compiler-invariants.md) retain the stage-specific
 contracts, canonical APIs and regression witnesses. The
 [executable template registry](../docs/compiler-x64-executable-templates.md)
-covers handwritten runtime/startup/direct-object code; shared machine-program
+covers handwritten runtime and startup code; shared machine-program
 work belongs to [#7055](https://github.com/JoNil-Botta/typelisp/issues/7055) and
 [#7056](https://github.com/JoNil-Botta/typelisp/issues/7056).
 The Windows startup and process boundary retain the shared
 [argument transport contract](compiler-invariants.md#windows-argument-transport)
-across text and direct-object emission.
+through final assembly and native linking.
 
 The target boundary guard from
 [#5347](https://github.com/JoNil-Botta/typelisp/issues/5347) is implemented.

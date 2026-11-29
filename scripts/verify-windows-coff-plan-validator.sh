@@ -40,19 +40,19 @@ forced.tl|forced.obj|forced.s|force-assembly
 EOF
 cat > "$PLAN" <<'EOF'
 object.tl|coff-object|object.obj|none|stdlib-archive
-fallback.tl|assembly|fallback.s|unsupported-coff-image|none
-abi-call.tl|assembly|abi-call.s|unsupported-object-abi:windows-x86_64:call|none
-abi-entry.tl|assembly|abi-entry.s|unsupported-object-abi:windows-x86_64:function-entry|none
-abi-return.tl|assembly|abi-return.s|unsupported-object-abi:windows-x86_64:function-return|none
+fallback.tl|assembly|fallback.s|missing-entry-symbol|none
+abi-call.tl|assembly|abi-call.s|missing-entry-symbol|none
+abi-entry.tl|assembly|abi-entry.s|missing-entry-symbol|none
+abi-return.tl|assembly|abi-return.s|missing-entry-symbol|none
 forced.tl|assembly|forced.s|forced-assembly|stdlib-archive
 EOF
 awk -f "$VALIDATOR" "$BATCH" "$PLAN" > "$NORMALIZED"
 cat > "$WORKDIR/expected.plan" <<'EOF'
 object.tl|coff-object|object.obj|none|object.obj|object.s|0|stdlib-archive
-fallback.tl|assembly|fallback.s|unsupported-coff-image|fallback.obj|fallback.s|0|none
-abi-call.tl|assembly|abi-call.s|unsupported-object-abi:windows-x86_64:call|abi-call.obj|abi-call.s|0|none
-abi-entry.tl|assembly|abi-entry.s|unsupported-object-abi:windows-x86_64:function-entry|abi-entry.obj|abi-entry.s|0|none
-abi-return.tl|assembly|abi-return.s|unsupported-object-abi:windows-x86_64:function-return|abi-return.obj|abi-return.s|0|none
+fallback.tl|assembly|fallback.s|missing-entry-symbol|fallback.obj|fallback.s|0|none
+abi-call.tl|assembly|abi-call.s|missing-entry-symbol|abi-call.obj|abi-call.s|0|none
+abi-entry.tl|assembly|abi-entry.s|missing-entry-symbol|abi-entry.obj|abi-entry.s|0|none
+abi-return.tl|assembly|abi-return.s|missing-entry-symbol|abi-return.obj|abi-return.s|0|none
 forced.tl|assembly|forced.s|forced-assembly|forced.obj|forced.s|1|stdlib-archive
 EOF
 cmp "$WORKDIR/expected.plan" "$NORMALIZED"
@@ -75,7 +75,7 @@ expect_failure wrong-selected-path \
 expect_failure implicit-forced-row \
     'Windows COFF plan line 1 lost its forced-assembly reason' \
     'one.tl|one.obj|one.s|force-assembly' \
-    'one.tl|assembly|one.s|unsupported-coff-image|none'
+    'one.tl|assembly|one.s|missing-entry-symbol|none'
 expect_failure forged-forced-reason \
     'Windows COFF plan line 1 reported forced-assembly for an automatic row' \
     'one.tl|one.obj|one.s' \
@@ -83,7 +83,7 @@ expect_failure forged-forced-reason \
 expect_failure object-reason \
     'Windows COFF plan line 1 object reason must be none' \
     'one.tl|one.obj|one.s' \
-    'one.tl|coff-object|one.obj|unsupported-coff-image|none'
+    'one.tl|coff-object|one.obj|missing-entry-symbol|none'
 expect_failure missing-archive-requirement \
     'Windows COFF plan line 1 must have 5 fields' \
     'one.tl|one.obj|one.s' \
@@ -106,7 +106,7 @@ beta.tl|beta.obj|beta.s
 EOF
 cat > "$PLAN_A" <<'EOF'
 alpha.tl|coff-object|alpha.obj|none|stdlib-archive
-beta.tl|assembly|beta.s|unsupported-coff-image|none
+beta.tl|assembly|beta.s|missing-entry-symbol|none
 EOF
 cat > "$BATCH_B" <<'EOF'
 gamma.tl|gamma.obj|gamma.s|force-assembly
@@ -120,7 +120,7 @@ printf '%s|%s|first\n%s|%s|second\n' "$BATCH_A" "$PLAN_A" "$BATCH_B" "$PLAN_B" >
 awk -f "$VALIDATOR" -v multi=1 "$PLAN_LIST" > "$NORMALIZED"
 cat > "$WORKDIR/expected-multi.plan" <<'EOF'
 alpha.tl|coff-object|alpha.obj|none|alpha.obj|alpha.s|0|stdlib-archive
-beta.tl|assembly|beta.s|unsupported-coff-image|beta.obj|beta.s|0|none
+beta.tl|assembly|beta.s|missing-entry-symbol|beta.obj|beta.s|0|none
 gamma.tl|assembly|gamma.s|forced-assembly|gamma.obj|gamma.s|1|stdlib-archive
 delta.tl|coff-object|delta.obj|none|delta.obj|delta.s|0|none
 EOF
@@ -179,7 +179,7 @@ ${REG_PREFIX}ok_asm/ok_asm.tl|${REG_PREFIX}ok_asm/ok_asm.obj|${REG_PREFIX}ok_asm
 EOF
 cat > "$PLAN_A" <<EOF
 ${REG_PREFIX}ok_obj/ok_obj.tl|coff-object|${REG_PREFIX}ok_obj/ok_obj.obj|none|stdlib-archive
-${REG_PREFIX}ok_asm/ok_asm.tl|assembly|${REG_PREFIX}ok_asm/ok_asm.s|unsupported-coff-image|none
+${REG_PREFIX}ok_asm/ok_asm.tl|assembly|${REG_PREFIX}ok_asm/ok_asm.s|missing-entry-symbol|none
 EOF
 cat > "$BATCH_B" <<EOF
 ${REG_PREFIX}ok_forced/ok_forced.tl|${REG_PREFIX}ok_forced/ok_forced.obj|${REG_PREFIX}ok_forced/ok_forced.s|force-assembly
@@ -203,7 +203,7 @@ awk -f "$VALIDATOR" \
     -v counts_out="$REG_COUNTS" \
     "$PLAN_LIST"
 [ "$(cat "$REG_COUNTS")" = '3|1|1|1' ]
-[ "$(cat "$REG_REASONS")" = 'unsupported-coff-image' ]
+[ "$(cat "$REG_REASONS")" = 'missing-entry-symbol' ]
 
 # Duplicate case across batches must fail in registration mode.
 if awk -f "$VALIDATOR" \

@@ -6713,7 +6713,7 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (build-package-emit-attempt
+  (define (build-package-emit-attempt-unlocked
     [request : (& BuildPackageEmitRequest)]
     [check-closure : bool])
     (:cold) : ResultBuildPackageEmit
@@ -6744,6 +6744,38 @@
                   scope)]
               [_ (build-package-runtime-scope-release! scope)]))
           result)))))
+
+;; Each package profile shares its artifact names across compiler processes.
+;; Hold the guard from the freshness check through publication. Preflight
+;; workers run between attempts, outside the guard.
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-emit-attempt
+    [request : (& BuildPackageEmitRequest)]
+    [check-closure : bool])
+    (:cold) : ResultBuildPackageEmit
+    (let
+      [output-dir : String (fs.dirname (& request.artifact-path))]
+      [guard : String (fs.path-join (& output-dir) ".typelisp-artifact.lock")]
+      [lock : fs.FsFileLock
+        (match (fs.file-lock-acquire (& guard))
+          [(OkFsFileLock value) value]
+          [(ErrFsFileLock error)
+            (io.print-error
+              (str_cat.str-cat
+                "build: lock package artifact directory: "
+                (io.error-message error)))
+            (return (Finished 1))])]
+      [result : ResultBuildPackageEmit
+        (build-package-emit-attempt-unlocked request check-closure)]
+      (match (fs.file-lock-release lock)
+        [(OkIoUnit) result]
+        [(ErrIoUnit error)
+          (io.print-error
+            (str_cat.str-cat
+              "build: unlock package artifact directory: "
+              (io.error-message error)))
+          (Finished 1)]))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)

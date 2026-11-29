@@ -44,4 +44,5 @@ source tests/integration/range_loop_shapes.tl
 target linux-x86_64 windows-x86_64
 opt s 0 1
 in fn _tl_range_loop_shapes_fields_sum
+narrow seh-endproc
 not-contains .p2align

@@ -101,7 +101,9 @@ count = 2 ^[[:space:]]+cmpq 8\(%r[a-z0-9]+\), %r[a-z0-9]+$
 capture handle ^[[:space:]]+leaq _tl_global_len_fold_glf_items\(%rip\), (%r[a-z0-9]+)$
 match ^[[:space:]]+cmpq 8\({{handle}}\), %r[a-z0-9]+$
 match ^[[:space:]]+movq \({{handle}}\), %r
-match ^[[:space:]]+pushq 8\({{handle}}\)$
+narrow from:^\.[A-Za-z0-9_.]*bounds_ok\.[0-9]+\.cold:$
+match ^[[:space:]]+(pushq 8\({{handle}}\)|movq 8\({{handle}}\), %r8)$
+contains call .L_tl_abort_tl_oob_abort_at
 
 # RMW-2 / INL-6: each `g = g op k` update of a global cell is one
 # memory-operand instruction with no staging load before or store after it,
@@ -130,6 +132,7 @@ source tests/integration/alu_mem_operand_tie.tl
 in fn _tl_alu_mem_operand_tie_fold_words
 count = 8 ^[[:space:]]+(andq|orq|xorq|addq) \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
 not-match ^[[:space:]]+movq \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r
+narrow ranges:^_tl_alu_mem_operand_tie_fold_words:$~^[[:space:]]+ret$
 count = 4 ^[[:space:]]+movq %r[a-z0-9]+, %r[a-z0-9]+$
 
 # ...and load sinking gets the same fold for one nested expression.
@@ -138,4 +141,5 @@ source tests/integration/alu_mem_operand_tie.tl
 in fn _tl_alu_mem_operand_tie_fold_nested
 count = 8 ^[[:space:]]+(andq|orq|xorq) \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
 not-match ^[[:space:]]+movq \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r
+narrow ranges:^_tl_alu_mem_operand_tie_fold_nested:$~^[[:space:]]+ret$
 count = 4 ^[[:space:]]+movq %r[a-z0-9]+, %r[a-z0-9]+$

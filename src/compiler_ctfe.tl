@@ -4647,16 +4647,23 @@
 (define (ctfe-reflect-info-canonical-type-lookup
   [infos : (& infos CtfeReflectInfoList)]
   [name-id : i64]) : ast.AstMaybeType
+  (when
+    (and (>= infos.alias-scope 0) (ci.intern-renderable-id? name-id))
+    (let
+      [scoped-key : i64
+        (if (ci.intern-dotted? name-id)
+          (ctfe-reflect-info-alias-key infos name-id)
+          (ctfe-qualified-name-key-id infos.alias-scope name-id))]
+      (when
+        (>= scoped-key 0)
+        (match (ctfe-reflect-info-canonical-type-for-key infos scoped-key)
+          [(Some canonical) (return (Some canonical))]
+          [(No) unit]))))
   (match (ctfe-reflect-info-canonical-type-for-key
     infos
     (ctfe-name-id-key name-id))
     [(Some canonical) (Some canonical)]
-    [(No)
-      (let
-        [alias-key : i64 (ctfe-reflect-info-alias-key infos name-id)]
-        (if (< alias-key 0)
-          (No)
-          (ctfe-reflect-info-canonical-type-for-key infos alias-key)))]))
+    [(No) (No)]))
 
 ;; The key of the type a dotted name `alias.Base` names when `alias` is an
 ;; import alias of `infos.alias-scope`, split the way typecheck splits a dotted

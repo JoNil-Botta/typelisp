@@ -1847,3 +1847,35 @@ exec nm "{{dir}}/switches-linux"
 stdout contains _tl_switches_live_switch
 stdout not-contains _tl_switches_unused_switch
 end-if
+
+# #8596: the source entry discovers its package and the dependency's templates.
+case package-source-comptime-import-calls
+opt 0 2
+file typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (picks "vendor/picks")))
+end-file
+file vendor/picks/typelisp.pkg
+(package (name "picks") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file vendor/picks/src/lib.tl
+(define (pick [comptime T : type] [x : T]) : T
+  x)
+
+(define (addn [comptime n : i64] [x : i64]) : i64
+  (+ x n))
+end-file
+file src/main.tl
+(import picks.src.lib as p)
+
+(define (main) : i64
+  (p.addn 2 (p.pick (type i64) 40)))
+end-file
+step check-source
+run check "{{dir}}/src/main.tl"
+stderr empty
+step build-source
+run build "{{dir}}/src/main.tl" --target {{host-target}} --opt-level {{opt}} -o "{{dir}}/app{{exe}}"
+stderr empty
+exec "{{dir}}/app{{exe}}"
+exit 42

@@ -113598,11 +113598,12 @@
       (match maybe-alias
         [(Some import-alias)
           (if (= import-alias alias-id)
-            (if (macro-import-kind-module-alias? kind)
-              (match expected
-                [(Some target) (Some target)]
-                [(No) (Some alias-id)])
-              (No))
+            (let
+              [target : i64
+                (ast.ast-import-module-alias-target kind expected alias-id)]
+              (if (>= target 0)
+                (Some target)
+                (No)))
             (No))]
         [(No) (No)])]))
 

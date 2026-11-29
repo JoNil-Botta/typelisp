@@ -17067,13 +17067,20 @@
   [target : be_state.CompilerBackendTarget]
   [name : String]
   [emit-entry : bool]
-  [plan : be_state.CompilerBackendRuntimePlan]) : String
+  [crt-entry : bool]) : String
   (if (and
     emit-entry
     (be_facts.compiler-backend-target-windows? target)
     (string.eq name "main"))
-    (let
-      [_ : be_state.CompilerBackendRuntimePlan plan]
+    (if crt-entry
+      ;; CRT main receives a C int argc and enters without the TypeLisp
+      ;; startup that installs the current-arena sentinel.
+      "    leaq .L_tl_null_arena(%rip), %rax
+    movq %rax, %gs:0x28
+    movl %ecx, %eax
+    movq %rax, .L_tl_argc(%rip)
+    movq %rdx, .L_tl_argv(%rip)
+"
       "    movq %rcx, .L_tl_argc(%rip)
     movq %rdx, .L_tl_argv(%rip)
 ")
@@ -25598,7 +25605,7 @@
                             program-index
                             name)
                           emit-entry
-                          plan)
+                          crt-entry)
                         (compiler-backend-emit-linux-crt-main-argv-capture
                           target
                           (be_state.compiler-backend-symbol-text-index

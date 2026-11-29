@@ -440,11 +440,28 @@
       (not (string.contains (& linux) "_tl_start:"))
       (not (string.contains (& windows) "_tl_start:"))
       (not (string.contains (& library) "_tl_start:"))
+      (not (string.contains (& windows) "tl_setup_argv:"))
+      (string.contains
+        (& windows)
+        "    leaq .L_tl_null_arena(%rip), %rax
+    movq %rax, %gs:0x28
+    movl %ecx, %eax
+    movq %rax, .L_tl_argc(%rip)
+    movq %rdx, .L_tl_argv(%rip)
+")
       (match (source_tests.assemble-for-target (& windows) (Windows))
-        [(Ok obj) (< (coff-section (& obj) ".rsrc") 0)]
+        [(Ok obj)
+          (and
+            (< (coff-section (& obj) ".rsrc") 0)
+            (coff-defined-symbol-once? (& obj) "__chkstk")
+            (coff-defined-symbol-once? (& obj) "__tl_argc")
+            (coff-defined-symbol-once? (& obj) "__tl_argv"))]
         [(Err _) false])
       (match (source_tests.assemble-for-target (& library) (Windows))
-        [(Ok obj) (< (coff-section (& obj) ".rsrc") 0)]
+        [(Ok obj)
+          (and
+            (< (coff-section (& obj) ".rsrc") 0)
+            (not (coff-defined-symbol-once? (& obj) "__chkstk")))]
         [(Err _) false])
       (match (source_tests.assemble-for-target (& linux) (Linux))
         [(Ok _) true]

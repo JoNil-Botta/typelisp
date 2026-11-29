@@ -3502,8 +3502,8 @@
 ;; then cross the load/lower boundary without borrowing the retiring arena.
 (define (compiler-driver-diagnostic-copy-to-state-surface
   [state : CompilerDriverState]
-  [diag : (Box compiler_diagnostic.CompilerDiagnostic)]) : (Box
-    compiler_diagnostic.CompilerDiagnostic)
+  [diag : (Box compiler_diagnostic.CompilerDiagnostic)])
+  (:cold) : (Box compiler_diagnostic.CompilerDiagnostic)
   (in-arena
     (unsafe
       (arena.from-raw-handle (compiler-driver-state-surface-arena state)))
@@ -6122,7 +6122,8 @@
   (str_cat.str-cat name " " (string.int->string value) "\n"))
 
 (define (compiler-driver-ir-summary-render
-  [summary : compiler_ir_types.CompilerIrSummary]) : String
+  [summary : compiler_ir_types.CompilerIrSummary])
+  (:cold) : String
   (let
     [out : String "typelisp-ir-summary v1\n"]
     (set!
@@ -6329,7 +6330,8 @@
   [stdlib-roots : svec.Vec]
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
-  [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerDriver
+  [cfgs : sym_i64_env.SymI64Env])
+  (:cold) : ResultCompilerDriver
   (compiler-driver-emit-ir-summary-lowered-result-with-level
     (compiler-driver-load-and-lower-pic-image-with-state
       (owned_view.compiler-owned-shared-view state)
@@ -6346,7 +6348,8 @@
   [type-segment-bases : i64]
   [optimized : compiler_ir_types.CompilerIrProgram]
   [dump-pass : String]
-  [advisories : compiler_diagnostic.CompilerAdvisoryList]) : ResultCompilerDriver
+  [advisories : compiler_diagnostic.CompilerAdvisoryList])
+  (:cold) : ResultCompilerDriver
   (let
     [verify-error : String
       (compiler_optimize.compiler-opt-debug-verification-error)]
@@ -6475,7 +6478,8 @@
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
   [cfgs : sym_i64_env.SymI64Env]
-  [dump-pass : String]) : ResultCompilerDriver
+  [dump-pass : String])
+  (:cold) : ResultCompilerDriver
   (compiler-driver-emit-ir-text-lowered-result-with-level
     (compiler-driver-load-and-lower-pic-image-with-state
       (owned_view.compiler-owned-shared-view state)
@@ -6497,7 +6501,8 @@
 ;; source file. Keep `compiler-diagnostic-render` as the stable flat form for
 ;; LSP, public-tool, and other machine-readable consumers.
 (define (compiler-driver-render-source-diagnostic
-  [diag : compiler_diagnostic.CompilerDiagnostic]) : String
+  [diag : compiler_diagnostic.CompilerDiagnostic])
+  (:cold) : String
   (let
     [sources : CompilerDriverDiagnosticSources
       (compiler-driver-diagnostic-sources-new)]
@@ -6513,13 +6518,15 @@
   (sources (__tl_dyn-array compiler_diagnostic.CompilerDiagnosticSource))
   (count i64))
 
-(define (compiler-driver-diagnostic-sources-new) : CompilerDriverDiagnosticSources
+(define (compiler-driver-diagnostic-sources-new)
+  (:cold) : CompilerDriverDiagnosticSources
   (CompilerDriverDiagnosticSources
     (__tl_make-array String 4)
     (__tl_make-array compiler_diagnostic.CompilerDiagnosticSource 4)
     0))
 
-(define (compiler-driver-diagnostic-source-read [path : (& path str)]) : compiler_diagnostic.CompilerDiagnosticSource
+(define (compiler-driver-diagnostic-source-read [path : (& path str)])
+  (:cold) : compiler_diagnostic.CompilerDiagnosticSource
   (compiler_diagnostic.compiler-diagnostic-source-index
     (if (string.eq path "")
       ""
@@ -6537,7 +6544,8 @@
 ;; no earlier diagnostic named it.
 (define (compiler-driver-diagnostic-sources-slot
   [sources : (&mut sources CompilerDriverDiagnosticSources)]
-  [path : String]) : i64
+  [path : String])
+  (:cold) : i64
   (let
     [slot : i64 0]
     [found : i64 (- 0 1)]
@@ -6584,7 +6592,8 @@
 ;; reusing the batch's already read and indexed texts.
 (define (compiler-driver-render-source-diagnostic-from
   [sources : (&mut sources CompilerDriverDiagnosticSources)]
-  [diag : compiler_diagnostic.CompilerDiagnostic]) : String
+  [diag : compiler_diagnostic.CompilerDiagnostic])
+  (:cold) : String
   (let
     [path : String (compiler_diagnostic.compiler-diagnostic-path (& diag))]
     [load-failure? : bool

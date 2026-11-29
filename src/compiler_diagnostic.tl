@@ -790,7 +790,8 @@
 (define (compiler-diagnostic-code-registry-count) : i64
   41)
 
-(define (compiler-diagnostic-code-registry-code [index : i64]) : String
+(define (compiler-diagnostic-code-registry-code [index : i64])
+  (:cold) : String
   (cond
     [(= index 0) (compiler-diagnostic-code-parse)]
     [(= index 1) (compiler-diagnostic-code-typecheck)]
@@ -837,7 +838,8 @@
     [(= index 40) (compiler-diagnostic-code-for-macro-kind (ComptimeFuel))]
     [else ""]))
 
-(define (compiler-diagnostic-code-registry-title [index : i64]) : String
+(define (compiler-diagnostic-code-registry-title [index : i64])
+  (:cold) : String
   (cond
     [(= index 0) "parse error"]
     [(= index 1) "unclassified typecheck error"]
@@ -965,20 +967,23 @@
       (CompilerDiagnosticFixSeq (__tl_make-array CompilerDiagnosticFix 0) 0))))
 
 (define (compiler-diagnostic-copy-maybe-string
-  [value : (& CompilerDiagnosticMaybeString)]) : CompilerDiagnosticMaybeString
+  [value : (& CompilerDiagnosticMaybeString)])
+  (:cold) : CompilerDiagnosticMaybeString
   (match value
     [CompilerDiagnosticNoString CompilerDiagnosticNoString]
     [(CompilerDiagnosticSomeString text)
       (CompilerDiagnosticSomeString (string.copy (& text)))]))
 
 (define (compiler-diagnostic-copy-maybe-string-ref
-  [value : (& value CompilerDiagnosticMaybeString)]) : CompilerDiagnosticMaybeString
+  [value : (& value CompilerDiagnosticMaybeString)])
+  (:cold) : CompilerDiagnosticMaybeString
   (match value
     [CompilerDiagnosticNoString CompilerDiagnosticNoString]
     [(CompilerDiagnosticSomeString text)
       (CompilerDiagnosticSomeString (string.copy (& text)))]))
 
-(define (compiler-diagnostic-copy-span [span : (& CompilerDiagnosticSpan)]) : CompilerDiagnosticSpan
+(define (compiler-diagnostic-copy-span [span : (& CompilerDiagnosticSpan)])
+  (:cold) : CompilerDiagnosticSpan
   (CompilerDiagnosticSpan
     (string.copy (& span.path))
     span.start-line
@@ -1003,7 +1008,8 @@
 ;; source diagnostic isolated while retaining the established newest-first order.
 (define (compiler-diagnostic-label-list-prepend
   [label : CompilerDiagnosticLabel]
-  [labels : CompilerDiagnosticLabelList]) : CompilerDiagnosticLabelList
+  [labels : CompilerDiagnosticLabelList])
+  (:cold) : CompilerDiagnosticLabelList
   (let
     [count : i64 labels.len]
     [src : (__tl_dyn-array CompilerDiagnosticLabel) labels.slots]
@@ -1017,7 +1023,8 @@
     (CompilerDiagnosticLabelList dst (+ count 1))))
 
 (define (compiler-diagnostic-copy-label-list
-  [labels : CompilerDiagnosticLabelList]) : CompilerDiagnosticLabelList
+  [labels : CompilerDiagnosticLabelList])
+  (:cold) : CompilerDiagnosticLabelList
   (let
     [count : i64 labels.len]
     [src : (__tl_dyn-array CompilerDiagnosticLabel) labels.slots]
@@ -1036,7 +1043,8 @@
     (CompilerDiagnosticLabelList dst count)))
 
 (define (compiler-diagnostic-copy-label-list-ref
-  [labels : (& labels CompilerDiagnosticLabelList)]) : CompilerDiagnosticLabelList
+  [labels : (& labels CompilerDiagnosticLabelList)])
+  (:cold) : CompilerDiagnosticLabelList
   (let
     [count : i64 labels.len]
     [dst : (__tl_dyn-array CompilerDiagnosticLabel)
@@ -1068,7 +1076,8 @@
 ;; Notes have the same persistent newest-first attachment contract as labels.
 (define (compiler-diagnostic-note-list-prepend
   [note : String]
-  [notes : CompilerDiagnosticNoteList]) : CompilerDiagnosticNoteList
+  [notes : CompilerDiagnosticNoteList])
+  (:cold) : CompilerDiagnosticNoteList
   (let
     [count : i64 notes.len]
     [src : (__tl_dyn-array String) notes.slots]
@@ -1081,7 +1090,8 @@
     (CompilerDiagnosticNoteList dst (+ count 1))))
 
 (define (compiler-diagnostic-copy-note-list
-  [notes : CompilerDiagnosticNoteList]) : CompilerDiagnosticNoteList
+  [notes : CompilerDiagnosticNoteList])
+  (:cold) : CompilerDiagnosticNoteList
   (let
     [count : i64 notes.len]
     [src : (__tl_dyn-array String) notes.slots]
@@ -1091,7 +1101,8 @@
     (CompilerDiagnosticNoteList dst count)))
 
 (define (compiler-diagnostic-copy-note-list-ref
-  [notes : (& notes CompilerDiagnosticNoteList)]) : CompilerDiagnosticNoteList
+  [notes : (& notes CompilerDiagnosticNoteList)])
+  (:cold) : CompilerDiagnosticNoteList
   (let
     [count : i64 notes.len]
     [dst : (__tl_dyn-array String) (__tl_make-array String count)]
@@ -1102,13 +1113,15 @@
     (CompilerDiagnosticNoteList dst count)))
 
 (define (clone-compiler-diagnostic-text-edit
-  [edit : (& CompilerDiagnosticTextEdit)]) : CompilerDiagnosticTextEdit
+  [edit : (& CompilerDiagnosticTextEdit)])
+  (:cold) : CompilerDiagnosticTextEdit
   (CompilerDiagnosticTextEdit
     (compiler-diagnostic-copy-span (& edit.span))
     (string.copy (& edit.replacement))))
 
 (define (compiler-diagnostic-copy-text-edit-list
-  [edits : (& CompilerDiagnosticTextEditSeq)]) : CompilerDiagnosticTextEditSeq
+  [edits : (& CompilerDiagnosticTextEditSeq)])
+  (:cold) : CompilerDiagnosticTextEditSeq
   (let
     [count : i64 edits.len]
     [dst : (__tl_dyn-array CompilerDiagnosticTextEdit)
@@ -1131,7 +1144,8 @@
     (compiler-diagnostic-copy-text-edit-list (& fix.edits))))
 
 (define (compiler-diagnostic-copy-fix-list-ref
-  [fixes : (& CompilerDiagnosticFixSeq)]) : CompilerDiagnosticFixSeq
+  [fixes : (& CompilerDiagnosticFixSeq)])
+  (:cold) : CompilerDiagnosticFixSeq
   (let
     [count : i64 fixes.len]
     [dst : (__tl_dyn-array CompilerDiagnosticFix)
@@ -1142,7 +1156,8 @@
         (clone-compiler-diagnostic-fix (& (array-ref fixes.slots index)))))
     (CompilerDiagnosticFixSeq dst count)))
 
-(define (compiler-diagnostic-copy [diag : CompilerDiagnostic]) : CompilerDiagnostic
+(define (compiler-diagnostic-copy [diag : CompilerDiagnostic])
+  (:cold) : CompilerDiagnostic
   (CompilerDiagnostic
     (string.copy (& diag.message))
     diag.level
@@ -1154,7 +1169,8 @@
     (compiler-diagnostic-copy-note-list diag.notes)
     (compiler-diagnostic-copy-fix-list-ref (& diag.fixes))))
 
-(define (compiler-diagnostic-copy-ref [diag : (& diag CompilerDiagnostic)]) : CompilerDiagnostic
+(define (compiler-diagnostic-copy-ref [diag : (& diag CompilerDiagnostic)])
+  (:cold) : CompilerDiagnostic
   (CompilerDiagnostic
     (string.copy (& diag.message))
     (compiler-diagnostic-level diag)
@@ -1203,7 +1219,8 @@
 
 (define (compiler-diagnostic-edit-effective-path
   [diagnostic-path : String]
-  [edit : CompilerDiagnosticTextEdit]) : String
+  [edit : CompilerDiagnosticTextEdit])
+  (:cold) : String
   (let
     [span : CompilerDiagnosticSpan edit.span]
     [path : String (compiler-diagnostic-span-path span)]
@@ -1214,7 +1231,8 @@
 (define (compiler-diagnostic-edit-overlaps?
   [diagnostic-path : String]
   [left : CompilerDiagnosticTextEdit]
-  [right : CompilerDiagnosticTextEdit]) : bool
+  [right : CompilerDiagnosticTextEdit])
+  (:cold) : bool
   (let
     [left-span : CompilerDiagnosticSpan
       (compiler-diagnostic-place-shared-view left.span)]
@@ -1258,7 +1276,8 @@
   [edit : (& CompilerDiagnosticTextEdit)]
   [slots : (& slots (__tl_dyn-array CompilerDiagnosticTextEdit))]
   [count : i64]
-  [start : i64]) : bool
+  [start : i64])
+  (:cold) : bool
   (let
     [cursor : i64 start]
     [found : bool false]
@@ -1274,7 +1293,8 @@
 
 (define (compiler-diagnostic-edit-list-valid?
   [diagnostic-path : String]
-  [edits : CompilerDiagnosticTextEditSeq]) : bool
+  [edits : CompilerDiagnosticTextEditSeq])
+  (:cold) : bool
   (let
     [count : i64 edits.len]
     [slots : (__tl_dyn-array CompilerDiagnosticTextEdit) edits.slots]
@@ -1319,7 +1339,8 @@
   [text-path : (& text-path str)]
   [head-lines : i64]
   [head-path : (& head-path str)]
-  [tail-path : (& tail-path str)]) : CompilerDiagnosticSpan
+  [tail-path : (& tail-path str)])
+  (:cold) : CompilerDiagnosticSpan
   (let
     [start-line : i64 (compiler-diagnostic-span-start-line span)]
     [path : String (compiler-diagnostic-span-path span)]
@@ -1345,7 +1366,8 @@
   [text-path : (& text-path str)]
   [head-lines : i64]
   [head-path : (& head-path str)]
-  [tail-path : (& tail-path str)]) : CompilerDiagnosticTextEdit
+  [tail-path : (& tail-path str)])
+  (:cold) : CompilerDiagnosticTextEdit
   (CompilerDiagnosticTextEdit
     (compiler-diagnostic-span-split-at-line
       edit.span
@@ -1360,7 +1382,8 @@
   [text-path : (& text-path str)]
   [head-lines : i64]
   [head-path : (& head-path str)]
-  [tail-path : (& tail-path str)]) : CompilerDiagnosticTextEditSeq
+  [tail-path : (& tail-path str)])
+  (:cold) : CompilerDiagnosticTextEditSeq
   (let
     [count : i64 edits.len]
     [src : (__tl_dyn-array CompilerDiagnosticTextEdit) edits.slots]
@@ -1383,7 +1406,8 @@
   [text-path : (& text-path str)]
   [head-lines : i64]
   [head-path : (& head-path str)]
-  [tail-path : (& tail-path str)]) : CompilerDiagnosticFixSeq
+  [tail-path : (& tail-path str)])
+  (:cold) : CompilerDiagnosticFixSeq
   (let
     [count : i64 fixes.len]
     [src : (__tl_dyn-array CompilerDiagnosticFix) fixes.slots]
@@ -1425,7 +1449,8 @@
 (define (compiler-diagnostic-from-span
   [path : String]
   [span : token.SourceSpan]
-  [message : String]) : CompilerDiagnostic
+  [message : String])
+  (:cold) : CompilerDiagnostic
   (compiler-diagnostic-new
     message
     CompilerDiagnosticError
@@ -1463,7 +1488,8 @@
 ;; Coded by the error's kind.
 (define (compiler-diagnostic-from-source-error
   [path : String]
-  [err : token.SourceError]) : CompilerDiagnostic
+  [err : token.SourceError])
+  (:cold) : CompilerDiagnostic
   (let
     [kind : CompilerParseKind
       (compiler-diagnostic-parse-kind-of-source-error
@@ -1482,7 +1508,8 @@
 
 (define (compiler-diagnostic-with-path
   [diag : (& CompilerDiagnostic)]
-  [path : (& str)]) : CompilerDiagnostic
+  [path : (& str)])
+  (:cold) : CompilerDiagnostic
   (CompilerDiagnostic
     (compiler-diagnostic-message diag)
     (compiler-diagnostic-level diag)
@@ -1509,7 +1536,8 @@
   [text-path : (& text-path str)]
   [head-lines : i64]
   [head-path : (& head-path str)]
-  [tail-path : (& tail-path str)]) : CompilerDiagnosticLabelList
+  [tail-path : (& tail-path str)])
+  (:cold) : CompilerDiagnosticLabelList
   (let
     [count : i64 labels.len]
     [dst : (__tl_dyn-array CompilerDiagnosticLabel)
@@ -1539,7 +1567,8 @@
   [text-path : (& str)]
   [head-lines : i64]
   [head-path : (& str)]
-  [tail-path : (& str)]) : CompilerDiagnostic
+  [tail-path : (& str)])
+  (:cold) : CompilerDiagnostic
   (CompilerDiagnostic
     (compiler-diagnostic-message diag)
     (compiler-diagnostic-level diag)
@@ -1568,7 +1597,8 @@
 
 (define (compiler-diagnostic-with-fallback-path
   [diag : CompilerDiagnostic]
-  [path : String]) : CompilerDiagnostic
+  [path : String])
+  (:cold) : CompilerDiagnostic
   (if (and
     (not (string.eq path ""))
     (string.eq (compiler-diagnostic-path diag) ""))
@@ -1577,7 +1607,8 @@
 
 (define (compiler-diagnostic-with-level
   [diag : (& CompilerDiagnostic)]
-  [level : CompilerDiagnosticLevel]) : CompilerDiagnostic
+  [level : CompilerDiagnosticLevel])
+  (:cold) : CompilerDiagnostic
   (CompilerDiagnostic
     (compiler-diagnostic-message diag)
     level
@@ -1619,7 +1650,8 @@
 
 (define (compiler-diagnostic-with-help
   [diag : (& CompilerDiagnostic)]
-  [help : String]) : CompilerDiagnostic
+  [help : String])
+  (:cold) : CompilerDiagnostic
   (CompilerDiagnostic
     (compiler-diagnostic-message diag)
     (compiler-diagnostic-level diag)
@@ -1634,7 +1666,8 @@
 (define (compiler-diagnostic-with-secondary
   [diag : (& CompilerDiagnostic)]
   [span : CompilerDiagnosticSpan]
-  [label : CompilerDiagnosticMaybeString]) : CompilerDiagnostic
+  [label : CompilerDiagnosticMaybeString])
+  (:cold) : CompilerDiagnostic
   (CompilerDiagnostic
     (compiler-diagnostic-message diag)
     (compiler-diagnostic-level diag)
@@ -1675,7 +1708,8 @@
 (define (compiler-diagnostic-secondary-present?
   [diag : (& diag CompilerDiagnostic)]
   [span : (& span CompilerDiagnosticSpan)]
-  [label : (& CompilerDiagnosticMaybeString)]) : bool
+  [label : (& CompilerDiagnosticMaybeString)])
+  (:cold) : bool
   (let
     [labels : CompilerDiagnosticLabelList
       (compiler-diagnostic-secondary-spans diag)]
@@ -1698,7 +1732,8 @@
 (define (compiler-diagnostic-with-secondary-if-new
   [diag : CompilerDiagnostic]
   [span : (& CompilerDiagnosticSpan)]
-  [label : (& CompilerDiagnosticMaybeString)]) : CompilerDiagnostic
+  [label : (& CompilerDiagnosticMaybeString)])
+  (:cold) : CompilerDiagnostic
   (if (compiler-diagnostic-secondary-present? diag span label)
     diag
     (compiler-diagnostic-with-secondary
@@ -1708,7 +1743,8 @@
 
 (define (compiler-diagnostic-with-note
   [diag : CompilerDiagnostic]
-  [note : String]) : CompilerDiagnostic
+  [note : String])
+  (:cold) : CompilerDiagnostic
   (CompilerDiagnostic
     (compiler-diagnostic-message diag)
     (compiler-diagnostic-level diag)
@@ -1724,7 +1760,8 @@
 
 (define (compiler-diagnostic-with-primary-span
   [diag : (& CompilerDiagnostic)]
-  [span : CompilerDiagnosticSpan]) : CompilerDiagnostic
+  [span : CompilerDiagnosticSpan])
+  (:cold) : CompilerDiagnostic
   (CompilerDiagnostic
     (compiler-diagnostic-message diag)
     (compiler-diagnostic-level diag)
@@ -1741,7 +1778,8 @@
 ;; backend to stamp an error message onto a function's source span.
 (define (compiler-diagnostic-with-message
   [diag : (& CompilerDiagnostic)]
-  [message : String]) : CompilerDiagnostic
+  [message : String])
+  (:cold) : CompilerDiagnostic
   (CompilerDiagnostic
     message
     (compiler-diagnostic-level diag)
@@ -1759,7 +1797,8 @@
   (CompilerDiagnosticTextEdit span replacement))
 
 (define (compiler-diagnostic-text-edit-single
-  [edit : CompilerDiagnosticTextEdit]) : CompilerDiagnosticTextEditSeq
+  [edit : CompilerDiagnosticTextEdit])
+  (:cold) : CompilerDiagnosticTextEditSeq
   (let
     [slots : (__tl_dyn-array CompilerDiagnosticTextEdit)
       (__tl_make-array CompilerDiagnosticTextEdit 1)]
@@ -1776,7 +1815,8 @@
 ;; a persistent update, so the source diagnostic must keep its own fix list.
 (define (compiler-diagnostic-fix-prepend
   [fix : CompilerDiagnosticFix]
-  [fixes : CompilerDiagnosticFixSeq]) : CompilerDiagnosticFixSeq
+  [fixes : CompilerDiagnosticFixSeq])
+  (:cold) : CompilerDiagnosticFixSeq
   (let
     [count : i64 fixes.len]
     [src : (__tl_dyn-array CompilerDiagnosticFix) fixes.slots]
@@ -1794,7 +1834,8 @@
 ;; admitted to the diagnostic. Empty paths inherit the primary source path.
 (define (compiler-diagnostic-with-fix
   [diag : CompilerDiagnostic]
-  [fix : (& CompilerDiagnosticFix)]) : CompilerDiagnostic
+  [fix : (& CompilerDiagnosticFix)])
+  (:cold) : CompilerDiagnostic
   (if (compiler-diagnostic-fix-valid?
     (compiler-diagnostic-path diag)
     (owned_view.compiler-owned-reference-shared-view fix))
@@ -1846,7 +1887,8 @@
 
 (define (compiler-diagnostic-render-flat-secondaries
   [primary-path : String]
-  [labels : (& CompilerDiagnosticLabelList)]) : String
+  [labels : (& CompilerDiagnosticLabelList)])
+  (:cold) : String
   (let
     [count : i64 (compiler-diagnostic-label-list-count labels)]
     [out : text_buf.TextBuf (text_buf.empty)]
@@ -1858,7 +1900,8 @@
           (compiler-diagnostic-label-list-get labels index))))
     (text_buf.render out)))
 
-(define (compiler-diagnostic-render [diag : (& diag CompilerDiagnostic)]) : String
+(define (compiler-diagnostic-render [diag : (& diag CompilerDiagnostic)])
+  (:cold) : String
   (str_cat.str-cat
     (compiler-diagnostic-path diag)
     ":"
@@ -1878,21 +1921,24 @@
     [(CompilerDiagnosticWarning) "warning"]
     [(CompilerDiagnosticNote) "note"]))
 
-(define (compiler-diagnostic-repeat [chunk : (& str)] [count : i64]) : String
+(define (compiler-diagnostic-repeat [chunk : (& str)] [count : i64])
+  (:cold) : String
   (let
     [out : text_buf.TextBuf (text_buf.empty)]
     (for [idx (iterator.range 0 count)]
       (text_buf.append! out (string.copy chunk)))
     (text_buf.render out)))
 
-(define (compiler-diagnostic-line-gutter [line : i64]) : String
+(define (compiler-diagnostic-line-gutter [line : i64])
+  (:cold) : String
   (let
     [line-text : String (string.int->string line)]
     (if (< line 10)
       (str_cat.str-cat " " line-text)
       line-text)))
 
-(define (compiler-diagnostic-blank-gutter [line : i64]) : String
+(define (compiler-diagnostic-blank-gutter [line : i64])
+  (:cold) : String
   (compiler-diagnostic-repeat
     " "
     (string.string-length (compiler-diagnostic-line-gutter line))))
@@ -1931,7 +1977,8 @@
   (line-starts (__tl_dyn-array i64))
   (lines i64))
 
-(define (compiler-diagnostic-source-index [text : String]) : CompilerDiagnosticSource
+(define (compiler-diagnostic-source-index [text : String])
+  (:cold) : CompilerDiagnosticSource
   (let
     [n : i64 (string.string-length text)]
     [newlines : i64 0]
@@ -1987,7 +2034,8 @@
 
 (define (compiler-diagnostic-render-span-location-with-fallback
   [fallback-path : String]
-  [span : CompilerDiagnosticSpan]) : String
+  [span : CompilerDiagnosticSpan])
+  (:cold) : String
   (let
     [path : String (compiler-diagnostic-span-path span)]
     [display-path : String
@@ -2004,13 +2052,15 @@
       "\n")))
 
 (define (compiler-diagnostic-render-span-location
-  [span : (& CompilerDiagnosticSpan)]) : String
+  [span : (& CompilerDiagnosticSpan)])
+  (:cold) : String
   (compiler-diagnostic-render-span-location-with-fallback
     ""
     (owned_view.compiler-owned-reference-shared-view span)))
 
 (define (compiler-diagnostic-render-location
-  [diag : (& diag CompilerDiagnostic)]) : String
+  [diag : (& diag CompilerDiagnostic)])
+  (:cold) : String
   (let
     [span : CompilerDiagnosticSpan (compiler-diagnostic-primary-span diag)]
     (compiler-diagnostic-render-span-location (& span))))
@@ -2024,7 +2074,8 @@
 (define (compiler-diagnostic-render-source-snippet
   [span : (& span CompilerDiagnosticSpan)]
   [source : (& source CompilerDiagnosticSource)]
-  [label-suffix : (& label-suffix str)]) : String
+  [label-suffix : (& label-suffix str)])
+  (:cold) : String
   (match (compiler-diagnostic-source-line
     source
     (compiler-diagnostic-span-start-line span))
@@ -2090,7 +2141,8 @@
 (define (compiler-diagnostic-render-secondary-spans
   [primary-path : (& str)]
   [source : (& source CompilerDiagnosticSource)]
-  [labels : (& CompilerDiagnosticLabelList)]) : String
+  [labels : (& CompilerDiagnosticLabelList)])
+  (:cold) : String
   (let
     [count : i64 (compiler-diagnostic-label-list-count labels)]
     [out : text_buf.TextBuf (text_buf.empty)]
@@ -2148,7 +2200,8 @@
 
 (define (compiler-diagnostic-render-source
   [diag : CompilerDiagnostic]
-  [source : String]) : String
+  [source : String])
+  (:cold) : String
   (let
     [indexed : CompilerDiagnosticSource
       (compiler-diagnostic-source-index source)]
@@ -2158,7 +2211,8 @@
 ;; callers rendering several diagnostics against one text.
 (define (compiler-diagnostic-render-indexed-source
   [diag : (& CompilerDiagnostic)]
-  [source : (& source CompilerDiagnosticSource)]) : String
+  [source : (& source CompilerDiagnosticSource)])
+  (:cold) : String
   (compiler-diagnostic-render-indexed-source-with-labels
     diag
     source

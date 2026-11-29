@@ -26734,7 +26734,8 @@
 (define (compiler-reg-trace-depth-set!
   [out : (&mut out (__tl_dyn-array i64))]
   [set : (& live.CompilerLiveI64Set)]
-  [depth : i64]) : unit
+  [depth : i64])
+  (:cold) : unit
   (let
     [words : i64 (live.compiler-live-set-word-count set)]
     (for [word-index (iterator.range 0 words)]
@@ -26757,7 +26758,8 @@
 (define (compiler-reg-trace-depth-instr!
   [out : (&mut out (__tl_dyn-array i64))]
   [instr : (& ir.CompilerIrInstr)]
-  [depth : i64]) : unit
+  [depth : i64])
+  (:cold) : unit
   (let
     [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
     [id-count : i64 (live.compiler-live-instr-use-ids! instr)]
@@ -26793,7 +26795,8 @@
 (define (compiler-reg-trace-depths
   [blocks : (& ir.CompilerIrBlockList)]
   [depths : (& depths (__tl_dyn-array i64))]
-  [vars : i64]) : (__tl_dyn-array i64)
+  [vars : i64])
+  (:cold) : (__tl_dyn-array i64)
   (let
     [out : (__tl_dyn-array i64) (__tl_make-array i64 (+ vars 1))]
     [seq : ir.CompilerIrBlockSeq
@@ -26827,7 +26830,8 @@
 (define (compiler-reg-trace-crossing-prefix
   [blocks : (& ir.CompilerIrBlockList)]
   [call-points : (& live.CompilerLiveI64Set)]
-  [depths : (& (__tl_dyn-array i64))]) : (__tl_dyn-array i64)
+  [depths : (& (__tl_dyn-array i64))])
+  (:cold) : (__tl_dyn-array i64)
   (let
     [seq : ir.CompilerIrBlockSeq
       (live.compiler-live-ir-block-list-to-seq blocks)]
@@ -26880,7 +26884,8 @@
 (define (compiler-reg-trace-var-crossings
   [interval-index : (& CompilerRegIntervalIndex)]
   [prefix : (& prefix (__tl_dyn-array i64))]
-  [var : i64]) : i64
+  [var : i64])
+  (:cold) : i64
   (let
     [starts : (__tl_dyn-array i64)
       (owned_view.compiler-owned-reference-shared-view
@@ -27001,7 +27006,8 @@
   [call-points : (& live.CompilerLiveI64Set)]
   [call-split : (& CompilerRegCallSplit)]
   [forced-spill-from : i64]
-  [split-from : i64]) : unit
+  [split-from : i64])
+  (:cold) : unit
   (match func
     [(Function name _ _ vars blocks _ _)
       (let

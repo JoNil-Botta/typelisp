@@ -105168,11 +105168,9 @@
   [source-spans : (& ir.CompilerSourceSpans)]
   [function : ir.CompilerIrSymbolId]
   [instr : (& ir.CompilerIrInstr)]) : ir.CompilerMaybeSourceLocation
-  (if (or
-    (ir.compiler-source-spans-debug? source-spans)
-    (opt-runtime-abort-instr? instr))
+  (if (ir.compiler-source-spans-debug? source-spans)
     (ir.compiler-source-spans-lookup-instr-location source-spans function instr)
-    (No)))
+    (opt-source-spans-lookup-instr-location source-spans function instr)))
 
 (defstruct OptInlineCloneCtx
   (caller i64)

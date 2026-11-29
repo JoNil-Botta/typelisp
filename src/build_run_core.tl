@@ -2856,7 +2856,7 @@
         (string.int->string (string.string-length (& header))))
       (process.command-with-stdin
         (process.command-with-argv-vec command (& argv))
-        (string.append header (byte_buf.to-string payload))))))
+        (str_cat.str-cat header (byte_buf.to-string payload))))))
 
 (define (source-tool-read-worker-header!
   [args : (&mut cli_option.CliArgs)]

@@ -1,0 +1,25 @@
+# Wave 2 spmd_image_conv SSE2 (strict ISA guard) and AVX2 vector codegen shapes.
+
+target -
+opt -
+
+case sse2-spmd-image-conv-shape
+source benchmarks/spmd_image_conv/bench.tl
+mode sse2
+opt 2
+in asm
+contains movups
+contains mulps
+contains addps
+contains subps
+not-match ^[[:space:]]+(v[a-z0-9]+|pmulld|pblend[a-z0-9]*|pcmpeqq|pcmpgtq|pshufb|hadd[a-z0-9]*|pmovsx[a-z0-9]*|pmovzx[a-z0-9]*)([[:space:]]|$)
+
+case avx2-spmd-image-conv-shape
+source benchmarks/spmd_image_conv/bench.tl
+mode avx2
+opt 2
+in asm
+contains vmovups
+contains vmulps
+contains vaddps
+contains vsubps

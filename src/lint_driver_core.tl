@@ -763,7 +763,7 @@
                     resolved.alias
                     span)))]
             [_ No])]
-        [(Err _) No])]
+        [_ No])]
     [_ No]))
 
 (define (selfhost-lint-program-with-selected-items
@@ -1256,7 +1256,7 @@
           (owned_view.compiler-owned-shared-view path)
           (owned_view.compiler-owned-shared-view stdlib-roots)
           (owned_view.compiler-owned-shared-view import-edge))
-          [(Err _) unit]
+          [(or (Err _) (ManifestError _)) unit]
           [(Ok resolved)
             (match (selfhost-lint-unsafe-surface-cache-load! resolved cfgs)
               [(Miss) unit]
@@ -3261,6 +3261,7 @@
                   (owned_view.compiler-owned-shared-view import-path)
                   expected-module
                   (& stdlib-roots)))
+                [(ManifestError diag) (Err diag)]
                 [(Err message)
                   (Err
                     (box
@@ -4222,15 +4223,12 @@
   [prefer-dotted-field : bool]
   [name-case : bool]
   [flat-output : bool]) : i64
-  (match (package_source_core.package-source-discover-for
+  (match (package_source_core.package-source-discover-diagnostic-for
     "lint"
     manifest-path
     has-manifest)
-    [(Err message)
-      (cdiag.compiler-diagnostic-report-tool-error
-        (ToolDiscovery)
-        ""
-        (str_cat.str-cat message "\n"))
+    [(Err failure)
+      (build_run_core.source-tool-report-package-source-failure failure true)
       1]
     [(Ok source-set)
       (compiler_load.compiler-command-session-finish
@@ -4279,10 +4277,9 @@
       (& cli-options)
       (& source-set.manifest))
       [(Ok) unit]
-      [(Err message)
-        (events.report-error
-          (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
-        (return 1)])
+      [(Err failure)
+        (return
+          (build_run_core.source-tool-report-dependency-worker-failure failure))])
     (compiler_load.compiler-load-session-set-package-profile!
       (compiler_load.compiler-load-serial-test-session-state)
       options.profile)

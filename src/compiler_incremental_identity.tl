@@ -112,7 +112,13 @@
   (Assembly)
   (Object)
   (IrSummary)
-  (IrDump String))
+  (IrDump String)
+  (SourceDiscovery)
+  (MacroExpansion)
+  (Comptime)
+  (TlciCatalog)
+  (HostTransformer)
+  (NativeLink))
 
 ;; Every composite child carries a nominal domain, its own schema, the exact
 ;; canonical material length used by its producer, and a fixed SHA-256 digest.
@@ -148,9 +154,8 @@
 
 (stdlib.clone.gen-clone CompilerIncrementalConfigField)
 
-;; This synthetic resolved record makes known material dimensions explicit
-;; without pretending to freeze the compiler's still-distributed CLI/config
-;; precedence.  Newly material options can be carried as canonical extensions.
+;; Explicit synthetic configuration for standalone identity fixtures.
+;; Compiler phase callers use the resolved ConfigurationProjection record.
 (defstruct CompilerIncrementalConfiguration
   (target String)
   (profile String)
@@ -176,7 +181,8 @@
   (CodegenTarget String String String)
   ;; Sequence order is semantic here.  The sequence name plus ordinal survives
   ;; outer set sorting; duplicate ordinals in one sequence are rejected.
-  (OrderedChild String i64 CompilerIncrementalChildIdentity))
+  (OrderedChild String i64 CompilerIncrementalChildIdentity)
+  (ConfigurationProjection CompilerIncrementalContentIdentity))
 
 (defstruct CompilerIncrementalQuery
   (kind CompilerIncrementalQueryKind)
@@ -411,7 +417,40 @@
     [(Assembly) 5]
     [(Object) 6]
     [(IrSummary) 7]
-    [(IrDump _) 8]))
+    [(IrDump _) 8]
+    [(SourceDiscovery) 9]
+    [(MacroExpansion) 10]
+    [(Comptime) 11]
+    [(TlciCatalog) 12]
+    [(HostTransformer) 13]
+    [(NativeLink) 14]))
+
+;; The query kind chooses the projection domain. Native link owns a
+;; separate manifest/profile child under #7494.
+(define (compiler-incremental-configuration-domain
+  [kind : (& CompilerIncrementalQueryKind)]) : String
+  (match kind
+    [(SourceDiscovery) "typelisp.config.discovery"]
+    [(or (Parse) (MacroExpansion) (Comptime) (Typecheck))
+      "typelisp.config.frontend"]
+    [(TlciCatalog) "typelisp.config.tlci-catalog"]
+    [(HostTransformer) "typelisp.config.host-transformer"]
+    [(Lower) "typelisp.config.lower"]
+    [(or (Optimize) (IrSummary) (IrDump _)) "typelisp.config.optimize"]
+    [(or (Assembly) (Object)) "typelisp.config.backend"]
+    [(NativeLink) ""]))
+
+(define (compiler-incremental-projection-valid?
+  [projection : (& CompilerIncrementalContentIdentity)]
+  [kind : (& CompilerIncrementalQueryKind)]
+  [limits : (& CompilerIncrementalIdentityLimits)]) : bool
+  (and
+    (= projection.schema 1)
+    (> projection.exact-length 0)
+    (<= projection.exact-length limits.max-transcript-bytes)
+    (compiler-incremental-string-eq?
+      (& projection.domain)
+      (& (compiler-incremental-configuration-domain kind)))))
 
 (define (compiler-incremental-input-tag
   [input : (& input CompilerIncrementalInput)]) : i64
@@ -425,7 +464,8 @@
     [(Configuration _) 7]
     [(MacroComptime _ _ _) 8]
     [(CodegenTarget _ _ _) 9]
-    [(OrderedChild _ _ _) 10]))
+    [(OrderedChild _ _ _) 10]
+    [(ConfigurationProjection _) 11]))
 
 (define (compiler-incremental-push-digest!
   [out : (&mut out byte_buf_core.ByteBufBuilder)]
@@ -713,6 +753,8 @@
         (compiler-incremental-content-domain?
           (& content)
           "typelisp.stdlib-content"))]
+    [(ConfigurationProjection projection)
+      (compiler-incremental-content-valid? (& projection) limits)]
     [(Configuration config)
       (compiler-incremental-config-valid? (& config) limits)]
     [(MacroComptime phase request result)
@@ -769,6 +811,8 @@
         (compiler-incremental-string-frame-size (& package))
         (compiler-incremental-string-frame-size (& version))
         (compiler-incremental-content-size (& content)))]
+    [(ConfigurationProjection projection)
+      (compiler-incremental-content-size (& projection))]
     [(Configuration config)
       (compiler-incremental-config-payload-size (& config))]
     [(MacroComptime phase request result)
@@ -938,6 +982,8 @@
                 (&mut out)
                 (& version))
               (compiler-incremental-push-content! (&mut out) (& content))]
+            [(ConfigurationProjection projection)
+              (compiler-incremental-push-content! (&mut out) (& projection))]
             [(Configuration config)
               (binary.compiler-incremental-binary-push-string!
                 (&mut out)
@@ -1093,6 +1139,37 @@
       (+= copy-index 1))
     (and (>= owned 0) (<= owned limits.max-owned-bytes))))
 
+(defenum CompilerIncrementalConfigurationState
+  (NoConfiguration)
+  (SyntheticConfiguration)
+  (ProjectedConfiguration))
+
+(define (compiler-incremental-query-config-input-valid?
+  [input : (& CompilerIncrementalInput)]
+  [kind : (& CompilerIncrementalQueryKind)]
+  [configuration : (&mut CompilerIncrementalConfigurationState)]
+  [limits : (& CompilerIncrementalIdentityLimits)]) : bool
+  (match input
+    [(ConfigurationProjection projection)
+      (let
+        [valid? : bool
+          (and
+            (match (deref configuration)
+              [(NoConfiguration) true]
+              [_ false])
+            (compiler-incremental-projection-valid? projection kind limits))]
+        (set! (deref configuration) (ProjectedConfiguration))
+        valid?)]
+    [(Configuration _)
+      (let
+        [valid? : bool
+          (match (deref configuration)
+            [(ProjectedConfiguration) false]
+            [_ true])]
+        (set! (deref configuration) (SyntheticConfiguration))
+        valid?)]
+    [_ true]))
+
 (define (compiler-incremental-identity-encode
   [query : CompilerIncrementalQuery]
   [limits : (& limits CompilerIncrementalIdentityLimits)]) : ResultCompilerIncrementalIdentity
@@ -1148,15 +1225,30 @@
           (let
             [records : incremental_record_vec.Vec
               (incremental_record_vec.with-capacity (array-length query.inputs))]
+            [configuration : CompilerIncrementalConfigurationState
+              (NoConfiguration)]
             (for [index (iterator.range 0 (array-length query.inputs))]
               (let
                 [input : CompilerIncrementalInput
                   (owned_view.compiler-owned-array-element-shared-view
                     query.inputs
                     index)]
-                [record
-                  (try (compiler-incremental-encode-input (& input) limits))]
-                (incremental_record_vec.push-ref! (&mut records) record)))
+                (when
+                  (not
+                    (compiler-incremental-query-config-input-valid?
+                      (& input)
+                      (& query.kind)
+                      (&mut configuration)
+                      limits))
+                  (return
+                    (Err
+                      (compiler-incremental-error
+                        compiler-incremental-error-value
+                        index
+                        "invalid or duplicate incremental query configuration"))))
+                (incremental_record_vec.push-ref!
+                  (&mut records)
+                  (try (compiler-incremental-encode-input (& input) limits)))))
             (incremental_record_sort.sort!
               (&mut records)
               compiler-incremental-record-less?)
@@ -1380,6 +1472,12 @@
       [(= tag 7) (IrSummary)]
       [(= tag 8)
         (IrDump (binary.compiler-incremental-binary-read-string! reader false))]
+      [(= tag 9) (SourceDiscovery)]
+      [(= tag 10) (MacroExpansion)]
+      [(= tag 11) (Comptime)]
+      [(= tag 12) (TlciCatalog)]
+      [(= tag 13) (HostTransformer)]
+      [(= tag 14) (NativeLink)]
       [else
         (binary.compiler-incremental-binary-fail!
           reader
@@ -1571,6 +1669,9 @@
             (binary.compiler-incremental-binary-read-string! reader false)
             (byte_reader.read-u64! (&mut reader.cursor))
             (compiler-incremental-read-child! reader limits))]
+        [(= tag 11)
+          (ConfigurationProjection
+            (compiler-incremental-read-content! reader limits))]
         [else
           (binary.compiler-incremental-binary-fail!
             reader
@@ -1654,6 +1755,8 @@
           (if allocation-ok?
             (__tl_make-array CompilerIncrementalInput count)
             (__tl_make-array CompilerIncrementalInput 0))]
+        [configuration : CompilerIncrementalConfigurationState
+          (NoConfiguration)]
         [index : i64 0]
         [previous-start : i64 -1]
         [previous-length : i64 0]
@@ -1737,6 +1840,20 @@
                         (&mut reader)
                         tag
                         limits)]
+                    (when
+                      (and
+                        reader.cursor.ok?
+                        (not
+                          (compiler-incremental-query-config-input-valid?
+                            (& input)
+                            (& kind)
+                            (&mut configuration)
+                            limits)))
+                      (binary.compiler-incremental-binary-fail!
+                        (&mut reader)
+                        compiler-incremental-error-value
+                        frame-start
+                        "invalid or duplicate incremental query configuration"))
                     (if (and
                       reader.cursor.ok?
                       (!= reader.cursor.offset payload-end))
@@ -1813,40 +1930,16 @@
 (define (compiler-incremental-query-kind-eq?
   [left : (& left CompilerIncrementalQueryKind)]
   [right : (& right CompilerIncrementalQueryKind)]) : bool
-  (match (owned_view.compiler-owned-reference-shared-view left)
-    [(Parse)
-      (match (owned_view.compiler-owned-reference-shared-view right)
-        [(Parse) true]
-        [_ false])]
-    [(Typecheck)
-      (match (owned_view.compiler-owned-reference-shared-view right)
-        [(Typecheck) true]
-        [_ false])]
-    [(Lower)
-      (match (owned_view.compiler-owned-reference-shared-view right)
-        [(Lower) true]
-        [_ false])]
-    [(Optimize)
-      (match (owned_view.compiler-owned-reference-shared-view right)
-        [(Optimize) true]
-        [_ false])]
-    [(Assembly)
-      (match (owned_view.compiler-owned-reference-shared-view right)
-        [(Assembly) true]
-        [_ false])]
-    [(Object)
-      (match (owned_view.compiler-owned-reference-shared-view right)
-        [(Object) true]
-        [_ false])]
-    [(IrSummary)
-      (match (owned_view.compiler-owned-reference-shared-view right)
-        [(IrSummary) true]
-        [_ false])]
+  (match left
     [(IrDump left-pass)
-      (match (owned_view.compiler-owned-reference-shared-view right)
+      (match right
         [(IrDump right-pass)
-          (compiler-incremental-string-eq? (& left-pass) (& right-pass))]
-        [_ false])]))
+          (compiler-incremental-string-eq? left-pass right-pass)]
+        [_ false])]
+    [_
+      (=
+        (compiler-incremental-query-kind-tag left)
+        (compiler-incremental-query-kind-tag right))]))
 
 (define (compiler-incremental-identity-metadata-valid?
   [identity : (& identity CompilerIncrementalIdentity)]
@@ -1902,7 +1995,7 @@
     [(ImportedArtifact _ _ _ _) "inputs.imported-artifact"]
     [(PackageProvenance _ _ _) "inputs.package-provenance"]
     [(StdlibProvenance _ _) "inputs.stdlib-provenance"]
-    [(Configuration _) "inputs.configuration"]
+    [(or (Configuration _) (ConfigurationProjection _)) "inputs.configuration"]
     [(MacroComptime _ _ _) "inputs.macro-comptime"]
     [(CodegenTarget _ _ _) "inputs.codegen-target"]
     [(OrderedChild _ _ _) "inputs.ordered-child"]))

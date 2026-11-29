@@ -42,7 +42,10 @@
         "process missing executable spawn failed")
       (assert-owned-string-eq
         (process.error-message error)
-        "process: spawn failed"
+        (cfg
+          windows
+          "process: CreateProcessA failed (2)"
+          "process: spawn failed")
         "process spawn failed message")]
     [(OkProcessOutput _) (io.panic "process missing executable should fail")]))
 

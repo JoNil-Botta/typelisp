@@ -2655,7 +2655,7 @@
   [graph-roots : (& cli_svec.Vec)]
   [opt-level : i64]
   [require-archive : bool])
-  (:cold) : tli_cli.ResultTliCatalogOpen
+  (:cold) : tli_cli.ResultTliPackageCatalogOpen
   (let
     [load-state : compiler_load.CompilerLoadSessionState
       (compiler_load.compiler-load-serial-test-session-state)]
@@ -2671,9 +2671,16 @@
       cfgs
       opt-level
       require-archive)
-      [(Err tli-msg) (Err tli-msg)]
+      [(Err tli-msg)
+        (Err
+          (box
+            (cdiag.compiler-diagnostic-tool
+              ToolDiscovery
+              (cdiag.compiler-diagnostic-at-start
+                (string.copy entry-path)
+                tli-msg))))]
       [(Ok)
-        (tli_cli.tli-open-transitive-package-deps-for-session!
+        (tli_cli.tli-open-transitive-package-deps-diagnostic-for-session!
           (& load-state)
           manifest-dir
           deps
@@ -2726,10 +2733,10 @@
         graph-roots
         1
         false)
-        [(Err tli-msg)
+        [(Err diag)
           (tltest-package-release-tli-and-deps!)
           (io.print-error
-            (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) tli-msg))
+            (compiler_load.compiler-load-render-package-diagnostic (deref diag)))
           1]
         [(Ok)
           (let
@@ -3863,10 +3870,11 @@
           (& invocation.compiler.graph-roots)
           opt-level
           (not (tltest-check-mode? test-mode)))
-          [(Err tli-msg)
+          [(Err diag)
             (tltest-package-release-tli-and-deps!)
             (io.print-error
-              (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) tli-msg))
+              (compiler_load.compiler-load-render-package-diagnostic
+                (deref diag)))
             (Err 1)]
           [(Ok)
             (let
@@ -4054,10 +4062,10 @@
         (& invocation.compiler.graph-roots)
         opt-level
         (not (tltest-check-mode? test-mode)))
-        [(Err tli-msg)
+        [(Err diag)
           (tltest-package-release-tli-and-deps!)
           (io.print-error
-            (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) tli-msg))
+            (compiler_load.compiler-load-render-package-diagnostic (deref diag)))
           (Err 1)]
         [(Ok)
           (let
@@ -4470,13 +4478,13 @@
   [test-mode : TestMode]
   [invocation : (&mut TestInvocation)])
   (:cold) : i64
-  (match (package_source_core.package-source-discover-for
+  (match (package_source_core.package-source-discover-diagnostic-for
     "test"
     manifest-path
     has-manifest)
-    [(Err message)
+    [(Err failure)
       (io.print-error
-        (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
+        (package_source_core.package-source-render-tool-failure failure))
       1]
     [(Ok source-set)
       (let
@@ -4552,10 +4560,10 @@
         (& cli-options)
         (& manifest))
         [(Ok) unit]
-        [(Err message)
-          (io.print-error
-            (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
-          (return 1)]))
+        [(Err failure)
+          (return
+            (build_run_core.source-tool-report-dependency-worker-failure
+              failure))]))
     (let
       [production-status : i64
         (if invocation.tool.list-only

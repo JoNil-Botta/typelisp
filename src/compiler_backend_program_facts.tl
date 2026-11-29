@@ -400,10 +400,6 @@
               index))]
         [(LookupMissing) (No)])]))
 
-(define (compiler-backend-global-type-count
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]) : i64
-  (compiler_ir_types.compiler-ir-global-seq-count globals))
-
 (define (compiler-backend-global-types-fill
   [globals : compiler_ir_types.CompilerIrGlobalSeq]
   [ids : backend_i64_i64_map.Map]
@@ -429,9 +425,7 @@
 (define (compiler-backend-global-types
   [globals : compiler_ir_types.CompilerIrGlobalSeq]) : be_state.CompilerBackendGlobalTypeTable
   (let
-    [count : i64
-      (compiler-backend-global-type-count
-        (be_state.compiler-backend-global-shared-view globals))]
+    [count : i64 (compiler_ir_types.compiler-ir-global-seq-count (& globals))]
     [values : (__tl_dyn-array compiler_ast_types.AstType)
       (__tl_make-array compiler_ast_types.AstType count)]
     (if (= count 0)
@@ -547,10 +541,6 @@
   [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]) : i64
   functions.len)
 
-(define (compiler-backend-extern-seq-count
-  [externs : compiler_ir_types.CompilerIrExternSeq]) : i64
-  (compiler_ir_types.compiler-ir-extern-seq-count externs))
-
 (define (compiler-backend-program-index-bind-name
   [backend-state : be_state.CompilerBackendState]
   [ids : backend_i64_i64_map.Map]
@@ -590,28 +580,12 @@
     source-name-id
     index))
 
-(define (compiler-backend-program-index-functions-into
-  [backend-state : be_state.CompilerBackendState]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [ids : backend_i64_i64_map.Map]
-  [names : (__tl_dyn-array String)]
-  [signatures : (__tl_dyn-array be_state.CompilerBackendMaybeSignature)]
-  [index : i64]) : backend_i64_i64_map.Map
-  (compiler-backend-program-index-function-seq-into
-    backend-state
-    functions
-    ids
-    names
-    signatures
-    index
-    0))
-
 (define (compiler-backend-program-index-function-seq-into
   [backend-state : be_state.CompilerBackendState]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
+  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
   [ids : backend_i64_i64_map.Map]
-  [names : (__tl_dyn-array String)]
-  [signatures : (__tl_dyn-array be_state.CompilerBackendMaybeSignature)]
+  [names : (&mut (__tl_dyn-array String))]
+  [signatures : (&mut (__tl_dyn-array be_state.CompilerBackendMaybeSignature))]
   [out-index : i64]
   [seq-index : i64]) : backend_i64_i64_map.Map
   (if (>=
@@ -661,13 +635,13 @@
 
 (define (compiler-backend-program-index-extern-call-info
   [type-segment-bases : i64]
-  [ty : compiler_ast_types.AstType]
+  [ty : (& compiler_ast_types.AstType)]
   [abi : compiler_ast_types.AstExternAbi]) : i64
   (let
     [c-abi? : bool (compiler_ast_types.ast-extern-abi-c? (& abi))]
     [aggregate-params? : bool
       (if c-abi?
-        (match (& ty)
+        (match ty
           [(Func args _)
             (compiler-backend-type-list-has-aggregate?
               type-segment-bases
@@ -690,34 +664,14 @@
           0))
       (* (+ fixed-count 1) 4))))
 
-(define (compiler-backend-program-index-extern-signatures-into
-  [type-segment-bases : i64]
-  [externs : compiler_ir_types.CompilerIrExternSeq]
-  [function-ids : (& backend_i64_i64_map.Map)]
-  [signature-ids : backend_i64_i64_map.Map]
-  [names : (__tl_dyn-array String)]
-  [signatures : (__tl_dyn-array be_state.CompilerBackendMaybeSignature)]
-  [call-infos : (__tl_dyn-array i64)]
-  [index : i64]) : backend_i64_i64_map.Map
-  (compiler-backend-program-index-extern-signature-seq-into
-    type-segment-bases
-    externs
-    function-ids
-    signature-ids
-    names
-    signatures
-    call-infos
-    index
-    0))
-
 (define (compiler-backend-program-index-extern-signature-seq-into
   [type-segment-bases : i64]
-  [externs : compiler_ir_types.CompilerIrExternSeq]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [function-ids : (& backend_i64_i64_map.Map)]
   [signature-ids : backend_i64_i64_map.Map]
-  [names : (__tl_dyn-array String)]
-  [signatures : (__tl_dyn-array be_state.CompilerBackendMaybeSignature)]
-  [call-infos : (__tl_dyn-array i64)]
+  [names : (&mut (__tl_dyn-array String))]
+  [signatures : (&mut (__tl_dyn-array be_state.CompilerBackendMaybeSignature))]
+  [call-infos : (&mut (__tl_dyn-array i64))]
   [out-index : i64]
   [seq-index : i64]) : backend_i64_i64_map.Map
   (if (>= seq-index (compiler_ir_types.compiler-ir-extern-seq-count externs))
@@ -740,7 +694,7 @@
           [call-info : i64
             (compiler-backend-program-index-extern-call-info
               type-segment-bases
-              (be_state.compiler-backend-global-shared-view ty)
+              (& ty)
               abi)]
           (set! (array-ref names out-index) extern-name)
           (set!
@@ -792,25 +746,11 @@
             (+ seq-index 1)))])))
 
 ;; Link symbols have their own intern identity, distinct from source identity.
-(define (compiler-backend-program-index-extern-links-into
-  [externs : compiler_ir_types.CompilerIrExternSeq]
-  [link-references : backend_i64_i64_map.Map]
-  [link-symbols : (__tl_dyn-array i64)]
-  [provideds : (__tl_dyn-array bool)]
-  [index : i64]) : backend_i64_i64_map.Map
-  (compiler-backend-program-index-extern-link-seq-into
-    externs
-    link-references
-    link-symbols
-    provideds
-    index
-    0))
-
 (define (compiler-backend-program-index-extern-link-seq-into
-  [externs : compiler_ir_types.CompilerIrExternSeq]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [link-references : backend_i64_i64_map.Map]
-  [link-symbols : (__tl_dyn-array i64)]
-  [provideds : (__tl_dyn-array bool)]
+  [link-symbols : (&mut (__tl_dyn-array i64))]
+  [provideds : (&mut (__tl_dyn-array bool))]
   [out-index : i64]
   [seq-index : i64]) : backend_i64_i64_map.Map
   (if (>= seq-index (compiler_ir_types.compiler-ir-extern-seq-count externs))
@@ -834,18 +774,8 @@
             (+ seq-index 1)))])))
 
 ;; Logical extern names carry parser/generated identities.
-(define (compiler-backend-program-index-extern-reference-names-into
-  [externs : compiler_ir_types.CompilerIrExternSeq]
-  [reference-ids : backend_i64_i64_map.Map]
-  [index : i64]) : backend_i64_i64_map.Map
-  (compiler-backend-program-index-extern-reference-name-seq-into
-    externs
-    reference-ids
-    index
-    0))
-
 (define (compiler-backend-program-index-extern-reference-name-seq-into
-  [externs : compiler_ir_types.CompilerIrExternSeq]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [reference-ids : backend_i64_i64_map.Map]
   [out-index : i64]
   [seq-index : i64]) : backend_i64_i64_map.Map
@@ -894,7 +824,7 @@
 
 (define (compiler-backend-abi-name-prefix-at?
   [name : (& name str)]
-  [prefix : String]) : bool
+  [prefix : (& prefix str)]) : bool
   (let
     [prefix-len : i64 (string.string-length prefix)]
     (and
@@ -907,8 +837,7 @@
     (if (not
       (compiler-backend-abi-name-prefix-at?
         name
-        (be_state.compiler-backend-string-shared-view
-          (& compiler-backend-abi-memory-prefix))))
+        (& compiler-backend-abi-memory-prefix)))
       0
       (let
         [n : i64 (string.string-length name)]
@@ -988,7 +917,7 @@
 
 (define (compiler-backend-collect-block-seq-shared
   [state : be_state.CompilerBackendCollectState]
-  [seq : compiler_ir_types.CompilerIrBlockSeq]
+  [seq : (& compiler_ir_types.CompilerIrBlockSeq)]
   [index : i64]) : be_state.CompilerBackendCollectState
   (if (>= index (compiler_ir_types.compiler-ir-block-seq-count seq))
     state
@@ -1001,13 +930,13 @@
 
 (define (compiler-backend-collect-blocks-shared
   [state : be_state.CompilerBackendCollectState]
-  [blocks : compiler_ir_types.CompilerIrBlockList]) : be_state.CompilerBackendCollectState
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : be_state.CompilerBackendCollectState
   (match blocks
     [(Array seq) (compiler-backend-collect-block-seq-shared state seq 0)]))
 
 (define (compiler-backend-collect-function-shared
   [state : be_state.CompilerBackendCollectState]
-  [func : compiler_ir_types.CompilerIrFunction]) : be_state.CompilerBackendCollectState
+  [func : (& compiler_ir_types.CompilerIrFunction)]) : be_state.CompilerBackendCollectState
   (match func
     [(Function _ _ _ _ blocks _ _)
       (compiler-backend-collect-blocks-shared state blocks)]))
@@ -1021,9 +950,7 @@
     (compiler-backend-collect-function-seq-shared
       (compiler-backend-collect-function-shared
         state
-        (be_state.compiler-backend-global-array-element-shared-view
-          seq.slots
-          index))
+        (compiler_ir_types.compiler-ir-function-seq-borrow (& seq) index))
       seq
       (+ index 1))))
 
@@ -1051,17 +978,9 @@
     type-segment-bases
     params))
 
-(define (compiler-backend-seed-private-memory-call-names
-  [type-segment-bases : i64]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]) : unit
-  (compiler-backend-seed-private-memory-call-names-seq
-    type-segment-bases
-    functions
-    0))
-
 (define (compiler-backend-seed-private-memory-call-names-seq
   [type-segment-bases : i64]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
+  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
   [index : i64]) : unit
   (unless
     (>= index (compiler_ir_types.compiler-ir-function-seq-count functions))
@@ -1102,7 +1021,7 @@
                     (compiler_ir_types.compiler-ir-symbol-id id))))
               (compiler_regalloc.compiler-reg-add-platform-call-name! id))))))))
 
-;; By function slot (the order `compiler-backend-program-index-functions-into`
+;; By function slot (the order `compiler-backend-program-index-function-seq-into`
 ;; binds), the hidden-argument index of each internal leading return-storage
 ;; function, or -1.
 (define (compiler-backend-program-index-leading-sret
@@ -1143,8 +1062,7 @@
       (compiler_regalloc.compiler-reg-frozen-globals-begin!)]
     [function-count : i64 (compiler-backend-function-seq-count functions)]
     [extern-count : i64
-      (compiler-backend-extern-seq-count
-        (be_state.compiler-backend-global-shared-view externs))]
+      (compiler_ir_types.compiler-ir-extern-seq-count (& externs))]
     [function-names : (__tl_dyn-array String)
       (__tl_make-array String function-count)]
     [function-signatures : (__tl_dyn-array
@@ -1161,42 +1079,47 @@
     [extern-provided : (__tl_dyn-array bool)
       (__tl_make-array bool extern-count)]
     [function-ids : backend_i64_i64_map.Map
-      (compiler-backend-program-index-functions-into
+      (compiler-backend-program-index-function-seq-into
         backend-state
-        (be_state.compiler-backend-global-shared-view functions)
+        (& functions)
         (backend_i64_i64_map.with-capacity (+ (* function-count 2) 1))
-        (owned_view.compiler-owned-shared-view function-names)
-        (owned_view.compiler-owned-shared-view function-signatures)
+        (&mut function-names)
+        (&mut function-signatures)
+        0
         0)]
     [function-leading-sret : (__tl_dyn-array i64)
       (compiler-backend-program-index-leading-sret (& functions))]
     [_seed-private-memory-calls : unit
-      (compiler-backend-seed-private-memory-call-names
+      (compiler-backend-seed-private-memory-call-names-seq
         type-segment-bases
-        (be_state.compiler-backend-global-shared-view functions))]
+        (& functions)
+        0)]
     [_seed-runtime-platform-calls : unit
       (compiler-backend-seed-runtime-platform-call-names (& function-ids))]
     [extern-signature-ids : backend_i64_i64_map.Map
-      (compiler-backend-program-index-extern-signatures-into
+      (compiler-backend-program-index-extern-signature-seq-into
         type-segment-bases
-        (be_state.compiler-backend-global-shared-view externs)
+        (& externs)
         (& function-ids)
         (backend_i64_i64_map.with-capacity (+ (* extern-count 2) 1))
-        (owned_view.compiler-owned-shared-view extern-names)
-        (owned_view.compiler-owned-shared-view extern-signatures)
-        (owned_view.compiler-owned-shared-view extern-call-infos)
+        (&mut extern-names)
+        (&mut extern-signatures)
+        (&mut extern-call-infos)
+        0
         0)]
     [extern-reference-ids : backend_i64_i64_map.Map
-      (compiler-backend-program-index-extern-reference-names-into
-        (be_state.compiler-backend-global-shared-view externs)
+      (compiler-backend-program-index-extern-reference-name-seq-into
+        (& externs)
         (backend_i64_i64_map.with-capacity (+ (* extern-count 2) 1))
+        0
         0)]
     [extern-link-references : backend_i64_i64_map.Map
-      (compiler-backend-program-index-extern-links-into
-        (be_state.compiler-backend-global-shared-view externs)
+      (compiler-backend-program-index-extern-link-seq-into
+        (& externs)
         (backend_i64_i64_map.with-capacity (+ (* extern-count 2) 1))
-        (owned_view.compiler-owned-shared-view extern-link-symbols)
-        (owned_view.compiler-owned-shared-view extern-provided)
+        (&mut extern-link-symbols)
+        (&mut extern-provided)
+        0
         0)]
     [representations : compiler_ir_types.CompilerIrRepresentationIndex
       (be_state.compiler-backend-state-representations
@@ -1239,11 +1162,11 @@
 
 ;; Machine-word count for a value's type -- 2 (or more) for a
 ;; register-group aggregate constructed somewhere in the program, else 1.
-(define (compiler-backend-group-word-count
+(define (compiler-backend-group-word-count-borrowed
   [type-segment-bases : i64]
   [index : be_state.CompilerBackendProgramIndex]
-  [ty : compiler_ast_types.AstType]) : i64
-  (match (& ty)
+  [ty : (& compiler_ast_types.AstType)]) : i64
+  (match ty
     [(String) 2]
     [(or (Ref _ inner) (MutRef _ inner))
       (if (compiler_ast_types.ast-type-segment-bases-fat-referent?
@@ -1258,20 +1181,23 @@
         (match (compiler_ir_types.compiler-ir-representation-index-kind
           type-segment-bases
           tables.representations
-          (& ty))
+          ty)
           [(RegisterGroup count _) count]
           ;; TypeLisp externs require known facts at program admission. Other
           ;; IR retains the one-slot fallback without exposing an optimizer proof.
           [_ 1]))]))
 
+(define (compiler-backend-group-word-count
+  [type-segment-bases : i64]
+  [index : be_state.CompilerBackendProgramIndex]
+  [ty : compiler_ast_types.AstType]) : i64
+  (compiler-backend-group-word-count-borrowed type-segment-bases index (& ty)))
+
 (define (compiler-backend-group-type?
   [type-segment-bases : i64]
   [index : be_state.CompilerBackendProgramIndex]
   [ty : (& ty compiler_ast_types.AstType)]) : bool
-  (let
-    [ty : compiler_ast_types.AstType
-      (owned_view.compiler-owned-reference-shared-view ty)]
-    (> (compiler-backend-group-word-count type-segment-bases index ty) 1)))
+  (> (compiler-backend-group-word-count-borrowed type-segment-bases index ty) 1))
 
 (define (compiler-backend-group-vars-enable!
   [backend-state : be_state.CompilerBackendState]
@@ -1750,11 +1676,11 @@
     (compiler-backend-group-var? index.backend-state dst)
     (compiler-backend-value-group-var? index.backend-state src)))
 
-(define (compiler-backend-group-word-class-mask
+(define (compiler-backend-group-word-class-mask-borrowed
   [type-segment-bases : i64]
   [index : be_state.CompilerBackendProgramIndex]
-  [ty : compiler_ast_types.AstType]) : i64
-  (match (& ty)
+  [ty : (& compiler_ast_types.AstType)]) : i64
+  (match ty
     [(or (Ref _ _) (MutRef _ _)) 0]
     [_
       (let
@@ -1763,9 +1689,18 @@
         (match (compiler_ir_types.compiler-ir-representation-index-kind
           type-segment-bases
           tables.representations
-          (& ty))
+          ty)
           [(RegisterGroup _ mask) mask]
           [_ 0]))]))
+
+(define (compiler-backend-group-word-class-mask
+  [type-segment-bases : i64]
+  [index : be_state.CompilerBackendProgramIndex]
+  [ty : compiler_ast_types.AstType]) : i64
+  (compiler-backend-group-word-class-mask-borrowed
+    type-segment-bases
+    index
+    (& ty)))
 
 (define (compiler-backend-group-word-sse-bit [index : i64]) : i64
   (if (= index 0)
@@ -1777,15 +1712,15 @@
   [index : be_state.CompilerBackendProgramIndex]
   [ty : (& ty compiler_ast_types.AstType)]
   [word-index : i64]) : bool
-  (let
-    [ty : compiler_ast_types.AstType
-      (owned_view.compiler-owned-reference-shared-view ty)]
-    (not
-      (=
-        (bit-and
-          (compiler-backend-group-word-class-mask type-segment-bases index ty)
-          (compiler-backend-group-word-sse-bit word-index))
-        0))))
+  (not
+    (=
+      (bit-and
+        (compiler-backend-group-word-class-mask-borrowed
+          type-segment-bases
+          index
+          ty)
+        (compiler-backend-group-word-sse-bit word-index))
+      0)))
 
 (define (compiler-backend-extern-call-info-aggregate-params? [info : i64]) : bool
   (>= (% info 4) 2))
@@ -1847,7 +1782,7 @@
 
 (define (compiler-backend-validate-global-symbols-from
   [backend-state : be_state.CompilerBackendState]
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]
+  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
   [seen : backend_string_i64_map.Map]
   [index : i64]) : be_state.ResultCompilerBackendSymbolValidation
   (if (>= index globals.len)
@@ -1857,9 +1792,7 @@
         (let
           [symbol : String
             (be_state.compiler-backend-state-user-symbol-id backend-state name)]
-          (if (backend_string_i64_map.contains?
-            (& seen)
-            (be_state.compiler-backend-global-shared-view symbol))
+          (if (backend_string_i64_map.contains-borrowed? (& seen) (& symbol))
             (compiler-backend-symbol-validation-error
               (str_cat.str-cat
                 "backend: duplicate emitted global symbol "
@@ -1875,7 +1808,7 @@
 
 (define (compiler-backend-validate-global-symbols-into
   [backend-state : be_state.CompilerBackendState]
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]
+  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]
   [seen : backend_string_i64_map.Map]) : be_state.ResultCompilerBackendSymbolValidation
   (compiler-backend-validate-global-symbols-from backend-state globals seen 0))
 
@@ -2068,7 +2001,7 @@
       (try
         (compiler-backend-validate-global-symbols-into
           index.backend-state
-          (be_state.compiler-backend-global-shared-view globals)
+          (& globals)
           (backend_string_i64_map.with-capacity
             (+
               (*
@@ -2229,8 +2162,8 @@
       [(and
           emit-entry
           (not
-            (compiler-backend-function-seq-defines?
-              (be_state.compiler-backend-global-shared-view functions)
+            (compiler-backend-function-seq-defines-from?
+              (& functions)
               cbi.compiler-builtin-id-fix-main)))
         (Err
           (box
@@ -2334,7 +2267,7 @@
     acc))
 
 (define (compiler-backend-phi-target-labels
-  [blocks : compiler_ir_types.CompilerIrBlockList]
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [out : be_state.BackendSymbolSeq]) : be_state.BackendSymbolSeq
   (match blocks
     [(Array seq) (compiler-backend-phi-target-labels-seq seq 0 out)]))
@@ -2357,7 +2290,7 @@
 (define (compiler-backend-phi-target-labels-for-blocks
   [blocks : compiler_ir_types.CompilerIrBlockList]) : be_state.BackendSymbolSeq
   (compiler-backend-phi-target-labels
-    blocks
+    (& blocks)
     (be_state.compiler-backend-empty-label-seq)))
 
 (define (compiler-backend-function-state-install-phi-targets!
@@ -3078,9 +3011,10 @@
             (compiler-backend-function-state-install-phi-targets!
               (be_state.compiler-backend-state-function-state
                 program-index.backend-state)
-              (compiler-backend-phi-target-labels-for-blocks
-                (be_state.compiler-backend-global-shared-view blocks)))]
-          (match (be_state.compiler-backend-global-shared-view blocks)
+              (compiler-backend-phi-target-labels
+                (& blocks)
+                (be_state.compiler-backend-empty-label-seq)))]
+          (match (& blocks)
             [(Array seq)
               (let
                 [scope
@@ -3172,7 +3106,7 @@
                   next-buf))]))])))
 
 (define (compiler-backend-switch-validate-one
-  [targets : be_state.BackendSymbolSeq]
+  [targets : (& be_state.BackendSymbolSeq)]
   [base : i64]
   [cases : compiler_ir_types.CompilerIrSwitchCaseSeq]
   [default-label : i64]) : be_state.CompilerBackendSwitchValidation
@@ -3182,12 +3116,15 @@
       [(= case-count 0) (Err (compiler-backend-switch-shape-message))]
       [(not (compiler-backend-switch-cases-contiguous-from? cases base))
         (Err (compiler-backend-switch-shape-message))]
-      [(compiler-backend-switch-target-phi? targets cases default-label)
+      [(compiler-backend-switch-target-phi-borrowed?
+          targets
+          cases
+          default-label)
         (Err (compiler-backend-switch-phi-target-message))]
       [else (Ok)])))
 
 (define (compiler-backend-switch-validate-instr
-  [targets : be_state.BackendSymbolSeq]
+  [targets : (& be_state.BackendSymbolSeq)]
   [instr : compiler_ir_types.CompilerIrInstr]) : be_state.CompilerBackendSwitchValidation
   (match instr
     [(or (Switch _ base cases default-label)
@@ -3196,7 +3133,7 @@
     [_ (Ok)]))
 
 (define (compiler-backend-switch-validate-instr-seq
-  [targets : be_state.BackendSymbolSeq]
+  [targets : (& be_state.BackendSymbolSeq)]
   [instrs : compiler_ir_types.CompilerIrInstrSeq]) : be_state.CompilerBackendSwitchValidation
   (for [index
     (iterator.range 0 (compiler_ir_types.compiler-ir-instr-seq-count instrs))]
@@ -3204,7 +3141,7 @@
       [_
         (try
           (compiler-backend-switch-validate-instr
-            (be_state.compiler-backend-global-shared-view targets)
+            targets
             (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)))]
       unit))
   (Ok))
@@ -3213,21 +3150,17 @@
   [targets : be_state.BackendSymbolSeq]
   [blocks : compiler_ir_types.CompilerIrBlockList]) : be_state.CompilerBackendSwitchValidation
   (match blocks
-    [(Array seq) (compiler-backend-switch-validate-block-seq targets seq)]))
+    [(Array seq) (compiler-backend-switch-validate-block-seq (& targets) seq)]))
 
 (define (compiler-backend-switch-validate-block-seq
-  [targets : be_state.BackendSymbolSeq]
+  [targets : (& be_state.BackendSymbolSeq)]
   [blocks : compiler_ir_types.CompilerIrBlockSeq]) : be_state.CompilerBackendSwitchValidation
   (for [index
     (iterator.range 0 (compiler_ir_types.compiler-ir-block-seq-count blocks))]
     (match (compiler_ir_types.compiler-ir-block-seq-ref blocks index)
       [(Block _ instrs)
         (let
-          [_
-            (try
-              (compiler-backend-switch-validate-instr-seq
-                (be_state.compiler-backend-global-shared-view targets)
-                instrs))]
+          [_ (try (compiler-backend-switch-validate-instr-seq targets instrs))]
           unit)]))
   (Ok))
 
@@ -3245,8 +3178,9 @@
       [(Function _ _ _ _ blocks _ _)
         (let
           [targets : be_state.BackendSymbolSeq
-            (compiler-backend-phi-target-labels-for-blocks
-              (be_state.compiler-backend-global-shared-view blocks))]
+            (compiler-backend-phi-target-labels
+              (& blocks)
+              (be_state.compiler-backend-empty-label-seq))]
           [_ (try (compiler-backend-switch-validate-blocks targets blocks))]
           unit)]))
   (Ok))
@@ -3273,8 +3207,6 @@
 
 (define (compiler-backend-emit-closure-descriptor-entry-into
   [name : i64]
-  [_functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [_externs : compiler_ir_types.CompilerIrExternSeq]
   [program-index : be_state.CompilerBackendProgramIndex]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (match (compiler-backend-index-signature program-index name)
@@ -3288,8 +3220,6 @@
 (define (compiler-backend-emit-closure-descriptor-entries-into
   [names : (& names be_state.BackendSymbolSeq)]
   [index : i64]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [externs : compiler_ir_types.CompilerIrExternSeq]
   [program-index : be_state.CompilerBackendProgramIndex]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (if (>= index names.len)
@@ -3297,20 +3227,16 @@
     (compiler-backend-emit-closure-descriptor-entries-into
       names
       (+ index 1)
-      (be_state.compiler-backend-global-shared-view functions)
-      (be_state.compiler-backend-global-shared-view externs)
       program-index
       (compiler-backend-emit-closure-descriptor-entry-into
         (array-ref names.slots index)
-        functions
-        externs
         program-index
         buf))))
 
 (define (compiler-backend-emit-closure-descriptors-into
   [names : be_state.BackendSymbolSeq]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [externs : compiler_ir_types.CompilerIrExternSeq]
+  [_functions : compiler_ir_types.CompilerIrFunctionSeq]
+  [_externs : compiler_ir_types.CompilerIrExternSeq]
   [program-index : be_state.CompilerBackendProgramIndex]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (if (= names.len 0)
@@ -3318,8 +3244,6 @@
     (compiler-backend-emit-closure-descriptor-entries-into
       names
       0
-      functions
-      externs
       program-index
       (text_buf.append buf "    .section .rodata\n    .balign 8\n"))))
 
@@ -3352,32 +3276,24 @@
   [collections : be_state.CompilerBackendProgramCollections]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]) : be_state.CompilerBackendProgramCollections
-  (cond
-    [(and
-        (be_operand.compiler-backend-gather-dword-element?
-          (be_state.compiler-backend-global-shared-view elem-ty))
-        (= lanes 8))
-      (be_state.compiler-backend-program-collections-mark-avx2-i64-lane-id
-        collections)]
-    [(and
-        (be_operand.compiler-backend-gather-dword-element?
-          (be_state.compiler-backend-global-shared-view elem-ty))
-        (= lanes 16))
-      (be_state.compiler-backend-program-collections-mark-avx512-i64-lane-id
-        collections)]
-    [(and
-        (not
-          (be_operand.compiler-backend-gather-dword-element?
-            (be_state.compiler-backend-global-shared-view elem-ty)))
-        (= lanes 4))
-      (be_state.compiler-backend-program-collections-mark-avx2-i64-lane-id
-        collections)]
-    [(and
-        (not (be_operand.compiler-backend-gather-dword-element? elem-ty))
-        (= lanes 8))
-      (be_state.compiler-backend-program-collections-mark-avx512-i64-lane-id
-        collections)]
-    [else collections]))
+  (let
+    [dword? : bool (be_operand.compiler-backend-gather-dword-element? elem-ty)]
+    (cond
+      [(=
+          lanes
+          (if dword?
+            8
+            4))
+        (be_state.compiler-backend-program-collections-mark-avx2-i64-lane-id
+          collections)]
+      [(=
+          lanes
+          (if dword?
+            16
+            8))
+        (be_state.compiler-backend-program-collections-mark-avx512-i64-lane-id
+          collections)]
+      [else collections])))
 
 (define (compiler-backend-collect-value-collections
   [collections : be_state.CompilerBackendProgramCollections]
@@ -3582,7 +3498,9 @@
             (if (be_operand.compiler-backend-float-type? from-ty)
               (be_state.compiler-backend-program-collections-add-float
                 with-source
-                (be_state.compiler-backend-global-shared-view from-ty)
+                (match (& from-ty)
+                  [(F64) (F64)]
+                  [_ (F32)])
                 (be_state.compiler-backend-float-to-u64-threshold-bits from-ty))
               with-source)]
           [_ with-source]))]
@@ -3705,10 +3623,10 @@
 (define (compiler-backend-function-seq-defines?
   [functions : compiler_ir_types.CompilerIrFunctionSeq]
   [name : i64]) : bool
-  (compiler-backend-function-seq-defines-from? functions name))
+  (compiler-backend-function-seq-defines-from? (& functions) name))
 
 (define (compiler-backend-function-seq-defines-from?
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
+  [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
   [name : i64]) : bool
   (for [index
     (iterator.range

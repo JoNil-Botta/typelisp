@@ -2756,14 +2756,15 @@
       (compiler_semantic_index.compiler-semantic-source-index-empty)
       false)))
 
-(define (lsp-analyze-partial-result
+(define (lsp-analyze-diagnostic-result
   [uri : String]
   [path : String]
   [text : String]
   [version : i64]
   [lint-diags : json.JsonSeq]
   [diag : (Box cdiag.CompilerDiagnosticList)]
-  [semantic-index : compiler_semantic_index.CompilerSemanticSourceIndex])
+  [semantic-index : compiler_semantic_index.CompilerSemanticSourceIndex]
+  [semantic-present : bool])
   (:cold) : LspAnalyzeResult
   (let
     [diagnostics : cdiag.CompilerDiagnosticList (deref diag)]
@@ -2794,7 +2795,11 @@
         (lsp-diagnostic-uris-empty))
       check-cache
       semantic-index
-      true)))
+      semantic-present)))
+
+(defenum LspConfigDiagnostic
+  (None)
+  (Rejected (Box cdiag.CompilerDiagnostic)))
 
 (define (lsp-analyze-document
   [uri : String]
@@ -2803,12 +2808,24 @@
   [version : i64]
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [config-error : String]
+  [config-error : (& LspConfigDiagnostic)]
   [project : (& compiler_check_core.CompilerCheckSourceProject)])
   (:cold) : LspAnalyzeResult
-  (when
-    (> (string.string-length (& config-error)) 0)
-    (return (lsp-analyze-validation-error uri text version 1 1 config-error "")))
+  (match config-error
+    [(Rejected diag)
+      (return
+        (lsp-analyze-diagnostic-result
+          uri
+          path
+          text
+          version
+          (json.list-empty)
+          (box
+            (cdiag.compiler-diagnostic-list-single
+              (cdiag.clone-compiler-diagnostic diag)))
+          (compiler_semantic_index.compiler-semantic-source-index-empty)
+          false))]
+    [(None) unit])
   (match (lsp-validate-forms-result
     (owned_view.compiler-owned-shared-view text))
     [(Invalid line col msg ctx)
@@ -2819,14 +2836,15 @@
         cfgs
         project)
         [(Partial diagnostics semantic-index)
-          (lsp-analyze-partial-result
+          (lsp-analyze-diagnostic-result
             uri
             path
             text
             version
             (json.list-empty)
             diagnostics
-            semantic-index)]
+            semantic-index
+            true)]
         [(Ok _ unexpected)
           (compiler_semantic_index.compiler-semantic-source-index-release!
             (&mut unexpected))
@@ -2856,46 +2874,25 @@
               semantic-index
               true)]
           [(Partial diag semantic-index)
-            (lsp-analyze-partial-result
+            (lsp-analyze-diagnostic-result
               uri
               path
               text
               version
               lint-diags
               diag
-              semantic-index)]
+              semantic-index
+              true)]
           [(Err diag)
-            (let
-              [diagnostics : cdiag.CompilerDiagnosticList (deref diag)]
-              [first-diag : cdiag.CompilerDiagnostic
-                (cdiag.compiler-diagnostic-list-first diagnostics)]
-              [check-cache : lsp_vector_families.LspCheckCache
-                (LspCheckCacheErr
-                  (cdiag.compiler-diagnostic-message first-diag))]
-              [uri-diags : json.JsonSeq
-                (lsp-compiler-diagnostics-for-uri
-                  (owned_view.compiler-owned-shared-view uri)
-                  (owned_view.compiler-owned-shared-view path)
-                  (owned_view.compiler-owned-shared-view text)
-                  version
-                  (owned_view.compiler-owned-shared-view diagnostics)
-                  0
-                  lint-diags)]
-              (lsp-publish-diagnostics
-                (owned_view.compiler-owned-shared-view uri)
-                uri-diags)
-              (LspAnalyzeResult
-                (lsp-publish-external-diagnostic-groups
-                  uri
-                  path
-                  text
-                  version
-                  (owned_view.compiler-owned-shared-view diagnostics)
-                  diagnostics
-                  (lsp-diagnostic-uris-empty))
-                check-cache
-                (compiler_semantic_index.compiler-semantic-source-index-empty)
-                false))]))]))
+            (lsp-analyze-diagnostic-result
+              uri
+              path
+              text
+              version
+              lint-diags
+              diag
+              (compiler_semantic_index.compiler-semantic-source-index-empty)
+              false)]))]))
 
 (define (lsp-first-change-text [params : json.Json])
   (:cold) : LspJsonText
@@ -2919,7 +2916,7 @@
   [version : i64]
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [config-error : String]
+  [config-error : (& LspConfigDiagnostic)]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]) : lsp_document_vec.Vec
   (let
     [analysis : LspAnalyzeResult
@@ -2961,7 +2958,7 @@
   [docs : lsp_document_vec.Vec]
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [config-error : String]
+  [config-error : (& LspConfigDiagnostic)]
   [project : (& compiler_check_core.CompilerCheckSourceProject)])
   (:cold) : LspDocumentHandleResult
   (let
@@ -2987,7 +2984,7 @@
                       version
                       stdlib-roots
                       cfgs
-                      (string.copy (& config-error))
+                      config-error
                       project))]
                 [(Err message)
                   (lsp-publish-uri-diagnostic uri message)
@@ -3000,7 +2997,7 @@
   [docs : lsp_document_vec.Vec]
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [config-error : String]
+  [config-error : (& LspConfigDiagnostic)]
   [project : (& compiler_check_core.CompilerCheckSourceProject)])
   (:cold) : LspDocumentHandleResult
   (let
@@ -3026,7 +3023,7 @@
                           version
                           stdlib-roots
                           cfgs
-                          (string.copy (& config-error))
+                          config-error
                           project))]
                     [(Err message)
                       (lsp-publish-uri-diagnostic uri message)
@@ -3042,30 +3039,17 @@
                         [doc-text : String
                           (string.copy (& (array-ref docs.slots idx).text))]
                         [doc-version : i64 (array-ref docs.slots idx).version]
-                        [analysis : LspAnalyzeResult
-                          (lsp-analyze-document
-                            (owned_view.compiler-owned-shared-view uri)
+                        (Continue
+                          (lsp-reanalyze-document
+                            docs
+                            uri
                             doc-path
                             doc-text
                             doc-version
                             stdlib-roots
                             cfgs
-                            (string.copy (& config-error))
-                            project)]
-                        [updated-docs : lsp_document_vec.Vec
-                          (lsp-documents-set-check-cache
-                            docs
-                            uri
-                            analysis.check-cache)]
-                        [semantic-docs : lsp_document_vec.Vec
-                          (if analysis.semantic-present
-                            (lsp-documents-set-semantic-index
-                              updated-docs
-                              uri
-                              doc-version
-                              analysis.semantic-index)
-                            updated-docs)]
-                        (Continue semantic-docs))))]))]
+                            config-error
+                            project)))))]))]
           [(Missing) (Continue docs)])]
       [(JsonMissing) (Continue docs)])))
 
@@ -4865,7 +4849,7 @@
     (& module-name)
     (& stdlib-roots))
     [(Ok resolved) (compiler_load.compiler-load-normalize-path resolved)]
-    [(Err _) module-name]))
+    [_ module-name]))
 
 (define (lsp-resolve-import-target-at
   [text : (& text str)]
@@ -8704,7 +8688,7 @@
   (Ok
     compiler_load.ResolvedCompilerConfig
     compiler_check_core.CompilerCheckSourceProject)
-  (Err String))
+  (Err (Box cdiag.CompilerDiagnostic)))
 
 ;; Only ancestors belonging to an opened workspace can supply project settings.
 (define (lsp-compiler-manifest
@@ -8757,7 +8741,7 @@
           compiler_check_core.CompilerCheckSourceProject.File)]
       [(CompilerLoadSomePath manifest-path)
         (match (compiler_load.compiler-load-read-manifest (& manifest-path))
-          [(Err diag) (Err (cdiag.compiler-diagnostic-message (deref diag)))]
+          [(Err diag) (Err diag)]
           [(Ok manifest)
             (let
               [directory : String
@@ -13869,7 +13853,7 @@
             (& state.workspace)
             (& uri)
             (& stdlib-roots))]
-        [config-error : String ""]
+        [config-error : LspConfigDiagnostic (None)]
         [project : compiler_check_core.CompilerCheckSourceProject File]
         [config : compiler_load.ResolvedCompilerConfig
           (match resolved
@@ -13877,7 +13861,7 @@
               (set! project selected)
               config]
             [(Err error)
-              (set! config-error error)
+              (set! config-error (Rejected error))
               (compiler_load.compiler-resolve-source-config
                 (& state.workspace.options))])]
         [cfgs : sym_i64_env.SymI64Env (lsp-resolved-cfgs (& config.values))]
@@ -13890,7 +13874,7 @@
                 state.documents
                 config.stdlib-bindings
                 cfgs
-                config-error
+                (& config-error)
                 (& project))
               uri
               false)]
@@ -13902,7 +13886,7 @@
                 state.documents
                 config.stdlib-bindings
                 cfgs
-                config-error
+                (& config-error)
                 (& project))
               uri
               false)]
@@ -13961,7 +13945,7 @@
                 version
                 (lsp_svec.clone-vec (& config.stdlib-bindings))
                 (lsp-resolved-cfgs (& config.values))
-                ""
+                (& (LspConfigDiagnostic.None))
                 (& project))]
             [(Err error)
               (lsp-reanalyze-document
@@ -13972,7 +13956,7 @@
                 version
                 (lsp_svec.new)
                 (sym_i64_env.sym-i64-empty)
-                error
+                (& (LspConfigDiagnostic.Rejected error))
                 (& (compiler_check_core.CompilerCheckSourceProject.File)))]))))
     (set! draft.documents docs)
     (lsp-server-state-finish-swap state draft owner previous)))
@@ -14897,7 +14881,10 @@
                 [(Err error)
                   (match (lsp-json-field-ref (& message) "id")
                     [(Found id)
-                      (lsp-write-error (json.clone-json id) -32602 error)]
+                      (lsp-write-error
+                        (json.clone-json id)
+                        -32602
+                        (cdiag.compiler-diagnostic-message (deref error)))]
                     [(Missing) unit])
                   (Continue
                     (owned_view.compiler-owned-shared-view state.documents))]

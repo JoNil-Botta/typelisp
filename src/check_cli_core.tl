@@ -445,8 +445,8 @@
     "check"
     manifest-path
     has-manifest)
-    [(Err message)
-      (events.report-error message)
+    [(Err failure)
+      (build_run_core.source-tool-report-package-source-failure failure false)
       1]
     [(Ok source-set)
       (compiler_load.compiler-command-session-finish
@@ -480,8 +480,12 @@
       (& cli-options)
       (& manifest))
       [(Ok) unit]
-      [(Err message)
-        (events.report-error message)
+      [(Err failure)
+        (match failure
+          [(ManifestFailure manifest)
+            (build_run_core.source-tool-report-worker-manifest-failure manifest)]
+          [(or (Reported message) (InvocationFailure message))
+            (events.report-error message)])
         (return 1)])
     (let
       [_reset-file-state : unit
@@ -512,9 +516,9 @@
         cfgs
         graph-cfgs
         (& cli-options.stdlib-roots))
-        [(Err tli-msg)
+        [(Err diag)
           (compiler_check_core.compiler-check-package-finish-tli-and-deps!)
-          (events.report-error tli-msg)
+          (build_run_core.source-tool-report-package-diagnostic (deref diag))
           (return 1)]
         [(Ok) unit])
       (let

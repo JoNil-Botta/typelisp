@@ -1,4 +1,6 @@
 (import cli_event_core as events)
+(import compiler_diagnostic as cdiag)
+(import package_source_core)
 (import user_config_core as user_config)
 (import native_tool_config_core as native_tools)
 (import (vector.vector load.ResolvedCompilerOrigin core) as worker_origins)
@@ -2593,9 +2595,57 @@
   (headers process.ProcessStringList)
   (bytes byte_buf.ByteBuf))
 
+(defstruct SourceToolWorkerManifestFailure
+  (alias String)
+  (diagnostic (Box cdiag.CompilerDiagnostic)))
+
+(define (source-tool-render-worker-manifest-failure
+  [failure : SourceToolWorkerManifestFailure]) : String
+  (source-tool-dependency-error
+    (& failure.alias)
+    (str_cat.str-cat
+      "invalid package manifest: "
+      (load.compiler-load-render-manifest-diagnostic (deref failure.diagnostic)))))
+
+(define (source-tool-report-worker-manifest-failure
+  [failure : SourceToolWorkerManifestFailure])
+  (:cold) : unit
+  (if (events.machine?)
+    (cdiag.compiler-diagnostic-emit! (& (deref failure.diagnostic)) "")
+    (io.print-error (source-tool-render-worker-manifest-failure failure))))
+
+(define (source-tool-report-package-diagnostic
+  [diag : cdiag.CompilerDiagnostic])
+  (:cold) : unit
+  (if (events.machine?)
+    (cdiag.compiler-diagnostic-emit! (& diag) "")
+    (io.print-error (load.compiler-load-render-package-diagnostic diag))))
+
+(define (source-tool-report-package-source-failure
+  [failure : package_source_core.PackageSourceFailure]
+  [discovery-diagnostic? : bool])
+  (:cold) : unit
+  (if (events.machine?)
+    (match failure
+      [(ManifestFailure diag)
+        (cdiag.compiler-diagnostic-emit! (& (deref diag)) "")]
+      [(DiscoveryFailure message)
+        (if discovery-diagnostic?
+          (cdiag.compiler-diagnostic-report-tool-error
+            (ToolDiscovery)
+            ""
+            (str_cat.str-cat message "\n"))
+          (events.report-error message))])
+    (io.print-error
+      (package_source_core.package-source-render-tool-failure failure))))
+
+(defenum ResultSourceToolWorkerCommand
+  (Ok process.ProcessCommand)
+  (Err SourceToolWorkerManifestFailure))
+
 (defenum ResultSourceToolWorkerPayload
   (Ok SourceToolWorkerPayload)
-  (Err String))
+  (Err SourceToolWorkerManifestFailure))
 
 (define (source-tool-dependency-error [alias : (& str)] [message : String]) : String
   (str_cat.str-cat "dependency `" (string.copy alias) "`: " message))
@@ -2604,11 +2654,11 @@
   [payload : SourceToolWorkerPayload]
   [input : (& load.CompilerPackageManifestInput)]) : ResultSourceToolWorkerPayload
   (match (& input.value)
-    [(Rejected alias _ rendered _)
+    [(Rejected alias diag _ _)
       (Err
-        (source-tool-dependency-error
-          alias
-          (str_cat.str-cat "invalid package manifest: " (string.copy rendered))))]
+        (SourceToolWorkerManifestFailure
+          (string.copy alias)
+          (box (cdiag.clone-compiler-diagnostic diag))))]
     [(Admitted manifest)
       (Ok
         (SourceToolWorkerPayload
@@ -2712,7 +2762,7 @@
   [command : process.ProcessCommand]
   [state : (& load.CompilerLoadSessionState)]
   [start : i64]
-  [machine? : bool]) : ResultSourceToolCommand
+  [machine? : bool]) : ResultSourceToolWorkerCommand
   (let
     [payload : SourceToolWorkerPayload
       (SourceToolWorkerPayload (process.args-empty) (byte_buf.new))]
@@ -2721,19 +2771,39 @@
         payload
         (& (array-ref state.manifests index)))
         [(Ok next) (set! payload next)]
-        [(Err message) (return (Err message))]))
+        [(Err failure) (return (Err failure))]))
     (Ok
       (source-tool-frame-worker-command
         (process.command-with-args command payload.headers)
         payload.bytes
         machine?))))
 
+(defenum SourceToolDependencyWorkerFailure
+  (ManifestFailure SourceToolWorkerManifestFailure)
+  (Reported String)
+  (InvocationFailure String))
+
+(defenum ResultSourceToolDependencyWorker
+  (Ok)
+  (Err SourceToolDependencyWorkerFailure))
+
+(define (source-tool-report-dependency-worker-failure
+  [failure : SourceToolDependencyWorkerFailure]) : i64
+  (match failure
+    [(ManifestFailure manifest)
+      (source-tool-report-worker-manifest-failure manifest)]
+    [(Reported text) (events.report-error text)]
+    [(InvocationFailure message)
+      (events.report-error
+        (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))])
+  1)
+
 (define (source-tool-build-package-deps-only!
   [manifest-path : (& str)]
   [target : target_cfg.CompilerTargetCfg]
   [options : (& cli_option.CliCompileOptions)]
   [manifest : (& load.CompilerPkgManifest)])
-  (:cold) : SourceToolCommandStatus
+  (:cold) : ResultSourceToolDependencyWorker
   (when
     (or
       (= (load.compiler-pkg-dep-list-count (& manifest.deps.ordered)) 0)
@@ -2808,20 +2878,22 @@
       [args : process.ProcessStringList
         (source-tool-worker-append-values a7 (& options.cfgs) "--graph-cfg")]
       [command
-        (try
-          (source-tool-command-with-manifest-inputs
-            (process.command-with-cwd
-              (process.command exe args)
-              (string.copy (& options.paths.cwd)))
-            (& (load.compiler-load-serial-test-session-state))
-            1
-            (events.machine?)))]
+        (match (source-tool-command-with-manifest-inputs
+          (process.command-with-cwd
+            (process.command exe args)
+            (string.copy (& options.paths.cwd)))
+          (& (load.compiler-load-serial-test-session-state))
+          1
+          (events.machine?))
+          [(Ok command) command]
+          [(Err failure) (return (Err (ManifestFailure failure)))])]
       (match (process.output command)
         [(ErrProcessOutput error)
           (Err
-            (str_cat.str-cat
-              "failed to build package dependencies: "
-              (process.error-message error)))]
+            (InvocationFailure
+              (str_cat.str-cat
+                "failed to build package dependencies: "
+                (process.error-message error))))]
         [(OkProcessOutput output)
           (when
             (events.machine?)
@@ -2830,15 +2902,17 @@
             (return
               (if (process.success? output)
                 (Ok)
-                (Err "failed to build package dependencies"))))
+                (Err (InvocationFailure "failed to build package dependencies")))))
           (if (= (process.output-status output) 0)
             Ok
             (let
               [stderr-text : String (process.output-stderr output)]
               [stdout-text : String (process.output-stdout output)]
               (Err
-                (if (> (string.string-length (& stderr-text)) 0)
-                  stderr-text
-                  (if (> (string.string-length (& stdout-text)) 0)
-                    stdout-text
-                    "failed to build package dependencies")))))]))))
+                (cond
+                  [(> (string.string-length (& stderr-text)) 0)
+                    (Reported stderr-text)]
+                  [(> (string.string-length (& stdout-text)) 0)
+                    (Reported stdout-text)]
+                  [else
+                    (InvocationFailure "failed to build package dependencies")]))))]))))

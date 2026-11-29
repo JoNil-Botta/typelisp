@@ -755,7 +755,7 @@
         (let
           [loops
             (opt.opt-cfg-natural-loops-with-context
-              (opt.opt-bool-branch-clone-blocks (& staged))
+              (& (opt.opt-bool-branch-clone-blocks (& staged)))
               (& staged-context))]
           [loop (& (array-ref loops.slots 0))]
           [labels
@@ -819,7 +819,7 @@
     [_install (taint! 24 (& blocks))]
     [loops
       (opt.opt-cfg-natural-loops-with-context
-        (opt.opt-bool-branch-clone-blocks (& blocks))
+        (& (opt.opt-bool-branch-clone-blocks (& blocks)))
         (&
           (opt.opt-cfg-context-build
             (opt.opt-bool-branch-clone-blocks (& blocks)))))]

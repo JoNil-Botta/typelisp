@@ -1429,7 +1429,10 @@
       (& package-run.check-config.graph.roots)
       opt-level
       true)
-      [(Err message) (return (Err message))]
+      [(Err diag)
+        (return
+          (Err
+            (compiler_load.compiler-load-render-package-diagnostic (deref diag))))]
       [(Ok) unit])
     (match (driver.compiler-driver-package-runtime-load-entry
       scope

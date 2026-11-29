@@ -20,6 +20,16 @@
 (import source_text_core as source_text)
 (cfg test (import token))
 (import lsp_frame_core as lsp)
+(cfg test (import sym_i64_env))
+
+(cfg
+  test
+  (define (lsp-test-default-cfgs) : sym_i64_env.SymI64Env
+    (let
+      [resolved : compiler_load.ResolvedCompilerConfig
+        (compiler_load.compiler-resolve-source-config
+          (& (lsp.lsp-default-compiler-options)))]
+      (lsp.lsp-resolved-cfgs (& resolved.values)))))
 
 ;; Percent-decoding a file URI yields bytes (#8376): `%XX` is byte XX, so the
 ;; encoder's output for a non-ASCII path decodes back to the same path.
@@ -405,7 +415,7 @@
         (owned_view.compiler-owned-shared-view path)
         (owned_view.compiler-owned-shared-view source1)
         (owned_view.compiler-owned-shared-view roots)
-        (lsp.lsp-language-cfgs))
+        (lsp-test-default-cfgs))
         [(Err _) false]
         [(Partial _ unexpected)
           (sem.compiler-semantic-source-index-release! (&mut unexpected))
@@ -464,7 +474,7 @@
                   (owned_view.compiler-owned-shared-view path)
                   invalid-source
                   (owned_view.compiler-owned-shared-view roots)
-                  (lsp.lsp-language-cfgs))
+                  (lsp-test-default-cfgs))
                   [(Err _) false]
                   [(Partial diagnostics current)
                     (let
@@ -513,7 +523,7 @@
                 (owned_view.compiler-owned-shared-view path)
                 (owned_view.compiler-owned-shared-view source2)
                 (owned_view.compiler-owned-shared-view roots)
-                (lsp.lsp-language-cfgs))
+                (lsp-test-default-cfgs))
                 [(Err _)
                   (lsp.lsp-documents-release-all! (&mut docs))
                   false]
@@ -562,7 +572,7 @@
                         (owned_view.compiler-owned-shared-view path)
                         (owned_view.compiler-owned-shared-view source3)
                         roots
-                        (lsp.lsp-language-cfgs))
+                        (lsp-test-default-cfgs))
                         [(Err _) false]
                         [(Partial _ unexpected)
                           (sem.compiler-semantic-source-index-release!
@@ -2178,7 +2188,10 @@
         (lsp-workspace-symbol-test-source "file:///a.tl" "a.module" a-decls))
       (let
         [workspace : lvf.LspWorkspaceIndex
-          (lvf.LspWorkspaceIndex (lsp.lsp-workspace-roots-new) sources)]
+          (lvf.LspWorkspaceIndex
+            (lsp.lsp-workspace-roots-new)
+            sources
+            (lsp.lsp-default-compiler-options))]
         [ranked : lsp.LspWorkspaceSymbolResults
           (lsp.lsp-workspace-symbol-query (& workspace) "target")]
         [all : lsp.LspWorkspaceSymbolResults
@@ -2243,7 +2256,10 @@
           (lsp-workspace-symbol-test-source "file:///many.tl" "many" decls))
         (let
           [workspace : lvf.LspWorkspaceIndex
-            (lvf.LspWorkspaceIndex (lsp.lsp-workspace-roots-new) sources)]
+            (lvf.LspWorkspaceIndex
+              (lsp.lsp-workspace-roots-new)
+              sources
+              (lsp.lsp-default-compiler-options))]
           [results : lsp.LspWorkspaceSymbolResults
             (lsp.lsp-workspace-symbol-query (& workspace) "same")]
           (and

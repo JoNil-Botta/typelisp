@@ -278,9 +278,14 @@ platform-specific code. Target OS predicates are enabled automatically:
 `windows`/`target-windows`/`os-windows`.
 
 `check`, `lint`, and `fmt` accept the same `--target` and repeated `--cfg`
-selection (the CST formatter still formats every branch). The LSP defaults to
-the server host and accepts `target` plus a string-array `cfg` in
-`initializationOptions`, either directly or nested below `typelisp`.
+selection (the CST formatter still formats every branch). The LSP uses the
+nearest `typelisp.pkg` within an opened workspace root. A document without a
+package uses the server host and the built-in defaults. Editors can supply
+`target`, `profile`, a boolean `debug`, and a string-array `cfg` in `initializationOptions`, either directly or
+nested below `typelisp`. The same keys are accepted in the `settings` object of
+`workspace/didChangeConfiguration`. Omitted fields retain their current
+editor values. An empty array clears the editor cfg list and keeps the
+package cfgs. The server rechecks open documents after a settings change.
 
 ### Expression forms
 

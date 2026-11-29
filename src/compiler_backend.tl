@@ -41,7 +41,6 @@
 (import stdlib.option)
 (import (option.option i64) as option_i64)
 (import compiler_owned_view as owned_view)
-(import stdlib.env)
 
 ;; Complete results use emission-arena; these private tables have no result
 ;; consumer. Unpublish their views before retiring the one-shot backend state.
@@ -416,7 +415,7 @@
   [program-index : be_state.CompilerBackendProgramIndex]
   [function : i64]) : String
   (if (and
-    (compiler_ir_types.compiler-debug-info-enabled?)
+    (be_state.compiler-backend-state-debug-info? program-index.backend-state)
     (be_state.compiler-backend-target-coff? target))
     (match (be_operand.compiler-backend-index-function-slot
       program-index
@@ -16327,7 +16326,8 @@
       (or
         (not scalar-registers-enabled)
         (not (be_state.compiler-backend-mode-scalar? mode))
-        (compiler_ir_types.compiler-debug-info-enabled?)
+        (be_state.compiler-backend-state-debug-info?
+          program-index.backend-state)
         (= params.len 0)
         (<= vars 0)
         (compiler_regalloc.compiler-reg-assignment-table-empty?
@@ -24286,7 +24286,9 @@
               (if (and
                 scalar-pipeline?
                 scalar-registers-enabled
-                (not (compiler_ir_types.compiler-debug-info-enabled?))
+                (not
+                  (be_state.compiler-backend-state-debug-info?
+                    program-index.backend-state))
                 (compiler_ir_types.compiler-ir-function-abi-ordinary?
                   (& function-abi))
                 (not
@@ -24368,7 +24370,7 @@
             (or
               (be_state.compiler-backend-state-optimize-for-size? backend-state)
               cold?)
-            (not (compiler_ir_types.compiler-debug-info-enabled?))
+            (not (be_state.compiler-backend-state-debug-info? backend-state))
             (>= walk-vars 32))]
         [_rbp-pool-flag : unit
           (compiler_regalloc.compiler-reg-set-rbp-pool-enabled!
@@ -24650,7 +24652,9 @@
         ;; full-width homes under debug info. Scalar debug keeps its raw IDs.
         [color-stack-slots? : bool
           (or
-            (not (compiler_ir_types.compiler-debug-info-enabled?))
+            (not
+              (be_state.compiler-backend-state-debug-info?
+                program-index.backend-state))
             (not scalar-pipeline?)
             (compiler_regalloc.compiler-reg-spmd-wide-params? (& params)))]
         [coloring-spans : compiler_ir_types.CompilerSourceSpans
@@ -25154,7 +25158,8 @@
           (and
             (not
               (and
-                (compiler_ir_types.compiler-debug-info-enabled?)
+                (be_state.compiler-backend-state-debug-info?
+                  program-index.backend-state)
                 target-policy.linux))
             shrinkwrap-state-admissible?
             (not
@@ -25730,7 +25735,8 @@
                       (and
                         (not
                           (and
-                            (compiler_ir_types.compiler-debug-info-enabled?)
+                            (be_state.compiler-backend-state-debug-info?
+                              program-index.backend-state)
                             target-policy.linux))
                         fpo-target
                         (or
@@ -25867,7 +25873,9 @@
                       (and
                         scalar-registers-enabled
                         fpo-attempt
-                        (not (compiler_ir_types.compiler-debug-info-enabled?))
+                        (not
+                          (be_state.compiler-backend-state-debug-info?
+                            backend-state))
                         (not
                           (be_operand.compiler-backend-red-zone?
                             program-index.backend-state))
@@ -26168,7 +26176,8 @@
                             scalar-pipeline?
                             scalar-registers-enabled
                             (not
-                              (compiler_ir_types.compiler-debug-info-enabled?))
+                              (be_state.compiler-backend-state-debug-info?
+                                program-index.backend-state))
                             (not
                               (be_state.compiler-backend-current-fn-win64?
                                 program-index.backend-state))
@@ -26504,7 +26513,8 @@
                                     program-index
                                     name)
                                   (if (and
-                                    (compiler_ir_types.compiler-debug-info-enabled?)
+                                    (be_state.compiler-backend-state-debug-info?
+                                      program-index.backend-state)
                                     target-policy.linux)
                                     "    .cfi_endproc\n"
                                     "")
@@ -27151,7 +27161,7 @@
         (be_state.compiler-backend-state-scalar-registers-enabled?
           backend-state)
         (not (be_state.compiler-backend-state-optimize-for-size? backend-state))
-        (not (compiler_ir_types.compiler-debug-info-enabled?)))]
+        (not (be_state.compiler-backend-state-debug-info? backend-state)))]
     [home-arena : i64
       (be_state.compiler-backend-state-emission-arena backend-state)]
     (for [index
@@ -27278,7 +27288,11 @@
         target
         program-index
         (& functions))
-        (text_buf.append buf (be_scalar.compiler-backend-emit-c-entry-shared))
+        (text_buf.append
+          buf
+          (be_scalar.compiler-backend-emit-c-entry-shared
+            (be_state.compiler-backend-state-debug-info?
+              program-index.backend-state)))
         buf)]
     [scratch : arena.Arena (arena.make)]
     [result : be_state.ResultCompilerBackendBuffer
@@ -27504,7 +27518,8 @@
                 (str_cat.str-cat
                   "    movq %rbp, %rsp\n    popq %rbp\n    ret\n"
                   (if (and
-                    (compiler_ir_types.compiler-debug-info-enabled?)
+                    (be_state.compiler-backend-state-debug-info?
+                      program-index.backend-state)
                     (be_state.compiler-backend-target-elf? target))
                     "    .cfi_endproc\n"
                     "")
@@ -27702,18 +27717,6 @@
   [collections : (& collections be_state.CompilerBackendProgramCollections)]) : bool
   collections.uses-avx512-i64-lane-id)
 
-(define (compiler-backend-debug-path-remap-load-environment!) : unit
-  ;; The mapping strings belong to this emission arena. Reset and reload on
-  ;; every batch entry so no later compile observes storage after a rewind.
-  (compiler_ir_types.compiler-debug-path-remap-clear!)
-  (let
-    [spec : String (env.var-value "TYPELISP_REMAP_PATH_PREFIX")]
-    (when
-      (> (string.string-length spec) 0)
-      (begin
-        (compiler_ir_types.compiler-debug-path-remap-set! (& spec))
-        unit))))
-
 ;; --- Shared-object code model (#8257) ---------------------------------------
 ;; A Linux shared object needs object code with no text relocation, no
 ;; local-exec TLS and no exported internal symbol. The emission keeps the
@@ -27793,6 +27796,8 @@ tl_shared_object_init:
   [crt-entry : bool]) : be_state.ResultCompilerBackendBuffer
   (let
     [target : be_state.CompilerBackendTarget target-policy.target]
+    [debug? : bool
+      (be_state.compiler-backend-state-debug-info? program-index.backend-state)]
     [_arg-entries : unit
       (be_peephole.compiler-backend-arg-entry-prepare!
         program-index
@@ -27913,7 +27918,8 @@ tl_shared_object_init:
                 target
                 (be_state.compiler-backend-state-library-object?
                   program-index.backend-state)
-                target-policy.shared-object)
+                target-policy.shared-object
+                debug?)
               (be_scalar.compiler-backend-abort-table-prefix
                 target
                 (be_state.compiler-backend-state-library-object?
@@ -28016,13 +28022,15 @@ tl_shared_object_init:
                         target
                         target-policy.shared-object
                         (be_state.compiler-backend-state-abort-site-counter
-                          program-index.backend-state))
+                          program-index.backend-state)
+                        debug?)
                       (be_scalar.compiler-backend-backtrace-map-trailer
                         target
                         (be_state.compiler-backend-state-library-object?
                           program-index.backend-state)
-                        target-policy.shared-object)
-                      (be_scalar.compiler-backend-debug-trailer target))))
+                        target-policy.shared-object
+                        debug?)
+                      (be_scalar.compiler-backend-debug-trailer target debug?))))
                   [(Ok with-adapters)
                     (begin
                       (cfg
@@ -28139,6 +28147,9 @@ tl_shared_object_init:
   [pic-emit? : bool]
   [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackendBuffer
   (begin
+    (be_state.compiler-backend-state-set-debug-info!
+      backend-state
+      (compiler_ir_types.compiler-source-spans-debug? (& spans)))
     (when
       (and
         (be_state.compiler-backend-state-shared-object-code-model?
@@ -28153,7 +28164,6 @@ tl_shared_object_init:
     (be_state.compiler-backend-state-set-library-object!
       backend-state
       (and (not emit-entry) (not pic-emit?)))
-    (compiler-backend-debug-path-remap-load-environment!)
     (be_state.compiler-backend-state-set-emission-target-policy!
       backend-state
       (be_state.compiler-backend-target-policy-for-code-model
@@ -28476,6 +28486,8 @@ tl_shared_object_init:
       [scratch-arena : arena.Arena (arena.current)]
       [merge? : bool
         (be_state.compiler-backend-state-tail-merging-enabled? backend-state)]
+      [debug? : bool
+        (be_state.compiler-backend-state-debug-info? backend-state)]
       [finished : be_state.CompilerBackendPeepholeSweepChunkState
         (unsafe
           ;; unsafe: a bare handle to the same home arena keeps an `in-arena`
@@ -28507,13 +28519,15 @@ tl_shared_object_init:
                             (be_peephole.compiler-backend-peephole-records-render
                               records
                               merge?
-                              merge?)
+                              merge?
+                              debug?)
                             (arena.from-raw-handle
                               (arena.raw-handle scratch-arena)))
                           (be_peephole.compiler-backend-peephole-records-render
                             records
                             merge?
-                            merge?))
+                            merge?
+                            debug?))
                         (arena.from-raw-handle (arena.raw-handle home-arena))))]
                   [align?
                     (in-arena
@@ -28522,13 +28536,15 @@ tl_shared_object_init:
                         (be_peephole.compiler-backend-peephole-records-render
                           records
                           merge?
-                          merge?)
+                          merge?
+                          debug?)
                         (arena.from-raw-handle (arena.raw-handle home-arena))))]
                   [else
                     (be_peephole.compiler-backend-peephole-records-render
                       records
                       merge?
-                      merge?)])]
+                      merge?
+                      debug?)])]
               (be_state.CompilerBackendPeepholeSweepChunkState
                 (text_buf.append state.out kept)
                 (text_buf.empty)
@@ -29027,7 +29043,9 @@ tl_shared_object_init:
                     (not
                       (be_state.compiler-backend-state-optimize-for-size?
                         backend-state))
-                    (not (compiler_ir_types.compiler-debug-info-enabled?))
+                    (not
+                      (be_state.compiler-backend-state-debug-info?
+                        backend-state))
                     (be_state.compiler-backend-target-coff? target))
                     (compiler-backend-cold-outline-reset!)
                     (Ok
@@ -29157,7 +29175,8 @@ tl_shared_object_init:
     [coff? : bool (be_state.compiler-backend-target-coff? target)]
     [opt-size? : bool
       (be_state.compiler-backend-state-optimize-for-size? backend-state)]
-    [debug-info? : bool (compiler_ir_types.compiler-debug-info-enabled?)]
+    [debug-info? : bool
+      (be_state.compiler-backend-state-debug-info? backend-state)]
     [cold-outline? : bool
       (and
         (not opt-size?)

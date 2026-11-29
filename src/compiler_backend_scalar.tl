@@ -538,14 +538,14 @@
       "")
     ""))
 
-(define (compiler-backend-emit-c-entry-shared) : String
+(define (compiler-backend-emit-c-entry-shared [debug? : bool]) : String
   ;; A raw leaf tail-enters with its body in volatile R11. At most four
   ;; physical words need no argument moves; the common frame preserves the
   ;; Platform saves, aligns the stack for the Internal body (which reserves no
   ;; shadow space), and owns the unwind record for the call.
   (str_cat.str-cat
     ".seh_proc __tl$c_entry\n__tl$c_entry:\n    pushq %rsi\n    .seh_pushreg %rsi\n    pushq %rdi\n    .seh_pushreg %rdi\n    subq $8, %rsp\n    .seh_stackalloc 8\n    .seh_endprologue\n    call *%r11\n    addq $8, %rsp\n    popq %rdi\n    popq %rsi\n    ret\n    .seh_endproc\n"
-    (if (compiler_ir_types.compiler-debug-info-enabled?)
+    (if debug?
       (compiler-backend-backtrace-c-entry-range
         "__tl$c_entry"
         ".L_tl_c_entry_shared_end")
@@ -637,7 +637,7 @@
           (string.int->string plan.frame)
           ", %rsp\n    popq %rdi\n    popq %rsi\n    ret\n    .seh_endproc\n"))
       (when
-        (compiler_ir_types.compiler-debug-info-enabled?)
+        (be_state.compiler-backend-state-debug-info? index.backend-state)
         (text_buf.append!
           out
           (compiler-backend-backtrace-c-entry-range
@@ -659,14 +659,14 @@
       (compiler-backend-emit-windows-seh-proc target symbol)
       symbol
       (if (and
-        (compiler_ir_types.compiler-debug-info-enabled?)
+        (be_state.compiler-backend-state-debug-info? backend-state)
         target-policy.linux)
         ":\n    .cfi_startproc\n    pushq %rbp\n    .cfi_def_cfa_offset 16\n    .cfi_offset %rbp, -16\n"
         ":\n    pushq %rbp\n")
       (compiler-backend-emit-windows-seh-push-rbp target)
       "    movq %rsp, %rbp\n"
       (if (and
-        (compiler_ir_types.compiler-debug-info-enabled?)
+        (be_state.compiler-backend-state-debug-info? backend-state)
         target-policy.linux)
         "    .cfi_def_cfa_register %rbp\n"
         "")
@@ -3064,12 +3064,16 @@
 
 ;; Resolve relative ELF source paths where the source was compiled. The
 ;; assembly may later be assembled from an unrelated working directory.
-(define (compiler-backend-elf-debug-path [path : String] [cwd : (& str)]) : String
+(define (compiler-backend-elf-debug-path
+  [remap : (& compiler_ir_types.CompilerDebugPathRemap)]
+  [path : String]
+  [cwd : (& str)]) : String
   (string.replace
     (compiler_ir_types.compiler-debug-path-remap
+      remap
       (if (or
         (fs.path-absolute? (& path))
-        (compiler_ir_types.compiler-debug-path-remap-matches? (& path)))
+        (compiler_ir_types.compiler-debug-path-remap-matches? remap (& path)))
         path
         (fs.path-join cwd (& path))))
     "\\"
@@ -3078,13 +3082,14 @@
 (define (compiler-backend-debug-file-directives
   [target : be_state.CompilerBackendTarget]
   [index : be_state.CompilerBackendSourceSpanIndex]) : String
-  (if (not (compiler_ir_types.compiler-debug-info-enabled?))
+  (if (not (be_state.compiler-backend-state-debug-info? index.backend-state))
     ""
     (match index.debug-files
       [(No) ""]
       [(Files _ paths count)
         (let
           [buf : text_buf.TextBuf (text_buf.empty)]
+          [backend (be_state.compiler-backend-state-data index.backend-state)]
           [elf? (be_state.compiler-backend-target-elf? target)]
           [cwd : String
             (if elf?
@@ -3100,8 +3105,13 @@
               [path : String
                 (be_facts.compiler-backend-escape-string
                   (if elf?
-                    (compiler-backend-elf-debug-path source-path (& cwd))
-                    (compiler_ir_types.compiler-debug-path-remap source-path)))]
+                    (compiler-backend-elf-debug-path
+                      (& backend.debug-path-remap)
+                      source-path
+                      (& cwd))
+                    (compiler_ir_types.compiler-debug-path-remap
+                      (& backend.debug-path-remap)
+                      source-path)))]
               [file-number : String (string.int->string (+ path-index 1))]
               (set!
                 buf
@@ -3147,7 +3157,7 @@
   [name : i64]
   [symbol : (& str)]) : String
   (if (and
-    (compiler_ir_types.compiler-debug-info-enabled?)
+    (be_state.compiler-backend-state-debug-info? program-index.backend-state)
     (be_state.compiler-backend-target-coff? target))
     (match (be_operand.compiler-backend-index-function-slot program-index name)
       [(LookupFound function-id)
@@ -3169,7 +3179,8 @@
   [functions : compiler_ir_types.CompilerIrFunctionSeq]
   [program-index : be_state.CompilerBackendProgramIndex]
   [span-index : be_state.CompilerBackendSourceSpanIndex]) : String
-  (if (not (compiler_ir_types.compiler-debug-info-enabled?))
+  (if (not
+    (be_state.compiler-backend-state-debug-info? program-index.backend-state))
     ""
     (if (be_state.compiler-backend-target-coff? target)
       (str_cat.str-cat
@@ -3187,7 +3198,8 @@
   [span-index : be_state.CompilerBackendSourceSpanIndex]
   [function : i64]
   [location : compiler_ir_types.CompilerMaybeSourceLocation]) : String
-  (if (not (compiler_ir_types.compiler-debug-info-enabled?))
+  (if (not
+    (be_state.compiler-backend-state-debug-info? program-index.backend-state))
     ""
     (match location
       [(No) ""]
@@ -3231,7 +3243,8 @@
   [span-index : be_state.CompilerBackendSourceSpanIndex]
   [spans : compiler_ir_types.CompilerSourceSpans]
   [function : i64]) : String
-  (if (not (compiler_ir_types.compiler-debug-info-enabled?))
+  (if (not
+    (be_state.compiler-backend-state-debug-info? program-index.backend-state))
     ""
     (compiler-backend-debug-location-directive
       target
@@ -3245,7 +3258,7 @@
 (define (compiler-backend-debug-instr-location
   [ctx : be_state.CompilerBackendEmissionContext]
   [instr : compiler_ir_types.CompilerIrInstr]) : String
-  (if (not (compiler_ir_types.compiler-debug-info-enabled?))
+  (if (not (be_state.compiler-backend-state-debug-info? ctx.backend-state))
     ""
     (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
       (& ctx.spans)
@@ -3267,8 +3280,9 @@
           ctx.source-function)])))
 
 (define (compiler-backend-debug-trailer
-  [target : be_state.CompilerBackendTarget]) : String
-  (if (not (compiler_ir_types.compiler-debug-info-enabled?))
+  [target : be_state.CompilerBackendTarget]
+  [debug? : bool]) : String
+  (if (not debug?)
     ""
     (if (be_state.compiler-backend-target-coff? target)
       "    .section .debug$S,\"dr\"\n    .cv_filechecksums\n    .text\n"
@@ -3383,11 +3397,11 @@
 (define (compiler-backend-abort-table-trailer
   [target : be_state.CompilerBackendTarget]
   [local-table? : bool]
-  [site-count : i64]) : String
+  [site-count : i64]
+  [debug? : bool]) : String
   (when (= site-count 0) (return ""))
   (let
     [windows? : bool (be_state.compiler-backend-target-coff? target)]
-    [debug? : bool (compiler_ir_types.compiler-debug-info-enabled?)]
     [site-reg : String
       (if windows?
         "%rcx"
@@ -3511,8 +3525,9 @@
 (define (compiler-backend-backtrace-map-prefix
   [target : be_state.CompilerBackendTarget]
   [library-object : bool]
-  [shared-object : bool]) : String
-  (if (not (compiler_ir_types.compiler-debug-info-enabled?))
+  [shared-object : bool]
+  [debug? : bool]) : String
+  (if (not debug?)
     ""
     (str_cat.str-cat
       (if (and
@@ -3538,9 +3553,10 @@
 (define (compiler-backend-backtrace-map-trailer
   [target : be_state.CompilerBackendTarget]
   [library-object : bool]
-  [shared-object : bool]) : String
+  [shared-object : bool]
+  [debug? : bool]) : String
   (cond
-    [(not (compiler_ir_types.compiler-debug-info-enabled?)) ""]
+    [(not debug?) ""]
     [(and (be_state.compiler-backend-target-coff? target) (not library-object))
       "    .section .rdata$TLBTZ,\"dr\"\n    .balign 8\ntl_backtrace_map_data_end:
     .section .rdata$TLBSZ,\"dr\"\ntl_backtrace_string_data_end:
@@ -3577,7 +3593,8 @@
 (define (compiler-backend-backtrace-function-end-label
   [program-index : be_state.CompilerBackendProgramIndex]
   [name : i64]) : String
-  (if (not (compiler_ir_types.compiler-debug-info-enabled?))
+  (if (not
+    (be_state.compiler-backend-state-debug-info? program-index.backend-state))
     ""
     (let
       [function-id : i64
@@ -3595,7 +3612,8 @@
   [spans : compiler_ir_types.CompilerSourceSpans]
   [name : i64]
   [symbol : String]) : String
-  (if (not (compiler_ir_types.compiler-debug-info-enabled?))
+  (if (not
+    (be_state.compiler-backend-state-debug-info? program-index.backend-state))
     ""
     (let
       [function-id : i64
@@ -3617,7 +3635,8 @@
               [(Some location)
                 (set!
                   path
-                  (compiler_ir_types.compiler-debug-path-remap
+                  (be_state.compiler-backend-remap-debug-path
+                    program-index.backend-state
                     (ci.intern-compat-state-str
                       (be_state.compiler-backend-state-intern
                         program-index.backend-state)
@@ -3758,7 +3777,8 @@
       (= previous path-id)
       (let
         [path : String
-          (compiler_ir_types.compiler-debug-path-remap
+          (be_state.compiler-backend-remap-debug-path
+            program-index.backend-state
             (ci.intern-compat-state-str
               (be_state.compiler-backend-state-intern
                 program-index.backend-state)
@@ -17259,7 +17279,7 @@
     (and
       (>= remaining (compiler-backend-copy-thunk-min-threshold backend-state))
       (= (% remaining 4) 0)
-      (not (compiler_ir_types.compiler-debug-info-enabled?))
+      (not (be_state.compiler-backend-state-debug-info? backend-state))
       (be_state.compiler-backend-function-state-bool?
         fn-state
         be_state.compiler-backend-function-bool-has-returning-call)

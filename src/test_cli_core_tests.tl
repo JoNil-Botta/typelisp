@@ -231,7 +231,11 @@
               (ast.ast-decl-root-path-cons
                 (owned_view.compiler-owned-shared-view source)
                 (ast.ast-decl-path-list-new))))))]
-    (match (tltest.tltest-build-harness source decls paths)
+    (match (tltest.tltest-build-harness
+      source
+      decls
+      paths
+      (& (tltest.tltest-invocation)))
       [(Harness program _ count)
         (match program
           [(Program harness-decls-box)
@@ -280,7 +284,11 @@
         (ast.ast-decl-root-path-cons
           "driver.tl"
           (ast.ast-decl-root-path-cons "driver.tl" (ast.ast-decl-path-list-new))))]
-    (match (tltest.tltest-build-harness "driver.tl" decls paths)
+    (match (tltest.tltest-build-harness
+      "driver.tl"
+      decls
+      paths
+      (& (tltest.tltest-invocation)))
       [(Harness program harness-paths count)
         (match program
           [(Program harness-decls-box)
@@ -348,7 +356,11 @@
             (ast.ast-decl-root-path-cons
               "field-root.tl"
               (ast.ast-decl-path-list-new)))))]
-    (match (tltest.tltest-build-harness "field-root.tl" decls paths)
+    (match (tltest.tltest-build-harness
+      "field-root.tl"
+      decls
+      paths
+      (& (tltest.tltest-invocation)))
       [(Harness program _ count)
         (match program
           [(Program harness-decls-box)
@@ -518,7 +530,11 @@
             (ast.ast-decl-root-path-cons
               "driver.tl"
               (ast.ast-decl-path-list-new)))))]
-    (match (tltest.tltest-build-harness "driver.tl" decls paths)
+    (match (tltest.tltest-build-harness
+      "driver.tl"
+      decls
+      paths
+      (& (tltest.tltest-invocation)))
       [(Harness program _ count)
         (match program
           [(Program harness-decls-box)
@@ -583,7 +599,11 @@
         (ast.ast-decl-root-path-cons
           "driver.tl"
           (ast.ast-decl-root-path-cons "driver.tl" (ast.ast-decl-path-list-new))))]
-    (match (tltest.tltest-build-harness "driver.tl" decls paths)
+    (match (tltest.tltest-build-harness
+      "driver.tl"
+      decls
+      paths
+      (& (tltest.tltest-invocation)))
       [(Harness program _ count)
         (match program
           [(Program harness-decls-box)
@@ -647,7 +667,11 @@
         (ast.ast-decl-root-path-cons
           "driver.tl"
           (ast.ast-decl-root-path-cons "driver.tl" (ast.ast-decl-path-list-new))))]
-    (match (tltest.tltest-build-harness "driver.tl" decls paths)
+    (match (tltest.tltest-build-harness
+      "driver.tl"
+      decls
+      paths
+      (& (tltest.tltest-invocation)))
       [(Harness program _ count)
         (match program
           [(Program harness-decls-box)
@@ -704,7 +728,11 @@
           (ast.ast-decl-root-path-cons
             "imported.tl"
             (ast.ast-decl-path-list-new))))]
-    (match (tltest.tltest-build-harness "driver.tl" decls paths)
+    (match (tltest.tltest-build-harness
+      "driver.tl"
+      decls
+      paths
+      (& (tltest.tltest-invocation)))
       [(Harness program harness-paths count)
         (match program
           [(Program harness-decls-box)
@@ -769,7 +797,11 @@
       (ast.ast-decl-root-path-cons
         "alias.tl"
         (ast.ast-decl-root-path-cons "alias.tl" (ast.ast-decl-path-list-new)))]
-    (match (tltest.tltest-build-harness "alias.tl" decls paths)
+    (match (tltest.tltest-build-harness
+      "alias.tl"
+      decls
+      paths
+      (& (tltest.tltest-invocation)))
       [(Harness program _ count)
         (match program
           [(Program harness-decls-box)
@@ -850,7 +882,11 @@
               (ast.ast-decl-root-path-cons
                 "driver.tl"
                 (ast.ast-decl-path-list-new))))))]
-    (match (tltest.tltest-build-harness "driver.tl" decls paths)
+    (match (tltest.tltest-build-harness
+      "driver.tl"
+      decls
+      paths
+      (& (tltest.tltest-invocation)))
       [(Harness program _ count)
         (match program
           [(Program harness-decls-box)
@@ -921,7 +957,11 @@
             (ast.ast-decl-root-path-cons
               "driver.tl"
               (ast.ast-decl-path-list-new)))))]
-    (match (tltest.tltest-build-harness "driver.tl" decls paths)
+    (match (tltest.tltest-build-harness
+      "driver.tl"
+      decls
+      paths
+      (& (tltest.tltest-invocation)))
       [(Harness program _ count)
         (match program
           [(Program harness-decls-box)
@@ -1003,7 +1043,11 @@
             (ast.ast-decl-root-path-cons
               "driver.tl"
               (ast.ast-decl-path-list-new)))))]
-    (match (tltest.tltest-build-harness "driver.tl" decls paths)
+    (match (tltest.tltest-build-harness
+      "driver.tl"
+      decls
+      paths
+      (& (tltest.tltest-invocation)))
       [(Harness program _ count)
         (match program
           [(Program harness-decls-box)
@@ -1061,7 +1105,11 @@
         (ast.ast-decl-root-path-cons
           "generated.tl"
           (ast.ast-decl-root-path-cons "driver.tl" (ast.ast-decl-path-list-new))))]
-    (match (tltest.tltest-build-harness "driver.tl" decls paths)
+    (match (tltest.tltest-build-harness
+      "driver.tl"
+      decls
+      paths
+      (& (tltest.tltest-invocation)))
       [(Harness program _ count)
         (match program
           [(Program harness-decls-box)
@@ -1118,7 +1166,11 @@
           (ast.ast-decl-root-path-cons
             "macro-deps.tl"
             (ast.ast-decl-path-list-new))))]
-    (match (tltest.tltest-build-harness "macro-deps.tl" decls paths)
+    (match (tltest.tltest-build-harness
+      "macro-deps.tl"
+      decls
+      paths
+      (& (tltest.tltest-invocation)))
       [(Harness program _ count)
         (match program
           [(Program harness-decls-box)
@@ -1150,11 +1202,11 @@
       (tltest.tltest-program-with-print-runtime program target)
       (tltest.tltest-paths-with-print-runtime target harness-paths)
       (owned_view.compiler-owned-shared-view legacy-roots)
-      (tltest.tltest-cfgs target)
+      (tltest.tltest-cfgs target (& (tltest.tltest-invocation)))
       (compiler_typecheck_api.compiler-typecheck-prefix-cache-scope
         "typecheck-prefix-test-cli"
         legacy-roots
-        (tltest.tltest-cfgs target)))
+        (tltest.tltest-cfgs target (& (tltest.tltest-invocation)))))
       [(ResultCompilerTypecheck.Ok _) true]
       [(ResultCompilerTypecheck.Err diag)
         (io.print-error
@@ -1193,11 +1245,11 @@
       (tltest.tltest-paths-with-print-runtime target harness-paths)
       (Scalar)
       (owned_view.compiler-owned-shared-view legacy-roots)
-      (tltest.tltest-cfgs target)
+      (tltest.tltest-cfgs target (& (tltest.tltest-invocation)))
       (compiler_typecheck_api.compiler-typecheck-prefix-cache-scope
         "typecheck-prefix-test-cli"
         legacy-roots
-        (tltest.tltest-cfgs target)))
+        (tltest.tltest-cfgs target (& (tltest.tltest-invocation)))))
       [(Ok lowered _ _lower-owner)
         (match lowered
           [(Program _ functions _ _authority)
@@ -1215,7 +1267,8 @@
   (match (tltest.tltest-build-harness
     (owned_view.compiler-owned-shared-view source)
     decls
-    paths)
+    paths
+    (& (tltest.tltest-invocation)))
     [(Harness program harness-paths count)
       (unless (= count 3) (return false))
       (unless
@@ -1308,7 +1361,7 @@
         (match (driver.compiler-driver-load-file-with-runtime
           (owned_view.compiler-owned-shared-view source)
           (owned_view.compiler-owned-shared-view roots)
-          (tltest.tltest-cfgs target))
+          (tltest.tltest-cfgs target (& (tltest.tltest-invocation))))
           [(Err _) false]
           [(Ok decls paths _ _)
             (tltest-nested-module-macro-vector-loaded-ok?
@@ -1330,7 +1383,11 @@
   [paths : ast.AstDeclPathList]
   [roots : cli_svec.Vec]
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (tltest.tltest-build-harness source decls paths)
+  (match (tltest.tltest-build-harness
+    source
+    decls
+    paths
+    (& (tltest.tltest-invocation)))
     [(Harness program harness-paths count)
       (unless (= count 1) (return false))
       (tltest-nested-module-macro-vector-typecheck-ok?
@@ -1384,7 +1441,7 @@
         (match (driver.compiler-driver-load-file-with-runtime
           (owned_view.compiler-owned-shared-view source)
           (owned_view.compiler-owned-shared-view roots)
-          (tltest.tltest-cfgs target))
+          (tltest.tltest-cfgs target (& (tltest.tltest-invocation))))
           [(Err _) false]
           [(Ok decls paths _ _)
             (tltest-nested-generated-result-helper-loaded-ok?
@@ -1433,7 +1490,7 @@
               "tltest"
               (compiler_load.compiler-pkg-deps-empty)
               true
-              (tltest.tltest-cfgs (Linux)))
+              (tltest.tltest-cfgs (Linux) (& (tltest.tltest-invocation))))
               [(Err _) false]
               [(Ok decls paths _ _)
                 (let
@@ -1443,7 +1500,11 @@
                       "."
                       (& legacy-roots)
                       source)]
-                  (match (tltest.tltest-build-harness owned-source decls paths)
+                  (match (tltest.tltest-build-harness
+                    owned-source
+                    decls
+                    paths
+                    (& (tltest.tltest-invocation)))
                     [(Harness _ _ count) (= count 1)]))])))])
     (io.panic "test CLI package loader did not enable test cfg")))
 
@@ -1474,7 +1535,7 @@
           (match (driver.compiler-driver-load-file-with-runtime
             (owned_view.compiler-owned-shared-view source)
             (owned_view.compiler-owned-shared-view roots)
-            (tltest.tltest-cfgs target))
+            (tltest.tltest-cfgs target (& (tltest.tltest-invocation))))
             [(Err diag)
               (io.print-error
                 (driver.compiler-driver-render-source-diagnostic
@@ -1487,7 +1548,7 @@
                 paths
                 (Scalar)
                 (owned_view.compiler-owned-shared-view roots)
-                (tltest.tltest-cfgs target)
+                (tltest.tltest-cfgs target (& (tltest.tltest-invocation)))
                 (tltest-typecheck-cache-scope roots target))
                 [(Ok _ _ owner)
                   (lower.compiler-lower-arena-state-release!
@@ -1510,7 +1571,7 @@
     (compiler_typecheck_api.compiler-typecheck-prefix-cache-scope
       "typecheck-prefix-test-cli"
       legacy-roots
-      (tltest.tltest-cfgs backend-target))))
+      (tltest.tltest-cfgs backend-target (& (tltest.tltest-invocation))))))
 
 (define (tltest-run-executable-error-message-self-test?) : bool
   (let
@@ -1884,7 +1945,11 @@
               owner-id
               provenance-id
               (ast.ast-decl-path-list-new)))))]
-    (match (tltest.tltest-collect (& display) decls paths)
+    (match (tltest.tltest-collect
+      (& display)
+      decls
+      paths
+      (& (tltest.tltest-invocation)))
       [(Collect runtime-decls runtime-paths tests)
         (and
           (not (= display-id owner-id))
@@ -2134,7 +2199,8 @@
                   (&mut file-counts)
                   0
                   (Scalar)
-                  target))]
+                  target
+                  (& (tltest.tltest-invocation))))]
             [compile-status : i64
               (tltest.tltest-entry-finish entry entry-result)]
             [ok : bool
@@ -2213,7 +2279,8 @@
                   (&mut file-counts)
                   0
                   (Scalar)
-                  target))]
+                  target
+                  (& (tltest.tltest-invocation))))]
             [compile-status : i64
               (tltest.tltest-entry-finish entry entry-result)]
             [run-ok : bool
@@ -2245,7 +2312,8 @@
                     (&mut bad-counts)
                     0
                     (Scalar)
-                    target))]
+                    target
+                    (& (tltest.tltest-invocation))))]
               [bad-status : i64
                 (tltest.tltest-entry-finish bad-entry bad-result)]
               (build_run_core.source-tool-clean-temp-files bad-files true)
@@ -2303,7 +2371,8 @@
                   (&mut file-counts)
                   0
                   (Scalar)
-                  target))]
+                  target
+                  (& (tltest.tltest-invocation))))]
             [compile-status : i64
               (tltest.tltest-entry-finish entry entry-result)]
             (driver.compiler-driver-reset-file-state!)
@@ -2319,7 +2388,8 @@
                     (&mut single-counts)
                     0
                     (Scalar)
-                    target))]
+                    target
+                    (& (tltest.tltest-invocation))))]
               [single-status : i64
                 (tltest.tltest-entry-finish single-entry single-result)]
               [single-fails? : bool
@@ -2390,7 +2460,8 @@
                   (&mut file-counts)
                   0
                   (Scalar)
-                  target))]
+                  target
+                  (& (tltest.tltest-invocation))))]
             [compile-status : i64
               (tltest.tltest-entry-finish entry entry-result)]
             [ok : bool
@@ -2466,7 +2537,8 @@
                   (&mut file-counts)
                   0
                   (Scalar)
-                  target))]
+                  target
+                  (& (tltest.tltest-invocation))))]
             [alias-status : i64 (tltest.tltest-entry-finish entry entry-result)]
             [exact-entry : tltest.TlTestEntry (tltest.tltest-entry-new)]
             [exact-result : i64
@@ -2479,7 +2551,8 @@
                   (&mut file-counts)
                   0
                   (Scalar)
-                  target))]
+                  target
+                  (& (tltest.tltest-invocation))))]
             [exact-status : i64
               (tltest.tltest-entry-finish exact-entry exact-result)]
             [ok : bool

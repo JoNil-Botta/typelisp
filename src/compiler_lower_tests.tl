@@ -17024,11 +17024,13 @@
       [left : lower.CompilerLowerState
         (lower.compiler-lower-state-new-with-intern-state-and-profile-state
           (ci.intern-compat-state-new)
-          left-profile)]
+          left-profile
+          false)]
       [right : lower.CompilerLowerState
         (lower.compiler-lower-state-new-with-intern-state-and-profile-state
           (ci.intern-compat-state-new)
-          right-profile)]
+          right-profile
+          false)]
       (lower.compiler-lower-profile-reset! left)
       (lower.compiler-lower-profile-reset! right)
       (lower.compiler-lower-profile-set!
@@ -17091,11 +17093,13 @@
       [left : lower.CompilerLowerState
         (lower.compiler-lower-state-new-with-intern-state-and-profile-state
           (ci.intern-compat-state-new)
-          left-profile)]
+          left-profile
+          false)]
       [right : lower.CompilerLowerState
         (lower.compiler-lower-state-new-with-intern-state-and-profile-state
           (ci.intern-compat-state-new)
-          right-profile)]
+          right-profile
+          false)]
       [left-names : lower.LowerNameEnv Nil]
       (lower.compiler-lower-profile-name-reset left)
       (lower.compiler-lower-profile-name-reset right)
@@ -17596,30 +17600,27 @@
     [state : lower.CompilerLowerState (lower.compiler-lower-state-new)]
     [result : lower.ResultCompilerLower
       (begin
-        (ir.compiler-debug-info-set-enabled! true)
-        (ir.compiler-debug-type-graph-verify-set! true)
+        (lower.compiler-lower-state-set-debug-info! state true)
+        (lower.compiler-lower-state-debug-verify-set! state true)
         (lower.lower-compiler-source-with-path-mode-and-state
           state
           "<source>"
           src
           (lower.CompilerLowerMode.Scalar)))]
-    (ir.compiler-debug-info-set-enabled! false)
-    (ir.compiler-debug-type-graph-verify-set! false)
-    (let
-      [rendered : String
-        (match result
-          [(lower.ResultCompilerLower.Ok _ _ _)
-            (let
-              [graph : ir.CompilerDebugTypeGraph
-                (lower.compiler-lower-state-debug-type-graph state)]
-              (ir.compiler-debug-type-graph-render (& graph)))]
-          [(lower.ResultCompilerLower.Err diag)
-            (str_cat.str-cat
-              "error: "
-              (cdiag.compiler-diagnostic-render (deref diag)))])]
-      (lower.compiler-lower-arena-state-release!
-        (lower.compiler-lower-state-arenas state))
-      rendered)))
+    [rendered : String
+      (match result
+        [(lower.ResultCompilerLower.Ok _ _ _)
+          (let
+            [graph : ir.CompilerDebugTypeGraph
+              (lower.compiler-lower-state-debug-type-graph state)]
+            (ir.compiler-debug-type-graph-render (& graph)))]
+        [(lower.ResultCompilerLower.Err diag)
+          (str_cat.str-cat
+            "error: "
+            (cdiag.compiler-diagnostic-render (deref diag)))])]
+    (lower.compiler-lower-arena-state-release!
+      (lower.compiler-lower-state-arenas state))
+    rendered))
 
 ;; Every scalar width, nested and register-pair structs, a tuple, an enum with
 ;; unit, scalar and aggregate payloads, a fixed array of structs, a recursive
@@ -17677,10 +17678,9 @@
       (lower.lower-debug-check! (&mut types) (& name) "size" 16 16)
       (let
         [agreed : bool (= (string.string-length (& types.error)) 0)]
-        (ir.compiler-debug-type-graph-verify-set! true)
+        (set! types.verify true)
         (lower.lower-debug-check! (&mut types) (& name) "size" 8 16)
         (lower.lower-debug-check! (&mut types) (& name) "align" 4 8)
-        (ir.compiler-debug-type-graph-verify-set! false)
         (and
           agreed
           (string.eq

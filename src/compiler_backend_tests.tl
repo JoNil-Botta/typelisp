@@ -5263,15 +5263,36 @@
         true)]
     [(Err _) false]))
 
+(define (compiler-backend-test-emit-debug-source
+  [src : String]
+  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackend
+  (let
+    [request : lower.CompilerLowerRequest
+      (lower.compiler-lower-request
+        (backend.compiler-backend-lower-mode-for-target target (Scalar)))]
+    (set! request.executable true)
+    (set! request.debug-info true)
+    (match (lower.lower-compiler-source-with-request "<source>" src (& request))
+      [(Ok program spans owner)
+        (let
+          [result : be_state.ResultCompilerBackend
+            (backend.compiler-backend-emit-program-target-with-mode
+              program
+              target
+              (Scalar)
+              spans
+              true)]
+          (lower.compiler-lower-arena-state-release!
+            (lower.compiler-lower-state-arenas owner))
+          result)]
+      [(Err diag) (Err diag)])))
+
 (define (compiler-backend-closure-debug-cfi-balanced-ok?) : bool
   (let
-    [previous : bool (ir.compiler-debug-info-enabled?)]
     [result : be_state.ResultCompilerBackend
-      (begin
-        (ir.compiler-debug-info-set-enabled! true)
-        (backend.compiler-backend-emit-source
-          (compiler-backend-closure-literal-source)))]
-    (ir.compiler-debug-info-set-enabled! previous)
+      (compiler-backend-test-emit-debug-source
+        (compiler-backend-closure-literal-source)
+        (Linux))]
     (match result
       [(Ok asm)
         (and
@@ -16918,7 +16939,11 @@ f:
     (be_peephole.compiler-backend-expand-stack-probes! state (&mut records))
     (let
       [text : String
-        (be_peephole.compiler-backend-peephole-records-render records true true)]
+        (be_peephole.compiler-backend-peephole-records-render
+          records
+          true
+          true
+          false)]
       (test.assert-true
         (asm-has?
           text
@@ -17490,7 +17515,6 @@ f:
 ;; high generated path ID.
 (define (compiler-backend-debug-disabled-sparse-paths-ok?) : bool
   (let
-    [previous-debug : bool (ir.compiler-debug-info-enabled?)]
     [intern-state : ci.InternCompatState (ci.intern-compat-state-new)]
     [backend-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
@@ -17519,16 +17543,24 @@ f:
         symbol-b
         path-b
         (compiler-backend-test-span 34 5))]
-    [_disable : unit (ir.compiler-debug-info-set-enabled! false)]
+    [debug-spans : ir.CompilerSourceSpans
+      (ir.compiler-source-spans-insert-located
+        (ir.compiler-source-spans-insert-located
+          (ir.compiler-source-spans-empty-with-debug true)
+          symbol-a
+          path-a
+          (compiler-backend-test-span 12 3))
+        symbol-b
+        path-b
+        (compiler-backend-test-span 34 5))]
     [disabled-index : be_state.CompilerBackendSourceSpanIndex
       (be_state.compiler-backend-source-span-index-build-with-backend-state
         backend-state
-        (owned_view.compiler-owned-shared-view spans))]
-    [_enable : unit (ir.compiler-debug-info-set-enabled! true)]
+        spans)]
     [enabled-index : be_state.CompilerBackendSourceSpanIndex
       (be_state.compiler-backend-source-span-index-build-with-backend-state
         backend-state
-        spans)]
+        debug-spans)]
     [disabled-ok : bool
       (and
         (match disabled-index.debug-files
@@ -17575,7 +17607,6 @@ f:
               (= (ast.ast-source-span-start-line span) 12)
               (= (ast.ast-source-span-start-col span) 3))]
           [(No) false]))]
-    [_restore : unit (ir.compiler-debug-info-set-enabled! previous-debug)]
     (and disabled-ok enabled-ok)))
 
 ;; User-symbol cache lanes stay in the backend-state owner, but each epoch's
@@ -17649,39 +17680,41 @@ f:
 
 (define (compiler-backend-debug-path-remap-ok?) : bool
   (let
-    [_clear : unit (ir.compiler-debug-path-remap-clear!)]
-    [invalid-ok : bool
-      (not (ir.compiler-debug-path-remap-set! "missing-equals"))]
-    [configured : bool
-      (ir.compiler-debug-path-remap-set! "/private/build=WORKSPACE")]
-    [mapped : String
-      (ir.compiler-debug-path-remap "/private/build/src/main.tl")]
-    [unchanged : String (ir.compiler-debug-path-remap "/other/src/main.tl")]
-    [from-relative
-      (be_scalar.compiler-backend-elf-debug-path "src/main.tl" "/private/build")]
-    [relative-map (ir.compiler-debug-path-remap-set! "src=REMAPPED")]
-    [already-mapped
-      (be_scalar.compiler-backend-elf-debug-path "src/main.tl" "/private/build")]
-    [_restore : unit (ir.compiler-debug-path-remap-clear!)]
+    [invalid : ir.CompilerDebugPathRemap
+      (ir.compiler-debug-path-remap-parse "missing-equals")]
+    [mapping : ir.CompilerDebugPathRemap
+      (ir.compiler-debug-path-remap-parse "/private/build=WORKSPACE")]
+    [relative-map (ir.compiler-debug-path-remap-parse "src=REMAPPED")]
     (and
-      invalid-ok
-      configured
-      (string.eq mapped "WORKSPACE/src/main.tl")
-      (string.eq unchanged "/other/src/main.tl")
-      (string.eq from-relative "WORKSPACE/src/main.tl")
-      relative-map
-      (string.eq already-mapped "REMAPPED/main.tl")
-      (not (ir.compiler-debug-path-remap-enabled?)))))
+      (string.eq
+        (ir.compiler-debug-path-remap (& invalid) "/private/build/src/main.tl")
+        "/private/build/src/main.tl")
+      (string.eq
+        (ir.compiler-debug-path-remap (& mapping) "/private/build/src/main.tl")
+        "WORKSPACE/src/main.tl")
+      (string.eq
+        (ir.compiler-debug-path-remap (& mapping) "/other/src/main.tl")
+        "/other/src/main.tl")
+      (string.eq
+        (be_scalar.compiler-backend-elf-debug-path
+          (& mapping)
+          "src/main.tl"
+          "/private/build")
+        "WORKSPACE/src/main.tl")
+      (string.eq
+        (be_scalar.compiler-backend-elf-debug-path
+          (& relative-map)
+          "src/main.tl"
+          "/private/build")
+        "REMAPPED/main.tl"))))
 
 (define (compiler-backend-backtrace-metadata-shape-ok?) : bool
   (let
-    [previous-debug : bool (ir.compiler-debug-info-enabled?)]
     [bridge-source : String
       "(define (small) (:export-symbol \"tl_bt_small\") : i64 1)
 (define (six [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64])
   (:export-symbol \"tl_bt_six\") : i64 (+ a b c d e f))
 (define (main) : i64 (small))"]
-    [_disable : unit (ir.compiler-debug-info-set-enabled! false)]
     [disabled-ok : bool
       (asm-ok?
         (backend.compiler-backend-emit-source "(define (main) : i64 0)")
@@ -17692,10 +17725,11 @@ f:
           (string.copy (& bridge-source))
           (Windows))
         (lacks ".L_tl_c_entry_shared_end" ".L_tl_c_entry_end_tl_bt_six"))]
-    [_enable : unit (ir.compiler-debug-info-set-enabled! true)]
     [linux-ok : bool
       (asm-ok?
-        (backend.compiler-backend-emit-source "(define (main) : i64 0)")
+        (compiler-backend-test-emit-debug-source
+          "(define (main) : i64 0)"
+          (Linux))
         (has
           ".section tl_backtrace_map_data,\"ao\",@progbits,.text"
           "tl_backtrace_string_data_begin:"
@@ -17703,7 +17737,7 @@ f:
           ".quad main"))]
     [windows-ok : bool
       (asm-ok?
-        (backend.compiler-backend-emit-source-for-target
+        (compiler-backend-test-emit-debug-source
           "(define (main) : i64 0)"
           (be_state.CompilerBackendTarget.Windows))
         (has
@@ -17712,9 +17746,7 @@ f:
           "tl_backtrace_map_begin:"))]
     [bridge-ok : bool
       (asm-ok?
-        (backend.compiler-backend-emit-source-for-target
-          bridge-source
-          (Windows))
+        (compiler-backend-test-emit-debug-source bridge-source (Windows))
         (has
           "    .quad __tl$c_entry\n    .quad .L_tl_c_entry_shared_end\n"
           "    .quad tl_bt_six\n    .quad .L_tl_c_entry_end_tl_bt_six\n"
@@ -17725,12 +17757,12 @@ f:
     ;; it (#8651).
     [multi-form-ok : bool
       (asm-ok?
-        (backend.compiler-backend-emit-source
-          "(define (two-forms [x : i64]) : i64\n  (+ x 1)\n  (+ x 2))\n(define (main) : i64 (two-forms 1))")
+        (compiler-backend-test-emit-debug-source
+          "(define (two-forms [x : i64]) : i64\n  (+ x 1)\n  (+ x 2))\n(define (main) : i64 (two-forms 1))"
+          (Linux))
         (has
           "    .ascii \"two-forms\"\n.L_tl_backtrace_path_0:\n    .ascii \"<source>\"\n"
           "    .quad .L_tl_backtrace_path_0\n    .quad 8\n    .quad 2\n    .quad 3\n"))]
-    [_restore : unit (ir.compiler-debug-info-set-enabled! previous-debug)]
     (and
       disabled-ok
       bridge-disabled-ok
@@ -17778,7 +17810,6 @@ f:
 (define (compiler-backend-debug-file-index-emission-arena-ok?) : bool
   (let
     [caller : arena.Arena (arena.current)]
-    [previous-debug : bool (ir.compiler-debug-info-enabled?)]
     [intern-state : ci.InternCompatState (ci.intern-compat-state-new)]
     [function-a : i64
       (ci.intern-compat-state-intern (&mut intern-state) "debug_owner_a")]
@@ -17799,7 +17830,7 @@ f:
     [spans : ir.CompilerSourceSpans
       (ir.compiler-source-spans-insert-located
         (ir.compiler-source-spans-insert-located
-          (ir.compiler-source-spans-empty)
+          (ir.compiler-source-spans-empty-with-debug true)
           symbol-a
           path-a
           (compiler-backend-test-span 17 2))
@@ -17813,7 +17844,6 @@ f:
       (be_state.compiler-backend-state-set-emission-arena!
         backend-state
         emission)]
-    [_enable-debug : unit (ir.compiler-debug-info-set-enabled! true)]
     [_set-nested : unit
       (unsafe
         (arena.set! nested))]
@@ -17838,7 +17868,6 @@ f:
             path-a)
           1)
         (= (be_state.compiler-backend-debug-file-number enabled-index path-b) 2))]
-    [_restore-debug : unit (ir.compiler-debug-info-set-enabled! previous-debug)]
     [_clear-emission : unit
       (be_state.compiler-backend-state-clear-emission-arena! backend-state)]
     [owner-mark-after : arena.ArenaMark (arena.mark)]
@@ -18495,7 +18524,7 @@ f:
     [spans : ir.CompilerSourceSpans
       (ir.compiler-source-spans-insert-instr
         (ir.compiler-source-spans-insert
-          (ir.compiler-source-spans-empty)
+          (ir.compiler-source-spans-empty-with-debug true)
           (ir.compiler-ir-symbol-typed-id (ci.intern "main"))
           (compiler-backend-test-span 10 2))
         (ir.compiler-ir-symbol-typed-id (ci.intern "main"))
@@ -21863,8 +21892,6 @@ f:
   [target : be_state.CompilerBackendTarget]
   [debug? : bool]) : bool
   (let
-    [previous-debug : bool (ir.compiler-debug-info-enabled?)]
-    [_debug : unit (ir.compiler-debug-info-set-enabled! debug?)]
     [result : be_state.ResultCompilerBackend
       (backend.compiler-backend-emit-program-target-with-mode
         (irt.program
@@ -21875,9 +21902,8 @@ entry:
 }")
         target
         (Avx2)
-        (ir.compiler-source-spans-empty)
+        (ir.compiler-source-spans-empty-with-debug debug?)
         false)]
-    [_restore : unit (ir.compiler-debug-info-set-enabled! previous-debug)]
     (match result
       [(Ok asm)
         (and
@@ -21911,8 +21937,6 @@ entry:
   [target : be_state.CompilerBackendTarget]) : bool
   (let
     [_initialize : unit (cbi.compiler-builtin-initialize-for-parse!)]
-    [previous-debug : bool (ir.compiler-debug-info-enabled?)]
-    [_enable : unit (ir.compiler-debug-info-set-enabled! true)]
     [name : ir.CompilerIrSymbolId
       (ir.compiler-ir-symbol-typed-id
         (ir.compiler-ir-test-symbol "__tl_spmd_ret_varying_debug_private"))]
@@ -21922,7 +21946,7 @@ entry:
       (ir.compiler-source-spans-insert-instr-located
         (ir.compiler-source-spans-insert-instr-located
           (ir.compiler-source-spans-insert-located
-            (ir.compiler-source-spans-empty)
+            (ir.compiler-source-spans-empty-with-debug true)
             name
             path
             (compiler-backend-test-span 11 1))
@@ -21948,7 +21972,6 @@ entry:
         (Avx2)
         spans
         false)]
-    [_restore : unit (ir.compiler-debug-info-set-enabled! previous-debug)]
     (match result
       [(Ok asm)
         (match target
@@ -21980,8 +22003,6 @@ entry:
   [mode : be_state.CompilerBackendMode]) : bool
   (let
     [_initialize : unit (cbi.compiler-builtin-initialize-for-parse!)]
-    [previous-debug : bool (ir.compiler-debug-info-enabled?)]
-    [_enable : unit (ir.compiler-debug-info-set-enabled! true)]
     [name : ir.CompilerIrSymbolId
       (ir.compiler-ir-symbol-typed-id
         (ir.compiler-ir-test-symbol "debug_caller"))]
@@ -21998,7 +22019,7 @@ entry:
         (ir.compiler-source-spans-insert-instr-located
           (ir.compiler-source-spans-insert-instr-located
             (ir.compiler-source-spans-insert-instr-located
-              (ir.compiler-source-spans-empty)
+              (ir.compiler-source-spans-empty-with-debug true)
               name
               (& first)
               path
@@ -22044,7 +22065,6 @@ entry:
         mode
         located
         false)]
-    [_restore : unit (ir.compiler-debug-info-set-enabled! previous-debug)]
     (match result
       [(Ok asm)
         (match target
@@ -24461,38 +24481,31 @@ entry:
     [spans : ir.CompilerSourceSpans
       (ir.compiler-source-spans-insert-instr
         (ir.compiler-source-spans-insert
-          (ir.compiler-source-spans-empty)
+          (ir.compiler-source-spans-empty-with-debug true)
           (ir.compiler-ir-symbol-typed-id (ci.intern "main"))
           (compiler-backend-test-span 10 2))
         (ir.compiler-ir-symbol-typed-id (ci.intern "main"))
         (& phi)
         (compiler-backend-test-span 55 13))]
-    [previous-debug : bool (ir.compiler-debug-info-enabled?)]
-    [ok : bool
-      (begin
-        ;; Non-abort instruction spans are intentionally a debug-only cost.
-        (ir.compiler-debug-info-set-enabled! true)
-        (match (opt.optimize-program-with-spans-and-level
-          (& program)
-          spans
-          (opt.compiler-optimize-default-level))
-          [(Program optimized optimized-spans)
-            (match (backend.compiler-backend-emit-program-target-with-mode
-              optimized
-              (be_state.CompilerBackendTarget.Linux)
-              (Scalar)
-              optimized-spans
-              true)
-              [(Err diag)
-                (and
-                  (string.eq
-                    (cdiag.compiler-diagnostic-message (__tl-box-place diag))
-                    "backend: f64 values are not supported yet")
-                  (= (cdiag.compiler-diagnostic-line (__tl-box-place diag)) 55)
-                  (= (cdiag.compiler-diagnostic-col (__tl-box-place diag)) 13))]
-              [(Ok _) false])]))]
-    (ir.compiler-debug-info-set-enabled! previous-debug)
-    ok))
+    (match (opt.optimize-program-with-spans-and-level
+      (& program)
+      spans
+      (opt.compiler-optimize-default-level))
+      [(Program optimized optimized-spans)
+        (match (backend.compiler-backend-emit-program-target-with-mode
+          optimized
+          (be_state.CompilerBackendTarget.Linux)
+          (Scalar)
+          optimized-spans
+          true)
+          [(Err diag)
+            (and
+              (string.eq
+                (cdiag.compiler-diagnostic-message (__tl-box-place diag))
+                "backend: f64 values are not supported yet")
+              (= (cdiag.compiler-diagnostic-line (__tl-box-place diag)) 55)
+              (= (cdiag.compiler-diagnostic-col (__tl-box-place diag)) 13))]
+          [(Ok _) false])])))
 
 (define (compiler-backend-test-runtime-plan-for-instr
   [_instr : (& _instr ir.CompilerIrInstr)]
@@ -25399,7 +25412,7 @@ entry:
       [(Ok plan)
         (let
           [features : runtime_common.CompilerBackendRuntimeFeatures
-            (be_data.compiler-backend-runtime-features plan)]
+            (be_data.compiler-backend-runtime-features plan false)]
           (and
             (be_operand.compiler-backend-plan-provides-id?
               plan
@@ -25456,7 +25469,7 @@ entry:
       [(Ok plan)
         (let
           [features : runtime_common.CompilerBackendRuntimeFeatures
-            (be_data.compiler-backend-runtime-features plan)]
+            (be_data.compiler-backend-runtime-features plan false)]
           (and
             (be_state.compiler-backend-runtime-tail-startup-profile?
               (be_state.compiler-backend-runtime-plan-tail plan))
@@ -25515,7 +25528,7 @@ entry:
       [(Ok plan)
         (let
           [features : runtime_common.CompilerBackendRuntimeFeatures
-            (be_data.compiler-backend-runtime-features plan)]
+            (be_data.compiler-backend-runtime-features plan false)]
           (and
             (be_state.compiler-backend-runtime-tail-arena-debug?
               (be_state.compiler-backend-runtime-plan-tail plan))
@@ -25715,7 +25728,7 @@ entry:
     [plan : be_state.CompilerBackendRuntimePlan
       (compiler-backend-runtime-helper-full-plan)]
     [features : runtime_common.CompilerBackendRuntimeFeatures
-      (be_data.compiler-backend-runtime-features plan)]
+      (be_data.compiler-backend-runtime-features plan false)]
     (be_data.compiler-backend-runtime-functions-for-target
       target
       features
@@ -44312,6 +44325,7 @@ b_keep:
               (be_peephole.compiler-backend-peephole-records-render
                 records
                 true
+                false
                 false)]
             (backend.compiler-backend-peephole-records-retire! stream)
             rendered))]
@@ -48336,7 +48350,8 @@ user_fn:
         31)]
     [release-features : runtime_common.CompilerBackendRuntimeFeatures
       (be_data.compiler-backend-runtime-features
-        (compiler-backend-runtime-helper-full-plan))]
+        (compiler-backend-runtime-helper-full-plan)
+        false)]
     [freestanding : String
       (be_data.compiler-backend-runtime-data-for-target
         (be_state.CompilerBackendTarget.Linux)

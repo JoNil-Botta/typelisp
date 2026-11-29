@@ -1,6 +1,6 @@
+(import native_tool_config_core as native_tools)
 (import build_run_core)
 (import build_cli_core)
-(import compiler_ir_types as ir)
 (import compiler_backend_state as be_state)
 (import package_profile_core as pkg_profile)
 
@@ -52,7 +52,7 @@
   (Some String))
 
 (defenum DocTestCliConfig
-  (File doc_svec.Vec doc_svec.Vec)
+  (File doc_svec.Vec doc_svec.Vec cli_option.CompilerInvocationPaths bool)
   (Package String bool cli_option.CliCompileOptions))
 
 (defenum ResultDocTestBatchPaths
@@ -64,12 +64,19 @@
   (Err String)
   (ReadError String))
 
-(define doc-test-prefix-cache-stats : bool
-  false)
-
 (defenum DocDefaultCliConfig
-  (Explicit doc_svec.Vec DocMaybeString doc_svec.Vec)
-  (Package String bool DocMaybeString bool bool))
+  (Explicit
+    doc_svec.Vec
+    DocMaybeString
+    doc_svec.Vec
+    cli_option.CompilerInvocationPaths)
+  (Package
+    String
+    bool
+    DocMaybeString
+    DocViewer
+    bool
+    cli_option.CompilerInvocationPaths))
 
 (defenum ResultDocDefaultCliConfig
   (Ok DocDefaultCliConfig)
@@ -418,56 +425,76 @@
             "\n")))
       false]))
 
-(define (doc-linux-graphical-session?)
-  (:cold) : bool
-  (let
-    [display-name : String "DISPLAY"]
-    [wayland-name : String "WAYLAND_DISPLAY"]
-    (or
-      (> (string.string-length (env.var-value (& display-name))) 0)
-      (> (string.string-length (env.var-value (& wayland-name))) 0))))
-
-(define (doc-windows-graphical-session?)
-  (:cold) : bool
-  (let
-    [session-name : String "SESSIONNAME"]
-    [terminal-name : String "WT_SESSION"]
-    [session : String (env.var-value (& session-name))]
-    (or
-      (> (string.string-length (env.var-value (& terminal-name))) 0)
-      (and
-        (> (string.string-length session) 0)
-        (not (string.eq session "Services"))))))
-
-(define (doc-graphical-session?)
-  (:cold) : bool
-  (cfg windows (doc-windows-graphical-session?) (doc-linux-graphical-session?)))
-
-(define (doc-open-program)
-  (:cold) : String
-  (let
-    [name : String "TYPELISP_DOC_OPEN_PROGRAM"]
-    (match (env.get (& name))
-      [(EnvSomeString value) value]
-      [(EnvNoString) (cfg windows "explorer.exe" "xdg-open")])))
-
-(define (doc-open-generated-index [index-path : String] [display-path : String])
-  (:cold) : unit
-  (if (not (doc-graphical-session?))
-    (cli_option.cli-tool-write-report
-      (str_cat.str-cat "Open skipped; generated index: " display-path "\n"))
+(define (doc-graphical-session-origin) : String
+  (cfg
+    windows
     (let
-      [result : process.ResultProcessOutput
-        (process.run
-          (process.command
-            (doc-open-program)
-            (process.args-single
-              (owned_view.compiler-owned-shared-view index-path))))]
-      (if (process.result-success? result)
-        (cli_option.cli-tool-write-report
-          (str_cat.str-cat "Opened " display-path "\n"))
-        (cli_option.cli-tool-write-report
-          (str_cat.str-cat "Open failed; generated index: " display-path "\n"))))))
+      [session : String (env.var-value "SESSIONNAME")]
+      (cond
+        [(not (string.eq (env.var-value "WT_SESSION") "")) "WT_SESSION"]
+        [(and (not (string.eq session "")) (not (string.eq session "Services")))
+          "SESSIONNAME"]
+        [else ""]))
+    (cond
+      [(not (string.eq (env.var-value "DISPLAY") "")) "DISPLAY"]
+      [(not (string.eq (env.var-value "WAYLAND_DISPLAY") "")) "WAYLAND_DISPLAY"]
+      [else ""])))
+
+(defenum DocViewer
+  (NoOpen)
+  (NoGraphicalSession)
+  (OpenWith process.ProcessCommand String String))
+
+(define (doc-capture-viewer [open? : bool] [cwd : (& str)]) : DocViewer
+  (if open?
+    (let
+      [session : String (doc-graphical-session-origin)]
+      (if (string.eq session "")
+        NoGraphicalSession
+        (let
+          [program : native_tools.CompilerHostSetting
+            (match (env.get "TYPELISP_DOC_OPEN_PROGRAM")
+              [(EnvSomeString value)
+                (native_tools.CompilerHostSetting
+                  value
+                  "TYPELISP_DOC_OPEN_PROGRAM")]
+              [(EnvNoString)
+                (native_tools.CompilerHostSetting
+                  (cfg windows "explorer.exe" "xdg-open")
+                  "host default")])]
+          [command : process.ProcessCommand
+            (process.command-with-cwd
+              (native_tools.source-tool-captured-command
+                program.value
+                cwd
+                (& (env.path-list "PATH")))
+              (string.copy cwd))]
+          (OpenWith command program.origin session))))
+    NoOpen))
+
+(define (doc-open-generated-index
+  [index-path : String]
+  [display-path : String]
+  [viewer : DocViewer])
+  (:cold) : unit
+  (match viewer
+    [(NoOpen) unit]
+    [(NoGraphicalSession)
+      (cli_option.cli-tool-write-report
+        (str_cat.str-cat "Open skipped; generated index: " display-path "\n"))]
+    [(OpenWith program _ _)
+      (let
+        [result : process.ResultProcessOutput
+          (process.run
+            (process.command-with-args
+              program
+              (process.args-single
+                (owned_view.compiler-owned-shared-view index-path))))]
+        (if (process.result-success? result)
+          (cli_option.cli-tool-write-report
+            (str_cat.str-cat "Opened " display-path "\n"))
+          (cli_option.cli-tool-write-report
+            (str_cat.str-cat "Open failed; generated index: " display-path "\n"))))]))
 
 ;: Implicit discovery can return an absolute ancestor path. Spell the index
 ;: relative to the current directory in status messages.
@@ -475,14 +502,14 @@
   [index-path : (& str)]
   [relative-index-path : (& str)]
   [manifest-dir : (& str)]
-  [has-manifest : bool]) : String
+  [has-manifest : bool]
+  [cwd : (& str)]) : String
   (if (or has-manifest (not (fs.path-absolute? index-path)))
     (string.copy index-path)
     (let
       [root : String (fs.path-normalize manifest-dir)]
-      [cwd : String (fs.current-dir)]
       [suffix : String
-        (compiler_load.compiler-load-root-relative-path (& root) (& cwd))]
+        (compiler_load.compiler-load-root-relative-path (& root) cwd)]
       [prefix : String "."]
       (unless
         (string.eq suffix root)
@@ -496,8 +523,9 @@
 
 (define (doc-generate-package-local-site
   [source-set : package_source_core.PackageSourceSet]
+  [viewer : DocViewer]
   [has-manifest : bool]
-  [open? : bool]
+  [cwd : (& str)]
   [_no-deps? : bool])
   (:cold) : i64
   (match (package_source_core.package-source-set-digest
@@ -527,7 +555,8 @@
             (& index-path)
             (& relative-index-path)
             (& source-set.manifest-dir)
-            has-manifest)]
+            has-manifest
+            cwd)]
         [css-path : String
           (fs.path-join-owned-pair
             (owned_view.compiler-owned-shared-view output-dir)
@@ -577,16 +606,15 @@
                   package-identity
                   modules))
               (doc-print-wrote (string.copy (& display-path)))
-              (if open?
-                (doc-open-generated-index index-path display-path)
-                unit)
+              (doc-open-generated-index index-path display-path viewer)
               0))))]))
 
 (define (doc-generate-package
   [manifest-path : String]
   [has-manifest : bool]
   [output-path : DocMaybeString]
-  [open? : bool]
+  [viewer : DocViewer]
+  [cwd : (& str)]
   [no-deps? : bool])
   (:cold) : i64
   (match (package_source_core.package-source-discover-for
@@ -611,8 +639,9 @@
         [(No)
           (doc-generate-package-local-site
             source-set
+            viewer
             has-manifest
-            open?
+            cwd
             no-deps?)])]))
 
 (define (doc-generate-html-file [input-path : String] [output-path : String])
@@ -724,7 +753,8 @@
   [manifest-path : String]
   [has-manifest : bool]
   [options : cli_option.CliCompileOptions]
-  [batch-list : DocMaybeString])
+  [batch-list : DocMaybeString]
+  [prefix-stats : bool])
   (:cold) : ResultDocTestCliConfig
   (when
     (and
@@ -746,16 +776,34 @@
             [(Ok paths)
               (if (doc_svec.is-empty? (& paths))
                 (Err "doc: --batch list is empty")
-                (Ok (File paths options.stdlib-roots)))])))]
+                (let
+                  [config : compiler_load.ResolvedCompilerConfig
+                    (compiler_load.compiler-resolve-source-config (& options))]
+                  (set! options.paths.debug-info config.values.debug)
+                  (Ok
+                    (File
+                      paths
+                      config.stdlib-bindings
+                      options.paths
+                      prefix-stats))))])))]
     [(No)
       (cond
-        [doc-test-prefix-cache-stats
-          (Err "doc: --prefix-cache-stats requires --batch")]
+        [prefix-stats (Err "doc: --prefix-cache-stats requires --batch")]
         [(doc_svec.is-empty? (& input-paths))
           (Ok (DocTestCliConfig.Package manifest-path has-manifest options))]
         [has-manifest
           (Err "doc: cannot combine input paths with --manifest-path")]
-        [else (Ok (File input-paths options.stdlib-roots))])]))
+        [else
+          (let
+            [config : compiler_load.ResolvedCompilerConfig
+              (compiler_load.compiler-resolve-source-config (& options))]
+            (set! options.paths.debug-info config.values.debug)
+            (Ok
+              (File
+                input-paths
+                config.stdlib-bindings
+                options.paths
+                prefix-stats)))])]))
 
 (define (doc-test-config-from [base : i64] [count : i64])
   (:cold) : ResultDocTestCliConfig
@@ -773,7 +821,7 @@
     [manifest-path : String ""]
     [has-manifest : bool false]
     [batch-list : DocMaybeString (No)]
-    (set! doc-test-prefix-cache-stats false)
+    [prefix-stats : bool false]
     (while (cli_option.cli-args-next! (&mut args))
       (cond
         [(cli_option.cli-package-profile-option! (&mut options) (&mut args))
@@ -792,8 +840,7 @@
             [(Some _)
               (cli_option.cli-args-fail! (&mut args) "doc: duplicate --batch")]
             [(No) (set! batch-list (Some (cli_option.cli-args-value (& args))))])]
-        [(string.eq args.name "--prefix-cache-stats")
-          (set! doc-test-prefix-cache-stats true)]
+        [(string.eq args.name "--prefix-cache-stats") (set! prefix-stats true)]
         [(cli_option.cli-flag? args.arg)
           (cli_option.cli-args-fail-arg! (&mut args) "doc: unknown flag ")]
         [else
@@ -805,7 +852,8 @@
         manifest-path
         has-manifest
         options
-        batch-list))))
+        batch-list
+        prefix-stats))))
 
 (define (doc-test-files-from
   [input-paths : (& input-paths doc_svec.Vec)]
@@ -869,6 +917,7 @@
   status)
 
 (define (doc-test-package-link-inputs
+  [paths : (& cli_option.CompilerInvocationPaths)]
   [manifest-path : (& str)]
   [manifest : compiler_load.CompilerPkgManifest]
   [profile : pkg_profile.PackageProfile]
@@ -891,6 +940,7 @@
     [resolved
       (try
         (build_cli_core.build-package-resolve-manifest-deps
+          (& paths.lock-controls)
           (string.copy (& path))
           manifest
           (build_cli_core.BuildPackageLockPolicy.Default)))]
@@ -903,6 +953,7 @@
     [dep-inputs
       (try
         (build_cli_core.build-package-graph-link-inputs
+          paths.force-dependency-source
           graph.order
           profile
           target))]
@@ -929,83 +980,86 @@
       1]
     [(Ok source-set)
       (let
-        [target : target_cfg.CompilerTargetCfg
-          (compiler_load.compiler-pkg-graph-target
-            (& source-set.manifest.settings)
-            (& cli-options))]
-        [options : cli_option.CliCompileOptions
-          (compiler_load.compiler-pkg-resolve-compile-options
+        [resolved : compiler_load.ResolvedCompilerConfig
+          (compiler_load.compiler-pkg-resolve-root-config
             (& source-set.manifest.settings)
             (& source-set.manifest-dir)
-            (target_cfg.clone-compiler-target-cfg (& target))
             (& cli-options))]
-        (match (build_run_core.source-tool-build-package-deps-only!
-          (& source-set.manifest-path)
-          (target_cfg.clone-compiler-target-cfg (& target))
-          (& cli-options)
-          (& source-set.manifest.deps))
-          [(Err message)
-            (io.print-error
-              (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
-            1]
-          [(Ok)
-            (compiler_load.compiler-load-session-set-package-profile!
-              (compiler_load.compiler-load-serial-test-session-state)
-              (pkg_profile.clone-package-profile (& options.profile)))
-            (let
-              [name : String (string.copy (& source-set.manifest.name))]
-              [deps : compiler_load.CompilerPkgDeps
-                (compiler_load.clone-compiler-pkg-deps
-                  (& source-set.manifest.deps))]
-              [backend-target : be_state.CompilerBackendTarget
-                (build_run_core.source-tool-backend-target
-                  (target_cfg.clone-compiler-target-cfg (& target)))]
-              (match (doc-test-package-link-inputs
-                (& source-set.manifest-path)
-                source-set.manifest
-                (pkg_profile.clone-package-profile (& options.profile))
-                (be_state.clone-compiler-backend-target (& backend-target)))
-                [(Err message)
-                  (io.print-error
-                    (cdiag.compiler-diagnostic-tool-message
-                      (ToolDiscovery)
-                      message))
-                  1]
-                [(Ok link-inputs)
-                  (let
-                    [saved-debug : bool (ir.compiler-debug-info-enabled?)]
-                    (ir.compiler-debug-info-set-enabled! options.debug)
-                    (let
-                      [status : i64
-                        (doc-test-package-files-from
-                          source-set.sources
-                          options.stdlib-roots
-                          (&
-                            (doc_test.DocTestExecution.Package
-                              (doc_test.DocTestPackageRun
-                                name
-                                source-set.manifest-dir
-                                deps
-                                options.profile
-                                backend-target
-                                options.opt-level
-                                (build_run_core.source-tool-backend-mode
-                                  options.backend-mode)
-                                (compiler_check_core.compiler-check-package-config
-                                  (compiler_load.compiler-pkg-graph-cfgs
-                                    (target_cfg.clone-compiler-target-cfg
-                                      (& target))
-                                    (& options.cfgs)
-                                    options.debug)
-                                  (compiler_load.compiler-pkg-graph-cfgs
-                                    target
-                                    (& cli-options.cfgs)
-                                    cli-options.debug)
-                                  cli-options.stdlib-roots)
-                                link-inputs)))
-                          0)]
-                      (ir.compiler-debug-info-set-enabled! saved-debug)
-                      status))]))]))]))
+        (set! cli-options.paths.debug-info resolved.values.debug)
+        (compiler_load.compiler-command-session-finish
+          (compiler_load.compiler-command-session-enter-with-manifests
+            (& cli-options.paths)
+            (compiler_load.compiler-package-acquire-local-manifests
+              (& source-set.manifest-path)
+              (& source-set.manifest)))
+          (doc-test-package-sources source-set cli-options resolved)))]))
+
+(define (doc-test-package-sources
+  [source-set : package_source_core.PackageSourceSet]
+  [cli-options : cli_option.CliCompileOptions]
+  [resolved : compiler_load.ResolvedCompilerConfig]) : i64
+  (compiler_load.compiler-load-session-cache-enable!)
+  (compiler_load.compiler-load-session-program-cache-disable!)
+  (let
+    [options : compiler_load.ResolvedCompilerValues resolved.values]
+    (match (build_run_core.source-tool-build-package-deps-only!
+      (& source-set.manifest-path)
+      (target_cfg.clone-compiler-target-cfg (& options.target))
+      (& cli-options)
+      (& source-set.manifest))
+      [(Err message)
+        (io.print-error
+          (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
+        1]
+      [(Ok)
+        (compiler_load.compiler-load-session-set-package-profile!
+          (compiler_load.compiler-load-serial-test-session-state)
+          (pkg_profile.clone-package-profile (& options.profile)))
+        (let
+          [name : String (string.copy (& source-set.manifest.name))]
+          [deps : compiler_load.CompilerPkgDeps
+            (compiler_load.clone-compiler-pkg-deps (& source-set.manifest.deps))]
+          [backend-target : be_state.CompilerBackendTarget
+            (build_run_core.source-tool-backend-target
+              (target_cfg.clone-compiler-target-cfg (& options.target)))]
+          (match (doc-test-package-link-inputs
+            (& cli-options.paths)
+            (& source-set.manifest-path)
+            source-set.manifest
+            (pkg_profile.clone-package-profile (& options.profile))
+            (be_state.clone-compiler-backend-target (& backend-target)))
+            [(Err message)
+              (io.print-error
+                (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
+              1]
+            [(Ok link-inputs)
+              (doc-test-package-files-from
+                source-set.sources
+                resolved.stdlib-bindings
+                (&
+                  (doc_test.DocTestExecution.Package
+                    (doc_test.DocTestPackageRun
+                      name
+                      source-set.manifest-dir
+                      deps
+                      options.profile
+                      backend-target
+                      options.opt-level
+                      (build_run_core.source-tool-backend-mode
+                        options.backend-mode)
+                      (compiler_check_core.compiler-check-package-config
+                        (compiler_load.compiler-pkg-graph-cfgs
+                          (target_cfg.clone-compiler-target-cfg
+                            (& options.target))
+                          (& options.cfgs)
+                          options.debug)
+                        (compiler_load.compiler-pkg-graph-cfgs
+                          options.target
+                          (& cli-options.cfgs)
+                          cli-options.debug)
+                        cli-options.stdlib-roots)
+                      link-inputs)))
+                0)]))])))
 
 (define (doc-default-config-finish
   [input-paths : doc_svec.Vec]
@@ -1014,7 +1068,8 @@
   [has-manifest : bool]
   [open? : bool]
   [no-deps? : bool]
-  [stdlib-roots : doc_svec.Vec])
+  [stdlib-roots : doc_svec.Vec]
+  [paths : cli_option.CompilerInvocationPaths])
   (:cold) : ResultDocDefaultCliConfig
   (cond
     [(not (doc_svec.is-empty? (& input-paths)))
@@ -1025,14 +1080,29 @@
           (Err "doc: --open is only valid for package local HTML site output")]
         [no-deps?
           (Err "doc: --no-deps is only valid for package documentation")]
-        [else (Ok (Explicit input-paths output-path stdlib-roots))])]
+        [else (Ok (Explicit input-paths output-path stdlib-roots paths))])]
     [else
       (match output-path
         [(Some out)
           (if open?
             (Err "doc: --open requires local HTML site output; omit -o")
-            (Ok (Package manifest-path has-manifest (Some out) false no-deps?)))]
-        [(No) (Ok (Package manifest-path has-manifest (No) open? no-deps?))])]))
+            (Ok
+              (Package
+                manifest-path
+                has-manifest
+                (Some out)
+                NoOpen
+                no-deps?
+                paths)))]
+        [(No)
+          (Ok
+            (Package
+              manifest-path
+              has-manifest
+              (No)
+              (doc-capture-viewer open? (& paths.cwd))
+              no-deps?
+              paths))])]))
 
 (define (doc-default-config-from [base : i64] [count : i64])
   (:cold) : ResultDocDefaultCliConfig
@@ -1084,14 +1154,18 @@
           (doc_svec.push-ref! (&mut input-paths) (string.copy (& args.arg)))]))
     (if args.failed
       (Err args.error)
-      (doc-default-config-finish
-        input-paths
-        output-path
-        (string.copy (& manifest-path))
-        (not (string.eq manifest-path ""))
-        open?
-        no-deps?
-        options.stdlib-roots))))
+      (let
+        [config : compiler_load.ResolvedCompilerConfig
+          (compiler_load.compiler-resolve-source-config (& options))]
+        (doc-default-config-finish
+          input-paths
+          output-path
+          (string.copy (& manifest-path))
+          (not (string.eq manifest-path ""))
+          open?
+          no-deps?
+          config.stdlib-bindings
+          options.paths)))))
 
 (define (doc-invalid-args)
   (:cold) : i64
@@ -1161,30 +1235,38 @@
 
 ;; The doc subcommands below take a `base` offset: `base` is the index of the
 ;; command-kind argument, so kind-relative arguments are at `base+1`, `base+2`,
+(define (doc-test-run-inputs
+  [input-paths : doc_svec.Vec]
+  [stdlib-roots : doc_svec.Vec]
+  [prefix-stats : bool]) : i64
+  (compiler_load.compiler-load-session-cache-enable!)
+  (compiler_load.compiler-load-session-program-cache-disable!)
+  (let
+    [status : i64
+      (begin
+        (if prefix-stats
+          (tc.tc-prefix-snapshot-cache-clear!)
+          unit)
+        (doc-test-files
+          input-paths
+          stdlib-roots
+          (> (doc_svec.len (& input-paths)) 1)
+          0))]
+    (if prefix-stats
+      (tc.tc-prefix-snapshot-cache-print-stats "doc-test-batch")
+      unit)
+    status))
+
 ;; ... The unified dispatcher passes base=2.
 (define (doc-main-test [base : i64])
   (:cold) : i64
-  (compiler_load.compiler-load-session-cache-enable!)
-  (compiler_load.compiler-load-session-program-cache-disable!)
   (match (doc-test-config-from base (io.arg-count))
     [(Ok config)
       (match config
-        [(File input-paths stdlib-roots)
-          (let
-            [status : i64
-              (begin
-                (if doc-test-prefix-cache-stats
-                  (tc.tc-prefix-snapshot-cache-clear!)
-                  unit)
-                (doc-test-files
-                  input-paths
-                  stdlib-roots
-                  (> (doc_svec.len (& input-paths)) 1)
-                  0))]
-            (if doc-test-prefix-cache-stats
-              (tc.tc-prefix-snapshot-cache-print-stats "doc-test-batch")
-              unit)
-            status)]
+        [(File input-paths stdlib-roots paths prefix-stats)
+          (compiler_load.compiler-command-session-finish
+            (compiler_load.compiler-command-session-enter (& paths))
+            (doc-test-run-inputs input-paths stdlib-roots prefix-stats))]
         [(Package manifest-path has-manifest options)
           (doc-test-package manifest-path has-manifest options)])]
     [(Err message)
@@ -1209,6 +1291,8 @@
   (if (< (io.arg-count) (+ base 3))
     (doc-invalid-load-args)
     (let
+      [input : String (io.arg (+ base 1))]
+      [output : String (io.arg (+ base 2))]
       [args : cli_option.CliArgs
         (cli_option.cli-args
           "doc"
@@ -1225,25 +1309,32 @@
           (io.print-error
             (cdiag.compiler-diagnostic-tool-message (ToolUsage) args.error))
           1)
-        (doc-generate-loaded-file
-          (io.arg (+ base 1))
-          (io.arg (+ base 2))
-          options.stdlib-roots)))))
+        (let
+          [resolved : compiler_load.ResolvedCompilerConfig
+            (compiler_load.compiler-resolve-source-config (& options))]
+          (compiler_load.compiler-command-session-finish
+            (compiler_load.compiler-command-session-enter (& options.paths))
+            (doc-generate-loaded-file input output resolved.stdlib-bindings)))))))
 
 (define (doc-main-default [base : i64])
   (:cold) : i64
   (match (doc-default-config-from base (io.arg-count))
     [(Ok config)
       (match config
-        [(Explicit input-paths output-path stdlib-roots)
-          (doc-run-explicit-default input-paths output-path stdlib-roots)]
-        [(Package manifest-path has-manifest output-path open? no-deps?)
-          (doc-generate-package
-            manifest-path
-            has-manifest
-            output-path
-            open?
-            no-deps?)])]
+        [(Explicit input-paths output-path stdlib-roots paths)
+          (compiler_load.compiler-command-session-finish
+            (compiler_load.compiler-command-session-enter (& paths))
+            (doc-run-explicit-default input-paths output-path stdlib-roots))]
+        [(Package manifest-path has-manifest output-path viewer no-deps? paths)
+          (compiler_load.compiler-command-session-finish
+            (compiler_load.compiler-command-session-enter (& paths))
+            (doc-generate-package
+              manifest-path
+              has-manifest
+              output-path
+              viewer
+              (& paths.cwd)
+              no-deps?))])]
     [(Err message)
       (io.print-error
         (cdiag.compiler-diagnostic-tool-message (ToolUsage) message))

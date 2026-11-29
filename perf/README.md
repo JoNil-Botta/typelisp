@@ -377,9 +377,19 @@ ordinary `clang -O2` auto-vectorization, making the auto-vectorizer gap visible;
 `ratios.tsv` reports both `typelisp_over_clang_scalar_x` and
 `typelisp_over_clang_auto_x`. A baseline opts into gating the auto-vectorized
 row by carrying `benchmark/c/<name>` rows: the default baseline gates only the
-TypeLisp and scalar-fair rows, while the heavy baseline keeps them. Every
-measured run must also reproduce exact stdout, stderr, and exit status across
+TypeLisp and scalar-fair rows, while the heavy baseline keeps them. Every measured run must also reproduce exact stdout, stderr, and exit status across
 TypeLisp, auto-vectorized C, and scalar-fair C.
+
+`scripts/measure-instruction-counts.sh --c-fma` adds an opt-in, informational
+`benchmark/c-fma/<name>` leg built with
+`clang -O2 -mavx2 -mfma -mno-avx512f -ffp-contract=fast` (contracting FMA even
+when `baseline.c` sets `#pragma STDC FP_CONTRACT OFF`). It checks exit-status
+and stderr parity with TypeLisp (allowing FP-rounding stdout differences vs
+TypeLisp while enforcing exact self-parity across `c-fma`'s own Cachegrind and
+native `--cycles` runs), reports `c-fma` in `summary.tsv`, `ratios.tsv`
+(`clang_fma_ir`, `typelisp_over_clang_fma_x`), and `--cycles` tables, stays out
+of `c-provenance.json`, and is never enabled by CI or
+`check-instruction-counts.sh`.
 
 C baselines are compiled with `benchmarks/cachegrind-region.c` and run with
 Cachegrind instrumentation off until the C `main` boundary. This excludes
@@ -404,23 +414,37 @@ startup is excluded.
 `scripts/check-instruction-counts.sh --cycles` adds native hardware samples to
 the usual exact Ir check. Both measurement scripts also accept `--cycles`
 directly and take `--cycle-runs N` to set the native sample count (default
-five). They run the same executables and arguments under
-`perf stat -e cycles:u`, counting whole-process user-mode cycles, including
-startup. Each sample must match the Cachegrind run's observable output and
-exit status. The harness requires one positive, fully scheduled event count.
-See the [checked-in cycle report](codegen-cycle-report.md) for the commands,
-host details and results.
+five). They run the same executables and arguments under `perf stat` collecting
+six whole-process user-mode events (`cycles:u`, `instructions:u`, `branches:u`,
+`branch-misses:u`, `L1-dcache-load-misses:u`, `L1-icache-load-misses:u`),
+including startup. Every counter must report 100% scheduled coverage with zero
+multiplexing (`> 0` for `cycles:u`/`instructions:u`, `>= 0` for branch/miss
+counts). On hosts with fewer than six free PMCs (such as 5 free PMCs when
+`nmi_watchdog=1`), the harness probes 6-in-1 first and falls back to
+un-multiplexed split groups (`5+1`, `3+3`, `2+2+2`, or `1x6`), keeping
+`cycles:u` and `instructions:u` together whenever at least two PMCs are free,
+and records `events` and `counter_groups` in `cycle-metadata.tsv`. Each sample
+run must match the Cachegrind run's observable output and exit status. See the
+[checked-in cycle report](codegen-cycle-report.md) for the commands, host
+details and results.
 
 The main measurement prints TypeLisp/Clang Ir geomeans for the
 `realistic-kernel` cases listed in the benchmark manifest, with the pair
-count and separate scalar and auto-vectorized C references. It prints the
-corresponding median-cycle geomeans with `--cycles`. The group covers the
-compiler kernels, routing, graph, physics, bytecode, CRC and sorting workloads.
-The FP probes and microbenchmarks retain per-pair ratios. The SPMD mode matrix
-reports its own geomeans, including all eight AVX2 pairs on a full AVX2 run.
-A filtered run aggregates the selected pairs. The cycle reports include raw
-samples, medians and ranges, ratios, geomeans, and host metadata. Cycles are
-host-dependent and informational. Required CI gates the exact Ir rows.
+count and separate scalar and auto-vectorized C references (plus `c-fma` when
+`--c-fma` is enabled). It prints the corresponding median-cycle geomeans with
+`--cycles`. The group covers the compiler kernels, routing, graph, physics,
+bytecode, CRC and sorting workloads. The FP probes and microbenchmarks retain
+per-pair ratios. The SPMD mode matrix reports its own geomeans, including all
+eight AVX2 pairs on a full AVX2 run. A filtered run aggregates the selected
+pairs. The cycle reports keep their leading cycle columns and append per-counter
+samples (`cycle-runs.tsv`), per-counter medians, `ipc`
+(`median_instructions / median_cycles`), and `branch_miss_pct`
+(`cycle-summary.tsv`), `ipc_delta` (`tl - ref`), signed `branch_misses_delta`,
+`l1d_misses_delta`, `l1i_misses_delta`, and miss ratios (`n/a` when the
+reference count is 0) (`cycle-ratios.tsv`), plus matching geomean/delta
+aggregates (`cycle-geomeans.tsv`) and host metadata (`cycle-metadata.tsv`).
+Hardware counters are host-dependent and informational. Required CI gates the
+exact Ir rows.
 
 ### C comparison provenance
 

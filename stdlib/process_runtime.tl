@@ -12,7 +12,7 @@
 ;# Linux uses raw syscalls (memfd-captured stdout/stderr, a pipe2 stdin feed, an
 ;# `execve` failure-marker pipe, vfork/execve, and wait4 exit-status decoding) and
 ;# fully supports the asynchronous `start`/`wait` pair. Windows uses kernel32
-;# (CreateProcessA with temp-file stdout/stderr redirection) for the captured
+;# (CreateProcessA with temp files for capture and supplied stdin) for the
 ;# `output` path and reports the asynchronous `start`/`wait` pair as unsupported,
 ;# matching the previous backend behavior.
 ;# `inherit` leaves a child attached to the caller's stdout/stderr streams while
@@ -42,7 +42,8 @@
 ;: Runtime environment override entry.
 (defstruct ProcessRuntimeEnvEntry
   (name String)
-  (value String))
+  (value String)
+  (unset? bool))
 
 ;: Runtime environment override sequence with an authoritative array length.
 (defstruct ProcessRuntimeEnvList
@@ -518,9 +519,8 @@
 
 ;: Prepend an owned environment override, copying `rest` into a right-sized
 ;: array.
-(define (env-cons
-  [name : String]
-  [value : String]
+(define (env-entry-cons
+  [head : ProcessRuntimeEnvEntry]
   [rest : ProcessRuntimeEnvList]) : ProcessRuntimeEnvList
   (let
     [len : i64 (array-length rest.slots)]
@@ -528,7 +528,7 @@
     [slots : (__tl_dyn-array ProcessRuntimeEnvEntry)
       (__tl_make-array ProcessRuntimeEnvEntry next)]
     [index : i64 0]
-    (set! (array-ref slots 0) (ProcessRuntimeEnvEntry name value))
+    (set! (array-ref slots 0) head)
     (while (< index len)
       (let
         [entry : (& rest ProcessRuntimeEnvEntry)
@@ -537,9 +537,21 @@
           (array-ref slots (+ index 1))
           (ProcessRuntimeEnvEntry
             (string.copy (& entry.name))
-            (string.copy (& entry.value)))))
+            (string.copy (& entry.value))
+            entry.unset?)))
       (set! index (+ index 1)))
     (ProcessRuntimeEnvList slots)))
+
+;: Prepend an explicit environment value, including an empty string.
+(define (env-cons
+  [name : String]
+  [value : String]
+  [rest : ProcessRuntimeEnvList]) : ProcessRuntimeEnvList
+  (env-entry-cons (ProcessRuntimeEnvEntry name value false) rest))
+
+;: Prepend an inherited name to remove without emitting an override value.
+(define (env-unset-cons [name : String] [rest : ProcessRuntimeEnvList]) : ProcessRuntimeEnvList
+  (env-entry-cons (ProcessRuntimeEnvEntry name "" true) rest))
 
 ;: Return a missing runtime optional string.
 (define (no-string) : ProcessRuntimeMaybeString
@@ -885,6 +897,37 @@
 (cfg
   windows
   (unsafe
+    (extern (win-init-attribute-list
+      [list : i64]
+      [count : i32]
+      [flags : i32]
+      [size : (MutPtr u64)]) : i32 (:symbol "InitializeProcThreadAttributeList"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (win-update-attribute
+      [list : i64]
+      [flags : i32]
+      [attribute : i64]
+      [value : i64]
+      [size : i64]
+      [previous : i64]
+      [returned-size : i64]) : i32 (:symbol "UpdateProcThreadAttribute"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (win-delete-attribute-list [list : i64]) : unit (:symbol "DeleteProcThreadAttributeList"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (win-delete-temp-file [name : (Ptr u8)]) : i32 (:symbol "DeleteFileA"))))
+
+(cfg
+  windows
+  (unsafe
     (extern (win-wait-single [arg0 : i64] [arg1 : i32]) : i32 (:symbol "WaitForSingleObject"))))
 
 (cfg
@@ -1035,11 +1078,15 @@
         (while (not decided)
           (let
             [oc : i64 (stdlib.process_runtime.byte-at override i)]
+            [ec : i64 (stdlib.process_runtime.byte-at entry i)]
             (if (= oc 61)
               (begin
-                (set! matched (= (stdlib.process_runtime.byte-at entry i) 61))
+                (set! matched (= ec 61))
                 (set! decided true))
-              (if (= (stdlib.process_runtime.byte-at entry i) oc)
+              (if (cfg
+                windows
+                (= (env-name-fold-byte ec) (env-name-fold-byte oc))
+                (= ec oc))
                 (set! i (+ i 1))
                 (begin
                   (set! matched false)
@@ -1915,8 +1962,10 @@
                       (set! w (+ w 1)))
                     (set! i (+ i 1))))))
             (while (< k ovc)
-              (set! (array-ref arr w) (array-ref ov k))
-              (set! w (+ w 1))
+              (unless
+                (array-ref env.slots k).unset?
+                (set! (array-ref arr w) (array-ref ov k))
+                (set! w (+ w 1)))
               (set! k (+ k 1)))
             (set! (array-ref arr w) (cast 0 : u64))
             (stdlib.process_runtime.array-u64-addr (& arr))))))))
@@ -3648,10 +3697,15 @@
                       unit)
                     (set! i (+ j 1)))))
               (while (< k ovc)
-                (stdlib.process_runtime.windows-push-cstr
-                  (&mut block)
-                  (cast (array-ref ov k) : i64))
+                (unless
+                  (array-ref env.slots k).unset?
+                  (stdlib.process_runtime.windows-push-cstr
+                    (&mut block)
+                    (cast (array-ref ov k) : i64)))
                 (set! k (+ k 1)))
+              (when
+                (= (byte_buf_core.byte-buf-builder-len (& block)) 0)
+                (byte_buf_core.byte-buf-builder-push (&mut block) (cast 0 : u8)))
               (byte_buf_core.byte-buf-builder-push (&mut block) (cast 0 : u8))
               (stdlib.process_runtime.byte-builder-addr block))))))))
 
@@ -3706,166 +3760,121 @@
           [namebuf : (__tl_dyn-array u8) (__tl_make-array u8 320)]
           [prefix : (__tl_dyn-array u8) (io.c-string "tlp")]
           [path-len : i32
-            (stdlib.process_runtime.win-get-temp-path
-              (cast 320 : i32)
-              (unsafe
-                (__tl_array-data pathbuf)))]
-          (if (= (cast path-len : i64) 0)
-            -1
+            (win-get-temp-path (cast 320 : i32) (__tl_array-data pathbuf))]
+          (when (or (= path-len 0) (>= path-len 320)) (return -1))
+          (when
+            (=
+              (win-get-temp-file-name
+                (io.array-const-ptr pathbuf)
+                (io.array-const-ptr prefix)
+                0
+                (__tl_array-data namebuf))
+              0)
+            (return -1))
+          (let
+            [security : (__tl_dyn-array u64) (__tl_make-array u64 3)]
+            (set! (array-ref security 0) (cast 24 : u64))
+            (set! (array-ref security 2) (cast 1 : u64))
             (let
-              [name-result : i32
-                (stdlib.process_runtime.win-get-temp-file-name
-                  (io.array-const-ptr pathbuf)
-                  (io.array-const-ptr prefix)
-                  (cast 0 : i32)
-                  (unsafe
-                    (__tl_array-data namebuf)))]
-              (if (= (cast name-result : i64) 0)
-                -1
+              [handle : i64
+                (win-create-file
+                  (io.array-const-ptr namebuf)
+                  0xc0000000
+                  0
+                  (array-u64-addr (& security))
+                  3
+                  0x4000100
+                  0)]
+              (when
+                (= handle -1)
                 (let
-                  [security : (__tl_dyn-array u64) (__tl_make-array u64 3)]
-                  (set! (array-ref security 0) (cast 24 : u64))
-                  (set! (array-ref security 1) (cast 0 : u64))
-                  (set! (array-ref security 2) (cast 1 : u64))
-                  (let
-                    [handle : i64
-                      (stdlib.process_runtime.win-create-file
-                        (io.array-const-ptr namebuf)
-                        0xc0000000
-                        0x3
-                        (stdlib.process_runtime.array-u64-addr (& security))
-                        2
-                        0x4000100
-                        0)]
-                    (if (= handle -1)
-                      -1
-                      handle)))))))))))
+                  [_deleted : i32
+                    (win-delete-temp-file (io.array-const-ptr namebuf))]
+                  unit))
+              handle)))))))
 
-;: Launch the process with stdout/stderr bound to the temp handles, wait for it
-;: to exit, and return the exit code (or -1 when CreateProcessA fails).
+;: Launch with only this child's standard handles in its inheritance list.
+;: In particular a concurrent spawn cannot retain another child's temp files.
 (cfg
   windows
   (unsafe
     (define (windows-create-and-wait
-      [appname-addr : i64]
-      [cmdline-addr : i64]
-      [env-addr : i64]
-      [cwd-addr : i64]
+      [command : (& ProcessRuntimeCommand)]
+      [in-handle : i64]
       [out-handle : i64]
       [err-handle : i64]) : i64
       (unsafe
         (let
-          [startup : (__tl_dyn-array u64) (__tl_make-array u64 13)]
+          [appname : (__tl_dyn-array u8)
+            (io.c-string (command-executable command))]
+          [cmdline : (__tl_dyn-array u8)
+            (io.c-string (windows-cmdline command))]
+          [env : i64
+            (windows-build-policy-env
+              (command-env-policy command)
+              (command-env command))]
+          [cwd : i64 (maybe-cstring-addr (command-cwd command))]
+          [startup : (__tl_dyn-array u64) (__tl_make-array u64 14)]
           [procinfo : (__tl_dyn-array u64) (__tl_make-array u64 3)]
-          (set! (array-ref startup 0) (cast 104 : u64))
-          (set! (array-ref startup 7) (shl (cast 0x100 : u64) 32))
-          (set!
-            (array-ref startup 10)
-            (cast
-              (stdlib.process_runtime.win-get-std-handle (cast -10 : i32))
-              : u64))
-          (set! (array-ref startup 11) (cast out-handle : u64))
-          (set! (array-ref startup 12) (cast err-handle : u64))
+          [handles : (__tl_dyn-array u64) (__tl_make-array u64 3)]
+          [size : (__tl_dyn-array u64) (__tl_make-array u64 1)]
+          [size-ptr : (MutPtr u64) (__tl_array-data size)]
+          (win-init-attribute-list 0 1 0 size-ptr)
+          (when (= (array-ref size 0) 0) (return -1))
           (let
-            [created : i32
-              (stdlib.process_runtime.win-create-process
-                appname-addr
-                cmdline-addr
-                0
-                0
-                (cast 1 : i32)
-                0
-                env-addr
-                cwd-addr
-                (stdlib.process_runtime.array-u64-addr (& startup))
-                (stdlib.process_runtime.array-u64-addr (& procinfo)))]
-            (if (= created (cast 0 : i32))
-              -1
+            [attributes : (__tl_dyn-array u64)
+              (__tl_make-array u64 (cast (/ (+ (array-ref size 0) 7) 8) : i64))]
+            [list : i64 (array-u64-addr (& attributes))]
+            (when (= (win-init-attribute-list list 1 0 size-ptr) 0) (return -1))
+            ;; STARTUPINFOEXA appends the attribute-list pointer to STARTUPINFOA.
+            (set! (array-ref startup 0) (cast 112 : u64))
+            (set! (array-ref startup 7) (shl (cast 0x100 : u64) 32))
+            (set! (array-ref startup 10) (cast in-handle : u64))
+            (set! (array-ref startup 11) (cast out-handle : u64))
+            (set! (array-ref startup 12) (cast err-handle : u64))
+            (set! (array-ref startup 13) (cast list : u64))
+            (set! (array-ref handles 0) (cast out-handle : u64))
+            (set! (array-ref handles 1) (cast err-handle : u64))
+            (set! (array-ref handles 2) (cast in-handle : u64))
+            (let
+              [handle-bytes : i64
+                (if (= in-handle -1)
+                  16
+                  24)]
+              [created : i32
+                (if (=
+                  (win-update-attribute
+                    list
+                    0
+                    0x20002
+                    (array-u64-addr (& handles))
+                    handle-bytes
+                    0
+                    0)
+                  0)
+                  0
+                  (win-create-process
+                    (array-u8-addr (& appname))
+                    (array-u8-addr (& cmdline))
+                    0
+                    0
+                    1
+                    0x80000
+                    env
+                    cwd
+                    (array-u64-addr (& startup))
+                    (array-u64-addr (& procinfo))))]
+              (win-delete-attribute-list list)
+              (when (= created 0) (return -1))
               (let
                 [codebuf : (__tl_dyn-array i32) (__tl_make-array i32 1)]
                 [process-handle : i64 (cast (array-ref procinfo 0) : i64)]
                 [worker-handle : i64 (cast (array-ref procinfo 1) : i64)]
-                (stdlib.process_runtime.win-wait-single
-                  process-handle
-                  (cast -1 : i32))
-                (stdlib.process_runtime.win-get-exit-code
-                  process-handle
-                  (unsafe
-                    (ptr-cast (__tl_array-data codebuf) : (MutPtr i32))))
-                (stdlib.process_runtime.win-close-handle process-handle)
-                (stdlib.process_runtime.win-close-handle worker-handle)
-                (stdlib.process_runtime.windows-exit-dword->status
-                  (array-ref codebuf 0))))))))))
-
-;: Launch a process with duplicated caller standard handles, wait for its exit,
-;: and return the exit code. The child writes directly to the caller's stdout
-;: and stderr instead of temporary capture files.
-(cfg
-  windows
-  (unsafe
-    (define (windows-create-and-wait-inherit
-      [appname-addr : i64]
-      [cmdline-addr : i64]
-      [env-addr : i64]
-      [cwd-addr : i64]) : i64
-      (unsafe
-        (let
-          [startup : (__tl_dyn-array u64) (__tl_make-array u64 13)]
-          [procinfo : (__tl_dyn-array u64) (__tl_make-array u64 3)]
-          [stdin-handle : i64
-            (stdlib.process_runtime.windows-duplicate-standard-handle
-              (cast -10 : i32))]
-          [stdout-handle : i64
-            (stdlib.process_runtime.windows-duplicate-standard-handle
-              (cast -11 : i32))]
-          [stderr-handle : i64
-            (stdlib.process_runtime.windows-duplicate-standard-handle
-              (cast -12 : i32))]
-          (if (or (= stdin-handle -1) (= stdout-handle -1) (= stderr-handle -1))
-            (begin
-              (stdlib.process_runtime.windows-close-if stdin-handle)
-              (stdlib.process_runtime.windows-close-if stdout-handle)
-              (stdlib.process_runtime.windows-close-if stderr-handle)
-              -1)
-            (begin
-              (set! (array-ref startup 0) (cast 104 : u64))
-              (set! (array-ref startup 7) (shl (cast 0x100 : u64) 32))
-              (set! (array-ref startup 10) (cast stdin-handle : u64))
-              (set! (array-ref startup 11) (cast stdout-handle : u64))
-              (set! (array-ref startup 12) (cast stderr-handle : u64))
-              (let
-                [created : i32
-                  (stdlib.process_runtime.win-create-process
-                    appname-addr
-                    cmdline-addr
-                    0
-                    0
-                    (cast 1 : i32)
-                    0
-                    env-addr
-                    cwd-addr
-                    (stdlib.process_runtime.array-u64-addr (& startup))
-                    (stdlib.process_runtime.array-u64-addr (& procinfo)))]
-                (stdlib.process_runtime.windows-close-if stdin-handle)
-                (stdlib.process_runtime.windows-close-if stdout-handle)
-                (stdlib.process_runtime.windows-close-if stderr-handle)
-                (if (= created (cast 0 : i32))
-                  -1
-                  (let
-                    [codebuf : (__tl_dyn-array i32) (__tl_make-array i32 1)]
-                    [process-handle : i64 (cast (array-ref procinfo 0) : i64)]
-                    [worker-handle : i64 (cast (array-ref procinfo 1) : i64)]
-                    (stdlib.process_runtime.win-wait-single
-                      process-handle
-                      (cast -1 : i32))
-                    (stdlib.process_runtime.win-get-exit-code
-                      process-handle
-                      (unsafe
-                        (ptr-cast (__tl_array-data codebuf) : (MutPtr i32))))
-                    (stdlib.process_runtime.win-close-handle process-handle)
-                    (stdlib.process_runtime.win-close-handle worker-handle)
-                    (stdlib.process_runtime.windows-exit-dword->status
-                      (array-ref codebuf 0))))))))))))
+                (win-wait-single process-handle -1)
+                (win-get-exit-code process-handle (__tl_array-data codebuf))
+                (win-close-handle process-handle)
+                (win-close-handle worker-handle)
+                (windows-exit-dword->status (array-ref codebuf 0))))))))))
 
 ;: Seek a raw Windows file HANDLE and return the resulting offset.
 (cfg
@@ -3948,6 +3957,55 @@
   (define (windows-read-handle-to-string [_handle : i64]) : String
     ""))
 
+;: Stage configured bytes before the child starts, then rewind to let it read
+;: through EOF without a pipe writer or any change to the caller's own stdin.
+(cfg
+  windows
+  (unsafe
+    (define (windows-write-stdin-file
+      [handle : i64]
+      [input : (& ProcessRuntimeMaybeString)]) : bool
+      (unsafe
+        (let
+          [data : (Ptr u8) (addr->ptr (maybe-data-addr input))]
+          [size : i64 (maybe-len input)]
+          [written : (__tl_dyn-array i32) (__tl_make-array i32 1)]
+          [offset : i64 0]
+          (while (< offset size)
+            (let
+              [count : i64
+                (if (> (- size offset) 1048576)
+                  1048576
+                  (- size offset))]
+              [ok : i32
+                (io.io-win-write-file
+                  handle
+                  (ptr-offset data offset)
+                  (cast count : i32)
+                  (__tl_array-data written)
+                  0)]
+              [step : i64 (cast (array-ref written 0) : i64)]
+              (when (or (= ok 0) (<= step 0)) (return false))
+              (set! offset (+ offset step))))
+          (= (windows-seek-handle handle 0 0) 0))))))
+
+;: Use the configured bytes even when empty. Without a payload, duplicate the
+;: caller's stdin so the child stays attached to the same stream.
+(cfg
+  windows
+  (unsafe
+    (define (windows-stdin-handle [input : (& ProcessRuntimeMaybeString)]) : i64
+      (unsafe
+        (if (not (maybe-present? input))
+          (windows-duplicate-standard-handle -10)
+          (let
+            [handle : i64 (windows-make-temp-file)]
+            (if (or (= handle -1) (windows-write-stdin-file handle input))
+              handle
+              (begin
+                (windows-close-if handle)
+                -1))))))))
+
 ;: Windows captured-output runtime: redirect stdout/stderr to temp files, run
 ;: the process to completion, and read the captured output back.
 (cfg
@@ -3956,65 +4014,41 @@
     (define (windows-output [command : ProcessRuntimeCommand]) : ResultProcessRuntimeOutput
       (unsafe
         (let
-          [appname-cstr : (__tl_dyn-array u8)
-            (io.c-string
-              (stdlib.process_runtime.command-executable (& command)))]
-          [appname-addr : i64
-            (stdlib.process_runtime.array-u8-addr (& appname-cstr))]
-          [cmdline-cstr : (__tl_dyn-array u8)
-            (io.c-string (stdlib.process_runtime.windows-cmdline (& command)))]
-          [cmdline-addr : i64
-            (stdlib.process_runtime.array-u8-addr (& cmdline-cstr))]
-          [env-addr : i64 0]
-          [cwd-addr : i64
-            (unsafe
-              (stdlib.process_runtime.maybe-cstring-addr
-                (stdlib.process_runtime.command-cwd (& command))))]
-          [out-handle : i64 -1]
-          [err-handle : i64 -1]
-          (set!
-            env-addr
-            (stdlib.process_runtime.windows-build-policy-env
-              (stdlib.process_runtime.command-env-policy (& command))
-              (stdlib.process_runtime.command-env (& command))))
-          (set! out-handle (stdlib.process_runtime.windows-make-temp-file))
-          (set! err-handle (stdlib.process_runtime.windows-make-temp-file))
-          (if (or (= out-handle -1) (= err-handle -1))
-            (begin
-              (stdlib.process_runtime.windows-close-if out-handle)
-              (stdlib.process_runtime.windows-close-if err-handle)
-              (stdlib.process_runtime.wait-error))
-            (let
-              [status : i64 -1]
-              (set!
-                status
-                (stdlib.process_runtime.windows-create-and-wait
-                  appname-addr
-                  cmdline-addr
-                  env-addr
-                  cwd-addr
-                  out-handle
-                  err-handle))
+          [input (command-stdin (& command))]
+          [in-handle : i64 (windows-stdin-handle input)]
+          [out-handle : i64 (windows-make-temp-file)]
+          [err-handle : i64 (windows-make-temp-file)]
+          [ready : bool
+            (and
+              (or (not (maybe-present? input)) (!= in-handle -1))
+              (!= out-handle -1)
+              (!= err-handle -1))]
+          [status : i64
+            (if ready
+              (windows-create-and-wait
+                (& command)
+                in-handle
+                out-handle
+                err-handle)
+              -1)]
+          (windows-close-if in-handle)
+          (let
+            [stdout-text : String
               (if (< status 0)
-                (begin
-                  (stdlib.process_runtime.windows-close-if out-handle)
-                  (stdlib.process_runtime.windows-close-if err-handle)
-                  (stdlib.process_runtime.spawn-error))
-                (let
-                  [stdout-text : String
-                    (stdlib.process_runtime.windows-read-handle-to-string
-                      out-handle)]
-                  [stderr-text : String
-                    (stdlib.process_runtime.windows-read-handle-to-string
-                      err-handle)]
-                  (stdlib.process_runtime.windows-close-if out-handle)
-                  (stdlib.process_runtime.windows-close-if err-handle)
-                  (stdlib.process_runtime.output-ok
-                    status
-                    stdout-text
-                    stderr-text))))))))))
+                ""
+                (windows-read-handle-to-string out-handle))]
+            [stderr-text : String
+              (if (< status 0)
+                ""
+                (windows-read-handle-to-string err-handle))]
+            (windows-close-if out-handle)
+            (windows-close-if err-handle)
+            (cond
+              [(not ready) (wait-error)]
+              [(< status 0) (spawn-error)]
+              [else (output-ok status stdout-text stderr-text)])))))))
 
-;: Windows inherited-stream runtime: launch with duplicated caller standard
+;: Windows inherited-stream runtime: launch with duplicated caller output
 ;: handles so stdout/stderr remain live, then return the child exit status.
 (cfg
   windows
@@ -4022,34 +4056,23 @@
     (define (windows-inherit [command : ProcessRuntimeCommand]) : ResultProcessRuntimeOutput
       (unsafe
         (let
-          [appname-cstr : (__tl_dyn-array u8)
-            (io.c-string
-              (stdlib.process_runtime.command-executable (& command)))]
-          [appname-addr : i64
-            (stdlib.process_runtime.array-u8-addr (& appname-cstr))]
-          [cmdline-cstr : (__tl_dyn-array u8)
-            (io.c-string (stdlib.process_runtime.windows-cmdline (& command)))]
-          [cmdline-addr : i64
-            (stdlib.process_runtime.array-u8-addr (& cmdline-cstr))]
-          [env-addr : i64
-            (stdlib.process_runtime.windows-build-policy-env
-              (stdlib.process_runtime.command-env-policy (& command))
-              (stdlib.process_runtime.command-env (& command)))]
-          [cwd-addr : i64
-            (unsafe
-              (stdlib.process_runtime.maybe-cstring-addr
-                (stdlib.process_runtime.command-cwd (& command))))]
-          [status : i64 -1]
-          (set!
-            status
-            (stdlib.process_runtime.windows-create-and-wait-inherit
-              appname-addr
-              cmdline-addr
-              env-addr
-              cwd-addr))
+          [in-handle : i64 (windows-stdin-handle (command-stdin (& command)))]
+          [out-handle : i64 (windows-duplicate-standard-handle -11)]
+          [err-handle : i64 (windows-duplicate-standard-handle -12)]
+          [status : i64
+            (if (or (= in-handle -1) (= out-handle -1) (= err-handle -1))
+              -1
+              (windows-create-and-wait
+                (& command)
+                in-handle
+                out-handle
+                err-handle))]
+          (windows-close-if in-handle)
+          (windows-close-if out-handle)
+          (windows-close-if err-handle)
           (if (< status 0)
-            (stdlib.process_runtime.spawn-error)
-            (stdlib.process_runtime.output-ok status "" "")))))))
+            (spawn-error)
+            (output-ok status "" "")))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Cross-target runtime entry points consumed by tl.

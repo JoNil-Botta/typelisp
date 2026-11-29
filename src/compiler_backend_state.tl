@@ -17,6 +17,7 @@
 (import compiler_object as cobj)
 (import compiler_intern as ci)
 (import stdlib.arena)
+(import stdlib.env)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as backend_string_i64_map)
 (import (hashmap.hashmap i64 i64) as backend_i64_i64_map)
@@ -1241,9 +1242,11 @@
   ;; The caller owns the complete native link and has supplied no foreign
   ;; objects or link options. Assembly and library requests leave this false.
   (closed-executable bool)
+  (debug-info bool)
   (archive-runtime bool)
   (library-object bool)
-  (startup-init-symbols (__tl_dyn-array String)))
+  (startup-init-symbols (__tl_dyn-array String))
+  (debug-path-remap compiler_ir_types.CompilerDebugPathRemap))
 
 (defstruct CompilerBackendState
   (address i64))
@@ -1267,7 +1270,8 @@
 
 (define (compiler-backend-state-new-with-metrics
   [intern-state : ci.InternCompatState]
-  [metrics : profile_state.CompilerProfileMetrics]) : CompilerBackendState
+  [metrics : profile_state.CompilerProfileMetrics]
+  [debug-path-remap : (& str)]) : CompilerBackendState
   (let
     [owner-arena : i64 (arena.tl_arena_current)]
     [cell : (__tl_dyn-array CompilerBackendStateData)
@@ -1324,7 +1328,9 @@
         false
         false
         false
-        (__tl_make-array String 0)))
+        false
+        (__tl_make-array String 0)
+        (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)))
     (CompilerBackendState
       (cast
         (unsafe
@@ -1336,7 +1342,8 @@
   (compiler-backend-state-new-with-metrics
     intern-state
     (profile_state.compiler-profile-state-metrics
-      (profile_state.compiler-profile-state-new))))
+      (profile_state.compiler-profile-state-new))
+    (& (env.var-value "TYPELISP_REMAP_PATH_PREFIX"))))
 
 (define (compiler-backend-state-emission-target-policy
   [state : CompilerBackendState]) : CompilerBackendTargetPolicy
@@ -1521,6 +1528,23 @@
   (unsafe
     (ptr-read
       (int->ptr (cast state.address : u64) : (Ptr CompilerBackendStateData)))))
+
+(define (compiler-backend-state-debug-info? [state : CompilerBackendState]) : bool
+  (unsafe
+    (deref (compiler-backend-state-view state)).debug-info))
+
+(define (compiler-backend-state-set-debug-info!
+  [state : CompilerBackendState]
+  [enabled : bool]) : unit
+  (unsafe
+    (set! (deref (compiler-backend-state-ptr state)).debug-info enabled)))
+
+(define (compiler-backend-remap-debug-path
+  [state : CompilerBackendState]
+  [path : String]) : String
+  (let
+    [data : CompilerBackendStateData (compiler-backend-state-data state)]
+    (compiler_ir_types.compiler-debug-path-remap (& data.debug-path-remap) path)))
 
 (define (compiler-backend-state-data-set!
   [state : CompilerBackendState]
@@ -2163,7 +2187,7 @@
 (define (compiler-backend-debug-file-index-build-with-backend-state
   [backend-state : CompilerBackendState]
   [spans : compiler_ir_types.CompilerSourceSpans]) : CompilerBackendDebugFileIndex
-  (if (compiler_ir_types.compiler-debug-info-enabled?)
+  (if (compiler_ir_types.compiler-source-spans-debug? (& spans))
     (match spans
       [(Spans entries instr-entries _ _)
         (let
@@ -4950,7 +4974,8 @@
         [(Spans entries instr-entries _ spmd)
           (let
             [local : compiler_ir_types.CompilerSourceSpansInstrEntryList
-              (compiler_ir_types.compiler-source-spans-instr-entry-list-empty)]
+              (compiler_ir_types.compiler-source-spans-instr-entry-list-empty
+                instr-entries.debug?)]
             [slot : i64
               (match (backend_i64_i64_map.get (& heads) function)
                 [(LookupFound found) found]
@@ -5108,7 +5133,8 @@
           (compiler_ir_types.compiler-source-spans-instr-entry-list-index
             (compiler_ir_types.compiler-source-spans-instr-entry-list-from-slots
               slots
-              instr-entries.len))
+              instr-entries.len
+              instr-entries.debug?))
           count
           spmd))]))
 

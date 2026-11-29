@@ -29,6 +29,8 @@
 (import compiler_build_identity as build_identity)
 (import build_cli_core)
 (import build_run_core)
+(import config_cli_core)
+(import user_config_core as user_config)
 (import run_cli_core)
 (import check_cli_core)
 (import format_cli_core)
@@ -91,6 +93,7 @@ Commands:
     typelisp build          Build a source file or package artifact
     typelisp check          Type check a source file or package
     typelisp clean          Remove build artifacts
+    typelisp config         Show effective build configuration
     typelisp compile        Generate assembly or IR
     typelisp doc            Generate documentation or run doc tests
     typelisp expand         Show the checked expansion of a macro invocation
@@ -125,6 +128,36 @@ Environment:
     TYPELISP_REMAP_PATH_PREFIX     FROM=TO mapping for debug and fatal-site paths
 
 Run `typelisp <command> --help` for command-specific usage.
+")
+
+(define (cli-config-help-text) : String
+  "Usage:
+    typelisp config show [<file.tl> | --manifest-path <typelisp.pkg>] [options]
+
+Summary:
+    Explain what build would use. Without a source file, discover the nearest
+    typelisp.pkg from the current directory.
+
+Options:
+    --format <human|json>          Output format (default human)
+    --verbose                     Include shadowed assignments
+    --manifest-path <file>        Select a package manifest
+    --profile <dev|release>       Select the package build profile
+    --release                     Alias for --profile release
+    --target <target>             Select the build target
+    --backend-mode <mode>         Select the backend
+    --opt-level <0|1|2|s>, -Os     Select optimization
+    --debug, -g, --backtrace       Enable debug info
+    --cfg <name>                   Enable a compile-time cfg
+    --stdlib-root <dir>            Add a stdlib search root
+    --sysroot <dir>                Select a prebuilt stdlib sysroot
+    --no-prebuilt-stdlib           Disable prebuilt stdlib lookup
+    --locked, --update-lock        Select the package lock policy
+    --deps-only                    Explain a dependency-only package build
+    -o <exe>                       Select the source build output path
+    --link-lib <name>              Link a named native library for source builds
+    --link-search <dir>            Add a source linker search path
+    --link-arg <arg>               Pass a raw source linker argument
 ")
 
 (define (cli-build-help-text)
@@ -492,13 +525,13 @@ Options:
     --lib                          Scaffold a static library package
 ")
 
-(define (cli-help-flag? [value : String])
+(define (cli-help-flag? [value : (& str)])
   (:cold) : bool
   (or (cli-eq? value "--help") (cli-eq? value "-h")))
 
 (define (cli-subcommand-help-request? [count : i64])
   (:cold) : bool
-  (and (= count 3) (cli-help-flag? (cli-arg 2))))
+  (and (= count 3) (cli-help-flag? (& (cli-arg 2)))))
 
 (define (cli-print-help-text [text : String] [code : i64])
   (:cold) : i64
@@ -548,6 +581,15 @@ Options:
           2
           count
           (build_identity.compiler-build-producer-identity)))]
+    [(cli-eq? command "config")
+      (if (or
+        (cli-subcommand-help-request? count)
+        (and
+          (= count 4)
+          (cli-eq? (cli-arg 2) "show")
+          (cli-help-flag? (& (cli-arg 3)))))
+        (cli-print-help-text (cli-config-help-text) 0)
+        (config_cli_core.config-run-from 2 count))]
     [(cli-eq? command "clean")
       (if (cli-subcommand-help-request? count)
         (cli-print-help-text (cli-clean-help-text) 0)
@@ -625,4 +667,29 @@ Options:
       unit)
     (if (< (cli-argc) 2)
       (cli-print-help 1)
-      (cli-dispatch (cli-arg 1) (cli-argc)))))
+      (let
+        [count : i64 (cli-argc)]
+        [command : String (cli-arg 1)]
+        (if (or
+          (cli-subcommand-help-request? count)
+          (cli-help-flag? (& command))
+          (cli-eq? command "help")
+          (cli-eq? command "--version")
+          (cli-eq? command "--producer-identity")
+          (and
+            (cli-eq? command "config")
+            (= count 4)
+            (cli-eq? (cli-arg 2) "show")
+            (cli-help-flag? (& (cli-arg 3))))
+          (and
+            (= count 4)
+            (cli-eq? command "build")
+            (let
+              [mode : String (cli-arg 2)]
+              (or
+                (cli-eq? mode "--package-worker")
+                (cli-eq? mode "--package-doctest-worker")
+                (cli-eq? mode "--package-deps-worker"))))
+          (= (user_config.user-config-initialize!) 0))
+          (cli-dispatch command count)
+          1)))))

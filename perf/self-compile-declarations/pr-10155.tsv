@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+17233.57	Same-host Cachegrind against e912fc185 measured 118804070707 to 120851488425 Ir for resolved configuration, origin rendering, per-job debug and framed worker transport.

@@ -1,0 +1,38 @@
+do none
+target -
+opt -
+
+case lint-extra-tli-macro-source-unavailable
+file provider.tl
+(defstruct Ticket (:must-use) (id i64))
+
+(define (ticket) : Ticket (Ticket 1))
+
+(defmacro (pass-through [value : Expr]) : Expr value)
+end-file
+file producer.tl
+(import provider)
+(define (main) : i64 0)
+end-file
+file consumer.tl
+(import provider)
+
+(define (consume) : unit
+  (provider.ticket)
+  (provider.pass-through unit))
+end-file
+cwd {{dir}}
+step emit-bundle
+run compile producer.tl --emit-tli --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o plain.tli
+exit 0
+stderr empty
+step lint-with-source
+run lint consumer.tl --check --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli plain.tli
+exit nonzero
+stderr empty
+stdout contains unused must-use value of type
+step lint-without-source
+sh mv "{{dir}}/provider.tl" "{{dir}}/provider.saved.tl"
+run lint consumer.tl --check --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli plain.tli
+exit nonzero
+stderr contains prebuilt macro provider/pass-through has no runnable .tlci entry and its source body is unavailable

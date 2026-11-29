@@ -836,6 +836,11 @@ file second.tl
   (with-arena b (unsafe (mid_dep.mid-write)))
   (shared_dep.dep-ok))
 end-file
+file isolation_producer.tl
+(import shared_dep)
+(import mid_dep)
+(define (main) : i64 (shared_dep.dep-ok))
+end-file
 step lint-multi-file-shared-import-linux
 run lint "{{dir}}/first.tl" "{{dir}}/second.tl" --target linux-x86_64 --format flat --check --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}"
 exit 0
@@ -850,4 +855,18 @@ step lint-multi-file-shared-import-windows-reverse
 run lint "{{dir}}/second.tl" "{{dir}}/first.tl" --target windows-x86_64 --format flat --check --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}"
 exit 0
 stderr empty
+step emit-shared-import-interfaces
+run compile "{{dir}}/isolation_producer.tl" --emit-tli --target {{host-target}} --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}" -o "{{dir}}/isolation.tli"
+exit 0
+stderr empty
+step lint-multi-file-shared-import-hydrated
+run lint "{{dir}}/first.tl" "{{dir}}/second.tl" "{{dir}}/first.tl" --target {{host-target}} --format flat --check --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}" --extra-tli "{{dir}}/isolation.tli"
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)
+step lint-multi-file-shared-import-hydrated-reverse
+run lint "{{dir}}/second.tl" "{{dir}}/first.tl" "{{dir}}/second.tl" --target {{host-target}} --format flat --check --stdlib-root "{{root}}/stdlib" --stdlib-root "{{dir}}" --extra-tli "{{dir}}/isolation.tli"
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)
 stdout not-contains region value would escape

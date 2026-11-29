@@ -43,7 +43,7 @@ write_fixture_gate() {
 }
 write_fixture_gate fixture-self-test 70 all 'fixture self-test' - - 256 - true linux-2 windows-2 - 'fixture self-test'
 write_fixture_gate bootstrap-compiler 60 all 'bootstrap compiler' - - 256 - true 'linux-2+linux-1' 'windows-1+windows-2' 'compiler,stdlib,corpus' 'fixture bootstrap'
-write_fixture_gate bootstrap-fixpoint 50 all 'bootstrap fixpoint' bootstrap-compiler - 256 - true 'linux-2+linux-1!' 'windows-1+windows-2!' 'compiler,stdlib,corpus' 'fixture fixpoint'
+write_fixture_gate bootstrap-fixpoint 50 all 'bootstrap fixpoint' bootstrap-compiler - 256 - true 'linux-1+linux-2!' 'windows-1+windows-2!' 'compiler,stdlib,corpus' 'fixture fixpoint'
 write_fixture_gate stage2-opt1-opt2-build-invariance 40 linux 'stage2 opt1/opt2 build-invariance' 'bootstrap-compiler,bootstrap-fixpoint' stage2 256 - true linux-1 - 'compiler,stdlib,corpus' 'fixture invariance'
 write_fixture_gate fixture-opt2-cli 30 all 'fixture opt2 CLI' 'bootstrap-compiler,stage2-opt1-opt2-build-invariance@linux' stage2 256 - true linux-1 windows-2 'compiler,stdlib,corpus' 'fixture opt2 cli'
 write_fixture_gate fixture-gate-b 20 all 'fixture gate b' bootstrap-compiler stage2 256 - true linux-2 windows-1 'compiler,stdlib,corpus' 'fixture gate b'
@@ -116,6 +116,25 @@ esac
 EOF
 chmod +x "$source/target/bootstrap-fixpoint/stage2"
 printf 'fixture assembly\n' > "$source/target/bootstrap-fixpoint/stage3.s"
+printf 'stage2\n' > "$source/target/bootstrap-fixpoint/stage2.s"
+printf 'fallback stage4\n' > "$source/target/bootstrap-fixpoint/stage4.s"
+printf 'embedded assembly\n' > "$source/target/bootstrap-fixpoint/stage3-embedded.s"
+for stage in stage3 stage4; do
+    case "$stage" in stage3) other=stage2.s ;; stage4) other=stage4.s ;; esac
+    for mode in b t; do
+        (PATH="$work/sha-$mode:$PATH"; export PATH; cica_bootstrap_assembly_proof "$stage" full) > "$work/assembly-proof.json"
+        for assembly in "$other" stage3.s stage3-embedded.s; do
+            file=$source/target/bootstrap-fixpoint/$assembly
+            cica_jq -e --arg f "$assembly" --arg h "$(cica_sha "$file")" --argjson n "$(wc -c < "$file")" \
+                'length==3 and .[$f]=={sha256:$h,bytes:$n}' "$work/assembly-proof.json" >/dev/null || cica_fail 'assembly proof changed'
+        done
+        record_result "assembly-proof-$stage-sha256-marker-$mode" pass
+    done
+done
+for lane in linux-2 windows-2; do
+    [ "$(ci_bootstrap_parity_mode local "$lane")" = full ] || cica_fail 'local parity mode changed'
+done
+record_result local-envelope-requires-full-parity pass
 
 # build_lane HOST LANE ATTEMPT VARIANT: reuse the real recording path, then
 # carry its complete version into an independently constructed draft that the
@@ -125,6 +144,8 @@ printf 'fixture assembly\n' > "$source/target/bootstrap-fixpoint/stage3.s"
 # or extra-gate (the receipt's plan differs from the assignment closure).
 build_lane() {
     host=$1 lane=$2 attempt=$3 variant=$4
+    parity_mode=full
+    case "$lane" in linux-2 | windows-2) parity_mode=sibling ;; esac
     CICA_HOST=$host
     case $host in linux) cfg='["linux","unix","target-linux","os-linux"]'; ext= ;; windows) cfg='["windows","target-windows","os-windows"]'; ext=.exe ;; esac
     dir=$source/target/lanes/$lane-a$attempt-$variant
@@ -160,6 +181,9 @@ build_lane() {
           [ ! -f "$source/scripts/ci-gates.d/$id.tsv" ] || label=$(awk -F '\t' -v id="$id" '$1 == id { print $4 }' "$source/scripts/ci-gates.d/$id.tsv")
           printf '%s\tall\tgate\t1000\t0\t%s\n%s\tchunk-0\tcompile\t400\t0\t%s\n' "${label:-$id}" "$host" "${label:-$id}" "$host"
       done < "$dir/draft/lane/plan.txt"
+      if [ "$parity_mode" = full ] && [ "$variant" != missing-parity-timing ]; then
+          printf 'bootstrap fixpoint\tstage2\tparity\t500\t0\t%s\n' "$host"
+      fi
       printf 'CI verification\tall\tpartial-verification\t%s\t0\t%s\n' "$((5000 + attempt))" "$host"; } > "$inputs/timing.tsv"
     cp "$work/sources" "$dir/draft/source-set.sha256"
     tool_version=fixture
@@ -215,9 +239,19 @@ build_lane() {
             cica_jq -nS --arg c "$commit" --arg t "$tree" --argjson cfg "$cfg" --arg ext "$ext" --slurpfile r "$dir/draft/records/stage3.json" '
               {argv:(["{root}/target/bootstrap-fixpoint/stage2"+$ext,"compile","src/main.tl","-o","{root}/target/bootstrap-fixpoint/stage3.s","--target",(if $ext=="" then "linux" else "windows" end)+"-x86_64"] + [$cfg[]|"--cfg",.] + ["--cfg","compiler-build-identity","--cfg","embedded-stdlib-tlci","--stdlib-root","{root}/src","--opt-level","2","--no-prebuilt-stdlib"]),producer_version:$r[0].producer_version,producer_sha256:$r[0].producer_sha256,producer_identity:$t,compiled_output:$r[0].compiled_output}' > "$work/record.json"
             assembly_sha=$(cica_sha "$source/target/bootstrap-fixpoint/stage3.s")
-            cica_jq -nS --arg h "$assembly_sha" --arg t "$tree" --arg p "$(cica_jq -r .producer_sha256 "$work/record.json")" --argjson n "$(wc -c < "$source/target/bootstrap-fixpoint/stage3.s")" --argjson seed "$seed" '
-              {selected_stage:"stage3",fixpoint_pair:["stage2.s","stage3.s"],output_identity:$t,seed:$seed,input_producer_sha256:$p,
-               "stage2.s":{sha256:$h,bytes:$n},"stage3.s":{sha256:$h,bytes:$n},"stage3-embedded.s":{sha256:$h,bytes:$n},compile_receipt:{path:"{root}/target/bootstrap-fixpoint/stage3.s",sha256:$h,bytes:$n}}' > "$work/proof.json"
+            case "$variant" in
+                stage2-producer-mismatch)
+                    cica_jq -S '.producer_sha256=("a"*64)' "$work/record.json" > "$work/stage3-modified.json"
+                    mv "$work/stage3-modified.json" "$work/record.json" ;;
+                stage3-assembly-mismatch)
+                    assembly_sha=$(printf 'other assembly\n' | ci_compiler_artifact_sha256_stdin)
+                    cica_jq -S --arg h "$assembly_sha" '.compiled_output.sha256=$h' "$work/record.json" > "$work/stage3-modified.json"
+                    mv "$work/stage3-modified.json" "$work/record.json" ;;
+            esac
+            cica_jq -nS --arg h "$assembly_sha" --arg t "$tree" --arg p "$(cica_jq -r .producer_sha256 "$work/record.json")" --argjson n "$(wc -c < "$source/target/bootstrap-fixpoint/stage3.s")" --argjson seed "$seed" --arg parity "$parity_mode" --arg variant "$variant" '
+              {selected_stage:"stage3",fixpoint_pair:["stage2.s","stage3.s"],output_identity:$t,seed:$seed,input_producer_sha256:$p,parity_mode:$parity,
+               "stage2.s":{sha256:$h,bytes:$n},"stage3.s":{sha256:$h,bytes:$n},compile_receipt:{path:"{root}/target/bootstrap-fixpoint/stage3.s",sha256:$h,bytes:$n}}
+               + (if $parity=="full" and $variant!="missing-parity-artifact" then {"stage3-embedded.s":{sha256:$h,bytes:$n}} else {} end)' > "$work/proof.json"
         else
             mkdir -p "$base/payload" "$base/inventory"
             printf 'fixture reference\n' > "$base/payload/reference.s"
@@ -229,7 +263,9 @@ build_lane() {
               {compared_output_sha256:$h,input_producer_sha256:$r[0].producer_sha256,seed:$b[0].proof.seed,parent_provenance_key:$b[0].provenance_key,batch_manifest:"src/main.tl|{root}/target/build-invariance/compare/opt2-built/selfhost_main_opt1.s\n"}' > "$work/proof.json"
         fi
         cica_jq -S '.+{variables_sha256:("6"*64),wrapper:[]}' "$work/record.json" > "$work/record-complete.json"
-        cica_jq -S --slurpfile r "$work/record-complete.json" '.invocation_record=$r[0]' "$work/proof.json" > "$work/proof-complete.json"
+        cica_jq -S --arg role "$role" --slurpfile r "$work/record-complete.json" '
+          .invocation_record=$r[0] | if $role=="bootstrap-converged" then .stage3_disk_record=$r[0] else . end' \
+          "$work/proof.json" > "$work/proof-complete.json"
         mv "$work/proof-complete.json" "$work/proof.json"
         cica_files "$base" | cica_jq -S 'del(."source-set.sha256")' > "$work/files.json"
         cica_jq -cnS --arg c "$commit" --slurpfile r "$work/record.json" --slurpfile tools "$dir/draft/toolchain.json" --slurpfile p "$work/proof.json" --slurpfile f "$work/files.json" --slurpfile recipes "$work/recipe-hashes.json" '
@@ -270,16 +306,18 @@ for lane in linux-1 linux-2 windows-1 windows-2; do
 done
 
 # The rare fallback must remain admissible too: stage3 produces stage4,
-# stage3.s equals stage4.s, and the complete invocation receipt agrees.
+# stage3.s equals stage4.s, and stage2 remains the disk parity producer.
 CICA_HOST=windows
 fallback=$source/target/windows-fallback
 cp -R "$source/target/lanes/windows-1-a2-base/complete" "$fallback"
 m=$fallback/roles/bootstrap-converged/manifest.json
 cica_jq -S '
   .fields.argv|=(fromjson|.[0]="{root}/target/bootstrap-fixpoint/stage3.exe"|.[4]="{root}/target/bootstrap-fixpoint/stage4.s"|tojson) |
+  .fields.producer_sha256=("b"*64) | .proof.input_producer_sha256=.fields.producer_sha256 |
   .proof.selected_stage="stage4" | .proof.fixpoint_pair=["stage3.s","stage4.s"] |
   .proof["stage4.s"]=.proof["stage3.s"] | .proof.compile_receipt.path="{root}/target/bootstrap-fixpoint/stage4.s" |
-  .proof.invocation_record.argv=(.fields.argv|fromjson) | .proof.invocation_record.compiled_output=.proof.compile_receipt' "$m" > "$work/fallback-manifest.json"
+  .proof.invocation_record.argv=(.fields.argv|fromjson) | .proof.invocation_record.compiled_output=.proof.compile_receipt |
+  .proof.invocation_record.producer_sha256=.fields.producer_sha256' "$m" > "$work/fallback-manifest.json"
 cica_jq -S .fields "$work/fallback-manifest.json" > "$work/fallback-fields.json"
 cica_jq -S --arg key "$(cica_key_json "$work/fallback-fields.json")" '.provenance_key=$key' "$work/fallback-manifest.json" > "$m"
 cica_files "$fallback" > "$work/fallback-files.json"
@@ -476,11 +514,30 @@ out=$source/target/aggregate/linux/out
     [ "$(grep -c '^bootstrap fixpoint	all	gate	' "$out/linux.tsv")" = 1 ] && [ "$(grep -c '	all	gate	' "$out/linux.tsv")" = 7 ] &&
     grep -q '^CI verification	all	complete-verification	5002	0	linux$' "$out/linux.tsv" || cica_fail 'merged timing differs from the contract'
 cica_jq -e --arg root "$source_real" '.status=="pass" and .gates==7 and (.lanes|length)==2 and (.lanes|map(.attempt)|unique)==[2] and
-  (.lanes[]|select(.lane=="linux-1")|.duplicates)==["bootstrap-compiler","bootstrap-fixpoint"] and (.seeds|length)==1 and
+  (.lanes[]|select(.lane=="linux-1")|.duplicates)==["bootstrap-compiler"] and (.seeds|length)==1 and
+  (.lanes[]|select(.lane=="linux-2")|.duplicates)==["bootstrap-fixpoint"] and
+  (.lanes|map(.bootstrap_parity.parity_mode))==["full","sibling"] and
   .checkout==$root and (.lanes|map(.checkout)|unique)==[$root]' "$out/coverage.json" > /dev/null || cica_fail 'coverage proof incomplete'
 record_result aggregate-merged-timing-and-proof pass
 # shellcheck disable=SC2086
 aggregate_case windows pass windows success "$work/agg.jobs.json" "$work/agg.artifacts.json" $base_windows
+aggregate_case windows-stage4-producer-match pass windows success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+    "windows-1=$fallback@2" "windows-2=$L/windows-2-a2-base/complete@2"
+for proof_host in linux windows; do
+    for variant in missing-parity-timing missing-parity-artifact; do
+        build_lane "$proof_host" "$proof_host-1" 2 "$variant"
+        aggregate_case "$proof_host-$variant" rejected "$proof_host" success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+            "$proof_host-1=$L/$proof_host-1-a2-$variant/complete@2" "$proof_host-2=$L/$proof_host-2-a2-base/complete@2"
+    done
+    grep -q 'missing successful embedded parity receipt' "$source/target/aggregate/$proof_host-missing-parity-timing/stderr"
+    grep -q 'fixpoint/parity proof incomplete' "$source/target/aggregate/$proof_host-missing-parity-artifact/stderr"
+    for variant in stage2-producer-mismatch stage3-assembly-mismatch; do
+        build_lane "$proof_host" "$proof_host-2" 2 "$variant"
+        aggregate_case "$proof_host-$variant" rejected "$proof_host" success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+            "$proof_host-1=$L/$proof_host-1-a2-base/complete@2" "$proof_host-2=$L/$proof_host-2-a2-$variant/complete@2"
+        grep -q 'stage2 producer or stage3.s differs' "$source/target/aggregate/$proof_host-$variant/stderr"
+    done
+done
 for result in failure cancelled skipped ''; do
     # shellcheck disable=SC2086
     aggregate_case "lanes-result-${result:-missing}" rejected linux "$result" "$work/agg.jobs.json" "$work/agg.artifacts.json" $base_linux

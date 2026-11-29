@@ -279,6 +279,22 @@ no message matched:     {"jsonpath_id": 1, "raw_contains": "wrong-id"},
 no message matched:     {"jsonpath_id": 10, "raw_contains": "one"},
 EXPECTED
 check 0 linux 'numeric IDs match whole numbers'
+
+# Run the same assertions on a framed stream, then check that the next case
+# starts with an empty spec and message stream.
+write_json_frames "$case_dir/messages" "$case_dir/framed" "$frame_tmp" "$frame_uri"
+printf '{}\n' > "$case_dir/empty-spec"
+: > "$case_dir/empty-stream"
+printf '%s\t%s\t%s\t0\t%s\t%s\t%s\n' \
+    "$case_dir/spec" "$case_dir/framed" "$case_dir/err" "$frame_tmp" "$frame_uri" "$case_dir/first-errors" \
+    "$case_dir/empty-spec" "$case_dir/empty-stream" "$case_dir/err" "$frame_tmp" "$frame_uri" "$case_dir/second-errors" \
+    > "$case_dir/checks.tsv"
+check_lsp_corpus_results "$case_dir/checks.tsv" linux
+if ! cmp -s "$case_dir/want" "$case_dir/first-errors" || [ -s "$case_dir/second-errors" ]; then
+    echo 'corpus result self-test failed: batched message attribution' >&2
+    exit 1
+fi
+
 if check_corpus_result "$case_dir/missing" "$case_dir/out" "$case_dir/err" 0 '' '' '' linux > "$case_dir/got" 2>&1; then
     echo 'missing spec unexpectedly accepted' >&2
     exit 1

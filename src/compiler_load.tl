@@ -1664,6 +1664,18 @@
     (array-ref state.tli-catalog-ptr 0)
     path))
 
+(define compiler-load-tli-hydration-error-prefix : String
+  "compiler-load: TLI hydration failed: ")
+
+(define (compiler-load-tli-hydration-diagnostic
+  [diag : (& cdiag.CompilerDiagnostic)]) : (Box cdiag.CompilerDiagnostic)
+  (box
+    (cdiag.compiler-diagnostic-with-message
+      diag
+      (str_cat.str-cat
+        (string.copy (& compiler-load-tli-hydration-error-prefix))
+        (cdiag.compiler-diagnostic-message diag)))))
+
 (define (compiler-load-session-state-tli-hydrate-module!
   [state : (& state CompilerLoadSessionState)]
   [module-name : (& str)]
@@ -1678,7 +1690,7 @@
         (box
           (cdiag.compiler-diagnostic-at-start
             ""
-            "compiler-load: TLI catalog is inactive")))
+            "compiler-load: TLI hydration failed: catalog is inactive")))
       (let
         [enclosing : i64 (arena.tl_arena_current)]
         [prev-pools : ast.AstNodePoolContext
@@ -1745,7 +1757,7 @@
                   (cdiag.compiler-diagnostic-at-start
                     (string.copy module-name)
                     (str_cat.str-cat
-                      "compiler-load: TLI hydration failed: "
+                      (string.copy (& compiler-load-tli-hydration-error-prefix))
                       (string.copy (& failure.message))))))]))))))
 
 (define (compiler-load-session-state-tli-hydrate-package-file!
@@ -1833,7 +1845,9 @@
                                   (cdiag.compiler-diagnostic-at-start
                                     (string.copy owned-path)
                                     (str_cat.str-cat
-                                      "compiler-load: TLI hydration failed: "
+                                      (string.copy
+                                        (&
+                                          compiler-load-tli-hydration-error-prefix))
                                       (string.copy (& failure.message))))))]))))])))]
           (ast.ast-node-pool-context-capture-active! pools)
           (when
@@ -13086,7 +13100,10 @@
                     (box
                       (cdiag.compiler-diagnostic-at-start
                         (string.copy importer-path)
-                        msg))))]
+                        (str_cat.str-cat
+                          (string.copy
+                            (& compiler-load-tli-hydration-error-prefix))
+                          msg)))))]
               [(Ok resolved)
                 (let
                   [previous : ast.AstNodePoolContext
@@ -13104,7 +13121,11 @@
                       pools)]
                   (ast.ast-node-pool-context-install! previous)
                   (match loaded
-                    [(Err diag) (return (Err diag))]
+                    [(Err diag)
+                      (return
+                        (Err
+                          (compiler-load-tli-hydration-diagnostic
+                            (& (deref diag)))))]
                     [(Ok src-decls src-paths src-modules src-seen)
                       (set!
                         out-decls
@@ -13396,6 +13417,57 @@
     (if found
       out
       path)))
+
+;; A source module's dotted identity corresponds to a path relative to
+;; its import root. Generated modules can share that path as provenance.
+(define (compiler-load-module-path-suffix?
+  [path : (& str)]
+  [module-id : i64]
+  [module : (& str)]) : bool
+  (let
+    [suffix : String (compiler-load-dotted-module-path-id module-id module)]
+    [start : i64
+      (- (string.string-length path) (string.string-length (& suffix)))]
+    (and
+      (>= start 0)
+      (or
+        (= start 0)
+        (compiler-load-path-separator? (string.string-ref path (- start 1))))
+      (string.is-string-prefix-at path (& suffix) start))))
+
+(define (compiler-load-replay-module-id-from-path [path : (& str)]) : String
+  (let
+    [roots : svec.Vec (compiler-load-session-stdlib-roots-snapshot)]
+    [stdlib-path : String
+      (compiler-load-stdlib-owned-path-from-roots
+        (compiler-load-canonical-stdlib-path (string.copy path))
+        (& roots))]
+    (when
+      (compiler-load-stdlib-import? (& stdlib-path))
+      (return (compiler-load-canonical-module-id-from-path (& stdlib-path))))
+    (let
+      [absolute : String (compiler-load-canonical-path path)]
+      [relative : String
+        (compiler-load-root-relative-path (& (fs.current-dir)) (& absolute))]
+      [best : String relative]
+      (for [index (iterator.range 0 (svec.len (& roots)))]
+        (let
+          [relative : String
+            (compiler-load-root-relative-path
+              (& (svec.get (& roots) index ""))
+              (& absolute))]
+          (when
+            (and
+              (not (compiler-load-absolute-path? (& relative)))
+              (<
+                (string.string-length (& relative))
+                (string.string-length (& best))))
+            (set! best relative))))
+      (compiler-load-canonical-module-id-from-path
+        (&
+          (if (compiler-load-absolute-path? (& best))
+            (fs.basename path)
+            best))))))
 
 (define (compiler-load-package-owned-path
   [package-owner : String]

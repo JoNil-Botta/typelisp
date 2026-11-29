@@ -1,5 +1,8 @@
 ;; compiler_backend.tl - Selfhost CompilerIrProgram -> x86_64 .s emitter.
-(import compiler_object_layout as layout)
+(import compiler_linux_asm_layout as asm)
+(import compiler_linux_asm_reader as asm_reader)
+(import compiler_linux_asm_resolve as asm_resolve)
+(import compiler_linux_asm_symbols as asm_sym)
 (import compiler_backend_calls as be_calls)
 (import compiler_backend_scalar as be_scalar)
 (import compiler_backend_peephole as be_peephole)
@@ -25,9 +28,9 @@
 (import compiler_backend_runtime_common as runtime_common)
 (import stdlib.text_buf)
 (import stdlib.text_buf_borrowed)
-(import compiler_object as cobj)
 (import compiler_intern as ci)
 (import stdlib.arena)
+(import stdlib.clone)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as backend_string_i64_map)
 
@@ -29124,8 +29127,8 @@ tl_shared_object_init:
             (+= i 1)))
         count))))
 
-(define compiler-backend-pic-image-base-label : String
-  ".L_tl_pic_image_base")
+(define compiler-backend-pic-asm-prefix : String
+  ".text\n.L_tl_pic_image_base:\n")
 
 (define (compiler-backend-string-find-from
   [text : (& text str)]
@@ -29155,264 +29158,297 @@ tl_shared_object_init:
               (set! done true)))
           found)))))
 
-(define (compiler-backend-string-replace-all
-  [text : String]
-  [needle : String]
-  [replacement : String]) : String
-  (let
-    [text-len : i64 (string.string-length text)]
-    [needle-len : i64 (string.string-length needle)]
-    (if (= needle-len 0)
-      text
-      (let
-        [i : i64 0]
-        [out : text_buf.TextBuf (text_buf.empty)]
-        [done : bool false]
-        (while (not done)
-          (let
-            [pos : i64 (compiler-backend-string-find-from text needle i)]
-            (if (< pos 0)
-              (begin
-                (if (< i text-len)
-                  (set!
-                    out
-                    (text_buf.append
-                      out
-                      (string.substring text i (- text-len i))))
-                  unit)
-                (set! done true))
-              (begin
-                (if (> pos i)
-                  (set!
-                    out
-                    (text_buf.append out (string.substring text i (- pos i))))
-                  unit)
-                (set!
-                  out
-                  (text_buf.append
-                    out
-                    (be_state.compiler-backend-global-shared-view replacement)))
-                (set! i (+ pos needle-len))))))
-        (text_buf.render out)))))
-
-(define (compiler-backend-pic-quad-pattern [target : (& target str)]) : String
-  (str_cat.str-cat "    .quad " target "\n"))
-
-(define (compiler-backend-pic-quad-replacement [_target : String]) : String
-  "    .quad 0\n")
-
-(define (compiler-backend-pic-rewrite-target [asm : String] [target : String]) : String
-  (compiler-backend-string-replace-all
-    asm
-    (compiler-backend-pic-quad-pattern target)
-    (compiler-backend-pic-quad-replacement target)))
-
-(define (compiler-backend-pic-rewrite-relocs
-  [asm : String]
-  [relocs : cobj.CompilerObjectRelocationList]) : String
-  (let
-    [count : i64 (cobj.compiler-object-relocation-list-count relocs)]
-    [out : String asm]
-    (for [index (iterator.range 0 count)]
-      (match (cobj.compiler-object-relocation-list-ref relocs index)
-        [(Relocation _ _ kind target)
-          (match kind
-            [(Abs64)
-              (set! out (compiler-backend-pic-rewrite-target out target))]
-            [_ unit])]))
-    out))
-
-(define (compiler-backend-pic-data-record-end-offset
-  [record : cobj.CompilerObjectDataRecord]
-  [offset : i64]) : i64
-  (cobj.compiler-object-data-record-end-offset (& record) offset))
-
-(define (compiler-backend-pic-data-label-offset-from
-  [records : cobj.CompilerObjectDataRecordList]
-  [label : String]
-  [offset : i64]) : i64
-  (let
-    [count : i64 (cobj.compiler-object-data-record-list-count records)]
-    [index : i64 0]
-    [cur-offset : i64 offset]
-    [result : i64 -1]
-    [done : bool false]
-    (while (and (not done) (< index count))
-      (let
-        [record : cobj.CompilerObjectDataRecord
-          (cobj.compiler-object-data-record-list-ref records index)]
-        (match (& record)
-          [(Label found)
-            (if (string.eq found label)
-              (begin
-                (set! result cur-offset)
-                (set! done true))
-              (+= index 1))]
-          [_
-            (set!
-              cur-offset
-              (compiler-backend-pic-data-record-end-offset record cur-offset))
-            (+= index 1)])))
-    result))
-
-(define (compiler-backend-pic-section-label-offset
-  [image : cobj.CompilerObjectImage]
-  [kind : cobj.CompilerObjectSectionId]
-  [label : String]) : i64
-  (match (cobj.compiler-object-section-list-find image.sections kind)
-    [(Section _ data _)
-      (match kind.value
-        [0 -1]
-        [_ (compiler-backend-pic-data-label-offset-from data label 0)])]))
+(define compiler-backend-pic-extern-message : String
+  "backend: --pic supports only internal references; extern symbols are not supported")
+(define compiler-backend-pic-slot-message : String
+  "backend: --pic could not map every absolute pointer fixup to an 8-byte data slot")
 
 (define (compiler-backend-pic-section-name [name : (& str)]) : String
-  ;; The v1 fixup table uses rodata for COFF's .rdata section as well.
   (cond
-    [(string.eq name ".rdata") "rodata"]
-    [(and (> (string.string-length name) 0) (= (string.string-ref name 0) '.'))
-      (string.substring name 1 (- (string.string-length name) 1))]
-    [else (string.copy name)]))
+    [(string.eq name ".data") "data"]
+    [(or (string.eq name ".rdata") (string.eq name ".rodata")) "rodata"]
+    [else ""]))
 
-(define (compiler-backend-pic-fixup-line
-  [section : (& str)]
-  [offset : i64]
-  [site : String]
-  [target : String]) : String
-  (str_cat.str-cat
-    (str_cat.str-cat
-      (compiler-backend-pic-section-name section)
-      " "
-      (string.int->string offset)
-      " "
-      site)
-    " "
-    target
-    "\n"))
+(defenum ResultCompilerBackendPicSlots
+  (Ok backend_label_i64_map.Map i64)
+  (Err String))
 
-(define (compiler-backend-pic-fixup-table-relocs
-  [image : cobj.CompilerObjectImage]
-  [relocs : cobj.CompilerObjectRelocationList]
-  [buf : text_buf.TextBuf]) : text_buf.TextBuf
+(define (compiler-backend-pic-slot-key
+  [image : (& asm.Image)]
+  [section : i64]
+  [offset : i64]) : i64
+  (+ (* offset image.items.len) section))
+
+(define (compiler-backend-pic-slots!
+  [image : (&mut img asm.Image)]
+  [values : (&mut asm_resolve.Values)]) : ResultCompilerBackendPicSlots
   (let
-    [count : i64 (cobj.compiler-object-relocation-list-count relocs)]
-    [out : text_buf.TextBuf buf]
-    (for [index (iterator.range 0 count)]
-      (match (cobj.compiler-object-relocation-list-ref relocs index)
-        [(Relocation section site kind target)
-          (match kind
-            [(Abs64)
-              (let
-                [offset : i64
-                  (compiler-backend-pic-section-label-offset
-                    (be_state.compiler-backend-global-shared-view image)
-                    section
-                    (be_state.compiler-backend-global-shared-view site))]
-                (if (>= offset 0)
-                  (set!
-                    out
-                    (text_buf.append
-                      out
-                      (compiler-backend-pic-fixup-line
-                        (layout.compiler-object-layout-spec image section).name
-                        offset
-                        site
-                        target)))
-                  unit))]
-            [_ unit])]))
-    out))
-
-(define (compiler-backend-pic-fixup-table [image : cobj.CompilerObjectImage]) : String
-  (text_buf.render
-    (compiler-backend-pic-fixup-table-relocs
-      (be_state.compiler-backend-global-shared-view image)
-      image.relocations
-      (text_buf.append (text_buf.empty) "typelisp-pic-fixups v1\n"))))
-
-(define (compiler-backend-pic-symbols-have-extern?
-  [symbols : cobj.CompilerObjectSymbolList]) : bool
-  (let
-    [count : i64 (cobj.compiler-object-symbol-list-count symbols)]
-    [index : i64 0]
-    [found : bool false]
-    (while (and (not found) (< index count))
-      (match (cobj.compiler-object-symbol-list-ref symbols index)
-        [(Symbol _ binding _ _)
-          (match binding
-            [(Extern) (set! found true)]
-            [_ (+= index 1)])]))
-    found))
-
-(define (compiler-backend-pic-target-symbol-internal?
-  [symbols : cobj.CompilerObjectSymbolList]
-  [target : String]) : bool
-  (let
-    [count : i64 (cobj.compiler-object-symbol-list-count symbols)]
-    [index : i64 0]
-    [result : bool false]
-    [done : bool false]
-    (while (and (not done) (< index count))
-      (match (cobj.compiler-object-symbol-list-ref symbols index)
-        [(Symbol name binding _ section)
-          (if (string.eq name target)
-            (begin
-              (set!
-                result
-                (match binding
-                  [(Extern) false]
+    [slots (backend_label_i64_map.new)]
+    [count : i64 0]
+    (for [id (iterator.range 0 image.items.len)]
+      (let
+        [bytes
+          (asm.materialize!
+            (&mut (array-ref image.items.slots id))
+            id
+            (& image.table))]
+        (try (asm_resolve.apply-fields! image id values (&mut bytes))))
+      (let
+        [section : (& img asm.Section) (& (array-ref image.items.slots id))]
+        [data?
+          (not
+            (string.eq (compiler-backend-pic-section-name (& section.name)) ""))]
+        ;; The debug backtrace map belongs to the ordinary link, outside the
+        ;; runtime-free image's data and rodata fixup table.
+        [backtrace?
+          (or
+            (string.eq (& section.name) ".typelisp_backtrace")
+            (string.eq (& section.name) ".rdata$TLBT"))]
+        (for [i (iterator.range 0 section.relocations.len)]
+          (let
+            [reloc : (& img asm.Rela)
+              (& (array-ref section.relocations.slots i))]
+            (cond
+              ;; Both object formats use type 1 for an absolute 64-bit field.
+              [(= reloc.ty 1)
+                (match (& reloc.target)
+                  [(Named symbol)
+                    (unless
+                      (and
+                        (or data? backtrace?)
+                        (= reloc.addend 0)
+                        (>= (array-ref values.items symbol).section 0)
+                        (>= reloc.offset 0)
+                        (<= (+ reloc.offset 8) section.size)
+                        (= (% reloc.offset 8) 0))
+                      (return
+                        (Err
+                          (string.copy (& compiler-backend-pic-slot-message)))))
+                    (when
+                      data?
+                      (backend_label_i64_map.insert-ref!
+                        (&mut slots)
+                        (compiler-backend-pic-slot-key image id reloc.offset)
+                        symbol)
+                      (+= count 1))]
                   [_
-                    (match section
-                      [(No) false]
-                      [_ true])]))
-              (set! done true))
-            (+= index 1))]))
-    result))
+                    (return
+                      (Err (string.copy (& compiler-backend-pic-slot-message))))])]
+              ;; Leave PC-relative references, Win64 RVAs, and ELF local-exec
+              ;; TLS offsets in the assembly for its ordinary assembler.
+              [(if image.coff
+                  (or (= reloc.ty 3) (= reloc.ty 4))
+                  (or
+                    (= reloc.ty 2)
+                    (= reloc.ty 4)
+                    (= reloc.ty 13)
+                    (= reloc.ty 15)
+                    (= reloc.ty 23)
+                    (= reloc.ty 24)))
+                unit]
+              [else
+                (return
+                  (Err (string.copy (& compiler-backend-pic-slot-message))))])))))
+    (Ok slots count)))
 
-(define (compiler-backend-pic-reloc-site-valid?
-  [image : cobj.CompilerObjectImage]
-  [reloc : cobj.CompilerObjectRelocation]) : bool
-  (match reloc
-    [(Relocation section site kind target)
-      (match kind
-        [(Abs64)
-          (and
-            (compiler-backend-pic-target-symbol-internal? image.symbols target)
-            (match section.value
-              [(or 1 2)
-                (let
-                  [offset : i64
-                    (compiler-backend-pic-section-label-offset
-                      (be_state.compiler-backend-global-shared-view image)
-                      section
-                      site)]
-                  (and (>= offset 0) (= (% offset 8) 0)))]
-              [_ false]))]
-        [_ true])]))
-
-(define (compiler-backend-pic-relocs-valid?
-  [image : cobj.CompilerObjectImage]
-  [relocs : cobj.CompilerObjectRelocationList]) : bool
+(define (compiler-backend-pic-check-externs
+  [text : (& str)]
+  [table : (& asm_sym.Table)]
+  [values : (& asm_resolve.Values)]) : asm.Status
+  ;; The emitter declares the program's referenced externs explicitly.
+  ;; Implicit references to runtime helpers and linker-defined symbols can
+  ;; remain in runtime-free PIC assembly.
   (let
-    [count : i64 (cobj.compiler-object-relocation-list-count relocs)]
-    [index : i64 0]
-    [ok : bool true]
-    (while (and ok (< index count))
-      (if (compiler-backend-pic-reloc-site-valid?
-        (be_state.compiler-backend-global-shared-view image)
-        (cobj.compiler-object-relocation-list-ref relocs index))
-        (+= index 1)
-        (set! ok false)))
-    ok))
+    [n (string.string-length text)]
+    [start : i64 0]
+    (while (< start n)
+      (let
+        [newline (string.index-of-byte text start 10)]
+        [end
+          (if (< newline 0)
+            n
+            newline)]
+        (when
+          (string.is-string-prefix-at text ".extern " start)
+          (let
+            [symbol
+              (asm_sym.lookup
+                table
+                (string.substring-view text (+ start 8) (- end (+ start 8))))]
+            (when
+              (and
+                (>= symbol 0)
+                (=
+                  (array-ref values.items symbol).section
+                  asm_resolve.undefined))
+              (return
+                (Err (string.copy (& compiler-backend-pic-extern-message)))))))
+        (set! start (+ end 1))))
+    (Ok unit)))
+
+(defenum ResultCompilerBackendPicPatches
+  (Ok (__tl_dyn-array i64) String)
+  (Err String))
+
+(clone.gen-clone ResultCompilerBackendPicPatches)
+
+(define (compiler-backend-pic-site
+  [text : (& str)]
+  [table : (& asm_sym.Table)]
+  [previous : i64]
+  [start : i64]) : i64
+  ;; A compiler-emitted pointer slot has its own label followed by one .quad.
+  (if (and
+    (> (- start previous) 2)
+    (= (string.string-ref text (- start 2)) ':')
+    (string.is-string-prefix-at text "    .quad " start))
+    (asm_sym.lookup
+      table
+      (string.substring-view text previous (- (- start previous) 2)))
+    -1))
+
+(define (compiler-backend-pic-patches
+  [text : (& str)]
+  [image : (& img asm.Image)]
+  [values : (& asm_resolve.Values)]
+  [slots : (& backend_label_i64_map.Map)]
+  [count : i64]) : ResultCompilerBackendPicPatches
+  (let
+    [n (string.string-length text)]
+    [start : i64 0]
+    [previous : i64 0]
+    [patches (__tl_make-array i64 (* count 2))]
+    [remaining : i64 count]
+    [rows (text_buf.append (text_buf.empty) "typelisp-pic-fixups v1\n")]
+    (while (and (> remaining 0) (< start n))
+      (let
+        [newline (string.index-of-byte text start 10)]
+        [end
+          (if (< newline 0)
+            n
+            newline)]
+        [operand (+ start 10)]
+        [site (compiler-backend-pic-site text (& image.table) previous start)]
+        (set! previous start)
+        (set! start (+ end 1))
+        (when (< site 0) (continue))
+        (let
+          [id (array-ref values.items site).section]
+          [offset (array-ref values.items site).offset]
+          (when (< id 0) (continue))
+          (let
+            [symbol
+              (backend_label_i64_map.lookup-value-or
+                (backend_label_i64_map.get
+                  slots
+                  (compiler-backend-pic-slot-key image id offset))
+                -1)]
+            (when (< symbol 0) (continue))
+            (let
+              [target : (& img str)
+                (& (array-ref image.table.entries.slots symbol).name)]
+              [site-name : (& img str)
+                (& (array-ref image.table.entries.slots site).name)]
+              (unless
+                (and
+                  (= (string.string-length target) (- end operand))
+                  (string.is-string-prefix-at text target operand))
+                (continue))
+              (let
+                [patch (* (- count remaining) 2)]
+                (set! (array-ref patches patch) operand)
+                (set! (array-ref patches (+ patch 1)) end))
+              (set!
+                rows
+                (text_buf.append
+                  rows
+                  (str_cat.str-cat
+                    (str_cat.str-cat
+                      (compiler-backend-pic-section-name
+                        (& (array-ref image.items.slots id).name))
+                      " "
+                      (string.int->string offset)
+                      " "
+                      site-name)
+                    " "
+                    target
+                    "\n")))
+              (-= remaining 1))))))
+    (unless
+      (= remaining 0)
+      (return (Err (string.copy (& compiler-backend-pic-slot-message)))))
+    (Ok patches (text_buf.render rows))))
+
+(define (compiler-backend-pic-plan
+  [final-text : (& str)]
+  [target : be_state.CompilerBackendTarget]) : ResultCompilerBackendPicPatches
+  (let
+    [parser
+      (if (be_state.compiler-backend-target-elf? target)
+        (asm_reader.new-reader)
+        (asm_reader.new-windows-reader))]
+    (try (asm_reader.parse-final! (&mut parser) final-text))
+    (let
+      [image (&mut parser.image)]
+      (for [id (iterator.range 0 image.items.len)]
+        (try
+          (asm.relax!
+            (&mut (array-ref image.items.slots id))
+            id
+            (& image.table))))
+      (let
+        [values (try (asm_resolve.resolve-all image))]
+        (try
+          (compiler-backend-pic-check-externs
+            final-text
+            (& image.table)
+            (& values)))
+        (match (compiler-backend-pic-slots! image (&mut values))
+          [(Ok slots count)
+            (compiler-backend-pic-patches
+              final-text
+              image
+              (& values)
+              (& slots)
+              count)]
+          [(Err message) (Err message)])))))
+
+(define (compiler-backend-pic-render
+  [text : (& text str)]
+  [patches : (& (__tl_dyn-array i64))]) : String
+  (let
+    [copied : i64 0]
+    [out : (text_buf_borrowed.TextBufBorrowed text)
+      (text_buf_borrowed.empty-like text)]
+    (set!
+      out
+      (text_buf_borrowed.append-copy out (& compiler-backend-pic-asm-prefix)))
+    (for [i (iterator.range 0 (/ (array-length patches) 2))]
+      (let
+        [operand (array-ref patches (* i 2))]
+        (set!
+          out
+          (text_buf_borrowed.append-slice out text copied (- operand copied)))
+        (set! out (text_buf_borrowed.append-char out '0'))
+        (set! copied (array-ref patches (+ (* i 2) 1)))))
+    (text_buf_borrowed.render
+      (text_buf_borrowed.append-slice
+        out
+        text
+        copied
+        (- (string.string-length text) copied)))))
 
 (define (compiler-backend-pic-asm
-  [asm : String]
-  [image : cobj.CompilerObjectImage]) : String
-  (str_cat.str-cat
-    (str_cat.str-cat
-      ".text\n"
-      (be_state.compiler-backend-string-shared-view
-        (& compiler-backend-pic-image-base-label))
-      ":\n")
-    (compiler-backend-pic-rewrite-relocs asm image.relocations)))
+  [final-text : (& str)]
+  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackendPic
+  (match (with-scratch (compiler-backend-pic-plan final-text target))
+    [(Ok patches rows)
+      (Ok
+        (be_state.CompilerBackendPicOutput
+          (compiler-backend-pic-render final-text (& patches))
+          rows))]
+    [(Err message)
+      (Err (box (compiler_diagnostic.compiler-diagnostic-at-start "" message)))]))
 
 (define (compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
   [backend-state : be_state.CompilerBackendState]
@@ -29438,44 +29474,12 @@ tl_shared_object_init:
           crt-entry
           true
           profile-state))]
-    [image
-      (try
-        (be_object.compiler-backend-emit-program-object-image-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
-          backend-state
-          type-segment-bases
-          program
-          target
-          mode
-          spans
-          emit-entry
-          crt-entry
-          true
-          profile-state))]
-    (if (compiler-backend-pic-symbols-have-extern? image.symbols)
-      (Err
-        (box
-          (compiler_diagnostic.compiler-diagnostic-at-start
-            ""
-            "backend: --pic supports only internal references; extern symbols are not supported")))
-      (if (compiler-backend-pic-relocs-valid?
-        (be_state.compiler-backend-global-shared-view image)
-        image.relocations)
-        (Ok
-          (be_state.CompilerBackendPicOutput
-            (compiler-backend-pic-asm
-              (compiler-backend-peephole-asm-drop-fallthrough-target
-                (text_buf.render buf)
-                target
-                (be_state.compiler-backend-state-tail-merging-enabled?
-                  backend-state))
-              (be_state.compiler-backend-global-shared-view image))
-            (compiler-backend-pic-fixup-table
-              (be_state.compiler-backend-global-shared-view image))))
-        (Err
-          (box
-            (compiler_diagnostic.compiler-diagnostic-at-start
-              ""
-              "backend: --pic could not map every absolute pointer fixup to an 8-byte data slot")))))))
+    [final-text
+      (compiler-backend-peephole-asm-drop-fallthrough-target
+        (text_buf.render buf)
+        target
+        (be_state.compiler-backend-state-tail-merging-enabled? backend-state))]
+    (compiler-backend-pic-asm (& final-text) target)))
 
 (define (compiler-backend-emit-program-pic-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
   [backend-state : be_state.CompilerBackendState]
@@ -29523,7 +29527,7 @@ tl_shared_object_init:
             target
             (Scalar)
             spans
-            true
+            false
             false
             (profile_state.compiler-profile-state-new))]
         (compiler_lower.compiler-lower-arena-state-release!

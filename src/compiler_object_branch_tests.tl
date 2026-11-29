@@ -14,6 +14,17 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.test)
 
+(define (branch-native-layout [image : cobj.CompilerObjectImage]) : native.ResultCompilerTlciNativeLayout
+  (let
+    [text
+      (match (asm.compiler-object-asm-render image)
+        [(Ok text) text]
+        [(Err message) (return (Err message))])]
+    [assembly (try (native.compiler-tlci-native-assemble (& text) false))]
+    (native.compiler-tlci-native-layout-image
+      (&mut assembly.image)
+      (&mut assembly.values))))
+
 (define (branch-i64! [actual : i64] [expected : i64]) : unit
   (test.assert-i64-eq actual expected "branch encoding and relocation"))
 
@@ -186,20 +197,17 @@
                   (branch-i64!
                     (layout.compiler-object-layout-u16-at bytes (+ record 8))
                     4))))])
-        (match (native.compiler-tlci-native-layout-image image)
+        (match (branch-native-layout image)
           [(Err message) (test.assert-true false message)]
           [(Ok image-layout)
-            (branch-i64! (cast (array-ref image-layout.bytes 0) : i64) 0x0f)
             (branch-i64!
-              (cast (array-ref image-layout.bytes 1) : i64)
-              (+ 0x80 cc))
-            (branch-i64! (cast (array-ref image-layout.bytes 2) : i64) 1)
-            (branch-i64! (cast (array-ref image-layout.bytes 7) : i64) 0x0f)
+              (cast (array-ref image-layout.bytes 0) : i64)
+              (+ 0x70 cc))
+            (branch-i64! (cast (array-ref image-layout.bytes 1) : i64) 1)
             (branch-i64!
-              (cast (array-ref image-layout.bytes 8) : i64)
-              (+ 0x80 cc))
-            (branch-i64! (cast (array-ref image-layout.bytes 9) : i64) 0xf3)
-            (branch-i64! (cast (array-ref image-layout.bytes 12) : i64) 0xff)])))))
+              (cast (array-ref image-layout.bytes 3) : i64)
+              (+ 0x70 cc))
+            (branch-i64! (cast (array-ref image-layout.bytes 4) : i64) 0xfb)])))))
 
 (test
   conditional-branch-rejections
@@ -241,7 +249,7 @@
             [_ false])
           "COFF rejects invalid codes and missing symbols")
         (test.assert-true
-          (match (native.compiler-tlci-native-layout-image image)
+          (match (branch-native-layout image)
             [(Err _) true]
             [_ false])
           "TLCI rejects invalid codes and missing symbols")))))

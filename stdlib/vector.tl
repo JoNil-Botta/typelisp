@@ -599,13 +599,16 @@
             (slice-view (slots v) 0 (len v)))
           (define (view-mut [v : (&mut source Vec)]) : (&mut source (Slice ,T))
             (slice-mut-view (&mut v.slots) 0 v.len))
+          ;; Both initial allocation and growth use the same typed allocator.
+          (define (allocate-slots [capacity : i64]) : (__tl_dyn-array ,T)
+            (__tl_make-array ,T capacity))
           (define (with-capacity [capacity : i64]) : Vec
             (let
               [cap : i64
                 (if (< capacity 1)
                   1
                   capacity)]
-              (Vec (__tl_make-array ,T cap) 0)))
+              (Vec (allocate-slots cap) 0)))
           (define (new) : Vec
             (with-capacity 4))
           ,@copy-get-decls
@@ -642,21 +645,27 @@
                 (if (< old-cap 1)
                   1
                   (* old-cap 2))]
-              [bigger : (__tl_dyn-array ,T) (__tl_make-array ,T new-cap)]
+              [bigger : (__tl_dyn-array ,T) (allocate-slots new-cap)]
               (begin
                 (unsafe
                   (copy-range! (&mut bigger) (__tl_array-data v.slots) 0 n))
                 (set! v.slots bigger))))
           (define (push-ref! [v : (&mut v Vec)] [value : ,T]) : unit
-            (begin
-              (if (< v.len (array-length v.slots))
+            (let
+              [index : i64 v.len]
+              [cap : i64 (array-length v.slots)]
+              ;; Backing capacity is nonnegative, so the unsigned comparison
+              ;; also rejects negative indices. Only a full vector may grow:
+              ;; its live prefix fits the old backing and doubling leaves a
+              ;; spare slot. The allocator traps if the new capacity overflows.
+              (if (< (cast index : u64) (cast cap : u64))
                 unit
-                (grow v))
-              (let
-                [index : i64 v.len]
-                (begin
-                  (set! (array-ref v.slots index) value)
-                  (set! v.len (+ index 1)))))))]
+                (if (= index cap)
+                  (grow v)
+                  (stdlib.vector.tl_oob_abort)))
+              (unsafe
+                (ptr-write! (ptr-offset (__tl_array-data v.slots) index) value))
+              (set! v.len (+ index 1)))))]
       (match (if cleanup-owning
         cleanup-module-decls
         (match core-decls

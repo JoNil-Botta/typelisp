@@ -1075,58 +1075,6 @@
                         (if (string-eq referent-kind "array")
                           (array-length referent-type)
                           0)]
-                      [_zip-exhaustion : unit
-                        (if (if (>= zip-length 0)
-                          (if (string-eq source-kind "array")
-                            (> native-fixed-length zip-length)
-                            false)
-                          false)
-                          (let
-                            [pending : comptime.ExprList
-                              (comptime.expr-list-cons
-                                (comptime.type-expr
-                                  (array-element-type source-type))
-                                (comptime.expr-list-empty))]
-                            [visited : i64 0]
-                            (while (<
-                              visited
-                              (comptime.expr-list-length pending))
-                              (let
-                                [ty : comptime.Expr
-                                  (comptime.expr-list-type-nth
-                                    pending
-                                    (-
-                                      (- (comptime.expr-list-length pending) 1)
-                                      visited))]
-                                [kind : String (type-kind ty)]
-                                (if (type-cleanup-owning? ty)
-                                  (comptime.comptime-error
-                                    "typecheck: cleanup obligation of unvisited array elements is not discharged when a shorter iterator ends the loop; iterate the owned array to exhaustion")
-                                  unit)
-                                (match kind
-                                  [(or "array" "dyn-array" "box")
-                                    (set!
-                                      pending
-                                      (comptime.expr-list-cons
-                                        (comptime.type-expr
-                                          (if (string-eq kind "box")
-                                            (comptime.box-element-type ty)
-                                            (array-element-type ty)))
-                                        pending))]
-                                  ["tuple"
-                                    (let
-                                      [field : i64 0]
-                                      (while (< field (tuple-element-count ty))
-                                        (set!
-                                          pending
-                                          (comptime.expr-list-cons
-                                            (comptime.type-expr
-                                              (tuple-element-type ty field))
-                                            pending))
-                                        (set! field (+ field 1))))]
-                                  [_ unit]))
-                              (set! visited (+ visited 1))))
-                          unit)]
                       [native-fixed-length-init : comptime.Expr
                         `(ann ,(comptime.expr-int native-fixed-length) : i64)]
                       [native-slice-length-init : comptime.Expr
@@ -1163,6 +1111,64 @@
                           (comptime.string-append
                             "__for_native_index_"
                             (comptime.int->string index)))]
+                      (if (if (>= zip-length 0)
+                        (if (string-eq source-kind "array")
+                          (> native-fixed-length zip-length)
+                          false)
+                        false)
+                        (let
+                          [pending : comptime.ExprList
+                            (comptime.expr-list-cons
+                              (comptime.type-expr
+                                (array-element-type source-type))
+                              (comptime.expr-list-empty))]
+                          [visited : i64 0]
+                          (while (< visited (comptime.expr-list-length pending))
+                            (let
+                              [slot : i64
+                                (-
+                                  (- (comptime.expr-list-length pending) 1)
+                                  visited)]
+                              [ty : comptime.Expr
+                                (comptime.expr-list-type-nth pending slot)]
+                              [kind : String (type-kind ty)]
+                              (if (type-cleanup-owning? ty)
+                                (comptime.comptime-error
+                                  "typecheck: cleanup obligation of unvisited array elements is not discharged when a shorter iterator ends the loop; iterate the owned array to exhaustion")
+                                unit)
+                              (match (match kind
+                                ["array" "indexed"]
+                                ["dyn-array" "indexed"]
+                                [_ kind])
+                                ["box"
+                                  (set!
+                                    pending
+                                    (comptime.expr-list-cons
+                                      (comptime.type-expr
+                                        (comptime.box-element-type ty))
+                                      pending))]
+                                ["indexed"
+                                  (set!
+                                    pending
+                                    (comptime.expr-list-cons
+                                      (comptime.type-expr
+                                        (array-element-type ty))
+                                      pending))]
+                                ["tuple"
+                                  (let
+                                    [field : i64 0]
+                                    (while (< field (tuple-element-count ty))
+                                      (set!
+                                        pending
+                                        (comptime.expr-list-cons
+                                          (comptime.type-expr
+                                            (tuple-element-type ty field))
+                                          pending))
+                                      (set! field (+ field 1)))
+                                    unit)]
+                                [_ unit]))
+                            (set! visited (+ visited 1))))
+                        unit)
                       (set!
                         out
                         (if native-source?

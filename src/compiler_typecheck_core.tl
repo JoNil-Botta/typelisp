@@ -10037,6 +10037,10 @@
   (match (match (ast.ast-expr-unspan-with-segment-bases
     (tc-context-expr-bases ctx)
     (& (tc-context-expr-get ctx scrut-id)))
+    [(ast.AstExpr.Var name)
+      (if (tc-source-dotted-name? ctx name)
+        (tc-normalize-dotted-local-field-node! ctx env scrut-id)
+        ResultTcUnit.Ok)]
     [(ast.AstExpr.BoxTake receiver)
       (tc-selected-deref-opaque-ok ctx env receiver)]
     [(ast.AstExpr.BoxGet receiver)
@@ -10057,7 +10061,6 @@
           (or
             (< name 0)
             (tc-name-lexically-bound-id? env name)
-            (tc-dotted-place-name-id? ctx env name)
             (>= (tc-selected-global-index ctx env name) 0)))
           (match (tc-infer-selected-place-id
             ctx
@@ -111066,6 +111069,51 @@
           fallback
           owner-module-id)))))
 
+;; A fully qualified value followed by fields uses the same structural global
+;; identity as an alias-qualified projection. Search proper value prefixes in
+;; the definition context while retaining the field suffix from the source id.
+(define (macro-hygiene-qualified-projection-id
+  [session : cis.InternStructuralSessionHandle]
+  [hygiene : MacroHygieneContext]
+  [lookup-module-id : i64]
+  [source-name-id : i64]) : i64
+  (let
+    [prefix : i64 (ci.intern-dotted-prefix-id source-name-id)]
+    [module-id : i64 (ci.intern-dotted-prefix-id prefix)]
+    (while (>= module-id 0)
+      (let
+        [value-id : i64 (ci.intern-dotted-final-id prefix)]
+        [handle : i64
+          (csym.compiler-symbols-lookup-value-in-module-id-or
+            (macro-hygiene-symbols hygiene)
+            module-id
+            value-id
+            (csym.compiler-symbols-missing-handle))]
+        (when
+          (and
+            (csym.compiler-symbols-handle-found? handle)
+            (or
+              (= module-id lookup-module-id)
+              (tc-imported-module-identity-id?
+                (macro-hygiene-definition-context
+                  hygiene.use-context
+                  hygiene.definition-module-id)
+                module-id)))
+          (return
+            (macro-hygiene-global-id
+              session
+              (csym.compiler-symbols-owner-module-id-at-index-or
+                (macro-hygiene-symbols hygiene)
+                (csym.compiler-symbol-handle-index handle)
+                module-id)
+              (tc-dotted-tail-after
+                source-name-id
+                (+ (tc-dotted-prefix-depth module-id) 1))
+              false))))
+      (set! prefix module-id)
+      (set! module-id (ci.intern-dotted-prefix-id prefix)))
+    source-name-id))
+
 (define (macro-hygiene-global-name-id
   [state : TcMacroState]
   [source-name-id : i64]
@@ -111172,7 +111220,12 @@
                             definition-module-id
                             source-name-id
                             false)]
-                        [else source-name-id]))]))]))))))
+                        [else
+                          (macro-hygiene-qualified-projection-id
+                            session
+                            hygiene
+                            lookup-module-id
+                            source-name-id)]))]))]))))))
 
 ;; A free template identifier that names nothing at the definition site keeps
 ;; its plain id unless a use-site binding could capture it, so builtins, the

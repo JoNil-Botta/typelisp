@@ -127021,8 +127021,15 @@
       ;; through cell descriptors allocated in this declaration generation.
       ;; Reusing those descriptors would leave the installed context dangling
       ;; when the generation retires.
+      [_profile-stable-context-start : i64
+        (cfg compile-profile (profile.alloc-live) 0)]
       [pools : ast.AstNodePoolContext
         (ast.ast-node-pool-context-capture-active)]
+      [_profile-stable-context-bytes : i64
+        (cfg
+          compile-profile
+          (- (profile.alloc-live) _profile-stable-context-start)
+          0)]
       [_capture-expanded : unit
         (ast.ast-node-pool-context-capture-active!
           (ast.ast-node-pool-context-shared-view (& pools)))]
@@ -127072,10 +127079,14 @@
           compile-profile
           (if (and (not splice?) _profile-fired)
             (let
+              ;; The stable cells are allocated in the pool's base arena
+              ;; after expansion and before the survivor copy begins.
               [committed-live : i64
-                (-
-                  (- _profile-raw-end-live _profile-raw-start-live)
-                  _profile-generation-raw-bytes)]
+                (+
+                  (-
+                    (- _profile-raw-end-live _profile-raw-start-live)
+                    _profile-generation-raw-bytes)
+                  _profile-stable-context-bytes)]
               [released : i64
                 (- _profile-live-before-enter _profile-live-after-enter)]
               (ast.ast-compaction-profile-finish!)

@@ -419,9 +419,10 @@ the bytes of admitted dependency manifests on stdin. Native and doctest workers
 receive the resolved scalar and list origins with the logical roots.
 `build-package-emit` takes the complete `ResolvedCompilerConfig`.
 `resolved-compiler-origin-reason` borrows an origin for display.
-The resolver records debug mode per invocation. The optimizer uses the mode
-captured with the lowered instruction spans. Lowering and backend emission
-still consult a process-wide debug-enable flag.
+The resolver records debug mode per invocation. The compiler job carries it
+into lowering, optimizer span handling, backend emission, and native linking.
+Pass dumps, tracing, and IR verification use the active compilation's
+diagnostic settings and restore the enclosing settings when the job ends.
 A lock transaction receives the test controls captured by its submitting
 command. The relative release-file path is bound to the invocation directory.
 

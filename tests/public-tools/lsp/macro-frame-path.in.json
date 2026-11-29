@@ -1,0 +1,8 @@
+[
+  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/direct.tl","languageId":"typelisp","version":1,"text":"(import provider)\n\n(define (main) : i64\n  (provider.accumulate (array 1 2) \"x\"))"}}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/nested.tl","languageId":"typelisp","version":1,"text":"(import provider)\n\n(define (main) : i64\n  (provider.forward (array 1 2) \"x\"))"}}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/local.tl","languageId":"typelisp","version":1,"text":"(defmacro (local-add [delta : Expr]) : Expr\n  `(let\n    [total : i64 0]\n    (+= total ,delta)\n    total))\n\n(define (main) : i64\n  (local-add \"x\"))"}}},
+  {"jsonrpc":"2.0","id":2,"method":"shutdown","params":null},
+  {"jsonrpc":"2.0","method":"exit"}
+]

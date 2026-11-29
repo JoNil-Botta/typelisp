@@ -44962,10 +44962,9 @@ b_keep:
 
 (define (compiler-backend-str-view-runtime-helper-asm-ok?) : bool
   (match (backend.compiler-backend-emit-source
-    "(module stdlib.string)
-(unsafe (extern (tl_str_from_parts [data : (Ptr u8)] [len : i64] [owner : (& s str)]) : (& s str)))
+    "(import stdlib.string as strings)
 (define (view-length [text : (& s str)] [n : i64]) : i64
-  (__tl_string_length (unsafe (tl_str_from_parts (string-data text) n text))))
+  (__tl_string_length (unsafe (strings.tl_str_from_parts (string-data text) n text))))
 (define (main) : i64 (view-length \"abc\" 2))")
     [(Ok asm)
       (asm-lacks?

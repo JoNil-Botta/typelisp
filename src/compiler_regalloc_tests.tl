@@ -18774,3 +18774,75 @@
         (test.assert-true
           false
           "expected remap for walk-alias phi-block propagation test")])))
+
+(test
+  regalloc-group-pair-respects-eviction-free-csr-loop-shadow
+  ;; P11b Phase 2 can place a loop-scoped shadow in a callee-saved register
+  ;; without any eviction (`evictions` empty). `compiler-reg-group-pair-component-register-cost`
+  ;; must still refuse that callee-saved register for an overlapping pair
+  ;; component so the loop shadow's preheader reload cannot clobber the pair.
+  (let
+    [starts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [ends : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [segments : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+      (__tl_make-array reg.CompilerRegIntervalSeq 2)]
+    [members : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    [conflicts : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    [weights : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [shadow-regs : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    (set! (array-ref starts 0) 0)
+    (set! (array-ref ends 0) 20)
+    (set! (array-ref starts 1) 4)
+    (set! (array-ref ends 1) 12)
+    (set! (array-ref segments 0) (reg.compiler-reg-interval-seq-empty))
+    (set! (array-ref segments 1) (reg.compiler-reg-interval-seq-empty))
+    (set! (array-ref members 0) 0)
+    (set! (array-ref weights 0) 10)
+    (set! (array-ref weights 1) 1)
+    (set! (array-ref shadow-regs 0) cabi.compiler-reg-id-invalid)
+    (set! (array-ref shadow-regs 1) cabi.compiler-reg-id-rbx)
+    (let
+      [interval-index : reg.CompilerRegIntervalIndex
+        (reg.CompilerRegIntervalIndex starts ends segments)]
+      [assignments : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-empty)]
+      [csr-shadow-split : reg.CompilerRegCallSplit
+        (CompilerRegCallSplit
+          (live.compiler-live-set1 1)
+          shadow-regs
+          (reg.compiler-reg-call-region-seq-push
+            (reg.compiler-reg-call-region-seq-empty)
+            (reg.CompilerRegCallRegion 1 4 12 1 0))
+          (reg.compiler-reg-call-evict-seq-empty))]
+      [rbx-cost : i64
+        (reg.compiler-reg-group-pair-component-register-cost
+          assignments
+          (& interval-index)
+          (& members)
+          1
+          (& conflicts)
+          0
+          (& weights)
+          10
+          false
+          (& csr-shadow-split)
+          cabi.compiler-reg-id-rbx)]
+      [r12-cost : i64
+        (reg.compiler-reg-group-pair-component-register-cost
+          assignments
+          (& interval-index)
+          (& members)
+          1
+          (& conflicts)
+          0
+          (& weights)
+          10
+          false
+          (& csr-shadow-split)
+          cabi.compiler-reg-id-r12)]
+      (test.assert-true
+        (= rbx-cost (- 0 1))
+        "callee-saved register holding an eviction-free loop shadow is refused for overlapping pair")
+      (test.assert-true
+        (= r12-cost 0)
+        "unoccupied callee-saved register remains free for pair"))))

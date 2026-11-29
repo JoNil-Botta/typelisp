@@ -11,7 +11,6 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_optimize_tests as ot)
 (import compiler_optimize as opt)
-(import compiler_regalloc as reg)
 (import compiler_ir_types as ir)
 (import compiler_ir_text as irt)
 (import compiler_ast_types as ast)
@@ -2714,63 +2713,29 @@
     "the same leaf is taken at a straight-line site of a loop-free caller: no caller loop is there to tax"))
 
 (test
-  inline-checked-depth-weighting
-  (test.assert-true
-    (ot.compiler-optimize-inline-checked-depth-weighting-ok?)
-    "the measured tier prices a body at the depth an inline would put it, and the weight ladder saturates"))
-
-(test
-  inline-checked-register-pool-isolation
-  (let
-    [func
-      (irt.func
-        "function @checked_pool(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64) -> unit vars 7 {
-         entry:
-           %6 = call opaque() : unit
-           store @sink, %0 : i64
-           store @sink, %1 : i64
-           store @sink, %2 : i64
-           store @sink, %3 : i64
-           store @sink, %4 : i64
-           store @sink, %5 : i64
-           return
-         }")]
-    [original : bool reg.compiler-reg-rbp-pool-enabled]
-    [_cold : unit (reg.compiler-reg-set-rbp-pool-enabled! false)]
-    [cold : i64
-      (opt.opt-inline-checked-alloc-cost
-        (ast.ast-node-pool-reader-type-segment-bases)
-        func
-        0)]
-    [cold-restored : bool (not reg.compiler-reg-rbp-pool-enabled)]
-    [_emitted : unit (reg.compiler-reg-set-rbp-pool-enabled! true)]
-    [after-emission : i64
-      (opt.opt-inline-checked-alloc-cost
-        (ast.ast-node-pool-reader-type-segment-bases)
-        func
-        0)]
-    [emitted-restored : bool reg.compiler-reg-rbp-pool-enabled]
-    [_restore : unit (reg.compiler-reg-set-rbp-pool-enabled! original)]
-    (test.assert-i64-eq
-      cold
-      after-emission
-      "inline pricing ignores the preceding backend register pool")
-    (test.assert-true cold-restored "a cold caller keeps its register pool")
-    (test.assert-true
-      emitted-restored
-      "an emitted caller keeps its register pool")))
-
-(test
   dominance-frontier-table-matches-scan
   (test.assert-true
     (ot.compiler-optimize-dominance-frontier-table-ok?)
     "the per-function dominance frontier table equals the per-label scan on random CFGs"))
 
 (test
-  inline-checked-versioned-loop-weighting
+  inline-static-summary
   (test.assert-true
-    (ot.compiler-optimize-inline-checked-versioned-loop-weighting-ok?)
-    "a versioned loop prices as one loop, and its guard runs once per entry: below the cap at its own depth, past it one rung below the cap"))
+    (ot.compiler-optimize-inline-static-summary-ok?)
+    "frozen versioned callee summaries refresh monotonically and score pressure penalty"))
+
+(test
+  inline-static-ranking-and-budgets
+  (test.assert-true
+    (ot.compiler-optimize-inline-static-ranking-and-budgets-ok?)
+    "static candidate ranking breaks ties canonically and enforces per-caller block and live-pressure budgets"))
+
+(test
+  inline-static-order-independence
+  (test.assert-i64-eq
+    (ot.compiler-optimize-inline-static-order-independence-self-test)
+    42
+    "shuffling function declaration order produces identical inline decisions and verified IR"))
 
 (test
   inline-checked-sret-copy
@@ -2779,36 +2744,24 @@
     "an sret callee's boundary adds the result copy a free inline retires: a word per 8 bytes of the widest store through __sret, nothing without one"))
 
 (test
-  inline-checked-window
-  (test.assert-true
-    (ot.compiler-optimize-inline-checked-window-ok?)
-    "the accept window is two-sided: the model must agree with a free inline within a factor of two"))
-
-(test
-  inline-checked-budget
-  (test.assert-true
-    (ot.compiler-optimize-inline-checked-budget-ok?)
-    "the program budget counts verdicts and the tier arms and disarms"))
-
-(test
   inline-checked-band-exclusion
   (test.assert-true
     (ot.compiler-optimize-inline-checked-band-exclusion-ok?)
-    "a band-admitted site never reaches the check, so a banked program spends no budget"))
+    "a band-admitted site inlines cleanly and verifies"))
 
 (test
   inline-checked-call-carrying-verdicts
   (test.assert-i64-eq
     (ot.compiler-optimize-inline-checked-call-carrying-self-test)
-    3000111
-    "the tier prices call-carrying candidates the bands refuse, keeps the ones whose plan repays, and every function verifies"))
+    111
+    "the static residual tier admits call-carrying candidates the bands refuse, and every function verifies"))
 
 (test
   inline-checked-call-carrying-deep-verdicts
   (test.assert-i64-eq
     (ot.compiler-optimize-inline-checked-call-carrying-deep-self-test)
-    200
-    "the tier keeps a call-carrying site one loop deeper too, and both callers verify"))
+    0
+    "the static residual tier admits a call-carrying site one loop deeper too, and both callers verify"))
 
 (test
   inline-rescan-loop-nest
@@ -2833,7 +2786,7 @@
   inline-one-block-shape
   (test.assert-true
     (ot.compiler-optimize-inline-one-block-shape-ok?)
-    "a one-block body past the single-block cap is the checked tier's, and only a small one keeps there"))
+    "a one-block body past the single-block cap is handled cleanly"))
 
 (test
   inline-multiblock-alloc-splice
@@ -2852,67 +2805,49 @@
   (test.assert-i64-eq
     (ot.compiler-optimize-inline-checked-tail-site-self-test)
     11
-    "a tail call ends the function, so a tail site inside a loop is that loop's EXIT and runs once per invocation: at depth zero with the caller count as its whole frequency the frequency clause refuses both callers' sites before pricing, and both tail calls survive"))
+    "a tail call ends the function, so a tail site inside a loop is that loop's EXIT and runs once per invocation: both cold callers keep their tail calls"))
 
 (test
   inline-checked-tail-post-site-verdict
   (test.assert-i64-eq
     (ot.compiler-optimize-inline-checked-tail-post-self-test)
-    110
-    "a tail site that is its loop's only exit post-dominates the entry: the hot caller's site clears the relaxed floor, is priced, and takes the call-free leaf, the callee's returns become the caller's, and the cold caller's site is refused on frequency and keeps its tail call"))
+    10
+    "a tail site that is its loop's only exit post-dominates the entry: the hot caller takes the call-free leaf and the cold caller keeps its tail call"))
 
 (test
   inline-checked-specialization
   (test.assert-i64-eq
     (ot.compiler-optimize-inline-checked-specialization-self-test)
     42
-    "a literal argument widens the cap's prediction by what it folds, never the floor; a forwarder is tail-only; the specialized copy pins exactly the literal parameters"))
+    "a forwarder is tail-only and literal arguments earn bounded static literal-fold credit"))
 
 (test
   inline-checked-tail-only-literal-site
   (test.assert-i64-eq
     (ot.compiler-optimize-inline-checked-tail-only-self-test true)
-    100
-    "a forwarder -- every exit a tail call, no Return -- reaches a verdict at a hot site whose first argument is the temp a literal was materialized into, and the verdict takes it: no call to the forwarder survives"))
+    0
+    "a forwarder -- every exit a tail call, no Return -- at a hot site whose first argument is a materialized literal is inlined: no call to the forwarder survives"))
 
 (test
   inline-checked-tail-only-unspecialized-site
   (test.assert-i64-eq
     (ot.compiler-optimize-inline-checked-tail-only-self-test false)
     1
-    "the same forwarder at the same site with a parameter passed through is refused by the tail-only clause before pricing: no verdict, the call survives"))
+    "the same forwarder at the same site with a parameter passed through is refused by the tail-only clause: the call survives"))
 
 (test
   inline-checked-rescan-generations
   (test.assert-i64-eq
     (ot.compiler-optimize-inline-checked-rescan-self-test)
-    11001
-    "a keep exposes its copy's own sites, the rescan generation prices them, and the third level stays out of line"))
+    1
+    "a keep exposes its copy's own sites, the rescan generation inlines the second link, and the third level stays out of line"))
 
 (test
   inline-checked-absorb-rescan
   (test.assert-i64-eq
     (ot.compiler-optimize-inline-checked-absorb-rescan-self-test)
-    10001
-    "a body the absorb band moved in is rescanned: the site it exposes inside the caller's loop gets a core verdict and is kept, and the level below stays out of line"))
-
-(test
-  inline-checked-generation-carry
-  (test.assert-true
-    (ot.compiler-optimize-inline-checked-generation-carry-ok?)
-    "a rescan generation carries the caller's verdicts, accepted rows and callee lock, and retires the finished generation's site keys"))
-
-(test
-  inline-checked-generation-accept-cap
-  (test.assert-true
-    (ot.compiler-optimize-inline-checked-generation-accept-cap-ok?)
-    "the per-caller accept cap is not refunded by a rescan: a site that would exceed it is refused there"))
-
-(test
-  inline-checked-call-carrying-revert
-  (test.assert-true
-    (ot.compiler-optimize-inline-checked-call-carrying-revert-ok?)
-    "the same call-carrying callee reverts when its measured plan does not repay the boundary"))
+    1
+    "a body the absorb band moved in is rescanned: the site it exposes inside the caller's loop is inlined, and the level below stays out of line"))
 
 (test
   inline-multiblock-call-clone-spans
@@ -2933,36 +2868,6 @@
     "a chain absorbed bottom-up re-clones an already cloned call and leaves one call in the caller"))
 
 (test
-  inline-checked-sequence-two-sites
-  (test.assert-true
-    (ot.compiler-optimize-inline-checked-sequence-two-sites-ok?)
-    "two sites of one callee are priced richest-first and both kept, each against the state before it"))
-
-(test
-  inline-checked-sequence-partial
-  (test.assert-true
-    (ot.compiler-optimize-inline-checked-sequence-partial-ok?)
-    "a caller keeps its first site and reverts its second: the rollback is per site, not per caller"))
-
-(test
-  inline-checked-richness
-  (test.assert-true
-    (ot.compiler-optimize-inline-checked-richness-ok?)
-    "sites are ordered by what a free inline is worth, per unit of the caller's growth budget it spends"))
-
-(test
-  inline-checked-caller-cap
-  (test.assert-true
-    (ot.compiler-optimize-inline-checked-caller-cap-ok?)
-    "one caller cannot drain the program's verdict budget"))
-
-(test
-  inline-checked-one-callee
-  (test.assert-true
-    (ot.compiler-optimize-inline-checked-one-callee-ok?)
-    "a caller's later sites are restricted to the callee its first accept named"))
-
-(test
   inline-checked-depth-floor
   (test.assert-true
     (ot.compiler-optimize-inline-checked-depth-floor-ok?)
@@ -2978,69 +2883,57 @@
   inline-checked-depth0-hot-site
   (test.assert-i64-eq
     (ot.opt-inline-checked-depth0-self-test 1)
-    100
-    "the recorded seven-parameter builder shape at a depth-0 entry site of a hot loop-holding caller is priced and taken: one verdict, no call left to the builder"))
+    1
+    "the seven-parameter cyclic builder at a 24-live-var depth-0 entry block is refused by the static live-pressure penalty"))
 
 (test
   inline-checked-depth0-cold-site
   (test.assert-i64-eq
     (ot.opt-inline-checked-depth0-self-test 0)
     1
-    "the same depth-0 site under a caller nothing reaches through a loop never reaches a verdict"))
+    "the same depth-0 site under a caller nothing reaches through a loop keeps its call"))
 
 (test
   inline-checked-depth0-threaded-site
   (test.assert-i64-eq
     (ot.opt-inline-checked-depth0-self-test 2)
-    100
-    "moving the same site one unconditional jump off the entry block leaves it POST-DOMINATING the entry, so INL-4 reads it as entry-equivalent in this wrapper-shaped caller: the same verdict as the entry spelling, and it takes the body"))
+    0
+    "moving the same site one unconditional jump off the entry block leaves it post-dominating the entry and inlines it"))
 
 (test
   inline-checked-depth0-guarded-site
   (test.assert-i64-eq
     (ot.opt-inline-checked-depth0-self-test 3)
-    101
-    "putting the same site below a guard whose other arm returns makes its block neither the entry's post-dominator nor an arm of the entry branch, and the floor stands exactly as it did before the widening: one verdict fewer, the call still there"))
+    1
+    "putting the same site below a guard whose other arm returns keeps the call out of line"))
 
 (test
   inline-checked-inl8-post-multi-call-caller
   (test.assert-i64-eq
     (ot.opt-inline-checked-inl8-self-test 0)
-    3000
-    "a callee taken at a small wrapper and left out of line at a straight-line caller carrying calls of its own: INL-8 MEASURES the second caller's post-dominating site -- three verdicts, and neither caller keeps the call"))
+    0
+    "a callee taken at a small wrapper and at a straight-line caller carrying calls of its own: neither caller keeps the call"))
 
 (test
   inline-checked-inl8-post-multi-call-caller-loop
   (test.assert-i64-eq
     (ot.opt-inline-checked-inl8-self-test 1)
-    1010
-    "the same pair with a LOOP below the second caller's site, which is the reading the caller clause had before: the site never reaches a verdict -- `site-depth` with `pos` reading `none` -- so one verdict fewer and that caller keeps its call out of line"))
+    10
+    "the same pair with a loop below the second caller's site: that caller keeps its call out of line"))
 
 (test
   inline-checked-inl9-dispatch-arms
   (test.assert-i64-eq
     (ot.opt-inline-checked-inl9-self-test 0)
-    3000
-    "the three arms of a dispatch, each calling one acyclic call-free leaf: INL-9 reads every arm as entry-equivalent -- only the first is a successor of the entry branch, and the call count is one per arm by construction -- so the tier prices all three, keeps all three, and no arm is left holding the call"))
+    0
+    "the three arms of a dispatch calling an acyclic call-free leaf are all inlined"))
 
 (test
   inline-checked-inl9-dispatch-cyclic-callee
   (test.assert-i64-eq
     (ot.opt-inline-checked-inl9-self-test 1)
     3
-    "the same dispatch with a LOOP around the same leaf's chain: the dispatch reading's own clause is on the callee, so no arm reaches a verdict at all -- `site-depth` with `pos` reading `none` -- three verdicts fewer and all three calls still there (gvn_table +8,031,268 when they are not)"))
-
-(test
-  inline-checked-lock-bodies
-  (test.assert-true
-    (ot.compiler-optimize-inline-checked-lock-bodies-ok?)
-    "the callee lock admits the ranked bodies up to its bound and refuses the one past it; a slim accept no longer refuses the next body by proxy"))
-
-(test
-  inline-checked-relaxed-rank
-  (test.assert-true
-    (ot.compiler-optimize-inline-checked-relaxed-rank-ok?)
-    "a relaxed candidate is ranked behind every core one and charged to the relaxations' own reserve"))
+    "the same dispatch with a loop around the leaf keeps all three calls out of line"))
 
 (test
   inline-synth-chain
@@ -3064,20 +2957,14 @@
   inline-synth-order
   (test.assert-true
     (ot.compiler-optimize-inline-synth-order-ok?)
-    "the hotter candidate is armed first whatever order the caller's walk found the sites in"))
-
-(test
-  inline-checked-relaxed-reserve
-  (test.assert-true
-    (ot.compiler-optimize-inline-checked-relaxed-reserve-ok?)
-    "the relaxations' reserve runs out without touching the budget the core candidates read"))
+    "the hotter candidate outranks the colder one regardless of scan order"))
 
 (test
   inline-checked-cheap-tier-claim
   (test.assert-i64-eq
     (ot.opt-inline-checked-cheap-tier-self-test)
-    10000
-    "one checked-tier verdict, and the cheap tiers' four inlines of a tiny leaf all still in place"))
+    0
+    "the builder and all four cheap-tier tiny-leaf sites inline cleanly"))
 
 (test
   inline-bounds-loop-cascade-refusal

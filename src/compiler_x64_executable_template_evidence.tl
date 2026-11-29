@@ -45,7 +45,6 @@
   (TlciBridge)
   (ExternalFiberCallback)
   (ExternalExceptionCallback)
-  (ByteFragment)
   (MixedRuntimeBundle))
 
 (defenum CompilerX64TemplateTerminalBehavior
@@ -76,25 +75,10 @@
   (terminal CompilerX64TemplateTerminalBehavior)
   (events String)
   (event-count i64)
-  ;; -1 marks a structured/dynamic contribution whose exact payload is supplied
+  ;; -1 marks a dynamic contribution whose exact payload is supplied
   ;; to the semantic-identity encoder by its owning producer.
   (expected-rendered-size i64)
   (expected-rendered-hash i64))
-
-(define (compiler-x64-template-related-data
-  [id : x64.CompilerX64ExecutableTemplateId]) : String
-  (match id
-    [(WindowsObjectTlciImageContribution)
-      ".pdata:tl_tlci_call_image_entry..tl_tlci_call_image_entry$end->tl_tlci_call_image_entry$unwind|xdata-size=8|xdata-hash=1528956653"]
-    [(WindowsObjectTlciMacroContribution)
-      ".pdata:tl_tlci_call_macro_entry..tl_tlci_call_macro_entry$end->tl_tlci_call_macro_entry$unwind|xdata-size=8|xdata-hash=2142101564"]
-    [(WindowsObjectStartContribution)
-      ".pdata:_tl_start..L_tl_start_end->.L_tl_start_xdata|xdata-size=8|xdata-hash=2141552412"]
-    [(WindowsObjectMainFiberContribution)
-      ".pdata:.L_tl_main_fiber..L_tl_main_fiber_end->.L_tl_start_xdata|xdata-size=8|xdata-hash=2141552412"]
-    [(WindowsObjectOverflowFilterContribution)
-      ".pdata:.L_tl_stack_overflow_filter..L_tl_stack_overflow_filter_end->.L_tl_start_xdata|xdata-size=8|xdata-hash=2141552412"]
-    [_ ""]))
 
 (define (compiler-x64-template-catalog-decode [encoded : String]) : String
   (let
@@ -146,7 +130,7 @@
   [value : (& value str)]) : CompilerX64TemplateContributionKind
   (let
     [tag : i64 (catalog.compiler-x64-template-catalog-tag value)]
-    (if (or (< tag 0) (>= tag 7))
+    (if (or (< tag 0) (>= tag 6))
       (io.panic "x64 executable template: evidence enum tag is out of range")
       (unsafe
         (ptr-read
@@ -193,7 +177,7 @@
     entry-anchor
     interior-anchors
     end-anchor
-    (compiler-x64-template-related-data id)
+    ""
     terminal
     events
     event-count

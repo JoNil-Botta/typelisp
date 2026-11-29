@@ -20,6 +20,7 @@
 (import compiler_owned_view as owned_view)
 (import compiler_abort as abort)
 (import compiler_lzss_v2 as lzss_v2)
+(import stdlib.arena)
 
 (defenum CompilerLzssFrame
   (Err String)
@@ -596,9 +597,27 @@
 (define (compiler-lzss-model-from-spec [spec : (& spec str)]) : CompilerLzssModel
   (compiler-lzss-model-from-lengths (compiler-lzss-spec-lengths spec)))
 
-;; The model every source frame is coded under, built once per process.
-(define compiler-lzss-fixed-model : CompilerLzssModel
-  (compiler-lzss-model-from-spec (& compiler-lzss-fixed-spec)))
+;; The model every source frame is coded under, built once per process on the
+;; first frame coded or decoded under it: a compile that reads no v1 frame never
+;; pays for its tables. The tables live in an owner arena that is created then
+;; and never released, so no later arena rewind can leave the model dangling.
+(define compiler-lzss-fixed-model-owner : i64
+  0)
+(define compiler-lzss-fixed-model-cell : (__tl_dyn-array CompilerLzssModel)
+  (__tl_make-array CompilerLzssModel 1))
+
+(define (compiler-lzss-fixed-model-ensure!) : unit
+  (when
+    (= compiler-lzss-fixed-model-owner 0)
+    (let
+      [owner : i64 (arena.tl_arena_make_small)]
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle owner))
+        (set!
+          (array-ref compiler-lzss-fixed-model-cell 0)
+          (compiler-lzss-model-from-spec (& compiler-lzss-fixed-spec))))
+      (set! compiler-lzss-fixed-model-owner owner))))
 
 ;; Precomputed literal-class * 2 lookup table (0..14) for fast context dispatch.
 (define compiler-lzss-literal-class-twice : (Array u8 256)
@@ -1657,14 +1676,17 @@
 ;; --- source frames -----------------------------------------------------------
 ;; A complete `include-str-lzss` payload for `source` under the fixed model.
 (define (compiler-lzss-encode [source : (& str)]) : String
+  (compiler-lzss-fixed-model-ensure!)
   (let
     [tokens : (__tl_dyn-array CompilerLzssToken)
-      (compiler-lzss-tokenize source (& compiler-lzss-fixed-model))]
+      (compiler-lzss-tokenize
+        source
+        (& (array-ref compiler-lzss-fixed-model-cell 0)))]
     [writer : CompilerLzssWriter (compiler-lzss-writer)]
     (compiler-lzss-emit
       source
       (& tokens)
-      (& compiler-lzss-fixed-model)
+      (& (array-ref compiler-lzss-fixed-model-cell 0))
       (&mut writer))
     (str_cat.str-cat
       (compiler-lzss-envelope-prefix)
@@ -1804,8 +1826,9 @@
   (match (compiler-lzss-frame payload raw-limit)
     [(Err message) (Err message)]
     [(Ok raw-len compressed-start)
+      (compiler-lzss-fixed-model-ensure!)
       (compiler-lzss-decode-stream
         payload
         compressed-start
         raw-len
-        (& compiler-lzss-fixed-model))]))
+        (& (array-ref compiler-lzss-fixed-model-cell 0)))]))

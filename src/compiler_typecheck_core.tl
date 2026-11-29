@@ -119444,8 +119444,12 @@
             compile-profile
             (counters.bump! tc-profile-prepare-pools-installs)
             unit)
-          (tc-context-install-pools! ctx))
-        (tc-context-capture-active-pools! ctx)))))
+          ;; Preparation selects the transformer's owner for subsequent reads.
+          (unsafe
+            (ast.ast-node-pool-context-install! owned-pools)))
+        ;; Here the installed pools won the length comparison. Adopt their
+        ;; state even when the context still refers to different storage.
+        (ast.ast-node-pool-context-capture-active! owned-pools)))))
 
 (define (macro-adopt-transformer-env-pools!
   [ctx : TcContext]

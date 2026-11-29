@@ -377,6 +377,13 @@
 (define (main) : i64
   (when (> (io.arg-count) 1) (return (child (io.arg 1))))
   (success)
+  ;; The first Win32 CreatePipe retains a process-wide handle after both ends
+  ;; close. Exercise supplied stdin once before measuring all spawn paths.
+  (expect
+    (process.output (process.command-with-stdin (command "empty") ""))
+    8
+    ""
+    "")
   (let
     [before : i64
       (unsafe

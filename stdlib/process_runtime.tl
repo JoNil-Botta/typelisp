@@ -2975,10 +2975,14 @@
           [position : i64 0]
           [out : (MutPtr i64) (ptr-addr-of position)]
           [ok : i32
-            (cond
-              [(= whence 0) (win-set-file-pointer-ex file 0 out 0)]
-              [(= whence 1) (win-set-file-pointer-ex file 0 out 1)]
-              [else (win-set-file-pointer-ex file 0 out 2)])]
+            (if (cfg
+              process-windows-test-hooks
+              (or
+                (and (= whence 2) (windows-test-take 20))
+                (and (= whence 0) (windows-test-take 21)))
+              false)
+              0
+              (win-set-file-pointer-ex file 0 out (cast whence : i32)))]
           (if (= ok 0)
             (windows-capture-error)
             position))
@@ -2994,6 +2998,11 @@
         windows
         (let
           [count : i32 0]
+          (cfg
+            process-windows-test-hooks
+            (begin
+              (when (windows-test-take 22) (return (windows-capture-error)))
+              (when (windows-test-take 23) (return 0))))
           (if (=
             (win-read-file
               file
@@ -3025,9 +3034,9 @@
         (while (< offset length)
           (let
             [remaining : i64 (- length offset)]
-            ;; Keep requests below Linux MAX_RW_COUNT and the Win32 DWORD limit.
+            ;; Limit each Windows ReadFile request, including unbounded output.
             [requested : i64
-              (if (and bounded (> remaining 1048576))
+              (if (and (cfg windows true bounded) (> remaining 1048576))
                 1048576
                 remaining)]
             [count : i64
@@ -4521,100 +4530,48 @@
       [read-operation : String]) : String
       (unsafe
         (let
-          [position : (Array i64 1) (make-array i64 1)]
-          [pos : (MutPtr i64) (__tl_array-data position)]
+          [end : i64 (capture-seek handle 2)]
           (when
-            (=
-              (if (cfg process-windows-test-hooks (windows-test-take 20) false)
-                0
-                (win-set-file-pointer-ex handle 0 pos 2))
-              0)
-            (windows-fail
-              failure
-              "SetFilePointerEx(end)"
-              (windows-last-error)
-              false)
+            (< end 0)
+            (windows-fail failure "SetFilePointerEx(end)" (neg end) false)
             (return ""))
+          (when (= end 0) (return ""))
           (let
-            [end : i64 (array-ref position 0)]
-            (when (= end 0) (return ""))
+            [position : i64 (capture-seek handle 0)]
             (when
-              (< end 0)
-              (windows-fail failure "SetFilePointerEx(end position)" end false)
-              (return ""))
-            (when
-              (=
-                (if (cfg
-                  process-windows-test-hooks
-                  (windows-test-take 21)
-                  false)
-                  0
-                  (win-set-file-pointer-ex handle 0 pos 0))
-                0)
+              (< position 0)
               (windows-fail
                 failure
                 "SetFilePointerEx(begin)"
-                (windows-last-error)
+                (neg position)
                 false)
               (return ""))
             (when
-              (!= (array-ref position 0) 0)
+              (!= position 0)
               (windows-fail
                 failure
                 "SetFilePointerEx(begin position)"
-                (array-ref position 0)
+                position
                 false)
-              (return ""))
-            (let
-              [buf : (__tl_dyn-array u8) (__tl_make-array u8 end)]
-              [offset : i64 0]
-              [received : (Array i32 1) (make-array i32 1)]
-              (while (< offset end)
-                (let
-                  [remaining : i64 (- end offset)]
-                  [chunk : i64
-                    (if (> remaining 1048576)
-                      1048576
-                      remaining)]
-                  (when
-                    (=
-                      (if (cfg
-                        process-windows-test-hooks
-                        (windows-test-take 22)
-                        false)
-                        0
-                        (if (cfg
-                          process-windows-test-hooks
-                          (windows-test-take 23)
-                          false)
-                          1
-                          (win-read-file
-                            handle
-                            (ptr-offset (__tl_array-data buf) offset)
-                            (cast chunk : i32)
-                            (__tl_array-data received)
-                            0)))
-                      0)
-                    (let
-                      [code : i64 (windows-last-error)]
-                      (windows-fail
-                        failure
-                        (string.copy (& read-operation))
-                        code
-                        false))
-                    (return ""))
-                  (let
-                    [step : i64 (cast (array-ref received 0) : i64)]
-                    (when
-                      (or (<= step 0) (> step chunk))
-                      (windows-fail
-                        failure
-                        "ReadFile(capture progress)"
-                        step
-                        false)
-                      (return ""))
-                    (set! offset (+ offset step)))))
-              (string-from-bytes (io.array-const-ptr buf) end))))))))
+              (return "")))
+          (let
+            [buf : (__tl_dyn-array u8) (__tl_make-array u8 end)]
+            (match (capture-read-exact handle (&mut buf) false)
+              [(CaptureReadComplete)
+                (string-from-bytes (io.array-const-ptr buf) end)]
+              [(CaptureReadIncomplete error)
+                (match error
+                  [(CaptureReadFailed code)
+                    (windows-fail failure read-operation (neg code) false)]
+                  [(or (CaptureShortRead _ step)
+                       (CaptureInvalidReadCount _ step))
+                    (windows-fail
+                      failure
+                      "ReadFile(capture progress)"
+                      step
+                      false)]
+                  [_ (io.panic "unexpected capture read error")])
+                ""])))))))
 
 ;: Feed exact bytes. A child that closes stdin can still finish normally.
 (cfg

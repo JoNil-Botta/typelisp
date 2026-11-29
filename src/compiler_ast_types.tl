@@ -3758,7 +3758,7 @@
 (define (ast-type-node-pool-state-reset-to
   [pool : AstTypeNodePoolState]
   [mark : i64]) : AstTypeNodePoolState
-  (set! pool.revision (ast-type-pool-truncate! pool.revision-cell mark))
+  (set! pool.revision (ast-type-pool-truncate! pool.revision-cell mark false))
   (set! pool.exhausted false)
   pool)
 
@@ -3889,10 +3889,22 @@
       (ptr-write! log 0)
       (set! (deref cursor).dedup-count 0))))
 
-(define (ast-type-pool-truncate! [cell : u64] [mark : i64]) : i64
+;; Explicit resets can retain every ID. Installed resets have historically
+;; started a new generation even at the current length. Both renew stamps.
+(define (ast-type-pool-truncate!
+  [cell : u64]
+  [mark : i64]
+  [force-generation? : bool]) : i64
   (let
+    [drops-ids? : bool (< mark (ast-type-pool-cursor-count cell))]
     [revision : i64 (ast-type-pool-revision-truncate! cell mark)]
     (ast-type-pool-dedup-clear! cell)
+    (when
+      (and
+        (= cell ty-node-pool-revision-cell)
+        (or drops-ids? force-generation?))
+      (+= ty-node-pool-generation 1))
+    (ast-node-pool-refresh-type-revision! cell revision)
     revision))
 
 ;; Copy the occupied slots and log into an independent pool's arena. When the
@@ -4157,10 +4169,8 @@
 ;; Dedup entries above `mark` would dangle, so the table is cleared; truncation
 ;; happens at most a few times per compile (parse rollback, per-compile reset).
 (define (ty-node-pool-truncate! [mark : i64]) : unit
-  (let
-    [revision : i64 (ast-type-pool-truncate! ty-node-pool-revision-cell mark)]
-    (+= ty-node-pool-generation 1)
-    (ast-node-pool-refresh-type-revision! ty-node-pool-revision-cell revision)))
+  (ast-type-pool-truncate! ty-node-pool-revision-cell mark true)
+  unit)
 
 (define (ty-node-pool-reset-to! [mark : i64]) : unit
   (ty-node-pool-truncate! mark)

@@ -455,6 +455,17 @@
 (cfg
   windows
   (unsafe
+    (define (close-stream [handle : i64]) : unit
+      (unsafe
+        (if (= handle -1)
+          unit
+          (begin
+            (runtime.win-close-handle handle)
+            unit))))))
+
+(cfg
+  windows
+  (unsafe
     (extern (win-job-query
       [job : i64]
       [class : i32]
@@ -703,12 +714,9 @@
             "ci-gate-runner: Windows launch/wait failed for {} (Win32 {})"
             exe
             (win-last-error)))
-        (for [handle (array stdin stdout stderr)]
-          (when
-            (!= handle -1)
-            (let
-              [_closed : i32 (runtime.win-close-handle handle)]
-              unit)))
+        (close-stream stdin)
+        (close-stream stdout)
+        (close-stream stderr)
         status))))
 
 (defstruct Toolchain

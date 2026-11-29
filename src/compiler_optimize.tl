@@ -17390,6 +17390,8 @@
                   (= count 0)
                   (and
                     (= count 1)
+                    (= (opt-cfg-index-block-count (& context.index)) 1)
+                    (> (array-length context.index.succs.offsets) 1)
                     (= (array-ref context.index.succs.offsets 1) 0)))
                   (opt-natural-loops-empty)
                   (opt-cfg-natural-loops-build blocks context))]
@@ -96142,7 +96144,6 @@
   (analysis OptAnalysisCache)
   (uses OptUseCache)
   (body-gen i64)
-  (cfg-gen i64)
   (ssa-verified-gen i64)
   ;; Whether a stage reported a change since the state was made.
   (changed? bool))
@@ -96171,7 +96172,6 @@
       func
       (OptAnalysisCache.Empty)
       (opt-use-cache-new)
-      0
       0
       -1
       changed?)))
@@ -96353,7 +96353,6 @@
   [func : ir.CompilerIrFunction]
   [state : OptPassState]) : OptPassState
   (set! state.analysis (Empty))
-  (+= state.cfg-gen 1)
   (opt-pass-invalidate-body! (&mut state))
   (set! state.func func)
   state)
@@ -96454,7 +96453,6 @@
   [state : OptPassState]) : OptPassState
   (match result
     [(Result blocks ctx valid?)
-      (+= state.cfg-gen 1)
       (if valid?
         (set! state.analysis (Cfg ctx))
         (set! state.analysis (Empty)))
@@ -96471,7 +96469,6 @@
           (opt-pass-body-storage (& state.func))
           (opt-pass-frame state))
         (opt-pass-invalidate-body! (&mut state))
-        (+= state.cfg-gen 1)
         (set! state.func func))
       (set! state.analysis (Cfg ctx))
       state]))
@@ -96502,7 +96499,6 @@
   [priced? : bool]
   [uses : OptUseCache]
   [body-gen : i64]
-  [cfg-gen : i64]
   [ssa-verified-gen : i64]
   [changed? : bool]
   [storage : u64]
@@ -96520,13 +96516,11 @@
             (Cfg ctx)
             uses
             body-gen
-            cfg-gen
             ssa-verified-gen
             changed?)]
         (unless
           (opt-pass-same-body? (& next.func) storage frame)
           (opt-pass-invalidate-body! (&mut next))
-          (+= next.cfg-gen 1)
           (when preserve-ssa? (set! next.ssa-verified-gen next.body-gen)))
         next)]))
 
@@ -96554,7 +96548,6 @@
           (__tl-project-field ,state priced?)
           (__tl-project-field ,state uses)
           (__tl-project-field ,state body-gen)
-          (__tl-project-field ,state cfg-gen)
           (__tl-project-field ,state ssa-verified-gen)
           (__tl-project-field ,state changed?)
           old-storage
@@ -96757,56 +96750,12 @@
           s))]
     s))
 
-(defstruct OptRoundInputs
-  (body-gen i64)
-  (cfg-gen i64)
-  (uses-gen i64)
-  (frame i64))
-
-(define (opt-round-inputs [state : (& OptPassState)]) : OptRoundInputs
-  (OptRoundInputs
-    (+ state.body-gen 1)
-    state.cfg-gen
-    state.uses.generation
-    (opt-pass-frame state)))
-
-(define (opt-round-inputs-eq? [a : OptRoundInputs] [b : OptRoundInputs]) : bool
-  (and
-    (= a.body-gen b.body-gen)
-    (= a.cfg-gen b.cfg-gen)
-    (= a.uses-gen b.uses-gen)
-    (= a.frame b.frame)))
-
-;; A slot is eligible only when its prior execution left these exact inputs
-;; unchanged. Def/operand/order moves share the body epoch; CFG and use
-;; generations survive pure scheduling, and the frame bound is explicit.
-;; Leave the caller's observation, stage attribution and effect handling in
-;; place on a skip.
-(defmacro (opt-round-try
-  [state : Expr]
-  [journal : Expr]
-  [slot : Expr]
-  [next : Expr]) : Expr
-  `(let
-    [inputs : OptRoundInputs (opt-round-inputs (& ,state))]
-    (if (and
-      (cfg test (not opt-verify-test-active?) true)
-      (opt-round-inputs-eq? inputs (array-ref ,journal ,slot)))
-      ,state
-      (let
-        [after : OptPassState ,next]
-        (if (opt-round-inputs-eq? inputs (opt-round-inputs (& after)))
-          (set! (array-ref ,journal ,slot) inputs)
-          (set! (array-ref ,journal ,slot) (OptRoundInputs 0 0 0 0)))
-        after))))
-
 (define (optimize-function-once-with-summaries
   [pools : ast.AstNodePoolContext]
   [type-segment-bases : i64]
   [func : (& func ir.CompilerIrFunction)]
   [summaries : OptProgramSummaries]) : ir.CompilerIrFunction
   (let
-    [journal : (Array OptRoundInputs 6) (make-array OptRoundInputs 6)]
     [state : OptPassState
       (opt-pass-state
         type-segment-bases
@@ -96815,18 +96764,13 @@
         (owned_view.compiler-owned-reference-shared-view func)
         false)]
     [next : OptPassState
-      (optimize-function-round-with-summaries
-        pools
-        state
-        summaries
-        (&mut journal))]
+      (optimize-function-round-with-summaries pools state summaries)]
     next.func))
 
 (define (optimize-function-round-with-summaries
   [pools : ast.AstNodePoolContext]
   [state : OptPassState]
-  [summaries : OptProgramSummaries]
-  [journal : (&mut (Array OptRoundInputs 6))]) : OptPassState
+  [summaries : OptProgramSummaries]) : OptPassState
   (let
     [type-segment-bases : i64 state.type-segment-bases]
     [load-cse-profile : profile_state.CompilerProfileMetrics
@@ -96865,19 +96809,15 @@
     [s
       (opt-stage-effect
         "fold"
-        (opt-round-try
-          s
-          journal
-          0
-          (opt-pass-with-block-result
-            (optimize-block-list-for-function-pass
-              (compiler-opt-global-shared-view load-cse-profile)
-              pools
-              type-segment-bases
-              (opt-pass-frame s)
-              (& (opt-pass-params s))
-              (opt-pass-blocks s))
-            s)))]
+        (opt-pass-with-block-result
+          (optimize-block-list-for-function-pass
+            (compiler-opt-global-shared-view load-cse-profile)
+            pools
+            type-segment-bases
+            (opt-pass-frame s)
+            (& (opt-pass-params s))
+            (opt-pass-blocks s))
+          s))]
     ;; An unchanged fold hands back its input blocks, which the affine fold
     ;; must not edit in place.
     [s
@@ -96925,21 +96865,17 @@
     [s
       (opt-stage
         "counter_sink"
-        (opt-round-try
+        (opt-live-only
           s
-          journal
-          1
-          (opt-live-only
-            s
-            (if (opt-counter-sink-function-candidates? s.func)
-              ;; Copy deletion and operand renaming change the use tally.
-              (opt-pass-with-block-result
-                (opt-counter-sink-blocks
-                  (& (opt-pass-params s))
-                  (opt-pass-frame s)
-                  (& (opt-pass-blocks s)))
-                s)
-              s))))]
+          (if (opt-counter-sink-function-candidates? s.func)
+            ;; Copy deletion and operand renaming change the use tally.
+            (opt-pass-with-block-result
+              (opt-counter-sink-blocks
+                (& (opt-pass-params s))
+                (opt-pass-frame s)
+                (& (opt-pass-blocks s)))
+              s)
+            s)))]
     [s
       (if summaries.optimize-for-size
         s
@@ -97416,13 +97352,9 @@
     [s
       (opt-stage
         "load_combine"
-        (opt-round-try
-          s
-          journal
-          2
-          (opt-pass-with-immutable-blocks
-            (opt-load-combine-blocks (opt-pass-frame s) (opt-pass-blocks s))
-            s)))]
+        (opt-pass-with-immutable-blocks
+          (opt-load-combine-blocks (opt-pass-frame s) (opt-pass-blocks s))
+          s))]
     ;; Linear-function test replacement runs here, after bce_version and
     ;; unroll: both key their rewrites on the counter phi this pass retires, so
     ;; it has to see their output rather than take their input away. The
@@ -97508,19 +97440,15 @@
     [s
       (opt-stage
         "divrem_safety"
-        (opt-round-try
-          s
-          journal
-          3
-          (opt-pass-with-immutable-blocks
-            (opt-divrem-safety-blocks-with-context
-              (opt-pass-frame s)
-              type-segment-bases
-              (& summaries.representations)
-              (opt-pass-ctx (& s))
-              (& (opt-pass-params s))
-              (opt-pass-blocks s))
-            s)))]
+        (opt-pass-with-immutable-blocks
+          (opt-divrem-safety-blocks-with-context
+            (opt-pass-frame s)
+            type-segment-bases
+            (& summaries.representations)
+            (opt-pass-ctx (& s))
+            (& (opt-pass-params s))
+            (opt-pass-blocks s))
+          s))]
     [s
       (opt-stage
         "bit_length"
@@ -97604,13 +97532,9 @@
     [s
       (opt-stage-unobserved
         "cmp_sink"
-        (opt-round-try
-          s
-          journal
-          4
-          (opt-pass-with-reordered-blocks
-            (opt-cmp-sink-blocks (& (opt-pass-blocks s)))
-            s)))]
+        (opt-pass-with-reordered-blocks
+          (opt-cmp-sink-blocks (& (opt-pass-blocks s)))
+          s))]
     ;; Both sinks preserve CFG topology and refresh the indexed blocks.
     [s (opt-pass-ensure-context s)]
     [s
@@ -97697,16 +97621,12 @@
     [s
       (opt-stage
         "load_sink"
-        (opt-round-try
-          s
-          journal
-          5
-          (opt-pass-with-reordered-blocks
-            (opt-sink-stores-and-loads
-              (opt-pass-frame s)
-              (&mut s.uses)
-              (opt-pass-blocks s))
-            s)))]
+        (opt-pass-with-reordered-blocks
+          (opt-sink-stores-and-loads
+            (opt-pass-frame s)
+            (&mut s.uses)
+            (opt-pass-blocks s))
+          s))]
     s))
 
 ;; Level 2 keeps the self-build path lightweight while preserving the explicit
@@ -97944,21 +97864,17 @@
         summary.priced?
         func
         false)]
-    [journal : (Array OptRoundInputs 6) (make-array OptRoundInputs 6)]
     [left : i64 remaining]
     [changed? : bool false]
     (while (> left 0)
       (let
         [before : ir.CompilerIrFunction (opt-pass-func s)]
-        [before-gen : i64 s.body-gen]
         (set!
           s
           (optimize-function-round-with-summaries
             pools
             s
-            (compiler-opt-global-shared-view summary)
-            (&mut journal)))
-        (when (= before-gen s.body-gen) (set! s.changed? changed?) (return s))
+            (compiler-opt-global-shared-view summary)))
         (when
           (opt-function-eq type-segment-bases (& before) (& s.func))
           (set! s.changed? changed?)

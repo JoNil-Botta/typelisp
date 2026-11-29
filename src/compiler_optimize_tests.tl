@@ -87238,6 +87238,22 @@ done:
         "an unreachable back edge cannot stop the loop-free fast path"))))
 
 (test
+  natural-loop-queries-accept-empty-context-for-one-block
+  (let
+    [blocks : ir.CompilerIrBlockList (irt.blocks "entry:\nreturn 0")]
+    (test.assert-true
+      (opt.opt-cfg-no-natural-loops? (& blocks) (& (opt.opt-cfg-context-empty)))
+      "the absence query accepts an empty CFG context")
+    (test.assert-i64-eq
+      (opt_natural_loop_vec.len
+        (&
+          (opt.opt-cfg-natural-loops-with-context
+            (& blocks)
+            (& (opt.opt-cfg-context-empty)))))
+      0
+      "the loop query accepts an empty CFG context")))
+
+(test
   natural-loop-workspace-empty-sentinel-is-immutable
   (let
     [blocks : ir.CompilerIrBlockList (opt-natural-loop-nested-blocks)]

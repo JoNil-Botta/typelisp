@@ -703,9 +703,12 @@
             "ci-gate-runner: Windows launch/wait failed for {} (Win32 {})"
             exe
             (win-last-error)))
-        (runtime.windows-close-if stdin)
-        (runtime.windows-close-if stdout)
-        (runtime.windows-close-if stderr)
+        (for [handle (array stdin stdout stderr)]
+          (when
+            (!= handle -1)
+            (let
+              [_closed : i32 (runtime.win-close-handle handle)]
+              unit)))
         status))))
 
 (defstruct Toolchain

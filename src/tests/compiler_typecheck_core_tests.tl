@@ -3603,7 +3603,14 @@
   [env : tc_core.TcTypeEnv]
   [name : String]
   [name-id : i64]) : tc_core.ResultTcType
-  (tc_core.tc-lookup-dotted-source-visible-mode ctx env name name-id false))
+  (tc_core.tc-lookup-dotted-source-visible-mode
+    ctx
+    env
+    ctx
+    env
+    name
+    name-id
+    false))
 
 (define (tc-bind-cleanup-owner [env : tc_core.TcTypeEnv] [name-id : i64]) : tc_core.TcTypeEnv
   (tc_core.tc-bind-runtime-marker-id

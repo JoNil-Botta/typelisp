@@ -39409,6 +39409,8 @@
           " is an unsafe callable and cannot be used as a plain function value; call it directly inside unsafe")))))
 
 (define (tc-lookup-dotted-source-visible-mode
+  [use-ctx : TcContext]
+  [use-env : TcTypeEnv]
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : String]
@@ -39447,7 +39449,12 @@
                   name-id
                   lookup-name
                   message))])])]
-    [(Err message) (Err message)]))
+    [(Err message)
+      ;; A field projection that only resolves at the use site has an unbound
+      ;; root in the template. Keep ordinary qualifier errors for other names.
+      (if (>= (tc-dotted-place-root-source-id use-ctx use-env name-id) 0)
+        (Err (tc-kind-message (UnboundName) message))
+        (Err message))]))
 
 (define (tc-hygiene-definition-env-id-inner
   [ctx : TcContext]
@@ -39528,6 +39535,8 @@
       (tc-name-first-dot-id (tc-context-structural-session ctx) name-id)
       0)
       (tc-lookup-dotted-source-visible-mode
+        ctx
+        env
         def-ctx
         def-env
         name
@@ -47210,10 +47219,7 @@
                               [(None)
                                 (if (tc-source-name-bound-exact-id? env name-id)
                                   (Ok name name-id)
-                                  (Err
-                                    (tc-kind-message
-                                      (UnboundName)
-                                      (tc-unresolved-dotted-name-message name))))])])])]))]))))))
+                                  (Err (tc-unresolved-dotted-name-message name)))])])])]))]))))))
 
 (define (tc-source-name-lookup-key-with-field-check-lookup
   [ctx : TcContext]

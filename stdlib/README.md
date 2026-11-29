@@ -475,8 +475,8 @@ records the remaining conditional key-recovery exposure and boundary checks.
 | `compiler-dense-list-operations` in `dense_list.tl` | The declaration macro itself runs at compile time. Generated `with-capacity`, `new`, and doubling `grow` allocate private dynamic backing storage in the active arena; `get`, `len`, `empty?`, `copy-range`, `push` without growth, and `append-from` without growth are otherwise non-allocating. Shared-zero policy reuses one process-lifetime empty backing value until the first push. |
 | `(vec T)` generated `sort!` helpers and `string-less*` comparators in `sort.tl` | Stable hybrid merge-sort helpers extend the matching generated `(vector T)` module and mutate its live prefix through a mutable reference. Inputs of at most 16 elements use allocation-free insertion sort. Larger inputs allocate one `len`-element scratch array in the active arena, sort 16-element insertion runs, and merge them bottom-up in O(n log n) worst-case time. Scalar instantiations compare values directly with `<`; String and aggregate instantiations use the caller-supplied less-than function. Both paths preserve the relative order of equal elements. |
 | `range`, `range-inclusive`, and canonical `into-*` helpers in `iterator.tl` | `range` constructs a half-open scalar iterable over `[start, end)`, and `range-inclusive` constructs an inclusive scalar iterable over `[start, end]` without computing `end + 1`. `into-iterator`/`into-next` implement the canonical owned protocol selected by scalar `for`; a single unannotated `for` clause over an owned range counts through its fields in place without them. Iterator construction and stepping are non-allocating, and exhaustion is stable. |
-| `(channel i64)`, `ChannelI64PairChannel`, and `ChannelString` helpers in `sync.tl` | Channel creation allocates runtime-owned OS memory for the fixed ring buffer and head/tail state, plus three OS semaphore handles. Send/recv do not allocate TypeLisp heap storage; they block through the semaphore substrate and move one scalar `i64` message, one two-`i64` `ChannelI64Pair` aggregate, or one atomic-arena-owned `String` handle through the synchronized queue. `channel_i64.close`, `channel-i64-pair-close`, and `channel-string-close` release the OS memory and semaphore handles after all users are done. |
-| `(mutex i64)` generated module in `sync.tl` | Mutex creation allocates one runtime-owned 16-byte cell (the protected scalar and the holder word), one OS semaphore handle and one `stdlib.concurrency_registry` row. A `mutex_i64.Mutex` is a move-only registry authority: `share` issues another handle for the same mutex, and dropping a handle revokes only that handle. `mutex_i64.lock` takes a registry lease that lasts through the wait and the guard, then issues the guard's grant token and records it as the holder. Guarded `get`/`set!`/`add!` do not allocate; each validates that its guard is the holder. `mutex_i64.unlock` releases the semaphore and the lease when the `with` scope exits. `mutex_i64.close` returns `false` while a lock attempt or guard holds a lease; otherwise it revokes every handle, closes the semaphore and frees the cell. A forged, stale or closed handle fails closed: lock and guard access abort before touching storage, and close and guard cleanup do nothing. |
+| `(sync.channel T)` in `sync.tl` | Creates a bounded ring in runtime-owned OS memory, with three semaphores. `send` and `recv` borrow a channel authority and move payloads without allocating TypeLisp heap storage. An arena-backed payload keeps its original owner. `close` discards queued values, revokes the issued authorities, and frees the ring and semaphore handles after active operations finish. |
+| `(sync.mutex T)` generated module in `sync.tl` | Creation moves one sendable payload into an aligned slot in runtime-owned memory and registers the cell and its semaphore under the payload family. `Mutex` and `Guard` have opaque fields. `share` issues a second checked handle. `lock` acquires a lease before waiting, and `unlock` releases it after posting the semaphore. Guarded `replace!` moves in a replacement and returns the previous value. The i64 module also provides `get`, `set!` and `add!`. `close` refuses while a lock attempt or guard holds a lease. On success it revokes all aliases and frees the cell and semaphore. Dropping an individual handle revokes its authority. |
 | `byte_buf.tl` helpers | `ByteBuf` construction, copy-in, reserve, growth, and copy-out allocate in the active arena. `byte_buf.ref`, `byte_buf.get`, length/capacity inspection, clear, and in-place set are non-allocating. `byte_buf.as-bytes`, `byte_buf.as-mut-bytes`, `byte_buf.str-as-bytes`, `bytes-slice-view`, and `bytes-mut-slice-view` return fixed-length borrowed views; mutable views are exclusive and can update existing bytes without growing the owner. `byte_buf.bytes-to-string` and the `from-bytes*`/`append-bytes*` helpers are explicit copy boundaries; public binary APIs do not expose private dynamic buffers. |
 | `byte-buf-builder-*` helpers in `byte_buf_core.tl` | `ByteBufBuilder` construction, reserve, growth, append from private dynamic-buffer storage or strings, and finish/copy boundaries allocate in the active arena. Length/capacity inspection is non-allocating, and `byte-buf-builder-push` mutates the existing builder through `&mut` unless growth replaces its backing storage. The module is an internal compiler/runtime core and spells that storage `__tl_dyn-array`; it intentionally omits borrowed `bytes` views and in-place indexed mutation. |
 | `push-*!`, `set-*!`, and `read-*` helpers in `byte_le.tl` | `push-u16!`, `push-u32!`, and `push-u64!` append through `byte_buf_core.byte-buf-builder-push` and allocate only when the builder grows in the active arena. `set-*!` overwrites existing private dynamic-buffer bytes in place and `read-*` decodes them; neither allocates, and both use ordinary bounds-checked indexing. |
@@ -631,6 +631,38 @@ behavior that belongs to one module. Keep `stdlib/tests/` fixtures for
 expected-rejection checks, multi-file/import-shape coverage, resolution and
 embedded-stdlib behavior, host I/O cases with required stdin/stdout/stderr
 contracts, and intentional panic/exit-status checks.
+
+### Typed channels and mutexes
+
+Import a concrete payload type with `(sync.channel T)` or `(sync.mutex T)`.
+The generated module supplies the handle and result types for that payload.
+Use `share` to issue another authority. Operations borrow the handle, so it
+can stay live until the caller closes the resource.
+
+```lisp
+(import stdlib.sync)
+(import (sync.channel i64) as numbers)
+
+(define (main) : i64
+  (match (numbers.create 1)
+    [(CreateErr _) 1]
+    [(CreateOk channel)
+      (let
+        [received : i64
+          (match (numbers.send (& channel) 42)
+            [(SendErr _ _) 2]
+            [(SendCommittedPoisoned) 3]
+            [(SendOk)
+              (match (numbers.recv (& channel))
+                [(RecvErr _) 4]
+                [(RecvOk value) value]
+                [(RecvCommittedPoisoned value) value])])]
+        (if (numbers.close (& channel)) received 5))]))
+```
+
+`SendErr` returns an error code and the original payload. In the committed
+poison cases, the transfer has already happened, so the receiver still owns
+the value returned by `RecvCommittedPoisoned`.
 
 ## Adding a Module
 

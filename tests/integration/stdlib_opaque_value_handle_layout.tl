@@ -3,13 +3,15 @@
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.sync)
+(import (sync.channel i64) as numbers)
 
 (defstruct Handles
+  (:cleanup release-handles)
   (arena arena.Arena)
   (mark arena.ArenaMark)
   (file io.FileHandle)
   (lock fs.FsFileLock)
-  (channel sync.SyncI64Channel)
+  (channel numbers.Channel (:owned))
   (hash sha.Sha256State))
 
 (define (store-handles [handles : Handles]) : (Array Handles 1)
@@ -21,7 +23,7 @@
     (= (comptime (size-of (type arena.ArenaMark))) 8)
     (= (comptime (size-of (type io.FileHandle))) 8)
     (= (comptime (size-of (type fs.FsFileLock))) 8)
-    (= (comptime (size-of (type sync.SyncI64Channel))) 56)
+    (= (comptime (size-of (type numbers.Channel))) 8)
     (= (comptime (size-of (type sha.Sha256State))) 120))
     42
     1))

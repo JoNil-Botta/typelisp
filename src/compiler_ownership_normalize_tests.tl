@@ -171,6 +171,83 @@
               [_ false])]
           [_ false])])))
 
+;; The return consumes the scope result after its marker has been written.
+;; Feed the production normalizer a tagged allocation, varying only which
+;; authority it belongs to. No source program or storage access is involved.
+(define (normalize-test-lexical-authority? [local? : bool]) : bool
+  (let
+    [intern : ci.InternCompatState (ci.intern-compat-state-new)]
+    [literal : i64 (ci.intern-compat-state-intern (&mut intern) "payload")]
+    [lease : (typed.TypedBodyLease intern)
+      (fixture.typed-test-lease (& intern) (cast 5100 : u64))]
+    [store : typed.TypedStore (fixture.typed-test-store (& lease))]
+    [origin : typed.TypedOriginId
+      (fixture.typed-test-origin! (&mut store) (& lease))]
+    [region : i64
+      (if local?
+        32
+        31)]
+    [text : typed.TypedTypeId
+      (fixture.typed-test-type!
+        (&mut store)
+        (& lease)
+        (ast.AstType.Region region (ast.ty-node-push (& (ast.AstType.String)))))]
+    [value : typed.TypedOccurrenceId
+      (normalize-test-node!
+        (&mut store)
+        (& lease)
+        text
+        origin
+        (typed.TypedOperation.Literal (ast.AstLiteral.String literal))
+        (normalize-test-empty))]
+    [scope : typed.TypedOccurrenceId
+      (normalize-test-node!
+        (&mut store)
+        (& lease)
+        text
+        origin
+        (typed.TypedOperation.ArenaScope 32)
+        (normalize-test-one value))]
+    [variances : norm.OwnershipNormalizeVariances
+      (norm.ownership-normalize-variances-empty)]
+    (set! store.lender-sites 1)
+    (set!
+      variances.lenders
+      (norm.OwnershipNormalizeLenderInput.Gated
+        (__tl_make-array
+          (norm.OwnershipNormalizeArena
+            (__tl_make-array (cast 3 : i64))
+            (__tl_make-array region)
+            (__tl_make-array bool 0)))))
+    (match (norm.ownership-normalize-with-products!
+      (&mut store)
+      (& lease)
+      scope
+      text
+      (__tl_make-array (norm.OwnershipNormalizeTypeClass 0 false 0 -1 false))
+      (__tl_make-array norm.OwnershipNormalizeProduct 0)
+      variances
+      (norm.ownership-normalize-global-writes-empty)
+      (norm.ownership-normalize-default-limits))
+      [(norm.OwnershipNormalizeResult.Ok _) (not local?)]
+      [(norm.OwnershipNormalizeResult.Err
+          (norm.OwnershipNormalizeFailure.Core failure))
+        (and
+          local?
+          (match failure.kind
+            [(own.OwnershipFailureKind.Loan) true]
+            [_ false]))]
+      [_ false])))
+
+(test
+  ownership-lexical-authority
+  (test.assert-true
+    (normalize-test-lexical-authority? true)
+    "return demands the ended lexical authority")
+  (test.assert-true
+    (normalize-test-lexical-authority? false)
+    "return is independent of the lexical authority"))
+
 ;; A conditional RHS is the only initializer of x. Reading x afterwards must
 ;; fail; eager normalization would incorrectly certify this body. Shadow's
 ;; independently initialized binder must not initialize x despite identical
@@ -2635,7 +2712,64 @@
         [_ (set! ok false)]))
     ok))
 
+(define (normalize-test-cached-positions
+  [shapes : (&mut shapes norm.NormalizeShapes)]
+  [variances : (& variances norm.OwnershipNormalizeVariances)]
+  [id : i64]) : i64
+  (match (norm.normalize-shape-node! shapes variances id false 0)
+    [(norm.NormalizeInt.Ok node) (array-ref shapes.node-len.items node)]
+    [_ -1]))
+
+(define (normalize-test-sibling-rollback?) : bool
+  (let
+    [saved : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [pool : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 2 2)]
+    [other : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 1 1)]
+    [sibling : ast.AstNodePoolContext (ast.ast-node-pool-context-snapshot pool)]
+    [_install : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pool))]
+    [inner : i64 (ast.ty-node-push (& (ast.AstType.I64)))]
+    [id : i64 (ast.ty-node-push (& (ast.AstType.Bool)))]
+    [variances : norm.OwnershipNormalizeVariances
+      (normalize-test-shape-variances false)]
+    [shapes : norm.NormalizeShapes
+      (norm.normalize-shapes-new 0 0 false 1048576 33554432)]
+    [before : i64
+      (normalize-test-cached-positions (&mut shapes) (& variances) id)]
+    [generation : i64 (ast.ty-node-pool-generation-value)]
+    [_other-id : i64
+      (ast.ast-node-pool-context-type-push other (ast.AstType.Bool))]
+    [_other-reset : unit (ast.ast-node-pool-context-reset-to! other 0 0)]
+    [_same-length : unit
+      (ast.ast-node-pool-context-reset-to! sibling 0 (+ id 1))]
+    [unchanged? : bool (= generation (ast.ty-node-pool-generation-value))]
+    [_reset : unit (ast.ast-node-pool-context-reset-to! sibling 0 id)]
+    [reused : i64
+      (ast.ast-node-pool-context-type-push sibling (ast.AstType.Ref 17 inner))]
+    [ok : bool
+      (and
+        unchanged?
+        (= before 0)
+        (= reused id)
+        (=
+          (normalize-test-cached-positions (&mut shapes) (& variances) reused)
+          1)
+        (match (ast.ast-node-pool-context-type-stamp (& pool))
+          [(ast.AstMaybeTypePoolStamp.Some _) true]
+          [_ false]))]
+    (unsafe
+      (ast.ast-node-pool-context-install! saved))
+    (ast.ast-node-pool-context-destroy-storage! pool)
+    (ast.ast-node-pool-context-destroy-storage! other)
+    ok))
+
 (define (compiler-ownership-normalize-self-test) : i64
+  (test.assert-true
+    (normalize-test-sibling-rollback?)
+    "ownership shapes follow type IDs reused after rollback through a sibling pool")
   (test.assert-true
     (normalize-test-shape-differential?)
     "compact shapes: summaries, zips, reborrows and outlives edges match the laid-out walk in both lanes")

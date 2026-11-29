@@ -38,7 +38,7 @@
   [message : String]) : unit
   (assert-owned-string-eq
     (process.result-error-message-or result "<process-ok>")
-    "process: spawn failed"
+    (cfg windows "process: CreateProcessA failed (2)" "process: spawn failed")
     message))
 
 (define (assert-process-spawned
@@ -61,23 +61,7 @@
   [message : String]) : unit
   (assert-owned-string-eq
     (process.child-result-error-message-or result "<process-ok>")
-    "process: spawn failed"
-    message))
-
-(define (assert-process-unsupported
-  [result : process.ResultProcessOutput]
-  [message : String]) : unit
-  (assert-owned-string-eq
-    (process.result-error-message-or result "<process-ok>")
-    (string.copy message)
-    message))
-
-(define (assert-process-child-unsupported
-  [result : process.ResultProcessChild]
-  [message : String]) : unit
-  (assert-owned-string-eq
-    (process.child-result-error-message-or result "<process-ok>")
-    (string.copy message)
+    (cfg windows "process: CreateProcessA failed (2)" "process: spawn failed")
     message))
 
 (define (process-runtime-simple-command) : process.ProcessCommand
@@ -361,16 +345,21 @@
       (assert-process-spawn-failed
         (process.output (process-runtime-windows-missing-command))
         "windows process missing executable")
-      (assert-process-child-unsupported
-        (process.start (process-runtime-windows-command))
-        "process: async child handles are not supported by this runtime")
+      (assert-process-child-spawn-failed
+        (process.start (process-runtime-windows-missing-command))
+        "windows async missing executable")
       (with
-        ([fabricated
-            (process.ProcessChild (box 0))
+        ([child
+            (assert-process-child-ok
+              (process.start (process-runtime-windows-env-command))
+              "windows async start: ")
             process.cleanup-process-child])
-        (assert-process-unsupported
-          (process.wait (&mut fabricated))
-          "process: async child handles are not supported by this runtime"))
+        (assert-process-ok
+          (process.wait (&mut child))
+          0
+          "process-env-value\r\n"
+          ""
+          "windows async env override"))
       42)
     (begin
       (test.assert-true

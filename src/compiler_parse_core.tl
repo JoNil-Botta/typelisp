@@ -1545,36 +1545,48 @@
 ;; The span of the first source-span wrapper reached from EXPR-ID through
 ;; unary, annotation, cast and borrow nodes. A wrapper's own span is its
 ;; sidecar view (an outer wrapper keeps its span as a ReSpan).
-(define (compiler-parse-expr-maybe-span [expr-id : i64]) : CompilerParseMaybeDeclSpan
-  (if (>= (ast.ast-expr-span-wrapper-inner expr-id) 0)
-    (match (ast.ast-expr-view-span expr-id)
-      [(Some span) (Some span)]
-      [(No) None])
-    (match (ast.ast-node-get expr-id)
-      [(or (Unary _ inner) (Ann inner _) (Cast inner _) (Borrow _ _ inner))
-        (compiler-parse-expr-maybe-span inner)]
-      [_ None])))
+(define (compiler-parse-expr-maybe-span
+  [pool : (& pool ast.AstExprNodePoolState)]
+  [expr-id : i64]) : CompilerParseMaybeDeclSpan
+  (match (ast.ast-expr-segment-bases-get pool.segment-bases expr-id)
+    [(Spanned _ _)
+      (match (ast.ast-expr-node-pool-state-view-span pool expr-id)
+        [(Some span) (Some span)]
+        [(No) None])]
+    [(or (Unary _ inner) (Ann inner _) (Cast inner _) (Borrow _ _ inner))
+      (compiler-parse-expr-maybe-span pool inner)]
+    [_ None]))
 
 ;; Definitions and tests record no declaration origin
 ;; (`compiler-parse-decl-origin-needs-record?`): a definition is located by
 ;; its value or body and a test by its own span.
-(define (compiler-parse-decl-body-span [decl : (& ast.AstDecl)]) : CompilerParseMaybeDeclSpan
+(define (compiler-parse-decl-body-span-in-pool
+  [pool : (& pool ast.AstExprNodePoolState)]
+  [decl : (& ast.AstDecl)]) : CompilerParseMaybeDeclSpan
   (match decl
     [(or (Def _ _ _ body) (DefFn _ _ _ _ body _) (DefMacro _ _ _ _ body))
-      (compiler-parse-expr-maybe-span body)]
+      (compiler-parse-expr-maybe-span pool body)]
     [(Test _ _ _ span) (Some span)]
-    [(Unsafe inner-box) (compiler-parse-decl-body-span (& (deref inner-box)))]
+    [(Unsafe inner-box)
+      (compiler-parse-decl-body-span-in-pool pool (& (deref inner-box)))]
     [_ None]))
+
+(define (compiler-parse-decl-body-span [decl : (& ast.AstDecl)]) : CompilerParseMaybeDeclSpan
+  (compiler-parse-decl-body-span-in-pool
+    (& (ast.ast-node-pool-state-capture))
+    decl))
 
 ;; The source span of declaration SLOT of DECLS: its recorded origin, or the
 ;; body span of a declaration that records none.
 (define (compiler-parse-decl-span
+  [pool : (& pool ast.AstExprNodePoolState)]
   [decls : (& decls ast.AstDeclList)]
   [slot : i64]) : CompilerParseMaybeDeclSpan
   (match (compiler-parse-decl-origin-span decls slot)
     [(Some span) (Some span)]
     [(None)
-      (compiler-parse-decl-body-span
+      (compiler-parse-decl-body-span-in-pool
+        pool
         (& (array-ref decls.slots (+ decls.offset slot))))]))
 
 (define (compiler-parse-decl-origin-register-key-maybe!
@@ -9717,7 +9729,8 @@
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [result : ResultAstExpr (parse-ast-expr-with-pools dispatch pools s)]
-    (ast.ast-node-pool-context-install! pools)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
     (match result
       [(Ok expr) (Ok expr)]
       [(Err message) (Err (cdiag.compiler-diagnostic-untagged-message message))])))
@@ -12291,7 +12304,8 @@
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [result : ResultAstMaybeDecl
       (parse-ast-decl-maybe-with-pools dispatch pools s)]
-    (ast.ast-node-pool-context-install! pools)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
     (match result
       [(NoDecl) NoDecl]
       [(SomeDecl decl) (SomeDecl decl)]
@@ -12717,7 +12731,8 @@
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [result : ResultAstProgram
       (parse-ast-source-with-cfg-and-pools src cfgs pools)]
-    (ast.ast-node-pool-context-install! pools)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
     result))
 
 (define (parse-ast-repl-module-macro-call-decl? [decl : (& ast.AstDecl)]) : bool
@@ -12816,7 +12831,8 @@
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [result : ResultAstReplItem
       (parse-ast-repl-source-with-pools src cfgs pools)]
-    (ast.ast-node-pool-context-install! pools)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
     result))
 
 ;; Every parse error becomes a diagnostic through here. A tagged message or a
@@ -13100,7 +13116,8 @@
         src
         cfgs
         pools)]
-    (ast.ast-node-pool-context-install! pools)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
     result))
 
 (define (parse-ast-program-forms-diagnostic-into-vec
@@ -13354,7 +13371,8 @@
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [result : ResultAstProgramDiagnostic
       (parse-ast-source-diagnostic-with-cfg-and-pools path src cfgs pools)]
-    (ast.ast-node-pool-context-install! pools)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
     result))
 
 (define (ast-decl-list-count [decls : (& ast.AstDeclList)]) : i64

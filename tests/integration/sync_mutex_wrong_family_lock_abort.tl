@@ -1,26 +1,22 @@
-;; A genuine registry authority of another family, wrapped as a mutex handle in
-;; safe code, names no mutex: lock aborts (134) before touching the foreign
-;; resource's fields (#7755).
+;; A valid raw transfer for a distinct payload of the same size is rejected.
 (import stdlib.sync)
-(import stdlib.concurrency_registry as registry)
-(import (sync.mutex i64) as mutex_i64)
+(import (sync.mutex i64) as signed)
+(import (sync.mutex u64) as unsigned)
 
 (define (main) : i64
-  (match (unsafe
-    (registry.concurrency-register
-      registry.concurrency-family-channel-i64
-      2
-      11
-      22
-      0
-      0
-      0
-      0
-      0))
-    [(ConcurrencyShareErr) 9]
-    [(ConcurrencyShared authority)
-      (with
-        ([mutex (mutex_i64.Mutex authority) mutex_i64.release])
-        (with
-          ([guard (mutex_i64.lock (& mutex)) mutex_i64.unlock])
-          (mutex_i64.get guard)))]))
+  (match (unsigned.create (cast 23 : u64))
+    [(CreateErr _) 1]
+    [(CreateOk mutex)
+      (let
+        [words : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+        (if (unsafe
+          (unsigned.store-raw! (& mutex) (&mut words) 0))
+          (with
+            ([alias
+                (unsafe
+                  (signed.load-raw (& words) 0))
+                signed.release])
+            (with
+              ([guard (signed.lock (& alias)) signed.unlock])
+              (signed.get guard)))
+          2))]))

@@ -315,7 +315,9 @@
   [alias : i64]
   [pools : ast.AstNodePoolContext]) : CompilerLoadStructuralMemberDemand
   (let
-    [_install-pools : unit (ast.ast-node-pool-context-install! pools)]
+    [_install-pools : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools))]
     (compiler-load-structural-member-demand-from-lazy
       (let
         [bound-5 (load.compiler-load-lazy-empty-surface-summary)]
@@ -400,7 +402,8 @@
         import-root
         cfgs
         pools)]
-    (ast.ast-node-pool-context-install! pools)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
     result))
 
 (define (compiler-load-package-entry-main?
@@ -1459,14 +1462,14 @@
       "app.lib"
       (& (svec.new)))
       [(Ok path) (string.eq path "src/app/lib.tl")]
-      [(Err _) false])
+      [_ false])
     (match (load.compiler-load-resolve-module-import-with-roots
       "src/main.tl"
       "src/"
       "stdlib.core_macros"
       (& (svec.new)))
       [(Ok path) (string.eq path "stdlib/core_macros.tl")]
-      [(Err _) false])))
+      [_ false])))
 
 (define (compiler-load-decl-list-has-wildcard-import?
   [decls : ast.AstDeclList]
@@ -2526,7 +2529,7 @@
         "proj"
         (& deps))
         [(Ok path) (string.eq path "proj/app/lib.tl")]
-        [(Err _) false])
+        [_ false])
       (match (load.compiler-load-resolve-package-import-spec
         "proj/src/main.tl"
         (Module)
@@ -2536,7 +2539,7 @@
         "proj"
         (& deps))
         [(Ok path) (string.eq path "math/src/add.tl")]
-        [(Err _) false])
+        [_ false])
       (load.compiler-load-package-import-externs?
         (Module)
         "math.src.add"
@@ -2573,7 +2576,7 @@
       root
       (& deps))
       [(Ok path) (string.eq path (load.compiler-load-normalize-path dep))]
-      [(Err _) false])))
+      [_ false])))
 
 (define (compiler-load-package-second-root-source-ok?) : bool
   (let
@@ -2633,7 +2636,7 @@
           (& (load.compiler-pkg-deps-empty)))
           [(Ok path)
             (string.eq path (load.compiler-load-normalize-path first-order))]
-          [(Err _) false])]
+          [_ false])]
       (and
         order-ok
         (match (compiler-load-package-file-with-paths-and-roots
@@ -2643,7 +2646,7 @@
           base
           (load.compiler-pkg-deps-empty))
           [(Ok _ _ _ _) true]
-          [(Err _) false])))))
+          [_ false])))))
 
 (define (compiler-load-package-moduleless-pkg-import-id-ok?) : bool
   (let
@@ -3978,7 +3981,7 @@
     "proj"
     (& (compiler-load-pkg-resolve-deps)))
     [(Ok p) (string.eq p expected)]
-    [(Err _) false]))
+    [_ false]))
 
 ;: True when resolving `import-path` fails with exactly `expected`.
 (define (compiler-load-pkg-resolve-rejects?
@@ -3989,7 +3992,7 @@
     "proj"
     (& (compiler-load-pkg-resolve-deps)))
     [(Err m) (string.eq m expected)]
-    [(Ok _) false]))
+    [_ false]))
 
 ;: Aggregate pkg-import resolution self-test.
 (define (compiler-load-pkg-resolve-ok?) : bool

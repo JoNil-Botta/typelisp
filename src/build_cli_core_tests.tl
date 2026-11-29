@@ -2,12 +2,12 @@
 (import cli_option_core as cli_option)
 (cfg test (import package_lock_controls_core as lock_controls))
 (import compiler_target_cfg_core as target_cfg)
+(import compiler_assemble_linux_x64 as linux_asm)
 (import package_profile_core as pkg_profile)
 
 ;; build_cli_core_tests.tl - White-box tests for package builds: paths and
-;; artifact status, direct objects, preflight routes, the package graph and
+;; artifact status, assembly, preflight, the package graph and
 ;; scheduler, TLCI callables, rollback and commit, and worker arguments.
-(cfg test (import compiler_object_windows_sections as coff_sections))
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
@@ -15,6 +15,7 @@
 (cfg test (import stdlib.byte_buf))
 (import stdlib.io)
 (import stdlib.process)
+(cfg test (import stdlib.process_runtime))
 (import stdlib.string)
 (cfg test (import stdlib.str_cat_runtime as str_cat))
 (import stdlib.hashmap)
@@ -24,22 +25,17 @@
 (import (vector.vector String) as cli_svec)
 (import build_run_core)
 (import build_run_core_tests as build_run_tests)
-(cfg test (import compiler_backend as backend))
-(cfg test (import compiler_backend_object as be_object))
 (cfg test (import compiler_ast_types as ast))
 (import compiler_load as load)
 (cfg test (import compiler_intern as ci))
-(cfg test (import compiler_ir_types as ir))
 (cfg test (import compiler_lower as lower))
-(cfg test (import compiler_object as cobj))
-(cfg test (import compiler_object_elf))
+(import compiler_diagnostic)
 (import package_lock_core)
 (import (vector.vector package_lock_core.PackageLockEntry core) as package_lock_entry_vec)
 (cfg test (import compiler_parse_core))
 (cfg test (import tlci_core as tlci))
 (cfg test (import compiler_tlci_native_producer))
 (import build_cli_core as build)
-(cfg test (import compiler_object_elf))
 
 (cfg
   test
@@ -119,127 +115,18 @@
       (build-package-artifact-status-smoke-ok?)
       (io.panic "build package artifact status smoke failed"))))
 
-(cfg
-  test
-  (define (build-package-render-linux-direct-object
-    [kind : load.CompilerPkgKind]
-    [image : cobj.CompilerObjectImage]) : build_run_tests.ResultSourceToolLinuxDirectObject
-    (build_run_tests.source-tool-render-linux-direct-object
-      (match kind
-        [(CompilerPkgKindBin) Bin]
-        [(CompilerPkgKindLib) StaticLib])
-      image)))
-
-(cfg
-  test
-  (test
-    build-package-linux-direct-object-render-parity
-    (match (backend.compiler-backend-emit-source-object-image-for-target
-      "(define (main) : i64 42)"
-      (Linux))
-      [(Err _) (io.panic "Linux object fixture failed")]
-      [(Ok image)
-        (unless
-          (and
-            (match (build-package-render-linux-direct-object
-              (CompilerPkgKindBin)
-              (owned_view.compiler-owned-shared-view image))
-              [(Ok typed)
-                (match (compiler_object_elf.compiler-object-elf-render image)
-                  [(Ok serialized) (string.eq typed serialized)]
-                  [_ false])]
-              [_ false])
-            (match (build-package-render-linux-direct-object
-              (CompilerPkgKindLib)
-              (owned_view.compiler-owned-shared-view image))
-              [(Ok typed)
-                (match (compiler_object_elf.compiler-object-elf-render-archive
-                  image)
-                  [(Ok serialized)
-                    (and
-                      (string.eq typed serialized)
-                      (string.contains (& typed) ".text.main"))]
-                  [_ false])]
-              [_ false]))
-          (io.panic "Linux package direct-object bytes changed"))])))
-
-(cfg
-  test
-  (test
-    build-package-linux-direct-object-missing-entry
-    (match (build-package-render-linux-direct-object
-      (CompilerPkgKindBin)
-      (compiler_object_elf.compiler-object-elf-smoke-image))
-      [(Fallback (MissingEntrySymbol)) unit]
-      [_ (io.panic "Linux package missing-entry reason changed")])))
-
-(cfg
-  test
-  (test
-    build-package-linux-direct-object-source-fallback-parity
-    (match (build_run_tests.source-tool-render-linkable-linux-elf-object
-      (compiler_object_elf.compiler-object-elf-smoke-image))
-      [(Err message)
-        (unless
-          (string.eq
-            message
-            "linux direct object unavailable: missing-entry-symbol")
-          (io.panic "Linux source object fallback lost its typed reason"))]
-      [_ (io.panic "Linux source object accepted an image without entry")])))
-
-(cfg
-  test
-  (define (build-package-linux-direct-object-with-relocation
-    [reloc : cobj.CompilerObjectRelocation]) : build_run_tests.ResultSourceToolLinuxDirectObject
-    (let
-      [fixture : cobj.CompilerObjectImage
-        (compiler_object_elf.compiler-object-elf-smoke-image)]
-      [relocations : cobj.CompilerObjectRelocationList
-        (cobj.compiler-object-relocation-builder-finish
-          (cobj.compiler-object-relocation-builder-push
-            (cobj.compiler-object-relocation-builder-with-capacity 1)
-            reloc))]
-      (build-package-render-linux-direct-object
-        (CompilerPkgKindLib)
-        (cobj.CompilerObjectImage fixture.sections fixture.symbols relocations)))))
-
-(cfg
-  test
-  (define (build-package-linux-direct-object-with-pdata) : build_run_tests.ResultSourceToolLinuxDirectObject
-    (let
-      [fixture : cobj.CompilerObjectImage
-        (compiler_object_elf.compiler-object-elf-smoke-image)]
-      [sections : cobj.CompilerObjectSectionList
-        (cobj.compiler-object-section-builder-finish
-          (cobj.compiler-object-section-builder-push
-            (cobj.compiler-object-section-builder-with-capacity 1)
-            (coff_sections.metadata-section
-              coff_sections.pdata-id
-              ".pdata"
-              (cobj.compiler-object-data-record-builder-finish
-                (cobj.compiler-object-data-record-builder-with-capacity 1)))))]
-      (build-package-render-linux-direct-object
-        (CompilerPkgKindLib)
-        (cobj.CompilerObjectImage sections fixture.symbols fixture.relocations)))))
-
-(cfg
-  test
-  (test
-    build-package-linux-direct-object-typed-serializer-fallbacks
-    (unless
-      (and
-        (match (build-package-linux-direct-object-with-pdata)
-          [(Fallback (ObjectEncoding)) true]
-          [_ false])
-        (match (build-package-linux-direct-object-with-relocation
-          (Relocation cobj.text-id "_tl_empty" (Abs64) "_tl_empty"))
-          [(Fallback (ObjectRelocation)) true]
-          [_ false])
-        (match (build-package-linux-direct-object-with-relocation
-          (Relocation cobj.text-id "_tl_no_site" (Call) "_tl_empty"))
-          [(Fallback (ObjectFixup)) true]
-          [_ false]))
-      (io.panic "Linux package serializer reasons changed"))))
+(test
+  build-package-final-assembly-invalid-fixups
+  (let
+    [fixtures
+      (array
+        ".text\n.rva target\n"
+        ".text\n.long missing_a-missing_b\n"
+        ".text\n.p2align -1\n")]
+    (for [text (& fixtures)]
+      (match (linux_asm.assemble-linux-x64 text)
+        [(Err _) unit]
+        [(Ok _) (io.panic "invalid package assembly was serialized")]))))
 
 (cfg
   test
@@ -658,17 +545,19 @@
             "unreadable/typelisp.pkg"
             resolve-manifest
             (Locked))
-            [(Err message)
+            [(Err (PackageFailure diag))
               (string.eq
-                message
+                (compiler_diagnostic.compiler-diagnostic-message
+                  (& (deref diag)))
                 "build: library package `layer` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries")]
-            [(Ok _) false])
+            [_ false])
           (match (build.build-package-graph-add-node graph-node state)
-            [(Err message)
+            [(Err (PackageFailure diag))
               (string.eq
-                message
+                (compiler_diagnostic.compiler-diagnostic-message
+                  (& (deref diag)))
                 "build: acquired manifest at acquired/layer/typelisp.pkg: library package `layer` cannot declare normal dependency `runtime`; declare `runtime` directly in the consuming application, remove or combine the library dependency, or use `link` for native libraries")]
-            [(Ok _) false]))))
+            [_ false]))))
     (io.panic "build package graph vector smoke failed")))
 
 (cfg
@@ -1296,22 +1185,6 @@
       (build-package-commit-success-cleanup-test-ok?)
       (io.panic "build package commit success cleanup test failed"))))
 
-(cfg
-  test
-  (test
-    build-package-require-direct-object-typed-fallback
-    (unless
-      (and
-        (string.eq
-          (be_object.compiler-direct-object-fallback-transcript
-            (ArtifactKindUnavailable (Windows) StaticLib))
-          "artifact-kind-unavailable|target=windows-x86_64|kind=staticlib")
-        (string.eq
-          (be_object.compiler-direct-object-fallback-transcript
-            (ResourceBudget 513 512))
-          "resource-budget|owned-paths=513|limit=512"))
-      (io.panic "typed object diagnostic formatting failed"))))
-
 (test
   build-package-worker-resolved-deps-args-smoke
   (unless
@@ -1349,6 +1222,118 @@
         (build_run_core.source-tool-args-append expected4 "../local")]
       (build_run_tests.source-tool-string-list-eq? actual expected))
     (io.panic "build package worker resolved deps args smoke failed")))
+
+(cfg
+  test
+  (define (build-package-schedule-test-child-slot-state [slot : i64]) : i64
+    ;; The registry retains an exited child until it is reaped. Inspect its
+    ;; slot in this single-threaded test so a fast child cannot mask a leak.
+    (unsafe
+      (process_runtime.process-runtime-child-registry-ref
+        process_runtime.process-runtime-child-registry-states
+        slot))))
+
+(cfg
+  test
+  (test
+    build-package-worker-start-error-drains-started-child
+    (build-package-rollback-test-expect-ok
+      (fs.try-mkdir-if-missing "target")
+      "create target directory")
+    (build-package-rollback-test-expect-ok
+      (fs.try-mkdir-if-missing "target/exp")
+      "create experiment directory")
+    (let
+      [root : String
+        (match (fs.try-create-temp-dir-in "target/exp" "package-worker-start")
+          [(OkIoString path) path]
+          [(ErrIoString error) (io.panic (io.error-message error))])]
+      [artifact : String (fs.path-join (& root) "worker.done")]
+      [command : process.ProcessCommand
+        (cfg
+          windows
+          (process.command
+            "C:\\Windows\\System32\\cmd.exe"
+            (process.args-cons
+              "/D"
+              (process.args-cons
+                "/C"
+                (process.args-single "echo finished>worker.done"))))
+          (process.command
+            "/bin/sh"
+            (process.args-cons
+              "-c"
+              (process.args-single "printf finished > worker.done"))))]
+      [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
+      [nodes : build.BuildPackageGraphNodeVec
+        (build.build-package-graph-node-vec-push
+          (build.build-package-graph-node-vec-with-capacity 1)
+          (build-package-graph-test-node "second/typelisp.pkg" "second"))]
+      ;; Reject worker two before spawning, independently of the host tools.
+      (set! options.paths.executable "")
+      (match (process.start
+        (process.command-with-cwd command (string.copy (& root))))
+        [(ErrProcessChild error) (io.panic (process.error-message error))]
+        [(OkProcessChild child)
+          (let
+            [slot : i64
+              (%
+                (deref child.authority)
+                process_runtime.process-runtime-child-registry-capacity)]
+            [worker : build.BuildPackageGraphWorker
+              (build.BuildPackageGraphWorker
+                (build-package-graph-test-node "first/typelisp.pkg" "first")
+                (build.BuildPackageArtifactPaths
+                  (string.copy (& artifact))
+                  ""
+                  "")
+                child)]
+            (unless
+              (= (build-package-schedule-test-child-slot-state slot) 1)
+              (io.panic "package scheduler test expected an issued child"))
+            (match (build.build-package-schedule-pass-with
+              (& (native_tools.empty-bindings))
+              nodes
+              (build_string_i64_map.new)
+              (& (build_string_i64_map.new))
+              (& options)
+              (Default)
+              (More worker (box (Empty)))
+              0
+              1
+              1)
+              [(Ok _)
+                (io.panic "package scheduler accepted the invalid worker")]
+              [(Err failure)
+                (let
+                  [message : String
+                    (build.build-package-render-failure failure)]
+                  (unless
+                    (string.eq
+                      message
+                      "build: failed to start package dependency `second`: process: executable path is empty")
+                    (io.panic message)))])
+            (unless
+              (= (build-package-schedule-test-child-slot-state slot) 0)
+              (io.panic "package scheduler returned with an unreaped worker"))
+            (match (io.try-read-file (& artifact))
+              [(ErrIoBytes _)
+                (io.panic
+                  "package scheduler returned before the worker wrote its artifact")]
+              [(OkIoBytes data)
+                (unless
+                  (string.eq
+                    (string.trim
+                      (&
+                        (byte_buf.bytes-to-string (byte_buf.as-bytes (& data)))))
+                    "finished")
+                  (io.panic "package worker artifact was incomplete"))])
+            (build-package-rollback-test-expect-ok
+              (fs.try-remove-file (& artifact))
+              "remove worker artifact")
+            (build-package-rollback-test-expect-ok
+              (fs.try-remove-dir (& root))
+              "remove worker directory"))]))))
 
 ;; A `(link ...)` scope with at most one value per field ("" omits it).
 (cfg
@@ -1436,7 +1421,7 @@
       (Release)
       (Linux))
       [(Ok _) ""]
-      [(Err message) message])))
+      [(Err failure) (build.build-package-render-failure failure)])))
 
 (cfg
   test

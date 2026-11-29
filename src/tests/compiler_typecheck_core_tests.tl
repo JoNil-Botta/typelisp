@@ -146,7 +146,9 @@
         [mode : (& cases str) (& (array-ref cases case-index))]
         [pools : ast.AstNodePoolContext
           (ast.ast-node-pool-context-new-with-capacities 8 8)]
-        [_install : unit (ast.ast-node-pool-context-install! pools)]
+        [_install : unit
+          (unsafe
+            (ast.ast-node-pool-context-install! pools))]
         [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
         [module-id : i64 (ci.intern "carry-owner")]
         [ctx : tc_core.TcContext
@@ -448,7 +450,8 @@
                           top.head)
                         (string.copy (& (array-ref boundary-cases boundary)))))))))))
         (tc_core.tc-job-state-retire-owned-storage! job)
-        (ast.ast-node-pool-context-install! installed)
+        (unsafe
+          (ast.ast-node-pool-context-install! installed))
         (ast.ast-node-pool-context-destroy-storage! pools)))))
 
 (define (tc-hygiene-span-line?
@@ -488,7 +491,8 @@
     [captured-view : i64 -1]
     [name : i64 -1]
     [renamed : i64 -1]
-    (ast.ast-node-pool-context-install! pools)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
     (unless
       alternate?
       (for [index (iterator.range 0 prefix)]
@@ -717,7 +721,8 @@
             (tc-hygiene-span-line? pools out-view false 2)
             (ast.ast-node-pool-context-expr-span-oracle-ok? pools)))
         (tc_core.tc-job-state-retire-owned-storage! job)
-        (ast.ast-node-pool-context-install! previous)
+        (unsafe
+          (ast.ast-node-pool-context-install! previous))
         (ast.ast-node-pool-context-destroy-storage! pools)
         (unsafe
           (arena.set! home))
@@ -777,7 +782,8 @@
         pools
         literal
         (ast.ast-source-span 42 1 42 2))]
-    (ast.ast-node-pool-context-install! pools)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
     (let
       [other-ok? : bool
         (and
@@ -798,7 +804,8 @@
           (tc-hygiene-span-line? pools view false 42)
           (ast.ast-node-pool-context-expr-span-oracle-ok? pools))
         "hygiene on another pool must preserve the installed owner"))
-    (ast.ast-node-pool-context-install! previous)
+    (unsafe
+      (ast.ast-node-pool-context-install! previous))
     (ast.ast-node-pool-context-destroy-storage! pools)))
 
 ;; Copies of core's walk-state field macros: a type named in a macro template
@@ -1798,6 +1805,39 @@
     cbi.compiler-builtin-id-fix-empty
     pools))
 
+;; A proof still pending when its body closes had no certificate to discharge
+;; it: the otherwise checked body is rejected, and the closed state holds no
+;; proof and defers none.
+(test
+  tc-body-sync-proof-pending-at-finish-rejects
+  (let
+    [ctx : tc_core.TcContext
+      (macro-prepare-test-ctx (ast.ast-node-pool-context-capture-active))]
+    [state : tc_core.TcBodyState (tc-body-state-new)]
+    [call : i64 (ast.ast-node-push (Literal (ast.ast-lit-int 0)))]
+    (test.assert-true
+      (not (tc_core.tc-body-sync-proof-defer! state call))
+      "a closed body defers no owner proof")
+    (tc_core.tc-body-sync-proof-open! state true)
+    (test.assert-true
+      (and
+        (tc_core.tc-body-sync-proof-defer! state call)
+        (tc_core.tc-body-sync-proof-defer! state call))
+      "an open body defers the owner proof of a publication call")
+    (test.assert-true
+      (match (tc_core.tc-body-sync-proof-finish! ctx state (Ok))
+        [(Err message)
+          (string.contains
+            (& message)
+            (& (tc_core.tc-sync-owner-proof-message)))]
+        [(Ok) false])
+      "a pending owner proof fails a body that has no certificate")
+    (test.assert-true
+      (match (tc_core.tc-body-sync-proof-finish! ctx state (Ok))
+        [(Ok) (not (tc_core.tc-body-sync-proof-defer! state call))]
+        [(Err _) false])
+      "a finished body holds no proof and defers none")))
+
 (test
   tc-dotted-alias-variant-source-name-boundary
   (let
@@ -1944,14 +1984,18 @@
     [_older-root : i64 (ast.ast-node-pool-context-expr-push older (Var 1))]
     [_owned-root : i64 (ast.ast-node-pool-context-expr-push owned (Var 2))]
     [_owned-next : i64 (ast.ast-node-pool-context-expr-push owned (Var 3))]
-    [_install-older : unit (ast.ast-node-pool-context-install! older)]
+    [_install-older : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! older))]
     [_prepare-longer : unit (tc_core.macro-prepare-transformer-pools! ctx)]
     [longer-installed? : bool (ast.ast-node-pool-context-expr-installed? owned)]
     [_older-grows : i64
       (begin
         (ast.ast-node-pool-context-expr-push older (Var 4))
         (ast.ast-node-pool-context-expr-push older (Var 5)))]
-    [_reinstall-older : unit (ast.ast-node-pool-context-install! older)]
+    [_reinstall-older : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! older))]
     [_prepare-shorter : unit (tc_core.macro-prepare-transformer-pools! ctx)]
     [shorter-captured? : bool
       (and
@@ -1965,21 +2009,27 @@
     [type-ctx : tc_core.TcContext (macro-prepare-test-ctx type-owned)]
     [_type-owned-node : i64
       (ast.ast-node-pool-context-type-push type-owned (Array 0 7937))]
-    [_install-type-older : unit (ast.ast-node-pool-context-install! type-older)]
+    [_install-type-older : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! type-older))]
     [_prepare-type : unit (tc_core.macro-prepare-transformer-pools! type-ctx)]
     [type-longer-installed? : bool
       (ast.ast-node-pool-context-expr-installed? type-owned)]
-    [_install-compat-older : unit (ast.ast-node-pool-context-install! older)]
+    [_install-compat-older : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! older))]
     [compat-unchanged? : bool
       (begin
-        (ast.ast-node-pool-compat-context-use! type-older)
+        (unsafe
+          (ast.ast-node-pool-compat-context-use! type-older))
         (tc_core.macro-prepare-transformer-pools! type-ctx)
         (let
           [unchanged? : bool
             (not (ast.ast-node-pool-context-expr-installed? type-owned))]
           (ast.ast-node-pool-compat-context-clear!)
           unchanged?))]
-    (ast.ast-node-pool-context-install! installed)
+    (unsafe
+      (ast.ast-node-pool-context-install! installed))
     (if (and
       longer-installed?
       shorter-captured?
@@ -2034,7 +2084,8 @@
         [_ false])]
     [compat-ok? : bool
       (begin
-        (ast.ast-node-pool-compat-context-use! pools-a)
+        (unsafe
+          (ast.ast-node-pool-compat-context-use! pools-a))
         (let
           [ok?
             : bool
@@ -2061,13 +2112,15 @@
         [saved : ast.AstNodePoolContext
           (ast.ast-node-pool-context-capture-active)]
         ;; Neither does an ordinary install of another pool.
-        (ast.ast-node-pool-context-install! pools-b)
+        (unsafe
+          (ast.ast-node-pool-context-install! pools-b))
         (let
           [ok? : bool
             (match (tc_core.tc-context-expr-get ctx-a root-b)
               [(Var name) (= name 101)]
               [_ false])]
-          (ast.ast-node-pool-context-install! saved)
+          (unsafe
+            (ast.ast-node-pool-context-install! saved))
           ok?))]
     (if (and
       (= root-a root-b)
@@ -2473,7 +2526,9 @@
     [bases-a : i64 (ast.ast-node-pool-context-expr-segment-bases (& pools-a))]
     [bases-b : i64 (ast.ast-node-pool-context-expr-segment-bases (& pools-b))]
     [root-expr : ast.AstExpr (ast.ast-expr-segment-bases-get bases-a root-a)]
-    [_install-owner : unit (ast.ast-node-pool-context-install! pools-a)]
+    [_install-owner : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools-a))]
     [serial : String
       (tc-diagnostic-span-isolation-transcript
         (ast.ast-node-pool-active-expr-segment-bases)
@@ -2483,7 +2538,9 @@
       (tc-diagnostic-span-isolation-expect-message
         ctx-a
         (tc_core.tc-global-shared-view root-expr))]
-    [_install-decoy : unit (ast.ast-node-pool-context-install! pools-b)]
+    [_install-decoy : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools-b))]
     [isolated : String
       (tc-diagnostic-span-isolation-transcript bases-a session root-a)]
     [isolated-expect : String
@@ -2512,7 +2569,8 @@
         decoy-still-installed?
         (= (ast.ast-node-pool-context-expr-len pools-a) 3)
         (= (ast.ast-node-pool-context-expr-len pools-b) 3))]
-    (ast.ast-node-pool-context-install! installed)
+    (unsafe
+      (ast.ast-node-pool-context-install! installed))
     (if ok?
       unit
       (io.panic "typecheck: diagnostic span pool isolation failed"))))
@@ -2585,12 +2643,16 @@
       (ast.ast-expr-segment-bases-get bases-a (- call-a 3))]
     ;; Parsing an output form installs the parser's pools, so the decoy is
     ;; reinstalled before each read under test.
-    [_decoy-for-name : unit (ast.ast-node-pool-context-install! pools-b)]
+    [_decoy-for-name : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools-b))]
     [callee-name : String
       (match (tc_core.macro-call-callee-name bases-a session spanned-expr)
         [(Some name) name]
         [(No) ""])]
-    [_decoy-for-sexpr : unit (ast.ast-node-pool-context-install! pools-b)]
+    [_decoy-for-sexpr : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools-b))]
     [sexpr-name : i64
       (match (tc_core.macro-expr-to-spanned-sexpr
         (& owner)
@@ -2604,7 +2666,9 @@
                 [_ -1])]
             [_ -1])]
         [(Err _) -1])]
-    [_decoy-for-parse : unit (ast.ast-node-pool-context-install! pools-b)]
+    [_decoy-for-parse : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools-b))]
     [parsed-name : i64
       (macro-read-pool-parsed-name
         (tc_core.macro-parse-decls-from-expr
@@ -2622,7 +2686,8 @@
         (string.eq
           (tc_core.tc-env-key-display session parsed-name)
           "macro-read-isolation/alpha"))]
-    (ast.ast-node-pool-context-install! installed)
+    (unsafe
+      (ast.ast-node-pool-context-install! installed))
     (if ok?
       unit
       (io.panic "typecheck: macro expression read pool isolation failed"))))
@@ -2663,11 +2728,14 @@
     [bases-a : i64 (ast.ast-node-pool-context-expr-segment-bases (& pools-a))]
     [macro-state : tc_core.TcMacroState
       (tc_core.tc-job-state-macro-state (tc_core.tc-job-state-new))]
-    [_decoy : unit (ast.ast-node-pool-context-install! pools-b)]
+    [_decoy : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools-b))]
     [call? : bool (tc_core.tc-call-expr? bases-a (Spanned call-a span))]
     [typed? : bool
       (tc_core.ctfe-node-has-type-literal? bases-a macro-state type-a)]
-    (ast.ast-node-pool-context-install! installed)
+    (unsafe
+      (ast.ast-node-pool-context-install! installed))
     (test.assert-true
       (and (= call-a call-b) (= type-a type-b))
       "the two pools give the probed nodes the same ids")
@@ -3031,7 +3099,8 @@
     [move-aware-rejected? : bool
       (macro-output-move-aware-rejected?
         (tc_core.tc-context-structural-session ctx))]
-    (ast.ast-node-pool-context-install! installed)
+    (unsafe
+      (ast.ast-node-pool-context-install! installed))
     (test.assert-string-eq
       failed
       ""
@@ -3603,7 +3672,14 @@
   [env : tc_core.TcTypeEnv]
   [name : String]
   [name-id : i64]) : tc_core.ResultTcType
-  (tc_core.tc-lookup-dotted-source-visible-mode ctx env name name-id false))
+  (tc_core.tc-lookup-dotted-source-visible-mode
+    ctx
+    env
+    ctx
+    env
+    name
+    name-id
+    false))
 
 (define (tc-bind-cleanup-owner [env : tc_core.TcTypeEnv] [name-id : i64]) : tc_core.TcTypeEnv
   (tc_core.tc-bind-runtime-marker-id
@@ -7361,7 +7437,8 @@
     [integer-ok? : bool false]
     ;; All roots have identical integer ids. The installed integer pool must
     ;; not turn the other owners' float syntax into an integer literal.
-    (ast.ast-node-pool-context-install! pools-a)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools-a))
     (set!
       owned-ok?
       (and
@@ -7409,7 +7486,8 @@
               (= (ast.ast-source-span-start-col span) 5))]
           [_ false])
         (ast.ast-node-pool-context-expr-span-oracle-ok? pools-c)))
-    (ast.ast-node-pool-context-install! pools-b)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools-b))
     (set!
       integer-ok?
       (and
@@ -7430,7 +7508,8 @@
         (not (tc_core.tc-float-literal-expr? ctx-a (Literal (Bool true))))))
     ;; A compatibility pool context does not redirect typechecker reads: the
     ;; owner-A context still reads its integer literal at the shared id.
-    (ast.ast-node-pool-compat-context-use! pools-b)
+    (unsafe
+      (ast.ast-node-pool-compat-context-use! pools-b))
     (set!
       compat-ok?
       (and
@@ -7448,7 +7527,8 @@
           [(Ok ty) (tc_core.tc-type-eq ty (I64))]
           [_ false])))
     (ast.ast-node-pool-compat-context-clear!)
-    (ast.ast-node-pool-context-install! saved)
+    (unsafe
+      (ast.ast-node-pool-context-install! saved))
     (unless
       (and owned-ok? integer-ok? compat-ok?)
       (io.panic
@@ -8180,7 +8260,8 @@
     [restart-ok? : bool false]
     ;; Every argument below is a copied owner-A expression. The unrelated
     ;; installed pool holds other valid views at the same ids.
-    (ast.ast-node-pool-context-install! pools-b)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools-b))
     (set!
       keys-ok?
       (and
@@ -8204,7 +8285,8 @@
         (= (tc_core.tc-call-arg-fact-key ctx-b (& (MacroExpansion 6 0 0))) 0)))
     ;; A compatibility pool context does not redirect typechecker reads: the
     ;; owner-A context keeps its own keys for the same ids.
-    (ast.ast-node-pool-compat-context-use! pools-b)
+    (unsafe
+      (ast.ast-node-pool-compat-context-use! pools-b))
     (set!
       compat-ok?
       (and
@@ -8228,9 +8310,11 @@
     (tc_core.tc-body-type-facts-start-consuming! state)
     ;; Installing the owner, then the decoy again, must not move the facts an
     ;; unchanged context and argument select.
-    (ast.ast-node-pool-context-install! pools-a)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools-a))
     (set! consuming-ok? (tc-call-arg-fact-test-owning-facts? ctx-a env))
-    (ast.ast-node-pool-context-install! pools-b)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools-b))
     (set!
       consuming-ok?
       (and consuming-ok? (tc-call-arg-fact-test-owning-facts? ctx-a env)))
@@ -8258,7 +8342,8 @@
           [(Hit ty) (tc_core.tc-type-eq ty (I32))]
           [(Miss) false])))
     (tc_core.tc-body-type-fact-storage-release! state)
-    (ast.ast-node-pool-context-install! saved)
+    (unsafe
+      (ast.ast-node-pool-context-install! saved))
     (unless
       keys-ok?
       (io.panic
@@ -8386,32 +8471,27 @@
         (tc_core.tc-job-state-thread-name-kind job-b)]
       [name-id : ci.InternId
         (ci.intern-id-from-renderable (ci.intern "thread-kind-owned"))]
-      [a-channel : i64
-        (tc_core.tc-thread-name-kind-owned
-          state-a
-          301
-          401
-          name-id
-          "channel-worker-send")]
+      [a-ordinary : i64
+        (tc_core.tc-thread-name-kind-owned state-a 301 401 name-id "ordinary")]
       [b-spawn : i64
         (tc_core.tc-thread-name-kind-owned state-b 301 401 name-id "spawn")]
       [a-cached : i64
         (tc_core.tc-thread-name-kind-owned state-a 301 401 name-id "spawn")]
       ;; Reusing a numeric ID under a different owner must invalidate A's entry.
       [a-new-owner : i64
-        (tc_core.tc-thread-name-kind-owned state-a 302 402 name-id "ordinary")]
+        (tc_core.tc-thread-name-kind-owned state-a 302 402 name-id "spawn")]
       (tc-job-state-set-thread-name-kind-enabled! job-a false)
       (let
         [uncached : i64
-          (tc_core.tc-thread-name-kind-owned state-a 302 402 name-id "spawn")]
+          (tc_core.tc-thread-name-kind-owned state-a 302 402 name-id "ordinary")]
         [data : tc_core.TcThreadNameKindStateData
           (tc_core.tc-thread-name-kind-state-data state-a)]
         (and
-          (= a-channel 1)
+          (= a-ordinary 0)
           (= b-spawn 2)
-          (= a-cached 1)
-          (= a-new-owner 0)
-          (= uncached 2)
+          (= a-cached 0)
+          (= a-new-owner 2)
+          (= uncached 0)
           (= (tc_i64_i64_map.len (& data.kinds)) 1)
           (< (tc_i64_i64_map.capacity (& data.kinds)) (ci.intern-capacity)))))))
 
@@ -8967,7 +9047,9 @@
         (String))]
     [owners : tc_core.TcStringList
       (tc_core.tc-string-list-add Nil (ci.intern-str owner-id))]
-    [_install-decoy : unit (ast.ast-node-pool-context-install! pools-b)]
+    [_install-decoy : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools-b))]
     [owner-found? : bool
       (tc_core.tc-expr-result-uses-active-cleanup-owner?
         ctx-a
@@ -8990,7 +9072,8 @@
         decoy-still-installed?
         (= (ast.ast-node-pool-context-expr-len pools-a) 1)
         (= (ast.ast-node-pool-context-expr-len pools-b) 1))]
-    (ast.ast-node-pool-context-install! installed)
+    (unsafe
+      (ast.ast-node-pool-context-install! installed))
     (if ok?
       unit
       (io.panic "typecheck: cleanup-owner result walk pool isolation failed"))))
@@ -9314,7 +9397,9 @@
         (ci.intern-source-name-session-capture-active-handle)
         job-state)]
     [env : tc_core.TcTypeEnv (tc_core.tc-empty-env-with-job-state job-state)]
-    [_install-decoy : unit (ast.ast-node-pool-context-install! pools-b)]
+    [_install-decoy : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools-b))]
     [result : tc_core.ResultTcUnit
       (tc_core.tc-quasiquote-template-ok ctx env (Begin template-items))]
     [decoy-still-installed? : bool
@@ -9338,7 +9423,8 @@
         decoy-still-installed?
         (= (ast.ast-node-pool-context-expr-len pools-a) 5)
         (= (ast.ast-node-pool-context-expr-len pools-b) 5))]
-    (ast.ast-node-pool-context-install! prev)
+    (unsafe
+      (ast.ast-node-pool-context-install! prev))
     (if ok?
       unit
       (io.panic "typecheck: quasiquote template pool isolation failed"))))
@@ -10151,8 +10237,10 @@
     out))
 
 ;; The event index lists exactly the module/import rows of the program, in
-;; program order: the prefix's positions, then each unprocessed node's slot
-;; positions from the cursor on.
+;; program order, as (position, marker module id) pairs: the prefix's pairs,
+;; then each unprocessed node's slot pairs from the cursor on. A bare module
+;; marker pairs with its module, every other event with
+;; tc_core.macro-event-no-module.
 (define (macro-segmented-events-match-flat? [state : tc_core.TcJobState]) : bool
   (let
     [data : tc_core.MacroSegmentedProgramViewData
@@ -10161,9 +10249,9 @@
       (tc_core.macro-segmented-program-flatten-raw state)]
     [flat-decls : ast.AstDeclList flat.decls]
     [count : i64 (ast.ast-decl-list-len (& flat-decls))]
-    [expected : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
+    [expected : (__tl_dyn-array i64) (__tl_make-array i64 (* (+ count 1) 2))]
     [expected-count : i64 0]
-    [actual : (__tl_dyn-array i64) (__tl_make-array i64 (+ count 1))]
+    [actual : (__tl_dyn-array i64) (__tl_make-array i64 (* (+ count 1) 2))]
     [actual-count : i64 0]
     [base : i64 (ast.ast-decl-list-len (& data.prefix-rev))]
     [node-address : i64 data.head]
@@ -10173,29 +10261,43 @@
     (while (< index count)
       (when
         (tc_core.macro-decl-list-event-at? (& flat-decls) index)
-        (set! (array-ref expected expected-count) index)
+        (set! (array-ref expected (* expected-count 2)) index)
+        (set!
+          (array-ref expected (+ (* expected-count 2) 1))
+          (ast.ast-decl-list-module-id-at
+            (& flat-decls)
+            index
+            tc_core.macro-event-no-module))
         (+= expected-count 1))
       (+= index 1))
     (set! index 0)
-    (while (< index data.prefix-event-count)
+    (while (< index (* data.prefix-event-count 2))
       (set!
-        (array-ref actual actual-count)
+        (array-ref actual (* actual-count 2))
         (array-ref data.prefix-events index))
+      (set!
+        (array-ref actual (+ (* actual-count 2) 1))
+        (array-ref data.prefix-events (+ index 1)))
       (+= actual-count 1)
-      (+= index 1))
+      (+= index 2))
     (while (and ok (> node-address 0))
       (let
         [node : tc_core.MacroProgramSegmentNodeData
           (tc_core.macro-program-segment-node-data node-address)]
         [first : i64 (+ node.decls.offset start)]
         [end : i64 (+ node.decls.offset (ast.ast-decl-list-len (& node.decls)))]
-        (for [event (iterator.range 0 (array-length node.events))]
+        (for [event (iterator.range 0 (/ (array-length node.events) 2))]
           (let
-            [slot : i64 (array-ref node.events event)]
+            [slot : i64 (array-ref node.events (* event 2))]
             (if (and (>= slot first) (< slot end))
               (if (< actual-count count)
                 (begin
-                  (set! (array-ref actual actual-count) (+ base (- slot first)))
+                  (set!
+                    (array-ref actual (* actual-count 2))
+                    (+ base (- slot first)))
+                  (set!
+                    (array-ref actual (+ (* actual-count 2) 1))
+                    (array-ref node.events (+ (* event 2) 1)))
                   (+= actual-count 1))
                 (set! ok false))
               unit)))
@@ -10204,7 +10306,7 @@
         (set! start 0)))
     (set! ok (and ok (= actual-count expected-count) (= base count)))
     (set! index 0)
-    (while (and ok (< index expected-count))
+    (while (and ok (< index (* expected-count 2)))
       (set! ok (= (array-ref actual index) (array-ref expected index)))
       (+= index 1))
     ok))
@@ -11539,6 +11641,36 @@
 (cfg
   test
   (test
+    comptime-surface-restores-installed-pool-cells
+    (let
+      [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 4 4)]
+      [alias : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-snapshot pools)]
+      [ctx : tc_core.TcContext (tc-selected-test-context alias)]
+      [_select : unit
+        (unsafe
+          (ast.ast-node-pool-context-install! pools))]
+      [checked : tc_core.ResultTcUnit
+        (tc_core.tc-stdlib-comptime-surface-ok ctx)]
+      [same-cells : bool
+        (and
+          (ast.ast-node-pool-context-expr-installed? pools)
+          (ast.ast-node-pool-context-type-installed? (& pools)))]
+      (unsafe
+        (ast.ast-pool-selection-restore! saved))
+      (ast.ast-node-pool-context-destroy-storage! pools)
+      (test.assert-true
+        same-cells
+        "surface check restored the installed pool cells")
+      (match checked
+        [(Ok) unit]
+        [(Err _) (io.panic "empty comptime surface")]))))
+
+(cfg
+  test
+  (test
     type-resolution-cache-live-pool-revision
     (let
       [saved : ast.AstNodePoolContext
@@ -11550,7 +11682,9 @@
         (tc_core.tc-job-state-type-resolution-cache job)]
       [child : i64 (ast.ast-node-pool-context-type-push pools (I64))]
       [alias : ast.AstNodePoolContext (ast.ast-node-pool-context-clone pools)]
-      [_install : unit (ast.ast-node-pool-context-install! pools)]
+      [_install : unit
+        (unsafe
+          (ast.ast-node-pool-context-install! pools))]
       [_bind-alias : unit
         (tc_core.tc-type-resolution-cache-bind-pools-for-job! job alias)]
       [before? : bool
@@ -11565,7 +11699,7 @@
       [reissued : i64 (ast.ty-node-push (& (Var (ci.intern "ReissuedType"))))]
       ;; The alias predates the rollback. Its live cursor still changed.
       [_rebind-alias : unit
-        (tc_core.tc-type-resolution-cache-bind-pools-for-job! job alias)]
+        (tc_core.tc-type-resolution-cache-ensure-bound-for-state! cache)]
       [after? : bool
         (tc_core.tc-type-needs-resolution-id-for-state? cache reissued)]
       [new-epoch : i64
@@ -11574,7 +11708,8 @@
         (tc_core.tc-type-resolution-cache-bind-active-for-state! cache)]
       [rebound-epoch : i64
         (tc_core.tc-type-resolution-cache-state-data cache).epoch]
-      (ast.ast-node-pool-context-install! saved)
+      (unsafe
+        (ast.ast-node-pool-context-install! saved))
       (test.assert-i64-eq child reissued "truncation reissues the same type ID")
       (test.assert-i64-eq
         installed-epoch
@@ -11599,7 +11734,9 @@
           (ast.ast-node-pool-context-capture-active))]
       [pools : ast.AstNodePoolContext
         (ast.ast-node-pool-context-new-with-capacities 4 16)]
-      [_install : unit (ast.ast-node-pool-context-install! pools)]
+      [_install : unit
+        (unsafe
+          (ast.ast-node-pool-context-install! pools))]
       [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
       [ctx : tc_core.TcContext
         (tc_core.tc-context-new-with-source-names-and-job-state
@@ -11691,7 +11828,8 @@
               (test.assert-true
                 (ast.ast-type-eq? actual expected)
                 "function arguments and nested tuples use the same resolution")))))
-      (ast.ast-node-pool-context-install! installed))))
+      (unsafe
+        (ast.ast-node-pool-context-install! installed)))))
 
 (cfg
   test
@@ -11729,7 +11867,8 @@
           (ci.intern-source-name-session-capture-active-handle)
           job-state)]
       [_install-concrete : unit
-        (ast.ast-node-pool-context-install! concrete-pools)]
+        (unsafe
+          (ast.ast-node-pool-context-install! concrete-pools))]
       [concrete-len-before : i64
         (ast.ast-node-pool-context-type-len concrete-pools)]
       [resolved-primitive : ast.AstType (tc_core.tc-resolve-type ctx (I64))]
@@ -11752,7 +11891,8 @@
             (ast.ast-node-pool-context-type-len concrete-pools)
             concrete-len-before))]
       [_install-compatibility : unit
-        (ast.ast-node-pool-context-install! compatibility-pools)]
+        (unsafe
+          (ast.ast-node-pool-context-install! compatibility-pools))]
       [compatibility-len-before : i64
         (ast.ast-node-pool-context-type-len compatibility-pools)]
       [resolved-unresolved : ast.AstType
@@ -11786,7 +11926,8 @@
           (+ compatibility-len-before 1))]
       [compatibility-still-installed? : bool
         (ast.ast-node-pool-context-type-installed? (& compatibility-pools))]
-      (ast.ast-node-pool-context-install! installed)
+      (unsafe
+        (ast.ast-node-pool-context-install! installed))
       (cond
         [(not concrete-unchanged?)
           (io.panic
@@ -12729,7 +12870,8 @@
         [(Ok ty) (tc_core.tc-type-eq ty (Bool))]
         [(Err _) false])]
     [after-success : i64 (tc_core.tc-unbound-suggestion-suppress-depth env)]
-    (ast.ast-node-pool-context-install! saved)
+    (unsafe
+      (ast.ast-node-pool-context-install! saved))
     (unless
       (and failed? succeeded? (= after-error 0) (= after-success 0))
       (io.panic
@@ -12804,7 +12946,9 @@
         ""
         cbi.compiler-builtin-id-fix-empty
         pools-a)]
-    [_install-decoy : unit (ast.ast-node-pool-context-install! pools-b)]
+    [_install-decoy : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools-b))]
     [expr-bases-a : i64 (tc_core.tc-context-expr-bases ctx-a)]
     [expr-bases-b : i64
       (ast.ast-node-pool-context-expr-segment-bases (& pools-b))]
@@ -12861,7 +13005,8 @@
       (tc_core.macro-node-uses-macro? ctx-a expr-bases-b decls macro-b)]
     [decoy-still-installed? : bool
       (ast.ast-node-pool-context-expr-installed? pools-b)]
-    (ast.ast-node-pool-context-install! installed)
+    (unsafe
+      (ast.ast-node-pool-context-install! installed))
     (if (and
       (= literal-a literal-b)
       (= macro-a macro-b)
@@ -14779,7 +14924,9 @@
       (and
         (= past-end (+ value 1))
         (= (ast.ast-node-pool-context-expr-len expanded) past-end))]
-    [_install : unit (ast.ast-node-pool-compat-context-use! expanded)]
+    [_install : unit
+      (unsafe
+        (ast.ast-node-pool-compat-context-use! expanded))]
     [query : bool
       (match (tc_core.tc-expr-with-expected-or-actual
         ctx
@@ -14843,7 +14990,9 @@
             message
             (tc_core.tc-selected-error typed.TypedError.Unknown))]
         [_ false])]
-    [_live : unit (ast.ast-node-pool-context-install! expanded)]
+    [_live : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! expanded))]
     [mirrored-query : bool
       (match (tc_core.tc-expr-with-expected-or-actual
         ctx
@@ -14894,7 +15043,9 @@
     [_restore-intern : unit (ci.intern-compat-state-install! (& intern-state))]
     [unchanged-cursor : bool
       (= (ast.ast-node-pool-context-expr-len pools) past-end)]
-    [_restore-pools : unit (ast.ast-node-pool-context-install! pools)]
+    [_restore-pools : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools))]
     [unpublished : bool
       (and (= store.occurrence-count 0) (= store.type-count 0))]
     (typed.typed-store-retire! (&mut store))
@@ -16571,7 +16722,9 @@
       (ast.ast-node-pool-context-new-with-capacities 32 32)]
     ;; The canonical resolver and its type-list adapters use the current
     ;; reader. Pin it to the same owner as the authored composite type.
-    [_installed : unit (ast.ast-node-pool-context-install! pools)]
+    [_installed : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools))]
     [_reader : unit (ast.ast-node-pool-reader-use! pools)]
     [ctx : tc_core.TcContext (tc-selected-test-context pools)]
     [name : i64 (ci.intern "selected-tuple-parameter")]
@@ -16711,7 +16864,8 @@
           (= store.binder-count 1)))]
     (tc_core.tc-type-env-scoped-runtime-restore! save)
     (typed.typed-store-retire! (&mut store))
-    (ast.ast-node-pool-context-install! installed)
+    (unsafe
+      (ast.ast-node-pool-context-install! installed))
     (if reader-explicit
       (ast.ast-node-pool-reader-use! reader)
       (ast.ast-node-pool-reader-clear!))
@@ -16859,7 +17013,9 @@
     [reader : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [pools : ast.AstNodePoolContext
       (ast.ast-node-pool-context-new-with-capacities 32 32)]
-    [_install : unit (ast.ast-node-pool-context-install! pools)]
+    [_install : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools))]
     [_reader : unit (ast.ast-node-pool-reader-use! pools)]
     [ctx : tc_core.TcContext (tc-selected-test-context pools)]
     [name : i64 (ci.intern "selected-array-parameter")]
@@ -17026,7 +17182,8 @@
           (= store.binder-count 1)))]
     (tc_core.tc-type-env-scoped-runtime-restore! save)
     (typed.typed-store-retire! (&mut store))
-    (ast.ast-node-pool-context-install! installed)
+    (unsafe
+      (ast.ast-node-pool-context-install! installed))
     (if reader-explicit
       (ast.ast-node-pool-reader-use! reader)
       (ast.ast-node-pool-reader-clear!))
@@ -17260,7 +17417,9 @@
   (let
     [_init : unit (cbi.compiler-builtin-initialize-for-parse!)]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
-    [_installed : unit (ast.ast-node-pool-context-install! pools)]
+    [_installed : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools))]
     [_reader : unit (ast.ast-node-pool-reader-use! pools)]
     [ctx : tc_core.TcContext (tc-selected-test-context pools)]
     [brand : i64 (ci.intern "selected-signature-brand")]
@@ -17646,7 +17805,8 @@
     [env : tc_core.TcTypeEnv
       (tc_core.tc-bind-id (tc_core.tc-empty-env) name (String))]
     [saved : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
-    (ast.ast-node-pool-context-install! pools)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
     (let
       [rows : i64 (ast.ast-node-pool-context-expr-len pools)]
       [operand : i64
@@ -17662,7 +17822,8 @@
               operand)]
           [_ -1])]
       [rows-after : i64 (ast.ast-node-pool-context-expr-len pools)]
-      (ast.ast-node-pool-context-install! saved)
+      (unsafe
+        (ast.ast-node-pool-context-install! saved))
       (test.assert-i64-eq
         operand
         arg
@@ -17757,7 +17918,8 @@
         span)]
     [ctx : tc_core.TcContext (tc-literal-pool-test-context pools)]
     [saved : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
-    (ast.ast-node-pool-context-install! pools)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
     ;; Unobserved: the compact marker takes the operand's Spanned place.
     (test.assert-i64-eq
       (tc-caller-marker-test-wrapped
@@ -17856,7 +18018,8 @@
       (tc_core.tc-job-state-set-semantic-observer!
         (tc_core.tc-context-job-state ctx)
         (tc_core.TcSemanticObserver 0))
-      (ast.ast-node-pool-context-install! saved)
+      (unsafe
+        (ast.ast-node-pool-context-install! saved))
       (test.assert-i64-eq
         observed
         var-arg
@@ -18331,7 +18494,9 @@
           (ast.ast-node-pool-context-capture-active)]
         [pools : ast.AstNodePoolContext
           (ast.ast-node-pool-context-new-with-capacities 64 32)]
-        [_install : unit (ast.ast-node-pool-context-install! pools)]
+        [_install : unit
+          (unsafe
+            (ast.ast-node-pool-context-install! pools))]
         [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
         [ctx : tc_core.TcContext
           (tc_core.tc-context-new-with-source-names-and-job-state
@@ -18434,7 +18599,8 @@
                 1
                 "reachable lambda is observed"))))
         (tc_core.compiler-typecheck-reset-file-state-for-job! job)
-        (ast.ast-node-pool-context-install! caller-pools)
+        (unsafe
+          (ast.ast-node-pool-context-install! caller-pools))
         (ast.ast-node-pool-context-destroy-storage! pools)))))
 
 (cfg
@@ -18781,7 +18947,9 @@
           (ast.ast-node-pool-reader-context-current)]
         [pools : ast.AstNodePoolContext
           (ast.ast-node-pool-context-new-with-capacities 64 64)]
-        [_install : unit (ast.ast-node-pool-context-install! pools)]
+        [_install : unit
+          (unsafe
+            (ast.ast-node-pool-context-install! pools))]
         [_reader : unit (ast.ast-node-pool-reader-use! pools)]
         [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
         [i64-ty : ast.AstType ast.AstType.I64]
@@ -18873,7 +19041,8 @@
                   ""
                   message))]
             [_ "UNEXPECTED_OK"])]
-        (ast.ast-node-pool-context-install! previous)
+        (unsafe
+          (ast.ast-node-pool-context-install! previous))
         (if reader-explicit
           (ast.ast-node-pool-reader-use! reader)
           (ast.ast-node-pool-reader-clear!))
@@ -18945,7 +19114,9 @@
     (let
       [pools-a : ast.AstNodePoolContext
         (ast.ast-node-pool-context-new-with-capacities 16 16)]
-      [_use-a : unit (ast.ast-node-pool-compat-context-use! pools-a)]
+      [_use-a : unit
+        (unsafe
+          (ast.ast-node-pool-compat-context-use! pools-a))]
       (ci.intern-reset!)
       (cbi.compiler-builtin-initialize-for-parse!)
       (let
@@ -18985,7 +19156,9 @@
         (let
           [pools-b : ast.AstNodePoolContext
             (ast.ast-node-pool-context-new-with-capacities 16 16)]
-          [_use-b : unit (ast.ast-node-pool-compat-context-use! pools-b)]
+          [_use-b : unit
+            (unsafe
+              (ast.ast-node-pool-compat-context-use! pools-b))]
           [i : i64 0]
           (ci.intern-reset!)
           (cbi.compiler-builtin-initialize-for-parse!)

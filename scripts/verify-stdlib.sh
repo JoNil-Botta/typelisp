@@ -72,6 +72,10 @@ stdlib_host_path() {
 . "$ROOT/scripts/lib-gate.sh"
 gate_compiler
 gate_require_compiler
+if [ "$HOST_OS" = windows ]; then
+    TYPELISP_BIN="$COMPILER" "$ROOT/scripts/verify-process-runtime-windows.sh"
+fi
+
 BOUNDED_POOL_LABEL=stdlib
 . "$ROOT/scripts/lib-bounded-pool.sh"
 
@@ -343,6 +347,7 @@ stdlib/tests/arena_policy_escape_text_buf.tl|fail|cannot escape with-arena 'inne
 stdlib/tests/comptime_api.tl|pass|-
 stdlib/tests/concurrency_registry_unsafe_reject.tl|fail|requires unsafe context
 stdlib/tests/concurrency_registry_test_helpers_reject.tl|fail|unbound name registry.concurrency-test-close-ok
+stdlib/tests/sync_channel_faults_inline.tl|pass|-
 stdlib/tests/comptime_string_literal_reject.tl|fail|expr-string-value expects a string literal Expr
 stdlib/tests/args_api.tl|pass|-
 stdlib/tests/core_macros_api.tl|pass|-

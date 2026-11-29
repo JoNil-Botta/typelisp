@@ -7,7 +7,6 @@
 (import compiler_backend_scalar as be_scalar)
 (import compiler_backend_peephole as be_peephole)
 (import compiler_backend_simd as be_simd)
-(import compiler_backend_object as be_object)
 (import compiler_backend_program_data as be_data)
 (import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_backend_operands as be_operand)
@@ -634,7 +633,7 @@
                         "")))]
                 ;; The address-of result is defined by CompilerIrInstr.AddrOf, never a remat
                 ;; Mov; unreachable.
-                [(or (SpillPair _ _) (Remat _)) ""])]
+                [(or (SpillPair _ _) (Remat _) (RematLoad _)) ""])]
             [(No)
               (let
                 [addr-reg : String
@@ -2932,10 +2931,13 @@
           (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(Store name value ty)
         (let
-          [symbol : String
-            (be_operand.compiler-backend-global-symbol-index
-              ctx.program-index
-              name)]
+          [symbol
+            (try
+              (be_operand.compiler-backend-check-shared-object-symbol
+                ctx.backend-state
+                (be_operand.compiler-backend-global-symbol-index
+                  ctx.program-index
+                  name)))]
           [addr : String (str_cat.str-cat symbol "(%rip)" "")]
           ;; Only word cells take a `Store`: an inline cell is written in place.
           (if (be_facts.compiler-backend-group-type?
@@ -17068,13 +17070,20 @@
   [target : be_state.CompilerBackendTarget]
   [name : String]
   [emit-entry : bool]
-  [plan : be_state.CompilerBackendRuntimePlan]) : String
+  [crt-entry : bool]) : String
   (if (and
     emit-entry
     (be_facts.compiler-backend-target-windows? target)
     (string.eq name "main"))
-    (let
-      [_ : be_state.CompilerBackendRuntimePlan plan]
+    (if crt-entry
+      ;; CRT main receives a C int argc and enters without the TypeLisp
+      ;; startup that installs the current-arena sentinel.
+      "    leaq .L_tl_null_arena(%rip), %rax
+    movq %rax, %gs:0x28
+    movl %ecx, %eax
+    movq %rax, .L_tl_argc(%rip)
+    movq %rdx, .L_tl_argv(%rip)
+"
       "    movq %rcx, .L_tl_argc(%rip)
     movq %rdx, .L_tl_argv(%rip)
 ")
@@ -25599,7 +25608,7 @@
                             program-index
                             name)
                           emit-entry
-                          plan)
+                          crt-entry)
                         (compiler-backend-emit-linux-crt-main-argv-capture
                           target
                           (be_state.compiler-backend-symbol-text-index
@@ -27778,6 +27787,89 @@ tl_shared_object_init:
     program
     (be_state.CompilerBackendTarget.Linux)))
 
+(define (compiler-backend-uses-raw-thread-init?
+  [name : i64]
+  [plan : be_state.CompilerBackendRuntimePlan]
+  [index : be_state.CompilerBackendProgramIndex]
+  [runtime-index : (& be_state.CompilerBackendRuntimeIndex)]
+  [collections : (& be_state.CompilerBackendProgramCollections)]) : bool
+  (let
+    [kinds : i64
+      (be_state.compiler-backend-program-reference-kinds collections name)]
+    (or
+      (and
+        (or
+          (be_data.compiler-backend-runtime-index-calls? runtime-index name)
+          (and
+            (backend_label_i64_map.contains?
+              (& collections.functions.seen)
+              name)
+            (match (be_facts.compiler-backend-index-signature index name)
+              [(Some _ _) true]
+              [(No) false])))
+        (string.eq
+          (be_operand.compiler-backend-call-symbol-index name plan index)
+          be_operand.compiler-backend-raw-thread-init-symbol))
+      (and
+        (!= (bit-and kinds be_state.compiler-backend-reference-data) 0)
+        (string.eq
+          (be_operand.compiler-backend-global-symbol-index index name)
+          be_operand.compiler-backend-raw-thread-init-symbol))
+      (and
+        (!= (bit-and kinds be_state.compiler-backend-reference-address) 0)
+        (string.eq
+          (be_operand.compiler-backend-function-or-global-addr-symbol
+            index
+            name)
+          be_operand.compiler-backend-raw-thread-init-symbol)))))
+
+(define (compiler-backend-references-raw-thread-init?
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
+  [plan : be_state.CompilerBackendRuntimePlan]
+  [index : be_state.CompilerBackendProgramIndex]
+  [runtime-index : (& be_state.CompilerBackendRuntimeIndex)]
+  [collections : (& be_state.CompilerBackendProgramCollections)]) : bool
+  (when
+    (compiler-backend-uses-raw-thread-init?
+      cbi.compiler-builtin-id-tl-thread-init
+      plan
+      index
+      runtime-index
+      collections)
+    (return true))
+  ;; The builtin can be called directly or reached through an extern's
+  ;; logical, source, or linker identity.
+  (for [i (iterator.range 0 externs.len)]
+    (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs i)
+      [(Extern name source _ _ _ link _ _ _ _ _ _)
+        (when
+          (or
+            (compiler-backend-uses-raw-thread-init?
+              name
+              plan
+              index
+              runtime-index
+              collections)
+            (and
+              (!= source name)
+              (compiler-backend-uses-raw-thread-init?
+                source
+                plan
+                index
+                runtime-index
+                collections))
+            (and
+              (!= link name)
+              (!= link source)
+              (compiler-backend-uses-raw-thread-init?
+                link
+                plan
+                index
+                runtime-index
+                collections)))
+          (return true))]))
+  false)
+
 (define (compiler-backend-emit-program-buffer-after-index
   [type-segment-bases : i64]
   [_program : compiler_ir_types.CompilerIrProgram]
@@ -27794,6 +27886,18 @@ tl_shared_object_init:
   [collections : be_state.CompilerBackendProgramCollections]
   [emit-entry : bool]
   [crt-entry : bool]) : be_state.ResultCompilerBackendBuffer
+  ;; Check before lowering operands. Select fusion and rematerialization can
+  ;; emit operands through routines that only return assembly text.
+  (when
+    (and
+      target-policy.shared-object
+      (compiler-backend-references-raw-thread-init?
+        (& externs)
+        plan
+        program-index
+        (& runtime-index)
+        (& collections)))
+    (return (Err (be_operand.compiler-backend-shared-object-thread-diagnostic))))
   (let
     [target : be_state.CompilerBackendTarget target-policy.target]
     [debug? : bool
@@ -28358,36 +28462,6 @@ tl_shared_object_init:
     (be_state.compiler-backend-state-retire-function-state! backend-state)
     (be_state.compiler-backend-state-clear-emission-arena! backend-state)
     result))
-
-(define (compiler-backend-object-program-eligibility-with-pools-and-profile-state
-  [backend-state : be_state.CompilerBackendState]
-  [pools : compiler_ast_types.AstNodePoolContext]
-  [program : compiler_ir_types.CompilerIrProgram]
-  [target : be_state.CompilerBackendTarget]
-  [profile-state : profile_state.CompilerProfileState]) : be_state.CompilerBackendObjectEligibility
-  (if (or
-    (>
-      (string.string-length
-        (compiler-backend-state-authorize-return-storage!
-          backend-state
-          pools
-          program
-          target))
-      0)
-    (and
-      (be_state.compiler-backend-state-scalar-registers-enabled? backend-state)
-      (compiler-backend-program-has-cold-decl? (& program))))
-    ;; The object emitter reports return-storage authority problems as errors,
-    ;; and programs with eligible cold functions/decls at -O2/-Os take the
-    ;; driver's assembly fallback so cold size policy and filtered outlining run.
-    (be_state.CompilerBackendObjectEligibility.Unsupported
-      (be_state.compiler-backend-object-unsupported-semantics-category))
-    (be_object.compiler-backend-object-program-eligibility-with-type-segment-bases-and-profile-state
-      backend-state
-      (compiler_ast_types.ast-node-pool-context-type-segment-bases pools)
-      program
-      target
-      profile-state)))
 
 (define (compiler-backend-peephole-records-retire!
   [stream : be_state.CompilerBackendStreamState]) : unit
@@ -29326,25 +29400,6 @@ tl_shared_object_init:
             (Scalar)
             spans
             true)]
-        (compiler_lower.compiler-lower-arena-state-release!
-          (compiler_lower.compiler-lower-state-arenas lower-state))
-        result)]
-    [(Err diag) (Err diag)]))
-
-(define (compiler-backend-emit-source-object-image-for-target
-  [src : String]
-  [target : be_state.CompilerBackendTarget]) : be_state.ResultCompilerBackendObject
-  (match (compiler-backend-lower-source-for-target src target)
-    [(Ok program spans lower-state)
-      (let
-        [result : be_state.ResultCompilerBackendObject
-          (be_object.compiler-backend-emit-program-object-image-target-with-mode-and-crt
-            program
-            target
-            (Scalar)
-            spans
-            true
-            false)]
         (compiler_lower.compiler-lower-arena-state-release!
           (compiler_lower.compiler-lower-state-arenas lower-state))
         result)]

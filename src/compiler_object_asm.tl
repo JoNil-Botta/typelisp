@@ -1,7 +1,5 @@
-;; compiler_object_asm.tl - Render a structured x86-64 object image as GNU
-;; assembly. This is a cheap side-artifact path for direct object emission: it
-;; preserves the already-selected instruction bytes and relocatable operations
-;; without running lowering, optimization, or instruction selection again.
+;; Render structured data records for final assembly and provide a text oracle
+;; for object-image layout tests.
 (import compiler_object_layout as layout)
 (cfg test (import compiler_object_windows_sections as coff_sections))
 (import stdlib.iterator)

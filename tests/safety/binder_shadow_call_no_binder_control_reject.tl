@@ -1,4 +1,4 @@
-;; Control for #9751: with no binder the call keeps its argument 1 mismatch.
+;; Control for #9751: with no binder the call still rejects argument 2.
 (defstruct RefBox
   (:lifetimes a)
   (value (& a i64)))

@@ -1093,6 +1093,219 @@ See also:
       (+= start 1))
     found))
 
+(define (diagnostic-explain-e0401)
+  (:cold) : String
+  "E0401: cannot read package manifest
+
+  Description:
+    TypeLisp could not open or read the package manifest.
+
+  Minimal failing example:
+    Run `typelisp build` with `--manifest-path missing.pkg`.
+
+  Fix:
+    Point `--manifest-path` at a readable `(package ...)` file. Without that
+    option, run the command below a directory containing typelisp.pkg.
+
+  See also:
+    A missing dependency manifest identifies the dependency source or the
+    dependency's typelisp.pkg. The application manifest declares its root.
+")
+
+(define (diagnostic-explain-e0402)
+  (:cold) : String
+  "E0402: malformed package manifest
+
+  Description:
+    The lexer or reader could not read the manifest, or its outer form was
+    not a package declaration.
+
+  Minimal failing example:
+    (package (name \"app\") (version \"1\")
+
+  Fix:
+    Close the package form with `)`. Use one `(package ...)` form with
+    fields such as `(name \"app\")` and `(version \"1\")`.
+
+  See also:
+    The primary location is in the manifest itself. A source import may
+    be shown as a secondary location when it caused the manifest to load.
+")
+
+(define (diagnostic-explain-e0403)
+  (:cold) : String
+  "E0403: invalid package manifest
+
+  Description:
+    The package form was readable but contained a bad or duplicate field, or
+    the loader could not infer an omitted setting.
+
+  Minimal failing example:
+    (package (name \"app\") (version \"1\") (name \"again\"))
+
+  Fix:
+    Keep one `name` field. Use the field-specific help to correct unknown
+    fields, invalid values, or an ambiguous default entry.
+
+  See also:
+    The marked field belongs to the package being read, which may be a
+    dependency with its own typelisp.pkg.
+")
+
+(define (diagnostic-explain-e0404)
+  (:cold) : String
+  "E0404: package dependency violates policy
+
+  Description:
+    A dependency declaration broke a package policy. Static libraries
+    cannot declare normal dependencies. A Git `rev` must be a full,
+    lowercase hexadecimal object ID of 40 or 64 digits.
+
+  Minimal failing example:
+    (package (name \"layer\") (version \"1\") (kind \"staticlib\")
+      (dependencies (core \"../core\")))
+
+  Fix:
+    Declare `core` directly in the consuming application or merge the two
+    libraries. For Git, use a full object ID or a `tag` or `branch` pin.
+
+  See also:
+    For a library, the source span points to its kind. The consuming
+    application's dependency declaration is in a different manifest.
+")
+
+(define (diagnostic-explain-e0405)
+  (:cold) : String
+  "E0405: invalid package dependency graph
+
+  Description:
+    A resolved dependency could not enter the package graph, for example
+    because an application uses a binary package as a normal dependency.
+
+  Minimal failing example:
+    (dependencies (helper \"../helper\"))
+    ;; ../helper/typelisp.pkg declares (kind \"bin\").
+
+  Fix:
+    Point `helper` at a dependency-free `staticlib` package.
+
+  See also:
+    The diagnostic identifies the rejected dependency's manifest. Follow
+    the alias back to the `dependencies` field in the application.
+")
+
+(define (diagnostic-explain-e0406)
+  (:cold) : String
+  "E0406: invalid package lockfile
+
+  Description:
+    The lockfile could not be parsed or it contained invalid fields or pins.
+
+  Minimal failing example:
+    (typelisp-lock (version \"v1\") (dependencies
+      (dependency (alias \"remote\") (url \"https://github.com/acme/lib.git\")
+        (pin (tag \"v1\")) (commit \"abc\"))))
+
+  Fix:
+    Restore a valid lockfile from version control or move the malformed
+    file aside and run `typelisp build` with `--update-lock`.
+
+  See also:
+    The lockfile is separate from typelisp.pkg. `--update-lock` resolves
+    valid inputs and still reports a malformed existing lockfile.
+")
+
+(define (diagnostic-explain-e0407)
+  (:cold) : String
+  "E0407: package lock does not match manifest
+
+  Description:
+    The existing lockfile did not describe the requested graph under
+    `--locked`, or a required lock entry was missing.
+
+  Minimal failing example:
+    ;; typelisp.pkg changes (tag \"v1\") to (tag \"v2\").
+    Run `typelisp build` with `--locked`.
+
+  Fix:
+    Run `typelisp build` with `--update-lock` and the desired manifest. Review
+    and commit the resulting typelisp.lock.
+
+  See also:
+    Compare the alias, URL and pin in typelisp.pkg and typelisp.lock.
+    `--locked` does not rewrite typelisp.lock.
+")
+
+(define (diagnostic-explain-e0408)
+  (:cold) : String
+  "E0408: package lock transaction failed
+
+  Description:
+    Reading or publishing typelisp.lock failed. Publication can fail if
+    the destination is unwritable or another writer changes the lock.
+
+  Minimal failing example:
+    Run `typelisp build` with `--update-lock`.
+    ;; typelisp.lock is in a directory that cannot be written.
+
+  Fix:
+    Check the destination path and permissions. When another build is
+    updating the lock, let it finish and retry against the new file.
+
+  See also:
+    The transaction identifies its lockfile path. Check the live lockfile
+    alongside the manifest after any failed update.
+")
+
+(define (diagnostic-explain-e0409)
+  (:cold) : String
+  "E0409: cannot admit package cache entry
+
+  Description:
+    A required package cache entry or artifact could not be read, built, or
+    installed. Prebuilt dependency archives and interfaces are required
+    on routes that consume those artifacts.
+
+  Minimal failing example:
+    (dependencies (helper \"../helper\"))
+    Run `typelisp test` with `--list` and `--manifest-path typelisp.pkg`.
+    ;; The package is already configured for tests.
+    ;; ../helper/target/dev/helper.tli does not exist.
+
+  Fix:
+    Build the dependency for the same target and package profile. For a
+    fetched cache entry, check its directory and write permissions.
+
+  See also:
+    The path may refer to an archive, interface, or cache directory outside
+    the consuming package.
+")
+
+(define (diagnostic-explain-e0410)
+  (:cold) : String
+  "E0410: package cache integrity failure
+
+  Description:
+    A checkout or prebuilt package artifact failed an integrity check. An
+    interface or companion may be malformed, belong to another compiler
+    or target, or fail to match current sources. A fetched checkout can
+    also contain an out-of-root path.
+
+  Minimal failing example:
+    (dependencies (helper \"../helper\"))
+    Run `typelisp test` with `--list` and `--manifest-path typelisp.pkg`.
+    ;; ../helper/target/dev/helper.tli contains truncated data.
+
+  Fix:
+    Rebuild dependency artifacts from the current sources and compiler.
+    For a fetched package, use a valid locked checkout whose files remain
+    inside the checkout root.
+
+  See also:
+    The failing artifact or checkout belongs to the dependency. Check its
+    manifest, source root and applicable lock entry together.
+")
+
 (define (diagnostic-explain-e0501)
   (:cold) : String
   "E0501: macro namespace error
@@ -1398,6 +1611,26 @@ See also:
         code
         (cdiag.compiler-diagnostic-code-load-duplicate-module))
       (DiagnosticExplainDetailed (diagnostic-explain-e0307))]
+    [(diagnostic-explain-ascii-case-eq code "E0401")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0401))]
+    [(diagnostic-explain-ascii-case-eq code "E0402")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0402))]
+    [(diagnostic-explain-ascii-case-eq code "E0403")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0403))]
+    [(diagnostic-explain-ascii-case-eq code "E0404")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0404))]
+    [(diagnostic-explain-ascii-case-eq code "E0405")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0405))]
+    [(diagnostic-explain-ascii-case-eq code "E0406")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0406))]
+    [(diagnostic-explain-ascii-case-eq code "E0407")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0407))]
+    [(diagnostic-explain-ascii-case-eq code "E0408")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0408))]
+    [(diagnostic-explain-ascii-case-eq code "E0409")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0409))]
+    [(diagnostic-explain-ascii-case-eq code "E0410")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0410))]
     [(diagnostic-explain-ascii-case-eq code "E0501")
       (DiagnosticExplainDetailed (diagnostic-explain-e0501))]
     [(diagnostic-explain-ascii-case-eq code "E0502")

@@ -465,8 +465,9 @@
   (if (=
     (compiler_ast_types.ast-node-pool-owner-arena-handle)
     (compiler_ast_types.ast-node-pool-context-owner-arena pools))
-    (compiler_ast_types.ast-node-pool-context-install!
-      (array-ref compiler-driver-detached-compat-pools 0))
+    (unsafe
+      (compiler_ast_types.ast-node-pool-context-install!
+        (array-ref compiler-driver-detached-compat-pools 0)))
     unit))
 
 (define (compiler-driver-state-new-for-compile-with-load-session
@@ -606,8 +607,9 @@
   (set!
     (array-ref compiler-driver-active-state-surface-arena 0)
     (compiler-driver-state-surface-arena state))
-  (compiler_ast_types.ast-node-pool-context-install!
-    (compiler-driver-state-pool-context state)))
+  (unsafe
+    (compiler_ast_types.ast-node-pool-context-install!
+      (compiler-driver-state-pool-context state))))
 
 ;; The most recently installed driver state's own pool arena, or 0 when no
 ;; state is installed. The allocation snapshot reports this as `state-pool-arena`
@@ -739,6 +741,14 @@
           0
           (compiler_lower.compiler-lower-arena-state-scratch-arena
             (& (compiler_lower.compiler-lower-state-arenas lower-state)))))
+      (allocation_profile.compiler-allocation-profile-control!
+        2
+        phase
+        "lower-canonical-path-memo"
+        (if (= lower-state.address 0)
+          0
+          (compiler_lower.compiler-lower-state-canonical-path-memo-arena
+            lower-state)))
       (allocation_profile.compiler-allocation-profile-control!
         2
         phase
@@ -1196,8 +1206,8 @@
 ;; Release only the arenas named by this job's own cells.
 (define (compiler-driver-state-release-lower-arenas!
   [state : CompilerDriverState]) : unit
-  (compiler_lower.compiler-lower-arena-state-release!
-    (compiler-driver-state-owned-lower-arenas state)))
+  (compiler_lower.compiler-lower-state-release-arenas!
+    (compiler-driver-state-owned-lower-state state)))
 
 (define (compiler-driver-state-reset-lower! [state : CompilerDriverState]) : unit
   (compiler_lower.compiler-lower-state-reset!
@@ -1425,7 +1435,7 @@
   [graph-cfgs : sym_i64_env.SymI64Env]
   [graph-roots : (& svec.Vec)]
   [opt-level : i64]
-  [require-archive : bool]) : tli_cli.ResultTliCatalogOpen
+  [require-archive : bool]) : tli_cli.ResultTliPackageCatalogOpen
   (match (compiler-driver-open-tli-catalog-for-session!
     load-state
     entry-path
@@ -1434,9 +1444,14 @@
     cfgs
     opt-level
     require-archive)
-    [(Err msg) (tli_cli.ResultTliCatalogOpen.Err msg)]
+    [(Err msg)
+      (Err
+        (box
+          (compiler_diagnostic.compiler-diagnostic-at-start
+            (string.copy entry-path)
+            msg)))]
     [(Ok)
-      (tli_cli.tli-open-transitive-package-deps-for-session!
+      (tli_cli.tli-open-transitive-package-deps-diagnostic-for-session!
         load-state
         manifest-dir
         deps
@@ -2937,14 +2952,13 @@
   (compiler_lower.compiler-lower-arena-state-release-scratch!
     (& (compiler_lower.compiler-lower-state-arenas lower-state))))
 
-;; Package builds may run TLci, direct-object, and doctest passes after an
-;; assembly emit while keeping the loaded AST alive. A full file-state reset
+;; Package builds may run TLCI and doctest passes after an assembly emit while
+;; keeping the loaded AST alive. A full file-state reset
 ;; would invalidate those loaded pools, but the lowered IR has already been
 ;; consumed by the backend and can be dropped at any opt level.
 (define (compiler-driver-release-lower-arenas-after-emit!
   [lower-state : compiler_lower.CompilerLowerState]) : unit
-  (compiler_lower.compiler-lower-arena-state-release!
-    (compiler_lower.compiler-lower-state-arenas lower-state)))
+  (compiler_lower.compiler-lower-state-release-arenas! lower-state))
 
 (define (compiler-driver-representation-index-for-backend
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -3294,6 +3308,19 @@
 (defenum CompilerDriverEmitted
   (Emitted ResultCompilerDriverEmit compiler_diagnostic.CompilerAdvisoryList))
 
+(define (compiler-driver-machine-outlining?
+  [closed-executable : bool]
+  [opt-level : i64]
+  [emit-entry : bool]
+  [crt-entry : bool]
+  [debug? : bool]) : bool
+  (and
+    closed-executable
+    (opt_level.opt-level-full? opt-level)
+    emit-entry
+    (not crt-entry)
+    (not debug?)))
+
 (define (compiler-driver-set-closed-executable!
   [backend-state : be_state.CompilerBackendState]
   [closed-executable : bool]
@@ -3303,12 +3330,12 @@
   [debug? : bool]) : unit
   (be_state.compiler-backend-state-set-closed-executable!
     backend-state
-    (and
+    (compiler-driver-machine-outlining?
       closed-executable
-      (opt_level.opt-level-full? opt-level)
+      opt-level
       emit-entry
-      (not crt-entry)
-      (not debug?))))
+      crt-entry
+      debug?)))
 
 ;; One lowered result's emit: keep the program shells retirement needs,
 ;; retire the lowered source arena around the route's emit body, then drop
@@ -5248,7 +5275,7 @@
 (define (compiler-driver-restore-parent-session!
   [home : arena.Arena]
   [parent : compiler_load.CompilerLoadSessionState]
-  [pools : compiler_ast_types.AstNodePoolContext]
+  [pools : compiler_ast_types.AstPoolSelection]
   [interns : ci.InternCompatState]
   [builtins : cbi.CompilerBuiltinIdsState]) : unit
   (in-arena
@@ -5257,8 +5284,7 @@
       ;; unsafe: installs global intern state; replaced before this arena ends
       (ci.intern-compat-state-install! interns))
     (unsafe
-      ;; unsafe: installs global AST pool state; replaced before this arena ends
-      (compiler_ast_types.ast-node-pool-context-install! pools))
+      (compiler_ast_types.ast-pool-selection-restore! pools))
     (if (array-ref parent.intern-state-ready 0)
       (unsafe
         ;; unsafe: installs the global load session; replaced before this arena ends
@@ -5280,7 +5306,7 @@
   (state CompilerDriverState)
   (frontend-arena (__tl_dyn-array i64))
   (home arena.Arena)
-  (home-pools compiler_ast_types.AstNodePoolContext)
+  (home-pools compiler_ast_types.AstPoolSelection)
   (home-interns ci.InternCompatState)
   (home-builtins cbi.CompilerBuiltinIdsState)
   (parent compiler_load.CompilerLoadSessionState)
@@ -5298,8 +5324,8 @@
   [home : arena.Arena]
   [paths : (& cli_option.CompilerInvocationPaths)]) : CompilerDriverPackageRuntimeScope
   (let
-    [home-pools : compiler_ast_types.AstNodePoolContext
-      (compiler_ast_types.ast-node-pool-context-capture-active)]
+    [home-pools : compiler_ast_types.AstPoolSelection
+      (compiler_ast_types.ast-pool-selection-save)]
     [home-interns : ci.InternCompatState
       (ci.intern-compat-state-capture-active)]
     [home-builtins : cbi.CompilerBuiltinIdsState (cbi.state-capture)]
@@ -5411,7 +5437,7 @@
   [graph-cfgs : sym_i64_env.SymI64Env]
   [graph-roots : (& svec.Vec)]
   [opt-level : i64]
-  [require-archive : bool]) : tli_cli.ResultTliCatalogOpen
+  [require-archive : bool]) : tli_cli.ResultTliPackageCatalogOpen
   (compiler-driver-open-package-tli-catalogs-for-session!
     (& scope.state.load-session)
     entry-path
@@ -5640,8 +5666,8 @@
     [home : arena.Arena (arena.current)]
     [parent : compiler_load.CompilerLoadSessionState
       (compiler_load.compiler-load-active-session-state-shared-view)]
-    [home-pools : compiler_ast_types.AstNodePoolContext
-      (compiler_ast_types.ast-node-pool-context-capture-active)]
+    [home-pools : compiler_ast_types.AstPoolSelection
+      (compiler_ast_types.ast-pool-selection-save)]
     [home-interns : ci.InternCompatState
       (ci.intern-compat-state-capture-active)]
     [home-builtins : cbi.CompilerBuiltinIdsState (cbi.state-capture)]
@@ -5659,7 +5685,6 @@
             (& parent.invocation-paths))]
         [_install-pools : unit
           (unsafe
-            ;; unsafe: installs global AST pool state; replaced before this arena ends
             (compiler_ast_types.ast-node-pool-context-install! pools))]
         [_install-interns : unit
           (unsafe
@@ -5689,7 +5714,7 @@
         [_open-tli : unit
           (unsafe
             ;; unsafe: TLI bundles own their own arenas and are released below
-            (match (tli_cli.tli-open-transitive-package-deps-for-session!
+            (match (tli_cli.tli-open-transitive-package-deps-diagnostic-for-session!
               (& state)
               (& manifest-dir)
               (& deps)

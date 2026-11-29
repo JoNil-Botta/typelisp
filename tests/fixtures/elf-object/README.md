@@ -27,9 +27,9 @@ per-row options are recorded in `producers.tsv`; generation additionally uses
 `-ffile-prefix-map` and `-fdebug-prefix-map`. Clang/GCC GNU2 use
 `-mtls-dialect=gnu2`. SFrame uses GCC `-Wa,--gsframe=yes`. The TypeLisp fixture
 uses public `build --direct --target linux-x86_64 --backend-mode scalar
---opt-level 2` with `TYPELISP_LINUX_DIRECT_OBJECT=1`; an assembler stub fails,
+--opt-level 2`. A failing external assembler stub checks the in-process path,
 and an ld wrapper captures the actual temporary object before delegating to
-GNU ld. This verifies the direct writer rather than an assembler fallback.
+GNU ld.
 
 Generation saves GNU `readelf -W -S -s -r -g -n` output and, where available,
 LLVM JSON under `target/exp/elf-object-fixtures/`. `.expected` files are the

@@ -1,18 +1,12 @@
 ;; Isolated process: poison every registry row to exercise fail-closed capacity.
 (import stdlib.concurrency_registry as registry)
 
+(define test-family : i64
+  3)
+
 (define (registration-fails?) : bool
   (match (unsafe
-    (registry.concurrency-register
-      registry.concurrency-family-channel-i64
-      2
-      1
-      2
-      0
-      0
-      0
-      0
-      0))
+    (registry.concurrency-register test-family 2 1 2 0 0 0 0 0))
     [(ConcurrencyShareErr) true]
     [(ConcurrencyShared _) false]))
 

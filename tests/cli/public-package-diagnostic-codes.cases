@@ -22,6 +22,11 @@ exit 1
 stdout empty
 stderr contains error[E0401]:
 stderr contains missing.pkg:1:1
+step missing-json
+exec "{{compiler}}" build --message-format json --manifest-path "{{dir}}/missing.pkg" > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -e -s --arg path "{{dir}}/missing.pkg" '[.[] | select(.kind == "diagnostic") | [.code, .primary.path]] == [["E0401", $path]] and .[-1].kind == "command-status" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
 step missing-check
 run check --manifest-path "{{dir}}/missing.pkg"
 exit 1
@@ -47,6 +52,11 @@ stdout empty
 stderr contains error[E0403]:
 stderr contains duplicate manifest field
 stderr contains duplicate.pkg:1:
+step duplicate-check-json
+exec "{{compiler}}" check --message-format json --manifest-path "{{dir}}/duplicate.pkg" > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -e -s --arg path "{{dir}}/duplicate.pkg" '[.[] | select(.kind == "diagnostic") | [.code, .primary.path]] == [["E0403", $path]] and .[-1].kind == "command-status" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
 step duplicate-test-list
 run test --list --manifest-path "{{dir}}/duplicate.pkg"
 exit 1
@@ -139,6 +149,11 @@ stderr contains missing-answer
 file helper/typelisp.pkg
 (package (name "helper") (version "1") (name "duplicate") (kind staticlib))
 end-file
+step build-dependency-manifest-json
+exec "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -e -s --arg path "{{dir}}/helper/typelisp.pkg" '[.[] | select(.kind == "diagnostic") | [.code, .primary.path]] == [["E0403", $path]] and .[-1].kind == "command-status" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
 step test-worker-manifest
 run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 exit 1
@@ -149,6 +164,11 @@ run lint --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 exit 1
 stderr match ^dependency .*: invalid package manifest: error\[E0403\]:
 stderr contains helper/typelisp.pkg:1:
+step lint-worker-manifest-json
+exec "{{compiler}}" lint --message-format json --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -e -s --arg path "{{dir}}/helper/typelisp.pkg" '[.[] | select(.kind == "diagnostic") | [.code, .primary.path]] == [["E0403", $path]] and .[-1].kind == "command-status" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
 step doc-worker-manifest
 run doc --test --manifest-path "{{dir}}/typelisp.pkg"
 exit 1

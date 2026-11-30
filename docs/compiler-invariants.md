@@ -2892,6 +2892,7 @@ table and the gates; read it before changing CI structure.
 
 `typelisp --help` lists the commands and the global and common options;
 `typelisp <command> --help` shows each command's options.
+See [Machine-readable CLI events](cli-events.md) for the build, check and lint NDJSON stream.
 
 `cli_option_core.tl` owns common compile-option parsing, singleton presence,
 repeatable root/cfg ordering and diagnostics. Commands start from the shared

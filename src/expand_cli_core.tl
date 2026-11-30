@@ -173,7 +173,7 @@
   (let
     [count : i64 (cdiag.compiler-diagnostic-list-count diagnostics)]
     [index : i64 0]
-    [sources : compiler_driver_core.CompilerDriverDiagnosticSources
+    [sources : cdiag.CompilerDiagnosticSources
       (compiler_driver_core.compiler-driver-diagnostic-sources-new)]
     (while (< index count)
       (io.print-error

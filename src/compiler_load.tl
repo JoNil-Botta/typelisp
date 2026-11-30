@@ -722,6 +722,10 @@
 ;; produced these ids. Keeping the map heads in the session prevents a batch
 ;; reset or an interleaved job from reinterpreting a numeric id under another
 ;; intern generation.
+(defstruct CompilerLoadPreludeFailure
+  (suffix-id i64)
+  (primary? bool))
+
 (defstruct CompilerLoadEmbeddedStdlibProvenanceState
   (module-ids (__tl_dyn-array sym_i64_env.SymI64Env))
   (equivalence-cache (__tl_dyn-array sym_i64_env.SymI64Env))
@@ -745,8 +749,8 @@
   ;; cwd `stdlib/`, and reset when the TLI catalog releases or provenance resets.
   (tli-stdlib-provenance-ids (__tl_dyn-array sym_i64_env.SymI64Env))
   (noted (__tl_dyn-array bool))
-  ;; Whether a prelude read from a configured root failed to load.
-  (prelude-load-failed (__tl_dyn-array bool))
+  ;; The configured prelude that failed directly or while loading an import.
+  (prelude-failure (__tl_dyn-array CompilerLoadPreludeFailure))
   ;; Not cleared by the per-entry reset; see CompilerLoadStdlibProofs.
   (retained-proofs (__tl_dyn-array CompilerLoadStdlibProofs)))
 
@@ -1068,7 +1072,7 @@
     (__tl_make-array (compiler-load-no-stdlib-roots))
     (__tl_make-array (sym_i64_env.sym-i64-empty))
     (compiler-load-session-state-bool-cell false)
-    (compiler-load-session-state-bool-cell false)
+    (__tl_make-array (CompilerLoadPreludeFailure -1 false))
     (__tl_make-array
       (CompilerLoadStdlibProofs (__tl_make-array CompilerLoadStdlibProof 0) 0 0))))
 
@@ -3732,9 +3736,9 @@
     0
     false)
   (owned_view.compiler-owned-cell-set!
-    state.embedded-stdlib-provenance.prelude-load-failed
+    state.embedded-stdlib-provenance.prelude-failure
     0
-    false)
+    (CompilerLoadPreludeFailure -1 false))
   (let
     [owner : i64 (array-ref state.embedded-provenance-owner-arena 0)]
     (owned_view.compiler-owned-cell-set!
@@ -4072,9 +4076,10 @@
 ;: load failure is the configured prelude's only when that prelude's own load
 ;: failed. Later diagnostics can only be the prelude's: those files' declarations
 ;: are dropped against it.
-(define (compiler-load-prelude-source-path
+(define (compiler-load-prelude-diagnostic-source-path
   [path : (& path str)]
-  [load-failure? : bool]) : String
+  [load-failure? : bool]
+  [secondary? : bool]) : String
   (if (compiler-load-prelude-importer? path)
     (match (ci.intern-lookup
       (compiler-load-stdlib-suffix (& (compiler-load-normalize-path path))))
@@ -4087,20 +4092,31 @@
                   (ptr-addr-of
                     compiler-load-active-session-state.embedded-stdlib-provenance.suffix-claims)))
               0)]
-          [prelude-failed : bool
+          [failure : CompilerLoadPreludeFailure
             (array-ref
               (unsafe
                 (ptr-read
                   (ptr-addr-of
-                    compiler-load-active-session-state.embedded-stdlib-provenance.prelude-load-failed)))
+                    compiler-load-active-session-state.embedded-stdlib-provenance.prelude-failure)))
               0)]
           [claim : i64
             (sym_i64_env.sym-i64-lookup-id-or (& claims) suffix-id -1)]
-          (if (or (< claim 0) (and load-failure? (not prelude-failed)))
+          ;; A transitive load failure still quotes its configured importer.
+          ;; Its primary may name a working-directory file at a prelude path.
+          [from-prelude? : bool
+            (and
+              (= failure.suffix-id suffix-id)
+              (or secondary? failure.primary?))]
+          (if (or (< claim 0) (and load-failure? (not from-prelude?)))
             (string.copy path)
             (ci.intern-str claim)))]
       [(InternLookupMissing) (string.copy path)])
     (string.copy path)))
+
+(define (compiler-load-prelude-source-path
+  [path : (& path str)]
+  [load-failure? : bool]) : String
+  (compiler-load-prelude-diagnostic-source-path path load-failure? false))
 
 (define (compiler-load-note-prelude-load-result
   [path : (& path str)]
@@ -4108,15 +4124,22 @@
   (match result
     [(Ok decls paths modules seen) (Ok decls paths modules seen)]
     [(Err diag)
-      (when
-        (string.eq (cdiag.compiler-diagnostic-path (& (deref diag))) path)
-        (let
-          [failed : (__tl_dyn-array bool)
-            (unsafe
-              (ptr-read
-                (ptr-addr-of
-                  compiler-load-active-session-state.embedded-stdlib-provenance.prelude-load-failed)))]
-          (set! (array-ref failed 0) true)))
+      (match (ci.intern-lookup (compiler-load-stdlib-suffix (string.copy path)))
+        [(InternLookupFound suffix-id)
+          (let
+            [failed : (__tl_dyn-array CompilerLoadPreludeFailure)
+              (unsafe
+                (ptr-read
+                  (ptr-addr-of
+                    compiler-load-active-session-state.embedded-stdlib-provenance.prelude-failure)))]
+            (set!
+              (array-ref failed 0)
+              (CompilerLoadPreludeFailure
+                suffix-id
+                (string.eq
+                  (cdiag.compiler-diagnostic-path (& (deref diag)))
+                  path))))]
+        [(InternLookupMissing) unit])
       (Err diag)]))
 
 (define (compiler-load-note-embedded-equivalent-if-matching!

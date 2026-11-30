@@ -1,0 +1,2 @@
+fs_rooted_windows_copy_reject|check-fail|tests/safety/fs_rooted_windows_copy_reject.tl|-|cleanup-required resource already has a cleanup owner
+fs_rooted_windows_private_reject|check-fail|tests/safety/fs_rooted_windows_private_reject.tl|-|cannot access a private field of stdlib.fs_rooted_windows/File

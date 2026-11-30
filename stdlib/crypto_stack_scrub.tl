@@ -2,6 +2,9 @@
 ;#
 ;# These fixed, target-selected windows are checked against emitted frame
 ;# intervals at opt1 and opt2. They are not a language erasure guarantee.
+;# The windows assume colored stack slots: the backend colors every
+;# `_tl_stdlib_crypto_` function at opt0/opt1 even where it would leave a
+;# small frame uncolored (see color-stack-slots? in compiler_backend.tl).
 ;# Registers, caches, dumps and fatal exits are outside this mechanism.
 ;: Volatile-wipe complete target-sized chunks. The caller owns the entire region and chunks is positive.
 ;: Unrolling amortizes the scalar wipe ABI/loop cost without compiler changes.

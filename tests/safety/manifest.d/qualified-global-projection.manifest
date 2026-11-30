@@ -1,0 +1,3 @@
+qualified_global_projection_ok|run-exit|tests/safety/qualified_global_projection_ok.tl|56|-
+qualified_global_projection_move_reject|check-fail|tests/safety/qualified_global_projection_move_reject.tl|-|error[E0208]: typecheck: cannot move out of global
+qualified_global_projection_write_reject|check-fail|tests/safety/qualified_global_projection_write_reject.tl|-|error[E0207]: typecheck: cannot assign to borrowed place

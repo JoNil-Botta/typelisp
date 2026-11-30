@@ -6258,29 +6258,46 @@
   (:cold) : compiler_diagnostic.CompilerDiagnosticSources
   (compiler_diagnostic.compiler-diagnostic-sources-new))
 
-(define (compiler-driver-diagnostic-source-read [path : (& path str)])
+(define (compiler-driver-read-diagnostic-source
+  [path : (& path str)]
+  [human : bool])
   (:cold) : compiler_diagnostic.CompilerDiagnosticSource
-  (if (string.eq path "")
-    (compiler_diagnostic.compiler-diagnostic-source-unavailable)
+  (unless
+    (string.eq path "")
     (match (compiler_load.compiler-load-session-try-read-source-text path)
       [(OkIoString text)
-        (compiler_diagnostic.compiler-diagnostic-source-index text)]
+        (return (compiler_diagnostic.compiler-diagnostic-source-index text))]
       [(ErrIoString _)
-        (if (and
-          (compiler_load.compiler-load-embedded-stdlib-provider-path? path)
-          (compiler_load.compiler-load-source-absent? path)
-          (match (compiler_load.compiler-load-expected-source-blob
-            (& compiler_load.compiler-load-active-session-state)
-            path)
-            [(OkIoString id) (= (string.string-length (& id)) 0)]
-            [_ false]))
-          (match (compiler_load.compiler-load-embedded-stdlib-source-for-path
-            path)
-            [(embedded_stdlib.CompilerEmbeddedStdlibSomeSource text)
-              (compiler_diagnostic.compiler-diagnostic-source-index text)]
-            [(embedded_stdlib.CompilerEmbeddedStdlibNoSource)
-              (compiler_diagnostic.compiler-diagnostic-source-unavailable)])
-          (compiler_diagnostic.compiler-diagnostic-source-unavailable))])))
+        ;; Virtual local sources (including doctests) have no backing file.
+        ;; Preserve their human location frame only outside inventory roots.
+        (when
+          (and
+            (compiler_load.compiler-load-source-absent? path)
+            (match (compiler_load.compiler-load-expected-source-blob
+              (& compiler_load.compiler-load-active-session-state)
+              path)
+              [(OkIoString id) (= (string.string-length (& id)) 0)]
+              [_ false]))
+          (when
+            (compiler_load.compiler-load-embedded-stdlib-provider-path? path)
+            (match (compiler_load.compiler-load-embedded-stdlib-source-for-path
+              path)
+              [(embedded_stdlib.CompilerEmbeddedStdlibSomeSource text)
+                (return
+                  (compiler_diagnostic.compiler-diagnostic-source-index text))]
+              [(embedded_stdlib.CompilerEmbeddedStdlibNoSource) unit]))
+          (when
+            human
+            (return (compiler_diagnostic.compiler-diagnostic-source-index ""))))]))
+  (compiler_diagnostic.compiler-diagnostic-source-unavailable))
+
+(define (compiler-driver-diagnostic-source-read [path : (& path str)])
+  (:cold) : compiler_diagnostic.CompilerDiagnosticSource
+  (compiler-driver-read-diagnostic-source path false))
+
+(define (compiler-driver-diagnostic-human-source-read [path : (& path str)])
+  (:cold) : compiler_diagnostic.CompilerDiagnosticSource
+  (compiler-driver-read-diagnostic-source path true))
 
 ;; `compiler-driver-render-source-diagnostic` for one diagnostic of a batch,
 ;; reusing the batch's already read and indexed texts.
@@ -6323,7 +6340,7 @@
               (& source-path)
               load-failure?
               (not (string.eq source-path path)))
-            compiler-driver-diagnostic-source-read)]
+            compiler-driver-diagnostic-human-source-read)]
         (text_buf.append!
           rendered
           (compiler_diagnostic.compiler-diagnostic-render-secondary-span
@@ -6338,7 +6355,7 @@
           (compiler_load.compiler-load-prelude-source-path
             (& path)
             load-failure?)
-          compiler-driver-diagnostic-source-read)]
+          compiler-driver-diagnostic-human-source-read)]
       (compiler_diagnostic.compiler-diagnostic-render-indexed-source-with-labels
         (& diag)
         (& (array-ref sources.sources slot))

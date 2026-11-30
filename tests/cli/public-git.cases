@@ -436,6 +436,9 @@ file d/typelisp.pkg
 (package (name "pin_dep") (version "0.1.0") (kind staticlib))
 end-file
 file d/src/lib.tl
+;# ```typelisp
+;# (define (example) : i64 42)
+;# ```
 (define (answer) : i64 42)
 end-file
 sh git -C "{{dir}}/d" init -q --object-format=sha1 && git -C "{{dir}}/d" add .
@@ -485,6 +488,7 @@ step cached-publication
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git-offline.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
 exit 0
 sh jq -e -s 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "git-cache" or .kind == "package-lock") | [.kind,.outcome]] == [["git-cache","hit"],["package-lock","published"]]) and ([.[] | select(.kind == "artifact" and .package == "pin_dep")] | length > 0 and all(.[]; .path | contains("<redacted-remote>"))) and ([.[] | select(.kind == "artifact") | [.package,.path,.artifact_kind]] | length == (unique | length)) and ([.[] | select(.kind == "command-status")] == [{"schema_version":1,"kind":"command-status","command":"build","exit_code":0}]) and .[-1].kind == "command-status"' "{{dir}}/events" >/dev/null
+sh jq -e -s 'any(.[]; .kind == "doctest-result" and .passed and (.path | contains("<redacted-remote>")) and (.virtual_path | contains("<redacted-remote>")))' "{{dir}}/events" >/dev/null
 in file {{dir}}/events
 not-contains url-secret
 test ! -e "{{dir}}/git-offline.log"

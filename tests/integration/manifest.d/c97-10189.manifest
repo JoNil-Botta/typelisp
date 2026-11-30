@@ -1,0 +1,2 @@
+# A CSE'd address computation is copied as an address, not as its element type (#10189).
+gep_cse_address_copy_type|all|0,1,2|tests/integration/gep_cse_address_copy_type.tl|42|-|-|stdlib/io.tl|-

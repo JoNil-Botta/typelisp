@@ -1,0 +1,315 @@
+#!/bin/sh
+# Link through the public driver. LLVM and native Windows execution inspect
+# the already published files outside the denied build environment.
+set -eu
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$ROOT"
+TL=${TYPELISP_BIN:?compiler required}
+case "$TL" in /*|?:/*) ;; *) TL="$ROOT/$TL";; esac
+WORK=target/exp/static-pe
+mkdir -p "$WORK"
+RUN=$(mktemp -d "$WORK/run.XXXXXX")
+trap 'rm -rf "$RUN"' EXIT
+mkdir "$RUN/no-tools"
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1;; *) windows=0;; esac
+
+# Ubuntu's versioned LLVM packages install the tools together under /usr/lib.
+if [ "$windows" = 0 ] && ! command -v llvm-readobj >/dev/null 2>&1; then
+    for reader in /usr/lib/llvm-*/bin/llvm-readobj; do
+        if [ -x "$reader" ]; then
+            PATH="$PATH:${reader%/*}"
+            break
+        fi
+    done
+fi
+if ! command -v llvm-readobj >/dev/null 2>&1; then
+    echo 'Win64 PE verification requires llvm-readobj. Install LLVM or add its bin directory to PATH.' >&2
+    exit 127
+fi
+
+build() {
+    PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build "$@" \
+        --target windows-x86_64 --message-format json > "$RUN/events" || { cat "$RUN/events" >&2; return 1; }
+    grep -F '"tool":"typelisp-static-pe-v1","exit_code":0' "$RUN/events" >/dev/null || { cat "$RUN/events" >&2; return 1; }
+}
+
+execute() {
+    if [ "$windows" = 1 ]; then
+        status=0
+        "$1" || status=$?
+        [ "$status" = 42 ] || { echo "$1 returned $status" >&2; exit 1; }
+    fi
+}
+
+build tests/integration/hello.tl --no-prebuilt-stdlib -o "$RUN/main.exe"
+build tests/integration/hello.tl --no-prebuilt-stdlib -o "$RUN/again.exe"
+cmp "$RUN/main.exe" "$RUN/again.exe"
+execute "$RUN/main.exe"
+llvm-readobj --file-headers --unwind --coff-imports --coff-resources "$RUN/main.exe" > "$RUN/readobj"
+grep -F 'RuntimeFunction {' "$RUN/readobj" >/dev/null
+grep -F 'Name: kernel32.dll' "$RUN/readobj" >/dev/null
+grep -F 'Symbol: ExitProcess' "$RUN/readobj" >/dev/null
+grep -F 'Total Number of Resources: 1' "$RUN/readobj" >/dev/null
+grep -F 'IMAGE_DLL_CHARACTERISTICS_NX_COMPAT' "$RUN/readobj" >/dev/null
+if grep -E 'DYNAMIC_BASE|HIGH_ENTROPY_VA|GUARD_CF' "$RUN/readobj"; then exit 1; fi
+
+# A closed package dependency supplies a real indexed .lib in the normal
+# package transaction. A fresh build must reuse the verified output.
+mkdir -p "$RUN/pkg/src" "$RUN/pkg/dep/src"
+cat > "$RUN/pkg/typelisp.pkg" <<'PKG'
+(package (name "pe_app") (version "0.1.0") (kind "bin") (entry "src/app.tl")
+  (dependencies (dep "dep")))
+PKG
+cat > "$RUN/pkg/dep/typelisp.pkg" <<'PKG'
+(package (name "pe_dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+PKG
+printf '%s\n' '(define (answer [x : i64]) : i64 (+ x 1))' > "$RUN/pkg/dep/src/lib.tl"
+printf '%s\n' '(import dep.src.lib as dep)' '(define (main) : i64 (dep.answer 41))' > "$RUN/pkg/src/app.tl"
+build --manifest-path "$RUN/pkg/typelisp.pkg" --no-prebuilt-stdlib
+execute "$RUN/pkg/target/dev/pe_app.exe"
+PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build \
+    --manifest-path "$RUN/pkg/typelisp.pkg" --no-prebuilt-stdlib --target windows-x86_64 --message-format json > "$RUN/fresh"
+grep -F '"state":"fresh"' "$RUN/fresh" >/dev/null || { cat "$RUN/fresh" >&2; exit 1; }
+
+# Request a real standard library call whose definition lives in the archive.
+# The Windows host can produce the native TLCI companion. Linux cross runs
+# can use the matching Windows-target sysroot when one is installed.
+sysroot=${TYPELISP_PE_TEST_SYSROOT:-}
+if [ "$windows" = 1 ]; then
+    sysroot="$RUN/sysroot"
+    scripts/build-stdlib-sysroot.sh "$TL" "$sysroot" --target windows-x86_64 --jobs 1
+fi
+if [ -n "$sysroot" ]; then
+    cat > "$RUN/hydrated.tl" <<'SRC'
+(import stdlib.string)
+(define (main) : i64 (+ 38 (string.index-of-byte "hello" 0 (cast 111 : u8))))
+SRC
+    printf '%s|%s|%s\n' "$RUN/hydrated.tl" "$RUN/hydrated.obj" "$RUN/hydrated.s" > "$RUN/jobs"
+    "$TL" compile --batch "$RUN/jobs" --windows-coff-plan "$RUN/plan" --target windows-x86_64 --sysroot "$sysroot"
+    tr -d '\r' < "$RUN/plan" | grep -F '|none|stdlib-archive' >/dev/null
+    llvm-nm -u "$RUN/hydrated.obj" | grep -F '_tl_stdlib_string_stdlib_string_index_of_byte' >/dev/null
+    build "$RUN/hydrated.tl" --sysroot "$sysroot" -o "$RUN/hydrated.exe"
+    execute "$RUN/hydrated.exe"
+fi
+
+# A host-native test access point admits the ordinary COFF wire format. The
+# public compiler still supplies the normal entry and source-route fixtures.
+"$TL" build tools/pe-static-oracle/main.tl --no-prebuilt-stdlib --stdlib-root stdlib --stdlib-root src -o "$RUN/oracle.exe"
+printf '%s|%s|%s\n' tests/integration/hello.tl "$RUN/main.obj" "$RUN/main.s" > "$RUN/jobs"
+"$TL" compile --batch "$RUN/jobs" --windows-coff-plan "$RUN/plan" --no-prebuilt-stdlib --target windows-x86_64
+"$RUN/oracle.exe" --mutations "$RUN/main.obj"
+clang --target=x86_64-pc-windows-msvc -c tools/pe-static-oracle/static-tls.s -o "$RUN/tls.obj"
+"$RUN/oracle.exe" "$RUN/tls.obj" "$RUN/tls.exe"
+"$RUN/oracle.exe" --mutations "$RUN/tls.obj"
+llvm-readobj --coff-tls-directory --unwind "$RUN/tls.exe" > "$RUN/tls.txt"
+grep -F 'SizeOfZeroFill: 0x4' "$RUN/tls.txt" >/dev/null
+execute "$RUN/tls.exe"
+
+# Only the entry reference extracts the TLS member. Its prevailing callback
+# slot must keep the separately discardable callback code alive. The other
+# member contains a callback slot too, but has no live archive demand.
+cat > "$RUN/tls-start.s" <<'ASM'
+.text
+.globl _tl_start
+_tl_start: jmp tls_entry
+noop: retq
+.section .CRT$XLC,"dr",discard,competing_slot
+.globl competing_slot
+competing_slot: .quad noop
+ASM
+cat > "$RUN/unused-member.s" <<'ASM'
+.section .CRT$XLC,"dr",discard,unused_slot
+.globl unused_slot
+unused_slot:
+    .quad missing_callback
+ASM
+clang --target=x86_64-pc-windows-msvc -c "$RUN/unused-member.s" -o "$RUN/unused-member.obj"
+clang --target=x86_64-pc-windows-msvc -c "$RUN/tls-start.s" -o "$RUN/tls-start.obj"
+clang --target=x86_64-pc-windows-msvc -Wa,-defsym,archive_tls=1 \
+    -c tools/pe-static-oracle/static-tls.s -o "$RUN/tls-member.obj"
+llvm-ar --format=gnu rcsD "$RUN/tls.lib" "$RUN/tls-member.obj" "$RUN/unused-member.obj"
+"$RUN/oracle.exe" "$RUN/tls-start.obj" "$RUN/tls-archive.exe" "$RUN/tls.lib"
+llvm-readobj --coff-tls-directory --sections "$RUN/tls-archive.exe" > "$RUN/tls-archive.txt"
+grep -E 'AddressOfCallBacks: 0x[1-9a-fA-F]' "$RUN/tls-archive.txt" >/dev/null
+# Two prevailing slots and the terminator occupy exactly 24 bytes.
+awk '/Name: \.CRT / { crt=1; next } crt && /VirtualSize:/ { ok=($2=="0x18"); crt=0 } END { exit !ok }' "$RUN/tls-archive.txt"
+execute "$RUN/tls-archive.exe"
+
+# Both SDK members come from the same kernel32 import library. Only the
+# exclusive lock is used, once through its thunk and once through the IAT.
+llvm-ar rcs "$RUN/imports.lib" src/tests/fixtures/coff_import_amd64/sdk-acquire-exclusive.bin \
+    src/tests/fixtures/coff_import_amd64/sdk-acquire-shared.bin
+cat > "$RUN/imports.s" <<'ASM'
+.bss
+.p2align 3
+lock1: .space 8
+lock2: .space 8
+.ifdef common_import
+.comm AcquireSRWLockExclusive,8
+.endif
+.text
+.globl _tl_start
+.seh_proc _tl_start
+_tl_start:
+    subq $40, %rsp
+    .seh_stackalloc 40
+    .seh_endprologue
+    leaq lock1(%rip), %rcx
+    call *__imp_AcquireSRWLockExclusive(%rip)
+    leaq lock2(%rip), %rcx
+    call AcquireSRWLockExclusive
+    movl $42, %ecx
+    call ExitProcess
+    int3
+.seh_endproc
+ASM
+clang --target=x86_64-pc-windows-msvc -c "$RUN/imports.s" -o "$RUN/imports.obj"
+"$RUN/oracle.exe" "$RUN/imports.obj" "$RUN/imports.exe" "$RUN/imports.lib"
+llvm-readobj --coff-imports "$RUN/imports.exe" > "$RUN/imports.txt"
+[ "$(grep -c 'Symbol: AcquireSRWLockExclusive' "$RUN/imports.txt")" = 1 ]
+if grep -F 'Symbol: AcquireSRWLockShared' "$RUN/imports.txt"; then exit 1; fi
+execute "$RUN/imports.exe"
+
+# Visit the direct call while its symbol is still common. Extracting the
+# IAT for the independent call must activate the replacement import thunk.
+clang --target=x86_64-pc-windows-msvc -Wa,-defsym,common_import=1 -c "$RUN/imports.s" -o "$RUN/import-replace.obj"
+"$RUN/oracle.exe" "$RUN/import-replace.obj" "$RUN/import-replace.exe" "$RUN/imports.lib"
+execute "$RUN/import-replace.exe"
+
+# One archive member supplies a required function, a larger common, and
+# competing code. Check which unwind rows survived archive extraction.
+clang --target=x86_64-pc-windows-msvc -c tools/pe-static-oracle/comdat.S -o "$RUN/root.obj"
+clang --target=x86_64-pc-windows-msvc -DARCHIVE_MEMBER -c tools/pe-static-oracle/comdat.S -o "$RUN/member.obj"
+llvm-ar rcsD "$RUN/comdat.lib" "$RUN/member.obj"
+"$RUN/oracle.exe" "$RUN/root.obj" "$RUN/comdat.exe" "$RUN/comdat.lib"
+llvm-readobj --unwind "$RUN/comdat.exe" > "$RUN/comdat.txt"
+[ "$(grep -c 'RuntimeFunction {' "$RUN/comdat.txt")" = 2 ]
+grep -F 'ALLOC_SMALL size=8' "$RUN/comdat.txt" >/dev/null
+grep -F 'ALLOC_SMALL size=40' "$RUN/comdat.txt" >/dev/null
+execute "$RUN/comdat.exe"
+
+# Edges are visited in reverse relocation order. The load first selects a
+# common. The independent call then extracts its strong COMDAT replacement,
+# whose pointer requires a further library member.
+cat > "$RUN/replace-root.s" <<'ASM'
+.comm slot,8
+.text
+.globl _tl_start
+_tl_start:
+    subq $40, %rsp
+    call pull
+    movq slot(%rip), %rcx
+    movl (%rcx), %eax
+    addq $40, %rsp
+    retq
+ASM
+cat > "$RUN/replace-member.s" <<'ASM'
+.text
+.globl pull
+pull: retq
+.section .rdata$slot,"dr",discard,slot
+.globl slot
+slot: .quad payload
+ASM
+printf '%s\n' '.data' '.globl payload' 'payload: .long 42' > "$RUN/payload.s"
+for part in replace-root replace-member payload; do
+    clang --target=x86_64-pc-windows-msvc -c "$RUN/$part.s" -o "$RUN/$part.obj"
+done
+llvm-ar rcsD "$RUN/replace.lib" "$RUN/replace-member.obj" "$RUN/payload.obj" "$RUN/unused-member.obj"
+"$RUN/oracle.exe" "$RUN/replace-root.obj" "$RUN/replace.exe" "$RUN/replace.lib"
+execute "$RUN/replace.exe"
+
+# Feed an unsorted runtime-function table with an ordinary section symbol
+# relocation. The linked rows must satisfy both the final verifier and LLVM.
+cat > "$RUN/reverse.s" <<'ASM'
+.text
+.globl _tl_start
+_tl_start:
+    movl $42, %eax
+    retq
+first_end:
+second:
+    retq
+second_end:
+.section .xdata,"dr"
+.p2align 2
+leaf:
+    .byte 1,0,0,0
+.section .pdata,"dr"
+second_row:
+    .rva second, second_end, leaf
+    .rva _tl_start, first_end, leaf
+ASM
+clang --target=x86_64-pc-windows-msvc -c "$RUN/reverse.s" -o "$RUN/reverse.obj"
+"$RUN/oracle.exe" "$RUN/reverse.obj" "$RUN/sorted.exe"
+llvm-readobj --unwind "$RUN/sorted.exe" > "$RUN/sorted.txt"
+[ "$(grep -c 'RuntimeFunction {' "$RUN/sorted.txt")" = 2 ]
+execute "$RUN/sorted.exe"
+
+cp "$RUN/reverse.s" "$RUN/row-pointer.s"
+printf '%s\n' '.data' '.quad second_row' >> "$RUN/row-pointer.s"
+clang --target=x86_64-pc-windows-msvc -c "$RUN/row-pointer.s" -o "$RUN/row-pointer.obj"
+if "$RUN/oracle.exe" "$RUN/row-pointer.obj" "$RUN/again.exe" 2>"$RUN/row-pointer.log"; then exit 1; fi
+grep -F 'address relocation into sorted .pdata' "$RUN/row-pointer.log" >/dev/null
+cmp "$RUN/main.exe" "$RUN/again.exe"
+
+# Discarded CodeView relocations cannot pull in another definition. A live
+# reference into that metadata or a corrupt debug section extent must fail.
+cp "$RUN/reverse.s" "$RUN/codeview.s"
+cat >> "$RUN/codeview.s" <<'ASM'
+.section .debug$S,"dr"
+cv_info:
+    .long 4
+    .secrel32 debug_only_symbol
+ASM
+clang --target=x86_64-pc-windows-msvc -c "$RUN/codeview.s" -o "$RUN/codeview.obj"
+"$RUN/oracle.exe" "$RUN/codeview.obj" "$RUN/codeview.exe"
+cmp "$RUN/sorted.exe" "$RUN/codeview.exe"
+
+# The first spelling of the short name is in the COFF section header.
+header=$(LC_ALL=C grep -aobF '.debug$S' "$RUN/codeview.obj" | head -1 | cut -d: -f1)
+test -n "$header"
+cp "$RUN/codeview.obj" "$RUN/bad-debug.obj"
+printf '\377\377\377\377' | dd of="$RUN/bad-debug.obj" bs=1 seek=$((header + 20)) conv=notrunc 2>/dev/null
+if "$RUN/oracle.exe" "$RUN/bad-debug.obj" "$RUN/codeview.exe" 2>"$RUN/bad-debug.log"; then exit 1; fi
+grep -F 'unsupported COFF section or invalid extent' "$RUN/bad-debug.log" >/dev/null
+
+printf '%s\n' '.data' '.quad cv_info' >> "$RUN/codeview.s"
+clang --target=x86_64-pc-windows-msvc -c "$RUN/codeview.s" -o "$RUN/live-debug.obj"
+if "$RUN/oracle.exe" "$RUN/live-debug.obj" "$RUN/codeview.exe" 2>"$RUN/live-debug.log"; then exit 1; fi
+grep -F 'reference to discarded COFF section' "$RUN/live-debug.log" >/dev/null
+
+# ADDR32 cannot encode a process VA above 4 GiB. Preserve the destination
+# when an otherwise valid input fails its checked relocation.
+cp "$RUN/reverse.s" "$RUN/overflow.s"
+printf '%s\n' '.data' '.long _tl_start' >> "$RUN/overflow.s"
+clang --target=x86_64-pc-windows-msvc -c "$RUN/overflow.s" -o "$RUN/overflow.obj"
+if "$RUN/oracle.exe" "$RUN/overflow.obj" "$RUN/again.exe" 2>"$RUN/overflow.log"; then exit 1; fi
+grep -F 'AMD64 relocation overflow' "$RUN/overflow.log" >/dev/null
+cmp "$RUN/main.exe" "$RUN/again.exe"
+
+# A failed public link must preserve the last published bytes.
+cat > "$RUN/missing.tl" <<'SRC'
+(extern (missing-native) : i64 (:symbol "intentionally_missing_pe_symbol"))
+(define (main) : i64 (missing-native))
+SRC
+if TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build "$RUN/missing.tl" --target windows-x86_64 \
+    --no-prebuilt-stdlib --message-format json -o "$RUN/main.exe" > "$RUN/failure" 2>&1; then exit 1; fi
+grep -F '"external_reason":"unresolved external: intentionally_missing_pe_symbol"' "$RUN/failure" >/dev/null
+cmp "$RUN/main.exe" "$RUN/again.exe"
+# The produced Windows compiler must link the same image itself and retain
+# a working public build command in the second generation.
+if [ "$windows" = 1 ]; then
+    (
+        set -- src/main.tl --no-prebuilt-stdlib --cfg windows --cfg target-windows --cfg os-windows \
+            --stdlib-root stdlib --stdlib-root src --cfg compiler-build-identity --cfg embedded-stdlib-tlci --opt-level 2
+        build "$@" -o "$RUN/gen1.exe"
+        TL="$ROOT/$RUN/gen1.exe"
+        build "$@" -o "$RUN/gen2.exe"
+        cmp "$RUN/gen1.exe" "$RUN/gen2.exe"
+        TL="$ROOT/$RUN/gen2.exe"
+        build "$RUN/hydrated.tl" --sysroot "$sysroot" -o "$RUN/from-gen2.exe"
+        execute "$RUN/from-gen2.exe"
+    )
+fi
+echo 'Static PE build, archive selection, import, unwind, TLS and publication checks passed.'

@@ -676,8 +676,7 @@
     (when
       (> (string.string-length (& advisories)) 0)
       (io.print-error advisories))
-    (if (doc_test.doc-test-run-report-ok?
-      (owned_view.compiler-owned-shared-view report))
+    (if (doc_test.doc-test-run-report-ok? (& report))
       (cli_option.cli-tool-write-report
         (str_cat.str-cat
           (doc_test.doc-test-run-report-render

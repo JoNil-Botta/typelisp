@@ -1446,12 +1446,12 @@
   (let
     [sources : opt.OptValueSources (opt.opt-value-sources-new)]
     [independent : opt.OptValueSources (opt.opt-value-sources-new)]
-    (set! sources (opt.opt-gvn-defs-add sources -1))
-    (set! sources (opt.opt-gvn-defs-add sources 0))
+    (opt.opt-gvn-defs-add! (&mut sources) -1 1)
+    (opt.opt-gvn-defs-add! (&mut sources) 0 1)
     ;; Grow repeatedly, preserving both definitions and the candidate count.
-    (set! sources (opt.opt-gvn-defs-add sources 15))
-    (set! sources (opt.opt-gvn-defs-add sources 512))
-    (set! sources (opt.opt-gvn-defs-add sources 0))
+    (opt.opt-gvn-defs-add! (&mut sources) 15 1)
+    (opt.opt-gvn-defs-add! (&mut sources) 512 1)
+    (opt.opt-gvn-defs-add! (&mut sources) 0 1)
     (test.assert-i64-eq
       (opt.opt-gvn-count sources -1)
       1
@@ -35573,6 +35573,41 @@
         3]
       [else 42])))
 
+(test
+  opt-licm-address-taken-high-var
+  (let
+    [frame : i64 16]
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %14 = mov 0 : i64
+           %15 = addr_of %14
+           jump loop
+         loop:
+           store_ptr %15, 100 : i64
+           %1 = add %14, 1 : i64
+           branch %0, loop, exit
+         exit:
+           return %1")]
+    [_addr-taken : unit (opt.opt-function-addr-taken-install! frame (& blocks))]
+    [loops : opt_natural_loop_vec.Vec (opt.opt-cfg-natural-loops blocks)]
+    (match (opt_natural_loop_vec.view loops)
+      [(slice loop)
+        (let
+          [body : ir.CompilerIrBlockList
+            (opt.opt-natural-loop-body-blocks loop)]
+          [body-instrs : i64 (ir.compiler-ir-block-list-instruction-count body)]
+          [defs : (__tl_dyn-array i64)
+            (opt.opt-licm-loop-def-rows (& body) body-instrs)]
+          (test.assert-true
+            (opt.opt-used-array-contains (& defs) 14)
+            "LICM def rows grow to include an address-taken local")
+          (test.assert-true
+            (not (opt.opt-licm-loop-may-change? frame false false loop))
+            "a read after a pointer store cannot seed a hoist"))]
+      [_ (test.assert-true false "fixture has one natural loop")])
+    (opt.opt-function-addr-taken-invalidate!)))
+
 (define (compiler-optimize-licm-self-test) : i64
   (let
     [symbols : OptLicmTestSymbols (opt-licm-test-symbols)]
@@ -35780,21 +35815,25 @@
       [(or
           (not
             (opt.opt-licm-loops-may-change?
+              16
               false
               true
               (opt_natural_loop_vec.view arith-loops)))
           (not
             (opt.opt-licm-loops-may-change?
+              9
               false
               false
               (opt_natural_loop_vec.view word-loops))))
         218]
       [(opt.opt-licm-loops-may-change?
+          16
           false
           false
           (opt_natural_loop_vec.view trap-loops))
         219]
       [(opt.opt-licm-loops-may-change?
+          16
           false
           false
           (opt_natural_loop_vec.view no-preheader-loops))
@@ -35948,15 +35987,15 @@
       ;; variant when the body may write globals, invariant when it provably
       ;; cannot.
       [(let
-          [loop-defs (opt_i64_i64_map.with-capacity 4)]
-          [hoisted (opt_i64_i64_map.with-capacity 4)]
+          [loop-defs (opt.opt-used-array-new 0)]
+          [hoisted (opt.opt-used-array-new 0)]
           [value (ir.CompilerIrValue.Global (opt-test-symbol "g"))]
           (opt.opt-licm-value-invariant? false loop-defs hoisted value))
         26]
       [(not
           (let
-            [loop-defs (opt_i64_i64_map.with-capacity 4)]
-            [hoisted (opt_i64_i64_map.with-capacity 4)]
+            [loop-defs (opt.opt-used-array-new 0)]
+            [hoisted (opt.opt-used-array-new 0)]
             [value (ir.CompilerIrValue.Global (opt-test-symbol "g"))]
             (opt.opt-licm-value-invariant? true loop-defs hoisted value)))
         126]
@@ -67774,7 +67813,7 @@ done:
         (& blocks)
         (& cells.arg-global)
         (& (opt-le-params 1)))]
-    [copies (opt_i64_i64_map.with-capacity 1)]
+    [copies (opt.OptBoundsDomVarRows (opt.opt-used-array-new 0))]
     (opt.opt-len-eq-field-guarded?
       type-segment-bases
       use
@@ -77985,6 +78024,43 @@ done:
       ;; readers of the merge in two exits: no exit can take a threaded edge
       [(opt-thread-pass-changed? (opt-jt2-blocks true) 4) 9]
       [else 42])))
+
+(test
+  thread-branch-probe-preserves-compare-chain
+  (let
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+             branch %0, a, b
+           a:
+             jump merge
+           b:
+             jump merge
+           merge:
+             %1 = phi [1, a], [2, b] : i64
+             jump head
+           head:
+             %2 = lt %1, 3 : i64
+             branch %2, keep, discard
+           keep:
+             return %1
+           discard:
+             return 0")]
+    ;; Both edges reach the exit that reads the phi, so only the whole
+    ;; compare chain can collapse.
+    (match (opt.opt-thread-const-branch-blocks
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& blocks)
+      3
+      1)
+      [(Result next changed?)
+        (test.assert-true changed? "the pass collapses the compare chain")
+        (test.assert-true
+          (opt-pcf-jumps-to? next "merge" "keep")
+          "the rewritten merge jumps to the decided exit")
+        (test.assert-true
+          (opt-pcf-jumps-to? blocks "merge" "head")
+          "the probe preserves the original merge terminator")])))
 
 ;; Returns 42 only when every fold, every refusal and every repair holds.
 (define (compiler-optimize-phi-cmp-fold-chain-self-test) : i64

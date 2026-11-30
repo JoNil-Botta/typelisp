@@ -396,11 +396,34 @@
                   (push! q (+ (* pass count) i)))
                 (set! i (array-ref q.next i))))))))))
 
-;; The ar index carries no binding or section information. For a tentative
-;; definition inspect the candidate before admitting its other definitions.
-(define (initialized-definition?
-  [obj : (& o (elf.ElfObject input))]
-  [name : (& str)]) : bool
+(defstruct MemberState
+  (loaded bool)
+  (probed bool)
+  (first-hint i64)
+  (definitions names.Map))
+
+;; Keep only indexed names. The cache is bounded by the ar index even if
+;; many ELF symbols share offsets into the same string table.
+(define (probe-definitions!
+  [state : (&mut MemberState)]
+  [previous : (& (Slice i64))]
+  [lib : (& lib (ar.ArArchive input))]
+  [bytes : (& input str)]
+  [member-offset : i64]
+  [obj : (& o (elf.ElfObject raw))]) : unit
+  (set! state.definitions (names.new))
+  (let
+    [link : i64 state.first-hint]
+    (while (> link 0)
+      (let
+        [i : i64 (- link 1)]
+        [hint : (& lib ar.ArSymbolHint) (& (array-ref lib.hints i))]
+        (names.insert-ref!
+          (&mut state.definitions)
+          (string.copy
+            (string.substring-view bytes hint.name-offset hint.name-size))
+          0)
+        (set! link (array-ref previous i)))))
   (for [i (iterator.range 0 (array-length obj.symbols))]
     (let
       [s : (& o elf.ElfSymbol) (& (array-ref obj.symbols i))]
@@ -409,15 +432,31 @@
           (match s.binding
             [(Global) true]
             [_ false])
+          (match s.symbol-type
+            [(or (ObjectSymbol) (NoType)) true]
+            [_ false])
           (match s.section
             [(or (DefinedSection _) (Absolute)) true]
-            [_ false])
-          (= s.name.size (string.string-length name))
-          (let
-            [candidate : String (span-name obj.bytes (& s.name))]
-            (string.eq (& candidate) name)))
-        (return true))))
-  false)
+            [_ false]))
+        (let
+          [name : (& input str)
+            (string.substring-view
+              bytes
+              (+ member-offset s.name.offset)
+              s.name.size)]
+          (when
+            (=
+              (names.lookup-value-or
+                (names.get-borrowed (& state.definitions) name)
+                -1)
+              0)
+            (names.insert-ref! (&mut state.definitions) (string.copy name) 1))))))
+  (set! state.probed true))
+
+(define (eligible? [state : (& MemberState)] [name : (& str)]) : bool
+  (=
+    (names.lookup-value-or (names.get-borrowed (& state.definitions) name) 0)
+    1))
 
 (define (extract!
   [g : (&mut graph.Graph)]
@@ -447,8 +486,9 @@
     [(ReadArchive lib)
       (let
         [count : i64 (array-length lib.hints)]
-        [loaded : (__tl_dyn-array bool)
-          (__tl_make-array bool (array-length lib.members))]
+        [states : (__tl_dyn-array MemberState)
+          (__tl_make-array MemberState (array-length lib.members))]
+        [previous : (__tl_dyn-array i64) (__tl_make-array i64 count)]
         [q : Requests
           (Requests
             (names.with-capacity 32)
@@ -464,6 +504,10 @@
             [name : (& input str)
               (string.substring-view bytes hint.name-offset hint.name-size)]
             (set!
+              (array-ref previous i)
+              (array-ref states hint.target.ordinal).first-hint)
+            (set! (array-ref states hint.target.ordinal).first-hint (+ i 1))
+            (set!
               (array-ref q.next i)
               (names.lookup-value-or (names.get-borrowed (& q.heads) name) -1))
             (names.insert-ref! (&mut q.heads) (string.copy name) i)))
@@ -473,14 +517,22 @@
             [key : i64 (pop! (&mut q))]
             [hint : (& lib ar.ArSymbolHint)
               (& (array-ref lib.hints (% key count)))]
-            [ordinal : i64 hint.target.ordinal]
+            [state : (&mut states MemberState)
+              (&mut (array-ref states hint.target.ordinal))]
             [name : (& input str)
               (string.substring-view bytes hint.name-offset hint.name-size)]
             [prior : i64 (graph.global g name)]
             (when
-              (and (not (array-ref loaded ordinal)) (demand? g prior))
+              (and
+                (not state.loaded)
+                (demand? g prior)
+                (or
+                  (= prior graph.undefined)
+                  (not state.probed)
+                  (eligible? state name)))
               (let
-                [m : (& lib ar.ArMember) (& (array-ref lib.members ordinal))]
+                [m : (& lib ar.ArMember)
+                  (& (array-ref lib.members hint.target.ordinal))]
                 [raw : (__tl_dyn-array u8)
                   (byte_buf.to-array
                     (byte_buf.from-bytes-range
@@ -493,9 +545,16 @@
                   [(ReadFailed error) (return (read-error g (& error)))]
                   [(ReadObject obj)
                     (when
-                      (or
-                        (= prior graph.undefined)
-                        (initialized-definition? (& obj) name))
+                      (and (!= prior graph.undefined) (not state.probed))
+                      (probe-definitions!
+                        state
+                        (slice-view previous 0 count)
+                        (& lib)
+                        bytes
+                        m.content-offset
+                        (& obj)))
+                    (when
+                      (or (= prior graph.undefined) (eligible? state name))
                       (let
                         [start : i64 g.symbols.len]
                         (try (consume! g signatures (& obj)))
@@ -506,6 +565,6 @@
                               (cat.str-cat
                                 "runtime archive index names missing definition: "
                                 (string.copy name)))))
-                        (set! (array-ref loaded ordinal) true)
+                        (set! state.loaded true)
                         (schedule! (&mut q) g start key)))])))))
         (Ok))]))

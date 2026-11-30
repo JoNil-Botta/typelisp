@@ -1,3 +1,4 @@
+(import cli_event_core as events)
 (import native_tool_config_core as native_tools)
 (import (vector.vector load.ResolvedCompilerOrigin core) as worker_origins)
 (import package_lock_controls_core as lock_controls)
@@ -386,7 +387,13 @@
 
 (define (build-package-print-failure [failure : BuildPackageFailure])
   (:cold) : unit
-  (io.print-error (build-package-render-failure failure)))
+  (if (events.machine?)
+    (match failure
+      [(or (ManifestFailure diag) (DependencyManifestFailure _ diag)
+           (PackageFailure diag))
+        (compiler_diagnostic.compiler-diagnostic-emit! (& (deref diag)) "")]
+      [(OperationalFailure message) (events.report-error message)])
+    (io.print-error (build-package-render-failure failure))))
 
 (define (build-backend-mode-name [mode : be_state.CompilerBackendMode])
   (:cold) : String
@@ -600,7 +607,7 @@
       (= count (+ idx 1))
       (build_run_core.source-tool-read-worker-header!
         (&mut args)
-        (& (io.arg idx))))
+        (& (cli_option.cli-argv idx))))
     (while (cli_option.cli-args-next! (&mut args))
       (cond
         [(tli_cli.tli-sysroot-option! (&mut sysroot) (&mut args)) unit]
@@ -4752,7 +4759,6 @@
       (match kind
         [(CompilerPkgKindBin) "bin"]
         [(CompilerPkgKindLib) "lib"]))
-    (build-package-transcript-field "direct-object" "false")
     extra-v3
     (build-package-transcript-field
       "assembler"
@@ -4826,6 +4832,7 @@
 (define (build-package-lib-output-fingerprint
   [input-transcript : String]
   [tli-path : (& str)]
+  [asm-path : (& str)]
   [artifact-path : (& str)]
   [tlci-path : (& str)])
   (:cold) : ResultBuildString
@@ -4835,6 +4842,11 @@
         (build-package-file-digest
           tli-path
           "build: cannot fingerprint package tli"))]
+    [asm-digest
+      (try
+        (build-package-file-digest
+          asm-path
+          "build: cannot fingerprint package assembly"))]
     [artifact-digest
       (try
         (build-package-file-digest
@@ -4853,6 +4865,7 @@
       (str_cat.str-cat
         input-transcript
         (build-package-transcript-field "tli-output" tli-digest)
+        (build-package-transcript-field "assembly-output" asm-digest)
         (build-package-transcript-field "runtime-output" artifact-digest)
         (build-package-transcript-field "tlci-output" tlci-digest)))))
 
@@ -4887,6 +4900,7 @@
 (define (build-package-lib-fresh?
   [input-transcript : String]
   [tli-path : (& str)]
+  [asm-path : (& str)]
   [artifact-path : (& str)]
   [tlci-path : (& str)]
   [fingerprint-path : (& str)])
@@ -4894,12 +4908,14 @@
   (if (not
     (and
       (build-package-file-regular? (string.copy tli-path))
+      (build-package-file-regular? (string.copy asm-path))
       (build-package-file-regular? (string.copy artifact-path))
       (build-package-file-regular? (string.copy fingerprint-path))))
     false
     (match (build-package-lib-output-fingerprint
       input-transcript
       tli-path
+      asm-path
       artifact-path
       tlci-path)
       [(Err _) false]
@@ -5530,6 +5546,52 @@
               (io.error-message error)))])
       Ok)))
 
+(defstruct BuildArtifactIdentity
+  (name String)
+  (target String)
+  (profile String))
+
+(define (build-artifact-identity
+  [name : (& str)]
+  [target : be_state.CompilerBackendTarget]
+  [profile : pkg_profile.PackageProfile]) : BuildArtifactIdentity
+  (if (events.enabled?)
+    (BuildArtifactIdentity
+      (string.copy name)
+      (build_run_core.source-tool-target-name target)
+      (pkg_profile.package-profile-name profile))
+    (BuildArtifactIdentity "" "" "")))
+
+(define (build-artifact!
+  [identity : (& BuildArtifactIdentity)]
+  [kind : (& str)]
+  [path : (& str)]
+  [dirty : bool]) : unit
+  (when
+    (and (events.enabled?) (not (string.eq path "")))
+    (events.artifact!
+      (& identity.name)
+      (& identity.target)
+      (& identity.profile)
+      kind
+      path
+      dirty)))
+
+(define (build-runtime-artifacts!
+  [identity : (& BuildArtifactIdentity)]
+  [kind : (& str)]
+  [asm : (& str)]
+  [object : (& str)]
+  [runtime : (& str)]
+  [fingerprint : (& str)]
+  [dirty : bool]) : unit
+  (when
+    (events.enabled?)
+    (build-artifact! identity kind runtime dirty)
+    (build-artifact! identity "assembly" asm dirty)
+    (build-artifact! identity "object" object dirty)
+    (build-artifact! identity "runtime-inputs" fingerprint dirty)))
+
 (define (build-package-announce-freshness
   [artifact-path : String]
   [tlci-path : String]
@@ -5539,28 +5601,29 @@
   (:cold) : i64
   (if (and announce (not (user_config.user-config-quiet?)))
     (begin
-      (io.print-format
-        "{}"
-        (str_cat.str-cat
-          (if runtime-dirty
-            "Built "
-            "Fresh ")
-          artifact-path
-          "\n"))
-      (when
-        (> (string.string-length (& tlci-path)) 0)
-        (io.print-format
-          "{}"
+      (events.write-report
+        (&
           (str_cat.str-cat
-            (if tlci-dirty
+            (if runtime-dirty
               "Built "
               "Fresh ")
-            tlci-path
+            artifact-path
             "\n")))
+      (when
+        (> (string.string-length (& tlci-path)) 0)
+        (events.write-report
+          (&
+            (str_cat.str-cat
+              (if tlci-dirty
+                "Built "
+                "Fresh ")
+              tlci-path
+              "\n"))))
       0)
     0))
 
 (define (build-package-commit-generated-artifacts
+  [identity : (& BuildArtifactIdentity)]
   [stage : BuildPackageStagePaths]
   [asm-path : String]
   [obj-path : String]
@@ -5599,13 +5662,13 @@
                 plan
                 (build-package-commit-plan-add
                   plan
-                  asm-path
+                  (string.copy (& asm-path))
                   (owned_view.compiler-owned-shared-view stage.asm)))
               (set!
                 plan
                 (build-package-commit-plan-add
                   plan
-                  obj-path
+                  (string.copy (& obj-path))
                   (owned_view.compiler-owned-shared-view stage.obj)))
               (set!
                 plan
@@ -5617,7 +5680,7 @@
                 plan
                 (build-package-commit-plan-add
                   plan
-                  fingerprint-path
+                  (string.copy (& fingerprint-path))
                   (owned_view.compiler-owned-shared-view stage.fingerprint)))])])
       unit)
     (if (and ok tlci-dirty)
@@ -5639,11 +5702,20 @@
           (build-package-clean-stage-after-rollback
             stage
             (owned_view.compiler-owned-shared-view rollback))
-          (io.print-error
+          (events.report-error
             (build-package-commit-error-message message rollback stage.dir))
           1]
         [(Ok)
           (build-package-clean-stage stage)
+          (build-runtime-artifacts!
+            identity
+            "executable"
+            (& asm-path)
+            (& obj-path)
+            (& artifact-path)
+            (& fingerprint-path)
+            runtime-dirty)
+          (build-artifact! identity "tlci" (& tlci-path) tlci-dirty)
           (build-package-announce-freshness
             artifact-path
             tlci-path
@@ -5652,7 +5724,7 @@
             announce)])
       (begin
         (build-package-clean-stage stage)
-        (io.print-error error)
+        (events.report-error error)
         1))))
 
 (define (build-package-finish-assembly-fresh-artifacts
@@ -5677,6 +5749,8 @@
   [announce : bool])
   (:cold) : i64
   (let
+    [identity : BuildArtifactIdentity
+      (build-artifact-identity (& name) target profile)]
     [fingerprint-path : String
       (build-package-runtime-fingerprint-path
         (owned_view.compiler-owned-shared-view artifact-path))]
@@ -5704,7 +5778,7 @@
       (owned_view.compiler-owned-shared-view link-inputs)
       extra-v3)
       [(Err message)
-        (io.print-error message)
+        (events.report-error message)
         1]
       [(Ok input-transcript)
         (let
@@ -5721,6 +5795,20 @@
           (if (and (not runtime-dirty) (not tlci-dirty))
             (begin
               (compiler_driver_core.compiler-driver-reset-file-state!)
+              (when
+                (events.enabled?)
+                (build_run_core.source-tool-link-plan!
+                  target
+                  (& link-inputs.origins)))
+              (build-runtime-artifacts!
+                (& identity)
+                "executable"
+                (& asm-path)
+                (& obj-path)
+                (& artifact-path)
+                (& fingerprint-path)
+                false)
+              (build-artifact! (& identity) "tlci" (& tlci-path) false)
               (build-package-announce-freshness
                 artifact-path
                 tlci-path
@@ -5736,7 +5824,7 @@
               fingerprint-path
               tlci-path)
               [(Err message)
-                (io.print-error message)
+                (events.report-error message)
                 1]
               [(Ok stage)
                 (let
@@ -5764,7 +5852,7 @@
                   (match runtime-status
                     [(Err message)
                       (build-package-clean-stage stage)
-                      (io.print-error message)
+                      (events.report-error message)
                       1]
                     [(Ok)
                       (when
@@ -5774,7 +5862,7 @@
                           (& tools.linker))
                           [(Err reason)
                             (build-package-clean-stage stage)
-                            (io.print-error reason)
+                            (events.report-error reason)
                             (return 1)]
                           [(Ok external)
                             (set!
@@ -5782,6 +5870,7 @@
                               (str_cat.str-cat external input-transcript))]))
                       (compiler_driver_core.compiler-driver-reset-file-state!)
                       (build-package-commit-generated-artifacts
+                        (& identity)
                         stage
                         asm-path
                         obj-path
@@ -5880,7 +5969,7 @@
             (compiler_driver_core.compiler-driver-print-advisories
               (& advisories))
             (Err
-              (compiler_driver_core.compiler-driver-render-source-diagnostic
+              (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
                 (deref diag)))]
           [(Ok asm advisories)
             (compiler_driver_core.compiler-driver-print-advisories
@@ -5913,7 +6002,7 @@
               [(Err _) ""])])]
       (match prepared
         [(Err message)
-          (io.print-error message)
+          (events.report-error message)
           1]
         [(Ok asm)
           (build-package-finish-assembly-fresh-artifacts
@@ -6251,7 +6340,7 @@
         [(Ok) unit]
         [(Err message)
           (build-package-clean-stage stage)
-          (io.print-error message)
+          (events.report-error message)
           (return 1)]))
     (let
       [plan : BuildPackageCommitPlan
@@ -6273,7 +6362,7 @@
           (build-package-clean-stage-after-rollback
             (& stage)
             (owned_view.compiler-owned-shared-view rollback))
-          (io.print-error
+          (events.report-error
             (build-package-commit-error-message message rollback stage.dir))
           1]
         [(Ok)
@@ -6433,7 +6522,7 @@
             (tc_core.tc-checked-let-binding-facts-finish! let-facts)
             (lower.compiler-lower-state-release-arenas! lower-state)
             (BuildPackageLibCode.Failed
-              (compiler_driver_core.compiler-driver-render-source-diagnostic
+              (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
                 (deref diag-box)))]
           [(Ok whole-program whole-spans lower-owner)
             (tc_core.tc-checked-let-binding-facts-finish! let-facts)
@@ -6501,7 +6590,7 @@
           [(Err message)
             (build-package-lib-clean-mods-dir! (& mods-dir))
             (build-package-clean-stage stage)
-            (io.print-error message)
+            (events.report-error message)
             (return 1)])))
     (match (build-package-lib-assemble-and-archive
       (& request.tools)
@@ -6513,7 +6602,7 @@
       [(Err message)
         (build-package-lib-clean-mods-dir! (& mods-dir))
         (build-package-clean-stage stage)
-        (io.print-error message)
+        (events.report-error message)
         1]
       [(Ok)
         (build-package-lib-clean-mods-dir! (& mods-dir))
@@ -6523,11 +6612,12 @@
             [(Ok) unit]
             [(Err message)
               (build-package-clean-stage stage)
-              (io.print-error message)
+              (events.report-error message)
               (return 1)]))
         (match (build-package-lib-output-fingerprint
           input-transcript
           (& stage.tli)
+          (& stage.asm)
           (& stage.artifact)
           (&
             (if has-tlci
@@ -6537,7 +6627,7 @@
               "")))
           [(Err message)
             (build-package-clean-stage stage)
-            (io.print-error message)
+            (events.report-error message)
             1]
           [(Ok fp-text)
             (match (build_run_core.source-tool-write-file
@@ -6546,7 +6636,7 @@
               "build: failed to stage package runtime fingerprint")
               [(Err message)
                 (build-package-clean-stage stage)
-                (io.print-error message)
+                (events.report-error message)
                 1]
               [(Ok)
                 (let
@@ -6578,7 +6668,7 @@
                       (build-package-clean-stage-after-rollback
                         (& stage)
                         (owned_view.compiler-owned-shared-view rollback))
-                      (io.print-error
+                      (events.report-error
                         (build-package-commit-error-message
                           message
                           rollback
@@ -6592,6 +6682,13 @@
                             (fs.try-remove-file-if-exists (& request.tlci-path))]
                           unit))
                       (build-package-clean-stage stage)
+                      (build-package-library-artifacts!
+                        request
+                        true
+                        true
+                        true
+                        has-tlci
+                        tlci-dirty)
                       (build-package-announce-freshness
                         (string.copy (& request.artifact-path))
                         (if has-tlci
@@ -6636,7 +6733,7 @@
           (& request.producer-identity))
           [(Err message)
             (build-package-runtime-scope-release! scope)
-            (io.print-error message)
+            (events.report-error message)
             (return 1)]
           [(Ok digest) digest])]
       (let
@@ -6690,7 +6787,7 @@
             (string.copy (& request.tlci-path)))
             [(Err message)
               (build-package-runtime-scope-release! scope)
-              (io.print-error message)
+              (events.report-error message)
               (return 1)]
             [(Ok s) s])]
         [mods-dir : String (fs.path-join (& stage.dir) "mods")]
@@ -6698,7 +6795,7 @@
           (build-mkdir-ok? (& mods-dir))
           (build-package-runtime-scope-release! scope)
           (build-package-clean-stage stage)
-          (io.print-error
+          (events.report-error
             (str_cat.str-cat
               "build: failed to create module stage dir "
               mods-dir))
@@ -6709,15 +6806,20 @@
             ;; The diagnostic names package-runtime sources: render it first.
             (let
               [message : String
-                (compiler_driver_core.compiler-driver-render-source-diagnostic
-                  (compiler_diagnostic.compiler-diagnostic-list-first
-                    (& (__tl-box-place diagnostics))))]
+                (if (events.machine?)
+                  (begin
+                    (compiler_driver_core.compiler-driver-emit-diagnostics!
+                      (& (__tl-box-place diagnostics)))
+                    "")
+                  (compiler_driver_core.compiler-driver-render-source-diagnostic
+                    (compiler_diagnostic.compiler-diagnostic-list-first
+                      (& (__tl-box-place diagnostics)))))]
               (tc_core.tc-global-call-effects-finish! job)
               (tc_core.tc-checked-let-binding-facts-finish! let-facts)
               (build-package-runtime-scope-release! scope)
               (build-package-lib-clean-mods-dir! (& mods-dir))
               (build-package-clean-stage stage)
-              (io.print-error message)
+              (events.report-error message)
               1)]
           [(Ok _ ctx env checked-paths)
             (tc_core.tc-checked-let-binding-facts-freeze! let-facts)
@@ -6761,7 +6863,7 @@
                     (build-package-runtime-scope-release! scope)
                     (build-package-lib-clean-mods-dir! (& mods-dir))
                     (build-package-clean-stage stage)
-                    (io.print-error message)
+                    (events.report-error message)
                     (return 1)])]
               [all-sources : (__tl_dyn-array tli_extract.TliSource)
                 (tli_extract.tli-extract-add-generated-sources
@@ -6818,7 +6920,7 @@
                     (build-package-runtime-scope-release! scope)
                     (build-package-lib-clean-mods-dir! (& mods-dir))
                     (build-package-clean-stage stage)
-                    (io.print-error (string.copy message))
+                    (events.report-error (string.copy message))
                     (return 1)]
                   [_ unit])
                 (match (& interface)
@@ -6826,7 +6928,7 @@
                     (build-package-runtime-scope-release! scope)
                     (build-package-lib-clean-mods-dir! (& mods-dir))
                     (build-package-clean-stage stage)
-                    (io.print-error (string.copy message))
+                    (events.report-error (string.copy message))
                     (return 1)]
                   [_ unit])
                 ;; Finishing reads only owned capture text and interface bytes, so lowering
@@ -6842,7 +6944,7 @@
                     [(Err message)
                       (build-package-lib-clean-mods-dir! (& mods-dir))
                       (build-package-clean-stage stage)
-                      (io.print-error message)
+                      (events.report-error message)
                       1]
                     [_
                       (let
@@ -6877,7 +6979,7 @@
                           [(Err message)
                             (build-package-lib-clean-mods-dir! (& mods-dir))
                             (build-package-clean-stage stage)
-                            (io.print-error message)
+                            (events.report-error message)
                             (return 1)]
                           [(Ok encoded-arr)
                             (let
@@ -6891,7 +6993,7 @@
                                   (build-package-lib-clean-mods-dir!
                                     (& mods-dir))
                                   (build-package-clean-stage stage)
-                                  (io.print-error
+                                  (events.report-error
                                     (str_cat.str-cat
                                       "build: failed to write package tli: "
                                       (io.error-message err)))
@@ -6911,13 +7013,25 @@
                               tlci-dirty)]
                           [_
                             (build-package-lib-clean-mods-dir! (& mods-dir))
-                            (build-package-lib-commit-interface-only!
-                              stage
-                              (& request.tli-path)
-                              (& request.tlci-path)
-                              tlci-text
-                              has-tlci
-                              tlci-dirty)]))]))))])))))
+                            (let
+                              [status : i64
+                                (build-package-lib-commit-interface-only!
+                                  stage
+                                  (& request.tli-path)
+                                  (& request.tlci-path)
+                                  tlci-text
+                                  has-tlci
+                                  tlci-dirty)]
+                              (when
+                                (= status 0)
+                                (build-package-library-artifacts!
+                                  request
+                                  false
+                                  false
+                                  true
+                                  has-tlci
+                                  tlci-dirty))
+                              status)]))]))))])))))
 
 (define (build-package-doctest-paths
   [owner : String]
@@ -6979,8 +7093,8 @@
     emit-entry
     debug?)
     [(Err diag)
-      (io.print-error
-        (compiler_driver_core.compiler-driver-render-source-diagnostic
+      (events.report-error
+        (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
           (deref diag)))
       1]
     [(Ok paths)
@@ -7029,6 +7143,41 @@
     (graph-roots cli_svec.Vec)
     (invocation cli_option.CompilerInvocationPaths)
     (interface-only bool)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-library-artifacts!
+    [request : (& BuildPackageEmitRequest)]
+    [runtime? : bool]
+    [runtime-dirty : bool]
+    [tli-dirty : bool]
+    [has-tlci : bool]
+    [tlci-dirty : bool]) : unit
+    (when
+      (events.enabled?)
+      (let
+        [identity : BuildArtifactIdentity
+          (build-artifact-identity
+            (& request.manifest.name)
+            (be_state.clone-compiler-backend-target (& request.target))
+            (pkg_profile.clone-package-profile
+              (& request.resolved.values.profile)))]
+        (when
+          runtime?
+          (build-runtime-artifacts!
+            (& identity)
+            "static-library"
+            (& request.asm-path)
+            ""
+            (& request.artifact-path)
+            (&
+              (build-package-runtime-fingerprint-path
+                (string.copy (& request.artifact-path))))
+            runtime-dirty))
+        (build-artifact! (& identity) "tli" (& request.tli-path) tli-dirty)
+        (when
+          has-tlci
+          (build-artifact! (& identity) "tlci" (& request.tlci-path) tlci-dirty))))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -7082,6 +7231,27 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-finish-job!
+    [name : (& str)]
+    [manifest-path : (& str)]
+    [target : (& str)]
+    [profile : (& str)]
+    [status : i64]) : i64
+    (when
+      (events.enabled?)
+      (with-scratch
+        (let
+          [out : events.EventRecord (events.begin-record "package-result")]
+          (events.string-field (&mut out) "package" name)
+          (events.string-field (&mut out) "manifest_path" manifest-path)
+          (events.string-field (&mut out) "target" target)
+          (events.string-field (&mut out) "profile" profile)
+          (events.int-field (&mut out) "exit_code" status)
+          (events.finish-record! out))))
+    status))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-one-with-surface
     [request : (& BuildPackageEmitRequest)])
     (:cold) : i64
@@ -7126,7 +7296,7 @@
           (match (build-package-emit-attempt request false)
             [(Finished status) status]
             [(Preflight _ _)
-              (io.print-error "build: package preflight did not complete")
+              (events.report-error "build: package preflight did not complete")
               1]))])))
 
 (cfg
@@ -7157,8 +7327,7 @@
         request.resolved.values.opt-level
         (not is-lib))
         [(Err diag)
-          (io.print-error
-            (load.compiler-load-render-package-diagnostic (deref diag)))
+          (build_run_core.source-tool-report-package-diagnostic (deref diag))
           (return (Finished 1))]
         [(Ok) unit])
       (let
@@ -7203,8 +7372,8 @@
             false)]
         (match loaded
           [(Err diag)
-            (io.print-error
-              (compiler_driver_core.compiler-driver-render-source-diagnostic
+            (events.report-error
+              (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
                 (deref diag)))
             (Finished 1)]
           [(Ok decls paths _ seen)
@@ -7216,11 +7385,22 @@
                 (build-package-lib-fresh?
                   (string.copy (& input-transcript))
                   (& request.tli-path)
+                  (& request.asm-path)
                   (& request.artifact-path)
                   (& request.tlci-path)
                   (&
                     (build-package-runtime-fingerprint-path
                       (string.copy (& request.artifact-path))))))
+              (when
+                (events.enabled?)
+                (build-package-library-artifacts!
+                  request
+                  true
+                  false
+                  false
+                  (build-package-file-regular?
+                    (string.copy (& request.tlci-path)))
+                  false))
               (return
                 (Finished
                   (build-package-announce-freshness
@@ -7356,6 +7536,64 @@
     [announce : bool]
     [interface-only : bool])
     (:cold) : i64
+    (if (events.enabled?)
+      (let
+        [name : String (string.copy (& manifest.name))]
+        [path : String (string.copy (& manifest-path))]
+        [target : String
+          (build_run_core.source-tool-target-name
+            (build_run_core.source-tool-backend-target
+              (target_cfg.clone-compiler-target-cfg (& resolved.values.target))))]
+        [profile : String
+          (pkg_profile.package-profile-name
+            (pkg_profile.clone-package-profile (& resolved.values.profile)))]
+        [status : i64
+          (build-package-emit-one-job
+            tools
+            manifest-path
+            manifest
+            resolved
+            lock-policy
+            graph-options
+            dep-link-inputs
+            catalog-deps
+            producer-identity
+            announce
+            interface-only)]
+        (build-package-finish-job!
+          (& name)
+          (& path)
+          (& target)
+          (& profile)
+          status))
+      (build-package-emit-one-job
+        tools
+        manifest-path
+        manifest
+        resolved
+        lock-policy
+        graph-options
+        dep-link-inputs
+        catalog-deps
+        producer-identity
+        announce
+        interface-only))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-emit-one-job
+    [tools : (& native_tools.SourceToolBindings)]
+    [manifest-path : String]
+    [manifest : load.CompilerPkgManifest]
+    [resolved : load.ResolvedCompilerConfig]
+    [lock-policy : BuildPackageLockPolicy]
+    [graph-options : (& cli_option.CliCompileOptions)]
+    [dep-link-inputs : build_run_core.SourceToolLinkInputs]
+    [catalog-deps : load.CompilerPkgDepList]
+    [producer-identity : String]
+    [announce : bool]
+    [interface-only : bool])
+    (:cold) : i64
     (let
       [target : be_state.CompilerBackendTarget
         (build_run_core.source-tool-backend-target
@@ -7433,7 +7671,7 @@
               (str_cat.str-cat
                 "build: failed to create package output directory "
                 (build-package-output-dir-profile manifest-dir name profile)))]
-          (io.print-error message)
+          (events.report-error message)
           1)
         (let
           [compile-cfgs : sym_i64_env.SymI64Env
@@ -7450,7 +7688,7 @@
                 (& manifest-dir)
                 (& manifest.entry))
                 [(Err message)
-                  (io.print-error message)
+                  (events.report-error message)
                   (return 1)]
                 [(Ok sources) sources])
               (cli_svec.new))]
@@ -7466,7 +7704,7 @@
                 (& resolved.stdlib-bindings)
                 (& lib-sources))
                 [(Err message)
-                  (io.print-error message)
+                  (events.report-error message)
                   (return 1)]
                 [(Ok extra-v3)
                   (match (build-package-lib-input-transcript
@@ -7482,7 +7720,7 @@
                     (string.copy (& artifact-path))
                     extra-v3)
                     [(Err message)
-                      (io.print-error message)
+                      (events.report-error message)
                       (return 1)]
                     [(Ok transcript) transcript])])
               "")]
@@ -7578,7 +7816,7 @@
     [_announce : bool]
     [_interface-only : bool])
     (:cold) : i64
-    (io.print-error
+    (events.report-error
       "build: package emission requires checked frontend surface support")
     1))
 
@@ -7597,7 +7835,7 @@
     [_producer-identity : String]
     [_announce : bool])
     (:cold) : i64
-    (io.print-error
+    (events.report-error
       "build: package emission requires checked frontend surface support")
     1))
 
@@ -7611,7 +7849,7 @@
     (match (load.compiler-load-session-state-dependency-catalog-release! state)
       [(Ok) status]
       [(Err message)
-        (io.print-error
+        (events.report-error
           (str_cat.str-cat
             "build: failed to release dependency catalog mapping: "
             message))
@@ -7747,7 +7985,8 @@
             "--graph-stdlib-root"))
         (string.copy (& paths.cwd)))
       (& (load.compiler-load-serial-test-session-state))
-      1)))
+      1
+      false)))
 
 (define (build-package-run-doctest-worker-or-inline
   [resolved : (& load.ResolvedCompilerConfig)]
@@ -7775,8 +8014,7 @@
         paths)
         [(Ok command) command]
         [(Err failure)
-          (io.print-error
-            (build_run_core.source-tool-render-worker-manifest-failure failure))
+          (build_run_core.source-tool-report-worker-manifest-failure failure)
           (return 1)])]
     (match (process.output command)
       [(OkProcessOutput output)
@@ -7806,7 +8044,7 @@
               emit-entry
               resolved.values.debug))
           (begin
-            (io.print-error
+            (events.report-error
               (str_cat.str-cat
                 "build: failed to run package doctest worker: "
                 (process.error-message error)))
@@ -7819,7 +8057,7 @@
   (:cold) : i64
   (match (build-package-worker-config-from idx count)
     [(Err message)
-      (io.print-error message)
+      (events.report-error message)
       1]
     [(Ok config)
       (if (build-package-kind-lib? config.manifest.kind)
@@ -7846,7 +8084,7 @@
                 producer-identity
                 true))))
         (begin
-          (io.print-error
+          (events.report-error
             "build: package worker can only build staticlib packages")
           1))]))
 
@@ -7854,7 +8092,7 @@
   (:cold) : i64
   (match (build-package-worker-config-from idx count)
     [(Err message)
-      (io.print-error message)
+      (events.report-error message)
       1]
     [(Ok config)
       (set! config.graph-options.paths.debug-info config.resolved.values.debug)
@@ -7990,7 +8228,10 @@
         (build-package-validate-graph-node-checkout
           (owned_view.compiler-owned-shared-view node)))]
     (match (process.start
-      (build_run_core.source-tool-frame-worker-command command (byte_buf.new)))
+      (build_run_core.source-tool-frame-worker-command
+        command
+        (byte_buf.new)
+        (events.machine?)))
       [(OkProcessChild child)
         (Ok (BuildPackageGraphWorker node artifacts child))]
       [(ErrProcessChild error)
@@ -8124,9 +8365,16 @@
     [result : process.ResultProcessOutput (process.wait (&mut worker.child))]
     (match result
       [(OkProcessOutput output)
-        (if (or announce (not (process.success? output)))
-          (build_run_core.source-tool-forward-output output)
-          unit)
+        (if (events.machine?)
+          (begin
+            (events.relay! (& (process.output-stdout (& output))))
+            (when
+              (or announce (not (process.success? output)))
+              (build_run_core.source-tool-stderr-write
+                (process.output-stderr (& output)))))
+          (when
+            (or announce (not (process.success? output)))
+            (build_run_core.source-tool-forward-output output)))
         (if (process.success? output)
           (let
             [runtime-state : BuildPackageArtifactState
@@ -8163,7 +8411,7 @@
                   (build-string-index-map-put! built manifest-path 1)))))
           (let
             [status : i64 (process.output-status output)]
-            (io.print-error
+            (events.report-error
               (str_cat.str-cat
                 "build: package dependency `"
                 name
@@ -8173,7 +8421,7 @@
               (deref failed-status)
               (build-package-failure-status (deref failed-status) status))))]
       [(ErrProcessOutput error)
-        (io.print-error
+        (events.report-error
           (str_cat.str-cat
             "build: failed to wait for package dependency `"
             name
@@ -8325,7 +8573,7 @@
         (if (= node-status 0)
           (+= index 1)
           (begin
-            (io.print-error
+            (events.report-error
               (str_cat.str-cat
                 "build: package dependency `"
                 manifest.name
@@ -8491,7 +8739,7 @@
         (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
     (unless
       (string.eq sysroot-error "")
-      (io.print-error sysroot-error)
+      (events.report-error sysroot-error)
       (return 1))
     (match (build-package-resolve-manifest-deps
       (& graph-options.paths.lock-controls)
@@ -8609,10 +8857,9 @@
         manifest-path
         has-manifest)
         [(CompilerLoadNoPath)
-          (io.print-error
-            (load.compiler-load-render-package-diagnostic
-              (load.compiler-load-missing-package-manifest-diagnostic
-                "could not find typelisp.pkg from '.' or any parent directory")))
+          (build_run_core.source-tool-report-package-diagnostic
+            (load.compiler-load-missing-package-manifest-diagnostic
+              "could not find typelisp.pkg from '.' or any parent directory"))
           1]
         [(CompilerLoadSomePath path)
           (match (build-load-manifest (string.copy (& path)))
@@ -8642,20 +8889,20 @@
 
 (define (build-main-from [idx : i64] [producer-identity : String])
   (:cold) : i64
-  (match (build-config-from idx (io.arg-count))
+  (match (build-config-from idx (cli_option.cli-argv-count))
     [(Ok config)
       (match (owned_view.compiler-owned-shared-view config)
-        [(Source) (build-source-direct-from idx (io.arg-count))]
+        [(Source) (build-source-direct-from idx (cli_option.cli-argv-count))]
         [(Package _ _ _ _) (build-package config producer-identity)])]
     [(Err message)
-      (io.print-error message)
+      (events.report-error message)
       1]))
 
 (define (build-args-contain-manifest? [idx : i64] [count : i64])
   (:cold) : bool
   (if (>= idx count)
     false
-    (if (string.eq (io.arg idx) "--manifest-path")
+    (if (string.eq (cli_option.cli-argv idx) "--manifest-path")
       true
       (build-args-contain-manifest? (+ idx 1) count))))
 
@@ -8694,6 +8941,14 @@
           (build_run_core.source-tool-link-inputs-add-raw-arg with-origin value)]))
     true))
 
+(define (build-message-cli-options)
+  (:cold) : String
+  (str_cat.str-cat
+    (build-package-cli-options)
+    " "
+    (build-link-cli-options)
+    " --direct --deps-only"))
+
 ;; Whether the arguments name a source file: the first argument that is neither
 ;; a build option, an option value, nor another flag.
 (define (build-args-have-source? [idx : i64] [count : i64])
@@ -8705,7 +8960,7 @@
     [found : bool false]
     (while (and (not found) (< i count))
       (let
-        [current : String (io.arg i)]
+        [current : String (cli_option.cli-argv i)]
         (match (cli_option.cli-option-lookup (& specs) (& current))
           [(Found _ arity) (+= i (+ arity 1))]
           [(None)
@@ -8839,7 +9094,7 @@
               mode
               link-inputs))])]
     [(Err message)
-      (io.print-error message)
+      (events.report-error message)
       1]))
 
 (define (build-direct-from
@@ -8937,7 +9192,7 @@
   [producer : String]) : i64
   (match (build-package-worker-config-from idx count)
     [(Err message)
-      (io.print-error message)
+      (events.report-error message)
       1]
     [(Ok config)
       (load.compiler-command-session-finish
@@ -8962,7 +9217,7 @@
   (:cold) : i64
   (match (build-config-from idx count)
     [(Err message)
-      (io.print-error message)
+      (events.report-error message)
       1]
     [(Ok config)
       (match config
@@ -8971,10 +9226,9 @@
             manifest-path
             has-manifest)
             [(CompilerLoadNoPath)
-              (io.print-error
-                (load.compiler-load-render-package-diagnostic
-                  (load.compiler-load-missing-package-manifest-diagnostic
-                    "could not find typelisp.pkg from '.' or any parent directory")))
+              (build_run_core.source-tool-report-package-diagnostic
+                (load.compiler-load-missing-package-manifest-diagnostic
+                  "could not find typelisp.pkg from '.' or any parent directory"))
               1]
             [(CompilerLoadSomePath path)
               (build-package-deps-only-emit
@@ -8983,7 +9237,7 @@
                 lock-policy
                 producer-identity)])]
         [(Source)
-          (io.print-error "build: --deps-only requires a package manifest")
+          (events.report-error "build: --deps-only requires a package manifest")
           1])]))
 
 ;; Run the `build` command over arguments starting at `start` (the index of the
@@ -8995,14 +9249,20 @@
   [producer-identity : String])
   (:cold) : i64
   (cond
-    [(and (> count start) (string.eq (io.arg start) "--package-worker"))
+    [(and
+        (> count start)
+        (string.eq (cli_option.cli-argv start) "--package-worker"))
       (build-package-worker-run-from (+ start 1) count producer-identity)]
-    [(and (> count start) (string.eq (io.arg start) "--package-doctest-worker"))
+    [(and
+        (> count start)
+        (string.eq (cli_option.cli-argv start) "--package-doctest-worker"))
       (build-package-doctest-worker-run-from (+ start 1) count)]
-    [(and (> count start) (string.eq (io.arg start) "--package-deps-worker"))
+    [(and
+        (> count start)
+        (string.eq (cli_option.cli-argv start) "--package-deps-worker"))
       (build-package-deps-worker-run-from (+ start 1) count producer-identity)]
-    [(and (> count start) (string.eq (io.arg start) "--deps-only"))
+    [(and (> count start) (string.eq (cli_option.cli-argv start) "--deps-only"))
       (build-package-deps-only-run-from (+ start 1) count producer-identity)]
-    [(and (> count start) (string.eq (io.arg start) "--direct"))
+    [(and (> count start) (string.eq (cli_option.cli-argv start) "--direct"))
       (build-direct-from (+ start 1) count producer-identity)]
     [else (build-direct-from start count producer-identity)]))

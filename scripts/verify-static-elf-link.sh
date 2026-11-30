@@ -228,6 +228,51 @@ capture "$RUN/common-run" "$RUN/common"
 test "$(cat "$RUN/common-run.status")" = 43
 cmp "$RUN/common-gnu.status" "$RUN/common-run.status"
 
+# One rejected member advertises many common names. A function, weak data
+# and another common do not supply initialized data for a tentative root.
+# The same function must still satisfy an ordinary undefined reference.
+cat > "$RUN/function.s" <<'ASM'
+.text
+.globl x
+.type x,@function
+x: mov $37, %eax
+ret
+ASM
+i=0
+while test "$i" -lt 96; do
+    printf '.comm overlap%d,4,4\n' "$i" >> "$RUN/common.s"
+    case $((i % 3)) in
+      0) printf '.globl overlap%d\n.type overlap%d,@function\noverlap%d: ret\n' "$i" "$i" "$i" ;;
+      1) printf '.data\n.weak overlap%d\n.type overlap%d,@object\noverlap%d: .long 7\n.text\n' "$i" "$i" "$i" ;;
+      2) printf '.comm overlap%d,4,4\n' "$i" ;;
+    esac >> "$RUN/function.s"
+    i=$((i + 1))
+done
+echo '.type x,@object' >> "$RUN/strong.s"
+cat > "$RUN/call.s" <<'ASM'
+.text
+.globl _tl_start
+_tl_start: call x
+mov %eax, %edi
+mov $60, %eax
+syscall
+ASM
+for obj in common function strong call; do
+    as -mx86-used-note=no "$RUN/$obj.s" -o "$RUN/$obj.o"
+done
+readelf -Ws "$RUN/function.o" | grep -Eq ' FUNC +GLOBAL +DEFAULT +[0-9]+ x$'
+readelf -Ws "$RUN/strong.o" | grep -Eq ' OBJECT +GLOBAL +DEFAULT +[0-9]+ x$'
+ar crs "$RUN/mixed.a" "$RUN/function.o" "$RUN/strong.o"
+for row in 'common 43' 'call 37'; do
+    set -- $row
+    ld -static -e _tl_start --gc-sections "$RUN/$1.o" "$RUN/mixed.a" -o "$RUN/$1.gnu"
+    "$RUN/driver" "$RUN/$1.o" "$RUN/mixed.a" "$RUN/$1.mixed"
+    capture "$RUN/gnu-run" "$RUN/$1.gnu"
+    capture "$RUN/internal-run" "$RUN/$1.mixed"
+    test "$(cat "$RUN/gnu-run.status")" = "$2"
+    cmp "$RUN/gnu-run.status" "$RUN/internal-run.status"
+done
+
 # The peer has no incoming relocation. Its only root is group membership.
 cat > "$RUN/group.s" <<'ASM'
 .text

@@ -26,7 +26,9 @@ bytes preceding the runtime thread pointer, with at most 16-byte alignment.
 * The ELF object reader validates the section, symbol, relocation and group
   records. The GNU/System V archive reader validates the runtime archive and
   its index. Undefined strong symbols request indexed members. Tentative symbols
-  request candidates with initialized strong definitions. A worklist visits
+  request strong object or untyped definitions in a section or at an absolute
+  address. The linker checks each candidate member’s symbols once for tentative
+  requests and caches the result for its indexed names. A worklist visits
   requested hints in index order, deferring earlier hints to the next pass.
   A selected member must define the indexed name. Weak undefined references do not request a member.
 * Section and symbol indices are rebased per object. Named global definitions

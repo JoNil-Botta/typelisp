@@ -1,3 +1,4 @@
+(import cli_event_core as events)
 (import native_tool_config_core as native_tools)
 (import package_lock_controls_core as lock_controls)
 (import package_cache_core as pkg_cache)
@@ -58,10 +59,79 @@
   (:cold) : CliArgs
   (CliArgs (cli_svec.new) command specs count start start "" "" "" false false))
 
+;; The public dispatcher removes this common option before handing the rest
+;; of argv to a command. Private framed worker arguments have their own index.
+(define cli-message-index : i64
+  0)
+
+(define (cli-argv [index : i64]) : String
+  (io.arg
+    (if (and (> cli-message-index 0) (>= index cli-message-index))
+      (+ index 2)
+      index)))
+
+(define (cli-argv-count) : i64
+  (-
+    (io.arg-count)
+    (if (> cli-message-index 0)
+      2
+      0)))
+
+(define (cli-option-rejects-flag-value? [name : (& str)]) : bool
+  (string.eq name "--profile"))
+
+;; Walk the command's own arities so an option value that happens to match
+;; the format flag is left alone. A repeated format is a usage error.
+(define (cli-message-arguments!
+  [option-specs : (-> String)]
+  [start : i64]
+  [count : i64]) : bool
+  (let
+    [index : i64 start]
+    (while (and
+      (< index count)
+      (not (string.eq (io.arg index) "--message-format")))
+      (+= index 1))
+    (when (= index count) (return true))
+    (set! index start)
+    (let
+      [specs : String (option-specs)]
+      (while (< index count)
+        (let
+          [arg : String (io.arg index)]
+          (if (string.eq arg "--message-format")
+            (let
+              [value : String
+                (if (< (+ index 1) count)
+                  (io.arg (+ index 1))
+                  "")]
+              (cond
+                [(> cli-message-index 0)
+                  (events.report-error "typelisp: duplicate --message-format\n")
+                  (return false)]
+                [(not (or (string.eq value "json") (string.eq value "human")))
+                  (events.report-error
+                    "typelisp: --message-format requires human or json\n")
+                  (return false)]
+                [else
+                  (set! cli-message-index index)
+                  (when (string.eq value "json") (events.enable! false))
+                  (+= index 2)]))
+            (match (cli-option-lookup (& specs) (& arg))
+              [(Found name arity)
+                (if (and
+                  (cli-option-rejects-flag-value? (& name))
+                  (< (+ index 1) count)
+                  (cli-flag? (& (io.arg (+ index 1)))))
+                  (+= index 1)
+                  (+= index (+ arity 1)))]
+              [(None) (+= index 1)]))))
+      true)))
+
 (define (cli-args-at [args : (& CliArgs)] [index : i64]) : String
   (if (> (cli_svec.len (& args.framed)) 0)
     (cli_svec.get (& args.framed) index "")
-    (io.arg index)))
+    (cli-argv index)))
 
 ;; A leading `-` marks a flag: parsers reject unknown ones and treat anything
 ;; else as a positional argument.
@@ -204,8 +274,12 @@
             (or
               (> args.next args.count)
               (and
-                (string.eq args.name "--profile")
-                (cli-flag? (& (cli-args-at args (+ index 1))))))
+                (cli-option-rejects-flag-value? (& args.name))
+                (or
+                  (and
+                    (= (cli_svec.len (& args.framed)) 0)
+                    (= (+ index 1) cli-message-index))
+                  (cli-flag? (& (cli-args-at args (+ index 1)))))))
             (cli-args-fail!
               args
               (cli-option-missing-value-message (& args.command) (& arg))))])
@@ -823,23 +897,9 @@
 (define (cli-tool-write-report [text : String])
   (:cold) : unit
   (when (= (string.string-length (& text)) 0) (return unit))
-  (cfg
-    windows
-    (cli-tool-check-stdout (io.format-stdout-write-raw 0 text))
-    ;; Block SIGPIPE for this thread so a closed reader reports EPIPE.
-    ;; On failure we exit with the signal still blocked.
-    (let
-      [sigpipe : i64 4096]
-      [previous : i64 0]
-      (unsafe
-        (let
-          [mask : i64
-            (io.linux-ptr-arg (ptr-cast (ptr-addr-of sigpipe) : (Ptr u8)))]
-          [old : i64
-            (io.linux-ptr-arg (ptr-cast (ptr-addr-of previous) : (Ptr u8)))]
-          (cli-tool-check-stdout (syscall 14 0 mask old 8))
-          (cli-tool-check-stdout (io.write-string-fd-status 1 (& text)))
-          (cli-tool-check-stdout (syscall 14 2 old 0 8)))))))
+  (if (events.machine?)
+    (events.write-progress (& text))
+    (cli-tool-check-stdout (events.write-guarded 1 (& text)))))
 
 (define (cli-tool-panic-read [error : io.IoError])
   (:cold) : never

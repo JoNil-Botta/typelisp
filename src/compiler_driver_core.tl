@@ -1,3 +1,4 @@
+(import cli_event_core as events)
 (import cli_option_core as cli_option)
 
 ;; compiler_driver_core.tl - Import-aware selfhost compiler driver helpers.
@@ -6249,94 +6250,45 @@
   [diag : compiler_diagnostic.CompilerDiagnostic])
   (:cold) : String
   (let
-    [sources : CompilerDriverDiagnosticSources
+    [sources : compiler_diagnostic.CompilerDiagnosticSources
       (compiler-driver-diagnostic-sources-new)]
     (compiler-driver-render-source-diagnostic-from (&mut sources) diag)))
 
-;; The source texts a batch of diagnostics renders against. Each path is read
-;; and line-indexed once, the first time a diagnostic names it, however many
-;; diagnostics follow and in whatever order their files interleave (#7895). A
-;; path that cannot be read is kept as the empty text, as a one-shot render
-;; treats it.
-(defstruct CompilerDriverDiagnosticSources
-  (paths (__tl_dyn-array String))
-  (sources (__tl_dyn-array compiler_diagnostic.CompilerDiagnosticSource))
-  (count i64))
-
 (define (compiler-driver-diagnostic-sources-new)
-  (:cold) : CompilerDriverDiagnosticSources
-  (CompilerDriverDiagnosticSources
-    (__tl_make-array String 4)
-    (__tl_make-array compiler_diagnostic.CompilerDiagnosticSource 4)
-    0))
+  (:cold) : compiler_diagnostic.CompilerDiagnosticSources
+  (compiler_diagnostic.compiler-diagnostic-sources-new))
 
 (define (compiler-driver-diagnostic-source-read [path : (& path str)])
   (:cold) : compiler_diagnostic.CompilerDiagnosticSource
-  (compiler_diagnostic.compiler-diagnostic-source-index
-    (if (string.eq path "")
-      ""
-      (match (io.try-read-file path)
-        [(OkIoBytes source) (byte_buf.to-string source)]
-        [(ErrIoBytes _)
-          (if (compiler_load.compiler-load-embedded-stdlib-provider-path? path)
-            (match (compiler_load.compiler-load-embedded-stdlib-source-for-path
-              path)
-              [(embedded_stdlib.CompilerEmbeddedStdlibSomeSource text) text]
-              [(embedded_stdlib.CompilerEmbeddedStdlibNoSource) ""])
-            "")]))))
+  (if (string.eq path "")
+    (compiler_diagnostic.compiler-diagnostic-source-unavailable)
+    (match (io.try-read-file path)
+      [(OkIoBytes source)
+        (compiler_diagnostic.compiler-diagnostic-source-index
+          (byte_buf.to-string source))]
+      [(ErrIoBytes _)
+        (if (compiler_load.compiler-load-embedded-stdlib-provider-path? path)
+          (match (compiler_load.compiler-load-embedded-stdlib-source-for-path
+            path)
+            [(embedded_stdlib.CompilerEmbeddedStdlibSomeSource text)
+              (compiler_diagnostic.compiler-diagnostic-source-index text)]
+            [(embedded_stdlib.CompilerEmbeddedStdlibNoSource)
+              (compiler_diagnostic.compiler-diagnostic-source-unavailable)])
+          (compiler_diagnostic.compiler-diagnostic-source-unavailable))])))
 
-;; The slot holding `path`'s indexed text, reading and indexing it first when
-;; no earlier diagnostic named it.
-(define (compiler-driver-diagnostic-sources-slot
-  [sources : (&mut sources CompilerDriverDiagnosticSources)]
-  [path : String])
-  (:cold) : i64
+(define (compiler-driver-diagnostic-human-source-read [path : (& path str)])
+  (:cold) : compiler_diagnostic.CompilerDiagnosticSource
   (let
-    [slot : i64 0]
-    [found : i64 (- 0 1)]
-    (while (< slot sources.count)
-      (if (string.eq (array-ref sources.paths slot) path)
-        (begin
-          (set! found slot)
-          (set! slot sources.count))
-        (+= slot 1)))
-    (if (>= found 0)
-      found
-      (begin
-        (if (= sources.count (array-length sources.paths))
-          (let
-            [capacity : i64 (* 2 (array-length sources.paths))]
-            [paths : (__tl_dyn-array String) (__tl_make-array String capacity)]
-            [texts : (__tl_dyn-array
-              compiler_diagnostic.CompilerDiagnosticSource)
-              (__tl_make-array
-                compiler_diagnostic.CompilerDiagnosticSource
-                capacity)]
-            (for [index (iterator.range 0 sources.count)]
-              (set!
-                (array-ref paths index)
-                (owned_view.compiler-owned-array-element-shared-view
-                  sources.paths
-                  index))
-              (set!
-                (array-ref texts index)
-                (owned_view.compiler-owned-array-element-shared-view
-                  sources.sources
-                  index)))
-            (set! sources.paths paths)
-            (set! sources.sources texts))
-          unit)
-        (set!
-          (array-ref sources.sources sources.count)
-          (compiler-driver-diagnostic-source-read (& path)))
-        (set! (array-ref sources.paths sources.count) path)
-        (+= sources.count 1)
-        (- sources.count 1)))))
+    [source : compiler_diagnostic.CompilerDiagnosticSource
+      (compiler-driver-diagnostic-source-read path)]
+    (if (= source.lines 0)
+      (compiler_diagnostic.compiler-diagnostic-source-index "")
+      source)))
 
 ;; `compiler-driver-render-source-diagnostic` for one diagnostic of a batch,
 ;; reusing the batch's already read and indexed texts.
 (define (compiler-driver-render-source-diagnostic-from
-  [sources : (&mut sources CompilerDriverDiagnosticSources)]
+  [sources : (&mut sources compiler_diagnostic.CompilerDiagnosticSources)]
   [diag : compiler_diagnostic.CompilerDiagnostic])
   (:cold) : String
   (let
@@ -6362,11 +6314,13 @@
             (string.copy (& path))
             label-path)]
         [slot : i64
-          (compiler-driver-diagnostic-sources-slot
+          (compiler_diagnostic.compiler-diagnostic-sources-slot
             sources
-            (compiler_load.compiler-load-prelude-source-path
+            (compiler_load.compiler-load-prelude-diagnostic-source-path
               (& source-path)
-              load-failure?))]
+              load-failure?
+              (not (string.eq source-path path)))
+            compiler-driver-diagnostic-human-source-read)]
         (text_buf.append!
           rendered
           (compiler_diagnostic.compiler-diagnostic-render-secondary-span
@@ -6376,25 +6330,96 @@
             entry))))
     (let
       [slot : i64
-        (compiler-driver-diagnostic-sources-slot
+        (compiler_diagnostic.compiler-diagnostic-sources-slot
           sources
           (compiler_load.compiler-load-prelude-source-path
             (& path)
-            load-failure?))]
+            load-failure?)
+          compiler-driver-diagnostic-human-source-read)]
       (compiler_diagnostic.compiler-diagnostic-render-indexed-source-with-labels
         (& diag)
         (& (array-ref sources.sources slot))
         (text_buf.render rendered)))))
+
+(define (compiler-driver-emit-diagnostic-from!
+  [sources : (&mut compiler_diagnostic.CompilerDiagnosticSources)]
+  [diag : (& compiler_diagnostic.CompilerDiagnostic)]
+  [phase : (& str)]) : unit
+  (compiler_diagnostic.compiler-diagnostic-emit-from!
+    diag
+    phase
+    sources
+    compiler-driver-diagnostic-source-read
+    compiler_load.compiler-load-prelude-diagnostic-source-path))
+
+(define (compiler-driver-emit-or-render-source-diagnostic
+  [diag : compiler_diagnostic.CompilerDiagnostic]) : String
+  (if (events.machine?)
+    (with-scratch
+      (let
+        [sources : compiler_diagnostic.CompilerDiagnosticSources
+          (compiler-driver-diagnostic-sources-new)]
+        (compiler-driver-emit-diagnostic-from! (&mut sources) (& diag) "")
+        ""))
+    (compiler-driver-render-source-diagnostic diag)))
+
+(define (compiler-driver-report-source-diagnostic
+  [diag : compiler_diagnostic.CompilerDiagnostic]) : unit
+  (events.report-error (compiler-driver-emit-or-render-source-diagnostic diag)))
+
+(define (compiler-driver-emit-diagnostics!
+  [diagnostics : (& compiler_diagnostic.CompilerDiagnosticList)]) : unit
+  (when
+    (events.enabled?)
+    (with-scratch
+      (let
+        [sources : compiler_diagnostic.CompilerDiagnosticSources
+          (compiler-driver-diagnostic-sources-new)]
+        (for [index
+          (iterator.range
+            0
+            (compiler_diagnostic.compiler-diagnostic-list-count diagnostics))]
+          (compiler-driver-emit-diagnostic-from!
+            (&mut sources)
+            (compiler_diagnostic.compiler-diagnostic-list-ref diagnostics index)
+            ""))))))
 
 (define (compiler-driver-append-advisories
   [advisories : (& advisories compiler_diagnostic.CompilerAdvisoryList)]
   [out : text_buf.TextBuf]) : text_buf.TextBuf
   (let
     [count : i64 (compiler_diagnostic.compiler-advisory-list-count advisories)]
+    (when
+      (events.machine?)
+      (with-scratch
+        (let
+          [sources : compiler_diagnostic.CompilerDiagnosticSources
+            (compiler-driver-diagnostic-sources-new)]
+          (for [index (iterator.range 0 count)]
+            (let
+              [advisory : compiler_diagnostic.CompilerAdvisory
+                (compiler_diagnostic.compiler-advisory-list-get
+                  advisories
+                  index)]
+              [diagnostic : compiler_diagnostic.CompilerDiagnostic
+                (compiler_diagnostic.compiler-advisory-diagnostic (& advisory))]
+              [phase : String
+                (match (compiler_diagnostic.compiler-advisory-phase
+                  (& advisory))
+                  [(Semantic) "semantic"]
+                  [(Lowering) "lowering"]
+                  [(Optimization) "optimization"]
+                  [(RegisterAllocation) "register-allocation"]
+                  [(Backend) "backend"])]
+              (compiler-driver-emit-diagnostic-from!
+                (&mut sources)
+                (& diagnostic)
+                (& phase))))))
+      (return out))
     (if (= count 0)
       out
       (let
-        [sources : CompilerDriverDiagnosticSources
+        [sources : compiler_diagnostic.CompilerDiagnosticSources
           (compiler-driver-diagnostic-sources-new)]
         [buf : text_buf.TextBuf out]
         (for [index (iterator.range 0 count)]

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+scripts/verify-examples.sh	stage2-examples	-	Builds and checks the example programs and their expected transcripts.

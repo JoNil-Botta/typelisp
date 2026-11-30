@@ -1,5 +1,7 @@
 (import package_cache_core)
+(import cli_event_core as events)
 (import compiler_diagnostic as cdiag)
+(import package_source_core)
 (import user_config_core as user_config)
 (import native_tool_config_core as native_tools)
 (import (vector.vector load.ResolvedCompilerOrigin core) as worker_origins)
@@ -697,7 +699,9 @@
 
 (define (source-tool-stderr-write [text : String])
   (:cold) : unit
-  (io.stderr-write (byte_buf.str-as-bytes (& text))))
+  (if (events.machine?)
+    (events.write-progress (& text))
+    (io.stderr-write (byte_buf.str-as-bytes (& text)))))
 
 (define (source-tool-replace-extension
   [input-path : String]
@@ -838,7 +842,7 @@
       [(Err diag advisories)
         (compiler_driver_core.compiler-driver-print-advisories (& advisories))
         (Err
-          (compiler_driver_core.compiler-driver-render-source-diagnostic
+          (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
             (deref diag)))])))
 
 (define (source-tool-noexecstack-note)
@@ -1009,55 +1013,124 @@
         (set! line-start (+ line-end 1))))
     out))
 
-(define (source-tool-run-command
-  [tools : (& native_tools.SourceToolBindings)]
-  [role : String]
+(define (source-tool-native-event!
+  [role : (& str)]
   [target : be_state.CompilerBackendTarget]
-  [command : process.ProcessCommand])
-  (:cold) : SourceToolCommandStatus
-  (source-tool-run-command-for
-    tools
-    role
-    target
-    command
-    (source-tool-link-inputs-empty)))
+  [tool : (& str)]
+  [status : i64]) : unit
+  (when
+    (events.enabled?)
+    (with-scratch
+      (let
+        [out : events.EventRecord (events.begin-record "native-tool")]
+        (events.string-field (&mut out) "role" role)
+        (events.string-field
+          (&mut out)
+          "target"
+          (& (source-tool-target-name target)))
+        (events.string-field (&mut out) "tool" tool)
+        (events.field (&mut out) "exit_code")
+        (events.append
+          (&mut out)
+          (if (< status 0)
+            "null"
+            (string.int->string status)))
+        (events.finish-record! out)))))
+
+(define (source-tool-link-plan!
+  [target : be_state.CompilerBackendTarget]
+  [origins : (& SourceToolLinkOrigins)]) : unit
+  (when
+    (events.enabled?)
+    (with-scratch
+      (let
+        [out : events.EventRecord (events.begin-record "link-plan")]
+        (events.string-field
+          (&mut out)
+          "target"
+          (& (source-tool-target-name target)))
+        (events.field (&mut out) "inputs")
+        (events.append (&mut out) "[")
+        (for [index (iterator.range 0 (process.args-count (& origins.kinds)))]
+          (when (> index 0) (events.append (&mut out) ","))
+          (events.append (&mut out) "{\"kind\":")
+          (events.json-quote
+            (&mut out)
+            (& (process.args-ref (& origins.kinds) index)))
+          (events.string-field
+            (&mut out)
+            "value"
+            (& (process.args-ref (& origins.values) index)))
+          (events.string-field
+            (&mut out)
+            "declared_by"
+            (& (process.args-ref (& origins.declared-by) index)))
+          (events.append (&mut out) "}"))
+        (events.append (&mut out) "]")
+        (events.finish-record! out)))))
+
+(defenum SourceToolRole
+  (Linker)
+  (Archiver))
 
 ;; Run `command`; a failed linker names the declarations behind the libraries
 ;; it could not find (source-tool-link-failure-notes).
 (define (source-tool-run-command-for
   [tools : (& native_tools.SourceToolBindings)]
-  [role : String]
+  [role : SourceToolRole]
   [target : be_state.CompilerBackendTarget]
   [command : process.ProcessCommand]
   [link-inputs : SourceToolLinkInputs])
   (:cold) : SourceToolCommandStatus
   (let
+    [role-name : String
+      (match role
+        [(Linker) "linker"]
+        [(Archiver) "archiver"])]
+    [failure-name : String
+      (if (and
+        (match role
+          [(Archiver) true]
+          [_ false])
+        (match target
+          [(Linux) true]
+          [_ false]))
+        "archiver (deterministic Linux archives require rcsD support; use GNU ar or llvm-ar)"
+        (string.copy (& role-name)))]
     [tool : String (process.command-executable command)]
     [command-to-run : process.ProcessCommand
       (source-tool-execution-command tools command)]
     (match (process.output command-to-run)
       [(OkProcessOutput output)
+        (source-tool-native-event!
+          (& role-name)
+          target
+          (& tool)
+          (process.output-status output))
         (source-tool-forward-output output)
         (if (process.success? output)
           Ok
           (Err
             (str_cat.str-cat
               "Error: "
-              role
+              failure-name
               " '"
               tool
               "' failed for target "
               (source-tool-target-name target)
               " with status "
               (string.int->string (process.output-status output))
-              (let
-                [stderr : String (process.output-stderr output)]
-                (source-tool-link-failure-notes (& stderr) (& link-inputs))))))]
+              (if (events.machine?)
+                ""
+                (let
+                  [stderr : String (process.output-stderr output)]
+                  (source-tool-link-failure-notes (& stderr) (& link-inputs)))))))]
       [(ErrProcessOutput error)
+        (source-tool-native-event! (& role-name) target (& tool) -1)
         (Err
           (str_cat.str-cat
             "Error: failed to run "
-            role
+            failure-name
             " '"
             tool
             "' for target "
@@ -1514,11 +1587,12 @@
   [link-inputs : SourceToolLinkInputs]
   [debug? : bool])
   (:cold) : SourceToolCommandStatus
+  (source-tool-link-plan! target (& link-inputs.origins))
   (match target
     [(Linux)
       (source-tool-run-command-for
         tools
-        "linker"
+        (Linker)
         target
         (source-tool-linker-command
           tools
@@ -1536,7 +1610,7 @@
               bin-path
               (owned_view.compiler-owned-shared-view link-inputs)
               debug?))]
-        (source-tool-run-command-for tools "linker" target command link-inputs))]))
+        (source-tool-run-command-for tools (Linker) target command link-inputs))]))
 
 (define (source-tool-archive-many
   [tools : (& native_tools.SourceToolBindings)]
@@ -1546,11 +1620,12 @@
   (:cold) : SourceToolCommandStatus
   (match target
     [(Linux)
-      (source-tool-run-command
+      (source-tool-run-command-for
         tools
-        "archiver (deterministic Linux archives require rcsD support; use GNU ar or llvm-ar)"
+        (Archiver)
         target
-        (source-tool-archiver-command-many tools obj-paths archive-path))]
+        (source-tool-archiver-command-many tools obj-paths archive-path)
+        (source-tool-link-inputs-empty))]
     [(Windows)
       (let
         [command
@@ -1559,7 +1634,12 @@
               tools
               obj-paths
               archive-path))]
-        (source-tool-run-command tools "archiver" target command))]))
+        (source-tool-run-command-for
+          tools
+          (Archiver)
+          target
+          command
+          (source-tool-link-inputs-empty)))]))
 
 (define (source-tool-archive
   [tools : (& native_tools.SourceToolBindings)]
@@ -1718,7 +1798,7 @@
         [(Err diag advisories)
           (compiler_driver_core.compiler-driver-print-advisories (& advisories))
           (Err
-            (compiler_driver_core.compiler-driver-render-source-diagnostic
+            (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
               (deref diag)))])]
     [(Assembly asm) (Ok asm)]))
 
@@ -1911,10 +1991,10 @@
           ;; private link directory for the default output.
           (with-scratch
             (match (load.compiler-load-try-read-file-text (& source))
-              [(OkIoString _) (io.print-error message)]
+              [(OkIoString _) (events.report-error message)]
               [(ErrIoString _)
-                (io.print-error
-                  (compiler_driver_core.compiler-driver-render-source-diagnostic
+                (events.report-error
+                  (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
                     (deref
                       (load.compiler-load-source-read-diagnostic (& source)))))]))
           1]
@@ -1944,7 +2024,7 @@
               (owned_view.compiler-owned-shared-view files)
               "build: failed to write assembly artifact"))
             [(Err message)
-              (io.print-error message)
+              (events.report-error message)
               1]
             [(Ok)
               (match (source-tool-publish-linked-output
@@ -1952,14 +2032,43 @@
                 (& files.bin)
                 (& destination))
                 [(Err message)
-                  (io.print-error message)
+                  (events.report-error message)
                   1]
                 [(Ok)
+                  (events.artifact!
+                    ""
+                    (& (source-tool-target-name target))
+                    ""
+                    "executable"
+                    (& destination)
+                    true)
+                  (when
+                    (and
+                      (events.enabled?)
+                      debug?
+                      (match target
+                        [(Windows) true]
+                        [_ false]))
+                    (let
+                      [pdb : String
+                        (source-tool-replace-extension
+                          (string.copy (& destination))
+                          ".pdb")]
+                      (when
+                        (io.result-bool-value-or
+                          (source-tool-try-file-exists? (& pdb))
+                          false)
+                        (events.artifact!
+                          ""
+                          "windows-x86_64"
+                          ""
+                          "debug-symbols"
+                          (& pdb)
+                          true))))
                   (unless
                     (user_config.user-config-quiet?)
-                    (io.print-format
-                      "{}"
-                      (str_cat.str-cat "Built " destination "\n")))
+                    (events.write-report
+                      (& (str_cat.str-cat "Built " destination "\n"))))
                   0])])])]
     (source-tool-clean-temp-files files false)
     (match link-dir
@@ -1992,7 +2101,7 @@
         link-inputs
         temp-dir)]
     [(Err message)
-      (io.print-error
+      (events.report-error
         (str_cat.str-cat "build: failed to create temp dir: " message))
       1]))
 
@@ -2528,6 +2637,38 @@
       "invalid package manifest: "
       (load.compiler-load-render-manifest-diagnostic (deref failure.diagnostic)))))
 
+(define (source-tool-report-worker-manifest-failure
+  [failure : SourceToolWorkerManifestFailure])
+  (:cold) : unit
+  (if (events.machine?)
+    (cdiag.compiler-diagnostic-emit! (& (deref failure.diagnostic)) "")
+    (io.print-error (source-tool-render-worker-manifest-failure failure))))
+
+(define (source-tool-report-package-diagnostic
+  [diag : cdiag.CompilerDiagnostic])
+  (:cold) : unit
+  (if (events.machine?)
+    (cdiag.compiler-diagnostic-emit! (& diag) "")
+    (io.print-error (load.compiler-load-render-package-diagnostic diag))))
+
+(define (source-tool-report-package-source-failure
+  [failure : package_source_core.PackageSourceFailure]
+  [discovery-diagnostic? : bool])
+  (:cold) : unit
+  (if (events.machine?)
+    (match failure
+      [(ManifestFailure diag)
+        (cdiag.compiler-diagnostic-emit! (& (deref diag)) "")]
+      [(DiscoveryFailure message)
+        (if discovery-diagnostic?
+          (cdiag.compiler-diagnostic-report-tool-error
+            (ToolDiscovery)
+            ""
+            (str_cat.str-cat message "\n"))
+          (events.report-error message))])
+    (io.print-error
+      (package_source_core.package-source-render-tool-failure failure))))
+
 (defenum ResultSourceToolWorkerCommand
   (Ok process.ProcessCommand)
   (Err SourceToolWorkerManifestFailure))
@@ -2561,9 +2702,13 @@
 
 ;; Keep only the subcommand, worker selector and header byte count on argv.
 ;; Manifest bytes follow the JSON header in the order declared by its options.
+(define worker-preference-count : i64
+  5)
+
 (define (source-tool-frame-worker-command
   [command : process.ProcessCommand]
-  [payload : byte_buf.ByteBuf]) : process.ProcessCommand
+  [payload : byte_buf.ByteBuf]
+  [machine? : bool]) : process.ProcessCommand
   (let
     [prefix : i64
       (if (string.eq (& (array-ref command.argv.slots 0)) "build")
@@ -2572,7 +2717,7 @@
     [count : i64 (array-length command.argv.slots)]
     [prefs : user_config.UserConfig (user_config.user-config-values)]
     [items : (__tl_dyn-array json.Json)
-      (__tl_make-array json.Json (+ 4 (- count prefix)))]
+      (__tl_make-array json.Json (+ worker-preference-count (- count prefix)))]
     [argv : cli_svec.Vec (cli_svec.new)]
     (for [i (iterator.range 0 prefix)]
       (cli_svec.push-ref!
@@ -2582,14 +2727,22 @@
     (set! (array-ref items 1) (json.JsonString prefs.colour))
     (set! (array-ref items 2) (json.JsonString prefs.verbosity))
     (set! (array-ref items 3) (json.JsonString prefs.cache-dir))
+    (set!
+      (array-ref items 4)
+      (json.JsonString
+        (if machine?
+          "json"
+          "human")))
     (for [i (iterator.range prefix count)]
       (set!
-        (array-ref items (+ 4 (- i prefix)))
+        (array-ref items (+ worker-preference-count (- i prefix)))
         (json.JsonString (string.copy (& (array-ref command.argv.slots i))))))
     (let
       [header : String
         (json.stringify
-          (json.JsonArray (box (json.JsonSeq items (+ 4 (- count prefix))))))]
+          (json.JsonArray
+            (box
+              (json.JsonSeq items (+ worker-preference-count (- count prefix))))))]
       (cli_svec.push-ref!
         (&mut argv)
         (string.int->string (string.string-length (& header))))
@@ -2608,7 +2761,7 @@
           (let
             [items : json.JsonSeq (deref boxed)]
             (when
-              (< items.len 4)
+              (< items.len worker-preference-count)
               (cli_option.cli-args-fail!
                 args
                 "build: missing worker preferences")
@@ -2622,20 +2775,24 @@
                     args
                     "build: invalid worker option")
                   (return unit)]))
-            (set! args.next 4)
+            (set! args.next worker-preference-count)
             (set! args.count items.len)
             (user_config.user-config-install!
               (user_config.UserConfig
                 (string.>int (& (cli_svec.get (& args.framed) 0 "")))
                 (cli_svec.get (& args.framed) 1 "")
                 (cli_svec.get (& args.framed) 2 "")
-                (cli_svec.get (& args.framed) 3 ""))))]
+                (cli_svec.get (& args.framed) 3 "")))
+            (when
+              (string.eq (cli_svec.get (& args.framed) 4 "") "json")
+              (events.enable! true)))]
         [_ (cli_option.cli-args-fail! args "build: invalid worker header")])]))
 
 (define (source-tool-command-with-manifest-inputs
   [command : process.ProcessCommand]
   [state : (& load.CompilerLoadSessionState)]
-  [start : i64]) : ResultSourceToolWorkerCommand
+  [start : i64]
+  [machine? : bool]) : ResultSourceToolWorkerCommand
   (let
     [payload : SourceToolWorkerPayload
       (SourceToolWorkerPayload (process.args-empty) (byte_buf.new))]
@@ -2648,7 +2805,8 @@
     (Ok
       (source-tool-frame-worker-command
         (process.command-with-args command payload.headers)
-        payload.bytes))))
+        payload.bytes
+        machine?))))
 
 (defenum SourceToolDependencyWorkerFailure
   (ManifestFailure SourceToolWorkerManifestFailure)
@@ -2663,10 +2821,10 @@
   [failure : SourceToolDependencyWorkerFailure]) : i64
   (match failure
     [(ManifestFailure manifest)
-      (io.print-error (source-tool-render-worker-manifest-failure manifest))]
-    [(Reported text) (io.print-error text)]
+      (source-tool-report-worker-manifest-failure manifest)]
+    [(Reported text) (events.report-error text)]
     [(InvocationFailure message)
-      (io.print-error
+      (events.report-error
         (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))])
   1)
 
@@ -2755,7 +2913,8 @@
             (process.command exe args)
             (string.copy (& options.paths.cwd)))
           (& (load.compiler-load-serial-test-session-state))
-          1)
+          1
+          (events.machine?))
           [(Ok command) command]
           [(Err failure) (return (Err (ManifestFailure failure)))])]
       (match (process.output command)
@@ -2766,6 +2925,14 @@
                 "failed to build package dependencies: "
                 (process.error-message error))))]
         [(OkProcessOutput output)
+          (when
+            (events.machine?)
+            (events.relay! (& (process.output-stdout (& output))))
+            (source-tool-stderr-write (process.output-stderr (& output)))
+            (return
+              (if (process.success? output)
+                (Ok)
+                (Err (InvocationFailure "failed to build package dependencies")))))
           (if (= (process.output-status output) 0)
             Ok
             (let

@@ -1,3 +1,5 @@
+(import cli_event_core as events)
+
 ;; check_cli_core.tl - Self-hosted `check` (typecheck) command logic.
 ;;
 ;; Main-free, so the unified `main.tl` dispatcher runs the command without a
@@ -50,18 +52,18 @@
 
 ;; Parse the `check` config from arguments starting at `start`. `count` is
 ;; `(arg-count)`.
+(define (check-cli-options)
+  (:cold) : String
+  (str_cat.str-cat
+    "--stdlib-root <dir> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace --manifest-path <file> --batch <file> "
+    (cli_option.cli-package-profile-options)
+    (tli_cli.tli-sysroot-cli-options)))
+
 (define (selfhost-check-config-from [start : i64] [count : i64])
   (:cold) : ResultSelfhostCheckConfig
   (let
     [args : cli_option.CliArgs
-      (cli_option.cli-args
-        "selfhost-check"
-        (str_cat.str-cat
-          "--stdlib-root <dir> --cfg <name> --target <target> --backend-mode <mode> --opt-level <0|1|2|s> -Os --debug|-g|--backtrace --manifest-path <file> --batch <file> "
-          (cli_option.cli-package-profile-options)
-          (tli_cli.tli-sysroot-cli-options))
-        start
-        count)]
+      (cli_option.cli-args "selfhost-check" (check-cli-options) start count)]
     [input-path : String ""]
     [has-input : bool false]
     [manifest-path : String ""]
@@ -127,18 +129,22 @@
 
 (define (selfhost-check-print-passed)
   (:cold) : i64
-  (io.print-format "{}" "Type checking passed!\n")
+  (events.write-report "Type checking passed!\n")
   0)
 
 (define (selfhost-check-report-diagnostics
   [diagnostics : cdiag.CompilerDiagnosticList])
   (:cold) : unit
+  (when
+    (events.machine?)
+    (compiler_driver_core.compiler-driver-emit-diagnostics! (& diagnostics))
+    (return unit))
   (let
     [count : i64 (cdiag.compiler-diagnostic-list-count diagnostics)]
-    [sources : compiler_driver_core.CompilerDriverDiagnosticSources
+    [sources : cdiag.CompilerDiagnosticSources
       (compiler_driver_core.compiler-driver-diagnostic-sources-new)]
     (for [index (iterator.range 0 count)]
-      (io.print-error
+      (events.report-error
         (compiler_driver_core.compiler-driver-render-source-diagnostic-from
           (&mut sources)
           (cdiag.compiler-diagnostic-list-get diagnostics index))))))
@@ -147,9 +153,13 @@
   [diagnostics : cdiag.CompilerDiagnosticList]
   [err-buf : text_buf.TextBuf])
   (:cold) : text_buf.TextBuf
+  (when
+    (events.machine?)
+    (compiler_driver_core.compiler-driver-emit-diagnostics! (& diagnostics))
+    (return err-buf))
   (let
     [count : i64 (cdiag.compiler-diagnostic-list-count diagnostics)]
-    [sources : compiler_driver_core.CompilerDriverDiagnosticSources
+    [sources : cdiag.CompilerDiagnosticSources
       (compiler_driver_core.compiler-driver-diagnostic-sources-new)]
     [out : text_buf.TextBuf err-buf]
     (for [index (iterator.range 0 count)]
@@ -177,8 +187,9 @@
       (if (> (string.string-length (& advisories)) 0)
         (text_buf.append err-buf advisories)
         err-buf)]
+    [failed? : bool (not (doc_test.doc-test-run-report-ok? (& report)))]
     [rendered : String (doc_test.doc-test-run-report-render report)]
-    (if (source_text.starts-with? (& rendered) "doc tests failed:")
+    (if failed?
       (SelfhostCheckOutcome
         1
         ""
@@ -249,10 +260,10 @@
       (selfhost-check-file-outcome input-path (& options))]
     (when
       (> (string.string-length (& outcome.stderr)) 0)
-      (io.print-error outcome.stderr))
+      (events.report-error (& outcome.stderr)))
     (when
       (> (string.string-length (& outcome.stdout)) 0)
-      (io.print-format "{}" outcome.stdout))
+      (events.write-report (& outcome.stdout)))
     outcome.status))
 
 (define (selfhost-check-batch-line-count [text : (& text str)])
@@ -313,9 +324,21 @@
   [input-path : (& input-path str)]
   [outcome : SelfhostCheckOutcome])
   (:cold) : unit
-  (io.print-format
-    "{}"
-    (selfhost-check-batch-format-entry index input-path outcome)))
+  (if (events.machine?)
+    (begin
+      (events.report-error (& outcome.stderr))
+      (when
+        (events.enabled?)
+        (with-scratch
+          (let
+            [out : events.EventRecord (events.begin-record "check-result")]
+            (events.int-field (&mut out) "index" index)
+            (events.string-field (&mut out) "path" input-path)
+            (events.int-field (&mut out) "exit_code" outcome.status)
+            (events.finish-record! out)))))
+    (io.print-format
+      "{}"
+      (selfhost-check-batch-format-entry index input-path outcome))))
 
 (define (selfhost-check-batch-paths-from-text [text : (& text str)])
   (:cold) : svec.Vec
@@ -357,7 +380,7 @@
   (:cold) : i64
   (match (io.try-read-file (& batch-path))
     [(ErrIoBytes error)
-      (io.print-error
+      (events.report-error
         (str_cat.str-cat
           "selfhost-check: failed to read --batch list file: "
           (io.error-message error)
@@ -370,7 +393,7 @@
         [count : i64 (svec.len (& paths))]
         (if (= count 0)
           (begin
-            (io.print-error "selfhost-check: --batch list is empty\n")
+            (events.report-error "selfhost-check: --batch list is empty\n")
             1)
           (begin
             (tli_cli.tli-batch-cache-begin!)
@@ -380,12 +403,14 @@
                 (selfhost-check-batch-run-entry index (& path) (& options))))
             (tli_cli.tli-batch-cache-end!)
             (tc.tc-prefix-snapshot-cache-clear!)
-            (io.print-format
-              "{}"
-              (str_cat.str-cat
-                "CHECK_BATCH_END|"
-                (string.int->string count)
-                "\n"))
+            (unless
+              (events.machine?)
+              (io.print-format
+                "{}"
+                (str_cat.str-cat
+                  "CHECK_BATCH_END|"
+                  (string.int->string count)
+                  "\n")))
             0)))]))
 
 (define (selfhost-check-package-kind-entry?
@@ -421,8 +446,7 @@
     manifest-path
     has-manifest)
     [(Err failure)
-      (io.print-error
-        (package_source_core.package-source-render-tool-failure failure))
+      (build_run_core.source-tool-report-package-source-failure failure false)
       1]
     [(Ok source-set)
       (compiler_load.compiler-command-session-finish
@@ -459,11 +483,9 @@
       [(Err failure)
         (match failure
           [(ManifestFailure manifest)
-            (io.print-error
-              (build_run_core.source-tool-render-worker-manifest-failure
-                manifest))]
+            (build_run_core.source-tool-report-worker-manifest-failure manifest)]
           [(or (Reported message) (InvocationFailure message))
-            (io.print-error message)])
+            (events.report-error message)])
         (return 1)])
     (let
       [_reset-file-state : unit
@@ -496,8 +518,7 @@
         (& cli-options.stdlib-roots))
         [(Err diag)
           (compiler_check_core.compiler-check-package-finish-tli-and-deps!)
-          (io.print-error
-            (compiler_load.compiler-load-render-package-diagnostic (deref diag)))
+          (build_run_core.source-tool-report-package-diagnostic (deref diag))
           (return 1)]
         [(Ok) unit])
       (let
@@ -625,5 +646,5 @@
             (compiler_load.compiler-command-session-enter (& options.paths))
             (selfhost-check-package manifest-path has-manifest options))])]
     [(Err message)
-      (io.print-error message)
+      (events.report-error message)
       1]))

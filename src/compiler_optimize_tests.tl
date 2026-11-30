@@ -92353,3 +92353,42 @@ inl.entry.0.cont:
           (test.assert-true
             (opt-thread-pass-verified? after-thread)
             "threaded target block with hoisted surviving phi verifies"))])))
+
+(test
+  direct-instruction-use-counting
+  (let
+    [blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+         %0 = alloc i64
+         %1 = addr_of %0
+         %2 = load %1 : i64
+         branch %3, left, right
+         left:
+         jump join
+         right:
+         jump join
+         join:
+         %4 = phi [%3, left], [%3, right] : i64
+         %5 = pack [%4, %4] : i64
+         %6 = call* %7 (%4, %4, 42) : i64
+         return %6")]
+    [uses (opt.opt-collect-blocks-uses-array 8 (& blocks))]
+    [expected : (Array i64 8) (array 1 1 0 3 4 0 1 1)]
+    (for [id (iterator.range 0 8)]
+      (test.assert-i64-eq
+        (array-ref uses id)
+        (array-ref expected id)
+        "count every operand occurrence, including raw AddrOf storage"))
+    (let
+      [clean (opt.opt-dce-block-list-array-in-place uses blocks)]
+      [remaining (opt.opt-collect-blocks-uses-array 8 (& clean))]
+      (for [id (iterator.range 0 3)]
+        (test.assert-i64-eq
+          (array-ref remaining id)
+          0
+          "retire the dead address chain"))
+      (test.assert-i64-eq
+        (array-ref remaining 4)
+        2
+        "retire both dead Pack operands"))))

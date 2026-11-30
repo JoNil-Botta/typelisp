@@ -7555,6 +7555,102 @@
 
 (cfg
   test
+  (define (compiler-reg-test-group-pair-register-cost
+    [assignments : reg.CompilerRegAssignmentTable]
+    [interval-index : (& reg.CompilerRegIntervalIndex)]
+    [members : (& (__tl_dyn-array i64))]
+    [weights : (& (__tl_dyn-array i64))]
+    [component-weight : i64]
+    [split : (& reg.CompilerRegCallSplit)]
+    [candidate : i64]) : i64
+    (let
+      [groups (live.compiler-live-set1 (array-ref members 0))]
+      [index
+        (reg.compiler-reg-group-pair-index
+          interval-index
+          (& groups)
+          assignments)]
+      [conflicts : (__tl_dyn-array i64)
+        (__tl_make-array i64 (array-length interval-index.starts))]
+      [conflict-count
+        (reg.compiler-reg-group-pair-conflict-vars!
+          (& index)
+          interval-index
+          members
+          1
+          (&mut conflicts))]
+      [costs : (Array i64 16) (make-array i64 16)]
+      (reg.compiler-reg-group-pair-register-costs!
+        assignments
+        interval-index
+        members
+        1
+        (& conflicts)
+        conflict-count
+        weights
+        component-weight
+        split
+        (shl 1 candidate)
+        (&mut costs))
+      (array-ref costs candidate))))
+
+(cfg
+  test
+  (define (compiler-reg-test-assign-group-pair-component
+    [type-segment-bases : i64]
+    [target-abi : cabi.CompilerRegTargetAbi]
+    [root : i64]
+    [vars : i64]
+    [type-info : reg.CompilerRegVarTypes]
+    [group-vars : (& live.CompilerLiveI64Set)]
+    [param-vars : (& live.CompilerLiveI64Set)]
+    [excluded : (& live.CompilerLiveI64Set)]
+    [caller-unsafe : (& live.CompilerLiveI64Set)]
+    [poisoned : (& (__tl_dyn-array bool))]
+    [parents : (&mut (__tl_dyn-array i64))]
+    [members : (&mut (__tl_dyn-array i64))]
+    [interval-index : (& reg.CompilerRegIntervalIndex)]
+    [assignments : reg.CompilerRegAssignmentTable]
+    [weights : (& (__tl_dyn-array i64))]
+    [call-points : (& live.CompilerLiveI64Set)]
+    [split : (& reg.CompilerRegCallSplit)]) : unit
+    (let
+      [heads : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+      [next : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+      [conflicts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+      [index
+        (reg.compiler-reg-group-pair-index
+          interval-index
+          group-vars
+          assignments)]
+      (reg.compiler-reg-group-pair-link-members!
+        group-vars
+        parents
+        (&mut heads)
+        (&mut next))
+      (reg.compiler-reg-assign-group-pair-component
+        type-segment-bases
+        target-abi
+        (array-ref heads root)
+        type-info
+        group-vars
+        param-vars
+        excluded
+        caller-unsafe
+        (& interval-index.starts)
+        poisoned
+        (& next)
+        members
+        (& index)
+        (&mut conflicts)
+        interval-index
+        assignments
+        weights
+        call-points
+        split))))
+
+(cfg
+  test
   (define (compiler-reg-group-pair-widening-ok?) : bool
     (let
       [vars : i64 10]
@@ -7676,77 +7772,49 @@
           (reg.compiler-reg-group-pair-caller-unsafe-instr
             (live.compiler-live-set-empty)
             (& (irt.instr "%1 = call_c* %2(%0) : i64")))]
-        [pair-conflicts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-        [pair-conflict-count : i64
-          (reg.compiler-reg-group-pair-conflict-vars!
-            interval-index
-            members
-            1
-            vars
-            (&mut pair-conflicts))]
         [shadow-cost : i64
-          (reg.compiler-reg-group-pair-component-register-cost
+          (compiler-reg-test-group-pair-register-cost
             assignments
             interval-index
             members
-            1
-            pair-conflicts
-            pair-conflict-count
             weights
             10
-            true
             (& shadow-split)
             cabi.compiler-reg-id-r8)]
         [free-r8-cost : i64
-          (reg.compiler-reg-group-pair-component-register-cost
+          (compiler-reg-test-group-pair-register-cost
             nonoccupying
             interval-index
             members
-            1
-            pair-conflicts
-            pair-conflict-count
             weights
             10
-            true
             (& empty-split)
             cabi.compiler-reg-id-r8)]
         [occupied-r8-cost : i64
-          (reg.compiler-reg-group-pair-component-register-cost
+          (compiler-reg-test-group-pair-register-cost
             caller-occupied
             interval-index
             members
-            1
-            pair-conflicts
-            pair-conflict-count
             weights
             10
-            true
             (& empty-split)
             cabi.compiler-reg-id-r8)]
         [csr-evict-cost : i64
-          (reg.compiler-reg-group-pair-component-register-cost
+          (compiler-reg-test-group-pair-register-cost
             assignments
             interval-index
             members
-            1
-            pair-conflicts
-            pair-conflict-count
             weights
             10
-            false
             (& empty-split)
             cabi.compiler-reg-id-r12)]
         [blocked-r12-cost : i64
-          (reg.compiler-reg-group-pair-component-register-cost
+          (compiler-reg-test-group-pair-register-cost
             nonoccupying
             interval-index
             members
-            1
-            pair-conflicts
-            pair-conflict-count
             weights
             10
-            false
             (& empty-split)
             cabi.compiler-reg-id-r12)]
         [_caller-placed : unit
@@ -7762,7 +7830,7 @@
               (reg.compiler-reg-global-shared-view interval-index)]
             [caller-occupied-copy caller-occupied]
             [set-empty-2 (live.compiler-live-set-empty)]
-            (reg.compiler-reg-assign-group-pair-component
+            (compiler-reg-test-assign-group-pair-component
               ast-node-pool-reader-type-segment-bases
               (cabi.CompilerRegTargetAbi.Linux)
               0
@@ -7772,8 +7840,6 @@
               set-empty
               (& (live.compiler-live-set-empty))
               set-empty-b
-              interval-index.starts
-              interval-index.ends
               poisoned
               (&mut parents)
               (&mut members)
@@ -7795,7 +7861,7 @@
               (reg.compiler-reg-global-shared-view interval-index)]
             [csr-assignments-copy csr-assignments]
             [set-empty-2 (live.compiler-live-set-empty)]
-            (reg.compiler-reg-assign-group-pair-component
+            (compiler-reg-test-assign-group-pair-component
               ast-node-pool-reader-type-segment-bases
               (cabi.CompilerRegTargetAbi.Linux)
               0
@@ -7805,8 +7871,6 @@
               set-empty
               (& (live.compiler-live-set-empty))
               set1-b
-              interval-index.starts
-              interval-index.ends
               poisoned
               (&mut parents)
               (&mut members)
@@ -7828,7 +7892,7 @@
               (reg.compiler-reg-global-shared-view interval-index)]
             [assignments-copy assignments]
             [set-empty-2 (live.compiler-live-set-empty)]
-            (reg.compiler-reg-assign-group-pair-component
+            (compiler-reg-test-assign-group-pair-component
               ast-node-pool-reader-type-segment-bases
               (cabi.CompilerRegTargetAbi.Linux)
               0
@@ -7838,8 +7902,6 @@
               set-empty
               (& (live.compiler-live-set-empty))
               set-empty-b
-              interval-index.starts
-              interval-index.ends
               poisoned
               (&mut parents)
               (&mut members)
@@ -14102,8 +14164,10 @@
     [left : i64]
     [right : i64]) : bool
     (let
-      [left-root : i64 (array-ref map.parents left)]
-      [right-root : i64 (array-ref map.parents right)]
+      [left-root : i64
+        (reg.compiler-reg-coalesce-map-root-from-parents (& map.parents) left)]
+      [right-root : i64
+        (reg.compiler-reg-coalesce-map-root-from-parents (& map.parents) right)]
       (if (= left-root right-root)
         false
         (begin
@@ -14138,10 +14202,18 @@
         (let
           [scanned : i64 0]
           (for [var (iterator.range 0 n)]
-            (if (= (array-ref map.parents var) root)
+            (if (=
+              (reg.compiler-reg-coalesce-map-root-from-parents
+                (& map.parents)
+                var)
+              root)
               (+= scanned 1)
               unit))
-          (if (= (array-ref map.parents root) root)
+          (if (=
+            (reg.compiler-reg-coalesce-map-root-from-parents
+              (& map.parents)
+              root)
+            root)
             (let
               [member : i64 root]
               [walked : i64 0]
@@ -14150,7 +14222,11 @@
                 (set!
                   ok
                   (and
-                    (= (array-ref map.parents member) root)
+                    (=
+                      (reg.compiler-reg-coalesce-map-root-from-parents
+                        (& map.parents)
+                        member)
+                      root)
                     (not (array-ref seen member))))
                 (set! (array-ref seen member) true)
                 (set! last member)
@@ -14269,7 +14345,9 @@
           (array-ref heads third))
         (compiler-reg-coalesce-test-chains-match-scan? (& map))
         (= (array-ref map.sizes 0) 6)
-        (= (array-ref map.parents 5) 0)))))
+        (=
+          (reg.compiler-reg-coalesce-map-root-from-parents (& map.parents) 5)
+          0)))))
 
 (cfg
   test
@@ -14283,7 +14361,7 @@
       (compiler-reg-coalesce-chains-order-case-ok? 2 1 0))))
 
 ;; A join of two vars that already share a class is declined before any
-;; interval or fact is read, and leaves every array as it was.
+;; interval or fact is read, and leaves the class membership intact.
 (cfg
   test
   (define (compiler-reg-coalesce-chains-self-merge-declined-ok?) : bool
@@ -14321,6 +14399,7 @@
             (owned_view.compiler-owned-shared-view map.tail)
             (owned_view.compiler-owned-shared-view map.starts)
             (owned_view.compiler-owned-shared-view map.ends)
+            (&mut (reg.compiler-reg-coalesce-geometry-empty))
             (& intervals)
             (& facts)
             3
@@ -14388,6 +14467,86 @@
       (compiler-reg-coalesce-chains-self-merge-declined-ok?)
       (compiler-reg-coalesce-chains-generated-ok?))
     "coalescing class chains enumerate exactly the members a full scan of parents finds"))
+
+(cfg
+  test
+  (define (compiler-reg-coalesce-tree-matches-scan?) : bool
+    (let
+      [starts : (Array i64 7) (array 4 0 2 6 3 8 6)]
+      [ends : (Array i64 7) (array 10 0 2 8 4 9 11)]
+      [tags : (Array i64 7) (array 0 1 2 0 2 1 2)]
+      [nodes : (__tl_dyn-array reg.CompilerRegCoalesceNode)
+        (__tl_make-array reg.CompilerRegCoalesceNode 8)]
+      [tree : i64 0]
+      (set! (array-ref nodes 0).end -9223372036854775808)
+      (for [i (iterator.range 0 7)]
+        (set!
+          tree
+          (reg.compiler-reg-coalesce-tree-add!
+            (&mut nodes)
+            tree
+            (+ i 1)
+            (array-ref starts i)
+            (array-ref ends i)
+            (array-ref tags i)))
+        (for [start (iterator.range 0 12)]
+          (for [end (iterator.range start 12)]
+            (for [tag (iterator.range 0 4)]
+              (let
+                [expected : bool false]
+                (for [entry (iterator.range 0 (+ i 1))]
+                  (when
+                    (and
+                      (not (= (array-ref tags entry) tag))
+                      (reg.compiler-reg-interval-overlap?
+                        (reg.CompilerRegInterval 0 start end)
+                        (reg.CompilerRegInterval
+                          1
+                          (array-ref starts entry)
+                          (array-ref ends entry))))
+                    (set! expected true)))
+                (unless
+                  (=
+                    expected
+                    (reg.compiler-reg-coalesce-tree-hits?
+                      (& nodes)
+                      tree
+                      (reg.compiler-reg-coalesce-effective-start start)
+                      end
+                      tag))
+                  (return false)))))))
+      true)))
+
+(test
+  regalloc-coalesce-tree-matches-scan
+  (test.assert-true
+    (compiler-reg-coalesce-tree-matches-scan?)
+    "indexed overlap matches pairwise overlap with the same-value exemption"))
+
+(test
+  regalloc-liveness-worklist-priority
+  (let
+    [pending : live.CompilerLiveWorklist (live.compiler-live-worklist-new 8)]
+    (for [i (iterator.range 0 4)]
+      (test.assert-i64-eq
+        (live.compiler-live-worklist-pick! (&mut pending))
+        (- 7 i)
+        "highest pending block"))
+    (live.compiler-live-worklist-enqueue! (&mut pending) 5)
+    (live.compiler-live-worklist-enqueue! (&mut pending) 7)
+    (live.compiler-live-worklist-enqueue! (&mut pending) 7)
+    (live.compiler-live-worklist-enqueue! (&mut pending) 4)
+    (live.compiler-live-worklist-enqueue! (&mut pending) 2)
+    (live.compiler-live-worklist-enqueue! (&mut pending) 6)
+    (for [i (iterator.range 0 8)]
+      (test.assert-i64-eq
+        (live.compiler-live-worklist-pick! (&mut pending))
+        (- 7 i)
+        "highest pending block"))
+    (test.assert-i64-eq
+      (live.compiler-live-worklist-pick! (&mut pending))
+      -1
+      "empty worklist")))
 
 (define (compiler-reg-plan-function-stack-only
   [func : (& ir.CompilerIrFunction)]) : reg.CompilerRegPlan
@@ -18594,7 +18753,7 @@
       [call-set : live.CompilerLiveI64Set (live.compiler-live-set1 5)]
       [type-info : reg.CompilerRegVarTypes
         (compiler-reg-coalesce-test-i64-types vars)]
-      (reg.compiler-reg-assign-group-pair-component
+      (compiler-reg-test-assign-group-pair-component
         (ast.ast-node-pool-reader-type-segment-bases)
         (cabi.CompilerRegTargetAbi.Linux)
         0
@@ -18604,8 +18763,6 @@
         (& group-set)
         (& empty-set)
         (& empty-set)
-        (& interval-index.starts)
-        (& interval-index.ends)
         (& poisoned)
         (&mut parents)
         (&mut members)
@@ -18621,7 +18778,7 @@
         "pair of weight 10 must not evict two scalars of weight 6 each")
       (set! (array-ref weights 4) (* 3 span))
       (set! (array-ref weights 5) (* 3 span))
-      (reg.compiler-reg-assign-group-pair-component
+      (compiler-reg-test-assign-group-pair-component
         (ast.ast-node-pool-reader-type-segment-bases)
         (cabi.CompilerRegTargetAbi.Linux)
         0
@@ -18631,8 +18788,6 @@
         (& group-set)
         (& empty-set)
         (& empty-set)
-        (& interval-index.starts)
-        (& interval-index.ends)
         (& poisoned)
         (&mut parents)
         (&mut members)
@@ -18780,8 +18935,8 @@
 (test
   regalloc-group-pair-respects-eviction-free-csr-loop-shadow
   ;; P11b Phase 2 can place a loop-scoped shadow in a callee-saved register
-  ;; without any eviction (`evictions` empty). `compiler-reg-group-pair-component-register-cost`
-  ;; must still refuse that callee-saved register for an overlapping pair
+  ;; without any eviction (`evictions` empty). Pair costing must still refuse
+  ;; that callee-saved register for an overlapping pair
   ;; component so the loop shadow's preheader reload cannot clobber the pair.
   (let
     [starts : (__tl_dyn-array i64) (__tl_make-array i64 2)]
@@ -18789,7 +18944,6 @@
     [segments : (__tl_dyn-array reg.CompilerRegIntervalSeq)
       (__tl_make-array reg.CompilerRegIntervalSeq 2)]
     [members : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    [conflicts : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     [weights : (__tl_dyn-array i64) (__tl_make-array i64 2)]
     [shadow-regs : (__tl_dyn-array i64) (__tl_make-array i64 2)]
     (set! (array-ref starts 0) 0)
@@ -18817,29 +18971,21 @@
             (reg.CompilerRegCallRegion 1 4 12 1 0))
           (reg.compiler-reg-call-evict-seq-empty))]
       [rbx-cost : i64
-        (reg.compiler-reg-group-pair-component-register-cost
+        (compiler-reg-test-group-pair-register-cost
           assignments
           (& interval-index)
           (& members)
-          1
-          (& conflicts)
-          0
           (& weights)
           10
-          false
           (& csr-shadow-split)
           cabi.compiler-reg-id-rbx)]
       [r12-cost : i64
-        (reg.compiler-reg-group-pair-component-register-cost
+        (compiler-reg-test-group-pair-register-cost
           assignments
           (& interval-index)
           (& members)
-          1
-          (& conflicts)
-          0
           (& weights)
           10
-          false
           (& csr-shadow-split)
           cabi.compiler-reg-id-r12)]
       (test.assert-true
@@ -18848,3 +18994,72 @@
       (test.assert-true
         (= r12-cost 0)
         "unoccupied callee-saved register remains free for pair"))))
+
+(test
+  regalloc-group-pair-sparse-conflicts
+  ;; The index must admit entry-point touches, missing hulls, and segments
+  ;; outside their coarse hull. The exact check still rejects gaps and other
+  ;; boundary touches, and an occupant overlapping both members counts once.
+  (let
+    [vars : i64 8]
+    [starts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [ends : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [segments : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+      (__tl_make-array reg.CompilerRegIntervalSeq vars)]
+    [members : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    [conflicts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [assignments (reg.compiler-reg-assignment-table-make vars)]
+    [groups (live.compiler-live-set-insert (live.compiler-live-set1 0) 1)]
+    [hull-starts : (Array i64 8) (array 8 18 0 10 -1 30 0 8)]
+    [hull-ends : (Array i64 8) (array 10 22 0 12 -1 40 25 23)]
+    (set! (array-ref members 1) 1)
+    (for [var (iterator.range 0 vars)]
+      (set! (array-ref starts var) (array-ref hull-starts var))
+      (set! (array-ref ends var) (array-ref hull-ends var))
+      (set! (array-ref segments var) (reg.compiler-reg-interval-seq-empty)))
+    (for [var (iterator.range 2 vars)]
+      (let
+        [_insert
+          (reg.compiler-reg-assignment-table-insert
+            assignments
+            var
+            (Register cabi.compiler-reg-id-r12))]
+        unit))
+    (set!
+      (array-ref segments 0)
+      (reg.compiler-reg-interval-seq-prepend
+        (reg.CompilerRegInterval 0 0 2)
+        (& (reg.compiler-reg-interval-seq-empty))))
+    (set!
+      (array-ref segments 1)
+      (reg.compiler-reg-interval-seq-prepend
+        (reg.CompilerRegInterval 1 20 22)
+        (& (reg.compiler-reg-interval-seq-empty))))
+    (set!
+      (array-ref segments 2)
+      (reg.compiler-reg-interval-seq-prepend
+        (reg.CompilerRegInterval 2 0 0)
+        (& (reg.compiler-reg-interval-seq-empty))))
+    (set!
+      (array-ref segments 7)
+      (reg.compiler-reg-interval-seq-prepend
+        (reg.CompilerRegInterval 7 12 14)
+        (& (reg.compiler-reg-interval-seq-empty))))
+    (let
+      [intervals : reg.CompilerRegIntervalIndex
+        (reg.CompilerRegIntervalIndex starts ends segments)]
+      [index
+        (reg.compiler-reg-group-pair-index (& intervals) (& groups) assignments)]
+      [count
+        (reg.compiler-reg-group-pair-conflict-vars!
+          (& index)
+          (& intervals)
+          (& members)
+          2
+          (&mut conflicts))]
+      [mask : i64 0]
+      (for [i (iterator.range 0 count)]
+        (set! mask (bit-or mask (shl 1 (array-ref conflicts i)))))
+      (test.assert-true
+        (and (= count 5) (= mask 87))
+        "only vars 0, 1, 2, 4, and 6 conflict with either component member"))))

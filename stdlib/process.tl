@@ -126,15 +126,15 @@
 (define process-exact-env-max-bytes : i64
   2097152)
 
-;: Process command data: executable path, argv, cwd, env and its policy, and
-;: stdin.
+;: Process command data: executable path, argv, cwd, environment and streams.
 (defstruct ProcessCommand
   (executable String)
   (argv ProcessStringList)
   (cwd ProcessMaybeString)
   (env ProcessEnvList)
   (env-policy ProcessEnvPolicy)
-  (stdin ProcessMaybeString))
+  (stdin ProcessMaybeString)
+  (inherit-stdout-to-stderr bool))
 
 ;: Captured process result data.
 (defstruct ProcessOutput
@@ -185,6 +185,14 @@
   (:cleanup cleanup-result-process-child)
   (OkProcessChild ProcessChild (:owned))
   (ErrProcessChild ProcessError))
+
+;: Completion returns output. Timeout owns the original issued child and
+;: dropping an unmatched timeout reaps that child.
+(defenum ProcessWaitResult
+  (:cleanup cleanup-process-wait-result)
+  (ProcessWaitReady ProcessOutput)
+  (ProcessWaitTimeout ProcessChild (:owned))
+  (ProcessWaitErr ProcessError))
 
 ;: Return a destructured step from an argv list. The tail is copied into a
 ;: right-sized array so the stepped-over sequence keeps its own storage.
@@ -562,7 +570,8 @@
     (ProcessNoString)
     (env-empty)
     (ProcessEnvInherit)
-    (ProcessNoString)))
+    (ProcessNoString)
+    false))
 
 ;: Construct a process command from an executable and a vector-backed argv
 ;: buffer. The command keeps the dense public ABI after one conversion.
@@ -577,7 +586,8 @@
     command.cwd
     command.env
     command.env-policy
-    command.stdin))
+    command.stdin
+    command.inherit-stdout-to-stderr))
 
 ;: Return a copy of `command` with `args` appended after existing argv entries.
 (define (command-with-args
@@ -589,7 +599,8 @@
     command.cwd
     command.env
     command.env-policy
-    command.stdin))
+    command.stdin
+    command.inherit-stdout-to-stderr))
 
 ;: Return a copy of `command` with the full argv list replaced by a
 ;: vector-backed argv buffer converted once at the compatibility boundary.
@@ -602,7 +613,8 @@
     command.cwd
     command.env
     command.env-policy
-    command.stdin))
+    command.stdin
+    command.inherit-stdout-to-stderr))
 
 ;: Return a copy of `command` with vector-backed args appended after existing
 ;: argv entries through one dense conversion and one append.
@@ -619,7 +631,7 @@
   [cwd : ProcessMaybeString]
   [env : ProcessEnvList]
   [stdin : ProcessMaybeString]) : ProcessCommand
-  (ProcessCommand executable argv cwd env (ProcessEnvInherit) stdin))
+  (ProcessCommand executable argv cwd env (ProcessEnvInherit) stdin false))
 
 ;: Return a copy of `command` with cwd set to `cwd`.
 (define (command-with-cwd [command : ProcessCommand] [cwd : String]) : ProcessCommand
@@ -629,7 +641,8 @@
     (ProcessSomeString cwd)
     command.env
     command.env-policy
-    command.stdin))
+    command.stdin
+    command.inherit-stdout-to-stderr))
 
 ;: Return a copy of `command` with an additional env override, inheriting the
 ;: rest of the parent environment.
@@ -643,7 +656,8 @@
     command.cwd
     (env-cons name value command.env)
     (ProcessEnvInherit)
-    command.stdin))
+    command.stdin
+    command.inherit-stdout-to-stderr))
 
 ;: Return a copy of `command` with the full env override list replaced,
 ;: inheriting the rest of the parent environment.
@@ -656,7 +670,8 @@
     command.cwd
     env
     (ProcessEnvInherit)
-    command.stdin))
+    command.stdin
+    command.inherit-stdout-to-stderr))
 
 ;: Filter the named entries out of the inherited environment. Explicit
 ;: overrides still apply. An exact environment already controls inheritance.
@@ -679,7 +694,8 @@
     command.cwd
     env
     (ProcessEnvExact)
-    command.stdin))
+    command.stdin
+    command.inherit-stdout-to-stderr))
 
 ;: Return a copy of `command` with one more exact-environment row in front of
 ;: its existing rows; the parent environment is not inherited.
@@ -693,7 +709,8 @@
     command.cwd
     (env-cons name value command.env)
     (ProcessEnvExact)
-    command.stdin))
+    command.stdin
+    command.inherit-stdout-to-stderr))
 
 ;: Return a copy of `command` whose child environment is exactly the
 ;: vector-backed rows, converted to dense public storage.
@@ -719,7 +736,14 @@
     command.cwd
     command.env
     command.env-policy
-    (ProcessSomeString stdin)))
+    (ProcessSomeString stdin)
+    command.inherit-stdout-to-stderr))
+
+;: Route the child's stdout to the caller's stderr when using `inherit`.
+;: Captured execution still returns both streams separately.
+(define (command-with-stdout-to-stderr [command : ProcessCommand]) : ProcessCommand
+  (set! command.inherit-stdout-to-stderr true)
+  command)
 
 ;: Return the executable path from `command`.
 (define (command-executable [command : (& command ProcessCommand)]) : String
@@ -1134,15 +1158,19 @@
 
 ;: Convert a public command to the runtime module's no-cycle representation.
 (define (runtime-command [command : (& command ProcessCommand)]) : process_runtime.ProcessRuntimeCommand
-  (process_runtime.command-full-with-env-policy
-    (string.copy (& command.executable))
-    (runtime-args (& command.argv))
-    (runtime-maybe-string (& command.cwd))
-    (runtime-command-env command)
-    (if (command-env-exact? command)
-      process_runtime.process-runtime-env-exact
-      process_runtime.process-runtime-env-inherit)
-    (runtime-maybe-string (& command.stdin))))
+  (let
+    [runtime : process_runtime.ProcessRuntimeCommand
+      (process_runtime.command-full-with-env-policy
+        (string.copy (& command.executable))
+        (runtime-args (& command.argv))
+        (runtime-maybe-string (& command.cwd))
+        (runtime-command-env command)
+        (if (command-env-exact? command)
+          process_runtime.process-runtime-env-exact
+          process_runtime.process-runtime-env-inherit)
+        (runtime-maybe-string (& command.stdin)))]
+    (set! runtime.inherit-stdout-to-stderr command.inherit-stdout-to-stderr)
+    runtime))
 
 ;: Convert a runtime captured-output result to the public result enum.
 (define (output-from-runtime
@@ -1201,6 +1229,8 @@
 ;: The runtime reserves bounded child-registry capacity before preparing or spawning.
 ;: If capacity is exhausted, return `ProcessSpawnFailed` without starting a
 ;: child or waiting for one; waiting/dropping existing children frees capacity.
+;: Linux requires a waitable SIGCHLD disposition. Code sharing the parent
+;: process must leave its owned child wait status for this runtime.
 (define (start [command : ProcessCommand]) : ResultProcessChild
   (let
     [validation : ProcessMaybeString (command-validation-error command)]
@@ -1213,14 +1243,43 @@
           (process_runtime.tl_process_start (runtime-command command)))))))
 
 ;: Wait for a child started by `start`, collect its captured output, and
-;: consume its issued authority. A repeated wait returns `ProcessWaitFailed`
-;: without touching a native resource.
+;: consume its issued authority when the child is reaped or is no longer
+;: waitable. On Linux a recoverable wait error leaves the child usable.
 (define (wait [child : (&mut child ProcessChild)]) : ResultProcessOutput
-  (let
-    [authority : (Box i64) (replace! child.authority (box 0))]
-    (output-from-runtime
-      (unsafe
-        (process_runtime.tl_process_wait authority)))))
+  (output-from-runtime
+    (unsafe
+      (process_runtime.process-runtime-wait (&mut child.authority)))))
+
+;: Wait for a signed millisecond duration. Zero performs one poll. Observed
+;: completion consumes the child and collects both streams. Timeout moves its
+;: authority into ProcessWaitTimeout. Negative durations and recoverable native
+;: wait errors leave the original child usable. Capture errors and loss of
+;: wait authority consume it.
+(define (wait-for [child : (&mut child ProcessChild)] [timeout-ms : i64]) : ProcessWaitResult
+  (if (< timeout-ms 0)
+    (ProcessWaitErr
+      (ProcessInvalidCommand "process: wait duration must be nonnegative"))
+    (match (unsafe
+      (process_runtime.process-runtime-wait-for
+        (&mut child.authority)
+        timeout-ms))
+      [(process_runtime.ProcessRuntimeWaitTimedOut)
+        (ProcessWaitTimeout (ProcessChild (replace! child.authority (box 0))))]
+      [(process_runtime.ProcessRuntimeWaitFinished result)
+        (match (output-from-runtime result)
+          [(OkProcessOutput output) (ProcessWaitReady output)]
+          [(ErrProcessOutput error) (ProcessWaitErr error)])])))
+
+;: Forcefully terminate the owned direct child and collect the same output as
+;: wait. Linux reports 137 after SIGKILL and Windows reports 1 after termination.
+;: A child that already exited keeps its natural status. A recoverable native
+;: error leaves the child usable. Capture errors and loss of wait authority
+;: consume it.
+(define (terminate-and-wait [child : (&mut child ProcessChild)]) : ResultProcessOutput
+  (output-from-runtime
+    (unsafe
+      (process_runtime.process-runtime-terminate-and-wait
+        (&mut child.authority)))))
 
 ;: Inline test failure helper.
 (define (test-fail) : unit

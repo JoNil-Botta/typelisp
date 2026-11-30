@@ -15,6 +15,7 @@
 ;; `seh-victim-framed` keeps the rbp frame (a Win64 XMM save with an even
 ;; number of GP saves is not frame-pointer omitted), so its GP saves are the
 ;; `.seh_savereg` rows of #7564. `seh-victim-fpo` is the push-prologue control.
+;; `seh-victim-anchored` reaches the probe through a biased %rbp-anchored frame.
 (cfg windows (import stdlib.io))
 
 (cfg
@@ -67,6 +68,11 @@
   windows
   (unsafe
     (extern (seh-drive-fpo [x : i64]) : i64 (:symbol "tl_seh_drive_fpo"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (seh-drive-anchored [x : i64]) : i64 (:symbol "tl_seh_drive_anchored"))))
 
 ;; The seed the driver loads into Windows register number REG (rbx 3, rbp 5,
 ;; rsi 6, rdi 7, r12..r15 12..15); XMM register N gets low 0x100 + N and high
@@ -216,11 +222,84 @@
       [b : i64 (seh-probe (+ a x))]
       (+ (+ a b) x))))
 
-;; The driver is the only caller; this table keeps both victims emitted.
+;; `seh-victim-anchored` reaches the probe through a cold function whose frame
+;; (below 1 KiB) is anchored at `%rbp = %rsp + A` and described by
+;; `UWOP_SET_FPREG`: it passes a by-value struct and seven scalars through stack
+;; slots, and calls the probe while that frame is live.
 (cfg
   windows
-  (define seh-victims : (Array (-> i64 i64) 2)
-    (array seh-victim-framed seh-victim-fpo)))
+  (defstruct SehQuad
+    (a i64)
+    (b i64)
+    (c i64)
+    (d i64)))
+
+(cfg
+  windows
+  (define (seh-quad-mix
+    [q : SehQuad]
+    [x : i64]
+    [y : i64]
+    [z : i64]
+    [w : i64]
+    [v : i64]
+    [u : bool]
+    [t : bool]
+    [s : i64]) : SehQuad
+    (if (< x -999999)
+      (seh-quad-mix q (- x 1) y z w v u t s)
+      (SehQuad
+        (+ q.a x)
+        (+
+          q.b
+          (if u
+            y
+            z))
+        (+
+          q.c
+          (if t
+            w
+            v))
+        (+ q.d s)))))
+
+(cfg
+  windows
+  (define (seh-anchored-frame
+    [q : SehQuad]
+    [x : i64]
+    [y : i64]
+    [z : i64]
+    [w : i64]
+    [v : i64]
+    [u : bool]
+    [t : bool])
+    (:cold) : SehQuad
+    (if (< x -999999)
+      (seh-anchored-frame q (- x 1) y z w v u t)
+      (seh-quad-mix q x y z w v u t (seh-probe x)))))
+
+(cfg
+  windows
+  (define (seh-victim-anchored [x : i64])
+    (:export-symbol "tl_seh_victim_anchored") : i64
+    (let
+      [q : SehQuad
+        (seh-anchored-frame
+          (SehQuad x (+ x 1) (+ x 2) (+ x 3))
+          x
+          (+ x 4)
+          (+ x 5)
+          (+ x 6)
+          (+ x 7)
+          (> x 0)
+          (< x 0))]
+      (+ (+ q.a q.b) (+ q.c q.d)))))
+
+;; The driver is the only caller; this table keeps every victim emitted.
+(cfg
+  windows
+  (define seh-victims : (Array (-> i64 i64) 3)
+    (array seh-victim-framed seh-victim-fpo seh-victim-anchored)))
 
 (cfg
   windows
@@ -231,14 +310,16 @@
 (cfg
   windows
   (define (seh-main) : i64
-    (if (> (array-length seh-victims) 2)
+    (if (> (array-length seh-victims) 3)
       1
       (unsafe
         (let
           [framed : i64 (seh-run "framed" (seh-drive-framed 11))]
           [_reset : unit (set! seh-mismatch -1)]
           [fpo : i64 (seh-run "fpo" (seh-drive-fpo 13))]
-          (if (and (= framed 0) (= fpo 0))
+          [_reset-fpo : unit (set! seh-mismatch -1)]
+          [anchored : i64 (seh-run "anchored" (seh-drive-anchored 17))]
+          (if (and (= framed 0) (= fpo 0) (= anchored 0))
             0
             1))))))
 

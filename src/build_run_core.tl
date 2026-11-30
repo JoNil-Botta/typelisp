@@ -20,7 +20,10 @@
 (import compiler_profile_state as profile_state)
 (import compiler_lower)
 (import compiler_backend as backend)
+(import compiler_archive as archive)
+(import compiler_object_archive as archive_object)
 (import compiler_assemble_linux_x64 as linux_asm)
+(import linker_elf_static as static_elf)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
@@ -266,7 +269,7 @@
     (source-tool-args-from-argv
       (+ idx 1)
       count
-      (source-tool-args-append args (io.arg idx)))))
+      (source-tool-args-append args (cli_option.cli-argv idx)))))
 
 (define (source-tool-link-origins-empty)
   (:cold) : SourceToolLinkOrigins
@@ -1563,27 +1566,92 @@
                 (byte_buf.bytes-length bytes)))]
           (source-tool-assemble-text target (& asm-path) (& obj-path) (& asm)))])))
 
+(define (source-tool-static-elf?
+  [target : be_state.CompilerBackendTarget]
+  [inputs : (& SourceToolLinkInputs)]
+  [debug? : bool])
+  (:cold) : bool
+  (and
+    (match target
+      [(Linux) true]
+      [(Windows) false])
+    (not (fs.windows?))
+    (not debug?)
+    (not (source-tool-linux-crt-entry? target inputs))
+    (let
+      [count : i64 (process.args-count inputs.archives)]
+      (or
+        (= count 0)
+        (and
+          (= count 1)
+          (compiler_driver_core.compiler-driver-last-hydrated-stdlib?)
+          (let
+            [archive : String (process.args-ref inputs.archives 0)]
+            [hydrated : String
+              (compiler_driver_core.compiler-driver-last-hydrated-archive-path)]
+            (string.eq (& archive) (& hydrated))))))))
+
 (define (source-tool-link
   [tools : (& native_tools.SourceToolBindings)]
   [target : be_state.CompilerBackendTarget]
   [obj-path : String]
   [bin-path : String]
   [link-inputs : SourceToolLinkInputs]
-  [debug? : bool])
+  [debug? : bool]
+  [capacity-fallback : (&mut bool)])
   (:cold) : SourceToolCommandStatus
   (source-tool-link-plan! target (& link-inputs.origins))
   (match target
     [(Linux)
-      (source-tool-run-command-for
-        tools
-        (Linker)
-        target
-        (source-tool-linker-command
+      (let
+        [capacity : String ""]
+        (when
+          (source-tool-static-elf? target (& link-inputs) debug?)
+          (let
+            [archive : String
+              (if (= (process.args-count link-inputs.archives) 1)
+                (process.args-ref link-inputs.archives 0)
+                "")]
+            (match (with-scratch
+              (static_elf.link (& obj-path) (& archive) (& bin-path)))
+              [(Linked)
+                (source-tool-native-event!
+                  "linker"
+                  target
+                  "typelisp-static-elf-v1"
+                  0)
+                (return (Ok))]
+              [(Failed message)
+                (source-tool-native-event!
+                  "linker"
+                  target
+                  "typelisp-static-elf-v1"
+                  1)
+                (return
+                  (Err (str_cat.str-cat "Error: static ELF link: " message)))]
+              [(Capacity reason)
+                (set! capacity reason)
+                (set! (deref capacity-fallback) true)])))
+        (match (source-tool-run-command-for
           tools
-          obj-path
-          bin-path
-          (owned_view.compiler-owned-shared-view link-inputs))
-        link-inputs)]
+          (Linker)
+          target
+          (source-tool-linker-command
+            tools
+            obj-path
+            bin-path
+            (owned_view.compiler-owned-shared-view link-inputs))
+          link-inputs)
+          [(Ok) (Ok)]
+          [(Err message)
+            (if (deref capacity-fallback)
+              (Err
+                (str_cat.str-cat
+                  "Error: static ELF link capacity: "
+                  capacity
+                  "; external link: "
+                  message))
+              (Err message))]))]
     [(Windows)
       (let
         [command
@@ -1644,7 +1712,8 @@
   [obj-path : String]
   [bin-path : String]
   [link-inputs : SourceToolLinkInputs]
-  [debug? : bool])
+  [debug? : bool]
+  [capacity-fallback : (&mut bool)])
   (:cold) : SourceToolCommandStatus
   (let
     [_
@@ -1653,7 +1722,14 @@
           target
           asm-path
           (owned_view.compiler-owned-shared-view obj-path)))]
-    (source-tool-link tools target obj-path bin-path link-inputs debug?)))
+    (source-tool-link
+      tools
+      target
+      obj-path
+      bin-path
+      link-inputs
+      debug?
+      capacity-fallback)))
 
 (define (source-tool-assemble-text-and-link
   [tools : (& native_tools.SourceToolBindings)]
@@ -1666,27 +1742,221 @@
   [debug? : bool])
   (:cold) : SourceToolCommandStatus
   (let
+    [fallback : bool false]
     [_
       (try
         (with-scratch
           (source-tool-assemble-text target (& asm-path) (& obj-path) asm)))]
-    (source-tool-link tools target obj-path bin-path link-inputs debug?)))
+    (source-tool-link
+      tools
+      target
+      obj-path
+      bin-path
+      link-inputs
+      debug?
+      (&mut fallback))))
 
-(define (source-tool-assemble-and-archive
-  [tools : (& native_tools.SourceToolBindings)]
+(define (source-tool-archive-profile [target : be_state.CompilerBackendTarget]) : String
+  (archive.profile-name target))
+
+(define (source-tool-archive-member-name
+  [asm-name : (& str)]
+  [target : be_state.CompilerBackendTarget]) : String
+  (let
+    [n (string.string-length asm-name)]
+    [stem
+      (if (and (> n 2) (string.is-string-prefix-at asm-name ".s" (- n 2)))
+        (string.substring asm-name 0 (- n 2))
+        (string.copy asm-name))]
+    (str_cat.str-cat
+      stem
+      (match target
+        [(Linux) ".o"]
+        [(Windows) ".obj"]))))
+
+(define (source-tool-assemble-archive-member-text
   [target : be_state.CompilerBackendTarget]
+  [name : String]
+  [asm : (& str)])
+  (:cold) : archive_object.ResultMember
+  (let
+    [object
+      (try
+        (match target
+          [(Linux) (linux_asm.assemble-linux-x64-object asm true)]
+          [(Windows) (windows_asm.assemble-windows-x64-object asm true)]))]
+    (archive_object.member name target object archive.max-archive-bytes)))
+
+(define (source-tool-assemble-archive-member
+  [target : be_state.CompilerBackendTarget]
+  [name : String]
+  [asm-path : (& str)])
+  (:cold) : archive_object.ResultMember
+  (with-scratch
+    (match (io.try-read-file asm-path)
+      [(ErrIoBytes error)
+        (Err
+          (str_cat.str-cat
+            "Error: cannot read assembly "
+            (string.copy asm-path)
+            ": "
+            (io.error-message error)))]
+      [(OkIoBytes contents)
+        (match (source-tool-assemble-archive-member-text
+          target
+          name
+          (& (byte_buf.bytes-to-string (byte_buf.as-bytes (& contents)))))
+          [(Ok member) (Ok member)]
+          [(Err reason)
+            (Err
+              (str_cat.str-cat
+                "Error: cannot assemble archive member from "
+                (string.copy asm-path)
+                ": "
+                reason))])])))
+
+(define (source-tool-write-owned-archive
+  [target : be_state.CompilerBackendTarget]
+  [members : (__tl_dyn-array archive_object.Member)]
+  [archive-path : (& str)])
+  (:cold) : SourceToolCommandStatus
+  (match (archive.encode members target (archive.default-limits))
+    [(Err reason)
+      (Err
+        (str_cat.str-cat
+          "Error: cannot render archive "
+          (string.copy archive-path)
+          ": "
+          reason))]
+    [(Ok bytes)
+      (match (io.try-write-file archive-path (byte_buf.as-bytes (& bytes)))
+        [(OkIoUnit) Ok]
+        [(ErrIoUnit error)
+          (Err
+            (str_cat.str-cat
+              "Error: cannot write archive "
+              (string.copy archive-path)
+              ": "
+              (io.error-message error)))])]))
+
+(define (source-tool-assemble-and-archive-staged
+  [target : be_state.CompilerBackendTarget]
+  [member-name : String]
   [asm-path : String]
   [obj-path : String]
   [archive-path : String])
   (:cold) : SourceToolCommandStatus
   (let
-    [_
+    [member
       (try
-        (source-tool-assemble
-          target
-          asm-path
-          (owned_view.compiler-owned-shared-view obj-path)))]
-    (source-tool-archive tools target obj-path archive-path)))
+        (source-tool-assemble-archive-member target member-name (& asm-path)))]
+    [members (__tl_make-array archive_object.Member 1)]
+    (try
+      (source-tool-write-file
+        (& obj-path)
+        (& member.object.bytes)
+        "Error: cannot write staged archive object"))
+    (set! (array-ref members 0) member)
+    (source-tool-write-owned-archive target members (& archive-path))))
+
+(define (source-tool-assemble-and-archive
+  [target : be_state.CompilerBackendTarget]
+  [member-name : String]
+  [asm-path : String]
+  [obj-path : String]
+  [archive-path : String])
+  (:cold) : SourceToolCommandStatus
+  (with-scratch
+    (source-tool-assemble-and-archive-staged
+      target
+      member-name
+      asm-path
+      obj-path
+      archive-path)))
+
+(define (source-tool-assemble-module-member
+  [target : be_state.CompilerBackendTarget]
+  [name : String]
+  [path : (& str)]
+  [bytes-left : i64]
+  [symbols-left : i64]
+  [names-left : i64])
+  (:cold) : archive_object.ResultMember
+  (let
+    [member (try (source-tool-assemble-archive-member target name path))]
+    (when
+      (or
+        (> (string.string-length (& member.object.bytes)) bytes-left)
+        (> member.object.exports.symbols.len symbols-left)
+        (> member.object.exports.name-bytes names-left))
+      (return
+        (Err "Error: combined archive objects exceed archive resource limits")))
+    (Ok member)))
+
+(define (source-tool-assemble-module-archive-staged
+  [target : be_state.CompilerBackendTarget]
+  [asm-dir : (& dir str)]
+  [asm-files : (& files (__tl_dyn-array String))]
+  [empty-name : String]
+  [archive-path : (& path str)])
+  (:cold) : SourceToolCommandStatus
+  (let
+    [count (array-length asm-files)]
+    (when
+      (> count archive.max-archive-members)
+      (return (Err "Error: archive module count exceeds the profile limit")))
+    (let
+      [members
+        (__tl_make-array
+          archive_object.Member
+          (if (= count 0)
+            1
+            count))]
+      [bytes-left archive.max-archive-bytes]
+      [symbols-left archive_object.max-symbols]
+      [names-left archive_object.max-name-bytes]
+      (if (= count 0)
+        (set!
+          (array-ref members 0)
+          (try
+            (source-tool-assemble-archive-member-text
+              target
+              (source-tool-archive-member-name (& empty-name) target)
+              ".text\n")))
+        (for [i (iterator.range 0 count)]
+          (let
+            [asm-name : (& files str) (& (array-ref asm-files i))]
+            [path (fs.path-join asm-dir asm-name)]
+            [member
+              (try
+                (with-scratch
+                  (source-tool-assemble-module-member
+                    target
+                    (source-tool-archive-member-name asm-name target)
+                    (& path)
+                    bytes-left
+                    symbols-left
+                    names-left)))]
+            (-= bytes-left (string.string-length (& member.object.bytes)))
+            (-= symbols-left member.object.exports.symbols.len)
+            (-= names-left member.object.exports.name-bytes)
+            (set! (array-ref members i) member))))
+      (source-tool-write-owned-archive target members archive-path))))
+
+(define (source-tool-assemble-module-archive
+  [target : be_state.CompilerBackendTarget]
+  [asm-dir : (& dir str)]
+  [asm-files : (& files (__tl_dyn-array String))]
+  [empty-name : String]
+  [archive-path : (& path str)])
+  (:cold) : SourceToolCommandStatus
+  (with-scratch
+    (source-tool-assemble-module-archive-staged
+      target
+      asm-dir
+      asm-files
+      empty-name
+      archive-path)))
 
 ;; --- One link route ----------------------------------------------------------
 ;;
@@ -1830,6 +2100,13 @@
         (compiler_lower.compiler-lower-state-from-address lower-owner)))
     result))
 
+(define (source-tool-inherit-program [command : process.ProcessCommand])
+  (:cold) : process.ResultProcessOutput
+  (process.inherit
+    (if (events.machine?)
+      (process.command-with-stdout-to-stderr command)
+      command)))
+
 ;; Link `request` and run the executable with `args` and the env overrides
 ;; `env`, streaming its output when `inherit` and capturing it otherwise. The
 ;; caller owns the temp files: it decides what to report and whether to keep
@@ -1855,7 +2132,7 @@
                 (process.command bin-path args)
                 env))]
           (match (if inherit
-            (process.inherit command)
+            (source-tool-inherit-program command)
             (process.output command))
             [(OkProcessOutput output) (Ran output)]
             [(ErrProcessOutput error) (SpawnFailed error)]))])))
@@ -2096,7 +2373,7 @@
   [target : be_state.CompilerBackendTarget]
   [runtime-args : process.ProcessStringList])
   (:cold) : process.ResultProcessOutput
-  (process.inherit
+  (source-tool-inherit-program
     (source-tool-command-for-target
       target
       (process.command bin-path runtime-args))))
@@ -2135,7 +2412,7 @@
         (process.env-empty)
         stream-output)
         [(LinkFailed message)
-          (io.print-error message)
+          (events.report-error message)
           1]
         [(Ran output)
           (let
@@ -2143,7 +2420,7 @@
             (unless stream-output (source-tool-forward-output output))
             status)]
         [(SpawnFailed error)
-          (io.print-error
+          (events.report-error
             (str_cat.str-cat
               "Error: failed to run executable '"
               (owned_view.compiler-owned-shared-view files.bin)
@@ -2180,7 +2457,7 @@
         stream-output
         temp-dir)]
     [(Err message)
-      (io.print-error
+      (events.report-error
         (str_cat.str-cat "run: failed to create temp dir: " message))
       1]))
 

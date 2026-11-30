@@ -6,6 +6,7 @@
 ;; compiler-path benchmark: opt2 self-compile is sensitive to liveness set
 ;; iteration and copy costs.
 (import stdlib.iterator)
+(import stdlib.runtime)
 (import compiler_ir_types as ir)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as live_label_map)
@@ -103,9 +104,16 @@
   (successors (__tl_dyn-array CompilerLiveIndexVec))
   (predecessors (__tl_dyn-array CompilerLiveIndexVec)))
 
+;; First possible nonzero word of each block operand set. The block builder
+;; records these during its existing operand walk.
+(defstruct CompilerLiveTransferStarts
+  (uses i64)
+  (defs i64))
+
 (defstruct CompilerLiveFunctionGraphBuild
   (seq ir.CompilerIrBlockSeq)
-  (graph CompilerLiveBlockGraph))
+  (graph CompilerLiveBlockGraph)
+  (starts (__tl_dyn-array CompilerLiveTransferStarts)))
 
 (defenum CompilerFunctionLiveness
   ;; label -> block index, and the blocks.
@@ -284,6 +292,18 @@
   [count : i64]) : i64
   (let
     [i : i64 count]
+    (when
+      (and (>= count 4) (= (array-ref words (- count 1)) 0))
+      (while (>= i 4)
+        (when
+          (not
+            (=
+              0
+              (bit-or
+                (bit-or (array-ref words (- i 1)) (array-ref words (- i 2)))
+                (bit-or (array-ref words (- i 3)) (array-ref words (- i 4))))))
+          (break))
+        (-= i 4)))
     (while (and (> i 0) (= (array-ref words (- i 1)) 0))
       (-= i 1))
     i))
@@ -544,17 +564,27 @@
 ;; function-sized word row. CompilerLiveI64Set remains the canonical stored
 ;; representation: scratch is copied and trimmed only when a block fact or
 ;; instruction point must outlive the current walk.
+(define (compiler-live-scratch-clear-range!
+  [data : (MutPtr i64)]
+  [start : i64]
+  [end : i64]) : unit
+  (if (>= (- end start) (compiler-live-set-bulk-copy-words))
+    (unsafe
+      (runtime.mem-fill8
+        (ptr-cast (ptr-offset data start) : (MutPtr u8))
+        (- end start)
+        0))
+    (for [index (iterator.range start end)]
+      (unsafe
+        (ptr-write! (ptr-offset data index) 0)))))
+
 (define (compiler-live-scratch-clear! [words : (& (__tl_dyn-array i64))]) : unit
   (let
     [data : (MutPtr i64)
       (unsafe
         (__tl_array-data
           (owned_view.compiler-owned-reference-shared-view words)))]
-    [count : i64
-      (array-length (owned_view.compiler-owned-reference-shared-view words))]
-    (for [index (iterator.range 0 count)]
-      (unsafe
-        (ptr-write! (ptr-offset data index) 0)))))
+    (compiler-live-scratch-clear-range! data 0 (array-length words))))
 
 (define (compiler-live-scratch-copy-set!
   [words : (& (__tl_dyn-array i64))]
@@ -564,22 +594,10 @@
       (unsafe
         (__tl_array-data
           (owned_view.compiler-owned-reference-shared-view words)))]
-    [src-words : (__tl_dyn-array i64) set.words]
-    [src : (MutPtr i64)
-      (unsafe
-        (__tl_array-data src-words))]
-    [src-count : i64 (array-length src-words)]
-    [count : i64
-      (array-length (owned_view.compiler-owned-reference-shared-view words))]
-    [index : i64 0]
-    (while (< index src-count)
-      (unsafe
-        (ptr-write! (ptr-offset dst index) (ptr-read (ptr-offset src index))))
-      (+= index 1))
-    (while (< index count)
-      (unsafe
-        (ptr-write! (ptr-offset dst index) 0))
-      (+= index 1))
+    [src-count : i64 (array-length set.words)]
+    [count : i64 (array-length words)]
+    (compiler-live-set-copy-words-into words (& set.words) 0 src-count)
+    (compiler-live-scratch-clear-range! dst src-count count)
     src-count))
 
 (define (compiler-live-scratch-union-set!
@@ -604,18 +622,8 @@
             (ptr-read (ptr-offset src index))))))
     (compiler-live-set-max active-count count)))
 
-;; Id form of compiler-live-scratch-step!: `live = (live & ~defs) | uses` for a
-;; one-def, few-use instruction, without walking the live row.
-;;
-;; The word form rewrites EVERY word below `max(active, use-words, def-words)`,
-;; which is the whole live row -- a 30-word row pays 30 read-modify-writes to
-;; move two bits. Clearing the single def bit and then setting the use bits
-;; produces the same row: words the sets do not name are rewritten to
-;; themselves, `use` wins over `def` for a var that is both (the word form ORs
-;; the uses in after masking the defs out), and scratch words at or above
-;; `active-count` are zero, so the word form's writes there are exactly the use
-;; bits. `count` is computed from the same three widths, so the returned trim
-;; length is the same too.
+;; The def only clears a bit inside the active prefix. Only uses can extend
+;; that prefix, and words above it stay zero.
 (define (compiler-live-scratch-step-ids!
   [words : (&mut words (__tl_dyn-array i64))]
   [active-count : i64]
@@ -624,16 +632,17 @@
   [def-var : i64]) : i64
   (let
     [count : i64 active-count]
-    (if (< def-var 0)
-      unit
+    (when
+      (>= def-var 0)
       (let
         [word : i64 (compiler-live-set-word-index def-var)]
-        (set! count (compiler-live-set-max count (+ word 1)))
-        (set!
-          (array-ref words word)
-          (bit-and
+        (when
+          (< word active-count)
+          (set!
             (array-ref words word)
-            (bit-xor (compiler-live-set-bit-mask def-var) -1)))))
+            (bit-and
+              (array-ref words word)
+              (bit-xor (compiler-live-set-bit-mask def-var) -1))))))
     (for [index (iterator.range 0 id-count)]
       (let
         [var : i64 (array-ref ids index)]
@@ -644,49 +653,55 @@
           (bit-or (array-ref words word) (compiler-live-set-bit-mask var)))))
     (compiler-live-set-trim-length words count)))
 
-(define (compiler-live-scratch-step!
+(define (compiler-live-scratch-step-from!
   [words : (& (__tl_dyn-array i64))]
   [active-count : i64]
   [uses : (& uses CompilerLiveI64Set)]
-  [defs : (& defs CompilerLiveI64Set)]) : i64
+  [defs : (& defs CompilerLiveI64Set)]
+  [starts : CompilerLiveTransferStarts]) : i64
   (let
     [dst : (MutPtr i64)
       (unsafe
         (__tl_array-data
           (owned_view.compiler-owned-reference-shared-view words)))]
-    [use-words : (__tl_dyn-array i64) uses.words]
-    [def-words : (__tl_dyn-array i64) defs.words]
-    [use-data : (MutPtr i64)
-      (unsafe
-        (__tl_array-data use-words))]
-    [def-data : (MutPtr i64)
-      (unsafe
-        (__tl_array-data def-words))]
-    [use-count : i64 (array-length use-words)]
-    [def-count : i64 (array-length def-words)]
-    [count : i64
-      (compiler-live-set-max
-        active-count
-        (compiler-live-set-max use-count def-count))]
-    (for [index (iterator.range 0 count)]
+    [use-data : (MutPtr i64) (compiler-live-set-word-data uses)]
+    [def-data : (MutPtr i64) (compiler-live-set-word-data defs)]
+    [use-count : i64 (compiler-live-set-word-count uses)]
+    [def-limit : i64
+      (compiler-live-set-min active-count (compiler-live-set-word-count defs))]
+    (for [index (iterator.range starts.defs def-limit)]
       (let
-        [use-bits : i64
-          (if (< index use-count)
-            (unsafe
-              (ptr-read (ptr-offset use-data index)))
-            0)]
-        [def-bits : i64
-          (if (< index def-count)
-            (unsafe
-              (ptr-read (ptr-offset def-data index)))
-            0)]
-        (unsafe
-          (ptr-write!
-            (ptr-offset dst index)
-            (bit-or
-              (bit-and (ptr-read (ptr-offset dst index)) (bit-xor def-bits -1))
-              use-bits)))))
-    (compiler-live-set-trim-length words count)))
+        [bits : i64 (compiler-live-set-word-at-data def-data index)]
+        (unless
+          (= bits 0)
+          (unsafe
+            (let
+              [word : (MutPtr i64) (ptr-offset dst index)]
+              (ptr-write! word (bit-and (ptr-read word) (bit-xor bits -1))))))))
+    (for [index (iterator.range starts.uses use-count)]
+      (let
+        [bits : i64 (compiler-live-set-word-at-data use-data index)]
+        (unless
+          (= bits 0)
+          (unsafe
+            (let
+              [word : (MutPtr i64) (ptr-offset dst index)]
+              (ptr-write! word (bit-or (ptr-read word) bits)))))))
+    (compiler-live-set-trim-length
+      words
+      (compiler-live-set-max use-count active-count))))
+
+(define (compiler-live-scratch-step!
+  [words : (& (__tl_dyn-array i64))]
+  [active-count : i64]
+  [uses : (& CompilerLiveI64Set)]
+  [defs : (& CompilerLiveI64Set)]) : i64
+  (compiler-live-scratch-step-from!
+    words
+    active-count
+    uses
+    defs
+    (CompilerLiveTransferStarts 0 0)))
 
 (define (compiler-live-scratch-eq-set?
   [words : (__tl_dyn-array i64)]
@@ -714,8 +729,9 @@
       (+= index 1))
     same))
 
-(define (compiler-live-scratch-freeze
+(define (compiler-live-scratch-freeze-range
   [words : (& (__tl_dyn-array i64))]
+  [start : i64]
   [active-count : i64]) : CompilerLiveI64Set
   (let
     [count : i64 (compiler-live-set-trim-length words active-count)]
@@ -723,31 +739,13 @@
       (compiler-live-set-empty)
       (let
         [out : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-        [src : (MutPtr i64)
-          (unsafe
-            (__tl_array-data
-              (owned_view.compiler-owned-reference-shared-view words)))]
-        [dst : (MutPtr i64)
-          (unsafe
-            (__tl_array-data out))]
-        ;; `out` is the allocation two lines up, so it can never be the array
-        ;; `words` points at and the two ranges cannot overlap -- the bulk
-        ;; copy therefore reads exactly what the ascending word walk read.
-        ;; Freezes are short: half of them are three words or fewer, which is
-        ;; under the width where the call pays for itself, so the word walk
-        ;; stays for those (see `compiler-live-set-bulk-copy-words`).
-        (if (< count (compiler-live-set-bulk-copy-words))
-          (for [index (iterator.range 0 count)]
-            (unsafe
-              (ptr-write!
-                (ptr-offset dst index)
-                (ptr-read (ptr-offset src index)))))
-          (unsafe
-            (live-runtime-copy-bytes!
-              (ptr-cast dst : (MutPtr u8))
-              (ptr-cast src : (Ptr u8))
-              (* count 8))))
+        (compiler-live-set-copy-words-into (& out) words start count)
         (CompilerLiveI64Set out)))))
+
+(define (compiler-live-scratch-freeze
+  [words : (& (__tl_dyn-array i64))]
+  [active-count : i64]) : CompilerLiveI64Set
+  (compiler-live-scratch-freeze-range words 0 active-count))
 
 (define (compiler-live-var-word-count [vars : i64]) : i64
   (if (<= vars 0)
@@ -1029,27 +1027,7 @@
     instr
     (&mut compiler-live-instr-ids-buffer)))
 
-;; Word count of the bitset the ids would have produced: the widest id decides
-;; it, exactly as `compiler-live-set-word-count` reads it off a set whose top
-;; word is nonzero by construction.
-(define (compiler-live-use-ids-word-count
-  [ids : (& (__tl_dyn-array i64))]
-  [id-count : i64]) : i64
-  (let
-    [words : i64 0]
-    (for [index (iterator.range 0 id-count)]
-      (set!
-        words
-        (compiler-live-set-max
-          words
-          (+
-            (compiler-live-set-word-index
-              (array-ref
-                (owned_view.compiler-owned-reference-shared-view ids)
-                index))
-            1))))
-    words))
-
+;; Word count of a singleton set. A missing variable contributes no words.
 (define (compiler-live-var-word-count-of [var : i64]) : i64
   (if (< var 0)
     0
@@ -1076,22 +1054,30 @@
   [defs : (&mut defs (__tl_dyn-array i64))]
   [ids : (& ids (__tl_dyn-array i64))]
   [id-count : i64]
-  [def-var : i64]) : unit
-  (for [index (iterator.range 0 id-count)]
-    (let
-      [var : i64 (array-ref ids index)]
-      [word : i64 (compiler-live-set-word-index var)]
-      [mask : i64 (compiler-live-set-bit-mask var)]
-      (if (= (bit-and (array-ref defs word) mask) 0)
-        (set! (array-ref uses word) (bit-or (array-ref uses word) mask))
-        unit)))
-  (if (< def-var 0)
-    unit
-    (let
-      [word : i64 (compiler-live-set-word-index def-var)]
-      (set!
-        (array-ref defs word)
-        (bit-or (array-ref defs word) (compiler-live-set-bit-mask def-var))))))
+  [def-var : i64]
+  [use-count : i64]
+  [starts : (&mut CompilerLiveTransferStarts)]) : i64
+  (let
+    [touched : i64 use-count]
+    (for [index (iterator.range 0 id-count)]
+      (let
+        [var : i64 (array-ref ids index)]
+        [word : i64 (compiler-live-set-word-index var)]
+        [mask : i64 (compiler-live-set-bit-mask var)]
+        (when
+          (= (bit-and (array-ref defs word) mask) 0)
+          (set! (array-ref uses word) (bit-or (array-ref uses word) mask))
+          (set! touched (compiler-live-set-max touched (+ word 1)))
+          (set! starts.uses (compiler-live-set-min starts.uses word)))))
+    (if (< def-var 0)
+      unit
+      (let
+        [word : i64 (compiler-live-set-word-index def-var)]
+        (set! starts.defs (compiler-live-set-min starts.defs word))
+        (set!
+          (array-ref defs word)
+          (bit-or (array-ref defs word) (compiler-live-set-bit-mask def-var)))))
+    touched))
 
 (define (compiler-live-block-use-def-step!
   [uses : (& (__tl_dyn-array i64))]
@@ -1163,7 +1149,8 @@
 (define (compiler-live-leading-phi-defs!
   [instrs : ir.CompilerIrInstrSeq]
   [phi-end : i64]
-  [defs : (&mut defs (__tl_dyn-array i64))]) : i64
+  [defs : (&mut defs (__tl_dyn-array i64))]
+  [starts : (&mut CompilerLiveTransferStarts)]) : i64
   (let
     [word-count : i64 0]
     (for [index (iterator.range 0 phi-end)]
@@ -1176,6 +1163,7 @@
           (>= def-var 0)
           (let
             [word : i64 (compiler-live-set-word-index def-var)]
+            (set! starts.defs (compiler-live-set-min starts.defs word))
             (set!
               (array-ref defs word)
               (bit-or
@@ -1192,15 +1180,14 @@
   [instrs : ir.CompilerIrInstrSeq]
   [uses : (__tl_dyn-array i64)]
   [defs : (__tl_dyn-array i64)]
-  [edge-precise? : bool]) : CompilerLiveUseDef
+  [edge-precise? : bool]
+  [starts : (&mut CompilerLiveTransferStarts)]) : CompilerLiveUseDef
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [phi-end : i64
       (compiler-live-leading-phi-count (compiler-live-shared-view instrs))]
     [use-count : i64 0]
     [def-count : i64 0]
-    (compiler-live-scratch-clear! (& uses))
-    (compiler-live-scratch-clear! (& defs))
     (for [index (iterator.range 0 count)]
       (let
         [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
@@ -1226,6 +1213,8 @@
               (if (< index phi-end)
                 (compiler-live-set-empty)
                 (compiler-live-instr-defs (& instr)))]
+            (set! starts.uses 0)
+            (set! starts.defs 0)
             (compiler-live-block-use-def-step!
               (& uses)
               (& defs)
@@ -1242,17 +1231,16 @@
                 def-count
                 (compiler-live-set-word-count instr-defs))))
           (begin
-            (compiler-live-block-use-def-step-ids!
-              (&mut uses)
-              (&mut defs)
-              ids
-              id-count
-              def-var)
             (set!
               use-count
-              (compiler-live-set-max
+              (compiler-live-block-use-def-step-ids!
+                (&mut uses)
+                (&mut defs)
+                ids
+                id-count
+                def-var
                 use-count
-                (compiler-live-use-ids-word-count (& ids) id-count)))
+                starts))
             (set!
               def-count
               (compiler-live-set-max
@@ -1267,10 +1255,25 @@
               (compiler-live-leading-phi-defs!
                 (compiler-live-shared-view instrs)
                 phi-end
-                (&mut defs)))))))
-    (CompilerLiveUseDef
-      (compiler-live-scratch-freeze (& uses) use-count)
-      (compiler-live-scratch-freeze (& defs) def-count))))
+                (&mut defs)
+                starts))))))
+    ;; The caller reuses the scratch rows. Clear only the words this block
+    ;; could have touched, after freezing its immutable operand sets.
+    (let
+      [result : CompilerLiveUseDef
+        (CompilerLiveUseDef
+          (compiler-live-scratch-freeze-range (& uses) starts.uses use-count)
+          (compiler-live-scratch-freeze-range (& defs) starts.defs def-count))]
+      (unsafe
+        (compiler-live-scratch-clear-range!
+          (__tl_array-data uses)
+          starts.uses
+          use-count)
+        (compiler-live-scratch-clear-range!
+          (__tl_array-data defs)
+          starts.defs
+          def-count))
+      result)))
 
 ;; Sparse form of `compiler-live-block-use-def-seq-with-scratch` with
 ;; conservative phi uses, for consumers whose per-block cost must not grow with
@@ -1563,9 +1566,16 @@
   [words : (__tl_dyn-array i64)]) : i64
   (let
     [items : (__tl_dyn-array i64) successors.items]
+    [count : i64 (array-length items)]
     [active-count : i64 0]
-    (compiler-live-scratch-clear! (& words))
-    (for [index (iterator.range 0 (array-length items))]
+    (if (= count 0)
+      (compiler-live-scratch-clear! (& words))
+      (set!
+        active-count
+        (compiler-live-scratch-copy-set!
+          (& words)
+          (& (array-ref graph.blocks (array-ref items 0)).live-in))))
+    (for [index (iterator.range 1 count)]
       (let
         [successor : CompilerLiveBlock
           (compiler-live-array-element-shared-view
@@ -1583,7 +1593,8 @@
   [block : CompilerLiveBlock]
   [graph : (& CompilerLiveBlockGraph)]
   [index : i64]
-  [words : (& (__tl_dyn-array i64))]) : CompilerLiveBlock
+  [words : (& (__tl_dyn-array i64))]
+  [starts : CompilerLiveTransferStarts]) : CompilerLiveBlock
   (let
     [live-out-count : i64
       (compiler-live-successor-live-out-graph-into!
@@ -1598,7 +1609,12 @@
         block.live-out
         (compiler-live-scratch-freeze words live-out-count))]
     [live-in-count : i64
-      (compiler-live-scratch-step! words live-out-count block.uses block.defs)]
+      (compiler-live-scratch-step-from!
+        words
+        live-out-count
+        block.uses
+        block.defs
+        starts)]
     [live-in : CompilerLiveI64Set
       (if (compiler-live-scratch-eq-set?
         (owned_view.compiler-owned-reference-shared-view words)
@@ -1615,47 +1631,97 @@
       block.successors
       block.instr-after)))
 
-(define (compiler-live-block-liveness-eq?
-  [left : CompilerLiveBlock]
-  [right : CompilerLiveBlock]) : bool
+;; Block transfer reuses the old set when its scratch result compares equal.
+;; Worklist convergence can therefore compare backing identity and length.
+(define (compiler-live-block-result-same?
+  [left : (& CompilerLiveI64Set)]
+  [right : (& CompilerLiveI64Set)]) : bool
   (and
-    (compiler-live-set-eq? left.live-in right.live-in)
-    (compiler-live-set-eq? left.live-out right.live-out)))
+    (= (compiler-live-set-word-count left) (compiler-live-set-word-count right))
+    (unsafe
+      (=
+        (ptr->int (compiler-live-set-word-data left))
+        (ptr->int (compiler-live-set-word-data right))))))
 
-(define (compiler-live-worklist-seed!
-  [pending : (&mut pending (__tl_dyn-array bool))]
-  [index : i64]) : unit
-  (unless
-    (>= index (array-length pending))
-    (set! (array-ref pending index) true)
-    (compiler-live-worklist-seed! pending (+ index 1))))
+(define (compiler-live-block-liveness-eq?
+  [left : (& CompilerLiveBlock)]
+  [right : (& CompilerLiveBlock)]) : bool
+  (and
+    (compiler-live-block-result-same? (& left.live-in) (& right.live-in))
+    (compiler-live-block-result-same? (& left.live-out) (& right.live-out))))
 
-;; Blocks are laid out in the lowering's deterministic reverse-postorder. For
-;; backward liveness, consume that order backwards; changed facts flow only to
-;; predecessor blocks, which are re-enqueued at most once while pending.
-(define (compiler-live-worklist-pick!
-  [pending : (&mut pending (__tl_dyn-array bool))]) : i64
+;; Unvisited blocks occupy a dense prefix. Requeued blocks sit above that
+;; prefix, so a deduplicated max heap keeps the same reverse-postorder priority.
+(defstruct CompilerLiveWorklist
+  (unvisited i64)
+  (heap (__tl_dyn-array i64))
+  (count i64)
+  (queued (__tl_dyn-array bool)))
+
+(define (compiler-live-worklist-new [count : i64]) : CompilerLiveWorklist
+  (CompilerLiveWorklist
+    count
+    (__tl_make-array i64 count)
+    0
+    (__tl_make-array bool count)))
+
+(define (compiler-live-worklist-pick! [pending : (&mut CompilerLiveWorklist)]) : i64
+  (when
+    (= pending.count 0)
+    (when (= pending.unvisited 0) (return -1))
+    (-= pending.unvisited 1)
+    (return pending.unvisited))
   (let
-    [index : i64 (- (array-length pending) 1)]
-    [picked : i64 -1]
-    (while (and (>= index 0) (< picked 0))
+    [picked : i64 (array-ref pending.heap 0)]
+    [count : i64 (- pending.count 1)]
+    [last : i64 (array-ref pending.heap count)]
+    [hole : i64 0]
+    [child : i64 1]
+    (set! pending.count count)
+    (set! (array-ref pending.queued picked) false)
+    (while (< child count)
       (when
-        (array-ref pending index)
-        (set! (array-ref pending index) false)
-        (set! picked index))
-      (-= index 1))
+        (and
+          (< (+ child 1) count)
+          (>
+            (array-ref pending.heap (+ child 1))
+            (array-ref pending.heap child)))
+        (+= child 1))
+      (when (>= last (array-ref pending.heap child)) (break))
+      (set! (array-ref pending.heap hole) (array-ref pending.heap child))
+      (set! hole child)
+      (set! child (+ (* hole 2) 1)))
+    (set! (array-ref pending.heap hole) last)
     picked))
+
+(define (compiler-live-worklist-enqueue!
+  [pending : (&mut CompilerLiveWorklist)]
+  [slot : i64]) : unit
+  (when
+    (and (>= slot pending.unvisited) (not (array-ref pending.queued slot)))
+    (let
+      [hole : i64 pending.count]
+      (+= pending.count 1)
+      (set! (array-ref pending.queued slot) true)
+      (while (> hole 0)
+        (let
+          [parent : i64 (/ (- hole 1) 2)]
+          [item : i64 (array-ref pending.heap parent)]
+          (when (>= item slot) (break))
+          (set! (array-ref pending.heap hole) item)
+          (set! hole parent)))
+      (set! (array-ref pending.heap hole) slot))))
 
 (define (compiler-live-worklist-enqueue-predecessors!
   [graph : (& CompilerLiveBlockGraph)]
   [slot : i64]
-  [pending : (&mut pending (__tl_dyn-array bool))]) : unit
+  [pending : (&mut CompilerLiveWorklist)]) : unit
   (let
     [row : CompilerLiveIndexVec
       (compiler-live-array-element-shared-view graph.predecessors slot)]
     [items : (__tl_dyn-array i64) row.items]
     (for [i (iterator.range 0 (array-length items))]
-      (set! (array-ref pending (array-ref items i)) true))))
+      (compiler-live-worklist-enqueue! pending (array-ref items i)))))
 
 (define (compiler-live-instr-seq-fill-after!
   [instrs : ir.CompilerIrInstrSeq]
@@ -1742,11 +1808,9 @@
           (compiler-live-ir-block-list-to-seq (& blocks))]
         [word-count : i64 (compiler-live-var-word-count vars)]
         [build : CompilerLiveFunctionGraphBuild
-          (compiler-live-function-graph-build
-            (compiler-live-shared-view seq)
-            (& (compiler-live-build-block-array (& seq) vars)))]
+          (compiler-live-function-graph-build seq vars false)]
         [graph : CompilerLiveBlockGraph
-          (compiler-live-fixpoint build.graph word-count)]
+          (compiler-live-fixpoint build.graph word-count (& build.starts))]
         (compiler-live-fill-instr-after-graph-seq!
           build.seq
           (compiler-live-shared-view graph.blocks)
@@ -1841,7 +1905,8 @@
   [graph : (& CompilerLiveBlockGraph)]
   [index : i64]
   [phi-out : (& (__tl_dyn-array CompilerLiveI64Set))]
-  [words : (& (__tl_dyn-array i64))]) : CompilerLiveBlock
+  [words : (& (__tl_dyn-array i64))]
+  [starts : CompilerLiveTransferStarts]) : CompilerLiveBlock
   (let
     [live-out-count : i64
       (compiler-live-successor-live-out-graph-into!
@@ -1872,7 +1937,12 @@
         block.live-out
         (compiler-live-scratch-freeze words live-out-count))]
     [live-in-count : i64
-      (compiler-live-scratch-step! words live-out-count block.uses block.defs)]
+      (compiler-live-scratch-step-from!
+        words
+        live-out-count
+        block.uses
+        block.defs
+        starts)]
     [live-in : CompilerLiveI64Set
       (if (compiler-live-scratch-eq-set?
         (owned_view.compiler-owned-reference-shared-view words)
@@ -1892,15 +1962,15 @@
 (define (compiler-live-fixpoint-ep
   [graph : CompilerLiveBlockGraph]
   [phi-out : (& (__tl_dyn-array CompilerLiveI64Set))]
-  [word-count : i64]) : CompilerLiveBlockGraph
+  [word-count : i64]
+  [starts : (& (__tl_dyn-array CompilerLiveTransferStarts))]) : CompilerLiveBlockGraph
   (let
     [blocks : (__tl_dyn-array CompilerLiveBlock)
       (compiler-live-shared-view graph.blocks)]
-    [pending : (__tl_dyn-array bool)
-      (__tl_make-array bool (array-length graph.blocks))]
+    [pending : CompilerLiveWorklist
+      (compiler-live-worklist-new (array-length graph.blocks))]
     [words : (__tl_dyn-array i64) (__tl_make-array i64 word-count)]
     [done : bool false]
-    (compiler-live-worklist-seed! (&mut pending) 0)
     (while (not done)
       (let
         [index : i64 (compiler-live-worklist-pick! (&mut pending))]
@@ -1915,11 +1985,12 @@
                 (& graph)
                 index
                 phi-out
-                (& words))]
+                (& words)
+                (CompilerLiveTransferStarts
+                  (array-ref starts index).uses
+                  (array-ref starts index).defs))]
             (unless
-              (compiler-live-block-liveness-eq?
-                block
-                (compiler-live-shared-view updated))
+              (compiler-live-block-liveness-eq? (& block) (& updated))
               (set! (array-ref blocks index) updated)
               (compiler-live-worklist-enqueue-predecessors!
                 (& graph)
@@ -1938,7 +2009,8 @@
     [build : CompilerLiveFunctionGraphBuild
       (compiler-live-function-graph-build
         (owned_view.compiler-owned-reference-shared-view seq)
-        (& (compiler-live-build-block-array-nophi seq vars)))]
+        vars
+        true)]
     [graph0 : CompilerLiveBlockGraph build.graph]
     [phi-out : (__tl_dyn-array CompilerLiveI64Set)
       (__tl_make-array CompilerLiveI64Set (array-length graph0.blocks))]
@@ -1950,7 +2022,7 @@
       seq
       (& graph0.ids)
       (compiler-live-shared-view phi-out))
-    (compiler-live-fixpoint-ep graph0 (& phi-out) word-count)))
+    (compiler-live-fixpoint-ep graph0 (& phi-out) word-count (& build.starts))))
 
 (define (compiler-live-analyze-blocks-edge-precise
   [blocks : (& ir.CompilerIrBlockList)]
@@ -2044,7 +2116,9 @@
 (define (compiler-live-build-block-array-with
   [blocks : (& blocks ir.CompilerIrBlockSeq)]
   [vars : i64]
-  [edge-precise? : bool]) : (__tl_dyn-array CompilerLiveBlock)
+  [edge-precise? : bool]
+  [starts : (&mut (__tl_dyn-array CompilerLiveTransferStarts))]) : (__tl_dyn-array
+    CompilerLiveBlock)
   (let
     [count : i64 (ir.compiler-ir-block-seq-count blocks)]
     [out : (__tl_dyn-array CompilerLiveBlock)
@@ -2055,6 +2129,8 @@
     (for [i (iterator.range 0 count)]
       (let
         [block (ir.compiler-ir-block-seq-ref blocks i)]
+        [transfer : CompilerLiveTransferStarts
+          (CompilerLiveTransferStarts word-count word-count)]
         (match (compiler-live-shared-view block)
           [(Block _ instrs)
             (set!
@@ -2065,18 +2141,26 @@
                   instrs
                   (compiler-live-shared-view uses)
                   (compiler-live-shared-view defs)
-                  edge-precise?)))])))
+                  edge-precise?
+                  (&mut transfer))))])
+        (when (< i (array-length starts)) (set! (array-ref starts i) transfer))))
     out))
 
 (define (compiler-live-build-block-array
   [blocks : (& ir.CompilerIrBlockSeq)]
   [vars : i64]) : (__tl_dyn-array CompilerLiveBlock)
-  (compiler-live-build-block-array-with blocks vars false))
+  (let
+    [starts : (__tl_dyn-array CompilerLiveTransferStarts)
+      (__tl_make-array CompilerLiveTransferStarts 0)]
+    (compiler-live-build-block-array-with blocks vars false (&mut starts))))
 
 (define (compiler-live-build-block-array-nophi
-  [blocks : (& blocks ir.CompilerIrBlockSeq)]
+  [blocks : (& ir.CompilerIrBlockSeq)]
   [vars : i64]) : (__tl_dyn-array CompilerLiveBlock)
-  (compiler-live-build-block-array-with blocks vars true))
+  (let
+    [starts : (__tl_dyn-array CompilerLiveTransferStarts)
+      (__tl_make-array CompilerLiveTransferStarts 0)]
+    (compiler-live-build-block-array-with blocks vars true (&mut starts))))
 
 (define (compiler-live-phi-out-build-seq!
   [blocks : (& blocks ir.CompilerIrBlockSeq)]
@@ -2136,12 +2220,21 @@
 
 (define (compiler-live-function-graph-build
   [seq : ir.CompilerIrBlockSeq]
-  [live-blocks : (& (__tl_dyn-array CompilerLiveBlock))]) : CompilerLiveFunctionGraphBuild
+  [vars : i64]
+  [edge-precise? : bool]) : CompilerLiveFunctionGraphBuild
   (let
+    [starts : (__tl_dyn-array CompilerLiveTransferStarts)
+      (__tl_make-array
+        CompilerLiveTransferStarts
+        (ir.compiler-ir-block-seq-count seq))]
     [graph : CompilerLiveBlockGraph
       (compiler-live-block-graph-build-from-array
-        (owned_view.compiler-owned-reference-shared-view live-blocks))]
-    (CompilerLiveFunctionGraphBuild seq graph)))
+        (compiler-live-build-block-array-with
+          (& seq)
+          vars
+          edge-precise?
+          (&mut starts)))]
+    (CompilerLiveFunctionGraphBuild seq graph starts)))
 
 (define (compiler-live-fill-instr-after-graph-seq!
   [ir-blocks : ir.CompilerIrBlockSeq]
@@ -2165,15 +2258,15 @@
 
 (define (compiler-live-fixpoint
   [graph : CompilerLiveBlockGraph]
-  [word-count : i64]) : CompilerLiveBlockGraph
+  [word-count : i64]
+  [starts : (& (__tl_dyn-array CompilerLiveTransferStarts))]) : CompilerLiveBlockGraph
   (let
     [blocks : (__tl_dyn-array CompilerLiveBlock)
       (compiler-live-shared-view graph.blocks)]
-    [pending : (__tl_dyn-array bool)
-      (__tl_make-array bool (array-length graph.blocks))]
+    [pending : CompilerLiveWorklist
+      (compiler-live-worklist-new (array-length graph.blocks))]
     [words : (__tl_dyn-array i64) (__tl_make-array i64 word-count)]
     [done : bool false]
-    (compiler-live-worklist-seed! (&mut pending) 0)
     (while (not done)
       (let
         [index : i64 (compiler-live-worklist-pick! (&mut pending))]
@@ -2187,11 +2280,12 @@
                 (compiler-live-shared-view block)
                 (& graph)
                 index
-                (& words))]
+                (& words)
+                (CompilerLiveTransferStarts
+                  (array-ref starts index).uses
+                  (array-ref starts index).defs))]
             (unless
-              (compiler-live-block-liveness-eq?
-                block
-                (compiler-live-shared-view updated))
+              (compiler-live-block-liveness-eq? (& block) (& updated))
               (set! (array-ref blocks index) updated)
               (compiler-live-worklist-enqueue-predecessors!
                 (& graph)

@@ -59,7 +59,7 @@ grep -F '"state":"fresh"' "$RUN/fresh" >/dev/null || { cat "$RUN/fresh" >&2; exi
 
 # Request a real standard library call whose definition lives in the archive.
 # The Windows host can produce the native TLCI companion. Linux cross runs
-# can use the matching Windows release sysroot when one is installed.
+# can use the matching Windows-target sysroot when one is installed.
 sysroot=${TYPELISP_PE_TEST_SYSROOT:-}
 if [ "$windows" = 1 ]; then
     sysroot="$RUN/sysroot"
@@ -91,16 +91,15 @@ llvm-readobj --coff-tls-directory --unwind "$RUN/tls.exe" > "$RUN/tls.txt"
 grep -F 'SizeOfZeroFill: 0x4' "$RUN/tls.txt" >/dev/null
 execute "$RUN/tls.exe"
 
-# Use an actual short import member. Pair the direct thunk and literal IAT
-# names with the same provider, and leave the unused member unselected.
-cat > "$RUN/imports.def" <<'DEF'
-LIBRARY kernel32.dll
-EXPORTS
-GetProcessHeap
-GetProcessId
-DEF
-llvm-dlltool -m i386:x86-64 -d "$RUN/imports.def" -l "$RUN/imports.lib"
+# Both SDK members come from the same kernel32 import library. Only the
+# exclusive lock is used, once through its thunk and once through the IAT.
+llvm-ar rcs "$RUN/imports.lib" src/tests/fixtures/coff_import_amd64/sdk-acquire-exclusive.bin \
+    src/tests/fixtures/coff_import_amd64/sdk-acquire-shared.bin
 cat > "$RUN/imports.s" <<'ASM'
+.bss
+.p2align 3
+lock1: .space 8
+lock2: .space 8
 .text
 .globl _tl_start
 .seh_proc _tl_start
@@ -108,16 +107,11 @@ _tl_start:
     subq $40, %rsp
     .seh_stackalloc 40
     .seh_endprologue
-    call GetProcessHeap
-    movq %rax, 32(%rsp)
-    call *__imp_GetProcessHeap(%rip)
-    cmpq 32(%rsp), %rax
-    jne fail
+    leaq lock1(%rip), %rcx
+    call AcquireSRWLockExclusive
+    leaq lock2(%rip), %rcx
+    call *__imp_AcquireSRWLockExclusive(%rip)
     movl $42, %ecx
-    jmp done
-fail:
-    movl $1, %ecx
-done:
     call ExitProcess
     int3
 .seh_endproc
@@ -125,8 +119,8 @@ ASM
 clang --target=x86_64-pc-windows-msvc -c "$RUN/imports.s" -o "$RUN/imports.obj"
 "$RUN/oracle.exe" "$RUN/imports.obj" "$RUN/imports.exe" "$RUN/imports.lib"
 llvm-readobj --coff-imports "$RUN/imports.exe" > "$RUN/imports.txt"
-[ "$(grep -c 'Symbol: GetProcessHeap' "$RUN/imports.txt")" = 1 ]
-if grep -F 'Symbol: GetProcessId' "$RUN/imports.txt"; then exit 1; fi
+[ "$(grep -c 'Symbol: AcquireSRWLockExclusive' "$RUN/imports.txt")" = 1 ]
+if grep -F 'Symbol: AcquireSRWLockShared' "$RUN/imports.txt"; then exit 1; fi
 execute "$RUN/imports.exe"
 
 # Feed an unsorted runtime-function table with an ordinary section symbol
@@ -170,6 +164,22 @@ cat > "$RUN/missing.tl" <<'SRC'
 (define (main) : i64 (missing-native))
 SRC
 if TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build "$RUN/missing.tl" --target windows-x86_64 \
-    --no-prebuilt-stdlib -o "$RUN/main.exe" > "$RUN/failure" 2>&1; then exit 1; fi
+    --no-prebuilt-stdlib --message-format json -o "$RUN/main.exe" > "$RUN/failure" 2>&1; then exit 1; fi
+grep -F '"external_reason":"unresolved external: intentionally_missing_pe_symbol"' "$RUN/failure" >/dev/null
 cmp "$RUN/main.exe" "$RUN/again.exe"
+# The produced Windows compiler must link the same image itself and retain
+# a working public build command in the second generation.
+if [ "$windows" = 1 ]; then
+    (
+        set -- src/main.tl --no-prebuilt-stdlib --cfg windows --cfg target-windows --cfg os-windows \
+            --stdlib-root stdlib --stdlib-root src
+        build "$@" -o "$RUN/gen1.exe"
+        TL="$ROOT/$RUN/gen1.exe"
+        build "$@" -o "$RUN/gen2.exe"
+        cmp "$RUN/gen1.exe" "$RUN/gen2.exe"
+        TL="$ROOT/$RUN/gen2.exe"
+        build tests/integration/hello.tl --no-prebuilt-stdlib -o "$RUN/from-gen2.exe"
+        execute "$RUN/from-gen2.exe"
+    )
+fi
 echo 'Static PE build, archive selection, import, unwind, TLS and publication checks passed.'

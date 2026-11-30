@@ -5782,7 +5782,8 @@
                 (events.enabled?)
                 (build_run_core.source-tool-link-plan!
                   target
-                  (& link-inputs.origins)))
+                  (& link-inputs.origins)
+                  ""))
               (build-runtime-artifacts!
                 (& identity)
                 "executable"

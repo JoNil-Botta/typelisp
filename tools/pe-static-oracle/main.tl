@@ -45,6 +45,8 @@
       (and
         (rejected? (&mut raw) (& s) (& verified) (+ o 68) 0x01400003)
         (rejected? (&mut raw) (& s) (& verified) (+ layout.table 36) 0xe0000020)
+        (rejected? (&mut raw) (& s) (& verified) (+ layout.table 24) 1)
+        (rejected? (&mut raw) (& s) (& verified) (+ o 52) 1)
         (rejected? (&mut raw) (& s) (& verified) (+ o 16) 0)
         (rejected? (&mut raw) (& s) (& verified) (+ o 112 40) 4096))
       (return (Err "false PE mitigation or header claim accepted")))

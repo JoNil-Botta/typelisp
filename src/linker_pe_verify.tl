@@ -99,6 +99,24 @@
             (when (< reg 6) (return false))
             (set! extra (- op 7))]
           [else (return false)])
+        (when (>= (+ i extra) count) (return false))
+        (when
+          (= op 1)
+          (let
+            [size
+              (if (= reg 0)
+                (* 8 (le.read-u16 out (+ slot 2)))
+                (le.read-u32 out (+ slot 2)))]
+            (when (or (= size 0) (!= (% size 8) 0)) (return false))))
+        (when
+          (or (= op 5) (= op 9))
+          (let
+            [offset (le.read-u32 out (+ slot 2))]
+            [alignment : i64
+              (if (= op 5)
+                8
+                16)]
+            (unless (= (% offset alignment) 0) (return false))))
         (+= i (+ 1 extra))))
     (and (= i count) (= set-frame? (> frame-reg 0)))))
 
@@ -258,6 +276,11 @@
         (= (le.read-u16 out (+ layout.pe 22)) 0x23)
         (= (le.read-u32 out (+ layout.pe 8)) 0)
         (= (le.read-u64 out (+ layout.pe 12)) 0)
+        (= (le.read-u16 out (+ o 2)) 0)
+        (= (le.read-u32 out (+ o 40)) 6)
+        (= (le.read-u32 out (+ o 44)) 0)
+        (= (le.read-u32 out (+ o 48)) 6)
+        (= (le.read-u32 out (+ o 52)) 0)
         (= (le.read-u32 out (+ o 64)) 0)
         (= (le.read-u64 out (+ o 80)) 4096)
         (= (le.read-u64 out (+ o 88)) 1048576)
@@ -310,6 +333,8 @@
                 (= (le.read-u32 out (+ at 12)) image)
                 (= (le.read-u32 out (+ at 16)) raw)
                 (= (le.read-u32 out (+ at 20)) pos)
+                (= (le.read-u64 out (+ at 24)) 0)
+                (= (le.read-u32 out (+ at 32)) 0)
                 (= (le.read-u32 out (+ at 36)) (array-ref layout.permissions c))
                 (reader.range-present? n pos raw))
               (return (Err "invalid PE section extent or permissions")))

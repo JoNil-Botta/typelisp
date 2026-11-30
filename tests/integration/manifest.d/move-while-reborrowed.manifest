@@ -1,0 +1,15 @@
+# Native integration cases: moving a `&mut` reference, or a value holding one, after the last use of a reborrow of its referent (#10291).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+move_while_reborrowed_after_last_use|all|0,1,2|tests/integration/move_while_reborrowed_after_last_use.tl|42|-|-|-|-
+move_while_reborrowed_aggregate|all|0,1,2|tests/integration/move_while_reborrowed_aggregate.tl|42|-|-|-|-
+move_while_reborrowed_array|all|0,1,2|tests/integration/move_while_reborrowed_array.tl|42|-|-|-|-
+move_while_reborrowed_assign|all|0,1,2|tests/integration/move_while_reborrowed_assign.tl|42|-|-|-|-
+move_while_reborrowed_call_result|all|0,1,2|tests/integration/move_while_reborrowed_call_result.tl|42|-|-|-|-
+move_while_reborrowed_field_store|all|0,1,2|tests/integration/move_while_reborrowed_field_store.tl|42|-|-|-|-
+move_while_reborrowed_local_reborrow|all|0,1,2|tests/integration/move_while_reborrowed_local_reborrow.tl|42|-|-|-|-
+move_while_reborrowed_nested|all|0,1,2|tests/integration/move_while_reborrowed_nested.tl|42|-|-|-|-
+move_while_reborrowed_return_after_use|all|0,1,2|tests/integration/move_while_reborrowed_return_after_use.tl|42|-|-|-|-
+move_while_reborrowed_shared_after_last_use|all|0,1,2|tests/integration/move_while_reborrowed_shared_after_last_use.tl|42|-|-|-|-
+move_while_reborrowed_tuple|all|0,1,2|tests/integration/move_while_reborrowed_tuple.tl|42|-|-|-|-
+move_while_reborrowed_two_phase|all|0,1,2|tests/integration/move_while_reborrowed_two_phase.tl|42|-|-|-|-

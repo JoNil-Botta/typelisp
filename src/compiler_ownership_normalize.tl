@@ -1871,6 +1871,9 @@
   (form-block i64)
   (opaque-binders (__tl_dyn-array i64))
   (opaque-places (__tl_dyn-array i64))
+  ;; Parallel: the kind of the reference each stands behind (1 shared, 2
+  ;; mutable), which an unnamed element's place does not tell.
+  (opaque-kinds (__tl_dyn-array i64))
   ;; Opaque-referent loans not yet issued: each is issued just before its
   ;; first access or reborrow, so it spans only that access.
   (deferred-loans (__tl_dyn-array i64))
@@ -3042,6 +3045,85 @@
 (define (normalize-primitive-type? [type : i64]) : bool
   (and (>= type 0) (< type normalize-first-value-type)))
 
+;; Moving `place` moves every mutable reference it holds, and a mutable
+;; reference is the only way to its referent, so the move is a write of each
+;; referent behind it (Rust's deep access of a moved path, E0505): it
+;; conflicts with a live reborrow of any of them (#10291). A referent reached
+;; through a known loan (`normalize-deref-route`) is written through that
+;; loan. An opaque one is borrowed exclusively for the instant of the move, as
+;; a store through its reference borrows it. The references a referent holds
+;; move with it.
+(define (normalize-move-referents!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [place : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (let
+    [moved : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [cursor : i64 0]
+    (when
+      (= (normalize-reference-kind (& state) place) 0)
+      (return (NormalizeUnit.Ok unit)))
+    (normalize-push-i64! (&mut moved) place)
+    (while (< cursor (array-length moved))
+      (let
+        [holder : i64 (array-ref moved cursor)]
+        [route : NormalizePlaceRoute
+          (NormalizePlaceRoute holder -1 -1 false false)]
+        [referent : NormalizePlaceRoute
+          (if (= (normalize-reference-kind (& state) holder) 2)
+            (normalize-deref-route state (& route))
+            (NormalizePlaceRoute -1 -1 -1 false false))]
+        [index : i64 0]
+        (try (normalize-charge! state 0 (array-length state.opaque-binders) 0))
+        (when
+          (>= referent.place 0)
+          (try
+            (normalize-emit!
+              state
+              block
+              (own.OwnershipOperation.AccessThrough
+                (own.OwnershipLoanId
+                  (typed.typed-body-copy (& state.body.id))
+                  referent.loan)
+                (normalize-place-id (& state) referent.place)
+                own.OwnershipAccess.Write)
+              source))
+          (normalize-push-i64! (&mut moved) referent.place))
+        (while (< index (array-length state.opaque-binders))
+          (let
+            [opaque : i64 (array-ref state.opaque-places index)]
+            [loan : i64 state.loan-count]
+            (when
+              (and
+                (= (array-ref state.opaque-kinds index) 2)
+                (own.ownership-descendant?
+                  (& state.body)
+                  (array-ref state.opaque-binders index)
+                  holder)
+                (not (normalize-i64-member? (& moved) opaque)))
+              (try (normalize-charge! state 1 1 0))
+              (normalize-loan-append!
+                state
+                (own.OwnershipLoan
+                  (normalize-place-id (& state) opaque)
+                  own.OwnershipLoanKind.Exclusive
+                  own.OwnershipLoanOrigin.Direct
+                  (own.ownership-source-copy source)))
+              (try
+                (normalize-emit!
+                  state
+                  block
+                  (own.OwnershipOperation.Borrow
+                    (own.OwnershipLoanId
+                      (typed.typed-body-copy (& state.body.id))
+                      loan))
+                  source))
+              (normalize-push-i64! (&mut moved) opaque)))
+          (set! index (+ index 1))))
+      (set! cursor (+ cursor 1)))
+    (NormalizeUnit.Ok unit)))
+
 ;; A Copy value is copied. A move-only value is transferred and leaves its
 ;; source empty, so a later read of the source is rejected.
 (define (normalize-transfer!
@@ -3067,6 +3149,7 @@
         (return
           (NormalizeUnit.Err
             (box (try (normalize-global-move-out state source-place source))))))
+      (try (normalize-move-referents! state block source-place source))
       (normalize-emit!
         state
         block
@@ -5750,6 +5833,7 @@
                   (try (normalize-local! state type true (& source)))]
                 (normalize-push! state.opaque-binders route.place)
                 (normalize-push! state.opaque-places fresh)
+                (normalize-push! state.opaque-kinds reference-kind)
                 (normalize-note-deref! state fresh route.place)
                 fresh))]
           [loan : i64 state.loan-count]
@@ -15194,6 +15278,39 @@
       (set! at (+ at 1)))
     failure.instruction))
 
+;; Whether the instruction at `at` is a referent access of a move
+;; (`normalize-move-referents!`): only such accesses and loan uses stand
+;; between it and the move, which has its source.
+(define (normalize-move-access?
+  [instructions : (& instructions (__tl_dyn-array own.OwnershipInstruction))]
+  [at : i64]) : bool
+  (let
+    [source : (& instructions own.OwnershipSource)
+      (& (array-ref instructions at).source)]
+    [next : i64 at]
+    [access? : bool true]
+    (while (and access? (< next (array-length instructions)))
+      (set!
+        access?
+        (match (& (array-ref instructions next).operation)
+          [(own.OwnershipOperation.AccessThrough _ _ access)
+            (match access
+              [(own.OwnershipAccess.Read) false]
+              [(own.OwnershipAccess.Write) true])]
+          [(own.OwnershipOperation.Borrow _) true]
+          [(own.OwnershipOperation.MayUseLoan _ _) (> next at)]
+          [_ false]))
+      (when access? (set! next (+ next 1))))
+    (and
+      (> next at)
+      (< next (array-length instructions))
+      (= (array-ref instructions next).source.line source.line)
+      (= (array-ref instructions next).source.column source.column)
+      (= (array-ref instructions next).source.expansion source.expansion)
+      (match (& (array-ref instructions next).operation)
+        [(own.OwnershipOperation.Move _ _) true]
+        [_ false]))))
+
 ;; The diagnostic, and the source of the access it names (the failure is
 ;; reported there).
 (defenum NormalizeBorrowDiagnosticResult
@@ -15226,11 +15343,17 @@
       name
       (normalize-binder-name state (normalize-place-root state failure.place)))
     (let
-      ;; The conflicting access, which an opaque-referent loan's issue only
-      ;; precedes (`normalize-failure-access`).
-      [at : i64 (normalize-failure-access state failure)]
       [instructions : (& state (__tl_dyn-array own.OwnershipInstruction))
         (& (array-ref body.blocks failure.block).instructions)]
+      ;; A move's access of a referent behind the moved place reports as that
+      ;; move.
+      [move? : bool (normalize-move-access? instructions failure.instruction)]
+      ;; The conflicting access, which an opaque-referent loan's issue only
+      ;; precedes (`normalize-failure-access`).
+      [at : i64
+        (if move?
+          failure.instruction
+          (normalize-failure-access state failure))]
       [op : (& state own.OwnershipOperation)
         (& (array-ref instructions at).operation)]
       [source : (& state own.OwnershipSource)
@@ -15239,14 +15362,16 @@
       ;; The initialization read before a Copy destination's store reports
       ;; as the assignment it belongs to.
       [access : i64
-        (if (and
-          (= read 4)
-          (< (+ at 1) (array-length instructions))
-          (normalize-stores-place?
-            (& (array-ref instructions (+ at 1)).operation)
-            failure.place))
-          0
-          read)]
+        (cond
+          [move? 1]
+          [(and
+              (= read 4)
+              (< (+ at 1) (array-length instructions))
+              (normalize-stores-place?
+                (& (array-ref instructions (+ at 1)).operation)
+                failure.place))
+            0]
+          [else read])]
       ;; An assignment a call made for a global it may assign (#7904).
       [effect : i64
         (match op
@@ -17695,6 +17820,7 @@
           0
           0
           -1
+          (normalize-no-i64s)
           (normalize-no-i64s)
           (normalize-no-i64s)
           (normalize-no-i64s)

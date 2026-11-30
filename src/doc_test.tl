@@ -1401,7 +1401,7 @@
                         (& code)
                         advisories-out
                         (& advisories))
-                      (doc-test-runnable-diagnostic!
+                      (doc-example-emit-diagnostic!
                         (& virtual-path)
                         (& code)
                         (deref diag))
@@ -1412,13 +1412,13 @@
                   lower-state)
                 result)]
             [(Err diag)
-              (doc-test-runnable-diagnostic!
+              (doc-example-emit-diagnostic!
                 (& virtual-path)
                 (& code)
                 (deref diag))
               (Err (cdiag.compiler-diagnostic-render-tool-source (deref diag)))])]
         [(Err diag)
-          (doc-test-runnable-diagnostic! (& virtual-path) (& code) (deref diag))
+          (doc-example-emit-diagnostic! (& virtual-path) (& code) (deref diag))
           (Err (cdiag.compiler-diagnostic-render-tool-source (deref diag)))])]
     (driver.compiler-driver-state-clear-pool-backed-caches!)
     (driver.compiler-driver-reset-file-state!)
@@ -1458,7 +1458,7 @@
       opt-level
       true)
       [(Err diag)
-        (doc-test-runnable-diagnostic! (& path) (& code) (deref diag))
+        (doc-example-emit-diagnostic! (& path) (& code) (deref diag))
         (return
           (Err
             (compiler_load.compiler-load-render-package-diagnostic (deref diag))))]
@@ -1474,7 +1474,7 @@
       true
       cfgs)
       [(Err diag)
-        (doc-test-runnable-diagnostic! (& path) (& code) (deref diag))
+        (doc-example-emit-diagnostic! (& path) (& code) (deref diag))
         (Err (cdiag.compiler-diagnostic-render-tool-source (deref diag)))]
       [(Ok decls paths _ _)
         (let
@@ -1522,7 +1522,7 @@
                 (& code)
                 advisories-out
                 (& advisories))
-              (doc-test-runnable-diagnostic! (& path) (& code) (deref diag))
+              (doc-example-emit-diagnostic! (& path) (& code) (deref diag))
               (Err (cdiag.compiler-diagnostic-render-tool-source (deref diag)))]))])))
 
 (define (doc-test-emit-package-runnable-assembly
@@ -1827,7 +1827,9 @@
           [(Failure _ _ _ message)
             (doc-test-result! path source-line index expectation false message)])])))
 
-(define (doc-test-diagnostic-sources [virtual-path : (& str)] [code : (& str)]) : cdiag.CompilerDiagnosticSources
+(define (doc-example-diagnostic-sources
+  [virtual-path : (& str)]
+  [code : (& str)]) : cdiag.CompilerDiagnosticSources
   (let
     [sources : cdiag.CompilerDiagnosticSources
       (driver.compiler-driver-diagnostic-sources-new)]
@@ -1849,10 +1851,10 @@
     (with-scratch
       (let
         [sources : cdiag.CompilerDiagnosticSources
-          (doc-test-diagnostic-sources virtual-path code)]
+          (doc-example-diagnostic-sources virtual-path code)]
         (driver.compiler-driver-emit-advisories-from! (&mut sources) advisories)))))
 
-(define (doc-test-runnable-diagnostic!
+(define (doc-example-emit-diagnostic!
   [virtual-path : (& str)]
   [code : (& str)]
   [diag : (& cdiag.CompilerDiagnostic)]) : unit
@@ -1861,7 +1863,7 @@
     (with-scratch
       (let
         [sources : cdiag.CompilerDiagnosticSources
-          (doc-test-diagnostic-sources virtual-path code)]
+          (doc-example-diagnostic-sources virtual-path code)]
         (driver.compiler-driver-emit-diagnostic-from! (&mut sources) diag "")))))
 
 (define (doc-test-emit-check-diagnostics!
@@ -1877,7 +1879,7 @@
         [virtual-path : String
           (doc-test-example-virtual-path (string.copy path) index)]
         [sources : cdiag.CompilerDiagnosticSources
-          (doc-test-diagnostic-sources (& virtual-path) code)]
+          (doc-example-diagnostic-sources (& virtual-path) code)]
         (driver.compiler-driver-emit-advisories-from! (&mut sources) advisories)
         (for [i
           (iterator.range 0 (cdiag.compiler-diagnostic-list-count diagnostics))]

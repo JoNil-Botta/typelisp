@@ -16,6 +16,10 @@ end-file
 file malformed.tl
 (define broken : i64
 end-file
+file broken-example.tl
+;# (import (does.not.exist i64) as broken)
+(define answer : i64 42)
+end-file
 cwd .
 step markdown
 exec "{{compiler}}" doc source.tl --message-format json simple.md > "{{dir}}/markdown"
@@ -65,6 +69,17 @@ exec "{{compiler}}" doc --load malformed.tl absent.md --message-format json > "{
 exit 1
 sh jq -e -s 'map(.kind) == ["diagnostic","command-status"] and (.[0].primary.path | endswith("malformed.tl")) and .[1].exit_code == 1' "{{dir}}/failed" >/dev/null
 test ! -e "{{dir}}/absent.md"
+step load-example-diagnostic
+exec "{{compiler}}" doc --load broken-example.tl absent.md --message-format json > "{{dir}}/failed-example"
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["diagnostic","command-status"] and .[0].code == "E0501" and .[0].primary == {path:"broken-example.tl.doc-examples.tl",start:{line:2,column:9,byte_offset:50},end:{line:2,column:28,byte_offset:69}} and .[1].command == "doc" and .[1].exit_code == 1' "{{dir}}/failed-example" >/dev/null
+test ! -e "{{dir}}/absent.md"
+step load-example-human
+run doc --load broken-example.tl absent.md
+exit 1
+stdout empty
+stderr contains error[E0501]: :2:9: typecheck: unknown qualified name does.not.exist
 step help
 exec "{{compiler}}" doc --help --message-format json > "{{dir}}/help"
 exit 0
@@ -82,9 +97,29 @@ file source.tl
 (define answer : i64 42)
 end-file
 cwd .
+step redirected-stdout
 exec "{{compiler}}" doc --message-format json source.tl -o /dev/stdout > "{{dir}}/document"
 exit 0
 sh jq -e -s 'map(.kind) == ["doc-output","command-status"] and .[0].artifact_kind == "markdown" and (.[0].text | contains("Documents remain queryable.")) and .[1].exit_code == 0' "{{dir}}/document" >/dev/null
+step dot-component
+exec "{{compiler}}" doc --message-format json source.tl /dev/./stdout > "{{dir}}/alias"
+exit 0
+sh cmp "{{dir}}/document" "{{dir}}/alias"
+step symlink-to-piped-stdout
+sh ln -s /proc/self/fd/1 "{{dir}}/stdout-link"
+exec "{{compiler}}" doc --message-format json source.tl stdout-link | cat > "{{dir}}/alias"
+exit 0
+sh cmp "{{dir}}/document" "{{dir}}/alias"
+step hardlink-to-redirected-stdout
+sh ln "{{dir}}/alias" "{{dir}}/stdout-hardlink"
+exec "{{compiler}}" doc --message-format json source.tl stdout-hardlink > "{{dir}}/alias"
+exit 0
+sh cmp "{{dir}}/document" "{{dir}}/alias"
+step separate-output-file
+exec "{{compiler}}" doc --message-format json source.tl ordinary.md > "{{dir}}/artifact"
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","command-status"] and .[0].path == "ordinary.md" and .[1].exit_code == 0' "{{dir}}/artifact" >/dev/null
+sh jq -j '.text // empty' "{{dir}}/document" | cmp "{{dir}}/ordinary.md" -
 
 case doc-event-site
 file typelisp.pkg

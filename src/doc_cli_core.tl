@@ -98,18 +98,8 @@
   [kind : (& str)]
   [package : (& str)])
   (:cold) : i64
-  ;; These paths alias stdout on Unix. Preserve the rendered document in the
-  ;; stream when stdout is reserved for records.
   (when
-    (and
-      (events.machine?)
-      (match (build_run_core.source-tool-default-target)
-        [(Linux) true]
-        [(Windows) false])
-      (or
-        (string.eq output-path "/dev/stdout")
-        (string.eq output-path "/dev/fd/1")
-        (string.eq output-path "/proc/self/fd/1")))
+    (and (events.machine?) (fs.path-refers-to-stdout? output-path))
     (when
       (events.enabled?)
       (with-scratch
@@ -156,11 +146,15 @@
         "markdown"
         "")]))
 
+(defenum ResultDocModules
+  (Ok doc_module_vec.Vec)
+  (Err String))
+
 (define (doc-modules-from-inputs
   [paths : (& doc_svec.Vec)]
   [count : i64]
   [relative-root : (& str)])
-  (:cold) : doc_expand.ResultDocExpandedModules
+  (:cold) : ResultDocModules
   (let
     [modules : doc_module_vec.Vec (doc_module_vec.with-capacity count)]
     (for [i (iterator.range 0 count)]
@@ -204,7 +198,7 @@
       (doc-modules-from-paths-into rest seen modules)]))
 
 (define (doc-modules-from-paths [paths : ast.AstDeclPathList])
-  (:cold) : doc_expand.ResultDocExpandedModules
+  (:cold) : ResultDocModules
   (let
     [modules : doc_module_vec.Vec (doc_module_vec.new)]
     [seen : doc_path_map.Map (doc-path-set-new)]
@@ -220,7 +214,7 @@
   [paths : ast.AstDeclPathList]
   [seen : (&mut seen doc_path_map.Map)]
   [stdlib-roots : doc_svec.Vec])
-  (:cold) : doc_expand.ResultDocExpandedModules
+  (:cold) : doc_expand.ResultDocSourceExpansion
   (match (ast.ast-decl-path-list-step paths)
     [(Nil) (Ok (doc_module_vec.new))]
     [(Cons path rest)
@@ -232,7 +226,9 @@
           1)
           (let
             [docs : doc_extract.DocExtraction
-              (try (doc_extract.doc-extract-file (& path)))]
+              (match (doc_extract.doc-extract-file (& path))
+                [(Ok docs) docs]
+                [(Err message) (return (Err (ReadError message)))])]
             [head-modules
               (try
                 (doc_expand.doc-expanded-generated-modules-from-source-docs-with-state-and-pools-and-intern-state
@@ -270,7 +266,7 @@
   [intern-state : ci.InternCompatState]
   [paths : ast.AstDeclPathList]
   [stdlib-roots : doc_svec.Vec])
-  (:cold) : doc_expand.ResultDocExpandedModules
+  (:cold) : doc_expand.ResultDocSourceExpansion
   (let
     [seen : doc_path_map.Map (doc-path-set-new)]
     (doc-generated-modules-from-source-paths-into
@@ -403,8 +399,23 @@
                 [(Ok markdown)
                   (doc-publish (& output-path) markdown "markdown" "")]
                 [(Err message) (doc-fail (& message) 134)]))]
-          [(Err message)
-            (events.report-error message)
+          [(Err error)
+            (match error
+              [(ReadError message) (events.report-error message)]
+              [(ExpansionError failure)
+                (if (events.machine?)
+                  (let
+                    [diag : cdiag.CompilerDiagnostic
+                      (cdiag.compiler-diagnostic-with-fallback-path
+                        (deref failure.diagnostic)
+                        (string.copy (& failure.path)))]
+                    (doc_test.doc-example-emit-diagnostic!
+                      (& failure.path)
+                      (& failure.source)
+                      (& diag)))
+                  (io.print-error
+                    (cdiag.compiler-diagnostic-render-tool-source
+                      (deref failure.diagnostic))))])
             1])]
       [(Err diag)
         (if (events.machine?)

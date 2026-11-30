@@ -1643,11 +1643,12 @@
                   (shl (metadata-byte-at bytes (+ offset 7)) 56))))))))
     : i64))
 
-;: Linux `newfstatat(AT_FDCWD, path, statbuf, flags)` syscall.
+;: Linux `newfstatat(dirfd, path, statbuf, flags)` syscall.
 (cfg
   (not windows)
   (unsafe
     (define (linux-syscall-newfstatat
+      [dirfd : i64]
       [path : (Ptr u8)]
       [statbuf : (MutPtr u8)]
       [flags : i64]) : i64
@@ -1655,7 +1656,7 @@
         (unsafe
           (syscall
             262
-            fs-linux-at-fdcwd
+            dirfd
             (io.linux-ptr-arg path)
             (io.linux-ptr-arg
               (unsafe
@@ -1666,6 +1667,18 @@
   (not windows)
   (define fs-linux-stat-buffer-size : i64
     160))
+(cfg
+  (not windows)
+  (define fs-linux-stat-device-offset : i64
+    0))
+(cfg
+  (not windows)
+  (define fs-linux-stat-inode-offset : i64
+    8))
+(cfg
+  (not windows)
+  (define fs-linux-at-empty-path : i64
+    4096))
 (cfg
   (not windows)
   (define fs-linux-stat-mode-offset : i64
@@ -1714,6 +1727,7 @@
           (status-from-result
             (unsafe
               (linux-syscall-newfstatat
+                fs-linux-at-fdcwd
                 path
                 statptr
                 (if no-follow
@@ -1733,6 +1747,46 @@
                 (metadata-read-i64-from (& statbuf) fs-linux-stat-size-offset)
                 0)))
           (FsFileMetadataProbe status status 0))))))
+
+;: On Linux, check whether a path resolves to the same object as stdout,
+;: including when stdout is redirected. Probe both sides without opening
+;: the destination for writing.
+;; lint-allow: unused-variable -- Linux-only path probe
+(define (path-refers-to-stdout? [path : (& str)]) : bool
+  (cfg
+    windows
+    false
+    (with-scratch
+      (let
+        [path-bytes : (__tl_dyn-array u8) (io.c-string path)]
+        [empty-path : (__tl_dyn-array u8) (io.c-string "")]
+        [path-stat : (__tl_dyn-array u8)
+          (__tl_make-array u8 fs-linux-stat-buffer-size)]
+        [stdout-stat : (__tl_dyn-array u8)
+          (__tl_make-array u8 fs-linux-stat-buffer-size)]
+        (and
+          (=
+            (unsafe
+              (linux-syscall-newfstatat
+                fs-linux-at-fdcwd
+                (io.array-const-ptr path-bytes)
+                (io.array-ptr path-stat)
+                0))
+            0)
+          (=
+            (unsafe
+              (linux-syscall-newfstatat
+                1
+                (io.array-const-ptr empty-path)
+                (io.array-ptr stdout-stat)
+                fs-linux-at-empty-path))
+            0)
+          (=
+            (metadata-read-i64-from (& path-stat) fs-linux-stat-device-offset)
+            (metadata-read-i64-from (& stdout-stat) fs-linux-stat-device-offset))
+          (=
+            (metadata-read-i64-from (& path-stat) fs-linux-stat-inode-offset)
+            (metadata-read-i64-from (& stdout-stat) fs-linux-stat-inode-offset)))))))
 
 ;: Preserve the former metadata runtime's raw fallback when Windows gives no code.
 (cfg

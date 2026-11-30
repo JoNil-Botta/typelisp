@@ -26,8 +26,6 @@
 
 ;; lint-allow: unused-import
 (import stdlib.io)
-
-;; lint-allow: unused-import
 (import stdlib.text_buf)
 (import stdlib.text_buf_family)
 (cfg test (import stdlib.test))

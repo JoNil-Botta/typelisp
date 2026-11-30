@@ -17,3 +17,8 @@ dmh_qualified_nested|all|-|tests/integration/dmh_qualified_nested.tl|11|-|-|dmh_
 dmh_selected_direct|all|-|tests/integration/dmh_selected_direct.tl|11|-|-|dmh_provider.tl dmh_dep.tl stdlib/comptime.tl|-
 dmh_selected_nested|all|-|tests/integration/dmh_selected_nested.tl|11|-|-|dmh_provider.tl dmh_dep.tl stdlib/comptime.tl|-
 dmh_forwarded|all|-|tests/integration/dmh_forwarded.tl|11|-|-|dmh_provider.tl dmh_dep.tl stdlib/comptime.tl|-
+# A name the definition site reaches only qualified comes from the output's flat import.
+dmh_defsite_qualified|all|-|tests/integration/dmh_defsite_qualified.tl|11|-|-|stdlib/vector.tl stdlib/byte_buf.tl|-
+# A use-site selected or flat import never captures: the output's flat import supplies `get`.
+dmh_selected_import|all|-|tests/integration/dmh_selected_import.tl|11|-|-|dmh_um.tl dmh_gm.tl dmh_sel.tl stdlib/comptime.tl|-
+dmh_flat_import|all|-|tests/integration/dmh_flat_import.tl|11|-|-|dmh_um.tl dmh_gm.tl dmh_gl.tl stdlib/comptime.tl|-

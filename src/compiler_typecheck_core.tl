@@ -50298,7 +50298,10 @@
               (ast.ast-lifetime-list-box-shared-view lifetimes)))]
         [(VarArgs name _)
           (Err
-            (tc-source-type-policy-message (tc-nominal-name-id-display name)))]
+            (tc-source-type-policy-message
+              (tc-nominal-name-id-display-for-session
+                (tc-context-structural-session ctx)
+                name)))]
         [(Var name)
           (if (or
             (= name cbi.compiler-builtin-id-fix-ExprClause)
@@ -50311,7 +50314,10 @@
             (= name cbi.compiler-builtin-id-fix-MatchArmList))
             Ok
             (Err
-              (tc-source-type-policy-message (tc-nominal-name-id-display name))))]
+              (tc-source-type-policy-message
+                (tc-nominal-name-id-display-for-session
+                  (tc-context-structural-session ctx)
+                  name))))]
         [_ Ok]))))
 
 (define (tc-source-maybe-type-policy-ok
@@ -103462,7 +103468,10 @@
   (pools ast.AstNodePoolContext)
   (operand? bool)
   ;; A Decls output: a free template name resolves in its output scope.
-  (output? bool))
+  (output? bool)
+  ;; A Decls or Module output: a definition-site binding of a bare name wins
+  ;; only when the definition module binds it bare.
+  (generated? bool))
 
 (defmacro (macro-hygiene-expr-push [env : Expr] [node : Expr]) : Expr
   `(ast.ast-node-pool-context-expr-push (__tl-project-field ,env pools) ,node))
@@ -112240,6 +112249,7 @@
         [expr : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases node)]
         [root-env : MacroHygieneEnv (macro-hygiene-env-empty state pools)]
         [_output : unit (set! root-env.output? output?)]
+        [_generated : unit (set! root-env.generated? true)]
         [param-env : MacroHygieneEnv
           (macro-hygiene-output-macro-param-env (& params) 0 root-env)]
         [output-env : MacroHygieneEnv
@@ -113446,7 +113456,7 @@
 (define (macro-hygiene-env-empty
   [state : TcMacroState]
   [pools : ast.AstNodePoolContext]) : MacroHygieneEnv
-  (MacroHygieneEnv -1 state pools false false))
+  (MacroHygieneEnv -1 state pools false false false))
 
 (define (macro-hygiene-env-head [env : MacroHygieneEnv]) : i64
   env.head)
@@ -113594,7 +113604,13 @@
     (set! (array-ref values index) value-id)
     (set! (array-ref parents index) (macro-hygiene-env-head env))
     (tc-macro-walk-set! state macro-hygiene-env-slot-count (+ index 1))
-    (MacroHygieneEnv index state env.pools env.operand? env.output?)))
+    (MacroHygieneEnv
+      index
+      state
+      env.pools
+      env.operand?
+      env.output?
+      env.generated?)))
 
 (define (macro-hygiene-env-lookup [env : MacroHygieneEnv] [name-id : i64]) : MacroMaybeHygieneName
   (let
@@ -114340,7 +114356,13 @@
                           (cond
                             [(or
                                 (< reference-depth 0)
-                                (not (= global-id source-name-id)))
+                                (and
+                                  (not (= global-id source-name-id))
+                                  (or
+                                    (not (and env.generated? bare?))
+                                    (macro-hygiene-definition-binds-bare?
+                                      macro-name
+                                      source-name-id))))
                               global-id]
                             [env.output?
                               (macro-hygiene-output-free-reference-id
@@ -114388,10 +114410,140 @@
         (tc-macro-ctfe-state env.state)))
     result))
 
-;; The use module declares `name` itself. A declaration that the output
-;; enclosing this expansion generated (a generated module's own body) belongs to
-;; the same generated scope.
-(define (macro-hygiene-use-site-declaration?
+;; An import row binds `name` bare: a selected item, or a flat import whose
+;; target declares it. A qualified import binds only its alias.
+(define (macro-hygiene-import-row-binds?
+  [symbols : (& symbols csym.CompilerSymbols)]
+  [decl : (& ast.AstDecl)]
+  [name : i64]) : bool
+  (match (ast.ast-decl-unwrapped decl)
+    [(Import _ (Spec kind _ (Some target) alias _))
+      (match kind
+        [(ModuleItem item)
+          (=
+            (match alias
+              [(Some bound) bound]
+              [(No) item])
+            name)]
+        [_
+          (match alias
+            [(Some bound)
+              (and
+                (= bound cbi.compiler-builtin-id-fix-empty)
+                (>=
+                  (macro-hygiene-module-declaration-index symbols target name)
+                  0))]
+            [(No) false])])]
+    [_ false]))
+
+;; The root's own import rows bind `name` bare. Its symbol keys also hold every
+;; module's bare aliases, so they cannot answer this.
+(define (macro-hygiene-root-import-binds? [ctx : TcContext] [name : i64]) : bool
+  (let
+    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+    [state : TcJobState (tc-context-job-state ctx)]
+    [module-id : i64 cbi.compiler-builtin-id-fix-empty]
+    (if (macro-segmented-program-active? state)
+      (let
+        [iter : MacroSegmentedProgramIter (macro-segmented-program-iter state)]
+        (while iter.has-current
+          (let
+            ;; Borrowed: the iterator advances below.
+            [decls : (& iter ast.AstDeclList) (& iter.decls)]
+            [index : i64 iter.index]
+            (match (ast.ast-decl-list-ref-borrowed decls index)
+              [(Module _)
+                (set!
+                  module-id
+                  (ast.ast-decl-list-module-id-at
+                    decls
+                    index
+                    cbi.compiler-builtin-id-fix-empty))]
+              [_
+                (when
+                  (and
+                    (= module-id cbi.compiler-builtin-id-fix-empty)
+                    (macro-hygiene-import-row-binds?
+                      symbols
+                      (ast.ast-decl-list-ref-borrowed decls index)
+                      name))
+                  (return true))])
+            (macro-segmented-program-iter-advance! (&mut iter))))
+        false)
+      (match (tc-context-program ctx)
+        [(Program decls-box)
+          (let
+            [decls : (& decls-box ast.AstDeclList) (& (deref decls-box))]
+            (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+              (match (ast.ast-decl-list-ref-borrowed decls index)
+                [(Module _)
+                  (set!
+                    module-id
+                    (ast.ast-decl-list-module-id-at
+                      decls
+                      index
+                      cbi.compiler-builtin-id-fix-empty))]
+                [_
+                  (when
+                    (and
+                      (= module-id cbi.compiler-builtin-id-fix-empty)
+                      (macro-hygiene-import-row-binds?
+                        symbols
+                        (ast.ast-decl-list-ref-borrowed decls index)
+                        name))
+                    (return true))]))
+            false)]))))
+
+;; `module-id` binds `name` bare through an import. Outside the root, its
+;; symbol keys hold exactly its own declarations and the names its imports
+;; bind bare.
+(define (macro-hygiene-import-binds-bare?
+  [ctx : TcContext]
+  [module-id : i64]
+  [name : i64]) : bool
+  (let
+    [lookup-module-id : i64 (macro-source-module-id module-id)]
+    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+    [index : i64
+      (macro-hygiene-binding-declaration-index symbols module-id name)]
+    (and
+      (>= index 0)
+      (!=
+        (macro-source-module-id
+          (csym.compiler-symbols-owner-module-id-at-index-or symbols index -2))
+        lookup-module-id)
+      (or
+        (!= lookup-module-id cbi.compiler-builtin-id-fix-empty)
+        (macro-hygiene-root-import-binds? ctx name)))))
+
+;; A definition-site binding of a bare output name wins only when the definition
+;; module binds it bare. Outside the root that is every binding its symbol keys
+;; hold; at the root, whose keys also alias every module's values, a value must
+;; be its own or one its imports bind.
+(define (macro-hygiene-definition-binds-bare?
+  [hygiene : MacroHygieneContext]
+  [name : i64]) : bool
+  (let
+    [ctx : TcContext hygiene.use-context]
+    [module-id : i64 hygiene.definition-module-id]
+    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+    (or
+      (not
+        (= (macro-source-module-id module-id) cbi.compiler-builtin-id-fix-empty))
+      (not
+        (csym.compiler-symbols-handle-found?
+          (csym.compiler-symbols-lookup-value-in-module-id-or
+            symbols
+            cbi.compiler-builtin-id-fix-empty
+            name
+            (csym.compiler-symbols-missing-handle))))
+      (>= (macro-hygiene-module-declaration-index symbols module-id name) 0)
+      (macro-hygiene-import-binds-bare? ctx module-id name))))
+
+;; The use module binds `name` bare: by a declaration or an import. A
+;; declaration that the output enclosing this expansion generated (a generated
+;; module's own body) belongs to the same generated scope.
+(define (macro-hygiene-use-site-bare-binding?
   [ctx : TcContext]
   [module-id : i64]
   [name : i64]) : bool
@@ -114399,8 +114551,7 @@
     [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
     [index : i64
       (macro-hygiene-module-declaration-index symbols module-id name)]
-    (and
-      (>= index 0)
+    (if (>= index 0)
       (match (csym.compiler-symbols-decl-at-index symbols index)
         [(Ok decl)
           (let
@@ -114411,7 +114562,8 @@
                 key-id
                 (tc-macro-call-site-state-active-decl
                   (tc-job-state-macro-call-sites (tc-context-job-state ctx))).key-id)))]
-        [(Err _) true]))))
+        [(Err _) true])
+      (macro-hygiene-import-binds-bare? ctx module-id name))))
 
 ;; A free name of a Decls output that names nothing at the definition site but
 ;; that a use-site binding could capture keeps a free-name identity until its
@@ -114433,7 +114585,7 @@
         source-id)]
     [captured? : bool
       (or
-        (macro-hygiene-use-site-declaration? ctx module-id name)
+        (macro-hygiene-use-site-bare-binding? ctx module-id name)
         (and
           (>= leading-id 0)
           (match (tc-lazy-import-stub-target-id-for-state
@@ -133086,6 +133238,7 @@
                       [(Some _) true]
                       [(No) false]))
                   id]
+                [(macro-hygiene-import-binds-bare? ctx module-id name) id]
                 [else source]))))]
       [(No) id])))
 

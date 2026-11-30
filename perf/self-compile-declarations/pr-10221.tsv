@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+8925.085	Self-compilation now compiles the in-process freestanding ELF linker, including archive extraction, relocation, layout and image verification. Hosted run 46305281219 measured 121802346207 Ir on merge e3bd62163478 versus 120724866565 Ir on main base 18923631e48a (reference 46305012704), an increase of 1077479642 Ir.

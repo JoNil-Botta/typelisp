@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-static-elf-link	30	linux	TypeLisp static ELF linker	bootstrap-compiler	stage2	2048	-	scripts/verify-static-elf-link.sh	linux-2	-	compiler,stdlib,corpus	Public closed builds and the GNU execution oracle exercise the bootstrap compiler.

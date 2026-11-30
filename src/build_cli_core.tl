@@ -3035,7 +3035,8 @@
   [asm-path : String]
   [obj-path : String]
   [artifact-path : String]
-  [link-inputs : build_run_core.SourceToolLinkInputs])
+  [link-inputs : build_run_core.SourceToolLinkInputs]
+  [capacity-fallback : (&mut bool)])
   (:cold) : build_run_core.SourceToolCommandStatus
   (match kind
     [(CompilerPkgKindBin)
@@ -3046,7 +3047,8 @@
         obj-path
         artifact-path
         link-inputs
-        debug?)]
+        debug?
+        capacity-fallback)]
     [(CompilerPkgKindLib)
       (build_run_core.source-tool-assemble-and-archive
         target
@@ -4309,7 +4311,7 @@
 
 (define (build-package-command-transcript
   [role : String]
-  [command : process.ProcessCommand])
+  [command : (& process.ProcessCommand)])
   (:cold) : ResultBuildString
   (let
     [executable : String (process.command-executable command)]
@@ -4547,27 +4549,37 @@
             (build_run_core.source-tool-archive-profile target))))]
     [(CompilerPkgKindBin)
       (let
-        [command-inputs
-          (build_run_core.clone-source-tool-link-inputs (& link-inputs))]
-        [command
-          (match target
-            [(Linux)
-              (build_run_core.source-tool-linker-command
-                tools
-                obj-path
-                artifact-path
-                command-inputs)]
-            [(Windows)
-              (try
-                (build_run_core.source-tool-windows-linker-command
-                  tools
-                  obj-path
-                  artifact-path
-                  command-inputs
-                  debug?))])]
         [command-text
-          (try
-            (build-package-command-transcript "runtime artifact tool" command))]
+          (if (build_run_core.source-tool-static-elf?
+            target
+            (& link-inputs)
+            debug?)
+            (build-package-transcript-field
+              "runtime artifact tool"
+              "typelisp-static-elf-v1")
+            (let
+              [command-inputs
+                (build_run_core.clone-source-tool-link-inputs (& link-inputs))]
+              [command
+                (match target
+                  [(Linux)
+                    (build_run_core.source-tool-linker-command
+                      tools
+                      obj-path
+                      artifact-path
+                      command-inputs)]
+                  [(Windows)
+                    (try
+                      (build_run_core.source-tool-windows-linker-command
+                        tools
+                        obj-path
+                        artifact-path
+                        command-inputs
+                        debug?))])]
+              (try
+                (build-package-command-transcript
+                  "runtime artifact tool"
+                  command))))]
         [link-file-text
           (try (build-package-link-file-transcript target link-inputs))]
         (Ok
@@ -5004,6 +5016,7 @@
     (build-package-file-regular? fingerprint-path)))
 
 (define (build-package-runtime-fingerprint-fresh?
+  [tools : (& native_tools.SourceToolBindings)]
   [input-transcript : String]
   [asm-path : String]
   [obj-path : String]
@@ -5023,9 +5036,31 @@
       obj-path
       artifact-path)
       [(Err _) false]
-      [(Ok expected) (build-package-file-text-eq? fingerprint-path expected)])))
+      [(Ok expected)
+        (match (io.try-read-file (& fingerprint-path))
+          [(ErrIoBytes _) false]
+          [(OkIoBytes contents)
+            (let
+              [saved : String (byte_buf.to-string contents)]
+              (if (string.eq (& saved) (& expected))
+                true
+                (and
+                  (string.is-string-prefix-at
+                    (& saved)
+                    (&
+                      (build-package-transcript-field
+                        "tool-role"
+                        "capacity fallback linker"))
+                    0)
+                  (match (build-package-command-transcript
+                    "capacity fallback linker"
+                    (& tools.linker))
+                    [(Err _) false]
+                    [(Ok external)
+                      (string.eq (& saved) (str_cat.str-cat external expected))]))))])])))
 
 (define (build-package-runtime-assembly-fresh?
+  [tools : (& native_tools.SourceToolBindings)]
   [input-transcript : String]
   [asm-path : String]
   [obj-path : String]
@@ -5038,6 +5073,7 @@
       (owned_view.compiler-owned-shared-view asm-path)
       asm)
     (build-package-runtime-fingerprint-fresh?
+      tools
       input-transcript
       asm-path
       obj-path
@@ -5801,6 +5837,7 @@
           [runtime-dirty : bool
             (not
               (build-package-runtime-assembly-fresh?
+                tools
                 (owned_view.compiler-owned-shared-view input-transcript)
                 (owned_view.compiler-owned-shared-view asm-path)
                 (owned_view.compiler-owned-shared-view obj-path)
@@ -5843,6 +5880,7 @@
                 1]
               [(Ok stage)
                 (let
+                  [capacity-fallback : bool false]
                   [runtime-status : build_run_core.SourceToolCommandStatus
                     (if runtime-dirty
                       (match (build-package-write-assembly
@@ -5861,7 +5899,8 @@
                             (owned_view.compiler-owned-shared-view stage.obj)
                             (owned_view.compiler-owned-shared-view
                               stage.artifact)
-                            link-inputs)])
+                            link-inputs
+                            (&mut capacity-fallback))])
                       Ok)]
                   (match runtime-status
                     [(Err message)
@@ -5869,6 +5908,19 @@
                       (events.report-error message)
                       1]
                     [(Ok)
+                      (when
+                        capacity-fallback
+                        (match (build-package-command-transcript
+                          "capacity fallback linker"
+                          (& tools.linker))
+                          [(Err reason)
+                            (build-package-clean-stage stage)
+                            (events.report-error reason)
+                            (return 1)]
+                          [(Ok external)
+                            (set!
+                              input-transcript
+                              (str_cat.str-cat external input-transcript))]))
                       (compiler_driver_core.compiler-driver-reset-file-state!)
                       (build-package-commit-generated-artifacts
                         (& identity)

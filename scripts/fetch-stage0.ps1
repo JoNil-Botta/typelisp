@@ -366,12 +366,20 @@ try {
         throw "stage0 fetch exhausted without a verified asset"
     }
 
+    # Publish a ready-to-execute asset so concurrent readers need no repair
+    # window. A refused chmod must not replace the usable seed, so it fails
+    # before the move and keeps the existing temporary-state cleanup.
+    if (-not $IsWindowsHost) {
+        & chmod +x $script:AssetTmp
+        if ($LASTEXITCODE -ne 0) {
+            throw "chmod +x failed for the verified stage0 asset $($script:Asset) (exit $LASTEXITCODE); $Dest was left untouched"
+        }
+    }
+
     Move-Item -LiteralPath $script:AssetTmp -Destination $Dest -Force -Confirm:$false
 
     if ($IsWindowsHost) {
         Unblock-File -LiteralPath $Dest -ErrorAction SilentlyContinue
-    } else {
-        & chmod +x $Dest
     }
 
     if ((Get-Item -LiteralPath $Dest).Length -le 0) {

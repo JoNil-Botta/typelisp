@@ -75,13 +75,13 @@ end-file
 
 sh if [ "{{each}}" = source ]; then CCV_force=1; CCV_hits=0; CCV_bundles=0; else CCV_force=0; CCV_hits=2; CCV_bundles=2; fi
 step build
-exec env TYPELISP_LINUX_DIRECT_OBJECT=1 TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec env TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
 stderr match dependency-tlci-verification[|]phase=runtime-finished.*[|]tli-active=1[|]tli-package-bundles={{bundles}}[|]tli-hydrated-package-bundles={{bundles}}[|].*[|]tli-package-hits={{hits}}[|]tli-force-source={{force}}
 exec "{{dir}}/app/target/dev/app{{exe}}"
 exit 42
 step cached-producers
 sh rm -rf "{{dir}}/app/target"
-exec env TYPELISP_LINUX_DIRECT_OBJECT=1 TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec env TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
 stdout match Fresh .*foo-bar[.](a|lib)
 stdout match Fresh .*foo_bar[.](a|lib)
 stderr match dependency-tlci-verification[|]phase=runtime-finished.*[|]tli-active=1[|]tli-package-bundles={{bundles}}[|]tli-hydrated-package-bundles={{bundles}}[|].*[|]tli-package-hits={{hits}}[|]tli-force-source={{force}}
@@ -92,7 +92,7 @@ exec env TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE
 stderr match dependency-tlci-verification[|]phase=runtime-finished.*[|]tli-active=1[|]tli-package-bundles={{bundles}}[|]tli-hydrated-package-bundles={{bundles}}[|].*[|]tli-package-hits={{hits}}[|]tli-force-source={{force}}
 stderr contains ok producer-cleanups
 step unused-export-build
-exec env TYPELISP_LINUX_DIRECT_OBJECT=1 TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --cfg unused-only
+exec env TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --cfg unused-only
 stderr match dependency-tlci-verification[|]phase=runtime-finished.*[|]tli-active=1[|]tli-package-bundles={{bundles}}[|]tli-hydrated-package-bundles={{bundles}}[|].*[|]tli-package-hits={{hits}}[|]tli-force-source={{force}}
 exec "{{dir}}/app/target/dev/app{{exe}}"
 exit 42
@@ -101,11 +101,11 @@ exec env TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE
 stderr match dependency-tlci-verification[|]phase=runtime-finished.*[|]tli-active=1[|]tli-package-bundles={{bundles}}[|]tli-hydrated-package-bundles={{bundles}}[|].*[|]tli-package-hits={{hits}}[|]tli-force-source={{force}}
 stderr contains ok unused-collision
 step missing-discharge
-exec env TYPELISP_LINUX_DIRECT_OBJECT=1 TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --cfg missing-cleanup
+exec env TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --cfg missing-cleanup
 exit 1
 stderr contains error[E0211]
 step duplicate-discharge
-exec env TYPELISP_LINUX_DIRECT_OBJECT=1 TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --cfg duplicate-cleanup
+exec env TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --cfg duplicate-cleanup
 exit 1
 stderr contains moved
 
@@ -128,7 +128,7 @@ file app/src/main.tl
 end-file
 
 step build
-exec env TYPELISP_LINUX_DIRECT_OBJECT=1 TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE=0 "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+exec env TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE=0 "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
 stderr match dependency-tlci-verification[|]phase=runtime-finished.*[|]tli-active=1[|]tli-package-bundles=1[|]tli-hydrated-package-bundles=1[|]tli-hydrated-modules=1.*[|]tli-force-source=0
 exec "{{dir}}/app/target/dev/app{{exe}}"
 exit 42

@@ -1,0 +1,2 @@
+# Fresh variable-length arrays read as zero on reused (rewound) arena storage.
+alloc_zeroed_reuse|all|0,1,2|tests/integration/alloc_zeroed_reuse.tl|42|-|-|-|-

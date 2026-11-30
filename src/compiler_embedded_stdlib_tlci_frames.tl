@@ -15,7 +15,11 @@
   (count i64)
   (index-end i64)
   (groups i64)
-  (directory i64))
+  (directory i64)
+  ;; The shared dictionary's raw length and its stream length; the dictionary
+  ;; stream comes first, at stream offset zero.
+  (dictionary-len i64)
+  (dictionary-stream i64))
 
 (defenum ResultCompilerEmbeddedStdlibTlciFrames
   (Err String)
@@ -115,6 +119,14 @@
       [expected-hash : i64 (tlci.tlci-read-u64 payload 60)]
       [stream-bytes : i64 (tlci.tlci-read-u64 payload 68)]
       [groups : i64 (tlci.tlci-read-u64 payload 76)]
+      [dictionary-len : i64
+        (tlci.tlci-read-u64
+          payload
+          (codec.compiler-embedded-stdlib-tlci-codec-dictionary-field))]
+      [dictionary-stream : i64
+        (tlci.tlci-read-u64
+          payload
+          (codec.compiler-embedded-stdlib-tlci-codec-dictionary-stream-field))]
       [directory : i64
         (codec.compiler-embedded-stdlib-tlci-codec-directory groups)]
       (when
@@ -129,6 +141,11 @@
           (> index-end len)
           (< stream-bytes 1)
           (> stream-bytes (- len index-end))
+          (< dictionary-len 0)
+          (> dictionary-len raw-limit)
+          (< dictionary-stream 0)
+          (> dictionary-stream stream-bytes)
+          (!= (= dictionary-len 0) (= dictionary-stream 0))
           (>
             count
             (/
@@ -140,10 +157,11 @@
           expected-hash
           (compiler-embedded-stdlib-tlci-frames-index-hash payload index-end))
         (return (Err "embedded stdlib tlci frames: index hash mismatch")))
-      ;; Group table: contiguous byte ranges, contiguous raw ranges, the first
-      ;; group exactly frame zero, and the last group ending at the stream end.
+      ;; Group table: contiguous byte ranges after the dictionary, contiguous
+      ;; raw ranges, the first group exactly frame zero, and the last group
+      ;; ending at the stream end.
       (let
-        [stream-cursor : i64 0]
+        [stream-cursor : i64 dictionary-stream]
         [raw-cursor : i64 0]
         [group : i64 0]
         (while (< group groups)
@@ -234,7 +252,26 @@
             count
             index-end
             groups
-            directory))))))
+            directory
+            dictionary-len
+            dictionary-stream))))))
+
+;; Expand the shared dictionary every group is coded after.
+(define (compiler-embedded-stdlib-tlci-frames-dictionary
+  [payload : (& payload (__tl_dyn-array u8))]
+  [catalog : (& catalog CompilerEmbeddedStdlibTlciFrames)]
+  [model : (& model lzss.CompilerLzssModel)]) : ResultCompilerEmbeddedStdlibTlciFramesGroup
+  (if (= catalog.dictionary-len 0)
+    (Ok (__tl_make-array u8 0))
+    (match (codec.compiler-embedded-stdlib-tlci-codec-decode-group-prefix
+      payload
+      catalog.index-end
+      (& (__tl_make-array u8 0))
+      catalog.dictionary-len
+      false
+      model)
+      [(Err message) (Err message)]
+      [(Ok bytes) (Ok bytes)])))
 
 (define (compiler-embedded-stdlib-tlci-frames-name
   [payload : (& payload (__tl_dyn-array u8))]
@@ -337,6 +374,7 @@
   [payload : (& payload (__tl_dyn-array u8))]
   [catalog : (& catalog CompilerEmbeddedStdlibTlciFrames)]
   [group : i64]
+  [dictionary : (& dictionary (__tl_dyn-array u8))]
   [raw-limit : i64]
   [model : (& model lzss.CompilerLzssModel)]) : ResultCompilerEmbeddedStdlibTlciFramesGroup
   (when
@@ -357,6 +395,7 @@
     (match (codec.compiler-embedded-stdlib-tlci-codec-decode-group-prefix
       payload
       (+ catalog.index-end stream)
+      dictionary
       raw-needed
       (> raw-limit 0)
       model)
@@ -379,6 +418,9 @@
   (let
     [images : (__tl_dyn-array (__tl_dyn-array u8))
       (__tl_make-array (__tl_dyn-array u8) catalog.count)]
+    [dictionary
+      (try
+        (compiler-embedded-stdlib-tlci-frames-dictionary payload catalog model))]
     [index : i64 0]
     [group : i64 0]
     (while (< group catalog.groups)
@@ -389,6 +431,7 @@
               payload
               catalog
               group
+              (& dictionary)
               0
               model))]
         [first : i64 (compiler-embedded-stdlib-tlci-frames-group-first group)]

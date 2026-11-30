@@ -17,9 +17,7 @@
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.byte_buf_core as byte_buf)
-(import compiler_owned_view as owned_view)
 (import compiler_abort as abort)
-(import compiler_lzss_v2 as lzss_v2)
 (import stdlib.arena)
 
 (defenum CompilerLzssFrame
@@ -1373,6 +1371,9 @@
 ;; taken when it costs less than the literals it replaces.
 (define (compiler-lzss-tokenize
   [source : (& str)]
+  ;; Bytes of `source` before `history` are a preset window: matches may reach
+  ;; into them, but only the bytes after it become tokens.
+  [history : i64]
   [model : (& model CompilerLzssModel)]) : (__tl_dyn-array CompilerLzssToken)
   (let
     [source-len : i64 (string.string-length source)]
@@ -1428,7 +1429,14 @@
               (compiler-lzss-context previous-byte index)
               (compiler-lzss-byte data index)))))
       (set! index (+ index 1)))
-    (set! index 0)
+    (compiler-lzss-insert-range!
+      data
+      source-len
+      head-slots
+      previous-slots
+      0
+      history)
+    (set! index history)
     (while (< index source-len)
       (let
         [previous-byte : i64
@@ -1624,6 +1632,7 @@
 ;; as the decoder derives them.
 (define (compiler-lzss-emit
   [source : (& str)]
+  [history : i64]
   [tokens : (& tokens (__tl_dyn-array CompilerLzssToken))]
   [model : (& model CompilerLzssModel)]
   [writer : (&mut writer CompilerLzssWriter)]) : unit
@@ -1634,7 +1643,7 @@
     [main-base : i64 (compiler-lzss-main-symbols)]
     [count : i64 (array-length tokens)]
     [index : i64 0]
-    [position : i64 0]
+    [position : i64 history]
     (while (< index count)
       (let
         [token : CompilerLzssToken (array-ref tokens index)]
@@ -1681,10 +1690,12 @@
     [tokens : (__tl_dyn-array CompilerLzssToken)
       (compiler-lzss-tokenize
         source
+        0
         (& (array-ref compiler-lzss-fixed-model-cell 0)))]
     [writer : CompilerLzssWriter (compiler-lzss-writer)]
     (compiler-lzss-emit
       source
+      0
       (& tokens)
       (& (array-ref compiler-lzss-fixed-model-cell 0))
       (&mut writer))
@@ -1693,30 +1704,6 @@
       (string.int->string (string.string-length source))
       "\n"
       (compiler-lzss-finish-writer (&mut writer)))))
-
-;; The code lengths of a stored model, read from `count` bytes at `start`.
-(define (compiler-lzss-spec-string
-  [payload : (& payload (__tl_dyn-array u8))]
-  [start : i64]
-  [count : i64]) : String
-  (let
-    [view : (__tl_dyn-array u8)
-      (owned_view.compiler-owned-reference-shared-view payload)]
-    (unsafe
-      (string-from-bytes
-        (ptr-cast
-          (ptr-offset (ptr-cast (__tl_array-data view) : (Ptr u8)) start)
-          : (Ptr u8))
-        count))))
-
-;; The model stored in `count` bytes at `start`.
-(define (compiler-lzss-model-from-bytes
-  [payload : (& payload (__tl_dyn-array u8))]
-  [start : i64]
-  [count : i64]) : CompilerLzssModel
-  (let
-    [spec : String (compiler-lzss-spec-string payload start count)]
-    (compiler-lzss-model-from-spec (& spec))))
 
 (define (compiler-lzss-reader [start : i64] [len : i64]) : CompilerLzssReader
   (CompilerLzssReader start len 0 0 1 1 1 1))
@@ -1779,20 +1766,72 @@
         (Err "compiler lzss: trailing compressed bytes")]
       [else (Ok out)])))
 
-;; Decode a stream prefix that need not end on a token boundary: the token that
-;; crosses `raw-len` finishes inside the extra space reserved for one match.
-(define (compiler-lzss-decode-prefix-soft
+;; Copy `count` bytes from `src` to the disjoint `dst`, a word at a time.
+(define (compiler-lzss-copy-bytes!
+  [dst : (MutPtr u8)]
+  [src : (Ptr u8)]
+  [count : i64]) : unit
+  (let
+    [copied : i64 0]
+    [words : i64 (- count 7)]
+    (while (< copied words)
+      (unsafe
+        (ptr-write!
+          (ptr-cast (ptr-offset dst copied) : (MutPtr i64))
+          (ptr-read (ptr-cast (ptr-offset src copied) : (Ptr i64)))))
+      (set! copied (+ copied 8)))
+    (while (< copied count)
+      (unsafe
+        (ptr-write! (ptr-offset dst copied) (ptr-read (ptr-offset src copied))))
+      (set! copied (+ copied 1)))))
+
+;; Decode `raw-len` bytes that follow the preset window `history`: matches may
+;; reach back into it, and the literal context of the first byte is its last
+;; byte. With `soft`, the stream need not end on a token boundary at `raw-len`:
+;; the token that crosses it finishes inside one match of extra room. The
+;; result holds only the decoded bytes, without the window.
+(define (compiler-lzss-decode-after
   [payload : (& payload (__tl_dyn-array u8))]
   [start : i64]
+  [history : (& history (__tl_dyn-array u8))]
   [raw-len : i64]
+  [soft : bool]
   [model : (& model CompilerLzssModel)]) : CompilerLzssBytes
-  (compiler-lzss-decode-range
-    payload
-    start
-    raw-len
-    (compiler-lzss-max-match)
-    false
-    model))
+  (let
+    [base : i64 (array-length history)]
+    [slack : i64
+      (if soft
+        (compiler-lzss-max-match)
+        0)]
+    [reader : CompilerLzssReader
+      (compiler-lzss-reader start (- (array-length payload) start))]
+    [out : (__tl_dyn-array u8) (__tl_make-array u8 (+ base raw-len slack))]
+    (compiler-lzss-copy-bytes!
+      (unsafe
+        (__tl_array-data out))
+      (unsafe
+        (ptr-cast (__tl_array-data (deref history)) : (Ptr u8)))
+      base)
+    (set! reader.produced base)
+    (let
+      [error : String
+        (compiler-lzss-decode-through!
+          payload
+          (&mut reader)
+          (&mut out)
+          (+ base raw-len)
+          model)]
+      (if (> (string.string-length (& error)) 0)
+        (Err error)
+        (let
+          [bytes : (__tl_dyn-array u8) (__tl_make-array u8 (+ raw-len slack))]
+          (compiler-lzss-copy-bytes!
+            (unsafe
+              (__tl_array-data bytes))
+            (unsafe
+              (ptr-offset (ptr-cast (__tl_array-data out) : (Ptr u8)) base))
+            (+ raw-len slack))
+          (Ok bytes))))))
 
 ;; Decode a stream prefix ending on a token boundary, without tail checks.
 (define (compiler-lzss-decode-prefix
@@ -1811,18 +1850,10 @@
   (compiler-lzss-decode-range payload start raw-len 0 true model))
 
 ;; Decode one `include-str-lzss` payload after bounded validation of its
-;; envelope. The published seed writes the v2 envelope, so a compiler built by
-;; it carries v2 frames and keeps this reader until the seed writes v3; the
-;; encoder below only ever writes the current one.
+;; envelope.
 (define (compiler-lzss-decode
   [payload : (& payload (__tl_dyn-array u8))]
   [raw-limit : i64]) : CompilerLzssBytes
-  (when
-    (compiler-lzss-prefix? payload (lzss_v2.compiler-lzss-v2-prefix))
-    (return
-      (match (lzss_v2.compiler-lzss-decode payload raw-limit)
-        [(lzss_v2.CompilerLzssV2Bytes.Err message) (Err message)]
-        [(lzss_v2.CompilerLzssV2Bytes.Ok bytes) (Ok bytes)])))
   (match (compiler-lzss-frame payload raw-limit)
     [(Err message) (Err message)]
     [(Ok raw-len compressed-start)

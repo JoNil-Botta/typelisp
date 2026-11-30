@@ -16,7 +16,11 @@ dependency without reading its source: the `.tli` binary module interface, the
 
 A `.tli` reader consumes exports only: it never parses, typechecks, lowers or
 re-verifies a dependency body, so consumer correctness rests on the recorded
-digests and on the writer emitting them from checked facts.
+digests and on the writer emitting them from checked facts. The consumer's
+typecheck walk likewise does not re-check a hydrated module whose projected
+declarations are all bodiless (externs, types, macros and non-wildcard
+imports): the top environment still binds them and the walk steps over them.
+A hydrated module with any other declaration is checked in full.
 
 A macro handle carries a deterministic `tlci_entry_index` and the companion's
 `tlci_catalog_sha256`; the `.tlci` stays the executable image and the handle is

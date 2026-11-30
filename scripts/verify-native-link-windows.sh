@@ -734,39 +734,6 @@ EOF
     echo "[windows-native-archive:$ARCHIVE_SMOKE_NAME] deterministic archive smoke passed"
 }
 
-run_windows_archive_override_rejection() {
-    REJECT_WORKDIR="$ROOT/target/native-archive-windows-override-rejection"
-    REJECT_PKG="$REJECT_WORKDIR/archive-lib"
-    rm -rf "$REJECT_WORKDIR"
-    mkdir -p "$REJECT_PKG/src"
-    cat > "$REJECT_PKG/typelisp.pkg" <<'EOF'
-(package
-  (name "rejected_archive_lib")
-  (version "0.1.0")
-  (kind staticlib))
-EOF
-    cat > "$REJECT_PKG/src/lib.tl" <<'EOF'
-(define (archive-answer) : i64 42)
-EOF
-
-    TYPELISP_WINDOWS_LIB=$COMPILER
-    export TYPELISP_WINDOWS_LIB
-    set +e
-    "$COMPILER" build --manifest-path "$REJECT_PKG/typelisp.pkg" \
-        --target windows-x86_64 --opt-level 0 \
-        > "$REJECT_WORKDIR/build.stdout" 2> "$REJECT_WORKDIR/build.stderr"
-    reject_status=$?
-    set -e
-    if [ "$reject_status" -eq 0 ]; then
-        fail "incompatible TYPELISP_WINDOWS_LIB override unexpectedly succeeded"
-    fi
-    assert_empty "$REJECT_WORKDIR/build.stdout"
-    assert_contains "$REJECT_WORKDIR/build.stderr" \
-        "TYPELISP_WINDOWS_LIB must resolve to llvm-ar(.exe) or MSVC lib(.exe)"
-    unset TYPELISP_WINDOWS_LIB
-    echo "[windows-native-archive:override-rejection] incompatible override rejected"
-}
-
 run_windows_link_smoke msvc-auto ""
 
 LLD_LINK_COMMAND=$(resolve_lld_link_command || true)
@@ -777,7 +744,7 @@ run_windows_link_smoke lld-link "$LLD_LINK_COMMAND"
 
 run_windows_archive_smoke msvc-auto ""
 LLVM_AR_OVERRIDE=$(to_windows_path "$LLVM_AR_PATH")
-run_windows_archive_smoke llvm-ar "$LLVM_AR_OVERRIDE"
-run_windows_archive_override_rejection
+TYPELISP_WINDOWS_LINK="$LLD_LINK_COMMAND" run_windows_archive_smoke llvm-ar "$LLVM_AR_OVERRIDE"
+TYPELISP_WINDOWS_LINK="$LLD_LINK_COMMAND" run_windows_archive_smoke poisoned "$(to_windows_path "$COMPILER")"
 
 echo "windows native link smoke passed"

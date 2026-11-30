@@ -447,7 +447,8 @@
       (expr_codec.surface-ast-write-pattern!
         (&mut out)
         (&mut context)
-        (& (ast.ast-pat-slice items true)))
+        (& (ast.ast-pat-slice items true))
+        0)
       (let
         [bytes : (__tl_dyn-array u8)
           (byte_buf_core.byte-buf-builder-finish-array (& out))]
@@ -537,6 +538,7 @@
         (& (__tl_make-array i64 0))
         (ast.ast-node-pool-context-new-with-capacities 4 1))
         [(Ok _) (= signature 1)]
+        [(Limit _) false]
         [(Err message)
           (and
             (not (= signature 1))
@@ -564,7 +566,7 @@
         structural-session
         (& (__tl_make-array i64 0))
         (ast.ast-node-pool-context-new-with-capacities 1 1))
-        [(Err _) true]
+        [(or (Err _) (Limit _)) true]
         [(Ok _) false]))))
 
 (cfg
@@ -759,7 +761,8 @@
       (expr_codec.surface-ast-write-pattern!
         (&mut out)
         (&mut context)
-        (& pattern))
+        (& pattern)
+        0)
       (let
         [bytes : (__tl_dyn-array u8)
           (byte_buf_core.byte-buf-builder-finish-array (& out))]
@@ -1568,7 +1571,7 @@
                           hydrated-session
                           (& identity-hydration.remap)
                           dest-pools)
-                          [(Err _) false]
+                          [(or (Err _) (Limit _)) false]
                           [(Ok hydration)
                             (and
                               (=

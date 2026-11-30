@@ -7,6 +7,9 @@
 (import compiler_cfg_core as cfg_core)
 (import compiler_float as cfloat)
 (import compiler_intern as intern)
+(import compiler_intern_state as intern_state)
+(import compiler_surface_ast as surface_ast)
+(import compiler_surface_identity as surface_identity)
 (import compiler_symbols as csym)
 (import tlci_core as tlci)
 (import sym_i64_env)
@@ -23,7 +26,6 @@
 (import stdlib.sort)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
-(import stdlib.text_buf_borrowed)
 (import stdlib.vector)
 (import (vector.vector i64) as tli_i64_vec)
 (import (vector.vector String) as tli_svec)
@@ -326,6 +328,16 @@
 (define (tli-hydrate-name [text : (& str)]) : i64
   (intern.intern-slice text 0 (string.string-length text)))
 
+;; `known-id` is the intern id of `known`. Equal text would intern to it again,
+;; so the probe is skipped; intern order is unchanged.
+(define (tli-hydrate-name-or-known
+  [text : (& str)]
+  [known : (& str)]
+  [known-id : i64]) : i64
+  (if (string.eq text known)
+    known-id
+    (tli-hydrate-name text)))
+
 (defstruct TliHydratedImport
   (module-name i64)
   (kind i64)
@@ -516,7 +528,11 @@
   (abi ast.AstExternAbi)
   (effect-flags i64))
 
-(define (tli-hydrate-function [row : (& tli.TliFnDecl)]) : TliHydratedFunction
+;; `module-id` is the intern id of `module-name`, the owning record's name.
+(define (tli-hydrate-function
+  [row : (& tli.TliFnDecl)]
+  [module-name : (& str)]
+  [module-id : i64]) : TliHydratedFunction
   (let
     [count : i64 (array-length row.params)]
     [fixed-count : i64
@@ -538,10 +554,11 @@
             (ast.AstExternAbi.CVarargsTyped
               (ast.ty-node-get
                 (tli-hydrate-type-id (& (array-ref row.params fixed-count).ty))))])]
+      [name-id : i64 (tli-hydrate-name (& row.name))]
       (TliHydratedFunction
-        (tli-hydrate-name (& row.name))
-        (tli-hydrate-name (& row.module-name))
-        (tli-hydrate-name (& row.link-symbol))
+        name-id
+        (tli-hydrate-name-or-known (& row.module-name) module-name module-id)
+        (tli-hydrate-name-or-known (& row.link-symbol) (& row.name) name-id)
         (ast.ty-node-push
           (&
             (ast.AstType.Func
@@ -815,56 +832,43 @@
 
 ;; Archive symbol mangling matching `compiler-backend-user-symbol-uncached`
 ;; without pulling backend state into the frontend/loader import graph.
-(define (tli-hydrate-hex-digit [n : i64]) : String
+;; 0: a byte kept as is; 1: a path separator; 2: a byte spelled by escape.
+(define (tli-hydrate-symbol-byte-class [c : i64]) : i64
   (cond
-    [(= n 0) "0"]
-    [(= n 1) "1"]
-    [(= n 2) "2"]
-    [(= n 3) "3"]
-    [(= n 4) "4"]
-    [(= n 5) "5"]
-    [(= n 6) "6"]
-    [(= n 7) "7"]
-    [(= n 8) "8"]
-    [(= n 9) "9"]
-    [(= n 10) "a"]
-    [(= n 11) "b"]
-    [(= n 12) "c"]
-    [(= n 13) "d"]
-    [(= n 14) "e"]
-    [else "f"]))
+    [(or
+        (and (>= c 97) (<= c 122))
+        (and (>= c 65) (<= c 90))
+        (and (>= c 48) (<= c 57))
+        (= c 95))
+      0]
+    [(or (= c 47) (= c 92) (= c 58) (= c 46)) 1]
+    [else 2]))
 
-(define (tli-hydrate-hex-byte [n : i64]) : String
-  (str_cat.str-cat
-    (tli-hydrate-hex-digit (/ n 16))
-    (tli-hydrate-hex-digit (% n 16))))
+(define (tli-hydrate-symbol-byte-at [src : (Ptr u8)] [idx : i64]) : i64
+  (cast
+    (unsafe
+      (ptr-read (ptr-offset src idx)))
+    : i64))
 
-(define (tli-hydrate-symbol-safe-char? [c : char]) : bool
-  (or
-    (and (>= c 'A') (<= c 'Z'))
-    (and (>= c 'a') (<= c 'z'))
-    (and (>= c '0') (<= c '9'))
-    (= c '_')))
-
-(define (tli-hydrate-symbol-separator? [c : char]) : bool
-  (or (= c '/') (= c '\\') (= c ':') (= c '.')))
-
-(define (tli-hydrate-symbol-tl-ext-at? [name : (& name str)] [idx : i64]) : bool
+;; `.tl` at `idx`, ending the text or followed by a separator.
+(define (tli-hydrate-symbol-tl-ext-at? [src : (Ptr u8)] [n : i64] [idx : i64]) : bool
   (let
-    [n : i64 (string.string-length name)]
     [after : i64 (+ idx 3)]
     (and
       (<= after n)
-      (= (string.string-ref name idx) '.')
-      (= (string.string-ref name (+ idx 1)) 't')
-      (= (string.string-ref name (+ idx 2)) 'l')
+      (= (tli-hydrate-symbol-byte-at src idx) 46)
+      (= (tli-hydrate-symbol-byte-at src (+ idx 1)) 116)
+      (= (tli-hydrate-symbol-byte-at src (+ idx 2)) 108)
       (or
         (= after n)
-        (tli-hydrate-symbol-separator? (string.string-ref name after))))))
+        (=
+          (tli-hydrate-symbol-byte-class (tli-hydrate-symbol-byte-at src after))
+          1)))))
 
-(define (tli-hydrate-symbol-char [text : (& text str)] [idx : i64] [c : char]) : String
+;; The fixed spelling of an unsafe symbol byte; "" means `_u` plus two
+;; lowercase hex digits.
+(define (tli-hydrate-symbol-escape [c : char]) : String
   (cond
-    [(tli-hydrate-symbol-safe-char? c) (string.substring text idx 1)]
     [(= c '-') "_"]
     [(= c '?') "_question"]
     [(= c '!') "_bang"]
@@ -875,87 +879,227 @@
     [(= c '<') "_lt"]
     [(= c '>') "_gt"]
     [(= c ':') "_colon"]
-    [else (str_cat.str-cat "_u" (tli-hydrate-hex-byte (cast c : i64)))]))
+    [else ""]))
 
-(define (tli-hydrate-archive-user-symbol [name : (& name str)]) : String
-  (if (string.eq name "main")
-    "main"
-    (let
-      [i : i64 0]
-      [n : i64 (string.string-length name)]
-      [run-start : i64 0]
-      [buf : (text_buf_borrowed.TextBufBorrowed name)
-        (text_buf_borrowed.empty-like name)]
-      [emitted : bool false]
-      [pending-separator : bool false]
-      (while (< i n)
-        (if (tli-hydrate-symbol-tl-ext-at? name i)
-          (begin
+(define (tli-hydrate-hex-digit-byte [n : i64]) : u8
+  (cast
+    (if (< n 10)
+      (+ n 48)
+      (+ n 87))
+    : u8))
+
+;; Copies `text[start..start+len)` to `dst` at `at` when `write?`; returns the
+;; next output offset.
+(define (tli-hydrate-symbol-put-range!
+  [dst : (MutPtr u8)]
+  [write? : bool]
+  [at : i64]
+  [text : (& text str)]
+  [start : i64]
+  [len : i64]) : i64
+  (when
+    (and write? (> len 0))
+    (unsafe
+      (string.str-copy-bytes-into
+        (ptr-offset (string-data text) start)
+        dst
+        at
+        len)))
+  (+ at len))
+
+(define (tli-hydrate-symbol-put-byte!
+  [dst : (MutPtr u8)]
+  [write? : bool]
+  [at : i64]
+  [byte : u8]) : i64
+  (when
+    write?
+    (unsafe
+      (ptr-write! (ptr-offset dst at) byte)))
+  (+ at 1))
+
+;; The archive spelling of `name` after the `_tl_` prefix, written to `dst`
+;; when `write?`. Returns its byte length either way, so one counting pass
+;; sizes the single allocation the writing pass fills.
+(define (tli-hydrate-archive-symbol-body!
+  [name : (& name str)]
+  [dst : (MutPtr u8)]
+  [write? : bool]) : i64
+  (let
+    [src : (Ptr u8)
+      (unsafe
+        (string-data name))]
+    [i : i64 0]
+    [n : i64 (string.string-length name)]
+    [run-start : i64 0]
+    [out : i64 0]
+    [emitted : bool false]
+    [pending-separator : bool false]
+    (while (< i n)
+      (let
+        [c : i64 (tli-hydrate-symbol-byte-at src i)]
+        [class : i64 (tli-hydrate-symbol-byte-class c)]
+        (cond
+          [(and (= c 46) (tli-hydrate-symbol-tl-ext-at? src n i))
             (when
               (> i run-start)
               (set!
-                buf
-                (text_buf_borrowed.append-slice
-                  buf
+                out
+                (tli-hydrate-symbol-put-range!
+                  dst
+                  write?
+                  out
                   name
                   run-start
                   (- i run-start)))
               (set! emitted true))
             (+= i 3)
-            (set! run-start i))
-          (let
-            [c : char (string.string-ref name i)]
-            (if (tli-hydrate-symbol-separator? c)
-              (begin
-                (when
-                  (> i run-start)
+            (set! run-start i)]
+          [(= class 1)
+            (when
+              (> i run-start)
+              (set!
+                out
+                (tli-hydrate-symbol-put-range!
+                  dst
+                  write?
+                  out
+                  name
+                  run-start
+                  (- i run-start)))
+              (set! emitted true))
+            (when emitted (set! pending-separator true))
+            (+= i 1)
+            (set! run-start i)]
+          [(= class 0)
+            (when
+              (and pending-separator (= i run-start))
+              (set!
+                out
+                (tli-hydrate-symbol-put-byte! dst write? out (cast 95 : u8)))
+              (set! pending-separator false))
+            (+= i 1)
+            ;; The rest of a safe run changes no state; copy it with the run.
+            (while (and
+              (< i n)
+              (=
+                (tli-hydrate-symbol-byte-class
+                  (tli-hydrate-symbol-byte-at src i))
+                0))
+              (+= i 1))]
+          [else
+            (when
+              (> i run-start)
+              (set!
+                out
+                (tli-hydrate-symbol-put-range!
+                  dst
+                  write?
+                  out
+                  name
+                  run-start
+                  (- i run-start))))
+            (when
+              pending-separator
+              (set!
+                out
+                (tli-hydrate-symbol-put-byte! dst write? out (cast 95 : u8)))
+              (set! pending-separator false))
+            (let
+              [escape : String (tli-hydrate-symbol-escape (cast c : char))]
+              [escape-len : i64 (string.string-length (& escape))]
+              (if (> escape-len 0)
+                (set!
+                  out
+                  (tli-hydrate-symbol-put-range!
+                    dst
+                    write?
+                    out
+                    (& escape)
+                    0
+                    escape-len))
+                (let
+                  [code : i64 c]
                   (set!
-                    buf
-                    (text_buf_borrowed.append-slice
-                      buf
-                      name
-                      run-start
-                      (- i run-start)))
-                  (set! emitted true))
-                (when emitted (set! pending-separator true))
-                (+= i 1)
-                (set! run-start i))
-              (if (tli-hydrate-symbol-safe-char? c)
-                (begin
-                  (when
-                    (and pending-separator (= i run-start))
-                    (set! buf (text_buf_borrowed.append-owned buf "_"))
-                    (set! pending-separator false))
-                  (+= i 1))
-                (begin
-                  (when
-                    (> i run-start)
-                    (set!
-                      buf
-                      (text_buf_borrowed.append-slice
-                        buf
-                        name
-                        run-start
-                        (- i run-start)))
-                    (set! emitted true))
-                  (when
-                    pending-separator
-                    (set! buf (text_buf_borrowed.append-owned buf "_"))
-                    (set! pending-separator false))
+                    out
+                    (tli-hydrate-symbol-put-byte! dst write? out (cast 95 : u8)))
                   (set!
-                    buf
-                    (text_buf_borrowed.append-owned
-                      buf
-                      (tli-hydrate-symbol-char name i c)))
-                  (set! emitted true)
-                  (+= i 1)
-                  (set! run-start i)))))))
-      (when
-        (> n run-start)
-        (set!
-          buf
-          (text_buf_borrowed.append-slice buf name run-start (- n run-start))))
-      (str_cat.str-cat "_tl_" (text_buf_borrowed.render buf)))))
+                    out
+                    (tli-hydrate-symbol-put-byte!
+                      dst
+                      write?
+                      out
+                      (cast 117 : u8)))
+                  (set!
+                    out
+                    (tli-hydrate-symbol-put-byte!
+                      dst
+                      write?
+                      out
+                      (tli-hydrate-hex-digit-byte (/ code 16))))
+                  (set!
+                    out
+                    (tli-hydrate-symbol-put-byte!
+                      dst
+                      write?
+                      out
+                      (tli-hydrate-hex-digit-byte (% code 16)))))))
+            (set! emitted true)
+            (+= i 1)
+            (set! run-start i)])))
+    (tli-hydrate-symbol-put-range!
+      dst
+      write?
+      out
+      name
+      run-start
+      (- n run-start))))
+
+;; The output of one input byte is at most ten bytes (a joined separator and
+;; `_question`), so a name up to this many bytes mangles in a single pass.
+(define tli-hydrate-archive-symbol-scratch-name-bytes : i64
+  102)
+
+(define (tli-hydrate-archive-user-symbol [name : (& name str)]) : String
+  (if (string.eq name "main")
+    "main"
+    (let
+      [n : i64 (string.string-length name)]
+      [scratch : (Array u8 1024) (make-array u8 1024)]
+      [scratch-ptr : (MutPtr u8)
+        (unsafe
+          (ptr-cast (ptr-addr-of scratch) : (MutPtr u8)))]
+      [one-pass? : bool (<= n tli-hydrate-archive-symbol-scratch-name-bytes)]
+      [body-len : i64
+        (tli-hydrate-archive-symbol-body! name scratch-ptr one-pass?)]
+      [len : i64 (+ body-len 4)]
+      [dst : (MutPtr u8) (string.string-runtime-alloc len)]
+      (unsafe
+        (ptr-write! dst (cast 95 : u8)))
+      (unsafe
+        (ptr-write! (ptr-offset dst 1) (cast 116 : u8)))
+      (unsafe
+        (ptr-write! (ptr-offset dst 2) (cast 108 : u8)))
+      (unsafe
+        (ptr-write! (ptr-offset dst 3) (cast 95 : u8)))
+      (if one-pass?
+        (when
+          (> body-len 0)
+          (unsafe
+            (string.str-copy-bytes-into
+              (ptr-cast scratch-ptr : (Ptr u8))
+              dst
+              4
+              body-len)))
+        (begin
+          (tli-hydrate-archive-symbol-body!
+            name
+            (unsafe
+              (ptr-offset dst 4))
+            true)
+          unit))
+      (unsafe
+        (string-from-bytes (ptr-cast dst : (Ptr u8)) len)))))
 
 (define (tli-hydrate-symbol-leaf [name : (& name str)]) : String
   (let
@@ -1436,6 +1580,290 @@
     owner-id
     provenance-id)
   (ast.ast-decl-module-list-push-id modules owner-id))
+
+(define (tli-template-surface-key
+  [row : (& row tli.TliModuleRecord)]
+  [package-name : (& str)]
+  [build : (& str)])
+  (:cold) : surface_identity.SurfaceIdentityKey
+  (let
+    [owner : String
+      (if (> (string.string-length package-name) 0)
+        (string.copy package-name)
+        ;; An explicitly loaded interface has no manifest registration.
+        (let
+          [end : i64
+            (string.index-of-byte (& row.source-path) 0 (cast 47 : u8))]
+          (if (> end 0)
+            (string.substring (& row.source-path) 0 end)
+            "")))]
+    (surface_identity.SurfaceIdentityKey
+      owner
+      (__tl_make-array (string.copy (& row.name)))
+      (sha256.to-hex (& (sha256.Sha256Digest row.source-sha256)))
+      (string.copy build)
+      (sha256.to-hex (& (sha256.Sha256Digest row.cfg-fingerprint-sha256))))))
+
+(define (tli-template-structural-session)
+  (:cold) : intern_state.InternStructuralSessionHandle
+  (let
+    [interns : intern.InternCompatState
+      (intern.intern-compat-state-capture-active)]
+    (intern_state.intern-structural-session-handle-from-source-names
+      (intern.intern-source-name-session-handle-from-state (& interns)))))
+
+(define (tli-template-decl? [decl : (& ast.AstDecl)]) : bool
+  (match (ast.ast-decl-unwrapped decl)
+    [(DefFn _ _ params _ _ _)
+      (any? [index (iterator.range 0 params.len)]
+        (match (ast.ast-param-list-get
+          (& params)
+          index
+          (ast.ast-param-fallback))
+          [(Param _ _ comptime?) comptime?]))]
+    [_ false]))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (defenum TliTemplateEncodeResult
+    (Ok tli.TliTemplatePayload)
+    (Err String)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (tli-template-encode
+    [row : (& row tli.TliModuleRecord)]
+    [package-name : (& str)]
+    [build : (& str)]
+    [decls : (& ast.AstDeclList)]
+    [pools : ast.AstNodePoolContext])
+    (:cold) : TliTemplateEncodeResult
+    (let
+      [module-id : i64 (tli-hydrate-name (& row.name))]
+      [path-id : i64 (tli-hydrate-name (& row.source-path))]
+      [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+      [modules : ast.AstDeclModuleList (ast.ast-decl-module-list-new)]
+      (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+        (unless
+          (tli-template-decl? (ast.ast-decl-list-ref-borrowed decls index))
+          (return (Err "TLI template payload contains a runtime declaration")))
+        (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+          (&mut paths)
+          (string.copy (& row.source-path))
+          module-id
+          path-id)
+        (ast.ast-decl-module-list-push-id (&mut modules) module-id))
+      (match (surface_ast.surface-ast-encode-selected
+        (tli-template-surface-key row package-name build)
+        (tli-template-structural-session)
+        decls
+        (& paths)
+        (& modules)
+        pools)
+        [(Err message) (Err message)]
+        [(Ok identity-bytes ast-bytes)
+          (if (or
+            (> (array-length identity-bytes) codec.tli-max-count)
+            (> (array-length ast-bytes) codec.tli-max-count))
+            (Err "TLI template payload exceeds the blob size limit")
+            (Ok (tli.TliTemplatePayload identity-bytes ast-bytes)))]))))
+
+(defenum TliTemplateDecodeResult
+  (Ok ast.AstDeclList)
+  (Err tli.TliDecodeError String))
+
+(defstruct TliTemplateGraphBounds
+  (expr-limit i64)
+  (type-limit i64)
+  (valid bool))
+
+(define (tli-template-check-expr-id!
+  [bounds : (&mut bounds TliTemplateGraphBounds)]
+  [id : i64])
+  (:cold) : unit
+  (when (or (< id 0) (>= id bounds.expr-limit)) (set! bounds.valid false)))
+
+(define (tli-template-check-type-id!
+  [bounds : (&mut bounds TliTemplateGraphBounds)]
+  [id : i64])
+  (:cold) : unit
+  (when (or (< id 0) (>= id bounds.type-limit)) (set! bounds.valid false)))
+
+(define (tli-template-check-type!
+  [bounds : (&mut TliTemplateGraphBounds)]
+  [ty : ast.AstType])
+  (:cold) : unit
+  (ast.ast-type-for-each-child ty tli-template-check-type-id! bounds))
+
+(define (tli-template-check-pattern!
+  [bounds : (&mut TliTemplateGraphBounds)]
+  [pattern : ast.AstPattern])
+  (:cold) : unit
+  (match pattern
+    [(Var _ (Some ty)) (tli-template-check-type! bounds ty)]
+    [(or (Tuple items) (Array items) (Slice items _) (Or items)
+         (Variant _ items) (Fields items) (Field _ items))
+      (let
+        [patterns : ast.AstPatternList (deref items)]
+        (for [index (iterator.range 0 (ast.ast-pattern-list-len (& patterns)))]
+          (tli-template-check-pattern!
+            bounds
+            (ast.ast-pattern-list-get
+              (& patterns)
+              index
+              (ast.ast-pattern-fallback)))))]
+    [_ unit]))
+
+;; The surface writer compacts children before parents. Validate this order
+;; before passing IDs to the AST remapper, whose input is a producer-owned DAG.
+(define (tli-template-graph-valid?
+  [pools : ast.AstNodePoolContext]
+  [decls : (& ast.AstDeclList)])
+  (:cold) : bool
+  (let
+    [bounds : TliTemplateGraphBounds (TliTemplateGraphBounds 0 0 true)]
+    [children : ast.AstExprChildList (ast.ast-expr-child-list-with-capacity 0)]
+    [types : i64 (ast.ast-node-pool-context-type-len pools)]
+    [exprs : i64 (ast.ast-node-pool-context-expr-len pools)]
+    (for [index (iterator.range 0 types)]
+      (set! bounds.type-limit index)
+      (tli-template-check-type!
+        (&mut bounds)
+        (ast.ast-node-pool-context-type-get pools index)))
+    (set! bounds.type-limit types)
+    (for [index (iterator.range 0 exprs)]
+      (set! bounds.expr-limit index)
+      (ast.ast-expr-child-list-truncate! (&mut children) 0)
+      (ast.ast-expr-children-into!
+        (ast.ast-node-pool-context-expr-get pools index)
+        (&mut children))
+      (for [child (iterator.range 0 children.len)]
+        (match (ast.ast-expr-child-list-get
+          (& children)
+          child
+          (ast.ast-expr-child-fallback))
+          [(Expr id) (tli-template-check-expr-id! (&mut bounds) id)]
+          [(TypeId id) (tli-template-check-type-id! (&mut bounds) id)]
+          [(Type ty) (tli-template-check-type! (&mut bounds) ty)]
+          [(Pattern pattern)
+            (tli-template-check-pattern! (&mut bounds) pattern)])))
+    (set! bounds.expr-limit exprs)
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (let
+        [decl : ast.AstDecl (ast.ast-decl-list-ref decls index)]
+        (match (ast.ast-decl-unwrapped (& decl))
+          [(DefFn _ _ params ret body _)
+            (tli-template-check-expr-id! (&mut bounds) body)
+            (tli-template-check-type! (&mut bounds) ret)
+            (for [param-index (iterator.range 0 params.len)]
+              (match (ast.ast-param-list-get
+                (& params)
+                param-index
+                (ast.ast-param-fallback))
+                [(Param _ ty _) (tli-template-check-type! (&mut bounds) ty)]))]
+          [_ (set! bounds.valid false)])
+        (match (ast.ast-decl-generated-meta (& decl))
+          [(Some _ _ args _)
+            (for [arg-index (iterator.range 0 args.len)]
+              (tli-template-check-expr-id!
+                (&mut bounds)
+                (ast.ast-expr-list-get (& args) arg-index -1)))]
+          [(No) unit])))
+    bounds.valid))
+
+(define (tli-template-decode-into
+  [row : (& row tli.TliModuleRecord)]
+  [key : (& surface_identity.SurfaceIdentityKey)]
+  [source-pools : ast.AstNodePoolContext]
+  [pools : ast.AstNodePoolContext])
+  (:cold) : TliTemplateDecodeResult
+  (match (surface_identity.surface-identity-hydrate
+    (& row.templates.identity)
+    key)
+    [(or (Err message) (KeyMismatch message))
+      (Err tli.TliDecodeError.UnknownTag message)]
+    [(Ok identity)
+      (match (surface_ast.surface-ast-decode
+        (& row.templates.ast)
+        (tli-template-structural-session)
+        (& identity.remap)
+        source-pools)
+        [(Err message) (Err tli.TliDecodeError.UnknownTag message)]
+        [(Limit message) (Err tli.TliDecodeError.Limit message)]
+        [(Ok decoded)
+          (let
+            [module-id : i64 (tli-hydrate-name (& row.name))]
+            [path-id : i64 (tli-hydrate-name (& row.source-path))]
+            [count : i64 (ast.ast-decl-list-len (& decoded.decls))]
+            (when
+              (= count 0)
+              (return
+                (Err
+                  tli.TliDecodeError.UnknownTag
+                  "TLI template surface is empty")))
+            (for [index (iterator.range 0 count)]
+              (unless
+                (and
+                  (=
+                    (ast.ast-decl-path-list-owner-id (& decoded.paths) index -1)
+                    module-id)
+                  (=
+                    (ast.ast-decl-path-list-provenance-id
+                      (& decoded.paths)
+                      index
+                      -1)
+                    path-id)
+                  (=
+                    (ast.ast-decl-module-list-get-id
+                      (& decoded.modules)
+                      index
+                      -1)
+                    module-id)
+                  (string.eq
+                    (ast.ast-decl-path-list-get (& decoded.paths) index "")
+                    (& row.source-path))
+                  (tli-template-decl?
+                    (ast.ast-decl-list-ref-borrowed (& decoded.decls) index)))
+                (return
+                  (Err
+                    tli.TliDecodeError.UnknownTag
+                    "TLI template declaration disagrees with its module record"))))
+            (unless
+              (tli-template-graph-valid? source-pools (& decoded.decls))
+              (return
+                (Err
+                  tli.TliDecodeError.UnknownTag
+                  "TLI template references an invalid AST node")))
+            (match (ast.ast-program-copy-append-with-pools
+              source-pools
+              pools
+              (& (ast.ast-program decoded.decls)))
+              [(AstProgramCompaction program _)
+                (match program
+                  [(Program decls) (Ok (deref decls))])]))])]))
+
+(define (tli-template-decode
+  [row : (& row tli.TliModuleRecord)]
+  [package-name : (& str)]
+  [build : (& str)]
+  [pools : ast.AstNodePoolContext])
+  (:cold) : TliTemplateDecodeResult
+  (let
+    [scratch : arena.Arena (arena.make)]
+    [source-pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities-in-arena
+        0
+        0
+        (arena.raw-handle scratch))]
+    [decoded : TliTemplateDecodeResult
+      (tli-template-decode-into
+        row
+        (& (tli-template-surface-key row package-name build))
+        source-pools
+        pools)]
+    (ast.ast-node-pool-context-destroy-storage! source-pools)
+    (arena.destroy-safe! scratch)
+    decoded))
 
 (define (tli-hydrate-struct-cleanup [row : (& tli.TliCleanup)]) : ast.AstStructCleanup
   (match row
@@ -1987,12 +2415,14 @@
   [package-version : (& str)]
   [spmd-callables : (& tlci.TlciSpmdCallables)]
   [source-path : (& str)]
+  [module-name : (& str)]
   [mod-id : i64]
   [prov-id : i64]
   [record-index : i64]
   [fn-index : i64]) : i64
   (let
-    [fn-info : TliHydratedFunction (tli-hydrate-function row)]
+    [fn-info : TliHydratedFunction
+      (tli-hydrate-function row module-name mod-id)]
     [eflags : i64 row.summary.effect-flags]
     [unsafe-decl : bool (!= (bit-and eflags 1) 0)]
     [comptime-only : bool (!= (bit-and eflags 2) 0)]
@@ -2008,7 +2438,11 @@
     [meta : ast.AstDeclMeta (tli-hydrate-decl-meta comptime-only markers)]
     [archive-sym : String
       (tli-hydrate-archive-fn-symbol-with-mode is-stdlib source-path row)]
-    [archive-sym-id : i64 (tli-hydrate-name (& archive-sym))]
+    [archive-sym-id : i64
+      (tli-hydrate-name-or-known
+        (& archive-sym)
+        (& row.link-symbol)
+        fn-info.link-symbol)]
     [ext-flags : i64
       (if row.is-extern
         row.extern-flags
@@ -2596,6 +3030,7 @@
           package-version
           spmd-callables
           (& physical-path)
+          (& record.name)
           mod-id
           prov-id
           slot-index
@@ -3529,6 +3964,44 @@
                 (& (array-ref multi.bundles.slots b-idx).package-root)
                 (& (array-ref multi.bundles.slots b-idx).spmd-callables)
                 (& (array-ref multi.bundles.slots b-idx).cfg-names))
+              (when
+                (!=
+                  (bit-and
+                    (array-ref
+                      (array-ref multi.bundles.slots b-idx).records
+                      local).flags
+                    tli.tli-module-has-templates)
+                  0)
+                (match (tli-template-decode
+                  (&
+                    (array-ref
+                      (array-ref multi.bundles.slots b-idx).records
+                      local))
+                  (& (array-ref multi.bundles.slots b-idx).package-name)
+                  (&
+                    (array-ref multi.bundles.slots b-idx).directory.compiler-build)
+                  pools)
+                  [(Err kind message)
+                    (set! multi.failed true)
+                    (return
+                      (Err
+                        (tli.TliDecodeFailure
+                          kind
+                          (array-ref
+                            (array-ref multi.bundles.slots b-idx).directory.entries
+                            local).record-offset
+                          message)))]
+                  [(Ok templates)
+                    (for [index
+                      (iterator.range 0 (ast.ast-decl-list-len (& templates)))]
+                      (tli-hydrate-push-decl!
+                        (&mut decls)
+                        (&mut paths)
+                        (&mut modules)
+                        (ast.ast-decl-list-ref (& templates) index)
+                        (& phys-path)
+                        mod-id
+                        prov-id))]))
               (set! out-seen (sym_i64_env.sym-i64-bind-id out-seen prov-id 1))
               (set!
                 out-seen

@@ -109,7 +109,8 @@
   (define (surface-ast-write-pattern-list!
     [out : (&mut out byte_buf_core.ByteBufBuilder)]
     [context : (&mut context codec.SurfaceAstWriteContext)]
-    [patterns : (& ast.AstPatternList)])
+    [patterns : (& ast.AstPatternList)]
+    [depth : i64])
     (:cold) : unit
     (let
       [count : i64 patterns.len]
@@ -118,15 +119,18 @@
         (surface-ast-write-pattern!
           out
           context
-          (& (array-ref patterns.slots index)))))))
+          (& (array-ref patterns.slots index))
+          depth)))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (surface-ast-write-pattern!
     [out : (&mut out byte_buf_core.ByteBufBuilder)]
     [context : (&mut context codec.SurfaceAstWriteContext)]
-    [pattern : (& ast.AstPattern)])
+    [pattern : (& ast.AstPattern)]
+    [depth : i64])
     (:cold) : unit
+    (unless (codec.surface-ast-writer-check-depth! context depth) (return unit))
     (match pattern
       [(Var name maybe-ty)
         (codec.surface-ast-write-i64! out 0)
@@ -134,14 +138,26 @@
         (codec.surface-ast-write-maybe-type! out context (& maybe-ty))]
       [(Tuple items)
         (codec.surface-ast-write-i64! out 1)
-        (surface-ast-write-pattern-list! out context (& (deref items)))]
+        (surface-ast-write-pattern-list!
+          out
+          context
+          (& (deref items))
+          (+ depth 1))]
       [(Array items)
         (codec.surface-ast-write-i64! out 6)
-        (surface-ast-write-pattern-list! out context (& (deref items)))]
+        (surface-ast-write-pattern-list!
+          out
+          context
+          (& (deref items))
+          (+ depth 1))]
       [(Slice items has-rest)
         (codec.surface-ast-write-i64! out 7)
         (codec.surface-ast-write-bool! out has-rest)
-        (surface-ast-write-pattern-list! out context (& (deref items)))]
+        (surface-ast-write-pattern-list!
+          out
+          context
+          (& (deref items))
+          (+ depth 1))]
       [(Wildcard) (codec.surface-ast-write-i64! out 2)]
       [(Binding name)
         (codec.surface-ast-write-i64! out 3)
@@ -149,35 +165,58 @@
       [(Variant name items)
         (codec.surface-ast-write-i64! out 4)
         (codec.surface-ast-write-name! out context name)
-        (surface-ast-write-pattern-list! out context (& (deref items)))]
+        (surface-ast-write-pattern-list!
+          out
+          context
+          (& (deref items))
+          (+ depth 1))]
       [(Literal literal)
         (codec.surface-ast-write-i64! out 5)
         (codec.surface-ast-write-literal! out context (& literal))]
       [(Or items)
         (codec.surface-ast-write-i64! out 8)
-        (surface-ast-write-pattern-list! out context (& (deref items)))]
+        (surface-ast-write-pattern-list!
+          out
+          context
+          (& (deref items))
+          (+ depth 1))]
       [(Fields items)
         (codec.surface-ast-write-i64! out 9)
-        (surface-ast-write-pattern-list! out context (& (deref items)))]
+        (surface-ast-write-pattern-list!
+          out
+          context
+          (& (deref items))
+          (+ depth 1))]
       [(Field name items)
         (codec.surface-ast-write-i64! out 10)
         (codec.surface-ast-write-name! out context name)
-        (surface-ast-write-pattern-list! out context (& (deref items)))])))
+        (surface-ast-write-pattern-list!
+          out
+          context
+          (& (deref items))
+          (+ depth 1))])))
 
 (define (surface-ast-read-pattern-list!
-  [reader : (&mut reader codec.SurfaceAstReader)])
+  [reader : (&mut reader codec.SurfaceAstReader)]
+  [depth : i64])
   (:cold) : ast.AstPatternList
   (let
     [count : i64 (codec.surface-ast-read-count! reader)]
     [slots : (__tl_dyn-array ast.AstPattern)
       (__tl_make-array ast.AstPattern count)]
     (for [index (iterator.range 0 count)]
-      (set! (array-ref slots index) (surface-ast-read-pattern! reader)))
+      (set!
+        (array-ref slots index)
+        (surface-ast-read-pattern-at-depth! reader depth)))
     (ast.AstPatternList slots count)))
 
-(define (surface-ast-read-pattern!
-  [reader : (&mut reader codec.SurfaceAstReader)])
+(define (surface-ast-read-pattern-at-depth!
+  [reader : (&mut reader codec.SurfaceAstReader)]
+  [depth : i64])
   (:cold) : ast.AstPattern
+  (unless
+    (codec.surface-ast-reader-check-depth! reader depth)
+    (return Wildcard))
   (let
     [tag : i64 (codec.surface-ast-read-i64! reader)]
     (cond
@@ -185,30 +224,40 @@
         (Var
           (codec.surface-ast-read-name! reader)
           (codec.surface-ast-read-maybe-type! reader))]
-      [(= tag 1) (Tuple (box (surface-ast-read-pattern-list! reader)))]
+      [(= tag 1)
+        (Tuple (box (surface-ast-read-pattern-list! reader (+ depth 1))))]
       [(= tag 2) Wildcard]
       [(= tag 3) (Binding (codec.surface-ast-read-name! reader))]
       [(= tag 4)
         (Variant
           (codec.surface-ast-read-name! reader)
-          (box (surface-ast-read-pattern-list! reader)))]
+          (box (surface-ast-read-pattern-list! reader (+ depth 1))))]
       [(= tag 5) (Literal (codec.surface-ast-read-literal! reader))]
-      [(= tag 6) (Array (box (surface-ast-read-pattern-list! reader)))]
+      [(= tag 6)
+        (Array (box (surface-ast-read-pattern-list! reader (+ depth 1))))]
       [(= tag 7)
         (let
           [has-rest : bool (codec.surface-ast-read-bool! reader)]
-          (Slice (box (surface-ast-read-pattern-list! reader)) has-rest))]
-      [(= tag 8) (Or (box (surface-ast-read-pattern-list! reader)))]
-      [(= tag 9) (Fields (box (surface-ast-read-pattern-list! reader)))]
+          (Slice
+            (box (surface-ast-read-pattern-list! reader (+ depth 1)))
+            has-rest))]
+      [(= tag 8) (Or (box (surface-ast-read-pattern-list! reader (+ depth 1))))]
+      [(= tag 9)
+        (Fields (box (surface-ast-read-pattern-list! reader (+ depth 1))))]
       [(= tag 10)
         (Field
           (codec.surface-ast-read-name! reader)
-          (box (surface-ast-read-pattern-list! reader)))]
+          (box (surface-ast-read-pattern-list! reader (+ depth 1))))]
       [else
         (codec.surface-ast-reader-fail!
           reader
           "surface ast: invalid pattern tag")
         Wildcard])))
+
+(define (surface-ast-read-pattern!
+  [reader : (&mut reader codec.SurfaceAstReader)])
+  (:cold) : ast.AstPattern
+  (surface-ast-read-pattern-at-depth! reader 0))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -291,7 +340,7 @@
       (for [index (iterator.range 0 count)]
         (match (ast.ast-array-shared-view arms.slots index)
           [(Arm pattern body)
-            (surface-ast-write-pattern! out context (& pattern))
+            (surface-ast-write-pattern! out context (& pattern) 0)
             (codec.surface-ast-write-i64! out body)])))))
 
 (define (surface-ast-read-match-arm-list!

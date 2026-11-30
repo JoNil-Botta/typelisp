@@ -76,7 +76,7 @@
         structural-session
         (& identity.remap)
         pools)
-        [(Err message) (Err message)]
+        [(or (Err message) (Limit message)) (Err message)]
         [(Ok hydration)
           (match (surface_facts.surface-typecheck-facts-decode
             fact-bytes

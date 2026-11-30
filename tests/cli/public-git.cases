@@ -15,7 +15,11 @@ file git-stub.tl
 (define (main) : i64
   (let [log : String (env.var-value "TYPELISP_TEST_GIT_LOG")]
     (write-text log "git called\n")
-    (when (env.var-exists? "TYPELISP_TEST_GIT_FAIL") (return 91))
+    (when (env.var-exists? "TYPELISP_TEST_GIT_FAIL")
+      (when (env.var-exists? "TYPELISP_TEST_GIT_SECRET")
+        (io.print-error "fatal: https://user:child-secret@example.invalid/repo?token=query-secret\n")
+        (io.println "{}" "Authorization: Bearer stdout-secret"))
+      (return 91))
     (when (= (io.arg-count) 6)
       (when (string.eq (io.arg 3) "clone")
         (let [root : String (io.arg 5)]
@@ -320,7 +324,8 @@ contains (commit "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
 
 case gp7
 each h40 h64
-sh CCV_project="{{dir}}/r"; CCV_known_host=; case "{{each}}" in h40) CCV_project="{{work}}/p"; CCV_rev=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;; h64) CCV_rev=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; CCV_known_host=windows ;; esac
+# Keep the short h64 repository name so the Windows failure occurs at the metadata write.
+sh CCV_project="{{dir}}/r"; CCV_known_host=; case "{{each}}" in h40) CCV_repo=lib_x86; CCV_project="{{work}}/p"; CCV_rev=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;; h64) CCV_repo=b; CCV_rev=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; CCV_known_host=windows ;; esac
 sh mkdir -p "{{dir}}/bin"
 exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
@@ -330,7 +335,7 @@ file -x {{project}}/typelisp.pkg
   (version "0.1.0")
   (kind bin)
   (dependencies
-    (remote (github "a/b" (rev "{{rev}}")))))
+    (remote (github "a/{{repo}}" (rev "{{rev}}")))))
 end-file
 file {{project}}/src/main.tl
 (import remote.src.lib as remote)
@@ -367,7 +372,85 @@ exec "{{project}}/target/dev/canonical_root{{exe}}"
 exit 42
 stdout empty
 stderr empty
+step lock-replay-events
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git-offline.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked > "{{dir}}/events"
+exit 0
+sh jq -e -s --arg cache_path "a_x2f_{{repo}}_x2e_git" 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "git-cache" or .kind == "package-lock") | [.kind,.dependency,.outcome]] == [["git-cache","remote","hit"],["package-lock","remote","replayed"]]) and all(.[]; .kind != "git-invocation") and any(.[]; .kind == "artifact" and .package == "pin_dep" and .artifact_kind == "tli" and (.path | contains($cache_path))) and ([.[] | select(.kind == "command-status")] == [{"schema_version":1,"kind":"command-status","command":"build","exit_code":0}]) and .[-1].kind == "command-status"' "{{dir}}/events" >/dev/null
+sh CCV_artifact=$(jq -er 'select(.kind == "artifact" and .package == "pin_dep" and .artifact_kind == "tli") | .path' "{{dir}}/events"); test -n "$CCV_artifact" && head -c 1 "$CCV_artifact" >/dev/null
+test ! -f "{{dir}}/git-offline.log"
+step unchanged-lock-events
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git-offline.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
+exit 0
+sh jq -e -s '[.[] | select(.kind == "package-lock") | .outcome] == ["replayed","unchanged"] and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+test ! -f "{{dir}}/git-offline.log"
 end-if
+
+case ge
+# A short project path keeps the staged path under Windows' limit.
+sh CCV_project="{{work}}/e"; CCV_rev=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+sh mkdir -p "{{dir}}/bin"
+exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
+file -x {{project}}/typelisp.pkg
+(package (name "events") (version "0.1.0") (kind bin)
+  (dependencies (remote "https://github.com/a/b?t=url-secret#rev={{rev}}")))
+end-file
+file {{project}}/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.answer))
+end-file
+step failed-fetch
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 TYPELISP_TEST_GIT_SECRET=1 "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
+exit 1
+sh jq -e -s 'map(.kind) == ["git-cache","git-invocation","command-error","command-status"] and .[0].outcome == "miss" and .[1].operation == "clone" and .[1].dependency == "remote" and .[1].exit_code == 91 and (.[2].message | contains("failed with status 91")) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+in file {{dir}}/events
+not-contains url-secret
+not-contains child-secret
+not-contains query-secret
+not-contains stdout-secret
+test ! -e "{{project}}/typelisp.lock"
+step malformed-head
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_HEAD="stdout-secret" "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
+exit 1
+sh jq -e -s 'map(.kind) == ["git-cache","git-invocation","git-invocation","git-invocation","diagnostic","command-status"] and .[4].code == "E0410" and (.[4].message | contains("non-canonical commit")) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+in file {{dir}}/events
+not-contains url-secret
+not-contains stdout-secret
+test ! -e "{{project}}/typelisp.lock"
+step failed-lock-publication
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_HEAD="{{rev}}" TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-replace "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
+exit 1
+sh jq -e -s 'map(.kind) == ["git-cache","git-invocation","git-invocation","git-invocation","git-cache","package-lock","diagnostic","command-status"] and .[4].outcome == "published" and .[5].outcome == "failed" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+in file {{dir}}/events
+not-contains url-secret
+test ! -e "{{project}}/typelisp.lock"
+step cached-publication
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git-offline.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
+exit 0
+sh jq -e -s 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "git-cache" or .kind == "package-lock") | [.kind,.outcome]] == [["git-cache","hit"],["package-lock","published"]]) and ([.[] | select(.kind == "artifact" and .package == "pin_dep")] | length > 0 and all(.[]; .path | contains("<redacted-remote>"))) and ([.[] | select(.kind == "artifact") | [.package,.path,.artifact_kind]] | length == (unique | length)) and ([.[] | select(.kind == "command-status")] == [{"schema_version":1,"kind":"command-status","command":"build","exit_code":0}]) and .[-1].kind == "command-status"' "{{dir}}/events" >/dev/null
+in file {{dir}}/events
+not-contains url-secret
+test ! -e "{{dir}}/git-offline.log"
+test -f "{{project}}/typelisp.lock"
+
+step rejected-credentialed-url
+file auth/typelisp.pkg
+(package (name "events") (version "0.1.0") (kind bin)
+  (dependencies (remote "https://user:authority-secret@github.com/a/b.git#branch=main")))
+end-file
+file auth/src/main.tl
+(define (main) : i64 0)
+end-file
+exec "{{compiler}}" build --message-format json --manifest-path "{{dir}}/auth/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["diagnostic","command-status"] and .[0].code == "E0401" and (.[0].primary.path | contains("<redacted-remote>")) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+in file {{dir}}/events
+not-contains authority-secret
+step rejected-credentialed-url-human
+run build --manifest-path "{{dir}}/auth/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stdout empty
+stderr match ^dependency .*: invalid package manifest: error\[E0401\]:
 
 # String-source admission and unchanged source-form controls, Refs #8191.
 

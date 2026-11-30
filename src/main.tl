@@ -116,7 +116,8 @@ Global Options:
     --version                      Show the compiler build git hash and date
 
 Common Command Options:
-    --message-format <human|json>  Machine events for build, check, compile, doc, lint, and run
+    --message-format <human|json>  Machine events for build, check, compile,
+                                   doc, lint, run, new, init, and clean
     --message-format json-telemetry  Include compiler timings and cache data for build, check, and compile
     --target <target>              linux-x86_64 or windows-x86_64
     --backend-mode <mode>          scalar, sse2, avx2, or avx512
@@ -210,6 +211,7 @@ Options:
     --dry-run                      List artifacts without deleting them
     --experiments                  Remove only target/exp at the package root
     --manifest-path <file>         Defaults to nearest typelisp.pkg upward
+    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
 ")
 
 (define (cli-run-help-text)
@@ -522,6 +524,7 @@ Summary:
 
 Options:
     --lib                          Scaffold a static library package
+    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
 ")
 
 (define (cli-init-help-text)
@@ -534,6 +537,7 @@ Summary:
 
 Options:
     --lib                          Scaffold a static library package
+    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
 ")
 
 (define (cli-help-flag? [value : (& str)])
@@ -685,6 +689,18 @@ Options:
         2
         count
         true)]
+    [(cli-eq? command "clean")
+      (cli_option.cli-message-arguments!
+        clean_cli_core.clean-cli-options
+        2
+        count
+        false)]
+    [(or (cli-eq? command "new") (cli-eq? command "init"))
+      (cli_option.cli-message-arguments!
+        scaffold_cli_core.scaffold-cli-options
+        2
+        count
+        false)]
     [(cli-eq? command "check")
       (cli_option.cli-message-arguments!
         check_cli_core.check-cli-options

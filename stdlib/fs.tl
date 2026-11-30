@@ -1999,12 +1999,20 @@
             (__tl_make-array u8 fs-linux-stat-buffer-size)]
           [status : i64
             (status-from-result
-              (linux-syscall-newfstatat ptr (io.array-ptr data) 0))]
+              (linux-syscall-newfstatat
+                fs-linux-at-fdcwd
+                ptr
+                (io.array-ptr data)
+                0))]
           (if (= status 0)
             (OkFsFileIdentity
               (FsFileIdentity
-                (cast (metadata-read-i64-from (& data) 0) : u64)
-                (cast (metadata-read-i64-from (& data) 8) : u64)))
+                (cast
+                  (metadata-read-i64-from (& data) fs-linux-stat-device-offset)
+                  : u64)
+                (cast
+                  (metadata-read-i64-from (& data) fs-linux-stat-inode-offset)
+                  : u64)))
             (ErrFsFileIdentity (io.error-from-status path status))))))))
 
 ;: Identify a filesystem object through any path that resolves to it.

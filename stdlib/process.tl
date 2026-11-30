@@ -1242,9 +1242,28 @@
         (unsafe
           (process_runtime.tl_process_start (runtime-command command)))))))
 
-;: Wait for a child started by `start`, collect its captured output, and
-;: consume its issued authority when the child is reaped or is no longer
-;: waitable. On Linux a recoverable wait error leaves the child usable.
+;: Start a command in an owned Linux process group or Windows Job.
+;: Successful completion settles the entire group or Job before reading
+;: capture. A timed wait that expires returns the live group or Job capability.
+;: Explicit termination and dropping also terminate the direct child.
+;: This is lifecycle containment. Linux processes that change their process
+;: group or session can escape. This mode requires Linux 5.9 or newer or a
+;: Windows host that permits assigning the new process to a Job.
+(define (start-contained [command : ProcessCommand]) : ResultProcessChild
+  (let
+    [validation : ProcessMaybeString (command-validation-error command)]
+    [info : ProcessMaybeStringInfo (maybe-string-info validation)]
+    (if (maybe-string-info-present? info)
+      (child-error-public
+        (error-from-runtime-kind 0 (maybe-string-info-value info)))
+      (child-from-runtime
+        (unsafe
+          (process_runtime.start-contained-command (runtime-command command)))))))
+
+;: Wait for a child started by `start` or `start-contained`, collect its
+;: captured output, and consume its authority when the child is reaped or
+;: is no longer waitable. A recoverable contained wait error leaves the child
+;: usable. Linux direct-child waits also preserve the owner on pre-reap errors.
 (define (wait [child : (&mut child ProcessChild)]) : ResultProcessOutput
   (output-from-runtime
     (unsafe
@@ -1270,8 +1289,9 @@
           [(OkProcessOutput output) (ProcessWaitReady output)]
           [(ErrProcessOutput error) (ProcessWaitErr error)])])))
 
-;: Forcefully terminate the owned direct child and collect the same output as
-;: wait. Linux reports 137 after SIGKILL and Windows reports 1 after termination.
+;: Forcefully terminate the owned child and collect the same output as wait.
+;: A contained child also terminates and drains its group or Job before readback.
+;: Linux reports 137 after SIGKILL and Windows reports 1 after termination.
 ;: A child that already exited keeps its natural status. A recoverable native
 ;: error leaves the child usable. Capture errors and loss of wait authority
 ;: consume it.

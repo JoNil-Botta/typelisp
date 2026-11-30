@@ -1,0 +1,797 @@
+(import stdlib.byte_buf)
+(import stdlib.fs)
+(import stdlib.io)
+(import stdlib.process)
+(cfg
+  (any windows process-linux-test-hooks)
+  (import stdlib.process_runtime as runtime))
+(import stdlib.str_cat)
+(import stdlib.string)
+(import stdlib.test)
+(import stdlib.time)
+(cfg
+  process-linux-test-hooks
+  (import tests.integration.process_runtime_linux_hooks as hooks))
+
+(cfg
+  windows
+  (unsafe
+    (extern (get-pid) : i32 (:symbol "GetCurrentProcessId"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (get-std-handle [stream : i32]) : i64 (:symbol "GetStdHandle"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (close-handle [handle : i64]) : i32 (:symbol "CloseHandle"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (open-process [rights : i32] [inherit : i32] [pid : i32]) : i64 (:symbol "OpenProcess"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (wait-single [handle : i64] [milliseconds : i32]) : i32 (:symbol "WaitForSingleObject"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (get-current-process) : i64 (:symbol "GetCurrentProcess"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (get-handle-count [process : i64] [count : (MutPtr i32)]) : i32 (:symbol "GetProcessHandleCount"))))
+
+(cfg
+  (not (any process-linux-test-hooks process-windows-test-hooks))
+  (import stdlib.thread))
+(cfg
+  (not (any process-linux-test-hooks process-windows-test-hooks))
+  (import (thread.handle i64) as launch_thread))
+
+(define (marker [name : (& str)] [kind : (& str)]) : String
+  (str_cat.str-cat name "." kind))
+
+(define (write-marker [path : String] [contents : String]) : unit
+  (let
+    [pending : String (marker path "pending")]
+    (io.write-file (& pending) (byte_buf.str-as-bytes (& contents)))
+    (test.assert-i64-eq
+      (fs.rename-status (& pending) (& path))
+      0
+      "publish marker")))
+
+(define (read-marker [path : String]) : String
+  (let
+    [attempt : i64 0]
+    (while (< attempt 2000)
+      (when
+        (io.file-exists? (string.copy path))
+        (let
+          [contents : String
+            (byte_buf.to-string (io.read-file (string.copy path)))]
+          (when (> (string.string-length contents) 0) (return contents))))
+      (let
+        [_slept : time.ResultTimeUnit (time.sleep-ms 5)]
+        unit)
+      (set! attempt (+ attempt 1)))
+    (io.panic (str_cat.str-cat "missing or empty marker " path))))
+
+(define (publish-pid [name : (& str)] [kind : (& str)]) : unit
+  (let
+    [pid : i64
+      (unsafe
+        (cfg windows (cast (get-pid) : i64) (syscall 39)))]
+    (write-marker (marker name kind) (string.int->string pid))))
+
+(define (handle-count) : i64
+  (cfg
+    windows
+    (unsafe
+      (let
+        [count : i32 0]
+        (test.assert-true
+          (!= (get-handle-count (get-current-process) (ptr-addr-of count)) 0)
+          "Win32 handle count")
+        (cast count : i64)))
+    (string.string-length (fs.read-dir "/proc/self/fd"))))
+
+(define (target-handle [name : (& str)] [kind : (& str)]) : i64
+  (let
+    [pid : i64 (string.>int (read-marker (marker name kind)))]
+    (test.assert-true (> pid 0) "positive PID")
+    (cfg
+      windows
+      (unsafe
+        (let
+          [handle : i64 (open-process 0x100000 0 (cast pid : i32))]
+          (test.assert-true (!= handle 0) "open descendant handle")
+          handle))
+      pid)))
+
+(define (assert-running [handle : i64]) : unit
+  (unsafe
+    (cfg
+      windows
+      (test.assert-i64-eq
+        (cast (wait-single handle 0) : i64)
+        258
+        "other launch remains live")
+      (test.assert-i64-eq (syscall 62 handle 0) 0 "other launch remains live"))))
+
+(define (assert-drained [handle : i64]) : unit
+  (unsafe
+    (cfg
+      windows
+      (begin
+        (test.assert-i64-eq
+          (cast (wait-single handle 0) : i64)
+          0
+          "descendant exited before release")
+        (test.assert-true
+          (!= (close-handle handle) 0)
+          "close descendant test handle"))
+      (test.assert-i64-eq
+        (syscall 62 handle 0)
+        -3
+        "descendant exited and reaped before release"))))
+
+(cfg
+  windows
+  (unsafe
+    (define (native-launch [name : (& str)] [mode : (& str)]) : unit
+      (unsafe
+        (let
+          [public-command : process.ProcessCommand
+            (process.command
+              (io.arg 0)
+              (process.args-cons
+                (string.copy mode)
+                (process.args-single (string.copy name))))]
+          [command : runtime.ProcessRuntimeCommand
+            (process.runtime-command public-command)]
+          [path : (__tl_dyn-array u8)
+            (io.c-string (runtime.command-executable command))]
+          [line : (__tl_dyn-array u8)
+            (io.c-string (runtime.windows-cmdline command))]
+          [startup : (Array u64 13) (make-array u64 13)]
+          [info : (Array u64 3) (make-array u64 3)]
+          (set! (array-ref startup 0) (cast 104 : u64))
+          (set! (array-ref startup 7) (shl (cast 0x100 : u64) 32))
+          (set! (array-ref startup 10) (cast (get-std-handle -10) : u64))
+          (set! (array-ref startup 11) (cast (get-std-handle -11) : u64))
+          (set! (array-ref startup 12) (cast (get-std-handle -12) : u64))
+          (test.assert-true
+            (!=
+              (runtime.win-create-process
+                (cast (ptr->int (io.array-const-ptr path)) : i64)
+                (cast (ptr->int (io.array-const-ptr line)) : i64)
+                0
+                0
+                1
+                0
+                0
+                0
+                (cast (ptr->int (__tl_array-data startup)) : i64)
+                (cast (ptr->int (__tl_array-data info)) : i64))
+              0)
+            "start descendant")
+          (test.assert-true
+            (!= (close-handle (cast (array-ref info 1) : i64)) 0)
+            "close descendant thread")
+          (test.assert-true
+            (!= (close-handle (cast (array-ref info 0) : i64)) 0)
+            "close descendant process"))))))
+
+(define (run-worker [name : (& str)] [mode : (& str)]) : i64
+  (io.write-print-piece 1 false mode)
+  (io.print-error mode)
+  (publish-pid name mode)
+  (when
+    (string.eq mode "worker")
+    (unsafe
+      (cfg
+        windows
+        (native-launch name "grandchild")
+        (let
+          [pid : i64 (syscall 57)]
+          (test.assert-true (>= pid 0) "fork grandchild")
+          (when (= pid 0) (io.platform-exit (run-worker name "grandchild")))))))
+  (when
+    (string.eq mode "worker")
+    (let
+      [_ready : String (read-marker (marker name "grandchild"))]
+      unit))
+  (let
+    [attempt : i64 0]
+    [release : String (marker name "release")]
+    (while (< attempt 15000)
+      (when
+        (and
+          (string.eq mode "grandchild")
+          (io.file-exists? (string.copy release)))
+        (return 24))
+      (io.print "x")
+      (io.print-error "y")
+      (let
+        [_slept : time.ResultTimeUnit (time.sleep-ms 1)]
+        unit)
+      (set! attempt (+ attempt 1))))
+  99)
+
+(define (run-leader [name : (& str)]) : i64
+  (unsafe
+    (cfg
+      windows
+      (native-launch name "worker")
+      (let
+        [pid : i64 (syscall 57)]
+        (test.assert-true (>= pid 0) "fork worker")
+        (when (= pid 0) (io.platform-exit (run-worker name "worker"))))))
+  (publish-pid name "leader")
+  (read-marker (marker name "release"))
+  23)
+
+(define (launch [name : (& str)]) : process.ResultProcessChild
+  (let
+    [command : process.ProcessCommand
+      (process.command
+        (io.arg 0)
+        (process.args-cons "leader" (process.args-single (string.copy name))))]
+    (process.start-contained
+      (if (or (string.eq name "forced") (string.eq name "bounded-forced"))
+        ;; More than a pipe's capacity. Neither the leader nor its descendants
+        ;; read stdin, so start must publish the owner independently of input.
+        (process.command-with-stdin
+          command
+          (byte_buf.to-string (byte_buf.from-array (__tl_make-array u8 262144))))
+        command))))
+
+(define (clear-markers [name : (& str)]) : unit
+  (fs.remove-file-status (marker name "leader"))
+  (fs.remove-file-status (marker name "worker"))
+  (fs.remove-file-status (marker name "grandchild"))
+  (fs.remove-file-status (marker name "release"))
+  unit)
+
+(define (assert-output [output : process.ProcessOutput] [status : i64]) : unit
+  (test.assert-i64-eq
+    (process.output-status output)
+    status
+    "direct child exit status")
+  (test.assert-true
+    (string.contains (process.output-stdout output) "worker")
+    "capture descendant stdout")
+  (test.assert-true
+    (string.contains (process.output-stdout output) "grandchild")
+    "capture grandchild stdout")
+  (test.assert-true
+    (string.contains (process.output-stderr output) "worker")
+    "capture descendant stderr")
+  (test.assert-true
+    (string.contains (process.output-stderr output) "grandchild")
+    "capture grandchild stderr"))
+
+(define (run-drop [name : (& str)] [other : (&mut process.ProcessChild)]) : unit
+  (match (launch name)
+    [(process.OkProcessChild child)
+      (let
+        [leader : i64 (target-handle name "leader")]
+        [worker : i64 (target-handle name "worker")]
+        [grandchild : i64 (target-handle name "grandchild")]
+        (with
+          ([_owner child process.cleanup-process-child])
+          (write-marker (marker "natural" "release") "go")
+          (match (process.wait other)
+            [(process.OkProcessOutput output) (assert-output output 23)]
+            [(process.ErrProcessOutput error)
+              (io.panic (process.error-message error))])
+          (assert-running leader)
+          (assert-running worker)
+          (assert-running grandchild)
+          unit)
+        (assert-drained leader)
+        (assert-drained worker)
+        (assert-drained grandchild))]
+    [(process.ErrProcessChild error) (io.panic (process.error-message error))]))
+
+(define (run-concurrent) : unit
+  (let
+    [before : i64 (handle-count)]
+    (match (launch "natural")
+      [(process.OkProcessChild child)
+        (with
+          ([owner child process.cleanup-process-child])
+          (let
+            [leader : i64 (target-handle "natural" "leader")]
+            [worker : i64 (target-handle "natural" "worker")]
+            [grandchild : i64 (target-handle "natural" "grandchild")]
+            (run-drop "forced" (&mut owner))
+            (assert-drained leader)
+            (assert-drained worker)
+            (assert-drained grandchild)))]
+      [(process.ErrProcessChild error) (io.panic (process.error-message error))])
+    (test.assert-i64-eq (handle-count) before "no leaked handle or descriptor")
+    (clear-markers "natural")
+    (clear-markers "forced")))
+
+(define (assert-consumed [owner : (&mut process.ProcessChild)]) : unit
+  (match (process.wait-for owner 0)
+    [(process.ProcessWaitErr (process.ProcessWaitFailed detail))
+      (test.assert-true
+        (string.contains detail "invalid or consumed")
+        "operation consumed original owner")]
+    [_ (io.panic "expected consumed child")]))
+
+(define (run-bounded [name : (& str)] [force? : bool] [duration : i64]) : unit
+  (let
+    [before : i64 (handle-count)]
+    (match (launch name)
+      [(process.OkProcessChild child)
+        (with
+          ([owner child process.cleanup-process-child])
+          (let
+            [leader : i64 (target-handle name "leader")]
+            [worker : i64 (target-handle name "worker")]
+            [grandchild : i64 (target-handle name "grandchild")]
+            (match (process.wait-for (&mut owner) duration)
+              [(process.ProcessWaitTimeout moved)
+                (with
+                  ([live moved process.cleanup-process-child])
+                  (assert-consumed (&mut owner))
+                  (assert-running leader)
+                  (assert-running worker)
+                  (assert-running grandchild)
+                  (if force?
+                    (match (process.terminate-and-wait (&mut live))
+                      [(process.OkProcessOutput output)
+                        (assert-output output (cfg windows 1 137))]
+                      [(process.ErrProcessOutput error)
+                        (io.panic (process.error-message error))])
+                    (begin
+                      (write-marker (marker name "release") "go")
+                      (match (process.wait-for (&mut live) 5000)
+                        [(process.ProcessWaitReady output)
+                          (assert-output output 23)]
+                        [(process.ProcessWaitErr error)
+                          (io.panic (process.error-message error))]
+                        [_ (io.panic "contained tree did not settle")])))
+                  (assert-consumed (&mut live)))]
+              [(process.ProcessWaitErr error)
+                (io.panic (process.error-message error))]
+              [_ (io.panic "live contained tree should time out")])
+            (assert-drained leader)
+            (assert-drained worker)
+            (assert-drained grandchild)))]
+      [(process.ErrProcessChild error) (io.panic (process.error-message error))])
+    (test.assert-i64-eq
+      (handle-count)
+      before
+      "bounded settlement releases resources")
+    (clear-markers name)))
+
+(cfg
+  (any process-linux-test-hooks process-windows-test-hooks)
+  (define (run-recoverable-faults) : unit
+    (let
+      [before : i64 (handle-count)]
+      (match (launch "retry")
+        [(process.OkProcessChild child)
+          (with
+            ([owner child process.cleanup-process-child])
+            (let
+              [leader : i64 (target-handle "retry" "leader")]
+              [worker : i64 (target-handle "retry" "worker")]
+              [grandchild : i64 (target-handle "retry" "grandchild")]
+              (cfg
+                windows
+                (runtime.windows-test-arm 17 1 0)
+                (begin
+                  (hooks.reset!)
+                  (hooks.fail-on! runtime.process-linux-syscall-observe 1 5)))
+              (match (process.wait-for (&mut owner) 0)
+                [(process.ProcessWaitErr (process.ProcessWaitFailed detail))
+                  (test.assert-true
+                    (string.contains
+                      detail
+                      (cfg windows "WaitForSingleObject" "wait failed"))
+                    "bounded observation preserves native failure")]
+                [_ (io.panic "expected observation error")])
+              (cfg
+                windows
+                (runtime.windows-test-arm 17 1 0)
+                (begin
+                  (hooks.reset!)
+                  (hooks.fail-on! runtime.process-linux-syscall-wait-before 1 5)))
+              (match (process.wait (&mut owner))
+                [(process.ErrProcessOutput (process.ProcessWaitFailed detail))
+                  (test.assert-true
+                    (string.contains
+                      detail
+                      (cfg windows "WaitForSingleObject" "wait failed"))
+                    "blocking wait preserves native failure")]
+                [_ (io.panic "expected pre-reap wait error")])
+              (cfg
+                windows
+                (runtime.windows-test-arm 44 1 0)
+                (begin
+                  (hooks.reset!)
+                  (hooks.fail-on! runtime.process-linux-syscall-kill 1 5)))
+              (match (process.terminate-and-wait (&mut owner))
+                [(process.ErrProcessOutput (process.ProcessWaitFailed detail))
+                  (test.assert-true
+                    (string.contains
+                      detail
+                      (cfg windows "TerminateJobObject" "terminate failed (-5)"))
+                    "force request preserves native failure")]
+                [_ (io.panic "expected termination request error")])
+              (assert-running leader)
+              (assert-running worker)
+              (assert-running grandchild)
+              (cfg
+                windows
+                (runtime.windows-test-arm 17 1 0)
+                (begin
+                  (hooks.reset!)
+                  (hooks.fail-on! runtime.process-linux-syscall-wait-before 1 5)))
+              (match (process.terminate-and-wait (&mut owner))
+                [(process.ErrProcessOutput (process.ProcessWaitFailed detail))
+                  (test.assert-true
+                    (string.contains
+                      detail
+                      (cfg windows "WaitForSingleObject" "wait failed"))
+                    "accepted force request preserves recoverable wait failure")]
+                [_
+                  (io.panic
+                    "expected recoverable wait error after termination request")])
+              (match (process.terminate-and-wait (&mut owner))
+                [(process.OkProcessOutput output)
+                  (assert-output output (cfg windows 1 137))]
+                [(process.ErrProcessOutput error)
+                  (io.panic (process.error-message error))])
+              (assert-consumed (&mut owner))
+              (assert-drained leader)
+              (assert-drained worker)
+              (assert-drained grandchild)))]
+        [(process.ErrProcessChild error)
+          (io.panic (process.error-message error))])
+      (test.assert-i64-eq (handle-count) before "retry releases all resources")
+      (clear-markers "retry"))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (run-ignored-sigchld) : unit
+      (unsafe
+        (let
+          [ignored : (Array i64 4) (array 1 0 0 0)]
+          [previous : (Array i64 4) (make-array i64 4)]
+          [ignore-address : i64
+            (cast (ptr->int (__tl_array-data ignored)) : i64)]
+          [old-address : i64 (cast (ptr->int (__tl_array-data previous)) : i64)]
+          (test.assert-i64-eq
+            (syscall 13 17 ignore-address old-address 8)
+            0
+            "ignore launcher SIGCHLD")
+          (run-concurrent)
+          (test.assert-i64-eq
+            (syscall 13 17 old-address 0 8)
+            0
+            "restore launcher SIGCHLD"))))))
+
+(define (leave-live-child) : never
+  (match (launch "orphaned")
+    [(process.OkProcessChild child)
+      (with
+        ([_owner child process.cleanup-process-child])
+        (read-marker (marker "orphaned" "release-owner"))
+        (io.platform-exit 71))]
+    [(process.ErrProcessChild error) (io.panic (process.error-message error))]))
+
+(define (await-drain [handle : i64]) : unit
+  (unsafe
+    (cfg
+      windows
+      (test.assert-i64-eq
+        (cast (wait-single handle 5000) : i64)
+        0
+        "drain after owner exits")
+      (let
+        [attempt : i64 0]
+        (while (and (< attempt 1000) (!= (syscall 62 handle 0) -3))
+          (let
+            [_slept : time.ResultTimeUnit (time.sleep-ms 5)]
+            unit)
+          (set! attempt (+ attempt 1)))))))
+
+(define (run-force-after-natural) : unit
+  (let
+    [before : i64 (handle-count)]
+    (match (launch "boundary")
+      [(process.OkProcessChild child)
+        (with
+          ([owner child process.cleanup-process-child])
+          (let
+            [leader : i64 (target-handle "boundary" "leader")]
+            [worker : i64 (target-handle "boundary" "worker")]
+            [grandchild : i64 (target-handle "boundary" "grandchild")]
+            (write-marker (marker "boundary" "release") "go")
+            (await-drain leader)
+            (assert-drained leader)
+            (match (process.terminate-and-wait (&mut owner))
+              [(process.OkProcessOutput output) (assert-output output 23)]
+              [(process.ErrProcessOutput error)
+                (io.panic (process.error-message error))])
+            (assert-consumed (&mut owner))
+            (assert-drained worker)
+            (assert-drained grandchild)))]
+      [(process.ErrProcessChild error) (io.panic (process.error-message error))])
+    (test.assert-i64-eq
+      (handle-count)
+      before
+      "natural exit at force boundary releases resources")
+    (clear-markers "boundary")))
+
+(define (run-owner-exit) : unit
+  (let
+    [before : i64 (handle-count)]
+    (match (process.start
+      (process.command (io.arg 0) (process.args-single "leave-live-child")))
+      [(process.OkProcessChild child)
+        (with
+          ([owner child process.cleanup-process-child])
+          (let
+            [leader : i64 (target-handle "orphaned" "leader")]
+            [worker : i64 (target-handle "orphaned" "worker")]
+            [grandchild : i64 (target-handle "orphaned" "grandchild")]
+            (write-marker (marker "orphaned" "release-owner") "go")
+            (test.assert-i64-eq
+              (process.result-status-or (process.wait (&mut owner)) -1)
+              71
+              "owner exited without running cleanup")
+            (await-drain leader)
+            (await-drain worker)
+            (await-drain grandchild)
+            (assert-drained leader)
+            (assert-drained worker)
+            (assert-drained grandchild)))]
+      [(process.ErrProcessChild error) (io.panic (process.error-message error))])
+    (test.assert-i64-eq (handle-count) before "owner exit releases handles")
+    (clear-markers "orphaned")
+    (fs.remove-file-status (marker "orphaned" "release-owner"))
+    unit))
+
+(cfg
+  (any process-linux-test-hooks process-windows-test-hooks)
+  (define (run-finalize-fault
+    [operation : i64]
+    [cleanup : i64]
+    [message : (& str)]) : unit
+    (let
+      [before : i64 (handle-count)]
+      (match (launch "finalize-fault")
+        [(process.OkProcessChild child)
+          (with
+            ([owner child process.cleanup-process-child])
+            (let
+              [leader : i64 (target-handle "finalize-fault" "leader")]
+              [worker : i64 (target-handle "finalize-fault" "worker")]
+              [grandchild : i64 (target-handle "finalize-fault" "grandchild")]
+              (cfg
+                windows
+                (runtime.windows-test-arm operation 1 cleanup)
+                (begin
+                  (hooks.reset!)
+                  (hooks.fail-on! operation 1 5)
+                  (when (!= cleanup 0) (hooks.fail-second-on! cleanup 1 9))))
+              (write-marker (marker "finalize-fault" "release") "go")
+              (match (process.wait-for (&mut owner) 5000)
+                [(process.ProcessWaitErr (process.ProcessWaitFailed detail))
+                  (unless
+                    (string.contains detail message)
+                    (io.panic
+                      (str_cat.str-cat "unexpected finalization error: " detail)))]
+                [_ (io.panic "expected contained wait error")])
+              (assert-consumed (&mut owner))
+              (assert-drained leader)
+              (assert-drained worker)
+              (assert-drained grandchild)))]
+        [(process.ErrProcessChild error)
+          (io.panic (process.error-message error))])
+      (test.assert-i64-eq
+        (handle-count)
+        before
+        "failed finalization releases resources")
+      (clear-markers "finalize-fault"))))
+
+(define (assert-spawn-failed
+  [result : process.ResultProcessChild]
+  [message : (& str)]) : unit
+  (match result
+    [(process.ErrProcessChild (process.ProcessSpawnFailed detail))
+      (unless
+        (string.contains detail message)
+        (io.panic (str_cat.str-cat "unexpected spawn error: " detail)))]
+    [(process.ErrProcessChild error) (io.panic (process.error-message error))]
+    [(process.OkProcessChild child)
+      (with
+        ([owner child process.cleanup-process-child])
+        (io.panic "injected launch unexpectedly succeeded"))]))
+
+(define (missing-test-command) : process.ProcessCommand
+  (process.command
+    "./missing-process-containment-executable"
+    (process.args-empty)))
+
+(define (run-faults) : unit
+  (let
+    [before : i64 (handle-count)]
+    (cfg
+      process-linux-test-hooks
+      (begin
+        (hooks.reset!)
+        (hooks.child-fail-on! runtime.process-linux-child-syscall-setpgid 1)
+        (assert-spawn-failed (launch "failed") "child setup")
+        (hooks.reset!)
+        (hooks.fail-on! runtime.process-linux-syscall-vfork 1 11)
+        (assert-spawn-failed (launch "failed") "spawn")
+        (hooks.reset!)))
+    (cfg
+      process-windows-test-hooks
+      (begin
+        (runtime.windows-test-arm 40 1 0)
+        (assert-spawn-failed (launch "failed") "CreateJobObjectA")
+        (runtime.windows-test-arm 41 1 0)
+        (assert-spawn-failed (launch "failed") "SetInformationJobObject")
+        (runtime.windows-test-arm 42 1 0)
+        (assert-spawn-failed (launch "failed") "AssignProcessToJobObject")
+        (runtime.windows-test-arm 43 1 0)
+        (assert-spawn-failed (launch "failed") "ResumeThread")))
+    (assert-spawn-failed
+      (process.start-contained (missing-test-command))
+      (cfg windows "CreateProcessA" "spawn failed"))
+    (cfg
+      (not windows)
+      (unsafe
+        (test.assert-i64-eq
+          (syscall 61 -1 0 0x40000001 0)
+          -10
+          "all targets and private supervisor clones were reaped")))
+    (test.assert-true
+      (not (io.file-exists? (marker "failed" "leader")))
+      "failed setup never ran user code")
+    (test.assert-i64-eq
+      (handle-count)
+      before
+      "failed launch releases all resources")))
+
+(define (stdin-test-command) : process.ProcessCommand
+  (process.command-with-stdin
+    (process.command (io.arg 0) (process.args-single "read-input"))
+    (byte_buf.to-string (byte_buf.from-array (__tl_make-array u8 262144)))))
+
+(define (check-stdin) : unit
+  (match (process.start-contained (stdin-test-command))
+    [(process.OkProcessChild child)
+      (with
+        ([owner child process.cleanup-process-child])
+        (test.assert-i64-eq
+          (process.result-status-or (process.wait (&mut owner)) -1)
+          17
+          "contained stdin writes the full payload and delivers EOF"))]
+    [(process.ErrProcessChild error) (io.panic (process.error-message error))]))
+
+(cfg
+  windows
+  (define (initialize-windows-launch-paths) : unit
+    ;; Win32 retains process-lifetime handles on the first launch with a
+    ;; pipe and on the first real launch failure. Warm the shared paths
+    ;; through synchronous output before taking any Job handle baselines.
+    (test.assert-i64-eq
+      (process.result-status-or (process.output (stdin-test-command)) -1)
+      17
+      "initialize Win32 process and pipe APIs")
+    (match (process.output (missing-test-command))
+      [(process.ErrProcessOutput (process.ProcessSpawnFailed detail))
+        (test.assert-true
+          (string.contains detail "CreateProcessA")
+          "initialize Win32 failed launch path")]
+      [_ (io.panic "expected missing executable to fail")])))
+
+(cfg
+  (not (any process-linux-test-hooks process-windows-test-hooks))
+  (define (parallel-stdin-task) : i64
+    (read-marker "parallel-start")
+    (check-stdin)
+    17))
+
+(cfg
+  (not (any process-linux-test-hooks process-windows-test-hooks))
+  (define (check-parallel-start) : unit
+    (match (launch_thread.spawn
+      (lambda () : i64
+        (parallel-stdin-task)))
+      [(launch_thread.I64SpawnOk first)
+        (match (launch_thread.spawn
+          (lambda () : i64
+            (parallel-stdin-task)))
+          [(launch_thread.I64SpawnOk second)
+            (write-marker "parallel-start" "go")
+            (test.assert-i64-eq
+              (launch_thread.join-value-or (launch_thread.join first) -1)
+              17
+              "first native launcher thread")
+            (test.assert-i64-eq
+              (launch_thread.join-value-or (launch_thread.join second) -1)
+              17
+              "second native launcher thread")
+            (fs.remove-file-status "parallel-start")
+            unit]
+          [(launch_thread.I64SpawnErr message) (io.panic message)])]
+      [(launch_thread.I64SpawnErr message) (io.panic message)])))
+
+(define (read-input) : i64
+  (let
+    [payload : byte_buf.ByteBuf (io.read-stdin-bytes 262144)]
+    [trailing : byte_buf.ByteBuf (io.read-stdin-bytes 1)]
+    (if (and (= (byte_buf.len payload) 262144) (byte_buf.empty? trailing))
+      17
+      18)))
+
+(define (main) : i64
+  (cond
+    [(= (io.arg-count) 1)
+      (cfg windows (initialize-windows-launch-paths) unit)
+      (run-concurrent)
+      (cfg
+        windows
+        (run-concurrent)
+        (unsafe
+          (run-ignored-sigchld)))
+      (run-owner-exit)
+      (run-bounded "bounded-natural" false 0)
+      (run-bounded "bounded-forced" true 25)
+      (run-force-after-natural)
+      (cfg
+        (any process-linux-test-hooks process-windows-test-hooks)
+        (run-recoverable-faults))
+      (cfg
+        (any process-linux-test-hooks process-windows-test-hooks)
+        (check-stdin)
+        (check-parallel-start))
+      (run-faults)
+      (cfg
+        process-windows-test-hooks
+        (begin
+          (run-finalize-fault 44 0 "TerminateJobObject")
+          (run-finalize-fault 45 0 "QueryInformationJobObject")
+          (run-finalize-fault 20 0 "SetFilePointerEx(end)")
+          (run-finalize-fault
+            19
+            24
+            "GetExitCodeProcess failed (1234); cleanup: CloseHandle(job) failed (1235)")))
+      (cfg
+        process-linux-test-hooks
+        (begin
+          (hooks.reset!)
+          (run-finalize-fault
+            runtime.process-linux-syscall-capture-seek
+            0
+            "stdout capture")
+          (hooks.reset!)
+          (run-finalize-fault
+            runtime.process-linux-syscall-wait
+            runtime.process-linux-syscall-close
+            "wait failed; cleanup: close failed (-9)")
+          (hooks.reset!)))
+      0]
+    [(string.eq (io.arg 1) "leave-live-child") (leave-live-child)]
+    [(string.eq (io.arg 1) "read-input") (read-input)]
+    [(string.eq (io.arg 1) "leader") (run-leader (io.arg 2))]
+    [else (run-worker (io.arg 2) (io.arg 1))]))

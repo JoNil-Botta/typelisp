@@ -1,0 +1,120 @@
+# Run on the native Linux and Windows compilers.
+do none
+target -
+opt -
+
+case source-telemetry
+file main.tl
+(define (main) : i64 0)
+end-file
+cwd .
+step compile
+exec "{{compiler}}" compile main.tl --message-format json -o main.s > plain
+sh cp "{{dir}}/main.s" "{{dir}}/reference.s"
+exec "{{compiler}}" compile main.tl --message-format json-telemetry -o main.s > measured
+sh cmp "{{dir}}/main.s" "{{dir}}/reference.s"
+sh jq -e -s 'map(.kind) == ["artifact","command-status"]' "{{dir}}/plain" >/dev/null
+sh jq -e -s 'map(.kind) == ["compiler-phase","compiler-phase","compiler-phase","compiler-phase","artifact","command-status"] and (.[0:4] | map(.phase)) == ["load","lower","optimize","backend"] and all(.[0:4][]; .schema_version == 1 and .path == "main.tl" and (.duration_ms | type == "number" and . >= 0 and floor == .)) and .[-1].exit_code == 0' "{{dir}}/measured" >/dev/null
+step compile-missing-sysroot
+exec "{{compiler}}" compile main.tl --sysroot missing-sysroot --message-format json-telemetry -o missing.s > measured
+exit 1
+sh jq -e -s 'map(.kind) == ["compiler-phase","diagnostic","command-status"] and .[0].phase == "load" and .[0].path == "main.tl" and (.[1].message | contains("sysroot: missing prebuilt stdlib archive")) and .[2].command == "compile" and .[2].exit_code == 1' "{{dir}}/measured" >/dev/null
+test ! -e "{{dir}}/missing.s"
+step compile-interface
+exec "{{compiler}}" compile main.tl --emit-tli --message-format json-telemetry -o main.tli > measured
+sh jq -e -s 'map(.kind) == ["compiler-phase","compiler-phase","artifact","command-status"] and (.[0:2] | map(.phase)) == ["load","typecheck"] and .[2].artifact_kind == "tli" and .[-1].exit_code == 0' "{{dir}}/measured" >/dev/null
+step check
+exec "{{compiler}}" check main.tl --message-format json > plain
+exec "{{compiler}}" check main.tl --message-format json-telemetry > measured
+sh jq -e -s 'map(.kind) == ["command-status"]' "{{dir}}/plain" >/dev/null
+sh jq -e -s 'map(.kind) == ["compiler-phase","compiler-phase","compiler-phase","compiler-phase","command-status"] and (.[0:4] | map(.phase)) == ["read","parse","load","typecheck"] and all(.[0:4][]; .path == "main.tl" and (.duration_ms | type == "number" and . >= 0)) and .[-1].exit_code == 0' "{{dir}}/measured" >/dev/null
+step build
+exec "{{compiler}}" build main.tl -o main{{exe}} --message-format json > plain
+exec "{{compiler}}" build main.tl -o main{{exe}} --message-format json-telemetry > measured
+sh jq -e -s 'all(.[]; .kind != "compiler-phase" and .kind != "compiler-cache")' "{{dir}}/plain" >/dev/null
+sh jq -e -s '([.[] | select(.kind == "compiler-phase") | .phase] == ["load","lower","optimize","backend"]) and any(.[]; .kind == "artifact" and .artifact_kind == "executable") and .[-1].exit_code == 0' "{{dir}}/measured" >/dev/null
+exec "{{dir}}/main{{exe}}"
+
+case telemetry-partial-batches
+file good.tl
+(define (main) : i64 0)
+end-file
+file bad.tl
+(define (main) : i64 "wrong type")
+end-file
+file compile.txt
+good.tl|good.s
+good.tl|again.s
+bad.tl|bad.s
+good.tl|later.s
+end-file
+file check.txt
+good.tl
+absent.tl
+bad.tl
+good.tl
+end-file
+cwd .
+step compile
+exec "{{compiler}}" compile --batch compile.txt --message-format json-telemetry --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --prefix-cache-stats > measured 2> stats
+exit 1
+test -f "{{dir}}/good.s"
+test -f "{{dir}}/again.s"
+test ! -e "{{dir}}/bad.s"
+test ! -e "{{dir}}/later.s"
+sh jq -e -s '[.[] | select(.kind == "compiler-phase" and .path == "bad.tl") | .phase] == ["load", "lower"] and any(.[]; .kind == "diagnostic") and .[-2].kind == "compiler-cache" and .[-2].cache == "typecheck-prefix" and .[-2].path == "compile.txt" and .[-1].kind == "command-status" and .[-1].exit_code == 1' "{{dir}}/measured" >/dev/null
+sh jq -e -n --slurpfile events "{{dir}}/measured" --rawfile stats "{{dir}}/stats" '($stats | capture("typecheck-prefix-cache\\|compile-batch\\|hits=(?<hits>[0-9]+)\\|misses=(?<misses>[0-9]+)\\|stores=(?<stores>[0-9]+)") | map_values(tonumber)) as $counters | ($events[-2] | {hits,misses,stores}) == $counters' >/dev/null
+step check
+exec "{{compiler}}" check --batch check.txt --message-format json-telemetry > measured
+exit 0
+sh jq -e -s '([.[] | select(.kind == "check-result") | [.index,.exit_code]] == [[0,0],[1,1],[2,1],[3,0]]) and ([.[] | select(.kind == "compiler-phase" and .path == "absent.tl") | .phase] == ["read"]) and any(.[]; .kind == "diagnostic") and .[-1].kind == "command-status" and .[-1].exit_code == 0' "{{dir}}/measured" >/dev/null
+
+case package-worker-telemetry
+file prefs/typelisp/config.json
+{"version":1,"jobs":2,"verbosity":"quiet"}
+end-file
+file typelisp.pkg
+(package
+  (name "telemetry-root")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (alpha "alpha") (beta "beta")))
+end-file
+file src/main.tl
+(import alpha.src.lib as alpha)
+(import beta.src.lib as beta)
+(define (main) : i64 (+ alpha.a beta.b))
+end-file
+file alpha/typelisp.pkg
+(package (name "alpha") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file alpha/src/lib.tl
+(define a : i64 1)
+end-file
+file beta/typelisp.pkg
+(package (name "beta") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file beta/src/lib.tl
+(define b : i64 2)
+end-file
+cwd .
+sh CCV_prefs=$(cc_native_path "{{dir}}/prefs")
+step cold
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json-telemetry --manifest-path typelisp.pkg > cold
+exit 0
+stderr empty
+sh jq -e -s 'all(.[]; .schema_version == 1) and [.[] | select(.kind == "command-status") | .exit_code] == [0] and .[-1].kind == "command-status" and [.[] | select(.kind == "compiler-cache") | [.cache,.result]] == [["package-library","miss"],["package-library","miss"],["package-runtime-assembly","miss"]] and [.[] | select(.kind == "package-result") | .package] == ["alpha","beta","telemetry-root"] and [.[] | select(.kind == "compiler-phase" and .phase == "typecheck") | (.path | gsub("\\\\"; "/") | split("/")[-3])] == ["alpha","beta"]' "{{dir}}/cold" >/dev/null
+step warm
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json-telemetry --manifest-path typelisp.pkg > warm
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json-telemetry --manifest-path typelisp.pkg > repeat
+sh jq -e -s '[.[] | select(.kind == "compiler-cache") | [.cache,.result]] == [["package-library","hit"],["package-library","hit"],["package-runtime-assembly","hit"]] and all(.[]; .phase != "emit-modules") and .[-1].exit_code == 0' "{{dir}}/warm" >/dev/null
+sh jq -c 'del(.duration_ms)' "{{dir}}/warm" > "{{dir}}/warm.normalized" && jq -c 'del(.duration_ms)' "{{dir}}/repeat" > "{{dir}}/repeat.normalized" && cmp "{{dir}}/warm.normalized" "{{dir}}/repeat.normalized"
+step check-deps
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" check --message-format json-telemetry --manifest-path typelisp.pkg > checked
+sh jq -e -s '[.[] | select(.kind == "compiler-cache") | .result] == ["hit","hit"] and any(.[]; .kind == "compiler-phase" and .phase == "typecheck" and (.path | endswith("main.tl"))) and .[-1].command == "check" and .[-1].exit_code == 0' "{{dir}}/checked" >/dev/null
+step partial-failure
+sh printf '%s\n' '(define b : i64 missing)' > "{{dir}}/beta/src/lib.tl"
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json-telemetry --manifest-path typelisp.pkg > failed
+exit 1
+sh jq -e -s '[.[] | select(.kind == "package-result") | [.package,.exit_code]] == [["alpha",0],["beta",1]] and [.[] | select(.kind == "compiler-cache") | .result] == ["hit","miss"] and [.[] | select(.kind == "compiler-phase" and .phase == "typecheck") | (.path | gsub("\\\\"; "/") | split("/")[-3])] == ["beta"] and any(.[]; .kind == "diagnostic") and .[-1].exit_code == 1' "{{dir}}/failed" >/dev/null

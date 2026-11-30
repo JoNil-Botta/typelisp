@@ -1,10 +1,10 @@
 ;; Read back the serialized headers before granting the caller executable bytes.
 (import linker_elf_static_layout as layout)
+(import linker_elf_static_build_id as build_id)
 (import linker_elf_static_input as input)
 (import linker_static_graph as graph)
 (import stdlib.byte_reader as reader)
 (import stdlib.byte_le as le)
-(import stdlib.crypto_sha256 as sha)
 (import stdlib.iterator)
 
 (define (load-span?
@@ -62,9 +62,9 @@
       (unless
         (and
           (or (= p.headers 6) (= p.headers 7))
-          (reader.range-present? n note 48)
+          (reader.range-present? n note build_id.note-size)
           (= sh (- n 640))
-          (>= sh (+ note 48))
+          (>= sh (+ note build_id.note-size))
           (= (% sh 8) 0))
         (return (Err "invalid static ELF header table span")))
       (for [i (iterator.range 0 p.headers)]
@@ -121,8 +121,8 @@
                 (and
                   (= offset note)
                   (= addr (+ layout.image-base note))
-                  (= file 48)
-                  (= mem 48))
+                  (= file build_id.note-size)
+                  (= mem build_id.note-size))
                 (return (Err "invalid build ID note segment")))]
             [else
               (let
@@ -184,20 +184,6 @@
               (and (>= r.start base) (<= r.end (+ base size)))
               (return (Err "ELF section outside load segment"))))))
       (let
-        [at : i64 (+ sh (* 7 64))]
-        (unless
-          (and
-            (= (le.read-u32 image (+ at 4)) 7)
-            (= (le.read-u64 image (+ at 8)) 2)
-            (= (le.read-u64 image (+ at 16)) (+ layout.image-base note))
-            (= (le.read-u64 image (+ at 24)) note)
-            (= (le.read-u64 image (+ at 32)) 48)
-            (= (le.read-u32 image note) 4)
-            (= (le.read-u32 image (+ note 4)) 32)
-            (= (le.read-u32 image (+ note 8)) 3)
-            (= (le.read-u32 image (+ note 12)) 5590599))
-          (return (Err "invalid GNU build ID note"))))
-      (let
         [sym : i64 (+ sh 512)]
         [str : i64 (+ sh 576)]
         [so : i64 (le.read-u64 image (+ sym 24))]
@@ -256,26 +242,3 @@
                         (Err "static ELF symbol outside its output section"))))]
                 [else (return (Err "invalid static ELF symbol section"))])))))
       (Ok))))
-
-(define (seal! [image : (&mut (__tl_dyn-array u8))] [p : (& layout.Plan)]) : graph.Status
-  (try (structure image p))
-  ;; The allocated note has an all-zero descriptor until the complete file,
-  ;; including its symbol and section tables, has been serialized.
-  (let
-    [state : sha.Sha256State (sha.new)]
-    [descriptor : i64 (+ 80 (* p.headers 56))]
-    (match (unsafe
-      (sha.update-from-pointer!
-        (&mut state)
-        (ptr-cast (__tl_array-data (deref image)) : (Ptr u8))
-        (array-length image)))
-      [(Sha256UpdateErr _) (return (Err "cannot hash ELF image"))]
-      [(Sha256UpdateOk) unit])
-    (match (sha.finalize! (&mut state))
-      [(Sha256FinalizeErr _) (Err "cannot finalize ELF build ID")]
-      [(Sha256FinalizeOk digest)
-        (for [i (iterator.range 0 32)]
-          (set!
-            (array-ref image (+ descriptor i))
-            (sha.digest-byte (& digest) i)))
-        (Ok)])))

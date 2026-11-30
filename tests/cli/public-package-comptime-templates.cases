@@ -30,9 +30,26 @@ file app/src/main.tl
 (import picks.src.lib as first)
 (import picks.src.lib as second)
 
+(defmacro (identity [value : i64]) : i64
+  value)
+
 (define (main) : i64
-  (+ (+ (lib.wrapped 8) (first.addn 2 9))
-     (second.pick (type i64) (lib.pick (type i64) 19))))
+  (let
+    [score : i64 (lib.wrapped 8)]
+    (when
+      (lib.pick (type bool) true)
+      (set! score (+ score (first.addn 2 9))))
+    (unless
+      (second.pick (type bool) false)
+      (set! score (+ score 1)))
+    (+ score (identity (second.pick (type i64) (lib.pick (type i64) 18))))))
+end-file
+file wrong-operand.tl
+(import picks.src.lib as p)
+
+(define (main) : i64
+  (when (p.pick (type i64) 1) unit)
+  0)
 end-file
 file rejected/typelisp.pkg
 (package (name "rejected") (version "0.1.0") (kind "bin") (entry "src/main.tl")
@@ -70,6 +87,12 @@ step interface-only-without-provider-source
 sh cp "{{dir}}/app/src/main.tl" "{{dir}}/offline.tl" && mv "{{dir}}/provider/src/lib.tl" "{{dir}}/provider/src/lib.saved"
 run compile "{{dir}}/offline.tl" --extra-tli "{{dir}}/provider/target/dev/picks.tli" -o "{{dir}}/offline.s" --target {{host-target}} --opt-level {{opt}}
 test -s "{{dir}}/offline.s"
+step wrong-operand-without-provider-source
+run compile "{{dir}}/wrong-operand.tl" --extra-tli "{{dir}}/provider/target/dev/picks.tli" -o "{{dir}}/wrong.s" --target {{host-target}} --opt-level {{opt}}
+exit 1
+stderr contains typecheck: macro operand type mismatch: expected bool, got i64
+stderr after ^error\[E0206\]:
+next-line .*wrong-operand.tl:4:9$
 sh mv "{{dir}}/provider/src/lib.saved" "{{dir}}/provider/src/lib.tl"
 
 case package-template-only-module-record

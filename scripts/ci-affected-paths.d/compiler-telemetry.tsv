@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-compiler-telemetry.cases	stage2-public-tool-cli-transcripts-3	-	Public compiler phase and cache records, including framed package workers.

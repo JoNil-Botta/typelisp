@@ -5766,6 +5766,10 @@
                 (owned_view.compiler-owned-shared-view artifact-path)
                 (owned_view.compiler-owned-shared-view fingerprint-path)
                 (owned_view.compiler-owned-shared-view augmented-asm)))]
+          (events.compiler-cache-lookup!
+            "package-runtime-assembly"
+            (& artifact-path)
+            (not runtime-dirty))
           (if (and (not runtime-dirty) (not tlci-dirty))
             (begin
               (compiler_driver_core.compiler-driver-reset-file-state!)
@@ -5909,15 +5913,18 @@
     (let
       [cfg-digest : String (build-package-runtime-cfg-digest cfgs)]
       [lowered : compiler_driver_core.ResultCompilerDriverLowered
-        (compiler_driver_core.compiler-driver-package-runtime-lower
-          (&mut scope)
-          (owned_view.compiler-owned-shared-view name)
-          target
-          mode
-          decls
-          owned-paths
-          cfgs
-          opt-level)]
+        (events.compiler-phase
+          "lower"
+          (& entry-path)
+          (compiler_driver_core.compiler-driver-package-runtime-lower
+            (&mut scope)
+            (owned_view.compiler-owned-shared-view name)
+            target
+            mode
+            decls
+            owned-paths
+            cfgs
+            opt-level))]
       ;; Archive members may reference runtime entry points absent from the
       ;; consumer's IR. Preserve the runtime when linking those members.
       [_archive-runtime : unit
@@ -6404,15 +6411,18 @@
                 (& checked-paths)
                 ""
                 lower.LowerNameEnv.Nil)])]
-        (match (lower.lower-compiler-program-checked-with-names-mode
-          lower-state
-          ctx
-          (tc_core.tc-env-with-cache env)
-          checked-program
-          checked-paths
-          ""
-          lower-names
-          lower-mode)
+        (match (events.compiler-phase
+          "lower"
+          (& request.entry-path)
+          (lower.lower-compiler-program-checked-with-names-mode
+            lower-state
+            ctx
+            (tc_core.tc-env-with-cache env)
+            checked-program
+            checked-paths
+            ""
+            lower-names
+            lower-mode))
           [(Err diag-box)
             (tc_core.tc-checked-let-binding-facts-finish! let-facts)
             (lower.compiler-lower-state-release-arenas! lower-state)
@@ -6423,23 +6433,26 @@
             (tc_core.tc-checked-let-binding-facts-finish! let-facts)
             (let
               [part-result : tli_extract.ResultTliPartitionedEmit
-                (tli_extract.tli-emit-partitioned-modules!
-                  bundle
-                  ""
-                  ""
-                  ""
-                  whole-program
-                  whole-spans
-                  lower-owner
-                  pools
-                  job
-                  mods-dir
-                  ""
-                  target
-                  mode
-                  (be_facts.compiler-backend-target-windows? target)
-                  request.resolved.values.opt-level
-                  false)]
+                (events.compiler-phase
+                  "emit-modules"
+                  (& request.entry-path)
+                  (tli_extract.tli-emit-partitioned-modules!
+                    bundle
+                    ""
+                    ""
+                    ""
+                    whole-program
+                    whole-spans
+                    lower-owner
+                    pools
+                    job
+                    mods-dir
+                    ""
+                    target
+                    mode
+                    (be_facts.compiler-backend-target-windows? target)
+                    request.resolved.values.opt-level
+                    false))]
               (lower.compiler-lower-state-release-arenas! lower-owner)
               (match part-result
                 [(Err message) (BuildPackageLibCode.Failed message)]
@@ -6700,10 +6713,13 @@
               mods-dir))
           (return 1))
         (tc_core.tc-checked-let-binding-facts-begin! let-facts false)
-        (match (tli_extract.tli-typecheck-for-extract-and-lower-with-templates
-          tc-req
-          true
-          (&mut templates))
+        (match (events.compiler-phase
+          "typecheck"
+          (& request.entry-path)
+          (tli_extract.tli-typecheck-for-extract-and-lower-with-templates
+            tc-req
+            true
+            (&mut templates)))
           [(or (Partial diagnostics _ _ _) (Err diagnostics))
             ;; The diagnostic names package-runtime sources: render it first.
             (let
@@ -7301,15 +7317,22 @@
                 capture-inputs
                 (not verify-lib-deps?)
                 (> (string.string-length (& input-transcript)) 0)
-                (build-package-lib-fresh?
-                  (string.copy (& input-transcript))
-                  (& request.tli-path)
-                  (& request.asm-path)
-                  (& request.artifact-path)
-                  (& request.tlci-path)
-                  (&
-                    (build-package-runtime-fingerprint-path
-                      (string.copy (& request.artifact-path))))))
+                (let
+                  [fresh? : bool
+                    (build-package-lib-fresh?
+                      (string.copy (& input-transcript))
+                      (& request.tli-path)
+                      (& request.asm-path)
+                      (& request.artifact-path)
+                      (& request.tlci-path)
+                      (&
+                        (build-package-runtime-fingerprint-path
+                          (string.copy (& request.artifact-path)))))]
+                  (events.compiler-cache-lookup!
+                    "package-library"
+                    (& request.artifact-path)
+                    fresh?)
+                  fresh?))
               (when
                 (events.enabled?)
                 (build-package-library-artifacts!

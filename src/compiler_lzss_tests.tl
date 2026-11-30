@@ -148,17 +148,45 @@
 
 (define (compiler-lzss-test-round-trip? [text : (& text str)]) : bool
   (let
-    [payload : String (lzss.compiler-lzss-encode text)]
+    [payload : String (lzss.compiler-lzss-encode "" text)]
     [packed : (__tl_dyn-array u8) (compiler-lzss-test-bytes-of (& payload))]
-    (match (lzss.compiler-lzss-decode (& packed) 268435456)
+    (match (lzss.compiler-lzss-decode
+      (& packed)
+      (& (__tl_make-array u8 0))
+      268435456)
       [(Err _) false]
       [(Ok bytes) (compiler-lzss-test-same? (& bytes) text)])))
+
+;; A source frame coded after a dictionary is marked `+`, decodes back to
+;; exactly the source after that dictionary, and is rejected without one.
+(define (compiler-lzss-test-dictionary-round-trip?
+  [dictionary : (& dictionary str)]
+  [text : (& text str)]) : bool
+  (let
+    [payload : String (lzss.compiler-lzss-encode dictionary text)]
+    [alone : String (lzss.compiler-lzss-encode "" text)]
+    [packed : (__tl_dyn-array u8) (compiler-lzss-test-bytes-of (& payload))]
+    [history : (__tl_dyn-array u8) (compiler-lzss-test-bytes-of dictionary)]
+    (and
+      (match (lzss.compiler-lzss-frame (& packed) 268435456)
+        [(Ok raw _ after) (and after (= raw (string.string-length text)))]
+        [(Err _) false])
+      (< (string.string-length (& payload)) (string.string-length (& alone)))
+      (match (lzss.compiler-lzss-decode (& packed) (& history) 268435456)
+        [(Err _) false]
+        [(Ok bytes) (compiler-lzss-test-same? (& bytes) text)])
+      (match (lzss.compiler-lzss-decode
+        (& packed)
+        (& (__tl_make-array u8 0))
+        268435456)
+        [(Err _) true]
+        [(Ok _) false]))))
 
 ;; Corrupting any single byte of a valid payload may decode to different bytes,
 ;; but it must never abort: every code, length and distance is checked.
 (define (compiler-lzss-test-corrupt-safe? [text : (& text str)]) : bool
   (let
-    [payload : String (lzss.compiler-lzss-encode text)]
+    [payload : String (lzss.compiler-lzss-encode "" text)]
     [clean : (__tl_dyn-array u8) (compiler-lzss-test-bytes-of (& payload))]
     [len : i64 (array-length clean)]
     [position : i64 0]
@@ -171,7 +199,10 @@
           (cast
             (bit-and (+ (cast (array-ref broken position) : i64) 129) 255)
             : u8))
-        (match (lzss.compiler-lzss-decode (& broken) 268435456)
+        (match (lzss.compiler-lzss-decode
+          (& broken)
+          (& (__tl_make-array u8 0))
+          268435456)
           [(Ok _) unit]
           [(Err _) unit]))
       (set! position (+ position 1)))
@@ -180,7 +211,7 @@
 ;; Every proper truncation is rejected.
 (define (compiler-lzss-test-truncations-rejected? [text : (& text str)]) : bool
   (let
-    [payload : String (lzss.compiler-lzss-encode text)]
+    [payload : String (lzss.compiler-lzss-encode "" text)]
     [clean : (__tl_dyn-array u8) (compiler-lzss-test-bytes-of (& payload))]
     [len : i64 (array-length clean)]
     [keep : i64 0]
@@ -192,7 +223,10 @@
         (while (< index keep)
           (set! (array-ref cut index) (array-ref clean index))
           (set! index (+ index 1)))
-        (match (lzss.compiler-lzss-decode (& cut) 268435456)
+        (match (lzss.compiler-lzss-decode
+          (& cut)
+          (& (__tl_make-array u8 0))
+          268435456)
           [(Ok _) (set! ok false)]
           [(Err _) unit]))
       (set! keep (+ keep 1)))
@@ -368,7 +402,10 @@
 (define (compiler-lzss-test-rejects?
   [payload : (__tl_dyn-array u8)]
   [raw-limit : i64]) : bool
-  (match (lzss.compiler-lzss-decode (& payload) raw-limit)
+  (match (lzss.compiler-lzss-decode
+    (& payload)
+    (& (__tl_make-array u8 0))
+    raw-limit)
     [(Ok _) false]
     [(Err _) true]))
 
@@ -376,7 +413,7 @@
   [text : (& text str)]
   [raw-len-delta : i64]) : bool
   (let
-    [payload : String (lzss.compiler-lzss-encode text)]
+    [payload : String (lzss.compiler-lzss-encode "" text)]
     [packed : (__tl_dyn-array u8) (compiler-lzss-test-bytes-of (& payload))]
     [prefix-len : i64
       (string.string-length (lzss.compiler-lzss-envelope-prefix))]
@@ -423,7 +460,7 @@
 
 (define (compiler-lzss-test-trailing-byte-rejected? [text : (& text str)]) : bool
   (let
-    [payload : String (lzss.compiler-lzss-encode text)]
+    [payload : String (lzss.compiler-lzss-encode "" text)]
     [packed : (__tl_dyn-array u8) (compiler-lzss-test-bytes-of (& payload))]
     [len : i64 (array-length packed)]
     [out : (__tl_dyn-array u8) (__tl_make-array u8 (+ len 1))]
@@ -436,7 +473,7 @@
 
 (define (compiler-lzss-test-wrong-prefix-rejected? [text : (& text str)]) : bool
   (let
-    [payload : String (lzss.compiler-lzss-encode text)]
+    [payload : String (lzss.compiler-lzss-encode "" text)]
     [packed : (__tl_dyn-array u8) (compiler-lzss-test-bytes-of (& payload))]
     (set! (array-ref packed 0) (cast 88 : u8))
     (compiler-lzss-test-rejects? packed 268435456)))
@@ -543,6 +580,13 @@
       [(not (compiler-lzss-test-history-round-trip? (& repeat) (& repeat))) 20]
       [(not (compiler-lzss-test-history-round-trip? (& noise) (& repeat))) 21]
       [(not (compiler-lzss-test-history-round-trip? "" (& noise))) 22]
+      [(not
+          (compiler-lzss-test-dictionary-round-trip?
+            (&
+              (str_cat.str-cat (string.copy (& noise)) (string.copy (& repeat))))
+            (&
+              (str_cat.str-cat (string.copy (& repeat)) (string.copy (& noise))))))
+        23]
       [(not (compiler-lzss-test-match-corruption-safe?)) 17]
       [(not
           (compiler-lzss-test-truncations-rejected?
@@ -558,7 +602,7 @@
       ;; A consumer limit below the raw length rejects before allocating.
       [(not
           (let
-            [payload : String (lzss.compiler-lzss-encode (& repeat))]
+            [payload : String (lzss.compiler-lzss-encode "" (& repeat))]
             [packed : (__tl_dyn-array u8)
               (compiler-lzss-test-bytes-of (& payload))]
             (compiler-lzss-test-rejects? packed 8)))

@@ -57,10 +57,18 @@ bytes preceding the runtime thread pointer, with at most 16-byte alignment.
 The linker checks serialized header, segment, section and table bounds before
 opening the private output exclusively with executable creation permissions
 subject to the process umask. The build driver atomically replaces the
-destination after a successful write and close. The GNU note carries SHA-256
-of the complete file with its 32-byte descriptor zeroed. The canonical
-manifest/profile transcript tracked by #7446 remains open. Full native ELF
-semantics and the other platforms tracked by #7040 and #8185 remain open.
+destination after a successful write and close. The GNU note contains the
+content ID introduced in #10221. The writer hashes the complete serialized
+image in one SHA-256 update while its 32-byte descriptor is still zeroed,
+then patches the descriptor at the planned offset. Before publication the
+verifier locates the note from the serialized section-name table and the
+matching read-only `PT_NOTE`, then independently recomputes the digest
+from immutable bytes using a 32-byte zero buffer.
+
+Verification covers the in-memory image for the owned Linux x86-64 static
+`ET_EXEC` route. The canonical build ID in #7446 remains open and depends
+on #7037 for the canonical manifest and resolved-profile bytes.
+Replayable-source validation and the other final output kinds remain open.
 
 Run `scripts/ci-verify.sh --gates stage2-static-elf-link` for public build/run
 coverage, GNU execution parity, TLS, abort diagnostics, determinism, build-ID

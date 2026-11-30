@@ -1,3 +1,4 @@
+(import cli_event_core as events)
 (import cli_option_core as cli_option)
 
 ;; compiler_check_core.tl - Shared selfhost check/typecheck helpers.
@@ -242,20 +243,23 @@
   (:cold) : ResultCompilerCheck
   (begin
     (cfg compile-profile (compiler-check-profile-start))
-    (match (compiler_typecheck_api.typecheck-compiler-request
-      (compiler_typecheck_api.TypecheckRequest
-        (compiler_load.compiler-load-serial-test-session-state)
-        (tc.tc-prefix-snapshot-serial-test-cache-state-shared-view)
-        job-state
-        (ast.ast-program decls)
-        paths
-        stdlib-roots
-        cfgs
-        cache-scope
-        (ast.ast-node-pool-context-capture-active)
-        (ci.intern-compat-state-capture-active)
-        (tc.tc-job-state-semantic-observer job-state)
-        false))
+    (match (events.compiler-phase
+      "typecheck"
+      (& path)
+      (compiler_typecheck_api.typecheck-compiler-request
+        (compiler_typecheck_api.TypecheckRequest
+          (compiler_load.compiler-load-serial-test-session-state)
+          (tc.tc-prefix-snapshot-serial-test-cache-state-shared-view)
+          job-state
+          (ast.ast-program decls)
+          paths
+          stdlib-roots
+          cfgs
+          cache-scope
+          (ast.ast-node-pool-context-capture-active)
+          (ci.intern-compat-state-capture-active)
+          (tc.tc-job-state-semantic-observer job-state)
+          false)))
       [(Ok summary)
         (begin
           (cfg compile-profile (compiler-check-profile-finish "typecheck"))
@@ -339,10 +343,13 @@
   [job-state : tc.TcJobState]
   [preparation : CompilerCheckPreparation])
   (:cold) : ResultCompilerCheck
-  (match (parser.parse-ast-source-recovery-diagnostic-with-cfg
-    (owned_view.compiler-owned-shared-view path)
-    (& source)
-    cfgs)
+  (match (events.compiler-phase
+    "parse"
+    (& path)
+    (parser.parse-ast-source-recovery-diagnostic-with-cfg
+      (owned_view.compiler-owned-shared-view path)
+      (& source)
+      cfgs))
     [(Fatal diagnostics)
       (begin
         (cfg compile-profile (compiler-check-profile-finish "load"))
@@ -355,14 +362,17 @@
             (& (compiler_load.compiler-load-canonical-module-id-from-path path))
             No)]
         [loaded : compiler_load.ResultCompilerLoadWithPaths
-          (compiler_load.compiler-load-program-with-paths-and-roots-expect-cfg
-            path
-            program
-            prelude-seen
-            (& stdlib-roots)
-            No
-            cfgs
-            parse-identity)]
+          (events.compiler-phase
+            "load"
+            (& path)
+            (compiler_load.compiler-load-program-with-paths-and-roots-expect-cfg
+              path
+              program
+              prelude-seen
+              (& stdlib-roots)
+              No
+              cfgs
+              parse-identity))]
         (compiler-check-result-with-parse-diagnostics
           (deref diagnostics)
           (compiler-check-loaded-with-prelude
@@ -422,7 +432,10 @@
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env])
   (:cold) : ResultCompilerCheck
-  (match (compiler_load.compiler-load-try-read-file-text (& path))
+  (match (events.compiler-phase
+    "read"
+    (& path)
+    (compiler_load.compiler-load-try-read-file-text (& path)))
     [(OkIoString source)
       (compiler-check-source-with-roots-and-cfg path source stdlib-roots cfgs)]
     [(ErrIoString _)
@@ -787,13 +800,16 @@
         [result : ResultCompilerCheckWithPaths
           (compiler-check-package-loaded
             (owned_view.compiler-owned-shared-view path)
-            (compiler_load.compiler-load-package-file-with-runtime-cfg
+            (events.compiler-phase
+              "load"
               (& path)
-              (& stdlib-roots)
-              (& manifest-dir)
-              (& deps)
-              emit-entry
-              cfgs)
+              (compiler_load.compiler-load-package-file-with-runtime-cfg
+                (& path)
+                (& stdlib-roots)
+                (& manifest-dir)
+                (& deps)
+                emit-entry
+                cfgs))
             stdlib-roots
             cfgs
             job-state)]

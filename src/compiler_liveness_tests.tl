@@ -683,6 +683,109 @@
         (& successors)
         (ir.compiler-ir-label "other")))))
 
+(define (compiler-live-ep-from-baseline-and-fill-at-ok?) : bool
+  (let
+    [func : ir.CompilerIrFunction (compiler-live-phi-function)]
+    [baseline : live.CompilerFunctionLiveness
+      (live.compiler-live-analyze-function (& func))]
+    [ep-direct : live.CompilerFunctionLiveness
+      (live.compiler-live-analyze-function-edge-precise (& func))]
+    [ep-reused : live.CompilerFunctionLiveness
+      (live.compiler-live-analyze-function-edge-precise-from-baseline
+        (& func)
+        (& baseline))]
+    [labels : (Array i64 4)
+      (array
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-label "left")
+        (ir.compiler-ir-label "right")
+        (ir.compiler-ir-label "join"))]
+    [ep-ok : bool true]
+    (for [i (iterator.range 0 4)]
+      (let
+        [lbl : i64 (array-ref labels i)]
+        [ds : i64 (live.compiler-live-function-block-index (& ep-direct) lbl)]
+        [rs : i64 (live.compiler-live-function-block-index (& ep-reused) lbl)]
+        (if (or (< ds 0) (< rs 0))
+          (set! ep-ok false)
+          (unless
+            (and
+              (live.compiler-live-set-eq?
+                (live.clone-compiler-live-i64-set
+                  (live.compiler-live-function-block-live-in-borrow
+                    (& ep-direct)
+                    ds))
+                (live.clone-compiler-live-i64-set
+                  (live.compiler-live-function-block-live-in-borrow
+                    (& ep-reused)
+                    rs)))
+              (live.compiler-live-set-eq?
+                (live.clone-compiler-live-i64-set
+                  (live.compiler-live-function-block-live-out-borrow
+                    (& ep-direct)
+                    ds))
+                (live.clone-compiler-live-i64-set
+                  (live.compiler-live-function-block-live-out-borrow
+                    (& ep-reused)
+                    rs)))
+              (live.compiler-live-set-eq?
+                (live.compiler-live-after (& ep-direct) lbl 0)
+                (live.compiler-live-after (& ep-reused) lbl 0)))
+            (set! ep-ok false)))))
+    (let
+      [instrs : ir.CompilerIrInstrSeq
+        (compiler-live-instr-seq7
+          (irt.instr "%0 = mov 1 : i64")
+          (irt.instr "%1 = mov 2 : i64")
+          (irt.instr "%2 = add %0, %1 : i64")
+          (irt.instr "%3 = add %2, %0 : i64")
+          (irt.instr "%4 = mov %3 : i64")
+          (irt.instr "%5 = add %4, %1 : i64")
+          (irt.instr "return %5"))]
+      [full : (__tl_dyn-array live.CompilerLiveI64Set)
+        (__tl_make-array live.CompilerLiveI64Set 7)]
+      [words-full : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      [words-at : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+      [pos : (__tl_dyn-array i64) (__tl_make-array i64 3)]
+      [sparse : (__tl_dyn-array live.CompilerLiveI64Set)
+        (__tl_make-array live.CompilerLiveI64Set 3)]
+      [live-out : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
+      (set! (array-ref pos 0) 1)
+      (set! (array-ref pos 1) 4)
+      (set! (array-ref pos 2) 6)
+      (live.compiler-live-instr-seq-fill-after!
+        (compiler-live-instr-seq7
+          (irt.instr "%0 = mov 1 : i64")
+          (irt.instr "%1 = mov 2 : i64")
+          (irt.instr "%2 = add %0, %1 : i64")
+          (irt.instr "%3 = add %2, %0 : i64")
+          (irt.instr "%4 = mov %3 : i64")
+          (irt.instr "%5 = add %4, %1 : i64")
+          (irt.instr "return %5"))
+        (live.compiler-live-set-empty)
+        (&mut full)
+        words-full
+        false)
+      (live.compiler-live-instr-seq-fill-after-at!
+        (& instrs)
+        (& live-out)
+        (& pos)
+        3
+        (&mut sparse)
+        (&mut words-at)
+        false)
+      (and
+        ep-ok
+        (live.compiler-live-set-eq?
+          (live.clone-compiler-live-i64-set (& (array-ref full 1)))
+          (live.clone-compiler-live-i64-set (& (array-ref sparse 0))))
+        (live.compiler-live-set-eq?
+          (live.clone-compiler-live-i64-set (& (array-ref full 4)))
+          (live.clone-compiler-live-i64-set (& (array-ref sparse 1))))
+        (live.compiler-live-set-eq?
+          (live.clone-compiler-live-i64-set (& (array-ref full 6)))
+          (live.clone-compiler-live-i64-set (& (array-ref sparse 2))))))))
+
 (define (compiler-live-self-test) : i64
   (if (and
     (compiler-live-set-ops-ok?)
@@ -697,7 +800,8 @@
     (compiler-live-branch-ok?)
     (compiler-live-phi-ok?)
     (compiler-live-phi-edge-precise-ok?)
-    (compiler-live-switch-ok?))
+    (compiler-live-switch-ok?)
+    (compiler-live-ep-from-baseline-and-fill-at-ok?))
     42
     (io.panic "liveness: smoke mismatch")))
 

@@ -790,6 +790,7 @@
 ;; names it.
 (define (compiler-backend-emit-string-rodata-into
   [strings : be_state.BackendStringSeq]
+  [target : be_state.CompilerBackendTarget]
   [sectioned : bool]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (if (= strings.len 0)
@@ -803,7 +804,7 @@
       [unit-open : bool false]
       (byte_buf_core.byte-buf-builder-append-string
         (&mut out)
-        "    .section .rodata\n")
+        (be_operand.compiler-backend-rodata-section target))
       (byte_buf_core.byte-buf-builder-append-string
         (&mut out)
         (runtime_prune.literal-begin))
@@ -860,7 +861,7 @@
         sectioned
         (byte_buf_core.byte-buf-builder-append-string
           (&mut out)
-          "    .section .rodata\n"))
+          (be_operand.compiler-backend-rodata-section target)))
       (text_buf.append
         buf
         (byte_buf_core.byte-buf-builder-finish-string (& out))))))
@@ -870,6 +871,7 @@
 ;; strings share `.L_tl_str_empty` (`{0, 0}`, zero relocations).
 (define (compiler-backend-emit-string-desc-rodata-into
   [descs : be_state.BackendStringSeq]
+  [target : be_state.CompilerBackendTarget]
   [sectioned : bool]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (if (= descs.len 0)
@@ -879,7 +881,7 @@
         (byte_buf_core.byte-buf-builder-with-capacity 1024)]
       (byte_buf_core.byte-buf-builder-append-string
         (&mut out)
-        "    .section .rodata\n")
+        (be_operand.compiler-backend-rodata-section target))
       (unless
         sectioned
         (byte_buf_core.byte-buf-builder-append-string
@@ -923,7 +925,7 @@
         sectioned
         (byte_buf_core.byte-buf-builder-append-string
           (&mut out)
-          "    .section .rodata\n"))
+          (be_operand.compiler-backend-rodata-section target)))
       (text_buf.append
         buf
         (byte_buf_core.byte-buf-builder-finish-string (& out))))))
@@ -1079,21 +1081,27 @@
 
 (define (compiler-backend-emit-float-rodata-into
   [floats : be_state.BackendFloatSeq]
+  [target : be_state.CompilerBackendTarget]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (if (= floats.len 0)
     buf
     (compiler-backend-emit-float-entries-into
       floats
-      (text_buf.append buf "    .section .rodata\n"))))
+      (text_buf.append buf (be_operand.compiler-backend-rodata-section target)))))
 
 (define (compiler-backend-emit-float-sign-bit-rodata-into
   [enabled : bool]
+  [target : be_state.CompilerBackendTarget]
   [buf : text_buf.TextBuf]
   [f64? : bool]) : text_buf.TextBuf
   (if enabled
     (text_buf.append
       (text_buf.append
-        (text_buf.append buf "    .section .rodata\n    .balign 16\n")
+        (text_buf.append
+          (text_buf.append
+            buf
+            (be_operand.compiler-backend-rodata-section target))
+          "    .balign 16\n")
         (if f64?
           (be_facts.compiler-backend-f64-sign-bit-label)
           (be_facts.compiler-backend-f32-sign-bit-label)))
@@ -3394,9 +3402,11 @@
     [string-buf : text_buf.TextBuf
       (compiler-backend-emit-string-desc-rodata-into
         str-descs
+        target
         sectioned-rodata
         (compiler-backend-emit-string-rodata-into
           strings
+          target
           sectioned-rodata
           globals-buf))]
     (begin
@@ -3423,21 +3433,24 @@
               program-index.profile-state))
           (let
             [float-literals-buf : text_buf.TextBuf
-              (compiler-backend-emit-float-rodata-into floats bytes-buf)]
+              (compiler-backend-emit-float-rodata-into floats target bytes-buf)]
             [f64-buf : text_buf.TextBuf
               (compiler-backend-emit-float-sign-bit-rodata-into
                 uses-f64-neg
+                target
                 float-literals-buf
                 true)]
             [f32-buf : text_buf.TextBuf
               (compiler-backend-emit-float-sign-bit-rodata-into
                 uses-f32-neg
+                target
                 f64-buf
                 false)]
             [lane-id-buf : text_buf.TextBuf
               (be_facts.compiler-backend-emit-lane-id-rodata-into
                 uses-avx2-i64-lane-id
                 uses-avx512-i64-lane-id
+                target
                 f32-buf)]
             (begin
               (cfg
@@ -3456,6 +3469,7 @@
                     (be_state.compiler-backend-global-shared-view functions)
                     (be_state.compiler-backend-global-shared-view externs)
                     program-index
+                    target
                     lane-id-buf)]
                 (begin
                   (cfg

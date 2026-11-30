@@ -79,21 +79,31 @@
 ")
 
 (define (compiler-backend-emit-avx2-i64-lane-id-rodata-into
+  [target : be_state.CompilerBackendTarget]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (text_buf.append
     (text_buf.append
       (text_buf.append
-        (text_buf.append buf "    .section .rodata\n    .balign 32\n")
+        (text_buf.append
+          (text_buf.append
+            buf
+            (be_operand.compiler-backend-rodata-section target))
+          "    .balign 32\n")
         (compiler-backend-avx2-i64-lane-id-label))
       ":\n")
     (compiler-backend-avx2-i64-lane-id-data)))
 
 (define (compiler-backend-emit-avx512-i64-lane-id-rodata-into
+  [target : be_state.CompilerBackendTarget]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (text_buf.append
     (text_buf.append
       (text_buf.append
-        (text_buf.append buf "    .section .rodata\n    .balign 64\n")
+        (text_buf.append
+          (text_buf.append
+            buf
+            (be_operand.compiler-backend-rodata-section target))
+          "    .balign 64\n")
         (compiler-backend-avx512-i64-lane-id-label))
       ":\n")
     (compiler-backend-avx512-i64-lane-id-data)))
@@ -101,14 +111,15 @@
 (define (compiler-backend-emit-lane-id-rodata-into
   [uses-avx2-i64-lane-id : bool]
   [uses-avx512-i64-lane-id : bool]
+  [target : be_state.CompilerBackendTarget]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (let
     [avx2-buf : text_buf.TextBuf
       (if uses-avx2-i64-lane-id
-        (compiler-backend-emit-avx2-i64-lane-id-rodata-into buf)
+        (compiler-backend-emit-avx2-i64-lane-id-rodata-into target buf)
         buf)]
     (if uses-avx512-i64-lane-id
-      (compiler-backend-emit-avx512-i64-lane-id-rodata-into avx2-buf)
+      (compiler-backend-emit-avx512-i64-lane-id-rodata-into target avx2-buf)
       avx2-buf)))
 
 (define (compiler-backend-frame-size [vars : i64]) : i64
@@ -3136,6 +3147,7 @@
   [_functions : compiler_ir_types.CompilerIrFunctionSeq]
   [_externs : compiler_ir_types.CompilerIrExternSeq]
   [program-index : be_state.CompilerBackendProgramIndex]
+  [target : be_state.CompilerBackendTarget]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (if (= names.len 0)
     buf
@@ -3143,7 +3155,11 @@
       names
       0
       program-index
-      (text_buf.append buf "    .section .rodata\n    .balign 8\n"))))
+      (text_buf.append
+        (text_buf.append
+          buf
+          (be_operand.compiler-backend-rodata-section target))
+        "    .balign 8\n"))))
 
 (define (compiler-backend-collect-float-both-collections
   [collections : be_state.CompilerBackendProgramCollections]

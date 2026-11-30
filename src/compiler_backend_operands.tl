@@ -1971,6 +1971,12 @@
         0))
     (not (compiler-backend-public-function-symbol? name))))
 
+(define (compiler-backend-rodata-section
+  [target : be_state.CompilerBackendTarget]) : String
+  (if (be_state.compiler-backend-target-elf? target)
+    "    .section .rodata\n"
+    "    .section .rdata,\"dr\"\n"))
+
 (define (compiler-backend-elf-symbol-section
   [section : (& str)]
   [symbol : (& str)]

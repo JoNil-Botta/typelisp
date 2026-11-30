@@ -433,7 +433,7 @@
             [(Global) true]
             [_ false])
           (match s.symbol-type
-            [(or (ObjectSymbol) (NoType)) true]
+            [(or (ObjectSymbol) (NoType) (TlsSymbol)) true]
             [_ false])
           (match s.section
             [(or (DefinedSection _) (Absolute)) true]

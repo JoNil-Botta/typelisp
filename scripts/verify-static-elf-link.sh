@@ -273,6 +273,24 @@ for row in 'common 43' 'call 37'; do
     cmp "$RUN/gnu-run.status" "$RUN/internal-run.status"
 done
 
+# A strong TLS definition is extracted for a common request. Both linkers
+# diagnose the type conflict before considering a later ordinary definition.
+cat > "$RUN/tls-provider.s" <<'ASM'
+.section .tbss,"awT",@nobits
+.globl x
+.type x,@tls_object
+x: .zero 4
+ASM
+as -mx86-used-note=no "$RUN/tls-provider.s" -o "$RUN/tls-provider.o"
+ar crs "$RUN/tls-first.a" "$RUN/tls-provider.o" "$RUN/strong.o"
+capture "$RUN/tls-gnu" ld -static -e _tl_start --gc-sections "$RUN/common.o" "$RUN/tls-first.a" -o "$RUN/tls.gnu"
+capture "$RUN/tls-owned" "$RUN/driver" "$RUN/common.o" "$RUN/tls-first.a" "$RUN/tls.owned"
+test "$(cat "$RUN/tls-gnu.status")" != 0
+test "$(cat "$RUN/tls-owned.status")" != 0
+grep -q 'TLS definition' "$RUN/tls-gnu.err"
+grep -q 'TLS/common symbol type mismatch: x' "$RUN/tls-owned.err"
+test ! -e "$RUN/tls.owned"
+
 # The peer has no incoming relocation. Its only root is group membership.
 cat > "$RUN/group.s" <<'ASM'
 .text

@@ -112,6 +112,11 @@
             (&mut g.globals)
             (string.copy (& s.name))
             g.symbols.len)]
+        [(or
+            (and s.tls (array-ref g.symbols.slots prior).common)
+            (and s.common (array-ref g.symbols.slots prior).tls))
+          (return
+            (Err (cat.str-cat "TLS/common symbol type mismatch: " s.name)))]
         [(and s.common (array-ref g.symbols.slots prior).common)
           (let
             [section : i64 (array-ref g.symbols.slots prior).section]

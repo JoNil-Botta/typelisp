@@ -1,4 +1,5 @@
-;; Build-only encoder: one Huffman model for the catalog envelope.
+;; Build-only encoder: one Huffman model and one shared dictionary for the
+;; catalog envelope.
 ;;
 ;; The frame images are tokenized under the compiler's fixed model to collect
 ;; symbol frequencies; the lengths below turn those into the envelope's stored
@@ -38,12 +39,13 @@
   [frequencies
     : (&mut frequencies CompilerEmbeddedStdlibTlciEncoderFrequencies)]
   [source : (& str)]
+  [history : i64]
   [tokens : (& tokens (__tl_dyn-array lzss.CompilerLzssToken))]) : unit
   (let
     [main-base : i64 (lzss.compiler-lzss-main-symbols)]
     [count : i64 (array-length tokens)]
     [index : i64 0]
-    [position : i64 0]
+    [position : i64 history]
     (while (< index count)
       (let
         [token : lzss.CompilerLzssToken (array-ref tokens index)]
@@ -238,7 +240,8 @@
       (set! context (+ context 1)))
     lengths))
 
-;; The model's code lengths as the codec's 'A' + length characters.
+;; The model's code lengths packed as the codec stores them: two 4-bit lengths
+;; per byte, the even symbol in the low half.
 (define (compiler-embedded-stdlib-tlci-encoder-spec
   [lengths : (& lengths (__tl_dyn-array i64))]) : String
   (let
@@ -246,8 +249,153 @@
     [index : i64 0]
     [n : i64 (array-length lengths)]
     (while (< index n)
-      (buf.byte-buf-builder-push
-        (&mut out)
-        (cast (+ 65 (array-ref lengths index)) : u8))
-      (set! index (+ index 1)))
+      (let
+        [high : i64
+          (if (< (+ index 1) n)
+            (array-ref lengths (+ index 1))
+            0)]
+        (buf.byte-buf-builder-push
+          (&mut out)
+          (cast (+ (array-ref lengths index) (* 16 high)) : u8)))
+      (set! index (+ index 2)))
     (buf.byte-buf-builder-to-string (& out))))
+
+;; --- shared dictionary ---------------------------------------------------------
+;; Byte strings that recur across many frames go into one dictionary that every
+;; group is coded after. Each frame is cut into overlapping blocks; a block
+;; scores the frames-but-one count of every sampled k-byte string it holds that
+;; no chosen block holds yet, and the best block is taken until the dictionary
+;; is full. The first choice is placed last, nearest the frames.
+(define (compiler-embedded-stdlib-tlci-encoder-kmer-bytes) : i64
+  12)
+
+(define (compiler-embedded-stdlib-tlci-encoder-dictionary-block) : i64
+  128)
+
+(define (compiler-embedded-stdlib-tlci-encoder-kmer-slots) : i64
+  1048573)
+
+(define (compiler-embedded-stdlib-tlci-encoder-kmer-slot
+  [image : (& image (__tl_dyn-array u8))]
+  [at : i64]) : i64
+  (let
+    [hash : i64 0]
+    [index : i64 0]
+    (while (< index (compiler-embedded-stdlib-tlci-encoder-kmer-bytes))
+      (set!
+        hash
+        (bit-and
+          (+ (* hash 257) (cast (array-ref image (+ at index)) : i64))
+          1099511627775))
+      (set! index (+ index 1)))
+    (% hash (compiler-embedded-stdlib-tlci-encoder-kmer-slots))))
+
+;; The dictionary for the native frames (every frame but the surface), at most
+;; `size` bytes.
+(define (compiler-embedded-stdlib-tlci-encoder-dictionary
+  [images : (& images (__tl_dyn-array (__tl_dyn-array u8)))]
+  [size : i64]) : (__tl_dyn-array u8)
+  (let
+    [k : i64 (compiler-embedded-stdlib-tlci-encoder-kmer-bytes)]
+    [block : i64 (compiler-embedded-stdlib-tlci-encoder-dictionary-block)]
+    [slots : i64 (compiler-embedded-stdlib-tlci-encoder-kmer-slots)]
+    [count : i64 (array-length images)]
+    [frequency : (__tl_dyn-array i64) (__tl_make-array i64 slots)]
+    [last : (__tl_dyn-array i64) (__tl_make-array i64 slots)]
+    [covered : (__tl_dyn-array u8) (__tl_make-array u8 slots)]
+    [hashes : (__tl_dyn-array (__tl_dyn-array i64))
+      (__tl_make-array (__tl_dyn-array i64) count)]
+    [candidates : i64 0]
+    [frame : i64 1]
+    (while (< frame count)
+      (let
+        [image : (& images (__tl_dyn-array u8)) (& (array-ref images frame))]
+        [positions : i64
+          (if (>= (array-length image) k)
+            (+ (- (array-length image) k) 1)
+            0)]
+        [row : (__tl_dyn-array i64) (__tl_make-array i64 positions)]
+        [at : i64 0]
+        (while (< at positions)
+          (let
+            [slot : i64
+              (compiler-embedded-stdlib-tlci-encoder-kmer-slot image at)]
+            (set! (array-ref row at) slot)
+            (when
+              (!= (array-ref last slot) frame)
+              (set! (array-ref last slot) frame)
+              (set! (array-ref frequency slot) (+ (array-ref frequency slot) 1))))
+          (set! at (+ at 1)))
+        (when
+          (>= (array-length image) block)
+          (+= candidates (+ (/ (- (array-length image) block) (/ block 2)) 1)))
+        (set! (array-ref hashes frame) row))
+      (set! frame (+ frame 1)))
+    (let
+      [candidate-frame : (__tl_dyn-array i64) (__tl_make-array i64 candidates)]
+      [candidate-start : (__tl_dyn-array i64) (__tl_make-array i64 candidates)]
+      [wanted : i64 (/ size block)]
+      [picks : (__tl_dyn-array i64) (__tl_make-array i64 wanted)]
+      [picked : i64 0]
+      [next : i64 0]
+      (set! frame 1)
+      (while (< frame count)
+        (let
+          [start : i64 0]
+          (while (<= (+ start block) (array-length (array-ref images frame)))
+            (set! (array-ref candidate-frame next) frame)
+            (set! (array-ref candidate-start next) start)
+            (set! next (+ next 1))
+            (set! start (+ start (/ block 2)))))
+        (set! frame (+ frame 1)))
+      (while (< picked wanted)
+        (let
+          [best : i64 -1]
+          [best-score : i64 0]
+          [candidate : i64 0]
+          (while (< candidate candidates)
+            (let
+              [row : (& hashes (__tl_dyn-array i64))
+                (& (array-ref hashes (array-ref candidate-frame candidate)))]
+              [start : i64 (array-ref candidate-start candidate)]
+              [score : i64 0]
+              [at : i64 0]
+              (while (<= at (- block k))
+                (let
+                  [slot : i64 (array-ref row (+ start at))]
+                  (when
+                    (= (array-ref covered slot) (cast 0 : u8))
+                    (+= score (- (array-ref frequency slot) 1))))
+                (set! at (+ at 4)))
+              (when
+                (> score best-score)
+                (set! best candidate)
+                (set! best-score score)))
+            (set! candidate (+ candidate 1)))
+          (if (< best 0)
+            (set! wanted picked)
+            (let
+              [row : (& hashes (__tl_dyn-array i64))
+                (& (array-ref hashes (array-ref candidate-frame best)))]
+              [start : i64 (array-ref candidate-start best)]
+              [at : i64 0]
+              (while (<= at (- block k))
+                (set!
+                  (array-ref covered (array-ref row (+ start at)))
+                  (cast 1 : u8))
+                (set! at (+ at 1)))
+              (set! (array-ref picks picked) best)
+              (set! picked (+ picked 1))))))
+      (let
+        [out : buf.ByteBufBuilder (buf.byte-buf-builder-new)]
+        [index : i64 picked]
+        (while (> index 0)
+          (set! index (- index 1))
+          (let
+            [candidate : i64 (array-ref picks index)]
+            (buf.byte-buf-builder-append-array-range
+              (&mut out)
+              (& (array-ref images (array-ref candidate-frame candidate)))
+              (array-ref candidate-start candidate)
+              block)))
+        (buf.byte-buf-builder-to-array (& out))))))

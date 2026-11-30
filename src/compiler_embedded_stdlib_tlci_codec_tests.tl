@@ -3,7 +3,9 @@
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.byte_buf_core as buf)
+(import stdlib.str_cat_runtime as str_cat)
 (import compiler_embedded_stdlib_tlci_codec as codec)
+(import compiler_embedded_stdlib_tlci_encoder as encoder)
 (import compiler_embedded_stdlib_tlci_frames as frames)
 (import compiler_lzss as lzss)
 (import compiler_tli_codec as tli_codec)
@@ -31,16 +33,27 @@
 (define (tlci-codec-test-bytes->string [bytes : (& bytes (__tl_dyn-array u8))]) : String
   (tlci.tlci-bytes->string bytes 0 (array-length bytes)))
 
+;; One group's stream, coded after the preset window `dictionary`.
 (define (tlci-codec-test-encode-group
   [bytes : (& bytes (__tl_dyn-array u8))]
+  [dictionary : (& dictionary (__tl_dyn-array u8))]
   [model : (& model lzss.CompilerLzssModel)]) : String
   (let
-    [text : String (tlci-codec-test-bytes->string bytes)]
+    [text : String
+      (str_cat.str-cat
+        (tlci-codec-test-bytes->string dictionary)
+        (tlci-codec-test-bytes->string bytes))]
+    [history : i64 (array-length dictionary)]
     [tokens : (__tl_dyn-array lzss.CompilerLzssToken)
-      (lzss.compiler-lzss-tokenize (& text) model)]
+      (lzss.compiler-lzss-tokenize (& text) history model)]
     [writer : lzss.CompilerLzssWriter (lzss.compiler-lzss-writer)]
-    (lzss.compiler-lzss-emit (& text) (& tokens) model (&mut writer))
+    (lzss.compiler-lzss-emit (& text) history (& tokens) model (&mut writer))
     (lzss.compiler-lzss-finish-writer (&mut writer))))
+
+;; The shared dictionary of the test envelope: the second frame's bytes, so its
+;; group is coded as matches that reach back into the dictionary.
+(define (tlci-codec-test-dictionary) : (__tl_dyn-array u8)
+  (tlci-codec-test-source 1))
 
 ;; Two frames in two groups: the fixed model is stored verbatim, group 0 holds
 ;; frame 0 alone and group 1 the second frame.
@@ -58,8 +71,17 @@
     [model : lzss.CompilerLzssModel (tlci-codec-test-model)]
     [first : (__tl_dyn-array u8) (tlci-codec-test-source 0)]
     [second : (__tl_dyn-array u8) (tlci-codec-test-source 1)]
-    [first-stream : String (tlci-codec-test-encode-group (& first) (& model))]
-    [second-stream : String (tlci-codec-test-encode-group (& second) (& model))]
+    [dictionary : (__tl_dyn-array u8) (tlci-codec-test-dictionary)]
+    [dictionary-stream : String
+      (tlci-codec-test-encode-group
+        (& dictionary)
+        (& (__tl_make-array u8 0))
+        (& model))]
+    [dictionary-len : i64 (string.string-length (& dictionary-stream))]
+    [first-stream : String
+      (tlci-codec-test-encode-group (& first) (& dictionary) (& model))]
+    [second-stream : String
+      (tlci-codec-test-encode-group (& second) (& dictionary) (& model))]
     [groups : i64 (codec.compiler-embedded-stdlib-tlci-codec-group-count 2)]
     [directory : i64
       (codec.compiler-embedded-stdlib-tlci-codec-directory groups)]
@@ -81,18 +103,25 @@
     (tlci.tlci-push-u64!
       (&mut out)
       (+
+        dictionary-len
         (string.string-length (& first-stream))
         (string.string-length (& second-stream))))
     (tlci.tlci-push-u64! (&mut out) groups)
+    (tlci.tlci-push-u64! (&mut out) (array-length (& dictionary)))
+    (tlci.tlci-push-u64! (&mut out) dictionary-len)
     (buf.byte-buf-builder-append-string
       (&mut out)
-      (tlci-codec-test-spec-string))
-    ;; Group table: (stream off, stream len, raw off, raw len).
-    (tlci.tlci-push-u64! (&mut out) 0)
+      (encoder.compiler-embedded-stdlib-tlci-encoder-spec
+        (& (lzss.compiler-lzss-spec-lengths (& lzss.compiler-lzss-fixed-spec)))))
+    ;; Group table: (stream off, stream len, raw off, raw len), after the
+    ;; dictionary's stream.
+    (tlci.tlci-push-u64! (&mut out) dictionary-len)
     (tlci.tlci-push-u64! (&mut out) (string.string-length (& first-stream)))
     (tlci.tlci-push-u64! (&mut out) 0)
     (tlci.tlci-push-u64! (&mut out) (array-length first))
-    (tlci.tlci-push-u64! (&mut out) (string.string-length (& first-stream)))
+    (tlci.tlci-push-u64!
+      (&mut out)
+      (+ dictionary-len (string.string-length (& first-stream))))
     (tlci.tlci-push-u64! (&mut out) (string.string-length (& second-stream)))
     (tlci.tlci-push-u64! (&mut out) (array-length first))
     (tlci.tlci-push-u64! (&mut out) (array-length second))
@@ -113,6 +142,7 @@
     (tlci.tlci-push-u64! (&mut out) 101)
     (tlci-codec-test-push-sha256! (&mut out) (& second))
     (buf.byte-buf-builder-append-string (&mut out) (string.copy (& name)))
+    (buf.byte-buf-builder-append-string (&mut out) dictionary-stream)
     (buf.byte-buf-builder-append-string (&mut out) first-stream)
     (buf.byte-buf-builder-append-string (&mut out) second-stream)
     (let
@@ -196,11 +226,19 @@
       (match (codec.compiler-embedded-stdlib-tlci-codec-model (& payload))
         [(Ok model) model]
         [(Err _) (return false)])]
+    [dictionary
+      (match (frames.compiler-embedded-stdlib-tlci-frames-dictionary
+        (& payload)
+        (& catalog)
+        (& model))
+        [(Ok bytes) bytes]
+        [(Err _) (return false)])]
     [first
       (match (frames.compiler-embedded-stdlib-tlci-frames-decode-group-prefix
         (& payload)
         catalog
         0
+        (& dictionary)
         0
         (& model))
         [(Ok bytes) bytes]
@@ -210,6 +248,7 @@
         (& payload)
         catalog
         1
+        (& dictionary)
         0
         (& model))
         [(Ok bytes) bytes]
@@ -219,6 +258,8 @@
     (and
       (= catalog.count 2)
       (= catalog.groups 2)
+      (> catalog.dictionary-len 0)
+      (tlci.tlci-bytes-eq? (& dictionary) (& want-second))
       (= (array-length first) (array-length want-first))
       (= (array-length second) (array-length want-second))
       (=
@@ -284,6 +325,7 @@
           (& broken)
           catalog
           0
+          (& (tlci-codec-test-dictionary))
           0
           (& model))
           [(Ok bytes)

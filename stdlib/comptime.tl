@@ -478,6 +478,15 @@
 (define (module-value? [_module : String] [_name : String]) : bool
   false)
 
+;: Classify an owner hook on a shared borrow of a nominal receiver followed by
+;: the parameters and result of `tail`. The plain `base` spelling and
+;: `base-NominalName` are both checked in the canonical owner module.
+;: The first expression is an integer status: absent (0), safe (1), unsafe (2),
+;: wrong-shaped (3), or ambiguous (4). Status 1 or 2 carries the declaration
+;: expression in the second slot, for use in direct call position.
+(define (borrowed-owner-hook [_receiver : Expr] [_base : String] [_tail : Expr]) : ExprList
+  (comptime-error "borrowed-owner-hook is compile-time only"))
+
 ;: Return the signature type of a public module value during macro CTFE.
 ;: Missing values produce a compile-time diagnostic.
 (define (module-value-type [_module : String] [_name : String]) : Expr

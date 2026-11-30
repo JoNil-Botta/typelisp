@@ -1,6 +1,6 @@
 # identity	declared-params	shape	result	fixture	native-status	fuel	comparison
 stdlib.format/format-value-resolved	14	fixed	expr	tests/integration/format_arguments.tl	ok	default	assembly
-stdlib.format/format-classified-call	16	fixed	expr	tests/integration/format_arguments.tl	ok	default	assembly
+stdlib.format/format-classified-call	16	fixed	expr	tests/integration/format_debug_depth.tl	ok	default	assembly
 stdlib.format/format-classify-precision	15	fixed	expr	tests/integration/format_arguments.tl	ok	default	assembly
 stdlib.format/format-classify-width	14	fixed	expr	tests/integration/format_arguments.tl	ok	default	assembly
 stdlib.format/format-classify-value	13	fixed	expr	tests/integration/format_arguments.tl	ok	default	assembly
@@ -15,7 +15,7 @@ stdlib.format/named	2	fixed	expr	tests/integration/tlci_native_format_scanner.tl
 stdlib.format/format-expand-call	10	fixed	expr	tests/integration/tlci_native_format_scanner.tl	ok	default	assembly
 stdlib.format/format-expand	9	fixed	expr	tests/integration/tlci_native_format_scanner.tl	ok	default	assembly
 stdlib.format/format-parse	3	fixed	expr	tests/integration/format_writer_sinks.tl	ok	default	assembly
-stdlib.format/format-arguments-package	5	fixed	expr	tests/integration/format_arguments.tl	ok	default	assembly
+stdlib.format/format-arguments-package	5	fixed	expr	tests/integration/format_debug_depth.tl	ok	default	assembly
 stdlib.format/format-expand-arguments-finish	5	fixed	expr	tests/integration/format_arguments.tl	ok	default	assembly
 stdlib.format/format-arguments-render-at-resolved!	4	fixed	expr	tests/integration/format_arguments.tl	ok	default	assembly
 stdlib.format/format-arguments-render-at!	2	fixed	expr	tests/integration/format_arguments.tl	ok	default	assembly
@@ -28,3 +28,22 @@ stdlib.format/format-write-literal-callback	5	fixed	expr	tests/integration/forma
 stdlib.format/format-write-expand	4	fixed	expr	tests/integration/format_writer_sinks.tl	ok	default	assembly
 stdlib.format/write!	3	variadic	expr	tests/integration/format_writer_sinks.tl	ok	default	assembly
 stdlib.format/writeln!	2	variadic	expr	tests/integration/format_writer_sinks.tl	ok	default	assembly
+stdlib.format/debug-arguments!	3	fixed	expr	tests/integration/format_writer_sinks.tl	ok	default	assembly
+stdlib.format/debug-box-element!	4	fixed	expr	tests/integration/format_debug_depth.tl	ok	default	assembly
+stdlib.format/debug-builder-entry!	4	fixed	expr	tests/integration/format_debug_builders.tl	ok	default	assembly
+stdlib.format/debug-child!	3	fixed	expr	tests/integration/format_debug_builders.tl	ok	default	assembly
+stdlib.format/debug-child-dispatch!	4	variadic	expr	tests/integration/format_debug_depth.tl	ok	default	assembly
+stdlib.format/debug-child-resolved!	4	fixed	expr	tests/integration/format_debug_depth.tl	ok	default	assembly
+stdlib.format/debug-list-entry!	2	fixed	expr	tests/integration/format_debug_builders.tl	ok	default	assembly
+stdlib.format/debug-map-entry!	3	fixed	expr	tests/integration/format_debug_builders.tl	ok	default	assembly
+stdlib.format/debug-owner-call!	4	fixed	expr	tests/integration/format_debug_owner.tl	ok	default	assembly
+stdlib.format/debug-owner-dispatch!	6	fixed	expr	tests/integration/format_debug_owner.tl	ok	default	assembly
+stdlib.format/debug-projection!	3	fixed	expr	tests/integration/format_debug_owner.tl	ok	default	assembly
+stdlib.format/debug-render-resolved!	4	fixed	expr	tests/integration/format_debug_depth.tl	ok	default	assembly
+stdlib.format/debug-set-entry!	2	fixed	expr	tests/integration/format_debug_builders.tl	ok	default	assembly
+stdlib.format/debug-struct-field!	3	fixed	expr	tests/integration/format_debug_builders.tl	ok	default	assembly
+stdlib.format/debug-tuple-entry!	2	fixed	expr	tests/integration/format_debug_builders.tl	ok	default	assembly
+stdlib.format/format-count-resolved	4	fixed	expr	tests/integration/format_precision_counts.tl	ok	default	assembly
+stdlib.format/format-debug-at!	5	fixed	expr	tests/integration/format_debug_owner.tl	ok	default	assembly
+stdlib.format/format-debug-root-resolved!	16	fixed	expr	tests/integration/format_debug_owner.tl	ok	default	assembly
+stdlib.format/format-materialize-at!	3	variadic	expr	tests/integration/format_debug_owner.tl	ok	default	assembly

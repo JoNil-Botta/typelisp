@@ -53,8 +53,9 @@
 ;# Default Display placeholder values are `String`, all eight fixed-width
 ;# integer types, `bool`, `char`, `f64`, and `f32`. The `e`/`E` selectors accept
 ;# every integer and float type. The `p` selector and raw-pointer Debug require
-;# an unsafe call-site context. Nominal/aggregate Debug hooks and builders are a
-;# separate layer over the public `DebugOptions` contract.
+;# an unsafe call-site context. Nominal Debug hooks receive the value, Formatter
+;# and current DebugContext. Debug builders add punctuation and recurse with
+;# the same context across String and streaming destinations.
 (import stdlib.clone)
 (import stdlib.comptime)
 (import stdlib.format_writer_core)
@@ -315,10 +316,10 @@
   (DebugLowerHex)
   (DebugUpperHex))
 
-;: Immutable options shared by primitive Debug and later owner/builders.
+;: Immutable options shared by primitive and custom Debug.
 ;:
 ;: `format-options.alternate` is the pretty/alternate intent. Keeping the
-;: resolved common options intact lets later recursive Debug dispatch propagate
+;: resolved common options intact lets recursive Debug dispatch propagate
 ;: one value without rebuilding dynamic width or precision counts.
 (defstruct DebugOptions
   (format-options FormatOptions)
@@ -825,48 +826,25 @@
                                   (if (string.eq selector "e")
                                     true
                                     (string.eq selector "E"))]
-                                ;; Keep Debug selector classification in one
-                                ;; closed representation: 0 is Display, 1 is
-                                ;; ordinary Debug, 2/3 are lower/upper integer
-                                ;; leaves, and 4 is every non-Debug selector.
-                                [selector-mode : i64
-                                  (match selector
-                                    ["" 0]
-                                    ["?" 1]
-                                    ["x?" 2]
-                                    ["X?" 3]
-                                    [_ 4])]
-                                [debug-selector? : bool
-                                  (if (> selector-mode 0)
-                                    (< selector-mode 4)
-                                    false)]
-                                [debug-hex? : bool (> selector-mode 1)]
-                                [debug-uppercase? : bool (= selector-mode 3)]
                                 [uppercase-exponent? : bool
                                   (string.eq selector "E")]
                                 [uppercase-exponent-expr : comptime.Expr
                                   (comptime.expr-bool uppercase-exponent?)]
-                                [special-selector?
-                                  : bool
-                                  ;; Macro CTFE runs before `cond` is available.
-                                  ;; lint-allow: nested-if-ladder
+                                [special-selector? : bool
                                   (if radix-selector?
                                     true
                                     (if pointer-selector?
                                       true
-                                      (if exponent-selector?
-                                        true
-                                        debug-selector?)))]
+                                      exponent-selector?))]
                                 [raw-pointer? : bool
-                                  (if (string.eq value-kind "ptr")
-                                    true
-                                    (string.eq value-kind "mut-ptr"))]
+                                  (match value-kind
+                                    ["ptr" true]
+                                    ["mut-ptr" true]
+                                    [_ false])]
                                 [supported-pointer-argument? : bool
                                   (if raw-pointer?
                                     (if borrowed?
-                                      (if debug-selector?
-                                        true
-                                        (string.eq argument-kind "ref"))
+                                      (string.eq argument-kind "ref")
                                       true)
                                     false)]
                                 [nominal? : bool
@@ -1026,19 +1004,12 @@
                                     ["f64" true]
                                     ["f32" true]
                                     [_ false])]
-                                [numeric?
-                                  : bool
-                                  ;; Macro CTFE runs before `cond` is available.
-                                  ;; lint-allow: nested-if-ladder
+                                [numeric? : bool
                                   (if integral?
                                     true
                                     (if float?
                                       true
-                                      (if pointer-selector?
-                                        true
-                                        (if debug-selector?
-                                          raw-pointer?
-                                          false))))]
+                                      pointer-selector?))]
                                 [use-direct-hook? : bool
                                   (if nominal?
                                     (if default-options?
@@ -1292,134 +1263,41 @@
                                   (if (string.eq selector "X")
                                     1
                                     0)]
-                                [debug-rendered : comptime.Expr
-                                  (if debug-selector?
-                                    (if integral?
-                                      (if debug-hex?
-                                        `(stdlib.format.format-u64-radix-core
-                                          ,radix-value
-                                          4
-                                          ,(comptime.expr-bool debug-uppercase?)
-                                          (!= ,alternate-expr 0))
-                                        display-rendered)
-                                      (match value-kind
-                                        ["bool"
-                                          (if borrowed?
-                                            `(if (deref ,value)
-                                              "true"
-                                              "false")
-                                            `(if ,value
-                                              "true"
-                                              "false"))]
-                                        ["unit" (comptime.expr-string "()")]
-                                        ["string"
-                                          (if borrowed?
-                                            `(stdlib.format.format-debug-string-core
-                                              ,value)
-                                            `(stdlib.format.format-debug-string-core
-                                              (& ,value)))]
-                                        ["str"
-                                          `(stdlib.format.format-debug-string-core
-                                            ,value)]
-                                        ["char"
-                                          (if borrowed?
-                                            `(stdlib.format.format-debug-char-core
-                                              (deref ,value))
-                                            `(stdlib.format.format-debug-char-core
-                                              ,value))]
-                                        ["f64"
-                                          (if borrowed?
-                                            `(stdlib.format.format-float-debug-core
-                                              (deref ,value))
-                                            `(stdlib.format.format-float-debug-core
-                                              ,value))]
-                                        ["f32"
-                                          (if borrowed?
-                                            `(stdlib.format.format-f32-debug-core
-                                              (deref ,value))
-                                            `(stdlib.format.format-f32-debug-core
-                                              ,value))]
-                                        ["ptr"
-                                          (if borrowed?
-                                            `(stdlib.format.format-pointer-core
-                                              (ptr->int (deref ,value)))
-                                            `(stdlib.format.format-pointer-core
-                                              (ptr->int ,value)))]
-                                        ["mut-ptr"
-                                          (if borrowed?
-                                            `(stdlib.format.format-pointer-core
-                                              (ptr->int (deref ,value)))
-                                            `(stdlib.format.format-pointer-core
-                                              (ptr->int ,value)))]
-                                        ["arguments"
-                                          (if borrowed?
-                                            `(stdlib.format.format-arguments-materialize
-                                              (deref ,value))
-                                            `(stdlib.format.format-arguments-materialize
-                                              ,value))]
-                                        ["struct"
-                                          (comptime.comptime-error
-                                            (comptime.string-append
-                                              "format: Debug is not implemented for nominal type "
-                                              diagnostic-value-key))]
-                                        ["enum"
-                                          (comptime.comptime-error
-                                            (comptime.string-append
-                                              "format: Debug is not implemented for nominal type "
-                                              diagnostic-value-key))]
-                                        ["region"
-                                          (comptime.comptime-error
-                                            (comptime.string-append
-                                              "format: Debug is not implemented for nominal type "
-                                              diagnostic-value-key))]
-                                        [_
-                                          (comptime.comptime-error
-                                            (comptime.string-append
-                                              "format: Debug is not implemented for type "
-                                              (comptime.string-append
-                                                diagnostic-value-key
-                                                (comptime.string-append
-                                                  "; type kind "
-                                                  value-kind))))]))
-                                    (comptime.expr-string ""))]
                                 [rendered
                                   : comptime.Expr
-                                  ;; CTFE evaluates this selector ladder before
-                                  ;; syntax macros such as `cond` are available.
+                                  ;; Macro CTFE runs before cond is available.
                                   ;; lint-allow: nested-if-ladder
-                                  (if debug-selector?
-                                    debug-rendered
-                                    (if radix-selector?
-                                      (if integral?
-                                        `(stdlib.format.format-u64-radix-core
-                                          ,radix-value
-                                          ,(comptime.expr-int radix-shift)
-                                          (!=
-                                            ,(comptime.expr-int radix-uppercase)
-                                            0)
-                                          (!= ,alternate-expr 0))
+                                  (if radix-selector?
+                                    (if integral?
+                                      `(stdlib.format.format-u64-radix-core
+                                        ,radix-value
+                                        ,(comptime.expr-int radix-shift)
+                                        (!=
+                                          ,(comptime.expr-int radix-uppercase)
+                                          0)
+                                        (!= ,alternate-expr 0))
+                                      (comptime.comptime-error
+                                        (comptime.string-append
+                                          "format: radix selector '"
+                                          (comptime.string-append
+                                            selector
+                                            (comptime.string-append
+                                              "' requires a fixed-width integer argument; got "
+                                              (type-key argument-type))))))
+                                    (if pointer-selector?
+                                      (if supported-pointer-argument?
+                                        (if borrowed?
+                                          `(stdlib.format.format-pointer-core
+                                            (ptr->int (deref ,value)))
+                                          `(stdlib.format.format-pointer-core
+                                            (ptr->int ,value)))
                                         (comptime.comptime-error
                                           (comptime.string-append
-                                            "format: radix selector '"
-                                            (comptime.string-append
-                                              selector
-                                              (comptime.string-append
-                                                "' requires a fixed-width integer argument; got "
-                                                (type-key argument-type))))))
-                                      (if pointer-selector?
-                                        (if supported-pointer-argument?
-                                          (if borrowed?
-                                            `(stdlib.format.format-pointer-core
-                                              (ptr->int (deref ,value)))
-                                            `(stdlib.format.format-pointer-core
-                                              (ptr->int ,value)))
-                                          (comptime.comptime-error
-                                            (comptime.string-append
-                                              "format: 'p' selector requires (Ptr T), (MutPtr T), or a shared borrow of a raw-pointer value; got "
-                                              (type-key argument-type))))
-                                        (if exponent-selector?
-                                          (comptime.expr-string "")
-                                          display-rendered))))]
+                                            "format: 'p' selector requires (Ptr T), (MutPtr T), or a shared borrow of a raw-pointer value; got "
+                                            (type-key argument-type))))
+                                      (if exponent-selector?
+                                        (comptime.expr-string "")
+                                        display-rendered)))]
                                 (if exponent-selector?
                                   (if (if integral?
                                     true
@@ -1443,111 +1321,35 @@
                                         "format: type selector is parsed but not supported yet: "
                                         selector))))
                                 (if (= sign 1)
-                                  (if (if numeric?
-                                    true
-                                    debug-selector?)
+                                  (if numeric?
                                     unit
                                     (comptime.comptime-error
                                       "format: '+' sign requires a numeric argument"))
                                   unit)
                                 (let
                                   [resolved-width : comptime.Expr
-                                    (if (= width-kind 0)
-                                      (comptime.expr-int 0)
-                                      (if (= width-kind 1)
-                                        width-value
-                                        (let
-                                          [count-type : comptime.Expr
-                                            width-type-source]
-                                          [count-kind : String
-                                            (type-kind count-type)]
-                                          (if (string.eq count-kind "i64")
-                                            `(stdlib.format.format-width-count-runtime
-                                              ,width-value)
-                                            (if (if (string.eq count-kind "ref")
-                                              (string.eq
-                                                (type-kind
-                                                  (comptime.reference-element-type
-                                                    count-type))
-                                                "i64")
-                                              (if (string.eq
-                                                count-kind
-                                                "mut-ref")
-                                                (string.eq
-                                                  (type-kind
-                                                    (comptime.reference-element-type
-                                                      count-type))
-                                                  "i64")
-                                                false))
-                                              `(stdlib.format.format-width-count-runtime
-                                                (deref ,width-value))
-                                              (comptime.comptime-error
-                                                "format: dynamic width argument must have exact type i64"))))))]
+                                    `(stdlib.format.format-count-resolved
+                                      ,width-kind-expr
+                                      ,(comptime.type-expr width-type-source)
+                                      ,width-value
+                                      "width")]
                                   [resolved-precision : comptime.Expr
-                                    (if (= precision-kind 0)
-                                      (comptime.expr-int 0)
-                                      (if (= precision-kind 1)
-                                        precision-value
-                                        (let
-                                          [count-type : comptime.Expr
-                                            precision-type-source]
-                                          [count-kind : String
-                                            (type-kind count-type)]
-                                          (if (string.eq count-kind "i64")
-                                            `(stdlib.format.format-precision-count-runtime
-                                              ,precision-value)
-                                            (if (if (string.eq count-kind "ref")
-                                              (string.eq
-                                                (type-kind
-                                                  (comptime.reference-element-type
-                                                    count-type))
-                                                "i64")
-                                              (if (string.eq
-                                                count-kind
-                                                "mut-ref")
-                                                (string.eq
-                                                  (type-kind
-                                                    (comptime.reference-element-type
-                                                      count-type))
-                                                  "i64")
-                                                false))
-                                              `(stdlib.format.format-precision-count-runtime
-                                                (deref ,precision-value))
-                                              (comptime.comptime-error
-                                                "format: dynamic precision argument must have exact type i64"))))))]
+                                    `(stdlib.format.format-count-resolved
+                                      ,precision-kind-expr
+                                      ,(comptime.type-expr
+                                        precision-type-source)
+                                      ,precision-value
+                                      "precision")]
                                   [precision-applies?
                                     : bool
-                                    ;; Macro CTFE runs before `cond` is available.
                                     ;; lint-allow: nested-if-ladder
                                     (if (= precision-kind 0)
                                       false
-                                      ;; lint-allow: nested-if-ladder
-                                      (if debug-selector?
-                                        ;; lint-allow: nested-if-ladder
+                                      (if exponent-selector?
+                                        true
                                         (if integral?
                                           false
-                                          (if raw-pointer?
-                                            false
-                                            (if arguments?
-                                              false
-                                              (not
-                                                (if (string.eq
-                                                  value-kind
-                                                  "string")
-                                                  true
-                                                  (if (string.eq
-                                                    value-kind
-                                                    "str")
-                                                    true
-                                                    (string.eq
-                                                      value-kind
-                                                      "char")))))))
-                                        (if exponent-selector?
-                                          true
-                                          (not
-                                            (if integral?
-                                              true
-                                              pointer-selector?)))))]
+                                          (not pointer-selector?))))]
                                   [default-options? : bool
                                     (if (= fill-code 32)
                                       (if (= alignment 0)
@@ -1580,11 +1382,7 @@
                                       width-var
                                       resolved-width)]
                                   [pointer-alternate? : bool
-                                    (if (if pointer-selector?
-                                      true
-                                      (if debug-selector?
-                                        raw-pointer?
-                                        false))
+                                    (if pointer-selector?
                                       (= alternate 1)
                                       false)]
                                   [effective-width : comptime.Expr
@@ -1747,48 +1545,21 @@
                                                 ,transported-precision))]
                                           [_ rendered])
                                         rendered))]
-                                  [formatted
-                                    : comptime.Expr
-                                    ;; Macro CTFE runs before `cond` is available.
-                                    ;; lint-allow: nested-if-ladder
-                                    (if (if debug-selector?
-                                      ;; lint-allow: nested-if-ladder
-                                      (if arguments?
-                                        true
-                                        (if (string.eq value-kind "string")
-                                          true
-                                          (if (string.eq value-kind "str")
-                                            true
-                                            (string.eq value-kind "char"))))
-                                      false)
+                                  [formatted : comptime.Expr
+                                    (if default-options?
                                       rendered-with-precision
-                                      (if default-options?
-                                        rendered-with-precision
-                                        (if numeric?
-                                          `(stdlib.format.format-apply-options
-                                            ,rendered-with-precision
-                                            true
-                                            (stdlib.format.FormatOptions
-                                              (cast ,fill-expr : char)
-                                              ,alignment-expr
-                                              ,sign-expr
-                                              (!= ,alternate-expr 0)
-                                              (!= ,effective-zero 0)
-                                              ,effective-width
-                                              (!= ,precision-kind-expr 0)
-                                              ,transported-precision))
-                                          `(stdlib.format.format-apply-options
-                                            ,rendered-with-precision
-                                            false
-                                            (stdlib.format.FormatOptions
-                                              (cast ,fill-expr : char)
-                                              ,alignment-expr
-                                              ,sign-expr
-                                              (!= ,alternate-expr 0)
-                                              (!= ,effective-zero 0)
-                                              ,effective-width
-                                              (!= ,precision-kind-expr 0)
-                                              ,transported-precision)))))]
+                                      `(stdlib.format.format-apply-options
+                                        ,rendered-with-precision
+                                        ,(comptime.expr-bool numeric?)
+                                        (stdlib.format.FormatOptions
+                                          (cast ,fill-expr : char)
+                                          ,alignment-expr
+                                          ,sign-expr
+                                          (!= ,alternate-expr 0)
+                                          (!= ,effective-zero 0)
+                                          ,effective-width
+                                          (!= ,precision-kind-expr 0)
+                                          ,transported-precision)))]
                                   [precision-checked : comptime.Expr
                                     (if precision-runtime?
                                       (comptime.expr-let-scope
@@ -1821,6 +1592,868 @@
           (comptime.comptime-error
             "format: internal alignment option is malformed")])]
     [_ (comptime.comptime-error "format: internal fill option is malformed")]))
+
+;: Debug state supplied to an owner hook. Only Debug child dispatch spends
+;: the remaining depth, and only aggregate entries advance indentation.
+(defstruct DebugContext
+  (options DebugOptions)
+  (remaining-depth i64)
+  (indentation i64)
+  (width-present bool))
+
+;: Read the resolved options for a custom Debug layout.
+(define (debug-options [context : DebugContext]) : DebugOptions
+  context.options)
+
+;: Whether a Debug child can be entered.
+(define (debug-has-depth? [context : DebugContext]) : bool
+  (> context.remaining-depth 0))
+
+;: Pass the same options to a child with one fewer remaining descent.
+(define (debug-descend [context : DebugContext]) : DebugContext
+  (DebugContext
+    context.options
+    (- context.remaining-depth 1)
+    context.indentation
+    context.width-present))
+
+;: Record a hook failure while preserving any earlier destination error.
+(define (debug-note-result!
+  [formatter : (&mut Formatter)]
+  [result : FormatResult]) : unit
+  (match result
+    [(FormatOk) unit]
+    [(FormatErr status)
+      (when (= formatter.status 0) (set! formatter.status status))]))
+
+;: Signature witness for the arguments following a shared nominal receiver.
+(define (debug-hook-tail
+  [_formatter : (&mut Formatter)]
+  [_context : DebugContext]) : FormatResult
+  FormatOk)
+
+;: Invoke an owner hook without ever constructing a first-class function value.
+(defmacro (debug-owner-call!
+  [T : type]
+  [value : comptime.Expr]
+  [formatter : comptime.Expr]
+  [context : comptime.Expr]) : unit
+  (let
+    [info : comptime.ExprList
+      (comptime.borrowed-owner-hook
+        T
+        "debug"
+        (comptime.module-value-type "stdlib.format" "debug-hook-tail"))]
+    [hook : comptime.Expr (comptime.expr-int 0)]
+    (if (= (comptime.expr-list-length info) 2)
+      (set! hook (comptime.expr-list-nth info 1))
+      unit)
+    `(stdlib.format.debug-owner-dispatch!
+      ,(comptime.type-expr T)
+      ,(comptime.expr-list-nth info 0)
+      ,hook
+      ,value
+      ,formatter
+      ,context)))
+
+;: Invoke a classified owner hook or diagnose its canonical signature.
+(defmacro (debug-owner-dispatch!
+  [T : type]
+  [status-expr : comptime.Expr]
+  [hook : comptime.Expr]
+  [value : comptime.Expr]
+  [formatter : comptime.Expr]
+  [context : comptime.Expr]) : unit
+  (match status-expr
+    [(comptime.Expr.Int status)
+      (if (if (= status 1)
+        true
+        (= status 2))
+        `(let
+          [result (,hook (& ,value) ,formatter ,context)]
+          (stdlib.format.debug-note-result! ,formatter result))
+        (let
+          [canonical-module : String (type-nominal-module T)]
+          [nominal : String (type-nominal-name T)]
+          [owner : String
+            (if (string.eq canonical-module "")
+              "<entry module>"
+              canonical-module)]
+          [expected : String
+            (comptime.string-append
+              "; expected debug or debug-"
+              (comptime.string-append
+                nominal
+                (comptime.string-append
+                  " : (-> (& "
+                  (comptime.string-append
+                    nominal
+                    ") (&mut stdlib.format.Formatter) stdlib.format.DebugContext stdlib.format.FormatResult)"))))]
+          [reason : String
+            (if (= status 0)
+              "format: Debug is not implemented for nominal type "
+              (if (= status 3)
+                "format: wrong-shaped Debug hook for nominal type "
+                "format: ambiguous Debug hooks for nominal type "))]
+          (comptime.comptime-error
+            (comptime.string-append
+              reason
+              (comptime.string-append
+                nominal
+                (comptime.string-append
+                  " in canonical module "
+                  (comptime.string-append owner expected)))))))]
+    [_ (comptime.comptime-error "format: invalid Debug hook classification")]))
+
+;: Render an integer in the requested Debug mode and apply its layout.
+(define (debug-integer
+  [signed : i64]
+  [bits : u64]
+  [signed? : bool]
+  [options : DebugOptions]) : String
+  (let
+    [rendered : String
+      (match options.integer-mode
+        [(DebugDecimal)
+          (if signed?
+            (string.int->string signed)
+            (format-u64-core bits))]
+        [(DebugLowerHex)
+          (format-u64-radix-core bits 4 false options.format-options.alternate)]
+        [(DebugUpperHex)
+          (format-u64-radix-core bits 4 true options.format-options.alternate)])]
+    (format-apply-options rendered true options.format-options)))
+
+;: Render an f64 with resolved Debug precision and layout.
+(define (debug-float64 [value : f64] [options : FormatOptions]) : String
+  (format-apply-options
+    (if options.precision-present
+      (format-float-fixed-core value options.precision)
+      (format-float-debug-core value))
+    true
+    options))
+
+;: Render an f32 with resolved Debug precision and layout.
+(define (debug-float32 [value : f32] [options : FormatOptions]) : String
+  (format-apply-options
+    (if options.precision-present
+      (format-f32-fixed-core value options.precision)
+      (format-f32-debug-core value))
+    true
+    options))
+
+;: Render an exposed raw pointer address with resolved Debug layout.
+(define (debug-pointer [address : u64] [context : DebugContext]) : String
+  (let
+    [options : FormatOptions context.options.format-options]
+    (when
+      options.alternate
+      (set! options.sign-aware-zero-pad true)
+      (unless context.width-present (set! options.width 18)))
+    (format-apply-options (format-pointer-core address) true options)))
+
+;: Render one value at the current Debug depth through the shared Formatter.
+(defmacro (debug-render-resolved!
+  [T : type]
+  [value : comptime.Expr]
+  [formatter : comptime.Expr]
+  [context : comptime.Expr]) : unit
+  (let
+    [kind : String (type-kind T)]
+    [options : comptime.Expr `(stdlib.format.debug-options ,context)]
+    [integer? : bool
+      (match kind
+        ["i8" true]
+        ["i16" true]
+        ["i32" true]
+        ["i64" true]
+        ["u8" true]
+        ["u16" true]
+        ["u32" true]
+        ["u64" true]
+        [_ false])]
+    [reference? : bool
+      (match kind
+        ["ref" true]
+        ["mut-ref" true]
+        [_ false])]
+    [nominal? : bool
+      (match kind
+        ["struct" true]
+        ["enum" true]
+        [_ false])]
+    ;; Macro CTFE runs before cond is available.
+    ;; lint-allow: nested-if-ladder
+    (if (string.eq kind "region")
+      `(stdlib.format.debug-projection! (& ,value) ,formatter ,context)
+      (if nominal?
+        `(stdlib.format.debug-owner-call!
+          ,(comptime.type-expr T)
+          ,value
+          ,formatter
+          ,context)
+        (if reference?
+          (let
+            [element : comptime.Expr (comptime.reference-element-type T)]
+            (if (string.eq (type-kind element) "str")
+              `(stdlib.format.debug-child-dispatch!
+                ,formatter
+                ,context
+                stdlib.format.debug-render-str!
+                ,value)
+              `(stdlib.format.debug-child-resolved!
+                ,(comptime.type-expr element)
+                (deref ,value)
+                ,formatter
+                ,context)))
+          (if (string.eq kind "box")
+            `(stdlib.format.debug-child-dispatch!
+              ,formatter
+              ,context
+              stdlib.format.debug-box-element!
+              ,(comptime.type-expr (box-element-type T))
+              ,value)
+            (if (if (string.eq kind "tuple")
+              (if (= (tuple-element-count T) 2)
+                (if (string.eq (type-kind (tuple-element-type T 0)) "function")
+                  (string.eq (type-kind (tuple-element-type T 1)) "tuple")
+                  false)
+                false)
+              false)
+              `(stdlib.format.debug-arguments!
+                ,(comptime.type-expr T)
+                ,value
+                ,formatter)
+              (let
+                [common : comptime.Expr `(stdlib.format.debug-layout ,context)]
+                [rendered : comptime.Expr
+                  (if integer?
+                    (let
+                      [name : String
+                        (comptime.syntax-name-fresh "__tl_debug_integer")]
+                      [v : comptime.Expr (comptime.expr-var name)]
+                      [signed? : bool
+                        (match kind
+                          ["i8" true]
+                          ["i16" true]
+                          ["i32" true]
+                          ["i64" true]
+                          [_ false])]
+                      [bits : comptime.Expr
+                        (match kind
+                          ["i8" `(cast (cast ,v : u8) : u64)]
+                          ["i16" `(cast (cast ,v : u16) : u64)]
+                          ["i32" `(cast (cast ,v : u32) : u64)]
+                          [_ `(cast ,v : u64)])]
+                      (comptime.expr-let-scope
+                        name
+                        value
+                        `(stdlib.format.debug-integer
+                          (cast ,v : i64)
+                          ,bits
+                          ,(comptime.expr-bool signed?)
+                          ,options)))
+                    (match kind
+                      ["bool"
+                        `(stdlib.format.format-apply-options
+                          (if ,value
+                            "true"
+                            "false")
+                          false
+                          ,common)]
+                      ["unit"
+                        `(begin
+                          ,value
+                          (stdlib.format.format-apply-options
+                            "()"
+                            false
+                            ,common))]
+                      ["char" `(stdlib.format.format-debug-char-core ,value)]
+                      ["string"
+                        `(stdlib.format.format-debug-string-core (& ,value))]
+                      ["f32" `(stdlib.format.debug-float32 ,value ,common)]
+                      ["f64" `(stdlib.format.debug-float64 ,value ,common)]
+                      ["ptr"
+                        `(stdlib.format.debug-pointer
+                          (ptr->int ,value)
+                          ,context)]
+                      ["mut-ptr"
+                        `(stdlib.format.debug-pointer
+                          (ptr->int ,value)
+                          ,context)]
+                      [_
+                        (comptime.comptime-error
+                          (comptime.string-append
+                            "format: Debug is not implemented for type "
+                            (type-key T)))]))]
+                `(stdlib.format.formatter-write-string! ,formatter ,rendered)))))))))
+
+;: Whether this Formatter can accept another write.
+(define (debug-formatter-ready? [formatter : (& Formatter)]) : bool
+  (= formatter.status 0))
+
+;: Read the common layout options from an inherited Debug context.
+(define (debug-layout [context : DebugContext]) : FormatOptions
+  context.options.format-options)
+
+;: Write a quoted Debug string slice to the supplied Formatter.
+(define (debug-render-str!
+  [value : (& str)]
+  [formatter : (&mut Formatter)]
+  [_context : DebugContext]) : unit
+  (formatter-write-string! formatter (format-debug-string-core value)))
+
+;: A shared borrow introduced for a region-tagged projection is transport,
+;: so only a real checked reference or a builder entry spends depth.
+(defmacro (debug-projection!
+  [borrowed : comptime.Expr]
+  [formatter : comptime.Expr]
+  [context : comptime.Expr]) : unit
+  (let
+    [referent : comptime.Expr
+      (comptime.reference-element-type (comptime.expr-type borrowed))]
+    (if (string.eq (type-kind referent) "str")
+      `(stdlib.format.debug-render-str! ,borrowed ,formatter ,context)
+      `(stdlib.format.debug-render-resolved!
+        ,(comptime.type-expr referent)
+        (deref ,borrowed)
+        ,formatter
+        ,context))))
+
+;: Borrow the Box after checking depth, including when the Box is a temporary.
+(defmacro (debug-box-element!
+  [T : type]
+  [value : comptime.Expr]
+  [formatter : comptime.Expr]
+  [context : comptime.Expr]) : unit
+  (let
+    [name : String (comptime.syntax-name-fresh "__tl_debug_box")]
+    [borrowed : comptime.Expr (comptime.expr-var name)]
+    (comptime.expr-shared-let-scope
+      name
+      value
+      `(stdlib.format.debug-render-resolved!
+        ,(comptime.type-expr T)
+        (deref (deref ,borrowed))
+        ,formatter
+        ,context))))
+
+;: Dispatch a child lazily so depth elision also skips its projection.
+(defmacro (debug-child-dispatch!
+  [formatter : comptime.Expr]
+  [context : comptime.Expr]
+  [render : comptime.Expr]
+  [operands : comptime.Expr ...]) : unit
+  (let
+    [name : String (comptime.syntax-name-fresh "__tl_debug_context")]
+    [ctx : comptime.Expr (comptime.expr-var name)]
+    (comptime.expr-let-scope
+      name
+      context
+      `(if (stdlib.format.debug-formatter-ready? ,formatter)
+        (if (stdlib.format.debug-has-depth? ,ctx)
+          (,render ,@operands ,formatter (stdlib.format.debug-descend ,ctx))
+          (stdlib.format.formatter-write-string! ,formatter "..."))
+        unit))))
+
+;: Dispatch a child with an already resolved type through the depth guard.
+(defmacro (debug-child-resolved!
+  [T : type]
+  [value : comptime.Expr]
+  [formatter : comptime.Expr]
+  [context : comptime.Expr]) : unit
+  `(stdlib.format.debug-child-dispatch!
+    ,formatter
+    ,context
+    stdlib.format.debug-render-resolved!
+    ,(comptime.type-expr T)
+    ,value))
+
+;: Write one Debug child from an owner hook or a generated renderer.
+(defmacro (debug-child!
+  [formatter : comptime.Expr]
+  [context : comptime.Expr]
+  [value : comptime.Expr]) : unit
+  `(stdlib.format.debug-child-resolved!
+    ,(comptime.type-expr (comptime.expr-type value))
+    ,value
+    ,formatter
+    ,context))
+
+;: Borrowed replay uses the address of the live Formatter for one renderer call.
+(unsafe
+  (define (formatter-reference-address [formatter : (&mut Formatter)]) : i64
+    (unsafe
+      (cast (ptr-read (ptr-cast (ptr-addr-of formatter) : (Ptr u64))) : i64))))
+
+;: Replay a retained plan against the current exclusively borrowed formatter.
+(defmacro (debug-arguments!
+  [T : type]
+  [value : comptime.Expr]
+  [formatter : comptime.Expr]) : unit
+  (let
+    [name : String (comptime.syntax-name-fresh "__tl_debug_arguments")]
+    [borrowed : comptime.Expr (comptime.expr-var name)]
+    (comptime.expr-shared-let-scope
+      name
+      value
+      `(let
+        [address
+          (unsafe
+            (stdlib.format.formatter-reference-address ,formatter))]
+        (stdlib.format.format-arguments-render-at-resolved!
+          ,(comptime.type-expr T)
+          1
+          ,borrowed
+          address)
+        unit))))
+
+;; All five roles share the punctuation state and hold the same exclusive loan.
+;: Delimiter and separator policy shared by the Debug builder roles.
+(defenum DebugBuilderKind
+  (List)
+  (Tuple)
+  (Variant)
+  (Struct)
+  (Map)
+  (Set))
+
+;: Exclusive Formatter loan, inherited context and punctuation state.
+(defstruct DebugBuilderState
+  (:lifetimes sink)
+  (formatter (&mut sink Formatter))
+  (context DebugContext)
+  (kind DebugBuilderKind)
+  (entries i64))
+
+;: List builder with square brackets.
+(defstruct DebugList
+  (:lifetimes sink)
+  (state (DebugBuilderState sink)))
+
+;: Tuple or tuple-variant builder with parentheses.
+(defstruct DebugTuple
+  (:lifetimes sink)
+  (state (DebugBuilderState sink)))
+
+;: Named struct builder with named fields.
+(defstruct DebugStruct
+  (:lifetimes sink)
+  (state (DebugBuilderState sink)))
+
+;: Map builder with key/value entries.
+(defstruct DebugMap
+  (:lifetimes sink)
+  (state (DebugBuilderState sink)))
+
+;: Set builder with brace-delimited entries.
+(defstruct DebugSet
+  (:lifetimes sink)
+  (state (DebugBuilderState sink)))
+
+;: Write the opening text and hold the Formatter loan for the builder.
+(define (debug-builder
+  [formatter : (&mut sink Formatter)]
+  [context : DebugContext]
+  [kind : DebugBuilderKind]
+  [prefix : String]) : (DebugBuilderState sink)
+  (formatter-write-string! formatter prefix)
+  (DebugBuilderState formatter context kind 0))
+
+;: Open a list and retain the supplied Formatter and Debug context.
+(define (debug-list
+  [formatter : (&mut sink Formatter)]
+  [context : DebugContext]) : (DebugList sink)
+  (DebugList (debug-builder formatter context DebugBuilderKind.List "[")))
+
+;: Open a tuple and retain the supplied Formatter and Debug context.
+(define (debug-tuple
+  [formatter : (&mut sink Formatter)]
+  [context : DebugContext]) : (DebugTuple sink)
+  (DebugTuple (debug-builder formatter context DebugBuilderKind.Tuple "(")))
+
+;: Start a named variant with optional parenthesized payloads.
+(define (debug-variant
+  [formatter : (&mut sink Formatter)]
+  [context : DebugContext]
+  [name : String]) : (DebugTuple sink)
+  (DebugTuple (debug-builder formatter context DebugBuilderKind.Variant name)))
+
+;: Start a named struct with optional named fields.
+(define (debug-struct
+  [formatter : (&mut sink Formatter)]
+  [context : DebugContext]
+  [name : String]) : (DebugStruct sink)
+  (DebugStruct (debug-builder formatter context DebugBuilderKind.Struct name)))
+
+;: Open a map and retain the supplied Formatter and Debug context.
+(define (debug-map [formatter : (&mut sink Formatter)] [context : DebugContext]) : (DebugMap
+    sink)
+  (DebugMap (debug-builder formatter context DebugBuilderKind.Map "{")))
+
+;: Open a set and retain the supplied Formatter and Debug context.
+(define (debug-set [formatter : (&mut sink Formatter)] [context : DebugContext]) : (DebugSet
+    sink)
+  (DebugSet (debug-builder formatter context DebugBuilderKind.Set "{")))
+
+;: Write four ASCII spaces for each aggregate indentation level.
+(define (debug-indent! [formatter : (&mut Formatter)] [levels : i64]) : unit
+  (let
+    [level : i64 0]
+    (while (and (< level levels) (debug-formatter-ready? formatter))
+      (formatter-write-string! formatter "    ")
+      (+= level 1))))
+
+;: Write the entry separator and supply its aggregate indentation.
+(define (debug-builder-before!
+  [state : (&mut builder (DebugBuilderState sink))]) : DebugContext
+  (let
+    [context : DebugContext (clone.deep state.context)]
+    [pretty? : bool context.options.format-options.alternate]
+    [indentation : i64 (+ context.indentation 1)]
+    (if (= state.entries 0)
+      (match state.kind
+        [(DebugBuilderKind.Struct)
+          (formatter-write-string!
+            state.formatter
+            (if pretty?
+              " {"
+              " { "))]
+        [(DebugBuilderKind.Variant)
+          (formatter-write-string! state.formatter "(")]
+        [_ unit])
+      (unless pretty? (formatter-write-string! state.formatter ", ")))
+    (when
+      pretty?
+      (formatter-write-string! state.formatter "\n")
+      (debug-indent! state.formatter indentation))
+    (set!
+      state.entries
+      (if (= state.entries 0)
+        1
+        2))
+    (DebugContext
+      context.options
+      context.remaining-depth
+      indentation
+      context.width-present)))
+
+;: Write the trailing comma for one pretty entry.
+(define (debug-builder-after! [state : (&mut builder (DebugBuilderState sink))]) : unit
+  (when
+    state.context.options.format-options.alternate
+    (formatter-write-string! state.formatter ",")))
+
+;: Consume builder state and report the first Formatter failure.
+(define (debug-builder-finish [state : (DebugBuilderState sink)]) : FormatResult
+  (let
+    [pretty? : bool state.context.options.format-options.alternate]
+    (when
+      (and pretty? (> state.entries 0))
+      (formatter-write-string! state.formatter "\n")
+      (debug-indent! state.formatter state.context.indentation))
+    (match state.kind
+      [(DebugBuilderKind.List) (formatter-write-string! state.formatter "]")]
+      [(DebugBuilderKind.Tuple)
+        (when
+          (and (not pretty?) (= state.entries 1))
+          (formatter-write-string! state.formatter ","))
+        (formatter-write-string! state.formatter ")")]
+      [(DebugBuilderKind.Variant)
+        (when (> state.entries 0) (formatter-write-string! state.formatter ")"))]
+      [(DebugBuilderKind.Struct)
+        (when
+          (> state.entries 0)
+          (formatter-write-string!
+            state.formatter
+            (if pretty?
+              "}"
+              " }")))]
+      [(or (DebugBuilderKind.Map) (DebugBuilderKind.Set))
+        (formatter-write-string! state.formatter "}")])
+    (formatter-result state.formatter)))
+
+;: Consume a list builder and report the formatter's first error, if any.
+(define (debug-list-finish [builder : (DebugList sink)]) : FormatResult
+  (debug-builder-finish builder.state))
+
+;: Consume a tuple builder and report the formatter's first error, if any.
+(define (debug-tuple-finish [builder : (DebugTuple sink)]) : FormatResult
+  (debug-builder-finish builder.state))
+
+;: Consume a struct builder and report the formatter's first error, if any.
+(define (debug-struct-finish [builder : (DebugStruct sink)]) : FormatResult
+  (debug-builder-finish builder.state))
+
+;: Consume a map builder and report the formatter's first error, if any.
+(define (debug-map-finish [builder : (DebugMap sink)]) : FormatResult
+  (debug-builder-finish builder.state))
+
+;: Consume a set builder and report the formatter's first error, if any.
+(define (debug-set-finish [builder : (DebugSet sink)]) : FormatResult
+  (debug-builder-finish builder.state))
+
+;: Reborrow the punctuation state of a list builder.
+(define (debug-list-state [builder : (&mut builder (DebugList sink))]) : (&mut
+    builder
+    (DebugBuilderState sink))
+  (&mut builder.state))
+
+;: Reborrow the punctuation state of a tuple builder.
+(define (debug-tuple-state [builder : (&mut builder (DebugTuple sink))]) : (&mut
+    builder
+    (DebugBuilderState sink))
+  (&mut builder.state))
+
+;: Reborrow the punctuation state of a struct builder.
+(define (debug-struct-state [builder : (&mut builder (DebugStruct sink))]) : (&mut
+    builder
+    (DebugBuilderState sink))
+  (&mut builder.state))
+
+;: Reborrow the punctuation state of a map builder.
+(define (debug-map-state [builder : (&mut builder (DebugMap sink))]) : (&mut
+    builder
+    (DebugBuilderState sink))
+  (&mut builder.state))
+
+;: Reborrow the punctuation state of a set builder.
+(define (debug-set-state [builder : (&mut builder (DebugSet sink))]) : (&mut
+    builder
+    (DebugBuilderState sink))
+  (&mut builder.state))
+
+;: Write an entry through the common builder state. Child expressions stay
+;: inside the depth and writer-status guards in debug-child!.
+(defmacro (debug-builder-entry!
+  [state-expr : comptime.Expr]
+  [prefix-kind : comptime.Expr]
+  [prefix : comptime.Expr]
+  [value : comptime.Expr]) : unit
+  (let
+    [name : String (comptime.syntax-name-fresh "__tl_debug_builder")]
+    [state : comptime.Expr (comptime.expr-var name)]
+    [formatter : comptime.Expr (comptime.expr-struct-get state "formatter")]
+    [context-name : String
+      (comptime.syntax-name-fresh "__tl_debug_entry_context")]
+    [context : comptime.Expr (comptime.expr-var context-name)]
+    [write-prefix : comptime.Expr
+      (match prefix-kind
+        [(comptime.Expr.Int kind)
+          (if (= kind 1)
+            `(stdlib.format.debug-entry-field ,formatter ,prefix)
+            (if (= kind 2)
+              `(begin
+                (stdlib.format.debug-child! ,formatter ,context ,prefix)
+                (stdlib.format.formatter-write-string! ,formatter ": "))
+              `unit))]
+        [_ (comptime.comptime-error "format: malformed Debug builder prefix")])]
+    (comptime.expr-let-scope
+      name
+      state-expr
+      (comptime.expr-let-scope
+        context-name
+        `(stdlib.format.debug-builder-before! ,state)
+        `(begin
+          ,write-prefix
+          (stdlib.format.debug-child! ,formatter ,context ,value)
+          (stdlib.format.debug-builder-after! ,state))))))
+
+;: Write a named field prefix and the space before its value.
+(define (debug-entry-field [formatter : (&mut Formatter)] [name : String]) : unit
+  (formatter-write-string! formatter name)
+  (formatter-write-string! formatter ": "))
+
+;: Add an entry to a list builder.
+(defmacro (debug-list-entry! [builder : comptime.Expr] [value : comptime.Expr]) : unit
+  `(stdlib.format.debug-builder-entry!
+    (stdlib.format.debug-list-state ,builder)
+    0
+    unit
+    ,value))
+
+;: Add an entry to a tuple builder.
+(defmacro (debug-tuple-entry! [builder : comptime.Expr] [value : comptime.Expr]) : unit
+  `(stdlib.format.debug-builder-entry!
+    (stdlib.format.debug-tuple-state ,builder)
+    0
+    unit
+    ,value))
+
+;: Add a named field to a struct builder.
+(defmacro (debug-struct-field!
+  [builder : comptime.Expr]
+  [field : comptime.Expr]
+  [value : comptime.Expr]) : unit
+  `(stdlib.format.debug-builder-entry!
+    (stdlib.format.debug-struct-state ,builder)
+    1
+    ,field
+    ,value))
+
+;: Add a key/value entry to a map builder.
+(defmacro (debug-map-entry!
+  [builder : comptime.Expr]
+  [key : comptime.Expr]
+  [value : comptime.Expr]) : unit
+  `(stdlib.format.debug-builder-entry!
+    (stdlib.format.debug-map-state ,builder)
+    2
+    ,key
+    ,value))
+
+;: Add an entry to a set builder.
+(defmacro (debug-set-entry! [builder : comptime.Expr] [value : comptime.Expr]) : unit
+  `(stdlib.format.debug-builder-entry!
+    (stdlib.format.debug-set-state ,builder)
+    0
+    unit
+    ,value))
+
+;: Resolve dynamic count operands without weakening their exact i64 contract.
+(defmacro (format-count-resolved
+  [kind-expr : comptime.Expr]
+  [T : type]
+  [value : comptime.Expr]
+  [count-name : comptime.Expr]) : comptime.Expr
+  (match kind-expr
+    [(comptime.Expr.Int kind)
+      (if (= kind 0)
+        (comptime.expr-int 0)
+        (if (= kind 1)
+          value
+          (let
+            [name : String (comptime.expr-string-value count-name)]
+            [check : comptime.Expr
+              (if (string.eq name "width")
+                `stdlib.format.format-width-count-runtime
+                `stdlib.format.format-precision-count-runtime)]
+            [type-name : String (type-kind T)]
+            [message : String
+              (comptime.string-append
+                "format: dynamic "
+                (comptime.string-append
+                  name
+                  " argument must have exact type i64"))]
+            (match type-name
+              ["i64" `(,check ,value)]
+              ["ref"
+                (if (string.eq
+                  (type-kind (comptime.reference-element-type T))
+                  "i64")
+                  `(,check (deref ,value))
+                  (comptime.comptime-error message))]
+              ["mut-ref"
+                (if (string.eq
+                  (type-kind (comptime.reference-element-type T))
+                  "i64")
+                  `(,check (deref ,value))
+                  (comptime.comptime-error message))]
+              [_ (comptime.comptime-error message)]))))]
+    [_ (comptime.comptime-error "format: internal count option is malformed")]))
+
+;: Run the Debug root against the Formatter stored in a synchronous sink cell.
+(defmacro (format-debug-at!
+  [T : type]
+  [address : comptime.Expr]
+  [value : comptime.Expr]
+  [context : comptime.Expr]
+  [transported-expr : comptime.Expr]) : String
+  (match transported-expr
+    [(comptime.Expr.Int transported)
+      (let
+        [body : comptime.Expr
+          (if (= transported 1)
+            `(stdlib.format.debug-projection! ,value sink root-context)
+            `(stdlib.format.debug-render-resolved!
+              ,(comptime.type-expr T)
+              ,value
+              sink
+              root-context))]
+        `(let
+          [slot : (MutPtr stdlib.format.Formatter)
+            (unsafe
+              (int->ptr
+                (cast ,address : u64)
+                : (MutPtr stdlib.format.Formatter)))]
+          [formatter : stdlib.format.Formatter
+            (unsafe
+              (ptr-read (ptr-cast slot : (Ptr stdlib.format.Formatter))))]
+          [root-context : stdlib.format.DebugContext ,context]
+          (let
+            [sink (&mut formatter)]
+            (when (stdlib.format.debug-formatter-ready? sink) ,body))
+          (unsafe
+            (ptr-write! slot formatter))
+          ""))]
+    [_ (comptime.comptime-error "format: internal Debug capture is malformed")]))
+
+;: Resolve the options once and initiate one top-level Debug context.
+(defmacro (format-debug-root-resolved!
+  [prefix : comptime.Expr]
+  [transported-expr : comptime.Expr]
+  [T : type]
+  [value : comptime.Expr]
+  [width-source : type]
+  [width : comptime.Expr]
+  [precision-source : type]
+  [precision : comptime.Expr]
+  [fill-expr : comptime.Expr]
+  [alignment-expr : comptime.Expr]
+  [sign-expr : comptime.Expr]
+  [alternate-expr : comptime.Expr]
+  [zero-expr : comptime.Expr]
+  [width-kind-expr : comptime.Expr]
+  [precision-kind-expr : comptime.Expr]
+  [selector-expr : comptime.Expr]) : String
+  (match prefix
+    [(comptime.Expr.Call _ items)
+      (let
+        [mode : comptime.Expr
+          (match (comptime.expr-string-value selector-expr)
+            ["x?" `stdlib.format.DebugLowerHex]
+            ["X?" `stdlib.format.DebugUpperHex]
+            [_ `stdlib.format.DebugDecimal])]
+        [context : comptime.Expr
+          `(stdlib.format.DebugContext
+            (stdlib.format.DebugOptions
+              (stdlib.format.FormatOptions
+                (cast ,fill-expr : char)
+                ,alignment-expr
+                ,sign-expr
+                (!= ,alternate-expr 0)
+                (!= ,zero-expr 0)
+                (stdlib.format.format-count-resolved
+                  ,width-kind-expr
+                  ,(comptime.type-expr width-source)
+                  ,width
+                  "width")
+                (!= ,precision-kind-expr 0)
+                (stdlib.format.format-count-resolved
+                  ,precision-kind-expr
+                  ,(comptime.type-expr precision-source)
+                  ,precision
+                  "precision"))
+              ,mode)
+            64
+            0
+            (!= ,width-kind-expr 0))]
+        [type-literal : comptime.Expr (comptime.type-expr T)]
+        (if (= (comptime.expr-list-length items) 0)
+          `(stdlib.format.format-materialize-at!
+            stdlib.format.format-debug-at!
+            ,type-literal
+            ,value
+            ,context
+            ,transported-expr)
+          `(stdlib.format.format-debug-at!
+            ,type-literal
+            ,(comptime.expr-list-nth items 0)
+            ,value
+            ,context
+            ,transported-expr)))]
+    [_
+      (comptime.comptime-error "format: internal terminal prefix is malformed")]))
 
 ;: Finish a classified value/count triplet by invoking one central terminal.
 ;: `prefix` is empty for String materialization and carries the formatter
@@ -1863,54 +2496,26 @@
             (comptime.reference-element-type value-source)
             value-source)]
         [element-kind : String (type-kind element-type)]
-        [nested-debug-reference? : bool
-          (if debug-selector?
-            (if source-reference?
-              (if (string.eq element-kind "ref")
-                true
-                (string.eq element-kind "mut-ref"))
-              false)
-            false)]
         ;; Borrowing a tagged value gives the formatter the referent's
         ;; shape. The borrow keeps its owner live through the formatting call.
-        (if (string.eq element-kind "region")
+        (if debug-selector?
           (let
-            [name : String
-              (comptime.syntax-name-fresh "__tl_format_tagged_value")]
-            [borrowed : comptime.Expr (comptime.expr-var name)]
-            [place : comptime.Expr
-              (if source-reference?
-                `(deref ,value-runtime)
-                value-runtime)]
-            (comptime.expr-shared-let-scope
-              name
-              place
-              `(stdlib.format.format-classify-value
-                ,terminal
-                ,prefix
-                ,borrowed
-                ,fill-expr
-                ,alignment-expr
-                ,sign-expr
-                ,alternate-expr
-                ,zero-expr
-                ,width-kind-expr
-                (__tl_format_typed_argument
-                  ,(comptime.type-expr width-source)
-                  0
-                  ,width-runtime)
-                ,precision-kind-expr
-                (__tl_format_typed_argument
-                  ,(comptime.type-expr precision-source)
-                  0
-                  ,precision-runtime)
-                ,selector-expr)))
-          (if nested-debug-reference?
-            `(stdlib.format.format-classified-call
-              ,terminal
+            ;; The parser already records synthetic shared captures in its
+            ;; generated binding names. That borrow is transport for Debug.
+            [transported : i64 0]
+            (match value-runtime
+              [(comptime.Expr.Var name)
+                (if (> (string.string-length name) 12)
+                  (if (= (cast (string.string-ref name 12) : i64) 115)
+                    (set! transported 1)
+                    unit)
+                  unit)]
+              [_ unit])
+            `(stdlib.format.format-debug-root-resolved!
               ,prefix
-              ,(comptime.type-expr element-type)
-              (deref ,value-runtime)
+              ,(comptime.expr-int transported)
+              ,(comptime.type-expr value-source)
+              ,value-runtime
               ,(comptime.type-expr width-source)
               ,width-runtime
               ,(comptime.type-expr precision-source)
@@ -1922,7 +2527,39 @@
               ,zero-expr
               ,width-kind-expr
               ,precision-kind-expr
-              ,selector-expr)
+              ,selector-expr))
+          (if (string.eq element-kind "region")
+            (let
+              [name : String
+                (comptime.syntax-name-fresh "__tl_format_tagged_value")]
+              [borrowed : comptime.Expr (comptime.expr-var name)]
+              [place : comptime.Expr
+                (if source-reference?
+                  `(deref ,value-runtime)
+                  value-runtime)]
+              (comptime.expr-shared-let-scope
+                name
+                place
+                `(stdlib.format.format-classify-value
+                  ,terminal
+                  ,prefix
+                  ,borrowed
+                  ,fill-expr
+                  ,alignment-expr
+                  ,sign-expr
+                  ,alternate-expr
+                  ,zero-expr
+                  ,width-kind-expr
+                  (__tl_format_typed_argument
+                    ,(comptime.type-expr width-source)
+                    0
+                    ,width-runtime)
+                  ,precision-kind-expr
+                  (__tl_format_typed_argument
+                    ,(comptime.type-expr precision-source)
+                    0
+                    ,precision-runtime)
+                  ,selector-expr)))
             `(,terminal
               ,(comptime.type-expr value-source)
               ,@prefix-items
@@ -2338,12 +2975,11 @@
       scoped
       (comptime.expr-shared-let-scope value-name runtime-value scoped))))
 
-;: Materialize one direct owner hook through the same growable String
-;: destination used when retained Arguments are converted to a String.
-(defmacro (format-direct-hook-materialize
-  [source-type : type]
-  [runtime-value : comptime.Expr]
-  [hook : comptime.Expr]) : String
+;: Materialize a synchronous Formatter renderer into one String.
+(defmacro (format-materialize-at!
+  [render : comptime.Expr]
+  [source-type : comptime.Expr]
+  [operands : comptime.Expr ...]) : String
   `(let
     [__tl_format_direct_sink
       (stdlib.format.ArgumentsStringSink (__tl_make-array u8 64) 0)]
@@ -2375,11 +3011,7 @@
               : (Ptr u8)))
           : i64))]
     [__tl_format_direct_ignored : String
-      (stdlib.format.format-direct-hook-call-at!
-        ,(comptime.type-expr source-type)
-        __tl_format_direct_formatter_address
-        ,runtime-value
-        ,hook)]
+      (,render ,source-type __tl_format_direct_formatter_address ,@operands)]
     [__tl_format_direct_status : i64
       (unsafe
         (stdlib.format.formatter-status-at __tl_format_direct_formatter_address))]
@@ -2399,6 +3031,17 @@
               (__tl_array-data __tl_format_direct_finished.slots)
               : (Ptr u8))
             __tl_format_direct_finished.len))))))
+
+;: Use the common String sink for a direct Display owner hook.
+(defmacro (format-direct-hook-materialize
+  [source-type : type]
+  [runtime-value : comptime.Expr]
+  [hook : comptime.Expr]) : String
+  `(stdlib.format.format-materialize-at!
+    stdlib.format.format-direct-hook-call-at!
+    ,(comptime.type-expr source-type)
+    ,runtime-value
+    ,hook))
 
 ;: Stream one value through the same conversion path used by `format`.
 ;:
@@ -2421,33 +3064,6 @@
   [precision-value : comptime.Expr]
   [selector-expr : comptime.Expr]) : String
   (let
-    [selector : String (comptime.expr-string-value selector-expr)]
-    [debug-selector? : bool
-      (match selector
-        ["?" true]
-        ["x?" true]
-        ["X?" true]
-        [_ false])]
-    [source-kind : String (type-kind source-type)]
-    [source-borrowed? : bool
-      (if (string.eq source-kind "ref")
-        true
-        (string.eq source-kind "mut-ref"))]
-    [value-type : comptime.Expr
-      (if source-borrowed?
-        (comptime.reference-element-type source-type)
-        source-type)]
-    [value-kind : String (type-kind value-type)]
-    [arguments? : bool
-      (if (string.eq value-kind "tuple")
-        (if (= (tuple-element-count value-type) 2)
-          (if (string.eq
-            (type-kind (tuple-element-type value-type 0))
-            "function")
-            (string.eq (type-kind (tuple-element-type value-type 1)) "tuple")
-            false)
-          false)
-        false)]
     [fallback-name : String
       (comptime.syntax-name-fresh "__tl_format_stream_piece")]
     [fallback-var : comptime.Expr (comptime.expr-var fallback-name)]
@@ -2499,51 +3115,47 @@
         ,(comptime.type-expr precision-source)
         ,precision-value
         ,selector-expr)]
-    (if (if debug-selector?
-      arguments?
-      false)
-      direct
-      (match fill-expr
-        [(comptime.Expr.Int fill)
-          (if (= fill 32)
-            (match alignment-expr
-              [(comptime.Expr.Int alignment)
-                (if (= alignment 0)
-                  (match sign-expr
-                    [(comptime.Expr.Int sign)
-                      (if (= sign 0)
-                        (match alternate-expr
-                          [(comptime.Expr.Int alternate)
-                            (if (= alternate 0)
-                              (match zero-expr
-                                [(comptime.Expr.Int zero)
-                                  (if (= zero 0)
-                                    (match width-kind-expr
-                                      [(comptime.Expr.Int width-kind)
-                                        (if (= width-kind 0)
-                                          (match precision-kind-expr
-                                            [(comptime.Expr.Int precision-kind)
-                                              (if (= precision-kind 0)
-                                                (if (string.eq
-                                                  (comptime.expr-string-value
-                                                    selector-expr)
-                                                  "")
-                                                  direct
-                                                  fallback)
-                                                fallback)]
-                                            [_ fallback])
-                                          fallback)]
-                                      [_ fallback])
-                                    fallback)]
-                                [_ fallback])
-                              fallback)]
-                          [_ fallback])
-                        fallback)]
-                    [_ fallback])
-                  fallback)]
-              [_ fallback])
-            fallback)]
-        [_ fallback]))))
+    (match fill-expr
+      [(comptime.Expr.Int fill)
+        (if (= fill 32)
+          (match alignment-expr
+            [(comptime.Expr.Int alignment)
+              (if (= alignment 0)
+                (match sign-expr
+                  [(comptime.Expr.Int sign)
+                    (if (= sign 0)
+                      (match alternate-expr
+                        [(comptime.Expr.Int alternate)
+                          (if (= alternate 0)
+                            (match zero-expr
+                              [(comptime.Expr.Int zero)
+                                (if (= zero 0)
+                                  (match width-kind-expr
+                                    [(comptime.Expr.Int width-kind)
+                                      (if (= width-kind 0)
+                                        (match precision-kind-expr
+                                          [(comptime.Expr.Int precision-kind)
+                                            (if (= precision-kind 0)
+                                              (if (string.eq
+                                                (comptime.expr-string-value
+                                                  selector-expr)
+                                                "")
+                                                direct
+                                                fallback)
+                                              fallback)]
+                                          [_ fallback])
+                                        fallback)]
+                                    [_ fallback])
+                                  fallback)]
+                              [_ fallback])
+                            fallback)]
+                        [_ fallback])
+                      fallback)]
+                  [_ fallback])
+                fallback)]
+            [_ fallback])
+          fallback)]
+      [_ fallback])))
 
 ;: Resolve and invoke a nominal owner's direct formatter hook when available.
 (defmacro (format-stream-direct-owner-at-resolved!
@@ -5128,29 +5740,40 @@
                         (comptime.expr-list-cons
                           runtime-source
                           (comptime.expr-list-empty))))]
-                  [typed-projection : comptime.Expr
-                    `(ann ,runtime-var : ,source-projection)]
                   (set!
                     renderer-bindings
                     (comptime.expr-list-cons runtime-binding renderer-bindings))
                   (match (comptime.expr-list-nth kind-items index)
                     [(comptime.Expr.Int kind)
-                      (if (= kind 0)
-                        (set!
-                          render-arguments
-                          (comptime.expr-list-cons
-                            typed-projection
-                            render-arguments))
-                        (if (= kind 1)
+                      (let
+                        [projected : comptime.Expr
+                          `(ann ,runtime-var : ,source-projection)]
+                        (if (>= kind 2)
+                          (if (string.eq
+                            (type-kind
+                              (comptime.reference-element-type
+                                source-projection))
+                            "str")
+                            unit
+                            (set! projected `(deref ,runtime-var)))
+                          unit)
+                        (if (= kind 0)
                           (set!
                             render-arguments
-                            (comptime.expr-list-cons
-                              `(__tl_format_named_argument
-                                ,(comptime.expr-list-nth name-items index)
-                                ,typed-projection)
-                              render-arguments))
-                          (comptime.comptime-error
-                            "format: internal retained argument kind is malformed")))]
+                            (comptime.expr-list-cons projected render-arguments))
+                          (if (= kind 2)
+                            (set!
+                              render-arguments
+                              (comptime.expr-list-cons
+                                projected
+                                render-arguments))
+                            (set!
+                              render-arguments
+                              (comptime.expr-list-cons
+                                `(__tl_format_named_argument
+                                  ,(comptime.expr-list-nth name-items index)
+                                  ,projected)
+                                render-arguments)))))]
                     [_
                       (comptime.comptime-error
                         "format: internal retained argument kind is malformed")])
@@ -5273,11 +5896,26 @@
                                 positional-items
                                 supplied-index)
                               supplied-vars))
-                          (set!
-                            supplied-kinds
-                            (comptime.expr-list-cons
-                              (comptime.expr-int 0)
-                              supplied-kinds))
+                          (match (comptime.expr-list-nth
+                            positional-items
+                            supplied-index)
+                            [(comptime.Expr.Var name)
+                              (if (=
+                                (cast (string.string-ref name 12) : i64)
+                                115)
+                                (set!
+                                  supplied-kinds
+                                  (comptime.expr-list-cons
+                                    (comptime.expr-int 2)
+                                    supplied-kinds))
+                                (set!
+                                  supplied-kinds
+                                  (comptime.expr-list-cons
+                                    (comptime.expr-int 0)
+                                    supplied-kinds)))]
+                            [_
+                              (comptime.comptime-error
+                                "format: internal retained argument is malformed")])
                           (set!
                             supplied-names
                             (comptime.expr-list-cons
@@ -5298,7 +5936,7 @@
                           (set!
                             supplied-kinds
                             (comptime.expr-list-cons
-                              (comptime.expr-int 1)
+                              (comptime.expr-int 3)
                               supplied-kinds))
                           (set!
                             supplied-names
@@ -5476,7 +6114,7 @@
                                             (set!
                                               capture-kinds
                                               (comptime.expr-list-cons
-                                                (comptime.expr-int 1)
+                                                (comptime.expr-int 3)
                                                 capture-kinds))
                                             (set!
                                               capture-argument-names

@@ -297,12 +297,12 @@ now_ns() {
 drop_caches_once() {
     sync
     if [ -w /proc/sys/vm/drop_caches ]; then
-        printf '3\n' > /proc/sys/vm/drop_caches
-        return 0
+        (printf '3\n' > /proc/sys/vm/drop_caches) 2>/dev/null && return 0
+        return 1
     fi
     if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
         sudo -n sh -c 'sync && printf "3\n" > /proc/sys/vm/drop_caches'
-        return 0
+        return $?
     fi
     return 1
 }
@@ -555,7 +555,7 @@ resolve_or_build_sysroot() {
     _rbs_stage=$1
     _rbs_triple="x86_64-unknown-linux-gnu"
     _rbs_cdir=$(dirname -- "$COMPILER")
-    for _rbs_root in "${TYPELISP_SYSROOT:-}" "$_rbs_cdir" "$(dirname -- "$_rbs_cdir")"; do
+    for _rbs_root in "${TYPELISP_SYSROOT:-}" "$_rbs_cdir" "$(dirname -- "$_rbs_cdir")" "$_rbs_stage/sysroot"; do
         if [ -n "$_rbs_root" ] &&
            [ -f "$_rbs_root/lib/$_rbs_triple/stdlib.tli" ] &&
            [ -f "$_rbs_root/lib/$_rbs_triple/libstdlib.a" ]; then
@@ -620,7 +620,21 @@ inspect_real_object_stats() {
             '' | *[!0-9]*) _iros_dwarf=0 ;;
         esac
         _iros_syms=$(readelf -sW "$_iros_obj" 2>/dev/null | awk '/^[[:space:]]*[0-9]+:/ {c++} END {print c+0}')
-        _iros_relocs=$(readelf -rW "$_iros_obj" 2>/dev/null | awk '/^[0-9a-fA-F]{16}[[:space:]]/ {c++} END {print c+0}')
+        _iros_reloc_pair=$(readelf -rW "$_iros_obj" 2>/dev/null | LC_ALL=C awk '
+            /^Relocation section / {
+                in_debug = ($0 ~ /\.rela?\.debug_/) ? 1 : 0
+                next
+            }
+            /^[0-9a-fA-F]{16}[[:space:]]/ {
+                total++
+                if (in_debug) dbg++
+            }
+            END { printf "%d\t%d\n", total + 0, dbg + 0 }
+        ' 2>/dev/null || printf '0\t0\n')
+        _iros_relocs=$(printf '%s\n' "$_iros_reloc_pair" | cut -f1)
+        _iros_drelocs=$(printf '%s\n' "$_iros_reloc_pair" | cut -f2)
+        case "$_iros_relocs" in '' | *[!0-9]*) _iros_relocs=0 ;; esac
+        case "$_iros_drelocs" in '' | *[!0-9]*) _iros_drelocs=0 ;; esac
     fi
     _iros_dpct=$(LC_ALL=C awk -v d="$_iros_dwarf" -v t="$_iros_total" 'BEGIN { printf "%.1f", (t > 0 ? 100.0 * d / t : 0.0) }')
     printf '%s\t1\t%s\t%s\tn/a\t%s\t%s\t%s\t%s\t%s\t%s\tn/a\tn/a\tn/a\n' \

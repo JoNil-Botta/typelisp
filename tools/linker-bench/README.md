@@ -44,9 +44,9 @@ multi-threaded).
   timed run and fails closed if `/proc/sys/vm/drop_caches` cannot be written.
 - **Interleaved round-robin sampling:** Rotates linker legs across warmup and
   timed rounds to average out thermal and CPU frequency drift. Wall time is
-  measured with monotonic nanosecond timestamps alongside GNU `time`
-  (`user`, `sys`, peak RSS) and summarized with median, min, max, mean, and
-  sample standard deviation.
+  measured with `date +%s%N` nanosecond wall-clock timestamps (`CLOCK_REALTIME`)
+  alongside GNU `time` (`user`, `sys`, peak RSS) and summarized with median,
+  min, max, mean, and sample standard deviation.
 - **Un-multiplexed hardware counters:** When enabled and supported, runs a
   separate 6-event `perf stat` pass via `scripts/lib-benchmark-cycles.sh`
   (`cycles:u`, `instructions:u`, `branches:u`, `branch-misses:u`,

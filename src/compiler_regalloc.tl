@@ -6900,10 +6900,16 @@
   (match args
     [(Nil) false]
     [(One v) (compiler-reg-call-arg-gp-class? type-segment-bases (& v) types)]
-    [(Two a b)
+    [(Two pair)
       (and
-        (compiler-reg-call-arg-gp-class? type-segment-bases (& a) types)
-        (compiler-reg-call-arg-gp-class? type-segment-bases (& b) types))]
+        (compiler-reg-call-arg-gp-class?
+          type-segment-bases
+          (& pair.first)
+          types)
+        (compiler-reg-call-arg-gp-class?
+          type-segment-bases
+          (& pair.second)
+          types))]
     [(or (Array values) (Sret values _))
       (compiler-reg-call-args-array-gp-class?
         type-segment-bases
@@ -7016,10 +7022,10 @@
   (match args
     [(Nil) false]
     [(One a) (compiler-reg-call-arg-group? type-segment-bases (& a) types)]
-    [(Two a b)
+    [(Two pair)
       (or
-        (compiler-reg-call-arg-group? type-segment-bases (& a) types)
-        (compiler-reg-call-arg-group? type-segment-bases (& b) types))]
+        (compiler-reg-call-arg-group? type-segment-bases (& pair.first) types)
+        (compiler-reg-call-arg-group? type-segment-bases (& pair.second) types))]
     [(or (Array values) (Sret values _))
       (compiler-reg-call-args-array-has-group?
         type-segment-bases
@@ -7119,13 +7125,13 @@
         start
         0
         start)]
-    [(Two a b)
+    [(Two pair)
       (let
-        [a-float : bool (compiler-reg-call-arg-float? (& a) types)]
+        [a-float : bool (compiler-reg-call-arg-float? (& pair.first) types)]
         [after-a : live.CompilerLiveI64Set
           (compiler-reg-call-arg-vars-selective-value
             out
-            (& a)
+            (& pair.first)
             types
             target-abi
             convention
@@ -7134,7 +7140,7 @@
             start)]
         (compiler-reg-call-arg-vars-selective-value
           after-a
-          (& b)
+          (& pair.second)
           types
           target-abi
           convention
@@ -7284,7 +7290,7 @@
           ;; through the same base-aware backend parallel move; the closure
           ;; descriptor/call target remains memory-sourced because it is loaded
           ;; after argument setup.
-          [(or (TailCallIndirect func args _) (CallIndirect _ func args _))
+          [(TailCallIndirect func args _)
             (compiler-reg-call-arg-vars-unless-gp-parallel
               type-segment-bases
               (live.compiler-live-value-vars-into out (& func))
@@ -7294,10 +7300,20 @@
               target-abi
               (compiler-reg-call-instr-convention (& (array-ref slots index)))
               false)]
-          [(CallIndirectC _ func args _)
+          [(CallIndirect (box (fields callee args)))
             (compiler-reg-call-arg-vars-unless-gp-parallel
               type-segment-bases
-              (live.compiler-live-value-vars-into out (& func))
+              (live.compiler-live-value-vars-into out (& callee))
+              (& args)
+              types
+              1
+              target-abi
+              (compiler-reg-call-instr-convention (& (array-ref slots index)))
+              false)]
+          [(CallIndirectC (box (fields callee args)))
+            (compiler-reg-call-arg-vars-unless-gp-parallel
+              type-segment-bases
+              (live.compiler-live-value-vars-into out (& callee))
               (& args)
               types
               0
@@ -10357,7 +10373,7 @@
       (set!
         out
         (match (owned_view.compiler-owned-element-view slots index)
-          [(or (Call _ _ _ _) (CallIndirect _ _ _ _) (CallIndirectC _ _ _ _)
+          [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
                (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
                (SpmdCall _) (TailCall _ _ _) (TailCallIndirect _ _ _))
             (live.compiler-live-set-insert out p)]
@@ -10398,8 +10414,8 @@
 
 (define (compiler-reg-backend-clobber-binop? [op : (& ir.CompilerIrBinOp)]) : bool
   (match op
-    [(or (Div) (Mod) (SafeDiv) (SafeMod) (Shl _) (Shr _)) true]
-    [_ false]))
+    [(or (Div) (Mod) (SafeDiv) (SafeMod)) true]
+    [_ (ir.compiler-ir-binop-shift? op)]))
 
 ;; Every instruction that clobbers the whole caller-saved set. This is the one
 ;; list of the call family -- direct, indirect and C-ABI calls, a scalar-mode
@@ -10410,7 +10426,7 @@
 (define (compiler-reg-backend-caller-clobber-instr?
   [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
-    [(or (Call _ _ _ _) (CallIndirect _ _ _ _) (CallIndirectC _ _ _ _)
+    [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
          (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
          (TailCall _ _ _) (TailCallIndirect _ _ _) (Syscall _ _)
          (BoundsCheck _ _ _) (CpuId _ _ _ _) (Xgetbv _ _) (Pack _ _ _))
@@ -10565,17 +10581,19 @@
   [op : (& ir.CompilerIrBinOp)]
   [rhs : (& ir.CompilerIrValue)]
   [ty : (& ast.AstType)]) : bool
-  (match op
-    [(Shl count-ty)
-      (not (compiler-reg-shift-const-in-range? rhs (& count-ty) ty))]
-    [(Shr count-ty)
-      (not (compiler-reg-shift-const-in-range? rhs (& count-ty) ty))]
-    [(Rotr)
-      (match rhs
-        [(I64 n)
-          (not (and (>= n 0) (< n (compiler-reg-clobber-shift-width ty))))]
-        [_ true])]
-    [_ false]))
+  (cond
+    [(ir.compiler-ir-binop-shift? op)
+      (let
+        [count-ty : ast.AstType (ir.compiler-ir-binop-shift-count-type op)]
+        (not (compiler-reg-shift-const-in-range? rhs (& count-ty) ty)))]
+    [else
+      (match op
+        [(Rotr)
+          (match rhs
+            [(I64 n)
+              (not (and (>= n 0) (< n (compiler-reg-clobber-shift-width ty))))]
+            [_ true])]
+        [_ false])]))
 
 (define (compiler-reg-clobber-instr-kind?
   [type-segment-bases : i64]
@@ -10960,8 +10978,16 @@
     [(Jump _) 1]
     [(or (Branch _ _ _) (TotalEnumBranch _ _ _)) 2]
     [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _)) 0]
-    [(or (Call _ _ _ ty) (CallIndirect _ _ _ ty) (CallIndirectC _ _ _ ty))
+    [(Call _ _ _ ty)
       (match ty
+        [(ast.AstType.Never) 0]
+        [_ 1])]
+    [(CallIndirect payload)
+      (match (& payload.ty)
+        [(ast.AstType.Never) 0]
+        [_ 1])]
+    [(CallIndirectC payload)
+      (match (& payload.ty)
         [(ast.AstType.Never) 0]
         [_ 1])]
     [(Switch _ _ cases _) (+ 1 (ir.compiler-ir-switch-case-seq-count cases))]
@@ -11073,9 +11099,24 @@
                             (ir.compiler-ir-block-seq-borrow seq index)))))]
                   [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _))
                     unit]
-                  [(or (Call _ _ _ ty) (CallIndirect _ _ _ ty)
-                       (CallIndirectC _ _ _ ty))
+                  [(Call _ _ _ ty)
                     (match ty
+                      [(ast.AstType.Never) unit]
+                      [_
+                        (when
+                          (< (+ index 1) count)
+                          (set! (array-ref targets write) (+ index 1))
+                          (+= write 1))])]
+                  [(CallIndirect payload)
+                    (match (& payload.ty)
+                      [(ast.AstType.Never) unit]
+                      [_
+                        (when
+                          (< (+ index 1) count)
+                          (set! (array-ref targets write) (+ index 1))
+                          (+= write 1))])]
+                  [(CallIndirectC payload)
+                    (match (& payload.ty)
                       [(ast.AstType.Never) unit]
                       [_
                         (when
@@ -15795,9 +15836,7 @@
     [_ unit]))
 
 (define (compiler-reg-call-hole-shift-op? [op : (& ir.CompilerIrBinOp)]) : bool
-  (match op
-    [(or (Shl _) (Shr _)) true]
-    [_ false]))
+  (ir.compiler-ir-binop-shift? op))
 
 (define (compiler-reg-call-hole-same-var?
   [left : (& ir.CompilerIrValue)]
@@ -23395,8 +23434,7 @@
   (match instr
     [(or (Call _ name _ _) (TailCall name _ _))
       (compiler-reg-direct-call-convention name)]
-    [(or (CallIndirect _ _ _ _) (TailCallIndirect _ _ _) (SpmdCall _))
-      (Internal)]
+    [(or (CallIndirect _) (TailCallIndirect _ _ _) (SpmdCall _)) (Internal)]
     ;; C indirect calls and C store-result forms retain the platform contract.
     ;; Bounds checks also use Platform for their implicit runtime abort call.
     [_ (Platform)]))
@@ -26095,12 +26133,12 @@
         start
         prefs
         parents)]
-    [(Two a b)
+    [(Two pair)
       (compiler-reg-arg-pref-value!
         target-abi
         convention
         pool
-        (& a)
+        (& pair.first)
         start
         prefs
         parents)
@@ -26108,7 +26146,7 @@
         target-abi
         convention
         pool
-        (& b)
+        (& pair.second)
         (+ start 1)
         prefs
         parents)]
@@ -26150,37 +26188,54 @@
   [instr : (& ir.CompilerIrInstr)]
   [prefs : (&mut prefs (__tl_dyn-array i64))]
   [parents : (& parents (__tl_dyn-array i64))]) : unit
-  (match (owned_view.compiler-owned-reference-shared-view instr)
-    [(or (Call _ _ args _) (TailCall _ args _) (CallIndirectC _ _ args _))
+  (match instr
+    [(or (Call _ _ args _) (TailCall _ args _))
       (compiler-reg-arg-pref-args!
         target-abi
         (compiler-reg-call-instr-convention instr)
         pool
-        (& args)
+        args
         prefs
         parents)]
-    [(CallCAbiStoreResult (box (fields args)))
+    [(CallIndirectC payload)
       (compiler-reg-arg-pref-args!
         target-abi
         (compiler-reg-call-instr-convention instr)
         pool
-        (& args)
+        (& payload.args)
         prefs
         parents)]
-    [(CallIndirectCAbiStoreResult (box (fields args)))
+    [(CallCAbiStoreResult payload)
       (compiler-reg-arg-pref-args!
         target-abi
         (compiler-reg-call-instr-convention instr)
         pool
-        (& args)
+        (& payload.args)
         prefs
         parents)]
-    [(or (TailCallIndirect _ args _) (CallIndirect _ _ args _))
+    [(CallIndirectCAbiStoreResult payload)
+      (compiler-reg-arg-pref-args!
+        target-abi
+        (compiler-reg-call-instr-convention instr)
+        pool
+        (& payload.args)
+        prefs
+        parents)]
+    [(TailCallIndirect _ args _)
       (compiler-reg-arg-pref-args-at!
         target-abi
         (compiler-reg-call-instr-convention instr)
         pool
-        (& args)
+        args
+        1
+        prefs
+        parents)]
+    [(CallIndirect payload)
+      (compiler-reg-arg-pref-args-at!
+        target-abi
+        (compiler-reg-call-instr-convention instr)
+        pool
+        (& payload.args)
         1
         prefs
         parents)]
@@ -26233,10 +26288,18 @@
   [prefs : (&mut prefs (__tl_dyn-array i64))]
   [parents : (& parents (__tl_dyn-array i64))]) : unit
   (match instr
-    [(or (Call dst _ _ ty) (CallIndirect dst _ _ ty) (CallIndirectC dst _ _ ty))
+    [(Call dst _ _ ty)
       (if (compiler-reg-float-type? ty)
         unit
         (compiler-reg-result-pref-var! dst rax-idx prefs parents))]
+    [(CallIndirect payload)
+      (if (compiler-reg-float-type? (& payload.ty))
+        unit
+        (compiler-reg-result-pref-var! payload.dst rax-idx prefs parents))]
+    [(CallIndirectC payload)
+      (if (compiler-reg-float-type? (& payload.ty))
+        unit
+        (compiler-reg-result-pref-var! payload.dst rax-idx prefs parents))]
     [(Syscall dst _) (compiler-reg-result-pref-var! dst rax-idx prefs parents)]
     [_ unit]))
 
@@ -26450,14 +26513,14 @@
         position
         prefs
         parents)]
-    [(Two a b)
+    [(Two pair)
       (let
-        [a-float : bool (compiler-reg-call-arg-float? (& a) types)]
+        [a-float : bool (compiler-reg-call-arg-float? (& pair.first) types)]
         (compiler-reg-float-arg-pref-value!
           target-abi
           convention
           pool
-          (& a)
+          (& pair.first)
           a-float
           0
           position
@@ -26467,8 +26530,8 @@
           target-abi
           convention
           pool
-          (& b)
-          (compiler-reg-call-arg-float? (& b) types)
+          (& pair.second)
+          (compiler-reg-call-arg-float? (& pair.second) types)
           (if a-float
             1
             0)
@@ -26494,43 +26557,63 @@
   [types : CompilerRegVarTypes]
   [prefs : (&mut prefs (__tl_dyn-array i64))]
   [parents : (& parents (__tl_dyn-array i64))]) : unit
-  (match (owned_view.compiler-owned-reference-shared-view instr)
-    [(or (Call _ _ args _) (TailCall _ args _) (CallIndirectC _ _ args _))
+  (match instr
+    [(or (Call _ _ args _) (TailCall _ args _))
       (compiler-reg-float-arg-pref-args-at!
         target-abi
         (compiler-reg-call-instr-convention instr)
         pool
-        (& args)
+        args
         types
         0
         prefs
         parents)]
-    [(CallCAbiStoreResult (box (fields args)))
+    [(CallIndirectC payload)
       (compiler-reg-float-arg-pref-args-at!
         target-abi
         (compiler-reg-call-instr-convention instr)
         pool
-        (& args)
+        (& payload.args)
         types
         0
         prefs
         parents)]
-    [(CallIndirectCAbiStoreResult (box (fields args)))
+    [(CallCAbiStoreResult payload)
       (compiler-reg-float-arg-pref-args-at!
         target-abi
         (compiler-reg-call-instr-convention instr)
         pool
-        (& args)
+        (& payload.args)
         types
         0
         prefs
         parents)]
-    [(or (TailCallIndirect _ args _) (CallIndirect _ _ args _))
+    [(CallIndirectCAbiStoreResult payload)
       (compiler-reg-float-arg-pref-args-at!
         target-abi
         (compiler-reg-call-instr-convention instr)
         pool
-        (& args)
+        (& payload.args)
+        types
+        0
+        prefs
+        parents)]
+    [(TailCallIndirect _ args _)
+      (compiler-reg-float-arg-pref-args-at!
+        target-abi
+        (compiler-reg-call-instr-convention instr)
+        pool
+        args
+        types
+        1
+        prefs
+        parents)]
+    [(CallIndirect payload)
+      (compiler-reg-float-arg-pref-args-at!
+        target-abi
+        (compiler-reg-call-instr-convention instr)
+        pool
+        (& payload.args)
         types
         1
         prefs
@@ -26696,13 +26779,13 @@
         position
         parents
         assignments)]
-    [(Two a b)
+    [(Two pair)
       (let
-        [a-float : bool (compiler-reg-call-arg-float? (& a) types)]
+        [a-float : bool (compiler-reg-call-arg-float? (& pair.first) types)]
         (compiler-reg-float-arg-demote-value!
           target-abi
           convention
-          (& a)
+          (& pair.first)
           a-float
           0
           position
@@ -26711,8 +26794,8 @@
         (compiler-reg-float-arg-demote-value!
           target-abi
           convention
-          (& b)
-          (compiler-reg-call-arg-float? (& b) types)
+          (& pair.second)
+          (compiler-reg-call-arg-float? (& pair.second) types)
           (if a-float
             1
             0)
@@ -26736,39 +26819,57 @@
   [types : CompilerRegVarTypes]
   [parents : (& parents (__tl_dyn-array i64))]
   [assignments : CompilerRegAssignmentTable]) : unit
-  (match (owned_view.compiler-owned-reference-shared-view instr)
-    [(or (Call _ _ args _) (TailCall _ args _) (CallIndirectC _ _ args _))
+  (match instr
+    [(or (Call _ _ args _) (TailCall _ args _))
       (compiler-reg-float-arg-demote-args!
         target-abi
         (compiler-reg-call-instr-convention instr)
-        (& args)
+        args
         types
         0
         parents
         assignments)]
-    [(CallCAbiStoreResult (box (fields args)))
+    [(CallIndirectC payload)
       (compiler-reg-float-arg-demote-args!
         target-abi
         (compiler-reg-call-instr-convention instr)
-        (& args)
+        (& payload.args)
         types
         0
         parents
         assignments)]
-    [(CallIndirectCAbiStoreResult (box (fields args)))
+    [(CallCAbiStoreResult payload)
       (compiler-reg-float-arg-demote-args!
         target-abi
         (compiler-reg-call-instr-convention instr)
-        (& args)
+        (& payload.args)
         types
         0
         parents
         assignments)]
-    [(or (TailCallIndirect _ args _) (CallIndirect _ _ args _))
+    [(CallIndirectCAbiStoreResult payload)
       (compiler-reg-float-arg-demote-args!
         target-abi
         (compiler-reg-call-instr-convention instr)
-        (& args)
+        (& payload.args)
+        types
+        0
+        parents
+        assignments)]
+    [(TailCallIndirect _ args _)
+      (compiler-reg-float-arg-demote-args!
+        target-abi
+        (compiler-reg-call-instr-convention instr)
+        args
+        types
+        1
+        parents
+        assignments)]
+    [(CallIndirect payload)
+      (compiler-reg-float-arg-demote-args!
+        target-abi
+        (compiler-reg-call-instr-convention instr)
+        (& payload.args)
         types
         1
         parents
@@ -27098,10 +27199,10 @@
                       (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
                       (match (ir.compiler-ir-instr-seq-borrow instrs ii)
                         [(or (Call _ _ _ _) (TailCall _ _ _) (Return _)) unit]
-                        [(CallIndirect _ target _ _)
+                        [(CallIndirect payload)
                           (compiler-reg-const-pack-reject-value!
                             (&mut ok)
-                            (& target))]
+                            (& payload.callee))]
                         [(TailCallIndirect target _ _)
                           (compiler-reg-const-pack-reject-value!
                             (&mut ok)
@@ -27148,10 +27249,10 @@
   (match args
     [(Nil) set]
     [(One a) (compiler-reg-group-pair-add-value-var set (& a))]
-    [(Two a b)
+    [(Two pair)
       (compiler-reg-group-pair-add-value-var
-        (compiler-reg-group-pair-add-value-var set (& a))
-        (& b))]
+        (compiler-reg-group-pair-add-value-var set (& pair.first))
+        (& pair.second))]
     [(or (Array arr) (Sret arr _))
       (let
         [n : i64 (array-length arr)]
@@ -27167,10 +27268,10 @@
   [instr : (& ir.CompilerIrInstr)]) : live.CompilerLiveI64Set
   (match instr
     [(Call _ _ args _) (compiler-reg-group-pair-add-call-args set (& args))]
-    [(CallIndirect _ _ args _)
-      (compiler-reg-group-pair-add-call-args set (& args))]
-    [(CallIndirectC _ _ args _)
-      (compiler-reg-group-pair-add-call-args set (& args))]
+    [(CallIndirect payload)
+      (compiler-reg-group-pair-add-call-args set (& payload.args))]
+    [(CallIndirectC payload)
+      (compiler-reg-group-pair-add-call-args set (& payload.args))]
     [_ set]))
 
 ;; Read-only fold over the instruction stream: scan the sequence in place
@@ -28797,8 +28898,8 @@
                                 (&mut xmm-buf)
                                 pt-words
                                 p)]
-                            [(or (Call _ _ _ _) (CallIndirect _ _ _ _)
-                                 (CallIndirectC _ _ _ _) (CallCAbiStoreResult _)
+                            [(or (Call _ _ _ _) (CallIndirect _)
+                                 (CallIndirectC _) (CallCAbiStoreResult _)
                                  (CallIndirectCAbiStoreResult _))
                               (compiler-reg-bit-builder-set!
                                 (&mut xmm-buf)
@@ -31308,8 +31409,7 @@
             (if (and (>= left 0) (= left right))
               (compiler-reg-color-set-root! roots invalid dst left)
               false))))]
-    [(or (Call dst _ args _) (CallIndirect dst _ args _)
-         (CallIndirectC dst _ args _))
+    [(Call dst _ args _)
       (match args
         [(Sret values index)
           (compiler-reg-color-propagate-root-code
@@ -31318,6 +31418,34 @@
                 roots
                 invalid
                 dst
+                (compiler-reg-color-value-root
+                  roots
+                  (& (array-ref values index))))
+              false))]
+        [_ 0])]
+    [(CallIndirect (box payload))
+      (match payload.args
+        [(Sret values index)
+          (compiler-reg-color-propagate-root-code
+            (if (and (>= index 0) (< index (array-length values)))
+              (compiler-reg-color-set-root!
+                roots
+                invalid
+                payload.dst
+                (compiler-reg-color-value-root
+                  roots
+                  (& (array-ref values index))))
+              false))]
+        [_ 0])]
+    [(CallIndirectC (box payload))
+      (match payload.args
+        [(Sret values index)
+          (compiler-reg-color-propagate-root-code
+            (if (and (>= index 0) (< index (array-length values)))
+              (compiler-reg-color-set-root!
+                roots
+                invalid
+                payload.dst
                 (compiler-reg-color-value-root
                   roots
                   (& (array-ref values index))))
@@ -31666,7 +31794,17 @@
           (& invalid)
           (& args)
           allow-sret?))]
-    [(or (CallIndirect _ callee args _) (CallIndirectC _ callee args _))
+    [(CallIndirect (box (fields callee args)))
+      (compiler-reg-color-invalidate-value!
+        roots
+        (compiler-reg-global-shared-view invalid)
+        callee)
+      (compiler-reg-color-invalidate-call-args!
+        roots
+        (& invalid)
+        (& args)
+        allow-sret?)]
+    [(CallIndirectC (box (fields callee args)))
       (compiler-reg-color-invalidate-value!
         roots
         (compiler-reg-global-shared-view invalid)

@@ -256,7 +256,7 @@
     [grow-rehash-body : comptime.Expr
       (if scalar-family
         `(let
-          [old-data : (Ptr GeneratedHashmapSlot)
+          [old-ptr : (Ptr GeneratedHashmapSlot)
             (unsafe
               (ptr-cast
                 (__tl_array-data map.slots)
@@ -265,38 +265,30 @@
             (unsafe
               (ptr-cast (__tl_array-data fresh) : (MutPtr GeneratedHashmapSlot)))]
           (while (< scan old-capacity)
-            ;; Peek the old slot's fields through the pointer and move the
-            ;; whole slot only once it has a bucket: a slot bound by value
-            ;; would be a private copy of every scanned slot.
-            (let
-              [old-ptr : (Ptr GeneratedHashmapSlot)
-                (unsafe
-                  (ptr-offset old-data scan))]
-              (match (unsafe
-                (__tl-project-field-name (deref old-ptr) "state"))
-                [GeneratedHashmapSlotState.Occupied
-                  (let
-                    ;; No stored hash on a scalar slot: recompute the same
-                    ;; multiplicative bucket hash `hash-key` uses, so every
-                    ;; key lands in the bucket the stored word used to name.
-                    ;; One multiply per live slot at growth, against a word
-                    ;; per slot of probe traffic on every lookup.
-                    [key : ,K
-                      (unsafe
-                        (__tl-project-field-name (deref old-ptr) "key"))]
-                    [index : i64 (bit-and (* key 6364136223846793005) mask)]
-                    (while (match (unsafe
-                      (__tl-project-field-name
-                        (deref (ptr-offset fresh-data index))
-                        "state"))
-                      [GeneratedHashmapSlotState.Empty false]
-                      [_ true])
-                      (set! index (bit-and (+ index 1) mask)))
+            (match (unsafe
+              (__tl-project-field-name (deref old-ptr) "state"))
+              [GeneratedHashmapSlotState.Occupied
+                (let
+                  [key : ,K
                     (unsafe
-                      (ptr-write!
-                        (ptr-offset fresh-data index)
-                        (ptr-read old-ptr))))]
-                [_ unit]))
+                      (__tl-project-field-name (deref old-ptr) "key"))]
+                  [index : i64 (bit-and (* key 6364136223846793005) mask)]
+                  (while (match (unsafe
+                    (__tl-project-field-name
+                      (deref (ptr-offset fresh-data index))
+                      "state"))
+                    [GeneratedHashmapSlotState.Empty false]
+                    [_ true])
+                    (set! index (bit-and (+ index 1) mask)))
+                  (unsafe
+                    (ptr-write!
+                      (ptr-offset fresh-data index)
+                      (ptr-read old-ptr))))]
+              [_ unit])
+            (set!
+              old-ptr
+              (unsafe
+                (ptr-offset old-ptr 1)))
             (set! scan (+ scan 1))))
         `(let
           [old-slots : (& map (__tl_dyn-array GeneratedHashmapSlot))
@@ -349,13 +341,19 @@
                 ;; collision step reads, so the common step classifies a
                 ;; slot in one compare instead of falling through two.
                 (let
-                  [slot : GeneratedHashmapSlot
+                  [slot-ptr : (Ptr GeneratedHashmapSlot)
                     (unsafe
-                      (ptr-read (ptr-offset data cursor)))]
-                  (match (__tl-project-field-name slot "state")
+                      (ptr-offset data cursor))]
+                  (match (unsafe
+                    (__tl-project-field-name (deref slot-ptr) "state"))
                     [GeneratedHashmapSlotState.Occupied
-                      (if (= (__tl-project-field-name slot "key") key)
-                        (return (__tl-project-field-name slot "value"))
+                      (if (=
+                        (unsafe
+                          (__tl-project-field-name (deref slot-ptr) "key"))
+                        key)
+                        (return
+                          (unsafe
+                            (__tl-project-field-name (deref slot-ptr) "value")))
                         (set! cursor (bit-and (+ cursor 1) mask)))]
                     [GeneratedHashmapSlotState.Empty (return fallback)]
                     [GeneratedHashmapSlotState.Tombstone
@@ -406,21 +404,17 @@
             ;; so this loop terminates without a redundant walked bound.
             (while true
               (let
-                [observed-slot : GeneratedHashmapSlot
+                [slot-ptr : (MutPtr GeneratedHashmapSlot)
                   (unsafe
-                    (ptr-read (ptr-offset data cursor)))]
-                (match (__tl-project-field-name observed-slot "state")
+                    (ptr-offset data cursor))]
+                (match (unsafe
+                  (__tl-project-field-name (deref slot-ptr) "state"))
                   [GeneratedHashmapSlotState.Empty
                     (if (< first 0)
                       (begin
-                        ;; The cursor is already a masked in-bounds index
-                        ;; and `data` is the array the loop just read
-                        ;; through, so publishing through the same raw
-                        ;; pointer skips re-deriving the array and the
-                        ;; bounds check `array-ref` would repeat.
                         (unsafe
                           (ptr-write!
-                            (ptr-offset data cursor)
+                            slot-ptr
                             (GeneratedHashmapSlot
                               (GeneratedHashmapSlotState.Occupied)
                               key
@@ -442,26 +436,17 @@
                     (if (< first 0)
                       (set! first cursor)
                       unit)
-                    ;; Wrap by masking rather than comparing. The capacity
-                    ;; is a positive power of two -- the same invariant the
-                    ;; masked initial cursor above already relies on -- so
-                    ;; for `next` in [1, cap] the mask maps `cap` to 0 and
-                    ;; leaves every smaller value alone. One `and` replaces
-                    ;; a compare and an unpredictable branch.
                     (set! cursor (bit-and (+ cursor 1) mask))]
                   [GeneratedHashmapSlotState.Occupied
-                    (if (= (__tl-project-field-name observed-slot "key") key)
+                    (if (=
+                      (unsafe
+                        (__tl-project-field-name (deref slot-ptr) "key"))
+                      key)
                       (begin
-                        ;; The slot was just classified Occupied with a
-                        ;; matching key, so the state re-check inside
-                        ;; set-occupied-value! is known-true here.
                         (unsafe
                           (ptr-write!
-                            (ptr-offset data cursor)
-                            (GeneratedHashmapSlot
-                              (GeneratedHashmapSlotState.Occupied)
-                              key
-                              value)))
+                            (ptr-offset (ptr-cast slot-ptr : (MutPtr i64)) 2)
+                            value))
                         (return unit))
                       (set! cursor (bit-and (+ cursor 1) mask)))]))
               ;; Map values may be shallow-copied while sharing their
@@ -624,12 +609,16 @@
                 [start : i64 cursor]
                 (while true
                   (let
-                    [slot : GeneratedHashmapSlot
+                    [slot-ptr : (Ptr GeneratedHashmapSlot)
                       (unsafe
-                        (ptr-read (ptr-offset data cursor)))]
-                    (match (__tl-project-field-name slot "state")
+                        (ptr-offset data cursor))]
+                    (match (unsafe
+                      (__tl-project-field-name (deref slot-ptr) "state"))
                       [GeneratedHashmapSlotState.Occupied
-                        (if (= (__tl-project-field-name slot "key") key)
+                        (if (=
+                          (unsafe
+                            (__tl-project-field-name (deref slot-ptr) "key"))
+                          key)
                           (return cursor)
                           (set! cursor (bit-and (+ cursor 1) mask)))]
                       [GeneratedHashmapSlotState.Empty (return -1)]
@@ -671,14 +660,20 @@
             [start : i64 cursor]
             (while true
               (let
-                [slot : GeneratedHashmapSlot
+                [slot-ptr : (Ptr GeneratedHashmapSlot)
                   (unsafe
-                    (ptr-read (ptr-offset data cursor)))]
-                (match (__tl-project-field-name slot "state")
+                    (ptr-offset data cursor))]
+                (match (unsafe
+                  (__tl-project-field-name (deref slot-ptr) "state"))
                   [GeneratedHashmapSlotState.Occupied
-                    (if (= (__tl-project-field-name slot "key") key)
+                    (if (=
+                      (unsafe
+                        (__tl-project-field-name (deref slot-ptr) "key"))
+                      key)
                       (return
-                        (LookupFound (__tl-project-field-name slot "value")))
+                        (LookupFound
+                          (unsafe
+                            (__tl-project-field-name (deref slot-ptr) "value"))))
                       (set! cursor (bit-and (+ cursor 1) mask)))]
                   [GeneratedHashmapSlotState.Empty (return (LookupMissing))]
                   [GeneratedHashmapSlotState.Tombstone
@@ -750,10 +745,8 @@
               0
               from)]
           (while (< index cap)
-            (match (__tl-project-field-name
-              (unsafe
-                (ptr-read (ptr-offset data index)))
-              "state")
+            (match (unsafe
+              (__tl-project-field-name (deref (ptr-offset data index)) "state"))
               [GeneratedHashmapSlotState.Occupied (return index)]
               [_ (set! index (+ index 1))]))
           index)
@@ -778,14 +771,17 @@
                 (ptr-cast
                   (__tl_array-data map.slots)
                   : (Ptr GeneratedHashmapSlot)))]
-            [slot : GeneratedHashmapSlot
+            [slot-ptr : (Ptr GeneratedHashmapSlot)
               (unsafe
-                (ptr-read (ptr-offset data index)))]
-            (match (__tl-project-field-name slot "state")
+                (ptr-offset data index))]
+            (match (unsafe
+              (__tl-project-field-name (deref slot-ptr) "state"))
               [GeneratedHashmapSlotState.Occupied
                 (EntrySome
-                  (__tl-project-field-name slot "key")
-                  (__tl-project-field-name slot "value"))]
+                  (unsafe
+                    (__tl-project-field-name (deref slot-ptr) "key"))
+                  (unsafe
+                    (__tl-project-field-name (deref slot-ptr) "value")))]
               [_ (EntryNone)]))
           (EntryNone))
         `(if (and (>= index 0) (< index (capacity map)))

@@ -111443,12 +111443,10 @@
     [_ -1]))
 
 ;; A `(module <name> ...)` declaration's name is a whole module identifier,
-;; never a `module/item` nominal reference. Generated module names whose
-;; type-key includes a qualified nominal (for example
-;; `stdlib.vector.generated.core.struct_stdlib.x509/Constraint`) carry `/` and
-;; are marked qualified when already present in the source intern pool (such as
-;; after hydrating stdlib.tli); routing them through
-;; `macro-output-source-identity-id-at` would split them into a composite pair.
+;; never a `module/item` nominal reference. A macro can emit a module name
+;; containing `/` that's marked qualified in the source intern pool. Routing
+;; it through `macro-output-source-identity-id-at` would split the whole name
+;; into a composite pair.
 (define (macro-module-name-expr-to-spanned-sexpr
   [owner : (& owner MacroSexprOwner)]
   [expr : ast.AstExpr]

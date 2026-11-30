@@ -40,7 +40,7 @@
             1
             0x4000100
             0)
-          (capture.linux-raw-memfd (capture.array-u8-addr (& c-name))))]
+          (capture.linux-raw-memfd (capture.array-u8-addr (& c-name)) 0))]
       (require (>= file 0) "create capture")
       file)))
 

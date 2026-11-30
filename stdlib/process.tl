@@ -1212,6 +1212,23 @@
         (unsafe
           (process_runtime.tl_process_start (runtime-command command)))))))
 
+;: Start a command in an owned Linux process group or Windows Job.
+;: Waiting or dropping the capability terminates remaining group or Job
+;: members before releasing capture. Dropping also terminates the direct child.
+;: This is lifecycle containment. Linux processes that change their process
+;: group or session can escape. This mode requires Linux 5.9 or newer or a
+;: Windows host that permits assigning the new process to a Job.
+(define (start-contained [command : ProcessCommand]) : ResultProcessChild
+  (let
+    [validation : ProcessMaybeString (command-validation-error command)]
+    [info : ProcessMaybeStringInfo (maybe-string-info validation)]
+    (if (maybe-string-info-present? info)
+      (child-error-public
+        (error-from-runtime-kind 0 (maybe-string-info-value info)))
+      (child-from-runtime
+        (unsafe
+          (process_runtime.start-contained-command (runtime-command command)))))))
+
 ;: Wait for a child started by `start`, collect its captured output, and
 ;: consume its issued authority. A repeated wait returns `ProcessWaitFailed`
 ;: without touching a native resource.

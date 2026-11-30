@@ -2,7 +2,9 @@
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.process)
-(import stdlib.process_runtime as runtime)
+(cfg
+  (any windows process-linux-test-hooks)
+  (import stdlib.process_runtime as runtime))
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.test)

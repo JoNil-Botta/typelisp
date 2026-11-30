@@ -171,6 +171,12 @@ verify_shape() {
         if (callee == ".L_tl_abort_tl_div_abort_at" || callee == "tl_div_abort" || callee == "tl_div_abort_at") return "@abort:div"
         if (callee == ".L_tl_abort_tl_oob_abort_at" || callee == "tl_oob_abort" || callee == "tl_oob_abort_at") return "@abort:oob"
         if (callee == ".L_tl_abort_tl_shift_abort_at" || callee == "tl_shift_abort" || callee == "tl_shift_abort_at") return "@abort:shift"
+        # A located abort stub may stage its operands through a shared thunk
+        # that tail-jumps to the helper its kind letter names.
+        if (callee ~ /^tl_abort_thunk\.d\./) return "@abort:div"
+        if (callee ~ /^tl_abort_thunk\.o\./) return "@abort:oob"
+        if (callee ~ /^tl_abort_thunk\.s\./) return "@abort:shift"
+        if (callee == ".L_tl_abort_tl_panic_at" || callee ~ /^tl_abort_thunk\.p\./) return "tl_panic_at"
         return callee
     }
     function split_operands(ops, out,   i, n, len, depth, in_q, ch, cur) {
@@ -1132,6 +1138,8 @@ run_self_test() {
         { print }
     ' "$work/aes.s" > "$work/benign-aes.s"
     verify_shape "$work/benign-aes.s" "$work/pos-benign" linux-x86_64 2 aes || fail_st "benign backend mutation rejected"
+    sed 's/call \.L_tl_abort_tl_div_abort_at$/call tl_abort_thunk.d.movq.raxC.rsi/' "$work/aes.s" > "$work/benign-thunk-aes.s"
+    verify_shape "$work/benign-thunk-aes.s" "$work/pos-benign-thunk" linux-x86_64 2 aes || fail_st "operand-thunk abort call rejected"
 
     # Benign backend mutation: opt2 folded word-indexed volatile store in wipe_words_bang
     awk '

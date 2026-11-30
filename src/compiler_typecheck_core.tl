@@ -3386,7 +3386,11 @@
   ;; deferred synchronization owner proof, and the publication call
   ;; expressions deferred to it (`tc-sync-proof-check`).
   (sync-proof-open? bool)
-  (sync-proofs (__tl_dyn-array i64)))
+  (sync-proofs (__tl_dyn-array i64))
+  ;; The serial of the selected body lease whose typing is inside a `let`
+  ;; lambda initializer that was typed beforehand, or 0
+  ;; (`tc-infer-selected-let-init-at`).
+  (let-lambda-pretyped-lease u64))
 
 ;; Serialized identity allocation, not a registry of bodies or payloads.
 ;; Structural interner owners use a packed-key range and cannot supply this
@@ -24613,7 +24617,8 @@
         (__tl_make-array i64 0)
         (__tl_make-array i64 0)
         false
-        (__tl_make-array i64 0)))
+        (__tl_make-array i64 0)
+        (cast 0 : u64)))
     (TcBodyState
       (cast
         (unsafe
@@ -24637,6 +24642,18 @@
 
 (define (tc-body-state-data-set! [state : TcBodyState] [data : TcBodyStateData]) : unit
   (tc-state-cell-write! state.address TcBodyStateData data))
+
+;; The serial of the lease whose typing is inside a pretyped `let` lambda
+;; initializer, or 0 (`let-lambda-pretyped-lease`).
+(define (tc-body-let-lambda-pretyped-lease [state : TcBodyState]) : u64
+  (unsafe
+    (deref (tc-body-state-view state)).let-lambda-pretyped-lease))
+
+(define (tc-body-let-lambda-pretyped-lease-set!
+  [state : TcBodyState]
+  [serial : u64]) : unit
+  (unsafe
+    (set! (deref (tc-body-state-ptr state)).let-lambda-pretyped-lease serial)))
 
 ;; Open the named body's synchronization owner proofs, or close them.
 (define (tc-body-sync-proof-open! [state : TcBodyState] [open? : bool]) : unit
@@ -70689,13 +70706,15 @@
           rest-cursor
           bound
           body)
+        ;; The type first: walking the body for every binder would make
+        ;; classifying nested lambdas cubic in their depth (#10271).
         (if (and
+          (tc-type-contains-reference? (& ty))
           (tc-expr-uses-free-name?
             expr-bases
             (tc-global-shared-view body)
             (tc-env-key-name-text key)
-            (tc-global-shared-view bound))
-          (tc-type-contains-reference? (& ty)))
+            (tc-global-shared-view bound)))
           true
           (tc-type-env-scoped-lambda-captures-reference-scan
             expr-bases
@@ -70751,6 +70770,18 @@
               (tc-lambda-capture-has-move-only? ctx expr-bases env params body))])]
       [_ false])))
 
+;; The type of the let initializer `init` when it is a lambda: typing it
+;; rewrites its body's local dotted places.
+(define (tc-selected-lambda-init-type
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [init : ast.AstExpr]) : ResultTcType
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc-context-expr-bases ctx)
+    (& init))
+    [(ast.AstExpr.Lambda _) (tc-expr ctx env (tc-global-shared-view init))]
+    [_ (ResultTcType.Err "")]))
+
 ;; Whether the let-bound lambda `init` is a consuming closure (call
 ;; capability once): its body, checked by the ownership graph on its own
 ;; store, moves a capture out.
@@ -70758,6 +70789,8 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [init : ast.AstExpr]
+  ;; The type of `init` (`tc-selected-lambda-init-type`).
+  [init-type : (& init-type ResultTcType)]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
   [selected : (& selected TcSelectedBindings)]
@@ -70768,7 +70801,7 @@
     [(ast.AstExpr.Lambda lambda-box)
       (match (ast.ast-lambda-box-shared-view lambda-box)
         [(ast.AstLambda.Lambda params _ body-id)
-          (match (tc-expr ctx env (tc-global-shared-view init))
+          (match init-type
             [(ResultTcType.Ok ty)
               (match (tc-selected-lambda-captures
                 ctx
@@ -70782,7 +70815,7 @@
                       (tc-selected-no-types)]
                     [index : i64 0]
                     [ret : ast.AstType
-                      (match (tc-resolve-type ctx (tc-global-shared-view ty))
+                      (match (tc-resolve-type ctx (ast.clone-ast-type ty))
                         [(ast.AstType.Func _ result) (ast.ty-node-get result)]
                         [_ ast.AstType.Never])]
                     (while (< index (array-length captures))
@@ -71766,17 +71799,26 @@
             TcSelectedSink.Query)])]
     [(TcSelectedSink.Capture store lease selected)
       (let
-        ;; First: this types a lambda initializer, so the classifications
-        ;; after it read the body with its local dotted places rewritten.
-        [consuming? : bool
-          (tc-selected-lambda-consuming?
-            ctx
-            env
-            (tc-context-expr-get ctx init-id)
-            store
-            lease
-            (& selected)
-            (tc-global-shared-view source))]
+        [body-state : TcBodyState (tc-context-body-state ctx)]
+        [enclosing : u64 (tc-body-let-lambda-pretyped-lease body-state)]
+        ;; An enclosing lambda initializer of this body was typed before its
+        ;; selected typing, which is now inside it: that typing reached this
+        ;; initializer and rewrote its body's local dotted places.
+        [pretyped? : bool (= enclosing lease.serial)]
+        ;; First: otherwise this types a lambda initializer, so the
+        ;; classifications after it read the body with its local dotted
+        ;; places rewritten.
+        [init-type : ResultTcType
+          (if pretyped?
+            (ResultTcType.Err "")
+            (tc-selected-lambda-init-type
+              ctx
+              env
+              (tc-context-expr-get ctx init-id)))]
+        [pretyping? : bool
+          (match init-type
+            [(ResultTcType.Ok _) true]
+            [(ResultTcType.Err _) false])]
         [captures-move-only? : bool
           (tc-selected-lambda-captures-move-only?
             ctx
@@ -71785,19 +71827,52 @@
             store
             lease
             (& selected))]
-        (tc-infer-selected-let-init-classified
-          ctx
-          env
-          name
-          maybe-ty
-          init-id
-          bindings
-          index
-          body
-          source
-          (tc-let-init-capture-class ctx env init-id captures-move-only?)
-          consuming?
-          (TcSelectedSink.Capture store lease selected)))]))
+        [class : i64
+          (tc-let-init-capture-class ctx env init-id captures-move-only?)]
+        ;; Only a move-only capturing lambda's call capability is read
+        ;; (`tc-infer-selected-let-init-classified`). Checking the body for
+        ;; it otherwise, or typing a pretyped initializer again, would type
+        ;; every nested `let` lambda once more per enclosing one (#10271).
+        [consuming? : bool
+          (and
+            (>= class 2)
+            (tc-selected-lambda-consuming?
+              ctx
+              env
+              (tc-context-expr-get ctx init-id)
+              (&
+                (if pretyped?
+                  (tc-selected-lambda-init-type
+                    ctx
+                    env
+                    (tc-context-expr-get ctx init-id))
+                  init-type))
+              store
+              lease
+              (& selected)
+              (tc-global-shared-view source)))]
+        [_enter : unit
+          (when
+            pretyping?
+            (tc-body-let-lambda-pretyped-lease-set! body-state lease.serial))]
+        [result : (TcSelectedResult store lease intern bind)
+          (tc-infer-selected-let-init-classified
+            ctx
+            env
+            name
+            maybe-ty
+            init-id
+            bindings
+            index
+            body
+            source
+            class
+            consuming?
+            (TcSelectedSink.Capture store lease selected))]
+        (when
+          pretyping?
+          (tc-body-let-lambda-pretyped-lease-set! body-state enclosing))
+        result)]))
 
 ;; Whether `expr` reads a field: a field projection of a name or of another
 ;; field read, or a dotted name.
@@ -73386,7 +73461,11 @@
       (tc-for-owned-name-or-error ctx index-id "source index" sink)]
     [binding-name : i64
       (tc-for-owned-name-or-error ctx binding-id "item binding" sink)]
-    [done-name : i64 (tc-for-owned-name-or-error ctx done-id "done flag" sink)]
+    [guarded? : bool (tc-for-owned-step-guarded? ctx done-id)]
+    [done-name : i64
+      (if guarded?
+        -1
+        (tc-for-owned-name-or-error ctx done-id "done flag" sink))]
     (match (match (& sink)
       [(TcSelectedSink.Query)
         (match (tc-expr-id ctx env source-id)
@@ -73446,6 +73525,7 @@
                           env
                           binding-name
                           index-name
+                          guarded?
                           done-name
                           body-id
                           elem-ty
@@ -73488,6 +73568,7 @@
   [env : TcTypeEnv]
   [binding-name : i64]
   [index-name : i64]
+  [guarded? : bool]
   [done-name : i64]
   [body-id : i64]
   [elem-ty : ast.AstType]
@@ -73501,86 +73582,159 @@
     lease
     intern
     bind)
-  (let
-    [condition : (TcSelectedResult store lease intern bind)
+  (if guarded?
+    (tc-selected-for-owned-step-guarded
+      ctx
+      env
+      binding-name
+      index-name
+      body-id
+      elem-ty
+      place
+      index-read
+      syntax
+      source
+      sink)
+    (let
+      [condition : (TcSelectedResult store lease intern bind)
+        (match index-read
+          [(TcSelectedOccurrence.Selected read)
+            (match (tc-selected-publish-literal
+              ast.AstType.I64
+              (ast.ast-lit-int length)
+              (tc-global-shared-view source)
+              sink)
+              [(TcSelectedResult.Err message next)
+                (TcSelectedResult.Err message next)]
+              [(TcSelectedResult.Ok
+                  _
+                  (TcSelectedOccurrence.Selected limit)
+                  next)
+                (tc-selected-publish
+                  (ResultTcType.Ok ast.AstType.Bool)
+                  typed.TypedSyntax.Generated
+                  (tc-global-shared-view source)
+                  (typed.TypedOperation.Binary ast.AstBinOp.Lt)
+                  (tc-selected-ids-of2 read limit)
+                  next)]
+              [(TcSelectedResult.Ok _ _ next)
+                (TcSelectedResult.Ok
+                  ast.AstType.Bool
+                  TcSelectedOccurrence.Unrepresented
+                  next)])]
+          [_
+            (TcSelectedResult.Ok
+              ast.AstType.Bool
+              TcSelectedOccurrence.Unrepresented
+              sink)])]
+      (match condition
+        [(TcSelectedResult.Err message next)
+          (TcSelectedResult.Err message next)]
+        [(TcSelectedResult.Ok _ tested next)
+          (match (tc-infer-selected-in-scope
+            env
+            next
+            tc-infer-selected-for-owned-item
+            ctx
+            env
+            binding-name
+            index-name
+            body-id
+            elem-ty
+            (if (tc-selected-represented? (& tested))
+              place
+              TcSelectedPlace.Unrepresented)
+            (tc-global-shared-view source))
+            [(TcSelectedResult.Err message after)
+              (TcSelectedResult.Err message after)]
+            [(TcSelectedResult.Ok _ then-branch after)
+              (if (tc-selected-represented? (& then-branch))
+                (match (tc-selected-publish-literal
+                  ast.AstType.Bool
+                  (ast.AstLiteral.Bool true)
+                  (tc-global-shared-view source)
+                  after)
+                  [(TcSelectedResult.Err message finished)
+                    (TcSelectedResult.Err message finished)]
+                  [(TcSelectedResult.Ok _ truth finished)
+                    (match (tc-selected-variable-assignment
+                      ctx
+                      env
+                      done-name
+                      truth
+                      (tc-global-shared-view source)
+                      finished)
+                      [(TcSelectedResult.Err message closed)
+                        (TcSelectedResult.Err message closed)]
+                      [(TcSelectedResult.Ok _ else-branch closed)
+                        (tc-selected-publish-if
+                          (ResultTcType.Ok ast.AstType.Unit)
+                          syntax
+                          source
+                          tested
+                          then-branch
+                          else-branch
+                          closed)])])
+                (TcSelectedResult.Ok
+                  ast.AstType.Unit
+                  TcSelectedOccurrence.Unrepresented
+                  after))])]))))
+
+;; A guarded step (`tc-for-owned-step-guarded?`): the index read, then the item
+;; and body, in sequence.
+(define (tc-selected-for-owned-step-guarded
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [binding-name : i64]
+  [index-name : i64]
+  [body-id : i64]
+  [elem-ty : ast.AstType]
+  [place : TcSelectedPlace]
+  [index-read : TcSelectedOccurrence]
+  [syntax : typed.TypedSyntax]
+  [source : ownership.OwnershipSource]
+  [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedResult
+    store
+    lease
+    intern
+    bind)
+  (match (tc-infer-selected-in-scope
+    env
+    sink
+    tc-infer-selected-for-owned-item
+    ctx
+    env
+    binding-name
+    index-name
+    body-id
+    elem-ty
+    (if (tc-selected-represented? (& index-read))
+      place
+      TcSelectedPlace.Unrepresented)
+    source)
+    [(TcSelectedResult.Err message after) (TcSelectedResult.Err message after)]
+    [(TcSelectedResult.Ok _ item after)
       (match index-read
         [(TcSelectedOccurrence.Selected read)
-          (match (tc-selected-publish-literal
-            ast.AstType.I64
-            (ast.ast-lit-int length)
-            (tc-global-shared-view source)
-            sink)
-            [(TcSelectedResult.Err message next)
-              (TcSelectedResult.Err message next)]
-            [(TcSelectedResult.Ok _ (TcSelectedOccurrence.Selected limit) next)
-              (tc-selected-publish
-                (ResultTcType.Ok ast.AstType.Bool)
-                typed.TypedSyntax.Generated
-                (tc-global-shared-view source)
-                (typed.TypedOperation.Binary ast.AstBinOp.Lt)
-                (tc-selected-ids-of2 read limit)
-                next)]
-            [(TcSelectedResult.Ok _ _ next)
-              (TcSelectedResult.Ok
-                ast.AstType.Bool
-                TcSelectedOccurrence.Unrepresented
-                next)])]
-        [_
-          (TcSelectedResult.Ok
-            ast.AstType.Bool
-            TcSelectedOccurrence.Unrepresented
-            sink)])]
-    (match condition
-      [(TcSelectedResult.Err message next) (TcSelectedResult.Err message next)]
-      [(TcSelectedResult.Ok _ tested next)
-        (match (tc-infer-selected-in-scope
-          env
-          next
-          tc-infer-selected-for-owned-item
-          ctx
-          env
-          binding-name
-          index-name
-          body-id
-          elem-ty
-          (if (tc-selected-represented? (& tested))
-            place
-            TcSelectedPlace.Unrepresented)
-          (tc-global-shared-view source))
-          [(TcSelectedResult.Err message after)
-            (TcSelectedResult.Err message after)]
-          [(TcSelectedResult.Ok _ then-branch after)
-            (if (tc-selected-represented? (& then-branch))
-              (match (tc-selected-publish-literal
-                ast.AstType.Bool
-                (ast.AstLiteral.Bool true)
-                (tc-global-shared-view source)
-                after)
-                [(TcSelectedResult.Err message finished)
-                  (TcSelectedResult.Err message finished)]
-                [(TcSelectedResult.Ok _ truth finished)
-                  (match (tc-selected-variable-assignment
-                    ctx
-                    env
-                    done-name
-                    truth
-                    (tc-global-shared-view source)
-                    finished)
-                    [(TcSelectedResult.Err message closed)
-                      (TcSelectedResult.Err message closed)]
-                    [(TcSelectedResult.Ok _ else-branch closed)
-                      (tc-selected-publish-if
-                        (ResultTcType.Ok ast.AstType.Unit)
-                        syntax
-                        source
-                        tested
-                        then-branch
-                        else-branch
-                        closed)])])
+          (match item
+            [(TcSelectedOccurrence.Selected item-id)
+              (tc-selected-publish-flow
+                (ResultTcType.Ok ast.AstType.Unit)
+                syntax
+                source
+                typed.TypedOperation.Sequence
+                (tc-selected-ids-of2 read item-id)
+                after)]
+            [_
               (TcSelectedResult.Ok
                 ast.AstType.Unit
                 TcSelectedOccurrence.Unrepresented
-                after))])])))
+                after)])]
+        [_
+          (TcSelectedResult.Ok
+            ast.AstType.Unit
+            TcSelectedOccurrence.Unrepresented
+            after)])]))
 
 (define (tc-infer-selected-for-owned-item
   [ctx : TcContext]
@@ -94042,6 +94196,18 @@
         (csym.compiler-symbol-handle-kind handle)
         (csym.compiler-symbol-kind-extern)))))
 
+(define (tc-for-owned-step-guarded? [ctx : TcContext] [done-id : i64]) : bool
+  ;; A step whose done slot is the literal `true` is already guarded by its
+  ;; `for` expansion: it only moves its item out and runs its body, with no
+  ;; Done edge (`for` zips an owned array of cleanup-owning elements so).
+  (let
+    [pools : ast.AstNodePoolContext (tc-context-pools ctx)]
+    (match (ast.ast-expr-unspan-with-pools
+      pools
+      (& (tc-context-expr-get ctx done-id)))
+      [(Literal (Bool true)) true]
+      [_ false])))
+
 (define (tc-for-owned-name-id-result
   [ctx : TcContext]
   [expr-id : i64]
@@ -98329,13 +98495,15 @@
               body
               move-only?
               seen)]
+          ;; The type first, as in
+          ;; `tc-type-env-scoped-lambda-captures-reference-scan`.
           [(and
+              (or (not move-only?) (tc-type-move-only? ctx ty))
               (tc-expr-uses-free-name?
                 expr-bases
                 (tc-global-shared-view body)
                 (tc-global-shared-view name)
-                (tc-global-shared-view bound))
-              (or (not move-only?) (tc-type-move-only? ctx ty)))
+                (tc-global-shared-view bound)))
             true]
           [else
             (tc-lambda-capture-scan?

@@ -20058,25 +20058,18 @@
         (compiler-backend-vars-same-home? backend-state assignments dst src-var))]
     [_ false]))
 
-(define (compiler-backend-instr-return-count
-  [instr : compiler_ir_types.CompilerIrInstr]) : i64
-  (match instr
-    [(Return _) 1]
-    [_ 0]))
-
 (define (compiler-backend-instr-seq-return-count
   [instrs : compiler_ir_types.CompilerIrInstrSeq]) : i64
   (let
     [slots : (__tl_dyn-array compiler_ir_types.CompilerIrInstr) instrs.slots]
     [count : i64 instrs.len]
     [out : i64 0]
-    (for [index (iterator.range 0 count)]
-      (+=
-        out
-        (compiler-backend-instr-return-count
-          (be_state.compiler-backend-global-array-element-shared-view
-            slots
-            index))))
+    [index : i64 0]
+    (while (< index count)
+      (match (& (array-ref slots index))
+        [(Return _) (+= out 1)]
+        [_ unit])
+      (+= index 1))
     out))
 
 (define (compiler-backend-swb-bare-label?

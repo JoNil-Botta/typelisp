@@ -1,8 +1,8 @@
 ;; Arena lender lane (#9256 G1): typing counts the three committed lender
 ;; sites, the normalizer mints only in a body with a counted site, and each
 ;; lane use demands the lenders its value may hold. The R-predicate cases
-;; are the p0 witnesses (#9503/#9508): G1 still accepts them, and G2 rejects
-;; them from these rows.
+;; are the p0 witnesses (#9503/#9508): with owner loans (G4) the graph rejects
+;; them from these rows, at the end of the arena the read value holds.
 (import compiler_typecheck_api as tc_api)
 (import compiler_diagnostic as cdiag)
 (import stdlib.io)
@@ -23,21 +23,45 @@
 (define lender-test-brand : i64
   2)
 
-;; Typechecks `src` and returns the lanes its own bodies logged
-;; (`normalize-lender-test-record!`), or an empty log when typing failed.
+;; Typechecks `src`, which must be accepted, and returns the lanes its own
+;; bodies logged (`normalize-lender-test-record!`).
 (define (lender-test-log [src : String]) : (__tl_dyn-array i64)
+  (lender-test-verdict-log src ""))
+
+;; As `lender-test-log`, for an R-predicate witness: with the #9612 ordering
+;; lifted the graph itself must reject `src`, at the end of the arena `name`
+;; holds, by the lender loan that end retires (#9256 G4). The lanes of the
+;; bodies up to the rejected one are logged.
+(define (lender-test-ended-log [src : String] [name : String]) : (__tl_dyn-array
+    i64)
+  (lender-test-verdict-log
+    src
+    (str_cat.str-cat
+      "typecheck: arena `"
+      name
+      "` ends here while a value allocated in it is used later")))
+
+;; Typechecks `src`, whose first diagnostic must be `want` ("" for none).
+(define (lender-test-verdict-log [src : String] [want : String]) : (__tl_dyn-array
+    i64)
   (cfg test (norm.normalize-lender-test-take!))
-  ;; G1 types the R-predicate witnesses without the #9612 invalidated-brand
-  ;; ordering, which the public checker applies, so the lender assertions run
-  ;; on them; #9256 G2 removes this.
+  ;; The R-predicate witnesses are typed without the #9612 invalidated-brand
+  ;; ordering, which the public checker applies first, so that the graph's
+  ;; own verdict on them is the one asserted.
   (cfg test (tc_core.tc-invalidated-brand-test-bypass-set! true))
   (let
-    [typed : bool
+    [verdict : String
       (match (tc_api.typecheck-compiler-source src)
-        [(Ok _) true]
-        [(Err _) false])]
+        [(Ok _) ""]
+        [(Err diag)
+          (let
+            [first : cdiag.CompilerDiagnostic
+              (cdiag.compiler-diagnostic-list-first (deref diag))]
+            (cdiag.compiler-diagnostic-message (& first)))])]
     (cfg test (tc_core.tc-invalidated-brand-test-bypass-set! false))
-    (unless typed (io.panic "arena lender test source failed to typecheck")))
+    (unless
+      (string.eq (& verdict) (& want))
+      (io.panic "arena lender test source: unexpected verdict")))
   (let
     [all : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     (cfg test (set! all (norm.normalize-lender-test-take!)))
@@ -335,9 +359,12 @@
     [(Ok _) true]
     [(Err _) false]))
 
-;; x1: a brand reference passes through a named call; its alias is read after `destroy-safe!` ends the brand.
-(define (lender-test-x1-source) : String
-  "(import stdlib.arena)
+;; x1: a brand reference passes through a named call; its alias is read
+;; after `destroy-safe!` ends the brand (`read` is `(deref alias)`; the safe
+;; twin reads `k`, so that `main` is checked too).
+(define (lender-test-x1-source [read : String]) : String
+  (str_cat.str-cat
+    "(import stdlib.arena)
 (import stdlib.string)
 (define (id [p : (& a i64)]) : (& a i64)
   p)
@@ -349,11 +376,13 @@
         (arena.destroy-safe! owner)
         (let [fresh : arena.Arena (arena.make)]
           [junk : (Box i64) (in-arena fresh (box 1000))]
-          (deref alias))))))
+          "
+    read
+    ")))))
 (define (main) : i64
   (let [seed : i64 41] [owner (arena.make)]
     [b (in-arena owner (box seed))]
-    (exercise owner (& (deref b)))))")
+    (exercise owner (& (deref b)))))"))
 
 ;; x2: a direct shortened alias, read after the end.
 (define (lender-test-x2-source) : String
@@ -595,7 +624,10 @@
   (test
     arena-lender-mint-kinds
     (let
-      [x1 : (__tl_dyn-array i64) (lender-test-log (lender-test-x1-source))]
+      [x1 : (__tl_dyn-array i64)
+        (lender-test-ended-log (lender-test-x1-source "(deref alias)") "owner")]
+      [x1-safe : (__tl_dyn-array i64)
+        (lender-test-log (lender-test-x1-source "k"))]
       [scope : (__tl_dyn-array i64)
         (lender-test-log (lender-test-scope-source))]
       [plain : (__tl_dyn-array i64)
@@ -605,7 +637,7 @@
         1
         "brand")
       (test.assert-i64-eq
-        (lender-test-minted (& x1) lender-test-owner)
+        (lender-test-minted (& x1-safe) lender-test-owner)
         2
         "owners")
       (test.assert-i64-eq
@@ -625,62 +657,65 @@
     (begin
       (test.assert-true
         (lender-test-demands?
-          (& (lender-test-log (lender-test-x1-source)))
+          (&
+            (lender-test-ended-log
+              (lender-test-x1-source "(deref alias)")
+              "owner"))
           13
           lender-test-brand)
         "x1 named call")
       (test.assert-true
         (lender-test-demands?
-          (& (lender-test-log (lender-test-x2-source)))
+          (& (lender-test-ended-log (lender-test-x2-source) "owner"))
           10
           lender-test-brand)
         "x2 direct")
       (test.assert-true
         (lender-test-demands?
-          (& (lender-test-log (lender-test-x4n-source)))
+          (& (lender-test-ended-log (lender-test-x4n-source) "owner"))
           8
           lender-test-brand)
         "x4n mutable")
       (test.assert-true
         (lender-test-demands?
-          (& (lender-test-log (lender-test-x6n-source)))
+          (& (lender-test-ended-log (lender-test-x6n-source) "owner"))
           8
           lender-test-brand)
         "x6n join")
       (test.assert-true
         (lender-test-demands?
-          (& (lender-test-log (lender-test-p1-source)))
+          (& (lender-test-ended-log (lender-test-p1-source) "owner"))
           8
           lender-test-brand)
         "p1 callable result")
       (test.assert-true
         (lender-test-demands?
-          (& (lender-test-log (lender-test-f1-source)))
+          (& (lender-test-ended-log (lender-test-f1-source) "owner"))
           10
           lender-test-brand)
         "f1 tuple projection")
       (test.assert-true
         (lender-test-demands?
-          (& (lender-test-log (lender-test-f2-source)))
+          (& (lender-test-ended-log (lender-test-f2-source) "owner"))
           11
           lender-test-brand)
         "f2 field projection")
       (test.assert-true
         (lender-test-demands?
-          (& (lender-test-log (lender-test-f4-source)))
+          (& (lender-test-ended-log (lender-test-f4-source) "owner"))
           8
           lender-test-brand)
         "f4 deref")
       (test.assert-true
         (lender-test-demands?
-          (& (lender-test-log (lender-test-f5-source)))
+          (& (lender-test-ended-log (lender-test-f5-source) "owner"))
           11
           lender-test-brand)
         "f5 constructor")
       ;; An interior scalar borrow of an arena value, `(& (deref b))`.
       (test.assert-true
         (lender-test-demands?
-          (& (lender-test-log (lender-test-x1-source)))
+          (& (lender-test-log (lender-test-x1-source "k")))
           17
           lender-test-owner)
         "interior scalar borrow"))))
@@ -957,7 +992,8 @@
   (test
     arena-lender-two-brands
     (let
-      [log : (__tl_dyn-array i64) (lender-test-log (lender-test-mb-source))]
+      [log : (__tl_dyn-array i64)
+        (lender-test-ended-log (lender-test-mb-source) "first")]
       [body : i64 (lender-test-body (& log) lender-test-brand)]
       [first : i64 (lender-test-end (& log) body 1 -1)]
       [second : i64 (lender-test-end (& log) body 2 -1)]
@@ -980,7 +1016,8 @@
   (test
     arena-lender-owner-aggregate
     (let
-      [log : (__tl_dyn-array i64) (lender-test-log (lender-test-ob-source))]
+      [log : (__tl_dyn-array i64)
+        (lender-test-ended-log (lender-test-ob-source) "other")]
       [body : i64 (lender-test-body (& log) lender-test-brand)]
       [s : i64 (lender-test-end (& log) body 2 -1)]
       [read : i64 (lender-test-use-index (& log) body 14 3)]
@@ -1161,7 +1198,10 @@
     arena-lender-public-interim-rule
     (begin
       (test.assert-true
-        (lender-test-public-e0210-at? (lender-test-x1-source) 8 29)
+        (lender-test-public-e0210-at?
+          (lender-test-x1-source "(deref alias)")
+          8
+          29)
         "x1")
       (test.assert-true
         (lender-test-public-e0210-at? (lender-test-x2-source) 5 29)
@@ -1438,3 +1478,88 @@
           (lender-test-same-name-source "fresh" read)
           "typecheck: with-arena 'phase' reuses the name of a visible lifetime or owner; rename the arena")
         "the public checker still rejects the reused name"))))
+
+;; Owner loans (#9256 G4): a call that takes a value of arena `a` for a
+;; parameter its signature brands with `b`'s arena.
+(define (lender-test-cross-arena-source [setup : String] [tail : String]) : String
+  (str_cat.str-cat
+    "(import stdlib.arena)
+(import stdlib.string)
+(define (keep [_o : (& x (arena.Arena r))] [t : (in r String)]) : (in r String)
+  t)
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    [b (arena.make)]
+    "
+    setup
+    "
+    [text (in-arena a (string.int->string 42))]
+    [kept (keep (& b) text)]
+    [n : i64 (string.string-length kept)]
+    (begin
+      "
+    tail
+    ")))"))
+
+;; Run `check` with typing's refusal to represent a cross-arena call
+;; (`tc-selected-arena-brand-exact?`) lifted, so that the graph alone decides
+;; the program: the first diagnostic's message, or "" when it is accepted.
+(define (lender-test-cross-arena-verdict [src : String]) : String
+  (cfg test (tc_core.tc-selected-arena-brand-exact-test-bypass-set! true))
+  (let
+    [verdict : String
+      (match (tc_api.typecheck-compiler-source src)
+        [(Err diag)
+          (let
+            [first : cdiag.CompilerDiagnostic
+              (cdiag.compiler-diagnostic-list-first (deref diag))]
+            (cdiag.compiler-diagnostic-message (& first)))]
+        [(Ok _) ""])]
+    (cfg test (tc_core.tc-selected-arena-brand-exact-test-bypass-set! false))
+    verdict))
+
+(cfg
+  test
+  (test
+    arena-lender-owner-loans
+    (let
+      [unsupported : String
+        "typecheck: the ownership checker does not support a construct in this function body"]
+      [unsound : String
+        (lender-test-cross-arena-source
+          ""
+          "(arena.destroy-safe! a)
+      (string.string-length kept)")]
+      [harmless : String
+        (lender-test-cross-arena-source
+          ""
+          "(arena.destroy-safe! a)
+      (arena.destroy-safe! b)
+      (+ n 40)")]
+      [rewound : String
+        (lender-test-cross-arena-source
+          "[phase (arena.phase a)]"
+          "(arena.rewind-safe! phase)
+      (string.string-length kept)")]
+      (test.assert-true
+        (string.eq
+          (lender-test-cross-arena-verdict (string.copy (& unsound)))
+          "typecheck: arena `a` ends here while a value allocated in it is used later")
+        "the value of `a` is used after `a` is destroyed, whatever its brand")
+      (test.assert-true
+        (string.eq
+          (lender-test-cross-arena-verdict (string.copy (& harmless)))
+          "")
+        "twin: every use comes before the arena's end")
+      (test.assert-true
+        (string.eq
+          (lender-test-cross-arena-verdict (string.copy (& rewound)))
+          "")
+        "open: a rewind ends no lender loan, so the graph accepts the rewound value")
+      (test.assert-true
+        (and
+          (lender-test-error? unsound (string.copy (& unsupported)))
+          (lender-test-error? harmless (string.copy (& unsupported)))
+          (lender-test-error? rewound unsupported))
+        "so the public checker still does not represent the call"))))

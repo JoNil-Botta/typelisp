@@ -12080,6 +12080,40 @@
                               message
                               (TcSelectedSink.Capture store lease bindings)))])))])
               (set! index (+ index 1))))
+          ;; A destroy's or an `:invalidate` call's own argument, when it is
+          ;; a local, also ends by identity (#9256): the ownership graph ends
+          ;; the loans of the arenas that local's value holds, whatever
+          ;; their brands. A rewind ends a phase, which has no lender.
+          (when
+            (!= kind 1)
+            (let
+              [cursor : TcNameIdList origins]
+              (while (not (tc-name-id-list-empty? cursor))
+                (match (tc-selected-named-binder
+                  env
+                  (& bindings)
+                  (tc-selected-end-spelled-arena
+                    ctx
+                    kind
+                    (tc-name-id-list-head cursor)))
+                  [(TcSelectedBinder.Found binder)
+                    (match (tc-selected-op!
+                      store
+                      lease
+                      ast.AstType.Unit
+                      (typed.TypedOperation.ArenaEnd binder)
+                      (tc-selected-no-occurrences)
+                      (& source))
+                      [(TcSelectedPatternResult.Ok id)
+                        (tc-selected-occurrences-push! (&mut children) id)]
+                      [(TcSelectedPatternResult.Unsupported) unit]
+                      [(TcSelectedPatternResult.Err message)
+                        (return
+                          (TcSelectedResult.Err
+                            message
+                            (TcSelectedSink.Capture store lease bindings)))])]
+                  [(TcSelectedBinder.Unrepresented) unit])
+                (set! cursor (tc-name-id-list-rest cursor)))))
           (set! index 0)
           (while (< index (array-length ended))
             (begin
@@ -19936,11 +19970,25 @@
 ;; (`tc-selected-arena-branded-params`) only when the argument carries no
 ;; other brand than the parameter's (`want`, instantiated). Typing lets a value
 ;; of an outer arena flow into an inner arena's brand, but the call's result
-;; and stores then name the inner brand alone, and destroying the outer arena
-;; would not end them: the graph sees arena values only through their brands.
+;; and stores then name the inner brand alone. A destroy of the outer arena
+;; ends them by identity (#9256), but a rewind of the phase they were
+;; allocated in ends by brand only and would not reach them.
+;; Tests lift the refusal so that the ownership graph alone decides a
+;; cross-arena call (`arena-lender-owner-loans`). Nothing else sets it.
+(cfg
+  test
+  (define tc-selected-arena-brand-exact-test-bypass : bool
+    false))
+
+(cfg
+  test
+  (define (tc-selected-arena-brand-exact-test-bypass-set! [on : bool]) : unit
+    (set! tc-selected-arena-brand-exact-test-bypass on)))
+
 (define (tc-selected-arena-brand-exact?
   [got : ast.AstType]
   [want : ast.AstType]) : bool
+  (cfg test (when tc-selected-arena-brand-exact-test-bypass (return true)))
   (let
     [wanted : TcNameIdList (tc-selected-region-tags-into want TcNameIdList.Nil)]
     [cursor : TcNameIdList (tc-selected-region-tags-into got TcNameIdList.Nil)]
@@ -139577,6 +139625,8 @@
     [heads : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     [bivariant : (__tl_dyn-array bool)
       (__tl_make-array bool (array-length table.variances.covariant))]
+    [owner-brand : (__tl_dyn-array bool)
+      (__tl_make-array bool (array-length table.variances.covariant))]
     [index : i64 0]
     (while (< index count)
       (let
@@ -139624,6 +139674,11 @@
         (while (< at (array-ref table.variances.counts index))
           (set!
             (array-ref
+              owner-brand
+              (+ (array-ref table.variances.starts index) at))
+            (and (tc-arena-nominal-name-id? name) (= at 0)))
+          (set!
+            (array-ref
               bivariant
               (+ (array-ref table.variances.starts index) at))
             (and
@@ -139641,7 +139696,11 @@
       table.variances.lenders
       (ownership_normalize.OwnershipNormalizeLenderInput.Gated
         (__tl_make-array
-          (ownership_normalize.OwnershipNormalizeArena records heads bivariant))))))
+          (ownership_normalize.OwnershipNormalizeArena
+            records
+            heads
+            bivariant
+            owner-brand))))))
 
 (defenum TcSelectedMaybeProjection
   (Some typed.TypedProjectionId)
@@ -140099,6 +140158,28 @@
                     (tc-selected-source-span (& diagnostic.borrow))
                     (tc-borrow-check-origin-label
                       (tc-move-global-source-name diagnostic.name))))))))
+        ;; An arena ended while a value allocated in it is used later
+        ;; (#9256): the ownership graph's verdict, by the arena's identity.
+        (when
+          (= diagnostic.access 8)
+          (return
+            (ResultTcUnit.Err
+              (tc-selected-expansion-framed
+                core.source.expansion
+                (tc-rich-error-one-secondary
+                  (tc-selected-source-span (& core.source))
+                  (tc-kind-message
+                    (cdiag.CompilerTypecheckKind.RegionEscape)
+                    (str_cat.str-cat
+                      "typecheck: arena `"
+                      (tc-selected-path-text
+                        ctx
+                        diagnostic.name
+                        (& diagnostic.fields))
+                      "` ends here while a value allocated in it is used later"))
+                  "use the value before the arena ends, or clone it out of the arena first"
+                  (tc-selected-source-span (& diagnostic.borrow))
+                  "the arena begins here")))))
         (let
           [name : String
             (tc-selected-path-text ctx diagnostic.name (& diagnostic.fields))]

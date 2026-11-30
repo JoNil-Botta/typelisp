@@ -753,13 +753,49 @@ forms spelled alike are two lenders: `arena-lender-same-name-field-store`
 rejects the nested same-name field store read after the inner reset, and
 accepts its twins, with typing's name rule lifted for the test.
 
-Owner creations (kind 0) and invalidated brands (kind 2) are minted and
-solved but issue no loan. First-class owners, phases and `:invalidate`
-parameters still end by brand, as the previous section describes. A call that
-passes a value of one arena to a parameter its signature brands with another
-is therefore not represented (E0211), harmless or not
-(`arena_branded_call_other_arena_reject`,
-`arena_branded_call_other_arena_harmless_reject`).
+An owner creation (kind 0: a checked `arena.make` or `arena.make-atomic`
+call) and an `:invalidate` parameter (kind 2) hold a loan too
+(`normalize-owner-authority!`, `normalize-brand-authorities!`). Its marker is
+set before the call makes the owner (a loop makes the owner again on each
+iteration), or at entry for a parameter, and a use of any value the lane
+solves to hold the lender demands the loan. Only a loan that an end in the
+body can end is demanded (`normalize-ended-loans`): no other can conflict. A value allocated under
+`in-arena` takes the lenders of the form's owner operand, so it holds the
+owner it was allocated in, whatever its brand says.
+
+The ends are `arena.destroy-safe!` and a call that passes the arena to an
+`:invalidate` parameter. Typing publishes `ArenaEnd` for the end's own
+argument when it is a local (`tc-selected-end`); normalization marks the
+point with a sentinel and, once the lane is solved, invalidates there the
+marker of every lender a use of that local demands
+(`normalize-authority-uses!`). A
+value holding such a lender and used later conflicts at the end: E0205,
+"arena `a` ends here while a value allocated in it is used later", with the
+place the arena begins. The conflict is an `Invalidate`'s, so the core defers
+it: where the end also invalidated the used value by its brand, that use is
+reported as before (E0208), and a release check earlier in the end's block
+(E0212) is reported first.
+
+In the lane the owner type's own brand is covariant (`owner-brand`): a call
+that shares or moves an owner puts no value into it, and under `&mut`, where
+an owner can be replaced whole, the context is invariant already. A call
+`(keep (& b) text)` with `text` allocated in `a` therefore gives its result
+the lenders of both arenas and leaves `b` with its own.
+
+Not ended by identity in this slice: `arena.rewind-safe!` (a phase has no
+lender: a value allocated before the phase must stay usable after the
+rewind, so the owner's loan cannot end there), a `with` cleanup's destroy, and
+a destroy through a place (`state.arena`). These keep their end by brand, as
+the previous section describes. For that reason typing still does not
+represent a call that passes a value of one arena to a parameter its
+signature brands with another (`tc-selected-arena-brand-exact?`, E0211:
+`arena_branded_call_other_arena_reject`,
+`arena_branded_call_other_arena_harmless_reject`). With that gate lifted the
+graph rejects the first row by identity (E0205) and accepts the second, but
+it also accepts the same call followed by a rewind of the phase the value
+was allocated in (`arena_branded_call_other_arena_rewind_reject`), so the
+gate stays until phases are lenders. The inline test
+`arena-lender-owner-loans` pins all three.
 
 **Typing kept.** With scoped ends in the graph, each typing-side arena or
 region escape check was switched off in turn and `check` compared over the
@@ -772,7 +808,7 @@ rejected the rows that stayed rejected.
 | --- | --- | --- |
 | `with-arena` result carries its region (`tc-infer-selected-with-region`) | 1 | `callable_binder_scoped_arena_name_reject`: a lambda type naming the region allocates nothing. Of 45 other rows the graph rejects 21, the exit-flow check 16. |
 | Early exit crosses an arena (`tc-check-early-exit-regions`), `try` error exit (`tc-check-try-exit-regions`) | 2 | The exit-flow check rejects 12 of 13 rows and E0211 one; the graph none. The exit-flow check exempts an active atomic owner because this check rejects it: `arena_atomic_owner_return_reject`, `arena_atomic_owner_try_reject`. |
-| Store flow with explicit ends (`tc-ensure-regions-can-flow-into`) | 19 | `arena_bare_param_return_reject`, `arena_bare_param_branded_caller_reject` (#8173), `scratch_body_global_store_reject`, `arena_store_outer_array_growth_reject`, the `arena_activation_*` and `arena_owner_value_*` rows. |
+| Store flow with explicit ends (`tc-ensure-regions-can-flow-into`) | 14 | With owner loans the graph rejects five of the former 19 by identity (E0205): `arena_activation_destroy_store_reject`, `arena_activation_distinct_owner_store_reject`, `arena_owner_after_activation_store_reject`, `arena_owner_value_scoped_slot_destroy_reject`, `arena_owner_value_slot_while_cond_reject`. The 14 that still flip store a value that is never read after its arena ends, or go through a bare parameter (#8173) or a scratch body: `arena_bare_param_return_reject`, `arena_bare_param_branded_caller_reject`, `scratch_body_global_store_reject`, `arena_store_outer_array_growth_reject`, `arena_activation_rewind_store_reject`, `arena_tail_untied_copy_reject` and eight more store rows. |
 | Constructor field flow (`tc-ensure-constructor-field-can-flow-into`) | 0 | `arena_branded_in_arena_wrong_storage_reject` is otherwise rejected only as unsupported (E0211). |
 | Lambda capture of a region-tagged value | 2 | `arena_cookbook_closure_capture_reject`, `in_arena_ordinary_lambda_capture_reject`. |
 | Region-tagged value passed by value to a plain parameter | 2 | `arena_branded_in_arena_plain_field_reject`, `vector_aggregate_ref_rvalue_call_reject`. |
@@ -782,11 +818,15 @@ rejected the rows that stayed rejected.
 | Exit flow into the declared result (`tc-selected-early-exit-flow`, #9442) | 15 | The `arena_return_untied_*`, `arena_return_*_activation_reject` and `arena_try_untied_*` rows. |
 | Callee stores under a scoped arena (`tc-arena-store-late-diagnostics`, #8681) | 37 | The `arena_store_*` rows: the graph is per body. |
 
-Deleting any of them needs first: loans for kinds 0 and 2 ended at
-`destroy-safe!`, `rewind-safe!` and `:invalidate` calls; a lender conflict
-reported as E0205 naming the arena (it is E0200 "access conflicts with a live
-loan" today); and a decision that an escape which is never read is legal, as
-in Rust, since typing rejects it and the graph does not.
+Owner loans and the E0205 lender diagnostic (above) were the first two
+conditions for deleting any of them. With them in, the switch runs were
+repeated over 5,175 inputs for the store flow, constructor field, exit flow,
+early exit and `try` exit checks: 14, 0, 15, 1 and 1 rows flip, and the
+constructor row is still rejected only as unsupported, so all five stay. What
+is still missing: phase lenders (a rewind ends no loan), ends by identity for
+a `with` cleanup and for a destroy through a place, and a decision that an
+escape which is never read is legal, as in Rust, since typing rejects it and
+the graph does not.
 
 ### Threads in the selected route (#8449)
 

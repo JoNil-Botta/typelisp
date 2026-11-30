@@ -115,7 +115,9 @@
   (fields (__tl_dyn-array i64))
   ;; 0 assign, 1 move, 2 mutable borrow, 3 shared borrow, 4 read, 5 mutable
   ;; borrow through a shared reference, 6 a call that may assign the global
-  ;; (`callee` and `global` name the effect-graph nodes, else -1).
+  ;; (`callee` and `global` name the effect-graph nodes, else -1), 8 an end
+  ;; of the arena `name` holds while a value allocated in it is used later
+  ;; (`borrow` is where that arena's lender was made).
   (access i64)
   (borrow own.OwnershipSource)
   (callee i64)
@@ -305,7 +307,12 @@
 (defstruct OwnershipNormalizeArena
   (records (__tl_dyn-array i64))
   (heads (__tl_dyn-array i64))
-  (bivariant (__tl_dyn-array bool)))
+  (bivariant (__tl_dyn-array bool))
+  ;; Per variance slot: the arena nominal's own brand. The lane takes it as
+  ;; covariant: a value never enters an owner through a call that only shares
+  ;; or moves it, and under `&mut`, where the owner can be replaced whole, the
+  ;; context is invariant already (#9256).
+  (owner-brand (__tl_dyn-array bool)))
 
 ;; Clear for a body without a committed lender site
 ;; (`TypedStore.lender-sites` = 0): it does no lender work at all.
@@ -1434,6 +1441,8 @@
   (Invalidate typed.TypedBinderId)
   ;; The `:invalidate` parameter's brand ends (its obligation is discharged).
   (EndBrand typed.TypedBinderId)
+  ;; The arena the binder holds ends: its lenders' loans end (#9256).
+  (ArenaEnd typed.TypedBinderId)
   ;; The atomic arena owner gains thread users (its marker is set).
   (ThreadUsers typed.TypedBinderId)
   ;; The first binder is released before the atomic arena owner (the second)
@@ -1553,6 +1562,10 @@
     [(typed.TypedOperation.EndBrand id)
       (NormalizeOperationResult.Ok
         (NormalizeOperation.EndBrand
+          (typed.TypedBinderId (normalize-handle-copy id.handle))))]
+    [(typed.TypedOperation.ArenaEnd id)
+      (NormalizeOperationResult.Ok
+        (NormalizeOperation.ArenaEnd
           (typed.TypedBinderId (normalize-handle-copy id.handle))))]
     [(typed.TypedOperation.ThreadUsers id)
       (NormalizeOperationResult.Ok
@@ -2014,8 +2027,12 @@
   ;; binder dereferenced directly (`normalize-arena-box-referent!`).
   (arena-box-binders (__tl_dyn-array i64))
   (arena-box-places (__tl_dyn-array i64))
-  ;; Lexical authority loans, keyed by the committed ArenaScope occurrence.
-  (arena-loans NormalizeTable))
+  ;; Lender authority loans, each plus 1 (`normalize-authority!`): a scoped
+  ;; arena's and an owner creation's at twice its committed occurrence, an
+  ;; `:invalidate` parameter's at twice its binder plus 1.
+  (arena-loans NormalizeTable)
+  ;; Per `ArenaEnd` sentinel place, the ended binder's place plus 1.
+  (arena-ends NormalizeTable))
 
 (define (normalize-charge!
   [state : (&mut state NormalizeState)]
@@ -3592,7 +3609,7 @@
 
 (define (normalize-authority!
   [state : (&mut state NormalizeState)]
-  [site : (& site typed.TypedHandle)]
+  [key : i64]
   [marker : i64]
   [source : (& source own.OwnershipSource)]) : NormalizeInt
   (let
@@ -3606,8 +3623,143 @@
         own.OwnershipLoanKind.Shared
         own.OwnershipLoanOrigin.Direct
         origin))
-    (normalize-table-set! (&mut state.arena-loans) site.index (+ loan 1))
+    (normalize-table-set! (&mut state.arena-loans) key (+ loan 1))
     (NormalizeInt.Ok loan)))
+
+;; Whether this body's lender lane runs (`normalize-lenders!`).
+(define (normalize-lenders-gated? [state : (& state NormalizeState)]) : bool
+  (match (& state.variances.lenders)
+    [(OwnershipNormalizeLenderInput.Gated _) true]
+    [_ false]))
+
+;; An owner creation's authority (#9256): a marker and a shared loan of it,
+;; which every value allocated in that owner demands
+;; (`normalize-authority-uses!`). The marker is set at `block`, before the
+;; call makes the owner: an end leaves it empty (`Invalidate`), and a loop
+;; makes the owner again on each iteration, when no value of the earlier
+;; owner is demanded any more.
+(define (normalize-owner-authority!
+  [state : (&mut state NormalizeState)]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [node : (& node NormalizeNode)]
+  [block : i64]) : NormalizeUnit
+  (unless
+    (and (>= block 0) (normalize-lenders-gated? (& state)))
+    (return (NormalizeUnit.Ok unit)))
+  (let
+    [owner? : bool
+      (match (typed.typed-occurrence-get!
+        store
+        lease
+        (typed.TypedOccurrenceId (typed.typed-handle-copy (& node.handle))))
+        [(typed.TypedNodeResult.Ok view)
+          (match (& view.operation)
+            [(typed.TypedOperation.Call record)
+              (match (typed.typed-call-get!
+                store
+                lease
+                (typed.TypedCallId (normalize-handle-copy record.handle)))
+                [(typed.TypedCallView.Ok call)
+                  (match (& call.kind)
+                    [(typed.TypedCallKind.ArenaOwner _) true]
+                    [_ false])]
+                [(typed.TypedCallView.Err error)
+                  (return
+                    (NormalizeUnit.Err
+                      (box (OwnershipNormalizeFailure.Typed error))))])]
+            [_ false])]
+        [(typed.TypedNodeResult.Err error)
+          (return
+            (NormalizeUnit.Err (box (OwnershipNormalizeFailure.Typed error))))])]
+    (if (not owner?)
+      (NormalizeUnit.Ok unit)
+      (let
+        [marker : i64 (try (normalize-local! state 1 false (& node.source)))]
+        [loan : i64
+          (try
+            (normalize-authority!
+              state
+              (* 2 node.handle.index)
+              marker
+              (& node.source)))]
+        (try
+          (normalize-emit!
+            state
+            block
+            (own.OwnershipOperation.Assign
+              (normalize-place-id (& state) marker))
+            (& node.source)))
+        (normalize-emit!
+          state
+          block
+          (own.OwnershipOperation.Borrow
+            (own.OwnershipLoanId (typed.typed-body-copy (& state.body.id)) loan))
+          (& node.source))))))
+
+;; Each `:invalidate` parameter's authority (#9256), borrowed at the entry
+;; block (`entry`, or a new one when the parameters made none): a value
+;; allocated in the parameter's arena demands it. Returns the entry block.
+(define (normalize-brand-authorities!
+  [state : (&mut state NormalizeState)]
+  [entry : i64]) : NormalizeInt
+  (let
+    [index : i64 0]
+    [block : i64 entry]
+    (while (and
+      (normalize-lenders-gated? (& state))
+      (< index (array-length state.binders)))
+      (when
+        (and
+          (array-ref state.binders index).parameter?
+          (>= (array-ref state.binders index).lifetime 0))
+        (let
+          [source : own.OwnershipSource
+            (try
+              (normalize-place-source-copy!
+                state
+                (array-ref state.binders index).place))]
+          [marker : i64 (try (normalize-local! state 1 true (& source)))]
+          [loan : i64
+            (try
+              (normalize-authority!
+                state
+                (+ (* 2 (array-ref state.binders index).handle.index) 1)
+                marker
+                (& source)))]
+          (when
+            (< block 0)
+            (set! block (try (normalize-block! state (& source)))))
+          (try
+            (normalize-emit!
+              state
+              block
+              (own.OwnershipOperation.Borrow
+                (own.OwnershipLoanId
+                  (typed.typed-body-copy (& state.body.id))
+                  loan))
+              (& source)))))
+      (set! index (+ index 1)))
+    (NormalizeInt.Ok block)))
+
+;; `ArenaEnd` of the arena the binder at `place` holds: a sentinel marks the
+;; point, and `normalize-authority-uses!` ends there the loan of every lender
+;; a use of that place demands (the end's own read of it is one).
+(define (normalize-arena-end!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [place : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (if (not (normalize-lenders-gated? (& state)))
+    (NormalizeUnit.Ok unit)
+    (let
+      [sentinel : i64 (try (normalize-local! state 1 false source))]
+      (normalize-table-set! (&mut state.arena-ends) sentinel (+ place 1))
+      (normalize-emit!
+        state
+        block
+        (own.OwnershipOperation.Assign (normalize-place-id (& state) sentinel))
+        source))))
 
 ;; An `:invalidate` parameter's brand obligation (owner kind 5): a marker
 ;; local set at entry (as a parameter is), ended by `EndBrand`, and required
@@ -4494,7 +4646,7 @@
             (try
               (normalize-authority!
                 state
-                (& node.handle)
+                (* 2 node.handle.index)
                 marker
                 (& node.source)))]
           (try
@@ -8714,6 +8866,7 @@
         [(NormalizeOperation.Read _) (= count 0)]
         [(NormalizeOperation.Invalidate _) (= count 0)]
         [(NormalizeOperation.EndBrand _) (= count 0)]
+        [(NormalizeOperation.ArenaEnd _) (= count 0)]
         [(NormalizeOperation.ThreadUsers _) (= count 0)]
         [(NormalizeOperation.RequireReleased _) (= count 0)]
         [(NormalizeOperation.RequireUnheld _) (= count 0)]
@@ -8803,6 +8956,18 @@
                 (typed.TypedBinderId
                   (typed.typed-handle-copy (& binder.handle)))))]
           (try (normalize-end-brand! state block target (& node.source)))
+          (normalize-value! state block node.type (& node.source)))]
+      [(NormalizeOperation.ArenaEnd binder)
+        (let
+          [target : i64
+            (try
+              (normalize-binder!
+                state
+                store
+                lease
+                (typed.TypedBinderId
+                  (typed.typed-handle-copy (& binder.handle)))))]
+          (try (normalize-arena-end! state block target (& node.source)))
           (normalize-value! state block node.type (& node.source)))]
       [(NormalizeOperation.ThreadUsers binder)
         (let
@@ -8936,6 +9101,7 @@
       [(NormalizeOperation.Return propagates?)
         (normalize-return! state store lease node block depth propagates?)]
       [(NormalizeOperation.Call _ _ _ _ _ _)
+        (try (normalize-owner-authority! state store lease node block))
         (normalize-call! state store lease node block depth)]
       [(NormalizeOperation.Primitive _)
         (normalize-operands! state store lease node block depth)]
@@ -15200,6 +15366,30 @@
   (Some OwnershipBorrowDiagnostic own.OwnershipSource)
   (No))
 
+;; The binder place whose `ArenaEnd` made the failing instruction, an
+;; Invalidate of a lender's marker after the end's sentinel, or -1.
+(define (normalize-ended-arena
+  [state : (& state NormalizeState)]
+  [failure : (& failure own.OwnershipFailure)])
+  (:cold) : i64
+  (let
+    [instructions : (& state (__tl_dyn-array own.OwnershipInstruction))
+      (& (array-ref state.body.blocks failure.block).instructions)]
+    [at : i64 failure.instruction]
+    [ended : i64 -1]
+    (while (and (< ended 0) (>= at 0))
+      (match (& (array-ref instructions at).operation)
+        [(own.OwnershipOperation.Invalidate _) (set! at (- at 1))]
+        [(own.OwnershipOperation.Assign place)
+          (when
+            (< at failure.instruction)
+            (set!
+              ended
+              (- (normalize-table-ref (& state.arena-ends) place.index) 1)))
+          (set! at -1)]
+        [_ (set! at -1)]))
+    ended))
+
 (define (normalize-borrow-diagnostic
   [state : (& state NormalizeState)]
   [failure : (& failure own.OwnershipFailure)])
@@ -15222,6 +15412,23 @@
           failure.instruction
           (array-length (array-ref body.blocks failure.block).instructions)))
       (return NormalizeBorrowDiagnosticResult.No))
+    ;; An arena end's conflict (`normalize-authority-uses!`): the ended binder
+    ;; and where the arena's lender was made.
+    (let
+      [ended : i64 (normalize-ended-arena state failure)]
+      (when
+        (>= ended 0)
+        (return
+          (NormalizeBorrowDiagnosticResult.Some
+            (OwnershipBorrowDiagnostic
+              (normalize-binder-name state ended)
+              (normalize-no-i64s)
+              8
+              (own.ownership-source-copy
+                (& (array-ref body.loans failure.conflicting-loan).source))
+              -1
+              -1)
+            (own.ownership-source-copy (& failure.source))))))
     (set!
       name
       (normalize-binder-name state (normalize-place-root state failure.place)))
@@ -16095,6 +16302,10 @@
                 (cond
                   [(array-ref (array-ref inputs 0).bivariant slot) 2]
                   [(array-ref variances.covariant slot) 1]
+                  [(and
+                      (< slot (array-length (array-ref inputs 0).owner-brand))
+                      (array-ref (array-ref inputs 0).owner-brand slot))
+                    1]
                   [else 0]))))
           (set! at (+ at 1)))
         0)]
@@ -16299,6 +16510,21 @@
             (when
               (or (= kind 2) (= kind 3))
               (normalize-lender-use! state input block index first))
+            ;; In a body with an `ArenaEnd`, a borrow also uses its place
+            ;; before it: borrowing a value the end invalidated is then
+            ;; reported as that use, ahead of the loan the end conflicts
+            ;; with (`ownership-prefer-deferred`).
+            (when
+              (and
+                (= kind 5)
+                (> (array-length state.arena-ends.cells) 0)
+                (not (normalize-lender-parameter-loan? (& state) first)))
+              (normalize-lender-use!
+                state
+                input
+                block
+                index
+                (array-ref state.body.loans first).place.index))
             (when
               (= kind 3)
               (normalize-lender-flow! state input first second false))
@@ -16708,6 +16934,7 @@
           (OwnershipNormalizeArena
             (normalize-clone-i64-array (& (array-ref inputs 0).records))
             (normalize-clone-i64-array (& (array-ref inputs 0).heads))
+            (normalize-no-bools)
             (normalize-no-bools))]
         [_
           (return
@@ -17136,6 +17363,97 @@
   (holder i64)
   (next i64))
 
+;; Per loan of the body: whether an `ArenaEnd` ends it, that is, whether a
+;; use of an ended binder (`NormalizeState.arena-ends`) demands its lender.
+(define (normalize-ended-loans
+  [state : (& state NormalizeState)]
+  [arena : (& arena OwnershipNormalizedArena)]) : (__tl_dyn-array bool)
+  (let
+    [out : (__tl_dyn-array bool) (__tl_make-array bool state.loan-count)]
+    [ended : (__tl_dyn-array bool)
+      (__tl_make-array
+        bool
+        (if (= (array-length state.arena-ends.cells) 0)
+          0
+          state.place-count))]
+    [index : i64 0]
+    [any? : bool false]
+    (while (< index (array-length state.arena-ends.cells))
+      (when
+        (> (array-ref state.arena-ends.cells index) 0)
+        (set!
+          (array-ref
+            ended
+            (normalize-region-root
+              state
+              (- (array-ref state.arena-ends.cells index) 1)))
+          true)
+        (set! any? true))
+      (set! index (+ index 1)))
+    (set! index 0)
+    (while (and any? (< index (array-length arena.use-places)))
+      (let
+        [holder : i64 (array-ref arena.use-places index)]
+        (when
+          (and
+            (>= holder 0)
+            (array-ref ended (normalize-region-root state holder)))
+          (let
+            [row : i64 (* index arena.words)]
+            [id : i64
+              (normalize-next-loan (& arena.use-rows) row arena.words 0)]
+            (while (>= id 0)
+              (let
+                [loan : i64 (normalize-lender-loan state arena id)]
+                (when (>= loan 0) (set! (array-ref out loan) true)))
+              (set!
+                id
+                (normalize-next-loan
+                  (& arena.use-rows)
+                  row
+                  arena.words
+                  (+ id 1)))))))
+      (set! index (+ index 1)))
+    out))
+
+;; The loans the uses of `holder` demand, each once (the first `count` of
+;; `demands`).
+(define (normalize-holder-loans
+  [demands : (& demands (__tl_dyn-array NormalizeAuthorityUse))]
+  [count : i64]
+  [holder : i64]) : (__tl_dyn-array i64)
+  (let
+    [out : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [at : i64 0]
+    (while (< at count)
+      (when
+        (= (array-ref demands at).holder holder)
+        (let
+          [loan : i64 (array-ref demands at).loan]
+          [seen : i64 0]
+          [found? : bool false]
+          (while (and (not found?) (< seen (array-length out)))
+            (when (= (array-ref out seen) loan) (set! found? true))
+            (set! seen (+ seen 1)))
+          (unless found? (normalize-push! out loan))))
+      (set! at (+ at 1)))
+    out))
+
+;; Lender `id`'s authority loan, or -1 (`NormalizeState.arena-loans`).
+(define (normalize-lender-loan
+  [state : (& state NormalizeState)]
+  [arena : (& arena OwnershipNormalizedArena)]
+  [id : i64]) : i64
+  (-
+    (normalize-table-ref
+      (& state.arena-loans)
+      (+
+        (* 2 (array-ref arena.lenders id).site.index)
+        (if (= (array-ref arena.lenders id).kind 2)
+          1
+          0)))
+    1))
+
 ;; G1 use rows refer to points before the ordinary liveness pass inserts
 ;; instructions. Bucket them at those exact points, emit holder-keyed demands,
 ;; and relocate the ordinary notes to the same original instructions.
@@ -17166,6 +17484,9 @@
       [mapped : (__tl_dyn-array i64) (__tl_make-array i64 points)]
       [demands : (__tl_dyn-array NormalizeAuthorityUse)
         (__tl_make-array NormalizeAuthorityUse 0)]
+      ;; Per loan: an owner's or brand's loan that an `ArenaEnd` of this
+      ;; body ends. No other such loan can conflict, so nothing demands it.
+      [ending : (__tl_dyn-array bool) (normalize-ended-loans (& state) arena)]
       [count : i64 0]
       [use : i64 0]
       (while (< use (array-length arena.use-places))
@@ -17178,20 +17499,19 @@
               (array-ref arena.use-indices use))]
           [id : i64 (normalize-next-loan (& arena.use-rows) row arena.words 0)]
           (while (>= id 0)
-            (when
-              (= (array-ref arena.lenders id).kind 1)
-              (let
-                [loan : i64
-                  (-
-                    (normalize-table-ref
-                      (& state.arena-loans)
-                      (array-ref arena.lenders id).site.index)
-                    1)]
-                (when
-                  (< loan 0)
-                  (return
-                    (normalize-unit-structural
-                      "ownership normalization: missing lexical authority")))
+            (let
+              [loan : i64 (normalize-lender-loan (& state) arena id)]
+              (when
+                (and (< loan 0) (= (array-ref arena.lenders id).kind 1))
+                (return
+                  (normalize-unit-structural
+                    "ownership normalization: missing lexical authority")))
+              (when
+                (and
+                  (>= loan 0)
+                  (or
+                    (= (array-ref arena.lenders id).kind 1)
+                    (array-ref ending loan)))
                 (try (normalize-charge! state 1 1 0))
                 (normalize-reserve! demands count NormalizeAuthorityUse)
                 (set!
@@ -17254,11 +17574,56 @@
                 (array-ref state.instruction-counts block))
               (when
                 (< index held)
-                (normalize-instruction-append!
-                  state
-                  block
-                  (unsafe
-                    (ptr-read (ptr-offset (__tl_array-data old) index))))))
+                (let
+                  ;; An `ArenaEnd` sentinel's ended place (`normalize-arena-end!`).
+                  [ended : i64
+                    (match (& (array-ref old index).operation)
+                      [(own.OwnershipOperation.Assign place)
+                        (-
+                          (normalize-table-ref (& state.arena-ends) place.index)
+                          1)]
+                      [_ -1])]
+                  (if (< ended 0)
+                    (normalize-instruction-append!
+                      state
+                      block
+                      (unsafe
+                        (ptr-read (ptr-offset (__tl_array-data old) index))))
+                    (let
+                      [source : own.OwnershipSource
+                        (own.ownership-source-copy
+                          (& (array-ref old index).source))]
+                      (normalize-instruction-append!
+                        state
+                        block
+                        (unsafe
+                          (ptr-read (ptr-offset (__tl_array-data old) index))))
+                      ;; Each loan a use of the ended value demands ends
+                      ;; here. Invalidating the lender's marker conflicts
+                      ;; with a value that holds the loan and is used later;
+                      ;; the core defers that conflict to a use of a value
+                      ;; the end also invalidated (`ownership-defer-loan!`).
+                      (let
+                        [ending : (__tl_dyn-array i64)
+                          (normalize-holder-loans
+                            (& demands)
+                            count
+                            (normalize-region-root (& state) ended))]
+                        [at : i64 0]
+                        (while (< at (array-length ending))
+                          (try (normalize-source-charge! state (& source)))
+                          (normalize-instruction-append!
+                            state
+                            block
+                            (own.OwnershipInstruction
+                              (own.OwnershipOperation.Invalidate
+                                (normalize-place-id
+                                  (& state)
+                                  (array-ref
+                                    state.body.loans
+                                    (array-ref ending at)).place.index))
+                              (own.ownership-source-copy (& source))))
+                          (set! at (+ at 1)))))))))
             (set! index (+ index 1))))
         (set! block (+ block 1)))
       (set! use 0)
@@ -17290,7 +17655,8 @@
         (OwnershipNormalizeArena
           (normalize-no-i64s)
           (normalize-no-i64s)
-          (__tl_make-array bool (array-length state.variances.covariant))))
+          (__tl_make-array bool (array-length state.variances.covariant))
+          (normalize-no-bools)))
       return-type
       false)
       [(NormalizeLenderLane.Ok (OwnershipNormalizedLenders.Gated arenas))
@@ -17757,6 +18123,7 @@
           (normalize-no-i64s)
           (normalize-no-i64s)
           (normalize-no-i64s)
+          (NormalizeTable (normalize-no-i64s))
           (NormalizeTable (normalize-no-i64s)))]
       [_projected : unit (try (normalize-projected! (&mut state) store lease))]
       [result-type : i64
@@ -17764,7 +18131,9 @@
       [_result : unit (set! state.return-type result-type)]
       [_parameters : unit
         (try (normalize-parameters! (&mut state) store lease))]
-      [entry : i64 (try (normalize-parameter-entry! (&mut state)))]
+      [loans-entry : i64 (try (normalize-parameter-entry! (&mut state)))]
+      [entry : i64
+        (try (normalize-brand-authorities! (&mut state) loans-entry))]
       [_globals : unit
         (try (normalize-global-places! (&mut state) store lease))]
       [value

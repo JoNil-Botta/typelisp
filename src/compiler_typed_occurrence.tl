@@ -465,6 +465,11 @@
   ;; longer hold them (its scope-exit cleanup would read freed storage). No
   ;; child, and the result is unit.
   (RequireUnheld TypedBinderId TypedBinderId i64)
+  ;; A safe destroy, or a call passing it to an `:invalidate` parameter, ends
+  ;; the arena the binder (the end's own argument) holds: normalization ends
+  ;; the lender loans of that value, by identity. No child, and the result is
+  ;; unit.
+  (ArenaEnd TypedBinderId)
   ;; A committed scoped arena (with-arena, scratch, escape): one child, the
   ;; scoped body, as a one-child Sequence. The region only locates the
   ;; innermost structural scope; normalization mints the lender identity.
@@ -1637,6 +1642,9 @@
           (try (typed-binder-ok store id))
           (= count 0)]
         [(TypedOperation.EndBrand id)
+          (try (typed-binder-ok store id))
+          (= count 0)]
+        [(TypedOperation.ArenaEnd id)
           (try (typed-binder-ok store id))
           (= count 0)]
         [(TypedOperation.ThreadUsers id)

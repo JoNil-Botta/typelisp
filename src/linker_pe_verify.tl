@@ -228,6 +228,9 @@
           (return false))))
     true))
 
+(define utf8-manifest : String
+  "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\r\n  <application xmlns=\"urn:schemas-microsoft-com:asm.v3\">\r\n    <windowsSettings>\r\n      <activeCodePage xmlns=\"http://schemas.microsoft.com/SMI/2019/WindowsSettings\">UTF-8</activeCodePage>\r\n    </windowsSettings>\r\n  </application>\r\n</assembly>\r\n")
+
 (define (manifest? [out : (& (__tl_dyn-array u8))] [r : (& layout.Span)]) : bool
   (when (= r.size 0) (return true))
   (let
@@ -253,7 +256,20 @@
     (let
       [address (le.read-u32 out (+ r.file offset))]
       [size (le.read-u32 out (+ r.file offset 4))]
-      (and (> size 0) (contains? r address size)))))
+      (unless
+        (and
+          (= size (string.string-length (& utf8-manifest)))
+          (contains? r address size))
+        (return false))
+      (let
+        [at (file-at r address)]
+        (for [i (iterator.range 0 size)]
+          (unless
+            (=
+              (le.byte-le-at out (+ at i))
+              (cast (string.string-ref (& utf8-manifest) i) : i64))
+            (return false)))
+        true))))
 
 (define (verify
   [out : (& out (__tl_dyn-array u8))]

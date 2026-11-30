@@ -298,10 +298,15 @@
           (array-ref sections i).discard
           (set! (array-ref g.sections.slots (+ base i)).class -1))
         ;; Section zero is the linker's synthetic root. Non-COMDAT sections
-        ;; of an extracted object are retained as in the ordinary MS link.
+        ;; of an extracted object and prevailing callback slots are roots.
+        ;; Associative slots already follow their owner through first-child.
         (when
           (and
-            (= kind 0)
+            (or
+              (= kind 0)
+              (and
+                (!= kind 5)
+                (= (array-ref g.sections.slots (+ base i)).class callbacks)))
             (!= (array-ref g.sections.slots (+ base i)).class codeview))
           (graph.associate! g 0 (+ base i)))))
     (let

@@ -120,6 +120,8 @@ the compiler's table boundaries. Selected SDK short imports and the freestanding
 provider list produce named or ordinal IAT slots. Direct calls use RIP-relative
 thunks. No SDK discovery is required for the built-in providers.
 
+The PE linker accepts section-number references to `.pdata` and rejects incoming
+address and section-offset relocations because sorting can move their target row.
 After relocation the linker sorts runtime functions and re-reads the image's
 headers, mapped extents, imports, unwind records, manifest resource and static
 TLS template, index and callbacks. The fixed-base profile sets NX compatibility

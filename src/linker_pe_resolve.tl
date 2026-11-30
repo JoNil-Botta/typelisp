@@ -202,12 +202,38 @@
       (graph.enqueue! g q child)
       (set! child (array-ref g.sections.slots child).next-child))))
 
+(define (select-symbol!
+  [g : (&mut graph.Graph)]
+  [s : (&mut imp.State)]
+  [q : (&mut work.Vec)]
+  [replaceable : (&mut names.Map)]
+  [id : i64]) : unit
+  (let
+    [dest (array-ref g.symbols.slots id).section]
+    [row (array-ref g.symbols.slots id).info]
+    (when
+      (and
+        (or
+          (array-ref g.symbols.slots id).common
+          (array-ref g.symbols.slots id).weak)
+        (not
+          (names.contains-borrowed?
+            replaceable
+            (& (array-ref g.symbols.slots id).name))))
+      (names.insert-ref!
+        replaceable
+        (string.copy (& (array-ref g.symbols.slots id).name))
+        id))
+    (when (> row 0) (set! (array-ref s.rows.slots (- row 1)).needs-thunk true))
+    (when (>= dest 0) (graph.enqueue! g q dest))))
+
 (define (select!
   [g : (&mut graph.Graph)]
   [libs : (&mut Libraries)]
   [s : (&mut imp.State)]) : graph.Status
   (let
     [q (work.new)]
+    [replaceable (names.with-capacity 8)]
     [at : i64 0]
     (enqueue-children! g (&mut q) 0 -1)
     (let
@@ -215,7 +241,7 @@
       (when
         (or (< start 0) (< (array-ref g.symbols.slots start).section 0))
         (return (Err "missing _tl_start")))
-      (graph.enqueue! g (&mut q) (array-ref g.symbols.slots start).section))
+      (select-symbol! g s (&mut q) (&mut replaceable) start))
     (while (< at q.len)
       (let
         [src (array-ref q.slots at)]
@@ -238,6 +264,7 @@
                   (names.lookup-value-or
                     (names.get-borrowed (& libs.index) (& name))
                     -1)]
+                [first g.symbols.len]
                 [previous (array-ref g.sections.slots 0).first-child]
                 (if (>= member 0)
                   (try (extract! g libs s member))
@@ -247,21 +274,25 @@
                       (imp.section! g ".data" input.data 4 4)
                       (try (imp.symbol! g name sec 0 true)))
                     (try (imp.builtin! g s (& name)))))
+                ;; Only the new symbols can have displaced a visited winner.
+                (unless
+                  (names.is-empty? (& replaceable))
+                  (for [i (iterator.range first g.symbols.len)]
+                    (when
+                      (and
+                        (array-ref g.symbols.slots i).global
+                        (names.contains-borrowed?
+                          (& replaceable)
+                          (& (array-ref g.symbols.slots i).name))
+                        (= i (graph.winner g i)))
+                      (select-symbol! g s (&mut q) (&mut replaceable) i))))
                 (enqueue-children! g (&mut q) 0 previous)
                 (set! id (graph.winner g ref))
                 (when
                   (< id 0)
                   (return
                     (Err "archive member does not define requested symbol")))))
-            (let
-              [dest (array-ref g.symbols.slots id).section]
-              [import-row (array-ref g.symbols.slots id).info]
-              (when
-                (> import-row 0)
-                (set!
-                  (array-ref s.rows.slots (- import-row 1)).needs-thunk
-                  true))
-              (when (>= dest 0) (graph.enqueue! g (&mut q) dest)))
+            (select-symbol! g s (&mut q) (&mut replaceable) id)
             (set! e (array-ref g.edges.slots e).next)))
         (+= at 1)))
     (Ok)))

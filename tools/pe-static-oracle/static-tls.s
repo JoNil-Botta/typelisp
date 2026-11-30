@@ -7,7 +7,18 @@ initial:
 .section .tls$Z,"bw"
 zero:
     .space 4
+.ifdef archive_tls
+# The entry object already supplied this slot. Its losing relocations must
+# stay dead even though another slot in this member is a callback root.
+.section .CRT$XLC,"dr",discard,competing_slot
+.globl competing_slot
+competing_slot: .quad missing_losing_callback
+.section .CRT$XLB,"dr",discard,attach_slot
+.globl attach_slot
+attach_slot:
+.else
 .section .CRT$XLB,"dr"
+.endif
     .quad on_attach
 .bss
 .p2align 2
@@ -19,6 +30,10 @@ tls_address:
     movl _tls_index(%rip), %ecx
     movq (%rax,%rcx,8), %rax
     retq
+.ifdef archive_tls
+.section .text$attach,"xr",discard,on_attach
+.globl on_attach
+.endif
 .seh_proc on_attach
 on_attach:
     subq $40, %rsp
@@ -35,6 +50,7 @@ done:
     addq $40, %rsp
     retq
 .seh_endproc
+.text
 .seh_proc worker
 worker:
     subq $40, %rsp
@@ -55,7 +71,12 @@ exit_thread:
     addq $40, %rsp
     retq
 .seh_endproc
+.ifdef archive_tls
+.globl tls_entry
+tls_entry:
+.else
 .globl _tl_start
+.endif
 .seh_proc _tl_start
 _tl_start:
     subq $56, %rsp

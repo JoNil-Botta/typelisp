@@ -214,7 +214,10 @@
                   (< sym.section 0)
                   (not (array-ref g.sections.slots sym.section).live))
                 (return (Err "relocation to unselected section")))
-              (set! c (array-ref g.sections.slots sym.section).class))
+              (set! c (array-ref g.sections.slots sym.section).class)
+              (when
+                (and (= c input.pdata) (!= k 10))
+                (return (Err "address relocation into sorted .pdata"))))
             (set!
               v
               (if absolute?

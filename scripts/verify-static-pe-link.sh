@@ -105,6 +105,36 @@ llvm-readobj --coff-tls-directory --unwind "$RUN/tls.exe" > "$RUN/tls.txt"
 grep -F 'SizeOfZeroFill: 0x4' "$RUN/tls.txt" >/dev/null
 execute "$RUN/tls.exe"
 
+# Only the entry reference extracts the TLS member. Its prevailing callback
+# slot must keep the separately discardable callback code alive. The other
+# member contains a callback slot too, but has no live archive demand.
+cat > "$RUN/tls-start.s" <<'ASM'
+.text
+.globl _tl_start
+_tl_start: jmp tls_entry
+noop: retq
+.section .CRT$XLC,"dr",discard,competing_slot
+.globl competing_slot
+competing_slot: .quad noop
+ASM
+cat > "$RUN/unused-member.s" <<'ASM'
+.section .CRT$XLC,"dr",discard,unused_slot
+.globl unused_slot
+unused_slot:
+    .quad missing_callback
+ASM
+clang --target=x86_64-pc-windows-msvc -c "$RUN/unused-member.s" -o "$RUN/unused-member.obj"
+clang --target=x86_64-pc-windows-msvc -c "$RUN/tls-start.s" -o "$RUN/tls-start.obj"
+clang --target=x86_64-pc-windows-msvc -Wa,-defsym,archive_tls=1 \
+    -c tools/pe-static-oracle/static-tls.s -o "$RUN/tls-member.obj"
+llvm-ar --format=gnu rcsD "$RUN/tls.lib" "$RUN/tls-member.obj" "$RUN/unused-member.obj"
+"$RUN/oracle.exe" "$RUN/tls-start.obj" "$RUN/tls-archive.exe" "$RUN/tls.lib"
+llvm-readobj --coff-tls-directory --sections "$RUN/tls-archive.exe" > "$RUN/tls-archive.txt"
+grep -E 'AddressOfCallBacks: 0x[1-9a-fA-F]' "$RUN/tls-archive.txt" >/dev/null
+# Two prevailing slots and the terminator occupy exactly 24 bytes.
+awk '/Name: \.CRT / { crt=1; next } crt && /VirtualSize:/ { ok=($2=="0x18"); crt=0 } END { exit !ok }' "$RUN/tls-archive.txt"
+execute "$RUN/tls-archive.exe"
+
 # Both SDK members come from the same kernel32 import library. Only the
 # exclusive lock is used, once through its thunk and once through the IAT.
 llvm-ar rcs "$RUN/imports.lib" src/tests/fixtures/coff_import_amd64/sdk-acquire-exclusive.bin \
@@ -114,6 +144,9 @@ cat > "$RUN/imports.s" <<'ASM'
 .p2align 3
 lock1: .space 8
 lock2: .space 8
+.ifdef common_import
+.comm AcquireSRWLockExclusive,8
+.endif
 .text
 .globl _tl_start
 .seh_proc _tl_start
@@ -122,9 +155,9 @@ _tl_start:
     .seh_stackalloc 40
     .seh_endprologue
     leaq lock1(%rip), %rcx
-    call AcquireSRWLockExclusive
-    leaq lock2(%rip), %rcx
     call *__imp_AcquireSRWLockExclusive(%rip)
+    leaq lock2(%rip), %rcx
+    call AcquireSRWLockExclusive
     movl $42, %ecx
     call ExitProcess
     int3
@@ -137,6 +170,12 @@ llvm-readobj --coff-imports "$RUN/imports.exe" > "$RUN/imports.txt"
 if grep -F 'Symbol: AcquireSRWLockShared' "$RUN/imports.txt"; then exit 1; fi
 execute "$RUN/imports.exe"
 
+# Visit the direct call while its symbol is still common. Extracting the
+# IAT for the independent call must activate the replacement import thunk.
+clang --target=x86_64-pc-windows-msvc -Wa,-defsym,common_import=1 -c "$RUN/imports.s" -o "$RUN/import-replace.obj"
+"$RUN/oracle.exe" "$RUN/import-replace.obj" "$RUN/import-replace.exe" "$RUN/imports.lib"
+execute "$RUN/import-replace.exe"
+
 # One archive member supplies a required function, a larger common, and
 # competing code. Check which unwind rows survived archive extraction.
 clang --target=x86_64-pc-windows-msvc -c tools/pe-static-oracle/comdat.S -o "$RUN/root.obj"
@@ -148,6 +187,37 @@ llvm-readobj --unwind "$RUN/comdat.exe" > "$RUN/comdat.txt"
 grep -F 'ALLOC_SMALL size=8' "$RUN/comdat.txt" >/dev/null
 grep -F 'ALLOC_SMALL size=40' "$RUN/comdat.txt" >/dev/null
 execute "$RUN/comdat.exe"
+
+# Edges are visited in reverse relocation order. The load first selects a
+# common. The independent call then extracts its strong COMDAT replacement,
+# whose pointer requires a further library member.
+cat > "$RUN/replace-root.s" <<'ASM'
+.comm slot,8
+.text
+.globl _tl_start
+_tl_start:
+    subq $40, %rsp
+    call pull
+    movq slot(%rip), %rcx
+    movl (%rcx), %eax
+    addq $40, %rsp
+    retq
+ASM
+cat > "$RUN/replace-member.s" <<'ASM'
+.text
+.globl pull
+pull: retq
+.section .rdata$slot,"dr",discard,slot
+.globl slot
+slot: .quad payload
+ASM
+printf '%s\n' '.data' '.globl payload' 'payload: .long 42' > "$RUN/payload.s"
+for part in replace-root replace-member payload; do
+    clang --target=x86_64-pc-windows-msvc -c "$RUN/$part.s" -o "$RUN/$part.obj"
+done
+llvm-ar rcsD "$RUN/replace.lib" "$RUN/replace-member.obj" "$RUN/payload.obj" "$RUN/unused-member.obj"
+"$RUN/oracle.exe" "$RUN/replace-root.obj" "$RUN/replace.exe" "$RUN/replace.lib"
+execute "$RUN/replace.exe"
 
 # Feed an unsorted runtime-function table with an ordinary section symbol
 # relocation. The linked rows must satisfy both the final verifier and LLVM.
@@ -166,6 +236,7 @@ second_end:
 leaf:
     .byte 1,0,0,0
 .section .pdata,"dr"
+second_row:
     .rva second, second_end, leaf
     .rva _tl_start, first_end, leaf
 ASM
@@ -174,6 +245,13 @@ clang --target=x86_64-pc-windows-msvc -c "$RUN/reverse.s" -o "$RUN/reverse.obj"
 llvm-readobj --unwind "$RUN/sorted.exe" > "$RUN/sorted.txt"
 [ "$(grep -c 'RuntimeFunction {' "$RUN/sorted.txt")" = 2 ]
 execute "$RUN/sorted.exe"
+
+cp "$RUN/reverse.s" "$RUN/row-pointer.s"
+printf '%s\n' '.data' '.quad second_row' >> "$RUN/row-pointer.s"
+clang --target=x86_64-pc-windows-msvc -c "$RUN/row-pointer.s" -o "$RUN/row-pointer.obj"
+if "$RUN/oracle.exe" "$RUN/row-pointer.obj" "$RUN/again.exe" 2>"$RUN/row-pointer.log"; then exit 1; fi
+grep -F 'address relocation into sorted .pdata' "$RUN/row-pointer.log" >/dev/null
+cmp "$RUN/main.exe" "$RUN/again.exe"
 
 # Discarded CodeView relocations cannot pull in another definition. A live
 # reference into that metadata or a corrupt debug section extent must fail.

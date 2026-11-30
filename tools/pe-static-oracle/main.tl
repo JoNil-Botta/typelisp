@@ -68,9 +68,29 @@
               (rejected? (&mut raw) (& s) (& verified) file 0)
               (return (Err "bad import descriptor accepted")))]
           [(verify.text? (& raw) at ".rsrc")
-            (unless
-              (rejected? (&mut raw) (& s) (& verified) (+ file 20) 0)
-              (return (Err "bad resource tree accepted")))]
+            (let
+              [entry (+ file 72)]
+              [size (le.read-u32 (& raw) (+ entry 4))]
+              [payload
+                (+
+                  file
+                  (-
+                    (le.read-u32 (& raw) entry)
+                    (le.read-u32 (& raw) (+ at 12))))]
+              (unless
+                (rejected? (&mut raw) (& s) (& verified) (+ file 20) 0)
+                (return (Err "bad resource tree accepted")))
+              (unless
+                (rejected? (&mut raw) (& s) (& verified) (+ entry 4) 1)
+                (return (Err "one-byte manifest accepted")))
+              (unless
+                (rejected?
+                  (&mut raw)
+                  (& s)
+                  (& verified)
+                  (+ payload (- size 4))
+                  0)
+                (return (Err "corrupt manifest suffix accepted"))))]
           [(and (verify.text? (& raw) at ".rdata") (> verified.tls.address 0))
             (let
               [dir

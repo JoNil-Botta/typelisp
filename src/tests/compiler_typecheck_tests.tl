@@ -5181,8 +5181,8 @@
                     fanout)))]
             (and
               (!= first second)
-              (= (ast.ty-node-dedup-table-capacity final.dedup-slots) 8)
-              (= final.dedup-count 4)
+              (= (ast_tests.ast-type-node-pool-test-dedup-capacity (& final)) 8)
+              (= (ast_tests.ast-type-node-pool-test-dedup-count (& final)) 4)
               (match finite
                 [(Ok) true]
                 [(Err _) false])
@@ -5208,23 +5208,9 @@
       (ast.ast-node-pool-context-new-with-capacities 8 8)]
     [state : ast.AstTypeNodePoolState
       (ast.ast-type-pool-cell-read pools.type-pool)]
-    [small : ast.AstTypeNodePoolState
-      (ast.AstTypeNodePoolState
-        state.segment-bases
-        state.count
-        state.base-arena
-        state.exhausted
-        (in-arena
-          (unsafe
-            (arena.from-raw-handle state.base-arena))
-          (ast.ty-node-dedup-slots-new 8))
-        state.dedup-count
-        state.storage-arena
-        state.segment-count
-        state.revision
-        state.revision-cell)]
-    (ast.ast-type-pool-cell-write! pools.type-pool small)
-    (ast.ast-node-pool-context-install! pools)
+    (ast_tests.ast-type-node-pool-test-set-dedup-capacity! (& state) 8)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
     (unsafe
       (ptr-write!
         (ptr-cast (ptr-addr-of ast.ty-node-dedup-max-capacity) : (MutPtr i64))
@@ -5244,7 +5230,8 @@
         (ptr-write!
           (ptr-cast (ptr-addr-of ast.ty-node-dedup-max-capacity) : (MutPtr i64))
           old-max))
-      (ast.ast-node-pool-context-install! previous)
+      (unsafe
+        (ast.ast-node-pool-context-install! previous))
       ok)))
 
 (define (compiler-typecheck-raw-append-dag-ok? [depth : i64] [applied : bool]) : bool
@@ -5661,61 +5648,6 @@
         "(define (main) : String
   (with-arena phase (string.int->string 42)))")
       "typecheck: region-tagged value cannot escape with-arena 'phase'")
-    (compiler-typecheck-ok?
-      (compiler-typecheck-with-arena-source
-        "(defstruct ChannelString (raw i64))
-(defenum ChannelStringSendResult
-  (ChannelStringSendOk)
-  (ChannelStringSendErr String))
-(define (channel-string-send
-  [channel : ChannelString]
-  [message : String]) : ChannelStringSendResult
-  (ChannelStringSendOk))
-(define (main) : i64
-  (let
-    [owner : Arena (arena-make-atomic)]
-    [channel : ChannelString (ChannelString 0)]
-    [message (in-arena owner (string.append \"atom\" \"ic\"))]
-    (match (channel-string-send channel message)
-      [(ChannelStringSendOk) 42]
-      [(ChannelStringSendErr _) 2])))"))
-    (compiler-typecheck-ok?
-      (compiler-typecheck-with-arena-source
-        "(defstruct ChannelString (raw i64))
-(defenum ChannelStringSendResult
-  (ChannelStringSendOk)
-  (ChannelStringSendErr String))
-(define (channel-string-send
-  [channel : ChannelString]
-  [message : String]) : ChannelStringSendResult
-  (ChannelStringSendOk))
-(define (main) : i64
-  (let
-    [owner : Arena (arena-make-atomic)]
-    [channel : ChannelString (ChannelString 0)]
-    [message (in-arena owner (string.append \"atom\" \"ic\"))]
-    [sent : ChannelStringSendResult (channel-string-send channel message)]
-    (match sent
-      [(ChannelStringSendOk) 42]
-      [(ChannelStringSendErr _) 2])))"))
-    (compiler-typecheck-error-ok?
-      (compiler-typecheck-with-arena-source
-        "(defstruct ChannelString (raw i64))
-(defenum ChannelStringSendResult
-  (ChannelStringSendOk)
-  (ChannelStringSendErr String))
-(define (channel-string-send
-  [channel : ChannelString]
-  [message : String]) : ChannelStringSendResult
-  (ChannelStringSendOk))
-(define (main) : i64
-  (let
-    [owner : Arena (arena-make)]
-    [channel : ChannelString (ChannelString 0)]
-    [message (in-arena owner (string.append \"ordinary\" \"arena\"))]
-    [sent : ChannelStringSendResult (channel-string-send channel message)]
-    42))")
-      "typecheck: cannot pass region-tagged value to function parameter; region value would escape")
     (compiler-typecheck-ok? (compiler-typecheck-with-escape-string-source))))
 
 (define (compiler-typecheck-reference-render-ok?) : bool

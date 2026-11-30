@@ -633,7 +633,7 @@
                         "")))]
                 ;; The address-of result is defined by CompilerIrInstr.AddrOf, never a remat
                 ;; Mov; unreachable.
-                [(or (SpillPair _ _) (Remat _)) ""])]
+                [(or (SpillPair _ _) (Remat _) (RematLoad _)) ""])]
             [(No)
               (let
                 [addr-reg : String
@@ -2931,10 +2931,13 @@
           (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(Store name value ty)
         (let
-          [symbol : String
-            (be_operand.compiler-backend-global-symbol-index
-              ctx.program-index
-              name)]
+          [symbol
+            (try
+              (be_operand.compiler-backend-check-shared-object-symbol
+                ctx.backend-state
+                (be_operand.compiler-backend-global-symbol-index
+                  ctx.program-index
+                  name)))]
           [addr : String (str_cat.str-cat symbol "(%rip)" "")]
           ;; Only word cells take a `Store`: an inline cell is written in place.
           (if (be_facts.compiler-backend-group-type?
@@ -24644,25 +24647,45 @@
                 (& with-late)
                 (& rewritten-blocks))
               with-late))]
+        ;; SIMD caller lanes and masks, as well as private entry stores, need
+        ;; full-width homes under debug info. Scalar debug keeps its raw IDs.
+        ;; Stack-only (-O0/-O1) scalar functions also keep their raw IDs, one
+        ;; private home per value, unless that uncolored frame would exceed
+        ;; ≈2 KiB: coloring is paid only where it bounds frame growth.
+        ;; Stdlib crypto functions (`_tl_stdlib_crypto_`, the namespace the
+        ;; outliner and frame anchor already leave alone) always color: the
+        ;; fixed reclaim windows in stdlib/crypto_stack_scrub.tl are sized
+        ;; against their colored opt1 frames.
+        [color-stack-slots? : bool
+          (or
+            (not scalar-pipeline?)
+            (compiler_regalloc.compiler-reg-spmd-wide-params? (& params))
+            (and
+              (not
+                (be_state.compiler-backend-state-debug-info?
+                  program-index.backend-state))
+              (or
+                scalar-registers-enabled
+                (> (* 8 rewritten-vars) 2048)
+                (string.is-string-prefix-at
+                  (&
+                    (be_operand.compiler-backend-function-symbol-index
+                      program-index
+                      name))
+                  "_tl_stdlib_crypto_"
+                  0))))]
         ;; Address temps the gep fusion peepholes fold into their consumer.
         ;; Computed on the exact blocks and assignments the coloring pass reads,
         ;; so the ids line up; see compiler-backend-gep-fusion-pinned-vars.
         [fusion-pinned-vars : compiler_liveness.CompilerLiveI64Set
-          (compiler-backend-gep-fusion-pinned-vars
-            scratch-vars
-            (be_state.compiler-backend-global-shared-view rewritten-blocks)
-            (compiler_regalloc.compiler-reg-plan-assignments
-              (& rewritten-reg-plan))
-            (and scalar-pipeline? (not scalar-registers-enabled)))]
-        ;; SIMD caller lanes and masks, as well as private entry stores, need
-        ;; full-width homes under debug info. Scalar debug keeps its raw IDs.
-        [color-stack-slots? : bool
-          (or
-            (not
-              (be_state.compiler-backend-state-debug-info?
-                program-index.backend-state))
-            (not scalar-pipeline?)
-            (compiler_regalloc.compiler-reg-spmd-wide-params? (& params)))]
+          (if color-stack-slots?
+            (compiler-backend-gep-fusion-pinned-vars
+              scratch-vars
+              (be_state.compiler-backend-global-shared-view rewritten-blocks)
+              (compiler_regalloc.compiler-reg-plan-assignments
+                (& rewritten-reg-plan))
+              (and scalar-pipeline? (not scalar-registers-enabled)))
+            (compiler_liveness.compiler-live-set-empty))]
         [coloring-spans : compiler_ir_types.CompilerSourceSpans
           (be_state.compiler-backend-function-source-spans
             (be_state.compiler-backend-global-shared-view spans)
@@ -27784,6 +27807,89 @@ tl_shared_object_init:
     program
     (be_state.CompilerBackendTarget.Linux)))
 
+(define (compiler-backend-uses-raw-thread-init?
+  [name : i64]
+  [plan : be_state.CompilerBackendRuntimePlan]
+  [index : be_state.CompilerBackendProgramIndex]
+  [runtime-index : (& be_state.CompilerBackendRuntimeIndex)]
+  [collections : (& be_state.CompilerBackendProgramCollections)]) : bool
+  (let
+    [kinds : i64
+      (be_state.compiler-backend-program-reference-kinds collections name)]
+    (or
+      (and
+        (or
+          (be_data.compiler-backend-runtime-index-calls? runtime-index name)
+          (and
+            (backend_label_i64_map.contains?
+              (& collections.functions.seen)
+              name)
+            (match (be_facts.compiler-backend-index-signature index name)
+              [(Some _ _) true]
+              [(No) false])))
+        (string.eq
+          (be_operand.compiler-backend-call-symbol-index name plan index)
+          be_operand.compiler-backend-raw-thread-init-symbol))
+      (and
+        (!= (bit-and kinds be_state.compiler-backend-reference-data) 0)
+        (string.eq
+          (be_operand.compiler-backend-global-symbol-index index name)
+          be_operand.compiler-backend-raw-thread-init-symbol))
+      (and
+        (!= (bit-and kinds be_state.compiler-backend-reference-address) 0)
+        (string.eq
+          (be_operand.compiler-backend-function-or-global-addr-symbol
+            index
+            name)
+          be_operand.compiler-backend-raw-thread-init-symbol)))))
+
+(define (compiler-backend-references-raw-thread-init?
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]
+  [plan : be_state.CompilerBackendRuntimePlan]
+  [index : be_state.CompilerBackendProgramIndex]
+  [runtime-index : (& be_state.CompilerBackendRuntimeIndex)]
+  [collections : (& be_state.CompilerBackendProgramCollections)]) : bool
+  (when
+    (compiler-backend-uses-raw-thread-init?
+      cbi.compiler-builtin-id-tl-thread-init
+      plan
+      index
+      runtime-index
+      collections)
+    (return true))
+  ;; The builtin can be called directly or reached through an extern's
+  ;; logical, source, or linker identity.
+  (for [i (iterator.range 0 externs.len)]
+    (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs i)
+      [(Extern name source _ _ _ link _ _ _ _ _ _)
+        (when
+          (or
+            (compiler-backend-uses-raw-thread-init?
+              name
+              plan
+              index
+              runtime-index
+              collections)
+            (and
+              (!= source name)
+              (compiler-backend-uses-raw-thread-init?
+                source
+                plan
+                index
+                runtime-index
+                collections))
+            (and
+              (!= link name)
+              (!= link source)
+              (compiler-backend-uses-raw-thread-init?
+                link
+                plan
+                index
+                runtime-index
+                collections)))
+          (return true))]))
+  false)
+
 (define (compiler-backend-emit-program-buffer-after-index
   [type-segment-bases : i64]
   [_program : compiler_ir_types.CompilerIrProgram]
@@ -27800,6 +27906,18 @@ tl_shared_object_init:
   [collections : be_state.CompilerBackendProgramCollections]
   [emit-entry : bool]
   [crt-entry : bool]) : be_state.ResultCompilerBackendBuffer
+  ;; Check before lowering operands. Select fusion and rematerialization can
+  ;; emit operands through routines that only return assembly text.
+  (when
+    (and
+      target-policy.shared-object
+      (compiler-backend-references-raw-thread-init?
+        (& externs)
+        plan
+        program-index
+        (& runtime-index)
+        (& collections)))
+    (return (Err (be_operand.compiler-backend-shared-object-thread-diagnostic))))
   (let
     [target : be_state.CompilerBackendTarget target-policy.target]
     [debug? : bool

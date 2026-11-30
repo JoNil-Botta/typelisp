@@ -1850,7 +1850,9 @@
     (let
       [installed : ast.AstNodePoolContext
         (ast.ast-node-pool-context-new-with-capacities 4 8)]
-      [_install : unit (ast.ast-node-pool-compat-context-use! installed)]
+      [_install : unit
+        (unsafe
+          (ast.ast-node-pool-compat-context-use! installed))]
       [snapshot : ast.AstNodePoolContext
         (ast.ast-node-pool-context-capture-active)]
       [installed-cursor : i64 (ast.ast-node-pool-context-type-len installed)]
@@ -4404,7 +4406,10 @@
         (if (ast.ast-node-pool-has-active-context?)
           (Some (ast.ast-node-pool-context-active-live))
           (None))]
-      (when (= source 2) (ast.ast-node-pool-context-install! caller-pools))
+      (when
+        (= source 2)
+        (unsafe
+          (ast.ast-node-pool-context-install! caller-pools)))
       (let
         [cons-ok? : bool
           (match (ctfe.compiler-ctfe-eval
@@ -4447,7 +4452,9 @@
         (when
           (= source 2)
           (match previous
-            [(Some pools) (ast.ast-node-pool-context-install! pools)]
+            [(Some pools)
+              (unsafe
+                (ast.ast-node-pool-context-install! pools))]
             [(None) (ast.ast-node-pool-active-context-clear!)]))
         (and cons-ok? call-ok? (> next (+ sentinel 1)))))))
 
@@ -4606,6 +4613,137 @@
       (compiler-ctfe-list-builder-followup-ok? 2)
       (compiler-ctfe-list-builder-followup-ok? 3)
       (compiler-ctfe-list-builder-followup-ok? 4))
+      unit
+      (begin
+        (/ 1 0)
+        unit))))
+
+(cfg
+  test
+  ;; `expr-borrow`/`expr-mut-borrow` over a captured operand whose snapshot
+  ;; lags the caller storage. The pools reuse numeric node IDs, so a parent
+  ;; built in the wrong pool would reference `Unit` instead of 42. The newer
+  ;; cursor comes from:
+  ;;   0  nowhere; a later unrelated binding owns the definition pool
+  ;;   1  a later retained binding in the caller storage
+  ;;   2  the installed active context
+  ;;   3  nowhere; one pool throughout as a control
+  (define (compiler-ctfe-borrow-builder-owner-ok?
+    [mutable : bool]
+    [source : i64]) : bool
+    (let
+      [base : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
+      [definition-pools : ast.AstNodePoolContext (ctfe.ctfe-env-pools base)]
+      [caller-pools : ast.AstNodePoolContext
+        (if (= source 3)
+          definition-pools
+          (ast.ast-node-pool-context-new-with-capacities-in-arena
+            2
+            2
+            (arena.tl_arena_current)))]
+      [node : i64
+        (ast.ast-node-pool-context-expr-push
+          caller-pools
+          (Literal (ast.ast-lit-int 42)))]
+      [place-pools : ast.AstNodePoolContext
+        (if (= source 3)
+          caller-pools
+          (ast.ast-node-pool-context-snapshot caller-pools))]
+      ;; With no compatible newer cursor (0), nothing follows the snapshot.
+      [sentinel : i64
+        (if (= source 0)
+          -1
+          (ast.ast-node-pool-context-expr-push
+            caller-pools
+            (Literal (ast.ast-lit-int 55))))]
+      [place-name : i64 (ci.intern-generated-canonical-name "borrow-place")]
+      [decoy-name : i64 (ci.intern-generated-canonical-name "borrow-decoy")]
+      [env : ctfe.CtfeEnv
+        (ctfe.ctfe-env-extend-id
+          (ctfe.ctfe-env-extend-id
+            base
+            place-name
+            (& (CapturedExpr node (I64) place-pools)))
+          decoy-name
+          (&
+            (CapturedExpr
+              (if (= source 1)
+                sentinel
+                (ctfe.ctfe-ast-push base (Literal (Unit))))
+              (I64)
+              (if (= source 1)
+                caller-pools
+                definition-pools))))]
+      [borrow-call : i64
+        (compiler-ctfe-call1-in-env
+          env
+          (if mutable
+            (ctfe.ctfe-builtin "expr-mut-borrow")
+            (ctfe.ctfe-builtin "expr-borrow"))
+          (ctfe.ctfe-ast-push env (Var place-name)))]
+      [previous : ctfe.CtfeMaybeSyntaxPools
+        (if (ast.ast-node-pool-has-active-context?)
+          (Some (ast.ast-node-pool-context-active-live))
+          (None))]
+      (when
+        (= source 2)
+        (unsafe
+          (ast.ast-node-pool-context-install! caller-pools)))
+      (let
+        [ok? : bool
+          (match (ctfe.compiler-ctfe-eval
+            (& (ctfe.ctfe-ast-get env borrow-call))
+            env
+            (ctfe.ctfe-fuel-limit))
+            [(Ok (CapturedExpr result _ owner) _)
+              (let
+                ;; A later append through the result's owner lands after it.
+                [next : i64
+                  (ast.ast-node-pool-context-expr-push
+                    owner
+                    (Literal (ast.ast-lit-int 66)))]
+                (and
+                  (ctfe.ctfe-node-pools-share-storage? owner caller-pools)
+                  (> result sentinel)
+                  (> next result)
+                  (match (ast.ast-node-pool-context-expr-get owner result)
+                    [(Borrow actual-mutable _ child)
+                      (and (= actual-mutable mutable) (= child node))]
+                    [_ false])
+                  (match (ast.ast-node-pool-context-expr-get owner node)
+                    [(Literal (Int value _)) (= value 42)]
+                    [_ false])
+                  (or
+                    (= source 0)
+                    (match (ast.ast-node-pool-context-expr-get
+                      caller-pools
+                      sentinel)
+                      [(Literal (Int value _)) (= value 55)]
+                      [_ false]))))]
+            [_ false])]
+        (when
+          (= source 2)
+          (match previous
+            [(Some pools)
+              (unsafe
+                (ast.ast-node-pool-context-install! pools))]
+            [(None) (ast.ast-node-pool-active-context-clear!)]))
+        ok?))))
+
+(cfg
+  test
+  (test
+    compiler-ctfe-captured-borrow-owner
+    (cbi.compiler-builtin-initialize-for-parse!)
+    (if (and
+      (compiler-ctfe-borrow-builder-owner-ok? false 0)
+      (compiler-ctfe-borrow-builder-owner-ok? false 1)
+      (compiler-ctfe-borrow-builder-owner-ok? false 2)
+      (compiler-ctfe-borrow-builder-owner-ok? false 3)
+      (compiler-ctfe-borrow-builder-owner-ok? true 0)
+      (compiler-ctfe-borrow-builder-owner-ok? true 1)
+      (compiler-ctfe-borrow-builder-owner-ok? true 2)
+      (compiler-ctfe-borrow-builder-owner-ok? true 3))
       unit
       (begin
         (/ 1 0)

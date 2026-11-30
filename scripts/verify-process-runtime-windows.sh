@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
-# Exercise synchronous CreateProcess with real child handles and injected failures.
+# Exercise checked synchronous and async CreateProcess with injected failures.
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 

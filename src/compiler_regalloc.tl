@@ -90,7 +90,9 @@
   ;; not spilled to a slot under pressure -- it is RECOMPUTED at each use and its
   ;; defining store is dropped. The carried CompilerIrValue is exactly what the
   ;; def Mov produced, so recomputing always yields the identical value.
-  (Remat ir.CompilerIrValue))
+  (Remat ir.CompilerIrValue)
+  ;; A word dereferenced through GlobalAddr retains its address resolver.
+  (RematLoad i64))
 
 (defenum CompilerRegMaybeLocation
   (No)
@@ -287,6 +289,7 @@
     [(RegisterPair word0 word1) (RegisterPair word0 word1)]
     [(Spill offset) (Spill offset)]
     [(SpillPair off0 off1) (SpillPair off0 off1)]
+    [(RematLoad name) (RematLoad name)]
     [(Remat inner) (Remat (ir.compiler-ir-clone-value inner))]))
 
 (define (clone-compiler-reg-id-seq [value : (& value CompilerRegIdSeq)]) : CompilerRegIdSeq
@@ -7351,7 +7354,7 @@
         [_ false])]
     ;; Conservative: distinct rematerialised values never alias, and treating two
     ;; equal ones as different only forgoes a copy elision (never unsound).
-    [(Remat _) false]))
+    [(or (Remat _) (RematLoad _)) false]))
 
 ;; Physical ownership overlap is deliberately separate from logical location
 ;; equality.  A %vec6 vector home and a %xmm6 scalar home are different
@@ -7400,7 +7403,7 @@
             (= left-b right-a)
             (= left-b right-b))]
         [_ false])]
-    [(Remat _) false]))
+    [(or (Remat _) (RematLoad _)) false]))
 
 (define (compiler-reg-location-uses-register?
   [location : (& CompilerRegLocation)]
@@ -7411,7 +7414,7 @@
       (or
         (compiler-reg-registers-overlap? a reg)
         (compiler-reg-registers-overlap? b reg))]
-    [(or (Spill _) (SpillPair _ _) (Remat _)) false]))
+    [(or (Spill _) (SpillPair _ _) (Remat _) (RematLoad _)) false]))
 
 (define (compiler-reg-location-primary-register
   [location : (& CompilerRegLocation)]) : i64
@@ -11407,19 +11410,12 @@
           (compiler-reg-global-frozen? (ir.compiler-ir-symbol-id name))))]
     [_ (compiler-reg-remat-recompute-literal? value ty)]))
 
-(define (compiler-reg-remat-init-vals!
-  [vals : (&mut vals (__tl_dyn-array ir.CompilerIrValue))]
-  [vars : i64]) : unit
-  (for [i (iterator.range 0 vars)]
-    (set! (array-ref vals i) (ir.CompilerIrValue.Unit))))
-
-;; Record var -> rematerialisable value for every var whose SOLE definition is a
-;; Mov of a recomputable value.
+;; Record the recompute home of each eligible single-definition move or load.
 (define (compiler-reg-collect-remat-seq!
   [instrs : ir.CompilerIrInstrSeq]
   [def-counts : (& def-counts (__tl_dyn-array i64))]
   [flags : (&mut flags (__tl_dyn-array i64))]
-  [vals : (&mut vals (__tl_dyn-array ir.CompilerIrValue))]
+  [vals : (&mut vals (__tl_dyn-array CompilerRegLocation))]
   [cells-clean : bool]) : unit
   (let
     [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
@@ -11443,12 +11439,11 @@
                 false)
               false)
             (set! (array-ref flags dst) 1)
-            (set! (array-ref vals dst) value)
+            (set! (array-ref vals dst) (Remat value))
             unit)]
-        ;; W3(c). `load %v, @g` is the same cell read as `mov %v <- Global g`
-        ;; -- the address IS the cell -- so it records the same recompute
-        ;; payload. (A `load` off a `gep @g, k` addresses a DIFFERENT word and
-        ;; has no `CompilerIrValue` spelling; it is not recorded.)
+        ;; Apply the same width and immutability proof as a cell read, but
+        ;; keep the literal address: Global may denote a different symbol
+        ;; or materialize an inline aggregate's address instead of its word.
         [(Load dst src ty)
           (match src
             [(GlobalAddr name)
@@ -11466,7 +11461,7 @@
                     false)
                   false)
                 (set! (array-ref flags dst) 1)
-                (set! (array-ref vals dst) (ir.CompilerIrValue.Global name))
+                (set! (array-ref vals dst) (RematLoad name))
                 unit)]
             [_ unit])]
         ;; Taking a var's address needs its real storage; poison it so it is
@@ -11485,7 +11480,7 @@
   [index : i64]
   [def-counts : (& (__tl_dyn-array i64))]
   [flags : (&mut flags (__tl_dyn-array i64))]
-  [vals : (&mut vals (__tl_dyn-array ir.CompilerIrValue))]
+  [vals : (&mut vals (__tl_dyn-array CompilerRegLocation))]
   [cells-clean : bool]) : unit
   (unless
     (>= index (ir.compiler-ir-block-seq-count blocks))
@@ -11523,9 +11518,9 @@
     [merged-roots : live.CompilerLiveI64Set
       (compiler-reg-coalesce-merged-root-set coalesce)]
     [flags : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-    [vals : (__tl_dyn-array ir.CompilerIrValue)
-      (__tl_make-array ir.CompilerIrValue vars)]
-    (compiler-reg-remat-init-vals! (&mut vals) vars)
+    [vals : (__tl_dyn-array CompilerRegLocation)
+      (__tl_make-array CompilerRegLocation vars)]
+    (compiler-reg-fill-location-array (&mut vals) (Spill 0))
     (match func
       [(Function _ _ _ _ blocks _ _)
         (match (compiler-reg-global-shared-view blocks)
@@ -11556,7 +11551,7 @@
                 (compiler-reg-assignment-table-insert
                   assignments
                   v
-                  (Remat (compiler-reg-global-array-element-shared-view vals v)))
+                  (compiler-reg-global-array-element-shared-view vals v))
                 unit]
               [_ unit])]
           ;; A var the greedy left UNASSIGNED keeps its implicit per-var
@@ -15993,7 +15988,7 @@
       (match location
         ;; A rematerialised value is recomputed at each use and has no spill
         ;; store at all, so the split achieved what it was selected for.
-        [(or (Register _) (RegisterPair _ _) (Remat _)) true]
+        [(or (Register _) (RegisterPair _ _) (Remat _) (RematLoad _)) true]
         [(or (Spill _) (SpillPair _ _)) false])]))
 
 ;; Drop every selection the replan did not improve: a memory candidate the
@@ -22914,7 +22909,7 @@
         var
         (compiler-reg-greedy-pool-index occupancy first)
         (compiler-reg-greedy-pool-index occupancy second))]
-    [(or (Spill _) (SpillPair _ _) (Remat _)) unit]))
+    [(or (Spill _) (SpillPair _ _) (Remat _) (RematLoad _)) unit]))
 
 ;; `interval-index` seeds the per-register union. Every query against the
 ;; returned occupancy MUST pass the same index: the union is a materialised view
@@ -23230,7 +23225,9 @@
                       reg-index))
                     reg-index
                     -1))]
-              [(or (RegisterPair _ _) (Spill _) (SpillPair _ _) (Remat _)) -1])]
+              [(or (RegisterPair _ _) (Spill _) (SpillPair _ _) (Remat _)
+                   (RematLoad _))
+                -1])]
           [(No) -1])))))
 
 ;; RAGreedy Component 1 cascade cap (LLVM canEvictInterference / cascade number).
@@ -26036,7 +26033,7 @@
                 (if (or (= first reg) (= second reg))
                   (set! blocked true)
                   unit)]
-              [(or (Spill _) (SpillPair _ _) (Remat _)) unit])]
+              [(or (Spill _) (SpillPair _ _) (Remat _) (RematLoad _)) unit])]
           [(No) unit])
         (+= i 1)))
     (if blocked
@@ -26949,7 +26946,7 @@
               (cabi.compiler-abi-register-spelling low)
               "+"
               (cabi.compiler-abi-register-spelling high))]
-          [(Remat _) "remat"]
+          [(or (Remat _) (RematLoad _)) "remat"]
           [_
             (if (>= carrier 0)
               (str_cat.str-cat

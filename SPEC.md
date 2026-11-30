@@ -3166,6 +3166,18 @@ it owns, so it cannot store such an argument through a capture or return a
 capture under such a lifetime. Binding a function value does not make an owned
 lifetime escape. Rename a binding that an owned lifetime would otherwise meet.
 
+A function value converts to another function type (a binding's or field's
+type, an argument's parameter type) when the lifetimes it owns can be chosen,
+place by place, to make it that type under the variance of section 3.10.3. An
+owned lifetime meets the other type's lifetime in the same place, whatever
+either is spelled: `(-> (& x i64) i64)`, `(-> (& y i64) i64)` and
+`(-> (& i64) i64)` convert to one another, and a function that owns its
+lifetime converts to a type fixed to one, such as `(-> (& k i64) i64)` for a
+visible `k`. A lifetime the target type owns is chosen by each later call, so a
+fixed lifetime does not convert to it, and the lifetimes a function type owns
+stay fixed for the function types nested in it. A diagnostic names an elided
+lifetime "an elided lifetime".
+
 The lifetimes that a parameter's function type owns are chosen by the callee,
 afresh at each call it makes through the parameter; the caller does not choose
 them. In a signature, a lifetime that a parameter or result type names outside

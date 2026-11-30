@@ -378,20 +378,8 @@
 ;; reloads for every register (not just %rax). %rbp and %rsp are intentionally
 ;; NOT tracked (frame/stack pointers); writing either invalidates the whole map.
 (defstruct CompilerBackendPeepholeOwners
-  (rax i64)
-  (rcx i64)
-  (rdx i64)
-  (rbx i64)
-  (rsi i64)
-  (rdi i64)
-  (r8 i64)
-  (r9 i64)
-  (r10 i64)
-  (r11 i64)
-  (r12 i64)
-  (r13 i64)
-  (r14 i64)
-  (r15 i64))
+  (regs (__tl_dyn-array i64))
+  (mask i64))
 
 ;; Transient per-line descriptor for the streaming peephole. Every pair-rule
 ;; transfer copies this struct, and one is built for every assembly line, so it
@@ -414,13 +402,10 @@
   (span i64)
   (mnemonic i64)
   (flags i64)
-  (op-src-start i64)
-  (op-src-end i64)
+  (op-src-span i64)
   (op-dst-start i64)
   (op-src-key i64)
-  (op-dst-key i64)
-  (op-flags i64)
-  (regs i64))
+  (op-dst-key i64))
 
 ;; One emitted line, compacted to 64 bytes for the dense array below. The fat
 ;; CompilerBackendPeepholeLine stays the TRANSIENT streaming descriptor; this is
@@ -575,7 +560,11 @@
   ;; the emission's home arena and is recreated by `assembly-stream-start!`.
   (win64-xdata-ids backend_string_i64_map.Map)
   (win64-xdata-count i64)
-  (win64-unwind-end-count i64))
+  (win64-unwind-end-count i64)
+  ;; Shared located-abort operand thunks the emission has defined (symbol ->
+  ;; 1), so each one's COMDAT body is written once. Lives in the home arena and
+  ;; is recreated by `assembly-stream-start!`.
+  (abort-thunk-ids backend_string_i64_map.Map))
 
 (defstruct CompilerBackendStreamState
   (address i64))
@@ -688,43 +677,19 @@
 
 ;; Copy `n` bytes of `src` into `dst` at byte offset `off`, INLINE.
 ;;
-;; This is the whole point of the builder: an operand part must reach the buffer
-;; through one move loop, not through two call frames. `stdlib.string`'s
-;; `str-copy-owned-bytes-into` does the identical word-then-tail copy, but as an
-;; out-of-line call it costs about as much per part as the copy itself -- which
-;; is exactly the cost `str-cat` was paying. Every macro argument is used more
-;; than once, so callers pass plain locals.
+;; Uses `string.string-bytes-copy!` (overlapping word/u32/u16/u8 moves) so short
+;; assembly operands copy in 2 instructions instead of a signed division and
+;; byte-by-byte tail loop.
 (defmacro (compiler-backend-asm-copy-part!
   [dst : (MutPtr u8)]
   [off : i64]
   [src : String]
   [n : i64]) : unit
-  `(let
-    [asm-copy-src : (Ptr u8)
-      (unsafe
-        (string-data (& ,src)))]
-    [asm-copy-words : i64 (/ ,n 8)]
-    [asm-copy-src64 : (Ptr i64)
-      (unsafe
-        (ptr-cast asm-copy-src : (Ptr i64)))]
-    [asm-copy-dst64 : (MutPtr i64)
-      (unsafe
-        (ptr-cast (ptr-offset ,dst ,off) : (MutPtr i64)))]
-    [asm-copy-w : i64 0]
-    [asm-copy-b : i64 (* asm-copy-words 8)]
-    (while (< asm-copy-w asm-copy-words)
-      (unsafe
-        (ptr-write!
-          (ptr-offset asm-copy-dst64 asm-copy-w)
-          (ptr-read (ptr-offset asm-copy-src64 asm-copy-w))))
-      (set! asm-copy-w (+ asm-copy-w 1)))
-    (while (< asm-copy-b ,n)
-      (unsafe
-        (ptr-write!
-          (ptr-offset ,dst (+ ,off asm-copy-b))
-          (ptr-read (ptr-offset asm-copy-src asm-copy-b))))
-      (set! asm-copy-b (+ asm-copy-b 1)))
-    unit))
+  `(unsafe
+    (let
+      [asm-copy-dp : (MutPtr u8) (ptr-offset ,dst ,off)]
+      [asm-copy-sp : (Ptr u8) (string-data (& ,src))]
+      (string.string-bytes-copy! asm-copy-dp asm-copy-sp ,n))))
 
 ;; Copy `n` bytes of `part` to offset `off`; the caller has already reserved.
 ;; Out-of-line form for the cold splice path.
@@ -747,11 +712,12 @@
       unit
       (let
         [off : i64 buf.len]
-        (compiler-backend-asm-buf-reserve! buf (+ off n))
+        [end-off : i64 (+ off n)]
+        (compiler-backend-asm-buf-reserve! buf end-off)
         (let
           [dst : (MutPtr u8) buf.data]
           (compiler-backend-asm-copy-part! dst off part n))
-        (set! buf.len (+ off n))))))
+        (set! buf.len end-off)))))
 
 (define (compiler-backend-asm-append2
   [buf : (&mut buf CompilerBackendAsmBuf)]
@@ -762,13 +728,14 @@
     [nb : i64 (string.string-length b)]
     [total : i64 (+ na nb)]
     [off : i64 buf.len]
-    (compiler-backend-asm-buf-reserve! buf (+ off total))
+    [end-off : i64 (+ off total)]
+    (compiler-backend-asm-buf-reserve! buf end-off)
     (let
       [dst : (MutPtr u8) buf.data]
       [ob : i64 (+ off na)]
       (compiler-backend-asm-copy-part! dst off a na)
       (compiler-backend-asm-copy-part! dst ob b nb))
-    (set! buf.len (+ off total))))
+    (set! buf.len end-off)))
 
 (define (compiler-backend-asm-append4
   [buf : (&mut buf CompilerBackendAsmBuf)]
@@ -783,7 +750,8 @@
     [nd : i64 (string.string-length d)]
     [total : i64 (+ na (+ nb (+ nc nd)))]
     [off : i64 buf.len]
-    (compiler-backend-asm-buf-reserve! buf (+ off total))
+    [end-off : i64 (+ off total)]
+    (compiler-backend-asm-buf-reserve! buf end-off)
     (let
       [dst : (MutPtr u8) buf.data]
       [ob : i64 (+ off na)]
@@ -793,7 +761,7 @@
       (compiler-backend-asm-copy-part! dst ob b nb)
       (compiler-backend-asm-copy-part! dst oc c nc)
       (compiler-backend-asm-copy-part! dst od d nd))
-    (set! buf.len (+ off total))))
+    (set! buf.len end-off)))
 
 (define (compiler-backend-asm-append5
   [buf : (&mut buf CompilerBackendAsmBuf)]
@@ -810,7 +778,8 @@
     [ne : i64 (string.string-length e)]
     [total : i64 (+ na (+ nb (+ nc (+ nd ne))))]
     [off : i64 buf.len]
-    (compiler-backend-asm-buf-reserve! buf (+ off total))
+    [end-off : i64 (+ off total)]
+    (compiler-backend-asm-buf-reserve! buf end-off)
     (let
       [dst : (MutPtr u8) buf.data]
       [ob : i64 (+ off na)]
@@ -822,7 +791,7 @@
       (compiler-backend-asm-copy-part! dst oc c nc)
       (compiler-backend-asm-copy-part! dst od d nd)
       (compiler-backend-asm-copy-part! dst oe e ne))
-    (set! buf.len (+ off total))))
+    (set! buf.len end-off)))
 
 ;; Append the decimal spelling `string.int->string` gives `value`, written in
 ;; place instead of through a fresh String.
@@ -1702,7 +1671,8 @@
           (__tl_make-array i64 0)
           (backend_string_i64_map.with-capacity 1)
           0
-          0))]
+          0
+          (backend_string_i64_map.with-capacity 1)))]
     (CompilerBackendStreamState
       (cast
         (unsafe

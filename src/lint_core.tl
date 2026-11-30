@@ -7542,18 +7542,23 @@
         (+= idx 1)))
     found))
 
+(define (lint-unused-variable-read-dotted-base
+  [state : LintUnusedVariableState]
+  [name : (& name str)]) : LintUnusedVariableState
+  (let
+    [dot : i64 (lint-unused-variable-first-dot-index name)]
+    (if (> dot 0)
+      (lint-unused-variable-read-name state (string.substring name 0 dot))
+      state)))
+
 (define (lint-unused-variable-read-var-name
   [state : LintUnusedVariableState]
   [name : String]) : LintUnusedVariableState
-  (let
-    [with-full : LintUnusedVariableState
-      (lint-unused-variable-read-name
-        state
-        (owned_view.compiler-owned-shared-view name))]
-    [dot : i64 (lint-unused-variable-first-dot-index name)]
-    (if (> dot 0)
-      (lint-unused-variable-read-name with-full (string.substring name 0 dot))
-      with-full)))
+  (lint-unused-variable-read-dotted-base
+    (lint-unused-variable-read-name
+      state
+      (owned_view.compiler-owned-shared-view name))
+    name))
 
 (define (lint-unused-variable-read-var-id
   [state : LintUnusedVariableState]
@@ -8406,6 +8411,13 @@
     [(Var name)
       (lint-unused-unsafe-note-value-name! state (ci.intern-str name))
       (lint-unused-variable-read-var-id state name)]
+    [(Set target value)
+      ;; Symbol targets store their name directly. A projection uses its base;
+      ;; a whole-binding write only reads the right-hand side.
+      (lint-unused-variable-expr
+        value
+        (lint-unused-variable-read-dotted-base state (ci.intern-str target))
+        span)]
     [(Call func args)
       (lint-unused-unsafe-note-call-target! state (ast.ast-node-get func))
       (lint-unused-variable-expr-list

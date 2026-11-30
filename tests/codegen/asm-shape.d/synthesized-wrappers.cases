@@ -17,15 +17,15 @@ in asm
 match ^_tl_synth_wrapped_probe_sp_probe:$
 count = 1 ^[[:space:]]+call _tl_synth_wrapped_probe_sp_probe$
 in fn _tl_synth_wrapped_probe_sp_get_or
-count >= 1 ^[[:space:]]+call (\.L_tl_abort_)?tl_oob_abort
+count >= 1 ^[[:space:]]+call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 
 case synth-wrapped-probe-abort
 source tests/integration/synth_wrapped_probe_abort.tl
 target linux-x86_64 windows-x86_64
 in fn _tl_synth_wrapped_probe_abort_sp_get_or
 not-match ^[[:space:]]+call _tl_synth_wrapped_probe_abort_sp_probe$
-count >= 1 ^[[:space:]]+call (\.L_tl_abort_)?tl_oob_abort
-count = 3 ^[[:space:]]+call \.L_tl_abort_tl_oob_abort_at$
+count >= 1 ^[[:space:]]+call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
+count = 3 ^[[:space:]]+call (\.L_tl_abort_tl_oob_abort_at|tl_abort_thunk\.o\..*)$
 count = 0 ^[[:space:]]+call tl_oob_abort$
 in asm
 count >= 3 ^\.L_tl_abort_site_[0-9]+_bounds:$
@@ -47,7 +47,7 @@ in asm
 match ^_tl_synth_tail_wrapper_sp_get_or:$
 count = 1 ^[[:space:]]+call _tl_synth_tail_wrapper_sp_get_or$
 in fn _tl_synth_tail_wrapper_sp_slot_id
-count >= 1 ^[[:space:]]+call (\.L_tl_abort_)?tl_oob_abort
+count >= 1 ^[[:space:]]+call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 
 case synth-tail-wrapper-abort
 source tests/integration/synth_tail_wrapper_abort.tl
@@ -55,8 +55,8 @@ target linux-x86_64 windows-x86_64
 in fn _tl_synth_tail_wrapper_abort_sp_slot_id
 not-match ^[[:space:]]+call _tl_synth_tail_wrapper_abort_sp_get_or$
 not-match ^[[:space:]]+jmp _tl_synth_tail_wrapper_abort_sp_get_or$
-count >= 1 ^[[:space:]]+call (\.L_tl_abort_)?tl_oob_abort
-count = 3 ^[[:space:]]+call \.L_tl_abort_tl_oob_abort_at$
+count >= 1 ^[[:space:]]+call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
+count = 3 ^[[:space:]]+call (\.L_tl_abort_tl_oob_abort_at|tl_abort_thunk\.o\..*)$
 count = 0 ^[[:space:]]+call tl_oob_abort$
 in asm
 count >= 3 ^\.L_tl_abort_site_[0-9]+_bounds:$
@@ -71,7 +71,7 @@ source tests/integration/synth_struct_accessor.tl
 target linux-x86_64 windows-x86_64
 in fn _tl_synth_struct_accessor_sa_value
 not-match ^[[:space:]]+call _tl_synth_struct_accessor_sa_lookup_in$
-count >= 1 ^[[:space:]]+call (\.L_tl_abort_)?tl_oob_abort
+count >= 1 ^[[:space:]]+call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 in asm
 match ^_tl_synth_struct_accessor_sa_lookup_in:$
 count = 1 ^[[:space:]]+call _tl_synth_struct_accessor_sa_lookup_in$
@@ -81,7 +81,7 @@ source tests/integration/synth_struct_accessor_abort.tl
 target linux-x86_64 windows-x86_64
 in fn _tl_synth_struct_accessor_abort_sa_value
 not-match ^[[:space:]]+call _tl_synth_struct_accessor_abort_sa_lookup_in$
-count >= 1 ^[[:space:]]+call (\.L_tl_abort_)?tl_oob_abort
+count >= 1 ^[[:space:]]+call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 
 # Checked match-arm wrappers, post-multi-call lookups and dispatch arms inline
 # their checked callee while it stays reachable elsewhere.
@@ -97,7 +97,7 @@ in asm
 match ^_tl_checked_arm_wrapper_aw_get_or:$
 count = 1 ^[[:space:]]+call _tl_checked_arm_wrapper_aw_get_or$
 in fn _tl_checked_arm_wrapper_aw_slot_id
-count >= 1 ^[[:space:]]+call (\.L_tl_abort_)?tl_oob_abort
+count >= 1 ^[[:space:]]+call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 
 case checked-arm-wrapper-abort
 source tests/integration/checked_arm_wrapper_abort.tl
@@ -105,7 +105,7 @@ target linux-x86_64 windows-x86_64
 in fn _tl_checked_arm_wrapper_abort_aw_slot_id
 not-match ^[[:space:]]+call _tl_checked_arm_wrapper_abort_aw_get_or$
 not-match ^[[:space:]]+jmp _tl_checked_arm_wrapper_abort_aw_get_or$
-count >= 1 ^[[:space:]]+call (\.L_tl_abort_)?tl_oob_abort
+count >= 1 ^[[:space:]]+call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 
 case checked-post-multi-call
 source tests/integration/checked_post_multi_call.tl
@@ -118,14 +118,14 @@ match 2654435761
 in asm
 match ^_tl_checked_post_multi_call_pm_probe:$
 in fn _tl_checked_post_multi_call_pm_lookup
-count >= 1 ^[[:space:]]+call (\.L_tl_abort_)?tl_oob_abort
+count >= 1 ^[[:space:]]+call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 
 case checked-post-multi-call-abort
 source tests/integration/checked_post_multi_call_abort.tl
 target linux-x86_64 windows-x86_64
 in fn _tl_checked_post_multi_call_abort_pm_lookup
 not-match ^[[:space:]]+call _tl_checked_post_multi_call_abort_pm_probe$
-count >= 1 ^[[:space:]]+call (\.L_tl_abort_)?tl_oob_abort
+count >= 1 ^[[:space:]]+call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 
 case checked-dispatch-arm
 source tests/integration/checked_dispatch_arm.tl
@@ -136,8 +136,8 @@ not-match ^[[:space:]]+call _tl_checked_dispatch_arm_da_fold$
 not-match ^[[:space:]]+jmp _tl_checked_dispatch_arm_da_fold$
 count = 8 ^[[:space:]]+jae \.[A-Za-z0-9_.]*inl\.[A-Za-z0-9_.]*bounds_ok\.[0-9]+\.cold$
 count = 8 ^\.[A-Za-z0-9_.]*inl\.[A-Za-z0-9_.]*bounds_ok\.[0-9]+:$
-count >= 4 ^[[:space:]]+call \.L_tl_abort_tl_oob_abort_at
-count <= 6 ^[[:space:]]+call \.L_tl_abort_tl_oob_abort_at
+count >= 4 ^[[:space:]]+call (\.L_tl_abort_tl_oob_abort_at|tl_abort_thunk\.o\.)
+count <= 6 ^[[:space:]]+call (\.L_tl_abort_tl_oob_abort_at|tl_abort_thunk\.o\.)
 in asm
 match ^_tl_checked_dispatch_arm_da_fold:$
 
@@ -148,5 +148,5 @@ in fn _tl_checked_dispatch_arm_abort_da_dispatch
 not-match ^[[:space:]]+call _tl_checked_dispatch_arm_abort_da_fold$
 count = 8 ^[[:space:]]+jae \.[A-Za-z0-9_.]*inl\.[A-Za-z0-9_.]*bounds_ok\.[0-9]+\.cold$
 count = 8 ^\.[A-Za-z0-9_.]*inl\.[A-Za-z0-9_.]*bounds_ok\.[0-9]+:$
-count >= 4 ^[[:space:]]+call \.L_tl_abort_tl_oob_abort_at
-count <= 6 ^[[:space:]]+call \.L_tl_abort_tl_oob_abort_at
+count >= 4 ^[[:space:]]+call (\.L_tl_abort_tl_oob_abort_at|tl_abort_thunk\.o\.)
+count <= 6 ^[[:space:]]+call (\.L_tl_abort_tl_oob_abort_at|tl_abort_thunk\.o\.)

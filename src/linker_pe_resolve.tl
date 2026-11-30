@@ -223,7 +223,7 @@
         [e (array-ref g.sections.slots src).first-edge]
         (when
           (< (array-ref g.sections.slots src).class 0)
-          (return (Err "reference to discarded COMDAT")))
+          (return (Err "reference to discarded COFF section")))
         (enqueue-children! g (&mut q) src -1)
         (when (>= peer 0) (graph.enqueue! g (&mut q) peer))
         (while (>= e 0)

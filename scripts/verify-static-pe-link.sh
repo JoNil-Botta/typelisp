@@ -161,6 +161,32 @@ llvm-readobj --unwind "$RUN/sorted.exe" > "$RUN/sorted.txt"
 [ "$(grep -c 'RuntimeFunction {' "$RUN/sorted.txt")" = 2 ]
 execute "$RUN/sorted.exe"
 
+# Discarded CodeView relocations cannot pull in another definition. A live
+# reference into that metadata or a corrupt debug section extent must fail.
+cp "$RUN/reverse.s" "$RUN/codeview.s"
+cat >> "$RUN/codeview.s" <<'ASM'
+.section .debug$S,"dr"
+cv_info:
+    .long 4
+    .secrel32 debug_only_symbol
+ASM
+clang --target=x86_64-pc-windows-msvc -c "$RUN/codeview.s" -o "$RUN/codeview.obj"
+"$RUN/oracle.exe" "$RUN/codeview.obj" "$RUN/codeview.exe"
+cmp "$RUN/sorted.exe" "$RUN/codeview.exe"
+
+# The first spelling of the short name is in the COFF section header.
+header=$(LC_ALL=C grep -aobF '.debug$S' "$RUN/codeview.obj" | head -1 | cut -d: -f1)
+test -n "$header"
+cp "$RUN/codeview.obj" "$RUN/bad-debug.obj"
+printf '\377\377\377\377' | dd of="$RUN/bad-debug.obj" bs=1 seek=$((header + 20)) conv=notrunc 2>/dev/null
+if "$RUN/oracle.exe" "$RUN/bad-debug.obj" "$RUN/codeview.exe" 2>"$RUN/bad-debug.log"; then exit 1; fi
+grep -F 'unsupported COFF section or invalid extent' "$RUN/bad-debug.log" >/dev/null
+
+printf '%s\n' '.data' '.quad cv_info' >> "$RUN/codeview.s"
+clang --target=x86_64-pc-windows-msvc -c "$RUN/codeview.s" -o "$RUN/live-debug.obj"
+if "$RUN/oracle.exe" "$RUN/live-debug.obj" "$RUN/codeview.exe" 2>"$RUN/live-debug.log"; then exit 1; fi
+grep -F 'reference to discarded COFF section' "$RUN/live-debug.log" >/dev/null
+
 # ADDR32 cannot encode a process VA above 4 GiB. Preserve the destination
 # when an otherwise valid input fails its checked relocation.
 cp "$RUN/reverse.s" "$RUN/overflow.s"

@@ -30,6 +30,8 @@
   9)
 (define idata : i64
   10)
+(define codeview : i64
+  -2)
 (define max-bytes : i64
   536870912)
 
@@ -44,6 +46,13 @@
           (string.string-length name)
           end))]
     [protection (bit-and flags 0xe00000e0)]
+    ;; A release link may extract a debug-built archive member. The compiler's
+    ;; CodeView stream describes its code but does not contribute to the image.
+    (when
+      (and
+        (string.eq name ".debug$S")
+        (= (bit-and flags (bit-not (cast 0x01f00000 : i64))) 0x42000040))
+      (return codeview))
     (when (!= (bit-and flags (bit-not (cast 0xe1f010e0 : i64))) 0) (return -1))
     (cond
       [(and (= protection 0x60000020) (string.eq base ".text")) code]
@@ -157,7 +166,7 @@
         [uninitialized (= (bit-and flags 0x80) 0x80)]
         (when
           (or
-            (< class 0)
+            (= class -1)
             (> size max-bytes)
             (> align-code 13)
             (and uninitialized (!= offset 0))
@@ -290,7 +299,11 @@
           (set! (array-ref g.sections.slots (+ base i)).class -1))
         ;; Section zero is the linker's synthetic root. Non-COMDAT sections
         ;; of an extracted object are retained as in the ordinary MS link.
-        (when (= kind 0) (graph.associate! g 0 (+ base i)))))
+        (when
+          (and
+            (= kind 0)
+            (!= (array-ref g.sections.slots (+ base i)).class codeview))
+          (graph.associate! g 0 (+ base i)))))
     (let
       [mapping (__tl_make-array i64 count)]
       [i : i64 0]

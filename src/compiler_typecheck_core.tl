@@ -15966,44 +15966,55 @@
             sink))
           [(TcSelectedPlaceResult.Err message next)
             (TcSelectedResult.Err message next)]
-          [(TcSelectedPlaceResult.Ok ty place next)
-            (match place
-              [(TcSelectedPlace.Unrepresented)
-                (tc-selected-unrepresented (ResultTcType.Ok ty) next)]
-              [(TcSelectedPlace.Selected id indices)
-                (match (tc-resolve-type ctx (tc-global-shared-view ty))
-                  [(ast.AstType.Ref _ inner)
-                    (tc-selected-write-through
-                      ctx
-                      ty
-                      inner
-                      id
-                      indices
-                      arg-id
-                      source
-                      next)]
-                  [(ast.AstType.MutRef _ inner)
-                    (tc-selected-write-through
-                      ctx
-                      ty
-                      inner
-                      id
-                      indices
-                      arg-id
-                      source
-                      next)]
-                  [_
-                    (tc-selected-publish-borrow
-                      (ast.AstType.MutRef
-                        0
-                        (ast.ast-node-pool-reader-type-push
-                          (& (tc-type-strip-region (tc-global-shared-view ty)))))
-                      true
-                      id
-                      indices
-                      (typed.TypedSyntax.Source arg-id)
-                      source
-                      next)])])])])))
+          [(TcSelectedPlaceResult.Ok ty place found)
+            (match (tc-selected-owned-handle-place ctx (& place) (& ty) found)
+              ;; An `(in r (&mut r T))` parameter is the reference itself
+              ;; (#10290): the write goes through it to its referent.
+              [(TcSelectedCounted.Counted handle next)
+                (match place
+                  [(TcSelectedPlace.Unrepresented)
+                    (tc-selected-unrepresented (ResultTcType.Ok ty) next)]
+                  [(TcSelectedPlace.Selected id indices)
+                    (match (let
+                      [resolved : ast.AstType
+                        (tc-resolve-type ctx (tc-global-shared-view ty))]
+                      (if (= handle 1)
+                        (tc-selected-strip-regions resolved)
+                        resolved))
+                      [(ast.AstType.Ref _ inner)
+                        (tc-selected-write-through
+                          ctx
+                          ty
+                          inner
+                          id
+                          indices
+                          arg-id
+                          source
+                          next)]
+                      [(ast.AstType.MutRef _ inner)
+                        (tc-selected-write-through
+                          ctx
+                          ty
+                          inner
+                          id
+                          indices
+                          arg-id
+                          source
+                          next)]
+                      [_
+                        (tc-selected-publish-borrow
+                          (ast.AstType.MutRef
+                            0
+                            (ast.ast-node-pool-reader-type-push
+                              (&
+                                (tc-type-strip-region
+                                  (tc-global-shared-view ty)))))
+                          true
+                          id
+                          indices
+                          (typed.TypedSyntax.Source arg-id)
+                          source
+                          next)])])])])])))
 
 ;; A written value that is not a place: a dynamic array value (a view sharing
 ;; its storage, written in place) or a mutable reference (written through),
@@ -21064,7 +21075,8 @@
         sink)]
     [(typed.TypedSyntax.Source read)
       (let
-        [owned : ast.AstType (tc-selected-strip-regions actual)]
+        [owned : ast.AstType
+          (tc-selected-strip-regions (ast.clone-ast-type (& actual)))]
         (match (tc-infer-selected-place-id
           ctx
           env
@@ -21074,28 +21086,53 @@
           [(TcSelectedPlaceResult.Err message next)
             (TcSelectedResult.Err message next)]
           [(TcSelectedPlaceResult.Ok _ place next)
-            (match (tc-selected-place-project
-              (tc-global-shared-view owned)
-              (tc-global-shared-view owned)
-              place
-              typed.TypedProjectionKind.Deref
-              (tc-global-shared-view source)
+            (match (tc-selected-owned-handle-place
+              ctx
+              (& place)
+              (& actual)
               next)
-              [(TcSelectedPlaceResult.Err message after)
-                (TcSelectedResult.Err message after)]
-              [(TcSelectedPlaceResult.Ok _ derefed after)
-                (match derefed
+              ;; The parameter holds the reference itself and is read as a
+              ;; plain `(&mut r T)` parameter is, by a `Read` of its binder: a
+              ;; call argument reborrows it (`normalize-argument!`), any other
+              ;; use moves it.
+              [(TcSelectedCounted.Counted 1 checked)
+                (match place
                   [(TcSelectedPlace.Selected id indices)
-                    (tc-selected-place-read
+                    (tc-selected-slice-mutable-source
                       ctx
                       owned
                       id
                       indices
-                      syntax
+                      read
                       source
-                      after)]
+                      checked)]
                   [(TcSelectedPlace.Unrepresented)
-                    (tc-selected-unrepresented (ResultTcType.Ok owned) after)])])]))]))
+                    (tc-selected-unrepresented (ResultTcType.Ok owned) checked)])]
+              [(TcSelectedCounted.Counted _ checked)
+                (match (tc-selected-place-project
+                  (tc-global-shared-view owned)
+                  (tc-global-shared-view owned)
+                  place
+                  typed.TypedProjectionKind.Deref
+                  (tc-global-shared-view source)
+                  checked)
+                  [(TcSelectedPlaceResult.Err message after)
+                    (TcSelectedResult.Err message after)]
+                  [(TcSelectedPlaceResult.Ok _ derefed after)
+                    (match derefed
+                      [(TcSelectedPlace.Selected id indices)
+                        (tc-selected-place-read
+                          ctx
+                          owned
+                          id
+                          indices
+                          syntax
+                          source
+                          after)]
+                      [(TcSelectedPlace.Unrepresented)
+                        (tc-selected-unrepresented
+                          (ResultTcType.Ok owned)
+                          after)])])])]))]))
 
 (define (tc-infer-selected-var
   [ctx : TcContext]
@@ -22697,10 +22734,20 @@
                     (match (typed.typed-type-value-at! store lease type-index)
                       [(typed.TypedTypeValueResult.Ok value) value]
                       [(typed.TypedTypeValueResult.Err _) ast.AstType.Never]))]
-                (if (tc-selected-view-binder-type?
-                  ctx
-                  env
-                  (tc-global-shared-view place-type))
+                (if (and
+                  ;; An `(in r (&mut r T))` parameter is the reference itself,
+                  ;; projected as a plain `(&mut r T)` parameter is.
+                  (not
+                    (tc-selected-owned-handle-parameter?
+                      ctx
+                      store
+                      lease
+                      (& id)
+                      (& place-type)))
+                  (tc-selected-view-binder-type?
+                    ctx
+                    env
+                    (tc-global-shared-view place-type)))
                   (let
                     [referent : ast.AstType
                       (tc-resolve-type
@@ -22746,6 +22793,90 @@
         (not (tc-selected-arena-region? env region))
         (not (tc-type-copyable? ctx ty)))]
     [_ false]))
+
+;; Whether place `id` is a signature parameter of type `(in r (&mut r T))`
+;; whose region `r` is one of the body's arena regions (#9536). The graph
+;; erases that tag (`tc-selected-arena-erase`), so the binder holds the
+;; exclusive reference itself and is no view: a parameter is initialized by
+;; its caller's move, while a view is bound inside a body, as a `Local`. The
+;; reference's own lifetime is the tag's region, so the plain `(&mut r T)` a
+;; whole read yields still ends with `r`.
+(define (tc-selected-owned-handle-parameter?
+  [ctx : TcContext]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : (& id typed.TypedPlaceId)]
+  [type : (& type ast.AstType)]) : bool
+  (let
+    [resolved : ast.AstType (tc-resolve-type ctx (ast.clone-ast-type type))]
+    ;; The shape first: few places have it, and the rest need no lookup.
+    [arena-handle? : bool
+      (match (& resolved)
+        [(ast.AstType.Region region inner)
+          (match (ast.ty-node-get inner)
+            [(ast.AstType.MutRef lifetime _)
+              (and
+                (= lifetime region)
+                (or
+                  (typed.typed-arena-region? (& store) region)
+                  (tc-selected-arena-region-in?
+                    ctx
+                    (& (tc-selected-no-i64s))
+                    region)))]
+            [_ false])]
+        [_ false])]
+    (if (not arena-handle?)
+      false
+      (let
+        [root : TcSelectedBinder
+          (match (typed.typed-place-get!
+            store
+            lease
+            (typed.TypedPlaceId (typed.typed-handle-copy (& id.handle))))
+            [(typed.TypedPlaceView.Ok row)
+              (match (& row.kind)
+                [(typed.TypedPlaceKind.Root binder)
+                  (TcSelectedBinder.Found
+                    (typed.TypedBinderId
+                      (typed.typed-handle-copy (& binder.handle))))]
+                [(typed.TypedPlaceKind.Projection _ _)
+                  TcSelectedBinder.Unrepresented])]
+            [(typed.TypedPlaceView.Err _) TcSelectedBinder.Unrepresented])]
+        (match root
+          [(TcSelectedBinder.Found binder)
+            (match (typed.typed-binder-get! store lease binder)
+              [(typed.TypedBinderView.Ok row)
+                (match (& row.kind)
+                  [(typed.TypedBinderKind.Parameter) true]
+                  [_ false])]
+              [(typed.TypedBinderView.Err _) false])]
+          [(TcSelectedBinder.Unrepresented) false])))))
+
+;; 1 when `place` is such a parameter (`tc-selected-owned-handle-parameter?`),
+;; 0 otherwise or in a query, which records no binders.
+(define (tc-selected-owned-handle-place
+  [ctx : TcContext]
+  [place : (& place TcSelectedPlace)]
+  [type : (& type ast.AstType)]
+  [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedCounted
+    store
+    lease
+    intern
+    bind)
+  (match sink
+    [(TcSelectedSink.Capture store lease bindings)
+      (let
+        [handle : i64
+          (match place
+            [(TcSelectedPlace.Selected id _)
+              (if (tc-selected-owned-handle-parameter? ctx store lease id type)
+                1
+                0)]
+            [(TcSelectedPlace.Unrepresented) 0])]
+        (TcSelectedCounted.Counted
+          handle
+          (TcSelectedSink.Capture store lease bindings)))]
+    [(TcSelectedSink.Query) (TcSelectedCounted.Counted 0 TcSelectedSink.Query)]))
 
 ;; A value a projection reads, moves out of or writes in place is held in a
 ;; temporary, like Rust's place for `f().x`: FormPlace child 0 initializes a

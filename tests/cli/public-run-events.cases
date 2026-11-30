@@ -197,3 +197,10 @@ exec bash -c 'exec "$@" 2>&-' fixture "{{dir}}/launch" "{{dir}}/launch"
 exit 1
 stdout empty
 stderr empty
+
+case run-help-closed-stderr
+hosts linux
+cwd .
+exec bash -c 'exec 3> >(exit 0); wait $!; exec "$@" 2>&3' fixture "{{compiler}}" run --message-format json --help > events
+exit 0
+sh jq -e -s 'map(.kind) == ["command-status"] and .[0].command == "compile" and .[0].command == "run" and .[0].exit_code == 0' "{{dir}}/events" >/dev/null

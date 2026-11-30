@@ -544,7 +544,9 @@ Options:
 
 (define (cli-print-help-text [text : String] [code : i64])
   (:cold) : i64
-  (cli-err text)
+  (if (events.machine?)
+    (events.write-progress (& text))
+    (cli-err text))
   code)
 
 (define (cli-print-help [code : i64])
@@ -632,11 +634,7 @@ Options:
         (doc_cli_core.doc-run-from 2 count))]
     [(cli-eq? command "compile")
       (if (cli-subcommand-help-request? count)
-        (if (events.machine?)
-          (begin
-            (events.write-progress (& (cli-compile-help-text)))
-            0)
-          (cli-print-help-text (cli-compile-help-text) 0))
+        (cli-print-help-text (cli-compile-help-text) 0)
         (compile_cli_core.compile-cli-run count))]
     [(cli-eq? command "expand")
       (if (cli-subcommand-help-request? count)

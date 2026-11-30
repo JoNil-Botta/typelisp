@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  6)
+  7)
 (define tli-header-size : i64
   144)
 
@@ -26,6 +26,8 @@
   2)
 (define tli-has-tlci-companion : i64
   4)
+(define tli-module-has-templates : i64
+  32)
 
 (defenum TliDecodeError
   (Magic)
@@ -257,6 +259,13 @@
   (signature TliType)
   (summary TliFnSummary))
 
+(defstruct TliTemplatePayload
+  (identity (__tl_dyn-array u8))
+  (ast (__tl_dyn-array u8)))
+
+(define (tli-template-payload-empty) : TliTemplatePayload
+  (TliTemplatePayload (__tl_make-array u8 0) (__tl_make-array u8 0)))
+
 (defstruct TliModuleRecord
   (name String)
   (source-path String)
@@ -269,7 +278,8 @@
   (functions (__tl_dyn-array TliFnDecl))
   (values (__tl_dyn-array TliValueDecl))
   (macros (__tl_dyn-array TliMacroHandle))
-  (dispatches (__tl_dyn-array TliDispatchDecl)))
+  (dispatches (__tl_dyn-array TliDispatchDecl))
+  (templates TliTemplatePayload))
 
 (defenum TliCompactValue
   (Var i64)

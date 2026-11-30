@@ -6352,15 +6352,22 @@
     compiler-driver-diagnostic-source-read
     compiler_load.compiler-load-prelude-diagnostic-source-path))
 
-(define (compiler-driver-emit-or-render-source-diagnostic
-  [diag : compiler_diagnostic.CompilerDiagnostic]) : String
-  (if (events.machine?)
+(define (compiler-driver-emit-diagnostic!
+  [diag : (& compiler_diagnostic.CompilerDiagnostic)]) : unit
+  (when
+    (events.enabled?)
     (with-scratch
       (let
         [sources : compiler_diagnostic.CompilerDiagnosticSources
           (compiler-driver-diagnostic-sources-new)]
-        (compiler-driver-emit-diagnostic-from! (&mut sources) (& diag) "")
-        ""))
+        (compiler-driver-emit-diagnostic-from! (&mut sources) diag "")))))
+
+(define (compiler-driver-emit-or-render-source-diagnostic
+  [diag : compiler_diagnostic.CompilerDiagnostic]) : String
+  (if (events.machine?)
+    (begin
+      (compiler-driver-emit-diagnostic! (& diag))
+      "")
     (compiler-driver-render-source-diagnostic diag)))
 
 (define (compiler-driver-report-source-diagnostic
@@ -6452,9 +6459,65 @@
     [rendered : String (compiler-driver-render-advisories advisories)]
     (when (> (string.string-length (& rendered)) 0) (io.print-error rendered))))
 
+;; Compile publishes source artifacts directly, without build's staging files.
+(define (compiler-driver-compile-artifact!
+  [target : be_state.CompilerBackendTarget]
+  [kind : (& str)]
+  [path : (& str)]) : unit
+  (when
+    (events.enabled?)
+    (events.artifact!
+      ""
+      (be_state.compiler-backend-target-triple target)
+      ""
+      kind
+      path
+      true)))
+
+(define (compiler-driver-report-compile-written
+  [target : be_state.CompilerBackendTarget]
+  [kind : (& str)]
+  [path : (& str)]) : unit
+  (if (events.machine?)
+    (compiler-driver-compile-artifact! target kind path)
+    (io.print-format "{}" (string.concat3-borrowed "Wrote " path "\n"))))
+
+(define (compiler-driver-report-compile-text-write
+  [target : be_state.CompilerBackendTarget]
+  [path : (& str)]
+  [status : i64]) : unit
+  (if (= status 0)
+    (compiler-driver-report-compile-written target "assembly" path)
+    (when
+      (events.machine?)
+      (events.report-error
+        (string.concat3-borrowed "compile: cannot write " path "\n")))))
+
+;; Match the legacy raw writer's failure status. Machine mode returns to the
+;; dispatcher so a partial publication can still have a terminal record.
+(define (compiler-driver-write-compile-bytes
+  [target : be_state.CompilerBackendTarget]
+  [kind : (& str)]
+  [path : (& str)]
+  [contents : (& bytes)]) : i64
+  (if (events.machine?)
+    (let
+      [status : i64 (io.write-file-status path contents)]
+      (if (= status 0)
+        (begin
+          (compiler-driver-compile-artifact! target kind path)
+          0)
+        (begin
+          (events.report-error (io.write-file-failure-message path status))
+          134)))
+    (begin
+      (io.write-file path contents)
+      0)))
+
 (define (compiler-driver-write-result
   [_profile-state : profile_state.CompilerProfileState]
   [result : ResultCompilerDriver]
+  [target : be_state.CompilerBackendTarget]
   [output-path : String]) : i64
   (match result
     [(Ok asm advisories)
@@ -6463,14 +6526,23 @@
         (cfg
           compile-profile
           (compiler-driver-profile-start-phase _profile-state))
-        (io.write-file output-path (byte_buf.str-as-bytes (& asm)))
+        (let
+          [status : i64
+            (compiler-driver-write-compile-bytes
+              target
+              "ir"
+              (& output-path)
+              (byte_buf.str-as-bytes (& asm)))]
+          (when (not (= status 0)) (return status)))
         (cfg
           compile-profile
           (compiler-driver-profile-finish-phase _profile-state "write"))
         (cfg
           compile-profile
           (compiler-driver-profile-finish-total _profile-state))
-        (io.print-format "{}" (str_cat.str-cat "Wrote " output-path "\n"))
+        (unless
+          (events.machine?)
+          (io.print-format "{}" (str_cat.str-cat "Wrote " output-path "\n")))
         0)]
     [(Err diag advisories)
       (begin
@@ -6478,13 +6550,14 @@
         (cfg
           compile-profile
           (compiler-driver-profile-finish-total _profile-state))
-        (io.print-error (compiler-driver-render-source-diagnostic (deref diag)))
+        (compiler-driver-report-source-diagnostic (deref diag))
         1)]))
 
 (define (compiler-driver-write-buffer-result
   [_profile-state : profile_state.CompilerProfileState]
   [typecheck-state : compiler_typecheck_core.TcJobState]
   [result : ResultCompilerDriverBuffer]
+  [target : be_state.CompilerBackendTarget]
   [output-path : String]
   [lower-state : compiler_lower.CompilerLowerState]) : i64
   (match result
@@ -6511,11 +6584,11 @@
           (cfg
             compile-profile
             (compiler-driver-profile-finish-total _profile-state))
-          (if (= status 0)
-            (begin
-              (io.print-format "{}" (str_cat.str-cat "Wrote " output-path "\n"))
-              0)
-            status)))]
+          (compiler-driver-report-compile-text-write
+            target
+            (& output-path)
+            status)
+          status))]
     [(Err diag advisories)
       (begin
         (compiler-driver-print-advisories (& advisories))
@@ -6523,11 +6596,15 @@
           typecheck-state
           "write-error"
           lower-state)
+        (compiler-driver-emit-diagnostic! (& (__tl-box-place diag)))
         (compiler-driver-release-lower-arenas-after-emit! lower-state)
         (cfg
           compile-profile
           (compiler-driver-profile-finish-total _profile-state))
-        (io.print-error (compiler-driver-render-source-diagnostic (deref diag)))
+        (unless
+          (events.machine?)
+          (io.print-error
+            (compiler-driver-render-source-diagnostic (deref diag))))
         1)]))
 
 (define (compiler-driver-pic-fixups-path [output-path : String]) : String
@@ -6536,6 +6613,7 @@
 (define (compiler-driver-write-pic-result
   [_profile-state : profile_state.CompilerProfileState]
   [result : ResultCompilerDriverPic]
+  [target : be_state.CompilerBackendTarget]
   [output-path : String]) : i64
   (match result
     [(Ok output advisories)
@@ -6551,16 +6629,31 @@
           (let
             [asm : String output.asm]
             [fixups : String output.fixups]
-            (io.write-file output-path (byte_buf.str-as-bytes (& asm)))
-            (io.write-file fixups-path (byte_buf.str-as-bytes (& fixups))))
+            [asm-status : i64
+              (compiler-driver-write-compile-bytes
+                target
+                "assembly"
+                (& output-path)
+                (byte_buf.str-as-bytes (& asm)))]
+            (when (not (= asm-status 0)) (return asm-status))
+            (let
+              [status : i64
+                (compiler-driver-write-compile-bytes
+                  target
+                  "pic-fixups"
+                  (& fixups-path)
+                  (byte_buf.str-as-bytes (& fixups)))]
+              (when (not (= status 0)) (return status))))
           (cfg
             compile-profile
             (compiler-driver-profile-finish-phase _profile-state "write"))
           (cfg
             compile-profile
             (compiler-driver-profile-finish-total _profile-state))
-          (io.print-format "{}" (str_cat.str-cat "Wrote " output-path "\n"))
-          (io.print-format "{}" (str_cat.str-cat "Wrote " fixups-path "\n"))
+          (unless
+            (events.machine?)
+            (io.print-format "{}" (str_cat.str-cat "Wrote " output-path "\n"))
+            (io.print-format "{}" (str_cat.str-cat "Wrote " fixups-path "\n")))
           0))]
     [(Err diag advisories)
       (begin
@@ -6568,5 +6661,5 @@
         (cfg
           compile-profile
           (compiler-driver-profile-finish-total _profile-state))
-        (io.print-error (compiler-driver-render-source-diagnostic (deref diag)))
+        (compiler-driver-report-source-diagnostic (deref diag))
         1)]))

@@ -1,9 +1,10 @@
 # Machine-readable CLI events
 
-Use `--message-format json` with `typelisp build`, `check`, `lint` or
-`doc` and the usual source or package arguments. Add the option anywhere among the command's options. The default
-format is `human`, which can also be selected explicitly. Lint's `--format`
-continues to select the human renderer.
+Use `--message-format json` with `typelisp build`, `check`, `compile`, `doc`,
+or `lint` and the usual source or package arguments. Add the option anywhere
+among the command's options. The default format is `human`, which can also
+be selected explicitly. Lint's `--format` continues to select the human
+renderer.
 
 JSON mode reserves stdout for UTF-8 NDJSON. Each line is one JSON object with
 `schema_version: 1` and a string `kind`. Stderr can carry human progress or
@@ -35,7 +36,10 @@ require a schema version increment.
   Source builds have null package and profile. Kinds include `executable`,
   `static-library`, `assembly`, `object`, `runtime-inputs`, `tli`, `tlci` and
   `debug-symbols` where produced. Private staging files are excluded. Earlier
-  successful jobs can publish artifacts before a later job fails.
+  successful jobs can publish artifacts before a later job fails. Compile
+  publishes `assembly`, `ir`, `pic-fixups` and `tli`. Windows COFF batch compile
+  publishes each selected `object` or `assembly` as it is written and the
+  `result-plan` after all entries succeed.
 - **`link-plan`** carries `target` and the ordered native declaration
   `inputs` with `kind`, `value` and `declared_by`. Repeated declarations are
   preserved. `native-tool` carries `role`, `tool`, `target` and `exit_code`.

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/alloc_zeroed_reuse.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Allocate/zero-fill fusion into tl_alloc_zeroed and its reused-arena zero result are pinned through assembly-shape cases.

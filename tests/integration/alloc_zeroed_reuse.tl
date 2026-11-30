@@ -1,9 +1,9 @@
 ;; A variable-length array must read as zero even when its storage is reused.
-;; Under -Os the backend replaces each `tl_alloc` followed by `tl_array_zero` of
-;; the same buffer with one `tl_alloc_zeroed` entry. A rewind hands the same
-;; bytes out again, now dirty, so every fresh array below must still be all
-;; zero: short (below the virgin-arena check), long (above it) and a byte array
-;; whose length leaves a tail that is not a whole word.
+;; The backend replaces each `tl_alloc` followed by `tl_array_zero` of the same
+;; buffer with one `tl_alloc_zeroed` entry. A rewind hands the same bytes out
+;; again, now dirty, so every fresh array below must still be all zero: short
+;; (below the virgin-arena check), long (above it) and a byte array whose length
+;; leaves a tail that is not a whole word.
 (import stdlib.arena)
 (import stdlib.io)
 

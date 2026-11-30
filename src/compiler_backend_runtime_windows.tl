@@ -2093,14 +2093,29 @@ tl_tlci_call_macro_entry:
 
 ")
 
-;; `tl_alloc_zeroed(bytes)`: the -Os backend fuses an allocation and its zero
-;; fill into this one entry. It keeps the byte count on its own stack, which
-;; also keeps both nested entries at the ABI stack alignment, and returns the
-;; buffer in %rax. Both helpers it reaches keep their own contracts, including
-;; the zero fill's virgin-arena skip.
-(define (compiler-backend-runtime-windows-alloc-zeroed-functions) : String
-  "    .globl tl_alloc_zeroed
-tl_alloc_zeroed:
+;; `tl_alloc_zeroed(bytes)`: the backend fuses an allocation and its zero fill
+;; into this one entry. Off the shared fast path it keeps the byte count on its
+;; own stack, which also keeps both nested entries at the ABI stack alignment,
+;; calls `tl_alloc` and `tl_array_zero` (with its virgin-arena skip), and returns
+;; the buffer in %rax. It does not enter `tl_alloc`'s slow labels, whose frames
+;; belong to `tl_alloc`'s own unwind anchors.
+(define (compiler-backend-runtime-windows-alloc-zeroed-functions
+  [profile : bool]) : String
+  (str_cat.str-cat
+    "    .globl tl_alloc_zeroed
+"
+    (runtime_common.compiler-backend-runtime-alloc-zeroed-function
+      (& (compiler-backend-current-arena-load "%r8"))
+      (& (compiler-backend-runtime-usable-end-offset))
+      (& "%rcx")
+      true
+      true
+      profile
+      (& ".L_tl_alloc_zeroed_slow")
+      (& ".L_tl_alloc_zeroed_slow")
+      (& ".L_tl_alloc_zeroed_slow")
+      ".L_tl_alloc_zeroed_slow:
+    movq %rdx, %rcx
     pushq %rcx
     call tl_alloc
     movq (%rsp), %rdx
@@ -2109,7 +2124,7 @@ tl_alloc_zeroed:
     call tl_array_zero
     popq %rax
     ret
-")
+")))
 
 (define (compiler-backend-runtime-windows-render
   [closed : bool]
@@ -2222,7 +2237,7 @@ tl_alloc_zeroed:
           (compiler-backend-runtime-windows-aligned-alloc-functions-base
             profile
             debug-text)
-          (compiler-backend-runtime-windows-alloc-zeroed-functions)))
+          (compiler-backend-runtime-windows-alloc-zeroed-functions profile)))
       (compiler-backend-runtime-windows-render
         closed
         (and

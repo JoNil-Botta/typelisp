@@ -1228,8 +1228,12 @@
                     [(BitOr) (opt-range-eval-bitor (& a) (& b))]
                     [_ (opt-range-eval-bitxor (& a) (& b))])]
                 (opt-range-meet (& r) (& tr)))]
-            [(Shl _) (opt-range-eval-shl (& a) (& b) (& ty))]
-            [(Shr _) (opt-range-eval-shr (& a) (& b) (& ty))]
+            [(or (ShlI8) (ShlI16) (ShlI32) (ShlI64) (ShlU8) (ShlU16) (ShlU32)
+                 (ShlU64) (ShlOther))
+              (opt-range-eval-shl (& a) (& b) (& ty))]
+            [(or (ShrI8) (ShrI16) (ShrI32) (ShrI64) (ShrU8) (ShrU16) (ShrU32)
+                 (ShrU64) (ShrOther))
+              (opt-range-eval-shr (& a) (& b) (& ty))]
             [(or (And) (Or))
               (let
                 [is-and? : bool
@@ -3432,12 +3436,11 @@
                         (if (ir.compiler-ir-binop-compare? (& op))
                           1
                           (opt-range-type-int-width (& ty))))
-                      (match (& op)
-                        [(or (Shl _) (Shr _))
-                          (match (& rhs)
-                            [(Var rv) (opt-range-flag-set! st rv 4)]
-                            [_ unit])]
-                        [_ unit])]
+                      (when
+                        (ir.compiler-ir-binop-shift? (& op))
+                        (match (& rhs)
+                          [(Var rv) (opt-range-flag-set! st rv 4)]
+                          [_ unit]))]
                     [(UnOp _ op _ ty)
                       (set! (array-ref st.def-kind dst) 3)
                       (set!
@@ -3471,8 +3474,10 @@
                     [(Gep _ _ _ _) (set! (array-ref st.def-kind dst) 9)]
                     [(Pack _ _ ty)
                       (opt-range-prescan-def-ty! st dst 0 (& ty) false)]
-                    [(or (Call _ _ _ ty) (CallIndirect _ _ _ ty))
+                    [(Call _ _ _ ty)
                       (opt-range-prescan-def-ty! st dst 0 (& ty) true)]
+                    [(CallIndirect payload)
+                      (opt-range-prescan-def-ty! st dst 0 (& payload.ty) true)]
                     [_ unit])))))])))
   ;; Invalidate metadata for any multi-def or addr-taken variable.
   (for [v (iterator.range 0 st.frame)]

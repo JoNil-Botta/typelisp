@@ -179,7 +179,7 @@
                   (match (ir.compiler-ir-instr-seq-ref
                     (view.compiler-owned-shared-view instrs)
                     0)
-                    [(BinOp 7 (Shl (I64)) (Var 1) (I64 5) (I64)) true]
+                    [(BinOp 7 (ShlI64) (Var 1) (I64 5) (I64)) true]
                     [_ false])
                   "shift the recurrence source into the fresh temporary")
                 (test.assert-true

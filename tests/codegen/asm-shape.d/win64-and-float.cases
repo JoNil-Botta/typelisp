@@ -10,7 +10,7 @@ source tests/integration/const_index_bounds.tl
 in fn _tl_const_index_bounds_get2
 contains cmpq $2, %rax
 not-match ^[[:space:]]+mov[lq][[:space:]]+\$2,
-match call (\.L_tl_abort_)?tl_oob_abort
+match call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 
 # %rbp is the sixth callee-saved register, used as a value (never a frame base).
 case rbp-sixth-csr

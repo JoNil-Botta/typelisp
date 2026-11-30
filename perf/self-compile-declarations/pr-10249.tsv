@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+4228.994	COLD-2/COLD-3 add the abort-thunk rewrite (staging run scan, thunk name mangling, per-emission intern) and the abort-stub island placement scan (per-line size bound, memoized) to every group render with located aborts; local callgrind cost +499,226,667 Ir (branch 118,547,795,551 vs main 3a507aa3f 118,048,568,884); no work skipped

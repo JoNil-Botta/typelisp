@@ -3736,9 +3736,12 @@
   [ctx : Expr]
   [instr : Expr]) : Expr
   `(match ,instr
-    [(or (BoundsCheck _ _ _) (BinOp _ (Div) _ _ _) (BinOp _ (Mod) _ _ _)
-         (BinOp _ (Shl _) _ _ _) (BinOp _ (Shr _) _ _ _))
+    [(or (BoundsCheck _ _ _) (BinOp _ (Div) _ _ _) (BinOp _ (Mod) _ _ _))
       (compiler-backend-runtime-abort-site-install-candidate! ,ctx ,instr)]
+    [(BinOp _ op _ _ _)
+      (when
+        (compiler_ir_types.compiler-ir-binop-shift? (& op))
+        (compiler-backend-runtime-abort-site-install-candidate! ,ctx ,instr))]
     [_ unit]))
 
 (define (compiler-backend-runtime-abort-site-install-candidate!
@@ -6419,8 +6422,8 @@
 (define (compiler-backend-binop-bit-or-shift?
   [op : (& op compiler_ir_types.CompilerIrBinOp)]) : bool
   (match op
-    [(or (BitAnd) (BitOr) (BitXor) (Shl _) (Shr _)) true]
-    [_ false]))
+    [(or (BitAnd) (BitOr) (BitXor)) true]
+    [_ (compiler_ir_types.compiler-ir-binop-shift? op)]))
 
 (define (compiler-backend-missing-compare-operand-ty
   [result-ty : compiler_ast_types.AstType]) : compiler_ast_types.AstType
@@ -6457,12 +6460,11 @@
       ;; particular, a literal lhs is represented as I64 regardless of its
       ;; source cast, so recovering the type from the value would turn a U64
       ;; shift into a signed/arithmetic operation after propagation.
-      (match op
-        [(or (Shl _) (Shr _)) result-ty]
-        [_
-          (match (be_facts.compiler-backend-value-type types global-types lhs)
-            [(Some ty) ty]
-            [(No) result-ty])])
+      (if (compiler_ir_types.compiler-ir-binop-shift? (& op))
+        result-ty
+        (match (be_facts.compiler-backend-value-type types global-types lhs)
+          [(Some ty) ty]
+          [(No) result-ty]))
       result-ty)))
 
 (define (compiler-backend-value-float?
@@ -10044,23 +10046,25 @@
         (compiler-backend-binop-reg-asm type-segment-bases "or" ty rhs lhs)]
       [(BitXor)
         (compiler-backend-binop-reg-asm type-segment-bases "xor" ty rhs lhs)]
-      [(Shl count-ty)
+      [(or (ShlI8) (ShlI16) (ShlI32) (ShlI64) (ShlU8) (ShlU16) (ShlU32) (ShlU64)
+           (ShlOther))
         (compiler-backend-binop-shift-asm
           type-segment-bases
           "shl"
           ty
-          count-ty
+          (compiler_ir_types.compiler-ir-binop-shift-count-type (& op))
           lhs
           rhs-reg
           backend-state)]
-      [(Shr count-ty)
+      [(or (ShrI8) (ShrI16) (ShrI32) (ShrI64) (ShrU8) (ShrU16) (ShrU32) (ShrU64)
+           (ShrOther))
         (compiler-backend-binop-shift-asm
           type-segment-bases
           (if (be_facts.compiler-backend-type-signed? type-segment-bases ty)
             "sar"
             "shr")
           ty
-          count-ty
+          (compiler_ir_types.compiler-ir-binop-shift-count-type (& op))
           lhs
           rhs-reg
           backend-state)]
@@ -10272,22 +10276,24 @@
             (be_state.compiler-backend-global-shared-view dst-reg)
             ty)
           dst-reg))]
-    [(Shl count-ty)
+    [(or (ShlI8) (ShlI16) (ShlI32) (ShlI64) (ShlU8) (ShlU16) (ShlU32) (ShlU64)
+         (ShlOther))
       (compiler-backend-binop-immediate-shift-reg-asm
         type-segment-bases
         "shl"
         ty
-        count-ty
+        (compiler_ir_types.compiler-ir-binop-shift-count-type (& op))
         imm
         dst-reg)]
-    [(Shr count-ty)
+    [(or (ShrI8) (ShrI16) (ShrI32) (ShrI64) (ShrU8) (ShrU16) (ShrU32) (ShrU64)
+         (ShrOther))
       (compiler-backend-binop-immediate-shift-reg-asm
         type-segment-bases
         (if (be_facts.compiler-backend-type-signed? type-segment-bases ty)
           "sar"
           "shr")
         ty
-        count-ty
+        (compiler_ir_types.compiler-ir-binop-shift-count-type (& op))
         imm
         dst-reg)]
     [(Rotr)
@@ -10439,14 +10445,7 @@
         (be_state.compiler-backend-global-shared-view op)
         (be_state.compiler-backend-global-shared-view ty))]
     [mnemonic : String
-      (match op
-        [(Shl _) "shl"]
-        [(Shr _)
-          (if (be_facts.compiler-backend-type-signed? type-segment-bases ty)
-            "sar"
-            "shr")]
-        [(Rotr) "ror"]
-        [_ ""])]
+      (compiler-backend-binop-shift-mnemonic type-segment-bases op ty)]
     [lhs-asm
       (try
         (be_operand.compiler-backend-emit-load-value
@@ -10476,14 +10475,17 @@
   [type-segment-bases : i64]
   [op : compiler_ir_types.CompilerIrBinOp]
   [ty : (& ty compiler_ast_types.AstType)]) : String
-  (match op
-    [(Shl _) "shl"]
-    [(Shr _)
+  (cond
+    [(compiler_ir_types.compiler-ir-binop-shl? (& op)) "shl"]
+    [(compiler_ir_types.compiler-ir-binop-shr? (& op))
       (if (be_facts.compiler-backend-type-signed? type-segment-bases ty)
         "sar"
         "shr")]
-    [(Rotr) "ror"]
-    [_ ""]))
+    [(match op
+        [(Rotr) true]
+        [_ false])
+      "ror"]
+    [else ""]))
 
 (define (compiler-backend-emit-binop-spill-direct-shift
   [type-segment-bases : i64]
@@ -10702,22 +10704,24 @@
           ty
           imm
           staging-reg))]
-    [(Shl count-ty)
+    [(or (ShlI8) (ShlI16) (ShlI32) (ShlI64) (ShlU8) (ShlU16) (ShlU32) (ShlU64)
+         (ShlOther))
       (compiler-backend-binop-immediate-shift-asm
         type-segment-bases
         "shl"
         ty
-        count-ty
+        (compiler_ir_types.compiler-ir-binop-shift-count-type (& op))
         imm
         staging-reg)]
-    [(Shr count-ty)
+    [(or (ShrI8) (ShrI16) (ShrI32) (ShrI64) (ShrU8) (ShrU16) (ShrU32) (ShrU64)
+         (ShrOther))
       (compiler-backend-binop-immediate-shift-asm
         type-segment-bases
         (if (be_facts.compiler-backend-type-signed? type-segment-bases ty)
           "sar"
           "shr")
         ty
-        count-ty
+        (compiler_ir_types.compiler-ir-binop-shift-count-type (& op))
         imm
         staging-reg)]
     [(Rotr)
@@ -11354,8 +11358,8 @@
 (define (compiler-backend-binop-shift-op?
   [op : (& op compiler_ir_types.CompilerIrBinOp)]) : bool
   (match op
-    [(or (Shl _) (Shr _) (Rotr)) true]
-    [_ false]))
+    [(Rotr) true]
+    [_ (compiler_ir_types.compiler-ir-binop-shift? op)]))
 
 (define (compiler-backend-binop-valid-immediate-shift?
   [type-segment-bases : i64]
@@ -20054,25 +20058,18 @@
         (compiler-backend-vars-same-home? backend-state assignments dst src-var))]
     [_ false]))
 
-(define (compiler-backend-instr-return-count
-  [instr : compiler_ir_types.CompilerIrInstr]) : i64
-  (match instr
-    [(Return _) 1]
-    [_ 0]))
-
 (define (compiler-backend-instr-seq-return-count
   [instrs : compiler_ir_types.CompilerIrInstrSeq]) : i64
   (let
     [slots : (__tl_dyn-array compiler_ir_types.CompilerIrInstr) instrs.slots]
     [count : i64 instrs.len]
     [out : i64 0]
-    (for [index (iterator.range 0 count)]
-      (+=
-        out
-        (compiler-backend-instr-return-count
-          (be_state.compiler-backend-global-array-element-shared-view
-            slots
-            index))))
+    [index : i64 0]
+    (while (< index count)
+      (match (& (array-ref slots index))
+        [(Return _) (+= out 1)]
+        [_ unit])
+      (+= index 1))
     out))
 
 (define (compiler-backend-swb-bare-label?
@@ -20605,8 +20602,11 @@
     [extra : String
       (match op
         [(or (Div) (Mod) (SafeDiv) (SafeMod) (Mul)) "%rdx"]
-        [(or (Shl _) (Shr _) (Rotr)) "%rcx"]
-        [_ ""])]
+        [(Rotr) "%rcx"]
+        [_
+          (if (compiler_ir_types.compiler-ir-binop-shift? (& op))
+            "%rcx"
+            "")])]
     (__tl_make-array rax-extra extra "" "" "")))
 
 ;; Constant/magic-division 3-scratch discipline. The magic multiply needs a

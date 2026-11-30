@@ -5065,7 +5065,7 @@
       ;; W3: a String/Function/Bytes mov materialises as one
       ;; `leaq label(%rip)` and IS rematerialisable, so the spill-weight
       ;; discount must see it as a candidate (it was missing before).
-      (compiler-reg-remat-defn? (Mov 24 (String "heap") (String)))
+      (compiler-reg-remat-defn? (Mov 24 (String (box "heap")) (String)))
       (compiler-reg-remat-defn? (irt.instr "%26 = mov fn@fn : u64"))
       (not (compiler-reg-remat-defn? (irt.instr "%25 = add 1, 2 : i64"))))))
 
@@ -5083,7 +5083,7 @@
         (& (U64))
         false)
       (reg.compiler-reg-remat-recompute-value?
-        (& (String "s"))
+        (& (String (box "s")))
         (& (String))
         false)
       ;; W3 step (a): integer/bool/char literals at a type whose reload is
@@ -9547,7 +9547,7 @@
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "entry")
           (compiler-reg-test-instr-seq-prepend
-            (CallIndirect (+ count 1) (Var 0) (Array args) (I64))
+            (ir.ir-instr-call-indirect (+ count 1) (Var 0) (Array args) (I64))
             (ir.compiler-ir-instr-seq1 (Return (Some (Var (+ count 1))))))))
       Ordinary
       false)))
@@ -9565,7 +9565,7 @@
           (ir.ir-instr-call-cabi-store-result
             (Var 0)
             (ir.compiler-ir-test-symbol "c_ret_pair")
-            (Two (Var 1) (Var 2))
+            (ir.compiler-ir-call-args-two (Var 1) (Var 2))
             (ir.CompilerIrCAbiReturnSlotSeq
               (__tl_make-array ir.CompilerIrCAbiReturnSlot 0)
               0))
@@ -9587,7 +9587,7 @@
           (compiler-reg-test-instr-seq-prepend
             (Mov
               2
-              (String "heap")
+              (String (box "heap"))
               (ast.AstType.Ptr (ast.ty-node-push (& (ast.AstType.U8)))))
             (compiler-reg-test-instr-seq-prepend
               (Mov 3 (Var 0) (compiler-reg-i64-ty))
@@ -17014,10 +17014,9 @@
   [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Alloc _ _) (BoundsCheck _ _ _) (CpuId _ _ _ _) (Xgetbv _ _)
-         (Syscall _ _) (Call _ _ _ _) (CallIndirect _ _ _ _)
-         (CallIndirectC _ _ _ _) (CallCAbiStoreResult _)
-         (CallIndirectCAbiStoreResult _) (SpmdCall _) (TailCall _ _ _)
-         (TailCallIndirect _ _ _) (Jump _) (Phi _ _ _))
+         (Syscall _ _) (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
+         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
+         (TailCall _ _ _) (TailCallIndirect _ _ _) (Jump _) (Phi _ _ _))
       false]
     [_ true]))
 
@@ -17044,8 +17043,8 @@
     [symbol : i64 (ir.compiler-ir-test-symbol "callee")]
     (cond
       [(= k 0) (Call 1 symbol args (I64))]
-      [(= k 1) (CallIndirect 1 callee args (I64))]
-      [(= k 2) (CallIndirectC 1 callee args (I64))]
+      [(= k 1) (ir.ir-instr-call-indirect 1 callee args (I64))]
+      [(= k 2) (ir.ir-instr-call-indirect-c 1 callee args (I64))]
       [(= k 3) (ir.ir-instr-call-cabi-store-result callee symbol args slots)]
       [(= k 4)
         (ir.ir-instr-call-indirect-cabi-store-result (Var 1) callee args slots)]

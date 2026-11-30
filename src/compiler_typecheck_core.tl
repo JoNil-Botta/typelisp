@@ -27099,6 +27099,21 @@
     [text : String (tc-message-text message)]
     (tc-diag-string-prefix? (& text) prefix)))
 
+;; These assignment errors point to the target. Operand and lifetime
+;; diagnostics keep their existing spans and caller-origin frames.
+(define (tc-assignment-origin-error? [code : (& str)] [text : (& str)]) : bool
+  (or
+    (and
+      (string.eq code "E0206")
+      (tc-diag-string-prefix? text "typecheck: assignment type mismatch"))
+    (and
+      (string.eq code "E0220")
+      (or
+        (tc-diag-string-prefix? text "typecheck: cannot assign to global `")
+        (tc-diag-string-prefix?
+          text
+          "typecheck: cannot assign to part of global `")))))
+
 ;; True when the untagged text of `message` is `expected`.
 (define (tc-message-text-is? [message : (& message str)] [expected : String]) : bool
   (let
@@ -27599,9 +27614,12 @@
         (not spmd?)
         (>= macro-name-id 0)
         (not inner-decoded.primary-origin-claimed)
-        (string.eq
-          (cdiag.compiler-diagnostic-code-or-empty (& inner-diag))
-          "E0505"))]
+        (let
+          [code : String
+            (cdiag.compiler-diagnostic-code-or-empty (& inner-diag))]
+          (or
+            (string.eq (& code) "E0505")
+            (tc-assignment-origin-error? (& code) (& inner-diag.message)))))]
     [origin-diag : cdiag.CompilerDiagnostic
       (if claim-origin
         (cdiag.compiler-diagnostic-with-path
@@ -62297,7 +62315,14 @@
             message)])]
     [else
       (match (tc-global-shared-view inner)
-        [(Set _ _) (Err message)]
+        [(Set _ _)
+          (if (and
+            (cdiag.compiler-diagnostic-typecheck-tagged? (& message))
+            (tc-assignment-origin-error?
+              (& (cdiag.compiler-diagnostic-typecheck-tag-code (& message)))
+              (& (tc-message-text (& message)))))
+            (Err (tc-located-error span message))
+            (Err message))]
         [(Spanned nested-box _)
           (tc-locate-spanned-error
             (tc-context-expr-bases ctx)

@@ -418,9 +418,7 @@
     (match elem-ty
       [(or (I8) (U8)) true]
       [_ false])
-    (match op
-      [(or (Shl _) (Shr _)) true]
-      [_ false])))
+    (compiler_ir_types.compiler-ir-binop-shift? op)))
 
 (define (compiler-backend-word-vector-shift?
   [op : (& op compiler_ir_types.CompilerIrBinOp)]
@@ -429,9 +427,7 @@
     (match elem-ty
       [(or (I16) (U16)) true]
       [_ false])
-    (match op
-      [(or (Shl _) (Shr _)) true]
-      [_ false])))
+    (compiler_ir_types.compiler-ir-binop-shift? op)))
 
 (define (compiler-backend-avx2-vector-reduce-op-mnemonic
   [op : compiler_ir_types.CompilerIrVectorReduceOp]

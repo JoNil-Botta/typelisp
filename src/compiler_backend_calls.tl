@@ -2085,7 +2085,7 @@
 (define (compiler-backend-instr-needs-outgoing-space?
   [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : bool
   (match instr
-    [(or (Call _ _ _ _) (CallIndirect _ _ _ _) (CallIndirectC _ _ _ _)
+    [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
          (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
          (TailCall _ _ _) (TailCallIndirect _ _ _) (BoundsCheck _ _ _))
       true]
@@ -2174,14 +2174,14 @@
         types
         global-types
         program-index)]
-    [(compiler_ir_types.CompilerIrInstr.CallIndirect _ _ args _)
+    [(compiler_ir_types.CompilerIrInstr.CallIndirect (box payload))
       (match target
         [(be_state.CompilerBackendTarget.Windows)
-          (compiler-backend-windows-closure-stack-arg-space args)]
+          (compiler-backend-windows-closure-stack-arg-space payload.args)]
         [(be_state.CompilerBackendTarget.Linux)
           (compiler-backend-linux-closure-stack-arg-space-actual
             type-segment-bases
-            args
+            payload.args
             types
             program-index)])]
     [(compiler_ir_types.CompilerIrInstr.TailCallIndirect _ args _)
@@ -2194,12 +2194,12 @@
             args
             types
             program-index)])]
-    [(compiler_ir_types.CompilerIrInstr.CallIndirectC _ func args _)
+    [(compiler_ir_types.CompilerIrInstr.CallIndirectC (box payload))
       (compiler-backend-c-abi-indirect-stack-arg-space
         type-segment-bases
         target
-        func
-        args
+        payload.callee
+        payload.args
         types
         program-index)]
     ;; Emission saves the result base in another 16 bytes after these arguments.

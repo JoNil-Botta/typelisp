@@ -38,6 +38,7 @@
 (import package_lock_core)
 (import (vector.vector package_lock_core.PackageLockEntry core) as package_lock_entry_vec)
 (cfg test (import compiler_parse_core))
+(cfg test (import sym_i64_env))
 (cfg test (import tlci_core as tlci))
 (cfg test (import compiler_tlci_native_producer))
 (import build_cli_core as build)
@@ -1592,7 +1593,17 @@
 
 (cfg
   test
-  (define (build-package-doctest-snapshot-check [path : (& str)]) : i64
+  (define (build-package-load-include-snapshot [importer : (& str)]) : load.ResultCompilerLoadWithPaths
+    (load.compiler-load-source-with-paths
+      importer
+      "(define earlier : i64 1)\n  (include-str contents \"lib.tl\")\n"
+      (sym_i64_env.sym-i64-empty))))
+
+(cfg
+  test
+  (define (build-package-source-snapshot-check
+    [path : (& str)]
+    [importer : (& str)]) : i64
     (let
       [admitted
         (match (load.compiler-load-try-read-optional-file-text path)
@@ -1610,6 +1621,9 @@
                 (= (doc_test.doc-test-example-list-count (& examples)) 1)
                 (= (doc_test.doc-test-error-list-count (& errors)) 0))]))
         (return 2))
+      (match (build-package-load-include-snapshot importer)
+        [(Ok _ _ _ _) unit]
+        [(Err _) (return 4)])
       (io.write-file
         (string.copy path)
         (byte_buf.str-as-bytes "(define (answer) : i64 43)\n"))
@@ -1630,15 +1644,39 @@
                 (= (doc_test.doc-test-example-list-count (& examples)) 1)
                 (= (doc_test.doc-test-error-list-count (& errors)) 0))]))
         (return 3))
-      0)))
+      (match (build-package-load-include-snapshot importer)
+        [(Err boxed)
+          (let
+            [diag (& (__tl-box-place boxed))]
+            (if (and
+              (string.eq
+                (compiler_diagnostic.compiler-diagnostic-code-or-empty diag)
+                "E0302")
+              (string.eq
+                (compiler_diagnostic.compiler-diagnostic-path diag)
+                importer)
+              (= (compiler_diagnostic.compiler-diagnostic-line diag) 2)
+              (= (compiler_diagnostic.compiler-diagnostic-col diag) 3)
+              (string.eq
+                (& diag.message)
+                (str_cat.str-cat
+                  "compiler-load: cannot read include-str lib.tl from "
+                  (string.copy importer)
+                  " (resolved "
+                  (string.copy path)
+                  ")")))
+              0
+              5))]
+        [_ 5]))))
 
 (test
-  build-package-doctest-source-snapshot
+  build-package-source-snapshot
   (let
     [paths (cli_option.compiler-invocation-paths)]
     [relative-root "target/exp/c91-6973-doctest-snapshot"]
     [root (fs.path-join (& paths.cwd) relative-root)]
     [path (fs.path-join (& root) "lib.tl")]
+    [importer (fs.path-join (& root) "include-entry.tl")]
     [source
       ";# ```typelisp\n;# (define (main) : i64 42)\n;# ```\n(define (answer) : i64 42)\n"]
     [records
@@ -1662,14 +1700,15 @@
       (& root)
       "unit"
       (& records))
-    (unless
-      (=
-        (load.compiler-command-session-finish
-          (load.compiler-command-session-enter (& paths))
-          (build-package-doctest-snapshot-check (& path)))
-        0)
-      (io.panic
-        "fetched doctest discovery or extraction lost its source snapshot"))))
+    (match (load.compiler-command-session-finish
+      (load.compiler-command-session-enter (& paths))
+      (build-package-source-snapshot-check (& path) (& importer)))
+      [0 unit]
+      [4 (io.panic "include could not load the admitted bytes")]
+      [5 (io.panic "changed include lost its importer diagnostic")]
+      [_
+        (io.panic
+          "fetched doctest discovery or extraction lost its source snapshot")])))
 
 (test
   build-package-graph-fetched-library-names

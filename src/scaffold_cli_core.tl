@@ -6,6 +6,8 @@
 ;; `init [--lib] <name>` creates the skeleton in the current directory. Both
 ;; refuse to clobber an existing manifest or entry source.
 (import stdlib.iterator)
+(import cli_event_core as events)
+(import cli_option_core as cli_option)
 (import compiler_owned_view as owned_view)
 (import stdlib.byte_buf)
 (import stdlib.io)
@@ -75,30 +77,36 @@
         (scaffold-try-mkdir path))]))
 
 ;; Write `contents` to `path`, refusing to overwrite an existing file.
-(define (scaffold-write-new [path : String] [contents : String])
+(define (scaffold-write-new
+  [path : String]
+  [contents : String]
+  [name : (& str)]
+  [artifact-kind : (& str)])
   (:cold) : i64
   (if (io.file-exists? (owned_view.compiler-owned-shared-view path))
     (begin
-      (io.print-error
+      (events.report-error
         (str_cat.str-cat
           "scaffold: refusing to overwrite existing file: "
           path
           "\n"))
       1)
     (match (scaffold-try-write-file path contents)
-      [(OkIoUnit) 0]
+      [(OkIoUnit)
+        (events.artifact! name "" "" artifact-kind path true)
+        0]
       [(ErrIoUnit _)
-        (io.print-error
+        (events.report-error
           (str_cat.str-cat "scaffold: could not write " path "\n"))
         1])))
 
 ;; Create the package-local build-output ignore without changing an existing
 ;; repository policy during `typelisp init`.
-(define (scaffold-write-gitignore [path : String])
+(define (scaffold-write-gitignore [path : String] [name : (& str)])
   (:cold) : i64
   (if (io.file-exists? (owned_view.compiler-owned-shared-view path))
     0
-    (scaffold-write-new path "/target/\n")))
+    (scaffold-write-new path "/target/\n" name "scaffold-ignore")))
 
 ;; Create `root/src/`, then write the manifest, entry source, and build-output
 ;; ignore.
@@ -123,7 +131,7 @@
         (scaffold-bin-source))]
     (match (scaffold-ensure-dir (owned_view.compiler-owned-shared-view src-dir))
       [(ErrIoUnit _)
-        (io.print-error
+        (events.report-error
           (str_cat.str-cat "scaffold: could not create directory " src-dir "\n"))
         1]
       [(OkIoUnit)
@@ -134,24 +142,27 @@
               (scaffold-manifest
                 (owned_view.compiler-owned-shared-view name)
                 (owned_view.compiler-owned-shared-view kind)
-                entry))]
+                entry)
+              (& name)
+              "package-manifest")]
           (if (= pkg-code 0)
             (let
-              [src-code : i64 (scaffold-write-new src-path source)]
+              [src-code : i64
+                (scaffold-write-new src-path source (& name) "package-source")]
               (if (= src-code 0)
                 (let
                   [gitignore-code : i64
-                    (scaffold-write-gitignore gitignore-path)]
+                    (scaffold-write-gitignore gitignore-path (& name))]
                   (if (= gitignore-code 0)
                     (begin
-                      (io.print-format
-                        "{}"
-                        (str_cat.str-cat
-                          "scaffold: created "
-                          kind
-                          " package "
-                          name
-                          "\n"))
+                      (events.write-report
+                        (&
+                          (str_cat.str-cat
+                            "scaffold: created "
+                            kind
+                            " package "
+                            name
+                            "\n")))
                       0)
                     gitignore-code))
                 src-code))
@@ -161,12 +172,12 @@
   (:cold) : i64
   (if (not (scaffold-name-ok? name))
     (begin
-      (io.print-error
+      (events.report-error
         (str_cat.str-cat "scaffold: invalid package name: " name "\n"))
       2)
     (match (scaffold-ensure-dir (owned_view.compiler-owned-shared-view name))
       [(ErrIoUnit _)
-        (io.print-error
+        (events.report-error
           (str_cat.str-cat "scaffold: could not create directory " name "\n"))
         1]
       [(OkIoUnit)
@@ -176,14 +187,14 @@
   (:cold) : i64
   (if (not (scaffold-name-ok? name))
     (begin
-      (io.print-error
+      (events.report-error
         (str_cat.str-cat "scaffold: invalid package name: " name "\n"))
       2)
     (scaffold-emit "." name is-lib)))
 
 (define (scaffold-usage)
   (:cold) : i64
-  (io.print-error "scaffold: usage: (new|init) [--lib] <name>\n")
+  (events.report-error "scaffold: usage: (new|init) [--lib] <name>\n")
   2)
 
 ;; Parse `[--lib] <name>` from argv starting at `idx`, bounded by `count`, then
@@ -197,7 +208,7 @@
   (if (>= idx count)
     (scaffold-usage)
     (let
-      [current : String (io.arg idx)]
+      [current : String (cli_option.cli-argv idx)]
       (if (string.eq current "--lib")
         (scaffold-dispatch-from is-init (+ idx 1) count true)
         (if (= (+ idx 1) count)
@@ -213,3 +224,6 @@
 (define (scaffold-init-run-from [start : i64] [count : i64])
   (:cold) : i64
   (scaffold-dispatch-from true start count false))
+
+(define (scaffold-cli-options) : String
+  "--lib")

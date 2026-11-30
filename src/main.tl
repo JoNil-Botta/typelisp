@@ -209,6 +209,7 @@ Options:
     --dry-run                      List artifacts without deleting them
     --experiments                  Remove only target/exp at the package root
     --manifest-path <file>         Defaults to nearest typelisp.pkg upward
+    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
 ")
 
 (define (cli-run-help-text)
@@ -519,6 +520,7 @@ Summary:
 
 Options:
     --lib                          Scaffold a static library package
+    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
 ")
 
 (define (cli-init-help-text)
@@ -531,6 +533,7 @@ Summary:
 
 Options:
     --lib                          Scaffold a static library package
+    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
 ")
 
 (define (cli-help-flag? [value : (& str)])
@@ -600,7 +603,7 @@ Options:
         (config_cli_core.config-run-from 2 count))]
     [(cli-eq? command "clean")
       (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-clean-help-text) 0)
+        (cli-package-operation-help (cli-clean-help-text))
         (clean_cli_core.clean-run-from 2 count))]
     [(cli-eq? command "run")
       (if (cli-subcommand-help-request? count)
@@ -659,16 +662,24 @@ Options:
         (repl_cli_core.repl-run-from 2 count))]
     [(cli-eq? command "new")
       (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-new-help-text) 0)
+        (cli-package-operation-help (cli-new-help-text))
         (scaffold_cli_core.scaffold-new-run-from 2 count))]
     [(cli-eq? command "init")
       (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-init-help-text) 0)
+        (cli-package-operation-help (cli-init-help-text))
         (scaffold_cli_core.scaffold-init-run-from 2 count))]
     [else
       (cli-err (cli-cat "typelisp: unknown subcommand " command))
       (cli-err "\n\n")
       (cli-print-help 1)]))
+
+(define (cli-package-operation-help [text : String])
+  (:cold) : i64
+  (if (events.machine?)
+    (begin
+      (events.write-progress (& text))
+      0)
+    (cli-print-help-text text 0)))
 
 (define (cli-message-arguments [command : (& str)] [count : i64]) : bool
   (cond
@@ -680,6 +691,16 @@ Options:
     [(cli-eq? command "build")
       (cli_option.cli-message-arguments!
         build_cli_core.build-message-cli-options
+        2
+        count)]
+    [(cli-eq? command "clean")
+      (cli_option.cli-message-arguments!
+        clean_cli_core.clean-cli-options
+        2
+        count)]
+    [(or (cli-eq? command "new") (cli-eq? command "init"))
+      (cli_option.cli-message-arguments!
+        scaffold_cli_core.scaffold-cli-options
         2
         count)]
     [(cli-eq? command "check")

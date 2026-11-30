@@ -1304,7 +1304,9 @@
                     "build: invalid package lock '"
                     path
                     "': "
-                    message)))]
+                    (if (events.machine?)
+                      "invalid lock syntax or fields"
+                      message))))]
             [(Ok lock)
               (Ok
                 (BuildPackageLockState path lock.entries true snapshot.source))])
@@ -1334,6 +1336,7 @@
       text)
       [(Ok _) (Ok path)]
       [(Err message)
+        (package_lock_core.package-lock-event! path "" "failed")
         (Err
           (build-package-failure
             LockPublication
@@ -1444,22 +1447,52 @@
         (str_cat.str-cat ": " stdout)
         ""))))
 
+(define (build-git-event!
+  [operation : (& str)]
+  [alias : (& str)]
+  [status : i64]) : unit
+  (when
+    (events.enabled?)
+    (with-scratch
+      (let
+        [out : events.EventRecord (events.begin-record "git-invocation")]
+        (events.string-field (&mut out) "operation" operation)
+        (events.nullable-string-field (&mut out) "dependency" alias)
+        (events.field (&mut out) "exit_code")
+        (events.append
+          (&mut out)
+          (if (< status 0)
+            "null"
+            (string.int->string status)))
+        (events.finish-record! out)))))
+
 (define (build-run-captured
   [context : String]
-  [command : process.ProcessCommand])
+  [command : process.ProcessCommand]
+  [git-operation : (& str)]
+  [alias : (& str)])
   (:cold) : ResultBuildString
   (match (process.output command)
     [(OkProcessOutput output)
-      (if (process.success? output)
-        (Ok (process.output-stdout output))
-        (Err
-          (str_cat.str-cat
-            context
-            " failed with status "
-            (string.int->string (process.output-status output))
-            (build-process-output-detail output))))]
+      (let
+        [status : i64 (process.output-status output)]
+        (build-git-event! git-operation alias status)
+        (if (process.success? output)
+          (Ok (process.output-stdout output))
+          (Err
+            (str_cat.str-cat
+              context
+              " failed with status "
+              (string.int->string status)
+              (if (events.machine?)
+                ""
+                (build-process-output-detail output))))))]
     [(ErrProcessOutput error)
-      (Err (str_cat.str-cat context ": " (process.error-message error)))]))
+      (build-git-event! git-operation alias -1)
+      (Err
+        (if (events.machine?)
+          (str_cat.str-cat context ": Git process error")
+          (str_cat.str-cat context ": " (process.error-message error))))]))
 
 (define (build-git-clone-command [remote : String] [root : String])
   (:cold) : process.ProcessCommand
@@ -1477,10 +1510,15 @@
 ;; case variants. These other repository-routing variables have no equivalent
 ;; CLI override. Refuse them before any dependency Git child can touch a repo.
 (define (build-run-git-dependency
-  [context : String]
+  [alias : (& str)]
+  [operation : (& str)]
   [command : process.ProcessCommand])
   (:cold) : ResultBuildPackageString
   (let
+    [context : String
+      (build-git-dep-error
+        alias
+        (str_cat.str-cat "git " (string.copy operation)))]
     [redirect : String
       (cond
         [(env.var-exists? "GIT_COMMON_DIR") "GIT_COMMON_DIR"]
@@ -1501,7 +1539,7 @@
             " refused inherited "
             redirect
             "; unset it to keep dependency Git metadata local")))
-      (match (build-run-captured context command)
+      (match (build-run-captured context command operation alias)
         [(Ok output) (Ok output)]
         [(Err message) (Err (OperationalFailure message))]))))
 
@@ -1515,7 +1553,8 @@
     [output
       (try
         (build-run-git-dependency
-          (build-git-dep-error alias "git rev-parse")
+          (& alias)
+          "rev-parse"
           (build-git-rev-parse-command (string.copy (& root)))))]
     [commit : String (build-trim-command-output output)]
     (if (package_cache_core.package-cache-canonical-commit? (& commit))
@@ -1527,9 +1566,11 @@
           (build-git-dep-error
             alias
             (str_cat.str-cat
-              "git rev-parse HEAD reported non-canonical commit `"
-              commit
-              "`; expected a full lowercase hexadecimal object ID (40 or 64 digits)")))))))
+              "git rev-parse HEAD reported non-canonical commit"
+              (if (events.machine?)
+                ""
+                (str_cat.str-cat " `" commit "`"))
+              "; expected a full lowercase hexadecimal object ID (40 or 64 digits)")))))))
 
 (define (build-verify-git-head
   [alias : String]
@@ -1548,12 +1589,14 @@
           root
           (build-git-dep-error
             alias
-            (str_cat.str-cat
-              "checkout commit mismatch: expected `"
-              (string.copy expected)
-              "`, observed `"
-              observed
-              "`")))))))
+            (if (events.machine?)
+              "checkout commit does not match the requested revision"
+              (str_cat.str-cat
+                "checkout commit mismatch: expected `"
+                (string.copy expected)
+                "`, observed `"
+                observed
+                "`"))))))))
 
 (define (build-absolute-dep-root [manifest-dir : String] [dep-root : String])
   (:cold) : String
@@ -1742,13 +1785,29 @@
     (build-package-cache-move-conflict-attempt alias entry-path 1)
     (Ok entry-path)))
 
+(define (build-git-cache-event!
+  [alias : (& str)]
+  [cache : (& str)]
+  [outcome : (& str)]) : unit
+  (when
+    (events.enabled?)
+    (with-scratch
+      (let
+        [out : events.EventRecord (events.begin-record "git-cache")]
+        (events.string-field (&mut out) "dependency" alias)
+        (events.string-field (&mut out) "cache" cache)
+        (events.string-field (&mut out) "outcome" outcome)
+        (events.finish-record! out)))))
+
 (define (build-package-cache-hit-result
   [alias : String]
   [entry-path : (& entry-path str)]
   [relative-entry-root : String])
   (:cold) : ResultBuildPackageString
   (if (io.file-exists? (build-package-cache-manifest-path entry-path))
-    (Ok relative-entry-root)
+    (begin
+      (build-git-cache-event! alias "versioned" "reused")
+      (Ok relative-entry-root))
     (Err
       (build-package-failure
         CacheAdmission
@@ -1765,7 +1824,9 @@
   (match (package_cache_core.package-cache-finalize-staged
     staged-path
     entry-path)
-    [(OkIoUnit) (Ok relative-entry-root)]
+    [(OkIoUnit)
+      (build-git-cache-event! alias "versioned" "published")
+      (Ok relative-entry-root)]
     [(ErrIoUnit error)
       (match (package_cache_core.package-cache-entry-state entry-path key)
         [(CompleteHit _)
@@ -1847,7 +1908,8 @@
         [_
           (try
             (build-run-git-dependency
-              (build-git-dep-error alias "git clone")
+              (& alias)
+              "clone"
               (build-git-clone-command
                 (string.copy (& dep.remote))
                 (owned_view.compiler-owned-shared-view staged-path))))]
@@ -1855,7 +1917,8 @@
           [_
             (try
               (build-run-git-dependency
-                (build-git-dep-error alias "git checkout")
+                (& alias)
+                "checkout"
                 (build-git-checkout-command
                   (owned_view.compiler-owned-shared-view staged-path)
                   (build-git-checkout-ref dep))))]
@@ -1932,21 +1995,26 @@
         (package_cache_core.package-cache-entry-path (& relative-root) (& key)))]
     [state : package_cache_core.PackageCacheEntryState
       (package_cache_core.package-cache-entry-state entry-path (& key))]
-    (match state
-      [(CompleteHit _)
-        (if (io.file-exists? (build-package-cache-manifest-path (& entry-path)))
-          (Ok relative-entry-root)
-          (let
-            [_ (try (build-ensure-package-cache-root (& root) (& alias)))]
-            (build-package-cache-fetch-staged
-              alias
-              dep
-              root
-              (& key)
-              entry-path
-              relative-entry-root
-              true)))]
-      [(Miss _)
+    [has-manifest : bool
+      (match state
+        [(CompleteHit _)
+          (io.file-exists? (build-package-cache-manifest-path (& entry-path)))]
+        [_ false])]
+    (if has-manifest
+      (begin
+        (build-git-cache-event! alias "versioned" "hit")
+        (Ok relative-entry-root))
+      (let
+        [replace-existing : bool
+          (match state
+            [(Miss _) false]
+            [_ true])]
+        (build-git-cache-event!
+          alias
+          "versioned"
+          (if replace-existing
+            "corrupt"
+            "miss"))
         (let
           [_ (try (build-ensure-package-cache-root (& root) (& alias)))]
           (build-package-cache-fetch-staged
@@ -1956,18 +2024,7 @@
             (& key)
             entry-path
             relative-entry-root
-            false))]
-      [(PartialOrCorrupt _ _)
-        (let
-          [_ (try (build-ensure-package-cache-root (& root) (& alias)))]
-          (build-package-cache-fetch-staged
-            alias
-            dep
-            root
-            (& key)
-            entry-path
-            relative-entry-root
-            true))])))
+            replace-existing))))))
 
 (define (build-git-clone-if-needed
   [manifest-dir : String]
@@ -1981,7 +2038,8 @@
       (owned_view.compiler-owned-shared-view alias)))
     (Ok root)
     (build-run-git-dependency
-      (build-git-dep-error alias "git clone")
+      (& alias)
+      "clone"
       (build-git-clone-command (string.copy (& dep.remote)) root))))
 
 (define (build-fetch-github-dependency-legacy
@@ -2002,40 +2060,47 @@
       (build-github-cache-needs-git?
         (owned_view.compiler-owned-shared-view manifest-dir)
         (owned_view.compiler-owned-shared-view alias)))
-      (Ok manifest-path)
-      (let
-        [_
-          (try
-            (build-ensure-github-cache-parent
-              manifest-dir
-              (owned_view.compiler-owned-shared-view alias)))]
+      (begin
+        (build-git-cache-event! alias "legacy" "hit")
+        (Ok manifest-path))
+      (begin
+        (build-git-cache-event! alias "legacy" "miss")
         (let
           [_
             (try
-              (build-git-clone-if-needed
+              (build-ensure-github-cache-parent
                 manifest-dir
-                (owned_view.compiler-owned-shared-view alias)
-                dep
-                (owned_view.compiler-owned-shared-view root)))]
+                (owned_view.compiler-owned-shared-view alias)))]
           (let
             [_
               (try
-                (build-run-git-dependency
-                  (build-git-dep-error alias "git checkout")
-                  (build-git-checkout-command
-                    (owned_view.compiler-owned-shared-view root)
-                    (build-git-checkout-ref dep))))]
+                (build-git-clone-if-needed
+                  manifest-dir
+                  (owned_view.compiler-owned-shared-view alias)
+                  dep
+                  (owned_view.compiler-owned-shared-view root)))]
             (let
-              [_ (try (build-resolve-git-head (string.copy (& alias)) root))]
-              (if (io.file-exists? (string.copy (& manifest-path)))
-                (Ok (build-github-dep-relative-root alias))
-                (Err
-                  (build-package-failure
-                    CacheAdmission
-                    (string.copy (& manifest-path))
-                    (build-git-dep-error
-                      alias
-                      "fetched package is missing typelisp.pkg")))))))))))
+              [_
+                (try
+                  (build-run-git-dependency
+                    (& alias)
+                    "checkout"
+                    (build-git-checkout-command
+                      (owned_view.compiler-owned-shared-view root)
+                      (build-git-checkout-ref dep))))]
+              (let
+                [_ (try (build-resolve-git-head (string.copy (& alias)) root))]
+                (if (io.file-exists? (string.copy (& manifest-path)))
+                  (begin
+                    (build-git-cache-event! alias "legacy" "published")
+                    (Ok (build-github-dep-relative-root alias)))
+                  (Err
+                    (build-package-failure
+                      CacheAdmission
+                      (string.copy (& manifest-path))
+                      (build-git-dep-error
+                        alias
+                        "fetched package is missing typelisp.pkg"))))))))))))
 
 (define (build-fetch-github-dependency
   [manifest-dir : String]
@@ -2046,7 +2111,9 @@
     (build-github-cache-needs-git?
       (owned_view.compiler-owned-shared-view manifest-dir)
       (owned_view.compiler-owned-shared-view alias)))
-    (Ok (build-github-dep-relative-root alias))
+    (begin
+      (build-git-cache-event! alias "legacy" "hit")
+      (Ok (build-github-dep-relative-root alias)))
     (if (build-git-dep-rev? dep)
       (build-fetch-github-dependency-cached manifest-dir alias dep)
       (build-fetch-github-dependency-legacy manifest-dir alias dep))))
@@ -2064,7 +2131,14 @@
       (build-git-dependency-at-commit (& dep) locked-commit)]
     [dep-root
       (try
-        (build-fetch-github-dependency-cached manifest-dir alias (& locked-dep)))]
+        (build-fetch-github-dependency-cached
+          (string.copy (& manifest-dir))
+          (string.copy (& alias))
+          (& locked-dep)))]
+    (package_lock_core.package-lock-event!
+      (& (build-package-lock-path manifest-dir))
+      alias
+      "replayed")
     (Ok (BuildResolvedGitDependency dep-root entry))))
 
 (define (build-resolve-github-dependency-without-lock
@@ -2664,7 +2738,9 @@
           "build: cannot resolve root compiler source identity"
           (build_run_core.source-tool-git-rev-parse-command
             (string.copy repo-root)
-            "HEAD")))]
+            "HEAD")
+          "rev-parse"
+          ""))]
     [identity : String (build-trim-command-output output)]
     [tree-output
       (try
@@ -2672,7 +2748,9 @@
           "build: cannot resolve root compiler source tree"
           (build_run_core.source-tool-git-rev-parse-command
             repo-root
-            "HEAD^{tree}")))]
+            "HEAD^{tree}")
+          "rev-parse"
+          ""))]
     [tree : String (build-trim-command-output tree-output)]
     (cond
       [(not

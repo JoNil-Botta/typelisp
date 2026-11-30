@@ -1,0 +1,4 @@
+path	required	advisory	reason
+tests/cli/public-package-operation-events.cases	stage2-public-tool-cli-transcripts-3	-	Public new, init and clean NDJSON lifecycle transcripts.
+src/scaffold_cli_core.tl	stage2-public-tool-cli-transcripts-3	@compiler	Scaffold file publication events and public argument handling.
+src/clean_cli_core.tl	stage2-public-tool-cli-transcripts-3	@compiler	Clean removal events and public argument handling.

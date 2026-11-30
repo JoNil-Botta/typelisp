@@ -1,0 +1,26 @@
+{
+  "linux-profile.in": {
+    "bytes": 14870,
+    "sha256": "78d28a968cd5e509626fe48585e79ccb5300542d335821f8f885bb9506fde0a3"
+  },
+  "linux-manifest.in": {
+    "bytes": 9937,
+    "sha256": "633f4a2305ca82c1424baa9eb18588b23e3a41eef6b40d69e6c2f4655eab7d68"
+  },
+  "linux-input.in": {
+    "bytes": 24811,
+    "sha256": "63b17d53820d16a8b8a31103ad7811acb9c7051222ead502de3ccd38e9a37489"
+  },
+  "windows-profile.in": {
+    "bytes": 20885,
+    "sha256": "15e2ae6ae4f1f565337c7d47f2e3f4600794a78085f0a3a200c8fe8d6f2b8a74"
+  },
+  "windows-manifest.in": {
+    "bytes": 10953,
+    "sha256": "7cacd581bb9bef75de1d919ff98f03fb0b3263c8c13df081999bf232263ea071"
+  },
+  "windows-input.in": {
+    "bytes": 31842,
+    "sha256": "e98062d77b4582c483c7f728d369225118175a7cd0410fff5359022735be807e"
+  }
+}

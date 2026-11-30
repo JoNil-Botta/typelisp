@@ -1,7 +1,8 @@
 ;; The freestanding profile supplies named Win32 providers without SDK discovery.
 ;; Explicit short-import members retain the DLL, ordinal/name and code/data kind
 ;; validated by the COFF reader. Every row here was demanded by a live edge.
-(import compiler_runtime_bindings as runtime)
+(import native_link_manifest_profiles as profiles)
+(import native_link_manifest_types as native)
 (import linker_coff_import_member_writer as imp)
 (import linker_pe_input as input)
 (import linker_static_graph as graph)
@@ -36,108 +37,6 @@
   (descriptors i64)
   (iat i64)
   (iat-size i64))
-
-;; Additional kernel32 functions declared by the Windows stdlib, CLI and TLCI runtime.
-(define stdlib-kernel-functions : (Array String 65)
-  (array
-    "AreFileApisANSI"
-    "CloseHandle"
-    "CompareStringOrdinal"
-    "CreateDirectoryA"
-    "CreateFileA"
-    "CreatePipe"
-    "CreateProcessA"
-    "CreateSemaphoreA"
-    "CreateThread"
-    "DeleteFileA"
-    "DeleteProcThreadAttributeList"
-    "DuplicateHandle"
-    "FindClose"
-    "FindFirstFileA"
-    "FindNextFileA"
-    "FlushFileBuffers"
-    "FreeEnvironmentStringsA"
-    "FreeLibrary"
-    "GetActiveProcessorCount"
-    "GetCurrentDirectoryA"
-    "GetCurrentProcess"
-    "GetCurrentProcessId"
-    "GetCurrentThreadId"
-    "GetEnvironmentStringsA"
-    "GetExitCodeProcess"
-    "GetFileAttributesA"
-    "GetFileAttributesExA"
-    "GetFullPathNameW"
-    "GetModuleFileNameW"
-    "GetProcAddress"
-    "GetProcessHeap"
-    "GetSystemDirectoryW"
-    "GetSystemTimeAsFileTime"
-    "GetTempFileNameA"
-    "GetTempPathA"
-    "HeapAlloc"
-    "HeapFree"
-    "InitializeProcThreadAttributeList"
-    "LoadLibraryA"
-    "LoadLibraryExW"
-    "LockFileEx"
-    "MoveFileExA"
-    "MultiByteToWideChar"
-    "QueryPerformanceFrequency"
-    "ReadFile"
-    "ReleaseSemaphore"
-    "RemoveDirectoryA"
-    "RtlCaptureStackBackTrace"
-    "SetEnvironmentVariableA"
-    "SetFileInformationByHandle"
-    "SetFilePointerEx"
-    "SetHandleInformation"
-    "SetLastError"
-    "SetNamedPipeHandleState"
-    "Sleep"
-    "SwitchToThread"
-    "TerminateProcess"
-    "TlsAlloc"
-    "TlsGetValue"
-    "TlsSetValue"
-    "UnlockFileEx"
-    "UpdateProcThreadAttribute"
-    "VirtualProtect"
-    "WaitForSingleObject"
-    "WideCharToMultiByte"))
-
-(define (profile [text : (& str)]) : State
-  (let
-    [s
-      (State
-        (rows.new)
-        (dlls.new)
-        (names.with-capacity 4)
-        (names.with-capacity 128)
-        false)]
-    [at : i64 0]
-    (while (< at (string.string-length text))
-      (let
-        [end (runtime.compiler-runtime-binding-line-end text at)]
-        [target (runtime.compiler-runtime-binding-field text at end 0)]
-        (when
-          (string.eq (& target) "windows-x86_64")
-          (let
-            [provider (runtime.compiler-runtime-binding-field text at end 3)]
-            (names.insert-ref!
-              (&mut s.providers)
-              (runtime.compiler-runtime-binding-field text at end 1)
-              (match provider
-                ["kernel32.lib" 0]
-                ["ntdll.lib" 1]
-                [_ -1]))))
-        (set! at (+ end 1))))
-    (for [i (iterator.range 0 (array-length stdlib-kernel-functions))]
-      (names.insert-ref!
-        (&mut s.providers)
-        (string.copy (& (array-ref stdlib-kernel-functions i)))
-        0))
-    s))
 
 (define (symbol!
   [g : (&mut graph.Graph)]
@@ -356,4 +255,22 @@
     (Ok (Directory text desc iat table-size))))
 
 (define (new) : State
-  (profile (& runtime.compiler-runtime-bindings-text)))
+  (let
+    [imports (profiles.windows-system-imports)]
+    [s
+      (State
+        (rows.new)
+        (dlls.new)
+        (names.with-capacity 4)
+        (names.with-capacity 128)
+        false)]
+    (for [i (iterator.range 0 (array-length imports))]
+      (let
+        [row : (& imports native.SystemImport) (& (array-ref imports i))]
+        (names.insert-ref!
+          (&mut s.providers)
+          (string.copy (& row.symbol))
+          (if (string.eq (& row.dll) "kernel32.dll")
+            0
+            1))))
+    s))

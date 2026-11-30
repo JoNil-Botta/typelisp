@@ -46,3 +46,7 @@ tests/fixtures/crypto-aes/stack-residue-mutants.sha256 text eol=lf
 perf/benchmarks/*.tsv text eol=lf
 perf/benchmarks/*.provenance.json text eol=lf
 perf/insn-exec-declarations/*.tsv text eol=lf
+
+# Native-link v1 golden bytes are byte-exact on both checkout hosts.
+tests/fixtures/native-link/*.in binary
+tests/fixtures/native-link/*.expected text eol=lf

@@ -8775,7 +8775,14 @@
             (match initial
               [(I64 _) "i64"]
               [(StaticArray (box bytes))
-                (str_cat.str-cat "static:" (lower-test-byte-list bytes 0))]
+                (str_cat.str-cat
+                  "static:"
+                  (lower-test-byte-list
+                    (string.substring
+                      (& bytes)
+                      0
+                      (ir.compiler-ir-static-data-size (& bytes)))
+                    0))]
               [(RuntimeGlobal _) "runtime"]
               [(Function found)
                 (str_cat.str-cat "function:" (ir.compiler-ir-symbol-text found))]
@@ -8836,9 +8843,9 @@
       (string.int->string (cast (string.string-ref (& bytes) index) : i64))
       (lower-test-byte-list bytes (+ index 1)))))
 
-;; Constant scalar arrays lower to their exact element bytes (#8369); an element
-;; that is not a constant of the element's kind, or a non-scalar element type,
-;; keeps the runtime initializer.
+;; Constant arrays lower to their exact element bytes (#8369), nested arrays
+;; included; an element that is not a constant of the element's kind keeps the
+;; runtime initializer.
 (define (compiler-lower-static-array-global-mode-shape-ok?
   [mode : lower.CompilerLowerMode]) : bool
   (match (lower.lower-compiler-source-with-mode
@@ -8876,7 +8883,7 @@
                   "runtime")
                 (string.eq
                   (lower-test-global-initializer-kind globals "nested")
-                  "runtime"))])]
+                  "static:5,0,0,0,0,0,0,0,6,0,0,0,0,0,0,0"))])]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
         ok)]
@@ -18952,13 +18959,15 @@
 (define (get-char) : char 'z')
 (define (get-f32) : f32 2.5)
 (define (get-i64) : i64 6)
+(define (get-str) : String \"right\")
 (define a-i8 : (Array i8 4) (array (minus-one) 2 3 4))
 (define a-bool : (Array bool 3) (array false (get-bool) false))
 (define a-char : (Array char 3) (array 'a' (get-char) 'c'))
 (define a-f32 : (Array f32 3) (array 1.5 (get-f32) 3.5))
 (define a-i64 : (Array i64 2) (array 5 (get-i64)))
-(define a-str : (Array String 2) (array \"left\" \"right\"))
+(define a-str : (Array String 2) (array \"left\" (get-str)))
 (define a-static : (Array i8 4) (array 1 2 3 4))
+(define a-str-static : (Array String 2) (array \"left\" \"right\"))
 (define t-i8 : (Tuple i8 i8 i8 i8) (tuple (minus-one) 2 3 4))
 (define t-f32 : (Tuple f32 f32 f32) (tuple 1.5 (get-f32) 3.5))
 (define t-i64 : (Tuple i64 i64) (tuple 5 (get-i64)))
@@ -18967,8 +18976,8 @@
 ;; #8488/#7905: small array and tuple `__global_init_*` functions are never
 ;; reclassified under the ordinary <=16B integer/register-group ABI: each writes
 ;; its global's inline cell through the leading hidden result pointer, returns
-;; that pointer as `u64` and allocates nothing, while constant scalar fixed
-;; arrays stay on the static data path.
+;; that pointer as `u64` and allocates nothing, while constant fixed arrays
+;; (scalars or string literals) stay on the static data path.
 (test
   compiler-lower-global-init-small-array-tuple-return-types
   (match (lower-test-functions
@@ -19005,7 +19014,12 @@
               " writes its inline cell through the hidden result pointer"))))
       (test.assert-false
         (lower-test-function-defined? (& functions) "__global_init_a-static")
-        "constant scalar fixed array stays on static path")]
+        "constant scalar fixed array stays on static path")
+      (test.assert-false
+        (lower-test-function-defined?
+          (& functions)
+          "__global_init_a-str-static")
+        "string-literal fixed array stays on static path")]
     [_ (test.assert-true false "lowering small array/tuple globals failed")]))
 
 (define (compiler-lower-tail-call-stack-param-borrow-source) : String

@@ -1,0 +1,216 @@
+# Exercise compile through the public dispatcher on both hosts.
+do none
+target -
+opt -
+
+case compile-artifacts
+file main.tl
+(define (main) : i64 (+ 1 2))
+end-file
+cwd .
+step assembly
+exec "{{compiler}}" compile --message-format json main.tl --target {{host-target}} -o main.s > events
+exit 0
+stderr empty
+sh jq -e -s --arg target "{{host-target}}" 'map(.kind) == ["artifact","command-status"] and all(.[]; .schema_version == 1) and .[0] == {kind:"artifact",schema_version:1,package:null,profile:null,target:$target,artifact_kind:"assembly",path:"main.s",state:"rebuilt"} and .[1].command == "compile" and .[1].exit_code == 0' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/main.s"
+step explicit-human
+exec "{{compiler}}" compile main.tl --target {{host-target}} -o main.s > default
+exec "{{compiler}}" compile main.tl --message-format human --target {{host-target}} -o main.s > explicit
+sh cmp "{{dir}}/default" "{{dir}}/explicit" && grep -F 'Wrote main.s' "{{dir}}/default"
+step summary
+exec "{{compiler}}" compile main.tl --emit-ir --message-format json -o summary.ir > events
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","command-status"] and .[0].artifact_kind == "ir" and .[0].path == "summary.ir" and .[1].exit_code == 0' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/summary.ir"
+step dump-without-pass
+exec "{{compiler}}" compile main.tl --dump-ir --message-format json -o final.ir > events
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","command-status"] and .[0].artifact_kind == "ir" and .[0].path == "final.ir" and .[1].exit_code == 0' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/final.ir"
+step dump-with-pass
+exec "{{compiler}}" compile main.tl --dump-ir after-fold --message-format json -o dump.ir > events
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","command-status"] and .[0].artifact_kind == "ir" and .[0].path == "dump.ir" and .[1].exit_code == 0' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/dump.ir"
+step tli
+exec "{{compiler}}" compile main.tl --emit-tli -o main.tli --message-format json > events
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","command-status"] and .[0].artifact_kind == "tli" and .[0].path == "main.tli" and .[1].exit_code == 0' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/main.tli"
+
+case compile-filtered-arguments
+file main.tl
+(define (main) : i64 0)
+end-file
+file batch.txt
+main.tl|batch.s
+end-file
+cwd .
+step flag-is-output-value
+exec "{{compiler}}" compile main.tl -o --message-format --message-format json > events
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","command-status"] and .[0].path == "--message-format" and .[1].exit_code == 0' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/--message-format"
+step batch-output-option-has-no-value
+exec "{{compiler}}" compile --batch batch.txt -o --message-format json > events
+exit 1
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("reads output paths from the batch file")) and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
+step no-source
+exec "{{compiler}}" compile --message-format json > events
+exit 1
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("expected source path")) and .[1].command == "compile" and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
+step missing-batch-file
+exec "{{compiler}}" compile --batch missing.list --message-format json > events
+exit 134
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("read-file failed")) and .[1].exit_code == 134' "{{dir}}/events" >/dev/null
+step human-missing-batch-file
+run compile --batch missing.list
+exit 134
+stdout empty
+stderr contains : panic: tl: read-file failed
+step duplicate-format
+exec "{{compiler}}" compile --message-format json main.tl --message-format human > events
+exit 1
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("duplicate --message-format")) and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
+step help
+exec "{{compiler}}" compile --help --message-format json > events
+exit 0
+stderr contains --message-format
+sh jq -e -s 'map(.kind) == ["command-status"] and .[0].exit_code == 0' "{{dir}}/events" >/dev/null
+
+case compile-partial-batch
+file good.tl
+(define (main) : i64 0)
+end-file
+file bad.tl
+(define (main) : i64 "wrong type")
+end-file
+file batch.txt
+good.tl|good.s
+bad.tl|bad.s
+good.tl|later.s
+end-file
+cwd .
+step batch
+exec "{{compiler}}" compile --message-format json --batch batch.txt > events
+exit 1
+sh jq -e -s 'map(.kind) == ["artifact","diagnostic","command-error","command-status"] and .[0].path == "good.s" and .[1].severity == "error" and (.[1].primary.path | endswith("bad.tl")) and .[1].primary.start.byte_offset != null and .[3].exit_code == 1' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/good.s"
+test ! -e "{{dir}}/bad.s"
+test ! -e "{{dir}}/later.s"
+step tli-type-error
+exec "{{compiler}}" compile bad.tl --emit-tli --message-format json -o bad.tli > events
+exit 1
+sh jq -e -s '.[0].kind == "diagnostic" and (.[0].primary.path | endswith("bad.tl")) and .[-1].kind == "command-status" and .[-1].exit_code == 1 and all(.[]; .kind != "artifact")' "{{dir}}/events" >/dev/null
+test ! -e "{{dir}}/bad.tli"
+step asm-write-error
+exec "{{compiler}}" compile good.tl --message-format json -o missing/output.s > events
+exit 1
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
+test ! -e "{{dir}}/missing/output.s"
+
+case compile-coff-batch
+file first.tl
+(define (main) : i64 0)
+end-file
+file second.tl
+(define (main) : i64 1)
+end-file
+file batch.txt
+first.tl|first.obj|first.s
+second.tl|second.obj|second.s|force-assembly
+end-file
+file partial.txt
+first.tl|partial.obj|partial.s
+missing.tl|missing.obj|missing.s
+end-file
+cwd .
+step results
+exec "{{compiler}}" compile --batch batch.txt --target windows-x86_64 --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --windows-coff-plan results.plan --message-format json > events
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","artifact","artifact","command-status"] and (.[0:3] | map(.target) | all(. == "windows-x86_64")) and (.[0:3] | map([.artifact_kind,.path])) == [["object","first.obj"],["assembly","second.s"],["result-plan","results.plan"]] and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/first.obj"
+test ! -e "{{dir}}/first.s"
+test -f "{{dir}}/second.s"
+test ! -e "{{dir}}/second.obj"
+test -f "{{dir}}/results.plan"
+step partial
+exec "{{compiler}}" compile --message-format json --batch partial.txt --target windows-x86_64 --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --windows-coff-plan results.plan > events
+exit 1
+sh jq -e -s 'map(.kind) == ["artifact","diagnostic","command-error","command-status"] and .[0].artifact_kind == "object" and .[0].path == "partial.obj" and .[1].code == "E0301" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/partial.obj"
+test ! -e "{{dir}}/results.plan"
+
+case compile-pic-publishes-before-fixups
+file source.tl
+(define (answer) : i64 42)
+end-file
+cwd .
+step success
+exec "{{compiler}}" compile source.tl --pic --target linux-x86_64 --message-format json -o pic.s > events
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","artifact","command-status"] and (.[0:2] | map([.artifact_kind,.path])) == [["assembly","pic.s"],["pic-fixups","pic.s.fixups"]] and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/pic.s"
+test -f "{{dir}}/pic.s.fixups"
+step partial
+sh mkdir "{{dir}}/partial.s.fixups"
+exec "{{compiler}}" compile source.tl --pic --target linux-x86_64 -o partial.s --message-format json > events
+exit 134
+sh jq -e -s 'map(.kind) == ["artifact","command-error","command-status"] and .[0].path == "partial.s" and (.[1].message | contains("partial.s.fixups")) and .[2].exit_code == 134' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/partial.s"
+
+case compile-closed-output
+hosts linux
+file main.tl
+(define (main) : i64 0)
+end-file
+cwd .
+exec bash -c 'exec 3> >(exit 0); wait $!; exec "$@" >&3' fixture "{{compiler}}" compile main.tl --message-format json -o main.s
+exit 1
+stderr contains failed to write machine event stream
+test -f "{{dir}}/main.s"
+
+case compile-closed-progress
+hosts linux
+file main.tl
+(define (main) : i64 0)
+end-file
+cwd .
+exec bash -c 'exec 3> >(exit 0); wait $!; exec "$@" 2>&3' fixture "{{compiler}}" compile main.tl --message-format json -o main.s > events
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","command-status"] and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/main.s"
+
+case compile-typed-diagnostics
+file main.tl
+(import fixture)
+(define (main) : i64 0)
+end-file
+file fixture.tl
+(define broken : i64
+end-file
+file inline.tl
+(define (main) : i64 0)
+(test broken
+  (let [value : i64 "wrong type"]
+    unit))
+end-file
+cwd .
+step import
+exec "{{compiler}}" compile main.tl --message-format json -o main.s > events
+exit 1
+sh jq -e -s 'map(.kind) == ["diagnostic","command-status"] and (.[0].primary.path | endswith("fixture.tl")) and any(.[0].secondary[]; (.span.path | endswith("main.tl")) and .span.start.byte_offset == 0) and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
+test ! -e "{{dir}}/main.s"
+step inline
+exec "{{compiler}}" compile inline.tl --message-format json -o inline.s > events
+exit 1
+sh jq -e -s '.[0].kind == "diagnostic" and (.[0].primary.path | endswith("inline.tl")) and .[0].primary.start.byte_offset != null and .[-1].kind == "command-status" and .[-1].exit_code == 1 and all(.[]; .kind != "artifact")' "{{dir}}/events" >/dev/null
+test ! -e "{{dir}}/inline.s"
+
+case compile-help-closed-stderr
+hosts linux
+cwd .
+exec bash -c 'exec 3> >(exit 0); wait $!; exec "$@" 2>&3' fixture "{{compiler}}" compile --message-format json --help > events
+exit 0
+sh jq -e -s 'map(.kind) == ["command-status"] and .[0].command == "compile" and .[0].exit_code == 0' "{{dir}}/events" >/dev/null

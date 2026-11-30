@@ -116,7 +116,7 @@ Global Options:
     --version                      Show the compiler build git hash and date
 
 Common Command Options:
-    --message-format <human|json>  Machine events for build, check, lint, and run
+    --message-format <human|json>  Machine events for build, check, compile, lint, and run
     --target <target>              linux-x86_64 or windows-x86_64
     --backend-mode <mode>          scalar, sse2, avx2, or avx512
     --manifest-path <file>         Package manifest path
@@ -384,6 +384,7 @@ Summary:
 
 Options:
     -o <file>                      Output assembly, IR, or .tli file
+    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
     --batch <file>                 Read input|output pairs and compile them in one process
     --windows-coff-plan <file>     Read input|object|assembly[|force-assembly] rows and write source|kind|path|reason|archive results
     --prefix-cache-stats           Print typecheck prefix-cache stats for a batch
@@ -631,7 +632,11 @@ Options:
         (doc_cli_core.doc-run-from 2 count))]
     [(cli-eq? command "compile")
       (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-compile-help-text) 0)
+        (if (events.machine?)
+          (begin
+            (events.write-progress (& (cli-compile-help-text)))
+            0)
+          (cli-print-help-text (cli-compile-help-text) 0))
         (compile_cli_core.compile-cli-run count))]
     [(cli-eq? command "expand")
       (if (cli-subcommand-help-request? count)
@@ -668,6 +673,11 @@ Options:
 
 (define (cli-message-arguments [command : (& str)] [count : i64]) : bool
   (cond
+    [(cli-eq? command "compile")
+      (cli_option.cli-message-arguments!
+        compile_cli_core.compile-message-cli-options
+        2
+        count)]
     [(cli-eq? command "build")
       (cli_option.cli-message-arguments!
         build_cli_core.build-message-cli-options

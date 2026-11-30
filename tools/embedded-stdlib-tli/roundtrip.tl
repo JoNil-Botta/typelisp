@@ -324,7 +324,10 @@
   (for [index (iterator.range 0 (array-length row.functions))]
     (let
       [fn : hydrate.TliHydratedFunction
-        (hydrate.tli-hydrate-function (& (array-ref row.functions index)))]
+        (hydrate.tli-hydrate-function
+          (& (array-ref row.functions index))
+          (& row.name)
+          (hydrate.tli-hydrate-name (& row.name)))]
       (match (ast.ty-node-get fn.signature-id)
         [(Func _ _) unit]
         [_ (io.panic "invalid projected function signature")])))

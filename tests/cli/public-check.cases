@@ -4199,3 +4199,129 @@ stderr empty
 sh grep -Eq '^function @.*report-message\(.* cold \{' "{{dir}}/cold.ir"
 sh grep -Eq '^function @.*generated-code\(.* cold \{' "{{dir}}/cold.ir"
 sh grep -Eq '^function @.*specialized_add-offset.* cold \{' "{{dir}}/cold.ir"
+
+# A closure whose only mention of a capture is a dotted field place has its
+# body typed again for its captures (#9097): bound by `let`, bound by `let`
+# beside a move-only capture, and passed as an argument. A diagnostic in the
+# body is reported once. The sources are the dotted
+# tests/safety/closure_canonical_capture_retype_* rows.
+case check-retyped-closure-body-error-once
+target linux-x86_64 windows-x86_64
+each let_body_error let_route_body_error argument_body_error
+file let_body_error.tl
+(defstruct Cell
+  (value i64))
+
+(define (bump [c : (&mut h Cell)]) : unit
+  ((lambda () : unit
+      (let
+        [put
+          (lambda ([n : i64]) : unit
+            (begin
+              (set! c.value n)
+              (set! c.value true)))]
+        (put 1)))))
+
+(define (main) : i64
+  0)
+end-file
+file let_route_body_error.tl
+(defstruct Cell
+  (value i64))
+
+(defstruct Named
+  (label String)
+  (weight i64))
+
+(define (weigh [named : (& Named)]) : i64
+  named.weight)
+
+(define (bump [c : (&mut h Cell)] [owned : Named]) : unit
+  ((lambda () : unit
+      (let
+        [put
+          (lambda ([n : i64]) : unit
+            (begin
+              (set! c.value (+ n (weigh (& owned))))
+              (set! c.value true)))]
+        (put 1)))))
+
+(define (main) : i64
+  0)
+end-file
+file argument_body_error.tl
+(defstruct Cell
+  (value i64))
+
+(define (apply [f : (-> i64 i64)]) : i64
+  (f 2))
+
+(define (main) : i64
+  (let
+    [c (Cell 1)]
+    (apply
+      (lambda ([n : i64]) : i64
+        (begin
+          (set! c.value n)
+          (set! c.value true)
+          n)))))
+end-file
+run check "{{dir}}/{{each}}.tl" --target {{target}}
+exit 1
+stdout empty
+stderr count = 1 ^error\[
+stderr count = 1 struct field assignment type mismatch
+stderr contains error[E0206]: typecheck: struct field assignment type mismatch: expected i64, found bool
+
+# The same closures with a `(comptime ...)` in the body that fails: each typing
+# of the body evaluates it, and the one kept result carries the one diagnostic.
+case check-retyped-closure-body-comptime-error-once
+target linux-x86_64 windows-x86_64
+each let_body_comptime_error argument_body_comptime_error
+file let_body_comptime_error.tl
+(defstruct Cell
+  (value i64))
+
+(define (bump [c : (&mut h Cell)]) : unit
+  ((lambda () : unit
+      (let
+        [put
+          (lambda ([n : i64]) : unit
+            (begin
+              (set! c.value n)
+              (set!
+                c.value
+                (comptime
+                  (comptime.comptime-error
+                    "closure body evaluated at compile time")))))]
+        (put 1)))))
+
+(define (main) : i64
+  0)
+end-file
+file argument_body_comptime_error.tl
+(defstruct Cell
+  (value i64))
+
+(define (apply [f : (-> i64 i64)]) : i64
+  (f 2))
+
+(define (main) : i64
+  (let
+    [c (Cell 1)]
+    (apply
+      (lambda ([n : i64]) : i64
+        (begin
+          (set! c.value n)
+          (set!
+            c.value
+            (comptime
+              (comptime.comptime-error "closure body evaluated at compile time")))
+          n)))))
+end-file
+run check "{{dir}}/{{each}}.tl" --target {{target}}
+exit 1
+stdout empty
+stderr count = 1 ^error\[
+stderr count = 1 closure body evaluated at compile time
+stderr contains error[E0505]: closure body evaluated at compile time

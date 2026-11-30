@@ -2549,7 +2549,7 @@
 (define (doc-test-typecheck-file-status
   [path : String]
   [stdlib-roots : doc_svec.Vec]
-  [target : target_cfg.CompilerTargetCfg]
+  [target : be_state.CompilerBackendTarget]
   [names : (& names doc_svec.Vec)]) : i64
   (match (io.try-read-file (& path))
     [(ErrIoBytes _) 0]
@@ -2567,7 +2567,7 @@
                 path
                 (Extraction examples errors)
                 stdlib-roots
-                (target_cfg.compiler-target-cfgs
+                (driver.compiler-driver-target-cfgs
                   target
                   (target_cfg.compiler-target-user-cfgs names)))))])]))
 

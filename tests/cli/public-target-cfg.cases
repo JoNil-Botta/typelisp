@@ -51,6 +51,50 @@ exit 1
 stderr contains error[E0301]: compiler-load: cannot read import
 test ! -e "{{dir}}/missing.s"
 
+case source-doctest-debug
+file debug.tl
+;: ```typelisp
+;: (cfg compiler-backtrace (define (debug-probe) : i64 42))
+;: (define (use) : i64 (debug-probe))
+;: ```
+;: ```typelisp
+;: (cfg compiler-backtrace (define (second-debug-probe) : i64 7))
+;: (define (second-use) : i64 (second-debug-probe))
+;: ```
+(define (main) : i64 0)
+end-file
+sh cp "{{dir}}/debug.tl" "{{dir}}/repeated.tl"
+sh printf '%s|%s\n' "{{native-dir}}/debug.tl" "{{native-dir}}/first.s" "{{native-dir}}/repeated.tl" "{{native-dir}}/second.s" > "{{dir}}/batch.txt"
+step compile-debug
+run compile "{{dir}}/debug.tl" --debug -o "{{dir}}/debug.s"
+test -f "{{dir}}/debug.s"
+step compile-default
+run compile "{{dir}}/debug.tl" -o "{{dir}}/rejected.s"
+exit 1
+stderr contains unbound name debug-probe
+test ! -e "{{dir}}/rejected.s"
+step compile-explicit-cfg
+run compile "{{dir}}/debug.tl" --cfg compiler-backtrace -o "{{dir}}/rejected.s"
+exit 1
+stderr contains unbound name debug-probe
+test ! -e "{{dir}}/rejected.s"
+step batch-explicit-cfg
+run compile --batch "{{dir}}/batch.txt" --cfg compiler-backtrace
+exit 1
+stderr contains unbound name debug-probe
+test ! -e "{{dir}}/first.s"
+test ! -e "{{dir}}/second.s"
+step batch-debug
+run compile --batch "{{dir}}/batch.txt" --debug
+test -f "{{dir}}/first.s"
+test -f "{{dir}}/second.s"
+step run-debug
+run run "{{dir}}/debug.tl" --debug
+step run-explicit-cfg
+run run "{{dir}}/debug.tl" --cfg compiler-backtrace
+exit 1
+stderr contains unbound name debug-probe
+
 case source-doctest-target
 target linux-x86_64 windows-x86_64
 file cross-target.tl
@@ -106,12 +150,38 @@ end-if
 case source-doctest-coff-batch
 file coff.tl
 ;: ```typelisp
-;: (cfg (all windows selected) (define (probe) : i64 1))
+;: (cfg (all windows selected compiler-backtrace) (define (probe) : i64 1))
 ;: (define (use) : i64 (probe))
 ;: ```
 (define (main) : i64 0)
 end-file
 sh printf '%s|%s|%s\n' "{{native-dir}}/coff.tl" "{{native-dir}}/coff.obj" "{{native-dir}}/coff.s" > "{{dir}}/batch.txt"
-run compile --batch "{{dir}}/batch.txt" --windows-coff-plan "{{dir}}/coff.plan" --target windows-x86_64 --cfg selected
+run compile --batch "{{dir}}/batch.txt" --windows-coff-plan "{{dir}}/coff.plan" --target windows-x86_64 --cfg selected --debug
 in file {{dir}}/coff.plan
 contains |coff-object|
+
+case package-worker-target-cfg
+if-host linux
+file worker/resolved.pkg
+package metadata is supplied by the worker arguments
+end-file
+file worker/src/lib.tl
+(cfg (all linux (any windows worker-selected))
+  (define (worker-value) : i64 23))
+(define (value) : i64 (worker-value))
+end-file
+step opposing-cfg
+run build --package-worker --manifest-path "{{dir}}/worker/resolved.pkg" --package-metadata worker 0.1.0 lib src/lib.tl 58aaa7133b000cffa43f7ddd40dbbe827b9d8dedfe252b60f25cdae6f8f4c9a9 --target linux-x86_64 --cfg windows
+exit 1
+stderr contains cfg alias 'windows' contradicts selected target linux-x86_64
+test ! -e "{{dir}}/worker/target/dev/worker.s"
+step opposing-graph-cfg
+run build --package-worker --manifest-path "{{dir}}/worker/resolved.pkg" --package-metadata worker 0.1.0 lib src/lib.tl 58aaa7133b000cffa43f7ddd40dbbe827b9d8dedfe252b60f25cdae6f8f4c9a9 --target linux-x86_64 --cfg worker-selected --graph-cfg os-windows
+exit 1
+stderr contains cfg alias 'os-windows' contradicts selected target linux-x86_64
+test ! -e "{{dir}}/worker/target/dev/worker.s"
+step coherent-cfgs
+run build --package-worker --manifest-path "{{dir}}/worker/resolved.pkg" --package-metadata worker 0.1.0 lib src/lib.tl 58aaa7133b000cffa43f7ddd40dbbe827b9d8dedfe252b60f25cdae6f8f4c9a9 --target linux-x86_64 --cfg linux --cfg worker-selected --graph-cfg unix
+stderr empty
+test -f "{{dir}}/worker/target/dev/worker.s"
+end-if

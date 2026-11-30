@@ -100,6 +100,12 @@ update '{"debug":false}'
 check 13
 update '{"debug":true}'
 check 14
+update '{"target":"linux-x86_64","cfg":["windows"]}'
+check 17
+frame '{"jsonrpc":"2.0","id":18,"method":"shutdown"}'
+frame '{"jsonrpc":"2.0","method":"exit"}'
+# A server that ignores exit would respond to this request.
+check 19
 end-file
 
 file worker-parent.pkg
@@ -273,6 +279,10 @@ stdout contains "id":11,"result":{"success":true}
 stdout contains "id":12,"result":{"success":false
 stdout contains "id":13,"result":{"success":true}
 stdout contains "id":14,"result":{"success":false
+stdout contains "id":17,"error":{"code":-32602
+stdout contains cfg alias 'windows' contradicts selected target linux-x86_64
+stdout contains "id":18,"result":null
+stdout not-contains "id":19,
 
 case resolved-config-frozen-native-worker
 if-host linux

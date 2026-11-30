@@ -704,7 +704,7 @@
         (doc_test.doc-test-typecheck-file-status
           (owned_view.compiler-owned-shared-view input-path)
           (owned_view.compiler-owned-shared-view stdlib-roots)
-          (compiler_driver_core.compiler-driver-target-cfg-from-backend target)
+          target
           cfgs)]
       (if (= doctest-status 0)
         (let
@@ -986,7 +986,7 @@
         (doc_test.doc-test-typecheck-file-status
           (owned_view.compiler-owned-shared-view input-path)
           (owned_view.compiler-owned-shared-view stdlib-roots)
-          target_cfg.CompilerTargetCfg.Windows
+          be_state.CompilerBackendTarget.Windows
           cfgs)]
       (if (= doctest-status 0)
         (begin

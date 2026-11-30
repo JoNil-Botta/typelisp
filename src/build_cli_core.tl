@@ -826,6 +826,7 @@
           (cli_option.cli-args-fail-arg!
             (&mut args)
             "build: unexpected package worker argument ")]))
+    (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
     (cond
       [args.failed (Err args.error)]
       [(not has-manifest)
@@ -859,6 +860,11 @@
           [graph-options : cli_option.CliCompileOptions
             (cli_option.clone-cli-compile-options (& options))]
           (set! graph-options.cfgs graph-cfg-names)
+          (cli_option.cli-option-validate-target-cfg!
+            (&mut args)
+            (& graph-options)
+            true)
+          (when args.failed (return (Err args.error)))
           (set!
             graph-options.paths.stdlib-root-spellings
             (cli_svec.clone-vec (& graph-roots)))

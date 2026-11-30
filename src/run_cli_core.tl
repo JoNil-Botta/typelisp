@@ -221,7 +221,7 @@
       (doc_test.doc-test-typecheck-file-status
         (string.copy (& source))
         (cli_svec.from-slice (cli_svec.view (& stdlib-roots)))
-        (driver.compiler-driver-target-cfg-from-backend target)
+        target
         (& cfgs))]
     (if (= doctest-status 0)
       (let

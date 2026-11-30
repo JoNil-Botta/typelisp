@@ -13523,25 +13523,6 @@
         [result : LspDocumentHandleResult
           (Continue (owned_view.compiler-owned-shared-view docs))]
         (when
-          (and (not handled) (string.eq method "initialized"))
-          (set! handled true)
-          (set! result (Continue (owned_view.compiler-owned-shared-view docs))))
-        (when
-          (and (not handled) (string.eq method "shutdown"))
-          (set! handled true)
-          (let
-            [key : String "id"]
-            (match (json.object-get
-              (owned_view.compiler-owned-shared-view message)
-              (& key))
-              [(JsonFound id) (lsp-write-response id JsonNull)]
-              [(JsonMissing) unit]))
-          (set! result (Continue (owned_view.compiler-owned-shared-view docs))))
-        (when
-          (and (not handled) (string.eq method "exit"))
-          (set! handled true)
-          (set! result (Exit (owned_view.compiler-owned-shared-view docs))))
-        (when
           (and (not handled) (string.eq method "textDocument/didClose"))
           (set! handled true)
           (let
@@ -14878,6 +14859,13 @@
       (cond
         [(string.eq method "initialize")
           (lsp-handle-initialize-state message state)]
+        [(string.eq method "initialized") (Continue state)]
+        [(string.eq method "shutdown")
+          (match (lsp-json-field-ref (& message) "id")
+            [(Found id) (lsp-write-response (json.clone-json id) JsonNull)]
+            [(Missing) unit])
+          (Continue state)]
+        [(string.eq method "exit") (Exit state)]
         [(or
             (string.eq method "textDocument/didOpen")
             (string.eq method "textDocument/didChange")

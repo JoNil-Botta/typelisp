@@ -62867,8 +62867,10 @@
 ;; first an expected result pin, then a lower bound for a contravariant result
 ;; or an upper bound for any other, with the expected result's bounds joined
 ;; to the arguments' and, when none fits, the arguments' alone. With nothing
-;; fitting, the first argument bound is kept for the final check to report.
-;; Work is linear in the log.
+;; fitting, the bounds that name a lifetime of the call site are tried alone,
+;; and then the first argument bound is kept for the final check to report. A
+;; formal no argument bounds takes the expected result's fitting bound that
+;; names a lifetime of the call site (#9090). Work is linear in the log.
 (define (tc-call-lifetime-solve
   [env : TcTypeEnv]
   [lifetimes : (& lifetimes ast.AstLifetimeList)]
@@ -62982,7 +62984,10 @@
           : i64)))))
 
 ;; The binding of one formal from its entries, oldest first from HEAD, or none
-;; when no argument constrains it.
+;; when nothing constrains it. A bound that names no lifetime visible in ENV is
+;; a choice an argument has not made yet, such as its constructor's own formal
+;; that nothing bounded (#9090): a lifetime of the call site is preferred to
+;; it, and it never binds a formal no argument bounds.
 (define (tc-call-lifetime-solve-formal
   [env : TcTypeEnv]
   [entries : (& entries (__tl_dyn-array TcCallLifetimeEntry))]
@@ -62990,6 +62995,7 @@
   (let
     [first : i64 -1]
     [pin : i64 -1]
+    [uniform? : bool true]
     [result : TcVariance (TcVarianceBivariant)]
     [cursor : i64 head]
     (while (>= cursor 0)
@@ -62998,45 +63004,85 @@
         [variance : TcVariance (tc-variance-of-code entry.variance)]
         (cond
           [(= entry.section 0)
-            (when (< first 0) (set! first cursor))
+            (if (< first 0)
+              (set! first cursor)
+              (unless
+                (= entry.to (__tl-project-field (array-ref entries first) to))
+                (set! uniform? false)))
             (when (and (< pin 0) (= entry.variance 3)) (set! pin cursor))]
           [(= entry.section (tc-call-lifetime-shape-marker))
             (set! result (tc-variance-merge result variance))]
           [else
             (set! result (tc-variance-merge result (tc-variance-flip variance)))])
         (set! cursor entry.next)))
-    (cond
-      [(< first 0) (No)]
-      [(>= pin 0) (Some (__tl-project-field (array-ref entries pin) to))]
-      [else
-        (let
-          [lower-first? : bool
-            (match result
-              [(TcVarianceContravariant) true]
-              [_ false])]
-          (match (tc-call-lifetime-choose env entries head true lower-first?)
+    (let
+      [lower-first? : bool
+        (match result
+          [(TcVarianceContravariant) true]
+          [_ false])]
+      (cond
+        ;; No argument bounds the formal: the expected result alone chooses it.
+        [(< first 0)
+          (tc-call-lifetime-choose env entries head true true lower-first?)]
+        [(and
+            (>= pin 0)
+            (or
+              uniform?
+              (tc-lifetime-visible-id?
+                env
+                (__tl-project-field (array-ref entries pin) to))))
+          (Some (__tl-project-field (array-ref entries pin) to))]
+        [else
+          (match (if (>= pin 0)
+            TcMaybeNameId.No
+            (tc-call-lifetime-choose-joined env entries head false lower-first?))
             [(Some actual) (Some actual)]
             [(No)
-              (match (tc-call-lifetime-choose
-                env
-                entries
-                head
-                false
-                lower-first?)
+              (match (if uniform?
+                TcMaybeNameId.No
+                (tc-call-lifetime-choose-joined
+                  env
+                  entries
+                  head
+                  true
+                  lower-first?))
                 [(Some actual) (Some actual)]
-                [(No) (Some (__tl-project-field (array-ref entries first) to))])]))])))
+                [(No)
+                  (Some
+                    (__tl-project-field
+                      (array-ref
+                        entries
+                        (if (>= pin 0)
+                          pin
+                          first))
+                      to))])])]))))
+
+;; The fitting bound of one formal with the expected result's bounds joined to
+;; the arguments' or, when none fits, among the arguments' alone.
+(define (tc-call-lifetime-choose-joined
+  [env : TcTypeEnv]
+  [entries : (& entries (__tl_dyn-array TcCallLifetimeEntry))]
+  [head : i64]
+  [visible? : bool]
+  [lower-first? : bool]) : TcMaybeNameId
+  (match (tc-call-lifetime-choose env entries head true visible? lower-first?)
+    [(Some actual) (Some actual)]
+    [(No)
+      (tc-call-lifetime-choose env entries head false visible? lower-first?)]))
 
 ;; The fitting bound of one formal: with EXPECTED?, an expected result pin
 ;; first and the expected result's bounds joined to the arguments'. Lower
-;; bounds (code 2) come before upper bounds (code 1) when LOWER-FIRST?.
+;; bounds (code 2) come before upper bounds (code 1) when LOWER-FIRST?. With
+;; VISIBLE?, only bounds that name a lifetime visible in ENV count.
 (define (tc-call-lifetime-choose
   [env : TcTypeEnv]
   [entries : (& entries (__tl_dyn-array TcCallLifetimeEntry))]
   [head : i64]
   [expected? : bool]
+  [visible? : bool]
   [lower-first? : bool]) : TcMaybeNameId
-  (match (if expected?
-    (tc-call-lifetime-fitting env entries head expected? 3)
+  (match (if (or expected? visible?)
+    (tc-call-lifetime-fitting env entries head expected? visible? 3)
     TcMaybeNameId.No)
     [(Some actual) (Some actual)]
     [(No)
@@ -63045,6 +63091,7 @@
         entries
         head
         expected?
+        visible?
         (if lower-first?
           2
           1))
@@ -63055,16 +63102,21 @@
             entries
             head
             expected?
+            visible?
             (if lower-first?
               1
               2))])]))
 
 (define (tc-call-lifetime-entry-applies?
+  [env : TcTypeEnv]
   [entry : (& entry TcCallLifetimeEntry)]
-  [expected? : bool]) : bool
-  (or
-    (= entry.section 0)
-    (and expected? (= entry.section (tc-call-lifetime-expected-marker)))))
+  [expected? : bool]
+  [visible? : bool]) : bool
+  (and
+    (or
+      (= entry.section 0)
+      (and expected? (= entry.section (tc-call-lifetime-expected-marker))))
+    (or (not visible?) (tc-lifetime-visible-id? env entry.to))))
 
 ;; Among the formal's bounds of variance CODE, the one that fits every
 ;; applicable bound, or none. Bounds that fit are equal up to mutual outliving,
@@ -63082,6 +63134,7 @@
   [entries : (& entries (__tl_dyn-array TcCallLifetimeEntry))]
   [head : i64]
   [expected? : bool]
+  [visible? : bool]
   [code : i64]) : TcMaybeNameId
   (let
     [best : i64 0]
@@ -63094,12 +63147,14 @@
         (when
           (and
             (= entry.variance code)
-            (tc-call-lifetime-entry-applies? (& entry) expected?)
+            (tc-call-lifetime-entry-applies? env (& entry) expected? visible?)
             (or (not found) (tc-call-lifetime-better? env code entry.to best)))
           (set! best entry.to)
           (set! found true))
         (set! cursor entry.next)))
-    (if (and found (tc-call-lifetime-fits? env entries head expected? best))
+    (if (and
+      found
+      (tc-call-lifetime-fits? env entries head expected? visible? best))
       (Some best)
       (No))))
 
@@ -63133,6 +63188,7 @@
   [entries : (& entries (__tl_dyn-array TcCallLifetimeEntry))]
   [head : i64]
   [expected? : bool]
+  [visible? : bool]
   [candidate : i64]) : bool
   (let
     [fits : bool true]
@@ -63142,7 +63198,7 @@
       (let
         [entry : TcCallLifetimeEntry (array-ref entries cursor)]
         (when
-          (tc-call-lifetime-entry-applies? (& entry) expected?)
+          (tc-call-lifetime-entry-applies? env (& entry) expected? visible?)
           (set!
             fits
             (cond

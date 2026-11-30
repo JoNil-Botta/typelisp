@@ -3178,7 +3178,14 @@ fixed lifetime does not convert to it, and the lifetimes a function type owns
 stay fixed for the function types nested in it. A diagnostic names an elided
 lifetime "an elided lifetime". When a call infers its own lifetimes, a lifetime
 that a function-typed argument owns constrains none of them, so the inferred
-lifetimes do not depend on the order of the arguments.
+lifetimes do not depend on the order of the arguments. A lifetime of the call
+that no argument constrains, such as a struct's declared lifetime used only by a
+field given a function that owns its lifetime, is chosen from the type the
+call's result must have (an annotation, a parameter or field type, a declared
+result) where that type names a lifetime of the call site; a nested call that
+has not chosen its own lifetime yet does not choose for the enclosing call.
+With no such type the lifetime stays unchosen and binding the value is rejected
+(E0205): annotate the binding.
 
 The lifetimes that a parameter's function type owns are chosen by the callee,
 afresh at each call it makes through the parameter; the caller does not choose

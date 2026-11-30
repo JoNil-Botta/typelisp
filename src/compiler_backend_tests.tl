@@ -15995,8 +15995,10 @@ f:
       [text : String
         (be_peephole.compiler-backend-peephole-records-render
           records
+          stream
           true
           true
+          false
           false)]
       (test.assert-true
         (asm-has?
@@ -28851,7 +28853,13 @@ entry:
           ;; %r10 (scratch reg choice changed); still a 64-bit cmpq against 3.
           (asm-has? asm "    cmpq $3, %r10\n")
           (asm-lacks? asm "    movl $3, %r11d\n")
-          (asm-has? asm "    call .L_tl_abort_tl_oob_abort_at\n")
+          ;; COLD-2 leaves a red-zone function's staging in line: a thunk
+          ;; call would overwrite -8(%rsp).
+          (and
+            (asm-has?
+              asm
+              "    pushq $3\n    pushq %r10\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_oob_abort_at\n")
+            (asm-lacks? asm "tl_abort_thunk."))
           ;; The index is checked before the value; the scalar element's
           ;; address is formed at the store, inside its operand.
           (asm-has? asm "    movq %r9, (%r10,%r8,8)\n")
@@ -28881,7 +28889,12 @@ entry:
       (and
         (asm-has? asm "main:\n")
         (= (backend.compiler-backend-string-count asm "    call tl_alloc\n") 0)
-        (asm-has? asm "    call .L_tl_abort_tl_oob_abort_at\n")
+        ;; `main` keeps the array in the red zone, so its located abort
+        ;; stages in line instead of through a thunk.
+        (asm-has?
+          asm
+          "    pushq $3\n    pushq %r10\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    call .L_tl_abort_tl_oob_abort_at\n")
+        (asm-lacks? asm "tl_abort_thunk.")
         (not
           (let
             [needle (compiler-backend-todo-marker)]
@@ -31498,7 +31511,12 @@ entry:
           (asm-has?
             asm
             "    testq %r8, %r8\n    je .L_tl_abort_site_1_div_zero.cold\n1:\n")
-          (asm-has? asm "    call .L_tl_abort_tl_div_abort_at\n")
+          ;; The red-zone leaf keeps its abort staging in line.
+          (and
+            (asm-has?
+              asm
+              ".L_tl_abort_site_1_div_zero.cold:\n    movq %rax, %rsi\n    movq %r8, %rdx\n    call .L_tl_abort_tl_div_abort_at\n")
+            (asm-lacks? asm "tl_abort_thunk."))
           (asm-has? asm "    cmpq $1, %rax\n    jno 1f\n")
           (asm-has?
             asm
@@ -32070,6 +32088,7 @@ entry:
     [else "%r8"]))
 
 (define (compiler-backend-shift-guard-body-ok?
+  [asm : (& asm str)]
   [body : String]
   [suffix : String]
   [width : String]
@@ -32096,23 +32115,19 @@ entry:
         ", "
         reg
         "\n    jae .L_tl_abort_site_")]
-    [stage : String
-      (if (and windows? (string.eq suffix "q"))
-        (str_cat.str-cat
-          "    # tl_abort_operand_stage\n    movq %r8, %rdx\n    movq $"
-          width
-          ", %r8\n")
-        (str_cat.str-cat
-          "    pushq $"
-          width
-          "\n"
-          (if (string.eq extension "")
-            "    pushq %r8\n"
-            (str_cat.str-cat extension "\n    pushq %r11\n"))
-          "    # tl_abort_operand_stage\n"
-          (if windows?
-            "    popq %rdx\n    popq %r8\n"
-            "    popq %rsi\n    popq %rdx\n")))]
+    [windows-q? : bool (and windows? (string.eq suffix "q"))]
+    [pushes : String
+      (str_cat.str-cat
+        "    pushq $"
+        width
+        "\n"
+        (if (string.eq extension "")
+          "    pushq %r8\n"
+          (str_cat.str-cat extension "\n    pushq %r11\n")))]
+    [pops : String
+      (if windows?
+        "    popq %rdx\n    popq %r8\n"
+        "    popq %rsi\n    popq %rdx\n")]
     [flag-reg : String
       (if windows?
         "%r9"
@@ -32125,18 +32140,55 @@ entry:
       (if signed?
         "1"
         "0")]
+    [flag-move : String
+      (str_cat.str-cat "    movq $" flag ", " (string.copy (& flag-reg)) "\n")]
+    ;; COLD-2: on Win64 the staging moves into a shared thunk; a stub that
+    ;; stages through pushes keeps them in line and only the moves after its
+    ;; pops join the thunk. These Linux helpers are red-zone leaves, so their
+    ;; staging stays in line and calls the abort entry directly.
+    [thunk-body : String
+      (str_cat.str-cat
+        (cond
+          [windows-q?
+            (str_cat.str-cat "    movq %r8, %rdx\n    movq $" width ", %r8\n")]
+          [windows? ""]
+          [else (str_cat.str-cat pushes pops)])
+        flag-move)]
+    [name : String
+      (be_peephole.compiler-backend-abort-thunk-name 115 (& thunk-body))]
+    [staging-ok? : bool
+      (if (not windows?)
+        (and
+          (asm-has?
+            body
+            (str_cat.str-cat
+              pushes
+              "    # tl_abort_operand_stage rz\n"
+              pops
+              flag-move
+              "    call .L_tl_abort_tl_shift_abort_at\n"))
+          (asm-lacks? body "tl_abort_thunk."))
+        (and
+          (asm-has?
+            body
+            (str_cat.str-cat
+              (if (and windows? (not windows-q?))
+                (str_cat.str-cat pushes "    # tl_abort_operand_stage\n" pops)
+                "")
+              "    call "
+              name
+              "\n"))
+          (asm-has?
+            asm
+            (str_cat.str-cat
+              name
+              ":\n"
+              thunk-body
+              "    jmp tl_site_tl_shift_abort_at\n"))))]
     (and
       (> (string.string-length body) 0)
       (asm-has? body cmp)
-      (asm-has?
-        body
-        (str_cat.str-cat
-          stage
-          "    movq $"
-          flag
-          ", "
-          (string.copy (& flag-reg))
-          "\n    call .L_tl_abort_tl_shift_abort_at\n"))
+      staging-ok?
       (asm-lacks?
         body
         (str_cat.str-cat "    movq $" wrong-flag ", " flag-reg "\n"))
@@ -32184,6 +32236,7 @@ entry:
           (asm-has? literal "    shrq %cl, %rax\n")
           (asm-lacks? literal "    sarq %cl, %rax\n")
           (compiler-backend-shift-guard-body-ok?
+            (& asm)
             si8
             "b"
             "8"
@@ -32191,6 +32244,7 @@ entry:
             "    movsbq %r8b, %r11"
             windows?)
           (compiler-backend-shift-guard-body-ok?
+            (& asm)
             ui8
             "b"
             "8"
@@ -32198,6 +32252,7 @@ entry:
             "    movzbl %r8b, %r11d"
             windows?)
           (compiler-backend-shift-guard-body-ok?
+            (& asm)
             si16
             "w"
             "16"
@@ -32205,6 +32260,7 @@ entry:
             "    movswq %r8w, %r11"
             windows?)
           (compiler-backend-shift-guard-body-ok?
+            (& asm)
             ui16
             "w"
             "16"
@@ -32212,6 +32268,7 @@ entry:
             "    movzwl %r8w, %r11d"
             windows?)
           (compiler-backend-shift-guard-body-ok?
+            (& asm)
             si32
             "l"
             "32"
@@ -32219,14 +32276,23 @@ entry:
             "    movslq %r8d, %r11"
             windows?)
           (compiler-backend-shift-guard-body-ok?
+            (& asm)
             ui32
             "l"
             "32"
             false
             "    movl %r8d, %r11d"
             windows?)
-          (compiler-backend-shift-guard-body-ok? si64 "q" "64" true "" windows?)
           (compiler-backend-shift-guard-body-ok?
+            (& asm)
+            si64
+            "q"
+            "64"
+            true
+            ""
+            windows?)
+          (compiler-backend-shift-guard-body-ok?
+            (& asm)
             ui64
             "q"
             "64"
@@ -32256,7 +32322,12 @@ entry:
         (asm-has?
           asm
           "    cmpq $64, %r8\n    jae .L_tl_abort_site_1_shift_negative.cold\n")
-        (asm-has? asm "    call .L_tl_abort_tl_shift_abort_at\n")
+        ;; The red-zone leaf keeps its abort staging in line.
+        (and
+          (asm-has?
+            asm
+            "    pushq $64\n    pushq %r8\n    # tl_abort_operand_stage rz\n    popq %rsi\n    popq %rdx\n    movq $0, %rcx\n    call .L_tl_abort_tl_shift_abort_at\n")
+          (asm-lacks? asm "tl_abort_thunk."))
         (asm-lacks? asm ".globl tl_shift_abort\n")
         (asm-lacks? asm ".L_tl_shift_msg:")
         (asm-lacks? asm "    shlq $-1, %rax\n")
@@ -43115,7 +43186,9 @@ b_keep:
             [rendered : String
               (be_peephole.compiler-backend-peephole-records-render
                 records
+                stream
                 true
+                false
                 false
                 false)]
             (backend.compiler-backend-peephole-records-retire! stream)
@@ -51362,3 +51435,23 @@ entry:
     (test.assert-true
       (not (asm-has? plain "    leaq 16(%rsp), %r12\n" "    call tl_alloc\n"))
       "a callee-saved register is still dead at an ordinary call")))
+
+;; A located-abort operand thunk stages the abort's operands from whatever
+;; registers held them, callee-saved ones included
+;; (`tl_abort_thunk.o.movq.r12C.rsi` copies %r12 into %rsi). The leaq fold
+;; must not treat a callee-saved register as dead at such a call: dropping
+;; the leaq hands the thunk a stale %r12.
+(test
+  leaq-fold-keeps-abort-thunk-operand
+  (let
+    [thunk : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_f:\n    pushq %r12\n    pushq %r13\n    subq $72, %rsp\n.Lf1_entry:\n    leaq 16(%rsp), %r12\n    movq %rbx, (%r12)\n    call tl_abort_thunk.o.movq.r12C.rsi\n    movq %rax, %r12\n    movq %r12, (%rax)\n    addq $72, %rsp\n    popq %r13\n    popq %r12\n    ret\n"
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    (test.assert-true
+      (asm-has?
+        thunk
+        "    leaq 16(%rsp), %r12\n"
+        "    call tl_abort_thunk.o.movq.r12C.rsi\n")
+      "the abort thunk's %r12 operand stays materialized")))

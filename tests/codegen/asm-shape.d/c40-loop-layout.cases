@@ -14,7 +14,11 @@ after ^[[:space:]]+jge [.]L.*_if_then[.]0$
 next-line ^[.]L.*_if_else[.]1:$
 after ^[[:space:]]+je [.]L.*_if_then[.]3$
 next-line ^[.]L.*_if_else[.]4:$
+# The bounds stub sits in reach of its check after the latch (COLD-3), and
+# the sunk exit follows it.
 after ^[[:space:]]+jmp [.]L.*_entry$
+next-line ^[.]L.*_bounds_ok[.]2[.]cold:$
+after ^[[:space:]]+[.]tl_abort_row _tl_c40_loop_layout_first_one_from,
 next-line ^[.]L.*_if_then[.]0:$
 
 # Size-optimized and -O1 builds keep the front end's order: the bound test's

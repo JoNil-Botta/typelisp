@@ -28876,16 +28876,22 @@ tl_shared_object_init:
                           (be_peephole.compiler-backend-loop-align-text
                             (be_peephole.compiler-backend-peephole-records-render
                               records
+                              stream
                               merge?
                               merge?
-                              debug?)
+                              debug?
+                              (be_state.compiler-backend-state-emission-target-policy
+                                backend-state).windows)
                             (arena.from-raw-handle
                               (arena.raw-handle scratch-arena)))
                           (be_peephole.compiler-backend-peephole-records-render
                             records
+                            stream
                             merge?
                             merge?
-                            debug?))
+                            debug?
+                            (be_state.compiler-backend-state-emission-target-policy
+                              backend-state).windows))
                         (arena.from-raw-handle (arena.raw-handle home-arena))))]
                   [align?
                     (in-arena
@@ -28893,16 +28899,22 @@ tl_shared_object_init:
                       (be_peephole.compiler-backend-loop-align-text
                         (be_peephole.compiler-backend-peephole-records-render
                           records
+                          stream
                           merge?
                           merge?
-                          debug?)
+                          debug?
+                          (be_state.compiler-backend-state-emission-target-policy
+                            backend-state).windows)
                         (arena.from-raw-handle (arena.raw-handle home-arena))))]
                   [else
                     (be_peephole.compiler-backend-peephole-records-render
                       records
+                      stream
                       merge?
                       merge?
-                      debug?)])]
+                      debug?
+                      (be_state.compiler-backend-state-emission-target-policy
+                        backend-state).windows)])]
               (be_state.CompilerBackendPeepholeSweepChunkState
                 (text_buf.append state.out kept)
                 (text_buf.empty)
@@ -28948,6 +28960,11 @@ tl_shared_object_init:
           (backend_string_i64_map.with-capacity 16)))
       (set! (deref data).win64-xdata-count 0)
       (set! (deref data).win64-unwind-end-count 0)
+      (set!
+        (deref data).abort-thunk-ids
+        (in-arena
+          (arena.from-raw-handle (arena.raw-handle home-arena))
+          (backend_string_i64_map.with-capacity 16)))
       (set! (deref data).assembly-home-arena home-arena)
       (set! (deref data).assembly-sweep-cursor 0)
       (set! (deref data).assembly-batch batch)
@@ -29404,7 +29421,8 @@ tl_shared_object_init:
                     (not
                       (be_state.compiler-backend-state-debug-info?
                         backend-state))
-                    (be_state.compiler-backend-target-coff? target))
+                    (be_state.compiler-backend-state-emission-target-policy
+                      backend-state).windows)
                     (compiler-backend-cold-outline-reset!)
                     (Ok
                       (text_buf.append

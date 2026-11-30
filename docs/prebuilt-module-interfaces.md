@@ -14,10 +14,15 @@ dependency without reading its source: the `.tli` binary module interface, the
 | `.tlci` | The existing native macro CTFE image: macro entry points, their compiled transformers, the sorted macro identity catalog. | Types, layouts, effect summaries, import edges. |
 | `.a` / `.lib` | Stage 2 precompiled code: one `.o` member per module, one section group per function (`--gc-sections` / `/OPT:REF`), plus module data and global-init symbols. | Any interface fact; those stay in `.tli`. |
 
-A `.tli` reader uses the recorded exports and digests for ordinary runtime
-dependencies. For a package function with comptime parameters, it hydrates
-the portable template so the consumer can specialize and check instances using
-its compile-time arguments.
+For ordinary runtime dependencies, the consumer uses the exports and digests
+that the producer wrote from checked declarations. The top-level environment
+binds a hydrated module's projected declarations. If they consist entirely
+of externs, types, macros and non-wildcard imports, the typecheck walk skips
+that module. It checks a module containing any other declaration in full.
+
+For a package function with comptime parameters, the consumer hydrates the
+portable template, specializes it with the caller's compile-time arguments,
+and checks the resulting instance.
 
 A macro handle carries a deterministic `tlci_entry_index` and the companion's
 `tlci_catalog_sha256`; the `.tlci` stays the executable image and the handle is

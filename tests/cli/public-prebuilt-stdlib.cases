@@ -155,6 +155,47 @@ stderr contains error[E0221]
 stderr contains opaque type stdlib.crypto_hmac_sha256/HmacSha256Storage outside its module family
 cwd -
 
+# The typecheck walk does not re-check hydrated declarations. A user program
+# still gets its own diagnostics for misusing them: a cleanup-owning struct it
+# never closes and a C extern it calls with the wrong argument type.
+case prebuilt-stdlib-hydrated-decl-misuse
+file use.tl
+(import stdlib.crypto_secret as secret)
+
+(define (main) : i64
+  (let
+    [owner : secret.SecretFixed (secret.fixed-zero (secret.Secret16))]
+    [length : i64 (secret.fixed-length (& owner))]
+    (secret.close-fixed owner)
+    length))
+end-file
+file misuse.tl
+(import stdlib.crypto_secret as secret)
+
+(define (forgets-cleanup) : i64
+  (let
+    [owner : secret.SecretFixed (secret.fixed-zero (secret.Secret16))]
+    (secret.fixed-length (& owner))))
+
+(define (bad-extern-argument) : (MutPtr u8)
+  (secret.secret-runtime-alloc true))
+
+(define (main) : i64 0)
+end-file
+step hydrated-use-compiles
+run compile "{{dir}}/use.tl" --target {{host-target}} -o "{{dir}}/use.s"
+stderr empty
+in file {{dir}}/use.s
+contains .extern _tl_stdlib_crypto_secret_stdlib_crypto_secret_close_fixed
+not-contains _tl_stdlib_crypto_secret_stdlib_crypto_secret_close_fixed:
+step hydrated-misuse-check
+run check "{{dir}}/misuse.tl"
+exit 1
+stderr contains error[E0211]
+stderr contains cleanup obligation of `owner` is not discharged at the end of its let scope
+stderr contains error[E0206]
+stderr contains call `secret.secret-runtime-alloc` argument 1 type mismatch: expected i64, found bool
+
 # Non-stdlib `--cfg` flags do not defeat prebuilt stdlib hydration, while
 # stdlib-affecting cfgs (`test`) still fall back cleanly to source stdlib;
 # `compile --batch` caches the stdlib override scan and catalog across entries.

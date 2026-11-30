@@ -4736,7 +4736,6 @@
       (match kind
         [(CompilerPkgKindBin) "bin"]
         [(CompilerPkgKindLib) "lib"]))
-    (build-package-transcript-field "direct-object" "false")
     extra-v3
     (build-package-transcript-field
       "assembler"

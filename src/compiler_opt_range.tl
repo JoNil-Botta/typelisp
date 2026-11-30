@@ -47,7 +47,11 @@
 
 (defstruct OptRangeTrailEntry
   (var i64)
-  (val OptRangeVal))
+  (lo i64)
+  (hi i64)
+  (kz u64)
+  (ko u64)
+  (kind i64))
 
 ;; Scoped relational fact: lhs + offset < rhs (strict? = true) or <= rhs.
 ;; For a passed bounds check `bounds_check idx, len`: when `len` is a runtime
@@ -114,7 +118,10 @@
   (OptRangeVal v.lo v.hi v.kz v.ko v.kind))
 
 (define (opt-range-trail-copy [te : (& OptRangeTrailEntry)]) : OptRangeTrailEntry
-  (OptRangeTrailEntry te.var (opt-range-val-copy (& te.val))))
+  (OptRangeTrailEntry te.var te.lo te.hi te.kz te.ko te.kind))
+
+(define (opt-range-trail-value [te : (& OptRangeTrailEntry)]) : OptRangeVal
+  (OptRangeVal te.lo te.hi te.kz te.ko te.kind))
 
 (define (opt-range-rel-copy [rf : (& OptRangeRelFact)]) : OptRangeRelFact
   (OptRangeRelFact rf.kind rf.lhs rf.rhs rf.offset))
@@ -432,7 +439,9 @@
         (when (>= st.trail-len st.trail-cap) (opt-range-trail-grow! st))
         (let
           [idx : i64 st.trail-len]
-          (set! (array-ref st.trail idx) (OptRangeTrailEntry var old))
+          (set!
+            (array-ref st.trail idx)
+            (OptRangeTrailEntry var old.lo old.hi old.kz old.ko old.kind))
           (set! st.trail-len (+ idx 1)))
         (set! (array-ref st.vals var) (opt-range-val-copy val))))))
 
@@ -447,13 +456,12 @@
       [next : OptRangeVal (opt-range-meet (& cur) bound)]
       (opt-range-var-set! st var (& next)))))
 
-(define (opt-range-trail-rollback! [st : (&mut OptRangeState)] [mark : i64]) : unit
+(define (opt-range-trail-rollback! [st : (&mut st OptRangeState)] [mark : i64]) : unit
   (while (> st.trail-len mark)
     (let
       [idx : i64 (- st.trail-len 1)]
-      [te : OptRangeTrailEntry
-        (opt-range-trail-copy (& (array-ref st.trail idx)))]
-      (set! (array-ref st.vals te.var) te.val)
+      [te : (& st OptRangeTrailEntry) (& (array-ref st.trail idx))]
+      (set! (array-ref st.vals te.var) (opt-range-trail-value te))
       (set! st.trail-len idx))))
 
 (define (opt-range-rel-push!
@@ -854,7 +862,7 @@
 
 ;; --- Comparison evaluation (returns -1 unknown, 0 false, 1 true) -------------
 (define (opt-range-rel-holds?
-  [st : (& OptRangeState)]
+  [st : (& st OptRangeState)]
   [want-strict? : bool]
   [lhs-v : i64]
   [rhs-v : i64]) : bool
@@ -865,7 +873,7 @@
     [found : bool false]
     (while (and (>= i 0) (not found))
       (let
-        [rf : OptRangeRelFact (opt-range-rel-copy (& (array-ref st.rels i)))]
+        [rf : (& st OptRangeRelFact) (& (array-ref st.rels i))]
         (when
           (and (= rf.lhs cl) (= rf.rhs cr))
           (cond
@@ -1988,7 +1996,7 @@
 ;; where 0 <= k1 <= k2 and base >= 0 (so base + k2 cannot wrap into [0, len)
 ;; because len <= I64_MAX and k2 < 2^63).
 (define (opt-range-check-coalesced?
-  [st : (& OptRangeState)]
+  [st : (& st OptRangeState)]
   [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
   [idx : (& ir.CompilerIrValue)]
   [len-v : i64]
@@ -2018,8 +2026,7 @@
               [found : bool false]
               (while (and (>= i 0) (not found))
                 (let
-                  [rf : OptRangeRelFact
-                    (opt-range-rel-copy (& (array-ref st.rels i)))]
+                  [rf : (& st OptRangeRelFact) (& (array-ref st.rels i))]
                   (when
                     (and
                       (= rf.kind 2)
@@ -2305,7 +2312,7 @@
 ;; back immediately after simulating `bid`, while SSA definitions produced by
 ;; `bid` stay live for downstream blocks until the caller rolls back the phase.
 (define (opt-range-sim-loop-blocks!
-  [st : (&mut OptRangeState)]
+  [st : (&mut st OptRangeState)]
   [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
   [block-labels : (& (__tl_dyn-array i64))]
   [block-id-map : (& (__tl_dyn-array i64))]
@@ -2407,11 +2414,10 @@
             [ti : i64 (- post-edge-mark 1)]
             (while (>= ti edge-mark)
               (let
-                [te : OptRangeTrailEntry
-                  (opt-range-trail-copy (& (array-ref st.trail ti)))]
+                [te : (& st OptRangeTrailEntry) (& (array-ref st.trail ti))]
                 (when
                   (!= (array-ref st.def-block te.var) bid)
-                  (set! (array-ref st.vals te.var) te.val)))
+                  (set! (array-ref st.vals te.var) (opt-range-trail-value te))))
               (-= ti 1)))
           (set! st.rel-len rmark))))))
 

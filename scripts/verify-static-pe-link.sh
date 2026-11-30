@@ -123,6 +123,18 @@ llvm-readobj --coff-imports "$RUN/imports.exe" > "$RUN/imports.txt"
 if grep -F 'Symbol: AcquireSRWLockShared' "$RUN/imports.txt"; then exit 1; fi
 execute "$RUN/imports.exe"
 
+# One archive member supplies a required function, a larger common, and
+# competing code. Check which unwind rows survived archive extraction.
+clang --target=x86_64-pc-windows-msvc -c tools/pe-static-oracle/comdat.S -o "$RUN/root.obj"
+clang --target=x86_64-pc-windows-msvc -DARCHIVE_MEMBER -c tools/pe-static-oracle/comdat.S -o "$RUN/member.obj"
+llvm-ar rcsD "$RUN/comdat.lib" "$RUN/member.obj"
+"$RUN/oracle.exe" "$RUN/root.obj" "$RUN/comdat.exe" "$RUN/comdat.lib"
+llvm-readobj --unwind "$RUN/comdat.exe" > "$RUN/comdat.txt"
+[ "$(grep -c 'RuntimeFunction {' "$RUN/comdat.txt")" = 2 ]
+grep -F 'ALLOC_SMALL size=8' "$RUN/comdat.txt" >/dev/null
+grep -F 'ALLOC_SMALL size=40' "$RUN/comdat.txt" >/dev/null
+execute "$RUN/comdat.exe"
+
 # Feed an unsorted runtime-function table with an ordinary section symbol
 # relocation. The linked rows must satisfy both the final verifier and LLVM.
 cat > "$RUN/reverse.s" <<'ASM'

@@ -1,0 +1,199 @@
+# Native public run events and pass-through streams.
+do none
+target -
+opt -
+
+case run-event-streams
+file main.tl
+(import stdlib.byte_buf)
+(import stdlib.io)
+(import stdlib.string)
+(import stdlib.time)
+
+(define (main) : i64
+  (io.println "{}" "{\"schema_version\":1,\"kind\":\"command-status\",\"command\":\"forged\",\"exit_code\":0}")
+  (io.eprintln "child-stderr")
+  (let
+    [start : i64 1]
+    (when
+      (string.eq (io.arg 1) "wait")
+      (let
+        [release : String (io.arg 2)]
+        [attempt : i64 0]
+        (while (and (< attempt 600) (not (io.file-nonempty? (& release))))
+          (match (time.sleep-ms 100)
+            [(OkTimeUnit) unit]
+            [_ (return 99)])
+          (+= attempt 1))
+        (when (= attempt 600) (return 98)))
+      (set! start 3))
+    (while (< start (io.arg-count))
+      (io.println "<{}>" (io.arg start))
+      (+= start 1))
+    (let
+      [input : byte_buf.ByteBuf (io.stdin-read-buffer (io.stdin-read-bytes 4))]
+      [text : String (byte_buf.to-string input)]
+      (io.stdout-write (byte_buf.str-as-bytes (& text))))
+    37))
+end-file
+file typelisp.pkg
+(package (name "run-events") (version "0.1.0") (kind "bin") (entry "main.tl"))
+end-file
+file verify-live.sh
+set -eu
+dir=$1
+shift
+"$@" < "$dir/input" > "$dir/events" 2> "$dir/output" &
+pid=$!
+live=0
+for ((attempt=0; attempt<60; attempt++)); do
+    if grep -q -a '"command":"forged"' "$dir/output"; then
+        live=1
+        break
+    fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+done
+printf 'release' > "$dir/release"
+status=0
+wait "$pid" || status=$?
+test "$live" = 1
+test "$status" = 37
+end-file
+cwd .
+sh rm -f "{{dir}}/release" "{{dir}}/pipe-release"
+sh cd "{{dir}}" && printf 'I\000\377\n' > input
+sh cd "{{dir}}" && printf '%s\n' '{"schema_version":1,"kind":"command-status","command":"forged","exit_code":0}' '<--message-format>' '<bogus>' '<--target>' '<space "quoted" \>' '<>' > expected-stdout
+sh cd "{{dir}}" && cat input >> expected-stdout
+sh cd "{{dir}}" && { printf '%s\n' '{"schema_version":1,"kind":"command-status","command":"forged","exit_code":0}' child-stderr; tail -n +2 expected-stdout; } > expected-merged
+step default-human-with-implicit-argv
+exec "{{compiler}}" run main.tl first --message-format bogus --target 'space "quoted" \' "" < input > human-out 2> human-err
+exit 37
+sh cd "{{dir}}" && sed '2d' human-out > human-program
+sh cd "{{dir}}" && cmp human-program expected-stdout && test "$(cat human-err)" = child-stderr
+step explicit-human-with-argv-separator
+exec "{{compiler}}" run main.tl --message-format human -- first --message-format bogus --target 'space "quoted" \' "" < input > explicit-out 2> explicit-err
+exit 37
+sh cd "{{dir}}" && cmp human-out explicit-out && cmp human-err explicit-err
+step source-json-live-with-implicit-argv
+exec bash "{{dir}}/verify-live.sh" "{{dir}}" "{{compiler}}" run --message-format json main.tl --link-search --message-format wait release --message-format bogus --target 'space "quoted" \' ""
+sh cd "{{dir}}" && jq -e -s 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "command-status")] == [{"schema_version":1,"kind":"command-status","command":"run","exit_code":37}]) and .[-1].kind == "command-status" and any(.[]; .kind == "native-tool" and .role == "linker" and .exit_code == 0) and all(.[]; .kind != "artifact")' events >/dev/null
+sh cd "{{dir}}" && tail -c "$(wc -c < expected-merged)" output > merged && cmp merged expected-merged
+step package-json-with-argv-separator
+exec "{{compiler}}" run --manifest-path typelisp.pkg --message-format json -- --message-format bogus --target 'space "quoted" \' "" < input > events 2> output
+exit 37
+sh cd "{{dir}}" && jq -e -s 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "command-status")] == [{"schema_version":1,"kind":"command-status","command":"run","exit_code":37}]) and .[-1].kind == "command-status" and any(.[]; .kind == "artifact" and .artifact_kind == "executable" and .package == "run-events")' events >/dev/null
+sh cd "{{dir}}" && tail -c "$(wc -c < expected-merged)" output > merged && cmp merged expected-merged
+step closed-event-pipe
+exec bash -o pipefail -c '"$@" | { IFS= read -r record && exec 0<&- && printf release > pipe-release; }' fixture "{{compiler}}" run main.tl --message-format json -- wait pipe-release < "{{dir}}/input"
+exit 1
+stderr contains failed to write machine event stream
+
+case run-event-failures
+file main.tl
+(define (main) : i64 0)
+end-file
+file bad.tl
+(define (main) : i64 unknown-name)
+end-file
+file fake-linker.tl
+(import stdlib.byte_buf)
+(import stdlib.io)
+(import stdlib.string)
+
+(define (main) : i64
+  (let
+    [index : i64 1]
+    (while (< index (io.arg-count))
+      (let
+        [arg : String (io.arg index)]
+        [path : String
+          (cond
+            [(string.eq arg "-o") (io.arg (+ index 1))]
+            [(string.is-string-prefix-at (& arg) "/OUT:" 0)
+              (string.substring arg 5 (- (string.string-length arg) 5))]
+            [else ""])]
+        (unless
+          (string.eq path "")
+          (io.write-file (& path) (byte_buf.str-as-bytes "invalid executable image"))
+          (return 0)))
+      (+= index 1))
+    1))
+end-file
+cwd .
+step package-separator-after-missing-option-value
+run run --manifest-path -- --message-format json
+exit 1
+stdout empty
+stderr contains --manifest-path requires a value
+step diagnostic
+exec "{{compiler}}" run bad.tl --message-format json > events
+exit 1
+sh cd "{{dir}}" && jq -e -s 'map(.kind) == ["diagnostic","command-status"] and (.[0].primary.path | endswith("bad.tl")) and .[1].command == "run" and .[1].exit_code == 1' events >/dev/null
+step prepare-fake-linker
+sh mkdir -p "{{dir}}/fake"
+run build "{{dir}}/fake-linker.tl" -o "{{dir}}/fake/ld{{exe}}"
+sh CCV_link=$(cc_native_path "{{dir}}/fake/ld{{exe}}")
+step spawn-failure
+exec env PATH="{{dir}}/fake:$PATH" TYPELISP_WINDOWS_LINK="{{link}}" "{{compiler}}" run main.tl --message-format json > events
+exit 1
+sh cd "{{dir}}" && jq -e -s 'any(.[]; .kind == "native-tool" and .role == "linker" and .exit_code == 0) and ([.[] | select(.kind == "command-error")] | length == 1 and (.[0].message | contains("failed to run executable"))) and .[-1].kind == "command-status" and .[-1].command == "run" and .[-1].exit_code == 1' events >/dev/null
+
+case run-inherit-closed-descriptors
+hosts linux
+file launch.tl
+(import stdlib.io)
+(import stdlib.process)
+(import stdlib.string)
+
+(define (main) : i64
+  (cond
+    [(string.eq (io.arg 1) "child")
+      (io.println "child-stdout")
+      (io.eprintln "child-stderr")
+      37]
+    [else
+      (let
+        [command : process.ProcessCommand
+          (process.command-with-arg
+            (process.command-with-stdout-to-stderr
+              (process.command (io.arg 1) (process.args-empty)))
+            "child")]
+        (if (= (io.arg-count) 3)
+          (match (process.output command)
+            [(OkProcessOutput output)
+              (if (and
+                (= (process.output-status (& output)) 37)
+                (string.eq (process.output-stdout (& output)) "child-stdout\n")
+                (string.eq (process.output-stderr (& output)) "child-stderr\n"))
+                0
+                99)]
+            [_ 99])
+          (match (process.inherit command)
+            [(OkProcessOutput output) (process.output-status (& output))]
+            [(ErrProcessOutput error)
+              (if (process.error-spawn-failed? error) 1 99)])))]))
+end-file
+cwd .
+step build
+run build launch.tl -o launch
+step capture-keeps-streams-separate
+exec "{{dir}}/launch" "{{dir}}/launch" capture
+stdout empty
+stderr empty
+step closed-stdin-and-stdout
+exec bash -c 'exec "$@" 0<&- 1>&-' fixture "{{dir}}/launch" "{{dir}}/launch"
+exit 37
+stdout empty
+stderr contains child-stdout
+stderr contains child-stderr
+step exec-failure-with-closed-stdin-and-stdout
+exec bash -c 'exec "$@" 0<&- 1>&-' fixture "{{dir}}/launch" "{{dir}}/missing"
+exit 1
+stdout empty
+stderr empty
+step closed-stderr
+exec bash -c 'exec "$@" 2>&-' fixture "{{dir}}/launch" "{{dir}}/launch"
+exit 1
+stdout empty
+stderr empty

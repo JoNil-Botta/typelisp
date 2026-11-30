@@ -266,7 +266,7 @@
     (source-tool-args-from-argv
       (+ idx 1)
       count
-      (source-tool-args-append args (io.arg idx)))))
+      (source-tool-args-append args (cli_option.cli-argv idx)))))
 
 (define (source-tool-link-origins-empty)
   (:cold) : SourceToolLinkOrigins
@@ -1830,6 +1830,13 @@
         (compiler_lower.compiler-lower-state-from-address lower-owner)))
     result))
 
+(define (source-tool-inherit-program [command : process.ProcessCommand])
+  (:cold) : process.ResultProcessOutput
+  (process.inherit
+    (if (events.machine?)
+      (process.command-with-stdout-to-stderr command)
+      command)))
+
 ;; Link `request` and run the executable with `args` and the env overrides
 ;; `env`, streaming its output when `inherit` and capturing it otherwise. The
 ;; caller owns the temp files: it decides what to report and whether to keep
@@ -1855,7 +1862,7 @@
                 (process.command bin-path args)
                 env))]
           (match (if inherit
-            (process.inherit command)
+            (source-tool-inherit-program command)
             (process.output command))
             [(OkProcessOutput output) (Ran output)]
             [(ErrProcessOutput error) (SpawnFailed error)]))])))
@@ -2096,7 +2103,7 @@
   [target : be_state.CompilerBackendTarget]
   [runtime-args : process.ProcessStringList])
   (:cold) : process.ResultProcessOutput
-  (process.inherit
+  (source-tool-inherit-program
     (source-tool-command-for-target
       target
       (process.command bin-path runtime-args))))
@@ -2135,7 +2142,7 @@
         (process.env-empty)
         stream-output)
         [(LinkFailed message)
-          (io.print-error message)
+          (events.report-error message)
           1]
         [(Ran output)
           (let
@@ -2143,7 +2150,7 @@
             (unless stream-output (source-tool-forward-output output))
             status)]
         [(SpawnFailed error)
-          (io.print-error
+          (events.report-error
             (str_cat.str-cat
               "Error: failed to run executable '"
               (owned_view.compiler-owned-shared-view files.bin)
@@ -2180,7 +2187,7 @@
         stream-output
         temp-dir)]
     [(Err message)
-      (io.print-error
+      (events.report-error
         (str_cat.str-cat "run: failed to create temp dir: " message))
       1]))
 

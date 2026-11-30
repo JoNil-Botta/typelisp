@@ -98,6 +98,8 @@
           (string.eq
             (diag.compiler-diagnostic-path (& diagnostic))
             "tests/integration/include-entry.tl")
+          (= (diag.compiler-diagnostic-line (& diagnostic)) 1)
+          (= (diag.compiler-diagnostic-col (& diagnostic)) 1)
           (string.eq diagnostic.message message)))]
     [_ false]))
 
@@ -139,6 +141,7 @@
         [result : load.ResultCompilerLoadInclude
           (load.compiler-load-expand-include-with-pools
             kind
+            (& (ast.ast-decl-list-new))
             "tests/integration/include-entry.tl"
             "include_bin_payload.bin"
             cbi.compiler-builtin-id-fix-x
@@ -158,6 +161,7 @@
           (error-matches?
             (load.compiler-load-expand-include-with-pools
               kind
+              (& (ast.ast-decl-list-new))
               "tests/integration/include-entry.tl"
               "__missing_include__.bin"
               cbi.compiler-builtin-id-fix-x
@@ -174,6 +178,7 @@
           (error-matches?
             (load.compiler-load-expand-include-with-pools
               kind
+              (& (ast.ast-decl-list-new))
               "tests/integration/include-entry.tl"
               "pkg:__missing_include__/payload.bin"
               cbi.compiler-builtin-id-fix-x
@@ -185,6 +190,7 @@
           [package-result : load.ResultCompilerLoadInclude
             (load.compiler-load-package-expand-include
               kind
+              (& (ast.ast-decl-list-new))
               "tests/integration/include-entry.tl"
               "pkg:assets/include_bin_payload.bin"
               cbi.compiler-builtin-id-fix-x
@@ -238,6 +244,7 @@
         (& pools)
         (load.compiler-load-expand-include-with-pools
           load.CompilerLoadIncludeKind.RuntimeString
+          (& (ast.ast-decl-list-new))
           (string.copy (& entry))
           "payload.txt"
           cbi.compiler-builtin-id-fix-x
@@ -285,6 +292,7 @@
                     (& pools)
                     (load.compiler-load-include-from-resolved-with-pools
                       kind
+                      (& (ast.ast-decl-list-new))
                       "entry.tl"
                       "stdlib/option.tl"
                       (string.copy resolved)

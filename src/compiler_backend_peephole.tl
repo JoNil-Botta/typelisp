@@ -10478,7 +10478,10 @@
       (unsafe
         (string-from-bytes (ptr-cast (__tl_array-data out) : (Ptr u8)) len)))))
 
-;; The COMDAT definition of thunk `name`.
+;; The COMDAT definition of thunk `name`. Its `.globl` sits in column 0 like
+;; every function symbol's, so an assembly reader that splits functions there
+;; does not count the thunk as part of the function before it (COFF has no
+;; `.size` to end that function).
 (define (compiler-backend-abort-thunk-definition
   [name : (& name str)]
   [body : (& body str)]
@@ -10489,7 +10492,7 @@
       (str_cat.str-cat
         "    .pushsection .text,\"xr\",discard,"
         name
-        "\n    .globl "
+        "\n.globl "
         name
         "\n")
       (str_cat.str-cat
@@ -10497,7 +10500,7 @@
         name
         ",\"axG\",@progbits,"
         name
-        ",comdat\n    .globl "
+        ",comdat\n.globl "
         name
         "\n    .hidden "
         name
@@ -13405,13 +13408,20 @@
                                 0))
                             (set! walking false)]
                           ;; A copy thunk takes its source and destination
-                          ;; pointers in whatever registers held them,
+                          ;; pointers, and a located-abort operand thunk its
+                          ;; operands, in whatever registers held them,
                           ;; callee-saved ones included.
-                          [(compiler-backend-cold-prefix?
-                              data
-                              (+ me 1)
-                              rend
-                              "tl_copy_chunks_")
+                          [(or
+                              (compiler-backend-cold-prefix?
+                                data
+                                (+ me 1)
+                                rend
+                                "tl_copy_chunks_")
+                              (compiler-backend-cold-prefix?
+                                data
+                                (+ me 1)
+                                rend
+                                "tl_abort_thunk."))
                             (return false)]
                           [(compiler-backend-peephole-rmw-callee-saved-reg? reg)
                             (+= pc 1)]

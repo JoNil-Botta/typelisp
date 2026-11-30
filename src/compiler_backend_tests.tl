@@ -51314,3 +51314,23 @@ entry:
     (test.assert-true
       (not (asm-has? plain "    leaq 16(%rsp), %r12\n" "    call tl_alloc\n"))
       "a callee-saved register is still dead at an ordinary call")))
+
+;; A located-abort operand thunk stages the abort's operands from whatever
+;; registers held them, callee-saved ones included
+;; (`tl_abort_thunk.o.movq.r12C.rsi` copies %r12 into %rsi). The leaq fold
+;; must not treat a callee-saved register as dead at such a call: dropping
+;; the leaq hands the thunk a stale %r12.
+(test
+  leaq-fold-keeps-abort-thunk-operand
+  (let
+    [thunk : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_f:\n    pushq %r12\n    pushq %r13\n    subq $72, %rsp\n.Lf1_entry:\n    leaq 16(%rsp), %r12\n    movq %rbx, (%r12)\n    call tl_abort_thunk.o.movq.r12C.rsi\n    movq %rax, %r12\n    movq %r12, (%rax)\n    addq $72, %rsp\n    popq %r13\n    popq %r12\n    ret\n"
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    (test.assert-true
+      (asm-has?
+        thunk
+        "    leaq 16(%rsp), %r12\n"
+        "    call tl_abort_thunk.o.movq.r12C.rsi\n")
+      "the abort thunk's %r12 operand stays materialized")))

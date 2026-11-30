@@ -560,7 +560,11 @@
   ;; the emission's home arena and is recreated by `assembly-stream-start!`.
   (win64-xdata-ids backend_string_i64_map.Map)
   (win64-xdata-count i64)
-  (win64-unwind-end-count i64))
+  (win64-unwind-end-count i64)
+  ;; Shared located-abort operand thunks the emission has defined (symbol ->
+  ;; 1), so each one's COMDAT body is written once. Lives in the home arena and
+  ;; is recreated by `assembly-stream-start!`.
+  (abort-thunk-ids backend_string_i64_map.Map))
 
 (defstruct CompilerBackendStreamState
   (address i64))
@@ -1667,7 +1671,8 @@
           (__tl_make-array i64 0)
           (backend_string_i64_map.with-capacity 1)
           0
-          0))]
+          0
+          (backend_string_i64_map.with-capacity 1)))]
     (CompilerBackendStreamState
       (cast
         (unsafe

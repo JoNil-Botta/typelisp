@@ -1917,30 +1917,29 @@
 (unsafe
   ;; lint-allow: unused-variable -- Linux-only syscall parameter
   (define (linux-raw-wait [pid : i64] [status-address : i64] [options : i64]) : i64
-    (let
-      [injected : i64 (linux-injected-result process-linux-syscall-wait)]
-      (cfg
-        windows
-        -38
-        (unsafe
+    (cfg
+      windows
+      -38
+      (unsafe
+        (let
+          [injected : i64 (linux-injected-result process-linux-syscall-wait)]
+          [before : i64
+            (linux-injected-result process-linux-syscall-wait-before)]
+          [status : i64
+            (linux-injected-result process-linux-syscall-wait-status)]
+          (when (= injected -4) (return injected))
+          (when (!= before process-linux-no-injection) (return before))
+          (when
+            (!= status process-linux-no-injection)
+            (ptr-write!
+              (int->ptr (cast status-address : u64) : (MutPtr i32))
+              (cast (neg status) : i32))
+            (return pid))
           (let
-            [before : i64
-              (linux-injected-result process-linux-syscall-wait-before)]
-            [status : i64
-              (linux-injected-result process-linux-syscall-wait-status)]
-            (when (= injected -4) (return injected))
-            (when (!= before process-linux-no-injection) (return before))
-            (when
-              (!= status process-linux-no-injection)
-              (ptr-write!
-                (int->ptr (cast status-address : u64) : (MutPtr i32))
-                (cast (neg status) : i32))
-              (return pid))
-            (let
-              [result : i64 (syscall 61 pid status-address options 0)]
-              (if (and (= result pid) (!= injected process-linux-no-injection))
-                injected
-                result))))))))
+            [result : i64 (syscall 61 pid status-address options 0)]
+            (if (and (= result pid) (!= injected process-linux-no-injection))
+              injected
+              result)))))))
 
 ;: Raw capture seek used for both end discovery and rewind.
 (unsafe

@@ -169,6 +169,7 @@ eq.tl
 cpu.tl
 fs.tl
 fs_rooted_linux.tl
+fs_rooted_windows.tl
 format.tl
 format_writer_core.tl
 ffi.tl

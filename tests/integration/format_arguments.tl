@@ -13,6 +13,8 @@
   0)
 (define fallback-hook-calls : i64
   0)
+(define integer-evaluation-order : i64
+  0)
 
 (define (make-value [text : String]) : DisplayValue
   (set! value-evaluations (+ value-evaluations 1))
@@ -32,6 +34,45 @@
   (match result
     [(FormatOk) true]
     [(FormatErr _) false]))
+
+(define (record-integer [value : i64]) : i64
+  (set! integer-evaluation-order (+ (* integer-evaluation-order 10) value))
+  value)
+
+(define (named-integer-replay-ok?) : bool
+  (let
+    [named
+      (format.args
+        "{last}/{literal}/{casted}/{0}/{middle}/{middle}"
+        (record-integer 1)
+        (format.named literal 4)
+        (format.named casted (cast 5 : u8))
+        (format.named middle (record-integer 2))
+        (format.named last (record-integer 3)))]
+    [order-after-construction : i64 integer-evaluation-order]
+    [first : String (format.format named)]
+    [second : String (format.format named)]
+    [order-after-replay : i64 integer-evaluation-order]
+    [positional
+      (format.args
+        "{4}/{1}/{2}/{0}/{3}/{3}"
+        (record-integer 1)
+        4
+        (cast 5 : u8)
+        (record-integer 2)
+        (record-integer 3))]
+    [expected : String (format.format positional)]
+    [value : DisplayValue (DisplayValue "kept")]
+    [borrowed (format.args "{display}" (format.named display value))]
+    (and
+      (= order-after-construction 123)
+      (= order-after-replay 123)
+      (= integer-evaluation-order 123123)
+      (string.eq expected "3/4/5/1/2/2")
+      (string.eq first expected)
+      (string.eq second expected)
+      (string.eq (format.format borrowed) "direct")
+      (string.eq value.text "kept"))))
 
 (define (main) : i64
   (let
@@ -98,6 +139,7 @@
       (= captured 8)
       (= named-value 7)
       (ok? bytes-result)
-      (ok? text-result))
+      (ok? text-result)
+      (named-integer-replay-ok?))
       42
       1)))

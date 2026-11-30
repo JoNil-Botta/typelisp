@@ -11,6 +11,7 @@
 (import package_profile_core as pkg_profile)
 (import tli_cli_core as tli)
 (import user_config_core as user_config)
+(import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.json)
@@ -32,19 +33,51 @@
     [(Environment) "environment"]
     [(Invocation) "cli"]))
 
-;; Package path normalization collapses "://" to ":/". Skip the drive
-;; prefix when checking for the collapsed spelling in Windows paths.
-(define (config-redact [value : (& str)] [sensitive : bool]) : String
+;; Normalized URLs use ":/". A Windows drive can also appear inside a
+;; diagnostic when it quotes the manifest path supplied to the command.
+(define (config-quoted-path-at? [text : (& str)] [quoted : (& str)] [at : i64]) : bool
   (let
-    [length : i64 (string.string-length value)]
-    (if (or
-      sensitive
-      (string.contains value "://")
-      (and
-        (> length 2)
-        (string.contains (string.slice-view value 2 (- length 2)) ":/")))
+    [size : i64 (string.string-length quoted)]
+    (when
+      (or (= size 0) (< at 0) (> (+ at size) (string.string-length text)))
+      (return false))
+    ;; Recovery joins package members with the native separator, even
+    ;; when the caller supplied a forward-slash path.
+    (for [i (iterator.range 0 size)]
+      (let
+        [a : char (string.string-ref text (+ at i))]
+        [b : char (string.string-ref quoted i)]
+        (unless
+          (or (= a b) (and (fs.path-separator? a) (fs.path-separator? b)))
+          (return false))))
+    true))
+
+(define (config-contains-url? [value : (& str)] [quoted-path : (& str)]) : bool
+  (when (string.contains value "://") (return true))
+  (let
+    [n : i64 (string.string-length value)]
+    [colon : i64 (string.index-of-byte value 0 (cast ':' : u8))]
+    (while (and (>= colon 0) (< (+ colon 1) n))
+      (when
+        (and
+          (= (string.string-ref value (+ colon 1)) '/')
+          (!= colon 1)
+          (not (config-quoted-path-at? value quoted-path (- colon 2))))
+        (return true))
+      (set! colon (string.index-of-byte value (+ colon 1) (cast ':' : u8))))
+    false))
+
+(define (config-redact [value : (& str)] [sensitive : bool]) : String
+  (if (or sensitive (config-contains-url? value ""))
+    "<redacted>"
+    (string.copy value)))
+
+(define (config-manifest-error-detail [message : (& str)] [path : (& str)]) : String
+  (let
+    [quoted-path : String (str_cat.str-cat-scoped "'" path "'")]
+    (if (config-contains-url? message (& quoted-path))
       "<redacted>"
-      (string.copy value))))
+      (string.copy message))))
 
 (defstruct ConfigOutput
   (structured bool)
@@ -893,10 +926,10 @@
                       (string.int->string
                         (diag.compiler-diagnostic-col (& (deref diagnostic))))
                       ": "
-                      (config-redact
+                      (config-manifest-error-detail
                         (diag.compiler-diagnostic-message-ref
                           (& (deref diagnostic)))
-                        false)))
+                        (& path))))
                   1]
                 [(Ok manifest)
                   (let

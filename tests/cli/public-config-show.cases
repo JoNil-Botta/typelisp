@@ -187,6 +187,12 @@ stdout empty
 stderr not-contains diagnostic-marker
 stderr contains redaction.pkg:1:
 stderr contains unknown manifest field `unknown-setting`
+step sensitive-manifest-path
+exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" config show --manifest-path "Q:/project/https:/diagnostic-marker/missing.pkg"
+exit 1
+stdout empty
+stderr contains <redacted>:1:1: <redacted>
+stderr not-contains diagnostic-marker
 step windows-tool-origins
 exec env {{clean}} XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" TYPELISP_WINDOWS_CLANG=SECRET_WINDOWS_TOOL TYPELISP_WINDOWS_LINK=SECRET_WINDOWS_TOOL TYPELISP_WINDOWS_LIB=SECRET_WINDOWS_TOOL "{{compiler}}" config show --manifest-path fixture.pkg --format json > "{{dir}}/actual"
 stderr empty

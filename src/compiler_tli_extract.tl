@@ -3425,8 +3425,8 @@
                     (for [ii (iterator.range 0 instrs.len)]
                       (match (& (array-ref instrs.slots ii))
                         [(or (ir.CompilerIrInstr.Call _ _ _ _)
-                             (ir.CompilerIrInstr.CallIndirect _ _ _ _)
-                             (ir.CompilerIrInstr.CallIndirectC _ _ _ _)
+                             (ir.CompilerIrInstr.CallIndirect _)
+                             (ir.CompilerIrInstr.CallIndirectC _)
                              (ir.CompilerIrInstr.TailCall _ _ _)
                              (ir.CompilerIrInstr.TailCallIndirect _ _ _))
                           (set! ok false)]

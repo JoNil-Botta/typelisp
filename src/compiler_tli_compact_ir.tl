@@ -566,16 +566,16 @@
           (array-ref out 0)
           (tli-ir-enc-value! tables interns st whole-externs v))
         (tli.TliCompactCallArgs out -1))]
-    [(ir.CompilerIrCallArgs.Two a b)
+    [(ir.CompilerIrCallArgs.Two pair)
       (let
         [out : (__tl_dyn-array tli.TliCompactValue)
           (__tl_make-array tli.TliCompactValue 2)]
         (set!
           (array-ref out 0)
-          (tli-ir-enc-value! tables interns st whole-externs a))
+          (tli-ir-enc-value! tables interns st whole-externs (& pair.first)))
         (set!
           (array-ref out 1)
-          (tli-ir-enc-value! tables interns st whole-externs b))
+          (tli-ir-enc-value! tables interns st whole-externs (& pair.second)))
         (tli.TliCompactCallArgs out -1))]
     [(ir.CompilerIrCallArgs.Array vals)
       (let
@@ -633,10 +633,24 @@
     [(ir.CompilerIrBinOp.BitAnd) (tli.TliCompactBinOp.BitAnd)]
     [(ir.CompilerIrBinOp.BitOr) (tli.TliCompactBinOp.BitOr)]
     [(ir.CompilerIrBinOp.BitXor) (tli.TliCompactBinOp.BitXor)]
-    [(ir.CompilerIrBinOp.Shl ty)
-      (tli.TliCompactBinOp.Shl (tli-compact-type-from-ast pools interns ty))]
-    [(ir.CompilerIrBinOp.Shr ty)
-      (tli.TliCompactBinOp.Shr (tli-compact-type-from-ast pools interns ty))]
+    [(or (ir.CompilerIrBinOp.ShlI8) (ir.CompilerIrBinOp.ShlI16)
+         (ir.CompilerIrBinOp.ShlI32) (ir.CompilerIrBinOp.ShlI64)
+         (ir.CompilerIrBinOp.ShlU8) (ir.CompilerIrBinOp.ShlU16)
+         (ir.CompilerIrBinOp.ShlU32) (ir.CompilerIrBinOp.ShlU64)
+         (ir.CompilerIrBinOp.ShlOther))
+      (let
+        [ty : ast.AstType (ir.compiler-ir-binop-shift-count-type op)]
+        (tli.TliCompactBinOp.Shl
+          (tli-compact-type-from-ast pools interns (& ty))))]
+    [(or (ir.CompilerIrBinOp.ShrI8) (ir.CompilerIrBinOp.ShrI16)
+         (ir.CompilerIrBinOp.ShrI32) (ir.CompilerIrBinOp.ShrI64)
+         (ir.CompilerIrBinOp.ShrU8) (ir.CompilerIrBinOp.ShrU16)
+         (ir.CompilerIrBinOp.ShrU32) (ir.CompilerIrBinOp.ShrU64)
+         (ir.CompilerIrBinOp.ShrOther))
+      (let
+        [ty : ast.AstType (ir.compiler-ir-binop-shift-count-type op)]
+        (tli.TliCompactBinOp.Shr
+          (tli-compact-type-from-ast pools interns (& ty))))]
     [(ir.CompilerIrBinOp.Rotr) (tli.TliCompactBinOp.Rotr)]))
 
 (define (tli-ir-enc-unop [op : (& ir.CompilerIrUnOp)]) : tli.TliCompactUnOp
@@ -729,20 +743,20 @@
         (tli-ir-enc-fn-symbol! tables interns st whole-externs callee)
         (tli-ir-enc-call-args! tables interns st whole-externs args)
         (tli-compact-type-from-ast pools interns ty))]
-    [(ir.CompilerIrInstr.CallIndirect dst callee args ty)
+    [(ir.CompilerIrInstr.CallIndirect payload)
       (set! st.has-call? true)
       (tli.TliCompactInstr.CallIndirect
-        dst
-        (tli-ir-enc-value! tables interns st whole-externs callee)
-        (tli-ir-enc-call-args! tables interns st whole-externs args)
-        (tli-compact-type-from-ast pools interns ty))]
-    [(ir.CompilerIrInstr.CallIndirectC dst callee args ty)
+        payload.dst
+        (tli-ir-enc-value! tables interns st whole-externs (& payload.callee))
+        (tli-ir-enc-call-args! tables interns st whole-externs (& payload.args))
+        (tli-compact-type-from-ast pools interns (& payload.ty)))]
+    [(ir.CompilerIrInstr.CallIndirectC payload)
       (set! st.has-call? true)
       (tli.TliCompactInstr.CallIndirectC
-        dst
-        (tli-ir-enc-value! tables interns st whole-externs callee)
-        (tli-ir-enc-call-args! tables interns st whole-externs args)
-        (tli-compact-type-from-ast pools interns ty))]
+        payload.dst
+        (tli-ir-enc-value! tables interns st whole-externs (& payload.callee))
+        (tli-ir-enc-call-args! tables interns st whole-externs (& payload.args))
+        (tli-compact-type-from-ast pools interns (& payload.ty)))]
     [(ir.CompilerIrInstr.TailCall callee args ty)
       (set! st.has-call? true)
       (tli.TliCompactInstr.TailCall
@@ -2069,14 +2083,15 @@
       (ir.CompilerIrValue.F64 (cast bits : u64))]
     [(tli.TliCompactValue.Bool b) (ir.CompilerIrValue.Bool b)]
     [(tli.TliCompactValue.Char c) (ir.CompilerIrValue.Char (cast c : char))]
-    [(tli.TliCompactValue.String s) (ir.CompilerIrValue.String (string.copy s))]
+    [(tli.TliCompactValue.String s)
+      (ir.CompilerIrValue.String (box (string.copy s)))]
     [(tli.TliCompactValue.StrDesc s)
-      (ir.CompilerIrValue.StrDesc (string.copy s))]
+      (ir.CompilerIrValue.StrDesc (box (string.copy s)))]
     [(tli.TliCompactValue.Bytes raw)
-      (ir.CompilerIrValue.Bytes (tli-compact-string-from-bytes raw))]
+      (ir.CompilerIrValue.Bytes (box (tli-compact-string-from-bytes raw)))]
     [(tli.TliCompactValue.Unit) (ir.CompilerIrValue.Unit)]
     [(tli.TliCompactValue.StaticArray raw)
-      (ir.CompilerIrValue.StaticArray (tli-compact-string-from-bytes raw))]))
+      (ir.CompilerIrValue.StaticArray (box (tli-compact-string-from-bytes raw)))]))
 
 (define (tli-compact-dec-call-args [args : (& tli.TliCompactCallArgs)]) : ir.CompilerIrCallArgs
   (let
@@ -2096,7 +2111,7 @@
           (ir.CompilerIrCallArgs.One
             (tli-compact-dec-value (& (array-ref args.args 0))))]
         [(= n 2)
-          (ir.CompilerIrCallArgs.Two
+          (ir.compiler-ir-call-args-two
             (tli-compact-dec-value (& (array-ref args.args 0)))
             (tli-compact-dec-value (& (array-ref args.args 1))))]
         [else
@@ -2134,9 +2149,13 @@
     [(tli.TliCompactBinOp.BitOr) (ir.CompilerIrBinOp.BitOr)]
     [(tli.TliCompactBinOp.BitXor) (ir.CompilerIrBinOp.BitXor)]
     [(tli.TliCompactBinOp.Shl ty)
-      (ir.CompilerIrBinOp.Shl (tli-compact-type-to-ast pools ty))]
+      (let
+        [ast-ty : ast.AstType (tli-compact-type-to-ast pools ty)]
+        (ir.compiler-ir-binop-shl (& ast-ty)))]
     [(tli.TliCompactBinOp.Shr ty)
-      (ir.CompilerIrBinOp.Shr (tli-compact-type-to-ast pools ty))]
+      (let
+        [ast-ty : ast.AstType (tli-compact-type-to-ast pools ty)]
+        (ir.compiler-ir-binop-shr (& ast-ty)))]
     [(tli.TliCompactBinOp.Rotr) (ir.CompilerIrBinOp.Rotr)]))
 
 (define (tli-compact-dec-unop [op : (& tli.TliCompactUnOp)]) : ir.CompilerIrUnOp
@@ -2222,13 +2241,13 @@
         (tli-compact-dec-call-args a)
         (tli-compact-type-to-ast pools t))]
     [(tli.TliCompactInstr.CallIndirect d c a t)
-      (ir.CompilerIrInstr.CallIndirect
+      (ir.ir-instr-call-indirect
         d
         (tli-compact-dec-value c)
         (tli-compact-dec-call-args a)
         (tli-compact-type-to-ast pools t))]
     [(tli.TliCompactInstr.CallIndirectC d c a t)
-      (ir.CompilerIrInstr.CallIndirectC
+      (ir.ir-instr-call-indirect-c
         d
         (tli-compact-dec-value c)
         (tli-compact-dec-call-args a)

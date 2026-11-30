@@ -14558,7 +14558,7 @@
     [len : i64 (string.string-length text)]
     (if (= len 0)
       (ir.compiler-ir-value-seq2 (I64 0) (I64 0))
-      (ir.compiler-ir-value-seq2 (String (string.copy text)) (I64 len)))))
+      (ir.compiler-ir-value-seq2 (String (box (string.copy text))) (I64 len)))))
 
 (define (lower-materialize
   [state : LowerState]
@@ -14651,7 +14651,8 @@
     [(Bool b) (Bool b)]
     [(Char c) (Char c)]
     [(String string-id)
-      (String (ci.intern-source-name-session-handle-str source-names string-id))]
+      (String
+        (box (ci.intern-source-name-session-handle-str source-names string-id)))]
     [(Unit) Unit]))
 
 (define (lower-binop [op : ast.AstBinOp] [rhs-ty : ast.AstType]) : ir.CompilerIrBinOp
@@ -14672,8 +14673,8 @@
     [(BitAnd) BitAnd]
     [(BitOr) BitOr]
     [(BitXor) BitXor]
-    [(Shl) (Shl rhs-ty)]
-    [(Shr) (Shr rhs-ty)]))
+    [(Shl) (ir.compiler-ir-binop-shl (& rhs-ty))]
+    [(Shr) (ir.compiler-ir-binop-shr (& rhs-ty))]))
 
 (define (lower-unop [op : ast.AstUnOp]) : ir.CompilerIrUnOp
   (match op
@@ -16134,7 +16135,7 @@
                 (if (> left 0)
                   (lower-emit-binop-borrowed
                     bits-state
-                    (Shl (I64))
+                    (ShlI64)
                     bits-value
                     (& (I64 left))
                     (& (I64)))
@@ -16143,7 +16144,7 @@
                 [(Expr shl-state shl-value _)
                   (match (lower-emit-binop-borrowed
                     shl-state
-                    (Shr (I64))
+                    (ShrI64)
                     shl-value
                     (& (I64 right))
                     (&
@@ -16214,7 +16215,7 @@
                       (if (> byte-offset 0)
                         (lower-emit-binop-borrowed
                           mask-state
-                          (Shl (I64))
+                          (ShlI64)
                           mask-value
                           (& (I64 (* byte-offset 8)))
                           (& (I64)))
@@ -17345,21 +17346,21 @@
   (match (& value)
     [(ir.CompilerIrValue.String text)
       (let
-        [len : i64 (string.string-length (& text))]
+        [len : i64 (string.string-length text)]
         (Fields
           state
           (if (= len 0)
             (I64 0)
-            (String (string.copy (& text))))
+            (String (box (string.copy text))))
           (I64 len)))]
     [(ir.CompilerIrValue.StrDesc text)
       (let
-        [len : i64 (string.string-length (& text))]
+        [len : i64 (string.string-length text)]
         (Fields
           state
           (if (= len 0)
             (I64 0)
-            (String (string.copy (& text))))
+            (String (box (string.copy text))))
           (I64 len)))]
     [_
       (if (lower-type-register-group? ctx ty)
@@ -18183,18 +18184,18 @@
                         (& (ast.AstLiteral.String text-id))
                         (& (ast.AstType.String)))]
                     (match lit-val
-                      [(ir.CompilerIrValue.String text)
+                      [(ir.CompilerIrValue.String text-box)
                         (lower-materialize-at-expr
                           ctx
                           state
-                          (ir.CompilerIrValue.StrDesc text)
+                          (ir.CompilerIrValue.StrDesc text-box)
                           expr-ty
                           origin)]
                       [_
                         (lower-materialize-at-expr
                           ctx
                           state
-                          (ir.CompilerIrValue.StrDesc "")
+                          (ir.CompilerIrValue.StrDesc (box ""))
                           expr-ty
                           origin)]))]
                 [_
@@ -18208,7 +18209,7 @@
                               ctx
                               inner-state
                               (ir.CompilerIrValue.StrDesc
-                                (string.copy (& text)))
+                                (box (string.copy text)))
                               expr-ty
                               origin)]
                           [_
@@ -29364,11 +29365,11 @@
         ty)]
     (if (and contextual? (lower-str-ref-type? ctx ty))
       (match value
-        [(ir.CompilerIrValue.String text)
+        [(ir.CompilerIrValue.String text-box)
           (lower-materialize-at-expr
             ctx
             state
-            (ir.CompilerIrValue.StrDesc text)
+            (ir.CompilerIrValue.StrDesc text-box)
             ty
             origin)]
         [_ (lower-materialize-at-expr ctx state value ty origin)])
@@ -29399,7 +29400,12 @@
     [(Literal lit)
       (lower-expr-literal scope.ctx state lit expr-ty origin false)]
     [(BinaryData bytes)
-      (lower-materialize-at-expr scope.ctx state (Bytes bytes) expr-ty origin)]
+      (lower-materialize-at-expr
+        scope.ctx
+        state
+        (Bytes (box bytes))
+        expr-ty
+        origin)]
     [(SpmdProgramIndex)
       (let
         [data (lower-state-box state)]
@@ -30557,7 +30563,7 @@
             [(ir.CompilerIrValue.String text)
               (lower-materialize
                 next-state
-                (ir.CompilerIrValue.StrDesc (string.copy (& text)))
+                (ir.CompilerIrValue.StrDesc (box (string.copy text)))
                 expected-ty)]
             [_
               (Ok
@@ -34361,8 +34367,12 @@
         (ast.clone-ast-type ty))]
     [(Indirect func-value)
       (if c-abi?
-        (CallIndirectC dst func-value args (ast.clone-ast-type ty))
-        (CallIndirect dst func-value args (ast.clone-ast-type ty)))]))
+        (ir.ir-instr-call-indirect-c
+          dst
+          func-value
+          args
+          (ast.clone-ast-type ty))
+        (ir.ir-instr-call-indirect dst func-value args (ast.clone-ast-type ty)))]))
 
 (define (lower-call-target-store-result-instr
   [state : LowerState]
@@ -38835,7 +38845,7 @@
             (Call
               var-id
               (lower-atomic-pointer-raw-symbol name elem-ty)
-              (Two ptr value)
+              (ir.compiler-ir-call-args-two ptr value)
               (lower-one-word-register-storage-type ctx result-ty))
             origin)
           (Var var-id)
@@ -39141,7 +39151,7 @@
             (Call
               var-id
               (lower-atomic-raw-symbol symbol)
-              (Two ptr value)
+              (ir.compiler-ir-call-args-two ptr value)
               (lower-one-word-register-storage-type ctx result-ty))
             origin)
           (Var var-id)
@@ -52591,9 +52601,7 @@
       (Bool))))
 
 (define (lower-vector-map-binop-shift? [op : (& ir.CompilerIrBinOp)]) : bool
-  (match op
-    [(or (Shl _) (Shr _)) true]
-    [_ false]))
+  (ir.compiler-ir-binop-shift? op))
 
 (define (lower-emit-checked-vector-shift
   [state : LowerState]
@@ -54765,21 +54773,7 @@
       (match right
         [(BitXor) true]
         [_ false])]
-    [(Shl left-count-ty)
-      (match right
-        [(Shl right-count-ty)
-          (tc_core.tc-type-eq
-            (ast.clone-ast-type left-count-ty)
-            (ast.clone-ast-type right-count-ty))]
-        [_ false])]
-    [(Shr left-count-ty)
-      (match right
-        [(Shr right-count-ty)
-          (tc_core.tc-type-eq
-            (ast.clone-ast-type left-count-ty)
-            (ast.clone-ast-type right-count-ty))]
-        [_ false])]
-    [_ false]))
+    [_ (and (ir.compiler-ir-binop-shift? left) (= (deref left) (deref right)))]))
 
 (define (lower-vector-map-value-key-eq?
   [left : (& LowerVectorMapValueKey)]
@@ -57364,8 +57358,8 @@
                       (tc_core.tc-type-without-regions right-ty)]
                     [typed-ir-op : ir.CompilerIrBinOp
                       (match ast-op
-                        [(Shl) (Shl (lower-global-shared-view count-ty))]
-                        [_ (Shr (lower-global-shared-view count-ty))])]
+                        [(Shl) (ir.compiler-ir-binop-shl (& count-ty))]
+                        [_ (ir.compiler-ir-binop-shr (& count-ty))])]
                     (if (and
                       (tc_core.tc-integer-type?
                         (lower-global-shared-view count-ty))
@@ -64800,8 +64794,9 @@
                       (lower-emit-load
                         s
                         (Bytes
-                          (byte_buf_core.byte-buf-builder-finish-string
-                            (& bytes)))
+                          (box
+                            (byte_buf_core.byte-buf-builder-finish-string
+                              (& bytes))))
                         (U64)))
                     (I64 0)
                     lanes
@@ -64876,12 +64871,12 @@
                     (lower-emit-binop s (Mul) word (I64 factor) (U64)))]
                 [group
                   (lower-built-value
-                    (lower-emit-binop s (Shr (I64)) product (I64 shift) (U64)))]
+                    (lower-emit-binop s (ShrI64) product (I64 shift) (U64)))]
                 [placed
                   (lower-built-value
                     (lower-emit-binop
                       s
-                      (Shl (I64))
+                      (ShlI64)
                       group
                       (I64 (* i per-word))
                       (U64)))]
@@ -65159,7 +65154,7 @@
     (let
       [end-bit
         (lower-built-value
-          (lower-emit-binop s (Shl (U64)) (I64 1) remaining (U64)))]
+          (lower-emit-binop s (ShlU64) (I64 1) remaining (U64)))]
       (lower-state-emit s (BinOp bits (Sub) end-bit (I64 1) (U64))))
     (lower-spmd-jump-to s ready)
     (Var bits)))
@@ -72315,7 +72310,7 @@
           (tc_core.tc-context-source-names ctx)
           lit
           ty))]
-    [(BinaryData bytes) (Ok (Bytes bytes))]
+    [(BinaryData bytes) (Ok (Bytes (box bytes)))]
     [(SpmdProgramIndex) (Ok (I64 0))]
     [(SpmdProgramCount) (Ok (I64 1))]
     [(Var name)
@@ -72378,7 +72373,8 @@
         (lower-static-array-encode! ctx names values ty (&mut bytes))]
       [_ false])
       (Ok
-        (StaticArray (byte_buf_core.byte-buf-builder-finish-string (& bytes))))
+        (StaticArray
+          (box (byte_buf_core.byte-buf-builder-finish-string (& bytes)))))
       (Err (box (lower-diagnostic "lower: unsupported global initializer"))))))
 
 ;; Appends the elements' little-endian bytes. False unless `ty` is `(Array T N)`
@@ -74186,7 +74182,7 @@
           ;; checked dispatch signature before the indirect call so ABI lowering
           ;; never has to infer the signature from an untyped cache word.
           (Cast base (Var cached-word-var) (I64) fn-ty)
-          (CallIndirect (+ base 1) (Var base) args ret-ty)))]
+          (ir.ir-instr-call-indirect (+ base 1) (Var base) args ret-ty)))]
     [_
       (let
         [ret-instr : ir.CompilerIrInstr
@@ -74198,7 +74194,7 @@
             ;; checked dispatch signature before the indirect call so ABI lowering
             ;; never has to infer the signature from an untyped cache word.
             (Cast base (Var cached-word-var) (I64) fn-ty)
-            (CallIndirect (+ base 1) (Var base) args ret-ty)
+            (ir.ir-instr-call-indirect (+ base 1) (Var base) args ret-ty)
             ret-instr)))]))
 
 (define (lower-dispatch-select-block
@@ -74252,7 +74248,7 @@
       (ir.CompilerIrInstr.Cast (+ base 3) (Var (+ base 2)) (I64) fn-ty))
     (ir.compiler-ir-instr-builder-push!
       (&mut instrs)
-      (ir.CompilerIrInstr.CallIndirect (+ base 4) (Var (+ base 3)) args ret-ty))
+      (ir.ir-instr-call-indirect (+ base 4) (Var (+ base 3)) args ret-ty))
     (unless never? (ir.compiler-ir-instr-builder-push! (&mut instrs) ret-instr))
     (Block label (ir.compiler-ir-instr-builder-to-seq instrs))))
 

@@ -176,12 +176,12 @@
         s
         (opt.opt-copy-env-push
           s
-          (opt.OptCopyEntry.PackWord index (+ index 1) (String "arena")))))
+          (opt.OptCopyEntry.PackWord index (+ index 1) (String (box "arena"))))))
     (let
       [fork
         (opt.opt-copy-env-push
           (copy-test-prefix (& s) 2)
-          (opt.OptCopyEntry.PackWord 90 91 (String "fork")))]
+          (opt.OptCopyEntry.PackWord 90 91 (String (box "fork"))))]
       (test.assert-i64-eq s.len 9 "original length")
       (test.assert-i64-eq fork.len 3 "fork length")
       (copy-test-wide-entry (& s) 8 8 9 "arena")

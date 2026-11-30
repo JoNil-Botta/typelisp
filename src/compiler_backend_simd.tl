@@ -274,7 +274,8 @@
         [(F64) "vmulpd"]
         [(F32) "vmulps"]
         [_ ""])]
-    [(Shl _)
+    [(or (ShlI8) (ShlI16) (ShlI32) (ShlI64) (ShlU8) (ShlU16) (ShlU32) (ShlU64)
+         (ShlOther))
       (match elem-ty
         [(or (I64) (U64)) "vpsllvq"]
         [(or (I32) (U32)) "vpsllvd"]
@@ -283,7 +284,8 @@
             "vpsllvw"
             "")]
         [_ ""])]
-    [(Shr _)
+    [(or (ShrI8) (ShrI16) (ShrI32) (ShrI64) (ShrU8) (ShrU16) (ShrU32) (ShrU64)
+         (ShrOther))
       (match elem-ty
         [(I64)
           (if avx512?
@@ -408,12 +410,11 @@
 (define (compiler-backend-avx2-i64-vector-shr?
   [op : (& op compiler_ir_types.CompilerIrBinOp)]
   [elem-ty : (& elem-ty compiler_ast_types.AstType)]) : bool
-  (match op
-    [(Shr _)
-      (match elem-ty
-        [(I64) true]
-        [_ false])]
-    [_ false]))
+  (and
+    (compiler_ir_types.compiler-ir-binop-shr? op)
+    (match elem-ty
+      [(I64) true]
+      [_ false])))
 
 (define (compiler-backend-byte-vector-mul?
   [op : (& op compiler_ir_types.CompilerIrBinOp)]
@@ -429,14 +430,14 @@
 (define (compiler-backend-narrow-vector-shift-mnemonic
   [op : compiler_ir_types.CompilerIrBinOp]
   [elem-ty : (& elem-ty compiler_ast_types.AstType)]) : String
-  (match op
-    [(Shl _) "vpsllvd"]
-    [(Shr _)
+  (cond
+    [(compiler_ir_types.compiler-ir-binop-shl? (& op)) "vpsllvd"]
+    [(compiler_ir_types.compiler-ir-binop-shr? (& op))
       (match elem-ty
         [(or (I16) (I8)) "vpsravd"]
         [(or (U16) (U8)) "vpsrlvd"]
         [_ ""])]
-    [_ ""]))
+    [else ""]))
 
 (define (compiler-backend-narrow-vector-widen-mnemonic
   [elem-ty : (& elem-ty compiler_ast_types.AstType)]) : String

@@ -856,7 +856,7 @@
   (match args
     [(Nil) (compiler-live-set-empty)]
     [(One value) (compiler-live-value-vars (& value))]
-    [(Two a b) (compiler-live-values2-vars (& a) (& b))]
+    [(Two pair) (compiler-live-values2-vars (& pair.first) (& pair.second))]
     [(or (Array values) (Sret values _))
       (compiler-live-call-args-array-vars (& values) 0)]))
 

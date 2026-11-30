@@ -76,6 +76,13 @@
   (storage-words (__tl_dyn-array i64))
   (storage-invalid (__tl_dyn-array bool)))
 
+(defstruct DeclaredExtent
+  (block i64)
+  (pos i64)
+  (dst i64)
+  (source i64)
+  (words i64))
+
 (define (facts
   [bases : i64]
   [params : ir.CompilerIrParamSeq]
@@ -84,6 +91,14 @@
   [vars : i64]) : StorageFacts
   (let
     [dense : ir.CompilerIrBlockSeq (ir.compiler-ir-block-list-seq blocks)]
+    [hidden-return-var : i64
+      (match (& abi)
+        [(ir.CompilerIrFunctionAbi.ReturnStorage boxed)
+          (if (and (>= boxed.index 0) (< boxed.index params.len))
+            (match (ir.compiler-ir-param-seq-borrow (& params) boxed.index)
+              [(ir.CompilerIrParam.Param _ _ hidden) hidden])
+            -1)]
+        [_ -1])]
     [out : StorageFacts
       (StorageFacts
         bases
@@ -93,10 +108,12 @@
         (__tl_make-array i64 vars)
         (__tl_make-array i64 vars)
         (__tl_make-array i64 vars)
-        (__tl_make-array i64 vars)
-        (__tl_make-array i64 vars)
-        (__tl_make-array bool vars))]
-    [extents? : bool false]
+        (__tl_make-array i64 0)
+        (__tl_make-array i64 0)
+        (__tl_make-array bool 0))]
+    [extents : (__tl_dyn-array DeclaredExtent)
+      (__tl_make-array DeclaredExtent 0)]
+    [extent-count : i64 0]
     [i : i64 0]
     (while (< i out.params.len)
       (begin
@@ -116,8 +133,9 @@
         (match (ir.compiler-ir-block-seq-borrow out.blocks i)
           [(ir.CompilerIrBlock.Block _ instrs)
             (let
+              [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
               [p : i64 0]
-              (while (< p (ir.compiler-ir-instr-seq-count instrs))
+              (while (< p count)
                 (let
                   [instr (ir.compiler-ir-instr-seq-borrow instrs p)]
                   [dst : i64 (ir.compiler-ir-instr-dst instr)]
@@ -128,21 +146,41 @@
                   ;; at every use. Other variables retain the single-definition
                   ;; rule, including aliases and local allocation addresses.
                   [identity? : bool
+                    (and
+                      (>= hidden-return-var 0)
+                      (= dst hidden-return-var)
+                      (match instr
+                        [(ir.CompilerIrInstr.Mov
+                            target
+                            (ir.CompilerIrValue.Var source)
+                            (ast.AstType.U64))
+                          (= target source)]
+                        [_ false]))]
+                  (when
+                    (>= dst 0)
                     (match instr
-                      [(ir.CompilerIrInstr.Mov
-                          target
-                          (ir.CompilerIrValue.Var source)
-                          (ast.AstType.U64))
-                        (and
-                          (= target source)
-                          (match (incoming-range out target)
-                            [(StorageRange.Range _ _) true]
-                            [_ false]))]
-                      [_ false])]
-                  (match instr
-                    [(ir.CompilerIrInstr.AddrOf _ _ words)
-                      (unless (= words 0) (set! extents? true))]
-                    [_ unit])
+                      [(ir.CompilerIrInstr.AddrOf addr-dst addr-source words)
+                        (unless
+                          (= words 0)
+                          (when
+                            (= extent-count (array-length extents))
+                            (let
+                              [next-cap : i64
+                                (if (= extent-count 0)
+                                  8
+                                  (* extent-count 2))]
+                              [grown : (__tl_dyn-array DeclaredExtent)
+                                (__tl_make-array DeclaredExtent next-cap)]
+                              [k : i64 0]
+                              (while (< k extent-count)
+                                (set! (array-ref grown k) (array-ref extents k))
+                                (set! k (+ k 1)))
+                              (set! extents grown)))
+                          (set!
+                            (array-ref extents extent-count)
+                            (DeclaredExtent i p addr-dst addr-source words))
+                          (set! extent-count (+ extent-count 1)))]
+                      [_ unit]))
                   (when
                     (and (>= dst 0) (< dst vars) (not identity?))
                     (set!
@@ -152,73 +190,86 @@
                     (set! (array-ref out.definition-pos dst) p))
                   (set! p (+ p 1)))))])
         (set! i (+ i 1))))
-    ;; With no declared extent, these three zero-initialized tables cannot
-    ;; acquire an owner, word count or invalid bit in either storage walk.
-    (when extents? (storage-facts! (&mut out)))
+    ;; With no declared extent, the three storage tables stay zero-length and
+    ;; neither pass runs.
+    (when
+      (> extent-count 0)
+      (set! out.storage-owner (__tl_make-array i64 vars))
+      (set! out.storage-words (__tl_make-array i64 vars))
+      (set! out.storage-invalid (__tl_make-array bool vars))
+      (storage-facts! (&mut out) (& extents) extent-count))
     out))
 
 ;; A positive AddrOf extent declares one object over exactly these slots.
 ;; Adjacency alone never establishes ownership of an earlier independent slot.
 ;; The declaration must sit immediately after its complete physical run.
+;; Returns true when at least one `storage-owner` slot was claimed.
 (define (storage-declare!
   [facts : (&mut facts StorageFacts)]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [position : i64]
   [dst : i64]
   [source : i64]
-  [words : i64]) : unit
-  (when
-    (single? facts dst)
-    (set! (array-ref facts.storage-words dst) words)
-    (when
-      (not (= words 0))
-      (if (or
-        (< words 0)
-        (> words position)
-        (> words (+ source 1))
-        (not (single? facts source))
-        (> words 1152921504606846975))
-        (set! (array-ref facts.storage-invalid dst) true)
-        (let
-          [last : ir.CompilerIrInstr
-            (ir.compiler-ir-instr-seq-ref instrs (- position 1))]
-          [i : i64 0]
-          [valid? : bool true]
-          (while (< i words)
-            (let
-              [slot : i64 (- source i)]
-              [part : ir.CompilerIrInstr
-                (ir.compiler-ir-instr-seq-ref instrs (- (- position 1) i))]
-              [same? : bool
-                (match part
-                  [(ir.CompilerIrInstr.Alloc var ty)
-                    (and
-                      (= var slot)
-                      (single? facts slot)
-                      (match (ir.compiler-ir-global-shared-view last)
-                        [(ir.CompilerIrInstr.Alloc _ expected)
-                          (ast.ast-type-eq-with-seg-bases?
-                            facts.bases
-                            ty
-                            expected)]
-                        [_ false]))]
-                  [_ false])]
-              (unless same? (set! valid? false))
-              (set! i (+ i 1))))
-          (if (not valid?)
+  [words : i64]) : bool
+  (if (not (single? facts dst))
+    false
+    (begin
+      (set! (array-ref facts.storage-words dst) words)
+      (if (= words 0)
+        false
+        (if (or
+          (< words 0)
+          (> words position)
+          (> words (+ source 1))
+          (not (single? facts source))
+          (> words 1152921504606846975))
+          (begin
             (set! (array-ref facts.storage-invalid dst) true)
-            (begin
-              (set! i 0)
-              (while (< i words)
-                (let
-                  [slot : i64 (- source i)]
-                  [previous : i64 (array-ref facts.storage-owner slot)]
-                  (when
-                    (and (> previous 0) (not (= previous (+ dst 1))))
-                    (set! (array-ref facts.storage-invalid (- previous 1)) true)
-                    (set! (array-ref facts.storage-invalid dst) true))
-                  (set! (array-ref facts.storage-owner slot) (+ dst 1))
-                  (set! i (+ i 1)))))))))))
+            false)
+          (let
+            [last (ir.compiler-ir-instr-seq-borrow instrs (- position 1))]
+            [i : i64 0]
+            [valid? : bool true]
+            (while (and valid? (< i words))
+              (let
+                [slot : i64 (- source i)]
+                [part
+                  (ir.compiler-ir-instr-seq-borrow instrs (- (- position 1) i))]
+                [same? : bool
+                  (match part
+                    [(ir.CompilerIrInstr.Alloc var ty)
+                      (and
+                        (= var slot)
+                        (single? facts slot)
+                        (match last
+                          [(ir.CompilerIrInstr.Alloc _ expected)
+                            (ast.ast-type-eq-with-seg-bases?
+                              facts.bases
+                              (ast.clone-ast-type ty)
+                              (ast.clone-ast-type expected))]
+                          [_ false]))]
+                    [_ false])]
+                (unless same? (set! valid? false))
+                (set! i (+ i 1))))
+            (if (not valid?)
+              (begin
+                (set! (array-ref facts.storage-invalid dst) true)
+                false)
+              (begin
+                (set! i 0)
+                (while (< i words)
+                  (let
+                    [slot : i64 (- source i)]
+                    [previous : i64 (array-ref facts.storage-owner slot)]
+                    (when
+                      (and (> previous 0) (not (= previous (+ dst 1))))
+                      (set!
+                        (array-ref facts.storage-invalid (- previous 1))
+                        true)
+                      (set! (array-ref facts.storage-invalid dst) true))
+                    (set! (array-ref facts.storage-owner slot) (+ dst 1))
+                    (set! i (+ i 1))))
+                true))))))))
 
 ;; A claimed storage slot cannot simultaneously be an independent scalar
 ;; value. Ordinary aliases created with AddrOf are checked separately below.
@@ -231,63 +282,82 @@
         (> owner 0)
         (set! (array-ref facts.storage-invalid (- owner 1)) true)))))
 
-(define (storage-facts! [facts : (&mut facts StorageFacts)]) : unit
+(define (storage-facts!
+  [facts : (&mut facts StorageFacts)]
+  [extents : (& extents (__tl_dyn-array DeclaredExtent))]
+  [extent-count : i64]) : unit
   (let
     [blocks : ir.CompilerIrBlockSeq
       (owned_view.compiler-owned-reference-shared-view (& facts.blocks))]
-    [pass : i64 0]
-    [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
-    (while (< pass 2)
+    [claimed? : bool false]
+    [e : i64 0]
+    ;; Pass 0: declare only the recorded non-zero AddrOf extents directly
+    ;; without rescanning every instruction in the function.
+    (while (< e extent-count)
       (let
+        [ext : DeclaredExtent (array-ref extents e)]
+        (match (ir.compiler-ir-block-seq-borrow blocks ext.block)
+          [(ir.CompilerIrBlock.Block _ instrs)
+            (when
+              (storage-declare!
+                facts
+                instrs
+                ext.pos
+                ext.dst
+                ext.source
+                ext.words)
+              (set! claimed? true))])
+        (set! e (+ e 1))))
+    ;; Pass 1 only reads `storage-owner`; if no extent claimed any slot,
+    ;; nothing can be invalidated by value uses.
+    (when
+      claimed?
+      (let
+        [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
         [b : i64 0]
         (while (< b facts.blocks.len)
-          (begin
-            (match (ir.compiler-ir-block-seq-borrow blocks b)
-              [(ir.CompilerIrBlock.Block _ instrs)
-                (let
-                  [i : i64 0]
-                  (while (< i (ir.compiler-ir-instr-seq-count instrs))
-                    (let
-                      [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
-                      (if (= pass 0)
-                        (match instr
-                          [(ir.CompilerIrInstr.AddrOf dst source words)
-                            (storage-declare! facts instrs i dst source words)]
-                          [_ unit])
-                        (match instr
-                          [(ir.CompilerIrInstr.AddrOf dst source _)
+          (match (ir.compiler-ir-block-seq-borrow blocks b)
+            [(ir.CompilerIrBlock.Block _ instrs)
+              (let
+                [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
+                [i : i64 0]
+                (while (< i count)
+                  (let
+                    [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
+                    (match instr
+                      [(ir.CompilerIrInstr.AddrOf dst source _)
+                        (when
+                          (and
+                            (>= source 0)
+                            (< source (array-length facts.storage-owner)))
+                          (let
+                            [owner : i64 (array-ref facts.storage-owner source)]
                             (when
-                              (and
-                                (>= source 0)
-                                (< source (array-length facts.storage-owner)))
-                              (let
-                                [owner : i64
-                                  (array-ref facts.storage-owner source)]
-                                (when
-                                  (and (> owner 0) (not (= owner (+ dst 1))))
-                                  (set!
-                                    (array-ref
-                                      facts.storage-invalid
-                                      (- owner 1))
-                                    true))))]
-                          [_
-                            (let
-                              [short : ir.CompilerIrShortVarUses
-                                (ir.compiler-ir-instr-short-var-uses instr)]
-                              (if short.fits?
-                                (begin
-                                  (storage-value-use! facts short.first)
-                                  (storage-value-use! facts short.second))
-                                (begin
-                                  (set! ids.len 0)
-                                  (ir.compiler-ir-instr-use-var-ids-into!
-                                    instr
-                                    (&mut ids))
-                                  (for [id (& ids)]
-                                    (storage-value-use! facts (deref id))))))]))
-                      (set! i (+ i 1)))))])
-            (set! b (+ b 1))))
-        (set! pass (+ pass 1))))))
+                              (and (> owner 0) (not (= owner (+ dst 1))))
+                              (set!
+                                (array-ref facts.storage-invalid (- owner 1))
+                                true))))]
+                      [_
+                        (let
+                          [short : ir.CompilerIrShortVarUses
+                            (ir.compiler-ir-instr-short-var-uses instr)]
+                          (if short.fits?
+                            (begin
+                              (when
+                                (>= short.first 0)
+                                (storage-value-use! facts short.first))
+                              (when
+                                (>= short.second 0)
+                                (storage-value-use! facts short.second)))
+                            (begin
+                              (set! ids.len 0)
+                              (ir.compiler-ir-instr-complex-use-var-ids-into!
+                                instr
+                                (&mut ids))
+                              (for [id (& ids)]
+                                (storage-value-use! facts (deref id))))))])
+                    (set! i (+ i 1)))))])
+          (set! b (+ b 1)))))))
 
 (define (single? [facts : (& facts StorageFacts)] [var : i64]) : bool
   (and
@@ -296,22 +366,16 @@
     (= (array-ref facts.definition-count var) 1)))
 
 (define (incoming-range [facts : (& facts StorageFacts)] [var : i64]) : StorageRange
-  (let
-    [facts : StorageFacts
-      (owned_view.compiler-owned-reference-shared-view facts)]
-    (match facts.abi
-      [(ir.CompilerIrFunctionAbi.ReturnStorage boxed)
-        (let
-          [abi : ir.CompilerIrReturnStorageAbi
-            (ir.compiler-ir-box-shared-view boxed)]
-          (if (and (>= abi.index 0) (< abi.index facts.params.len))
-            (match (ir.compiler-ir-param-seq-ref facts.params abi.index)
-              [(ir.CompilerIrParam.Param _ _ hidden)
-                (if (= hidden var)
-                  (StorageRange.Range (- 0 (+ var 1)) abi.bytes)
-                  (StorageRange.Unknown))])
-            (StorageRange.Unknown)))]
-      [_ (StorageRange.Unknown)])))
+  (match (& facts.abi)
+    [(ir.CompilerIrFunctionAbi.ReturnStorage boxed)
+      (if (and (>= boxed.index 0) (< boxed.index facts.params.len))
+        (match (ir.compiler-ir-param-seq-borrow (& facts.params) boxed.index)
+          [(ir.CompilerIrParam.Param _ _ hidden)
+            (if (= hidden var)
+              (StorageRange.Range (- 0 (+ var 1)) boxed.bytes)
+              (StorageRange.Unknown))])
+        (StorageRange.Unknown))]
+    [_ (StorageRange.Unknown)]))
 
 (define (addressed-range
   [facts : (& facts StorageFacts)]
@@ -319,13 +383,15 @@
   [source : i64]) : StorageRange
   (if (or (not (single? facts dst)) (not (single? facts source)))
     (StorageRange.Unknown)
-    (let
-      [words : i64 (array-ref facts.storage-words dst)]
-      (cond
-        [(array-ref facts.storage-invalid dst) (StorageRange.Unknown)]
-        [(= words 0) (StorageRange.Unproven)]
-        [(> words 0) (StorageRange.Range source (* words 8))]
-        [else (StorageRange.Unknown)]))))
+    (if (>= dst (array-length facts.storage-words))
+      (StorageRange.Unproven)
+      (let
+        [words : i64 (array-ref facts.storage-words dst)]
+        (cond
+          [(array-ref facts.storage-invalid dst) (StorageRange.Unknown)]
+          [(= words 0) (StorageRange.Unproven)]
+          [(> words 0) (StorageRange.Range source (* words 8))]
+          [else (StorageRange.Unknown)])))))
 
 (define (range-output?
   [facts : (& facts StorageFacts)]
@@ -799,10 +865,10 @@
       (match instr
         [(ir.CompilerIrInstr.Call _ name args result)
           (direct bases catalog name -1 args result)]
-        [(ir.CompilerIrInstr.CallIndirect _ callee args result)
-          (indirect bases catalog facts callee false args result)]
-        [(ir.CompilerIrInstr.CallIndirectC _ callee args result)
-          (indirect bases catalog facts callee true args result)]
+        [(ir.CompilerIrInstr.CallIndirect (box (fields callee args ty)))
+          (indirect bases catalog facts callee false args ty)]
+        [(ir.CompilerIrInstr.CallIndirectC (box (fields callee args ty)))
+          (indirect bases catalog facts callee true args ty)]
         [_ (ReturnStorageProof.Unavailable)]))))
 
 (define (marked-pointer [instr : (& instr ir.CompilerIrInstr)]) : ir.CompilerIrMaybeValue
@@ -812,8 +878,8 @@
     [args : ir.CompilerIrCallArgs
       (match instr
         [(ir.CompilerIrInstr.Call _ _ args _) args]
-        [(ir.CompilerIrInstr.CallIndirect _ _ args _) args]
-        [(ir.CompilerIrInstr.CallIndirectC _ _ args _) args]
+        [(ir.CompilerIrInstr.CallIndirect (box (fields args))) args]
+        [(ir.CompilerIrInstr.CallIndirectC (box (fields args))) args]
         [_ (ir.CompilerIrCallArgs.Nil)])]
     (match args
       [(ir.CompilerIrCallArgs.Sret values index)

@@ -434,6 +434,22 @@
               (assert-running leader)
               (assert-running worker)
               (assert-running grandchild)
+              (cfg
+                windows
+                (runtime.windows-test-arm 17 1 0)
+                (begin
+                  (hooks.reset!)
+                  (hooks.fail-on! runtime.process-linux-syscall-wait-before 1 5)))
+              (match (process.terminate-and-wait (&mut owner))
+                [(process.ErrProcessOutput (process.ProcessWaitFailed detail))
+                  (test.assert-true
+                    (string.contains
+                      detail
+                      (cfg windows "WaitForSingleObject" "wait failed"))
+                    "accepted force request preserves recoverable wait failure")]
+                [_
+                  (io.panic
+                    "expected recoverable wait error after termination request")])
               (match (process.terminate-and-wait (&mut owner))
                 [(process.OkProcessOutput output)
                   (assert-output output (cfg windows 1 137))]

@@ -2712,6 +2712,27 @@
       (& config.values.stdlib-roots)
       "--worker-logical-root")))
 
+(define (source-tool-worker-append-source-inventory
+  [args : process.ProcessStringList]
+  [index : (& package_cache_core.PackageSourceIndex)]) : process.ProcessStringList
+  (source-tool-args-append
+    (source-tool-worker-append-option
+      args
+      "--worker-source-inventory"
+      (string.copy (& index.root)))
+    (string.copy (& index.digest))))
+
+(define (source-tool-worker-append-source-inventories
+  [args : process.ProcessStringList]
+  [sources : (& sources package_cache_core.PackageSourceInputs)]) : process.ProcessStringList
+  (for [i (iterator.range 0 sources.indexes.len)]
+    (set!
+      args
+      (source-tool-worker-append-source-inventory
+        args
+        (& (array-ref sources.indexes.slots i)))))
+  args)
+
 (define (source-tool-worker-append-invocation
   [args : process.ProcessStringList]
   [paths : (& paths cli_option.CompilerInvocationPaths)]) : process.ProcessStringList
@@ -2747,18 +2768,6 @@
       (set!
         out
         (source-tool-args-append out (string.copy (& (array-ref values index))))))
-    (for [i (iterator.range 0 paths.fetched-sources.indexes.len)]
-      (let
-        [index : (& paths package_cache_core.PackageSourceIndex)
-          (& (array-ref paths.fetched-sources.indexes.slots i))]
-        (set!
-          out
-          (source-tool-args-append
-            (source-tool-worker-append-option
-              out
-              "--worker-source-inventory"
-              (string.copy (& index.root)))
-            (string.copy (& index.digest))))))
     (set!
       out
       (source-tool-worker-append-option
@@ -3240,7 +3249,11 @@
     (set!
       opts
       (source-tool-worker-append-tools
-        (source-tool-worker-append-invocation opts (& worker-paths))
+        (source-tool-worker-append-invocation
+          (source-tool-worker-append-source-inventories
+            opts
+            (& worker-paths.fetched-sources))
+          (& worker-paths))
         (& tools)))
     (when
       options.has-opt-level

@@ -1,3 +1,5 @@
+(import cli_option_core as cli_option)
+
 ;; package_source_core.tl - Shared package source discovery helpers.
 ;;
 ;; Package-wide tool commands should agree on which files belong to a package.
@@ -898,7 +900,8 @@
 (define (package-source-reachable-owned-files
   [paths : (& ast.AstDeclPathList)]
   [manifest-dir : (& str)]
-  [stdlib-roots : (& svec.Vec)])
+  [stdlib-roots : (& svec.Vec)]
+  [invocation : (& cli_option.CompilerInvocationPaths)])
   (:cold) : svec.Vec
   (let
     [cwd : String (fs.current-dir)]
@@ -935,12 +938,19 @@
                   (& root)
                   (& relative)
                   false)
-                ;; Reachability can include labels from compiled surfaces.
-                ;; Check filesystem sources and follow their loaded symlinks.
-                (match (fs.try-file-kind (& absolute))
-                  [(OkFsFileKind kind)
-                    (package-source-include-kind? (& absolute) kind)]
-                  [(ErrFsFileKind _) false]))
+                ;; Compiled surfaces may contribute virtual labels. For a
+                ;; fetched source, the snapshot identifies files even if a
+                ;; tracked file disappeared after the load.
+                (package-source-tl-file? (& absolute))
+                (match (compiler_load.compiler-load-fetched-source
+                  invocation
+                  (& absolute))
+                  [(Tracked _) true]
+                  [(Untracked) false]
+                  [(OutsideCheckout)
+                    (match (fs.try-file-kind (& absolute))
+                      [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
+                      [(ErrFsFileKind _) false])]))
               (set!
                 sources
                 (package-source-vec-insert sources (string.copy (& path)))))

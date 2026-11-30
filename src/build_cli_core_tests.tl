@@ -16,6 +16,7 @@
 (cfg test (import git_object_core as git))
 (cfg test (import package_cache_core as cache))
 (cfg test (import doc_test))
+(cfg test (import test_cli_core))
 (cfg test (import stdlib.byte_buf))
 (import stdlib.io)
 (import stdlib.process)
@@ -1593,18 +1594,25 @@
 
 (cfg
   test
-  (define (build-package-load-include-snapshot [importer : (& str)]) : load.ResultCompilerLoadWithPaths
+  (define (build-package-load-include-snapshot
+    [importer : (& str)]
+    [form : (& str)]) : load.ResultCompilerLoadWithPaths
     (load.compiler-load-source-with-paths
       importer
-      "(define earlier : i64 1)\n  (include-str contents \"lib.tl\")\n"
+      form
       (sym_i64_env.sym-i64-empty))))
 
 (cfg
   test
   (define (build-package-source-snapshot-check
     [path : (& str)]
-    [importer : (& str)]) : i64
+    [importer : (& str)]
+    [history-importer : (& str)]
+    [dictionary : (& str)]) : i64
     (let
+      [include-form
+        "(define earlier : i64 1)\n  (include-str contents \"nested/../lib.tl\")\n"]
+      [lzss-form "  (include-str-lzss contents \"lib.tl\")\n"]
       [admitted
         (match (load.compiler-load-try-read-optional-file-text path)
           [(OkIoString text) text]
@@ -1621,14 +1629,53 @@
                 (= (doc_test.doc-test-example-list-count (& examples)) 1)
                 (= (doc_test.doc-test-error-list-count (& errors)) 0))]))
         (return 2))
-      (match (build-package-load-include-snapshot importer)
+      (match (build-package-load-include-snapshot importer (& include-form))
         [(Ok _ _ _ _) unit]
         [(Err _) (return 4)])
+      (unless
+        (match (test_cli_core.tltest-discover-inline-tests path)
+          [(Readable found) found]
+          [(Unreadable) false])
+        (return 6))
+      (unless
+        (match (build-package-load-include-snapshot importer (& lzss-form))
+          [(Ok _ _ _ _) true]
+          [(Err _) false])
+        (return 8))
+      (unless
+        (match (build-package-load-include-snapshot
+          history-importer
+          (& lzss-form))
+          [(Ok _ _ _ _) false]
+          [(Err boxed)
+            (let
+              [diag (& (__tl-box-place boxed))]
+              (and
+                (string.eq
+                  (compiler_diagnostic.compiler-diagnostic-code-or-empty diag)
+                  "E0302")
+                (string.eq
+                  (compiler_diagnostic.compiler-diagnostic-path diag)
+                  history-importer)
+                (= (compiler_diagnostic.compiler-diagnostic-col diag) 3)
+                (string.contains (& diag.message) dictionary)))])
+        (return 10))
+      (io.write-file (string.copy dictionary) (byte_buf.str-as-bytes "abc"))
+      (unless
+        (match (build-package-load-include-snapshot
+          history-importer
+          (& lzss-form))
+          [(Ok _ _ _ _) true]
+          [(Err _) false])
+        (return 7))
       (io.write-file
         (string.copy path)
         (byte_buf.str-as-bytes "(define (answer) : i64 43)\n"))
       (unless
         (and
+          (match (test_cli_core.tltest-discover-inline-tests path)
+            [(Unreadable) true]
+            [_ false])
           (match (doc_test.doc-test-discover-package-file path)
             [(Unreadable) true]
             [_ false])
@@ -1644,7 +1691,7 @@
                 (= (doc_test.doc-test-example-list-count (& examples)) 1)
                 (= (doc_test.doc-test-error-list-count (& errors)) 0))]))
         (return 3))
-      (match (build-package-load-include-snapshot importer)
+      (match (build-package-load-include-snapshot importer (& include-form))
         [(Err boxed)
           (let
             [diag (& (__tl-box-place boxed))]
@@ -1660,7 +1707,7 @@
               (string.eq
                 (& diag.message)
                 (str_cat.str-cat
-                  "compiler-load: cannot read include-str lib.tl from "
+                  "compiler-load: cannot read include-str nested/../lib.tl from "
                   (string.copy importer)
                   " (resolved "
                   (string.copy path)
@@ -1678,8 +1725,12 @@
     [path (fs.path-normalize (& (fs.path-join (& root) "lib.tl")))]
     [importer
       (fs.path-normalize (& (fs.path-join (& root) "include-entry.tl")))]
+    [history-importer
+      (fs.path-normalize (& (fs.path-join (& root) "with-history.tl")))]
+    [dictionary
+      (fs.path-normalize (& (fs.path-join (& root) "with-history.tlsd")))]
     [source
-      ";# ```typelisp\n;# (define (main) : i64 42)\n;# ```\n(define (answer) : i64 42)\n"]
+      ";# ```typelisp\n;# (define (main) : i64 42)\n;# ```\n(define (answer) : i64 42)\n(test snapshot-probe unit)\n"]
     [records
       (inventory.GitCheckoutInventory
         (git.GitObjectFormat.Sha1)
@@ -1690,11 +1741,20 @@
             (Regular)
             "lib.tl"
             (inventory_tests.git-inventory-test-from-hex
-              "03c510161c7b522a6f23cd34b93e0906a6fe369e")
-            (string.string-length (& source)))))]
+              "a520ca9bc74aca3ec850f7128f27ca3e449a362a")
+            (string.string-length (& source)))
+          (inventory.GitInventoryEntry
+            (Regular)
+            "with-history.tlsd"
+            (inventory_tests.git-inventory-test-from-hex
+              "f2ba8f84ab5c1bce84a7b441cb1959cfc7093b7f")
+            3)))]
     (load.compiler-load-test-mkdir "target")
     (load.compiler-load-test-mkdir "target/exp")
     (load.compiler-load-test-mkdir relative-root)
+    (match (fs.try-remove-file-if-exists (& dictionary))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit _) (io.panic "could not clear the history fixture")])
     (io.write-file (string.copy (& path)) (byte_buf.str-as-bytes (& source)))
     (cache.package-source-inputs-add!
       (&mut paths.fetched-sources)
@@ -1703,13 +1763,111 @@
       (& records))
     (match (load.compiler-command-session-finish
       (load.compiler-command-session-enter (& paths))
-      (build-package-source-snapshot-check (& path) (& importer)))
+      (build-package-source-snapshot-check
+        (& path)
+        (& importer)
+        (& history-importer)
+        (& dictionary)))
       [0 unit]
       [4 (io.panic "include could not load the admitted bytes")]
       [5 (io.panic "changed include lost its importer diagnostic")]
+      [6 (io.panic "inline preflight did not find the admitted test marker")]
+      [8 (io.panic "an untracked optional history should be empty")]
+      [10 (io.panic "missing tracked history lost its include diagnostic")]
+      [7 (io.panic "admitted history was not read")]
       [_
         (io.panic
           "fetched doctest discovery or extraction lost its source snapshot")])))
+
+(cfg
+  test
+  (define (build-package-worker-proof-scale [count : i64]) : unit
+    (let
+      [paths (cli_option.compiler-invocation-paths)]
+      [roots : cli_svec.Vec (cli_svec.new)]
+      [graph-roots : cli_svec.Vec (cli_svec.new)]
+      [total : i64 0]
+      [records
+        (match (inventory.git-inventory-decode
+          (&
+            (inventory_tests.git-inventory-test-from-hex
+              (& inventory_tests.git-inventory-sha1-mixed))))
+          [(Ok value) value]
+          [(Err message) (io.panic message)])]
+      (set!
+        paths.cwd
+        (fs.path-normalize
+          (& (fs.path-join (& paths.cwd) "target/exp/c91-6973-worker-proofs"))))
+      (for [i (iterator.range 0 count)]
+        (let
+          [root (fs.path-join (& paths.cwd) (& (string.int->string i)))]
+          (cache.package-source-inputs-add!
+            (&mut paths.fetched-sources)
+            (& root)
+            (& (string.int->string i))
+            (& records))))
+      (for [i (iterator.range 0 count)]
+        (let
+          [digest (string.int->string i)]
+          [root (fs.path-join (& paths.cwd) (& digest))]
+          [manifest (fs.path-join (& root) "typelisp.pkg")]
+          [args
+            (build.build-package-worker-append-proofs
+              (process.args-empty)
+              (& paths)
+              (& manifest)
+              true
+              (& roots)
+              (& graph-roots))]
+          (unless
+            (and
+              (= (process.args-count (& args)) 3)
+              (string.eq
+                (process.args-ref (& args) 0)
+                "--worker-source-inventory")
+              (string.eq (process.args-ref (& args) 1) root)
+              (string.eq (process.args-ref (& args) 2) digest))
+            (io.panic
+              "independent worker did not carry its own proof exactly once"))
+          (+= total (/ (process.args-count (& args)) 3))))
+      (unless
+        (= total count)
+        (io.panic
+          "independent worker proof count did not scale with the leaf count"))
+      (cli_svec.push-ref! (&mut roots) "0/stdlib")
+      (cli_svec.push-ref! (&mut graph-roots) "0/stdlib")
+      (let
+        [args
+          (build.build-package-worker-append-proofs
+            (process.args-empty)
+            (& paths)
+            "1/typelisp.pkg"
+            true
+            (& roots)
+            (& graph-roots))]
+        (unless
+          (and
+            (= (process.args-count (& args)) 6)
+            (string.eq (process.args-ref (& args) 2) "0")
+            (string.eq (process.args-ref (& args) 5) "1"))
+          (io.panic "worker proof selection lost another admitted source root")))
+      (let
+        [args
+          (build.build-package-worker-append-proofs
+            (process.args-empty)
+            (& paths)
+            "1/typelisp.pkg"
+            false
+            (& roots)
+            (& graph-roots))]
+        (unless
+          (= (process.args-count (& args)) (* count 3))
+          (io.panic "graph worker did not carry the full admitted graph"))))))
+
+(test
+  build-package-worker-source-proofs
+  (build-package-worker-proof-scale 4)
+  (build-package-worker-proof-scale 16))
 
 (test
   build-package-graph-fetched-library-names

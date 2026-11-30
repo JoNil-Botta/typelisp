@@ -546,7 +546,8 @@
           (package_source_core.package-source-reachable-owned-files
             (& reachable)
             (& manifest-dir)
-            (& options.stdlib-bindings))]
+            (& options.stdlib-bindings)
+            (& cli-options.paths))]
         [checked : compiler_check_core.ResultCompilerCheckWithPaths
           (if (selfhost-check-package-has-inline-tests? (& sources))
             (begin

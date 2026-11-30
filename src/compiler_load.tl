@@ -2918,38 +2918,45 @@
   [path : (& path str)]) : String
   (source_overlay.compiler-source-canonical-path (& provider.overlay.cwd) path))
 
+(define (compiler-load-fetched-source-index
+  [paths : (& paths cli_option.CompilerInvocationPaths)]
+  [canonical : (& str)])
+  (:cold) : i64
+  (for [i (iterator.range 0 paths.fetched-sources.indexes.len)]
+    (when
+      (source_overlay.compiler-source-path-under?
+        (& (array-ref paths.fetched-sources.indexes.slots i).root)
+        canonical)
+      (return i)))
+  -1)
+
+(define (compiler-load-fetched-index-member
+  [index : (& package_cache_core.PackageSourceIndex)]
+  [canonical : (& str)])
+  (:cold) : package_cache_core.PackageSourceMembership
+  (let
+    [length (string.string-length canonical)]
+    [start (+ (string.string-length (& index.root)) 1)]
+    (if (> start length)
+      Untracked
+      (package_cache_core.package-source-index-member
+        index
+        (string.substring-view canonical start (- length start))))))
+
 (define (compiler-load-fetched-source
   [paths : (& paths cli_option.CompilerInvocationPaths)]
   [path : (& str)])
   (:cold) : package_cache_core.PackageSourceMembership
+  (when (= paths.fetched-sources.indexes.len 0) (return OutsideCheckout))
   (let
-    [sources : (& paths package_cache_core.PackageSourceInputs)
-      (& paths.fetched-sources)]
-    (when (= sources.indexes.len 0) (return OutsideCheckout))
-    (let
-      [canonical
-        (source_overlay.compiler-source-canonical-path (& paths.cwd) path)]
-      (for [i (iterator.range 0 sources.indexes.len)]
-        (let
-          [index : (& paths package_cache_core.PackageSourceIndex)
-            (& (array-ref sources.indexes.slots i))]
-          (when
-            (source_overlay.compiler-source-path-under?
-              (& index.root)
-              (& canonical))
-            (let
-              [start (+ (string.string-length (& index.root)) 1)]
-              (when
-                (> start (string.string-length (& canonical)))
-                (return Untracked))
-              (return
-                (package_cache_core.package-source-index-member
-                  index
-                  (string.substring-view
-                    (& canonical)
-                    start
-                    (- (string.string-length (& canonical)) start))))))))
-      OutsideCheckout)))
+    [canonical
+      (source_overlay.compiler-source-canonical-path (& paths.cwd) path)]
+    [index (compiler-load-fetched-source-index paths (& canonical))]
+    (if (< index 0)
+      OutsideCheckout
+      (compiler-load-fetched-index-member
+        (& (array-ref paths.fetched-sources.indexes.slots index))
+        (& canonical)))))
 
 (define (compiler-load-expected-source-blob
   [state : (& CompilerLoadSessionState)]
@@ -3044,15 +3051,21 @@
                 (& provider.overlay)
                 index))))))))
 
+(define (compiler-load-session-state-read-source-with-blob
+  [state : CompilerLoadSessionState]
+  [path : (& str)]
+  [id : (& str)]) : io.ResultIoString
+  (compiler-load-check-source-blob
+    id
+    path
+    (try (compiler-load-session-state-selected-source state path))))
+
 (define (compiler-load-session-state-try-read-source-text
   [state : CompilerLoadSessionState]
   [path : (& str)]) : io.ResultIoString
   (let
     [id (try (compiler-load-expected-source-blob (& state) path))]
-    (compiler-load-check-source-blob
-      (& id)
-      path
-      (try (compiler-load-session-state-selected-source state path)))))
+    (compiler-load-session-state-read-source-with-blob state path (& id))))
 
 (define (compiler-load-require-source-text [result : io.ResultIoString]) : String
   (match result
@@ -5836,28 +5849,6 @@
     (Some (ast.ast-ty-dyn-array-with-pools pools (& (U8))))
     (ast.ast-node-pool-context-expr-push pools (BinaryData contents))))
 
-;; An `include-str-lzss` of a `.tl` source from module `m.tl` is coded after
-;; the bytes of a sibling `m.tlsd`, when there is one: the shared dictionary of
-;; the embedded stdlib sources, which that module embeds once on its own.
-(define (compiler-load-include-lzss-history
-  [importer-path : (& importer-path str)]
-  [include-path : (& include-path str)]) : String
-  (if (and
-    (compiler-load-tl-path? include-path)
-    (compiler-load-tl-path? importer-path))
-    (let
-      [dictionary : String
-        (str_cat.str-cat
-          (string.substring
-            importer-path
-            0
-            (- (string.string-length importer-path) 3))
-          ".tlsd")]
-      (if (io.file-exists? (string.copy dictionary))
-        (compiler-load-session-read-source-text (& dictionary))
-        ""))
-    ""))
-
 (define (compiler-load-include-str-lzss-def-with-pools
   [pools : ast.AstNodePoolContext]
   [name : i64]
@@ -5875,7 +5866,8 @@
   [contents : String]
   [importer-path : (& str)]
   [include-path : (& str)]
-  [resolved : (& str)]) : ResultCompilerLoadInclude
+  [resolved : (& str)]
+  [history : (& str)]) : ResultCompilerLoadInclude
   ;; Runtime text includes promise the same UTF-8 contents as source literals.
   ;; Comptime and compressed includes are compiler-owned byte payloads.
   (when
@@ -5916,7 +5908,7 @@
           pools
           name
           (& contents)
-          (& (compiler-load-include-lzss-history importer-path include-path)))]
+          history)]
       [(Binary) (compiler-load-include-bin-def-with-pools pools name contents)])))
 
 (define (compiler-load-include-site-diagnostic
@@ -5969,6 +5961,62 @@
         contents)]
     [_ contents]))
 
+(defenum ResultCompilerLoadIncludeHistory
+  (Ok String)
+  (Err (Box cdiag.CompilerDiagnostic)))
+
+;; The optional dictionary shares the importer's snapshot. An inventory entry
+;; makes its bytes mandatory even after the corresponding file disappears.
+(define (compiler-load-include-lzss-history
+  [site : (& ast.AstDeclList)]
+  [importer-path : (& str)]
+  [include-path : (& str)]) : ResultCompilerLoadIncludeHistory
+  (unless
+    (and
+      (compiler-load-tl-path? include-path)
+      (compiler-load-tl-path? importer-path))
+    (return (Ok "")))
+  (let
+    [dictionary
+      (str_cat.str-cat
+        (string.substring
+          importer-path
+          0
+          (- (string.string-length importer-path) 3))
+        ".tlsd")]
+    [contents : io.ResultIoString
+      (match (compiler-load-fetched-source
+        (& compiler-load-active-session-state.invocation-paths)
+        (& dictionary))
+        [(Untracked) (OkIoString "")]
+        [(Tracked _)
+          (compiler-load-session-try-read-source-text (& dictionary))]
+        [(OutsideCheckout)
+          (if (compiler-load-source-absent? (& dictionary))
+            (OkIoString "")
+            (compiler-load-session-try-read-source-text (& dictionary)))])]
+    (match contents
+      [(OkIoString text) (Ok text)]
+      [(ErrIoString _)
+        (Err
+          (box
+            (compiler-load-include-read-error
+              LzssString
+              site
+              (string.copy importer-path)
+              (string.copy include-path)
+              dictionary)))])))
+
+(define (compiler-load-include-embedded-source
+  [state : CompilerLoadSessionState]
+  [path : (& str)]) : io.ResultIoString
+  (match (compiler-load-embedded-stdlib-source-for-path path)
+    [(CompilerEmbeddedStdlibSomeSource source)
+      (compiler-load-session-state-note-embedded-source! state path (& source))
+      (OkIoString source)]
+    [(CompilerEmbeddedStdlibNoSource)
+      (ErrIoString (IoNotFound (string.copy path)))]))
+
 (define (compiler-load-include-from-resolved-with-pools
   [kind : CompilerLoadIncludeKind]
   [site : (& ast.AstDeclList)]
@@ -5976,42 +6024,59 @@
   [include-path : String]
   [resolved : String]
   [name : i64]
-  [pools : ast.AstNodePoolContext]) : ResultCompilerLoadInclude
+  [pools : ast.AstNodePoolContext]
+  [checkout : i64]) : ResultCompilerLoadInclude
   (let
     [state : CompilerLoadSessionState
       (compiler-load-active-session-state-shared-view)]
     [contents
-      : io.ResultIoString
-      ;; A fetched path must pass admission even when it is missing on disk.
-      (if (or
-        (io.file-exists? (string.copy resolved))
+      (if (>= checkout 0)
+        (match (compiler-load-fetched-index-member
+          (&
+            (array-ref
+              state.invocation-paths.fetched-sources.indexes.slots
+              checkout))
+          (& resolved))
+          [(Tracked id)
+            (compiler-load-session-state-read-source-with-blob
+              state
+              (& resolved)
+              (& id))]
+          [_ (compiler-load-include-embedded-source state (& include-path))])
         (match (compiler-load-fetched-source
           (& state.invocation-paths)
           (& resolved))
-          [(OutsideCheckout) false]
-          [_ true]))
-        (compiler-load-session-state-try-read-source-text state (& resolved))
-        (match (compiler-load-embedded-stdlib-source-for-path
-          (& (string.copy resolved)))
-          [(CompilerEmbeddedStdlibSomeSource source)
-            (compiler-load-session-state-note-embedded-source!
+          [(OutsideCheckout)
+            (if (io.file-exists? (string.copy (& resolved)))
+              (compiler-load-session-state-try-read-source-text
+                state
+                (& resolved))
+              (compiler-load-include-embedded-source state (& resolved)))]
+          [_
+            (compiler-load-session-state-try-read-source-text
               state
-              (& resolved)
-              (& source))
-            (io.ResultIoString.OkIoString source)]
-          [(CompilerEmbeddedStdlibNoSource)
-            (io.ResultIoString.ErrIoString
-              (io.IoError.IoNotFound (string.copy resolved)))]))]
+              (& resolved))]))]
     (match contents
       [(OkIoString source)
-        (compiler-load-include-def-with-pools
-          kind
-          pools
-          name
-          (compiler-load-include-contents kind (& include-path) source)
-          (& importer-path)
-          (& include-path)
-          (& resolved))]
+        (let
+          [history
+            (try
+              (match kind
+                [(LzssString)
+                  (compiler-load-include-lzss-history
+                    site
+                    (& importer-path)
+                    (& include-path))]
+                [_ (ResultCompilerLoadIncludeHistory.Ok "")]))]
+          (compiler-load-include-def-with-pools
+            kind
+            pools
+            name
+            (compiler-load-include-contents kind (& include-path) source)
+            (& importer-path)
+            (& include-path)
+            (& resolved)
+            (& history)))]
       [(ErrIoString _)
         (Err
           (box
@@ -6039,7 +6104,8 @@
         include-path
         resolved
         name
-        pools)]
+        pools
+        -1)]
     (unsafe
       (ast.ast-node-pool-context-install! pools))
     result))
@@ -6052,6 +6118,57 @@
   [name : i64]
   [stdlib-roots : (& svec.Vec)]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadInclude
+  (unless
+    (or
+      (=
+        compiler-load-active-session-state.invocation-paths.fetched-sources.indexes.len
+        0)
+      (compiler-load-pkg-import? (& include-path)))
+    (let
+      [canonical
+        (source_overlay.compiler-source-canonical-path
+          (& compiler-load-active-session-state.invocation-paths.cwd)
+          (& importer-path))]
+      [index
+        (compiler-load-fetched-source-index
+          (& compiler-load-active-session-state.invocation-paths)
+          (& canonical))]
+      (when
+        (>= index 0)
+        (let
+          [resolved
+            (source_overlay.compiler-source-canonical-path
+              (& compiler-load-active-session-state.invocation-paths.cwd)
+              (&
+                (compiler-load-join-import-path
+                  (& canonical)
+                  (string.copy (& include-path)))))]
+          (unless
+            (source_overlay.compiler-source-path-under?
+              (&
+                (array-ref
+                  compiler-load-active-session-state.invocation-paths.fetched-sources.indexes.slots
+                  index).root)
+              (& resolved))
+            (return
+              (Err
+                (box
+                  (compiler-load-include-read-error
+                    kind
+                    site
+                    importer-path
+                    include-path
+                    resolved)))))
+          (return
+            (compiler-load-include-from-resolved-with-pools
+              kind
+              site
+              importer-path
+              include-path
+              resolved
+              name
+              pools
+              index))))))
   (match (compiler-load-resolve-import-result-with-roots
     (& (string.copy importer-path))
     (string.copy include-path)
@@ -6064,7 +6181,8 @@
         include-path
         resolved
         name
-        pools)]
+        pools
+        -1)]
     [(ManifestError diag) (Err diag)]
     [(Err message)
       (Err
@@ -14470,15 +14588,27 @@
   [stdlib-roots : (& svec.Vec)]
   [manifest-dir : String]
   [deps : (& CompilerPkgDeps)]) : ResultCompilerLoadInclude
-  (match (if (compiler-load-pkg-import? include-path)
-    (compiler-load-resolve-pkg-import
-      (string.copy include-path)
-      manifest-dir
-      deps)
-    (compiler-load-resolve-import-result-with-roots
-      (& (string.copy importer-path))
-      (string.copy include-path)
-      stdlib-roots))
+  (unless
+    (compiler-load-pkg-import? (& include-path))
+    (let
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-capture-active)]
+      [result
+        (compiler-load-expand-include-with-pools
+          kind
+          site
+          importer-path
+          include-path
+          name
+          stdlib-roots
+          pools)]
+      (unsafe
+        (ast.ast-node-pool-context-install! pools))
+      (return result)))
+  (match (compiler-load-resolve-pkg-import
+    (string.copy include-path)
+    manifest-dir
+    deps)
     [(Ok resolved)
       (compiler-load-include-from-resolved
         kind

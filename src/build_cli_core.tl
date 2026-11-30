@@ -7745,17 +7745,27 @@
                         (& paths)
                         seen))
                     (& request.manifest-dir)
-                    (& request.resolved.stdlib-bindings))]
+                    (& request.resolved.stdlib-bindings)
+                    (& request.invocation))]
                 [inline-sources : cli_svec.Vec (cli_svec.new)]
                 [doctests : bool false]
                 (for [index (iterator.range 0 (cli_svec.len (& files)))]
                   (let
                     [path : String (cli_svec.get (& files) index "")]
-                    (when
-                      (test_cli_core.tltest-source-has-inline-tests? (& path))
-                      (cli_svec.push-ref!
-                        (&mut inline-sources)
-                        (string.copy (& path))))
+                    (match (test_cli_core.tltest-discover-inline-tests (& path))
+                      [(Readable found)
+                        (when
+                          found
+                          (cli_svec.push-ref!
+                            (&mut inline-sources)
+                            (string.copy (& path))))]
+                      [(Unreadable)
+                        (events.report-error
+                          (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
+                            (deref
+                              (load.compiler-load-source-read-diagnostic
+                                (& path)))))
+                        (return (Finished 1))])
                     (unless
                       doctests
                       (match (doc_test.doc-test-discover-package-file (& path))
@@ -8260,6 +8270,98 @@
         "1"
         "0"))))
 
+;; A fetched library has no package dependencies. For a leaf that reads
+;; only its checkout and embedded or admitted stdlib roots, pass the proof
+;; for each of those checkouts once. Local sources can name arbitrary disk
+;; paths, so keep the enclosing proofs if a local stdlib is in scope.
+(define (build-package-worker-source-scopes
+  [paths : (& paths cli_option.CompilerInvocationPaths)]
+  [checkout-root : (& str)]
+  [roots : (& cli_svec.Vec)]
+  [graph-roots : (& cli_svec.Vec)])
+  (:cold) : fs.FsStringVector
+  (let
+    [scopes : fs.FsStringVector (fs.string-vector-new)]
+    [implicit (fs.path-join (& paths.cwd) "stdlib")]
+    [count (cli_svec.len roots)]
+    (fs.string-vector-push! (&mut scopes) (string.copy checkout-root))
+    (unless
+      (load.compiler-load-source-absent? (& implicit))
+      (fs.string-vector-push! (&mut scopes) implicit))
+    (for [i (iterator.range 0 (+ count (cli_svec.len graph-roots)))]
+      (let
+        [root
+          (if (< i count)
+            (cli_svec.get roots i "")
+            (cli_svec.get graph-roots (- i count) ""))]
+        (fs.string-vector-push!
+          (&mut scopes)
+          (source_overlay.compiler-source-canonical-path (& paths.cwd) (& root)))))
+    scopes))
+
+(define (build-package-worker-append-proofs
+  [args : process.ProcessStringList]
+  [paths : (& paths cli_option.CompilerInvocationPaths)]
+  [manifest-path : (& str)]
+  [leaf : bool]
+  [roots : (& cli_svec.Vec)]
+  [graph-roots : (& cli_svec.Vec)])
+  (:cold) : process.ProcessStringList
+  (when (= paths.fetched-sources.indexes.len 0) (return args))
+  (let
+    [manifest
+      (source_overlay.compiler-source-canonical-path
+        (& paths.cwd)
+        manifest-path)]
+    [own (load.compiler-load-fetched-source-index paths (& manifest))]
+    (when
+      (or (not leaf) (< own 0))
+      (return
+        (build_run_core.source-tool-worker-append-source-inventories
+          args
+          (& paths.fetched-sources))))
+    (let
+      [scopes
+        (build-package-worker-source-scopes
+          paths
+          (& (array-ref paths.fetched-sources.indexes.slots own).root)
+          roots
+          graph-roots)]
+      [count (fs.string-vector-len (& scopes))]
+      (for [i (iterator.range 1 count)]
+        (when
+          (<
+            (load.compiler-load-fetched-source-index
+              paths
+              (& (fs.string-vector-get (& scopes) i "")))
+            0)
+          (return
+            (build_run_core.source-tool-worker-append-source-inventories
+              args
+              (& paths.fetched-sources)))))
+      (for [i (iterator.range 0 paths.fetched-sources.indexes.len)]
+        (let
+          [index : (& paths package_cache_core.PackageSourceIndex)
+            (& (array-ref paths.fetched-sources.indexes.slots i))]
+          (for [j (iterator.range 0 count)]
+            (let
+              [scope (fs.string-vector-get (& scopes) j "")]
+              (when
+                (or
+                  (source_overlay.compiler-source-path-under?
+                    (& scope)
+                    (& index.root))
+                  (source_overlay.compiler-source-path-under?
+                    (& index.root)
+                    (& scope)))
+                (set!
+                  args
+                  (build_run_core.source-tool-worker-append-source-inventory
+                    args
+                    index))
+                (break))))))
+      args)))
+
 (define (build-package-worker-command
   [tools : (& native_tools.SourceToolBindings)]
   [manifest-path : String]
@@ -8270,6 +8372,14 @@
   [provenance : (& BuildPackageSourceProvenance)])
   (:cold) : process.ProcessCommand
   (let
+    [proofs
+      (build-package-worker-append-proofs
+        (process.args-empty)
+        (& graph-options.paths)
+        (& manifest-path)
+        true
+        (& config.stdlib-bindings)
+        (& graph-options.stdlib-roots))]
     [args : process.ProcessStringList
       (build-package-worker-args-with-flag
         (& graph-options.paths)
@@ -8278,7 +8388,11 @@
         config
         lock-policy
         manifest)]
-    (set! args (build_run_core.source-tool-worker-append-tools args tools))
+    (set!
+      args
+      (process.args-append
+        (build_run_core.source-tool-worker-append-tools args tools)
+        proofs))
     (match provenance
       [(Fetched _ _ remote)
         (set! args (build-package-worker-append-cache-remote args remote))]
@@ -8307,14 +8421,26 @@
   [paths : (& cli_option.CompilerInvocationPaths)])
   (:cold) : build_run_core.ResultSourceToolWorkerCommand
   (let
-    [args : process.ProcessStringList
-      (build-package-worker-args-with-flag
+    [proofs
+      (build-package-worker-append-proofs
+        (process.args-empty)
         paths
-        "--package-doctest-worker"
-        manifest-path
-        config
-        lock-policy
-        manifest)]
+        (& manifest-path)
+        (match (& manifest.kind)
+          [(CompilerPkgKindLib) true]
+          [_ false])
+        (& config.stdlib-bindings)
+        graph-roots)]
+    [args : process.ProcessStringList
+      (process.args-append
+        (build-package-worker-args-with-flag
+          paths
+          "--package-doctest-worker"
+          manifest-path
+          config
+          lock-policy
+          manifest)
+        proofs)]
     (for [index (iterator.range 0 graph-cfgs.len)]
       (set!
         args

@@ -407,6 +407,7 @@ file -x d/src/lib.tl
 ;# ```typelisp
 ;# (define (example) : i64 {{value}})
 ;# ```
+(include-str bundled "stdlib/option.tl")
 (define (answer) : i64 42)
 end-file
 sh git -C "{{dir}}/d" init -q --object-format=sha1 && git -C "{{dir}}/d" add .

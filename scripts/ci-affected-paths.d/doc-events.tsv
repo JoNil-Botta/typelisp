@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/cli/public-doc-events.cases	stage2-public-tool-affected-map,stage2-public-tool-cli-transcripts-3	-	Documentation publications and doctest records through the public CLI on both hosts.
+src/doc_cli_core.tl	stage2-public-tool-cli-transcripts-3	@compiler	Public documentation and package documentation event producers.

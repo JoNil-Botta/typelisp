@@ -8155,7 +8155,7 @@
         (string.copy (& paths.cwd)))
       (& (load.compiler-load-serial-test-session-state))
       1
-      false)))
+      (events.machine?))))
 
 (define (build-package-run-doctest-worker-or-inline
   [resolved : (& load.ResolvedCompilerConfig)]
@@ -8187,7 +8187,12 @@
           (return 1)])]
     (match (process.output command)
       [(OkProcessOutput output)
-        (build_run_core.source-tool-forward-output output)
+        (if (events.machine?)
+          (begin
+            (events.relay! (& (process.output-stdout (& output))))
+            (build_run_core.source-tool-stderr-write
+              (process.output-stderr (& output))))
+          (build_run_core.source-tool-forward-output (& output)))
         (process.output-status output)]
       [(ErrProcessOutput error)
         (if (or

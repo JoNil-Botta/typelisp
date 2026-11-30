@@ -12578,6 +12578,15 @@
                                   rend)
                                 0))
                             (set! walking false)]
+                          ;; A copy thunk takes its source and destination
+                          ;; pointers in whatever registers held them,
+                          ;; callee-saved ones included.
+                          [(compiler-backend-cold-prefix?
+                              data
+                              (+ me 1)
+                              rend
+                              "tl_copy_chunks_")
+                            (return false)]
                           [(compiler-backend-peephole-rmw-callee-saved-reg? reg)
                             (+= pc 1)]
                           [else (return false)])]

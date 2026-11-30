@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+7202.896	The Linux CLI self-compiles the Win64 cross-linker, including COFF input and archive resolution, imports, image layout and PE verification. CI measured +849,142,783 Ir from 117,889,073,438 to 118,738,216,221 Ir against reference run 46394674428 attempt 1.

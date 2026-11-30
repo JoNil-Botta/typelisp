@@ -15925,8 +15925,10 @@ f:
       [text : String
         (be_peephole.compiler-backend-peephole-records-render
           records
+          stream
           true
           true
+          false
           false)]
       (test.assert-true
         (asm-has?
@@ -28746,7 +28748,14 @@ entry:
           ;; %r10 (scratch reg choice changed); still a 64-bit cmpq against 3.
           (asm-has? asm "    cmpq $3, %r10\n")
           (asm-lacks? asm "    movl $3, %r11d\n")
-          (asm-has? asm "    call .L_tl_abort_tl_oob_abort_at\n")
+          ;; COLD-2: the operand staging is the shared thunk's.
+          (and
+            (asm-has?
+              asm
+              "    call tl_abort_thunk.o.pushq.I3_pushq.r10_popq.rsi_popq.rdx\n")
+            (asm-has?
+              asm
+              "tl_abort_thunk.o.pushq.I3_pushq.r10_popq.rsi_popq.rdx:\n    pushq $3\n    pushq %r10\n    popq %rsi\n    popq %rdx\n    jmp tl_site_tl_oob_abort_at\n"))
           ;; The index is checked before the value; the scalar element's
           ;; address is formed at the store, inside its operand.
           (asm-has? asm "    movq %r9, (%r10,%r8,8)\n")
@@ -28776,7 +28785,12 @@ entry:
       (and
         (asm-has? asm "main:\n")
         (= (backend.compiler-backend-string-count asm "    call tl_alloc\n") 0)
-        (asm-has? asm "    call .L_tl_abort_tl_oob_abort_at\n")
+        (asm-has?
+          asm
+          "    call tl_abort_thunk.o.pushq.I3_pushq.r10_popq.rsi_popq.rdx\n")
+        (asm-has?
+          asm
+          "tl_abort_thunk.o.pushq.I3_pushq.r10_popq.rsi_popq.rdx:\n    pushq $3\n    pushq %r10\n    popq %rsi\n    popq %rdx\n    jmp tl_site_tl_oob_abort_at\n")
         (not
           (let
             [needle (compiler-backend-todo-marker)]
@@ -31393,7 +31407,10 @@ entry:
           (asm-has?
             asm
             "    testq %r8, %r8\n    je .L_tl_abort_site_1_div_zero.cold\n1:\n")
-          (asm-has? asm "    call .L_tl_abort_tl_div_abort_at\n")
+          (asm-has?
+            asm
+            ".L_tl_abort_site_1_div_zero.cold:\n    call tl_abort_thunk.d.movq.raxC.rsi_movq.r8C.rdx\n"
+            "tl_abort_thunk.d.movq.raxC.rsi_movq.r8C.rdx:\n    movq %rax, %rsi\n    movq %r8, %rdx\n    jmp tl_site_tl_div_abort_at\n")
           (asm-has? asm "    cmpq $1, %rax\n    jno 1f\n")
           (asm-has?
             asm
@@ -31965,6 +31982,7 @@ entry:
     [else "%r8"]))
 
 (define (compiler-backend-shift-guard-body-ok?
+  [asm : (& asm str)]
   [body : String]
   [suffix : String]
   [width : String]
@@ -31991,23 +32009,19 @@ entry:
         ", "
         reg
         "\n    jae .L_tl_abort_site_")]
-    [stage : String
-      (if (and windows? (string.eq suffix "q"))
-        (str_cat.str-cat
-          "    # tl_abort_operand_stage\n    movq %r8, %rdx\n    movq $"
-          width
-          ", %r8\n")
-        (str_cat.str-cat
-          "    pushq $"
-          width
-          "\n"
-          (if (string.eq extension "")
-            "    pushq %r8\n"
-            (str_cat.str-cat extension "\n    pushq %r11\n"))
-          "    # tl_abort_operand_stage\n"
-          (if windows?
-            "    popq %rdx\n    popq %r8\n"
-            "    popq %rsi\n    popq %rdx\n")))]
+    [windows-q? : bool (and windows? (string.eq suffix "q"))]
+    [pushes : String
+      (str_cat.str-cat
+        "    pushq $"
+        width
+        "\n"
+        (if (string.eq extension "")
+          "    pushq %r8\n"
+          (str_cat.str-cat extension "\n    pushq %r11\n")))]
+    [pops : String
+      (if windows?
+        "    popq %rdx\n    popq %r8\n"
+        "    popq %rsi\n    popq %rdx\n")]
     [flag-reg : String
       (if windows?
         "%r9"
@@ -32020,18 +32034,43 @@ entry:
       (if signed?
         "1"
         "0")]
+    [flag-move : String
+      (str_cat.str-cat "    movq $" flag ", " (string.copy (& flag-reg)) "\n")]
+    ;; COLD-2: the staging moves into a shared thunk. A Win64 stub that
+    ;; stages through pushes keeps them in line; only the moves after its
+    ;; pops join the thunk.
+    [thunk-body : String
+      (str_cat.str-cat
+        (cond
+          [windows-q?
+            (str_cat.str-cat "    movq %r8, %rdx\n    movq $" width ", %r8\n")]
+          [windows? ""]
+          [else (str_cat.str-cat pushes pops)])
+        flag-move)]
+    [name : String
+      (be_peephole.compiler-backend-abort-thunk-name 115 (& thunk-body))]
+    [staging-ok? : bool
+      (and
+        (asm-has?
+          body
+          (str_cat.str-cat
+            (if (and windows? (not windows-q?))
+              (str_cat.str-cat pushes "    # tl_abort_operand_stage\n" pops)
+              "")
+            "    call "
+            name
+            "\n"))
+        (asm-has?
+          asm
+          (str_cat.str-cat
+            name
+            ":\n"
+            thunk-body
+            "    jmp tl_site_tl_shift_abort_at\n")))]
     (and
       (> (string.string-length body) 0)
       (asm-has? body cmp)
-      (asm-has?
-        body
-        (str_cat.str-cat
-          stage
-          "    movq $"
-          flag
-          ", "
-          (string.copy (& flag-reg))
-          "\n    call .L_tl_abort_tl_shift_abort_at\n"))
+      staging-ok?
       (asm-lacks?
         body
         (str_cat.str-cat "    movq $" wrong-flag ", " flag-reg "\n"))
@@ -32079,6 +32118,7 @@ entry:
           (asm-has? literal "    shrq %cl, %rax\n")
           (asm-lacks? literal "    sarq %cl, %rax\n")
           (compiler-backend-shift-guard-body-ok?
+            (& asm)
             si8
             "b"
             "8"
@@ -32086,6 +32126,7 @@ entry:
             "    movsbq %r8b, %r11"
             windows?)
           (compiler-backend-shift-guard-body-ok?
+            (& asm)
             ui8
             "b"
             "8"
@@ -32093,6 +32134,7 @@ entry:
             "    movzbl %r8b, %r11d"
             windows?)
           (compiler-backend-shift-guard-body-ok?
+            (& asm)
             si16
             "w"
             "16"
@@ -32100,6 +32142,7 @@ entry:
             "    movswq %r8w, %r11"
             windows?)
           (compiler-backend-shift-guard-body-ok?
+            (& asm)
             ui16
             "w"
             "16"
@@ -32107,6 +32150,7 @@ entry:
             "    movzwl %r8w, %r11d"
             windows?)
           (compiler-backend-shift-guard-body-ok?
+            (& asm)
             si32
             "l"
             "32"
@@ -32114,14 +32158,23 @@ entry:
             "    movslq %r8d, %r11"
             windows?)
           (compiler-backend-shift-guard-body-ok?
+            (& asm)
             ui32
             "l"
             "32"
             false
             "    movl %r8d, %r11d"
             windows?)
-          (compiler-backend-shift-guard-body-ok? si64 "q" "64" true "" windows?)
           (compiler-backend-shift-guard-body-ok?
+            (& asm)
+            si64
+            "q"
+            "64"
+            true
+            ""
+            windows?)
+          (compiler-backend-shift-guard-body-ok?
+            (& asm)
             ui64
             "q"
             "64"
@@ -32151,7 +32204,10 @@ entry:
         (asm-has?
           asm
           "    cmpq $64, %r8\n    jae .L_tl_abort_site_1_shift_negative.cold\n")
-        (asm-has? asm "    call .L_tl_abort_tl_shift_abort_at\n")
+        (asm-has?
+          asm
+          "    call tl_abort_thunk.s.pushq.I64_pushq.r8_popq.rsi_popq.rdx_movq.I0C.rcx\n"
+          "tl_abort_thunk.s.pushq.I64_pushq.r8_popq.rsi_popq.rdx_movq.I0C.rcx:\n    pushq $64\n    pushq %r8\n    popq %rsi\n    popq %rdx\n    movq $0, %rcx\n    jmp tl_site_tl_shift_abort_at\n")
         (asm-lacks? asm ".globl tl_shift_abort\n")
         (asm-lacks? asm ".L_tl_shift_msg:")
         (asm-lacks? asm "    shlq $-1, %rax\n")
@@ -43009,7 +43065,9 @@ b_keep:
             [rendered : String
               (be_peephole.compiler-backend-peephole-records-render
                 records
+                stream
                 true
+                false
                 false
                 false)]
             (backend.compiler-backend-peephole-records-retire! stream)

@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+9648.430	COLD-2/COLD-3 add the abort-thunk rewrite (staging run scan, thunk name mangling, per-emission intern) and the abort-stub island placement scan to every group render with located aborts; local back-to-back cost +1,138,999,893 Ir (branch 119,192,638,131 vs main d38bb81dc 118,053,638,238); no work skipped

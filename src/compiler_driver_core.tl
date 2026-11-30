@@ -3136,16 +3136,19 @@
   [backend-state : be_state.CompilerBackendState]
   [typecheck-state : compiler_typecheck_core.TcJobState]
   [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerDriverEmit
-  (match (compiler-driver-optimize-for-backend
-    route
-    pools
-    program
-    spans
-    opt-level
-    profile-state
-    backend-state
-    typecheck-state
-    lower-state)
+  (match (events.compiler-phase
+    "optimize"
+    (& input-path)
+    (compiler-driver-optimize-for-backend
+      route
+      pools
+      program
+      spans
+      opt-level
+      profile-state
+      backend-state
+      typecheck-state
+      lower-state))
     [(Exhausted)
       (Err (box (compiler-driver-ty-node-pool-exhausted-diagnostic input-path)))]
     [(Program optimized optimized-spans)
@@ -3166,6 +3169,7 @@
             compile-profile
             (compiler-driver-profile-start-phase profile-state)
             unit)]
+        [phase-start : i64 (events.compiler-phase-start)]
         [result : ResultCompilerDriverEmit
           (match route
             [(Assembly)
@@ -3208,6 +3212,9 @@
                 [(Ok output) (Pic output)]
                 [(Err diagnostic) (Err diagnostic)])]
             [(Ir) (io.panic "compiler driver: invalid assembly emit route")])]
+        (when
+          (>= phase-start -1)
+          (events.compiler-phase-finish! phase-start "backend" (& input-path)))
         (cfg
           compile-profile
           (compiler-driver-profile-finish-phase profile-state "backend"))
@@ -4192,25 +4199,32 @@
   [stdlib-roots : (& svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [opt-level : i64]) : compiler_load.ResultCompilerLoadWithPaths
-  (match (compiler-driver-open-tli-catalog-for-session!
-    (& (compiler_load.compiler-load-serial-test-session-state))
-    input-path
-    (compiler-driver-target-cfg-from-backend target)
-    stdlib-roots
-    cfgs
-    opt-level
-    true)
-    [(Err tli-msg)
-      (Err
-        (box
-          (compiler_diagnostic.compiler-diagnostic-at-start
+  (let
+    [phase-start : i64 (events.compiler-phase-start)]
+    [loaded : compiler_load.ResultCompilerLoadWithPaths
+      (match (compiler-driver-open-tli-catalog-for-session!
+        (& (compiler_load.compiler-load-serial-test-session-state))
+        input-path
+        (compiler-driver-target-cfg-from-backend target)
+        stdlib-roots
+        cfgs
+        opt-level
+        true)
+        [(Err tli-msg)
+          (Err
+            (box
+              (compiler_diagnostic.compiler-diagnostic-at-start
+                (string.copy input-path)
+                tli-msg)))]
+        [(Ok)
+          (compiler-driver-load-file-with-runtime
             (string.copy input-path)
-            tli-msg)))]
-    [(Ok)
-      (compiler-driver-load-file-with-runtime
-        (string.copy input-path)
-        (svec.clone-vec stdlib-roots)
-        cfgs)]))
+            (svec.clone-vec stdlib-roots)
+            cfgs)])]
+    (when
+      (>= phase-start -1)
+      (events.compiler-phase-finish! phase-start "load" input-path))
+    loaded))
 
 (define (compiler-driver-lower-loaded-escaping-with-opt-level-and-profile-state
   [input-path : String]
@@ -4230,17 +4244,22 @@
         (cfg
           compile-profile
           (compiler-driver-profile-start-phase profile-state))
-        (match (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache
-          (owned_view.compiler-owned-shared-view input-path)
-          (compiler_ast_types.ast-program decls)
-          (compiler_ast_types.ast-decl-path-list-with-modules paths (& modules))
-          (compiler-driver-lower-mode-for-target target mode)
-          (owned_view.compiler-owned-shared-view stdlib-roots)
-          cfgs
-          (compiler_load.compiler-load-prelude-cache-key
-            "typecheck-prefix-lower"
-            (& stdlib-roots)
-            cfgs))
+        (match (events.compiler-phase
+          "lower"
+          (& input-path)
+          (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache
+            (owned_view.compiler-owned-shared-view input-path)
+            (compiler_ast_types.ast-program decls)
+            (compiler_ast_types.ast-decl-path-list-with-modules
+              paths
+              (& modules))
+            (compiler-driver-lower-mode-for-target target mode)
+            (owned_view.compiler-owned-shared-view stdlib-roots)
+            cfgs
+            (compiler_load.compiler-load-prelude-cache-key
+              "typecheck-prefix-lower"
+              (& stdlib-roots)
+              cfgs)))
           [(Ok program spans lower-state)
             (begin
               (cfg
@@ -4661,14 +4680,17 @@
                 (arena.tl_arena_destroy frontend-arena)))
             failed))]
       [(Ok)
-        (match (compiler-driver-load-file-with-runtime-with-state-pools-and-surface
-          (owned_view.compiler-owned-shared-view state.load-session)
-          input-path
-          (owned_view.compiler-owned-shared-view stdlib-roots)
-          parse-cfgs
-          pools
-          (compiler-driver-state-surface-arena state)
-          (compiler-driver-state-profile state))
+        (match (events.compiler-phase
+          "load"
+          (& input-path)
+          (compiler-driver-load-file-with-runtime-with-state-pools-and-surface
+            (owned_view.compiler-owned-shared-view state.load-session)
+            input-path
+            (owned_view.compiler-owned-shared-view stdlib-roots)
+            parse-cfgs
+            pools
+            (compiler-driver-state-surface-arena state)
+            (compiler-driver-state-profile state)))
           [(Ok decls paths modules _)
             (begin
               (cfg
@@ -4748,29 +4770,32 @@
                       frontend-arena
                       0))]
                 [lowered-raw : compiler_lower.ResultCompilerLower
-                  (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
-                    (compiler-driver-state-owned-lower-state state)
-                    (owned_view.compiler-owned-shared-view state.load-session)
-                    (owned_view.compiler-owned-shared-view
-                      state.typecheck-prefix-cache)
-                    state.typecheck-state
-                    (owned_view.compiler-owned-shared-view input-path)
-                    (compiler_ast_types.ast-program decls)
-                    (compiler_ast_types.ast-decl-path-list-with-modules
-                      paths
-                      (& modules))
-                    (compiler-driver-lower-mode-for-target target mode)
-                    (owned_view.compiler-owned-shared-view stdlib-roots)
-                    cfgs
-                    (compiler_load.compiler-load-prelude-cache-key
-                      "typecheck-prefix-lower"
-                      (& stdlib-roots)
-                      cfgs)
-                    pools
-                    source-names
-                    (compiler-driver-state-owned-interns state)
-                    (compiler-driver-state-owned-builtins
-                      (owned_view.compiler-owned-shared-view state)))]
+                  (events.compiler-phase
+                    "lower"
+                    (& input-path)
+                    (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
+                      (compiler-driver-state-owned-lower-state state)
+                      (owned_view.compiler-owned-shared-view state.load-session)
+                      (owned_view.compiler-owned-shared-view
+                        state.typecheck-prefix-cache)
+                      state.typecheck-state
+                      (owned_view.compiler-owned-shared-view input-path)
+                      (compiler_ast_types.ast-program decls)
+                      (compiler_ast_types.ast-decl-path-list-with-modules
+                        paths
+                        (& modules))
+                      (compiler-driver-lower-mode-for-target target mode)
+                      (owned_view.compiler-owned-shared-view stdlib-roots)
+                      cfgs
+                      (compiler_load.compiler-load-prelude-cache-key
+                        "typecheck-prefix-lower"
+                        (& stdlib-roots)
+                        cfgs)
+                      pools
+                      source-names
+                      (compiler-driver-state-owned-interns state)
+                      (compiler-driver-state-owned-builtins
+                        (owned_view.compiler-owned-shared-view state))))]
                 [checked : CompilerDriverCheckedLowerResult
                   (compiler-driver-state-finish-checked-lower!
                     (owned_view.compiler-owned-shared-view state)
@@ -4949,12 +4974,15 @@
       (owned_view.compiler-owned-shared-view state.parser-state)]
     [parse-cfgs : sym_i64_env.SymI64Env
       (compiler_parse_core.compiler-parse-state-cfgs (& parser-state) cfgs)]
-    (match (compiler-driver-load-file-for-pic-image-with-pools
-      (owned_view.compiler-owned-shared-view state.load-session)
-      input-path
-      (owned_view.compiler-owned-shared-view stdlib-roots)
-      parse-cfgs
-      pools)
+    (match (events.compiler-phase
+      "load"
+      (& input-path)
+      (compiler-driver-load-file-for-pic-image-with-pools
+        (owned_view.compiler-owned-shared-view state.load-session)
+        input-path
+        (owned_view.compiler-owned-shared-view stdlib-roots)
+        parse-cfgs
+        pools))
       [(Ok decls paths modules _)
         (begin
           (cfg
@@ -5020,29 +5048,32 @@
                 pools
                 0)]
             [lowered-raw : compiler_lower.ResultCompilerLower
-              (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
-                (compiler-driver-state-owned-lower-state state)
-                (owned_view.compiler-owned-shared-view state.load-session)
-                (owned_view.compiler-owned-shared-view
-                  state.typecheck-prefix-cache)
-                state.typecheck-state
-                (owned_view.compiler-owned-shared-view input-path)
-                (compiler_ast_types.ast-program decls)
-                (compiler_ast_types.ast-decl-path-list-with-modules
-                  paths
-                  (& modules))
-                (compiler-driver-lower-mode-for-target target mode)
-                (owned_view.compiler-owned-shared-view stdlib-roots)
-                cfgs
-                (compiler_load.compiler-load-prelude-cache-key
-                  "typecheck-prefix-lower"
-                  (& stdlib-roots)
-                  cfgs)
-                pools
-                source-names
-                (compiler-driver-state-owned-interns state)
-                (compiler-driver-state-owned-builtins
-                  (owned_view.compiler-owned-shared-view state)))]
+              (events.compiler-phase
+                "lower"
+                (& input-path)
+                (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
+                  (compiler-driver-state-owned-lower-state state)
+                  (owned_view.compiler-owned-shared-view state.load-session)
+                  (owned_view.compiler-owned-shared-view
+                    state.typecheck-prefix-cache)
+                  state.typecheck-state
+                  (owned_view.compiler-owned-shared-view input-path)
+                  (compiler_ast_types.ast-program decls)
+                  (compiler_ast_types.ast-decl-path-list-with-modules
+                    paths
+                    (& modules))
+                  (compiler-driver-lower-mode-for-target target mode)
+                  (owned_view.compiler-owned-shared-view stdlib-roots)
+                  cfgs
+                  (compiler_load.compiler-load-prelude-cache-key
+                    "typecheck-prefix-lower"
+                    (& stdlib-roots)
+                    cfgs)
+                  pools
+                  source-names
+                  (compiler-driver-state-owned-interns state)
+                  (compiler-driver-state-owned-builtins
+                    (owned_view.compiler-owned-shared-view state))))]
             [checked : CompilerDriverCheckedLowerResult
               (compiler-driver-state-finish-checked-lower!
                 (owned_view.compiler-owned-shared-view state)
@@ -5463,17 +5494,20 @@
   [cfgs : sym_i64_env.SymI64Env]) : compiler_load.ResultCompilerLoadWithPaths
   (let
     [loaded : compiler_load.ResultCompilerLoadWithPaths
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle (array-ref scope.frontend-arena 0)))
-        (compiler_load.compiler-load-package-entry-with-runtime-cfg
-          path
-          source
-          roots
-          manifest-dir
-          deps
-          emit-entry
-          cfgs))]
+      (events.compiler-phase
+        "load"
+        path
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle (array-ref scope.frontend-arena 0)))
+          (compiler_load.compiler-load-package-entry-with-runtime-cfg
+            path
+            source
+            roots
+            manifest-dir
+            deps
+            emit-entry
+            cfgs)))]
     (compiler-driver-package-runtime-capture-frontend! scope)
     loaded))
 

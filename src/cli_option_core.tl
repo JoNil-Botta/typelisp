@@ -84,7 +84,8 @@
 (define (cli-message-arguments!
   [option-specs : (-> String)]
   [start : i64]
-  [count : i64]) : bool
+  [count : i64]
+  [compiler-telemetry? : bool]) : bool
   (let
     [index : i64 start]
     (while (and
@@ -104,17 +105,27 @@
                 (if (< (+ index 1) count)
                   (io.arg (+ index 1))
                   "")]
+              [telemetry? : bool
+                (and compiler-telemetry? (string.eq value "json-telemetry"))]
               (cond
                 [(> cli-message-index 0)
                   (events.report-error "typelisp: duplicate --message-format\n")
                   (return false)]
-                [(not (or (string.eq value "json") (string.eq value "human")))
+                [(not
+                  (or
+                    telemetry?
+                    (string.eq value "json")
+                    (string.eq value "human")))
                   (events.report-error
-                    "typelisp: --message-format requires human or json\n")
+                    (if compiler-telemetry?
+                      "typelisp: --message-format requires human, json, or json-telemetry\n"
+                      "typelisp: --message-format requires human or json\n"))
                   (return false)]
                 [else
                   (set! cli-message-index index)
-                  (when (string.eq value "json") (events.enable! false))
+                  (if telemetry?
+                    (events.enable-compiler-telemetry! false)
+                    (when (string.eq value "json") (events.enable! false)))
                   (+= index 2)]))
             (match (cli-option-lookup (& specs) (& arg))
               [(Found name arity)

@@ -114,8 +114,8 @@
     [contents (try (io.try-read-file path))]
     (OkIoString (compiler-load-file-bytes-to-source contents))))
 
-;; Only an absent disk source can fall back to embedded stdlib. Let the
-;; checked source reader diagnose a failed probe.
+;; Only a confirmed absence permits fallback. Let the checked reader
+;; diagnose a failed probe.
 (define (compiler-load-source-absent? [path : (& path str)]) : bool
   (match (io.try-file-exists? path)
     [(OkIoBool exists) (not exists)]
@@ -18212,7 +18212,7 @@
                   (& (array-ref compiler-load-active-session-state.manifests i))
                   (& dir))]
               (when (>= present 0) (return (= present 1))))))))
-    (io.file-exists? (string.copy path))))
+    (not (compiler-load-source-absent? path))))
 
 (define (compiler-load-manifest-source [path : (& str)]) : io.ResultIoString
   (let
@@ -18275,7 +18275,7 @@
               (string.copy alias)
               (box diag)
               rendered
-              (io.file-exists? (string.copy path))))]))))
+              (not (compiler-load-source-absent? path))))]))))
 
 ;; Reading a captured failure returns the diagnostic acquired for this request.
 (define (compiler-load-read-manifest [path : (& str)]) : ResultCompilerPkgManifestDiagnostic
@@ -18307,11 +18307,10 @@
         (compiler-load-render-captured-manifest-diagnostic
           (& (array-ref compiler-load-active-session-state.manifests frozen))
           diag)))
-    (if (io.file-exists? (string.copy (& path)))
-      (cdiag.compiler-diagnostic-render-source
-        diag
-        (compiler-load-session-read-source-text (& path)))
-      (cdiag.compiler-diagnostic-render-tool-source (& diag)))))
+    (match (compiler-load-manifest-source (& path))
+      [(OkIoString source)
+        (cdiag.compiler-diagnostic-render-source diag source)]
+      [(ErrIoString _) (cdiag.compiler-diagnostic-render-tool-source (& diag))])))
 
 ;; Package errors can point to binary artifacts or a checkout directory.
 ;; Only manifest errors use the manifest snapshot for source snippets.

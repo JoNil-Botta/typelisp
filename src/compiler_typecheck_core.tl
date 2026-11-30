@@ -22805,42 +22805,48 @@
   [type : (& type ast.AstType)]) : bool
   (let
     [resolved : ast.AstType (tc-resolve-type ctx (ast.clone-ast-type type))]
-    [root : TcSelectedBinder
-      (match (typed.typed-place-get!
-        store
-        lease
-        (typed.TypedPlaceId (typed.typed-handle-copy (& id.handle))))
-        [(typed.TypedPlaceView.Ok row)
-          (match (& row.kind)
-            [(typed.TypedPlaceKind.Root binder)
-              (TcSelectedBinder.Found
-                (typed.TypedBinderId
-                  (typed.typed-handle-copy (& binder.handle))))]
-            [(typed.TypedPlaceKind.Projection _ _)
-              TcSelectedBinder.Unrepresented])]
-        [(typed.TypedPlaceView.Err _) TcSelectedBinder.Unrepresented])]
-    (and
-      (match (tc-selected-arena-view-region
-        ctx
-        (typed.typed-arena-regions-copy (& store))
-        (ast.clone-ast-type (& resolved)))
-        [(TcSelectedMaybeRegion.Some region)
-          (match (& resolved)
-            [(ast.AstType.Region _ inner)
-              (match (ast.ty-node-get inner)
-                [(ast.AstType.MutRef lifetime _) (= lifetime region)]
-                [_ false])]
+    ;; The shape first: few places have it, and the rest need no lookup.
+    [arena-handle? : bool
+      (match (& resolved)
+        [(ast.AstType.Region region inner)
+          (match (ast.ty-node-get inner)
+            [(ast.AstType.MutRef lifetime _)
+              (and
+                (= lifetime region)
+                (or
+                  (typed.typed-arena-region? (& store) region)
+                  (tc-selected-arena-region-in?
+                    ctx
+                    (& (tc-selected-no-i64s))
+                    region)))]
             [_ false])]
-        [(TcSelectedMaybeRegion.No) false])
-      (match root
-        [(TcSelectedBinder.Found binder)
-          (match (typed.typed-binder-get! store lease binder)
-            [(typed.TypedBinderView.Ok row)
+        [_ false])]
+    (if (not arena-handle?)
+      false
+      (let
+        [root : TcSelectedBinder
+          (match (typed.typed-place-get!
+            store
+            lease
+            (typed.TypedPlaceId (typed.typed-handle-copy (& id.handle))))
+            [(typed.TypedPlaceView.Ok row)
               (match (& row.kind)
-                [(typed.TypedBinderKind.Parameter) true]
-                [_ false])]
-            [(typed.TypedBinderView.Err _) false])]
-        [(TcSelectedBinder.Unrepresented) false]))))
+                [(typed.TypedPlaceKind.Root binder)
+                  (TcSelectedBinder.Found
+                    (typed.TypedBinderId
+                      (typed.typed-handle-copy (& binder.handle))))]
+                [(typed.TypedPlaceKind.Projection _ _)
+                  TcSelectedBinder.Unrepresented])]
+            [(typed.TypedPlaceView.Err _) TcSelectedBinder.Unrepresented])]
+        (match root
+          [(TcSelectedBinder.Found binder)
+            (match (typed.typed-binder-get! store lease binder)
+              [(typed.TypedBinderView.Ok row)
+                (match (& row.kind)
+                  [(typed.TypedBinderKind.Parameter) true]
+                  [_ false])]
+              [(typed.TypedBinderView.Err _) false])]
+          [(TcSelectedBinder.Unrepresented) false])))))
 
 ;; 1 when `place` is such a parameter (`tc-selected-owned-handle-parameter?`),
 ;; 0 otherwise or in a query, which records no binders.

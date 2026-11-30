@@ -17,7 +17,8 @@ $info.WorkingDirectory = $root
 $info.UseShellExecute = $false
 $publication = (New-Item -ItemType Directory -Path (Join-Path $root 'publication')).FullName
 [IO.File]::WriteAllText((Join-Path $publication 'plain'), 'original')
-$busy = [IO.File]::Open((Join-Path $publication 'busy'), 'CreateNew', 'ReadWrite', 'ReadWrite')
+[IO.File]::WriteAllText((Join-Path $publication 'busy'), 'peer')
+$busy = [IO.File]::Open((Join-Path $publication 'busy'), 'Open', 'ReadWrite', 'ReadWrite')
 $held = [IO.File]::Open((Join-Path $publication 'plain'), 'Open', 'Read', [IO.FileShare]7)
 $processes = @([Diagnostics.Process]::Start($info), [Diagnostics.Process]::Start($info))
 try {
@@ -60,6 +61,15 @@ foreach ($removed in @('stage','renamed','empty-dir','moved-empty','unavailable'
 }
 if ([IO.File]::ReadAllText((Join-Path $publication 'plain')) -ne 'payload') { throw 'Replacement entry lost' }
 if (-not [IO.File]::Exists((Join-Path $root 'elected'))) { throw 'Missing published entry' }
-if (@(Get-ChildItem -LiteralPath $root -File | Where-Object { $_.Name -match '^[0-9]+$' }).Count -ne 1) {
+$winners = @(Get-ChildItem -LiteralPath $root -File | Where-Object { $_.Name -match '^[0-9]+$' })
+if ($winners.Count -ne 1) {
     throw 'Expected exactly one successful no-replace publisher'
 }
+if ([IO.File]::ReadAllText((Join-Path $root 'elected')) -ne $winners[0].Name) {
+    throw 'Published bytes do not belong to the successful no-replace caller'
+}
+if ([IO.File]::ReadAllText((Join-Path $publication 'busy')) -ne 'peer') { throw 'Sharing conflict changed peer' }
+foreach ($retained in @('keep','full/member')) {
+    if (-not [IO.File]::Exists((Join-Path $publication $retained))) { throw "Missing retained entry $retained" }
+}
+Write-Output "Verified no-replace winner, held-reader replacement and exact cleanup in $Executable"

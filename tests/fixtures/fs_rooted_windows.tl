@@ -412,6 +412,15 @@
     (with
       ([source (rooted.create-file dir (& name) 255 never) rooted.drop-file])
       (unless (ok? (rooted.file-status (& source)).operation) (return 44))
+      (unless
+        (ok?
+          (rooted.write-file!
+            (&mut source)
+            (byte_buf.str-as-bytes (& name))
+            (string.string-length (& name))
+            false
+            never))
+        (return 48))
       (match (rooted.rename-file!
         (&mut source)
         dir

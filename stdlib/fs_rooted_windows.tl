@@ -725,35 +725,19 @@
       (unsafe
         (let
           [name : (Array u16 16) (make-array u16 16)]
-          [guid-units : u32
-            (guid-path-length handle 0 (cast 0 : u32) (cast 9 : u32))]
-          [guid-error : i32 (io.io-win-get-last-error)]
-          [volume : i32
-            (volume-info
-              handle
-              0
-              (cast 0 : u32)
-              0
-              0
-              0
-              (ptr-addr-of (array-ref name 0))
-              (cast 16 : u32))]
-          [volume-error : i32 (io.io-win-get-last-error)]
-          (cfg
-            rooted-windows-test
-            (io.eprintln
-              "rooted volume guid-units={} last-error={} volume={} last-error={} fs={},{},{},{}"
-              guid-units
-              guid-error
-              volume
-              volume-error
-              (array-ref name 0)
-              (array-ref name 1)
-              (array-ref name 2)
-              (array-ref name 3)))
           (and
-            (!= guid-units 0)
-            (!= volume 0)
+            (!= (guid-path-length handle 0 (cast 0 : u32) (cast 9 : u32)) 0)
+            (!=
+              (volume-info
+                handle
+                0
+                (cast 0 : u32)
+                0
+                0
+                0
+                (ptr-addr-of (array-ref name 0))
+                (cast 16 : u32))
+              0)
             (= (array-ref name 4) 0)
             (or
               (and
@@ -767,15 +751,42 @@
                 (= (array-ref name 2) 70)
                 (= (array-ref name 3) 83)))))))))
 
+;; The private rooted rename boundary accepts only FileRenameInformationEx (65).
 (cfg
-  (all windows rooted-windows-test)
+  windows
   (unsafe
-    (extern (test-set-info
+    (extern (nt-rename-information
       [handle : i64]
       [iosb : (MutPtr fs.FsWindowsIoStatusBlock)]
-      [info : (Ptr u8)]
+      [info : (Ptr fs.FsWindowsRenameInfo)]
       [size : u32]
       [class : i32]) : i32 (:symbol "NtSetInformationFile"))))
+
+;: Classify the synchronous rename result directly, before exposing it to callers.
+(define (rename-outcome [status : i32]) : Outcome
+  (cond
+    [(= status (cast 0 : i32)) Ok]
+    [(= status (cast 0xc0000035 : i32)) AlreadyExists]
+    [(= status (cast 0xc0000043 : i32)) SharingViolation]
+    [(= status (cast 0xc0000022 : i32)) PermissionDenied]
+    [(= status (cast 0xc00000a2 : i32)) ReadOnly]
+    [(= status (cast 0xc00000d4 : i32)) CrossVolume]
+    [(= status (cast 0xc0000101 : i32)) NotEmpty]
+    [(or (= status (cast 0xc0000034 : i32)) (= status (cast 0xc000003a : i32)))
+      NotFound]
+    [(or (= status (cast 0xc00000ba : i32)) (= status (cast 0xc0000103 : i32)))
+      WrongKind]
+    [(= status (cast 0xc0000033 : i32)) InvalidComponent]
+    [(= status (cast 0xc0000106 : i32)) NameTooLong]
+    [(= status (cast 0xc0000120 : i32)) Cancelled]
+    [(or
+        (= status (cast 0xc0000002 : i32))
+        (= status (cast 0xc0000003 : i32))
+        (= status (cast 0xc000000d : i32))
+        (= status (cast 0xc0000010 : i32))
+        (= status (cast 0xc00000bb : i32)))
+      Unsupported]
+    [else IoFailure]))
 
 (cfg
   windows
@@ -816,9 +827,6 @@
                 (and
                   (local-publication-volume? source)
                   (local-publication-volume? destination))
-                (cfg
-                  rooted-windows-test
-                  (io.eprintln "rooted: volume qualification failed"))
                 (return (Publication Unsupported flush)))
               (match durability
                 [(FileData)
@@ -846,6 +854,8 @@
                   (ptr-cast
                     (ptr-offset (ptr-cast info : (MutPtr u8)) offset)
                     : (MutPtr u16))]
+                [iosb : fs.FsWindowsIoStatusBlock
+                  (fs.FsWindowsIoStatusBlock 0 0)]
                 [flags : u32
                   (cast
                     (match policy
@@ -868,36 +878,13 @@
                       [_ false])
                     (return (Publication IoFailure flush))))
                 (Publication
-                  (if (=
-                    (fs.fs-win-set-file-information
+                  (rename-outcome
+                    (nt-rename-information
                       source
-                      (cast 22 : i32)
-                      (ptr-cast info : (Ptr u8))
-                      (cast size : u32))
-                    0)
-                    (let
-                      [code : i32 (io.io-win-get-last-error)]
-                      (cfg
-                        rooted-windows-test
-                        (let
-                          [iosb : fs.FsWindowsIoStatusBlock
-                            (fs.FsWindowsIoStatusBlock 0 0)]
-                          [status : i32
-                            (test-set-info
-                              source
-                              (ptr-addr-of iosb)
-                              (ptr-cast info : (Ptr u8))
-                              (cast size : u32)
-                              (cast 65 : i32))]
-                          (io.eprintln
-                            "rooted rename A/B flags={} name-bytes={} size={} Win32={} NTSTATUS={:#X?}"
-                            flags
-                            length
-                            size
-                            code
-                            status)))
-                      (win32-outcome code IoFailure))
-                    Ok)
+                      (ptr-addr-of iosb)
+                      (ptr-cast info : (Ptr fs.FsWindowsRenameInfo))
+                      (cast size : u32)
+                      (cast 65 : i32)))
                   flush))]))))))
 
 (cfg
@@ -1121,3 +1108,27 @@
       [(WindowsNtCreateUnsupported) true]
       [_ false])
     "NOT_SUPPORTED"))
+
+(test
+  windows-native-rename-status
+  (test.assert-true
+    (and
+      (match (rename-outcome (cast 0xc0000043 : i32))
+        [(SharingViolation) true]
+        [_ false])
+      (match (rename-outcome (cast 0xc0000022 : i32))
+        [(PermissionDenied) true]
+        [_ false])
+      (match (rename-outcome (cast 0xc00000a2 : i32))
+        [(ReadOnly) true]
+        [_ false])
+      (match (rename-outcome (cast 0xc00000d4 : i32))
+        [(CrossVolume) true]
+        [_ false])
+      (match (rename-outcome (cast 0xc0000003 : i32))
+        [(Unsupported) true]
+        [_ false])
+      (match (rename-outcome (cast 0x103 : i32))
+        [(IoFailure) true]
+        [_ false]))
+    "sharing, denial, write protection, volume, class and pending are distinct"))

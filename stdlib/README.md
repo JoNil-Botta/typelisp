@@ -573,7 +573,7 @@ to clean up. Executable intent is returned as metadata.
 Use `write-file!` to keep the staging handle after a checked write. Pass it
 to `rename-file!`, or pass an exclusively created directory to
 `rename-directory!`. The destination is one counted component relative to a
-live directory. Both policies use FileRenameInfoEx. `NoReplace` uses zero
+live directory. Both policies submit FileRenameInformationEx through NtSetInformationFile. `NoReplace` uses zero
 flags and reports an existing entry. `ReplaceExisting` requests replacement
 and POSIX semantics so delete-sharing readers can finish reading the old
 object. Rename applies to the destination entry current at commit time.

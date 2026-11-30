@@ -12673,12 +12673,6 @@
     [data : (Box LowerStateData) (lower-state-box state)]
     (__tl-project-field (__tl-box-place data) current-label)))
 
-(define (lower-state-current-function [state : LowerState]) : String
-  (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (ir.compiler-ir-symbol-text
-      (__tl-project-field (__tl-box-place data) function))))
-
 (define (lower-state-current-function-id [state : LowerState]) : i64
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
@@ -69434,46 +69428,39 @@
     [_ false]))
 
 (define (lower-tail-call-self-target? [state : LowerState] [name : i64]) : bool
-  (string.eq
-    (lower-resolve-name-id state name)
-    (lower-state-current-function state)))
+  (=
+    (lower-resolve-name-symbol-id state name)
+    (lower-state-current-function-id state)))
 
-(define (lower-symbol-function-define-id?
+(define (lower-function-define-handle? [handle : i64]) : bool
+  (and
+    (csym.compiler-symbols-handle-found? handle)
+    (=
+      (csym.compiler-symbol-handle-kind handle)
+      (csym.compiler-symbol-kind-function-define))))
+
+;; Prebuilt TypeLisp functions accept the same leading result slot as a
+;; definition. C externs and function-valued data need other call paths.
+(define (lower-direct-callee-accepts-slot?
   [ctx : tc_core.TcContext]
   [name-id : i64]) : bool
   (let
-    [handle : i64
-      (csym.compiler-symbols-lookup-value-id-or
-        (tc_core.tc-context-symbols ctx)
-        name-id
-        (csym.compiler-symbols-missing-handle))]
-    (and
-      (csym.compiler-symbols-handle-found? handle)
-      (=
-        (csym.compiler-symbol-handle-kind handle)
-        (csym.compiler-symbol-kind-function-define)))))
-
-;; Prebuilt `.tli` TypeLisp-ABI extern functions share the exact TypeLisp
-;; internal return-storage ABI with local `define` functions.
-(define (lower-symbol-typelisp-extern-function-id?
-  [ctx : tc_core.TcContext]
-  [name-id : i64]) : bool
-  (let
-    [handle : i64
-      (csym.compiler-symbols-lookup-value-id-or
-        (tc_core.tc-context-symbols ctx)
-        name-id
-        (csym.compiler-symbols-missing-handle))]
-    (and
-      (csym.compiler-symbols-handle-found? handle)
-      (=
-        (csym.compiler-symbol-handle-kind handle)
-        (csym.compiler-symbol-kind-extern))
-      (lower-symbol-function-value-id? ctx name-id)
-      (not (lower-extern-value-decl-id? ctx name-id))
-      (match (tc_core.tc-call-extern-abi-for-name-id ctx name-id)
-        [(Some (ast.AstExternAbi.TypeLisp)) true]
-        [_ false]))))
+    [handle : i64 (tc_core.tc-call-direct-value-handle ctx (Var name-id))]
+    (or
+      (lower-function-define-handle? handle)
+      (and
+        (csym.compiler-symbols-handle-found? handle)
+        (=
+          (csym.compiler-symbol-handle-kind handle)
+          (csym.compiler-symbol-kind-extern))
+        (match (csym.compiler-symbols-decl-at-index
+          (tc_core.tc-context-symbols ctx)
+          (csym.compiler-symbol-handle-index handle))
+          [(Ok (Extern _ _ (Function) metadata _))
+            (match (& (deref metadata))
+              [(Metadata (TypeLisp) _ _ _ _) true]
+              [_ false])]
+          [_ false])))))
 
 (define (lower-tail-call-compatible-return?
   [ctx : tc_core.TcContext]
@@ -69524,7 +69511,8 @@
     [(lower-tail-call-direct-structural-param? ctx state env type-env name)
       false]
     [(lower-tail-call-self-target? state name) true]
-    [(lower-symbol-function-define-id? ctx name)
+    [(lower-function-define-handle?
+        (tc_core.tc-call-direct-value-handle ctx (Var name)))
       (match (lower-lookup-type-id
         ctx
         (lower-state-type-cache state)
@@ -69799,29 +69787,8 @@
   [origin : ast.AstExpr]) : LowerSlotStore
   (if (or
     (not (lower-type-memory-sret-target? ctx (& ret-ty)))
-    ;; Require a genuine top-level function-define so a direct `CompilerIrInstr.Call` to
-    ;; this symbol is the correct lowering. This excludes builtins, C-ABI/extern
-    ;; declarations, and -- critically -- top-level function-VALUE globals /
-    ;; closures, whose call must go through an INDIRECT load of the variable
-    ;; (emitting a direct symbol call there would call into data). Same eligibility
-    ;; rule `lower-tail-call-direct-supported?` uses for direct TCO.
-    (not
-      (or
-        (lower-symbol-function-define-id? ctx name-id)
-        (lower-symbol-typelisp-extern-function-id? ctx name-id)))
-    (lower-bytes-view-from-parts-name? (lower-global-shared-view name))
-    (lower-c-abi-extern-call?
-      ctx
-      state
-      env
-      name-id
-      (lower-global-shared-view name))
-    (lower-c-abi-extern-value-call?
-      ctx
-      state
-      env
-      name-id
-      (lower-global-shared-view name)))
+    (not (lower-direct-callee-accepts-slot? ctx name-id))
+    (lower-bytes-view-from-parts-name? (lower-global-shared-view name)))
     (LowerSlotStore.No state)
     (match (lower-lookup-type-id
       ctx

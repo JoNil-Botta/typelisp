@@ -7706,6 +7706,41 @@
     (compiler-lower-tail-indirect-aggregate-return-shape-ok?)
     (compiler-lower-tail-cleanup-shape-ok?)))
 
+(test
+  compiler-lower-tail-call-module-identity
+  (let
+    [foreign : String
+      "(module foreign)
+(extern (make [n : i64]) : i64 (:symbol \"foreign_make\"))
+(define (invoke [n : i64]) : i64 (make n))
+"]
+    [bag : String
+      "(module bag)
+(defstruct Big (a i64) (b i64) (c i64))
+(define (make [n : i64]) : Big (Big n n n))
+(define (new) : Big (make 4))
+"]
+    [orders : (Array String 2)
+      (array
+        (str_cat.str-cat (string.copy (& foreign)) (string.copy (& bag)))
+        (str_cat.str-cat bag foreign))]
+    (for [source (& orders)]
+      (match (lower-test-functions
+        (lower.lower-compiler-source (string.copy source)))
+        [(Some functions)
+          (test.assert-i64-eq
+            (lower-test-function-tail-call-count functions "bag/new" "bag/make")
+            1
+            "forward the result slot to the function defined in bag")
+          (test.assert-i64-eq
+            (lower-test-function-call-count
+              functions
+              "foreign/invoke"
+              "foreign/make")
+            1
+            "the C extern still requires ordinary call lowering")]
+        [_ (test.assert-true false "module-local tail call lowered")]))))
+
 (define (compiler-lower-tail-reference-param-source) : String
   "(defstruct Big (a i64) (b i64) (c i64))
 (define (finish [x : (& x Big)] [n : i64]) : i64 (+ x.a n))

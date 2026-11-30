@@ -3,6 +3,9 @@
 ;;
 ;; A frame is the 36-byte marker, the decimal raw byte length and a newline,
 ;; then a token bitstream, most significant bit first, zero-padded to a byte.
+;; A `+` before the newline marks a frame coded after a preset window (the
+;; embedded stdlib source dictionary): its matches may reach into the window,
+;; and the literal context of its first byte is the window's last byte.
 ;;
 ;; A token is one symbol of the literal-context model for the current output
 ;; position: 0..255 is that literal byte, 256 is a match with a new distance,
@@ -22,8 +25,9 @@
 
 (defenum CompilerLzssFrame
   (Err String)
-  ;; uncompressed byte length, first token-stream input byte
-  (Ok i64 i64))
+  ;; uncompressed byte length, first token-stream input byte, and whether the
+  ;; stream is coded after a preset window
+  (Ok i64 i64 bool))
 
 (defenum CompilerLzssBytes
   (Err String)
@@ -706,30 +710,39 @@
                 (set! raw-len (+ (* raw-len 10) digit)))
               (+= digits 1)
               (+= index 1)))
-          (cond
-            [overflow (Err "compiler lzss: raw length overflows i64")]
-            [(= digits 0) (Err "compiler lzss: missing raw length")]
-            [(or
-                (>= index payload-len)
-                (!= (array-ref payload index) (cast 10 : u8)))
-              (Err "compiler lzss: malformed raw length")]
-            [(> raw-len raw-limit)
-              (Err "compiler lzss: raw length exceeds consumer limit")]
-            [else
-              (let
-                [compressed-start : i64 (+ index 1)]
-                [compressed-len : i64 (- payload-len compressed-start)]
-                ;; A compressed byte expands to at most `expansion` output
-                ;; bytes. This cheap necessary bound rejects absurd claimed
-                ;; lengths before allocating; the token walk proves the exact
-                ;; length.
-                [ratio-safe : bool
-                  (or
-                    (>= compressed-len (/ 9223372036854775807 expansion))
-                    (<= raw-len (* compressed-len expansion)))]
-                (if ratio-safe
-                  (Ok raw-len compressed-start)
-                  (Err "compiler lzss: impossible raw length")))]))])))
+          (let
+            [after : bool
+              (and
+                (< index payload-len)
+                (= (array-ref payload index) (cast 43 : u8)))]
+            [newline : i64
+              (if after
+                (+ index 1)
+                index)]
+            (cond
+              [overflow (Err "compiler lzss: raw length overflows i64")]
+              [(= digits 0) (Err "compiler lzss: missing raw length")]
+              [(or
+                  (>= newline payload-len)
+                  (!= (array-ref payload newline) (cast 10 : u8)))
+                (Err "compiler lzss: malformed raw length")]
+              [(> raw-len raw-limit)
+                (Err "compiler lzss: raw length exceeds consumer limit")]
+              [else
+                (let
+                  [compressed-start : i64 (+ newline 1)]
+                  [compressed-len : i64 (- payload-len compressed-start)]
+                  ;; A compressed byte expands to at most `expansion` output
+                  ;; bytes. This cheap necessary bound rejects absurd claimed
+                  ;; lengths before allocating; the token walk proves the exact
+                  ;; length.
+                  [ratio-safe : bool
+                    (or
+                      (>= compressed-len (/ 9223372036854775807 expansion))
+                      (<= raw-len (* compressed-len expansion)))]
+                  (if ratio-safe
+                    (Ok raw-len compressed-start after)
+                    (Err "compiler lzss: impossible raw length")))])))])))
 
 ;; --- bit reader --------------------------------------------------------------
 ;; Read up to eight bytes, high bits first, with zero padding at the end.
@@ -1683,26 +1696,31 @@
       (set! index (+ index 1)))))
 
 ;; --- source frames -----------------------------------------------------------
-;; A complete `include-str-lzss` payload for `source` under the fixed model.
-(define (compiler-lzss-encode [source : (& str)]) : String
+;; A complete `include-str-lzss` payload for `source` under the fixed model,
+;; coded after the preset window `history` (marked `+`) when it is not empty.
+(define (compiler-lzss-encode [history : (& str)] [source : (& str)]) : String
   (compiler-lzss-fixed-model-ensure!)
   (let
+    [base : i64 (string.string-length history)]
+    [text : String (str_cat.str-cat (string.copy history) (string.copy source))]
     [tokens : (__tl_dyn-array CompilerLzssToken)
       (compiler-lzss-tokenize
-        source
-        0
+        (& text)
+        base
         (& (array-ref compiler-lzss-fixed-model-cell 0)))]
     [writer : CompilerLzssWriter (compiler-lzss-writer)]
     (compiler-lzss-emit
-      source
-      0
+      (& text)
+      base
       (& tokens)
       (& (array-ref compiler-lzss-fixed-model-cell 0))
       (&mut writer))
     (str_cat.str-cat
       (compiler-lzss-envelope-prefix)
       (string.int->string (string.string-length source))
-      "\n"
+      (if (> base 0)
+        "+\n"
+        "\n")
       (compiler-lzss-finish-writer (&mut writer)))))
 
 (define (compiler-lzss-reader [start : i64] [len : i64]) : CompilerLzssReader
@@ -1742,30 +1760,6 @@
         capacity
         model))))
 
-(define (compiler-lzss-decode-range
-  [payload : (& payload (__tl_dyn-array u8))]
-  [start : i64]
-  [raw-len : i64]
-  [slack : i64]
-  [check-tail? : bool]
-  [model : (& model CompilerLzssModel)]) : CompilerLzssBytes
-  (let
-    [reader : CompilerLzssReader
-      (compiler-lzss-reader start (- (array-length payload) start))]
-    [out : (__tl_dyn-array u8) (__tl_make-array u8 (+ raw-len slack))]
-    [error : String
-      (compiler-lzss-decode-through!
-        payload
-        (&mut reader)
-        (&mut out)
-        raw-len
-        model)]
-    (cond
-      [(> (string.string-length (& error)) 0) (Err error)]
-      [(and check-tail? (not (compiler-lzss-tail-ok? payload (& reader))))
-        (Err "compiler lzss: trailing compressed bytes")]
-      [else (Ok out)])))
-
 ;; Copy `count` bytes from `src` to the disjoint `dst`, a word at a time.
 (define (compiler-lzss-copy-bytes!
   [dst : (MutPtr u8)]
@@ -1785,24 +1779,21 @@
         (ptr-write! (ptr-offset dst copied) (ptr-read (ptr-offset src copied))))
       (set! copied (+ copied 1)))))
 
-;; Decode `raw-len` bytes that follow the preset window `history`: matches may
-;; reach back into it, and the literal context of the first byte is its last
-;; byte. With `soft`, the stream need not end on a token boundary at `raw-len`:
-;; the token that crosses it finishes inside one match of extra room. The
-;; result holds only the decoded bytes, without the window.
-(define (compiler-lzss-decode-after
+;; Decode `raw-len` bytes that follow the preset window `history` (empty for
+;; none): matches may reach back into it, and the literal context of the first
+;; byte is its last byte. `slack` bytes of extra room let a token that crosses
+;; `raw-len` finish; `check-tail?` requires the stream to end there instead.
+;; The result holds only the decoded bytes and the slack, without the window.
+(define (compiler-lzss-decode-range
   [payload : (& payload (__tl_dyn-array u8))]
   [start : i64]
   [history : (& history (__tl_dyn-array u8))]
   [raw-len : i64]
-  [soft : bool]
+  [slack : i64]
+  [check-tail? : bool]
   [model : (& model CompilerLzssModel)]) : CompilerLzssBytes
   (let
     [base : i64 (array-length history)]
-    [slack : i64
-      (if soft
-        (compiler-lzss-max-match)
-        0)]
     [reader : CompilerLzssReader
       (compiler-lzss-reader start (- (array-length payload) start))]
     [out : (__tl_dyn-array u8) (__tl_make-array u8 (+ base raw-len slack))]
@@ -1821,17 +1812,41 @@
           (&mut out)
           (+ base raw-len)
           model)]
-      (if (> (string.string-length (& error)) 0)
-        (Err error)
-        (let
-          [bytes : (__tl_dyn-array u8) (__tl_make-array u8 (+ raw-len slack))]
-          (compiler-lzss-copy-bytes!
-            (unsafe
-              (__tl_array-data bytes))
-            (unsafe
-              (ptr-offset (ptr-cast (__tl_array-data out) : (Ptr u8)) base))
-            (+ raw-len slack))
-          (Ok bytes))))))
+      (cond
+        [(> (string.string-length (& error)) 0) (Err error)]
+        [(and check-tail? (not (compiler-lzss-tail-ok? payload (& reader))))
+          (Err "compiler lzss: trailing compressed bytes")]
+        [(= base 0) (Ok out)]
+        [else
+          (let
+            [bytes : (__tl_dyn-array u8) (__tl_make-array u8 (+ raw-len slack))]
+            (compiler-lzss-copy-bytes!
+              (unsafe
+                (__tl_array-data bytes))
+              (unsafe
+                (ptr-offset (ptr-cast (__tl_array-data out) : (Ptr u8)) base))
+              (+ raw-len slack))
+            (Ok bytes))]))))
+
+;; With `soft`, the stream need not end on a token boundary at `raw-len`: the
+;; token that crosses it finishes inside one match of extra room.
+(define (compiler-lzss-decode-after
+  [payload : (& payload (__tl_dyn-array u8))]
+  [start : i64]
+  [history : (& history (__tl_dyn-array u8))]
+  [raw-len : i64]
+  [soft : bool]
+  [model : (& model CompilerLzssModel)]) : CompilerLzssBytes
+  (compiler-lzss-decode-range
+    payload
+    start
+    history
+    raw-len
+    (if soft
+      (compiler-lzss-max-match)
+      0)
+    false
+    model))
 
 ;; Decode a stream prefix ending on a token boundary, without tail checks.
 (define (compiler-lzss-decode-prefix
@@ -1839,7 +1854,14 @@
   [start : i64]
   [raw-len : i64]
   [model : (& model CompilerLzssModel)]) : CompilerLzssBytes
-  (compiler-lzss-decode-range payload start raw-len 0 false model))
+  (compiler-lzss-decode-range
+    payload
+    start
+    (& (__tl_make-array u8 0))
+    raw-len
+    0
+    false
+    model))
 
 ;; Decode one complete bitstream of `raw-len` bytes under `model`.
 (define (compiler-lzss-decode-stream
@@ -1847,19 +1869,42 @@
   [start : i64]
   [raw-len : i64]
   [model : (& model CompilerLzssModel)]) : CompilerLzssBytes
-  (compiler-lzss-decode-range payload start raw-len 0 true model))
+  (compiler-lzss-decode-range
+    payload
+    start
+    (& (__tl_make-array u8 0))
+    raw-len
+    0
+    true
+    model))
 
 ;; Decode one `include-str-lzss` payload after bounded validation of its
-;; envelope.
+;; envelope. A frame marked `+` is decoded after `history`, which must then be
+;; the window it was coded after; other frames ignore it.
 (define (compiler-lzss-decode
   [payload : (& payload (__tl_dyn-array u8))]
+  [history : (& history (__tl_dyn-array u8))]
   [raw-limit : i64]) : CompilerLzssBytes
   (match (compiler-lzss-frame payload raw-limit)
     [(Err message) (Err message)]
-    [(Ok raw-len compressed-start)
-      (compiler-lzss-fixed-model-ensure!)
-      (compiler-lzss-decode-stream
-        payload
-        compressed-start
-        raw-len
-        (& (array-ref compiler-lzss-fixed-model-cell 0)))]))
+    [(Ok raw-len compressed-start after)
+      (cond
+        [(and after (= (array-length history) 0))
+          (Err "compiler lzss: frame needs its preset window")]
+        [after
+          (compiler-lzss-fixed-model-ensure!)
+          (compiler-lzss-decode-range
+            payload
+            compressed-start
+            history
+            raw-len
+            0
+            true
+            (& (array-ref compiler-lzss-fixed-model-cell 0)))]
+        [else
+          (compiler-lzss-fixed-model-ensure!)
+          (compiler-lzss-decode-stream
+            payload
+            compressed-start
+            raw-len
+            (& (array-ref compiler-lzss-fixed-model-cell 0)))])]))

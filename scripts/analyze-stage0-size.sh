@@ -67,12 +67,14 @@ fi
 
 # Every compiler-owned compressed stream in the binary must be accounted for
 # here or the stream counts below reject the report. Source fallback modules use
-# independent LZSS frames; the generated TLCI catalog is one TLCH v5 stream
+# LZSS frames, each coded after (and marked `+` for) one shared source
+# dictionary frame that counts as one more stream with the dictionary's raw
+# bytes; the generated TLCI catalog is one TLCH v5 stream
 # envelope (100-byte header, packed 4-bit code-length model, then one stream
 # whose first coded block is the trained shared dictionary that every group
 # uses as its preset window). The envelope's compressed bytes count the
 # dictionary; its expanded bytes count only the catalog groups.
-EMBEDDED_STDLIB="src/compiler_embedded_stdlib_payload.tl src/compiler_embedded_stdlib_tlci_payload.tl"
+EMBEDDED_STDLIB="src/compiler_embedded_stdlib_payload.tl src/compiler_embedded_stdlib_payload_dictionary.tl src/compiler_embedded_stdlib_tlci_payload.tl"
 COMPILER_SOURCES="src/*.tl"
 BINARY=
 

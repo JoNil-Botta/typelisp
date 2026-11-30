@@ -4245,6 +4245,13 @@ this compiler only writes v3.
   character literals and comments follow the lexer's rules, and a source the
   lexer would reject, or whose brackets do not balance, is compressed
   unchanged.
+- When the including module `m.tl` has a sibling file `m.tlsd`, a `.tl` path is
+  compressed after that file's bytes as a preset window: matches may reach
+  into the window, and the first byte's literal context is the window's last
+  byte. Such a payload writes `+` between its decimal length and the newline,
+  and decodes only after that same window. The compiler's embedded stdlib
+  sources share one such dictionary, trained over all of them and embedded
+  once as its own payload.
 
 This form exists for compiler-owned payload tables: the compiler embeds its
 stdlib source table through it. The embedded stdlib therefore carries no

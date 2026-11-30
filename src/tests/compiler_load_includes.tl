@@ -62,7 +62,7 @@
                         bytes
                         (match kind
                           [(LzssString)
-                            (lzss.compiler-lzss-encode (& contents))]
+                            (lzss.compiler-lzss-encode "" (& contents))]
                           [_ contents]))]
                     [_ false]))]))]
         [(DefMacro _ name params (String) body)

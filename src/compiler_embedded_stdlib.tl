@@ -2,6 +2,7 @@
 ;; source with its inline tests blanked (#8713) and its non-directive comments
 ;; (including `;:` and `;#` doc comments) stripped while preserving line breaks.
 (import compiler_abort as abort)
+(import stdlib.arena)
 (cfg test (import compiler_embedded_stdlib_payload_seed as payload))
 (cfg (not test) (import compiler_embedded_stdlib_payload as payload))
 (import stdlib.iterator)
@@ -30,12 +31,49 @@
       (unsafe
         (string-from-bytes (ptr-cast data : (Ptr u8)) (array-length bytes))))))
 
+;; The shared dictionary every source frame is coded after, expanded on the
+;; first lookup into the fixed model's owner arena, which is never released.
+(define compiler-embedded-stdlib-dictionary : (__tl_dyn-array
+    (__tl_dyn-array u8))
+  (__tl_make-array (__tl_dyn-array u8) 1))
+(define compiler-embedded-stdlib-dictionary-ready : bool
+  false)
+
+(define (compiler-embedded-stdlib-dictionary-ensure!) : unit
+  (unless
+    compiler-embedded-stdlib-dictionary-ready
+    (lzss.compiler-lzss-fixed-model-ensure!)
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle lzss.compiler-lzss-fixed-model-owner))
+      (set!
+        (array-ref compiler-embedded-stdlib-dictionary 0)
+        (compiler-embedded-stdlib-dictionary-decode)))
+    (set! compiler-embedded-stdlib-dictionary-ready true)))
+
+(define (compiler-embedded-stdlib-dictionary-decode) : (__tl_dyn-array u8)
+  (let
+    [compressed : (__tl_dyn-array u8)
+      (payload.compiler-embedded-stdlib-payload-dictionary)]
+    [none : (__tl_dyn-array u8) (__tl_make-array u8 0)]
+    (match (lzss.compiler-lzss-decode
+      (& compressed)
+      (& none)
+      (compiler-embedded-stdlib-source-limit))
+      [(Ok bytes) bytes]
+      [(Err _)
+        (abort.compiler-abort
+          "tl: compiler_embedded_stdlib.compiler-embedded-stdlib-dictionary-decode: invalid embedded stdlib dictionary\n")
+        none])))
+
 (define (compiler-embedded-stdlib-lookup [suffix : String]) : CompilerEmbeddedStdlibSource
   (match (payload.compiler-embedded-stdlib-payload-lookup suffix)
     [(CompilerEmbeddedStdlibPayloadNone) (CompilerEmbeddedStdlibNoSource)]
     [(CompilerEmbeddedStdlibPayloadSome compressed)
+      (compiler-embedded-stdlib-dictionary-ensure!)
       (match (lzss.compiler-lzss-decode
         (& compressed)
+        (& (array-ref compiler-embedded-stdlib-dictionary 0))
         (compiler-embedded-stdlib-source-limit))
         [(Ok bytes)
           (CompilerEmbeddedStdlibSomeSource

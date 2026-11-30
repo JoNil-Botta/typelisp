@@ -4057,7 +4057,7 @@
 ;; bytes are exactly `source`.
 (define (compiler-ctfe-lzss-roundtrip-length [source : String]) : i64
   (let
-    [envelope : String (lzss.compiler-lzss-encode (& source))]
+    [envelope : String (lzss.compiler-lzss-encode "" (& source))]
     [envelope-len : i64 (string.string-length (& envelope))]
     [source-len : i64 (string.string-length source)]
     [header-len : i64
@@ -4070,7 +4070,10 @@
       (set!
         (array-ref payload index)
         (cast (string.string-ref (& envelope) index) : u8)))
-    (match (lzss.compiler-lzss-decode (& payload) source-len)
+    (match (lzss.compiler-lzss-decode
+      (& payload)
+      (& (__tl_make-array u8 0))
+      source-len)
       [(Ok bytes)
         (let
           [same : bool (= (array-length bytes) source-len)]

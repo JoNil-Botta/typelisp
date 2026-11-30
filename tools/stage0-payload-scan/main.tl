@@ -1,9 +1,12 @@
-;; Count LZSS source frames and TLCH catalog envelopes in a linked binary.
+;; Count LZSS source frames and TLCH catalog envelopes in a linked binary. A
+;; source frame marked `+` is coded after the binary's one unmarked frame, the
+;; embedded stdlib source dictionary.
 (import compiler_lzss as lzss)
 (import compiler_embedded_stdlib_tlci_frames as frames)
 (import compiler_embedded_stdlib_tlci_codec as codec)
 (import tlci_core as tlci)
 (import stdlib.byte_buf)
+(import stdlib.byte_buf_core)
 (import stdlib.byte_le)
 (import stdlib.clone)
 (import stdlib.format)
@@ -20,13 +23,16 @@
 (defenum Frame
   (Marker)
   (Invalid String)
-  (Valid i64 i64 i64))
+  (Valid i64 i64 i64)
+  ;; raw length and token start of a frame coded after the dictionary
+  (After i64 i64))
 
 (clone.gen-clone Frame)
 
 (defenum Tokens
   (Invalid String)
-  (Valid i64))
+  ;; token bytes, and the output: `history` followed by the decoded bytes
+  (Valid i64 (__tl_dyn-array u8)))
 
 (define (find-marker
   [data : (& (__tl_dyn-array u8))]
@@ -57,24 +63,28 @@
 (define (decode-tokens
   [data : (& (__tl_dyn-array u8))]
   [start : i64]
-  [raw : i64]) : Tokens
+  [raw : i64]
+  [history : (& (__tl_dyn-array u8))]) : Tokens
   (if (= raw 0)
-    (Valid 0)
+    (Valid 0 (__tl_make-array u8 0))
     (let
+      [base : i64 (array-length history)]
       [room : i64
         (if (< raw 65536)
           raw
           65536)]
-      [out : (__tl_dyn-array u8) (__tl_make-array u8 room)]
+      [out : (__tl_dyn-array u8) (__tl_make-array u8 (+ base room))]
       [reader : lzss.CompilerLzssReader
         (lzss.compiler-lzss-reader start (- (array-length data) start))]
+      (byte_buf.byte-buf-copy-slots-range-into (&mut out) 0 history 0 base)
+      (set! reader.produced base)
       (lzss.compiler-lzss-fixed-model-ensure!)
       (while true
         (let
           [need : i64
             (if (= room raw)
-              raw
-              (- room (lzss.compiler-lzss-max-match)))]
+              (+ base raw)
+              (- (+ base room) (lzss.compiler-lzss-max-match)))]
           [error : String
             (lzss.compiler-lzss-decode-through!
               data
@@ -90,7 +100,7 @@
               (set! reader.len used)
               (return
                 (if (lzss.compiler-lzss-tail-ok? data (& reader))
-                  (Valid used)
+                  (Valid used out)
                   (Invalid "nonzero padding bits")))))
           (set!
             room
@@ -98,7 +108,7 @@
               raw
               (* room 2)))
           (let
-            [bigger : (__tl_dyn-array u8) (__tl_make-array u8 room)]
+            [bigger : (__tl_dyn-array u8) (__tl_make-array u8 (+ base room))]
             (byte_buf.byte-buf-copy-slots-range-into
               (&mut bigger)
               0
@@ -130,11 +140,21 @@
                 (return (Invalid "impossible raw length")))
               (set! raw (+ (* raw 10) digit)))]
           [(and (= byte 0) (= pos header)) (return (Marker))]
+          [(and
+              (= byte 43)
+              (> pos header)
+              (< (+ pos 1) size)
+              (= (array-ref data (+ pos 1)) (cast 10 : u8)))
+            (return (After raw (+ pos 2)))]
           [(and (= byte 10) (> pos header))
             (return
-              (match (decode-tokens data (+ pos 1) raw)
+              (match (decode-tokens
+                data
+                (+ pos 1)
+                raw
+                (& (__tl_make-array u8 0)))
                 [(Invalid message) (Invalid message)]
-                [(Valid used) (Valid raw used (+ pos 1 used))]))]
+                [(Valid used _) (Valid raw used (+ pos 1 used))]))]
           [else (return (Invalid "malformed raw length"))]))
       (+= pos 1))
     (Invalid "truncated header frame")))
@@ -347,10 +367,17 @@
         (string.string-length (& magic))
         (codec.compiler-embedded-stdlib-tlci-codec-model-start))]
     [cursor : i64 0]
+    ;; The unmarked frames, the last one's raw length and token start, and the
+    ;; frame start, raw length and token start of every frame coded after it.
+    [unmarked : i64 0]
+    [dictionary-raw : i64 0]
+    [dictionary-start : i64 0]
+    [after : byte_buf_core.ByteBufBuilder (byte_buf_core.byte-buf-builder-new)]
+    [after-count : i64 0]
     (while true
       (let
         [start : i64 (find-marker data cursor (& magic))]
-        (when (< start 0) (return ""))
+        (when (< start 0) (break))
         (match (if source
           (with-scratch (scan-lzss-frame data (+ start header)))
           (scan-tlch-frame data start))
@@ -363,13 +390,60 @@
                   (+ start 1)
                   error)
                 (format.format "TLCH scanner: {}" error)))]
+          [(After raw tokens)
+            (byte_le.push-u64! (&mut after) start)
+            (byte_le.push-u64! (&mut after) raw)
+            (byte_le.push-u64! (&mut after) tokens)
+            (+= after-count 1)
+            (set! cursor tokens)]
           [(Valid raw tokens end)
             (+= totals.count 1)
             (+= totals.raw raw)
             (+= totals.tokens tokens)
             (+= totals.static-bytes (- end start))
+            (+= unmarked 1)
+            (set! dictionary-raw raw)
+            (set! dictionary-start (- end tokens))
             (set! cursor end)])))
-    ""))
+    (when (= after-count 0) (return ""))
+    (when
+      (!= unmarked 1)
+      (return
+        (format.format
+          "embedded stdlib LZSS: {} frames coded after a dictionary need one dictionary frame, found {}"
+          after-count
+          unmarked)))
+    (match (decode-tokens
+      data
+      dictionary-start
+      dictionary-raw
+      (& (__tl_make-array u8 0)))
+      [(Invalid error)
+        (format.format "embedded stdlib LZSS dictionary: {}" error)]
+      [(Valid _ dictionary)
+        (let
+          [rows : (__tl_dyn-array u8)
+            (byte_buf_core.byte-buf-builder-to-array (& after))]
+          [index : i64 0]
+          (while (< index after-count)
+            (let
+              [start : i64 (byte_le.read-u64 (& rows) (* index 24))]
+              [raw : i64 (byte_le.read-u64 (& rows) (+ (* index 24) 8))]
+              [tokens : i64 (byte_le.read-u64 (& rows) (+ (* index 24) 16))]
+              (match (decode-tokens data tokens raw (& dictionary))
+                [(Invalid error)
+                  (return
+                    (format.format
+                      "embedded stdlib LZSS at byte {}: {}"
+                      (+ start 1)
+                      error))]
+                [(Valid used _)
+                  (+= totals.count 1)
+                  (+= totals.raw raw)
+                  (+= totals.tokens used)
+                  (+= totals.static-bytes (- (+ tokens used) start))]))
+            (+= index 1))
+          "")])))
 
 (defenum ScanResult
   (Counts String)
@@ -629,6 +703,50 @@
       (set! (array-ref (&mut padding) last) (bit-or byte (cast 1 : u8)))
       (fixture-reject (& "nonzero-padding") (& padding) true (& "padding bits")))))
 
+;; The header bytes of one source frame.
+(define (fixture-token-start [frame : (& (__tl_dyn-array u8))]) : i64
+  (match (lzss.compiler-lzss-frame frame 1048576)
+    [(lzss.CompilerLzssFrame.Ok _ start _) start]
+    [(lzss.CompilerLzssFrame.Err message) (fixture-fail message)]))
+
+;; A frame coded after a dictionary decodes after the binary's one unmarked
+;; frame, wherever that frame lies, and is rejected without exactly one.
+(define (fixture-dictionary [first : (& (__tl_dyn-array u8))]) : unit
+  (let
+    [window : String (string.copy "(define (dictionary-window) : i64 42)\n")]
+    [text : String (string.copy "(define (after) : i64 (dictionary-window))\n")]
+    [window-frame : String (lzss.compiler-lzss-encode "" (& window))]
+    [text-frame : String (lzss.compiler-lzss-encode (& window) (& text))]
+    [dictionary : (__tl_dyn-array u8) (fixture-bytes (& window-frame))]
+    [after : (__tl_dyn-array u8) (fixture-bytes (& text-frame))]
+    [raw : i64
+      (+ (string.string-length (& window)) (string.string-length (& text)))]
+    [header : i64
+      (+ (fixture-token-start (& dictionary)) (fixture-token-start (& after)))]
+    [static : i64 (+ (array-length (& dictionary)) (array-length (& after)))]
+    [counts : String
+      (format.format "2 {} {} 2 {}" (- static header) static raw)]
+    (fixture-counts
+      (& "dictionary-before")
+      (& (fixture-concat (& dictionary) (& after)))
+      true
+      (& counts))
+    (fixture-counts
+      (& "dictionary-after")
+      (& (fixture-concat (& after) (& dictionary)))
+      true
+      (& counts))
+    (fixture-reject
+      (& "dictionary-missing")
+      (& after)
+      true
+      (& "need one dictionary frame"))
+    (fixture-reject
+      (& "dictionary-ambiguous")
+      (& (fixture-concat (& (fixture-concat (& dictionary) first)) (& after)))
+      true
+      (& "need one dictionary frame"))))
+
 ;; Hand-write a minimal stored model, group table, directory, names and stream.
 ;; The scanner must accept all tested group widths and their final partial group.
 (define (fixture-v3 [count : i64] [width : i64]) : (__tl_dyn-array u8)
@@ -772,6 +890,7 @@
     [two : (__tl_dyn-array u8) (fixture-concat (& first) (& aaaa))]
     [layout-missing : (__tl_dyn-array u8) (fixture-concat (& first) (& second))]
     (fixture-lzss (& first) (& text))
+    (fixture-dictionary (& first))
     (fixture-tlch (& single))
     (fixture-write root (& "analyzer-extra") (fixture-concat (& two) (& first)))
     (fixture-write root (& "analyzer-zero") (fixture-marker))

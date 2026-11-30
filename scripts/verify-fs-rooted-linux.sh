@@ -670,8 +670,10 @@ run_expect guard-try-after-exit 42 "$GUARD_BIN" try "$GUARD_SHARED"
 assert_mode "$GUARD_SHARED/shared-lock" 600
 
 # Exercise in-process assembly with an external assembler blocked.
-# Check the staged assembly at the linker boundary.
+# Check the staged assembly at the external linker boundary; --debug selects
+# that route instead of the in-process static ELF linker.
 DIRECT_SOURCE="$ROOT/tests/integration/fs_rooted_linux_direct.tl"
+DIRECT_MARKER="$WORKDIR/direct-handoff.marker"
 DIRECT_SHIM="$WORKDIR/no-assembler-bin"
 mkdir -p "$DIRECT_SHIM" "$WORKDIR/direct-run/root"
 printf '%s\n' \
@@ -683,7 +685,10 @@ cat > "$DIRECT_SHIM/ld" <<'SHIM'
 for arg do
     case "$arg" in
         *.o)
-            if [ -f "${arg%.o}.s" ]; then
+            if [ -s "${arg%.o}.s" ]; then
+                if [ -n "${TL_TEST_ASSEMBLY_MARKER:-}" ]; then
+                    printf '%s\n' "$arg" > "$TL_TEST_ASSEMBLY_MARKER"
+                fi
                 PATH=${PATH#*:}
                 exec ld "$@"
             fi
@@ -696,13 +701,15 @@ exit 97
 SHIM
 chmod +x "$DIRECT_SHIM/as" "$DIRECT_SHIM/ld"
 
+rm -f "$DIRECT_MARKER"
 set +e
 (cd "$WORKDIR/direct-run" && \
     PATH="$DIRECT_SHIM:$PATH" \
+    TL_TEST_ASSEMBLY_MARKER="$DIRECT_MARKER" \
     "$COMPILER" run "$DIRECT_SOURCE" \
         --target linux-x86_64 --backend-mode scalar \
         --cfg fs-rooted-linux-test-hooks \
-        --stdlib-root "$ROOT/stdlib") \
+        --stdlib-root "$ROOT/stdlib" --debug) \
         > "$WORKDIR/direct-build.stdout" 2> "$WORKDIR/direct-build.stderr"
 DIRECT_RUN_STATUS=$?
 set -e
@@ -714,6 +721,8 @@ set -e
     fail "in-process assembler rooted assembly run wrote stdout"
 [ ! -s "$WORKDIR/direct-build.stderr" ] ||
     fail "in-process assembler rooted assembly run wrote stderr"
+[ -s "$DIRECT_MARKER" ] ||
+    fail "external linker did not observe staged rooted fixture assembly"
 printf 'direct object\n' > "$WORKDIR/direct.expected"
 cmp -s "$WORKDIR/direct.expected" "$WORKDIR/direct-run/root/direct.txt" ||
     fail "in-process assembler rooted payload mismatch"

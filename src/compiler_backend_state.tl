@@ -422,13 +422,15 @@
   (op-flags i64)
   (regs i64))
 
-;; One emitted line, compacted to 56 bytes for the dense array below. The fat
+;; One emitted line, compacted to 64 bytes for the dense array below. The fat
 ;; CompilerBackendPeepholeLine stays the TRANSIENT streaming descriptor; this is
 ;; what survives the emit step, carrying exactly what the three post-push
 ;; consumers read (sweep driver, sweep region, final render) and nothing else.
 ;;  * `src`    the owned synthesized text, or the group asm for borrowed lines.
 ;;             Uniform so `data` is always (string-data src) and never stored.
 ;;  * `span`   start | end << 32 (a group string is far below 2^31 bytes).
+;;  * `tokens` cached mnemonic span, exact branch/call prefixes and register mask.
+;;             Zero denotes synthesized text without cached tokens.
 ;;  * `meta`   kind / sweep flags / newline / owned / `.globl` / access width /
 ;;             memory-reference count -- see the accessors beside the builder.
 ;;  * `cand`     raw `movq SRC, N(%rsp)` offset, or the no-candidate sentinel.
@@ -443,7 +445,8 @@
   (meta i64)
   (cand i64)
   (epilogue i64)
-  (value i64))
+  (value i64)
+  (tokens i64))
 
 ;; Dense arena-backed line-record array produced by the streaming peephole and
 ;; consumed by the dead-store sweep and the single final render. `live` is the

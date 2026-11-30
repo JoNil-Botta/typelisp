@@ -2931,42 +2931,188 @@
           (ir.compiler-ir-instr-use-var-ids-into! instr ids))
         short)]))
 
-(define (opt-record-instr-uses!
-  [ids : (&mut ir.CompilerIrIdList)]
-  [set : (&mut opt_i64_i64_map.Map)]
-  [instr : (& ir.CompilerIrInstr)]) : unit
-  ;; Preserve the raw AddrOf id even before var validation.
-  (match instr
-    [(AddrOf _ src _) (opt_i64_i64_map.insert-ref! set src 1)]
-    [_
-      (let
-        [short (opt-liveness-instr-var-uses! ids instr)]
-        (if short.fits?
-          (begin
-            (when
-              (>= short.first 0)
-              (opt_i64_i64_map.insert-ref! set short.first 1))
-            (when
-              (>= short.second 0)
-              (opt_i64_i64_map.insert-ref! set short.second 1)))
-          (for [i (iterator.range 0 ids.len)]
-            (opt_i64_i64_map.insert-ref! set (array-ref ids.slots i) 1))))]))
+;; Apply a use update to each Var operand in order. The updater also receives
+;; AddrOf's raw storage id, which the general operand visitor omits.
+(defmacro (opt-update-value-use!
+  [value : Expr]
+  [update : Expr]
+  [contexts : Expr ...]) : unit
+  `(match ,value
+    [(ir.CompilerIrValue.Var use-id) (,update ,@contexts use-id)]
+    [_ unit]))
+
+(defmacro (opt-update-call-uses!
+  [args : Expr]
+  [update : Expr]
+  [contexts : Expr ...]) : unit
+  `(match ,args
+    [(ir.CompilerIrCallArgs.Nil) unit]
+    [(ir.CompilerIrCallArgs.One a) (opt-update-value-use! a ,update ,@contexts)]
+    [(ir.CompilerIrCallArgs.Two a b)
+      (opt-update-value-use! a ,update ,@contexts)
+      (opt-update-value-use! b ,update ,@contexts)]
+    [(or (ir.CompilerIrCallArgs.Array values)
+         (ir.CompilerIrCallArgs.Sret values _))
+      (for [index (iterator.range 0 (array-length values))]
+        (opt-update-value-use! (& (array-ref values index)) ,update ,@contexts))]))
+
+;; A borrowed specialization of compiler-ir-instr-visit-uses for liveness.
+;; Short scalar shapes dispatch first. Calls read their arguments and any
+;; indirect callee, C ABI calls also read the result buffer, and SPMD calls
+;; read the active mask. Phi and Pack read the visible sequence in order.
+;; Vector shapes read their data, address/index and mask operands as present.
+;; Definitions, labels, slot metadata and direct callee symbols are skipped.
+(defmacro (opt-update-instr-uses!
+  [instr : Expr]
+  [update : Expr]
+  [update-short : Expr]
+  [contexts : Expr ...]) : unit
+  `(match ,instr
+    [(ir.CompilerIrInstr.Alloc _ _) unit]
+    [(ir.CompilerIrInstr.Gep _ a b _)
+      (opt-update-value-use! a ,update-short ,@contexts)
+      (opt-update-value-use! b ,update-short ,@contexts)]
+    [(ir.CompilerIrInstr.Mov _ src _)
+      (opt-update-value-use! src ,update-short ,@contexts)]
+    [(ir.CompilerIrInstr.Call _ _ args _)
+      (opt-update-call-uses! args ,update ,@contexts)]
+    [(ir.CompilerIrInstr.BinOp _ _ a b _)
+      (opt-update-value-use! a ,update-short ,@contexts)
+      (opt-update-value-use! b ,update-short ,@contexts)]
+    [(or (ir.CompilerIrInstr.Load _ src _) (ir.CompilerIrInstr.Branch src _ _))
+      (opt-update-value-use! src ,update-short ,@contexts)]
+    [(or (ir.CompilerIrInstr.StorePtr a b _)
+         (ir.CompilerIrInstr.StoreOwned a b _))
+      (opt-update-value-use! a ,update-short ,@contexts)
+      (opt-update-value-use! b ,update-short ,@contexts)]
+    [(ir.CompilerIrInstr.AddrOf _ src _) (,update ,@contexts src)]
+    [(ir.CompilerIrInstr.Return value)
+      (match value
+        [(ir.CompilerIrMaybeValue.No) unit]
+        [(ir.CompilerIrMaybeValue.Some src)
+          (opt-update-value-use! src ,update ,@contexts)])]
+    [(ir.CompilerIrInstr.Phi _ inputs _)
+      (for [index (iterator.range inputs.start (+ inputs.start inputs.len))]
+        (opt-update-value-use!
+          (& (array-ref inputs.slots index).value)
+          ,update
+          ,@contexts))]
+    [(or (ir.CompilerIrInstr.Jump _) (ir.CompilerIrInstr.LaneId _ _ _)
+         (ir.CompilerIrInstr.EntryArgc _) (ir.CompilerIrInstr.EntryArgv _)
+         (ir.CompilerIrInstr.EntryEnvp _))
+      unit]
+    [(or (ir.CompilerIrInstr.UnOp _ _ src _) (ir.CompilerIrInstr.Word _ src _ _)
+         (ir.CompilerIrInstr.Cast _ src _ _)
+         (ir.CompilerIrInstr.Bitcast _ src _ _)
+         (ir.CompilerIrInstr.Store _ src _)
+         (ir.CompilerIrInstr.Switch src _ _ _)
+         (ir.CompilerIrInstr.TotalEnumSwitch src _ _ _ _)
+         (ir.CompilerIrInstr.TotalEnumBranch src _ _)
+         (ir.CompilerIrInstr.Splat _ src _ _)
+         (ir.CompilerIrInstr.VectorReduce _ _ src _ _)
+         (ir.CompilerIrInstr.MaskNot _ src _)
+         (ir.CompilerIrInstr.MaskReduce _ _ src _)
+         (ir.CompilerIrInstr.Xgetbv _ src))
+      (opt-update-value-use! src ,update-short ,@contexts)]
+    [(or (ir.CompilerIrInstr.CopyBytes a b _)
+         (ir.CompilerIrInstr.BoundsCheck a b _)
+         (ir.CompilerIrInstr.MaskBinOp _ _ a b _)
+         (ir.CompilerIrInstr.VectorLoad _ a b _ _)
+         (ir.CompilerIrInstr.TailMask _ a b _)
+         (ir.CompilerIrInstr.CpuId _ a b _))
+      (opt-update-value-use! a ,update-short ,@contexts)
+      (opt-update-value-use! b ,update-short ,@contexts)]
+    [(or (ir.CompilerIrInstr.Syscall _ args)
+         (ir.CompilerIrInstr.TailCall _ args _))
+      (opt-update-call-uses! args ,update ,@contexts)]
+    [(or (ir.CompilerIrInstr.CallIndirect _ callee args _)
+         (ir.CompilerIrInstr.CallIndirectC _ callee args _)
+         (ir.CompilerIrInstr.TailCallIndirect callee args _))
+      (opt-update-value-use! callee ,update ,@contexts)
+      (opt-update-call-uses! args ,update ,@contexts)]
+    [(ir.CompilerIrInstr.CallCAbiStoreResult payload)
+      (opt-update-value-use! (& payload.base) ,update ,@contexts)
+      (opt-update-call-uses! (& payload.args) ,update ,@contexts)]
+    [(ir.CompilerIrInstr.CallIndirectCAbiStoreResult payload)
+      (opt-update-value-use! (& payload.base) ,update ,@contexts)
+      (opt-update-value-use! (& payload.callee) ,update ,@contexts)
+      (opt-update-call-uses! (& payload.args) ,update ,@contexts)]
+    [(ir.CompilerIrInstr.SpmdCall payload)
+      (opt-update-value-use! (& payload.active-mask) ,update ,@contexts)
+      (for [index (iterator.range 0 payload.args.len)]
+        (match (& (array-ref payload.args.slots index))
+          [(ir.CompilerIrSpmdCallArg.Arg _ value _)
+            (opt-update-value-use! value ,update ,@contexts)]))]
+    [(ir.CompilerIrInstr.Pack _ words _)
+      (for [index (iterator.range 0 words.len)]
+        (opt-update-value-use!
+          (& (array-ref words.slots index))
+          ,update
+          ,@contexts))]
+    [(ir.CompilerIrInstr.VectorBinOp payload)
+      (opt-update-value-use! (& payload.lhs) ,update ,@contexts)
+      (opt-update-value-use! (& payload.rhs) ,update ,@contexts)]
+    [(ir.CompilerIrInstr.VectorPrefix payload)
+      (opt-update-value-use! (& payload.src) ,update ,@contexts)
+      (opt-update-value-use! (& payload.carry) ,update ,@contexts)]
+    [(ir.CompilerIrInstr.VectorCompare payload)
+      (opt-update-value-use! (& payload.lhs) ,update ,@contexts)
+      (opt-update-value-use! (& payload.rhs) ,update ,@contexts)]
+    [(ir.CompilerIrInstr.Select payload)
+      (opt-update-value-use! (& payload.mask) ,update ,@contexts)
+      (opt-update-value-use! (& payload.on-true) ,update ,@contexts)
+      (opt-update-value-use! (& payload.on-false) ,update ,@contexts)]
+    [(ir.CompilerIrInstr.VectorStore payload)
+      (opt-update-value-use! (& payload.base) ,update ,@contexts)
+      (opt-update-value-use! (& payload.index) ,update ,@contexts)
+      (opt-update-value-use! (& payload.value) ,update ,@contexts)]
+    [(ir.CompilerIrInstr.PredicatedStore payload)
+      (opt-update-value-use! (& payload.base) ,update ,@contexts)
+      (opt-update-value-use! (& payload.index) ,update ,@contexts)
+      (opt-update-value-use! (& payload.value) ,update ,@contexts)
+      (opt-update-value-use! (& payload.mask) ,update ,@contexts)]
+    [(ir.CompilerIrInstr.PredicatedLoad payload)
+      (opt-update-value-use! (& payload.base) ,update ,@contexts)
+      (opt-update-value-use! (& payload.index) ,update ,@contexts)
+      (opt-update-value-use! (& payload.mask) ,update ,@contexts)]
+    [(ir.CompilerIrInstr.GatherLoad payload)
+      (opt-update-value-use! (& payload.base) ,update ,@contexts)
+      (opt-update-value-use! (& payload.index-base) ,update ,@contexts)
+      (opt-update-value-use! (& payload.index) ,update ,@contexts)]
+    [(ir.CompilerIrInstr.VectorShuffle payload)
+      (opt-update-value-use! (& payload.source) ,update ,@contexts)
+      (opt-update-value-use! (& payload.selector-low) ,update ,@contexts)
+      (match (& payload.selector-high)
+        [(ir.CompilerIrMaybeValue.No) unit]
+        [(ir.CompilerIrMaybeValue.Some src)
+          (opt-update-value-use! src ,update ,@contexts)])
+      (opt-update-value-use! (& payload.active-lanes) ,update ,@contexts)]))
+
+(define (opt-mark-use! [set : (&mut opt_i64_i64_map.Map)] [id : i64]) : unit
+  (opt_i64_i64_map.insert-ref! set id 1))
+
+(define (opt-mark-short-use! [set : (&mut opt_i64_i64_map.Map)] [id : i64]) : unit
+  (when (>= id 0) (opt-mark-use! set id)))
 
 (define (opt-collect-instr-uses
-  [ids : (&mut ids ir.CompilerIrIdList)]
+  [_ids : (&mut ir.CompilerIrIdList)]
   [set : opt_i64_i64_map.Map]
   [instr : (& instr ir.CompilerIrInstr)]) : opt_i64_i64_map.Map
-  (opt-record-instr-uses! ids (&mut set) instr)
+  (opt-update-instr-uses! instr opt-mark-use! opt-mark-short-use! (&mut set))
   set)
 
 (define (opt-collect-instr-seq-uses-from
-  [ids : (&mut ids ir.CompilerIrIdList)]
+  [_ids : (&mut ir.CompilerIrIdList)]
   [set : opt_i64_i64_map.Map]
   [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
   [index : i64]
   [count : i64]) : opt_i64_i64_map.Map
   (for [at (iterator.range index count)]
-    (opt-record-instr-uses! ids (&mut set) (& (array-ref slots at))))
+    (opt-update-instr-uses!
+      (& (array-ref slots at))
+      opt-mark-use!
+      opt-mark-short-use!
+      (&mut set)))
   set)
 
 (define (opt-collect-instr-seq-uses
@@ -3068,46 +3214,38 @@
         [(Var id) (opt-used-array-add (&mut items) id)]
         [_ unit]))))
 
-;; Count the vars `instr` reads into `items`; AddrOf's raw slot is a read too.
+;; Increment or saturating-decrement one in-frame use. Unsigned comparison
+;; rejects negative ids and ids beyond the frame with the same check.
+(defmacro (opt-adjust-use! [items : Expr] [delta : Expr] [id : Expr]) : unit
+  `(when
+    (< (cast ,id : u64) (cast (array-length ,items) : u64))
+    (let
+      [current : i64 (array-ref ,items ,id)]
+      (when
+        (or (> ,delta 0) (> current 0))
+        (set! (array-ref ,items ,id) (+ current ,delta))))))
+
+(define (opt-add-instr-uses!
+  [items : (&mut (__tl_dyn-array i64))]
+  [instr : (& ir.CompilerIrInstr)]) : unit
+  (opt-update-instr-uses! instr opt-adjust-use! opt-adjust-use! items 1))
+
+(define (opt-remove-instr-uses!
+  [items : (&mut (__tl_dyn-array i64))]
+  [instr : (& ir.CompilerIrInstr)]) : unit
+  (opt-update-instr-uses! instr opt-adjust-use! opt-adjust-use! items -1))
+
 (define (opt-collect-instr-uses-array
-  [ids : (&mut ids ir.CompilerIrIdList)]
+  [_ids : (&mut ir.CompilerIrIdList)]
   [items : (__tl_dyn-array i64)]
   [instr : (& ir.CompilerIrInstr)]) : unit
-  (opt-count-instr-uses! ids (&mut items) instr))
-
-(define (opt-adjust-instr-uses!
-  [ids : (&mut ir.CompilerIrIdList)]
-  [items : (&mut (__tl_dyn-array i64))]
-  [instr : (& ir.CompilerIrInstr)]
-  [remove? : bool]) : unit
-  (let
-    [short (opt-liveness-instr-var-uses! ids instr)]
-    (if short.fits?
-      (if remove?
-        (begin
-          (opt-used-array-dec items short.first)
-          (opt-used-array-dec items short.second))
-        (begin
-          (opt-used-array-add items short.first)
-          (opt-used-array-add items short.second)))
-      (for [i (iterator.range 0 ids.len)]
-        (let
-          [id : i64 (array-ref ids.slots i)]
-          (if remove?
-            (opt-used-array-dec items id)
-            (opt-used-array-add items id)))))))
+  (opt-add-instr-uses! (&mut items) instr))
 
 (define (opt-count-instr-uses!
-  [ids : (&mut ids ir.CompilerIrIdList)]
+  [_ids : (&mut ir.CompilerIrIdList)]
   [items : (&mut (__tl_dyn-array i64))]
   [instr : (& ir.CompilerIrInstr)]) : unit
-  (opt-adjust-instr-uses! ids items instr false))
-
-(define (opt-uncount-instr-uses-array
-  [ids : (&mut ids ir.CompilerIrIdList)]
-  [items : (&mut (__tl_dyn-array i64))]
-  [instr : (& ir.CompilerIrInstr)]) : unit
-  (opt-adjust-instr-uses! ids items instr true))
+  (opt-add-instr-uses! items instr))
 
 (define (opt-collect-instr-seq-uses-array
   [items : (__tl_dyn-array i64)]
@@ -3117,20 +3255,19 @@
 (define (opt-count-instr-seq-uses!
   [items : (&mut (__tl_dyn-array i64))]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]) : unit
-  (let
-    [slots (& instrs.slots)]
-    [count : i64 instrs.len]
-    [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
-    (for [index (iterator.range 0 count)]
-      (opt-count-instr-uses! (&mut ids) items (& (array-ref slots index))))
-    unit))
+  (for [index (iterator.range 0 instrs.len)]
+    (opt-add-instr-uses! items (& (array-ref instrs.slots index)))))
 
 (define (opt-collect-blocks-uses-array
   [vars : i64]
   [blocks : (& blocks ir.CompilerIrBlockList)]) : (__tl_dyn-array i64)
   (let
     [items : (__tl_dyn-array i64) (opt-used-array-new vars)]
-    (opt-blocks-visit-seq blocks opt-count-instr-seq-uses! (&mut items))
+    (match blocks
+      [(Array seq)
+        (for [index (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq index)
+            [(Block _ instrs) (opt-count-instr-seq-uses! (&mut items) instrs)]))])
     items))
 
 (define (opt-addr-taken-var?
@@ -3211,7 +3348,6 @@
 ;; A dry run rewrites the real IR while walking copied counts. Retarget the
 ;; same uses in the mirror so the next sweep sees counts for the rewritten IR.
 (define (opt-dce-rewrite!
-  [ids : (&mut ir.CompilerIrIdList)]
   [items : (&mut (__tl_dyn-array i64))]
   [mirror : (&mut (__tl_dyn-array i64))]
   [slots : (&mut (__tl_dyn-array ir.CompilerIrInstr))]
@@ -3219,11 +3355,11 @@
   [retired : i64]
   [next : ir.CompilerIrInstr]) : unit
   (opt-used-array-dec items retired)
-  (opt-count-instr-uses! ids items (& next))
+  (opt-add-instr-uses! items (& next))
   (when
     (> (array-length mirror) 0)
     (opt-used-array-dec mirror retired)
-    (opt-count-instr-uses! ids mirror (& next)))
+    (opt-add-instr-uses! mirror (& next)))
   (set! (array-ref slots index) next))
 
 ;; Bit width of a scalar type `rotr` admits: unsigned 32- and 64-bit, where
@@ -3333,7 +3469,7 @@
   (let
     [width : i64 (opt-rotate-width ty)]
     (when
-      (and (> width 0) (opt-used-array-contains items dst))
+      (> width 0)
       (match lhs
         [(Var left)
           (match rhs
@@ -3380,7 +3516,6 @@
 ;; whole computation is dead. These arms drop the dead length-load/address chain
 ;; that bounds-check elimination strands once a check is proven redundant.
 (define (opt-dce-dead-array?
-  [ids : (&mut ir.CompilerIrIdList)]
   [items : (&mut (__tl_dyn-array i64))]
   [mirror : (&mut (__tl_dyn-array i64))]
   [slots : (&mut (__tl_dyn-array ir.CompilerIrInstr))]
@@ -3409,10 +3544,16 @@
       ;; every instruction once. Rewrite an adjacent, single-use mask here
       ;; so compare admission adds no second instruction scan or dispatch.
       ;; The same walk fuses a shift pair into a rotate.
+      (unless
+        (opt-used-array-contains items dst)
+        (return (not (opt-dce-binop-traps? op rhs ty))))
       (match op
-        [(BitOr) (opt-rotate-fuse! items mirror slots index dst lhs rhs ty)]
+        [(BitOr)
+          (opt-rotate-fuse! items mirror slots index dst lhs rhs ty)
+          (return (not (opt-used-array-contains items dst)))]
         [_ unit])
-      (if (and (> index 0) (opt-used-array-contains items dst))
+      (when
+        (> index 0)
         (match lhs
           [(Var and-var)
             (match rhs
@@ -3464,23 +3605,23 @@
                                     mask
                                     (ast.clone-ast-type ty))]
                                 (opt-dce-rewrite!
-                                  ids
                                   items
                                   mirror
                                   slots
                                   index
                                   and-var
-                                  next))
+                                  next)
+                                (return
+                                  (and
+                                    (not (opt-used-array-contains items dst))
+                                    (not (opt-dce-binop-traps? op rhs ty)))))
                               unit)]
                           [_ unit])
                         unit))
                     unit))]
               [_ unit])]
-          [_ unit])
-        unit)
-      (and
-        (not (opt-used-array-contains items dst))
-        (not (opt-dce-binop-traps? op rhs ty)))]
+          [_ unit]))
+      false]
     [(UnOp dst op src _)
       ;; `not` over an adjacent single-use comparison is the comparison with
       ;; the inverted predicate. Emitting it as a negation costs the backend a
@@ -3488,7 +3629,9 @@
       ;; `movzbq`) to flip it; inverting the predicate here spends one `setcc`.
       ;; Shares the adjacency/single-use shape -- and the mirrored use-count
       ;; bookkeeping -- with the bit-test rewrite above.
-      (if (and (> index 0) (opt-used-array-contains items dst))
+      (unless (opt-used-array-contains items dst) (return true))
+      (when
+        (> index 0)
         (match op
           [(Not)
             (match src
@@ -3514,20 +3657,19 @@
                               cmp-rhs
                               cmp-ty)]
                           (opt-dce-rewrite!
-                            ids
                             items
                             mirror
                             slots
                             index
                             cmp-var
-                            next))
+                            next)
+                          (return (not (opt-used-array-contains items dst))))
                         unit)]
                     [_ unit])
                   unit)]
               [_ unit])]
-          [_ unit])
-        unit)
-      (not (opt-used-array-contains items dst))]
+          [_ unit]))
+      false]
     [(VectorBinOp payload) (not (opt-used-array-contains items payload.dst))]
     [(VectorPrefix payload) (not (opt-used-array-contains items payload.dst))]
     [(VectorCompare payload) (not (opt-used-array-contains items payload.dst))]
@@ -3542,7 +3684,6 @@
   [index : i64]
   [instr : (& ir.CompilerIrInstr)]) : bool
   (opt-dce-dead-array?
-    (&mut (ir.compiler-ir-id-list-new))
     (&mut items)
     (&mut mirror)
     (&mut slots)
@@ -3572,7 +3713,6 @@
 ;; Deleting a user on the backward walk can make an earlier definition dead.
 ;; Survivors fill a suffix, then slide down to index zero in their original order.
 (define (opt-dce-sweep!
-  [ids : (&mut ir.CompilerIrIdList)]
   [items : (&mut (__tl_dyn-array i64))]
   [mirror : (&mut (__tl_dyn-array i64))]
   [slots : (&mut (__tl_dyn-array ir.CompilerIrInstr))]
@@ -3587,8 +3727,8 @@
         [instr : ir.CompilerIrInstr
           (owned_view.compiler-owned-reference-shared-view
             (& (array-ref slots index)))]
-        (if (opt-dce-dead-array? ids items mirror slots count index (& instr))
-          (opt-uncount-instr-uses-array ids items (& instr))
+        (if (opt-dce-dead-array? items mirror slots count index (& instr))
+          (opt-remove-instr-uses! items (& instr))
           (begin
             ;; The deadness query can rewrite slots[index].
             (match keep
@@ -3623,7 +3763,6 @@
 
 (define (opt-dce-copy-instr-seq
   [keep : OptDceKeep]
-  [ids : (&mut ir.CompilerIrIdList)]
   [items : (&mut (__tl_dyn-array i64))]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (let
@@ -3631,7 +3770,6 @@
       (__tl_make-array ir.CompilerIrInstr instrs.len)]
     [live : i64
       (opt-dce-sweep!
-        ids
         items
         (&mut opt-dce-no-mirror)
         (&mut instrs.slots)
@@ -3643,36 +3781,26 @@
 (define (opt-dce-instr-seq-array
   [items : (__tl_dyn-array i64)]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
-  (opt-dce-copy-instr-seq
-    (Copy)
-    (&mut (ir.compiler-ir-id-list-new))
-    (&mut items)
-    instrs))
+  (opt-dce-copy-instr-seq (Copy) (&mut items) instrs))
 
 (define (opt-dce-instr-seq-array-escape
   [pools : ast.AstNodePoolContext]
   [items : (__tl_dyn-array i64)]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
-  (opt-dce-copy-instr-seq
-    (Escape pools)
-    (&mut (ir.compiler-ir-id-list-new))
-    (&mut items)
-    instrs))
+  (opt-dce-copy-instr-seq (Escape pools) (&mut items) instrs))
 
 (define (opt-dce-copy-blocks
   [keep : OptDceKeep]
-  [ids : (&mut ir.CompilerIrIdList)]
   [items : (&mut (__tl_dyn-array i64))]
   [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
-  (opt-blocks-map-seq blocks opt-dce-copy-instr-seq keep ids items))
+  (opt-blocks-map-seq blocks opt-dce-copy-instr-seq keep items))
 
 (define (opt-dce-block-list-array
   [items : (& (__tl_dyn-array i64))]
   [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
   (let
     [counts (owned_view.compiler-owned-reference-shared-view items)]
-    [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
-    (opt-dce-copy-blocks (Copy) (&mut ids) (&mut counts) blocks)))
+    (opt-dce-copy-blocks (Copy) (&mut counts) blocks)))
 
 (define (opt-dce-copy-used [source : (& source (__tl_dyn-array i64))]) : (__tl_dyn-array
     i64)
@@ -3683,7 +3811,6 @@
     out))
 
 (define (opt-dce-blocks-array-have-dead!
-  [ids : (&mut ir.CompilerIrIdList)]
   [mirror : (&mut (__tl_dyn-array i64))]
   [blocks : (& ir.CompilerIrBlockList)]) : bool
   (let
@@ -3696,7 +3823,6 @@
               (when
                 (<
                   (opt-dce-sweep!
-                    ids
                     (&mut items)
                     mirror
                     (&mut instrs.slots)
@@ -3713,11 +3839,8 @@
   (let
     ;; This legacy entry takes a shared view of the caller's counts.
     [counts (owned_view.compiler-owned-reference-shared-view items)]
-    [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
-    (if (opt-dce-blocks-array-have-dead! (&mut ids) (&mut counts) (& blocks))
-      (Result
-        (opt-dce-copy-blocks (Copy) (&mut ids) (&mut counts) (& blocks))
-        true)
+    (if (opt-dce-blocks-array-have-dead! (&mut counts) (& blocks))
+      (Result (opt-dce-copy-blocks (Copy) (&mut counts) (& blocks)) true)
       (Result blocks false))))
 
 ;; A backward sweep cascades within a block. Recollect counts to retire dead
@@ -3735,13 +3858,11 @@
         next)]))
 
 (define (opt-dce-compact-instr-seq!
-  [ids : (&mut ir.CompilerIrIdList)]
   [items : (&mut (__tl_dyn-array i64))]
   [instrs : (&mut instrs ir.CompilerIrInstrSeq)]) : unit
   (set!
     instrs.len
     (opt-dce-sweep!
-      ids
       items
       (&mut opt-dce-no-mirror)
       (&mut instrs.slots)
@@ -3752,10 +3873,7 @@
 (define (opt-dce-instr-seq-array-in-place!
   [items : (__tl_dyn-array i64)]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
-  (opt-dce-compact-instr-seq!
-    (&mut (ir.compiler-ir-id-list-new))
-    (&mut items)
-    (&mut instrs))
+  (opt-dce-compact-instr-seq! (&mut items) (&mut instrs))
   instrs)
 
 (define (opt-dce-block-list-array-in-place
@@ -3763,14 +3881,16 @@
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (match blocks
     [(Array seq)
-      (let
-        [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
-        (for [index (iterator.range 0 seq.len)]
-          (match (ir.compiler-ir-block-seq-ref seq index)
-            [(Block label instrs)
-              (opt-dce-compact-instr-seq! (&mut ids) (&mut items) (&mut instrs))
-              (set! (array-ref seq.slots index) (Block label instrs))]))
-        (Array seq))]))
+      (for [index (iterator.range 0 seq.len)]
+        (match (ir.compiler-ir-block-seq-ref seq index)
+          [(Block label instrs)
+            (let
+              [before : i64 instrs.len]
+              (opt-dce-compact-instr-seq! (&mut items) (&mut instrs))
+              (when
+                (< instrs.len before)
+                (set! (array-ref seq.slots index) (Block label instrs))))]))
+      (Array seq)]))
 
 (define (opt-dce-block-list-array-escape
   [pools : ast.AstNodePoolContext]
@@ -3778,8 +3898,7 @@
   [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
   (let
     [counts (owned_view.compiler-owned-reference-shared-view items)]
-    [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
-    (opt-dce-copy-blocks (Escape pools) (&mut ids) (&mut counts) blocks)))
+    (opt-dce-copy-blocks (Escape pools) (&mut counts) blocks)))
 
 ;; --- aggregate allocation classification ------------------------------------
 ;;

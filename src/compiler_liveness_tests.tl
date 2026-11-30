@@ -299,15 +299,22 @@
         (& set-def-words)
         instr-uses
         instr-defs)]
-    [_id-step : unit
+    [starts : live.CompilerLiveTransferStarts
+      (live.CompilerLiveTransferStarts 6 0)]
+    [id-use-count : i64
       (live.compiler-live-block-use-def-step-ids!
         (&mut id-use-words)
         (&mut id-def-words)
         ids
         2
-        130)]
+        130
+        0
+        (&mut starts))]
     [use-def-ok : bool
       (and
+        (= id-use-count 3)
+        (= starts.uses 2)
+        (= starts.defs 0)
         (live.compiler-live-set-eq?
           (live.compiler-live-scratch-freeze (& set-use-words) 6)
           (live.compiler-live-set1 70))

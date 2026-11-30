@@ -6,8 +6,9 @@
 (import stdlib.profile)
 (import stdlib.test)
 (import stdlib.thread)
+(import stdlib.time)
 (import (thread.handle i64) as reservation_thread)
-(import tests.integration.process_runtime_linux_hooks as process_linux_test_hooks)
+(import process_runtime_linux_hooks as process_linux_test_hooks)
 
 (define process-fd-scan-limit : i64
   4096)
@@ -754,6 +755,10 @@
       (process.wait (&mut child))
       "process: wait failed"
       "async wait failure")
+    (assert-output-error
+      (process.wait (&mut child))
+      "process: invalid or consumed child capability"
+      "post-reap failure consumes owner")
     (assert-clean-follow-up baseline-fds "async wait failure cleanup"))
   (process_linux_test_hooks.reset!)
   (process_linux_test_hooks.fail-on!
@@ -822,6 +827,13 @@
         [before-copied-wait : i64
           (process_linux_test_hooks.call-count
             process_runtime.process-linux-syscall-wait)]
+        (assert-bounded-wait-error
+          (process.wait-for (&mut copied-live) 0)
+          "process: invalid or consumed child capability")
+        (assert-output-error
+          (process.terminate-and-wait (&mut copied-live))
+          "process: invalid or consumed child capability"
+          "copied child cannot terminate")
         (assert-output-error
           (process.wait (&mut copied-live))
           "process: invalid or consumed child capability"
@@ -868,6 +880,13 @@
               (process_linux_test_hooks.last-child-stderr)
               original-stderr
               "replacement reuses stderr descriptor number")
+            (assert-bounded-wait-error
+              (process.wait-for (&mut stale) 0)
+              "process: invalid or consumed child capability")
+            (assert-output-error
+              (process.terminate-and-wait (&mut stale))
+              "process: invalid or consumed child capability"
+              "stale child cannot terminate")
             (assert-output-error
               (process.wait (&mut stale))
               "process: invalid or consumed child capability"
@@ -1164,6 +1183,341 @@
       "native start after reservation reuse"))
   (assert-no-resource-growth baseline-fds "post-reservation native cleanup"))
 
+(define (bounded-command [script : String]) : process.ProcessCommand
+  (process.command
+    "/bin/sh"
+    (process.args-cons "-c" (process.args-single script))))
+
+(define (binary-stream [first : u8]) : String
+  (let
+    [bytes : (__tl_dyn-array u8) (__tl_make-array u8 3)]
+    (set! (array-ref bytes 0) first)
+    (set! (array-ref bytes 2) (cast 255 : u8))
+    (unsafe
+      (string-from-bytes (io.array-const-ptr bytes) 3))))
+
+(define (capture-ready? [fd : i64]) : bool
+  (let
+    [stat : (Array i64 18) (make-array i64 18)]
+    (and
+      (=
+        (unsafe
+          (syscall 5 fd (cast (ptr->int (__tl_array-data stat)) : i64)))
+        0)
+      (= (array-ref stat 6) 3))))
+
+(define (assert-bounded-child-ready) : unit
+  (let
+    [attempts : i64 0]
+    (while (not
+      (and
+        (capture-ready? (process_linux_test_hooks.last-child-stdout))
+        (capture-ready? (process_linux_test_hooks.last-child-stderr))))
+      (test.assert-true
+        (< attempts 400)
+        "child did not write both capture streams")
+      (match (time.sleep-ms 10)
+        [(time.OkTimeUnit) unit]
+        [(time.ErrTimeUnit _) (io.panic "fixture sleep failed")])
+      (+= attempts 1))))
+
+(define (assert-bounded-wait-error
+  [result : process.ProcessWaitResult]
+  [expected : String]) : unit
+  (match result
+    [(ProcessWaitErr error)
+      (assert-string-owned-eq
+        (process.error-message error)
+        expected
+        "bounded wait error")]
+    [_ (io.panic "expected bounded wait failure")]))
+
+(define (wait-for-retry-test [child : (&mut process.ProcessChild)] [mode : i64]) : process.ResultProcessOutput
+  (cond
+    [(= mode 0) (process.wait child)]
+    [(= mode 1)
+      (match (process.wait-for child 4000)
+        [(ProcessWaitReady output) (process.OkProcessOutput output)]
+        [(ProcessWaitErr error) (process.ErrProcessOutput error)]
+        [_ (io.panic "retry test child did not exit")])]
+    [else (process.terminate-and-wait child)]))
+
+(define (run-reap-retries [baseline-fds : i64]) : unit
+  (let
+    [mode : i64 0]
+    (while (< mode 3)
+      (process_linux_test_hooks.reset!)
+      (with
+        ([child
+            (child-or-panic
+              (process.start
+                (bounded-command
+                  (if (= mode 2)
+                    "printf 'A\\000\\377'; printf 'B\\000\\377' >&2; exec /usr/bin/sleep 15"
+                    "printf 'A\\000\\377'; printf 'B\\000\\377' >&2; exit 37")))
+              "start reap retry child")
+            process.cleanup-process-child])
+        (assert-bounded-child-ready)
+        (process_linux_test_hooks.fail-on!
+          process_runtime.process-linux-syscall-wait-before
+          1
+          5)
+        (assert-output-error
+          (wait-for-retry-test (&mut child) mode)
+          "process: wait failed"
+          "pre-reap failure")
+        (process_linux_test_hooks.fail-on!
+          process_runtime.process-linux-syscall-wait-status
+          2
+          (if (= mode 1)
+            0xffff
+            0x137f))
+        (assert-output-error
+          (wait-for-retry-test (&mut child) mode)
+          "process: wait failed"
+          "nonterminal reap status")
+        (assert-output-ok
+          (wait-for-retry-test (&mut child) mode)
+          (if (= mode 2)
+            137
+            37)
+          (binary-stream (cast 65 : u8))
+          (binary-stream (cast 66 : u8))
+          "reap retry preserves status and captures")
+        (assert-output-error
+          (wait-for-retry-test (&mut child) mode)
+          "process: invalid or consumed child capability"
+          "reap retry consumes owner"))
+      (assert-no-resource-growth baseline-fds "reap retry cleanup")
+      (+= mode 1))))
+
+(define (run-wait-authority-loss [baseline-fds : i64]) : unit
+  (let
+    [mode : i64 0]
+    (while (< mode 3)
+      (process_linux_test_hooks.reset!)
+      (with
+        ([child
+            (child-or-panic
+              (process.start (true-command))
+              "start authority loss child")
+            process.cleanup-process-child])
+        ;; A separate native waiter consumes the status, so the API sees real ECHILD.
+        (let
+          [pid : i64 (process_linux_test_hooks.last-child-pid)]
+          [result : i64 -4]
+          (while (= result -4)
+            (set!
+              result
+              (unsafe
+                (syscall 61 pid 0 0 0))))
+          (test.assert-i64-eq result pid "external reap"))
+        (assert-output-error
+          (wait-for-retry-test (&mut child) mode)
+          "process: wait failed"
+          "ECHILD reports lost authority")
+        (assert-no-resource-growth baseline-fds "ECHILD closes captures")
+        (assert-output-error
+          (wait-for-retry-test (&mut child) mode)
+          "process: invalid or consumed child capability"
+          "ECHILD consumes owner"))
+      (+= mode 1))))
+
+(define (run-bounded-wait [baseline-fds : i64]) : unit
+  (process_linux_test_hooks.reset!)
+  (with
+    ([child
+        (child-or-panic
+          (process.start
+            (bounded-command
+              "printf 'A\\000\\377'; printf 'B\\000\\377' >&2; exit 37"))
+          "start natural capture")
+        process.cleanup-process-child])
+    (process_linux_test_hooks.fail-on!
+      process_runtime.process-linux-syscall-observe
+      1
+      4)
+    (process_linux_test_hooks.fail-second-on!
+      process_runtime.process-linux-syscall-wait
+      1
+      4)
+    (match (process.wait-for (&mut child) 9223372036854775807)
+      [(ProcessWaitReady output)
+        (test.assert-i64-eq
+          (process.output-status output)
+          37
+          "large wait status")
+        (test.assert-string-eq
+          (& (process.output-stdout output))
+          (& (binary-stream (cast 65 : u8)))
+          "large wait stdout")
+        (test.assert-string-eq
+          (& (process.output-stderr output))
+          (& (binary-stream (cast 66 : u8)))
+          "large wait stderr")]
+      [_ (io.panic "large wait missed completion")])
+    (test.assert-i64-eq
+      (process_linux_test_hooks.call-count
+        process_runtime.process-linux-syscall-wait)
+      2
+      "interrupted reap retried")
+    (assert-bounded-wait-error
+      (process.wait-for (&mut child) 0)
+      "process: invalid or consumed child capability"))
+  (assert-no-resource-growth baseline-fds "bounded natural cleanup")
+  (process_linux_test_hooks.reset!)
+  (with
+    ([child
+        (child-or-panic
+          (process.start
+            (bounded-command
+              "printf 'A\\000\\377'; printf 'B\\000\\377' >&2; exec /usr/bin/sleep 15"))
+          "start forced capture")
+        process.cleanup-process-child])
+    (assert-bounded-child-ready)
+    (assert-bounded-wait-error
+      (process.wait-for (&mut child) -1)
+      "process: wait duration must be nonnegative")
+    (test.assert-i64-eq
+      (process_linux_test_hooks.call-count
+        process_runtime.process-linux-syscall-observe)
+      0
+      "negative wait does not observe")
+    (process_linux_test_hooks.fail-on!
+      process_runtime.process-linux-syscall-observe
+      1
+      5)
+    (assert-bounded-wait-error
+      (process.wait-for (&mut child) 0)
+      "process: wait failed")
+    (process_linux_test_hooks.fail-on!
+      process_runtime.process-linux-syscall-observe-code
+      2
+      4)
+    (match (process.wait-for (&mut child) 0)
+      [(ProcessWaitTimeout owner)
+        (with
+          ([live owner process.cleanup-process-child])
+          (test.assert-i64-eq
+            (process_linux_test_hooks.call-count
+              process_runtime.process-linux-syscall-observe)
+            2
+            "zero polls once on a synthetic CLD_TRAPPED")
+          (test.assert-i64-eq
+            (process_linux_test_hooks.call-count
+              process_runtime.process-linux-syscall-wait)
+            0
+            "nonterminal observation does not reap")
+          (assert-output-error
+            (process.wait (&mut child))
+            "process: invalid or consumed child capability"
+            "timeout moved owner")
+          (match (process.wait-for (&mut live) 20)
+            [(ProcessWaitTimeout next)
+              (with
+                ([remaining next process.cleanup-process-child])
+                (process_linux_test_hooks.fail-on!
+                  process_runtime.process-linux-syscall-kill
+                  1
+                  1)
+                (assert-output-error
+                  (process.terminate-and-wait (&mut remaining))
+                  "process: terminate failed (-1)"
+                  "failed kill retains owner")
+                (process_linux_test_hooks.fail-on!
+                  process_runtime.process-linux-syscall-kill
+                  2
+                  4)
+                (assert-output-ok
+                  (process.terminate-and-wait (&mut remaining))
+                  137
+                  (binary-stream (cast 65 : u8))
+                  (binary-stream (cast 66 : u8))
+                  "kill retries EINTR and retains bytes")
+                (assert-output-error
+                  (process.terminate-and-wait (&mut remaining))
+                  "process: invalid or consumed child capability"
+                  "termination consumes owner"))]
+            [_ (io.panic "expected finite timeout")]))]
+      [_ (io.panic "expected zero timeout")]))
+  (test.assert-i64-eq
+    (process_linux_test_hooks.call-count
+      process_runtime.process-linux-syscall-wait)
+    1
+    "terminated child reaped once")
+  (assert-no-resource-growth baseline-fds "bounded forced cleanup")
+  (process_linux_test_hooks.reset!)
+  (with
+    ([child
+        (child-or-panic
+          (process.start (registry-sleep-command))
+          "start dropped timeout")
+        process.cleanup-process-child]
+      [result
+        (process.wait-for (&mut child) 0)
+        process.cleanup-process-wait-result])
+    (match (& result)
+      [(ProcessWaitTimeout _) unit]
+      [_ (io.panic "expected timeout to own child on drop")]))
+  (assert-no-resource-growth baseline-fds "timeout result drop cleanup")
+  (cfg
+    (not windows)
+    (begin
+      (process_linux_test_hooks.reset!)
+      (with
+        ([child
+            (child-or-panic
+              (process.start (bounded-command "exit 39"))
+              "start natural termination")
+            process.cleanup-process-child])
+        (let
+          [pid : i64 (process_linux_test_hooks.last-child-pid)]
+          [attempts : i64 0]
+          (while (=
+            (unsafe
+              (process_runtime.linux-observe-child pid))
+            0)
+            (test.assert-true (< attempts 400) "child did not exit")
+            (match (time.sleep-ms 10)
+              [(time.OkTimeUnit) unit]
+              [(time.ErrTimeUnit _) (io.panic "fixture sleep failed")])
+            (+= attempts 1))
+          (test.assert-i64-eq
+            (unsafe
+              (process_runtime.linux-observe-child pid))
+            1
+            "exited leader remains waitable")
+          (assert-output-ok
+            (process.terminate-and-wait (&mut child))
+            39
+            ""
+            ""
+            "termination preserves natural status")
+          (test.assert-i64-eq
+            (process_linux_test_hooks.call-count
+              process_runtime.process-linux-syscall-kill)
+            0
+            "completed leader is never signaled")))
+      (assert-no-resource-growth baseline-fds "natural termination cleanup"))
+    unit)
+  (let
+    [round : i64 0]
+    (while (< round 24)
+      (with
+        ([child
+            (child-or-panic
+              (process.start (registry-sleep-command))
+              "start kill stress")
+            process.cleanup-process-child])
+        (assert-output-ok
+          (process.terminate-and-wait (&mut child))
+          137
+          ""
+          ""
+          "kill stress")
+        (assert-no-resource-growth baseline-fds "termination stress cleanup"))
+      (+= round 1))))
+
 (define (fault-main) : i64
   (let
     [baseline-fds : i64 (linux-test-open-fd-count process-fd-scan-limit)]
@@ -1177,6 +1531,9 @@
     (run-child-capability-safety baseline-fds)
     (run-registry-exhaustion baseline-fds)
     (run-concurrent-reservation-reuse baseline-fds)
+    (run-bounded-wait baseline-fds)
+    (run-reap-retries baseline-fds)
+    (run-wait-authority-loss baseline-fds)
     (run-stress 20 baseline-fds)
     (run-metrics baseline-fds)
     42))

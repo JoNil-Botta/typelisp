@@ -1,10 +1,9 @@
 # Machine-readable CLI events
 
 Use `--message-format json` with `typelisp build`, `check`, `compile`, `doc`,
-or `lint` and the usual source or package arguments. Add the option anywhere
-among the command's options. The default format is `human`, which can also
-be selected explicitly. Lint's `--format` continues to select the human
-renderer.
+`lint`, or `run` and the usual source or package arguments. Add the option
+among the command's options. The default format is `human`, which can also be
+selected explicitly. Lint's `--format` continues to select the human renderer.
 
 JSON mode reserves stdout for UTF-8 NDJSON. Each line is one JSON object with
 `schema_version: 1` and a string `kind`. Stderr can carry human progress or
@@ -12,6 +11,12 @@ external tool output. Keep the two descriptors separate. Drain stdout as the
 command runs. A stream ending without `command-status` is incomplete. If the
 event destination fails, the CLI returns nonzero and reports the write failure
 on stderr when possible.
+
+In `run` JSON mode, both of the child program's output streams go directly to
+stderr. The child inherits stdin and its exit code becomes the command's exit
+code when the event stream succeeds. Use `--` before program arguments in a
+package run. A source run also passes through the first argument it does not
+recognize as a tool option and every argument after it.
 
 Before the TypeLisp language 1.0 tag, every event reports schema version 1.
 Fields and semantics may change incompatibly during that period. Match the

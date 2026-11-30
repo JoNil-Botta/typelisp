@@ -4571,16 +4571,17 @@ Example:
   `bin` packages produce `<package-name>` on Linux and `<package-name>.exe` on
   Windows. `staticlib` packages produce `lib<package-name>.a` on Linux and
   `<package-name>.lib` on Windows. Assembly and object side artifacts use the
-  same profile directory. Linux static archives invoke `ar rcsD`; the selected
-  archiver must support deterministic metadata through `D`. A rejected `D`
-  fails the build without retrying in nondeterministic mode. The complete
-  archiver command remains part of runtime artifact freshness.
-  Windows static archives use a stable member order
-  and reproducible header metadata: TypeLisp invokes discovered MSVC `lib.exe`
-  with `/Brepro`, or falls back to `llvm-ar --format=coff rcsD`.
-  `TYPELISP_WINDOWS_LIB` may name either tool family by the executable basename
-  `lib[.exe]` or `llvm-ar[.exe]`; other basenames are rejected because their
-  deterministic invocation contract is unknown. Library packages
+  same profile directory. TypeLisp-owned libraries and stdlib sysroots use
+  the in-process GNU/System V or Microsoft COFF archive profile. Both profiles
+  preserve ordered logical member names and object bytes and normalize archive
+  headers. The GNU directory stores big-endian member-header offsets in
+  member and export order. COFF includes that directory and a second,
+  little-endian linker member sorted by raw symbol bytes with stable ties.
+  Long names share a first-use name table. GNU represents zero members by
+  the archive signature, while COFF emits both empty linker members. Archive
+  production uses the same resolved external definitions as object emission,
+  including COFF COMDAT keys. The profile version is a package runtime
+  freshness input. Foreign archives remain final-link inputs. Library packages
   (`kind "lib"`) also produce a host comptime image named
   `<package-name>.tlci` in the same profile directory. Executable packages
   (`kind "bin"`) produce only runtime artifacts. Direct dependency

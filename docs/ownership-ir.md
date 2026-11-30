@@ -763,12 +763,19 @@ body can end is demanded (`normalize-ended-loans`): no other can conflict. A val
 `in-arena` takes the lenders of the form's owner operand, so it holds the
 owner it was allocated in, whatever its brand says.
 
-The ends are `arena.destroy-safe!` and a call that passes the arena to an
-`:invalidate` parameter. Typing publishes `ArenaEnd` for the end's own
-argument when it is a local (`tc-selected-end`); normalization marks the
-point with a sentinel and, once the lane is solved, invalidates there the
-marker of every lender a use of that local demands
-(`normalize-authority-uses!`). A
+The ends are `arena.destroy-safe!`, a call that passes the arena to an
+`:invalidate` parameter, and the exit of a `with` scope whose cleanup is the
+destroy. Typing publishes `ArenaEnd` for every one of them
+(`tc-selected-end`), on each local the end's argument names: `ar`, `st` for
+the place `st.arena`, `ar` for the call result `(same ar)`. The argument's
+value holds no more than those locals do, so the end is never missed; an
+argument naming several locals ends the arenas of all of them. Normalization
+marks the point with a sentinel and, once the lane is solved, invalidates
+there the marker of every lender a use of that local demands
+(`normalize-authority-uses!`). A `with` exit publishes `ArenaEnd` on the
+`with` binder, flagged as its cleanup: the sentinel then follows that
+owner's cleanup at each exit of its scope (`normalize-exit-owners!`), after
+the bindings bound after it are cleaned up. A
 value holding such a lender and used later conflicts at the end: E0205,
 "arena `a` ends here while a value allocated in it is used later", with the
 place the arena begins. The conflict is an `Invalidate`'s, so the core defers
@@ -782,11 +789,10 @@ an owner can be replaced whole, the context is invariant already. A call
 `(keep (& b) text)` with `text` allocated in `a` therefore gives its result
 the lenders of both arenas and leaves `b` with its own.
 
-Not ended by identity in this slice: `arena.rewind-safe!` (a phase has no
-lender: a value allocated before the phase must stay usable after the
-rewind, so the owner's loan cannot end there), a `with` cleanup's destroy, and
-a destroy through a place (`state.arena`). These keep their end by brand, as
-the previous section describes. For that reason typing still does not
+Not ended by identity: `arena.rewind-safe!` (a phase has no lender: a value
+allocated before the phase must stay usable after the rewind, so the owner's
+loan cannot end there). It keeps its end by brand, as the previous section
+describes. For that reason typing still does not
 represent a call that passes a value of one arena to a parameter its
 signature brands with another (`tc-selected-arena-brand-exact?`, E0211:
 `arena_branded_call_other_arena_reject`,
@@ -823,10 +829,37 @@ conditions for deleting any of them. With them in, the switch runs were
 repeated over 5,175 inputs for the store flow, constructor field, exit flow,
 early exit and `try` exit checks: 14, 0, 15, 1 and 1 rows flip, and the
 constructor row is still rejected only as unsupported, so all five stay. What
-is still missing: phase lenders (a rewind ends no loan), ends by identity for
-a `with` cleanup and for a destroy through a place, and a decision that an
-escape which is never read is legal, as in Rust, since typing rejects it and
-the graph does not.
+is still missing: phase lenders (a rewind ends no loan), and a decision that
+an escape which is never read is legal, as in Rust, since typing rejects it
+and the graph does not.
+
+**Typing deleted: the invalidated-brand ordering (#9612).** Typing refused to
+shorten an `:invalidate` parameter's brand to a lifetime of the body (E0210,
+or E0206 for a store), because the brand's destroy reached only values typed
+with it. With `ArenaEnd` published for every end, the graph decides these by
+identity, so the ordering and its inherited marker pairs are gone. The switch
+run over 5,179 inputs changed 14 rows and no other. Twelve are rejected by
+the graph instead, E0205 at the end, naming the arena and where it begins:
+
+- a destroy or `:invalidate` call on a local:
+  `arena_brand_invalidate_local_ref_reject`,
+  `arena_brand_invalidate_local_launder_reject`,
+  `arena_brand_invalidate_local_store_reject`,
+  `arena_brand_invalidate_call_launder_reject`,
+  `arena_brand_invalidate_self_named_launder_reject`,
+  `arena_brand_invalidate_lambda_return_reject`,
+  `arena_brand_invalidate_lambda_value_reject`,
+  `box_shortened_reference_element_reject`;
+- an end whose argument is not a local, which the ordering alone rejected
+  before `ArenaEnd` covered it: `arena_end_place_destroy_reject`,
+  `arena_end_place_invalidate_call_reject`, `arena_end_call_result_reject`,
+  `arena_end_with_cleanup_destroy_reject`.
+
+Two were sound programs and are accepted: `arena_brand_invalidate_lambda_store_ok`
+(the lambda stores into its own copy of the captured struct) and
+`arena_brand_invalidate_signature_param_ok` (the alias is read before the
+destroy). The inline test `arena-lender-public-rule` pins the same verdicts
+on the R-predicate witnesses.
 
 ### Threads in the selected route (#8449)
 

@@ -28,10 +28,10 @@
 (define (lender-test-log [src : String]) : (__tl_dyn-array i64)
   (lender-test-verdict-log src ""))
 
-;; As `lender-test-log`, for an R-predicate witness: with the #9612 ordering
-;; lifted the graph itself must reject `src`, at the end of the arena `name`
-;; holds, by the lender loan that end retires (#9256 G4). The lanes of the
-;; bodies up to the rejected one are logged.
+;; As `lender-test-log`, for an R-predicate witness: the graph itself must
+;; reject `src`, at the end of the arena `name` holds, by the lender loan that
+;; end retires (#9256 G4). The lanes of the bodies up to the rejected one are
+;; logged.
 (define (lender-test-ended-log [src : String] [name : String]) : (__tl_dyn-array
     i64)
   (lender-test-verdict-log
@@ -45,10 +45,6 @@
 (define (lender-test-verdict-log [src : String] [want : String]) : (__tl_dyn-array
     i64)
   (cfg test (norm.normalize-lender-test-take!))
-  ;; The R-predicate witnesses are typed without the #9612 invalidated-brand
-  ;; ordering, which the public checker applies first, so that the graph's
-  ;; own verdict on them is the one asserted.
-  (cfg test (tc_core.tc-invalidated-brand-test-bypass-set! true))
   (let
     [verdict : String
       (match (tc_api.typecheck-compiler-source src)
@@ -58,7 +54,6 @@
             [first : cdiag.CompilerDiagnostic
               (cdiag.compiler-diagnostic-list-first (deref diag))]
             (cdiag.compiler-diagnostic-message (& first)))])]
-    (cfg test (tc_core.tc-invalidated-brand-test-bypass-set! false))
     (unless
       (string.eq (& verdict) (& want))
       (io.panic "arena lender test source: unexpected verdict")))
@@ -337,9 +332,8 @@
         (string.eq (cdiag.compiler-diagnostic-message (& first)) want))]
     [(Ok _) false]))
 
-;; With the #9612 ordering on, as the public checker runs it: whether `src` is
-;; rejected first with E0210 at `line`:`col`.
-(define (lender-test-public-e0210-at? [src : String] [line : i64] [col : i64]) : bool
+;; Whether the public checker rejects `src` first with E0205 at `line`:`col`.
+(define (lender-test-public-e0205-at? [src : String] [line : i64] [col : i64]) : bool
   (match (tc_api.typecheck-compiler-source src)
     [(Err diag)
       (let
@@ -347,7 +341,7 @@
           (cdiag.compiler-diagnostic-list-first (deref diag))]
         (and
           (match (cdiag.compiler-diagnostic-code (& first))
-            [(cdiag.CompilerDiagnosticSomeString code) (string.eq code "E0210")]
+            [(cdiag.CompilerDiagnosticSomeString code) (string.eq code "E0205")]
             [_ false])
           (= (cdiag.compiler-diagnostic-line (& first)) line)
           (= (cdiag.compiler-diagnostic-col (& first)) col)))]
@@ -1187,59 +1181,58 @@
 (define (main) : i64 0)")
       "the box read uses this iteration's authority")))
 
-;; #9612 interim (D-C124): the public checker shortens no invalidated brand to
-;; a body-local lifetime. Each unsafe R-predicate row is rejected with a
-;; located E0210. p3 and n1 are sound and are temporary restrictions that
-;; #9256 G2 restores; b2s and b2m, which name the brand only in a phantom
-;; position, stay accepted.
+;; The public checker on the R-predicate rows (#9256): an invalidated brand's
+;; data may be held under a body-local lifetime, and each unsafe row is
+;; rejected by the graph with E0205, located at the end of the arena. p3 and
+;; n1 are sound and accepted, as are b2s and b2m, which name the brand only in
+;; a phantom position.
 (cfg
   test
   (test
-    arena-lender-public-interim-rule
+    arena-lender-public-rule
     (begin
       (test.assert-true
-        (lender-test-public-e0210-at?
+        (lender-test-public-e0205-at?
           (lender-test-x1-source "(deref alias)")
-          8
-          29)
+          10
+          9)
         "x1")
       (test.assert-true
-        (lender-test-public-e0210-at? (lender-test-x2-source) 5 29)
+        (lender-test-public-e0205-at? (lender-test-x2-source) 7 9)
         "x2")
       (test.assert-true
-        (lender-test-public-e0210-at? (lender-test-x4n-source) 5 32)
+        (lender-test-public-e0205-at? (lender-test-x4n-source) 7 9)
         "x4n")
       (test.assert-true
-        (lender-test-public-e0210-at? (lender-test-x6n-source) 5 29)
+        (lender-test-public-e0205-at? (lender-test-x6n-source) 7 9)
         "x6n")
       (test.assert-true
-        (lender-test-public-e0210-at? (lender-test-p1-source) 5 24)
+        (lender-test-public-e0205-at? (lender-test-p1-source) 7 7)
         "p1")
       (test.assert-true
-        (lender-test-public-e0210-at? (lender-test-f1-source) 7 24)
+        (lender-test-public-e0205-at? (lender-test-f1-source) 9 7)
         "f1")
       (test.assert-true
-        (lender-test-public-e0210-at? (lender-test-f2-source) 8 24)
+        (lender-test-public-e0205-at? (lender-test-f2-source) 10 7)
         "f2")
       (test.assert-true
-        (lender-test-public-e0210-at? (lender-test-f4-source) 5 24)
+        (lender-test-public-e0205-at? (lender-test-f4-source) 7 7)
         "f4")
       (test.assert-true
-        (lender-test-public-e0210-at? (lender-test-f5-source) 8 19)
+        (lender-test-public-e0205-at? (lender-test-f5-source) 10 7)
         "f5")
       (test.assert-true
-        (lender-test-public-e0210-at? (lender-test-mb-source) 9 21)
+        (lender-test-public-e0205-at? (lender-test-mb-source) 11 5)
         "mb")
       (test.assert-true
-        (lender-test-public-e0210-at? (lender-test-ob-source) 11 26)
+        (lender-test-public-e0205-at? (lender-test-ob-source) 12 5)
         "ob")
-      ;; Temporary restrictions (sound; restored by #9256 G2).
       (test.assert-true
-        (lender-test-public-e0210-at? (lender-test-p3-source) 5 24)
-        "p3 (temporary restriction)")
+        (lender-test-public-accepts? (lender-test-p3-source))
+        "p3")
       (test.assert-true
-        (lender-test-public-e0210-at? (lender-test-n1-source) 5 21)
-        "n1 (temporary restriction)")
+        (lender-test-public-accepts? (lender-test-n1-source))
+        "n1")
       (test.assert-true
         (lender-test-public-accepts? (lender-test-b2s-source))
         "b2s")

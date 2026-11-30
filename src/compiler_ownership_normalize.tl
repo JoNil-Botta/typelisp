@@ -1441,8 +1441,9 @@
   (Invalidate typed.TypedBinderId)
   ;; The `:invalidate` parameter's brand ends (its obligation is discharged).
   (EndBrand typed.TypedBinderId)
-  ;; The arena the binder holds ends: its lenders' loans end (#9256).
-  (ArenaEnd typed.TypedBinderId)
+  ;; The arenas the binder holds end: their lenders' loans end (#9256). True
+  ;; when the end is the cleanup of that `with` owner.
+  (ArenaEnd typed.TypedBinderId bool)
   ;; The atomic arena owner gains thread users (its marker is set).
   (ThreadUsers typed.TypedBinderId)
   ;; The first binder is released before the atomic arena owner (the second)
@@ -1563,10 +1564,11 @@
       (NormalizeOperationResult.Ok
         (NormalizeOperation.EndBrand
           (typed.TypedBinderId (normalize-handle-copy id.handle))))]
-    [(typed.TypedOperation.ArenaEnd id)
+    [(typed.TypedOperation.ArenaEnd id cleanup?)
       (NormalizeOperationResult.Ok
         (NormalizeOperation.ArenaEnd
-          (typed.TypedBinderId (normalize-handle-copy id.handle))))]
+          (typed.TypedBinderId (normalize-handle-copy id.handle))
+          cleanup?))]
     [(typed.TypedOperation.ThreadUsers id)
       (NormalizeOperationResult.Ok
         (NormalizeOperation.ThreadUsers
@@ -2031,7 +2033,8 @@
   ;; arena's and an owner creation's at twice its committed occurrence, an
   ;; `:invalidate` parameter's at twice its binder plus 1.
   (arena-loans NormalizeTable)
-  ;; Per `ArenaEnd` sentinel place, the ended binder's place plus 1.
+  ;; Per `ArenaEnd` sentinel place, the ended binder's place plus 1; per
+  ;; `with` owner place whose cleanup is an `ArenaEnd`, -1.
   (arena-ends NormalizeTable))
 
 (define (normalize-charge!
@@ -3742,24 +3745,34 @@
       (set! index (+ index 1)))
     (NormalizeInt.Ok block)))
 
-;; `ArenaEnd` of the arena the binder at `place` holds: a sentinel marks the
+;; `ArenaEnd` of the arenas the binder at `place` holds: a sentinel marks the
 ;; point, and `normalize-authority-uses!` ends there the loan of every lender
-;; a use of that place demands (the end's own read of it is one).
+;; a use of that place demands (the end's own read of it is one). An end
+;; that is a `with` owner's cleanup (`cleanup?`) is only recorded: the
+;; cleanup runs at each exit of the owner's scope, after the bindings bound
+;; after it are cleaned up, and the sentinel follows it there
+;; (`normalize-exit-owners!`).
 (define (normalize-arena-end!
   [state : (&mut state NormalizeState)]
   [block : i64]
   [place : i64]
+  [cleanup? : bool]
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
-  (if (not (normalize-lenders-gated? (& state)))
-    (NormalizeUnit.Ok unit)
-    (let
-      [sentinel : i64 (try (normalize-local! state 1 false source))]
-      (normalize-table-set! (&mut state.arena-ends) sentinel (+ place 1))
-      (normalize-emit!
-        state
-        block
-        (own.OwnershipOperation.Assign (normalize-place-id (& state) sentinel))
-        source))))
+  (cond
+    [(not (normalize-lenders-gated? (& state))) (NormalizeUnit.Ok unit)]
+    [cleanup?
+      (normalize-table-set! (&mut state.arena-ends) place -1)
+      (NormalizeUnit.Ok unit)]
+    [else
+      (let
+        [sentinel : i64 (try (normalize-local! state 1 false source))]
+        (normalize-table-set! (&mut state.arena-ends) sentinel (+ place 1))
+        (normalize-emit!
+          state
+          block
+          (own.OwnershipOperation.Assign
+            (normalize-place-id (& state) sentinel))
+          source))]))
 
 ;; An `:invalidate` parameter's brand obligation (owner kind 5): a marker
 ;; local set at entry (as a parameter is), ended by `EndBrand`, and required
@@ -3976,6 +3989,17 @@
       owner)
     (NormalizeUnit.Ok unit)))
 
+;; The `ArenaEnd` that the cleanup of `with` owner `place` is, after that
+;; cleanup at `block` (`normalize-arena-end!`).
+(define (normalize-cleanup-arena-end!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [place : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (if (< (normalize-table-ref (& state.arena-ends) place) 0)
+    (normalize-arena-end! state block place false source)
+    (NormalizeUnit.Ok unit)))
+
 ;; Check the owners from `first` up, innermost first, at an exit of kind `exit`
 ;; that leaves their scopes. A `with` owner's cleanup consumes it here. A
 ;; binder's storage ends after its owner's check (Rust's drops, then
@@ -4020,7 +4044,8 @@
                 exit
                 (own.OwnershipOperation.Consume
                   (normalize-place-id (& state) place))
-                source))]
+                source))
+            (try (normalize-cleanup-arena-end! state block place source))]
           ;; A move-aware `with` owner's cleanup runs at an exit while it
           ;; still owns its value: its effects apply there, and the loans it
           ;; holds stay live to there whether or not it was moved out (Rust's
@@ -4032,7 +4057,8 @@
                 state
                 block
                 (array-ref state.instruction-counts block)
-                place))]
+                place))
+            (try (normalize-cleanup-arena-end! state block place source))]
           ;; An `:invalidate` brand must have ended.
           [(= (array-ref state.owner-kinds index) 5)
             (try
@@ -8866,7 +8892,7 @@
         [(NormalizeOperation.Read _) (= count 0)]
         [(NormalizeOperation.Invalidate _) (= count 0)]
         [(NormalizeOperation.EndBrand _) (= count 0)]
-        [(NormalizeOperation.ArenaEnd _) (= count 0)]
+        [(NormalizeOperation.ArenaEnd _ _) (= count 0)]
         [(NormalizeOperation.ThreadUsers _) (= count 0)]
         [(NormalizeOperation.RequireReleased _) (= count 0)]
         [(NormalizeOperation.RequireUnheld _) (= count 0)]
@@ -8957,7 +8983,7 @@
                   (typed.typed-handle-copy (& binder.handle)))))]
           (try (normalize-end-brand! state block target (& node.source)))
           (normalize-value! state block node.type (& node.source)))]
-      [(NormalizeOperation.ArenaEnd binder)
+      [(NormalizeOperation.ArenaEnd binder cleanup?)
         (let
           [target : i64
             (try
@@ -8967,7 +8993,8 @@
                 lease
                 (typed.TypedBinderId
                   (typed.typed-handle-copy (& binder.handle)))))]
-          (try (normalize-arena-end! state block target (& node.source)))
+          (try
+            (normalize-arena-end! state block target cleanup? (& node.source)))
           (normalize-value! state block node.type (& node.source)))]
       [(NormalizeOperation.ThreadUsers binder)
         (let

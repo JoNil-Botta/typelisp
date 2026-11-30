@@ -1835,6 +1835,14 @@
               (& package_cache_core.package-cache-version))]
           [_ (io.panic "could not hash package cache namespace")])))))
 
+(define (build-effective-package-cache-root
+  [manifest-dir : (& str)]
+  [configured : (& str)])
+  (:cold) : String
+  (if (string.eq configured "")
+    (package_cache_core.package-cache-default-root manifest-dir)
+    (string.copy configured)))
+
 (define (build-ensure-directory-tree? [path : (& str)]) : bool
   (if (build-mkdir-ok? path)
     true
@@ -1915,14 +1923,6 @@
     [(OkFsFileKind _)
       (build-package-cache-move-conflict-attempt alias entry-path 1)]
     [(ErrFsFileKind _) (Ok entry-path)]))
-
-(define (build-package-cache-root
-  [manifest-dir : (& str)]
-  [configured : (& str)])
-  (:cold) : String
-  (if (string.eq configured "")
-    (package_cache_core.package-cache-default-root manifest-dir)
-    (string.copy configured)))
 
 (define (build-git-cache-event!
   [alias : (& str)]
@@ -2291,7 +2291,8 @@
         (string.copy (& dep.remote))
         (string.copy commit))]
     [configured : String (build-configured-package-cache-root manifest-dir)]
-    [root : String (build-package-cache-root manifest-dir (& configured))]
+    [root : String
+      (build-effective-package-cache-root manifest-dir (& configured))]
     [_ (try (build-ensure-package-cache-root (& root) alias))]
     (match (package_cache_core.package-cache-prepare-entry-parents (& root))
       [(ErrIoUnit error)
@@ -2408,7 +2409,8 @@
     (let
       [configured : String
         (build-configured-package-cache-root (& manifest-dir))]
-      [root : String (build-package-cache-root (& manifest-dir) (& configured))]
+      [root : String
+        (build-effective-package-cache-root (& manifest-dir) (& configured))]
       [_ (try (build-ensure-package-cache-root (& root) (& alias)))]
       [stage (try (build-package-cache-new-stage (& alias) (& root)))]
       [commit

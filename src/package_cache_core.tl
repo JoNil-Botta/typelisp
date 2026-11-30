@@ -2,7 +2,7 @@
 ;;
 ;; This module plans local cache entries for normalized remote package
 ;; dependencies and classifies existing entries as reusable, missing, or
-;; partial/corrupt. It does not fetch, resolve tag/branch pins, or update
+;; partial/corrupt, or unreadable. It does not fetch, resolve tag/branch pins, or update
 ;; lockfiles itself; build_cli_core.tl consumes these helpers for package build
 ;; cache reuse/refetch and lockfile integration.
 (import package_cache_inventory as inventory)
@@ -216,20 +216,19 @@
 (define (package-cache-git-dir [root : (& str)]) : String
   (fs.path-join root "git"))
 
-(define (package-cache-entry-path
-  [root : (& root str)]
-  [key : (& key PackageCacheKey)])
+(define (package-cache-entry-component [key : (& PackageCacheKey)])
   (:cold) : String
-  ;; Canonical revisions are hexadecimal, and the remote URL excludes #.
-  ;; A fixed-size component leaves room for checkout and artifact names.
   (let
     [identity : String (string.concat3-borrowed (& key.url) "#" (& key.commit))]
     (match (sha256.digest (byte_buf.str-as-bytes (& identity)))
-      [(Sha256FinalizeOk digest)
-        (fs.path-join
-          (& (package-cache-git-dir root))
-          (& (sha256.to-hex (& digest))))]
+      [(Sha256FinalizeOk digest) (sha256.to-hex (& digest))]
       [_ (io.panic "could not hash package cache key")])))
+
+(define (package-cache-entry-path [root : (& str)] [key : (& PackageCacheKey)])
+  (:cold) : String
+  (fs.path-join
+    (& (package-cache-git-dir root))
+    (& (package-cache-entry-component key))))
 
 (define (package-cache-staging-root [root : (& root str)])
   (:cold) : String
@@ -357,6 +356,84 @@
           (& decoded))
           [(Ok _) (Ok (PackageVerifiedInventory decoded digest))]
           [(Err message) (Err message)])))))
+
+(defenum PackageCacheMetadataState
+  (MetadataComplete)
+  (MetadataReadFailure io.IoError)
+  (MarkerReadFailure io.IoError)
+  (InvalidMetadata))
+
+(define (package-cache-slot-component? [value : (& str)]) : bool
+  (and
+    (= (string.string-length value) 64)
+    (package-cache-canonical-commit? value)))
+
+(define (package-cache-metadata-digest
+  [text : (& str)]
+  [key : (& PackageCacheKey)]) : String
+  (let
+    [end (string.string-length text)]
+    (when (< end 65) (return ""))
+    (let
+      [digest (string.substring text (- end 65) 64)]
+      (if (and
+        (package-cache-slot-component? (& digest))
+        (string.eq text (package-cache-metadata-content key (& digest))))
+        digest
+        ""))))
+
+;; A query checks the metadata record and marker. The inventory, commit proof,
+;; and checkout are inputs to build admission.
+(define (package-cache-read-entry
+  [metadata-path : (& str)]
+  [marker-path : (& str)]
+  [key : (& PackageCacheKey)])
+  (:cold) : PackageCacheMetadataState
+  (match (io.try-read-file metadata-path)
+    [(ErrIoBytes error) (MetadataReadFailure error)]
+    [(OkIoBytes metadata)
+      (if (string.eq
+        (package-cache-metadata-digest (& (byte_buf.to-string metadata)) key)
+        "")
+        (InvalidMetadata)
+        (match (io.try-read-file marker-path)
+          [(ErrIoBytes error) (MarkerReadFailure error)]
+          [(OkIoBytes marker)
+            (if (string.eq
+              (byte_buf.to-string marker)
+              (package-cache-complete-marker-content))
+              (MetadataComplete)
+              (InvalidMetadata))]))]))
+
+;; The slot name is opaque. Recover its commit only when regular metadata
+;; identifies the same slot and satisfies the current metadata schema.
+(define (package-cache-observed-orphan-commit
+  [entry : (& str)]
+  [slot : (& str)])
+  (:cold) : String
+  (let
+    [text
+      (match (package-cache-read-proof-file
+        entry
+        (& inventory.package-cache-metadata-name))
+        [(Ok value) value]
+        [(Err _) (return "")])]
+    [url-start (string.string-length "typelisp-package-cache-v2\nurl=")]
+    [url-end (string.index-of-byte (& text) url-start (cast '\n' : u8))]
+    [commit-start (+ url-end (string.string-length "\ncommit="))]
+    [commit-end (string.index-of-byte (& text) commit-start (cast '\n' : u8))]
+    (unless (and (> url-end url-start) (> commit-end commit-start)) (return ""))
+    (let
+      [key
+        (PackageCacheKey
+          (string.substring (& text) url-start (- url-end url-start))
+          (string.substring (& text) commit-start (- commit-end commit-start)))]
+      (if (and
+        (package-cache-canonical-commit? (& key.commit))
+        (not (string.eq (package-cache-metadata-digest (& text) (& key)) ""))
+        (string.eq (package-cache-entry-component (& key)) slot))
+        (string.copy (& key.commit))
+        ""))))
 
 (define (package-cache-entry-state
   [entry-path : (& entry_path str)]

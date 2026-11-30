@@ -53257,13 +53257,44 @@
 ;; A lifetime as a diagnostic names it, with its role: a signature's elided
 ;; lifetime has a synthesized name no source can spell, so it is described
 ;; instead (Rust's "anonymous lifetime").
+;; A lifetime that macro hygiene made local to a template keeps its source
+;; spelling, so name the macro it came from; otherwise it would read as a
+;; caller lifetime of the same spelling (#9722).
+(define (tc-lifetime-template-origin-suffix [name : i64])
+  (:cold) : String
+  (let
+    [definition : i64 (ci.intern-active-macro-local-definition-id-or name -1)]
+    (if (< definition 0)
+      ""
+      (let
+        [module-id : i64 (ci.intern-composite-left-id-unchecked definition)]
+        [module-name : String
+          (if (ci.intern-renderable-id? module-id)
+            (ci.intern-str module-id)
+            "")]
+        [macro-name : String
+          (tc-macro-expansion-frame-name
+            (ci.intern-composite-right-id-unchecked definition))]
+        ;; A root-module macro has no module qualifier.
+        (str_cat.str-cat
+          " (from macro `"
+          (if (= (string.string-length module-name) 0)
+            macro-name
+            (str_cat.str-cat module-name "/" macro-name))
+          "`)")))))
+
 (define (tc-lifetime-diagnostic-name [role : String] [name : i64])
   (:cold) : String
   (cond
     [(tc-elaborated-lifetime-hidden? name) "an elided lifetime"]
     [(= name (tc-unconstrained-lifetime-id)) "an unconstrained lifetime"]
     [else
-      (str_cat.str-cat role " lifetime `" (tc-lifetime-name-render name) "`")]))
+      (str_cat.str-cat
+        role
+        " lifetime `"
+        (tc-lifetime-name-render name)
+        "`"
+        (tc-lifetime-template-origin-suffix name))]))
 
 (define (tc-lifetime-coercion-outlives-detail [source : i64] [required : i64]) : String
   (str_cat.str-cat

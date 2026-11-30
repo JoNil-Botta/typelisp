@@ -1004,6 +1004,25 @@
           fallback))
       fallback)))
 
+;; The macro definition that minted macro local `raw` in the installed
+;; interner, validated like `intern-active-syntax-source-name-id-or`, or
+;; `fallback`. Its left lane is the definition module and its right lane the
+;; macro name. Diagnostics use it to say which macro a hygienic name came from.
+(define (intern-active-macro-local-definition-id-or
+  [raw : i64]
+  [fallback : i64]) : i64
+  (if (=
+    (intern-active-structural-record-kind-or raw -1)
+    (intern-structural-kind-macro-local))
+    (let
+      [definition : i64 (intern-composite-left-id-unchecked raw)]
+      (if (=
+        (intern-active-structural-record-kind-or definition -1)
+        (intern-structural-kind-macro-definition))
+        definition
+        fallback))
+    fallback))
+
 (define (intern-active-structural-sync!
   [cell : (& cell (__tl_dyn-array InternStructuralTable))]) : unit
   (let

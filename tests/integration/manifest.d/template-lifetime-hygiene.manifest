@@ -5,3 +5,5 @@
 template_lifetime_caller_operands|all|0,1,2|tests/integration/template_lifetime_hygiene/caller_lifetimes.tl|42|-|-|lm.tl|-
 # Native producer (embedded stdlib TLCI templates): template-bound lifetimes and a caller operand lifetime.
 template_lifetime_native_stdlib|all|0,1,2|tests/integration/template_lifetime_hygiene/native_stdlib_lifetimes.tl|42|-|-|stdlib/eq.tl stdlib/hash.tl stdlib/queue.tl|-
+# Nested expansions of one macro share a free template lifetime per spelling (the outer lambda binds `a`, the inner expansion names it).
+template_lifetime_nested_same_macro|all|0,1,2|tests/integration/template_lifetime_hygiene/nested_same_macro.tl|42|-|-|lm.tl|-

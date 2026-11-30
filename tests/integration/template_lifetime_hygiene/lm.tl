@@ -49,3 +49,17 @@
       (if (> (deref y) 0)
         k
         x))))
+
+;; Free template lifetimes are renamed in one scope per macro, so nested
+;; expansions of the same macro share each spelling: the inner expansion's
+;; free `a` is the outer expansion's lambda-bound `a` (#9722).
+(defmacro (deep [T : type] [v : Expr]) : Expr
+  (match (type-kind T)
+    ["unit"
+      `(let
+        [r : (& a i64) ,v]
+        (deref r))]
+    [_
+      `((lambda ([x : (& a i64)]) : i64
+          (lm.deep unit x))
+        ,v)]))

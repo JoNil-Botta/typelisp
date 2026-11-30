@@ -137,8 +137,8 @@
 
 (defenum BuildPackageSourceProvenance
   (Local)
-  ;; Declared dependency alias followed by its locked physical checkout root.
-  (Fetched String String))
+  ;; Declared alias, locked physical checkout root, and its event redaction policy.
+  (Fetched String String events.CacheRemote))
 
 (defstruct BuildPackageGraphNode
   (manifest-path String)
@@ -557,7 +557,7 @@
            --debug|-g|--backtrace --manifest-path <file> --backend-mode <mode>
             --locked --update-lock --resolved-dep <alias> <path>
             --package-metadata <name> <version> <kind> <entry> <digest>
-            --package-link <scope> <field> <value>
+            --package-link <scope> <field> <value> --worker-cache-remote <component> <public>
             --worker-tools <linker> <cc> <archiver> <cwd> <as-origin> <link-origin> <cc-origin> <ar-origin>
             --worker-tool-env <role> <name> <value> --worker-stdlib-env <root>
             --worker-invocation <cwd> <stdlib> <exe> <remap> <temp> <lazy> <unified> <image> <verify> <force-source> <temp-origin> <lazy-origin> <image-origin> <program-origin> <git>
@@ -649,6 +649,12 @@
             (& (cli_option.cli-args-value-at (& args) 2)))
             [(Ok _) unit]
             [(Err message) (cli_option.cli-args-fail! (&mut args) message)])]
+        [(string.eq args.name "--worker-cache-remote")
+          (let
+            [component : String (cli_option.cli-args-value-at (& args) 1)]
+            [public : String (cli_option.cli-args-value-at (& args) 2)]
+            (events.set-cache-remote!
+              (events.CacheRemote component (string.eq public "1"))))]
         [(string.eq args.name "--worker-lock-controls")
           (set!
             options.paths.lock-controls
@@ -1141,6 +1147,26 @@
       (build-package-dep-root manifest-dir dep)
       "typelisp.pkg")))
 
+(define (build-package-cache-remote [path : (& str)] [checkout : (& str)])
+  (:cold) : events.CacheRemote
+  (unless (events.machine?) (return (events.CacheRemote "" false)))
+  (let
+    [owner-start : i64 (string.string-length "https://github.com/")]
+    [hash : i64 (string.index-of-byte path 0 (cast '#' : u8))]
+    (unless (> hash owner-start) (return (events.CacheRemote "" false)))
+    (let
+      [remote : String (string.substring path 0 hash)]
+      [slash : i64 (build-string-index-from (& remote) '/' owner-start hash)]
+      [public? : bool
+        (and
+          (> slash owner-start)
+          (load.compiler-load-github-component-valid?
+            (string.substring-view (& remote) owner-start (- slash owner-start)))
+          (load.compiler-load-github-component-valid?
+            (string.substring-view (& remote) (+ slash 1) (- hash (+ slash 1)))))]
+      ;; Classify the original URL and carry the v2 checkout's path component.
+      (events.CacheRemote (fs.basename checkout) public?))))
+
 (define (build-package-dep-provenance
   [manifest-dir : String]
   [declared : load.CompilerPkgDep]
@@ -1148,7 +1174,11 @@
   (:cold) : BuildPackageSourceProvenance
   (if (load.compiler-load-github-dependency-path?
     (& (string.copy declared.path)))
-    (Fetched declared.alias (build-package-dep-root manifest-dir resolved))
+    (let
+      [checkout : String (build-package-dep-root manifest-dir resolved)]
+      [remote : events.CacheRemote
+        (build-package-cache-remote (& declared.path) (& checkout))]
+      (Fetched declared.alias checkout remote))
     (Local)))
 
 (define (build-package-checkout-result
@@ -1165,7 +1195,7 @@
   (:cold) : ResultBuildPackageString
   (match provenance
     [(Local) (Ok "")]
-    [(Fetched alias checkout-root)
+    [(Fetched alias checkout-root _)
       (let
         [_
           (try
@@ -1362,7 +1392,7 @@
   (:cold) : ResultBuildPackageString
   (match provenance
     [(Local) (Ok "")]
-    [(Fetched _ checkout-root)
+    [(Fetched _ checkout-root _)
       (let
         [_
           (try
@@ -1493,7 +1523,9 @@
                     "build: invalid package lock '"
                     path
                     "': "
-                    message)))]
+                    (if (events.machine?)
+                      "invalid lock syntax or fields"
+                      message))))]
             [(Ok lock)
               (Ok
                 (BuildPackageLockState path lock.entries true snapshot.source))])
@@ -1523,6 +1555,7 @@
       text)
       [(Ok _) (Ok path)]
       [(Err message)
+        (package_lock_core.package-lock-event! path "" "failed")
         (Err
           (build-package-failure
             LockPublication
@@ -1640,22 +1673,53 @@
         (str_cat.str-cat ": " stdout)
         ""))))
 
+(define (build-git-event!
+  [operation : (& str)]
+  [alias : (& str)]
+  [status : i64]) : unit
+  (when
+    (events.enabled?)
+    (with-scratch
+      (let
+        [out : events.EventRecord (events.begin-record "git-invocation")]
+        (events.string-field (&mut out) "operation" operation)
+        (events.nullable-string-field (&mut out) "dependency" alias)
+        (events.field (&mut out) "exit_code")
+        (events.append
+          (&mut out)
+          (if (< status 0)
+            "null"
+            (string.int->string status)))
+        (events.finish-record! out)))))
+
 (define (build-run-captured
   [context : String]
-  [command : process.ProcessCommand])
+  [command : process.ProcessCommand]
+  [git-operation : (& str)]
+  [alias : (& str)]
+  [report-invocation? : bool])
   (:cold) : ResultBuildString
   (match (process.output command)
     [(OkProcessOutput output)
-      (if (process.success? output)
-        (Ok (process.output-stdout output))
-        (Err
-          (str_cat.str-cat
-            context
-            " failed with status "
-            (string.int->string (process.output-status output))
-            (build-process-output-detail output))))]
+      (let
+        [status : i64 (process.output-status output)]
+        (when report-invocation? (build-git-event! git-operation alias status))
+        (if (process.success? output)
+          (Ok (process.output-stdout output))
+          (Err
+            (str_cat.str-cat
+              context
+              " failed with status "
+              (string.int->string status)
+              (if (events.machine?)
+                ""
+                (build-process-output-detail output))))))]
     [(ErrProcessOutput error)
-      (Err (str_cat.str-cat context ": " (process.error-message error)))]))
+      (when report-invocation? (build-git-event! git-operation alias -1))
+      (Err
+        (if (events.machine?)
+          (str_cat.str-cat context ": Git process error")
+          (str_cat.str-cat context ": " (process.error-message error))))]))
 
 (define (build-git-clone-command [remote : String] [root : String])
   (:cold) : process.ProcessCommand
@@ -1673,10 +1737,16 @@
 ;; case variants. These other repository-routing variables have no equivalent
 ;; CLI override. Refuse them before any dependency Git child can touch a repo.
 (define (build-run-git-dependency
-  [context : String]
+  [alias : (& str)]
+  [operation : (& str)]
+  [report-invocation? : bool]
   [command : process.ProcessCommand])
   (:cold) : ResultBuildPackageString
   (let
+    [context : String
+      (build-git-dep-error
+        alias
+        (str_cat.str-cat "git " (string.copy operation)))]
     [redirect : String
       (cond
         [(env.var-exists? "GIT_COMMON_DIR") "GIT_COMMON_DIR"]
@@ -1697,7 +1767,12 @@
             " refused inherited "
             redirect
             "; unset it to keep dependency Git metadata local")))
-      (match (build-run-captured context command)
+      (match (build-run-captured
+        context
+        command
+        operation
+        alias
+        report-invocation?)
         [(Ok output) (Ok output)]
         [(Err message) (Err (OperationalFailure message))]))))
 
@@ -1711,7 +1786,9 @@
     [output
       (try
         (build-run-git-dependency
-          (build-git-dep-error alias "git rev-parse")
+          (& alias)
+          "rev-parse"
+          true
           (build-git-rev-parse-command (string.copy (& root)))))]
     [commit : String (build-trim-command-output output)]
     (if (package_cache_core.package-cache-canonical-commit? (& commit))
@@ -1723,9 +1800,11 @@
           (build-git-dep-error
             alias
             (str_cat.str-cat
-              "git rev-parse HEAD reported non-canonical commit `"
-              commit
-              "`; expected a full lowercase hexadecimal object ID (40 or 64 digits)")))))))
+              "git rev-parse HEAD reported non-canonical commit"
+              (if (events.machine?)
+                ""
+                (str_cat.str-cat " `" commit "`"))
+              "; expected a full lowercase hexadecimal object ID (40 or 64 digits)")))))))
 
 (define (build-git-dep-rev? [dep : (& dep BuildGitDependency)])
   (:cold) : bool
@@ -1845,6 +1924,20 @@
     (package_cache_core.package-cache-default-root manifest-dir)
     (string.copy configured)))
 
+(define (build-git-cache-event!
+  [alias : (& str)]
+  [cache : (& str)]
+  [outcome : (& str)]) : unit
+  (when
+    (events.enabled?)
+    (with-scratch
+      (let
+        [out : events.EventRecord (events.begin-record "git-cache")]
+        (events.string-field (&mut out) "dependency" alias)
+        (events.string-field (&mut out) "cache" cache)
+        (events.string-field (&mut out) "outcome" outcome)
+        (events.finish-record! out)))))
+
 (define (build-package-cache-new-stage [alias : (& str)] [root : (& str)])
   (:cold) : ResultBuildPackageString
   (let
@@ -1881,14 +1974,18 @@
     [_
       (try
         (build-run-git-dependency
-          (build-git-dep-error alias "git clone")
+          alias
+          "clone"
+          true
           (build-git-clone-command
             (string.copy (& dep.remote))
             (string.copy stage))))]
     [_
       (try
         (build-run-git-dependency
-          (build-git-dep-error alias "git checkout")
+          alias
+          "checkout"
+          true
           (build-git-checkout-command
             (string.copy stage)
             (build-git-checkout-ref dep))))]
@@ -1901,11 +1998,15 @@
   [entry : (& str)]
   [key : (& package_cache_core.PackageCacheKey)])
   (:cold) : ResultBuildPackageString
+  ;; Proof acquisition is part of cache admission. Keep its internal object
+  ;; reads within the existing checkout event sequence.
   (let
     [raw
       (try
         (build-run-git-dependency
-          (build-git-dep-error alias "git cat-file commit")
+          alias
+          "cat-file commit"
+          false
           (build_run_core.source-tool-git-object-command
             stage
             (process.args-cons
@@ -1916,7 +2017,9 @@
     [listing
       (try
         (build-run-git-dependency
-          (build-git-dep-error alias "git ls-tree")
+          alias
+          "ls-tree"
+          false
           (build_run_core.source-tool-git-inventory-command
             stage
             (& key.commit))))]
@@ -2027,12 +2130,14 @@
           (string.copy stage)
           (build-git-dep-error
             alias
-            (string.concat5-borrowed
-              "checkout commit mismatch: expected `"
-              (& key.commit)
-              "`, observed `"
-              observed
-              "`"))))))
+            (if (events.machine?)
+              "checkout commit does not match the requested revision"
+              (string.concat5-borrowed
+                "checkout commit mismatch: expected `"
+                (& key.commit)
+                "`, observed `"
+                observed
+                "`")))))))
   (let
     [_ (try (build-package-cache-create-proof sources alias stage entry key))]
     [_
@@ -2043,7 +2148,9 @@
     (match (package_cache_core.package-cache-finalize-staged
       (string.copy stage)
       entry)
-      [(OkIoUnit) (Ok (string.copy entry))]
+      [(OkIoUnit)
+        (build-git-cache-event! alias "versioned" "published")
+        (Ok (string.copy entry))]
       [(ErrIoUnit error)
         (Err
           (build-package-failure
@@ -2143,10 +2250,13 @@
           (& (load.compiler-load-canonical-path entry))
           (& proof.digest)
           (& proof.records))
+        (build-git-cache-event! alias "versioned" "hit")
         (Ok (string.copy entry)))]
     [(Miss _)
+      (build-git-cache-event! alias "versioned" "miss")
       (build-package-cache-populate sources alias dep root entry key prepared)]
     [(PartialOrCorrupt _ reason)
+      (build-git-cache-event! alias "versioned" "corrupt")
       (match (build-package-cache-populate
         sources
         alias
@@ -2264,6 +2374,10 @@
           (& locked-dep)
           (& entry.commit)
           ""))]
+    (package_lock_core.package-lock-event!
+      (& (build-package-lock-path manifest-dir))
+      alias
+      "replayed")
     (Ok (BuildResolvedGitDependency dep-root entry))))
 
 (define (build-resolve-github-dependency-without-lock
@@ -2727,7 +2841,7 @@
         [(OutsideCheckout)
           (match provenance
             [(Local) (return (build-load-manifest (string.copy path)))]
-            [(Fetched _ _) ""])]
+            [(Fetched _ _ _) ""])]
         [(Untracked) ""])]
     (build-package-read-fetched-manifest path (& id) alias)))
 
@@ -2930,7 +3044,10 @@
           "build: cannot resolve root compiler source identity"
           (build_run_core.source-tool-git-rev-parse-command
             (string.copy repo-root)
-            "HEAD")))]
+            "HEAD")
+          "rev-parse"
+          ""
+          true))]
     [identity : String (build-trim-command-output output)]
     [tree-output
       (try
@@ -2938,7 +3055,10 @@
           "build: cannot resolve root compiler source tree"
           (build_run_core.source-tool-git-rev-parse-command
             repo-root
-            "HEAD^{tree}")))]
+            "HEAD^{tree}")
+          "rev-parse"
+          ""
+          true))]
     [tree : String (build-trim-command-output tree-output)]
     (cond
       [(not
@@ -3325,7 +3445,7 @@
             target)]
         (match (& node.provenance)
           [(Local) unit]
-          [(Fetched _ checkout-root)
+          [(Fetched _ checkout-root _)
             (match (build-package-validate-fetched-native-link
               checkout-root
               (& node.manifest))
@@ -7428,7 +7548,7 @@
       (let
         [out : events.EventRecord (events.begin-record "package-result")]
         (events.string-field (&mut out) "package" name)
-        (events.string-field (&mut out) "manifest_path" manifest-path)
+        (events.cache-path-field (&mut out) "manifest_path" manifest-path)
         (events.string-field (&mut out) "target" target)
         (events.string-field (&mut out) "profile" profile)
         (events.int-field (&mut out) "exit_code" status)
@@ -8116,13 +8236,28 @@
       (& config.values.cfgs)
       "--cfg")))
 
+(define (build-package-worker-append-cache-remote
+  [args : process.ProcessStringList]
+  [remote : (& events.CacheRemote)]) : process.ProcessStringList
+  (if (string.eq (& remote.component) "")
+    args
+    (build_run_core.source-tool-args-append
+      (build_run_core.source-tool-worker-append-option
+        args
+        "--worker-cache-remote"
+        (string.copy (& remote.component)))
+      (if remote.public?
+        "1"
+        "0"))))
+
 (define (build-package-worker-command
   [tools : (& native_tools.SourceToolBindings)]
   [manifest-path : String]
   [manifest : (& load.CompilerPkgManifest)]
   [config : (& load.ResolvedCompilerConfig)]
   [graph-options : (& cli_option.CliCompileOptions)]
-  [lock-policy : BuildPackageLockPolicy])
+  [lock-policy : BuildPackageLockPolicy]
+  [provenance : (& BuildPackageSourceProvenance)])
   (:cold) : process.ProcessCommand
   (let
     [args : process.ProcessStringList
@@ -8134,6 +8269,10 @@
         lock-policy
         manifest)]
     (set! args (build_run_core.source-tool-worker-append-tools args tools))
+    (match provenance
+      [(Fetched _ _ remote)
+        (set! args (build-package-worker-append-cache-remote args remote))]
+      [(Local) unit])
     (process.command-with-cwd
       (process.command
         (string.copy (& graph-options.paths.executable))
@@ -8178,7 +8317,9 @@
         (process.command
           (string.copy (& paths.executable))
           (build_run_core.source-tool-worker-append-values
-            args
+            (build-package-worker-append-cache-remote
+              args
+              (& events.cache-remote))
             graph-roots
             "--graph-stdlib-root"))
         (string.copy (& paths.cwd)))
@@ -8425,7 +8566,8 @@
         (& manifest)
         (& resolved)
         options
-        lock-policy)]
+        lock-policy
+        (& node.provenance))]
     [_
       (try
         (build-package-validate-graph-node-checkout
@@ -8762,18 +8904,29 @@
                     (& manifest.settings)
                     (& (load.compiler-load-dirname (& manifest-path)))
                     options)]
-                (build-package-emit-one-mode
-                  tools
-                  manifest-path
-                  (owned_view.compiler-owned-shared-view manifest)
-                  resolved
-                  lock-policy
-                  options
-                  (build_run_core.source-tool-link-inputs-empty)
-                  (load.compiler-pkg-deps-list manifest.deps)
-                  (owned_view.compiler-owned-shared-view producer-identity)
-                  announce
-                  interface-only))])]
+                (match (& node.provenance)
+                  [(Fetched _ _ remote)
+                    (events.set-cache-remote!
+                      (events.CacheRemote
+                        (string.copy (& remote.component))
+                        remote.public?))]
+                  [(Local) unit])
+                (let
+                  [result : i64
+                    (build-package-emit-one-mode
+                      tools
+                      manifest-path
+                      (owned_view.compiler-owned-shared-view manifest)
+                      resolved
+                      lock-policy
+                      options
+                      (build_run_core.source-tool-link-inputs-empty)
+                      (load.compiler-pkg-deps-list manifest.deps)
+                      (owned_view.compiler-owned-shared-view producer-identity)
+                      announce
+                      interface-only)]
+                  (events.set-cache-remote! (events.CacheRemote "" false))
+                  result))])]
         (if (= node-status 0)
           (+= index 1)
           (begin

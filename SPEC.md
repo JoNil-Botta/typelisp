@@ -3176,7 +3176,9 @@ lifetime converts to a type fixed to one, such as `(-> (& k i64) i64)` for a
 visible `k`. A lifetime the target type owns is chosen by each later call, so a
 fixed lifetime does not convert to it, and the lifetimes a function type owns
 stay fixed for the function types nested in it. A diagnostic names an elided
-lifetime "an elided lifetime".
+lifetime "an elided lifetime". When a call infers its own lifetimes, a lifetime
+that a function-typed argument owns constrains none of them, so the inferred
+lifetimes do not depend on the order of the arguments.
 
 The lifetimes that a parameter's function type owns are chosen by the callee,
 afresh at each call it makes through the parameter; the caller does not choose
@@ -4245,6 +4247,13 @@ this compiler only writes v3.
   character literals and comments follow the lexer's rules, and a source the
   lexer would reject, or whose brackets do not balance, is compressed
   unchanged.
+- When the including module `m.tl` has a sibling file `m.tlsd`, a `.tl` path is
+  compressed after that file's bytes as a preset window: matches may reach
+  into the window, and the first byte's literal context is the window's last
+  byte. Such a payload writes `+` between its decimal length and the newline,
+  and decodes only after that same window. The compiler's embedded stdlib
+  sources share one such dictionary, trained over all of them and embedded
+  once as its own payload.
 
 This form exists for compiler-owned payload tables: the compiler embeds its
 stdlib source table through it. The embedded stdlib therefore carries no

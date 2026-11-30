@@ -20307,10 +20307,7 @@
               (tc-call-has-type-literal-arg? ctx args))
             (let
               [types : TcComptimeTypeArgs
-                (tc-call-comptime-type-args
-                  ctx
-                  (tc-context-expr-get ctx func-id)
-                  args)]
+                (tc-call-comptime-type-args ctx key args)]
               (when
                 (> types.len 0)
                 (set! params (tc-type-list-subst-comptime (& types) params))
@@ -52764,6 +52761,15 @@
 (define tc-func-coercion-bound-lifetimes : TcNameIdList
   TcNameIdList.Nil)
 
+;; Whether a call is walking an argument's type against its formal
+;; (`tc-infer-call-argument-lifetime-subst`), and the lifetimes the function
+;; types of that argument being walked own (#9090). A conversion inside the
+;; walk clears the flag for its own inference.
+(define tc-call-argument-walk? : bool
+  false)
+(define tc-call-argument-owned-lifetimes : TcNameIdList
+  TcNameIdList.Nil)
+
 ;; The lifetimes the function type FN-TY owns as a conversion in ENV reads it
 ;; (#9090, SPEC 3.10.4): those its parameter types name outside every nested
 ;; function type that are not fixed, as a call through the value reads them
@@ -52871,6 +52877,34 @@
       (set! cursor (tc-name-id-list-rest cursor)))
     captures))
 
+;; The places of the lifetimes FORMALS of ACTUAL walked against EXPECTED, as a
+;; conversion reads them: outside any call argument walk, so the lifetimes
+;; EXPECTED owns are recorded (`tc-infer-call-lifetime-name`).
+(define (tc-func-type-instantiation-log
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [formals : ast.AstLifetimeList]
+  [expected : ast.AstType]
+  [actual : ast.AstType]) : ResultTcLifetimeSubst
+  (let
+    [outer-walk : bool tc-call-argument-walk?]
+    [outer-owned : TcNameIdList tc-call-argument-owned-lifetimes]
+    (set! tc-call-argument-walk? false)
+    (set! tc-call-argument-owned-lifetimes Nil)
+    (let
+      [result : ResultTcLifetimeSubst
+        (tc-infer-lifetime-subst-from-type
+          ctx
+          env
+          formals
+          Nil
+          actual
+          expected
+          (TcVarianceContravariant))]
+      (set! tc-call-argument-walk? outer-walk)
+      (set! tc-call-argument-owned-lifetimes outer-owned)
+      result)))
+
 ;; ACTUAL with the lifetimes OWNED, those it owns, chosen for a conversion to
 ;; EXPECTED (#9090): by place, as a call chooses them for its arguments, so an
 ;; owned lifetime meets the other type's lifetime in the same place whatever
@@ -52893,14 +52927,12 @@
       [formals : ast.AstLifetimeList
         (tc-name-id-list-to-lifetime-list
           (tc-type-collect-reference-lifetimes (ast.clone-ast-type actual)))]
-      (match (tc-infer-lifetime-subst-from-type
+      (match (tc-func-type-instantiation-log
         ctx
         env
         (ast.clone-ast-lifetime-list (& formals))
-        Nil
-        (ast.clone-ast-type actual)
         (ast.clone-ast-type expected)
-        (TcVarianceContravariant))
+        (ast.clone-ast-type actual))
         [(Ok log)
           (let
             [solved : TcLifetimeSubst
@@ -63130,29 +63162,40 @@
   [formal : i64]
   [actual : i64]
   [variance : TcVariance]) : ResultTcLifetimeSubst
-  (if (tc-lifetime-list-contains-at? params formal 0)
-    ;; An argument typed as its field's hidden formal echoes the expected
-    ;; type (`tc-infer-call-or-constructor-lifetime-subst`): only an unshadowed
-    ;; `program` or an unconstrained lifetime coerces to that unbound name, so
-    ;; it binds `program` where `program` is unshadowed, else the unconstrained
-    ;; lifetime.
-    (Ok
-      (tc-call-lifetime-record
-        subst
-        formal
-        (cond
-          [(not
-              (and
-                (= formal actual)
-                (tc-name-id-list-contains tc-constructor-hidden-formals formal)))
-            actual]
-          [(tc-name-bound-id? env (tc-program-lifetime-name-id))
-            (tc-unconstrained-lifetime-id)]
-          [else (tc-program-lifetime-name-id)])
-        variance))
-    (if (tc-lifetime-coercible-for-variance? env variance formal actual)
-      (Ok subst)
-      (Err (tc-call-lifetime-subst-mismatch-message)))))
+  (cond
+    ;; A lifetime a function-typed argument owns stands for every choice
+    ;; (#9090): the argument's final check chooses it by place, so it is
+    ;; neither a solution for a formal nor compared with one here, and the
+    ;; solve cannot depend on argument order.
+    [(and
+        (tc-name-id-list-contains tc-call-argument-owned-lifetimes actual)
+        (not (tc-name-id-list-contains tc-constructor-hidden-formals actual)))
+      (Ok subst)]
+    [(tc-lifetime-list-contains-at? params formal 0)
+      ;; An argument typed as its field's hidden formal echoes the expected
+      ;; type (`tc-infer-call-or-constructor-lifetime-subst`): only an unshadowed
+      ;; `program` or an unconstrained lifetime coerces to that unbound name, so
+      ;; it binds `program` where `program` is unshadowed, else the unconstrained
+      ;; lifetime.
+      (Ok
+        (tc-call-lifetime-record
+          subst
+          formal
+          (cond
+            [(not
+                (and
+                  (= formal actual)
+                  (tc-name-id-list-contains
+                    tc-constructor-hidden-formals
+                    formal)))
+              actual]
+            [(tc-name-bound-id? env (tc-program-lifetime-name-id))
+              (tc-unconstrained-lifetime-id)]
+            [else (tc-program-lifetime-name-id)])
+          variance))]
+    [(tc-lifetime-coercible-for-variance? env variance formal actual)
+      (Ok subst)]
+    [else (Err (tc-call-lifetime-subst-mismatch-message))]))
 
 (define (tc-infer-call-nominal-lifetime-list
   [ctx : TcContext]
@@ -63295,6 +63338,15 @@
   (let
     [want : ast.AstType (tc-resolve-type ctx (tc-global-shared-view formal))]
     [got : ast.AstType (tc-resolve-type ctx (tc-global-shared-view actual))]
+    ;; As in `tc-func-type-coercible?`, a function type with an `:invalidate`
+    ;; parameter is not renamed, so its lifetimes are recorded as written.
+    [got-owned : TcNameIdList
+      (if (and
+        tc-call-argument-walk?
+        (not (tc-func-type-has-invalidate-param? (& want)))
+        (not (tc-func-type-has-invalidate-param? (& got))))
+        (tc-func-type-coercion-owned-lifetimes env (& got))
+        Nil)]
     (match want
       [(Ref formal-lifetime formal-inner)
         (match got
@@ -63486,24 +63538,32 @@
         (match got
           [(Func actual-params actual-ret)
             (let
-              [next-subst
-                (try
-                  (tc-infer-lifetime-subst-from-type-list
+              [outer : TcNameIdList tc-call-argument-owned-lifetimes]
+              (set!
+                tc-call-argument-owned-lifetimes
+                (tc-name-id-list-add-all outer got-owned))
+              (let
+                [result : ResultTcLifetimeSubst
+                  (match (tc-infer-lifetime-subst-from-type-list
                     ctx
                     env
                     (tc-global-shared-view params)
                     subst
                     (ast.ast-type-list-box-shared-view formal-params)
                     (ast.ast-type-list-box-shared-view actual-params)
-                    (tc-variance-flip position)))]
-              (tc-infer-lifetime-subst-from-type
-                ctx
-                env
-                params
-                next-subst
-                (ast.ty-node-get formal-ret)
-                (ast.ty-node-get actual-ret)
-                position))]
+                    (tc-variance-flip position))
+                    [(Ok next-subst)
+                      (tc-infer-lifetime-subst-from-type
+                        ctx
+                        env
+                        params
+                        next-subst
+                        (ast.ty-node-get formal-ret)
+                        (ast.ty-node-get actual-ret)
+                        position)]
+                    [(Err message) (Err message)])]
+                (set! tc-call-argument-owned-lifetimes outer)
+                result))]
           [_ (Err (tc-call-lifetime-subst-mismatch-message))])]
       [(Tuple formal-elems)
         (match got
@@ -64635,6 +64695,44 @@
         ;; The shapes differ: the argument check reports it.
         [(Err _) (No)]))))
 
+;; The call's constraints LOG with the argument of type GOT walked against its
+;; formal WANT, from the mixed-source canonical forms when MIXED?. The lifetimes
+;; a function type of the argument owns are not recorded (#9090,
+;; `tc-infer-call-lifetime-name`).
+(define (tc-infer-call-argument-lifetime-subst
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [lifetimes : ast.AstLifetimeList]
+  [log : TcLifetimeSubst]
+  [want : ast.AstType]
+  [got : ast.AstType]
+  [mixed? : bool]) : ResultTcLifetimeSubst
+  (let
+    [outer-walk : bool tc-call-argument-walk?]
+    [outer-owned : TcNameIdList tc-call-argument-owned-lifetimes]
+    (set! tc-call-argument-walk? true)
+    (let
+      [result : ResultTcLifetimeSubst
+        (if mixed?
+          (tc-infer-lifetime-subst-from-mixed-source-type
+            ctx
+            env
+            lifetimes
+            log
+            want
+            got)
+          (tc-infer-lifetime-subst-from-type
+            ctx
+            env
+            lifetimes
+            log
+            want
+            got
+            (TcVarianceCovariant)))]
+      (set! tc-call-argument-walk? outer-walk)
+      (set! tc-call-argument-owned-lifetimes outer-owned)
+      result)))
+
 (define (tc-infer-call-lifetime-subst-at
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -64761,14 +64859,14 @@
                             (tc-type-render (tc-type-without-regions want)))
                           detail))))]
                 [(No) unit])
-              (match (tc-infer-lifetime-subst-from-type
+              (match (tc-infer-call-argument-lifetime-subst
                 ctx
                 env
                 (tc-global-shared-view lifetimes)
                 subst
                 (tc-global-shared-view want)
                 (tc-global-shared-view got)
-                (TcVarianceCovariant))
+                false)
                 [(Ok next-subst)
                   (tc-infer-call-lifetime-subst-at
                     ctx
@@ -64786,13 +64884,14 @@
                     chains
                     remember?)]
                 [(Err _message)
-                  (match (tc-infer-lifetime-subst-from-mixed-source-type
+                  (match (tc-infer-call-argument-lifetime-subst
                     ctx
                     env
                     (tc-global-shared-view lifetimes)
                     subst
                     (tc-global-shared-view want)
-                    (tc-global-shared-view got))
+                    (tc-global-shared-view got)
+                    true)
                     [(Ok next-subst)
                       (tc-infer-call-lifetime-subst-at
                         ctx
@@ -68739,17 +68838,11 @@
 ;; the unspecialized call.
 (define (tc-call-comptime-type-args
   [ctx : TcContext]
-  [func : ast.AstExpr]
+  [key : i64]
   [args : (& args ast.AstExprList)]) : TcComptimeTypeArgs
-  (let
-    [handle : i64 (tc-call-direct-value-handle ctx func)]
-    (if (csym.compiler-symbols-handle-found? handle)
-      (match (csym.compiler-symbols-decl-at-index
-        (tc-context-symbols ctx)
-        (csym.compiler-symbol-handle-index handle))
-        [(Ok decl) (tc-decl-comptime-type-args ctx decl args)]
-        [(Err _) (tc-comptime-type-args-empty)])
-      (tc-comptime-type-args-empty))))
+  (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) key)
+    [(Ok decl) (tc-decl-comptime-type-args ctx decl args)]
+    [(Err _) (tc-comptime-type-args-empty)]))
 
 ;; Until a comptime parameter exists no call can need substitution, so an
 ;; ordinary call pays one counter test (see `ast-comptime-param-count`).

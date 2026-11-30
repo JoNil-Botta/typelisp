@@ -1000,6 +1000,20 @@
         [_ (try (package-lock-transaction-ensure-dir locks))]
         (Ok guard)))))
 
+(define (package-lock-event!
+  [path : (& str)]
+  [alias : (& str)]
+  [outcome : (& str)]) : unit
+  (when
+    (events.enabled?)
+    (with-scratch
+      (let
+        [out : events.EventRecord (events.begin-record "package-lock")]
+        (events.string-field (&mut out) "path" path)
+        (events.nullable-string-field (&mut out) "dependency" alias)
+        (events.string-field (&mut out) "outcome" outcome)
+        (events.finish-record! out)))))
+
 (define (package-lock-transaction-finish
   [lock : fs.FsFileLock]
   [stage : String]
@@ -1063,6 +1077,7 @@
     [(Ok current)
       (cond
         [(package-lock-snapshot-is-source? (& current) (string.copy source))
+          (package-lock-event! (& snapshot.path) "" "reused")
           (package-lock-transaction-finish
             lock
             stage
@@ -1105,6 +1120,7 @@
                     snapshot.path
                     message)))]
             [(Ok _)
+              (package-lock-event! (& snapshot.path) "" "published")
               (package-lock-transaction-finish
                 lock
                 stage
@@ -1186,7 +1202,9 @@
       (Err (package-lock-transaction-error "validate" snapshot.path message))]
     [(Ok _)
       (if (package-lock-snapshot-is-source? (& snapshot) (string.copy source))
-        (Ok (Unchanged snapshot.path))
+        (begin
+          (package-lock-event! (& snapshot.path) "" "unchanged")
+          (Ok (Unchanged snapshot.path)))
         (if (string.eq (& controls.fault) "before-stage")
           (Err
             (package-lock-transaction-error

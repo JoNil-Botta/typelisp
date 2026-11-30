@@ -12,3 +12,6 @@
 
 (define (compiler-embedded-stdlib-payload-suffix-at [_index : i64]) : String
   "")
+
+(define (compiler-embedded-stdlib-payload-dictionary) : (__tl_dyn-array u8)
+  (__tl_make-array u8 0))

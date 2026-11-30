@@ -2683,6 +2683,18 @@
 (define (metadata-size [metadata : FsMetadata]) : i64
   metadata.size)
 
+;: Probe the node kind and regular-file size together without following links.
+;:
+;: Symbolic links and Windows reparse points have kind `FsFileOther` and size zero.
+(define (try-file-metadata-no-follow [path : (& str)]) : ResultFsMetadata
+  (if (io.empty-path? path)
+    (ErrFsMetadata (io.invalid-path-error path))
+    (let
+      [probe : FsFileMetadataProbe
+        (stdlib.fs.file-metadata-probe-with-links path true)]
+      [kind (try (stdlib.fs.file-kind-status-result path probe.kind))]
+      (OkFsMetadata (FsMetadata kind probe.size)))))
+
 ;: Probe minimal metadata for `path`.
 ;:
 ;: Linux and Windows report the coarse kind and, for regular files, byte size

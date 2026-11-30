@@ -97,7 +97,7 @@ sh cp "{{rev}}/{{a}}/typelisp-cache-entry.txt" "{{rev}}/{{e}}/typelisp-cache-ent
 sh printf 'malformed metadata\n' > "{{rev}}/{{f}}/typelisp-cache-entry.txt"
 sh for d in "{{d}}" "{{e}}" "{{f}}"; do cp "{{rev}}/{{a}}/.typelisp-cache-complete" "{{rev}}/$d/"; done
 sh printf 'bytes' > "{{rev}}/{{a}}/payload"
-sh if [ "{{host-target}}" = linux-x86_64 ]; then printf 'newline-name' > "{{rev}}/{{a}}/$(printf 'line\nbreak')"; ln -s "{{dir}}/outside" "{{rev}}/{{a}}/linked"; fi
+sh if [ "{{host-target}}" = linux-x86_64 ]; then printf 'newline-name' > "{{rev}}/{{a}}/$(printf 'line\nbreak')"; mkdir "{{rev}}/{{a}}/slash\\"; printf 'backslash-name' > "{{rev}}/{{a}}/slash\\/\\payload"; ln -s "{{dir}}/outside" "{{rev}}/{{a}}/linked"; ln -s "{{dir}}/absent" "{{rev}}/{{a}}/dangling"; fi
 sh CCV_total=$(find "{{rev}}/{{a}}" -type f -printf '%s\n' | awk '{ total += $1 } END { print total }')
 sh find "{{dir}}/p" "{{dir}}/outside" "{{dir}}/prefs" -printf '%p|%y|%s|%T@\n' | LC_ALL=C sort > "{{dir}}/before"
 
@@ -124,6 +124,15 @@ sh find "{{dir}}/p" "{{dir}}/outside" "{{dir}}/prefs" -printf '%p|%y|%s|%T@\n' |
 sh cmp "{{dir}}/before" "{{dir}}/after"
 test ! -e "{{dir}}/git.log"
 
+step unreadable-cache-files
+# Stat still succeeds when file read permission is denied. Keep a valid row
+# after the failures to verify that observation continues.
+sh if [ "{{host-target}}" = linux-x86_64 ] && [ "$(id -u)" != 0 ]; then sed "s/{{a}}/{{e}}/" "{{rev}}/{{a}}/typelisp-cache-entry.txt" > "{{rev}}/{{e}}/typelisp-cache-entry.txt"; chmod 000 "{{rev}}/{{d}}/typelisp-cache-entry.txt" "{{rev}}/{{e}}/.typelisp-cache-complete"; fi
+sh if [ "{{host-target}}" = linux-x86_64 ] && [ "$(id -u)" != 0 ]; then status=0; env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" PATH="{{dir}}/bin:$PATH" CACHE_QUERY_GIT_LOG="{{gitlog}}" "{{compiler}}" cache status --manifest-path "{{dir}}/p/typelisp.pkg" --message-format json > "{{dir}}/unavailable" 2> "{{dir}}/unavailable.err" || status=$?; test "$status" = 1 && test ! -s "{{dir}}/unavailable.err" && jq -es '([.[] | select(.kind == "cache-reference" and .state == "unavailable") | [.dependency,.detail,.integrity]] == [["c_schema","could not read metadata","unverified"],["d_wrong","could not read completion marker","unverified"]]) and any(.[]; .dependency == "m_malformed" and .state == "corrupt") and any(.[]; .dependency == "z_complete" and .state == "metadata-complete") and .[-1].kind == "command-status" and .[-1].exit_code == 1' "{{dir}}/unavailable" >/dev/null; fi
+sh if [ "{{host-target}}" = linux-x86_64 ] && [ "$(id -u)" != 0 ]; then status=0; env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" PATH="{{dir}}/bin:$PATH" CACHE_QUERY_GIT_LOG="{{gitlog}}" "{{compiler}}" cache status --manifest-path "{{dir}}/p/typelisp.pkg" > "{{dir}}/unavailable-human" 2> "{{dir}}/unavailable.err" || status=$?; test "$status" = 1 && test ! -s "{{dir}}/unavailable.err" && grep -F 'could not read metadata' "{{dir}}/unavailable-human" && grep -F 'could not read completion marker' "{{dir}}/unavailable-human" && grep -F 'metadata-complete [integrity unverified' "{{dir}}/unavailable-human"; fi
+sh if [ "{{host-target}}" = linux-x86_64 ] && [ "$(id -u)" != 0 ]; then chmod 600 "{{rev}}/{{d}}/typelisp-cache-entry.txt" "{{rev}}/{{e}}/.typelisp-cache-complete"; cp "{{rev}}/{{a}}/typelisp-cache-entry.txt" "{{rev}}/{{e}}/typelisp-cache-entry.txt"; fi
+test ! -e "{{dir}}/git.log"
+
 step inventory-failure
 sh mkdir "{{rev}}/unexpected"
 exec env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" "{{compiler}}" cache status --message-format json > "{{dir}}/failure"
@@ -145,6 +154,36 @@ sh rm "{{dir}}/p/typelisp.lock" && rmdir "{{rev}}/unexpected"
 exec env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" "{{compiler}}" cache status --message-format json > "{{dir}}/orphans"
 stderr empty
 sh jq -es '([.[] | select(.kind == "cache-orphan") | .commit] == ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","cccccccccccccccccccccccccccccccccccccccc","dddddddddddddddddddddddddddddddddddddddd","eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","ffffffffffffffffffffffffffffffffffffffff","123456789abcdef0123456789abcdef012345678"]) and .[2].state == "missing" and .[-1].exit_code == 0' "{{dir}}/orphans" >/dev/null
+
+case cq-private-paths
+sh CCV_parent="git/SCP_FIXTURE_x40_h_x3a_r/rev/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ssh_x3a__x2f__x2f_SSH_FIXTURE_x40_h_x2f_r"
+sh mkdir -p "{{dir}}/{{parent}}" "{{dir}}/empty-prefs" && cp "{{work}}/p/typelisp.pkg" "{{dir}}/{{parent}}/"
+sh CCV_cfg=$(cc_native_path "{{dir}}/empty-prefs"); CCV_pkg=$(cc_native_path "{{dir}}/{{parent}}/typelisp.pkg")
+step location-human
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache location --manifest-path "{{pkg}}"
+stderr empty
+stdout contains cache root
+stdout contains <redacted-remote>
+stdout not-contains SCP_FIXTURE
+stdout not-contains SSH_FIXTURE
+step location-json
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache location --manifest-path "{{pkg}}" --message-format json > "{{dir}}/location"
+stderr empty
+sh jq -es 'map(.kind) == ["cache-location","command-status"] and all(.[]; .schema_version == 1) and (.[0].root | contains("<redacted-remote>/rev/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/<redacted-remote>/target/")) and (.[0].manifest_path | endswith("/<redacted-remote>/typelisp.pkg")) and .[-1].exit_code == 0' "{{dir}}/location" >/dev/null
+sh ! grep -E 'SCP_FIXTURE|SSH_FIXTURE' "{{dir}}/location"
+step status-human
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache status --manifest-path "{{pkg}}"
+stderr empty
+stdout contains lock
+stdout contains <redacted-remote>/typelisp.lock
+stdout not-contains SCP_FIXTURE
+stdout not-contains SSH_FIXTURE
+step status-json
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache status --manifest-path "{{pkg}}" --message-format json > "{{dir}}/events"
+stderr empty
+sh jq -es --slurpfile location "{{dir}}/location" 'map(.kind) == ["cache-location","cache-inventory","cache-lock","command-status"] and all(.[]; .schema_version == 1) and .[0] == $location[0] and (.[2].path | endswith("/<redacted-remote>/typelisp.lock")) and .[2].state == "missing" and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+sh ! grep -E 'SCP_FIXTURE|SSH_FIXTURE' "{{dir}}/events"
+test ! -e "{{dir}}/{{parent}}/target"
 
 case cq-help
 each location status

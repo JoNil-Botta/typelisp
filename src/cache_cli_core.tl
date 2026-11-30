@@ -28,7 +28,6 @@
   (events.report-error message)
   1)
 
-;; Use the event encoder for human output as well, including path redaction.
 (define (cache-quoted [value : (& str)]) : String
   (events.quoted-text value))
 
@@ -39,6 +38,13 @@
   (events.field out field)
   (events.append out (cache-quoted value)))
 
+(define (cache-path-field
+  [out : (&mut events.EventRecord)]
+  [field : (& str)]
+  [path : (& str)]) : unit
+  (events.field out field)
+  (events.append out (events.quoted-cache-path path)))
+
 (define (cache-root-report
   [root : (& str)]
   [manifest : (& str)]
@@ -46,24 +52,27 @@
   (if (events.machine?)
     (let
       [out : events.EventRecord (events.begin-record "cache-location")]
-      (cache-text-field (&mut out) "root" root)
-      (cache-text-field (&mut out) "manifest_path" manifest)
+      (cache-path-field (&mut out) "root" root)
+      (cache-path-field (&mut out) "manifest_path" manifest)
       (events.string-field (&mut out) "origin" origin)
       (events.finish-record! out))
     (io.print-format
       "cache root {} ({})\nmanifest {}\n"
-      (cache-quoted root)
+      (events.quoted-cache-path root)
       (string.copy origin)
-      (cache-quoted manifest))))
+      (events.quoted-cache-path manifest))))
 
 (define (cache-lock-report [path : (& str)] [state : (& str)]) : unit
   (if (events.machine?)
     (let
       [out : events.EventRecord (events.begin-record "cache-lock")]
-      (cache-text-field (&mut out) "path" path)
+      (cache-path-field (&mut out) "path" path)
       (events.string-field (&mut out) "state" state)
       (events.finish-record! out))
-    (io.print-format "lock {} ({})\n" (cache-quoted path) (string.copy state))))
+    (io.print-format
+      "lock {} ({})\n"
+      (events.quoted-cache-path path)
+      (string.copy state))))
 
 (define (cache-inventory-error [scope : (& str)] [message : (& str)]) : bool
   (if (events.machine?)
@@ -200,37 +209,42 @@
 ;; links below the cache root or count special nodes. Negative means unavailable.
 (define (cache-entry-size [path : (& str)] [depth : i64]) : i64
   (when (<= depth 0) (return -1))
-  (match (fs.try-file-kind-no-follow path)
-    [(OkFsFileKind (FsFileOther)) 0]
-    [(OkFsFileKind (FsFileRegular))
-      (match (fs.try-file-metadata path)
-        [(OkFsMetadata metadata) (fs.metadata-size metadata)]
-        [_ -1])]
-    [(OkFsFileKind (FsFileDirectory))
-      (match (fs.try-read-dir path)
-        [(OkIoStringVector entries)
+  (match (fs.try-file-metadata-no-follow path)
+    [(OkFsMetadata metadata)
+      (match metadata.kind
+        [(FsFileOther) (return 0)]
+        [(FsFileRegular) (return metadata.size)]
+        [(FsFileDirectory) unit])]
+    [_ (return -1)])
+  (match (fs.try-read-dir path)
+    [(OkIoStringVector entries)
+      (let
+        [total : i64 0]
+        (for [name (& entries.items)]
+          (unless (cache-child-name? name (fs.windows?)) (return -1))
           (let
-            [total : i64 0]
-            (for [name (& entries.items)]
-              (unless (cache-child-name? name) (return -1))
-              (let
-                [size : i64
-                  (cache-entry-size (& (fs.path-join path name)) (- depth 1))]
-                (when
-                  (or (< size 0) (> size (- 9223372036854775807 total)))
-                  (return -1))
-                (+= total size)))
-            total)]
-        [_ -1])]
+            [size : i64
+              (cache-entry-size
+                (&
+                  (if (fs.windows?)
+                    (fs.path-join path name)
+                    (str_cat.str-cat-scoped path "/" name)))
+                (- depth 1))]
+            (when
+              (or (< size 0) (> size (- 9223372036854775807 total)))
+              (return -1))
+            (+= total size)))
+        total)]
     [_ -1]))
 
-(define (cache-child-name? [name : (& str)]) : bool
+(define (cache-child-name? [name : (& str)] [reject-backslash? : bool]) : bool
   (not
     (or
+      (string.eq name "")
       (string.eq name ".")
       (string.eq name "..")
       (string.contains name "/")
-      (string.contains name "\\"))))
+      (and reject-backslash? (string.contains name "\\")))))
 
 (define (cache-regular-file? [path : (& str)]) : bool
   (match (fs.try-file-kind-no-follow path)
@@ -254,41 +268,43 @@
   [key : (& cache.PackageCacheKey)]
   [size : i64]) : CacheObservation
   (let
-    [metadata : String
-      (cache-file-problem
-        (& (cache.package-cache-metadata-path path))
-        "missing metadata"
-        "invalid metadata file")]
-    [marker : String
-      (cache-file-problem
-        (& (cache.package-cache-complete-marker-path path))
-        "missing completion marker"
-        "invalid completion marker")]
-    (cond
-      [(string.eq (& metadata) "missing metadata")
-        (CacheObservation "partial" metadata size)]
-      [(not (string.eq (& metadata) ""))
-        (CacheObservation "corrupt" metadata size)]
-      [(string.eq (& marker) "missing completion marker")
-        (CacheObservation "partial" marker size)]
-      [(not (string.eq (& marker) "")) (CacheObservation "corrupt" marker size)]
-      [else
-        (match (cache.package-cache-entry-state path key)
-          [(CompleteHit _)
-            (if (cache-regular-file?
-              (& (build.build-package-cache-manifest-path path)))
-              (CacheObservation "metadata-complete" "" size)
-              (CacheObservation
-                "corrupt"
-                "missing or invalid cached manifest"
-                size))]
-          [(PartialOrCorrupt _ _)
-            (CacheObservation "corrupt" "invalid cache metadata or marker" size)]
-          [(Miss _)
+    [metadata : String (cache.package-cache-metadata-path path)]
+    [marker : String (cache.package-cache-complete-marker-path path)]
+    (match (fs.try-file-kind-no-follow (& metadata))
+      [(OkFsFileKind (FsFileRegular)) unit]
+      [(OkFsFileKind _)
+        (return (CacheObservation "corrupt" "invalid metadata file" size))]
+      [(ErrFsFileKind error)
+        (return
+          (if (io.error-not-found? error)
+            (CacheObservation "partial" "missing metadata" size)
+            (CacheObservation "unavailable" "could not stat metadata" size)))])
+    (match (fs.try-file-kind-no-follow (& marker))
+      [(OkFsFileKind (FsFileRegular)) unit]
+      [(OkFsFileKind _)
+        (return (CacheObservation "corrupt" "invalid completion marker" size))]
+      [(ErrFsFileKind error)
+        (return
+          (if (io.error-not-found? error)
+            (CacheObservation "partial" "missing completion marker" size)
             (CacheObservation
               "unavailable"
-              "entry changed during observation"
-              -1)])])))
+              "could not stat completion marker"
+              size)))])
+    (match (cache.package-cache-read-entry path (& metadata) (& marker) key)
+      [(CompleteHit _)
+        (if (cache-regular-file?
+          (& (build.build-package-cache-manifest-path path)))
+          (CacheObservation "metadata-complete" "" size)
+          (CacheObservation "corrupt" "missing or invalid cached manifest" size))]
+      [(MetadataReadFailure _)
+        (CacheObservation "unavailable" "could not read metadata" size)]
+      [(MarkerReadFailure _)
+        (CacheObservation "unavailable" "could not read completion marker" size)]
+      [(PartialOrCorrupt _ _)
+        (CacheObservation "corrupt" "invalid cache metadata or marker" size)]
+      [(Miss _)
+        (CacheObservation "unavailable" "entry changed during observation" size)])))
 
 (define (cache-observe-entry
   [path : (& str)]
@@ -501,7 +517,7 @@
             (name_sort.sort! (&mut sorted.items) sort.string-less?)
             (for [name (& sorted.items)]
               (unless
-                (if (cache-child-name? name)
+                (if (cache-child-name? name true)
                   (cache-report-orphans-in-remote git name referenced)
                   (cache-inventory-error "git" "invalid remote directory name"))
                 (set! ok false)))

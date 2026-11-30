@@ -8,6 +8,7 @@
 (import compiler_backend_state as be_state)
 (import stdlib.io)
 (import stdlib.process)
+(import cli_event_core as events)
 (import stdlib.vector)
 (import (vector.vector String) as cli_svec)
 (import cli_option_core as cli_option)
@@ -54,18 +55,70 @@
           (- (string.string-length message) prefix-len)))
       message)))
 
-(define (run-cli-runtime-separator-index [idx : i64] [count : i64])
+(define (run-cli-source-options)
+  (:cold) : String
+  (str_cat.str-cat
+    "--stdlib-root <dir> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
+     --debug|-g|--backtrace --backend-mode <mode> --link-lib <name>
+     --link-search <dir> --link-arg <arg> "
+    (tli_cli.tli-sysroot-cli-options)))
+
+(define (run-cli-package-options-end
+  [arg-at : (-> i64 String)]
+  [idx : i64]
+  [count : i64])
   (:cold) : i64
-  (if (>= idx count)
-    count
-    (if (string.eq (io.arg idx) "--")
-      idx
-      (run-cli-runtime-separator-index (+ idx 1) count))))
+  (while (and (< idx count) (not (string.eq (arg-at idx) "--")))
+    (+= idx 1))
+  (if (< idx count)
+    idx
+    count))
+
+;; For a source run, the first unmatched token starts program argv.
+(define (run-cli-source-options-end [idx : i64] [count : i64])
+  (:cold) : i64
+  (let
+    [specs : String
+      (str_cat.str-cat
+        (run-cli-source-options)
+        " --message-format <human|json>")]
+    (while (< idx count)
+      (match (cli_option.cli-option-lookup (& specs) (& (io.arg idx)))
+        [(Found _ arity) (+= idx (+ arity 1))]
+        [(None) (return idx)]))
+    count))
+
+(define (run-cli-message-arguments! [start : i64] [count : i64])
+  (:cold) : bool
+  (let
+    [idx : i64 start]
+    [direct? : bool false]
+    ;; Leading format pairs disappear before the parser decides whether the
+    ;; first argument is a source path. Allow the legacy leading --direct too.
+    (while (< idx count)
+      (let
+        [arg : String (io.arg idx)]
+        (cond
+          [(string.eq arg "--message-format") (+= idx 2)]
+          [(and (not direct?) (string.eq arg "--direct"))
+            (set! direct? true)
+            (+= idx 1)]
+          [else (break)])))
+    (if (and (< idx count) (not (cli_option.cli-flag? (& (io.arg idx)))))
+      (cli_option.cli-message-arguments!
+        run-cli-source-options
+        start
+        (run-cli-source-options-end (+ idx 1) count))
+      (cli_option.cli-message-arguments!
+        build_cli_core.build-package-cli-options
+        start
+        (run-cli-package-options-end io.arg idx count)))))
 
 (define (run-cli-package-config-from [idx : i64] [count : i64])
   (:cold) : ResultRunCliConfig
   (let
-    [separator : i64 (run-cli-runtime-separator-index idx count)]
+    [separator : i64
+      (run-cli-package-options-end cli_option.cli-argv idx count)]
     [runtime-args : process.ProcessStringList
       (if (< separator count)
         (build_run_core.source-tool-args-from-argv
@@ -84,20 +137,12 @@
 
 (define (run-cli-config-from [idx : i64] [count : i64])
   (:cold) : ResultRunCliConfig
-  (if (or (<= count idx) (cli_option.cli-flag? (io.arg idx)))
+  (if (or (<= count idx) (cli_option.cli-flag? (cli_option.cli-argv idx)))
     (run-cli-package-config-from idx count)
     (let
-      [source : String (io.arg idx)]
+      [source : String (cli_option.cli-argv idx)]
       [args : cli_option.CliArgs
-        (cli_option.cli-args
-          "run"
-          (str_cat.str-cat
-            "--stdlib-root <dir> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
-             --debug|-g|--backtrace --backend-mode <mode> --link-lib <name>
-             --link-search <dir> --link-arg <arg> "
-            (tli_cli.tli-sysroot-cli-options))
-          (+ idx 1)
-          count)]
+        (cli_option.cli-args "run" (run-cli-source-options) (+ idx 1) count)]
       [runtime-args : process.ProcessStringList (process.args-empty)]
       [link-inputs : build_run_core.SourceToolLinkInputs
         (build_run_core.source-tool-link-inputs-empty)]
@@ -213,7 +258,7 @@
         [status : i64 (process.output-status output)]
         status)]
     [(ErrProcessOutput error)
-      (io.print-error
+      (events.report-error
         (str_cat.str-cat
           "Error: failed to run executable '"
           bin-path
@@ -256,7 +301,8 @@
     [(Ok manifest)
       (unless
         (build_cli_core.build-package-kind-entry? manifest.kind)
-        (io.print-error "run: package manifest kind must be bin to execute")
+        (events.report-error
+          "run: package manifest kind must be bin to execute")
         (return 1))
       (let
         [graph-options : cli_option.CliCompileOptions
@@ -301,10 +347,9 @@
         manifest-path
         has-manifest)
         [(CompilerLoadNoPath)
-          (io.print-error
-            (load.compiler-load-render-package-diagnostic
-              (load.compiler-load-missing-package-manifest-diagnostic
-                "could not find typelisp.pkg from '.' or any parent directory")))
+          (build_run_core.source-tool-report-package-diagnostic
+            (load.compiler-load-missing-package-manifest-diagnostic
+              "could not find typelisp.pkg from '.' or any parent directory"))
           1]
         [(CompilerLoadSomePath path)
           (run-cli-run-package-from-path
@@ -344,7 +389,7 @@
         [(Package package-config runtime-args)
           (run-cli-run-package package-config producer-identity runtime-args)])]
     [(Err message)
-      (io.print-error message)
+      (events.report-error message)
       1]))
 
 ;; Run the `run` command over arguments starting at `start` (the index of the
@@ -352,6 +397,6 @@
 ;; in-process.
 (define (run-run-from [start : i64] [count : i64] [producer-identity : String])
   (:cold) : i64
-  (if (and (> count start) (string.eq (io.arg start) "--direct"))
+  (if (and (> count start) (string.eq (cli_option.cli-argv start) "--direct"))
     (run-direct-from (+ start 1) count producer-identity)
     (run-direct-from start count producer-identity)))

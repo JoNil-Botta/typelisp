@@ -12544,6 +12544,81 @@ f:
 ")))
 
 (test
+  backend-layout-splits-adjacent-newlines-and-unterminated-tail
+  (let
+    [source : String "1234567\n\n123456\nend"]
+    [starts : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+    [n : i64 (string.string-length (& source))]
+    [data : (Ptr u8)
+      (unsafe
+        (string-data source))]
+    [count : i64
+      (unsafe
+        (be_peephole.compiler-backend-layout-split-lines
+          data
+          n
+          4
+          (__tl_array-data starts)))]
+    (test.assert-true
+      (and
+        (= count 4)
+        (= (array-ref starts 0) 0)
+        (= (array-ref starts 1) 8)
+        (= (array-ref starts 2) 9)
+        (= (array-ref starts 3) 16)
+        (= (array-ref starts 4) (+ n 1)))
+      "index each newline and preserve the virtual newline after an unterminated line")
+    (test.assert-true
+      (=
+        (unsafe
+          (be_peephole.compiler-backend-layout-split-lines
+            data
+            n
+            3
+            (__tl_array-data starts)))
+        -1)
+      "report exhaustion when the unterminated line needs another slot")))
+
+(test
+  backend-peephole-caches-exact-jump-prefix-with-double-space
+  (let
+    [source : String "    jmp  .Ldest"]
+    [end : i64 (string.string-length (& source))]
+    [data : (Ptr u8)
+      (unsafe
+        (string-data source))]
+    [context : be_state.CompilerBackendPeepholeParseContext
+      (be_state.CompilerBackendPeepholeParseContext 0 0 data)]
+    [line : be_state.CompilerBackendPeepholeLine
+      (be_peephole.compiler-backend-peephole-parse-line
+        context
+        source
+        0
+        end
+        false
+        false)]
+    [record : be_state.CompilerBackendPeepholeLineRecord
+      (be_peephole.compiler-backend-peephole-line-record line true)]
+    [ms : i64
+      (be_peephole.compiler-backend-peephole-record-mnemonic-start (& record))]
+    (test.assert-true
+      (and
+        (!=
+          (bit-and
+            record.tokens
+            be_peephole.compiler-backend-peephole-token-jmp)
+          0)
+        (= ms 4)
+        (=
+          (be_peephole.compiler-backend-peephole-record-mnemonic-end
+            (& record)
+            data
+            ms
+            end)
+          7))
+      "preserve the exact branch prefix and first space after its mnemonic")))
+
+(test
   backend-layout-classifies-bare-ret
   (let
     [source : String "    ret\nret\n    retq\n    ret $8\n    retry\n je ret\n"]

@@ -195,6 +195,14 @@
 (define compiler-embedded-stdlib-tlci-model : (__tl_dyn-array
     lzss.CompilerLzssModel)
   (__tl_make-array lzss.CompilerLzssModel 1))
+
+;; The shared dictionary every group is coded after, expanded into the table
+;; owner on the first group lookup: 0 not yet, 1 expanded, -1 invalid.
+(define compiler-embedded-stdlib-tlci-dictionary : (__tl_dyn-array
+    (__tl_dyn-array u8))
+  (__tl_make-array (__tl_dyn-array u8) 1))
+(define compiler-embedded-stdlib-tlci-dictionary-state : i64
+  0)
 (define compiler-embedded-stdlib-tlci-active : (__tl_dyn-array i64)
   (__tl_make-array i64 0))
 (define compiler-embedded-stdlib-tlci-active-count : i64
@@ -268,7 +276,7 @@
             [(Err _)
               (abort.compiler-abort
                 "tl: compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-frames-ensure!: invalid embedded TLCI index\n")
-              (frames.CompilerEmbeddedStdlibTlciFrames 0 0 0 0 0)])]
+              (frames.CompilerEmbeddedStdlibTlciFrames 0 0 0 0 0 0 0)])]
         [owner : i64 (arena.tl_arena_make_small)]
         (in-arena
           (unsafe
@@ -296,38 +304,71 @@
         (set! compiler-embedded-stdlib-tlci-table-owner owner)
         true))))
 
+(define (compiler-embedded-stdlib-tlci-dictionary-ensure!) : bool
+  (when
+    (= compiler-embedded-stdlib-tlci-dictionary-state 0)
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle compiler-embedded-stdlib-tlci-table-owner))
+      (match (frames.compiler-embedded-stdlib-tlci-frames-dictionary
+        (& payload.embedded-stdlib-tlci-bytes)
+        (& (array-ref compiler-embedded-stdlib-tlci-frames 0))
+        (& (array-ref compiler-embedded-stdlib-tlci-model 0)))
+        [(Ok bytes)
+          (set! (array-ref compiler-embedded-stdlib-tlci-dictionary 0) bytes)
+          (set! compiler-embedded-stdlib-tlci-dictionary-state 1)]
+        [(Err _) (set! compiler-embedded-stdlib-tlci-dictionary-state -1)])))
+  (= compiler-embedded-stdlib-tlci-dictionary-state 1))
+
+;; A cached group's bytes start with the dictionary, so the decoder's matches
+;; reach into it; frame offsets within the group are shifted past it.
 (define (compiler-embedded-stdlib-tlci-cached-group-extend!
   [cached : (&mut cached CompilerEmbeddedStdlibTlciCachedGroup)]
   [catalog : (& catalog frames.CompilerEmbeddedStdlibTlciFrames)]
   [group : i64]
   [needed : i64]) : unit
   (unless
-    cached.ready
+    (or cached.ready cached.failed)
     ;; The catalog parser has already checked the group ranges.
-    (let
-      [record : i64
-        (frames.compiler-embedded-stdlib-tlci-frames-group-record group)]
-      [start : i64
-        (+
-          catalog.index-end
-          (tlci.tlci-read-u64 (& payload.embedded-stdlib-tlci-bytes) record))]
-      [size : i64
-        (tlci.tlci-read-u64 (& payload.embedded-stdlib-tlci-bytes) (+ record 8))]
-      [raw : i64
-        (tlci.tlci-read-u64
-          (& payload.embedded-stdlib-tlci-bytes)
-          (+ record 24))]
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle
-            compiler-embedded-stdlib-tlci-group-cache-owner))
-        (let
-          [bytes : (__tl_dyn-array u8) (__tl_make-array u8 raw)]
-          (set! cached.bytes (owned_view.compiler-owned-shared-view bytes))))
-      (set! cached.reader (lzss.compiler-lzss-reader start size))
-      (set! cached.ready true)))
+    (if (compiler-embedded-stdlib-tlci-dictionary-ensure!)
+      (let
+        [record : i64
+          (frames.compiler-embedded-stdlib-tlci-frames-group-record group)]
+        [start : i64
+          (+
+            catalog.index-end
+            (tlci.tlci-read-u64 (& payload.embedded-stdlib-tlci-bytes) record))]
+        [size : i64
+          (tlci.tlci-read-u64
+            (& payload.embedded-stdlib-tlci-bytes)
+            (+ record 8))]
+        [raw : i64
+          (tlci.tlci-read-u64
+            (& payload.embedded-stdlib-tlci-bytes)
+            (+ record 24))]
+        [base : i64 catalog.dictionary-len]
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle
+              compiler-embedded-stdlib-tlci-group-cache-owner))
+          (let
+            [bytes : (__tl_dyn-array u8) (__tl_make-array u8 (+ base raw))]
+            (lzss.compiler-lzss-copy-bytes!
+              (unsafe
+                (__tl_array-data bytes))
+              (unsafe
+                (ptr-cast
+                  (__tl_array-data
+                    (array-ref compiler-embedded-stdlib-tlci-dictionary 0))
+                  : (Ptr u8)))
+              base)
+            (set! cached.bytes (owned_view.compiler-owned-shared-view bytes))))
+        (set! cached.reader (lzss.compiler-lzss-reader start size))
+        (set! cached.reader.produced base)
+        (set! cached.ready true))
+      (set! cached.failed true)))
   (when
-    (and (not cached.failed) (> needed cached.reader.produced))
+    (and cached.ready (not cached.failed) (> needed cached.reader.produced))
     (let
       [error : String
         (lzss.compiler-lzss-decode-through!
@@ -374,25 +415,28 @@
       (compiler-embedded-stdlib-tlci-group-cache-ensure!
         catalog
         group
-        (+ offset raw))
+        (+ catalog.dictionary-len offset raw))
       (if (or
         (array-ref compiler-embedded-stdlib-tlci-group-cache group).failed
         (>
-          (+ offset raw)
+          (+ catalog.dictionary-len offset raw)
           (array-ref compiler-embedded-stdlib-tlci-group-cache group).reader.produced))
         (__tl_make-array u8 0)
         (tlci.tlci-slice-bytes
           (& (array-ref compiler-embedded-stdlib-tlci-group-cache group).bytes)
-          offset
+          (+ catalog.dictionary-len offset)
           raw)))
-    (match (frames.compiler-embedded-stdlib-tlci-frames-decode-group-prefix
-      (& payload.embedded-stdlib-tlci-bytes)
-      catalog
-      group
-      (+ offset raw)
-      (& (array-ref compiler-embedded-stdlib-tlci-model 0)))
-      [(Ok bytes) (tlci.tlci-slice-bytes (& bytes) offset raw)]
-      [(Err _) (__tl_make-array u8 0)])))
+    (if (not (compiler-embedded-stdlib-tlci-dictionary-ensure!))
+      (__tl_make-array u8 0)
+      (match (frames.compiler-embedded-stdlib-tlci-frames-decode-group-prefix
+        (& payload.embedded-stdlib-tlci-bytes)
+        catalog
+        group
+        (& (array-ref compiler-embedded-stdlib-tlci-dictionary 0))
+        (+ offset raw)
+        (& (array-ref compiler-embedded-stdlib-tlci-model 0)))
+        [(Ok bytes) (tlci.tlci-slice-bytes (& bytes) offset raw)]
+        [(Err _) (__tl_make-array u8 0)]))))
 
 ;; Frame `index`, expanded from its group and checked against the record's
 ;; checksum word.

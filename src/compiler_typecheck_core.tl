@@ -62987,7 +62987,8 @@
 ;; when nothing constrains it. A bound that names no lifetime visible in ENV is
 ;; a choice an argument has not made yet, such as its constructor's own formal
 ;; that nothing bounded (#9090): a lifetime of the call site is preferred to
-;; it, and it never binds a formal no argument bounds.
+;; it, so until an argument bound names one or is elided, the expected result
+;; chooses first.
 (define (tc-call-lifetime-solve-formal
   [env : TcTypeEnv]
   [entries : (& entries (__tl_dyn-array TcCallLifetimeEntry))]
@@ -62996,6 +62997,7 @@
     [first : i64 -1]
     [pin : i64 -1]
     [uniform? : bool true]
+    [chosen? : bool false]
     [result : TcVariance (TcVarianceBivariant)]
     [cursor : i64 head]
     (while (>= cursor 0)
@@ -63009,7 +63011,14 @@
               (unless
                 (= entry.to (__tl-project-field (array-ref entries first) to))
                 (set! uniform? false)))
-            (when (and (< pin 0) (= entry.variance 3)) (set! pin cursor))]
+            (when (and (< pin 0) (= entry.variance 3)) (set! pin cursor))
+            (unless
+              chosen?
+              (set!
+                chosen?
+                (or
+                  (tc-lifetime-visible-id? env entry.to)
+                  (tc-elaborated-lifetime-hidden? entry.to))))]
           [(= entry.section (tc-call-lifetime-shape-marker))
             (set! result (tc-variance-merge result variance))]
           [else
@@ -63020,42 +63029,51 @@
         (match result
           [(TcVarianceContravariant) true]
           [_ false])]
-      (cond
-        ;; No argument bounds the formal: the expected result alone chooses it.
-        [(< first 0)
-          (tc-call-lifetime-choose env entries head true true lower-first?)]
-        [(and
-            (>= pin 0)
-            (or
-              uniform?
-              (tc-lifetime-visible-id?
-                env
-                (__tl-project-field (array-ref entries pin) to))))
-          (Some (__tl-project-field (array-ref entries pin) to))]
-        [else
-          (match (if (>= pin 0)
-            TcMaybeNameId.No
-            (tc-call-lifetime-choose-joined env entries head false lower-first?))
-            [(Some actual) (Some actual)]
-            [(No)
-              (match (if uniform?
+      (match (if chosen?
+        TcMaybeNameId.No
+        (tc-call-lifetime-choose env entries head true true lower-first?))
+        [(Some actual) (Some actual)]
+        [(No)
+          (cond
+            ;; No argument bounds the formal: the expected result alone chose.
+            [(< first 0) TcMaybeNameId.No]
+            [(and
+                (>= pin 0)
+                (or
+                  uniform?
+                  (tc-lifetime-visible-id?
+                    env
+                    (__tl-project-field (array-ref entries pin) to))))
+              (Some (__tl-project-field (array-ref entries pin) to))]
+            [else
+              (match (if (>= pin 0)
                 TcMaybeNameId.No
                 (tc-call-lifetime-choose-joined
                   env
                   entries
                   head
-                  true
+                  false
                   lower-first?))
                 [(Some actual) (Some actual)]
                 [(No)
-                  (Some
-                    (__tl-project-field
-                      (array-ref
-                        entries
-                        (if (>= pin 0)
-                          pin
-                          first))
-                      to))])])]))))
+                  (match (if uniform?
+                    TcMaybeNameId.No
+                    (tc-call-lifetime-choose-joined
+                      env
+                      entries
+                      head
+                      true
+                      lower-first?))
+                    [(Some actual) (Some actual)]
+                    [(No)
+                      (Some
+                        (__tl-project-field
+                          (array-ref
+                            entries
+                            (if (>= pin 0)
+                              pin
+                              first))
+                          to))])])])]))))
 
 ;; The fitting bound of one formal with the expected result's bounds joined to
 ;; the arguments' or, when none fits, among the arguments' alone.

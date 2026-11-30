@@ -1,0 +1,7 @@
+# Native integration cases: template lifetime names follow SPEC 3.7.2 hygiene by provenance (#9722).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+# Interpreted CTFE (user macros): caller operand lifetimes (`,T` l7, `,v`, a caller `s` under a template binder `s`) keep the caller's binding; template-bound lifetimes keep theirs.
+template_lifetime_caller_operands|all|0,1,2|tests/integration/template_lifetime_hygiene/caller_lifetimes.tl|42|-|-|lm.tl|-
+# Native producer (embedded stdlib TLCI templates): template-bound lifetimes and a caller operand lifetime.
+template_lifetime_native_stdlib|all|0,1,2|tests/integration/template_lifetime_hygiene/native_stdlib_lifetimes.tl|42|-|-|stdlib/eq.tl stdlib/hash.tl stdlib/queue.tl|-

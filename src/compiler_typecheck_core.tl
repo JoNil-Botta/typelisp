@@ -115420,6 +115420,14 @@
             (ast.ast-lifetime-fallback)))))
     out))
 
+;; Lifetime names follow SPEC 3.7.2 by provenance (#9722). Quasiquote marks a
+;; template lifetime as template source, so a template binder or a
+;; definition-site global resolves it as it resolves a template name, and a
+;; template lifetime that names nothing at the definition site becomes a
+;; hygienic local no caller lifetime can capture. A lifetime without the mark
+;; came from caller syntax (a spliced operand) and keeps the caller's meaning.
+;; A free template lifetime is renamed in one scope per macro, so every
+;; occurrence of its spelling in an expansion names the same lifetime.
 (define (macro-hygiene-rename-lifetime-id
   [env : MacroHygieneEnv]
   [macro-name : MacroHygieneContext]
@@ -115427,16 +115435,21 @@
   (match (macro-hygiene-env-lookup env name-id)
     [(Some renamed-id) renamed-id]
     [(No)
-      (if (and (>= name-id 0) (< name-id (ci.intern-capacity)))
-        (match (macro-hygiene-env-lookup
-          env
-          (cis.intern-template-source-identity-raw
-            (cis.intern-structural-session-template-source-identity
-              (macro-hygiene-env-structural-session env)
-              name-id)))
-          [(Some renamed-id) renamed-id]
-          [(No) (macro-hygiene-rename-var-id env macro-name -1 name-id)])
-        (macro-hygiene-rename-var-id env macro-name -1 name-id))]))
+      (let
+        [session : cis.InternStructuralSessionHandle
+          (macro-hygiene-env-structural-session env)]
+        [renamed : i64 (macro-hygiene-rename-var-id env macro-name -1 name-id)]
+        (if (and
+          (cis.intern-structural-session-template-source-id? session name-id)
+          (=
+            renamed
+            (cis.intern-structural-session-template-source-name-id-or
+              session
+              name-id
+              -1))
+          (not (= renamed (tc-program-lifetime-name-id))))
+          (macro-hygiene-free-local-id env macro-name -1 renamed)
+          renamed))]))
 
 (define (macro-hygiene-type-list
   [types : ast.AstTypeList]

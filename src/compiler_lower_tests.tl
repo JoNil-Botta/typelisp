@@ -30,6 +30,24 @@
 (import compiler_owned_view as owned_view)
 
 (test
+  compiler-lower-aligned-inline-storage-slot-count
+  ;; Exercise representability by arithmetic alone. No frame is allocated.
+  (test.assert-true
+    (and
+      (= (lower.lower-inline-storage-slot-count 0) 1)
+      (= (lower.lower-inline-storage-slot-count 8) 1)
+      (= (lower.lower-inline-storage-slot-count 9) 2)
+      (= (lower.lower-inline-storage-slot-count 268435456) 33554432)
+      (=
+        (lower.lower-inline-storage-slot-count 9223372036854775792)
+        1152921504606846974)
+      (= (lower.lower-inline-storage-slot-count 9223372036854775793) -1)
+      (=
+        (lower.lower-inline-storage-slot-count ast.ast-inline-layout-max-size)
+        -1))
+    "inline storage must fit an aligned stack frame"))
+
+(test
   compiler-lower-unresolved-logical-id-is-not-a-root
   (let
     [all-functions : lower_i64_i64_map.Map (lower_i64_i64_map.new)]

@@ -3176,7 +3176,9 @@ lifetime converts to a type fixed to one, such as `(-> (& k i64) i64)` for a
 visible `k`. A lifetime the target type owns is chosen by each later call, so a
 fixed lifetime does not convert to it, and the lifetimes a function type owns
 stay fixed for the function types nested in it. A diagnostic names an elided
-lifetime "an elided lifetime".
+lifetime "an elided lifetime". When a call infers its own lifetimes, a lifetime
+that a function-typed argument owns constrains none of them, so the inferred
+lifetimes do not depend on the order of the arguments.
 
 The lifetimes that a parameter's function type owns are chosen by the callee,
 afresh at each call it makes through the parameter; the caller does not choose

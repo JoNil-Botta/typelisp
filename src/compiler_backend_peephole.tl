@@ -11980,31 +11980,41 @@
   [start : i64]
   [end : i64]
   [reg : i64]) : bool
-  (if (< reg 0)
-    false
-    (let
-      [i : i64
-        (be_operand.compiler-backend-peephole-scan-byte-range data start end 37)]
-      (while (< i end)
+  (and
+    (>= reg 0)
+    (!=
+      (bit-and
+        (compiler-backend-peephole-rmw-reg-mask data start end)
+        (shl 1 reg))
+      0)))
+
+;; Bit `r` set for every register index `r` that [start,end) names.
+(define (compiler-backend-peephole-rmw-reg-mask
+  [data : (Ptr u8)]
+  [start : i64]
+  [end : i64]) : i64
+  (let
+    [i : i64
+      (be_operand.compiler-backend-peephole-scan-byte-range data start end 37)]
+    [mask : i64 0]
+    (while (< i end)
+      (let
+        [j : i64 (+ i 1)]
+        (while (and
+          (< j end)
+          (let
+            [b : i64 (be_state.compiler-backend-peephole-byte-at data j)]
+            (or (and (>= b 97) (<= b 122)) (and (>= b 48) (<= b 57)))))
+          (+= j 1))
         (let
-          [j : i64 (+ i 1)]
-          (while (and
-            (< j end)
-            (let
-              [b : i64 (be_state.compiler-backend-peephole-byte-at data j)]
-              (or (and (>= b 97) (<= b 122)) (and (>= b 48) (<= b 57)))))
-            (+= j 1))
-          (when
-            (or
-              (= (compiler-backend-peephole-token-reg-index-range data i j) reg)
-              (=
-                (compiler-backend-peephole-rmw-high-byte-reg-index data i j)
-                reg))
-            (return true))
-          (set!
-            i
-            (be_operand.compiler-backend-peephole-scan-byte-range data j end 37))))
-      false)))
+          [r : i64 (compiler-backend-peephole-token-reg-index-range data i j)]
+          [h : i64 (compiler-backend-peephole-rmw-high-byte-reg-index data i j)]
+          (when (>= r 0) (set! mask (bit-or mask (shl 1 r))))
+          (when (>= h 0) (set! mask (bit-or mask (shl 1 h)))))
+        (set!
+          i
+          (be_operand.compiler-backend-peephole-scan-byte-range data j end 37))))
+    mask))
 
 ;; True iff [start,end) is exactly one of the two foldable memory shapes: a
 ;; rip-relative global (`sym(%rip)`, `sym+8(%rip)`) or a frame slot (`N(%rsp)`,
@@ -14679,6 +14689,110 @@
             r1
             -1))))))
 
+;; End of N in `    movq $N, ` / `    movl $N, ` (N a decimal of at most ten
+;; digits), or -1. The destination operand starts two bytes later.
+;; Bytes are matched one by one: a mov-immediate string literal would count
+;; as an emitted template in the x64-executable-template-registry-coverage
+;; census.
+(define (compiler-backend-zero-imm-mov-end
+  [data : (Ptr u8)]
+  [s : i64]
+  [e : i64]) : i64
+  (if (or
+    (<= (- e s) 13)
+    (not (compiler-backend-cold-prefix? data s e "    mov"))
+    (let
+      [w : i64 (be_state.compiler-backend-peephole-byte-at data (+ s 7))]
+      (not (or (= w 108) (= w 113))))
+    (not (= (be_state.compiler-backend-peephole-byte-at data (+ s 8)) 32))
+    (not (= (be_state.compiler-backend-peephole-byte-at data (+ s 9)) 36)))
+    -1
+    (let
+      [ds : i64
+        (if (= (be_state.compiler-backend-peephole-byte-at data (+ s 10)) 45)
+          (+ s 11)
+          (+ s 10))]
+      [k : i64 ds]
+      (while (and
+        (< k e)
+        (let
+          [b : i64 (be_state.compiler-backend-peephole-byte-at data k)]
+          (and (>= b 48) (<= b 57))))
+        (+= k 1))
+      (if (and
+        (> k ds)
+        (<= (- k ds) 10)
+        (< (+ k 2) e)
+        (= (be_state.compiler-backend-peephole-byte-at data k) 44)
+        (= (be_state.compiler-backend-peephole-byte-at data (+ k 1)) 32))
+        k
+        -1))))
+
+;; The GP register (index below 14) that `    movl $N, %r` / `    movq $N, %r`
+;; sets to a known value, given the end `ie` of N, or -1.
+(define (compiler-backend-zero-imm-mov-reg
+  [data : (Ptr u8)]
+  [ie : i64]
+  [e : i64]) : i64
+  (if (< ie 0)
+    -1
+    (let
+      [r : i64
+        (compiler-backend-peephole-token-reg-index-range data (+ ie 2) e)]
+      (if (< r 14)
+        r
+        -1))))
+
+;; The value `    mov[ql] $N, ...` places in a full register: movl
+;; zero-extends.
+(define (compiler-backend-zero-imm-mov-value
+  [data : (Ptr u8)]
+  [s : i64]
+  [ie : i64]) : i64
+  (let
+    [n : i64 (compiler-backend-rsp-rebase-parse-int data (+ s 10) ie)]
+    (if (= (be_state.compiler-backend-peephole-byte-at data (+ s 7)) 108)
+      (bit-and n 4294967295)
+      n)))
+
+;; Lowest register in `mask` whose known value a `w`-byte store of `imm`
+;; would write, or -1.
+(define (compiler-backend-zero-known-reg
+  [known : (& known (__tl_dyn-array i64))]
+  [mask : i64]
+  [w : i64]
+  [imm : i64]) : i64
+  (let
+    [found : i64 -1]
+    (for [r (iterator.range 0 14)]
+      (when
+        (and
+          (< found 0)
+          (!= (bit-and mask (shl 1 r)) 0)
+          (if (= w 8)
+            (= (array-ref known r) imm)
+            (=
+              (bit-and (array-ref known r) 4294967295)
+              (bit-and imm 4294967295))))
+        (set! found r)))
+    found))
+
+;; `    movq %r, MEM` / `    movl %r32, MEM` storing register `r`.
+(define (compiler-backend-zero-reg-store [r : i64] [w : i64] [mem : String]) : String
+  (if (= w 8)
+    (str_cat.str-cat
+      "    movq "
+      (compiler-backend-compact-gp64-name r)
+      ", "
+      mem)
+    (str_cat.str-cat
+      "    movl "
+      (be_operand.compiler-backend-reg-part
+        (compiler-backend-compact-gp64-name r)
+        4)
+      ", "
+      mem)))
+
 (define (compiler-backend-zero-coalesce-function!
   [v : (&mut v be_state.CompilerBackendPeepholeLineVec)]
   [lo : i64]
@@ -14693,7 +14807,8 @@
       [has-tail-jmp? : bool false]
       [has-unsafe? : bool false]
       [zero-count : i64 0]
-      [has-xorl? : bool false]
+      [imm-count : i64 0]
+      [has-src? : bool false]
       (for [i (iterator.range lo hi)]
         (when
           (= (array-ref v.live i) 1)
@@ -14715,12 +14830,17 @@
                 compiler-backend-sweep-line-kind-instruction)
               (when
                 (>= i body-lo)
-                (when
-                  (> (compiler-backend-zero-store-width data rs re) 0)
-                  (+= zero-count 1))
-                (when
-                  (>= (compiler-backend-zero-xorl-reg data rs re) 0)
-                  (set! has-xorl? true)))
+                (let
+                  [ie : i64 (compiler-backend-zero-imm-mov-end data rs re)]
+                  (cond
+                    [(> (compiler-backend-zero-store-width data rs re) 0)
+                      (+= zero-count 1)]
+                    [(>= (compiler-backend-zero-imm-mov-reg data ie re) 0)
+                      (set! has-src? true)]
+                    [(>= ie 0) (+= imm-count 1)]
+                    [(>= (compiler-backend-zero-xorl-reg data rs re) 0)
+                      (set! has-src? true)]
+                    [else unit])))
               (let
                 [ms : i64 (compiler-backend-peephole-record-mnemonic-start rec)]
                 (when
@@ -14737,13 +14857,13 @@
                         (>= ops re)
                         (not (compiler-backend-layout-local-label? data ops re)))
                       (set! has-tail-jmp? true)))))))))
-      (when (or has-unsafe? (= zero-count 0)) (return unit))
+      (when (or has-unsafe? (= (+ zero-count imm-count) 0)) (return unit))
       (let
         [xmm-id : i64
           (if (>= zero-count 2)
             (compiler-backend-zero-pick-xmm used-xmm linux? has-tail-jmp?)
             -1)]
-        (when (and (< xmm-id 0) (not has-xorl?)) (return unit))
+        (when (and (< xmm-id 0) (not has-src?)) (return unit))
         ;; Single flat scratch buffer:
         ;;   [0..2]   parse-base-mem scratch
         ;;   [3..3+3*cap)  run entries (rec, disp, w)
@@ -14763,7 +14883,9 @@
               3
               4)]
           [xmm-valid? : bool false]
-          [zero-gp : i64 -1]
+          ;; Bit `r` of `known-mask`: GP register `r` holds `known[r]`.
+          [known : (__tl_dyn-array i64) (__tl_make-array i64 14)]
+          [known-mask : i64 0]
           [i : i64 body-lo]
           (while (< i hi)
             (if (= (array-ref v.live i) 0)
@@ -14778,8 +14900,12 @@
                 [base-lp : i64 0]
                 [rec-s : i64 0]
                 [rec-e : i64 0]
-                [new-zgp : i64 -1]
-                [kills-zgp? : bool false]
+                [src-reg : i64 -1]
+                [src-val : i64 0]
+                [kill-mask : i64 0]
+                [imm-w : i64 0]
+                [imm-val : i64 0]
+                [imm-ops : i64 0]
                 (let
                   [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
                     (& (array-ref v.lines i))]
@@ -14833,23 +14959,55 @@
                               (let
                                 [xr : i64
                                   (compiler-backend-zero-xorl-reg data rs re)]
-                                (if (>= xr 0)
-                                  (set! new-zgp xr)
-                                  (when
-                                    (and
-                                      (>= zero-gp 0)
-                                      (let
-                                        [me : i64
-                                          (compiler-backend-peephole-rmw-mnemonic-end
-                                            data
-                                            ms
-                                            re)]
-                                        (or
-                                          (compiler-backend-peephole-rmw-mentions-reg?
-                                            data
-                                            ms
-                                            re
-                                            zero-gp)
+                                [ie : i64
+                                  (compiler-backend-zero-imm-mov-end data rs re)]
+                                [dst : i64
+                                  (compiler-backend-zero-imm-mov-reg data ie re)]
+                                (cond
+                                  [(>= dst 0)
+                                    (set! src-reg dst)
+                                    (set!
+                                      src-val
+                                      (compiler-backend-zero-imm-mov-value
+                                        data
+                                        rs
+                                        ie))]
+                                  [(and
+                                    (>= ie 0)
+                                    (<
+                                      (be_operand.compiler-backend-peephole-scan-byte-range
+                                        data
+                                        (+ ie 2)
+                                        re
+                                        40)
+                                      re))
+                                    (set!
+                                      imm-w
+                                      (if (=
+                                        (be_state.compiler-backend-peephole-byte-at
+                                          data
+                                          (+ rs 7))
+                                        113)
+                                        8
+                                        4))
+                                    (set!
+                                      imm-val
+                                      (compiler-backend-rsp-rebase-parse-int
+                                        data
+                                        (+ rs 10)
+                                        ie))
+                                    (set! imm-ops (+ ie 2))]
+                                  [(and (>= xr 0) (< xr 14)) (set! src-reg xr)]
+                                  [(!= known-mask 0)
+                                    (let
+                                      [me : i64
+                                        (compiler-backend-peephole-rmw-mnemonic-end
+                                          data
+                                          ms
+                                          re)]
+                                      (set!
+                                        kill-mask
+                                        (if (or
                                           (not
                                             (compiler-backend-peephole-rmw-transparent-mnemonic?
                                               data
@@ -14864,40 +15022,77 @@
                                                   (+ me 1)
                                                   re)
                                                 re)
-                                              me)))))
-                                    (set! kills-zgp? true))))]))))))
+                                              me)))
+                                          -1
+                                          (compiler-backend-peephole-rmw-reg-mask
+                                            data
+                                            ms
+                                            re))))]
+                                  [else unit]))]))))))
                 (cond
                   [(or
                     (!= kind compiler-backend-sweep-line-kind-instruction)
                     is-ctrl?)
                     (set! xmm-valid? false)
-                    (set! zero-gp -1)
+                    (set! known-mask 0)
                     (+= i 1)]
                   [(= store-w 0)
                     (cond
-                      [(>= new-zgp 0) (set! zero-gp new-zgp)]
-                      [kills-zgp? (set! zero-gp -1)]
-                      [else unit])
+                      [(>= src-reg 0)
+                        (set! (array-ref known src-reg) src-val)
+                        (set! known-mask (bit-or known-mask (shl 1 src-reg)))]
+                      [(> imm-w 0)
+                        (let
+                          [r : i64
+                            (compiler-backend-zero-known-reg
+                              (& known)
+                              known-mask
+                              imm-w
+                              imm-val)]
+                          (when
+                            (>= r 0)
+                            (compiler-backend-compact-replace-insn!
+                              v
+                              i
+                              (compiler-backend-zero-reg-store
+                                r
+                                imm-w
+                                (string.substring
+                                  (array-ref v.lines i).src
+                                  imm-ops
+                                  (- rec-e imm-ops)))
+                              home
+                              false)))]
+                      [else
+                        (set!
+                          known-mask
+                          (bit-and known-mask (bit-not kill-mask)))])
                     (+= i 1)]
                   [(not base-ok?)
-                    (when
-                      (= store-w 8)
+                    (let
+                      [r : i64
+                        (if (>= store-w 4)
+                          (compiler-backend-zero-known-reg
+                            (& known)
+                            known-mask
+                            store-w
+                            0)
+                          -1)]
                       (cond
-                        [(>= zero-gp 0)
+                        [(>= r 0)
                           (compiler-backend-compact-replace-insn!
                             v
                             i
-                            (str_cat.str-cat
-                              "    movq "
-                              (compiler-backend-compact-gp64-name zero-gp)
-                              ", "
+                            (compiler-backend-zero-reg-store
+                              r
+                              store-w
                               (string.substring
                                 (array-ref v.lines i).src
                                 (+ rec-s 13)
                                 (- rec-e (+ rec-s 13))))
                             home
                             false)]
-                        [xmm-valid?
+                        [(and (= store-w 8) xmm-valid?)
                           (compiler-backend-compact-replace-insn!
                             v
                             i
@@ -15185,43 +15380,50 @@
                                     (array-ref work (+ off-used dead-idx)))
                                   0))
                               (set! xmm-valid? true))
-                            (when
-                              (>= zero-gp 0)
+                            (for [rk (iterator.range 0 run-len)]
                               (let
-                                [gp-name : String
-                                  (compiler-backend-compact-gp64-name zero-gp)]
-                                (for [rk (iterator.range 0 run-len)]
+                                [rs0 : i64 (+ off-run (* rk 3))]
+                                [rw : i64 (array-ref work (+ rs0 2))]
+                                [r : i64
+                                  (if (>= rw 4)
+                                    (compiler-backend-zero-known-reg
+                                      (& known)
+                                      known-mask
+                                      rw
+                                      0)
+                                    -1)]
+                                (when
+                                  (and
+                                    (>= r 0)
+                                    (=
+                                      (array-ref v.live (array-ref work rs0))
+                                      1))
                                   (let
-                                    [rs0 : i64 (+ off-run (* rk 3))]
-                                    (when
-                                      (= (array-ref work (+ rs0 2)) 8)
-                                      (let
-                                        [ridx : i64 (array-ref work rs0)]
-                                        [rrec : (&
-                                          v
-                                          be_state.CompilerBackendPeepholeLineRecord)
-                                          (& (array-ref v.lines ridx))]
-                                        [rrs : i64
-                                          (compiler-backend-peephole-record-start
-                                            rrec)]
-                                        [rre : i64
-                                          (compiler-backend-peephole-record-end
-                                            rrec)]
-                                        [repl : String
-                                          (str_cat.str-cat
-                                            "    movq "
-                                            gp-name
-                                            ", "
-                                            (string.substring
-                                              rrec.src
-                                              (+ rrs 13)
-                                              (- rre (+ rrs 13))))]
-                                        (compiler-backend-compact-replace-insn!
-                                          v
-                                          ridx
-                                          repl
-                                          home
-                                          false))))))))))
+                                    [ridx : i64 (array-ref work rs0)]
+                                    [rrec : (&
+                                      v
+                                      be_state.CompilerBackendPeepholeLineRecord)
+                                      (& (array-ref v.lines ridx))]
+                                    [rrs : i64
+                                      (compiler-backend-peephole-record-start
+                                        rrec)]
+                                    [rre : i64
+                                      (compiler-backend-peephole-record-end
+                                        rrec)]
+                                    [repl : String
+                                      (compiler-backend-zero-reg-store
+                                        r
+                                        rw
+                                        (string.substring
+                                          rrec.src
+                                          (+ rrs 13)
+                                          (- rre (+ rrs 13))))]
+                                    (compiler-backend-compact-replace-insn!
+                                      v
+                                      ridx
+                                      repl
+                                      home
+                                      false))))))))
                       (set! i j))])))))))))
 
 ;; ---------------------------------------------------------------------------

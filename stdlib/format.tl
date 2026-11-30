@@ -5974,18 +5974,34 @@
                         (while (<
                           supplied-index
                           (comptime.expr-list-length named-var-items))
-                          (set!
-                            supplied-vars
-                            (comptime.expr-list-cons
+                          (let
+                            [named-var : comptime.Expr
                               (comptime.expr-list-nth
                                 named-var-items
-                                supplied-index)
-                              supplied-vars))
-                          (set!
-                            supplied-kinds
-                            (comptime.expr-list-cons
-                              (comptime.expr-int 3)
-                              supplied-kinds))
+                                supplied-index)]
+                            (set!
+                              supplied-vars
+                              (comptime.expr-list-cons named-var supplied-vars))
+                            (match named-var
+                              [(comptime.Expr.Var name)
+                                ;; The binder gives copied named integers a
+                                ;; value binding, just like copied positional values.
+                                (if (=
+                                  (cast (string.string-ref name 12) : i64)
+                                  115)
+                                  (set!
+                                    supplied-kinds
+                                    (comptime.expr-list-cons
+                                      (comptime.expr-int 3)
+                                      supplied-kinds))
+                                  (set!
+                                    supplied-kinds
+                                    (comptime.expr-list-cons
+                                      (comptime.expr-int 1)
+                                      supplied-kinds)))]
+                              [_
+                                (comptime.comptime-error
+                                  "format: internal retained argument is malformed")]))
                           (set!
                             supplied-names
                             (comptime.expr-list-cons

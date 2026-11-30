@@ -9,3 +9,4 @@ callable_binder_alpha_struct_field|all|0,1,2|tests/integration/callable_binder_a
 callable_binder_alpha_nested_callback|all|0,1,2|tests/integration/callable_binder_alpha_nested_callback.tl|42|-|-|-|-
 callable_binder_alpha_imported|all|0,1,2|tests/integration/callable_binder_alpha_imported.tl|42|-|-|callable_binder_alpha_imported_dep.tl|-
 callable_binder_alpha_nested_elided|all|0,1,2|tests/integration/callable_binder_alpha_nested_elided.tl|42|-|-|-|-
+callable_binder_alpha_reversed_order|all|0,1,2|tests/integration/callable_binder_alpha_reversed_order.tl|42|-|-|-|-

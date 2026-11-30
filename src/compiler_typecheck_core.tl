@@ -21071,40 +21071,53 @@
           [(TcSelectedPlaceResult.Err message next)
             (TcSelectedResult.Err message next)]
           [(TcSelectedPlaceResult.Ok _ place next)
-            (match (match (tc-selected-owned-handle-place
+            (match (tc-selected-owned-handle-place
               ctx
               (& place)
               (& actual)
               next)
-              ;; The parameter holds the reference itself: the read moves it.
+              ;; The parameter holds the reference itself and is read as a
+              ;; plain `(&mut r T)` parameter is, by a `Read` of its binder: a
+              ;; call argument reborrows it (`normalize-argument!`), any other
+              ;; use moves it.
               [(TcSelectedCounted.Counted 1 checked)
-                (TcSelectedPlaceResult.Ok
-                  (ast.clone-ast-type (& owned))
-                  place
-                  checked)]
+                (match place
+                  [(TcSelectedPlace.Selected id indices)
+                    (tc-selected-slice-mutable-source
+                      ctx
+                      owned
+                      id
+                      indices
+                      read
+                      source
+                      checked)]
+                  [(TcSelectedPlace.Unrepresented)
+                    (tc-selected-unrepresented (ResultTcType.Ok owned) checked)])]
               [(TcSelectedCounted.Counted _ checked)
-                (tc-selected-place-project
+                (match (tc-selected-place-project
                   (tc-global-shared-view owned)
                   (tc-global-shared-view owned)
                   place
                   typed.TypedProjectionKind.Deref
                   (tc-global-shared-view source)
-                  checked)])
-              [(TcSelectedPlaceResult.Err message after)
-                (TcSelectedResult.Err message after)]
-              [(TcSelectedPlaceResult.Ok _ derefed after)
-                (match derefed
-                  [(TcSelectedPlace.Selected id indices)
-                    (tc-selected-place-read
-                      ctx
-                      owned
-                      id
-                      indices
-                      syntax
-                      source
-                      after)]
-                  [(TcSelectedPlace.Unrepresented)
-                    (tc-selected-unrepresented (ResultTcType.Ok owned) after)])])]))]))
+                  checked)
+                  [(TcSelectedPlaceResult.Err message after)
+                    (TcSelectedResult.Err message after)]
+                  [(TcSelectedPlaceResult.Ok _ derefed after)
+                    (match derefed
+                      [(TcSelectedPlace.Selected id indices)
+                        (tc-selected-place-read
+                          ctx
+                          owned
+                          id
+                          indices
+                          syntax
+                          source
+                          after)]
+                      [(TcSelectedPlace.Unrepresented)
+                        (tc-selected-unrepresented
+                          (ResultTcType.Ok owned)
+                          after)])])])]))]))
 
 (define (tc-infer-selected-var
   [ctx : TcContext]

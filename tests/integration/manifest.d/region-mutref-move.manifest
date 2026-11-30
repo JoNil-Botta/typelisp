@@ -5,4 +5,5 @@ region_mutref_move_annotated|all|0,1,2|tests/integration/region_mutref_move_anno
 region_mutref_move_same_lifetime|all|0,1,2|tests/integration/region_mutref_move_same_lifetime.tl|42|-|-|stdlib/arena.tl|-
 region_mutref_move_shortened|all|0,1,2|tests/integration/region_mutref_move_shortened.tl|42|-|-|stdlib/arena.tl|-
 region_mutref_move_helper|all|0,1,2|tests/integration/region_mutref_move_helper.tl|42|-|-|stdlib/arena.tl|-
+region_mutref_move_helper_reuse|all|0,1,2|tests/integration/region_mutref_move_helper_reuse.tl|42|-|-|stdlib/arena.tl|-
 region_mutref_move_helper_return|all|0,1,2|tests/integration/region_mutref_move_helper_return.tl|42|-|-|stdlib/arena.tl|-

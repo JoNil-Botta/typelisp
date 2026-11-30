@@ -2,6 +2,20 @@
 (import stdlib.io)
 
 (define (main) : i64
+  (cfg
+    windows
+    (unless
+      (and
+        (=
+          (io.io-windows-published-error-index (cast 2147483647 : u32))
+          2147483648)
+        (=
+          (io.io-windows-published-error-index (cast 2147483648 : u32))
+          2147483649)
+        (=
+          (io.io-windows-published-error-index (cast 4294967294 : u32))
+          4294967295))
+      (return 5)))
   (unless (= (io.last-error-code) 0) (return 1))
   (io.set-error-code 13)
   (unless

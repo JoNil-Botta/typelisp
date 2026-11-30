@@ -380,64 +380,71 @@
   (unsafe
     (extern (io-linux-error-word) : (MutPtr i64) (:symbol "tl_thread_local_word_addr"))))
 
-(cfg windows (extern (io-win-tls-alloc) : i32 (:symbol "TlsAlloc")))
+(cfg windows (extern (io-win-tls-alloc) : u32 (:symbol "TlsAlloc")))
 
 ;; Win64 TLS values are pointer-sized. The slot carries an opaque i64,
 ;; so these bindings preserve the value's bits without dereferencing it.
 (cfg
   windows
   (unsafe
-    (extern (io-win-tls-get [index : i32]) : i64 (:symbol "TlsGetValue"))))
+    (extern (io-win-tls-get [index : u32]) : i64 (:symbol "TlsGetValue"))))
 
 (cfg
   windows
   (unsafe
-    (extern (io-win-tls-set [index : i32] [value : i64]) : i32 (:symbol "TlsSetValue"))))
+    (extern (io-win-tls-set [index : u32] [value : i64]) : i32 (:symbol "TlsSetValue"))))
 
 (cfg
   windows
   (extern (io-win-set-last-error [code : i32]) : unit (:symbol "SetLastError")))
 
 ;; Zero means unused, -1 means a writer is allocating, and a positive
-;; value is the published TLS index plus one. A fresh thread's value is zero.
+;; value is the zero-extended DWORD index plus one. A fresh thread's value is zero.
 ;; The element lives in writable static storage. Atomics address the element,
 ;; so the global pointer cell stays private and there is no startup initializer.
 (cfg
   windows
-  (define io-windows-error-index : (Array i32 1)
-    (array (cast 0 : i32))))
+  (define io-windows-error-index : (Array i64 1)
+    (array 0)))
+
+(cfg
+  windows
+  (define (io-windows-published-error-index [index : u32]) : i64
+    (+ (cast index : i64) 1)))
 
 ;; Only the first writer allocates a process-lifetime slot. This also works
 ;; when io is linked from a prebuilt archive without an io startup wrapper.
 (cfg
   windows
-  (define (io-windows-error-index-for-write) : i32
+  (define (io-windows-error-index-for-write) : u32
     (let
-      [slot : (MutPtr i32)
+      [slot : (MutPtr i64)
         (unsafe
           (ptr-addr-of (array-ref io-windows-error-index 0)))]
-      [state : i32
+      [state : i64
         (unsafe
           (atomic-load slot))]
       (when
         (and
-          (= state (cast 0 : i32))
+          (= state 0)
           (=
             (unsafe
-              (atomic-cas! slot (cast 0 : i32) (cast -1 : i32)))
-            (cast 0 : i32)))
+              (atomic-cas! slot 0 -1))
+            0))
         (let
-          [index : i32 (io-win-tls-alloc)]
-          (when (= index (cast -1 : i32)) (io-win-exit-process (cast 1 : i32)))
+          [index : u32 (io-win-tls-alloc)]
+          (when
+            (= index (cast 4294967295 : u32))
+            (io-win-exit-process (cast 1 : i32)))
           (unsafe
-            (atomic-store! slot (+ index (cast 1 : i32))))
+            (atomic-store! slot (io-windows-published-error-index index)))
           (return index)))
-      (while (<= state (cast 0 : i32))
+      (while (<= state 0)
         (set!
           state
           (unsafe
             (atomic-load slot))))
-      (- state (cast 1 : i32)))))
+      (cast (- state 1) : u32))))
 
 ;: Store the calling thread's private errno-style status.
 (define (set-error-code [code : i64]) : unit
@@ -445,7 +452,7 @@
     windows
     (let
       [saved : i32 (io-win-get-last-error)]
-      [index : i32 (io-windows-error-index-for-write)]
+      [index : u32 (io-windows-error-index-for-write)]
       (when
         (=
           (unsafe
@@ -461,15 +468,15 @@
   (cfg
     windows
     (let
-      [state : i32
+      [state : i64
         (unsafe
           (atomic-load (ptr-addr-of (array-ref io-windows-error-index 0))))]
-      (when (<= state (cast 0 : i32)) (return 0))
+      (when (<= state 0) (return 0))
       (let
         [saved : i32 (io-win-get-last-error)]
         [value : i64
           (unsafe
-            (io-win-tls-get (- state (cast 1 : i32))))]
+            (io-win-tls-get (cast (- state 1) : u32)))]
         ;; TlsGetValue clears last-error on success, including a zero value.
         (when
           (and (= value 0) (!= (io-win-get-last-error) (cast 0 : i32)))

@@ -50,7 +50,7 @@ run check tests/safety/macro_dotted_global_write_reject.tl --target {{target}} -
 exit 1
 stdout empty
 stderr contains error[E0220]: typecheck: cannot assign to part of global `state` owned by module `macro_dotted_global_dep`
-stderr contains macro_dotted_global_dep.tl:15:10
+stderr not-contains macro_dotted_global_dep.tl:15:10
 stderr contains macro_dotted_global_write_reject.tl:6:5
 stderr contains in expansion of macro `macro_dotted_global_dep/write-y!` invoked here
 
@@ -539,23 +539,62 @@ stdout contains E0307: duplicate module declaration
 case loader-package-include-resolution
 target linux-x86_64 windows-x86_64
 each include-str include-str-comptime include-str-lzss include-bin
-file typelisp.pkg
+file pkg/typelisp.pkg
 (package
   (name "include_resolution")
   (version "0.1.0")
   (kind "bin")
   (entry "src/main.tl"))
 end-file
-file -x src/main.tl
-({{each}} contents "pkg:missing/data.txt")
+file -x pkg/src/main.tl
+;; The declaration origin must survive cfg compaction.
+(define earlier : i64 1)
+(include-str empty "empty.txt")
+(cfg linux (define linux-value : i64 0))
+(cfg windows (define windows-value : i64 0))
+(cfg include-probe
+  ({{each}} contents "pkg:missing/data.txt"))
+(cfg read-probe
+  ({{each}} contents "missing.txt"))
+(define (main) : i64 earlier)
+end-file
+file pkg/src/empty.txt
+end-file
+file empty.txt
+end-file
+file -x relative.tl
+(module inner
+  (define earlier : i64 1)
+  (include-str empty "empty.txt")
+    ({{each}} contents "missing.txt"))
 (define (main) : i64 0)
 end-file
-run check --manifest-path "{{dir}}/typelisp.pkg" --target {{target}}
+step package-check-resolution
+run check --manifest-path "{{dir}}/pkg/typelisp.pkg" --target {{target}} --cfg include-probe
 exit 1
 stdout empty
-stderr contains error[E0303]: compiler-load: unknown package alias 'missing'
-stderr contains main.tl:1:1
+stderr order error[E0303]: compiler-load: unknown package alias 'missing' || main.tl:7:3
 stderr not-contains __tl_tc_
+step package-build-resolution
+run build --manifest-path "{{dir}}/pkg/typelisp.pkg" --target {{target}} --cfg include-probe
+exit 1
+stderr order error[E0303]: compiler-load: unknown package alias 'missing' || main.tl:7:3
+step package-build-read
+run build --manifest-path "{{dir}}/pkg/typelisp.pkg" --target {{target}} --cfg read-probe
+exit 1
+stderr order error[E0302]: compiler-load: cannot read include- || main.tl:9:3
+step source-check-read
+run check "{{dir}}/relative.tl" --target {{target}}
+exit 1
+stdout empty
+stderr order error[E0302]: compiler-load: cannot read include- || relative.tl:4:5
+stderr contains missing.txt from
+stderr contains (resolved
+step source-compile-read
+run compile "{{dir}}/relative.tl" --target {{target}} -o "{{dir}}/relative.s"
+exit 1
+stdout empty
+stderr order error[E0302]: compiler-load: cannot read include- || relative.tl:4:5
 
 case loader-include-explanation
 run explain E0303
@@ -692,6 +731,82 @@ stderr contains {{native-dir}}/main.tl:7:7
 stderr contains typecheck: cannot assign to function
 stderr not-contains typecheck: unbound name missing-replacement
 stderr not-contains assignment type mismatch
+
+case check-assignment-origins
+target linux-x86_64 windows-x86_64
+file multi.tl
+(define counter : i64 1)
+
+(define (main) : i64
+  (set! counter "x")
+  counter)
+end-file
+file begin.tl
+(define counter : i64 1)
+
+(define (main) : i64
+  (begin (set! counter "x") counter))
+end-file
+file lambda.tl
+(define (main) : i64
+  (let [f (lambda ()
+            (let [n : i64 0]
+              (set! n "x")
+              n))]
+    (f)))
+end-file
+file dep.tl
+(define counter : i64 1)
+
+(defmacro (bad-write) : Expr
+  `(set! counter "x"))
+end-file
+file macro.tl
+(import dep.bad-write)
+(define (main) : i64
+  (bad-write)
+  0)
+end-file
+file foreign.tl
+(import dep)
+
+(define (main) : i64
+  (set! dep.counter 5)
+  dep.counter)
+end-file
+file operand.tl
+(import stdlib.string)
+(define counter : i64 1)
+
+(define (main) : i64
+  (set! counter (string.string-length 5))
+  counter)
+end-file
+step multi
+run check "{{dir}}/multi.tl" --target {{target}}
+exit 1
+stderr order error[E0206]: typecheck: assignment type mismatch || multi.tl:4:9
+step begin
+run check "{{dir}}/begin.tl" --target {{target}}
+exit 1
+stderr order error[E0206]: typecheck: assignment type mismatch || begin.tl:4:16
+step lambda
+run check "{{dir}}/lambda.tl" --target {{target}}
+exit 1
+stderr order error[E0206]: typecheck: assignment type mismatch || lambda.tl:4:21
+step macro
+run check "{{dir}}/macro.tl" --target {{target}}
+exit 1
+stderr order error[E0206]: typecheck: assignment type mismatch || macro.tl:3:3
+stderr not-contains dep.tl:4:
+step foreign
+run check "{{dir}}/foreign.tl" --target {{target}}
+exit 1
+stderr order error[E0220]: typecheck: cannot assign to global || foreign.tl:4:9
+step operand
+run check "{{dir}}/operand.tl" --target {{target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr order error[E0206]: typecheck: call `string.string-length` argument 1 type mismatch || operand.tl:5:39
 
 case check-cfg
 file main.tl
@@ -3279,6 +3394,7 @@ stdout empty
 stderr contains error[E0220]: typecheck: cannot assign to global `counter` owned by module `foreign_global_dep`
 stderr contains foreign_global_macro_write_reject.tl:7:5
 stderr not-contains foreign_global_macro_write_reject.tl:24:
+stderr not-contains foreign_global_dep.tl:24:
 
 # A safe destroy or rewind blocked by a live `with` cleanup owner is located at
 # its arena or phase argument (#7944).

@@ -18,7 +18,7 @@ if_value_branch_join_reject|check-fail|tests/safety/if_value_branch_join_reject.
 if_bool_int_branch_join_reject|check-fail|tests/safety/if_bool_int_branch_join_reject.tl|-|if branches must match
 exit_slice_store_value_ok|run-exit|tests/safety/exit_slice_store_value_ok.tl|42|-
 exit_for_source_ok|run-exit|tests/safety/exit_for_source_ok.tl|42|-
-exit_for_source_body_typed_reject|check-fail|tests/safety/exit_for_source_body_typed_reject.tl|tests/safety/exit_for_source_body_typed_reject.tl:6:7|assignment type mismatch: expected i64, found String
+exit_for_source_body_typed_reject|check-fail|tests/safety/exit_for_source_body_typed_reject.tl|tests/safety/exit_for_source_body_typed_reject.tl:6:13|assignment type mismatch: expected i64, found String
 for_owned_source_reuse_reject|check-fail|tests/safety/for_owned_source_reuse_reject.tl|-|use of moved value `items`
 for_native_mut_item_capture_reject|check-fail|tests/safety/for_native_mut_item_capture_reject.tl|-|lambda cannot capture mutable reference
 for_reference_item_annotation_mismatch_reject|check-fail|tests/safety/for_reference_item_annotation_mismatch_reject.tl|stdlib/core_macros.tl|pattern binding type mismatch: expected (& a i32), found (& a i64)

@@ -1,4 +1,5 @@
 (import stdlib.vector)
+;; lint-allow: unused-import
 (import stdlib.byte_buf)
 
 ;; The definition site reaches `byte_buf.new` only qualified: the output's flat

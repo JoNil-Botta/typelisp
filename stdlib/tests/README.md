@@ -330,8 +330,9 @@ or external runtime orchestration. Pure stdlib API coverage that can run through
   lifetime.
 - `process_runtime.tl` covers backend process execution for stdout, argv and
   env propagation through list-backed and vector-backed command builders,
-  nonzero status, failed spawn, and async start/wait on Linux, plus the
-  structured unsupported async result on Windows. `process_runtime_stderr.tl`
+  nonzero status, failed spawn, and async start and wait on both targets. The
+  Windows native fixture covers overlap, reverse-order waits, and cleanup.
+  `process_runtime_stderr.tl`
   separately covers runtime-backed stderr extraction through the public
   one-pass result helper. The Linux-only
   `tests/integration/process_runtime_linux_failures.tl` native gate injects
@@ -576,8 +577,11 @@ Inline stdlib coverage:
   duplicate-name order, list conversion, and result/error predicates.
 - `sync.tl` owns inline tests for invalid bounded channel capacities and raw
   handle field-count constants. Native blocking send/recv, generated
-  `(channel i64)` module use, duplicate module identity, and mutex behavior
+  `(sync.channel T)` module use, duplicate module identity, and mutex behavior
   remain in `sync_api.tl`.
+- `sync_channel_faults_inline.tl` owns the channel fault-injection inline
+  tests. The fault hooks in `sync.tl` exist only under `cfg test`, so the tests
+  need the source stdlib and live here, not under `tests/inline/`.
 - `thread.tl` owns inline tests for worker-count shape, deterministic affinity
   helper math, and invalid semaphore creation. Native spawn/join behavior
   remains in `thread_api.tl`.

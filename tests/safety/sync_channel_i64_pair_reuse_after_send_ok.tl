@@ -2,15 +2,21 @@
 ;; remains usable after the send.
 (import stdlib.sync)
 
+(defstruct Pair
+  (left i64)
+  (right i64))
+
+(import (sync.channel Pair) as pairs)
+
 (define (main) : i64
-  (match (sync.channel-i64-pair-create 1)
-    [(sync.ChannelI64PairCreateErr _) 1]
-    [(sync.ChannelI64PairCreateOk channel)
+  (match (pairs.create 1)
+    [(pairs.CreateErr _) 1]
+    [(pairs.CreateOk channel)
       (let
-        [msg : sync.ChannelI64Pair (sync.ChannelI64Pair 20 22)]
-        [sent : sync.ChannelI64PairSendResult
-          (sync.channel-i64-pair-send channel msg)]
+        [msg : Pair (Pair 20 22)]
+        [sent : pairs.SendResult (pairs.send (& channel) msg)]
         [after : i64 msg.left]
         (match sent
-          [(sync.ChannelI64PairSendOk) after]
-          [(sync.ChannelI64PairSendErr _) 2]))]))
+          [(pairs.SendOk) after]
+          [(pairs.SendCommittedPoisoned) after]
+          [(pairs.SendErr _ _) 2]))]))

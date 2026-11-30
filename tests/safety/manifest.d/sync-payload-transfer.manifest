@@ -1,0 +1,11 @@
+sync_payload_nested_pointer_reject|check-fail|tests/safety/sync_payload_nested_pointer_reject.tl|-|cannot transfer this payload: raw pointers cannot cross thread boundaries
+sync_payload_resource_reject|check-fail|tests/safety/sync_payload_resource_reject.tl|-|cannot transfer this payload: cleanup-required resources cannot cross thread boundaries
+sync_payload_structural_ok|check-ok|tests/safety/sync_payload_structural_ok.tl|-|-
+sync_channel_payload_mixed_reject|check-fail|tests/safety/sync_channel_payload_mixed_reject.tl|-|owner proof for every reachable allocation
+sync_channel_payload_projected_reject|check-fail|tests/safety/sync_channel_payload_projected_reject.tl|-|owner proof for every reachable allocation
+sync_channel_payload_send_err_ok|run-exit|tests/safety/sync_channel_payload_send_err_ok.tl|42|-
+sync_mutex_payload_alias_reject|check-fail|tests/safety/sync_mutex_payload_alias_reject.tl|-|owner proof for every reachable allocation
+sync_mutex_payload_function_reject|check-fail|tests/safety/sync_mutex_payload_function_reject.tl|-|ownership must be checked at a direct call
+sync_mutex_payload_replace_reject|check-fail|tests/safety/sync_mutex_payload_replace_reject.tl|-|owner proof for every reachable allocation
+sync_mutex_payload_scalar_projection_ok|run-exit|tests/safety/sync_mutex_payload_scalar_projection_ok.tl|42|-
+sync_mutex_payload_static_ok|run-exit|tests/safety/sync_mutex_payload_static_ok.tl|42|-

@@ -2712,7 +2712,64 @@
         [_ (set! ok false)]))
     ok))
 
+(define (normalize-test-cached-positions
+  [shapes : (&mut shapes norm.NormalizeShapes)]
+  [variances : (& variances norm.OwnershipNormalizeVariances)]
+  [id : i64]) : i64
+  (match (norm.normalize-shape-node! shapes variances id false 0)
+    [(norm.NormalizeInt.Ok node) (array-ref shapes.node-len.items node)]
+    [_ -1]))
+
+(define (normalize-test-sibling-rollback?) : bool
+  (let
+    [saved : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [pool : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 2 2)]
+    [other : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 1 1)]
+    [sibling : ast.AstNodePoolContext (ast.ast-node-pool-context-snapshot pool)]
+    [_install : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pool))]
+    [inner : i64 (ast.ty-node-push (& (ast.AstType.I64)))]
+    [id : i64 (ast.ty-node-push (& (ast.AstType.Bool)))]
+    [variances : norm.OwnershipNormalizeVariances
+      (normalize-test-shape-variances false)]
+    [shapes : norm.NormalizeShapes
+      (norm.normalize-shapes-new 0 0 false 1048576 33554432)]
+    [before : i64
+      (normalize-test-cached-positions (&mut shapes) (& variances) id)]
+    [generation : i64 (ast.ty-node-pool-generation-value)]
+    [_other-id : i64
+      (ast.ast-node-pool-context-type-push other (ast.AstType.Bool))]
+    [_other-reset : unit (ast.ast-node-pool-context-reset-to! other 0 0)]
+    [_same-length : unit
+      (ast.ast-node-pool-context-reset-to! sibling 0 (+ id 1))]
+    [unchanged? : bool (= generation (ast.ty-node-pool-generation-value))]
+    [_reset : unit (ast.ast-node-pool-context-reset-to! sibling 0 id)]
+    [reused : i64
+      (ast.ast-node-pool-context-type-push sibling (ast.AstType.Ref 17 inner))]
+    [ok : bool
+      (and
+        unchanged?
+        (= before 0)
+        (= reused id)
+        (=
+          (normalize-test-cached-positions (&mut shapes) (& variances) reused)
+          1)
+        (match (ast.ast-node-pool-context-type-stamp (& pool))
+          [(ast.AstMaybeTypePoolStamp.Some _) true]
+          [_ false]))]
+    (unsafe
+      (ast.ast-node-pool-context-install! saved))
+    (ast.ast-node-pool-context-destroy-storage! pool)
+    (ast.ast-node-pool-context-destroy-storage! other)
+    ok))
+
 (define (compiler-ownership-normalize-self-test) : i64
+  (test.assert-true
+    (normalize-test-sibling-rollback?)
+    "ownership shapes follow type IDs reused after rollback through a sibling pool")
   (test.assert-true
     (normalize-test-shape-differential?)
     "compact shapes: summaries, zips, reborrows and outlives edges match the laid-out walk in both lanes")

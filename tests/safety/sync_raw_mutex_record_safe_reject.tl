@@ -9,5 +9,5 @@
         (registry.ConcurrencyAuthority (box 0))
         registry.cleanup-concurrency-authority])
     (let
-      [_grant : (Box i64) (sync.i64-mutex-lock-grant (& authority))]
+      [_grant : (Box i64) (sync.mutex-lock-grant 6 (& authority))]
       0)))

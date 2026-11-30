@@ -3152,6 +3152,39 @@ cannot be used afterward. The referent remains exclusively borrowed through
 the closure's last direct use under section 3.10.3. Capturing region-tagged
 owner values such as `(in r String)` is governed by section 3.9.
 
+**Lifetimes a function type owns.** A lifetime in a lambda's signature or a
+`(-> ...)` type is either fixed or owned by that function type. It is **fixed**
+when its name is visible in the lexical scope where the type is written (a
+binding, an enclosing signature lifetime, a `with-arena` region or an arena
+owner), when it occurs only in the result, or when it is `program`. It is
+**owned** when it occurs in a parameter type and its name resolves nowhere;
+every elided input lifetime is owned, and is distinct from the elided lifetimes
+of an enclosing signature. A call through a function value chooses only the
+owned lifetimes: a fixed one keeps its meaning and the argument converts to it
+under section 3.10.3. A lambda body is checked for every choice of the lifetimes
+it owns, so it cannot store such an argument through a capture or return a
+capture under such a lifetime. Binding a function value does not make an owned
+lifetime escape. Rename a binding that an owned lifetime would otherwise meet.
+
+The lifetimes that a parameter's function type owns are chosen by the callee,
+afresh at each call it makes through the parameter; the caller does not choose
+them. In a signature, a lifetime that a parameter or result type names outside
+every function type, and a parameter's name, are visible to the function types
+written there, and so fixed in them. An argument is rejected (E0206) when its
+type cannot stand for every choice of an owned lifetime:
+
+- where the parameter type has an owned lifetime, the argument's type has a
+  fixed one. The one exception is `program` where the argument's lifetime only
+  has to outlive the owned one, as in a result.
+- one lifetime that the argument's type owns stands where the parameter type
+  has two different lifetimes, at least one of them owned. The one exception is
+  when both places only require the argument's lifetime to be outlived, as the
+  lifetime of a reference the function takes does; a lifetime inside a mutable
+  referent or in the result requires more.
+
+A function named at module level owns every lifetime of its signature except
+`program`; any other function value is read in the scope of the call.
+
 **Borrowing a by-value capture.** Section 3.10's "storage outlives its
 borrows" applies to captures. A capture that is not a reference is a snapshot,
 read into storage of each invocation, not the enclosing source binding.
@@ -9376,13 +9409,13 @@ but the public API does not expose `(Array i64)`.
 
 #### Mutexes and guards
 
-The safe mutex surface protects shared mutable state through a lexical
-guard. The required source contract is:
+Import `(sync.mutex T)` for a concrete payload type. The safe mutex
+surface protects shared mutable state through a lexical guard.
 
 - A mutex shared across threads must itself be owned by a spanning owner.
 - Locking a mutex yields a guard tied to both the mutex and the lexical
   cleanup scope, normally through
-  `(with ([g (mutex.lock m) mutex.unlock]) ...)`.
+  `(with ([g (mutex.lock (& m)) mutex.unlock]) ...)`.
 - The guard grants the only safe mutable access path to the protected value
   for the guard scope. Ordinary mutable-reference exclusivity rules apply
   while the guard is live.
@@ -9392,39 +9425,65 @@ guard. The required source contract is:
 - Unlocking releases the guard's exclusive access. It does not change the
   arena owner of the protected value and does not make non-spanning data
   transferable.
-- Mutex handles are checked resource identities, not copyable records. A
-  handle is move-only; `share` issues another handle for the same mutex, and
-  dropping a handle revokes only that handle. Every operation validates its
-  handle before touching the protected storage or the semaphore, so a handle
-  constructed in safe code, or one kept after `close`, fails closed.
+- Mutex handles are opaque, move-only resource authorities. `share` issues
+  another handle for the same mutex. Dropping a handle revokes that handle's
+  authority. Every operation validates the handle before touching the
+  protected storage or semaphore, so stale handles fail closed.
 - A lock attempt holds a lease from before the wait until its guard is
   cleaned up, so `close` fails while any lock attempt or guard exists. A
   successful `close` revokes every handle of that mutex.
-- A guard is valid only as the registered holder of its mutex. Guard access
-  checks that before reading or writing the value, and a guard that is not
-  the holder (for example one constructed in safe code) aborts on access and
-  unlocks nothing when cleaned up. The genuine guard unlocks exactly once.
+- An opaque guard is valid while it holds the registered grant for its mutex.
+  Guard access checks the grant before reading or writing the value and
+  aborts if it is invalid. Cleanup unlocks a valid guard exactly once.
 
 #### Channels
 
-Channels transfer ownership between threads. The channel object and any
-queued storage it uses must be owned by a spanning owner or by runtime state
-whose safe wrapper proves lifetime and synchronization.
+Import `(sync.channel T)` for a concrete payload type. The channel owns
+its bounded ring in runtime storage. Its opaque handle is move-only and
+`share` issues an independent handle to the same ring. Operations borrow
+the handle. Dropping it releases that authority. Explicit `close` requires
+that no operations hold leases, discards queued values and revokes all
+handles to the ring.
 
-`channel.send` consumes its message: the sender may not use the moved value
-after a successful send, and a buffered channel owns queued messages until a
-receiver takes them. `channel.recv` produces an owned value for the
-receiving thread. A message type is accepted only when it is structurally
+`channel.send` takes its message by value. On a precommit failure,
+`SendErr` returns the original payload along with an error code. Both
+`SendOk` and `SendCommittedPoisoned` transfer ownership to the ring.
+`channel.recv` returns the consumed value in `RecvOk` or
+`RecvCommittedPoisoned`. A message type is accepted only when it is structurally
 transferable and its reachable storage either already has a spanning owner
 or is cloned/moved into the channel's spanning storage by a specified API.
 Sending references, guard values, raw-pointer ownership claims,
 scoped-region values, or ordinary thread-default aggregate values is
 rejected.
 
-Closing, cancellation, and blocking policy are stdlib API details, but they
-must preserve the same ownership rule: no safe channel operation may create
-two unsynchronized mutable owners for the same reachable storage or let a
-message outlive its arena owner.
+For payloads with arena-backed storage, the spanning owner stays live
+through all queued and received uses. Unsafe snapshot transport also
+requires the source authority to remain live through checked import.
+The imported authority has its own lifetime and remains subject to
+registry validation.
+
+A safe store call (channel `send`, mutex `create`, `create-initial-or`,
+`create-initial-ok?` or `replace!`) whose payload has backing storage needs an
+owner proof for the value it receives (E0217 without one). A region tag is not
+that proof: `(in-arena owner x)` tags `x` and leaves its storage where it was
+allocated. The value is one of:
+
+- a string literal;
+- a value a checked store handed back: a `recv` result, the payload a `SendErr`
+  returns, or the result of `replace!`;
+- a fresh allocation in the arena of a local `arena.make-atomic` owner: inside
+  `(in-arena owner ...)`, a call to a `stdlib.string` allocator (`append`, the
+  `concat` family, `int->string`) or to a function whose body ends in such a
+  call, a string literal, or another such function.
+
+The value may pass through `let` and by-value `match` binders that are bound
+once and never assigned, replaced or borrowed mutably. Aggregates, projections
+and every other expression carry no proof. The proof is part of the checked
+function body: a call in a module initializer, in a lambda body, or in a body
+the ownership check does not cover is rejected. A publishing call other than
+the private `create-initial-ok?` gives the atomic owner thread users, so
+`arena.destroy-safe!` and `arena.rewind-safe!` reject on every later path. A
+successful `close` does not release the owner.
 
 #### Atomics
 
@@ -9516,7 +9575,7 @@ low-level exception and carry no safety guarantees.
   slots.
 - Stack grows downward. Frame size is computed at compile time.
 - Stack is aligned to 16 bytes at every call site (System V ABI requirement).
-- Freestanding Linux entries, including direct-object executable entries, run user initialization and `main` on a private stack with 1 GiB (1,073,741,824 bytes) of usable capacity and an additional inaccessible 64 KiB (65,536-byte) lower guard. The guard remains reserved for the lifetime of the stack. Only bounded bootstrap work runs on the original process stack before the switch. Failure to reserve or protect the private stack writes a fixed allocation-free diagnostic and terminates the process with status 134 before user initialization.
+- Freestanding Linux entries run user initialization and `main` on a private stack with 1 GiB (1,073,741,824 bytes) of usable capacity and an additional inaccessible 64 KiB (65,536-byte) lower guard. The guard remains reserved for the lifetime of the stack. Only bounded bootstrap work runs on the original process stack before the switch. Failure to reserve or protect the private stack writes a fixed allocation-free diagnostic and terminates the process with status 134 before user initialization.
 - Runtime-created Linux task threads have 1 MiB (1,048,576 bytes) of usable stack capacity and an additional inaccessible 64 KiB lower guard. Stack protection is established before the worker runs user code. The stack reservation is independent of user heap arenas and remains live until the worker has terminated and its consuming join releases it.
 - Freestanding Windows entries run `main` on a 1 GiB private stack. Windows keeps the PE stack for bounded entry bootstrap work and uses `CreateFiberEx` with a 64 KiB initial commit so the operating system owns guard-page growth for the reserved 1 GiB fiber stack. Windows conversion/reservation failure writes a fixed diagnostic to stderr and exits 134 before any user initializer or `main` code runs. The main fiber reserves an exception-stack guarantee; an entry-installed top-level filter reports `STATUS_STACK_OVERFLOW` to stderr and exits 134.
 

@@ -1414,11 +1414,12 @@
       [(codec.TliDirectoryResult.Err error)
         (test.assert-true false error.message)]
       [(codec.TliDirectoryResult.Ok directory)
-        (set! bodies-start directory.compact-bodies-start)
-        (test.assert-i64-eq
-          directory.compact-body-count
-          3
-          "three compact bodies")
+        (match (codec.tli-compact-prefix (& directory))
+          [(codec.TliCompactPrefixResult.Err error)
+            (test.assert-true false error.message)]
+          [(codec.TliCompactPrefixResult.Ok prefix)
+            (set! bodies-start prefix.bodies-start)
+            (test.assert-i64-eq prefix.body-count 3 "three compact bodies")])
         (match (codec.tli-decode-module-at (& directory) 0)
           [(codec.TliModuleResult.Err error)
             (test.assert-true false error.message)]
@@ -1474,12 +1475,23 @@
     (let
       [bytes : (__tl_dyn-array u8) (codec.tli-encode-bundle (& surrogate))]
       (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))
-      (tli-test-invalid-directory!
-        (codec.tli-decode-directory-for-lazy
-          (& bytes)
-          "test-build"
-          "linux-x86_64")
-        (tli.TliDecodeError.UnknownTag)))
+      ;; A lazy open defers the compact globals to their first use, which
+      ;; rejects them, as does every compact body read bounded by them.
+      (match (codec.tli-decode-directory-for-lazy
+        (& bytes)
+        "test-build"
+        "linux-x86_64")
+        [(codec.TliDirectoryResult.Err error)
+          (test.assert-true false error.message)]
+        [(codec.TliDirectoryResult.Ok directory)
+          (match (codec.tli-decode-compact-globals (& directory))
+            [(codec.TliCompactGlobalsResult.Err error)
+              (tli-test-error! (& error) (tli.TliDecodeError.UnknownTag))]
+            [_ (test.assert-true false "accepted a surrogate compact global")])
+          (match (codec.tli-compact-prefix (& directory))
+            [(codec.TliCompactPrefixResult.Err error)
+              (tli-test-error! (& error) (tli.TliDecodeError.UnknownTag))]
+            [_ (test.assert-true false "accepted a surrogate compact prefix")])]))
     (tli-test-invalid-bundle!
       (& (codec.tli-encode-bundle (& too-big)))
       (tli.TliDecodeError.UnknownTag))))

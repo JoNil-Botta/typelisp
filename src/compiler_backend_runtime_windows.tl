@@ -2250,19 +2250,21 @@ tl_tlci_call_macro_entry:
         features.backtrace
         (WindowsRuntimeBacktrace)
         (compiler-backend-runtime-windows-backtrace-functions))
-      (compiler-backend-runtime-windows-render
-        closed
-        true
-        (x64_catalog.compiler-x64-template-select-four
-          (WindowsRuntimeLibcShim)
-          (WindowsRuntimeLibcShimDebug)
-          (WindowsRuntimeLibcShimStartupProfile)
-          (WindowsRuntimeLibcShimStartupProfileDebug)
-          features.startup-profile
-          (not init-null-arena))
-        (compiler-backend-runtime-windows-libc-shim-functions
-          features.startup-profile
-          init-null-arena)))))
+      (if freestanding
+        (compiler-backend-runtime-windows-render
+          closed
+          true
+          (x64_catalog.compiler-x64-template-select-four
+            (WindowsRuntimeLibcShim)
+            (WindowsRuntimeLibcShimDebug)
+            (WindowsRuntimeLibcShimStartupProfile)
+            (WindowsRuntimeLibcShimStartupProfileDebug)
+            features.startup-profile
+            arena-debug)
+          (compiler-backend-runtime-windows-libc-shim-functions
+            features.startup-profile
+            init-null-arena))
+        (compiler-backend-runtime-windows-stack-probe)))))
 
 (define (compiler-backend-runtime-externs
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]) : String

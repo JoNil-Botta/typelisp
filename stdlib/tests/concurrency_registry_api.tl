@@ -3,18 +3,11 @@
 (import stdlib.concurrency_registry as registry)
 (import stdlib.thread)
 
+(define test-family : i64
+  3)
 (define registry-test-authority : registry.ConcurrencyAuthority
   (match (unsafe
-    (registry.concurrency-register
-      registry.concurrency-family-channel-i64
-      2
-      17
-      29
-      0
-      0
-      0
-      0
-      0))
+    (registry.concurrency-register test-family 2 17 29 0 0 0 0 0))
     [(ConcurrencyShared authority) authority]
     [(ConcurrencyShareErr) (registry.ConcurrencyAuthority (box 0))]))
 (define registry-test-ready : i64
@@ -35,10 +28,7 @@
   (let
     [lease : registry.ConcurrencyLease
       (unsafe
-        (registry.concurrency-acquire
-          authority
-          registry.concurrency-family-channel-i64
-          2))]
+        (registry.concurrency-acquire authority test-family 2))]
     (unsafe
       (atomic-fetch-add! (ptr-addr-of registry-test-ready) 1))
     (if (not lease.ok)
@@ -55,9 +45,7 @@
           2)))))
 
 (define (registry-test-worker [_context : i64]) : i64
-  (match (registry.concurrency-share
-    (& registry-test-authority)
-    registry.concurrency-family-channel-i64)
+  (match (registry.concurrency-share (& registry-test-authority) test-family)
     [(ConcurrencyShareErr)
       (unsafe
         (atomic-fetch-add! (ptr-addr-of registry-test-ready) 1))
@@ -95,7 +83,7 @@
                 (unsafe
                   (registry.concurrency-close
                     (& registry-test-authority)
-                    registry.concurrency-family-channel-i64
+                    test-family
                     2))]
               (registry-test-open-gate!)
               (let
@@ -105,7 +93,7 @@
                   (unsafe
                     (registry.concurrency-close
                       (& registry-test-authority)
-                      registry.concurrency-family-channel-i64
+                      test-family
                       2))]
                 (if (and
                   ready

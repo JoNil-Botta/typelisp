@@ -2476,9 +2476,12 @@
     (when
       (< return-alias 0)
       (tli-fail! rd tli-error-tag "TLI return-alias index is negative"))
+    ;; The slice's start past the compact globals is checked where the body
+    ;; is read (and up front by a whole-bundle decode), so a record decode
+    ;; does not walk the globals.
     (if has-body?
       (when
-        (not (tli-compact-body-range-present? directory offset length))
+        (not (tli-compact-body-range-in-section? directory offset length))
         (tli-fail!
           rd
           tli-error-offset
@@ -2865,10 +2868,11 @@
   (content-sha256 (Array u8 32))
   (compact-ir-offset i64)
   (compact-ir-len i64)
-  ;; Section-relative start of the first compact body: just past the compact
-  ;; globals and the body count, which the directory decode reads in place.
-  (compact-bodies-start i64)
-  (compact-body-count i64)
+  ;; Section-relative start of the first compact body (just past the compact
+  ;; globals and the body count) and the body count. The globals are walked,
+  ;; fully checked, on the first request for either, not at open: a compile
+  ;; that reads no compact IR never decodes them. -1 until then.
+  (compact-prefix (__tl_dyn-array i64))
   (entries (__tl_dyn-array tli.TliDirectoryEntry))
   (pool TliPool)
   ;; The snapshot descriptor lives in an arena slot so bounded cursors can
@@ -3233,13 +3237,6 @@
                 (if has-compact?
                   ir-start
                   length)]
-              [prefix : TliCompactPrefix
-                (tli-read-compact-prefix!
-                  (&mut rd)
-                  (& pool)
-                  has-compact?
-                  ir-start
-                  ir-size)]
               (set! rd.cursor.offset dir-start)
               (set! rd.cursor.end record-start)
               (let
@@ -3251,56 +3248,99 @@
                     record-start
                     records-end-expected)]
                 (if rd.cursor.ok?
-                  (TliDirectoryResult.Ok
-                    (TliDirectory
-                      version
-                      flags
-                      build
-                      target
-                      digest
-                      ir-start
-                      ir-size
-                      prefix.bodies-start
-                      prefix.body-count
-                      entries
-                      pool
-                      (__tl_make-array rd.cursor.bytes)
-                      rd.owned-bytes))
+                  (let
+                    [directory : TliDirectory
+                      (TliDirectory
+                        version
+                        flags
+                        build
+                        target
+                        digest
+                        ir-start
+                        ir-size
+                        (tli-compact-prefix-cell has-compact?)
+                        entries
+                        pool
+                        (__tl_make-array rd.cursor.bytes)
+                        rd.owned-bytes)]
+                    ;; A verifying open checks the compact globals now; a lazy
+                    ;; open checks them on their first use.
+                    (if verify-content-digest?
+                      (match (tli-compact-prefix (& directory))
+                        [(TliCompactPrefixResult.Err error)
+                          (TliDirectoryResult.Err error)]
+                        [(TliCompactPrefixResult.Ok _)
+                          (TliDirectoryResult.Ok directory)])
+                      (TliDirectoryResult.Ok directory)))
                   (TliDirectoryResult.Err (tli-read-error (& rd))))))))))))
 
 (defstruct TliCompactPrefix
   (bodies-start i64)
   (body-count i64))
 
-;; Reads the compact globals and body count in place from the whole-file
-;; cursor, fixing where the body region starts. With no bodies the prefix is
-;; the whole section.
+;; A section without compact IR has an empty prefix; otherwise it is unread.
+(define (tli-compact-prefix-cell [has-compact? : bool]) : (__tl_dyn-array i64)
+  (let
+    [cell : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+    (when has-compact? (set! (array-ref cell 0) -1))
+    cell))
+
+(defenum TliCompactPrefixResult
+  (Ok TliCompactPrefix)
+  (Err tli.TliDecodeFailure))
+
+;; Reads the compact globals and body count from the compact IR section, which
+;; fixes where the body region starts. With no bodies the prefix is the whole
+;; section. Every global is checked (order, names, types, initializers) whether
+;; or not it is materialized; a successful read records the prefix in the
+;; directory, so later requests need not walk the globals again.
 (define (tli-read-compact-prefix!
-  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
-  [pool : (& pool TliPool)]
-  [has-compact? : bool]
-  [ir-start : i64]
-  [ir-size : i64]) : TliCompactPrefix
-  (if (not has-compact?)
-    (TliCompactPrefix 0 0)
-    (begin
-      (set! rd.cursor.offset ir-start)
-      (set! rd.cursor.end (+ ir-start ir-size))
-      (tli-read-compact-globals! rd pool false)
-      (let
-        [body-count : i64 (cursor.read-u32! (&mut rd.cursor))]
-        [bodies-start : i64 (- rd.cursor.offset ir-start)]
-        (when
-          (and
-            rd.cursor.ok?
-            (if (= body-count 0)
-              (!= bodies-start ir-size)
-              (>= bodies-start ir-size)))
-          (tli-fail!
-            rd
-            tli-error-offset
-            "TLI compact body count disagrees with the compact IR section length"))
-        (TliCompactPrefix bodies-start body-count)))))
+  [directory : (& directory TliDirectory)]
+  [materialize? : bool]) : TliCompactGlobalsResult
+  (let
+    [ir-size : i64 directory.compact-ir-len]
+    [rd : binary.CompilerIncrementalBinaryReader
+      (tli-section-reader
+        directory
+        directory.compact-ir-offset
+        ir-size
+        directory.owned-bytes)]
+    [items : (__tl_dyn-array tli.TliCompactGlobal)
+      (tli-read-compact-globals! (&mut rd) (& directory.pool) materialize?)]
+    [body-count : i64 (cursor.read-u32! (&mut rd.cursor))]
+    [bodies-start : i64 (- rd.cursor.offset directory.compact-ir-offset)]
+    (when
+      (and
+        rd.cursor.ok?
+        (if (= body-count 0)
+          (!= bodies-start ir-size)
+          (>= bodies-start ir-size)))
+      (tli-fail!
+        (&mut rd)
+        tli-error-offset
+        "TLI compact body count disagrees with the compact IR section length"))
+    (if rd.cursor.ok?
+      (begin
+        (unsafe
+          (let
+            [cell : (MutPtr i64) (__tl_array-data directory.compact-prefix)]
+            (ptr-write! cell bodies-start)
+            (ptr-write! (ptr-offset cell 1) body-count)))
+        (TliCompactGlobalsResult.Ok items))
+      (TliCompactGlobalsResult.Err (tli-read-error (& rd))))))
+
+;; The compact body region's start and count, walking the globals on first use.
+(define (tli-compact-prefix [directory : (& directory TliDirectory)]) : TliCompactPrefixResult
+  (when
+    (< (array-ref directory.compact-prefix 0) 0)
+    (match (tli-read-compact-prefix! directory false)
+      [(TliCompactGlobalsResult.Err error)
+        (return (TliCompactPrefixResult.Err error))]
+      [(TliCompactGlobalsResult.Ok _) unit]))
+  (TliCompactPrefixResult.Ok
+    (TliCompactPrefix
+      (array-ref directory.compact-prefix 0)
+      (array-ref directory.compact-prefix 1))))
 
 ;; Borrowed input arrays can be changed by the caller after opening.
 (define (tli-decode-directory-copy
@@ -4266,16 +4306,27 @@
       (+= i 1))
     items))
 
-;; A body slice must lie in the body region, past the globals and body count.
-(define (tli-compact-body-range-present?
+;; A body slice must lie in the compact IR section.
+(define (tli-compact-body-range-in-section?
   [directory : (& directory TliDirectory)]
   [rel-offset : i64]
   [length : i64]) : bool
   (and
     (!= (bit-and directory.flags tli.tli-has-compact-ir) 0)
-    (>= rel-offset directory.compact-bodies-start)
     (> length 0)
     (cursor.range-present? directory.compact-ir-len rel-offset length)))
+
+;; A body slice must lie in the body region, past the globals and body count.
+;; A compact prefix that fails its checks has no body region.
+(define (tli-compact-body-range-present?
+  [directory : (& directory TliDirectory)]
+  [rel-offset : i64]
+  [length : i64]) : bool
+  (and
+    (tli-compact-body-range-in-section? directory rel-offset length)
+    (match (tli-compact-prefix directory)
+      [(TliCompactPrefixResult.Ok prefix) (>= rel-offset prefix.bodies-start)]
+      [(TliCompactPrefixResult.Err _) false])))
 
 ;; Decode just the globals prefix, bounded by the first body.
 (define (tli-decode-compact-globals [directory : (& directory TliDirectory)]) : TliCompactGlobalsResult
@@ -4283,24 +4334,17 @@
     (= (bit-and directory.flags tli.tli-has-compact-ir) 0)
     (return
       (TliCompactGlobalsResult.Ok (__tl_make-array tli.TliCompactGlobal 0))))
-  (let
-    [start : i64 directory.compact-ir-offset]
-    [length : i64 directory.compact-bodies-start]
-    [rd : binary.CompilerIncrementalBinaryReader
-      (tli-section-reader directory start length directory.owned-bytes)]
-    [items : (__tl_dyn-array tli.TliCompactGlobal)
-      (tli-read-compact-globals! (&mut rd) (& directory.pool) true)]
-    (cursor.read-u32! (&mut rd.cursor))
-    (tli-check-end! (&mut rd))
-    (if rd.cursor.ok?
-      (TliCompactGlobalsResult.Ok items)
-      (TliCompactGlobalsResult.Err (tli-read-error (& rd))))))
+  (tli-read-compact-prefix! directory true))
 
 (define (tli-peek-compact-body-header
   [directory : (& directory TliDirectory)]
   [rel-offset : i64]
   [length : i64]
   [expected-sha : (& (Array u8 32))]) : TliCompactBodyHeaderResult
+  (match (tli-compact-prefix directory)
+    [(TliCompactPrefixResult.Err error)
+      (return (TliCompactBodyHeaderResult.Err error))]
+    [(TliCompactPrefixResult.Ok _) unit])
   (when
     (not (tli-compact-body-range-present? directory rel-offset length))
     (return
@@ -4362,6 +4406,10 @@
   [rel-offset : i64]
   [length : i64]
   [expected-sha : (& (Array u8 32))]) : TliCompactBodyResult
+  (match (tli-compact-prefix directory)
+    [(TliCompactPrefixResult.Err error)
+      (return (TliCompactBodyResult.Err error))]
+    [(TliCompactPrefixResult.Ok _) unit])
   (when
     (not (tli-compact-body-range-present? directory rel-offset length))
     (return
@@ -4421,6 +4469,13 @@
     [(TliDirectoryResult.Err error) (TliBundleResult.Err error)]
     [(TliDirectoryResult.Ok directory)
       (let
+        ;; A whole-bundle decode reads the compact globals before any record,
+        ;; as a record's body slices are bounded by them.
+        [cglobals : (__tl_dyn-array tli.TliCompactGlobal)
+          (match (tli-decode-compact-globals (& directory))
+            [(TliCompactGlobalsResult.Err error)
+              (return (TliBundleResult.Err error))]
+            [(TliCompactGlobalsResult.Ok g) g])]
         [count : i64 (array-length directory.entries)]
         [owned : i64
           (+
@@ -4457,18 +4512,13 @@
                 (set! (array-ref modules index) record)
                 (set! owned used)]))
           (let
-            [cglobals : (__tl_dyn-array tli.TliCompactGlobal)
-              (match (tli-decode-compact-globals (& directory))
-                [(TliCompactGlobalsResult.Err error)
-                  (return (TliBundleResult.Err error))]
-                [(TliCompactGlobalsResult.Ok g) g])]
             [cbodies : (__tl_dyn-array tli.TliCompactBodyEntry)
               (__tl_make-array tli.TliCompactBodyEntry body-total)]
             [bpos : i64 0]
             ;; Body slices as (name = offset, index = length) order keys.
             [spans : keys.Vec (keys.with-capacity body-total)]
             (when
-              (!= body-total directory.compact-body-count)
+              (!= body-total (array-ref directory.compact-prefix 1))
               (return
                 (TliBundleResult.Err
                   (tli.TliDecodeFailure
@@ -4538,7 +4588,7 @@
             (key_sort.sort! (&mut spans) tli-key-less?)
             (let
               [slots (keys.slots (& spans))]
-              [next : i64 directory.compact-bodies-start]
+              [next : i64 (array-ref directory.compact-prefix 0)]
               (for [k (iterator.range 0 body-total)]
                 (let
                   [span : TliOrderKey (array-ref slots k)]

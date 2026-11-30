@@ -370,6 +370,10 @@
                     "compile: --trace-passes was provided more than once")
                   (set! request.trace-passes true))]
               [else (compile-cli-unknown-argument! (&mut args))])))
+        (cli_option.cli-option-validate-target-cfg!
+          (&mut args)
+          (& options)
+          true)
         (let
           [resolved : compiler_load.ResolvedCompilerConfig
             (compiler_load.compiler-resolve-source-config (& options))]
@@ -487,6 +491,7 @@
                   (set! has-windows-coff-plan true)
                   (+= args.next 1)])]
             [else (compile-cli-unknown-argument! (&mut args))])))
+      (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
       (let
         [resolved : compiler_load.ResolvedCompilerConfig
           (compiler_load.compiler-resolve-source-config (& options))]
@@ -698,7 +703,9 @@
       [doctest-status : i64
         (doc_test.doc-test-typecheck-file-status
           (owned_view.compiler-owned-shared-view input-path)
-          (owned_view.compiler-owned-shared-view stdlib-roots))]
+          (owned_view.compiler-owned-shared-view stdlib-roots)
+          (compiler_driver_core.compiler-driver-target-cfg-from-backend target)
+          cfgs)]
       (if (= doctest-status 0)
         (let
           ;; The target cfgs (and their builtin-id table) are built only for
@@ -978,7 +985,9 @@
       [doctest-status : i64
         (doc_test.doc-test-typecheck-file-status
           (owned_view.compiler-owned-shared-view input-path)
-          (owned_view.compiler-owned-shared-view stdlib-roots))]
+          (owned_view.compiler-owned-shared-view stdlib-roots)
+          target_cfg.CompilerTargetCfg.Windows
+          cfgs)]
       (if (= doctest-status 0)
         (begin
           (cfg

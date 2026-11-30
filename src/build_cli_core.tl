@@ -8826,6 +8826,11 @@
         (& graph-options.paths.sysroot)
         (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
     (unless
+      (build_run_core.source-tool-validate-package-target-cfg
+        (& normalized-path)
+        (& resolved.values))
+      (return 1))
+    (unless
       (string.eq sysroot-error "")
       (events.report-error sysroot-error)
       (return 1))
@@ -9125,6 +9130,7 @@
         (when
           (> (string.string-length (& sysroot-error)) 0)
           (cli_option.cli-args-fail! (&mut args) sysroot-error))))
+    (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
     (cond
       [args.failed (Err args.error)]
       [has-source
@@ -9208,6 +9214,17 @@
       1]
     [(Ok manifest)
       (let
+        [resolved : load.ResolvedCompilerConfig
+          (load.compiler-pkg-resolve-root-config
+            (& manifest.settings)
+            (& (load.compiler-load-dirname (& manifest-path)))
+            (& options))]
+        [_validated : unit
+          (unless
+            (build_run_core.source-tool-validate-package-target-cfg
+              (& manifest-path)
+              (& resolved.values))
+            (return 1))]
         [graph-options : cli_option.CliCompileOptions
           (build-package-graph-options (& manifest) options)]
         [tools : native_tools.SourceToolBindings

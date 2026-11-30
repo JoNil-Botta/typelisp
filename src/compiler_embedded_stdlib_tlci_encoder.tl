@@ -265,7 +265,8 @@
 ;; group is coded after. Each frame is cut into overlapping blocks; a block
 ;; scores the frames-but-one count of every sampled k-byte string it holds that
 ;; no chosen block holds yet, and the best block is taken until the dictionary
-;; is full. The first choice is placed last, nearest the frames.
+;; is full. The first choice is placed last, nearest the frames. The TLCI
+;; catalog uses the block and k-byte widths below.
 (define (compiler-embedded-stdlib-tlci-encoder-kmer-bytes) : i64
   12)
 
@@ -277,11 +278,12 @@
 
 (define (compiler-embedded-stdlib-tlci-encoder-kmer-slot
   [image : (& image (__tl_dyn-array u8))]
-  [at : i64]) : i64
+  [at : i64]
+  [k : i64]) : i64
   (let
     [hash : i64 0]
     [index : i64 0]
-    (while (< index (compiler-embedded-stdlib-tlci-encoder-kmer-bytes))
+    (while (< index k)
       (set!
         hash
         (bit-and
@@ -290,14 +292,17 @@
       (set! index (+ index 1)))
     (% hash (compiler-embedded-stdlib-tlci-encoder-kmer-slots))))
 
-;; The dictionary for the native frames (every frame but the surface), at most
-;; `size` bytes.
+;; The dictionary for the frames from `first` on, at most `size` bytes of
+;; `block`-byte blocks scored by `k`-byte strings: the TLCI catalog trains on
+;; its native frames (every frame but the surface), the embedded stdlib sources
+;; on all of theirs.
 (define (compiler-embedded-stdlib-tlci-encoder-dictionary
   [images : (& images (__tl_dyn-array (__tl_dyn-array u8)))]
-  [size : i64]) : (__tl_dyn-array u8)
+  [first : i64]
+  [size : i64]
+  [block : i64]
+  [k : i64]) : (__tl_dyn-array u8)
   (let
-    [k : i64 (compiler-embedded-stdlib-tlci-encoder-kmer-bytes)]
-    [block : i64 (compiler-embedded-stdlib-tlci-encoder-dictionary-block)]
     [slots : i64 (compiler-embedded-stdlib-tlci-encoder-kmer-slots)]
     [count : i64 (array-length images)]
     [frequency : (__tl_dyn-array i64) (__tl_make-array i64 slots)]
@@ -306,7 +311,7 @@
     [hashes : (__tl_dyn-array (__tl_dyn-array i64))
       (__tl_make-array (__tl_dyn-array i64) count)]
     [candidates : i64 0]
-    [frame : i64 1]
+    [frame : i64 first]
     (while (< frame count)
       (let
         [image : (& images (__tl_dyn-array u8)) (& (array-ref images frame))]
@@ -319,7 +324,7 @@
         (while (< at positions)
           (let
             [slot : i64
-              (compiler-embedded-stdlib-tlci-encoder-kmer-slot image at)]
+              (compiler-embedded-stdlib-tlci-encoder-kmer-slot image at k)]
             (set! (array-ref row at) slot)
             (when
               (!= (array-ref last slot) frame)
@@ -338,7 +343,7 @@
       [picks : (__tl_dyn-array i64) (__tl_make-array i64 wanted)]
       [picked : i64 0]
       [next : i64 0]
-      (set! frame 1)
+      (set! frame first)
       (while (< frame count)
         (let
           [start : i64 0]

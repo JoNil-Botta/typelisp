@@ -144,7 +144,10 @@
       [dictionary : (__tl_dyn-array u8)
         (encoder.compiler-embedded-stdlib-tlci-encoder-dictionary
           images
-          (codec.compiler-embedded-stdlib-tlci-codec-dictionary-bytes))]
+          1
+          (codec.compiler-embedded-stdlib-tlci-codec-dictionary-bytes)
+          (encoder.compiler-embedded-stdlib-tlci-encoder-dictionary-block)
+          (encoder.compiler-embedded-stdlib-tlci-encoder-kmer-bytes))]
       [history : i64 (array-length (& dictionary))]
       [frequencies : encoder.CompilerEmbeddedStdlibTlciEncoderFrequencies
         (begin

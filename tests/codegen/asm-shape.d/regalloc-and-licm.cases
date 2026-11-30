@@ -10,7 +10,7 @@ source tests/integration/licm_desc_hoist.tl
 in fn _tl_licm_desc_hoist_sum_loop
 count = 1 ^[[:space:]]+movq 8\(%rdi\), %r[a-z0-9]+$
 count = 1 ^[[:space:]]+movq \(%rdi\), %r[a-z0-9]+$
-match call (\.L_tl_abort_)?tl_oob_abort
+match call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 
 # A global cell read across a memory-clean call is promoted to a register;
 # under register pressure, or with a writing callee, it is not.

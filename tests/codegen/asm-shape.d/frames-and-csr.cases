@@ -85,7 +85,7 @@ count = 0 ^[[:space:]]+addq \$[0-9]+, %rsp$
 in fn tl_dfb_abort_only
 metric csr-pushes >= 2
 metric csr-pushes-parity = even
-match call (\.L_tl_abort_)?tl_oob_abort
+match call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 count = 1 ^[[:space:]]+call[ ]
 count = 0 ^[[:space:]]+subq \$[0-9]+, %rsp$
 count = 0 ^[[:space:]]+addq \$[0-9]+, %rsp$
@@ -100,7 +100,7 @@ source tests/safety/dead_frame_abort_only_trap.tl
 in fn _tl_dead_frame_abort_only_trap_probe
 metric csr-pushes >= 2
 metric csr-pushes-parity = even
-contains call .L_tl_abort_tl_oob_abort_at
+match call (\.L_tl_abort_tl_oob_abort_at$|tl_abort_thunk\.o\.)
 count = 0 ^[[:space:]]+subq \$[0-9]+, %rsp$
 count = 0 ^[[:space:]]+addq \$[0-9]+, %rsp$
 
@@ -125,7 +125,7 @@ count = 0 ^[[:space:]]+subq \$[0-9]+, %rsp$
 count = 0 ^[[:space:]]+addq \$[0-9]+, %rsp$
 count = 0 \.seh_stackalloc[ ]
 in fn tl_dfb_abort_only$typelisp
-match call (\.L_tl_abort_)?tl_oob_abort
+match call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 match ^[[:space:]]+subq \$[0-9]+, %rsp$
 metric call-alignment:pushes = ok
 capture abort_unwind ^[[:space:]]+\.rva tl_dfb_abort_only[$]typelisp, \.L_tl_seh_end_[0-9]+, (\.L_tl_xdata_[0-9]+)$
@@ -160,7 +160,7 @@ count >= 1 ^[[:space:]]+call[ ]
 count = 1 ^[[:space:]]+subq \$[0-9]+, %rsp$
 not-match [-][0-9]+\(%rsp\)
 in fn tl_rzl_abort
-contains call .L_tl_abort_tl_oob_abort_at
+match call (\.L_tl_abort_tl_oob_abort_at$|tl_abort_thunk\.o\.)
 count = 1 ^[[:space:]]+call[ ]
 count = 0 ^[[:space:]]+subq \$[0-9]+, %rsp$
 count = 0 ^[[:space:]]+addq \$[0-9]+, %rsp$

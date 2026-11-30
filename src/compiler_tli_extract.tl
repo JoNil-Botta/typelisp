@@ -3152,8 +3152,8 @@
 
 (define (tli-typecheck-for-extract-and-lower-with-templates
   [request : api.TypecheckRequest]
-  [_capture-templates? : bool]
-  [_templates : (&mut TliPackageTemplates)])
+  [capture-templates? : bool]
+  [templates : (&mut TliPackageTemplates)])
   (:cold) : tc.ResultCompilerTypecheckChecked
   (let
     [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
@@ -3161,13 +3161,18 @@
       (unsafe
         (ast.ast-node-pool-context-install! request.pools))]
     [result : tc.ResultCompilerTypecheckChecked
-      (tli-typecheck-for-extract-and-lower-bound request)]
+      (tli-typecheck-for-extract-and-lower-bound
+        request
+        capture-templates?
+        templates)]
     (unsafe
       (ast.ast-pool-selection-restore! saved))
     result))
 
 (define (tli-typecheck-for-extract-and-lower-bound
-  [request : api.TypecheckRequest])
+  [request : api.TypecheckRequest]
+  [_capture-templates? : bool]
+  [_templates : (&mut TliPackageTemplates)])
   (:cold) : tc.ResultCompilerTypecheckChecked
   (let
     [observer-job : tc.TcJobState request.job-state]
@@ -3260,7 +3265,8 @@
                                   _templates)
                                 (Ok expanded expanded-paths))
                               (Ok expanded expanded-paths))]
-                          (ast.ast-node-pool-context-install! pools)
+                          (unsafe
+                            (ast.ast-node-pool-context-install! pools))
                           (intern.intern-compat-state-install! (& intern-state))
                           (match checked-input
                             [(Err diag-box)

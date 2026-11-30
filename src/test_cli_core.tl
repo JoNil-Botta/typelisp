@@ -1,3 +1,4 @@
+(import cli_event_core as events)
 (import package_profile_core as pkg_profile)
 
 ;; test_cli_core.tl - Selfhost test command logic.
@@ -2462,10 +2463,15 @@
                   [(ResultCompilerTypecheck.Ok _) (ResultTlTestInlineCheck.Ok)]
                   [(ResultCompilerTypecheck.Err diag)
                     (ResultTlTestInlineCheck.Err
-                      (tltest-render-source-diagnostic
-                        source
-                        diagnostic-source
-                        (cdiag.compiler-diagnostic-list-first (deref diag))))]))])))]))
+                      (if (events.machine?)
+                        (begin
+                          (driver.compiler-driver-emit-diagnostics!
+                            (& (__tl-box-place diag)))
+                          "")
+                        (tltest-render-source-diagnostic
+                          source
+                          diagnostic-source
+                          (cdiag.compiler-diagnostic-list-first (deref diag)))))]))])))]))
 
 (define (tltest-inline-typecheck-loaded
   [source : String]
@@ -2488,7 +2494,7 @@
     invocation)
     [(ResultTlTestInlineCheck.Ok) 0]
     [(ResultTlTestInlineCheck.Err message)
-      (io.print-error message)
+      (events.report-error message)
       1]))
 
 (define (tltest-inline-stdlib-source?
@@ -2553,7 +2559,7 @@
             (& (tltest-invocation)))]
         [(Err diag)
           (ResultTlTestInlineCheck.Err
-            (driver.compiler-driver-render-source-diagnostic
+            (driver.compiler-driver-emit-or-render-source-diagnostic
               (tltest-diagnostic-with-source-fallback source (deref diag))))]))))
 
 (define (tltest-inline-typecheck-file-with-cfg
@@ -2568,7 +2574,7 @@
     cache-scope-prefix)
     [(ResultTlTestInlineCheck.Ok) 0]
     [(ResultTlTestInlineCheck.Err message)
-      (io.print-error message)
+      (events.report-error message)
       1]))
 
 ;; `stdlib.tli` is built without `--cfg test`. Strip `test` only when opening

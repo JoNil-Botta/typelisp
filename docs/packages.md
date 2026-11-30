@@ -308,13 +308,37 @@ pool reset and image release/remap cycles.
 resolution and build profile rules, then executes `bin` package artifacts;
 runtime arguments are passed after `--`.
 
-Windows `staticlib` archives are byte-reproducible when their COFF object input
-is unchanged. TypeLisp invokes discovered MSVC `lib.exe` with `/Brepro`, or
-falls back to `llvm-ar --format=coff rcsD`. `TYPELISP_WINDOWS_LIB` may override
-the executable with a path or PATH-resolved name whose basename is
-`lib[.exe]` or `llvm-ar[.exe]`; TypeLisp selects the corresponding deterministic
-argument contract. Other basenames, including `llvm-lib`, are rejected rather
-than silently producing a timestamp-bearing archive.
+TypeLisp writes GNU `.a` archives on Linux and Microsoft COFF `.lib`
+archives on Windows. The in-process assemblers provide the object bytes and
+their defined external symbols. The archive writer preserves module order and
+uses logical member names derived from package and module identities. The GNU
+index follows member order and each member's export order. The Microsoft
+library adds a second index sorted by symbol bytes, with ties in first-index
+order. Ordinary members use zero timestamps, user IDs and group IDs and
+fixed member modes. The Microsoft long-name member uses blank metadata.
+
+The package freshness record includes the archive profile, the
+in-process assembler route, and a digest of the published archive bytes,
+including logical member identities, object bytes, and export indexes.
+The producer identity, manifest and source inputs govern when those bytes
+are regenerated. A failed render or
+staged write preserves the previous generation. Owned archives require no
+external archiver. `TYPELISP_WINDOWS_LIB` remains visible in native-tool
+configuration reports for the external tool binding. Explicit native archives,
+including C-wrapper libraries, are passed to the final linker in manifest
+order.
+
+The owned archive route consumes resolved assembler inventories directly.
+A checked adapter from `CompilerObjectImage` and route selection based on
+direct-object eligibility remain open in
+[#7480](https://github.com/JoNil-Botta/typelisp/issues/7480) and
+[#7395](https://github.com/JoNil-Botta/typelisp/issues/7395).
+
+The stdlib sysroot builder checks the staged interface and archive before
+publishing the target directory. Publishers serialize per output target.
+New directories install in one rename, and hosts with directory exchange
+can replace an existing pair in one operation. The portable replacement
+path restores both previous files if publication fails.
 
 Dependencies may be local paths or git/GitHub pins (`rev`, `tag`, or
 `branch`). Remote pins resolve through `typelisp.lock` — a deterministic

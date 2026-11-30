@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/SPEC_COVERAGE.md	stage2-docs-pages-build-path	@docs	Specification coverage inventory.

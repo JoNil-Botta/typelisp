@@ -18,9 +18,7 @@
 ;; entry.
 ;;
 ;; This is a main-free core (like the other `*_cli_core.tl` modules): the entry
-;; `compile-cli-run [count]` dispatches and executes a command, reading `(io.arg 1)`
-;; as the command name. The unified `main.tl` dispatcher calls it, so the single
-;; binary drives the compiler.
+;; `compile-cli-run [count]` reads the filtered argv from the public dispatcher.
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
@@ -34,6 +32,7 @@
 (import stdlib.vector)
 (import (vector.vector String) as cli_svec)
 (import cli_option_core as cli_option)
+(import cli_event_core as events)
 (import build_run_core)
 (import compiler_target_cfg_core as target_cfg)
 (import compiler_allocation_profile as allocation_profile)
@@ -44,7 +43,9 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_build_identity as build_identity))
-(import compiler_diagnostic as cdiag)
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_diagnostic as cdiag))
 (import compiler_load as load)
 (import compiler_intern as ci)
 (import compiler_lower as lower)
@@ -256,6 +257,40 @@
       "compile: --no-entry was provided more than once")
     (set! request.no-entry true)))
 
+(define (compile-cli-file-options)
+  (:cold) : String
+  (str_cat.str-cat
+    "--stdlib-root <dir> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
+     --debug|-g|--backtrace --backend-mode <mode> --profile-allocations
+     --extra-tli <file> -o <file> --pic --no-entry --emit-ir --emit-tli
+     --dump-ir --verify-ir --trace-passes "
+    (tli_cli.tli-sysroot-cli-options)))
+
+(define (compile-cli-batch-options)
+  (:cold) : String
+  (str_cat.str-cat
+    "--stdlib-root <dir> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
+   --debug|-g|--backtrace --backend-mode <mode> --profile-allocations
+   --extra-tli <file> -o --emit-ir --emit-tli --pic --no-entry --verify-ir
+   --prefix-cache-stats --windows-coff-plan "
+    (tli_cli.tli-sysroot-cli-options)))
+
+;; Choose the same option table as dispatch, allowing a leading format pair
+;; before the source or --batch. The optional dump point and the COFF plan
+;; operand are consumed by the parser and cannot spell --message-format.
+(define (compile-message-cli-options)
+  (:cold) : String
+  (let
+    [mode-index : i64
+      (if (string.eq (io.arg 2) "--message-format")
+        4
+        2)]
+    (if (and
+      (< mode-index (io.arg-count))
+      (string.eq (io.arg mode-index) "--batch"))
+      (compile-cli-batch-options)
+      (compile-cli-file-options))))
+
 (define (compile-cli-config-from
   [input-idx : i64]
   [args : cli_option.CliArgs]
@@ -266,14 +301,7 @@
     [(cli_option.cli-flag? (cli_option.cli-args-at (& args) input-idx))
       (Err "compile: expected source path before flags")]
     [else
-      (set!
-        args.specs
-        (str_cat.str-cat
-          "--stdlib-root <dir> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
-               --debug|-g|--backtrace --backend-mode <mode> --profile-allocations
-               --extra-tli <file> -o <file> --pic --no-entry --emit-ir --emit-tli
-               --dump-ir --verify-ir --trace-passes "
-          (tli_cli.tli-sysroot-cli-options)))
+      (set! args.specs (compile-cli-file-options))
       (set! args.next (+ input-idx 1))
       (let
         [input-path : String (cli_option.cli-args-at (& args) input-idx)]
@@ -402,14 +430,7 @@
     (let
       [_ : unit
         (begin
-          (set!
-            args.specs
-            (str_cat.str-cat
-              "--stdlib-root <dir> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
-                 --debug|-g|--backtrace --backend-mode <mode> --profile-allocations
-                 --extra-tli <file> -o --emit-ir --emit-tli --pic --no-entry --verify-ir
-                 --prefix-cache-stats --windows-coff-plan "
-              (tli_cli.tli-sysroot-cli-options)))
+          (set! args.specs (compile-cli-batch-options))
           (set! args.next (+ batch-path-idx 1)))]
       [batch-path : String (cli_option.cli-args-at (& args) batch-path-idx)]
       [options : cli_option.CliCompileOptions
@@ -525,7 +546,7 @@
 
 (define (compile-cli-print-ir-verification-error [message : String])
   (:cold) : unit
-  (io.print-error
+  (events.report-error
     (str_cat.str-cat "compile: IR verification failed: " message "\n")))
 
 (define (compile-cli-reject-result-on-ir-verification
@@ -535,8 +556,10 @@
   (match result
     [(Ok _ advisories)
       (compiler_driver_core.compiler-driver-print-advisories (& advisories))]
-    [(Err _ advisories)
-      (compiler_driver_core.compiler-driver-print-advisories (& advisories))])
+    [(Err diag advisories)
+      (compiler_driver_core.compiler-driver-print-advisories (& advisories))
+      (compiler_driver_core.compiler-driver-emit-diagnostic!
+        (& (__tl-box-place diag)))])
   (compile-cli-print-ir-verification-error message)
   1)
 
@@ -547,8 +570,10 @@
   (match result
     [(Ok _ advisories)
       (compiler_driver_core.compiler-driver-print-advisories (& advisories))]
-    [(Err _ advisories)
-      (compiler_driver_core.compiler-driver-print-advisories (& advisories))])
+    [(Err diag advisories)
+      (compiler_driver_core.compiler-driver-print-advisories (& advisories))
+      (compiler_driver_core.compiler-driver-emit-diagnostic!
+        (& (__tl-box-place diag)))])
   (compile-cli-print-ir-verification-error message)
   1)
 
@@ -559,15 +584,18 @@
   (match result
     [(Ok _ advisories)
       (compiler_driver_core.compiler-driver-print-advisories (& advisories))]
-    [(Err _ advisories)
-      (compiler_driver_core.compiler-driver-print-advisories (& advisories))])
+    [(Err diag advisories)
+      (compiler_driver_core.compiler-driver-print-advisories (& advisories))
+      (compiler_driver_core.compiler-driver-emit-diagnostic!
+        (& (__tl-box-place diag)))])
   (compile-cli-print-ir-verification-error message)
   1)
 
 (define (compile-cli-write-result-with-ir-verification
   [state : compiler_driver_core.CompilerDriverState]
   [result : compiler_driver_core.ResultCompilerDriver]
-  [output-path : String])
+  [output-path : String]
+  [target : be_state.CompilerBackendTarget])
   (:cold) : i64
   (let
     [message : String (opt.compiler-opt-debug-verification-error)]
@@ -576,12 +604,14 @@
       (compiler_driver_core.compiler-driver-write-result
         (compiler_driver_core.compiler-driver-state-profile state)
         result
+        target
         output-path))))
 
 (define (compile-cli-write-buffer-result-with-ir-verification
   [state : compiler_driver_core.CompilerDriverState]
   [result : compiler_driver_core.ResultCompilerDriverBuffer]
-  [output-path : String])
+  [output-path : String]
+  [target : be_state.CompilerBackendTarget])
   (:cold) : i64
   (let
     [message : String (opt.compiler-opt-debug-verification-error)]
@@ -591,13 +621,15 @@
         (compiler_driver_core.compiler-driver-state-profile state)
         (compiler_driver_core.compiler-driver-state-typecheck state)
         result
+        target
         output-path
         (compiler_driver_core.compiler-driver-state-owned-lower-state state)))))
 
 (define (compile-cli-write-pic-result-with-ir-verification
   [state : compiler_driver_core.CompilerDriverState]
   [result : compiler_driver_core.ResultCompilerDriverPic]
-  [output-path : String])
+  [output-path : String]
+  [target : be_state.CompilerBackendTarget])
   (:cold) : i64
   (let
     [message : String (opt.compiler-opt-debug-verification-error)]
@@ -606,6 +638,7 @@
       (compiler_driver_core.compiler-driver-write-pic-result
         (compiler_driver_core.compiler-driver-state-profile state)
         result
+        target
         output-path))))
 
 ;; Whether this `compile` asks for the Linux shared-object code model
@@ -746,7 +779,8 @@
                             opt-level
                             backend-mode
                             emit-cfgs))
-                        output-path)
+                        output-path
+                        target)
                       (if pic
                         (compile-cli-write-pic-result-with-ir-verification
                           (owned_view.compiler-owned-shared-view state)
@@ -759,7 +793,8 @@
                             opt-level
                             backend-mode
                             emit-cfgs)
-                          output-path)
+                          output-path
+                          target)
                         (compile-cli-write-buffer-result-with-ir-verification
                           (owned_view.compiler-owned-shared-view state)
                           (compiler_driver_core.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
@@ -772,7 +807,8 @@
                             backend-mode
                             emit-cfgs
                             (not request.no-entry))
-                          output-path))))]
+                          output-path
+                          target))))]
                 (opt.compiler-opt-debug-leave! previous-debug)
                 (compiler_driver_core.compiler-driver-state-capture-session-floors!
                   state)
@@ -790,8 +826,12 @@
   [message : String])
   (:cold) : ResultCompileCliWindowsBatchEntry
   (match result
-    [(or (CoffObject _ advisories) (Assembly _ _ advisories) (Err _ advisories))
-      (compiler_driver_core.compiler-driver-print-advisories (& advisories))])
+    [(or (CoffObject _ advisories) (Assembly _ _ advisories))
+      (compiler_driver_core.compiler-driver-print-advisories (& advisories))]
+    [(Err diag advisories)
+      (compiler_driver_core.compiler-driver-print-advisories (& advisories))
+      (compiler_driver_core.compiler-driver-emit-diagnostic!
+        (& (__tl-box-place diag)))])
   (compile-cli-print-ir-verification-error message)
   (Err 1))
 
@@ -821,7 +861,7 @@
                 (byte_buf.str-as-bytes (& object)))
                 [(OkIoUnit) 0]
                 [(ErrIoUnit error)
-                  (io.print-error
+                  (events.report-error
                     (str_cat.str-cat
                       "compile: cannot write "
                       (owned_view.compiler-owned-shared-view object-path)
@@ -846,12 +886,10 @@
                 (compiler_driver_core.compiler-driver-state-profile _state)))
             (if (= write-status 0)
               (begin
-                (io.print-format
-                  "{}"
-                  (str_cat.str-cat
-                    "Wrote "
-                    (owned_view.compiler-owned-shared-view object-path)
-                    "\n"))
+                (compiler_driver_core.compiler-driver-report-compile-written
+                  (be_state.CompilerBackendTarget.Windows)
+                  "object"
+                  (& object-path))
                 (Ok "coff-object" object-path "none"))
               (Err write-status))))]
       [(Assembly asm category advisories)
@@ -882,15 +920,12 @@
               compile-profile
               (compiler_driver_core.compiler-driver-profile-finish-total
                 (compiler_driver_core.compiler-driver-state-profile _state)))
+            (compiler_driver_core.compiler-driver-report-compile-text-write
+              (be_state.CompilerBackendTarget.Windows)
+              (& assembly-path)
+              write-status)
             (if (= write-status 0)
-              (begin
-                (io.print-format
-                  "{}"
-                  (str_cat.str-cat
-                    "Wrote "
-                    (owned_view.compiler-owned-shared-view assembly-path)
-                    "\n"))
-                (Ok "assembly" assembly-path category))
+              (Ok "assembly" assembly-path category)
               (Err write-status))))]
       [(Err diag advisories)
         (begin
@@ -904,9 +939,8 @@
             compile-profile
             (compiler_driver_core.compiler-driver-profile-finish-total
               (compiler_driver_core.compiler-driver-state-profile _state)))
-          (io.print-error
-            (compiler_driver_core.compiler-driver-render-source-diagnostic
-              (cdiag.compiler-diagnostic-box-shared-view diag)))
+          (compiler_driver_core.compiler-driver-report-source-diagnostic
+            (deref diag))
           (Err 1))])))
 
 (define (compile-cli-run-windows-batch-file
@@ -1078,7 +1112,7 @@
           cfgs
           (or ran-preflight has-inline-tests))
         (begin
-          (io.print-error
+          (events.report-error
             (str_cat.str-cat "\ncompile: batch source failed: " input-path "\n"))
           status)))))
 
@@ -1128,7 +1162,7 @@
 
 (define (compile-cli-batch-line-error [line : i64] [message : String])
   (:cold) : i64
-  (io.print-error
+  (events.report-error
     (str_cat.str-cat
       "compile: malformed --batch line "
       (string.int->string line)
@@ -1465,7 +1499,7 @@
             (arena.raw-handle compat)
             request)
           (begin
-            (io.print-error
+            (events.report-error
               (str_cat.str-cat
                 "\ncompile: batch source failed: "
                 input-path
@@ -1721,7 +1755,7 @@
             results
             request)
           (begin
-            (io.print-error
+            (events.report-error
               (str_cat.str-cat
                 "\ncompile: batch source failed: "
                 input-path
@@ -1759,10 +1793,13 @@
       (& plan-path)
       (byte_buf.str-as-bytes (& contents)))
       [(OkIoUnit)
-        (io.print-format "{}" (str_cat.str-cat "Wrote " plan-path "\n"))
+        (compiler_driver_core.compiler-driver-report-compile-written
+          (be_state.CompilerBackendTarget.Windows)
+          "result-plan"
+          (& plan-path))
         0]
       [(ErrIoUnit error)
-        (io.print-error
+        (events.report-error
           (str_cat.str-cat
             "compile: cannot write Windows COFF result plan "
             plan-path
@@ -1923,7 +1960,7 @@
   (match (fs.try-remove-file-if-exists (& plan-path))
     [(OkIoUnit) 0]
     [(ErrIoUnit error)
-      (io.print-error
+      (events.report-error
         (str_cat.str-cat
           "compile: cannot remove stale Windows COFF result plan "
           plan-path
@@ -1968,39 +2005,47 @@
               (be_state.compiler-backend-state-set-shared-object-code-model!
                 (compiler_driver_core.compiler-driver-state-backend (& state))
                 request.shared-object)
-              (if has-windows-coff-plan
-                (let
-                  [remove-status : i64
+              (let
+                [remove-status : i64
+                  (if has-windows-coff-plan
                     (compile-cli-remove-stale-windows-batch-plan
-                      (owned_view.compiler-owned-shared-view
-                        windows-coff-plan-path))]
-                  (if (= remove-status 0)
-                    (compile-cli-run-windows-batch-from
-                      (owned_view.compiler-owned-shared-view state)
-                      (byte_buf.to-string (io.read-file batch-path))
-                      0
-                      1
-                      windows-coff-plan-path
-                      target
-                      stdlib-roots
-                      cfgs
-                      backend-mode
-                      opt-level
-                      request)
-                    remove-status))
-                (compile-cli-run-batch-from
-                  (owned_view.compiler-owned-shared-view state)
-                  (byte_buf.to-string (io.read-file batch-path))
-                  0
-                  1
-                  emit-ir
-                  has-target
-                  target
-                  stdlib-roots
-                  cfgs
-                  backend-mode
-                  opt-level
-                  request)))]
+                      (string.copy (& windows-coff-plan-path)))
+                    0)]
+                (if (not (= remove-status 0))
+                  remove-status
+                  (match (if (events.machine?)
+                    (io.try-read-file (& batch-path))
+                    (io.OkIoBytes (io.read-file batch-path)))
+                    [(ErrIoBytes _)
+                      (events.report-error "tl: read-file failed\n")
+                      134]
+                    [(OkIoBytes contents)
+                      (if has-windows-coff-plan
+                        (compile-cli-run-windows-batch-from
+                          (owned_view.compiler-owned-shared-view state)
+                          (byte_buf.to-string contents)
+                          0
+                          1
+                          windows-coff-plan-path
+                          target
+                          stdlib-roots
+                          cfgs
+                          backend-mode
+                          opt-level
+                          request)
+                        (compile-cli-run-batch-from
+                          (owned_view.compiler-owned-shared-view state)
+                          (byte_buf.to-string contents)
+                          0
+                          1
+                          emit-ir
+                          has-target
+                          target
+                          stdlib-roots
+                          cfgs
+                          backend-mode
+                          opt-level
+                          request))]))))]
           (if request.prefix-cache-stats
             (compiler_driver_core.compiler-driver-state-prefix-cache-print-stats
               state
@@ -2203,7 +2248,7 @@
             false)
             [(Err tli-msg)
               (compiler_driver_core.compiler-driver-finish-tli-hydrated-serial-session!)
-              (io.print-error tli-msg)
+              (events.report-error tli-msg)
               1]
             [(Ok)
               (match (compiler_driver_core.compiler-driver-load-file-with-runtime
@@ -2211,22 +2256,26 @@
                 (cli_svec.clone-vec (& stdlib-roots))
                 emit-cfgs)
                 [(Err diag)
+                  (compiler_driver_core.compiler-driver-emit-diagnostic!
+                    (& (__tl-box-place diag)))
                   (compiler_driver_core.compiler-driver-finish-tli-hydrated-serial-session!)
-                  (let
-                    [source-read? : bool
-                      (match (cdiag.compiler-diagnostic-code
-                        (& (__tl-box-place diag)))
-                        [(CompilerDiagnosticSomeString code)
-                          (string.eq
-                            code
-                            (cdiag.compiler-diagnostic-code-load-source-read))]
-                        [_ false])]
-                    (io.print-error
-                      (if source-read?
-                        (compiler_driver_core.compiler-driver-render-source-diagnostic
-                          (deref diag))
-                        (cdiag.compiler-diagnostic-render
-                          (& (__tl-box-place diag))))))
+                  (unless
+                    (events.machine?)
+                    (let
+                      [source-read? : bool
+                        (match (cdiag.compiler-diagnostic-code
+                          (& (__tl-box-place diag)))
+                          [(CompilerDiagnosticSomeString code)
+                            (string.eq
+                              code
+                              (cdiag.compiler-diagnostic-code-load-source-read))]
+                          [_ false])]
+                      (io.print-error
+                        (if source-read?
+                          (compiler_driver_core.compiler-driver-render-source-diagnostic
+                            (deref diag))
+                          (cdiag.compiler-diagnostic-render
+                            (& (__tl-box-place diag)))))))
                   1]
                 [(Ok decls paths modules _)
                   (let
@@ -2258,12 +2307,16 @@
                     (set! request.retain-global-call-effects true)
                     (match (tc_api.typecheck-compiler-request-checked request)
                       [(or (Partial diagnostics _ _ _) (Err diagnostics))
+                        (compiler_driver_core.compiler-driver-emit-diagnostics!
+                          (& (__tl-box-place diagnostics)))
                         (tc_core.tc-global-call-effects-finish! job)
                         (compiler_driver_core.compiler-driver-finish-tli-hydrated-serial-session!)
-                        (io.print-error
-                          (compiler_driver_core.compiler-driver-render-source-diagnostic
-                            (cdiag.compiler-diagnostic-list-first
-                              (& (__tl-box-place diagnostics)))))
+                        (unless
+                          (events.machine?)
+                          (io.print-error
+                            (compiler_driver_core.compiler-driver-render-source-diagnostic
+                              (cdiag.compiler-diagnostic-list-first
+                                (& (__tl-box-place diagnostics))))))
                         1]
                       [(Ok _ ctx env checked-paths)
                         (let
@@ -2301,7 +2354,7 @@
                           (if (not
                             (tli_extract.tli-extract-pin-imports! (&mut bundle)))
                             (begin
-                              (io.print-error
+                              (events.report-error
                                 "compile: TLI import cycle cannot pin module record digests\n")
                               1)
                             (let
@@ -2313,12 +2366,13 @@
                                 (& output-path)
                                 (byte_buf.as-bytes (& buf)))
                                 [(OkIoUnit)
-                                  (io.print-format
-                                    "{}"
-                                    (str_cat.str-cat "Wrote " output-path "\n"))
+                                  (compiler_driver_core.compiler-driver-report-compile-written
+                                    target
+                                    "tli"
+                                    (& output-path))
                                   0]
                                 [(ErrIoUnit error)
-                                  (io.print-error
+                                  (events.report-error
                                     (str_cat.str-cat
                                       "compile: cannot write "
                                       output-path
@@ -2332,7 +2386,7 @@
     (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci))
   (define (compile-cli-run-emit-tli [_config : CompileCliEmitTliConfig])
     (:cold) : i64
-    (io.print-error
+    (events.report-error
       "compile: --emit-tli requires checked frontend surface support\n")
     1))
 
@@ -2399,7 +2453,7 @@
     [(EmitTli config) (compile-cli-run-emit-tli config)]
     [(Batch config) (compile-cli-run-batch config request)]
     [(Error message)
-      (io.print-error message)
+      (events.report-error message)
       1]))
 
 (define (compile-cli-run [count : i64])
@@ -2426,7 +2480,9 @@
           ;; final machine-readable phase on its own line after failures.
           (if (= status 0)
             unit
-            (io.print-error "\n"))
+            (if (events.machine?)
+              (events.write-progress "\n")
+              (io.print-error "\n")))
           (compiler_driver_core.compiler-driver-allocation-profile-snapshot!
             "complete")
           (allocation_profile.compiler-allocation-profile-control! 3 "" "" 0)

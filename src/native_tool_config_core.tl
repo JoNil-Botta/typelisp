@@ -181,7 +181,7 @@
         (SourceToolBindings
           (source-tool-captured-command "ld" cwd path)
           (source-tool-captured-command cc.value cwd path)
-          (source-tool-captured-command "ar" cwd path)
+          (process.command "ar" (process.args-empty))
           (string.copy cwd)
           inherited-env
           (SourceToolOrigins
@@ -198,17 +198,16 @@
             "lld-link"
             cwd
             path)]
-        [lib : SourceToolSelection
-          (source-tool-windows-binding
+        ;; Preserve the legacy override setting for native-tool config reports.
+        ;; Owned archive production has no archiver to resolve from PATH or MSVC.
+        [lib : CompilerHostSetting
+          (source-tool-environment-setting
             "TYPELISP_WINDOWS_LIB"
-            "lib.exe"
-            "llvm-ar"
-            cwd
-            path)]
+            (CompilerHostSetting "llvm-ar" "target default"))]
         (SourceToolBindings
           link.command
           (process.command "" (process.args-empty))
-          lib.command
+          (process.command lib.value (process.args-empty))
           (string.copy cwd)
           inherited-env
           (SourceToolOrigins

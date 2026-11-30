@@ -549,11 +549,7 @@
       (let
         [end : i64
           (be_operand.compiler-backend-peephole-scan-byte-range data i n 10)]
-        [m : i64 i]
-        (while (and
-          (< m end)
-          (= (be_state.compiler-backend-peephole-byte-at data m) 32))
-          (+= m 1))
+        [m : i64 (compiler-backend-cold-line-first data i end)]
         (if (>= m end)
           unit
           (if (= (be_state.compiler-backend-peephole-byte-at data (- end 1)) 58)
@@ -585,14 +581,7 @@
               (set! delta 0)
               (set! valid true))
             (let
-              [tok : i64
-                (-
-                  (be_operand.compiler-backend-peephole-scan-byte-range
-                    data
-                    m
-                    end
-                    32)
-                  m)]
+              [tok : i64 (- (compiler-backend-cold-token-end data m end) m)]
               [te : i64 (+ m tok)]
               [kind : i64
                 (be_operand.compiler-backend-control-mnemonic-kind data m tok)]
@@ -1669,11 +1658,7 @@
         [end : i64
           (be_operand.compiler-backend-peephole-scan-byte-range data i n 10)]
         [nl : bool (< end n)]
-        [m : i64 i]
-        (while (and
-          (< m end)
-          (= (be_state.compiler-backend-peephole-byte-at data m) 32))
-          (+= m 1))
+        [m : i64 (compiler-backend-cold-line-first data i end)]
         (if (>= m end)
           ;; blank line: kept
           unit
@@ -1689,14 +1674,7 @@
               (set! valid true)
               (set! tail false))
             (let
-              [tok : i64
-                (-
-                  (be_operand.compiler-backend-peephole-scan-byte-range
-                    data
-                    m
-                    end
-                    32)
-                  m)]
+              [tok : i64 (- (compiler-backend-cold-token-end data m end) m)]
               [te : i64 (+ m tok)]
               [mnemonic-kind : i64
                 (be_operand.compiler-backend-control-mnemonic-kind data m tok)]
@@ -4095,23 +4073,13 @@
       (let
         [end : i64
           (be_operand.compiler-backend-peephole-scan-byte-range data i n 10)]
-        [m : i64 i]
-        (while (and
-          (< m end)
-          (= (be_state.compiler-backend-peephole-byte-at data m) 32))
-          (+= m 1))
+        [m : i64 (compiler-backend-cold-line-first data i end)]
         (if (and
           (< m end)
           (compiler-backend-peephole-mnemonic-call?
             data
             m
-            (-
-              (be_operand.compiler-backend-peephole-scan-byte-range
-                data
-                m
-                end
-                32)
-              m))
+            (- (compiler-backend-cold-token-end data m end) m))
           (or
             include-aborts?
             (compiler-backend-peephole-range-contains-substr?
@@ -4940,7 +4908,7 @@
     1))
 
 (define (compiler-backend-peephole-desc-last-reg
-  [line : be_state.CompilerBackendPeepholeLine]) : i64
+  [line : (& line be_state.CompilerBackendPeepholeLine)]) : i64
   (-
     (bit-and
       (shr line.regs compiler-backend-peephole-desc-reg-last-shift)
@@ -5024,10 +4992,10 @@
     [ms : i64 start]
     (if (and
       (< (+ start 4) end)
-      (= (be_state.compiler-backend-peephole-byte-at data start) 32)
-      (= (be_state.compiler-backend-peephole-byte-at data (+ start 1)) 32)
-      (= (be_state.compiler-backend-peephole-byte-at data (+ start 2)) 32)
-      (= (be_state.compiler-backend-peephole-byte-at data (+ start 3)) 32)
+      (=
+        (unsafe
+          (ptr-read (ptr-cast (ptr-offset data start) : (Ptr u32))))
+        538976288)
       (not (= (be_state.compiler-backend-peephole-byte-at data (+ start 4)) 32)))
       (set! ms (+ start 4))
       (while (and
@@ -5040,13 +5008,7 @@
           (< (+ ms 4) end)
           (= (be_state.compiler-backend-peephole-byte-at data (+ ms 4)) 32))
           4
-          (-
-            (be_operand.compiler-backend-peephole-scan-byte-range
-              data
-              ms
-              end
-              32)
-            ms))]
+          (- (compiler-backend-cold-token-end data ms end) ms))]
       [operand-start : i64 (+ ms mlen)]
       [has-operands : bool false]
       [comma : i64 -1]
@@ -5472,19 +5434,94 @@
       compiler-backend-sweep-line-flag-leaq)
     (= (shr meta compiler-backend-peephole-record-mem-count-shift) 1)))
 
-;; First non-space index of the record's line. Only the never-in-practice
-;; multi-reference fallback needs it, so it is recomputed instead of stored.
+;; The first two bytes of tokens hold (indent + 1) and mnemonic length.
+;; A zero byte in the first position means the span needs a byte scan.
+;; The prefix bits always describe the exact original spelling, including
+;; indentation. Zero for the entire word invalidates all of the facts.
+(define compiler-backend-peephole-token-valid : i64
+  65536)
+(define compiler-backend-peephole-token-branch : i64
+  131072)
+(define compiler-backend-peephole-token-jmp : i64
+  262144)
+(define compiler-backend-peephole-token-call : i64
+  524288)
+(define compiler-backend-peephole-token-reg-mask-known : i64
+  1048576)
+(define compiler-backend-peephole-token-reg-mask-shift : i64
+  21)
+(define compiler-backend-peephole-token-overwrite-shift : i64
+  35)
+
 (define (compiler-backend-peephole-record-mnemonic-start
   [rec : (& rec be_state.CompilerBackendPeepholeLineRecord)]) : i64
   (let
-    [data : (Ptr u8) (compiler-backend-peephole-record-data rec)]
-    [end : i64 (compiler-backend-peephole-record-end rec)]
-    [m : i64 (compiler-backend-peephole-record-start rec)]
-    (while (and
-      (< m end)
-      (= (be_state.compiler-backend-peephole-byte-at data m) 32))
-      (+= m 1))
-    m))
+    [start : i64 (compiler-backend-peephole-record-start rec)]
+    [indent : i64 (bit-and rec.tokens 255)]
+    (if (> indent 0)
+      (+ start (- indent 1))
+      (compiler-backend-cold-line-first
+        (compiler-backend-peephole-record-data rec)
+        start
+        (compiler-backend-peephole-record-end rec)))))
+
+(define (compiler-backend-peephole-record-mnemonic-end
+  [rec : (& rec be_state.CompilerBackendPeepholeLineRecord)]
+  [data : (Ptr u8)]
+  [ms : i64]
+  [end : i64]) : i64
+  (if (!= (bit-and rec.tokens 255) 0)
+    (+ ms (bit-and (shr rec.tokens 8) 255))
+    (compiler-backend-cold-token-end data ms end)))
+
+(define (compiler-backend-peephole-record-tokens
+  [line : (& line be_state.CompilerBackendPeepholeLine)]
+  [ms : i64]
+  [mlen : i64]
+  [end : i64]) : i64
+  (let
+    [data : (Ptr u8) line.data]
+    [indent : i64 (- ms (compiler-backend-peephole-desc-start line))]
+    ;; The streaming parser's four-byte shortcut can see a later space on
+    ;; oddly spaced input. Only cache that length if all four bytes are
+    ;; non-space, as required by the RMW scan's first-delimiter semantics.
+    [word : i64
+      (if (= mlen 4)
+        (cast
+          (unsafe
+            (ptr-read (ptr-cast (ptr-offset data ms) : (Ptr u32))))
+          : i64)
+        0)]
+    [x : i64 (bit-xor word 538976288)]
+    [exact-length? : bool
+      (or
+        (!= mlen 4)
+        (= (bit-and (bit-and (- x 16843009) (bit-not x)) 2155905152) 0))]
+    [tokens : i64
+      (bit-or
+        compiler-backend-peephole-token-valid
+        (if (and (< indent 255) (<= mlen 255) exact-length?)
+          (bit-or (+ indent 1) (shl mlen 8))
+          0))]
+    (when
+      (and (= indent 4) (< ms end))
+      (let
+        [b0 : i64 (be_state.compiler-backend-peephole-byte-at data ms)]
+        (cond
+          [(= b0 106)
+            (set! tokens (bit-or tokens compiler-backend-peephole-token-branch))
+            (when
+              (and
+                (< (+ ms 3) end)
+                (compiler-backend-asm-jmp-prefix-at? data (- ms 4)))
+              (set! tokens (bit-or tokens compiler-backend-peephole-token-jmp)))]
+          [(and
+              (= mlen 4)
+              (< (+ ms 4) end)
+              (compiler-backend-peephole-desc-call? line))
+            (set! tokens (bit-or tokens compiler-backend-peephole-token-call))]
+          [else unit])))
+    tokens))
 
 ;; Compact one emitted streaming descriptor into its array record. This is where
 ;; the GAP5 extraction runs -- once per SURVIVING line, from that line's final
@@ -5500,12 +5537,22 @@
 ;; which it tests per position. `rsp` holds no `%`, so visiting every `%` finds
 ;; every `%rsp` reference.
 (define (compiler-backend-peephole-line-record
-  [line : be_state.CompilerBackendPeepholeLine]) : be_state.CompilerBackendPeepholeLineRecord
+  [line : be_state.CompilerBackendPeepholeLine]
+  [cache-tokens? : bool]) : be_state.CompilerBackendPeepholeLineRecord
   (let
     [data : (Ptr u8) line.data]
     [end : i64 (compiler-backend-peephole-desc-end line)]
     [ms : i64 (compiler-backend-peephole-desc-mnemonic-start line)]
     [mlen : i64 (compiler-backend-peephole-desc-mnemonic-len line)]
+    [movq? : bool
+      (!= (bit-and line.flags compiler-backend-peephole-desc-flag-movq) 0)]
+    [tokens : i64
+      (cond
+        [(not cache-tokens?) 0]
+        ;; The parser already proved the exact four-space movq prefix.
+        [movq?
+          (bit-or compiler-backend-peephole-token-valid (bit-or (shl 4 8) 5))]
+        [else (compiler-backend-peephole-record-tokens (& line) ms mlen end)])]
     [none : i64 compiler-backend-sweep-no-candidate]
     [span : i64
       (bit-or
@@ -5554,7 +5601,8 @@
           (bit-or compiler-backend-sweep-line-kind-skip plain-meta)
           none
           none
-          0)))
+          0
+          tokens)))
     (when
       (compiler-backend-peephole-desc-label? line)
       (return
@@ -5564,15 +5612,15 @@
           (bit-or compiler-backend-sweep-line-kind-label plain-meta)
           none
           none
-          0)))
+          0
+          tokens)))
     ;; The streaming descriptor has already walked both movq operands. When
     ;; neither can mention rsp, the dead-frame sweep has no fact to extract:
     ;; this is an ordinary 8-byte instruction with no candidate, rsp effect,
     ;; or memory reference. Tracked registers prove they are not rsp; an
     ;; untracked register stays on the byte-audit path because it may be rsp.
     (when
-      (compiler-backend-peephole-desc-movq?
-        (be_state.compiler-backend-global-shared-view line))
+      movq?
       (let
         [src-flags : i64 (compiler-backend-peephole-desc-op-src-flags line)]
         [dst-flags : i64 (compiler-backend-peephole-desc-op-dst-flags line)]
@@ -5613,7 +5661,22 @@
                     (shl 8 compiler-backend-peephole-record-width-shift))))
               none
               none
-              0)))
+              0
+              (if (and cache-tokens? (>= src-reg 0) (>= dst-reg 0))
+                (bit-or
+                  tokens
+                  (bit-or
+                    compiler-backend-peephole-token-reg-mask-known
+                    (bit-or
+                      (shl
+                        (bit-or (shl 1 src-reg) (shl 1 dst-reg))
+                        compiler-backend-peephole-token-reg-mask-shift)
+                      (if (= src-reg dst-reg)
+                        0
+                        (shl
+                          (+ dst-reg 1)
+                          compiler-backend-peephole-token-overwrite-shift)))))
+                tokens))))
         ;; A positive owner key proves the whole operand is one canonical
         ;; rbp/rsp spelling and encodes its base, displacement and explicit
         ;; displacement bit. Decode that summary instead of finding `%rsp`
@@ -5712,7 +5775,8 @@
                   none
                   (if (= cand none)
                     mem-off
-                    0))))))))
+                    0)
+                  tokens)))))))
     (let
       [b0 : i64 (be_state.compiler-backend-peephole-byte-at data ms)]
       (when
@@ -5724,14 +5788,14 @@
             (bit-or compiler-backend-sweep-line-kind-skip plain-meta)
             none
             none
-            0)))
+            0
+            tokens)))
       (let
         [te : i64 (+ ms mlen)]
         ;; A descriptor-proven movq line forces the token, so its
         ;; control kind needs no re-derivation from the bytes.
         [mnemonic-kind : i64
-          (if (compiler-backend-peephole-desc-movq?
-            (be_state.compiler-backend-global-shared-view line))
+          (if movq?
             be_operand.compiler-backend-control-mnemonic-movq
             (be_operand.compiler-backend-control-mnemonic-kind data ms mlen))]
         [pop? : bool
@@ -5770,8 +5834,7 @@
             ;; exactly where the verifier's own scan would start (the
             ;; one-space form), and let it scan everywhere else.
             (if (and
-              (compiler-backend-peephole-desc-movq?
-                (be_state.compiler-backend-global-shared-view line))
+              movq?
               (= (compiler-backend-peephole-desc-op-src-start line) (+ te 1)))
               (compiler-backend-peephole-desc-op-src-end line)
               -1)
@@ -6051,7 +6114,8 @@
             epilogue
             (if tracked-rsp-write?
               (compiler-backend-rsp-rebase-parse-int data (+ te 2) (- end 6))
-              mem-off)))))))
+              mem-off)
+            tokens))))))
 
 ;; Emitted assembly averages ~27 bytes per line. This estimate avoids a second
 ;; byte scan in the common path; adversarial short-line input grows the active
@@ -6097,7 +6161,8 @@
   (probe-cands (__tl_dyn-array i64))
   (probe-cand-len i64)
   (stack-lea-cands (__tl_dyn-array i64))
-  (stack-lea-cand-len i64))
+  (stack-lea-cand-len i64)
+  (cache-tokens bool))
 
 (define (compiler-backend-peephole-records-publish!
   [walk : CompilerBackendPeepholeWalkState]) : unit
@@ -6243,7 +6308,7 @@
   [data : (Ptr u8)]
   [ms : i64]
   [end : i64]) : i64
-  (be_operand.compiler-backend-peephole-scan-byte-range data ms end 32))
+  (compiler-backend-cold-token-end data ms end))
 
 ;; Candidate spans are rare next to emitted lines, so the array starts empty and
 ;; is only ever allocated for a group that has one.
@@ -6367,6 +6432,7 @@
                 compiler-backend-peephole-record-owned-bit
                 compiler-backend-sweep-no-candidate
                 compiler-backend-sweep-no-candidate
+                0
                 0))))))))
 
 ;; Record a foldable ALU window candidate. Neither this recognition nor stack
@@ -6435,45 +6501,33 @@
 ;; keeps the branch, respelled when it must be.
 (define (compiler-backend-peephole-flags-writer-desc?
   [line : (& line be_state.CompilerBackendPeepholeLine)]) : bool
-  ;; The mnemonic's bytes read as one little-endian word, compared against the
-  ;; packed spellings, the way compiler-backend-control-mnemonic-kind does:
-  ;; subq addq andq xorq incq decq negq, and orq.
+  ;; The packed little-endian spellings of subq addq andq xorq incq decq negq
+  ;; and orq. The load always fits inside the mnemonic.
   (let
     [ml : i64 (compiler-backend-peephole-desc-mnemonic-len line)]
     [data : (Ptr u8) line.data]
     [ms : i64 (compiler-backend-peephole-desc-mnemonic-start line)]
-    (if (or (< ml 3) (> ml 4))
-      false
-      (let
-        [key3 : i64
-          (+
-            (be_state.compiler-backend-peephole-byte-at data ms)
-            (+
-              (* (be_state.compiler-backend-peephole-byte-at data (+ ms 1)) 256)
-              (*
-                (be_state.compiler-backend-peephole-byte-at data (+ ms 2))
-                65536)))]
-        (if (= ml 3)
-          (= key3 7434863)
-          (let
-            [key4 : i64
-              (+
-                key3
-                (*
-                  (be_state.compiler-backend-peephole-byte-at data (+ ms 3))
-                  16777216))]
-            (or
-              (= key4 1902278003)
-              (= key4 1902404705)
-              (= key4 1902407265)
-              (= key4 1903325048)
-              (= key4 1902341737)
-              (= key4 1902339428)
-              (= key4 1902601582))))))))
+    (cond
+      [(= ml 4)
+        (let
+          [word : u32
+            (unsafe
+              (ptr-read (ptr-cast (ptr-offset data ms) : (Ptr u32))))]
+          (or
+            (= word 1902278003)
+            (= word 1902404705)
+            (= word 1902407265)
+            (= word 1903325048)
+            (= word 1902341737)
+            (= word 1902339428)
+            (= word 1902601582)))]
+      [(= ml 3)
+        (be_operand.compiler-backend-peephole-range-eq? data ms (+ ms 3) "orq")]
+      [else false])))
 
 ;; The register `line` leaves ZF/SF for, or -1.
 (define (compiler-backend-peephole-flags-next-desc
-  [line : be_state.CompilerBackendPeepholeLine]) : i64
+  [line : (& line be_state.CompilerBackendPeepholeLine)]) : i64
   (if (compiler-backend-peephole-flags-writer-desc? line)
     (compiler-backend-peephole-desc-last-reg line)
     (- 0 1)))
@@ -6569,9 +6623,7 @@
   [line : be_state.CompilerBackendPeepholeLine]) : unit
   (let
     [index : i64 walk.len]
-    [flags-next : i64
-      (compiler-backend-peephole-flags-next-desc
-        (be_state.compiler-backend-global-shared-view line))]
+    [flags-next : i64 (compiler-backend-peephole-flags-next-desc (& line))]
     ;; RMW-2 recognition rides here, on the descriptor and before the record
     ;; build consumes it. This mask is the whole per-line cost for a line that
     ;; cannot be the middle of a window.
@@ -6602,7 +6654,7 @@
       (compiler-backend-peephole-records-grow! walk))
     (set!
       (array-ref walk.lines index)
-      (compiler-backend-peephole-line-record line))
+      (compiler-backend-peephole-line-record line walk.cache-tokens))
     (when
       (compiler-backend-peephole-simple-stack-lea?
         (array-ref walk.lines index).meta)
@@ -6749,9 +6801,7 @@
       (compiler-backend-peephole-owners-clear-call-clobbers owners)]
     [(compiler-backend-peephole-desc-single-dest? line)
       (let
-        [dreg : i64
-          (compiler-backend-peephole-desc-last-reg
-            (be_state.compiler-backend-global-shared-view line))]
+        [dreg : i64 (compiler-backend-peephole-desc-last-reg (& line))]
         (if (< dreg 0)
           (compiler-backend-peephole-single-memory-write-owners owners (& line))
           (compiler-backend-peephole-owners-set-reg-index
@@ -7800,15 +7850,11 @@
                                       compiler-backend-peephole-record-owned-bit)
                                     rec.cand
                                     rec.epilogue
-                                    rec.value))))))))
+                                    rec.value
+                                    0))))))))
                     (when mention? (return unit)))
                   (let
-                    [space : i64
-                      (be_operand.compiler-backend-peephole-scan-byte-range
-                        data
-                        ms
-                        end
-                        32)]
+                    [space : i64 (compiler-backend-cold-token-end data ms end)]
                     (unless
                       (and
                         (not mention?)
@@ -7966,13 +8012,13 @@
   [start : i64]
   [end : i64]) : i64
   (if (and
-    ;; The emitter's four-space instruction indent, decided in two loads.
+    ;; The emitter's four-space instruction indent.
     (< (+ start 4) end)
-    (= (be_state.compiler-backend-peephole-byte-at data start) 32)
-    (= (be_state.compiler-backend-peephole-byte-at data (+ start 3)) 32)
-    (not (= (be_state.compiler-backend-peephole-byte-at data (+ start 4)) 32))
-    (= (be_state.compiler-backend-peephole-byte-at data (+ start 1)) 32)
-    (= (be_state.compiler-backend-peephole-byte-at data (+ start 2)) 32))
+    (=
+      (unsafe
+        (ptr-read (ptr-cast (ptr-offset data start) : (Ptr u32))))
+      538976288)
+    (!= (be_state.compiler-backend-peephole-byte-at data (+ start 4)) 32))
     (+ start 4)
     (let
       [i : i64 start]
@@ -7995,29 +8041,52 @@
       (-= e 1))
     e))
 
-;; End of the first space-delimited token starting at `first`.
+;; End of the first space-delimited token. The common instruction fits in
+;; the leading word. A bounded search handles short tails and longer tokens.
 (define (compiler-backend-cold-token-end
   [data : (Ptr u8)]
   [first : i64]
   [end : i64]) : i64
   (let
-    [i : i64 first]
-    (while (and
-      (< i end)
-      (not (= (be_state.compiler-backend-peephole-byte-at data i) 32)))
-      (+= i 1))
-    i))
+    [rest : i64 first]
+    (when
+      (>= (- end first) 8)
+      (let
+        [word : i64
+          (unsafe
+            (ptr-read (ptr-cast (ptr-offset data first) : (Ptr i64))))]
+        [x : i64 (bit-xor word 2314885530818453536)]
+        [hits : i64
+          (bit-and
+            (bit-and (- x 72340172838076673) (bit-not x))
+            -9187201950435737472)]
+        (when
+          (!= hits 0)
+          (return
+            (+
+              first
+              (shr
+                (*
+                  (bit-and (shr (bit-and hits (- 0 hits)) 7) 144115188075855871)
+                  283686952306183)
+                56))))
+        (+= rest 8)))
+    (be_operand.compiler-backend-peephole-scan-byte-range data rest end 32)))
 
 (define (compiler-backend-cold-prefix?
   [data : (Ptr u8)]
   [s : i64]
   [e : i64]
-  [lit : String]) : bool
+  [lit : (& lit str)]) : bool
   (let
     [n : i64 (string.string-length lit)]
     (and
-      (<= (+ s n) e)
-      (be_operand.compiler-backend-peephole-range-eq? data s (+ s n) lit))))
+      (<= n (- e s))
+      (unsafe
+        (be_operand.compiler-backend-peephole-bytes-eq?
+          (ptr-offset data s)
+          (string-data lit)
+          n)))))
 
 ;; A label line: unindented and colon-terminated.
 (define (compiler-backend-cold-label-line?
@@ -9638,6 +9707,7 @@
         text
         (shl len compiler-backend-peephole-record-span-shift)
         meta
+        0
         0
         0
         0))))
@@ -12423,125 +12493,156 @@
               [rec : (& recs be_state.CompilerBackendPeepholeLineRecord)
                 (& (array-ref recs pc))]
               [kind : i64 (compiler-backend-peephole-record-kind rec)]
-              [data : (Ptr u8) (compiler-backend-peephole-record-data rec)]
-              [rend : i64 (compiler-backend-peephole-record-end rec)]
-              [ms : i64 (compiler-backend-peephole-record-mnemonic-start rec)]
               (if (not (= kind compiler-backend-sweep-line-kind-instruction))
                 ;; A blank line or a label definition emits no bytes and
                 ;; reads nothing; fall through it.
                 (+= pc 1)
-                (let
-                  [me : i64
-                    (compiler-backend-peephole-rmw-mnemonic-end data ms rend)]
-                  [b0 : i64
-                    (be_state.compiler-backend-peephole-byte-at data ms)]
+                (if (and
+                  (>= reg 0)
+                  (!=
+                    (bit-and
+                      rec.tokens
+                      compiler-backend-peephole-token-reg-mask-known)
+                    0))
                   (cond
-                    ;; A directive ends the function body. Nothing after it
-                    ;; is reachable from here, and reading on would classify
-                    ;; the NEXT function's text as this path's successor.
-                    [(= b0 46) (return false)]
-                    [(compiler-backend-peephole-rmw-clean-overwrite?
-                        data
-                        ms
-                        me
-                        rend
-                        reg
-                        opt2-ext?)
+                    [(=
+                        (shr
+                          rec.tokens
+                          compiler-backend-peephole-token-overwrite-shift)
+                        (+ reg 1))
                       (set! walking false)]
-                    [(compiler-backend-peephole-rmw-mentions-reg?
-                        data
-                        ms
-                        rend
-                        reg)
+                    [(!=
+                        (bit-and
+                          rec.tokens
+                          (shl
+                            1
+                            (+
+                              compiler-backend-peephole-token-reg-mask-shift
+                              reg)))
+                        0)
                       (return false)]
-                    [(be_operand.compiler-backend-peephole-range-eq?
+                    [else (+= pc 1)])
+                  (let
+                    [data : (Ptr u8)
+                      (compiler-backend-peephole-record-data rec)]
+                    [rend : i64 (compiler-backend-peephole-record-end rec)]
+                    [ms : i64
+                      (compiler-backend-peephole-record-mnemonic-start rec)]
+                    [me : i64
+                      (compiler-backend-peephole-record-mnemonic-end
+                        rec
                         data
                         ms
-                        me
-                        "ret")
-                      (if (compiler-backend-peephole-rmw-return-reg? reg)
-                        (return false)
-                        (set! walking false))]
-                    [(be_operand.compiler-backend-peephole-range-eq?
-                        data
-                        ms
-                        me
-                        "call")
-                      (cond
-                        [(and
-                            opt2-ext?
-                            (>=
-                              (compiler-backend-cold-argless-abort-kind
-                                data
-                                ms
-                                rend)
-                              0))
-                          (set! walking false)]
-                        [(compiler-backend-peephole-rmw-callee-saved-reg? reg)
-                          (+= pc 1)]
-                        [else (return false)])]
-                    [(= b0 106)
-                      (let
-                        [ops : i64
-                          (if (< (+ me 1) rend)
-                            (+ me 1)
-                            rend)]
-                        [te : i64
-                          (compiler-backend-peephole-rmw-branch-target-end
-                            data
-                            ops
-                            rend)]
-                        [_spend : unit (+= lookups 1)]
-                        [target : i64
-                          (if (and
-                            (> te ops)
-                            (<=
-                              lookups
-                              compiler-backend-peephole-rmw-label-lookup-cap))
-                            (compiler-backend-peephole-rmw-find-label
-                              recs
-                              live
-                              lo
-                              hi
-                              pc
-                              data
-                              ops
-                              te)
-                            -1)]
-                        (when (< target 0) (return false))
-                        (if (be_operand.compiler-backend-peephole-range-eq?
+                        rend)]
+                    [b0 : i64
+                      (be_state.compiler-backend-peephole-byte-at data ms)]
+                    (cond
+                      ;; A directive ends the function body. Nothing after it
+                      ;; is reachable from here, and reading on would classify
+                      ;; the NEXT function's text as this path's successor.
+                      [(= b0 46) (return false)]
+                      [(compiler-backend-peephole-rmw-clean-overwrite?
                           data
                           ms
                           me
-                          "jmp")
-                          (set! pc target)
-                          (begin
-                            (when
-                              (>=
-                                pending-len
-                                compiler-backend-peephole-rmw-branch-cap)
-                              (return false))
-                            (set! (array-ref pending pending-len) target)
-                            (+= pending-len 1)
-                            (+= pc 1))))]
-                    [(and
-                        (compiler-backend-peephole-rmw-transparent-mnemonic?
+                          rend
+                          reg
+                          opt2-ext?)
+                        (set! walking false)]
+                      [(compiler-backend-peephole-rmw-mentions-reg?
                           data
                           ms
-                          me)
-                        ;; 1-operand `imulq`/`imull` implicitly reads %rax and writes %rdx:%rax.
-                        (or
-                          (!= b0 105)
-                          (>
-                            (compiler-backend-peephole-find-comma-space-range
+                          rend
+                          reg)
+                        (return false)]
+                      [(be_operand.compiler-backend-peephole-range-eq?
+                          data
+                          ms
+                          me
+                          "ret")
+                        (if (compiler-backend-peephole-rmw-return-reg? reg)
+                          (return false)
+                          (set! walking false))]
+                      [(be_operand.compiler-backend-peephole-range-eq?
+                          data
+                          ms
+                          me
+                          "call")
+                        (cond
+                          [(and
+                              opt2-ext?
+                              (>=
+                                (compiler-backend-cold-argless-abort-kind
+                                  data
+                                  ms
+                                  rend)
+                                0))
+                            (set! walking false)]
+                          [(compiler-backend-peephole-rmw-callee-saved-reg? reg)
+                            (+= pc 1)]
+                          [else (return false)])]
+                      [(= b0 106)
+                        (let
+                          [ops : i64
+                            (if (< (+ me 1) rend)
+                              (+ me 1)
+                              rend)]
+                          [te : i64
+                            (compiler-backend-peephole-rmw-branch-target-end
                               data
-                              (if (< (+ me 1) rend)
-                                (+ me 1)
+                              ops
+                              rend)]
+                          [_spend : unit (+= lookups 1)]
+                          [target : i64
+                            (if (and
+                              (> te ops)
+                              (<=
+                                lookups
+                                compiler-backend-peephole-rmw-label-lookup-cap))
+                              (compiler-backend-peephole-rmw-find-label
+                                recs
+                                live
+                                lo
+                                hi
+                                pc
+                                data
+                                ops
+                                te)
+                              -1)]
+                          (when (< target 0) (return false))
+                          (if (be_operand.compiler-backend-peephole-range-eq?
+                            data
+                            ms
+                            me
+                            "jmp")
+                            (set! pc target)
+                            (begin
+                              (when
+                                (>=
+                                  pending-len
+                                  compiler-backend-peephole-rmw-branch-cap)
+                                (return false))
+                              (set! (array-ref pending pending-len) target)
+                              (+= pending-len 1)
+                              (+= pc 1))))]
+                      [(and
+                          (compiler-backend-peephole-rmw-transparent-mnemonic?
+                            data
+                            ms
+                            me)
+                          ;; 1-operand `imulq`/`imull` implicitly reads %rax and writes %rdx:%rax.
+                          (or
+                            (!= b0 105)
+                            (>
+                              (compiler-backend-peephole-find-comma-space-range
+                                data
+                                (if (< (+ me 1) rend)
+                                  (+ me 1)
+                                  rend)
                                 rend)
-                              rend)
-                            me)))
-                      (+= pc 1)]
-                    [else (return false)]))))))))
+                              me)))
+                        (+= pc 1)]
+                      [else (return false)])))))))))
     true))
 
 ;; The folded line's text, built from the three records' own bytes.
@@ -12830,7 +12931,7 @@
                 (begin
                   (set!
                     (array-ref recs load-at)
-                    (compiler-backend-peephole-line-record line))
+                    (compiler-backend-peephole-line-record line false))
                   (set! (array-ref live alu-at) 0)
                   (if dead?
                     (set! (array-ref live store-at) 0)
@@ -12843,7 +12944,7 @@
                           store-newline?)]
                       (set!
                         (array-ref recs store-at)
-                        (compiler-backend-peephole-line-record reload))))
+                        (compiler-backend-peephole-line-record reload false))))
                   (cfg
                     test
                     (if dead?
@@ -12899,6 +13000,7 @@
         owned
         (shl len compiler-backend-peephole-record-span-shift)
         meta
+        0
         0
         0
         0))))
@@ -15402,7 +15504,11 @@
                     (set! has-loc? true)))]
               [(= kind compiler-backend-sweep-line-kind-instruction)
                 (when
-                  (compiler-backend-cold-prefix? data s e "    jmp ")
+                  (if (= rec.tokens 0)
+                    (compiler-backend-cold-prefix? data s e "    jmp ")
+                    (!=
+                      (bit-and rec.tokens compiler-backend-peephole-token-jmp)
+                      0))
                   (+= jmp-count 1)
                   (when
                     (<
@@ -15416,7 +15522,13 @@
                 (when
                   (and
                     (>= i body-lo)
-                    (compiler-backend-cold-prefix? data s e "    call "))
+                    (if (= rec.tokens 0)
+                      (compiler-backend-cold-prefix? data s e "    call ")
+                      (!=
+                        (bit-and
+                          rec.tokens
+                          compiler-backend-peephole-token-call)
+                        0)))
                   (let
                     [ak : i64
                       (compiler-backend-cold-argless-abort-kind data s e)]
@@ -15485,7 +15597,15 @@
                 (& (array-ref v.lines i))]
               [kind : i64 (compiler-backend-peephole-record-kind rec)]
               (unless
-                (= kind compiler-backend-sweep-line-kind-label)
+                (or
+                  (= kind compiler-backend-sweep-line-kind-label)
+                  ;; Both complete operands and the mnemonic are registers
+                  ;; and movq respectively, so there can be no label reference.
+                  (!=
+                    (bit-and
+                      rec.tokens
+                      compiler-backend-peephole-token-reg-mask-known)
+                    0))
                 (let
                   [data : (Ptr u8) (compiler-backend-peephole-record-data rec)]
                   [s : i64 (compiler-backend-peephole-record-start rec)]
@@ -15523,7 +15643,17 @@
                                 (=
                                   kind
                                   compiler-backend-sweep-line-kind-instruction)
-                                (compiler-backend-cold-prefix? data s e "    j")
+                                (if (= rec.tokens 0)
+                                  (compiler-backend-cold-prefix?
+                                    data
+                                    s
+                                    e
+                                    "    j")
+                                  (!=
+                                    (bit-and
+                                      rec.tokens
+                                      compiler-backend-peephole-token-branch)
+                                    0))
                                 (=
                                   (+
                                     (compiler-backend-cold-token-end
@@ -16108,7 +16238,13 @@
             [s : i64 (compiler-backend-peephole-record-start rec)]
             [e : i64 (compiler-backend-peephole-record-end rec)]
             (cond
-              [(compiler-backend-branch-local-jmp? data s e)
+              [(and
+                  (or
+                    (= rec.tokens 0)
+                    (!=
+                      (bit-and rec.tokens compiler-backend-peephole-token-jmp)
+                      0))
+                  (compiler-backend-branch-local-jmp? data s e))
                 (when
                   (>=
                     (compiler-backend-branch-find-fallthrough-label
@@ -16120,7 +16256,11 @@
                       e)
                     0)
                   (set! action 1))]
-              [(compiler-backend-cold-prefix? data s e "    j")
+              [(if (= rec.tokens 0)
+                  (compiler-backend-cold-prefix? data s e "    j")
+                  (!=
+                    (bit-and rec.tokens compiler-backend-peephole-token-branch)
+                    0))
                 (let
                   [inv : String
                     (compiler-backend-branch-local-jcc-inv data s e)]
@@ -17152,6 +17292,8 @@
 (define compiler-backend-layout-head-table : String
   "0000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000003000000105000402000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
 
+;; Index newline boundaries in one forward walk. Consume all hits in each
+;; word before loading the next word, including runs of empty lines.
 (define (compiler-backend-layout-split-lines
   [data : (Ptr u8)]
   [n : i64]
@@ -17160,16 +17302,53 @@
   (let
     [k : i64 0]
     [i : i64 0]
+    [start : i64 0]
+    ;; The low seven bits of each byte can be added independently. A high bit
+    ;; stays clear exactly when the original byte equals the broadcast newline.
+    [low : i64 9187201950435737471]
+    [newline-word : i64 723401728380766730]
+    (while (<= i (- n 8))
+      (let
+        [word : i64
+          (unsafe
+            (ptr-read (ptr-cast (ptr-offset data i) : (Ptr i64))))]
+        [x : i64 (bit-xor word newline-word)]
+        [hits : i64 (bit-not (bit-or (bit-or (+ (bit-and x low) low) x) low))]
+        (while (!= hits 0)
+          (when (>= k cap) (return -1))
+          (unsafe
+            (ptr-write! (ptr-offset starts k) start))
+          (+= k 1)
+          ;; Isolate the first hit and map its byte position to 0..7.
+          (set!
+            start
+            (+
+              (+ i 1)
+              (shr
+                (*
+                  (bit-and (shr (bit-and hits (- 0 hits)) 7) 144115188075855871)
+                  283686952306183)
+                56)))
+          (set! hits (bit-and hits (- hits 1))))
+        (+= i 8)))
     (while (< i n)
+      (when
+        (= (be_state.compiler-backend-peephole-byte-at data i) 10)
+        (when (>= k cap) (return -1))
+        (unsafe
+          (ptr-write! (ptr-offset starts k) start))
+        (+= k 1)
+        (set! start (+ i 1)))
+      (+= i 1))
+    (when
+      (< start n)
       (when (>= k cap) (return -1))
       (unsafe
-        (ptr-write! (ptr-offset starts k) i))
-      (set!
-        i
-        (+ (be_operand.compiler-backend-peephole-scan-byte-range data i n 10) 1))
-      (+= k 1))
+        (ptr-write! (ptr-offset starts k) start))
+      (+= k 1)
+      (set! start (+ n 1)))
     (unsafe
-      (ptr-write! (ptr-offset starts k) i))
+      (ptr-write! (ptr-offset starts k) start))
     k))
 
 ;; Classify each split line into `flags`.
@@ -19102,7 +19281,8 @@
         (__tl_make-array i64 0)
         0
         (__tl_make-array i64 0)
-        0)]
+        0
+        (be_state.compiler-backend-state-tail-merging-enabled? backend-state))]
     [_walk-open : unit
       (compiler-backend-peephole-records-publish!
         (be_state.compiler-backend-global-shared-view walk))]
@@ -19649,12 +19829,7 @@
           (and (< ms end) (compiler-backend-cold-prefix? data start end "    "))
           (return unit))
         (let
-          [me : i64
-            (be_operand.compiler-backend-peephole-scan-byte-range
-              data
-              ms
-              end
-              32)]
+          [me : i64 (compiler-backend-cold-token-end data ms end)]
           [movq? : bool
             (be_operand.compiler-backend-peephole-range-eq? data ms me "movq")]
           (unless

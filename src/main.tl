@@ -116,7 +116,7 @@ Global Options:
     --version                      Show the compiler build git hash and date
 
 Common Command Options:
-    --message-format <human|json>  Machine events for build, check, and lint
+    --message-format <human|json>  Machine events for build, check, compile, lint, and run
     --target <target>              linux-x86_64 or windows-x86_64
     --backend-mode <mode>          scalar, sse2, avx2, or avx512
     --manifest-path <file>         Package manifest path
@@ -221,6 +221,7 @@ Summary:
     Compile, link, and run a source file or package binary.
 
 Options:
+    --message-format <human|json>  Write NDJSON to stdout and program output to stderr in json mode
     --manifest-path <file>         Defaults to nearest typelisp.pkg upward for package runs
     --profile dev|release          Package build profile (default dev)
     --release                      Alias for --profile release
@@ -383,6 +384,7 @@ Summary:
 
 Options:
     -o <file>                      Output assembly, IR, or .tli file
+    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
     --batch <file>                 Read input|output pairs and compile them in one process
     --windows-coff-plan <file>     Read input|object|assembly[|force-assembly] rows and write source|kind|path|reason|archive results
     --prefix-cache-stats           Print typecheck prefix-cache stats for a batch
@@ -542,7 +544,9 @@ Options:
 
 (define (cli-print-help-text [text : String] [code : i64])
   (:cold) : i64
-  (cli-err text)
+  (if (events.machine?)
+    (events.write-progress (& text))
+    (cli-err text))
   code)
 
 (define (cli-print-help [code : i64])
@@ -667,6 +671,11 @@ Options:
 
 (define (cli-message-arguments [command : (& str)] [count : i64]) : bool
   (cond
+    [(cli-eq? command "compile")
+      (cli_option.cli-message-arguments!
+        compile_cli_core.compile-message-cli-options
+        2
+        count)]
     [(cli-eq? command "build")
       (cli_option.cli-message-arguments!
         build_cli_core.build-message-cli-options
@@ -682,6 +691,7 @@ Options:
         lint_driver_core.lint-cli-options
         2
         count)]
+    [(cli-eq? command "run") (run_cli_core.run-cli-message-arguments! 2 count)]
     [else true]))
 
 (define (cli-run-command [command : String] [count : i64]) : i64

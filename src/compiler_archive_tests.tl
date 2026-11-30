@@ -1,0 +1,379 @@
+(import compiler_archive as archive)
+(import compiler_assemble_linux_x64 as elf_asm)
+(import compiler_assemble_windows_x64 as coff_asm)
+(import compiler_backend_state as target)
+(import compiler_object_archive as summary)
+(import linker_archive_core as core)
+(import stdlib.byte_buf as buf)
+(import stdlib.iterator)
+(import stdlib.string)
+(import stdlib.test)
+
+(define (make-member
+  [format : target.CompilerBackendTarget]
+  [name : String]
+  [bytes : String]
+  [symbol : (& str)]
+  [other : (& str)]) : summary.Member
+  (let
+    [exports (summary.empty-summary)]
+    (unless
+      (string.eq symbol "")
+      (match (summary.record-export! (&mut exports) symbol 0)
+        [(Ok) unit]
+        [(Err _) (test.assert-true false "valid first export")]))
+    (unless
+      (string.eq other "")
+      (match (summary.record-export! (&mut exports) other 1)
+        [(Ok) unit]
+        [(Err _) (test.assert-true false "valid second export")]))
+    (summary.Member name format (summary.Object bytes exports))))
+
+(define (fixture [format : target.CompilerBackendTarget]) : (__tl_dyn-array
+    summary.Member)
+  (__tl_make-array
+    (make-member format "123456789012345" "abc" "z" "a")
+    (make-member format "1234567890123456" "de" "a" "")
+    (make-member format "1234567890123456" "" "" "")))
+
+(define (encode
+  [rows : (__tl_dyn-array summary.Member)]
+  [format : target.CompilerBackendTarget]) : String
+  (match (archive.encode rows format (archive.default-limits))
+    [(Ok bytes) (buf.to-string bytes)]
+    [(Err _)
+      (test.assert-true false "encode canonical fixture")
+      ""]))
+
+(define (bytes-match?
+  [data : (& str)]
+  [offset : i64]
+  [expected : (& (Slice i64))]) : bool
+  (for [i (iterator.range 0 (length expected))]
+    (unless
+      (=
+        (cast (string.string-ref data (+ offset i)) : i64)
+        (array-ref expected i))
+      (return false)))
+  true)
+
+(define (assert-round-trip
+  [format : target.CompilerBackendTarget]
+  [windows? : bool]) : unit
+  (let
+    [data (encode (fixture format) format)]
+    [members (fixture format)]
+    [view (slice-view members 0 3)]
+    [identity (core.ArchiveIdentity 37 91)]
+    [limits (archive.default-limits)]
+    [repeat (encode (fixture format) format)]
+    [first-count : (Array i64 4) (array 0 0 0 3)]
+    [first-names : (Array i64 6) (array 122 0 97 0 97 0)]
+    [second-indices : (Array i64 6) (array 1 0 2 0 1 0)]
+    [second-names : (Array i64 6) (array 97 0 97 0 122 0)]
+    (test.assert-true
+      (string.eq (& data) (& repeat))
+      "independent plans encode identically")
+    (test.assert-true
+      (string.is-string-prefix-at (& data) "/               " 8)
+      "first linker directory")
+    (test.assert-true
+      (bytes-match? (& data) 68 (& first-count))
+      "big endian index count")
+    (test.assert-true
+      (bytes-match? (& data) 84 (& first-names))
+      "member ordered symbol names")
+    (when
+      windows?
+      (test.assert-true
+        (bytes-match? (& data) 170 (& second-indices))
+        "1-based member indices preserve ties")
+      (test.assert-true
+        (bytes-match? (& data) 176 (& second-names))
+        "second index lexical order"))
+    (when
+      windows?
+      (test.assert-true
+        (string.is-string-prefix-at
+          (& data)
+          "//                                              17        `\n"
+          182)
+        "Microsoft long-name header metadata is 32 spaces")
+      (test.assert-true
+        (and
+          (string.is-string-prefix-at (& data) "1234567890123456" 242)
+          (= (string.string-ref (& data) 258) '\0')
+          (= (string.string-ref (& data) 259) '\n'))
+        "Microsoft long-name NUL and odd member padding"))
+    (match (archive.decode (& data) format identity limits)
+      [(DecodeFailed _)
+        (test.assert-true false "strict decode accepts independent bytes")]
+      [(Decoded decoded)
+        (test.assert-i64-eq
+          (array-length decoded.members)
+          3
+          "logical member count")
+        (test.assert-true
+          (string.eq
+            (archive.member-name (& decoded) (& (array-ref decoded.members 2)))
+            "1234567890123456")
+          "repeated long-name reference")
+        (test.assert-true
+          (string.eq
+            (archive.member-payload
+              (& decoded)
+              (& (array-ref decoded.members 0)))
+            "abc")
+          "payload borrows the input")
+        (let
+          [hint (& (array-ref decoded.first 2))]
+          (test.assert-true
+            (string.eq (archive.export-name (& decoded) hint) "a")
+            "first index name")
+          (test.assert-i64-eq
+            hint.target.ordinal
+            (- (array-length decoded.directory.members) 2)
+            "first index resolves a long-named member"))
+        (when
+          windows?
+          (let
+            [a (& (array-ref decoded.second 0))]
+            [b (& (array-ref decoded.second 1))]
+            (test.assert-true
+              (string.eq (archive.export-name (& decoded) a) "a")
+              "sorted index name")
+            (test.assert-i64-eq
+              a.target.ordinal
+              3
+              "first tie follows first-index order")
+            (test.assert-i64-eq
+              b.target.ordinal
+              4
+              "second tie selects the long member")))])
+    (match (archive.verify-plan (& data) view format identity limits)
+      [(ScanFailed _) (test.assert-true false "strict archive round trip")]
+      [(Scanned directory)
+        (let
+          [index : i64
+            (if windows?
+              3
+              2)]
+          [ordinary (& (array-ref directory.members index))]
+          (test.assert-i64-eq
+            (array-length directory.members)
+            (+ index 3)
+            "identities include both duplicate members")
+          (test.assert-i64-eq ordinary.payload-size 3 "odd size")
+          (test.assert-i64-eq
+            (array-ref directory.members (+ index 2)).payload-size
+            0
+            "empty payload")
+          (test.assert-true
+            (string.is-string-prefix-at
+              (& data)
+              "abc\n"
+              ordinary.payload-offset)
+            "canonical odd-size padding"))])
+    (for [i (iterator.range 0 (string.string-length (& data)))]
+      (let
+        [prefix (string.substring (& data) 0 i)]
+        (match (archive.verify-plan (& prefix) view format identity limits)
+          [(ScanFailed _) unit]
+          [(Scanned _)
+            (test.assert-true false "every strict prefix is truncated")])))
+    (when
+      windows?
+      (let
+        [bad (buf.from-bytes (buf.str-as-bytes (& data)))]
+        (set! bad (buf.set! bad 170 (cast 2 : u8)))
+        (let
+          [mutated (buf.to-string bad)]
+          (match (archive.decode (& mutated) format identity limits)
+            [(DecodeFailed failure)
+              (test.assert-i64-eq
+                failure.offset
+                170
+                "second index disagrees with first")]
+            [(Decoded _)
+              (test.assert-true
+                false
+                "standalone reader rejects inconsistent indexes")]))))
+    (let
+      [bad (buf.from-bytes (buf.str-as-bytes (& data)))]
+      (set! bad (buf.set! bad 73 (cast 1 : u8)))
+      (let
+        [data (buf.to-string bad)]
+        (match (archive.decode (& data) format identity limits)
+          [(DecodeFailed _) unit]
+          [(Decoded _)
+            (test.assert-true
+              false
+              "standalone reader rejects an invalid index offset")])
+        (match (archive.verify-plan (& data) view format identity limits)
+          [(ScanFailed failure)
+            (test.assert-i64-eq
+              failure.offset
+              73
+              "reports the first mismatching index byte")]
+          [(Scanned _) (test.assert-true false "bad directory target rejected")])))))
+
+(test
+  owned-gnu-archive
+  (assert-round-trip (target.CompilerBackendTarget.Linux) false))
+
+(test
+  owned-coff-archive
+  (assert-round-trip (target.CompilerBackendTarget.Windows) true))
+
+(test
+  archive-empty-and-limits
+  (let
+    [linux
+      (encode
+        (__tl_make-array summary.Member 0)
+        (target.CompilerBackendTarget.Linux))]
+    [windows
+      (encode
+        (__tl_make-array summary.Member 0)
+        (target.CompilerBackendTarget.Windows))]
+    [limits (archive.default-limits)]
+    (test.assert-true (string.eq (& linux) "!<arch>\n") "GNU empty archive")
+    (test.assert-i64-eq
+      (string.string-length (& windows))
+      140
+      "Microsoft empty indexes")
+    (set! limits.max-index-entries 2)
+    (match (archive.encode
+      (fixture (target.CompilerBackendTarget.Windows))
+      (target.CompilerBackendTarget.Windows)
+      limits)
+      [(Ok _) (test.assert-true false "reject index limit before output")]
+      [(Err _) unit])))
+
+(test
+  owned-archive-budget-boundaries
+  (for [windows? (iterator.range 0 2)]
+    (let
+      [format
+        (if (= windows? 1)
+          (target.CompilerBackendTarget.Windows)
+          (target.CompilerBackendTarget.Linux))]
+      [data (encode (fixture format) format)]
+      [identity (core.ArchiveIdentity 37 91)]
+      (for [budget (iterator.range 0 2)]
+        (let
+          [lo : i64 0]
+          [hi : i64 8192]
+          (while (< lo hi)
+            (let
+              [limit (+ lo (/ (- hi lo) 2))]
+              [limits (archive.default-limits)]
+              (if (= budget 0)
+                (set! limits.max-retained-bytes limit)
+                (set! limits.max-work limit))
+              (match (archive.decode (& data) format identity limits)
+                [(Decoded _)
+                  (match (archive.encode (fixture format) format limits)
+                    [(Ok bytes)
+                      (let
+                        [result (buf.to-string bytes)]
+                        (test.assert-true
+                          (string.eq (& result) (& data))
+                          "tight budget preserves archive bytes"))]
+                    [(Err _)
+                      (test.assert-true false "writer admits reader budget")])
+                  (set! hi limit)]
+                [(DecodeFailed _)
+                  (match (archive.encode (fixture format) format limits)
+                    [(Ok _)
+                      (test.assert-true false "writer rejects reader budget")]
+                    [(Err _) unit])
+                  (set! lo (+ limit 1))])))
+          (test.assert-true
+            (and (> lo 0) (< lo 8192))
+            "found scaled budget boundary"))))))
+
+(test
+  owned-archive-retains-export-name-bytes
+  (let
+    [buffer (buf.with-capacity 4096)]
+    (for [_i (iterator.range 0 4096)]
+      (set! buffer (buf.push buffer (cast 120 : u8))))
+    (let
+      [name (buf.to-string buffer)]
+      (for [windows? (iterator.range 0 2)]
+        (let
+          [format
+            (if (= windows? 1)
+              (target.CompilerBackendTarget.Windows)
+              (target.CompilerBackendTarget.Linux))]
+          [rows (__tl_make-array (make-member format "x.o" "" (& name) ""))]
+          [data (encode rows format)]
+          [limits (archive.default-limits)]
+          (set! limits.max-retained-bytes 1024)
+          (match (archive.encode
+            (__tl_make-array (make-member format "x.o" "" (& name) ""))
+            format
+            limits)
+            [(Ok _) (test.assert-true false "charge copied export key")]
+            [(Err _) unit])
+          (match (archive.decode
+            (& data)
+            format
+            (core.ArchiveIdentity 37 91)
+            limits)
+            [(Decoded _)
+              (test.assert-true false "apply the shared export key budget")]
+            [(DecodeFailed _) unit]))))))
+
+(test
+  duplicate-in-one-archive-member-is-invalid
+  (let
+    [format (target.CompilerBackendTarget.Linux)]
+    [rows (__tl_make-array (make-member format "x.o" "" "a" "a"))]
+    (match (archive.encode rows format (archive.default-limits))
+      [(Ok _)
+        (test.assert-true
+          false
+          "duplicate exports within one member are invalid")]
+      [(Err message)
+        (test.assert-true
+          (string.eq
+            (& message)
+            "archive member 0: duplicate export at symbol ordinals 0 and 1")
+          "duplicate error identifies the member and original ordinals")])))
+
+(test
+  archive-assembler-export-facts
+  (let
+    [linux
+      (elf_asm.assemble-linux-x64-object
+        ".text\n.globl probe\nprobe: ret\nlocal: ret\n.globl undefined\n"
+        true)]
+    [windows
+      (coff_asm.assemble-windows-x64-object
+        ".section .text,\"xr\",one_only,probe\n.globl probe\nprobe: ret\nlocal: ret\n.globl undefined\n"
+        true)]
+    (match linux
+      [(Err _) (test.assert-true false "ELF fixture assembles")]
+      [(Ok obj)
+        (test.assert-i64-eq
+          obj.exports.symbols.len
+          1
+          "ELF defined external count")
+        (test.assert-true
+          (string.eq (& (array-ref obj.exports.symbols.slots 0).name) "probe")
+          "ELF symbol-table name")])
+    (match windows
+      [(Err _) (test.assert-true false "COFF fixture assembles")]
+      [(Ok obj)
+        (test.assert-i64-eq
+          obj.exports.symbols.len
+          1
+          "COFF defined external count")
+        (test.assert-true
+          (string.eq (& (array-ref obj.exports.symbols.slots 0).name) "probe")
+          "COFF COMDAT key appears in the archive index")])))
+
+(define (main) : i64
+  0)

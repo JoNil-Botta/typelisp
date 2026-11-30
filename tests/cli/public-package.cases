@@ -603,7 +603,7 @@ stderr contains error[E0222]
 stderr contains while global `g` is borrowed
 stderr contains (via observe -> apply! -> <indirect call/lambda> -> reset!)
 
-# Deterministic external archives, freshness, and a fail-closed D rejection.
+# Owned archives stay deterministic across modes and umasks with archivers poisoned.
 case package-staticlib-linux-deterministic
 hosts linux
 file pkg with spaces/typelisp.pkg
@@ -618,8 +618,8 @@ end-file
 step deterministic-archives
 exec sh "{{root}}/tests/public-tools/check-linux-archive.sh" "{{compiler}}" "{{dir}}"
 stderr empty
-stdout contains ar/scalar reproducible and fresh
-stdout contains ar/avx2 reproducible and fresh
+stdout contains scalar reproducible and fresh
+stdout contains avx2 reproducible and fresh
 stdout contains Linux deterministic archive checks passed
 
 # Source-loaded stdlib initializers must expand before dependency-prefix reuse.

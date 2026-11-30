@@ -21,6 +21,8 @@
 (import compiler_profile_state as profile_state)
 (import compiler_lower)
 (import compiler_backend as backend)
+(import compiler_archive as archive)
+(import compiler_object_archive as archive_object)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_ast_types as ast)
@@ -282,7 +284,7 @@
     (source-tool-args-from-argv
       (+ idx 1)
       count
-      (source-tool-args-append args (io.arg idx)))))
+      (source-tool-args-append args (cli_option.cli-argv idx)))))
 
 (define (source-tool-link-origins-empty)
   (:cold) : SourceToolLinkOrigins
@@ -1688,21 +1690,207 @@
           (source-tool-assemble-text target (& asm-path) (& obj-path) asm)))]
     (source-tool-link tools target obj-path bin-path link-inputs debug?)))
 
-(define (source-tool-assemble-and-archive
-  [tools : (& native_tools.SourceToolBindings)]
+(define (source-tool-archive-profile [target : be_state.CompilerBackendTarget]) : String
+  (archive.profile-name target))
+
+(define (source-tool-archive-member-name
+  [asm-name : (& str)]
+  [target : be_state.CompilerBackendTarget]) : String
+  (let
+    [n (string.string-length asm-name)]
+    [stem
+      (if (and (> n 2) (string.is-string-prefix-at asm-name ".s" (- n 2)))
+        (string.substring asm-name 0 (- n 2))
+        (string.copy asm-name))]
+    (str_cat.str-cat
+      stem
+      (match target
+        [(Linux) ".o"]
+        [(Windows) ".obj"]))))
+
+(define (source-tool-assemble-archive-member-text
   [target : be_state.CompilerBackendTarget]
+  [name : String]
+  [asm : (& str)])
+  (:cold) : archive_object.ResultMember
+  (let
+    [object
+      (try
+        (match target
+          [(Linux) (linux_asm.assemble-linux-x64-object asm true)]
+          [(Windows) (windows_asm.assemble-windows-x64-object asm true)]))]
+    (archive_object.member name target object archive.max-archive-bytes)))
+
+(define (source-tool-assemble-archive-member
+  [target : be_state.CompilerBackendTarget]
+  [name : String]
+  [asm-path : (& str)])
+  (:cold) : archive_object.ResultMember
+  (with-scratch
+    (match (io.try-read-file asm-path)
+      [(ErrIoBytes error)
+        (Err
+          (str_cat.str-cat
+            "Error: cannot read assembly "
+            (string.copy asm-path)
+            ": "
+            (io.error-message error)))]
+      [(OkIoBytes contents)
+        (match (source-tool-assemble-archive-member-text
+          target
+          name
+          (& (byte_buf.bytes-to-string (byte_buf.as-bytes (& contents)))))
+          [(Ok member) (Ok member)]
+          [(Err reason)
+            (Err
+              (str_cat.str-cat
+                "Error: cannot assemble archive member from "
+                (string.copy asm-path)
+                ": "
+                reason))])])))
+
+(define (source-tool-write-owned-archive
+  [target : be_state.CompilerBackendTarget]
+  [members : (__tl_dyn-array archive_object.Member)]
+  [archive-path : (& str)])
+  (:cold) : SourceToolCommandStatus
+  (match (archive.encode members target (archive.default-limits))
+    [(Err reason)
+      (Err
+        (str_cat.str-cat
+          "Error: cannot render archive "
+          (string.copy archive-path)
+          ": "
+          reason))]
+    [(Ok bytes)
+      (match (io.try-write-file archive-path (byte_buf.as-bytes (& bytes)))
+        [(OkIoUnit) Ok]
+        [(ErrIoUnit error)
+          (Err
+            (str_cat.str-cat
+              "Error: cannot write archive "
+              (string.copy archive-path)
+              ": "
+              (io.error-message error)))])]))
+
+(define (source-tool-assemble-and-archive-staged
+  [target : be_state.CompilerBackendTarget]
+  [member-name : String]
   [asm-path : String]
   [obj-path : String]
   [archive-path : String])
   (:cold) : SourceToolCommandStatus
   (let
-    [_
+    [member
       (try
-        (source-tool-assemble
-          target
-          asm-path
-          (owned_view.compiler-owned-shared-view obj-path)))]
-    (source-tool-archive tools target obj-path archive-path)))
+        (source-tool-assemble-archive-member target member-name (& asm-path)))]
+    [members (__tl_make-array archive_object.Member 1)]
+    (try
+      (source-tool-write-file
+        (& obj-path)
+        (& member.object.bytes)
+        "Error: cannot write staged archive object"))
+    (set! (array-ref members 0) member)
+    (source-tool-write-owned-archive target members (& archive-path))))
+
+(define (source-tool-assemble-and-archive
+  [target : be_state.CompilerBackendTarget]
+  [member-name : String]
+  [asm-path : String]
+  [obj-path : String]
+  [archive-path : String])
+  (:cold) : SourceToolCommandStatus
+  (with-scratch
+    (source-tool-assemble-and-archive-staged
+      target
+      member-name
+      asm-path
+      obj-path
+      archive-path)))
+
+(define (source-tool-assemble-module-member
+  [target : be_state.CompilerBackendTarget]
+  [name : String]
+  [path : (& str)]
+  [bytes-left : i64]
+  [symbols-left : i64]
+  [names-left : i64])
+  (:cold) : archive_object.ResultMember
+  (let
+    [member (try (source-tool-assemble-archive-member target name path))]
+    (when
+      (or
+        (> (string.string-length (& member.object.bytes)) bytes-left)
+        (> member.object.exports.symbols.len symbols-left)
+        (> member.object.exports.name-bytes names-left))
+      (return
+        (Err "Error: combined archive objects exceed archive resource limits")))
+    (Ok member)))
+
+(define (source-tool-assemble-module-archive-staged
+  [target : be_state.CompilerBackendTarget]
+  [asm-dir : (& dir str)]
+  [asm-files : (& files (__tl_dyn-array String))]
+  [empty-name : String]
+  [archive-path : (& path str)])
+  (:cold) : SourceToolCommandStatus
+  (let
+    [count (array-length asm-files)]
+    (when
+      (> count archive.max-archive-members)
+      (return (Err "Error: archive module count exceeds the profile limit")))
+    (let
+      [members
+        (__tl_make-array
+          archive_object.Member
+          (if (= count 0)
+            1
+            count))]
+      [bytes-left archive.max-archive-bytes]
+      [symbols-left archive_object.max-symbols]
+      [names-left archive_object.max-name-bytes]
+      (if (= count 0)
+        (set!
+          (array-ref members 0)
+          (try
+            (source-tool-assemble-archive-member-text
+              target
+              (source-tool-archive-member-name (& empty-name) target)
+              ".text\n")))
+        (for [i (iterator.range 0 count)]
+          (let
+            [asm-name : (& files str) (& (array-ref asm-files i))]
+            [path (fs.path-join asm-dir asm-name)]
+            [member
+              (try
+                (with-scratch
+                  (source-tool-assemble-module-member
+                    target
+                    (source-tool-archive-member-name asm-name target)
+                    (& path)
+                    bytes-left
+                    symbols-left
+                    names-left)))]
+            (-= bytes-left (string.string-length (& member.object.bytes)))
+            (-= symbols-left member.object.exports.symbols.len)
+            (-= names-left member.object.exports.name-bytes)
+            (set! (array-ref members i) member))))
+      (source-tool-write-owned-archive target members archive-path))))
+
+(define (source-tool-assemble-module-archive
+  [target : be_state.CompilerBackendTarget]
+  [asm-dir : (& dir str)]
+  [asm-files : (& files (__tl_dyn-array String))]
+  [empty-name : String]
+  [archive-path : (& path str)])
+  (:cold) : SourceToolCommandStatus
+  (with-scratch
+    (source-tool-assemble-module-archive-staged
+      target
+      asm-dir
+      asm-files
+      empty-name
+      archive-path)))
 
 ;; --- One link route ----------------------------------------------------------
 ;;
@@ -1846,6 +2034,13 @@
         (compiler_lower.compiler-lower-state-from-address lower-owner)))
     result))
 
+(define (source-tool-inherit-program [command : process.ProcessCommand])
+  (:cold) : process.ResultProcessOutput
+  (process.inherit
+    (if (events.machine?)
+      (process.command-with-stdout-to-stderr command)
+      command)))
+
 ;; Link `request` and run the executable with `args` and the env overrides
 ;; `env`, streaming its output when `inherit` and capturing it otherwise. The
 ;; caller owns the temp files: it decides what to report and whether to keep
@@ -1871,7 +2066,7 @@
                 (process.command bin-path args)
                 env))]
           (match (if inherit
-            (process.inherit command)
+            (source-tool-inherit-program command)
             (process.output command))
             [(OkProcessOutput output) (Ran output)]
             [(ErrProcessOutput error) (SpawnFailed error)]))])))
@@ -2112,7 +2307,7 @@
   [target : be_state.CompilerBackendTarget]
   [runtime-args : process.ProcessStringList])
   (:cold) : process.ResultProcessOutput
-  (process.inherit
+  (source-tool-inherit-program
     (source-tool-command-for-target
       target
       (process.command bin-path runtime-args))))
@@ -2151,7 +2346,7 @@
         (process.env-empty)
         stream-output)
         [(LinkFailed message)
-          (io.print-error message)
+          (events.report-error message)
           1]
         [(Ran output)
           (let
@@ -2159,7 +2354,7 @@
             (unless stream-output (source-tool-forward-output output))
             status)]
         [(SpawnFailed error)
-          (io.print-error
+          (events.report-error
             (str_cat.str-cat
               "Error: failed to run executable '"
               (owned_view.compiler-owned-shared-view files.bin)
@@ -2196,7 +2391,7 @@
         stream-output
         temp-dir)]
     [(Err message)
-      (io.print-error
+      (events.report-error
         (str_cat.str-cat "run: failed to create temp dir: " message))
       1]))
 
@@ -2641,15 +2836,14 @@
   (:cold) : unit
   (if (events.machine?)
     (compiler_driver_core.compiler-driver-emit-diagnostic!
-      (& (deref failure.diagnostic))
-      "")
+      (& (deref failure.diagnostic)))
     (io.print-error (source-tool-render-worker-manifest-failure failure))))
 
 (define (source-tool-report-package-diagnostic
   [diag : cdiag.CompilerDiagnostic])
   (:cold) : unit
   (if (events.machine?)
-    (compiler_driver_core.compiler-driver-emit-diagnostic! (& diag) "")
+    (compiler_driver_core.compiler-driver-emit-diagnostic! (& diag))
     (io.print-error (load.compiler-load-render-package-diagnostic diag))))
 
 (define (source-tool-report-package-source-failure
@@ -2659,9 +2853,7 @@
   (if (events.machine?)
     (match failure
       [(ManifestFailure diag)
-        (compiler_driver_core.compiler-driver-emit-diagnostic!
-          (& (deref diag))
-          "")]
+        (compiler_driver_core.compiler-driver-emit-diagnostic! (& (deref diag)))]
       [(DiscoveryFailure message)
         (if discovery-diagnostic?
           (cdiag.compiler-diagnostic-report-tool-error

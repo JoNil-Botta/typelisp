@@ -1,7 +1,7 @@
 # Machine-readable CLI events
 
-Use `--message-format json` with `typelisp build`, `check`, `compile`, `doc`,
-`lint`, or `run` and the usual source or package arguments. Add the option
+Pass `--message-format json` to `build`, `check`, `compile`, `doc`, `lint`,
+`run`, `new`, `init`, or `clean` with the command's usual arguments. Add the option
 among the command's options. The default format is `human`, which can also be
 selected explicitly. Lint's `--format` continues to select the human renderer.
 
@@ -48,6 +48,24 @@ require a schema version increment.
   publishes `assembly`, `ir`, `pic-fixups` and `tli`. Windows COFF batch compile
   publishes each selected `object` or `assembly` as it is written and the
   `result-plan` after all entries succeed.
+  Scaffolding publishes `package-manifest`, `package-source` and
+  `scaffold-ignore` as each file is written. These records have null target
+  and profile.
+- **`artifact-removed`** carries the removed file or directory's `path`.
+  Experiment cleanup reports successful removals in lexical traversal order,
+  with each directory following its contents. In a dry run, the removal list
+  is human progress on stderr.
+- **`git-invocation`** carries `operation`, the package `dependency` alias
+  (null for compiler identity lookups), and `exit_code` (null for a process
+  error). The record excludes arguments, remotes, environment and child output.
+- **`git-cache`** carries the `dependency` alias, the `cache` layout
+  (`legacy` or `versioned`), and the `outcome` (`hit`, `miss`, `corrupt`,
+  `published`, or `reused`). A fetch can report a miss or corrupt entry and
+  subsequently publish a checkout or reuse one published by another process.
+- **`package-lock`** carries the lockfile `path` and `outcome` (`replayed`,
+  `unchanged`, `reused`, `published`, or `failed`). The `dependency` alias is
+  present on replay and null for lockfile-wide outcomes. A transaction error
+  can follow publication if releasing the lock fails.
 - **`link-plan`** carries `target` and the ordered native declaration
   `inputs` with `kind`, `value` and `declared_by`. Repeated declarations are
   preserved. `native-tool` carries `role`, `tool`, `target` and `exit_code`.
@@ -128,6 +146,8 @@ the invocation directory. JSON escaping preserves quotes, control characters
 and valid UTF-8. Every byte that is outside a valid UTF-8 sequence becomes
 U+FFFD in JSON strings, including paths and messages. Paths containing such
 bytes cannot be reconstructed from the event stream.
+Credential-bearing URLs and versioned Git cache path components that can
+contain credentials are masked with `<redacted-remote>`.
 
 [The reference consumer](../examples/cli_events.tl) reads one record at a
 time, prints artifact paths and returns the reported command status. It

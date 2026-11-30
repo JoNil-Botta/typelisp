@@ -2148,15 +2148,6 @@
             (ptr-write! (ptr-offset p i) value))
           (set! i (+ i 1)))))))
 
-(define (ownership-bool-fill!
-  [cells : (&mut cells (__tl_dyn-array bool))]
-  [value : bool]) : unit
-  (let
-    [i : i64 0]
-    (while (< i (array-length cells))
-      (set! (array-ref cells i) value)
-      (set! i (+ i 1)))))
-
 (define (ownership-loan-demands
   [body : (& body OwnershipBody)]
   [offsets : (& offsets (__tl_dyn-array i64))]
@@ -5291,11 +5282,6 @@
 (define (ownership-invalidate? [instr : (& instr OwnershipInstruction)]) : bool
   (match (& instr.operation)
     [(OwnershipOperation.Invalidate _) true]
-    [_ false]))
-
-(define (ownership-may-use-loan? [instr : (& instr OwnershipInstruction)]) : bool
-  (match (& instr.operation)
-    [(OwnershipOperation.MayUseLoan _ _) true]
     [_ false]))
 
 (define (ownership-require-empty? [instr : (& instr OwnershipInstruction)]) : bool

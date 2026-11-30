@@ -3517,30 +3517,6 @@
             [_ (- 0 1)]))]
       [_ (- 0 1)])))
 
-;; The Select half of the adjacency test above, kept separate so the branch
-;; shape stays one flat match.
-(define (compiler-backend-fuse-free-select-var
-  [slots : (__tl_dyn-array compiler_ir_types.CompilerIrInstr)]
-  [j : i64]) : i64
-  (match (owned_view.compiler-owned-element-view slots j)
-    [(Select payload-box)
-      (let
-        [mask
-          (be_state.compiler-backend-box-field-shared-view payload-box mask)]
-        [lanes (deref payload-box).lanes]
-        (if (not (= lanes 0))
-          (- 0 1)
-          (match mask
-            [(Var v)
-              (match (owned_view.compiler-owned-element-view slots (- j 1))
-                [(BinOp dst op _ _ _)
-                  (if (and (be_facts.compiler-backend-compare-op? op) (= dst v))
-                    v
-                    (- 0 1))]
-                [_ (- 0 1)])]
-            [_ (- 0 1)])))]
-    [_ (- 0 1)]))
-
 (define (compiler-backend-count-instr-seq-use-facts
   [counts : (__tl_dyn-array i64)]
   [free : (&mut free (__tl_dyn-array i64))]
@@ -17354,27 +17330,6 @@
       (+= v 1))
     (+ max-end 1)))
 
-(define (compiler-backend-scavenge-occupancy-add-event!
-  [heads : (&mut heads (__tl_dyn-array i64))]
-  [event-bits : (&mut event-bits (__tl_dyn-array i64))]
-  [event-deltas : (&mut event-deltas (__tl_dyn-array i64))]
-  [event-next : (&mut event-next (__tl_dyn-array i64))]
-  [event : i64]
-  [bit-index : i64]
-  [delta : i64]
-  [used : i64]) : i64
-  (if (or
-    (< event 0)
-    (>= event (array-length heads))
-    (>= used (array-length event-bits)))
-    used
-    (begin
-      (set! (array-ref event-bits used) bit-index)
-      (set! (array-ref event-deltas used) delta)
-      (set! (array-ref event-next used) (array-ref heads event))
-      (set! (array-ref heads event) used)
-      (+ used 1))))
-
 (define (compiler-backend-scavenge-occupancy-add-mask-events!
   [heads : (&mut heads (__tl_dyn-array i64))]
   [event-bits : (&mut event-bits (__tl_dyn-array i64))]
@@ -17447,34 +17402,6 @@
       mask
       1
       used)))
-
-(define (compiler-backend-scavenge-occupancy-mask-at-event
-  [heads : (& heads (__tl_dyn-array i64))]
-  [event-bits : (& event-bits (__tl_dyn-array i64))]
-  [event-deltas : (& event-deltas (__tl_dyn-array i64))]
-  [event-next : (& event-next (__tl_dyn-array i64))]
-  [active-counts : (&mut active-counts (__tl_dyn-array i64))]
-  [event : i64]) : i64
-  (let
-    [node : i64 (array-ref heads event)]
-    [_apply-events : unit
-      (while (>= node 0)
-        (let
-          [bit-index : i64 (array-ref event-bits node)]
-          [next : i64
-            (+
-              (array-ref active-counts bit-index)
-              (array-ref event-deltas node))]
-          (set! (array-ref active-counts bit-index) next)
-          (set! node (array-ref event-next node))))]
-    [bit-index : i64 0]
-    [mask : i64 0]
-    (while (< bit-index compiler-backend-scavenge-reg-bit-count)
-      (if (> (array-ref active-counts bit-index) 0)
-        (set! mask (bit-or mask (shl 1 bit-index)))
-        unit)
-      (+= bit-index 1))
-    mask))
 
 (define (compiler-backend-scavenge-occupancy-add-var-segments!
   [heads : (&mut heads (__tl_dyn-array i64))]

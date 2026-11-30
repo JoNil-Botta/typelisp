@@ -2852,61 +2852,6 @@
 (define (ast-expr-node-pool-state-len [pool : (& pool AstExprNodePoolState)]) : i64
   (ast-expr-pool-cursor-count pool.segment-bases))
 
-(define (ast-expr-node-pool-state-with-canonical-spans
-  [pool : AstExprNodePoolState]
-  [records : i64]
-  [count : i64]) : AstExprNodePoolState
-  (ast-expr-span-table-set-count! records count)
-  (set! pool.canonical-span-records records)
-  pool)
-
-(define (ast-expr-node-pool-state-with-span-record-order
-  [pool : AstExprNodePoolState]
-  [monotonic? : bool]) : AstExprNodePoolState
-  (ast-expr-span-table-set-monotonic! pool.canonical-span-records monotonic?)
-  pool)
-
-(define (ast-expr-node-pool-state-canonical-records-grow
-  [pool : AstExprNodePoolState]) : AstExprNodePoolState
-  (ast-expr-span-table-ensure!
-    pool.canonical-span-records
-    pool.base-arena
-    (ast-expr-span-table-count pool.canonical-span-records))
-  pool)
-
-(define (ast-expr-node-pool-state-record-direct-span
-  [pool : (& AstExprNodePoolState)]
-  [id : i64]
-  [span : AstSourceSpan]) : AstExprNodePoolState
-  (let
-    [ready : AstExprNodePoolState
-      (if (>=
-        (ast-expr-span-table-count pool.canonical-span-records)
-        (ast-expr-span-table-capacity pool.canonical-span-records))
-        (ast-expr-node-pool-state-canonical-records-grow
-          (owned_view.compiler-owned-reference-shared-view pool))
-        (deref pool))]
-    [index : i64 (ast-expr-span-table-count ready.canonical-span-records)]
-    [records : i64 ready.canonical-span-records]
-    (ast-expr-canonical-record-set!
-      records
-      index
-      (AstExprCanonicalSpanRecord (cast id : i32) (cast id : i32) span))
-    (ast-expr-span-slot-set-in-bases!
-      ready.span-slot-segment-bases
-      id
-      (+ index 1))
-    (ast-expr-node-pool-state-with-canonical-spans ready records (+ index 1))))
-
-(define (ast-expr-node-pool-state-note-span
-  [pool : AstExprNodePoolState]
-  [id : i64]
-  [node : (& AstExpr)]) : AstExprNodePoolState
-  (let
-    [next : AstExprNodePoolState pool]
-    (ast-expr-node-pool-state-note-span-in-place! (&mut next) id node)
-    next))
-
 (define (ast-expr-node-pool-state-span-reset-to
   [pool : AstExprNodePoolState]
   [mark : i64]) : AstExprNodePoolState
@@ -3068,20 +3013,6 @@
     pool.base-arena
     capacity))
 
-(define (ast-expr-node-pool-state-canonical-records-grow-in-place!
-  [pool : (&mut pool AstExprNodePoolState)]) : unit
-  (ast-expr-span-table-ensure!
-    pool.canonical-span-records
-    pool.base-arena
-    (ast-expr-span-table-count pool.canonical-span-records)))
-
-(define (ast-expr-node-pool-state-respan-records-grow-in-place!
-  [pool : (&mut pool AstExprNodePoolState)]) : unit
-  (ast-expr-span-table-ensure!
-    pool.respan-records
-    pool.base-arena
-    (ast-expr-span-table-count pool.respan-records)))
-
 (define (ast-expr-node-pool-state-note-span-cell-ptr!
   [cell : (MutPtr AstExprNodePoolState)]
   [id : i64]
@@ -3206,64 +3137,13 @@
               inner-slot)))]
       [_ unit])))
 
-(define (ast-expr-node-pool-state-note-span-in-place!
-  [pool : (&mut pool AstExprNodePoolState)]
-  [id : i64]
-  [node : (& AstExpr)]) : unit
-  (ast-expr-node-pool-state-note-span-cell-ptr!
-    (unsafe
-      (int->ptr (ast-place-address pool) : (MutPtr AstExprNodePoolState)))
-    id
-    node))
-
 (define (ast-expr-node-pool-state-push-in-place!
   [pool : (&mut pool AstExprNodePoolState)]
   [node : AstExpr]) : i64
-  (let
-    [segment-bases : i64 pool.segment-bases]
-    [id : i64 (ast-expr-pool-cursor-claim! segment-bases)]
-    [segment : i64 (shr id ast-expr-node-pool-segment-shift)]
-    [segment-count : i64 (ast-expr-pool-cursor-segments segment-bases)]
-    (if (< segment segment-count)
-      (set! pool.segment-count segment-count)
-      (begin
-        (set!
-          pool.storage-arena
-          (ast-expr-pool-cursor-cover!
-            segment-bases
-            pool.span-slot-segment-bases
-            pool.storage-arena
-            id))
-        (set! pool.segment-count (ast-expr-pool-cursor-segments segment-bases))))
-    (let
-      [biased-base : i64
-        (unsafe
-          (ptr-read (ptr-offset (int->ptr segment-bases : (Ptr i64)) segment)))]
-      [dest : (MutPtr i64)
-        (unsafe
-          (int->ptr (+ biased-base (* id (ast-expr-node-bytes))) : (MutPtr i64)))]
-      [source : (Ptr i64)
-        (unsafe
-          (int->ptr (ast-place-address node) : (Ptr i64)))]
-      [storage-tag : i64
-        (unsafe
-          (ptr-read source))]
-      (unsafe
-        (ptr-write! dest storage-tag)
-        (ptr-write! (ptr-offset dest 1) (ptr-read (ptr-offset source 1)))
-        (ptr-write! (ptr-offset dest 2) (ptr-read (ptr-offset source 2)))
-        (ptr-write! (ptr-offset dest 3) (ptr-read (ptr-offset source 3)))
-        (when
-          (= (comptime (size-of (type String))) 16)
-          (ptr-write! (ptr-offset dest 4) (ptr-read (ptr-offset source 4)))))
-      (set! pool.count (+ id 1))
-      (ast-expr-span-slot-set-in-bases! pool.span-slot-segment-bases id 0)
-      (if (or
-        (= storage-tag ast-expr-spanned-storage-tag)
-        (= storage-tag ast-expr-macro-expansion-storage-tag))
-        (ast-expr-node-pool-state-note-span-in-place! pool id (& node))
-        unit)
-      id)))
+  (ast-expr-node-pool-state-push-cell-ptr!
+    (unsafe
+      (int->ptr (ast-place-address pool) : (MutPtr AstExprNodePoolState)))
+    (& node)))
 
 (define (ast-expr-node-pool-state-push
   [pool : AstExprNodePoolState]
@@ -3364,10 +3244,6 @@
 (define (ast-expr-node-pool-state-canonical-span-count
   [pool : (& AstExprNodePoolState)]) : i64
   (ast-expr-span-table-count pool.canonical-span-records))
-
-(define (ast-expr-node-pool-state-respan-count
-  [pool : (& AstExprNodePoolState)]) : i64
-  (ast-expr-span-table-count pool.respan-records))
 
 (define (ast-expr-node-pool-state-span-oracle
   [pool : (& pool AstExprNodePoolState)]

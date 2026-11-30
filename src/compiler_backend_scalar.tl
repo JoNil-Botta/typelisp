@@ -20054,12 +20054,6 @@
         (compiler-backend-vars-same-home? backend-state assignments dst src-var))]
     [_ false]))
 
-(define (compiler-backend-instr-return-count
-  [instr : compiler_ir_types.CompilerIrInstr]) : i64
-  (match instr
-    [(Return _) 1]
-    [_ 0]))
-
 (define (compiler-backend-instr-seq-return-count
   [instrs : compiler_ir_types.CompilerIrInstrSeq]) : i64
   (let

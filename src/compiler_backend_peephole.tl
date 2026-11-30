@@ -1683,22 +1683,23 @@
               (set! valid true)
               (set! tail false))
             (let
-              [tok : i64
-                (if (and
+              [movq-fast? : bool
+                (and
                   (< (+ m 4) end)
                   (=
                     (be_state.compiler-backend-peephole-byte-at data (+ m 4))
-                    32))
+                    32)
+                  (=
+                    (unsafe
+                      (ptr-read (ptr-cast (ptr-offset data m) : (Ptr u32))))
+                    1903587181))]
+              [tok : i64
+                (if movq-fast?
                   4
                   (- (compiler-backend-cold-token-end data m end) m))]
               [te : i64 (+ m tok)]
               [mnemonic-kind : i64
-                (if (and
-                  (= tok 4)
-                  (=
-                    (unsafe
-                      (ptr-read (ptr-cast (ptr-offset data m) : (Ptr u32))))
-                    1903587181))
+                (if movq-fast?
                   be_operand.compiler-backend-control-mnemonic-movq
                   (be_operand.compiler-backend-control-mnemonic-kind data m tok))]
               [push? : bool

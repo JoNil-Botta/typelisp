@@ -9,7 +9,7 @@
 # diff: a changed number needs its measured cause in the PR.
 decls	check	250	500	1000	188129	995	-
 decls	opt1	250	500	1000	380552	1001	-
-decls	opt2	125	250	500	619468	994	-
+decls	opt2	125	250	500	546749	1011	-
 cfg	check	250	500	1000	330733	1116	-
 cfg	opt1	250	500	1000	654551	1060	-
 cfg	opt2	500	1000	2000	1676543	1147	-

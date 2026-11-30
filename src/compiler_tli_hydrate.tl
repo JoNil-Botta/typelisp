@@ -23,7 +23,6 @@
 (import stdlib.sort)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
-(import stdlib.text_buf_borrowed)
 (import stdlib.vector)
 (import (vector.vector i64) as tli_i64_vec)
 (import (vector.vector String) as tli_svec)
@@ -326,6 +325,16 @@
 (define (tli-hydrate-name [text : (& str)]) : i64
   (intern.intern-slice text 0 (string.string-length text)))
 
+;; `known-id` is the intern id of `known`. Equal text would intern to it again,
+;; so the probe is skipped; intern order is unchanged.
+(define (tli-hydrate-name-or-known
+  [text : (& str)]
+  [known : (& str)]
+  [known-id : i64]) : i64
+  (if (string.eq text known)
+    known-id
+    (tli-hydrate-name text)))
+
 (defstruct TliHydratedImport
   (module-name i64)
   (kind i64)
@@ -516,7 +525,11 @@
   (abi ast.AstExternAbi)
   (effect-flags i64))
 
-(define (tli-hydrate-function [row : (& tli.TliFnDecl)]) : TliHydratedFunction
+;; `module-id` is the intern id of `module-name`, the owning record's name.
+(define (tli-hydrate-function
+  [row : (& tli.TliFnDecl)]
+  [module-name : (& str)]
+  [module-id : i64]) : TliHydratedFunction
   (let
     [count : i64 (array-length row.params)]
     [fixed-count : i64
@@ -538,10 +551,11 @@
             (ast.AstExternAbi.CVarargsTyped
               (ast.ty-node-get
                 (tli-hydrate-type-id (& (array-ref row.params fixed-count).ty))))])]
+      [name-id : i64 (tli-hydrate-name (& row.name))]
       (TliHydratedFunction
-        (tli-hydrate-name (& row.name))
-        (tli-hydrate-name (& row.module-name))
-        (tli-hydrate-name (& row.link-symbol))
+        name-id
+        (tli-hydrate-name-or-known (& row.module-name) module-name module-id)
+        (tli-hydrate-name-or-known (& row.link-symbol) (& row.name) name-id)
         (ast.ty-node-push
           (&
             (ast.AstType.Func
@@ -815,56 +829,43 @@
 
 ;; Archive symbol mangling matching `compiler-backend-user-symbol-uncached`
 ;; without pulling backend state into the frontend/loader import graph.
-(define (tli-hydrate-hex-digit [n : i64]) : String
+;; 0: a byte kept as is; 1: a path separator; 2: a byte spelled by escape.
+(define (tli-hydrate-symbol-byte-class [c : i64]) : i64
   (cond
-    [(= n 0) "0"]
-    [(= n 1) "1"]
-    [(= n 2) "2"]
-    [(= n 3) "3"]
-    [(= n 4) "4"]
-    [(= n 5) "5"]
-    [(= n 6) "6"]
-    [(= n 7) "7"]
-    [(= n 8) "8"]
-    [(= n 9) "9"]
-    [(= n 10) "a"]
-    [(= n 11) "b"]
-    [(= n 12) "c"]
-    [(= n 13) "d"]
-    [(= n 14) "e"]
-    [else "f"]))
+    [(or
+        (and (>= c 97) (<= c 122))
+        (and (>= c 65) (<= c 90))
+        (and (>= c 48) (<= c 57))
+        (= c 95))
+      0]
+    [(or (= c 47) (= c 92) (= c 58) (= c 46)) 1]
+    [else 2]))
 
-(define (tli-hydrate-hex-byte [n : i64]) : String
-  (str_cat.str-cat
-    (tli-hydrate-hex-digit (/ n 16))
-    (tli-hydrate-hex-digit (% n 16))))
+(define (tli-hydrate-symbol-byte-at [src : (Ptr u8)] [idx : i64]) : i64
+  (cast
+    (unsafe
+      (ptr-read (ptr-offset src idx)))
+    : i64))
 
-(define (tli-hydrate-symbol-safe-char? [c : char]) : bool
-  (or
-    (and (>= c 'A') (<= c 'Z'))
-    (and (>= c 'a') (<= c 'z'))
-    (and (>= c '0') (<= c '9'))
-    (= c '_')))
-
-(define (tli-hydrate-symbol-separator? [c : char]) : bool
-  (or (= c '/') (= c '\\') (= c ':') (= c '.')))
-
-(define (tli-hydrate-symbol-tl-ext-at? [name : (& name str)] [idx : i64]) : bool
+;; `.tl` at `idx`, ending the text or followed by a separator.
+(define (tli-hydrate-symbol-tl-ext-at? [src : (Ptr u8)] [n : i64] [idx : i64]) : bool
   (let
-    [n : i64 (string.string-length name)]
     [after : i64 (+ idx 3)]
     (and
       (<= after n)
-      (= (string.string-ref name idx) '.')
-      (= (string.string-ref name (+ idx 1)) 't')
-      (= (string.string-ref name (+ idx 2)) 'l')
+      (= (tli-hydrate-symbol-byte-at src idx) 46)
+      (= (tli-hydrate-symbol-byte-at src (+ idx 1)) 116)
+      (= (tli-hydrate-symbol-byte-at src (+ idx 2)) 108)
       (or
         (= after n)
-        (tli-hydrate-symbol-separator? (string.string-ref name after))))))
+        (=
+          (tli-hydrate-symbol-byte-class (tli-hydrate-symbol-byte-at src after))
+          1)))))
 
-(define (tli-hydrate-symbol-char [text : (& text str)] [idx : i64] [c : char]) : String
+;; The fixed spelling of an unsafe symbol byte; "" means `_u` plus two
+;; lowercase hex digits.
+(define (tli-hydrate-symbol-escape [c : char]) : String
   (cond
-    [(tli-hydrate-symbol-safe-char? c) (string.substring text idx 1)]
     [(= c '-') "_"]
     [(= c '?') "_question"]
     [(= c '!') "_bang"]
@@ -875,87 +876,227 @@
     [(= c '<') "_lt"]
     [(= c '>') "_gt"]
     [(= c ':') "_colon"]
-    [else (str_cat.str-cat "_u" (tli-hydrate-hex-byte (cast c : i64)))]))
+    [else ""]))
 
-(define (tli-hydrate-archive-user-symbol [name : (& name str)]) : String
-  (if (string.eq name "main")
-    "main"
-    (let
-      [i : i64 0]
-      [n : i64 (string.string-length name)]
-      [run-start : i64 0]
-      [buf : (text_buf_borrowed.TextBufBorrowed name)
-        (text_buf_borrowed.empty-like name)]
-      [emitted : bool false]
-      [pending-separator : bool false]
-      (while (< i n)
-        (if (tli-hydrate-symbol-tl-ext-at? name i)
-          (begin
+(define (tli-hydrate-hex-digit-byte [n : i64]) : u8
+  (cast
+    (if (< n 10)
+      (+ n 48)
+      (+ n 87))
+    : u8))
+
+;; Copies `text[start..start+len)` to `dst` at `at` when `write?`; returns the
+;; next output offset.
+(define (tli-hydrate-symbol-put-range!
+  [dst : (MutPtr u8)]
+  [write? : bool]
+  [at : i64]
+  [text : (& text str)]
+  [start : i64]
+  [len : i64]) : i64
+  (when
+    (and write? (> len 0))
+    (unsafe
+      (string.str-copy-bytes-into
+        (ptr-offset (string-data text) start)
+        dst
+        at
+        len)))
+  (+ at len))
+
+(define (tli-hydrate-symbol-put-byte!
+  [dst : (MutPtr u8)]
+  [write? : bool]
+  [at : i64]
+  [byte : u8]) : i64
+  (when
+    write?
+    (unsafe
+      (ptr-write! (ptr-offset dst at) byte)))
+  (+ at 1))
+
+;; The archive spelling of `name` after the `_tl_` prefix, written to `dst`
+;; when `write?`. Returns its byte length either way, so one counting pass
+;; sizes the single allocation the writing pass fills.
+(define (tli-hydrate-archive-symbol-body!
+  [name : (& name str)]
+  [dst : (MutPtr u8)]
+  [write? : bool]) : i64
+  (let
+    [src : (Ptr u8)
+      (unsafe
+        (string-data name))]
+    [i : i64 0]
+    [n : i64 (string.string-length name)]
+    [run-start : i64 0]
+    [out : i64 0]
+    [emitted : bool false]
+    [pending-separator : bool false]
+    (while (< i n)
+      (let
+        [c : i64 (tli-hydrate-symbol-byte-at src i)]
+        [class : i64 (tli-hydrate-symbol-byte-class c)]
+        (cond
+          [(and (= c 46) (tli-hydrate-symbol-tl-ext-at? src n i))
             (when
               (> i run-start)
               (set!
-                buf
-                (text_buf_borrowed.append-slice
-                  buf
+                out
+                (tli-hydrate-symbol-put-range!
+                  dst
+                  write?
+                  out
                   name
                   run-start
                   (- i run-start)))
               (set! emitted true))
             (+= i 3)
-            (set! run-start i))
-          (let
-            [c : char (string.string-ref name i)]
-            (if (tli-hydrate-symbol-separator? c)
-              (begin
-                (when
-                  (> i run-start)
+            (set! run-start i)]
+          [(= class 1)
+            (when
+              (> i run-start)
+              (set!
+                out
+                (tli-hydrate-symbol-put-range!
+                  dst
+                  write?
+                  out
+                  name
+                  run-start
+                  (- i run-start)))
+              (set! emitted true))
+            (when emitted (set! pending-separator true))
+            (+= i 1)
+            (set! run-start i)]
+          [(= class 0)
+            (when
+              (and pending-separator (= i run-start))
+              (set!
+                out
+                (tli-hydrate-symbol-put-byte! dst write? out (cast 95 : u8)))
+              (set! pending-separator false))
+            (+= i 1)
+            ;; The rest of a safe run changes no state; copy it with the run.
+            (while (and
+              (< i n)
+              (=
+                (tli-hydrate-symbol-byte-class
+                  (tli-hydrate-symbol-byte-at src i))
+                0))
+              (+= i 1))]
+          [else
+            (when
+              (> i run-start)
+              (set!
+                out
+                (tli-hydrate-symbol-put-range!
+                  dst
+                  write?
+                  out
+                  name
+                  run-start
+                  (- i run-start))))
+            (when
+              pending-separator
+              (set!
+                out
+                (tli-hydrate-symbol-put-byte! dst write? out (cast 95 : u8)))
+              (set! pending-separator false))
+            (let
+              [escape : String (tli-hydrate-symbol-escape (cast c : char))]
+              [escape-len : i64 (string.string-length (& escape))]
+              (if (> escape-len 0)
+                (set!
+                  out
+                  (tli-hydrate-symbol-put-range!
+                    dst
+                    write?
+                    out
+                    (& escape)
+                    0
+                    escape-len))
+                (let
+                  [code : i64 c]
                   (set!
-                    buf
-                    (text_buf_borrowed.append-slice
-                      buf
-                      name
-                      run-start
-                      (- i run-start)))
-                  (set! emitted true))
-                (when emitted (set! pending-separator true))
-                (+= i 1)
-                (set! run-start i))
-              (if (tli-hydrate-symbol-safe-char? c)
-                (begin
-                  (when
-                    (and pending-separator (= i run-start))
-                    (set! buf (text_buf_borrowed.append-owned buf "_"))
-                    (set! pending-separator false))
-                  (+= i 1))
-                (begin
-                  (when
-                    (> i run-start)
-                    (set!
-                      buf
-                      (text_buf_borrowed.append-slice
-                        buf
-                        name
-                        run-start
-                        (- i run-start)))
-                    (set! emitted true))
-                  (when
-                    pending-separator
-                    (set! buf (text_buf_borrowed.append-owned buf "_"))
-                    (set! pending-separator false))
+                    out
+                    (tli-hydrate-symbol-put-byte! dst write? out (cast 95 : u8)))
                   (set!
-                    buf
-                    (text_buf_borrowed.append-owned
-                      buf
-                      (tli-hydrate-symbol-char name i c)))
-                  (set! emitted true)
-                  (+= i 1)
-                  (set! run-start i)))))))
-      (when
-        (> n run-start)
-        (set!
-          buf
-          (text_buf_borrowed.append-slice buf name run-start (- n run-start))))
-      (str_cat.str-cat "_tl_" (text_buf_borrowed.render buf)))))
+                    out
+                    (tli-hydrate-symbol-put-byte!
+                      dst
+                      write?
+                      out
+                      (cast 117 : u8)))
+                  (set!
+                    out
+                    (tli-hydrate-symbol-put-byte!
+                      dst
+                      write?
+                      out
+                      (tli-hydrate-hex-digit-byte (/ code 16))))
+                  (set!
+                    out
+                    (tli-hydrate-symbol-put-byte!
+                      dst
+                      write?
+                      out
+                      (tli-hydrate-hex-digit-byte (% code 16)))))))
+            (set! emitted true)
+            (+= i 1)
+            (set! run-start i)])))
+    (tli-hydrate-symbol-put-range!
+      dst
+      write?
+      out
+      name
+      run-start
+      (- n run-start))))
+
+;; The output of one input byte is at most ten bytes (a joined separator and
+;; `_question`), so a name up to this many bytes mangles in a single pass.
+(define tli-hydrate-archive-symbol-scratch-name-bytes : i64
+  102)
+
+(define (tli-hydrate-archive-user-symbol [name : (& name str)]) : String
+  (if (string.eq name "main")
+    "main"
+    (let
+      [n : i64 (string.string-length name)]
+      [scratch : (Array u8 1024) (make-array u8 1024)]
+      [scratch-ptr : (MutPtr u8)
+        (unsafe
+          (ptr-cast (ptr-addr-of scratch) : (MutPtr u8)))]
+      [one-pass? : bool (<= n tli-hydrate-archive-symbol-scratch-name-bytes)]
+      [body-len : i64
+        (tli-hydrate-archive-symbol-body! name scratch-ptr one-pass?)]
+      [len : i64 (+ body-len 4)]
+      [dst : (MutPtr u8) (string.string-runtime-alloc len)]
+      (unsafe
+        (ptr-write! dst (cast 95 : u8)))
+      (unsafe
+        (ptr-write! (ptr-offset dst 1) (cast 116 : u8)))
+      (unsafe
+        (ptr-write! (ptr-offset dst 2) (cast 108 : u8)))
+      (unsafe
+        (ptr-write! (ptr-offset dst 3) (cast 95 : u8)))
+      (if one-pass?
+        (when
+          (> body-len 0)
+          (unsafe
+            (string.str-copy-bytes-into
+              (ptr-cast scratch-ptr : (Ptr u8))
+              dst
+              4
+              body-len)))
+        (begin
+          (tli-hydrate-archive-symbol-body!
+            name
+            (unsafe
+              (ptr-offset dst 4))
+            true)
+          unit))
+      (unsafe
+        (string-from-bytes (ptr-cast dst : (Ptr u8)) len)))))
 
 (define (tli-hydrate-symbol-leaf [name : (& name str)]) : String
   (let
@@ -1987,12 +2128,14 @@
   [package-version : (& str)]
   [spmd-callables : (& tlci.TlciSpmdCallables)]
   [source-path : (& str)]
+  [module-name : (& str)]
   [mod-id : i64]
   [prov-id : i64]
   [record-index : i64]
   [fn-index : i64]) : i64
   (let
-    [fn-info : TliHydratedFunction (tli-hydrate-function row)]
+    [fn-info : TliHydratedFunction
+      (tli-hydrate-function row module-name mod-id)]
     [eflags : i64 row.summary.effect-flags]
     [unsafe-decl : bool (!= (bit-and eflags 1) 0)]
     [comptime-only : bool (!= (bit-and eflags 2) 0)]
@@ -2008,7 +2151,11 @@
     [meta : ast.AstDeclMeta (tli-hydrate-decl-meta comptime-only markers)]
     [archive-sym : String
       (tli-hydrate-archive-fn-symbol-with-mode is-stdlib source-path row)]
-    [archive-sym-id : i64 (tli-hydrate-name (& archive-sym))]
+    [archive-sym-id : i64
+      (tli-hydrate-name-or-known
+        (& archive-sym)
+        (& row.link-symbol)
+        fn-info.link-symbol)]
     [ext-flags : i64
       (if row.is-extern
         row.extern-flags
@@ -2596,6 +2743,7 @@
           package-version
           spmd-callables
           (& physical-path)
+          (& record.name)
           mod-id
           prov-id
           slot-index

@@ -237,14 +237,24 @@
     [release : String
       (marker
         name
-        (if (string.eq name "late-drain")
+        (if (or (string.eq name "late-drain") (string.eq name "partial"))
           "release-late"
           "release"))]
     (while (< attempt 15000)
       (when
         (and
-          (string.eq mode "grandchild")
+          (or (string.eq mode "grandchild") (string.eq name "partial"))
           (io.file-exists? (string.copy release)))
+        (cfg
+          process-linux-test-hooks
+          (when
+            (string.eq name "partial")
+            (let
+              [_slept : time.ResultTimeUnit (time.sleep-ms 100)]
+              unit)
+            (write-marker
+              (marker name (str_cat.str-cat (string.copy mode) "-done"))
+              "exited")))
         (return 24))
       (io.print "x")
       (io.print-error "y")
@@ -427,6 +437,11 @@
   (define (run-recoverable-faults) : unit
     (let
       [before : i64 (handle-count)]
+      (cfg
+        process-linux-test-hooks
+        (begin
+          (hooks.reset!)
+          (hooks.fail-on! runtime.process-linux-syscall-kill 1 5)))
       (match (launch "retry")
         [(process.OkProcessChild child)
           (with
@@ -463,12 +478,7 @@
                       (cfg windows "WaitForSingleObject" "wait failed"))
                     "blocking wait preserves native failure")]
                 [_ (io.panic "expected pre-reap wait error")])
-              (cfg
-                windows
-                (runtime.windows-test-arm 44 1 0)
-                (begin
-                  (hooks.reset!)
-                  (hooks.fail-on! runtime.process-linux-syscall-kill 1 5)))
+              (cfg windows (runtime.windows-test-arm 44 1 0))
               (match (process.terminate-and-wait (&mut owner))
                 [(process.ErrProcessOutput (process.ProcessWaitFailed detail))
                   (test.assert-true
@@ -509,6 +519,101 @@
           (io.panic (process.error-message error))])
       (test.assert-i64-eq (handle-count) before "retry releases all resources")
       (clear-markers "retry"))))
+
+(cfg
+  (any process-windows-test-hooks process-linux-test-hooks)
+  (define (run-partial-drain [drop? : bool]) : unit
+    (let
+      [before : i64 (handle-count)]
+      (cfg
+        process-linux-test-hooks
+        (begin
+          (hooks.reset!)
+          (hooks.fail-on! runtime.process-linux-syscall-kill 1 1)
+          (when
+            drop?
+            (hooks.fail-second-on! runtime.process-linux-syscall-kill 2 1))))
+      (match (launch "partial")
+        [(process.OkProcessChild child)
+          (let
+            [leader : i64 (target-handle "partial" "leader")]
+            [worker : i64 (target-handle "partial" "worker")]
+            [grandchild : i64 (target-handle "partial" "grandchild")]
+            (with
+              ([owner child process.cleanup-process-child])
+              (cfg windows (runtime.windows-test-arm 48 2 0))
+              (write-marker (marker "partial" "release") "go")
+              (match (process.wait (&mut owner))
+                [(process.ErrProcessOutput (process.ProcessWaitFailed detail))
+                  (test.assert-true
+                    (string.contains
+                      detail
+                      (cfg
+                        windows
+                        "WaitForSingleObject(job member) failed (258)"
+                        "terminate failed (-1)"))
+                    "partial drain preserves native error")]
+                [_ (io.panic "expected partial drain failure")])
+              (cfg
+                windows
+                (runtime.windows-test-arm 48 1 0)
+                (when
+                  drop?
+                  (write-marker (marker "partial" "release-late") "go")))
+              (unless
+                drop?
+                (cfg
+                  windows
+                  (match (process.terminate-and-wait (&mut owner))
+                    [(process.ErrProcessOutput
+                        (process.ProcessWaitFailed detail))
+                      (test.assert-true
+                        (string.contains
+                          detail
+                          "WaitForSingleObject(job member) failed (258)")
+                        "retry waits on outstanding pin")]
+                    [_ (io.panic "expected retained job member")]))
+                (match (process.terminate-and-wait (&mut owner))
+                  [(process.OkProcessOutput output) (assert-output output 23)]
+                  [(process.ErrProcessOutput error)
+                    (io.panic (process.error-message error))])
+                (assert-consumed (&mut owner))))
+            (assert-drained leader)
+            (assert-drained worker)
+            (assert-drained grandchild))]
+        [(process.ErrProcessChild error)
+          (io.panic (process.error-message error))])
+      (cfg
+        windows
+        (test.assert-i64-eq
+          runtime.windows-test-operation
+          0
+          "cleanup waited for retained member"))
+      (test.assert-i64-eq
+        (handle-count)
+        before
+        "partial drain releases resources")
+      (cfg
+        process-linux-test-hooks
+        (begin
+          (when
+            drop?
+            ;; Both signals were denied. Drop must block through natural exit
+            ;; and ECHILD without sending a third signal.
+            (test.assert-i64-eq
+              (fs.remove-file-status (marker "partial" "worker-done"))
+              0
+              "worker exited naturally")
+            (test.assert-i64-eq
+              (fs.remove-file-status (marker "partial" "grandchild-done"))
+              0
+              "grandchild exited naturally")
+            (test.assert-i64-eq
+              (fs.remove-file-status (marker "partial" "release-late"))
+              0
+              "remove late release"))
+          (hooks.reset!)))
+      (clear-markers "partial"))))
 
 (cfg
   (not windows)
@@ -594,6 +699,48 @@
   (unsafe
     (define (run-early-owner-exit) : unit
       (unsafe
+        ;; The gate sets TEMP and TMP to its fresh capture directory.
+        (let
+          [candidate : String
+            (str_cat.str-cat
+              (fs.temp-root)
+              "/tlp"
+              (string.int->string (fs.process-id))
+              "-"
+              (string.int->string runtime.windows-capture-sequence)
+              ".tmp")]
+          (write-marker (string.copy (& candidate)) "existing")
+          (test.assert-i64-eq
+            (process.result-status-or (process.output (stdin-test-command)) -1)
+            17
+            "capture creation retries a name collision")
+          (test.assert-string-eq
+            (& (read-marker (string.copy (& candidate))))
+            "existing"
+            "capture collision preserves the existing file")
+          (test.assert-i64-eq
+            (fs.remove-file-status candidate)
+            0
+            "remove collision fixture"))
+        (match (process.output
+          (process.command
+            (io.arg 0)
+            (process.args-single "exit-during-capture")))
+          [(process.OkProcessOutput output)
+            (test.assert-i64-eq
+              (process.output-status output)
+              74
+              "capture exists during interrupted launch")
+            (let
+              [name : String (process.output-stdout output)]
+              (test.assert-true
+                (string.contains name ".tmp")
+                "capture pathname")
+              (test.assert-true
+                (not (io.file-exists? name))
+                "owner exit removed the live capture"))]
+          [(process.ErrProcessOutput error)
+            (io.panic (process.error-message error))])
         (let
           [pid : i64
             (match (process.output
@@ -670,6 +817,11 @@
         (clear-markers "held-writer")))))
 
 (define (leave-live-child) : never
+  (cfg
+    process-linux-test-hooks
+    (begin
+      (hooks.reset!)
+      (hooks.fail-on! runtime.process-linux-syscall-kill 1 1)))
   (match (launch "orphaned")
     [(process.OkProcessChild child)
       (with
@@ -969,7 +1121,10 @@
       (run-force-after-natural)
       (cfg
         (any process-linux-test-hooks process-windows-test-hooks)
-        (run-recoverable-faults))
+        (begin
+          (run-recoverable-faults)
+          (run-partial-drain false)
+          (run-partial-drain true)))
       (cfg
         (any process-linux-test-hooks process-windows-test-hooks)
         (check-stdin)
@@ -1007,6 +1162,16 @@
         1
         (unsafe
           (check-sigchld)))]
+    [(string.eq (io.arg 1) "exit-during-capture")
+      (cfg
+        process-windows-test-hooks
+        (begin
+          (runtime.windows-test-arm 49 1 0)
+          (assert-spawn-failed
+            (launch "early-capture")
+            "owner should exit during capture creation")
+          0)
+        0)]
     [(string.eq (io.arg 1) "exit-during-create")
       (cfg
         process-windows-test-hooks

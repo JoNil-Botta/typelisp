@@ -531,7 +531,6 @@
   [module-name : (& str)]
   [module-id : i64]) : TliHydratedFunction
   (let
-    [name-id : i64 (tli-hydrate-name (& row.name))]
     [count : i64 (array-length row.params)]
     [fixed-count : i64
       (if (= row.abi 3)
@@ -552,6 +551,7 @@
             (ast.AstExternAbi.CVarargsTyped
               (ast.ty-node-get
                 (tli-hydrate-type-id (& (array-ref row.params fixed-count).ty))))])]
+      [name-id : i64 (tli-hydrate-name (& row.name))]
       (TliHydratedFunction
         name-id
         (tli-hydrate-name-or-known (& row.module-name) module-name module-id)

@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+5581.594	The compiler now builds the inventory-v1 codec, fetched-source verification, and package artifact locking. CI measured 117703743714 Ir versus 117050415793 Ir on main (reference run 46341412500, attempt 1).

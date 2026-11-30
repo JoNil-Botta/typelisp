@@ -1,6 +1,5 @@
 (import native_tool_config_core as native_tools)
 (import cli_option_core as cli_option)
-(cfg test (import package_lock_controls_core as lock_controls))
 (import compiler_target_cfg_core as target_cfg)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import package_profile_core as pkg_profile)
@@ -12,6 +11,11 @@
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
 (cfg test (import stdlib.fs))
+(cfg test (import git_checkout_inventory_core as inventory))
+(cfg test (import git_checkout_inventory_tests as inventory_tests))
+(cfg test (import git_object_core as git))
+(cfg test (import package_cache_core as cache))
+(cfg test (import doc_test))
 (cfg test (import stdlib.byte_buf))
 (import stdlib.io)
 (import stdlib.process)
@@ -539,7 +543,7 @@
             (build.build-package-graph-node-vec-new))]
         (and
           (match (build.build-package-resolve-manifest-deps
-            (& (lock_controls.empty))
+            (&mut (cli_option.compiler-invocation-paths))
             "unreadable/typelisp.pkg"
             resolve-manifest
             (Locked))
@@ -1496,8 +1500,193 @@
         (string.eq (process.args-ref origins.values 2) "root/wb/vendor"))
       (io.panic "build: dependency link propagation smoke failed"))))
 
-;; A fetched dependency's relative search path must exist inside its locked
-;; checkout; an absolute search path is a system location, used as written.
+(cfg
+  test
+  (define (build-package-source-membership-test?
+    [fixture : (& str)]
+    [empty-blob : (& str)]) : bool
+    (let
+      [paths (cli_option.compiler-invocation-paths)]
+      [root (fs.path-join (& paths.cwd) "source-fixture")]
+      [id (inventory_tests.git-inventory-test-from-hex empty-blob)]
+      [records
+        (match (inventory.git-inventory-decode
+          (& (inventory_tests.git-inventory-test-from-hex fixture)))
+          [(Ok value) value]
+          [(Err _) (return false)])]
+      (cache.package-source-inputs-add!
+        (&mut paths.fetched-sources)
+        (& root)
+        "unit"
+        (& records))
+      (let
+        [state (load.compiler-load-session-state-new-with-paths true (& paths))]
+        (and
+          (match (load.compiler-load-fetched-source
+            (& state.invocation-paths)
+            "source-fixture/dir/plain")
+            [(Tracked blob)
+              (string.eq (& blob) (& (array-ref records.entries 1).object-id))]
+            [_ false])
+          (match (load.compiler-load-fetched-source
+            (& state.invocation-paths)
+            "source-fixture/run")
+            [(Tracked blob)
+              (string.eq (& blob) (& (array-ref records.entries 2).object-id))]
+            [_ false])
+          (match (load.compiler-load-fetched-source
+            (& state.invocation-paths)
+            "source-fixture/dir")
+            [(Untracked) true]
+            [_ false])
+          (match (load.compiler-load-fetched-source
+            (& state.invocation-paths)
+            "source-fixture/Dir/plain")
+            [(Untracked) true]
+            [_ false])
+          (match (load.compiler-load-fetched-source
+            (& state.invocation-paths)
+            "source-fixture/target/example.tl")
+            [(Untracked) true]
+            [_ false])
+          (match (load.compiler-load-fetched-source
+            (& state.invocation-paths)
+            "source-fixture-other/src/lib.tl")
+            [(OutsideCheckout) true]
+            [_ false])
+          (match (load.compiler-load-check-source-blob (& id) "unit" "")
+            [(OkIoString _) true]
+            [_ false])
+          (match (load.compiler-load-check-source-blob (& id) "unit" "abc")
+            [(ErrIoString _) true]
+            [_ false]))))))
+
+(test
+  build-package-graph-fetched-source-membership
+  (unless
+    (and
+      (build-package-source-membership-test?
+        (& inventory_tests.git-inventory-sha1-mixed)
+        "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
+      (build-package-source-membership-test?
+        (& inventory_tests.git-inventory-sha256-mixed)
+        "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"))
+    (io.panic "fetched source membership mismatch")))
+
+(test
+  build-package-graph-authenticated-manifest
+  (let
+    [path "tests/spmd/package_callable/typelisp.pkg"]
+    [id
+      (inventory_tests.git-inventory-test-from-hex
+        "5e9cfd53094a18bbaac268a12c8389a1a1e6c262")]
+    (match (build.build-package-read-fetched-manifest (& path) (& id) "library")
+      [(Ok manifest)
+        (unless
+          (and
+            (string.eq (& manifest.name) "spmd_fixture")
+            (cache.package-source-blob-matches? (& id) (& manifest.source-text)))
+          (io.panic "graph did not retain the admitted manifest"))]
+      [(Err _) (io.panic "committed fixture manifest was not admitted")])))
+
+(cfg
+  test
+  (define (build-package-doctest-snapshot-check [path : (& str)]) : i64
+    (let
+      [admitted
+        (match (load.compiler-load-try-read-optional-file-text path)
+          [(OkIoString text) text]
+          [(ErrIoString _) (return 1)])]
+      (unless
+        (and
+          (match (doc_test.doc-test-discover-package-file path)
+            [(Readable found) found]
+            [(Unreadable) false])
+          (match (doc_test.doc-test-extract-package-file-text
+            (string.copy path))
+            [(Extraction examples errors)
+              (and
+                (= (doc_test.doc-test-example-list-count (& examples)) 1)
+                (= (doc_test.doc-test-error-list-count (& errors)) 0))]))
+        (return 2))
+      (io.write-file
+        (string.copy path)
+        (byte_buf.str-as-bytes "(define (answer) : i64 43)\n"))
+      (unless
+        (and
+          (match (doc_test.doc-test-discover-package-file path)
+            [(Unreadable) true]
+            [_ false])
+          (match (doc_test.doc-test-extract-package-file-text
+            (string.copy path))
+            [(Extraction examples errors)
+              (and
+                (= (doc_test.doc-test-example-list-count (& examples)) 0)
+                (= (doc_test.doc-test-error-list-count (& errors)) 1))])
+          (match (doc_test.doc-test-extract-source admitted)
+            [(Extraction examples errors)
+              (and
+                (= (doc_test.doc-test-example-list-count (& examples)) 1)
+                (= (doc_test.doc-test-error-list-count (& errors)) 0))]))
+        (return 3))
+      0)))
+
+(test
+  build-package-doctest-source-snapshot
+  (let
+    [paths (cli_option.compiler-invocation-paths)]
+    [relative-root "target/exp/c91-6973-doctest-snapshot"]
+    [root (fs.path-join (& paths.cwd) relative-root)]
+    [path (fs.path-join (& root) "lib.tl")]
+    [source
+      ";# ```typelisp\n;# (define (main) : i64 42)\n;# ```\n(define (answer) : i64 42)\n"]
+    [records
+      (inventory.GitCheckoutInventory
+        (git.GitObjectFormat.Sha1)
+        ""
+        ""
+        (__tl_make-array
+          (inventory.GitInventoryEntry
+            (Regular)
+            "lib.tl"
+            (inventory_tests.git-inventory-test-from-hex
+              "03c510161c7b522a6f23cd34b93e0906a6fe369e")
+            (string.string-length (& source)))))]
+    (load.compiler-load-test-mkdir "target")
+    (load.compiler-load-test-mkdir "target/exp")
+    (load.compiler-load-test-mkdir relative-root)
+    (io.write-file (string.copy (& path)) (byte_buf.str-as-bytes (& source)))
+    (cache.package-source-inputs-add!
+      (&mut paths.fetched-sources)
+      (& root)
+      "unit"
+      (& records))
+    (unless
+      (=
+        (load.compiler-command-session-finish
+          (load.compiler-command-session-enter (& paths))
+          (build-package-doctest-snapshot-check (& path)))
+        0)
+      (io.panic
+        "fetched doctest discovery or extraction lost its source snapshot"))))
+
+(test
+  build-package-graph-fetched-library-names
+  (unless
+    (and
+      (build.build-package-native-library-name? "X11")
+      (build.build-package-native-library-name? "kernel32")
+      (build.build-package-native-library-name? "vendor_2-1.0")
+      (build.build-package-native-library-name? "stdc++")
+      (not (build.build-package-native-library-name? ""))
+      (not (build.build-package-native-library-name? "vendor/sample"))
+      (not (build.build-package-native-library-name? "vendor\\sample"))
+      (not (build.build-package-native-library-name? ":sample"))
+      (not (build.build-package-native-library-name? "-sample"))
+      (not (build.build-package-native-library-name? "@sample")))
+    (io.panic "fetched structured libraries require plain names")))
+
+;; Fetched search paths must name committed checkout directories.
 (test
   build-package-graph-link-fetched-confinement
   (let
@@ -1507,6 +1696,12 @@
     [missing : String
       (build-package-graph-test-link-error
         (build-package-graph-test-fetched-wrapper "no-such-vendor-dir"))]
+    [absolute : String
+      (build-package-graph-test-link-error
+        (build-package-graph-test-fetched-wrapper "/usr/lib"))]
+    [derived : String
+      (build-package-graph-test-link-error
+        (build-package-graph-test-fetched-wrapper "target/dev"))]
     (unless
       (and
         (string.contains
@@ -1515,10 +1710,10 @@
         (string.contains
           (& missing)
           "path `no-such-vendor-dir` is not confined")
-        (string.eq
-          (build-package-graph-test-link-error
-            (build-package-graph-test-fetched-wrapper "/usr/lib"))
-          ""))
+        (string.contains (& absolute) "path `/usr/lib` is not confined")
+        (string.contains
+          (& derived)
+          "path `target/dev` is outside the committed checkout inventory"))
       (io.panic "build: fetched dependency link confinement smoke failed"))))
 
 (test

@@ -3078,11 +3078,13 @@
         [(>= provenance 0) (tc_core.tc-provenance-display-path provenance)]
         [else (string.copy (& path))])]
     [text : cdiag.CompilerDiagnosticSource
-      (driver.compiler-driver-diagnostic-source-read
-        (&
-          (compiler_load.compiler-load-prelude-source-path
-            (& physical-path)
-            (cdiag.compiler-diagnostic-load-failure? (& located)))))]
+      (if (cdiag.compiler-diagnostic-source-read-failure? (& located))
+        (cdiag.compiler-diagnostic-source-unavailable)
+        (driver.compiler-driver-diagnostic-source-read
+          (&
+            (compiler_load.compiler-load-prelude-source-path
+              (& physical-path)
+              (cdiag.compiler-diagnostic-load-failure? (& located))))))]
     (cdiag.compiler-diagnostic-render-indexed-source (& located) (& text))))
 
 (define (tltest-executable-spawn-detail [bin-path : String])

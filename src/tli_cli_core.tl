@@ -1686,7 +1686,8 @@
                       (when
                         (io.file-exists? (string.copy (& tlci-path)))
                         (match (compiler_load.compiler-load-session-try-read-input-text
-                          (& tlci-path))
+                          (& tlci-path)
+                          false)
                           [(ErrIoString error)
                             (return
                               (ResultTliPackageCatalogOpen.Err

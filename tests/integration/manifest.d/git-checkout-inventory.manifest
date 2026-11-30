@@ -1,0 +1,1 @@
+git_checkout_inventory_smoke|all|0,1,2|tests/integration/git_checkout_inventory_smoke.tl|42|-|-|git_checkout_inventory_core.tl git_checkout_inventory_tests.tl git_object_core.tl|stage-stdlib

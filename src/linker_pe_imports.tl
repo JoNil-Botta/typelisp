@@ -38,7 +38,7 @@
   (iat-size i64))
 
 ;; Additional kernel32 functions declared by the Windows stdlib, CLI and TLCI runtime.
-(define stdlib-kernel-functions : (Array String 65)
+(define stdlib-kernel-functions : (Array String 67)
   (array
     "AreFileApisANSI"
     "CloseHandle"
@@ -59,6 +59,7 @@
     "FreeEnvironmentStringsA"
     "FreeLibrary"
     "GetActiveProcessorCount"
+    "GetConsoleCP"
     "GetCurrentDirectoryA"
     "GetCurrentProcess"
     "GetCurrentProcessId"
@@ -88,6 +89,7 @@
     "ReleaseSemaphore"
     "RemoveDirectoryA"
     "RtlCaptureStackBackTrace"
+    "SetConsoleCtrlHandler"
     "SetEnvironmentVariableA"
     "SetFileInformationByHandle"
     "SetFilePointerEx"

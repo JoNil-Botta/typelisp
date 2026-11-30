@@ -347,9 +347,28 @@ The package freshness record includes the archive profile, the
 in-process assembler route, and a digest of the published archive bytes,
 including logical member identities, object bytes, and export indexes.
 The producer identity, manifest and source inputs govern when those bytes
-are regenerated. A failed render or
-staged write preserves the previous generation. Owned archives require no
-external archiver. `TYPELISP_WINDOWS_LIB` remains visible in native-tool
+are regenerated. A failed render or staged write preserves the previous
+generation. The publisher keeps backups of the previous archive, assembly,
+interface, macro sidecar and fingerprint until the final cancellation check.
+During the commit, Linux SIGINT and SIGTERM and Windows Ctrl+C and Ctrl+Break
+are deferred through cleanup. A cancellation observed at that check triggers
+rollback and stage cleanup. If restoration fails, the diagnostic identifies
+the retained backups. An interruption before the commit can leave staged
+files while preserving the previous generation. A cancellation that arrives
+after the check can end the command with the new generation already installed.
+Dependency workers use the same publication path. Stopping only the scheduler
+does not signal its workers.
+
+Forced termination (such as SIGKILL or Windows `TerminateProcess`) and power
+loss can leave a partial output set and a private `.tN` stage containing
+`.previous` backups. A subsequent build checks the public files for freshness.
+It does not replay or clean an abandoned stage. Package archive publication
+uses an exclusively created staging directory and has no separate publication
+lock. The dependency lockfile and sysroot publication contracts are described
+separately below.
+
+Owned archives require no external archiver.
+`TYPELISP_WINDOWS_LIB` remains visible in native-tool
 configuration reports for the external tool binding. Explicit native archives,
 including C-wrapper libraries, are passed to the final linker in manifest
 order.

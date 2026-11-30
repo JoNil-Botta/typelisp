@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-archive-cancellation	96	linux	package archive publication cancellation	bootstrap-compiler	stage2	1024	-	scripts/verify-archive-cancellation.sh	linux-2	-	compiler,stdlib,corpus	Sends real signals during foreground and worker archive publication and verifies rollback, events and retry.

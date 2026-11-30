@@ -2589,6 +2589,14 @@ with MSVC and LLD. The package archive smoke passes an incompatible
 override. The artifact freshness gate injects an oversized export name to
 check that archive preflight failures preserve the previous generation.
 
+The archive cancellation gate uses GDB on Linux to send SIGINT after the
+archive rename in a foreground build and SIGTERM after the fingerprint
+rename in a dependency worker. It compares all prior files and staging
+state, checks the event stream and verifies that the retry rebuilds and
+the next build is fresh. It also exercises COFF publication on a Linux host.
+To repeat it with a bootstrapped compiler, run
+`TYPELISP_BIN=target/bootstrap-fixpoint/stage3 scripts/verify-archive-cancellation.sh`.
+
 The bootstrap's embedded-stdlib smoke runs the generated compiler from a
 scratch directory without a colocated `stdlib/`, then checks that
 `TYPELISP_STDLIB_ROOT` still overrides the embedded contents. Before each

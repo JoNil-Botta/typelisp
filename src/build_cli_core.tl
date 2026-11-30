@@ -5597,6 +5597,147 @@
   [plan : BuildPackageCommitPlan]
   [rename : (-> (& str) (& str) io.ResultIoUnit)])
   (:cold) : ResultBuildPackageCommit
+  (build-package-commit-plan-run-checked plan rename -1))
+
+;; Only archive publication enables cancellation here. The Linux publisher
+;; runs on the CLI thread, so deferring SIGINT/SIGTERM here preserves normal
+;; signal delivery once the transaction and stage cleanup are finished.
+(cfg
+  (not windows)
+  (define (build-package-publication-signal-bit [signal : i64])
+    (:cold) : i64
+    (unsafe
+      (let
+        [action : (Array i64 4) (make-array i64 4)]
+        (if (and
+          (= (syscall 13 signal 0 (ptr->int (__tl_array-data action)) 8) 0)
+          (= (array-ref action 0) 0))
+          (shl 1 (- signal 1))
+          0)))))
+
+(cfg
+  (not windows)
+  (define (build-package-publication-cancel-enter)
+    (:cold) : i64
+    (unsafe
+      (let
+        [signals : i64
+          (bit-or
+            (build-package-publication-signal-bit 2)
+            (build-package-publication-signal-bit 15))]
+        [previous : i64 0]
+        (if (=
+          (syscall
+            14
+            0
+            (ptr->int (ptr-addr-of signals))
+            (ptr->int (ptr-addr-of previous))
+            8)
+          0)
+          previous
+          -1)))))
+
+(cfg
+  (not windows)
+  (define (build-package-publication-cancelled? [previous : i64])
+    (:cold) : bool
+    (unsafe
+      (let
+        [pending : i64 0]
+        (or
+          (!= (syscall 127 (ptr->int (ptr-addr-of pending)) 8) 0)
+          (!= (bit-and pending (bit-and 0x4002 (bit-not previous))) 0))))))
+
+(cfg
+  (not windows)
+  (define (build-package-publication-cancel-leave [previous : i64])
+    (:cold) : i64
+    (unsafe
+      (let
+        [mask : i64 previous]
+        (if (= (syscall 14 2 (ptr->int (ptr-addr-of mask)) 0 8) 0)
+          0
+          1)))))
+
+(cfg
+  windows
+  (define build-package-console-cancel-state : i32
+    0))
+
+(cfg
+  windows
+  (unsafe
+    (extern (build-package-set-console-handler [handler : (Ptr u8)] [add : i32]) : i32 (:symbol "SetConsoleCtrlHandler"))))
+
+(cfg
+  windows
+  (extern (build-package-console-code-page) : u32 (:symbol "GetConsoleCP")))
+(cfg
+  windows
+  (extern build-package-console-cancel-entry (:symbol "tl_build_package_console_cancel") : u8))
+
+;; Windows calls this on a system thread. Touch only the atomic flag.
+(cfg
+  windows
+  (define (build-package-console-cancel [event : u32])
+    (:export-symbol "tl_build_package_console_cancel") : i32
+    (unsafe
+      (if (<= event 1)
+        (begin
+          (atomic-store! (ptr-addr-of build-package-console-cancel-state) 1)
+          1)
+        0))))
+
+(cfg
+  windows
+  (define (build-package-publication-cancel-enter)
+    (:cold) : i64
+    (unsafe
+      (atomic-store! (ptr-addr-of build-package-console-cancel-state) 0)
+      (cond
+        [(!=
+            (build-package-set-console-handler
+              (ptr-cast
+                (ptr-addr-of build-package-console-cancel-entry)
+                : (Ptr u8))
+              1)
+            0)
+          1]
+        [(= (build-package-console-code-page) 0) 0]
+        [else -1]))))
+
+(cfg
+  windows
+  (define (build-package-publication-cancelled? [registered : i64])
+    (:cold) : bool
+    (unsafe
+      (and
+        (!= registered 0)
+        (!= (atomic-load (ptr-addr-of build-package-console-cancel-state)) 0)))))
+
+(cfg
+  windows
+  (define (build-package-publication-cancel-leave [registered : i64])
+    (:cold) : i64
+    (unsafe
+      (cond
+        [(= registered 0) 0]
+        [(=
+            (build-package-set-console-handler
+              (ptr-cast
+                (ptr-addr-of build-package-console-cancel-entry)
+                : (Ptr u8))
+              0)
+            0)
+          1]
+        [(build-package-publication-cancelled? registered) 130]
+        [else 0]))))
+
+(define (build-package-commit-plan-run-checked
+  [plan : BuildPackageCommitPlan]
+  [rename : (-> (& str) (& str) io.ResultIoUnit)]
+  [cancel-mask : i64])
+  (:cold) : ResultBuildPackageCommit
   (match (build-package-commit-plan-preflight plan)
     [(Err message) (Err message (build-package-rollback-disposition-new))]
     [(Ok _)
@@ -5662,6 +5803,15 @@
                       (io.error-message io-error)))]))
             (when ok (+= installed 1))
             (+= index 1)))
+        ;; The final cancellation check is the commit boundary. Keep all
+        ;; backups until then, including those for retired files.
+        (when
+          (and
+            ok
+            (!= cancel-mask -1)
+            (build-package-publication-cancelled? cancel-mask))
+          (set! ok false)
+          (set! error "build: package archive publication cancelled"))
         (if ok
           (begin
             (set! index 0)
@@ -5681,6 +5831,43 @@
           (Err
             error
             (build-package-commit-plan-rollback plan installed backed-up))))]))
+
+(define (build-package-commit-library-plan
+  [plan : BuildPackageCommitPlan]
+  [stage : BuildPackageStagePaths])
+  (:cold) : i64
+  (let
+    [cancel-mask : i64 (build-package-publication-cancel-enter)]
+    (when
+      (= cancel-mask -1)
+      (build-package-clean-stage stage)
+      (events.report-error
+        "build: failed to defer cancellation during archive publication")
+      (return 1))
+    (match (build-package-commit-plan-run-checked
+      plan
+      fs.try-rename
+      cancel-mask)
+      [(Err message rollback)
+        (build-package-clean-stage-after-rollback
+          (& stage)
+          (owned_view.compiler-owned-shared-view rollback))
+        (events.report-error
+          (build-package-commit-error-message message rollback stage.dir))
+        (let
+          [status : i64 (build-package-publication-cancel-leave cancel-mask)]
+          (if (= status 0)
+            1
+            status))]
+      [(Ok)
+        (build-package-clean-stage stage)
+        (let
+          [status : i64 (build-package-publication-cancel-leave cancel-mask)]
+          (when
+            (= status 1)
+            (events.report-error
+              "build: failed to restore cancellation delivery"))
+          status)])))
 
 (define (build-package-write-tlci [path : (& path str)] [text : String])
   (:cold) : build_run_core.SourceToolCommandStatus
@@ -6767,34 +6954,27 @@
                       (string.copy (& fingerprint-path))
                       (string.copy (& stage.fingerprint)))]
                   (compiler_driver_core.compiler-driver-reset-file-state!)
-                  (match (build-package-commit-plan-run plan)
-                    [(Err message rollback)
-                      (build-package-clean-stage-after-rollback
-                        (& stage)
-                        (owned_view.compiler-owned-shared-view rollback))
-                      (events.report-error
-                        (build-package-commit-error-message
-                          message
-                          rollback
-                          stage.dir))
-                      1]
-                    [(Ok)
-                      (build-package-clean-stage stage)
-                      (build-package-library-artifacts!
-                        request
-                        (& archive-digest)
-                        true
-                        true
-                        has-tlci
-                        tlci-dirty)
-                      (build-package-announce-freshness
-                        (string.copy (& request.artifact-path))
-                        (if has-tlci
-                          (string.copy (& request.tlci-path))
-                          "")
-                        true
-                        tlci-dirty
-                        request.announce)]))])])])))
+                  (let
+                    [status : i64
+                      (build-package-commit-library-plan plan stage)]
+                    (if (!= status 0)
+                      status
+                      (begin
+                        (build-package-library-artifacts!
+                          request
+                          (& archive-digest)
+                          true
+                          true
+                          has-tlci
+                          tlci-dirty)
+                        (build-package-announce-freshness
+                          (string.copy (& request.artifact-path))
+                          (if has-tlci
+                            (string.copy (& request.tlci-path))
+                            "")
+                          true
+                          tlci-dirty
+                          request.announce)))))])])])))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)

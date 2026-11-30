@@ -10764,7 +10764,28 @@
   (define (opt-verify-test-post-set! [value : bool]) : unit
     (set! opt-verify-test-post? value)))
 
+(define (opt-verify-diagnostics-active?) : bool
+  (or compiler-opt-debug-verify-ir (cfg test opt-verify-test-active? false)))
+
+;; These postchecks validate rewrites whose output validity follows from the
+;; input and the rewrite itself. Keep their full verifier in diagnostic builds
+;; and under --verify-ir, including the mutation harness's attribution.
 (defmacro (opt-verify-post [_name : Expr] [body : Expr]) : Expr
+  (let
+    [post `(opt-verify-post-at ,_name ,body)]
+    (if (and
+      (comptime.expr-string? _name)
+      (let
+        [name : String (comptime.expr-string-value _name)]
+        (or
+          (string.eq name "rotate_ssa")
+          (string.eq name "opt-licm-unswitch-final"))))
+      `(if (opt-verify-diagnostics-active?)
+        ,post
+        (ResultCompilerOptimizeVerify.Ok))
+      post)))
+
+(defmacro (opt-verify-post-at [_name : Expr] [body : Expr]) : Expr
   `(opt-verify-at
     (if (< opt-verify-boundary-label 0)
       (string.copy (& ,_name))
@@ -46762,6 +46783,11 @@
 ;; capacity-managed dense builder seeded at the input length, not a cons
 ;; accumulator. `opt-sccp-rewrite-instr` is a pure function of `env` and the
 ;; instruction. Track adjacent unit multiplies as constants become visible.
+;; When SCCP folds a constant phi in the leading phi prefix to a Mov while a
+;; later phi survives, hoist the surviving phis back above the folded Movs
+;; (same contiguous-prefix invariant as `opt-cfg-clean-instr-seq`) so neither
+;; downstream prefix-scanning passes like `thread_branch` nor the backend's
+;; leading-phi edge-copy emitter stop at the Mov and miss surviving phis.
 ;; Output is fresh; `instrs` is untouched.
 (define (opt-sccp-rewrite-instr-seq
   [env : (& OptSccpEnv)]
@@ -46772,13 +46798,22 @@
     [builder : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity count)]
     [unit-mul-dst : i64 -1]
+    [prefix : i64 0]
+    [state : i64 0]
     (for [index (iterator.range 0 count)]
       (let
+        [phi-input? : bool
+          (opt-cfg-clean-instr-phi?
+            (ir.compiler-ir-instr-seq-borrow instrs index))]
         [rewritten : ir.CompilerIrInstr
           (opt-sccp-rewrite-instr
             (&mut rw)
             env
             (ir.compiler-ir-instr-seq-ref instrs index))]
+        (when
+          (and (= prefix index) phi-input?)
+          (+= prefix 1)
+          (set! state (opt-cfg-clean-prefix-state state (& rewritten))))
         (unless
           (opt-sccp-bounds-check-in-range? rewritten)
           (match (& rewritten)
@@ -46809,7 +46844,11 @@
             [_
               (set! unit-mul-dst -1)
               (ir.compiler-ir-instr-builder-push! (&mut builder) rewritten)]))))
-    (ir.compiler-ir-instr-builder-to-seq builder)))
+    (let
+      [out : ir.CompilerIrInstrSeq
+        (ir.compiler-ir-instr-builder-to-seq builder)]
+      (when (= state 2) (opt-cfg-clean-hoist-phis! (&mut out.slots) prefix))
+      out)))
 
 (define (opt-sccp-rewrite-block
   [env : (& OptSccpEnv)]
@@ -90079,15 +90118,26 @@
         (ir.compiler-ir-block-list-instruction-count (& left-blocks))
         (ir.compiler-ir-block-list-instruction-count (& right-blocks))))))
 
+(define (opt-uniform-phi-rotate-original
+  [func : ir.CompilerIrFunction]
+  [context : OptCfgContext]
+  [verdict : OptSsaVerdict]) : OptFunctionCtxResult
+  (match verdict
+    [(Refused) (Result func context)]
+    [(Accepted) (opt-rotate-ssa-function-with-context-result context true func)]
+    [(Unchecked)
+      (opt-rotate-ssa-function-with-context-result context false func)]))
+
 (define (opt-uniform-phi-rotate-with-context
   [func : ir.CompilerIrFunction]
-  [context : OptCfgContext]) : OptFunctionCtxResult
+  [context : OptCfgContext]
+  [verdict : OptSsaVerdict]) : OptFunctionCtxResult
   (match (opt-uniform-phi-function-pass
     (compiler-opt-global-shared-view func)
     (& context))
     [(Result substituted changed)
       (if (not changed)
-        (opt-rotate-ssa-function-with-context-result context false substituted)
+        (opt-uniform-phi-rotate-original substituted context verdict)
         (match (opt-rotate-ssa-function-with-context-result
           (compiler-opt-global-shared-view context)
           false
@@ -90098,13 +90148,14 @@
                 (opt-cfg-index-refresh-blocks!
                   (& context.index)
                   (& (opt-function-blocks (& func))))
-                (opt-rotate-ssa-function-with-context-result context false func))
+                (opt-uniform-phi-rotate-original func context verdict))
               (Result rotated rotated-context))]))]))
 
 (define (opt-uniform-phi-rotate-gated [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
   (match (opt-uniform-phi-rotate-with-context
     (owned_view.compiler-owned-reference-shared-view func)
-    (opt-cfg-context-build (opt-function-blocks func)))
+    (opt-cfg-context-build (opt-function-blocks func))
+    (Unchecked))
     [(Result next _) next]))
 
 ;; --- GS-1: guard-first dominator sinking -------------------------------------
@@ -97237,6 +97288,15 @@
             [(Result final _) (Result final true)])
           (Result next changed?))])))
 
+(defenum OptSsaVerdict
+  (Unchecked)
+  (Accepted)
+  (Refused))
+
+(defstruct OptSsaVerification
+  (gen i64)
+  (verdict OptSsaVerdict))
+
 (defstruct OptPassState
   (type-segment-bases i64)
   (profile-state profile_state.CompilerProfileState)
@@ -97245,7 +97305,7 @@
   (analysis OptAnalysisCache)
   (uses OptUseCache)
   (body-gen i64)
-  (ssa-verified-gen i64)
+  (ssa-verification OptSsaVerification)
   ;; Whether a stage reported a change since the state was made.
   (changed? bool))
 
@@ -97274,7 +97334,7 @@
       (OptAnalysisCache.Empty)
       (opt-use-cache-new)
       0
-      -1
+      (OptSsaVerification -1 (Unchecked))
       changed?)))
 
 (defmacro (opt-pass-func [state : Expr]) : Expr
@@ -97413,24 +97473,43 @@
     (= frame (opt-function-frame func))
     (= storage (opt-pass-body-storage func))))
 
+;; Both entry helpers ask the same full SSA predicate. Reuse its result
+;; only for this generation, and let diagnostic queries keep their own
+;; verifier boundaries.
+(define (opt-pass-ssa-verdict [state : (& OptPassState)]) : OptSsaVerdict
+  (if (and
+    (not (opt-verify-diagnostics-active?))
+    (= state.ssa-verification.gen state.body-gen))
+    state.ssa-verification.verdict
+    (Unchecked)))
+
 (define (opt-pass-ssa-verified? [state : (& OptPassState)]) : bool
-  (and
-    (cfg test (not opt-verify-test-active?) true)
-    (not compiler-opt-debug-verify-ir)
-    (= state.ssa-verified-gen state.body-gen)))
+  (match (opt-pass-ssa-verdict state)
+    [(Accepted) true]
+    [_ false]))
 
 (define (opt-pass-note-verified [state : OptPassState]) : OptPassState
-  (set! state.ssa-verified-gen state.body-gen)
+  (set! state.ssa-verification (OptSsaVerification state.body-gen (Accepted)))
   state)
 
 (define (opt-pass-verify-entry! [pass : String] [state : (&mut OptPassState)]) : bool
-  (if (opt-pass-ssa-verified? state)
-    true
-    (let
-      [verified? : bool
-        (opt-verify-entry? pass (& state.func) (& (opt-pass-ctx state)))]
-      (when verified? (set! state.ssa-verified-gen state.body-gen))
-      verified?)))
+  (match (opt-pass-ssa-verdict state)
+    [(Accepted) true]
+    [(Refused) false]
+    [(Unchecked)
+      (let
+        [verified? : bool
+          (opt-verify-entry? pass (& state.func) (& (opt-pass-ctx state)))]
+        (when
+          (opt-pass-context-valid? state)
+          (set!
+            state.ssa-verification
+            (OptSsaVerification
+              state.body-gen
+              (if verified?
+                (Accepted)
+                (Refused)))))
+        verified?)]))
 
 (define (opt-pass-invalidate-body! [state : (&mut OptPassState)]) : unit
   (+= state.body-gen 1)
@@ -97506,7 +97585,11 @@
           (opt-pass-frame state)
           blocks))
       (+= state.body-gen 1)
-      (when verified? (set! state.ssa-verified-gen state.body-gen))))
+      (when
+        verified?
+        (set!
+          state.ssa-verification
+          (OptSsaVerification state.body-gen (Accepted))))))
   state)
 
 ;; Use only for passes that allocate fresh blocks when they edit the body.
@@ -97548,6 +97631,29 @@
     (if verified?
       (opt-pass-note-verified next)
       next)))
+
+;; Value numbering replaces uses with equivalent dominating definitions.
+(define (opt-pass-with-admitted-func
+  [admitted? : bool]
+  [func : ir.CompilerIrFunction]
+  [state : OptPassState]) : OptPassState
+  (let
+    [next : OptPassState (opt-pass-with-func func state)]
+    (if admitted?
+      (opt-pass-note-verified next)
+      next)))
+
+;; An instruction pass that returns the original body on refusal and verifies
+;; every replacement can publish acceptance with the new generation.
+(define (opt-pass-with-verified-func
+  [func : ir.CompilerIrFunction]
+  [state : OptPassState]) : OptPassState
+  (let
+    [gen : i64 state.body-gen]
+    [next : OptPassState (opt-pass-with-immutable-func func state)]
+    (if (= gen next.body-gen)
+      next
+      (opt-pass-note-verified next))))
 
 (define (opt-pass-with-block-ctx
   [result : OptBlockCtxResult]
@@ -97600,7 +97706,7 @@
   [priced? : bool]
   [uses : OptUseCache]
   [body-gen : i64]
-  [ssa-verified-gen : i64]
+  [ssa-verification : OptSsaVerification]
   [changed? : bool]
   [storage : u64]
   [frame : i64]
@@ -97617,12 +97723,16 @@
             (Cfg ctx)
             uses
             body-gen
-            ssa-verified-gen
+            ssa-verification
             changed?)]
         (unless
           (opt-pass-same-body? (& next.func) storage frame)
           (opt-pass-invalidate-body! (&mut next))
-          (when preserve-ssa? (set! next.ssa-verified-gen next.body-gen)))
+          (when
+            preserve-ssa?
+            (set!
+              next.ssa-verification
+              (OptSsaVerification next.body-gen (Accepted)))))
         next)]))
 
 ;; Move `state`'s function and context into `step` as `func` and `ctx`, names
@@ -97649,11 +97759,41 @@
           (__tl-project-field ,state priced?)
           (__tl-project-field ,state uses)
           (__tl-project-field ,state body-gen)
-          (__tl-project-field ,state ssa-verified-gen)
+          (__tl-project-field ,state ssa-verification)
           (__tl-project-field ,state changed?)
           old-storage
           old-frame
           preserve-ssa?)))))
+
+;; Use only when a pass's sole refusal path returns its original function.
+;; The instrumented path retains each pass's own attribution and trace.
+(defmacro (opt-pass-ssa-only
+  [pass : Expr]
+  [state : Expr]
+  [verified? : Expr]
+  [next : Expr]) : Expr
+  `(let
+    [observe? : bool
+      (or (opt-verify-diagnostics-active?) compiler-opt-debug-trace-passes)]
+    ,(comptime.expr-let-scope
+      "admitted?"
+      `(or
+        ,verified?
+        (and (not observe?) (opt-pass-verify-entry! ,pass (&mut ,state))))
+      `(if (or observe? ,(comptime.expr-var "admitted?"))
+        ,next
+        ,state))))
+
+(defmacro (opt-stage-ssa-loop
+  [pass : Expr]
+  [state : Expr]
+  [verified? : Expr]
+  [step : Expr]) : Expr
+  `(opt-stage
+    ,pass
+    (opt-loop-only
+      ,state
+      (opt-pass-ssa-only ,pass ,state ,verified? (opt-pass-move ,state ,step)))))
 
 ;; A declined rewrite returns the context it read. The cache already holds it
 ;; if one was needed, and stays empty when the precheck skipped the build.
@@ -97865,13 +98005,14 @@
         (owned_view.compiler-owned-reference-shared-view func)
         false)]
     [next : OptPassState
-      (optimize-function-round-with-summaries pools state summaries)]
+      (optimize-function-round-with-summaries pools state summaries false)]
     next.func))
 
 (define (optimize-function-round-with-summaries
   [pools : ast.AstNodePoolContext]
   [state : OptPassState]
-  [summaries : OptProgramSummaries]) : OptPassState
+  [summaries : OptProgramSummaries]
+  [cold-speed? : bool]) : OptPassState
   (let
     [type-segment-bases : i64 state.type-segment-bases]
     [load-cse-profile : profile_state.CompilerProfileMetrics
@@ -98277,25 +98418,28 @@
     ;; internal error.
     [verified? : bool (opt-pass-verify-entry! "loop_cluster" (&mut s))]
     [s
-      (opt-stage-loop
+      (opt-stage-ssa-loop
         "preheaders"
         s
-        (opt-loop-preheaders-function-with-context-result ctx verified? func))]
+        verified?
+        (opt-loop-preheaders-function-with-context-result ctx admitted? func))]
     [s
       (if summaries.optimize-for-size
         s
-        (opt-stage-loop
+        (opt-stage-ssa-loop
           "rotate_ssa"
           s
-          (opt-rotate-ssa-function-with-context-result ctx verified? func)))]
+          verified?
+          (opt-rotate-ssa-function-with-context-result ctx admitted? func)))]
     [s
-      (opt-stage-loop
+      (opt-stage-ssa-loop
         "scratch_reset"
         s
+        verified?
         (opt-scratch-reset-function-with-context-result
           type-segment-bases
           (& ctx)
-          verified?
+          admitted?
           (& func)))]
     ;; Retire dead phi webs before the loop passes read them: a dead phi cycle
     ;; reads its loop-defined input like any other reader, and both `flag_exit`
@@ -98314,17 +98458,21 @@
       (opt-pass-observed
         (opt-loop-only
           s
-          (opt-pass-move
+          (opt-pass-ssa-only
+            "licm"
             s
-            (opt-licm-function-with-context-result-and-direct-call-clean
-              type-segment-bases
-              (& ctx)
-              verified?
-              (& summaries.direct-call-clean)
-              (& summaries.return-alias)
-              (& summaries.global-cell)
-              false
-              (& func))))
+            verified?
+            (opt-pass-move
+              s
+              (opt-licm-function-with-context-result-and-direct-call-clean
+                type-segment-bases
+                (& ctx)
+                admitted?
+                (& summaries.direct-call-clean)
+                (& summaries.return-alias)
+                (& summaries.global-cell)
+                false
+                (& func)))))
         "licm")]
     ;; The lowerer's checked moves into owned places arrive as `store_owned`;
     ;; everything below LICM reads them as the ordinary `store_ptr` they are.
@@ -98344,23 +98492,25 @@
         (opt-pass-successor-sink type-segment-bases s)
         "pre_induction_sink")]
     [s
-      (opt-stage-loop
+      (opt-stage-ssa-loop
         "induction"
         s
+        verified?
         (opt-induction-function-with-context-result
           type-segment-bases
           (& ctx)
-          verified?
+          admitted?
           (& func)))]
     ;; Monotone-flag loop-exit conversion runs on induction's output and ahead
     ;; of versioning: the loop it hands the versioner has lost its flag test
     ;; and its clearing arm, so the clone the versioner has to fit inside
     ;; `opt-bce-mb-instr-max` is strictly smaller.
     [s
-      (opt-stage-loop
+      (opt-stage-ssa-loop
         "flag_exit"
         s
-        (opt-flag-exit-function-with-context-result (& ctx) verified? (& func)))]
+        verified?
+        (opt-flag-exit-function-with-context-result (& ctx) admitted? (& func)))]
     ;; Bounds-check loop versioning runs on induction's output so its
     ;; check-free fast clone reaches the unroller INSIDE the same pipeline
     ;; iteration (a lowered while loop rotates in iteration 1 and only reaches
@@ -98373,16 +98523,20 @@
           [_priced-on : unit (set! opt-bce-in-priced-pipeline? s.priced?)]
           [res : OptPassState
             (opt-pass-observed
-              (opt-pass-move
+              (opt-pass-ssa-only
+                "bce_version"
                 s
-                (opt-bce-version-function-with-context-result
-                  type-segment-bases
-                  (& summaries.direct-call-clean)
-                  (& summaries.global-cell.len-eq)
-                  (& summaries.global-cell.len-eq-clean)
-                  ctx
-                  verified?
-                  func))
+                verified?
+                (opt-pass-move
+                  s
+                  (opt-bce-version-function-with-context-result
+                    type-segment-bases
+                    (& summaries.direct-call-clean)
+                    (& summaries.global-cell.len-eq)
+                    (& summaries.global-cell.len-eq-clean)
+                    ctx
+                    admitted?
+                    func)))
               "bce_version")]
           (set! opt-bce-in-priced-pipeline? false)
           res))]
@@ -98415,10 +98569,11 @@
     ;; `__bce_guard`, which is what licenses dropping the loop (see the pass
     ;; header).
     [s
-      (opt-stage-loop
+      (opt-stage-ssa-loop
         "fill_call"
         s
-        (opt-fill-call-function-with-context-result (& ctx) verified? (& func)))]
+        verified?
+        (opt-fill-call-function-with-context-result (& ctx) admitted? (& func)))]
     ;; Element copies become one tl_mem_copy_fwd (bytes) or tl_mem_copy8_fwd
     ;; (i64/u64 slots) call, and for the same reason fills do: it has to happen
     ;; BEFORE the unroller, both because the unrolled body is what costs 3.5
@@ -98426,10 +98581,11 @@
     ;; and because the rewrite reads the versioner's own freshly built
     ;; `__bce_guard` for its trip-count fact (see the pass header).
     [s
-      (opt-stage-loop
+      (opt-stage-ssa-loop
         "copy_call"
         s
-        (opt-copy-call-function-with-context-result (& ctx) verified? (& func)))]
+        verified?
+        (opt-copy-call-function-with-context-result (& ctx) admitted? (& func)))]
     ;; Canonical counted-loop unrolling (x4) runs on the versioned blocks. A
     ;; successful rewrite versions at most one loop per pipeline iteration and
     ;; rebuilds the context for the new CFG, so the stages below keep valid
@@ -98461,13 +98617,14 @@
     ;; it has to see their output rather than take their input away. The
     ;; retired form is handed straight to affine-fold/GVN below.
     [s
-      (opt-stage-loop
+      (opt-stage-ssa-loop
         "lftr"
         s
+        verified?
         (opt-lftr-function-with-context-result
           type-segment-bases
           (& ctx)
-          verified?
+          admitted?
           (& func)))]
     ;; LFTR materializes an end pointer in an inner loop's preheader after the
     ;; ordinary LICM run. Give that fresh invariant (and any induction-created
@@ -98475,13 +98632,14 @@
     ;; otherwise an enclosing repetition loop recomputes it forever because the
     ;; fixpoint rebuilds the LFTR shape after each earlier LICM run.
     [s
-      (opt-stage-loop
+      (opt-stage-ssa-loop
         "post_lftr_licm"
         s
+        verified?
         (opt-licm-function-with-context-result-and-direct-call-clean
           type-segment-bases
           (& ctx)
-          verified?
+          admitted?
           (& summaries.direct-call-clean)
           (& summaries.return-alias)
           (& summaries.global-cell)
@@ -98496,13 +98654,14 @@
     ;; array base is still defined INSIDE the body, so the address is not yet
     ;; recognizable as base-plus-invariant.
     [s
-      (opt-stage-loop
+      (opt-stage-ssa-loop
         "gep_offset"
         s
+        verified?
         (opt-gep-offset-function-with-context-result
           type-segment-bases
           (& ctx)
-          verified?
+          admitted?
           (& func)))]
     ;; Affine chain folding must see the unroller's output INSIDE the same
     ;; pipeline iteration: a lowered while loop spends iteration 1 on
@@ -98530,25 +98689,33 @@
     [s
       (opt-stage
         "global_gvn"
-        (opt-pass-with-func
-          (opt-global-value-number-function-with-context-cached
-            type-segment-bases
-            (& (opt-pass-ctx (& s)))
-            verified?
-            (&mut s.uses)
-            (opt-pass-func s))
-          s))]
+        (opt-pass-ssa-only
+          "global_gvn"
+          s
+          verified?
+          (opt-pass-with-admitted-func
+            admitted?
+            (opt-global-value-number-function-with-context-cached
+              type-segment-bases
+              (& (opt-pass-ctx (& s)))
+              admitted?
+              (&mut s.uses)
+              (opt-pass-func s))
+            s)))]
     [s
       (opt-stage
         "divrem_safety"
-        (opt-pass-with-immutable-blocks
-          (opt-divrem-safety-blocks-with-context
+        (opt-pass-with-ssa-preserving-func
+          (opt-function-with-frame-blocks
+            (& s.func)
             (opt-pass-frame s)
-            type-segment-bases
-            (& summaries.representations)
-            (opt-pass-ctx (& s))
-            (& (opt-pass-params s))
-            (opt-pass-blocks s))
+            (opt-divrem-safety-blocks-with-context
+              (opt-pass-frame s)
+              type-segment-bases
+              (& summaries.representations)
+              (opt-pass-ctx (& s))
+              (& (opt-pass-params s))
+              (opt-pass-blocks s)))
           s))]
     [s
       (opt-stage
@@ -98572,7 +98739,7 @@
     [s
       (opt-stage-unobserved
         "gep_split"
-        (opt-pass-with-immutable-func
+        (opt-pass-with-verified-func
           (opt-gep-split-function type-segment-bases (& s.func))
           s))]
     ;; Second rotation round. `flag_exit` is what makes a guarded compare loop
@@ -98623,10 +98790,12 @@
     [s
       (if summaries.optimize-for-size
         s
-        (opt-stage-loop
-          "rotate_ssa"
-          s
-          (opt-uniform-phi-rotate-with-context func ctx)))]
+        (let
+          [verdict : OptSsaVerdict (opt-pass-ssa-verdict (& s))]
+          (opt-stage-loop
+            "rotate_ssa"
+            s
+            (opt-uniform-phi-rotate-with-context func ctx verdict))))]
     ;; Sink loop-closing compares next to their branches so the backend's
     ;; compare+branch fusion fires past the flag-safe pointer-increment Gep
     ;; (the counted-fill shape's setl/movzbq/test/jne becomes cmp;jcc).
@@ -98656,17 +98825,19 @@
     ;; backend's memory-operand fold requires: running below it would separate
     ;; pairs it had just made adjacent.
     [s
-      (opt-stage
-        "guard_sink"
-        (if (opt-pass-verify-entry! "guard_sink" (&mut s))
-          (opt-pass-with-verified-instructions
-            (opt-guard-sink-function-pass
-              (& summaries.global-cell)
-              (& (opt-pass-ctx (& s)))
-              true
-              (opt-pass-func s))
-            s)
-          s))]
+      (if cold-speed?
+        s
+        (opt-stage
+          "guard_sink"
+          (if (opt-pass-verify-entry! "guard_sink" (&mut s))
+            (opt-pass-with-verified-instructions
+              (opt-guard-sink-function-pass
+                (& summaries.global-cell)
+                (& (opt-pass-ctx (& s)))
+                true
+                (opt-pass-func s))
+              s)
+            s)))]
     ;; BCE versioning runs after the early bool-branch pass and may be the
     ;; final CFG rewrite at the two-iteration fixpoint cap. Lower its
     ;; materialized And guards here, after the passes that consume a single
@@ -98946,7 +99117,8 @@
         type-segment-bases
         func
         remaining
-        summaries)]
+        summaries
+        false)]
     (Result state.func state.changed?)))
 
 (define (optimize-function-fixed-state
@@ -98954,7 +99126,8 @@
   [type-segment-bases : i64]
   [func : ir.CompilerIrFunction]
   [remaining : i64]
-  [summaries : (& OptProgramSummaries)]) : OptPassState
+  [summaries : (& OptProgramSummaries)]
+  [cold-speed? : bool]) : OptPassState
   (let
     [summary : OptProgramSummaries
       (owned_view.compiler-owned-reference-shared-view summaries)]
@@ -98975,7 +99148,8 @@
           (optimize-function-round-with-summaries
             pools
             s
-            (compiler-opt-global-shared-view summary)))
+            (compiler-opt-global-shared-view summary)
+            cold-speed?))
         (when
           (opt-function-eq type-segment-bases (& before) (& s.func))
           (set! s.changed? changed?)
@@ -100446,14 +100620,18 @@
           (match (& func)
             [(Function _ _ _ _ _ _ cold?) cold?])]
         [size-opt? : bool (or (opt_level.opt-level-size? level) func-cold?)]
+        [cold-speed? : bool (and func-cold? (opt_level.opt-level-speed? level))]
         [_size : unit (set! summaries.optimize-for-size size-opt?)]
         [s : OptPassState
           (optimize-function-fixed-state
             pools
             type-segment-bases
             func
-            (optimize-function-max-iterations)
-            (& summaries))]
+            (if cold-speed?
+              1
+              (optimize-function-max-iterations))
+            (& summaries)
+            cold-speed?)]
         [_late-addr-taken : unit (opt-function-addr-taken-invalidate!)]
         ;; IT-2 rides the same below-the-fixpoint slot, immediately below
         ;; GAP-1's sweep: that sweep is the last thing that can still decide a
@@ -105587,7 +105765,6 @@
   (set! opt-inline-caller-entry-label (opt-cfg-entry-label blocks))
   (set! opt-inline-caller-accessor-blocks 0)
   (set! opt-inline-caller-checked-blocks 0)
-  (set! opt-inline-caller-checked-taken? false)
   (set! opt-inline-current-block-label (ir.compiler-ir-label-none)))
 
 ;; Unpublish the per-walk caller views -- the facts block list, its loop
@@ -106948,112 +107125,18 @@
     (opt-inline-bounds-loop-cascade-safe?)
     (not (opt-inline-tiny-predicate-acyclic-reclaiming? blocks))))
 
-;; --- the measured-plan check: inline, re-optimize, measure, keep or revert ---
+;; --- static residual inliner thresholds and entry-equivalence readings ------
 ;;
-;; Every band above is PREDICTIVE. Each one names a shape, argues why that
-;; shape's inline pays, and admits it. The prediction can be wrong in a way no
-;; cheap clause can see: absorbing a body into a LOOP puts its working set
-;; inside that loop.
+;; Residual sites not claimed by the fast bands are scored and selected
+;; statically per caller against frozen/versioned callee summaries and
+;; immutable caller facts (CFG loop depths, natural loops, literal table, and
+;; linear-interval live-variable pressure), with zero cross-caller fuel and
+;; canonical tie-breaking independent of declaration order.
 ;;
-;; This tier stops predicting. It admits one site per caller from the class the
-;; bands refuse -- a multi-block, loop-bearing, call-free callee past every size
-;; ceiling at a hot site -- then REBUILDS THE CALLER BOTH WAYS, runs each
-;; through the per-function optimizer and the register allocator, prices the two
-;; plans, and keeps the inline only if the measured plan says it pays. A refused
-;; site restores the caller's banked-band-only rewrite exactly: this is the
-;; verifier-gated rollback idiom of opt-inline-function-with-spans-walk, keyed
-;; on the measured plan instead of on structural verification.
-;;
-;; WHAT THE PLAN PRICES, and why all three terms are needed. Admitting this
-;; class predictively can lose without any allocation churn: absorbing
-;; `it-slice-eq?` into `it-intern-slice` keeps the caller's callee-saved pushes
-;; unchanged. What it loses is the MONOTONE-FLAG CONVERSION, and the rotation
-;; that rides on it. `it-slice-eq?`'s `(and (< i len) ok)` loop is multi-exit.
-;; Standalone, `flag_exit` turns the flag's clearing arm into a direct exit and
-;; `rotate_ssa` then takes the single-exit remainder bottom-tested, so the
-;; callee leaves on the FIRST mismatch. Absorbed into `it-intern-slice` neither
-;; pass fires: the merged body keeps the flag, tests it every trip, jumps back
-;; unconditionally, and scans the whole slice. The multi-exit rotation does not
-;; rescue it either -- the merged body reads the loop's counter past BOTH exits
-;; with a NON-PHI instruction at the join where they meet, and that is the one
-;; shape `opt-rotate-ssa-apply`'s classified exit placement still refuses. A
-;; callee-saved/spill proxy alone reads that inline as free.
-;;
-;; So the plan is priced in three terms, each measured on the RE-OPTIMIZED body:
-;;
-;;   1. the loop-depth-weighted instruction count of the optimized blocks. This
-;;      is the term that catches an optimization the merged body loses -- a
-;;      de-versioned loop, a hoist that no longer fires, a check that no longer
-;;      retires -- and it is the only term that sees inside a loop. The weight
-;;      ladder is the census's (opt-inline-census-depth-weight), so an
-;;      instruction inside one loop counts eight and inside two counts sixty
-;;      four, exactly as a reference does;
-;;   2. the callee-saved register count of the register allocator's plan, times
-;;      two, charged once per invocation: this is the prologue tax, in the
-;;      currency the allocator actually decides it in;
-;;   3. the allocator's own spill weights, summed over the vars the plan spills.
-;;      The weights are the frequency estimates the greedy allocator already
-;;      computes, so this term prices spill TRAFFIC rather than spill count.
-;;
-;; The plan is read WITHOUT emission. compiler-reg-plan-function-scalar is
-;; standalone-callable on one IR function (the regalloc self-tests call it that
-;; way), and the two facts above are read off its assignment table. The FINAL
-;; plan the emitter uses is the product of a four-stage replan/rewrite pipeline
-;; inside compiler-backend-emit-function with no extracted entry point, so this
-;; is a proxy, not the emitted truth -- but it is the same allocator, run on the
-;; same IR, on both sides of one comparison, and nothing downstream reads it.
-;; The verdict feeds only accept-or-revert.
-;;
-;; THE COMPARISON. Both sides are priced per invocation of the caller:
-;;
-;;   before = plan-cost(banked caller) + w(site) * (boundary + plan-cost(callee))
-;;   after  = plan-cost(checked caller)
-;;
-;; where w(site) is the depth weight of the site's block. Charging the callee's
-;; own plan cost times the site weight is what makes the two sides
-;; commensurate: a callee loop that weighs eight inside its own body, reached
-;; from a site that weighs eight, enters the merged body at depth two where it
-;; weighs sixty four -- and 8 * 8 is sixty four. The boundary term is what the
-;; inline retires: a call, a return, the callee's frame setup, and the argument
-;; marshalling, which is why arity is in it.
-;;
-;; THE MARGIN. If an inline were free -- the copy exactly as good as the callee,
-;; the boundary gone -- `after` would be `before` minus the boundary credit
-;; w(site) * boundary. This tier keeps the site only when at least HALF that
-;; modelled saving actually survives re-optimization. That is the house's
-;; clear-margin discipline stated in the only currency this check has: the model
-;; is an estimate on both sides, and an inline whose measured saving is a
-;; rounding error against its own predicted saving is exactly the case where the
-;; estimate's error, not the inline, decides the verdict.
-;;
-;; THE BUDGETS are what keep the check's own cost bounded, and they are not
-;; taste: this check runs DURING COMPILATION, and it re-optimizes and re-plans
-;; the caller twice and the callee once per candidate. opt-inline-checked-
-;; program-budget verdicts per program and opt-inline-checked-max-caller-
-;; verdicts per caller cap the tier at a fixed number of extra per-function
-;; optimizer runs, and every clause above them is an integer test or a scan the
-;; bands already run.
-;;
-;; SITES ARE PRICED ONE AT A TIME, IN SEQUENCE. A caller may hold more than one
-;; site of this class, and the fusion prizes are exactly the callers that do --
-;; a kernel's inner routine absorbing its comparison leaf AND its hash leaf.
-;; Each verdict prices ONE site against the caller's current state, and the
-;; state that a verdict keeps or restores is what the next site is priced
-;; against. See the round driver (opt-inline-checked-span-rounds) for why that
-;; is the only way one caller can accept one callee and refuse another.
-;;
-;; ORDERING. The pass is already bottom-up (Tarjan pops a callee's component
-;; before any caller's), so a chain is processed leaf-upward with no ordering
-;; machinery of this tier's own: by the time a caller is examined, every
-;; candidate callee below it is final. That approximates the bottom-up CGSCC
-;; order without the SCC scheduling, and it is why the check prices a parent
-;; inline against a callee that has already absorbed its own leaves.
-;;
-;; NO RE-CENSUS is needed between accepted sites. The census is built before the
-;; pass and only read during it, and this tier never retires a callee: it copies
-;; a body into one site and leaves the original reachable from that site's
-;; siblings. Reference counts and hot counts are therefore still exactly what
-;; they were when the census was built.
+;; The pass runs bottom-up in canonical SCC order so a caller is planned
+;; against callees that have already finalized their own rewrites. No re-census
+;; is needed between selected sites because the residual tier only copies
+;; bodies without retiring callees.
 (define (opt-inline-checked-max-body) : i64
   512)
 
@@ -107062,71 +107145,17 @@
 
 ;; Composite site frequency floor: the caller's own depth-weighted reference
 ;; count times the depth weight of the site's block. One weight is 8, so the
-;; floor says "the site is reached through at least one loop level", counting a
-;; loop in the caller and a loop above the caller alike. A site below it cannot
-;; repay a boundary often enough for the check to be worth running.
+;; floor requires the site to be reached through at least one loop level,
+;; counting a loop in the caller and a loop above the caller alike.
 (define (opt-inline-checked-min-frequency) : i64
   8)
 
-;; ...and the site must be in a natural loop OF THE CALLER, not merely reached
-;; through one. This is clause 3 of the loop tier and clause 5 of the hot-loop
-;; tier, kept here for the reason those bands keep it: a once-per-call setup
-;; helper absorbed into a caller that HOLDS a hot loop pays that caller's whole
-;; allocation to retire a boundary worth one execution. The plan model cannot
-;; see it: the tax lands on the caller's LOOPS, whose register pressure the
-;; merged body raises, and the plan prices an allocation once per invocation.
-;;
-;; The frequency floor above is subsumed by this clause on the caller's own
-;; loops (a depth-1 site already weighs 8), and remains the clause that
-;; disqualifies an in-loop site inside a caller nothing ever reaches.
-;;
-;; WHERE THE FLOOR STANDS DOWN. The argument above is about EVIDENCE, not about
-;; depth: a depth-0 site is refused when nothing tells the check how often the
-;; site runs or what the merged body would do to the caller. Where all three
-;; answers below are available the verdict -- a real re-plan -- is a better
-;; judge than a shape clause.
-;;
-;; The three answers, and why each is required:
-;;
-;;   * COMPOSITE FREQUENCY >= one census weight. The site is reached through at
-;;     least one loop level, counting a loop in the caller and a loop above the
-;;     caller alike. Below that a straight-line site in a caller nothing runs
-;;     cannot repay a boundary at all.
-;;   * THE SITE'S BLOCK IS ENTRY-EQUIVALENT. Every cost this tier compares is
-;;     priced PER INVOCATION of the caller, and a depth-0 boundary is credited
-;;     exactly once against that. So the block has to be one the caller runs
-;;     exactly once per invocation; a depth-0 site in a conditional arm runs
-;;     some unknown fraction of the time, and crediting it a whole boundary is
-;;     the same mistake the frequency floor exists to stop. The ENTRY block is
-;;     the reading of that guarantee which costs nothing to check, and three
-;;     more block shapes carry it just as well -- a block that
-;;     post-dominates the entry, an arm of the entry branch whose sibling
-;;     leaves the function, and an arm of a DISPATCH whose spine does no work.
-;;     The first two are admitted only where the caller's plan cost is quoted
-;;     in the same currency as the boundary -- a loop-free caller, or a
-;;     wrapper-shaped one; the third carries a clause on the CALLEE instead.
-;;     See opt-inline-checked-position-class for all four readings,
-;;     opt-inline-checked-wrapper-shaped? for why that clause is needed,
-;;     opt-inline-checked-depth0-caller-ok? for what the count was standing
-;;     in for, and opt-inline-checked-dispatch-callee-ok?
-;;     for the dispatch reading's own.
-;;   * THE CALLEE IS CALL-FREE. This tier deliberately carries no call-free
-;;     clause (see opt-inline-checked-ok?) because at depth 1 and below the
-;;     boundary is 8 to 64 times larger and the re-plan can resolve what an
-;;     imported call does to the caller's prologue, callee-saved set and spill
-;;     traffic. At depth 0 the boundary is 6+np -- the smallest number this
-;;     check ever compares -- and the one thing a depth-0 inline can win beyond
-;;     it is the caller's LEAF FRAME, which an imported call makes impossible.
-;;     So the clause the tier can afford to omit where the measurement has
-;;     resolution is required where it does not.
-;;
-;; Below any of the three the floor stands, and the site never reaches a
-;; verdict.
-;;
-;; A site admitted by this relaxation is a RELAXED candidate: it is ranked
-;; behind every candidate that cleared the unrelaxed floor and it spends the
-;; relaxations' own reserve, never the budget those candidates read. See
-;; opt-inline-checked-relaxed-program-budget for that rule.
+;; Default loop-depth floor for residual sites (1 = inside a natural loop of
+;; the caller). Relaxed to 0 when the composite frequency reaches
+;; opt-inline-checked-depth-relaxed-frequency, the site block is
+;; entry-equivalent (entry, post-dominates entry, arm of an entry/post-dom
+;; branch whose sibling leaves the function, or arm of a call-free dispatch
+;; spine), and the callee is call-free (and acyclic on dispatch arms).
 (define (opt-inline-checked-min-site-depth) : i64
   1)
 
@@ -107202,16 +107231,6 @@
 ;; opt-inline-checked-dispatch-arm-site? for the reading and the argument.
 (define (opt-inline-checked-pos-dispatch) : i64
   4)
-
-;; What `--trace-passes` reports for the site's class on the clause line, so a
-;; verdict table shows which reading each admitted site cleared on.
-(define (opt-inline-checked-pos-text [pos : i64]) : String
-  (cond
-    [(= pos (opt-inline-checked-pos-entry)) "entry"]
-    [(= pos (opt-inline-checked-pos-post)) "post"]
-    [(= pos (opt-inline-checked-pos-arm)) "arm"]
-    [(= pos (opt-inline-checked-pos-dispatch)) "dispatch"]
-    [else "none"]))
 
 (define (opt-inline-checked-entry-equivalent? [pos : i64]) : bool
   (not (= pos (opt-inline-checked-pos-none))))
@@ -107601,33 +107620,12 @@
                     any?)))]))
         any?)]))
 
-(define opt-inline-checked-dispatch-arms : i64
-  0)
-
-(define (opt-inline-checked-dispatch-count-arms!
-  [blocks : (& ir.CompilerIrBlockList)]
-  [generation : i64]) : i64
-  (match blocks
-    [(Array seq)
-      (let
-        [out : i64 0]
-        (for [i (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
-          (match (ir.compiler-ir-block-seq-borrow seq i)
-            [(Block label instrs)
-              (when
-                (and
-                  (opt-inline-checked-reach-marked? label generation)
-                  (not (opt-inline-checked-spine-instrs? instrs)))
-                (+= out 1))]))
-        out)]))
-
 ;; DISPATCH. The entry block opens a spine, and `label` is one of the arms that
 ;; spine reaches.
 (define (opt-inline-checked-dispatch-arm-site?
   [blocks : (& ir.CompilerIrBlockList)]
   [entry-label : i64]
   [label : i64]) : bool
-  (set! opt-inline-checked-dispatch-arms 0)
   (if (not (opt-inline-checked-spine-block-at? blocks entry-label))
     false
     (let
@@ -107638,17 +107636,7 @@
       (while (and changed? (< rounds (opt-inline-checked-dispatch-max-rounds)))
         (set! changed? (opt-inline-checked-dispatch-round! blocks generation))
         (+= rounds 1))
-      (if (or
-        changed?
-        (not (opt-inline-checked-reach-marked? label generation)))
-        false
-        (begin
-          (when
-            compiler-opt-debug-trace-passes
-            (set!
-              opt-inline-checked-dispatch-arms
-              (opt-inline-checked-dispatch-count-arms! blocks generation)))
-          true)))))
+      (and (not changed?) (opt-inline-checked-reach-marked? label generation)))))
 
 ;; THE DISPATCH ARM'S OWN CLAUSE, and it is on the CALLEE. An acyclic,
 ;; call-free body imported into an arm adds straight-line code to a path the
@@ -107874,138 +107862,69 @@
   [position : i64]
   [label : i64]) : i64
   (if (= position 0)
-    (begin
-      (set! opt-inline-checked-trace-rawpos (opt-inline-checked-pos-entry))
-      (opt-inline-checked-pos-entry))
+    (opt-inline-checked-pos-entry)
     (let
       [pos : i64 (opt-inline-checked-widened-class blocks label)]
-      (set! opt-inline-checked-trace-rawpos pos)
-      (when
-        (= pos (opt-inline-checked-pos-dispatch))
-        (set! opt-inline-checked-trace-arms opt-inline-checked-dispatch-arms))
       (if (and
         (not (= pos (opt-inline-checked-pos-none)))
         (opt-inline-checked-depth0-caller-ok? blocks pos))
         pos
         (opt-inline-checked-pos-none)))))
 
-;; VERDICTS per program, not accepts. This is the tier's compile-time bound and
-;; it has to count the work, which a cap on accepts does not: a rejected
-;; candidate costs exactly what an accepted one costs -- one extra walk of the
-;; caller, three per-function optimizer runs and three allocation plans -- and a
-;; cap that refunded rejections would leave the work unbounded on a program with
-;; many candidates. Forty-eight verdicts is the whole tier's budget for one
-;; compilation. Small programs rarely spend them all; a self-compile does, and
-;; that is the point: the compiler itself is what the budget is set by. The
-;; tier's own cost is linear in the verdict, so a larger budget buys a slightly
-;; faster compiler for a proportionally slower opt2 self-compile, and a smaller
-;; one gives up keeps the compiler would have made.
-(define (opt-inline-checked-program-budget) : i64
-  48)
-
-;; ...and per CALLER, because the sites are priced in sequence and one caller
-;; would otherwise be able to drain the program's whole budget: a caller holding
-;; nine candidates would spend a verdict apiece and leave every later caller
-;; unmeasured. Four is what the fusion chains need -- an interner
-;; absorbing a comparison leaf and a hash leaf, each reachable through one
-;; helper -- with a round to spare.
-(define (opt-inline-checked-max-caller-verdicts) : i64
-  4)
-
-;; --- the relaxations' own reserve, and why the budget above needs one -------
+;; --- static, order-independent residual inliner -----------------------------
 ;;
-;; The budget above is spent by REFUSALS exactly as it is by accepts, and it is
-;; spent in walk order, so it is a race: the callers the walk reaches first
-;; price their candidates and the callers it reaches last get whatever is left.
-;; That is the right shape while every candidate in the race is one this tier
-;; would have priced anyway -- the race is then between equals. It stops being
-;; right the moment a clause is RELAXED for a candidate, because a relaxation
-;; admits the MARGINAL case by construction, and a marginal candidate that
-;; reverts still spends a verdict that a candidate the unrelaxed tier would have
-;; KEPT was going to get: relaxed candidates early in the walk, every one a
-;; revert, push candidates off the end of the budget, and some of those are
-;; keeps whose callees then stay out of line at every site the bands also
-;; refuse.
+;; Replaces the speculative O2+regalloc checked tier and its walk-order 48/84
+;; program fuel. Every caller is scored and budgeted independently against:
+;;   1. frozen callee summaries (version 0 after devirt & tailrec, refreshed to
+;;      version + 1 when a lower-SCC callee finishes rewriting), and
+;;   2. immutable caller facts (CFG depths, natural loops, literal table, and
+;;      linear-interval live-variable pressure).
 ;;
-;; So the relaxations get their OWN reserve, which is the construction every
-;; band in this file already uses for its own imports: a hot-loop, chain,
-;; accessor or absorb import spends its gate's fuel and never the fuel the
-;; caller's banked absorptions draw on. A candidate that reaches the verdict
-;; only because a clause was relaxed for it -- a site below the depth floor, or
-;; a body the callee lock would have refused -- spends from HERE, and is
-;; ranked behind every candidate that needed no relaxation
-;; (opt-inline-checked-arm-next-target!). It can therefore neither take a core
-;; candidate's verdict nor be priced ahead of one, which is the whole claim:
-;; adding a relaxation may only ADD verdicts, never move them.
+;; Residual sites (not claimed by the fast bands) are ranked by static
+;; benefit per added instruction:
 ;;
-;; ONE PER BODY THE LOCK ALLOWS BEYOND THE FIRST. A relaxed candidate is a
-;; caller's marginal chance rather than a chain of them: the relaxed accepts
-;; that pay are one caller's one site, and the callers that offer several
-;; relaxed candidates offer them for reverts.
+;;   benefit = frequency * (ABI boundary + bounded local literal-fold credit
+;;                          - pressure/frame penalty)
+;;   score   = (benefit * 64) / max(1, added-instrs)
 ;;
-;; The allowance is the lock's own bound less the one body that needs no
-;; relaxation, so it is not a second thing to tune: at a two-body lock it is
-;; one chance per caller, and it widens only because the lock does
-;; (opt-inline-checked-max-callees).
-(define (opt-inline-checked-max-caller-relaxed-verdicts) : i64
-  (- (opt-inline-checked-max-callees) 1))
+;; Ties break canonically by callee symbol text, original block index, and
+;; original instruction position so function declaration order never changes
+;; inline decisions. Selected sites are cloned in one cloner pass with one
+;; phi repair and one SSA reconstruction per caller.
+(define opt-inline-static-program-instrs : i64
+  0)
 
-;; ...and program-wide, that allowance for each caller the tier's own budget
-;; could serve: forty-eight verdicts at four per caller is twelve callers. The
-;; reserve is stated as that product rather than as a number of its own,
-;; because it is not a second thing to tune either -- it is the same bound read
-;; at the granularity the relaxations spend it in.
-(define (opt-inline-checked-relaxed-callers) : i64
-  (/
-    (opt-inline-checked-program-budget)
-    (opt-inline-checked-max-caller-verdicts)))
+;; Whole-program L2 I-cache pressure scale (0 for compact programs under 64K IR
+;; instructions; grows linearly with total program IR size, 100% commutative
+;; and invariant under function declaration order).
+(define (opt-inline-static-icache-scale) : i64
+  (/ opt-inline-static-program-instrs 65536))
 
-(define (opt-inline-checked-relaxed-program-budget) : i64
-  (*
-    (opt-inline-checked-relaxed-callers)
-    (opt-inline-checked-max-caller-relaxed-verdicts)))
+(define (opt-inline-static-max-callees) : i64
+  (if (>= (opt-inline-static-icache-scale) 4)
+    4
+    12))
 
-;; How many sites one caller may end up with in the accepted table: its core
-;; verdicts and its relaxed ones can all keep.
-(define (opt-inline-checked-max-caller-accepts) : i64
-  (+
-    (opt-inline-checked-max-caller-verdicts)
-    (opt-inline-checked-max-caller-relaxed-verdicts)))
+(define (opt-inline-static-max-caller-sites) : i64
+  (if (>= (opt-inline-static-icache-scale) 4)
+    4
+    24))
 
-;; How many candidate sites one caller's SCAN walk ranks. Only the richest
-;; opt-inline-checked-max-caller-verdicts of them can ever be priced, so the
-;; table only has to be deep enough that the richest are certainly in it; past
-;; that, a longer table is a longer linear scan for nothing.
-(define (opt-inline-checked-scan-cap) : i64
-  8)
+(define (opt-inline-static-max-caller-instrs [specializing? : bool]) : i64
+  (if (>= (opt-inline-static-icache-scale) 4)
+    (if specializing?
+      256
+      192)
+    (if specializing?
+      1280
+      960)))
 
-;; --- GENERATIONS: the sites a keep exposes ----------------------------------
-;;
-;; A caller's scan walk ranks the sites the caller's OWN text offers. An
-;; accepted site puts a copy of the callee's body into the caller, and that copy
-;; brings its own call sites with it -- sites the walk that ranked them never
-;; saw, because the clone is built during the rewrite and the block walk does
-;; not re-enter it. One generation therefore prices exactly one level of a
-;; chain: a wrapper absorbed into its caller leaves the wrapper's own callee at
-;; a site nothing has offered a verdict on. clang's inliner iterates a caller
-;; bottom-up until it has no more profitable sites.
-;;
-;; So after a caller's rounds end with at least one keep, the RESULTING function
-;; is scanned once more and its candidates get rounds of their own. Everything
-;; else is the same, and deliberately so: the program budget, the per-caller
-;; verdict caps and the relaxations' reserve are not refunded between
-;; generations, the callee lock counts distinct bodies across all of them, and
-;; the block ceiling reads the growth every generation has already banked
-;; (opt-inline-checked-prior-blocks). A rescan can therefore only ever spend
-;; what the first generation left, which is what keeps this a bounded amount of
-;; extra compile time rather than a fixpoint.
-;;
-;; TWO GENERATIONS -- one rescan. Without a rescan, second-level sites stay out
-;; of line; a third generation changes only compile time, since it needs a
-;; caller that kept a site in a body that was itself kept in a body it kept --
-;; and the per-caller verdict caps are spent long before that. The bound is
-;; stated here so the cost is one number.
-(define (opt-inline-checked-max-generations) : i64
+(define (opt-inline-static-max-caller-vars) : i64
+  (if (>= (opt-inline-static-icache-scale) 4)
+    512
+    1536))
+
+(define (opt-inline-static-max-generations) : i64
   2)
 
 ;; The retired boundary, per call: the call and the return, the callee's frame
@@ -108013,320 +107932,894 @@
 (define (opt-inline-checked-boundary-cost [np : i64]) : i64
   (+ 6 np))
 
-;; A candidate's RICHNESS, which is the order the caller's sites are priced in.
-;;
-;; The numerator is what a free inline of the site would be worth: how often the
-;; site runs times what its boundary costs. The denominator is the BODY the site
-;; would copy, and it is there because the sites of one caller compete for a
-;; shared allowance -- opt-inline-checked-max-blocks caps this tier's total
-;; growth in a caller, so the order the sites are offered in decides which of
-;; them still fit. Worth per unit of that allowance is the greedy a shared
-;; ceiling makes correct.
-;;
-;; By the numerator alone, candidates of equal worth -- in-loop sites of callees
-;; with the same arity -- are left in block-walk order, which can put a large
-;; grow routine first and spend the allowance before the small comparison leaf
-;; that repays is reached; and a small digit test that is the one site worth
-;; taking ranks behind larger scanners that are all refused. Ranking by worth
-;; per instruction copied puts the small leaf first and takes it.
-;;
-;; The scale keeps the ratio in integers with enough resolution that two sites
-;; differing only slightly in body size still order.
-(define (opt-inline-checked-richness
-  [frequency : i64]
+;; Canonical lexicographical comparison of two interned symbols' text.
+;; Independent of symbol ID assignment and function declaration order.
+(define (opt-inline-symbol-text-cmp [a : i64] [b : i64]) : i64
+  (if (= a b)
+    0
+    (let
+      [sa : String (ir.compiler-ir-symbol-text a)]
+      [sb : String (ir.compiler-ir-symbol-text b)]
+      [la : i64 (string.string-length (& sa))]
+      [lb : i64 (string.string-length (& sb))]
+      [lim : i64 (opt-inline-cost-min la lb)]
+      (for [i (iterator.range 0 lim)]
+        (let
+          [ca : i64 (cast (string.string-ref (& sa) i) : i64)]
+          [cb : i64 (cast (string.string-ref (& sb) i) : i64)]
+          (when (< ca cb) (return (- 0 1)))
+          (when (> ca cb) (return 1))))
+      (cond [(< la lb) (- 0 1)] [(> la lb) 1] [else 0]))))
+
+;; --- O(N) linear-interval live-variable pressure estimator ------------------
+(defstruct OptInlineCallerLivePressure
+  (ready? bool)
+  (live-at (__tl_dyn-array i64))
+  (block-starts (__tl_dyn-array i64))
+  (total-instrs i64)
+  (peak-live i64))
+
+(define (opt-inline-caller-live-pressure-empty) : OptInlineCallerLivePressure
+  (OptInlineCallerLivePressure
+    false
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    0
+    0))
+
+(defstruct OptInlineLiveTracker
+  (first (__tl_dyn-array i64))
+  (last (__tl_dyn-array i64))
+  (stamp (__tl_dyn-array i64))
+  (touched (__tl_dyn-array i64))
+  (tcount i64)
+  (gen i64)
+  (track-touched? bool))
+
+(define (opt-inline-live-note-var!
+  [tr : (&mut OptInlineLiveTracker)]
+  [v : i64]
+  [pos : i64]) : unit
+  (when
+    (and (>= v 0) (< v (array-length tr.first)))
+    (if tr.track-touched?
+      (begin
+        (when
+          (not (= (array-ref tr.stamp v) tr.gen))
+          (set! (array-ref tr.stamp v) tr.gen)
+          (set! (array-ref tr.first v) pos)
+          (set! (array-ref tr.touched tr.tcount) v)
+          (+= tr.tcount 1))
+        (set! (array-ref tr.last v) pos))
+      (begin
+        (when (< (array-ref tr.first v) 0) (set! (array-ref tr.first v) pos))
+        (set! (array-ref tr.last v) pos)))))
+
+(define (opt-inline-live-note-value!
+  [tr : (&mut OptInlineLiveTracker)]
+  [value : (& ir.CompilerIrValue)]
+  [pos : i64]) : unit
+  (match value
+    [(Var v) (opt-inline-live-note-var! tr v pos)]
+    [_ unit]))
+
+(define (opt-inline-live-note-args!
+  [tr : (&mut OptInlineLiveTracker)]
+  [args : (& ir.CompilerIrCallArgs)]
+  [pos : i64]) : unit
+  (match args
+    [(ir.CompilerIrCallArgs.Nil) unit]
+    [(ir.CompilerIrCallArgs.One v) (opt-inline-live-note-value! tr v pos)]
+    [(ir.CompilerIrCallArgs.Two a b)
+      (opt-inline-live-note-value! tr a pos)
+      (opt-inline-live-note-value! tr b pos)]
+    [(or (ir.CompilerIrCallArgs.Array values)
+         (ir.CompilerIrCallArgs.Sret values _))
+      (for [i (iterator.range 0 (array-length values))]
+        (opt-inline-live-note-value! tr (& (array-ref values i)) pos))]))
+
+(define (opt-inline-live-note-instr!
+  [tr : (&mut OptInlineLiveTracker)]
+  [instr : (& ir.CompilerIrInstr)]
+  [pos : i64]) : unit
+  (let
+    [const-mov? : bool
+      (match instr
+        [(Mov _ v _) (opt-inline-value-constant? v)]
+        [_ false])]
+    (unless
+      const-mov?
+      (match (opt-instr-def-var instr)
+        [(Some d) (opt-inline-live-note-var! tr d pos)]
+        [(None) unit])))
+  (match instr
+    [(or (Mov _ v _) (Load _ v _) (Cast _ v _ _) (Bitcast _ v _ _)
+         (UnOp _ _ v _) (Store _ v _) (Branch v _ _) (TotalEnumBranch v _ _)
+         (Word _ v _ _) (Switch v _ _ _) (TotalEnumSwitch v _ _ _ _))
+      (opt-inline-live-note-value! tr v pos)]
+    [(or (Gep _ a b _) (StoreOwned a b _) (StorePtr a b _) (CopyBytes a b _)
+         (BoundsCheck a b _) (BinOp _ _ a b _))
+      (opt-inline-live-note-value! tr a pos)
+      (opt-inline-live-note-value! tr b pos)]
+    [(AddrOf _ src _) (opt-inline-live-note-var! tr src pos)]
+    [(Return maybe-v)
+      (match maybe-v
+        [(Some v) (opt-inline-live-note-value! tr v pos)]
+        [(No) unit])]
+    [(or (Call _ _ args _) (TailCall _ args _))
+      (opt-inline-live-note-args! tr args pos)]
+    [(or (CallIndirect _ callee args _) (CallIndirectC _ callee args _))
+      (opt-inline-live-note-value! tr callee pos)
+      (opt-inline-live-note-args! tr args pos)]
+    [(TailCallIndirect callee args _)
+      (opt-inline-live-note-value! tr callee pos)
+      (opt-inline-live-note-args! tr args pos)]
+    [(Phi _ inputs _)
+      (for [i (iterator.range 0 (ir.compiler-ir-phi-input-seq-count inputs))]
+        (let
+          [inp : ir.CompilerIrPhiInput
+            (ir.compiler-ir-phi-input-seq-ref inputs i)]
+          (opt-inline-live-note-value! tr (& inp.value) pos)))]
+    [(Pack _ vals _)
+      (for [i (iterator.range 0 (ir.compiler-ir-value-seq-count vals))]
+        (opt-inline-live-note-value!
+          tr
+          (ir.compiler-ir-value-seq-borrow vals i)
+          pos))]
+    [_ unit]))
+
+;; Strictly O(N) per-block live-variable pressure across a function's blocks.
+;; Avoids false overlap between disjoint if/else/switch arms while tracking
+;; intra-block intervals plus live-in / live-out variables for each block.
+(define (opt-inline-compute-live-pressure
+  [vars : i64]
   [np : i64]
-  [callee-instrs : i64]) : i64
-  (/
-    (* 64 (* frequency (opt-inline-checked-boundary-cost np)))
-    (if (< callee-instrs 1)
-      1
-      callee-instrs)))
+  [blocks : (& ir.CompilerIrBlockList)]
+  [strict? : bool]) : OptInlineCallerLivePressure
+  (match blocks
+    [(Array seq)
+      (let
+        [bcount : i64 (ir.compiler-ir-block-seq-count seq)]
+        [block-starts : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
+        [total : i64 0]
+        [max-icount : i64 0]
+        (for [bi (iterator.range 0 bcount)]
+          (set! (array-ref block-starts bi) total)
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block _ iseq)
+              (let
+                [ic : i64 (ir.compiler-ir-instr-seq-count iseq)]
+                (+= total ic)
+                (when (> ic max-icount) (set! max-icount ic)))]))
+        (if (or (<= total 0) (<= vars 0))
+          (OptInlineCallerLivePressure
+            true
+            (__tl_make-array
+              i64
+              (if (< total 1)
+                1
+                total))
+            block-starts
+            total
+            0)
+          (let
+            [cap-vars : i64 (opt-inline-cost-min vars 8192)]
+            [tr-blk : OptInlineLiveTracker
+              (OptInlineLiveTracker
+                (__tl_make-array i64 cap-vars)
+                (__tl_make-array i64 cap-vars)
+                (__tl_make-array i64 0)
+                (__tl_make-array i64 0)
+                0
+                0
+                false)]
+            [live-at : (__tl_dyn-array i64) (__tl_make-array i64 total)]
+            ;; Pass 1: find first/last block touching each non-constant var.
+            (for [v (iterator.range 0 cap-vars)]
+              (set! (array-ref tr-blk.first v) (- 0 1))
+              (set! (array-ref tr-blk.last v) (- 0 1)))
+            (for [p (iterator.range 0 (opt-inline-cost-min np cap-vars))]
+              (set! (array-ref tr-blk.first p) 0))
+            (for [bi (iterator.range 0 bcount)]
+              (match (ir.compiler-ir-block-seq-borrow seq bi)
+                [(Block _ iseq)
+                  (let
+                    [icount : i64 (ir.compiler-ir-instr-seq-count iseq)]
+                    (for [ii (iterator.range 0 icount)]
+                      (opt-inline-live-note-instr!
+                        (&mut tr-blk)
+                        (ir.compiler-ir-instr-seq-borrow iseq ii)
+                        bi)))]))
+            ;; Pass 2: strictly O(N) per-block scan using generation-stamped touched list.
+            (let
+              [tr-loc : OptInlineLiveTracker
+                (OptInlineLiveTracker
+                  (__tl_make-array i64 cap-vars)
+                  (__tl_make-array i64 cap-vars)
+                  (__tl_make-array i64 cap-vars)
+                  (__tl_make-array i64 cap-vars)
+                  0
+                  0
+                  true)]
+              [delta : (__tl_dyn-array i64)
+                (__tl_make-array i64 (+ max-icount 3))]
+              [peak : i64 0]
+              (for [bi (iterator.range 0 bcount)]
+                (match (ir.compiler-ir-block-seq-borrow seq bi)
+                  [(Block _ iseq)
+                    (let
+                      [icount : i64 (ir.compiler-ir-instr-seq-count iseq)]
+                      [base : i64 (array-ref block-starts bi)]
+                      (set! tr-loc.gen (+ bi 1))
+                      (set! tr-loc.tcount 0)
+                      (for [k (iterator.range 0 (+ icount 2))]
+                        (set! (array-ref delta k) 0))
+                      (for [ii (iterator.range 0 icount)]
+                        (opt-inline-live-note-instr!
+                          (&mut tr-loc)
+                          (ir.compiler-ir-instr-seq-borrow iseq ii)
+                          ii))
+                      (for [ti (iterator.range 0 tr-loc.tcount)]
+                        (let
+                          [v : i64 (array-ref tr-loc.touched ti)]
+                          [lf : i64 (array-ref tr-loc.first v)]
+                          [ll : i64 (array-ref tr-loc.last v)]
+                          [fb : i64 (array-ref tr-blk.first v)]
+                          [lb : i64 (array-ref tr-blk.last v)]
+                          [s : i64
+                            (if (< fb bi)
+                              0
+                              lf)]
+                          [e : i64
+                            (if (> lb bi)
+                              icount
+                              ll)]
+                          (if strict?
+                            (when
+                              (> e (+ s 1))
+                              (set!
+                                (array-ref delta (+ s 1))
+                                (+ (array-ref delta (+ s 1)) 1))
+                              (set!
+                                (array-ref delta e)
+                                (- (array-ref delta e) 1)))
+                            (when
+                              (> e s)
+                              (set!
+                                (array-ref delta s)
+                                (+ (array-ref delta s) 1))
+                              (set!
+                                (array-ref delta e)
+                                (- (array-ref delta e) 1))))))
+                      (let
+                        [cur : i64 0]
+                        (for [ii (iterator.range 0 icount)]
+                          (+= cur (array-ref delta ii))
+                          (set! (array-ref live-at (+ base ii)) cur)
+                          (when (> cur peak) (set! peak cur)))))]))
+              (OptInlineCallerLivePressure true live-at block-starts total peak)))))]))
 
-;; --- the clause that decided, and the trace that reports it -----------------
-;;
-;; The admission test is a conjunction, and a conjunction answers "no" without
-;; saying which term said so. Every later admission question this tier is asked
-;; -- why is this callee not priced, which clause is the one to move -- needs
-;; exactly that name, so the test returns the CLAUSE rather than a bool and the
-;; bool is derived from it. The order below is the order the test evaluates in,
-;; cheapest first, so a clause code is also a statement of how far the candidate
-;; got.
-;;
-;; EVERY CLAUSE IS TRACED, the tier's own state (disarmed, budget, target key)
-;; included. Those codes are not a property of the candidate, and on a target
-;; walk every site but one answers `not-target` -- but a site that never
-;; reaches a verdict is refused by exactly one clause, and a census that prints
-;; only the clauses at or above the callee lock reports SILENCE for a refusal
-;; by any clause below it: the reader cannot tell a candidate the tier never
-;; considered from one a budget turned down.
-;;
-;; On a program that SPENDS the tier's budget the census is dominated by one
-;; clause, `program-budget` -- every candidate the walk passed after the last
-;; verdict -- and that is the reading rather than a defect: it is the single
-;; most common refusal in a large program, and exactly the reading a budget
-;; question has to ask. Read a census by clause
-;; (`| sed 's/.*|//' | sort | uniq -c`) rather than by line.
-;;
-;; The string is built inside the flag's guard, so a compile without
-;; `--trace-passes` pays one boolean test per candidate.
-;; Checked-tier clause codes:
-;;   0=admitted, 1=scanned, 2=readmitted, 3=disarmed, 4=caller-taken,
-;;   5=program-budget, 6=caller-verdicts, 7=not-target, 8=callee-lock,
-;;   9=unreferenced, 10=callee-size, 11=callee-blocks, 12=address-taken,
-;;   13=heavy-gate, 14=block-ceiling, 15=frequency, 16=site-depth,
-;;   17=relaxed-budget, 18=converted-caller, 19=tail-only.
-(define opt-inline-checked-clause-site-depth : i64
-  16)
+;; --- frozen & versioned callee summaries ------------------------------------
+(defstruct OptInlineCalleeSummary
+  (version i64)
+  (name-id i64)
+  (param-count i64)
+  (var-count i64)
+  (instr-count i64)
+  (block-count i64)
+  (return-count i64)
+  (call-count i64)
+  (non-trap-call-count i64)
+  (has-tail-call? bool)
+  (has-bounds? bool)
+  (acyclic? bool)
+  (loop-instrs i64)
+  (max-loop-depth i64)
+  (loop-count i64)
+  (is-branch-chain? bool)
+  (mutates-param? bool)
+  (has-sret? bool)
+  (sret-copy-words i64)
+  (has-alloc? bool)
+  (live-pressure i64)
+  (param-branch-mask i64)
+  (param-arith-mask i64)
+  (param-str-mask i64)
+  (cold? bool)
+  (tailrec-converted? bool)
+  (self-recursive? bool))
 
-(define (opt-inline-checked-clause-admits? [clause : i64]) : bool
-  (or (= clause 0) (= clause 2)))
+(define opt-inline-callee-summaries : (__tl_dyn-array OptInlineCalleeSummary)
+  (__tl_make-array OptInlineCalleeSummary 64))
+(define opt-inline-callee-summary-count : i64
+  0)
+(define opt-inline-callee-summaries-active? : bool
+  false)
+(define opt-inline-callee-summaries-size-mode? : bool
+  false)
 
-(define (opt-inline-checked-clause-traced? [clause : i64]) : bool
-  (>= clause 0))
+(define (opt-inline-callee-summaries-reserve! [count : i64]) : unit
+  (if (<= count (array-length opt-inline-callee-summaries))
+    unit
+    (let
+      [size : i64 (array-length opt-inline-callee-summaries)]
+      (while (< size count)
+        (set! size (* size 2)))
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle (ir.compiler-ir-label-arena)))
+        (set!
+          opt-inline-callee-summaries
+          (__tl_make-array OptInlineCalleeSummary size))))))
 
-(define (opt-inline-checked-clause-text [clause : i64]) : String
-  (match clause
-    [0 "admitted"]
-    [1 "scanned"]
-    [2 "readmitted"]
-    [3 "disarmed"]
-    [4 "caller-taken"]
-    [5 "program-budget"]
-    [6 "caller-verdicts"]
-    [7 "not-target"]
-    [8 "callee-lock"]
-    [9 "unreferenced"]
-    [10 "callee-size"]
-    [11 "callee-blocks"]
-    [12 "address-taken"]
-    [13 "heavy-gate"]
-    [14 "block-ceiling"]
-    [15 "frequency"]
-    [16 "site-depth"]
-    [17 "relaxed-budget"]
-    [18 "converted-caller"]
-    [19 "tail-only"]
-    [_ "unknown"]))
+(define (opt-inline-callee-summaries-reset!) : unit
+  (set! opt-inline-callee-summaries-active? false)
+  (set! opt-inline-callee-summaries-size-mode? false)
+  (set! opt-inline-callee-summary-count 0)
+  (set! opt-inline-static-program-instrs 0))
 
+(define (opt-inline-param-bit [value : (& ir.CompilerIrValue)] [np : i64]) : i64
+  (match value
+    [(Var v)
+      (if (and (>= v 0) (< v np) (< v 62))
+        (shl 1 v)
+        0)]
+    [_ 0]))
+
+(define (opt-inline-param-args-mask
+  [args : (& ir.CompilerIrCallArgs)]
+  [np : i64]) : i64
+  (match args
+    [(ir.CompilerIrCallArgs.Nil) 0]
+    [(ir.CompilerIrCallArgs.One v) (opt-inline-param-bit v np)]
+    [(ir.CompilerIrCallArgs.Two a b)
+      (bit-or (opt-inline-param-bit a np) (opt-inline-param-bit b np))]
+    [(or (ir.CompilerIrCallArgs.Array values)
+         (ir.CompilerIrCallArgs.Sret values _))
+      (let
+        [mask : i64 0]
+        (for [i (iterator.range 0 (array-length values))]
+          (set!
+            mask
+            (bit-or mask (opt-inline-param-bit (& (array-ref values i)) np))))
+        mask)]))
+
+(define (opt-inline-param-is-str-type? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Str) (String) (Ref _ _) (MutRef _ _)) true]
+    [_ false]))
+
+(defstruct OptInlineSummaryAccum
+  (func-name i64)
+  (np i64)
+  (sret-var i64)
+  (has-sret? bool)
+  (str-param-types i64)
+  (instr-count i64)
+  (block-cost i64)
+  (return-count i64)
+  (call-count i64)
+  (non-trap-calls i64)
+  (self-recursive? bool)
+  (has-tail? bool)
+  (has-bounds? bool)
+  (mutates-param? bool)
+  (has-alloc? bool)
+  (sret-bytes i64)
+  (branch-mask i64)
+  (arith-mask i64)
+  (str-mask i64))
+
+(define (opt-inline-summary-scan-instr!
+  [acc : (&mut OptInlineSummaryAccum)]
+  [instr : (& ir.CompilerIrInstr)]) : unit
+  (match (opt-instr-def-var instr)
+    [(Some d) (when (< d acc.np) (set! acc.mutates-param? true))]
+    [(None) unit])
+  (match instr
+    [(Return _) (+= acc.return-count 1)]
+    [_
+      (+= acc.instr-count 1)
+      (+= acc.block-cost 1)])
+  (when
+    (opt-inline-instr-call? instr)
+    (+= acc.call-count 1)
+    (when (opt-inline-instr-non-trap-call? instr) (+= acc.non-trap-calls 1)))
+  (match instr
+    [(TailCall cname args _)
+      (when (= cname acc.func-name) (set! acc.self-recursive? true))
+      (set! acc.has-tail? true)
+      (let
+        [m : i64 (opt-inline-param-args-mask args acc.np)]
+        (set! acc.arith-mask (bit-or acc.arith-mask m))
+        (set!
+          acc.str-mask
+          (bit-or acc.str-mask (bit-and m acc.str-param-types))))]
+    [(BoundsCheck a b _)
+      (set! acc.has-bounds? true)
+      (set!
+        acc.branch-mask
+        (bit-or
+          acc.branch-mask
+          (bit-or
+            (opt-inline-param-bit a acc.np)
+            (opt-inline-param-bit b acc.np))))]
+    [(or (Alloc _ _) (AddrOf _ _ _)) (set! acc.has-alloc? true)]
+    [(or (Branch v _ _) (TotalEnumBranch v _ _) (Switch v _ _ _)
+         (TotalEnumSwitch v _ _ _ _))
+      (set!
+        acc.branch-mask
+        (bit-or acc.branch-mask (opt-inline-param-bit v acc.np)))]
+    [(BinOp _ op a b _)
+      (let
+        [m : i64
+          (bit-or
+            (opt-inline-param-bit a acc.np)
+            (opt-inline-param-bit b acc.np))]
+        (set! acc.arith-mask (bit-or acc.arith-mask m))
+        (match op
+          [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge))
+            (set! acc.branch-mask (bit-or acc.branch-mask m))]
+          [_ unit]))]
+    [(or (UnOp _ _ v _) (Cast _ v _ _) (Bitcast _ v _ _) (Word _ v _ _))
+      (set!
+        acc.arith-mask
+        (bit-or acc.arith-mask (opt-inline-param-bit v acc.np)))]
+    [(Gep _ a b _)
+      (let
+        [am : i64 (opt-inline-param-bit a acc.np)]
+        (set!
+          acc.arith-mask
+          (bit-or acc.arith-mask (bit-or am (opt-inline-param-bit b acc.np)))))
+      (when
+        acc.has-sret?
+        (match a
+          [(Var base)
+            (match b
+              [(I64 k)
+                (when
+                  (and (= base acc.sret-var) (> (+ k 8) acc.sret-bytes))
+                  (set! acc.sret-bytes (+ k 8)))]
+              [_ unit])]
+          [_ unit]))]
+    [(Load _ a _)
+      (let
+        [m : i64 (opt-inline-param-bit a acc.np)]
+        (set! acc.arith-mask (bit-or acc.arith-mask m))
+        (set!
+          acc.str-mask
+          (bit-or acc.str-mask (bit-and m acc.str-param-types))))]
+    [(StorePtr dst _ _)
+      (when
+        acc.has-sret?
+        (match dst
+          [(Var d)
+            (when
+              (and (= d acc.sret-var) (> 8 acc.sret-bytes))
+              (set! acc.sret-bytes 8))]
+          [_ unit]))]
+    [(CopyBytes dst _ n)
+      (when
+        acc.has-sret?
+        (match dst
+          [(Var d)
+            (when
+              (and (= d acc.sret-var) (> n acc.sret-bytes))
+              (set! acc.sret-bytes n))]
+          [_ unit]))]
+    [(Call _ cname args _)
+      (when (= cname acc.func-name) (set! acc.self-recursive? true))
+      (let
+        [m : i64 (opt-inline-param-args-mask args acc.np)]
+        (set!
+          acc.str-mask
+          (bit-or acc.str-mask (bit-and m acc.str-param-types))))]
+    [_ unit]))
+
+(define (opt-inline-callee-summary-compute
+  [func : (& ir.CompilerIrFunction)]
+  [tailrec-converted? : bool]
+  [version : i64]) : OptInlineCalleeSummary
+  (match func
+    [(Function name params _ vars blocks _ cold?)
+      (let
+        [np : i64 (opt-inline-param-count params)]
+        [sret-var : i64 (opt-inline-checked-sret-var (& params))]
+        [has-sret? : bool (>= sret-var 0)]
+        [str-param-types : i64 0]
+        [branch-chain? : bool true]
+        [block-count : i64 (ir.compiler-ir-block-list-count blocks)]
+        (for [pi (iterator.range 0 (opt-inline-cost-min np 62))]
+          (match (ir.compiler-ir-param-seq-borrow params pi)
+            [(Param _ ty _)
+              (when
+                (opt-inline-param-is-str-type? (& ty))
+                (set! str-param-types (bit-or str-param-types (shl 1 pi))))]))
+        (let
+          [acc : OptInlineSummaryAccum
+            (OptInlineSummaryAccum
+              name
+              np
+              sret-var
+              has-sret?
+              str-param-types
+              0
+              0
+              0
+              0
+              0
+              false
+              false
+              false
+              false
+              false
+              0
+              0
+              0
+              0)]
+          (match blocks
+            [(Array seq)
+              (for [bi (iterator.range 0 block-count)]
+                (match (ir.compiler-ir-block-seq-borrow seq bi)
+                  [(Block _ iseq)
+                    (let
+                      [icount : i64 (ir.compiler-ir-instr-seq-count iseq)]
+                      (set! acc.block-cost 0)
+                      (for [ii (iterator.range 0 icount)]
+                        (opt-inline-summary-scan-instr!
+                          (&mut acc)
+                          (ir.compiler-ir-instr-seq-borrow iseq ii)))
+                      (when (> acc.block-cost 3) (set! branch-chain? false)))]))])
+          (let
+            [large-scale? : bool (>= (opt-inline-static-icache-scale) 4)]
+            [summary-body-cap : i64
+              (if large-scale?
+                64
+                (opt-inline-checked-max-body))]
+            [static-eligible-size? : bool
+              (and
+                (not opt-inline-callee-summaries-size-mode?)
+                (not cold?)
+                (<= block-count (opt-inline-checked-max-blocks))
+                (<= acc.instr-count summary-body-cap)
+                (or (not large-scale?) (= acc.non-trap-calls 0)))]
+            [acyclic? : bool
+              (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)]
+            [max-loop-depth : i64 0]
+            [loop-count : i64 0]
+            [loop-instrs : i64
+              (if (or acyclic? (not static-eligible-size?))
+                0
+                (begin
+                  (opt-inline-census-depths-build! blocks)
+                  (match blocks
+                    [(Array seq)
+                      (let
+                        [lacc : i64 0]
+                        [prev-d : i64 0]
+                        (for [bi (iterator.range 0 block-count)]
+                          (let
+                            [d : i64 (opt-inline-census-depth-at bi)]
+                            (when (> d max-loop-depth) (set! max-loop-depth d))
+                            (when (and (> d prev-d) (> d 0)) (+= loop-count 1))
+                            (set! prev-d d)
+                            (when
+                              (> d 0)
+                              (match (ir.compiler-ir-block-seq-borrow seq bi)
+                                [(Block _ iseq)
+                                  (+= lacc (opt-inline-cost-instrs (& iseq)))]))))
+                        lacc)])))]
+            [live : OptInlineCallerLivePressure
+              (if static-eligible-size?
+                (opt-inline-compute-live-pressure vars np blocks false)
+                (opt-inline-caller-live-pressure-empty))]
+            (OptInlineCalleeSummary
+              version
+              name
+              np
+              vars
+              acc.instr-count
+              block-count
+              acc.return-count
+              acc.call-count
+              acc.non-trap-calls
+              acc.has-tail?
+              acc.has-bounds?
+              acyclic?
+              loop-instrs
+              max-loop-depth
+              loop-count
+              branch-chain?
+              acc.mutates-param?
+              has-sret?
+              (/ acc.sret-bytes 8)
+              acc.has-alloc?
+              live.peak-live
+              acc.branch-mask
+              acc.arith-mask
+              acc.str-mask
+              cold?
+              tailrec-converted?
+              acc.self-recursive?))))]))
+
+(define (opt-inline-callee-summary-freeze-slot!
+  [slot : i64]
+  [func : (& ir.CompilerIrFunction)]
+  [converted? : bool]) : unit
+  (set!
+    (array-ref opt-inline-callee-summaries slot)
+    (opt-inline-callee-summary-compute func converted? 0)))
+
+;; Freeze version-0 summaries for every function right after devirt & tailrec.
+;; Temporary live-pressure and loop-depth scratch arrays are reclaimed via a
+;; per-slot scratch arena phase; under `-Os`, loop-depth and live-pressure are
+;; skipped entirely because the residual speed tier does not run.
+(define (opt-inline-callee-summaries-freeze-for!
+  [index : (& index OptFunctionIndex)]
+  [optimize-for-size? : bool]) : unit
+  (let
+    [count : i64 (opt-function-index-count index)]
+    (opt-inline-callee-summaries-reset!)
+    (set! opt-inline-callee-summaries-size-mode? optimize-for-size?)
+    (when
+      (> count 0)
+      (let
+        [total-instrs : i64 0]
+        (for [slot (iterator.range 0 count)]
+          (match (& (array-ref index.values slot))
+            [(Function _ _ _ _ blocks _ _)
+              (+= total-instrs (opt-inline-multiblock-cost-instrs (& blocks)))]))
+        (set! opt-inline-static-program-instrs total-instrs))
+      (opt-inline-callee-summaries-reserve! count)
+      (let
+        [scratch : arena.Arena (arena.make)]
+        (for [slot (iterator.range 0 count)]
+          (let
+            [phase : arena.ArenaPhase (arena.phase scratch)]
+            [converted? : bool
+              (and
+                (< slot (array-length opt-inline-tailrec-converted))
+                (array-ref opt-inline-tailrec-converted slot))]
+            (in-arena
+              scratch
+              (opt-inline-callee-summary-freeze-slot!
+                slot
+                (& (array-ref index.values slot))
+                converted?))
+            (arena.rewind-safe! phase)))
+        (arena.destroy-safe! scratch))
+      (set! opt-inline-callee-summary-count count)
+      (set! opt-inline-callee-summaries-active? true))))
+
+(define (opt-inline-callee-summaries-freeze!
+  [index : (& index OptFunctionIndex)]) : unit
+  (opt-inline-callee-summaries-freeze-for! index false))
+
+;; Advance a finalized lower-SCC slot's summary to version + 1 after rewriting.
+(define (opt-inline-callee-summary-refresh!
+  [slot : i64]
+  [func : (& ir.CompilerIrFunction)]) : unit
+  (when
+    (and
+      opt-inline-callee-summaries-active?
+      (>= slot 0)
+      (< slot opt-inline-callee-summary-count))
+    (let
+      [prev : OptInlineCalleeSummary
+        (array-ref opt-inline-callee-summaries slot)]
+      (set!
+        (array-ref opt-inline-callee-summaries slot)
+        (opt-inline-callee-summary-compute
+          func
+          prev.tailrec-converted?
+          (+ prev.version 1))))))
+
+(define (opt-inline-callee-summary-version-at [slot : i64]) : i64
+  (if (and
+    opt-inline-callee-summaries-active?
+    (>= slot 0)
+    (< slot opt-inline-callee-summary-count))
+    (array-ref opt-inline-callee-summaries slot).version
+    (- 0 1)))
+
+(define (opt-inline-callee-summary-for
+  [index : (& index OptFunctionIndex)]
+  [callee-name : i64]
+  [callee : (& ir.CompilerIrFunction)]) : OptInlineCalleeSummary
+  (match (opt-function-index-slot index callee-name)
+    [(Some slot)
+      (if (and
+        opt-inline-callee-summaries-active?
+        (>= slot 0)
+        (< slot opt-inline-callee-summary-count))
+        (array-ref opt-inline-callee-summaries slot)
+        (opt-inline-callee-summary-compute
+          callee
+          (opt-inline-tailrec-converted-slot? index callee-name)
+          0))]
+    [(None) (opt-inline-callee-summary-compute callee false 0)]))
+
+;; --- per-caller static residual selection state (zero cross-caller fuel) ----
 (define opt-inline-checked-active? : bool
   false)
-
-;; SW-SPINE: a hot depth-0 site of the caller being walked was refused because
-;; no position reading reached its block -- frequency cleared, raw position
-;; `none` -- against the snapshot of the caller the walk started from. Read
-;; with the walk's own site count by opt-inline-checked-shape-changed-sites?.
 (define opt-inline-checked-position-refused? : bool
   false)
-(define opt-inline-checked-budget : i64
-  0)
-
-;; The relaxations' reserve, spent only by candidates a relaxed clause admitted.
-(define opt-inline-checked-relaxed-budget : i64
-  0)
-
-;; Which of the two budgets the armed target draws on. Set by the arming step,
-;; which is the only place that knows: the depth relaxation is a property of the
-;; ROW, the lock relaxation a property of the caller's accepted table at the
-;; moment the row is armed.
-(define opt-inline-checked-target-relaxed? : bool
-  false)
-
-;; SCAN or TARGET, the two modes a caller walk runs in. A scan walk admits no
-;; new site -- so its result is exactly the caller's banked-band-only rewrite,
-;; the baseline the first verdict is priced against -- and records every
-;; candidate it passes over. A target walk admits the sites already kept plus
-;; the one new site named by the target key below.
-(define opt-inline-checked-scanning? : bool
-  true)
-
-;; The target key: (callee name, caller block label, site position), the same
-;; triple a site prefix is built from, so it names ONE call site of ONE callee
-;; in the caller. A target walk admits the site that matches it and no other.
-(define opt-inline-checked-target-callee : i64
-  0)
-(define opt-inline-checked-target-block : i64
-  0)
-(define opt-inline-checked-target-pos : i64
-  (- 0 1))
-
-;; ...and whether the armed target is a tail-call site, which the trace reports
-;; and nothing else reads: the site's class decides how the walk splices it, not
-;; what the verdict prices.
-(define opt-inline-checked-target-tail? : bool
-  false)
-
-;; The ACCEPTED table: the caller's sites that have already been priced and
-;; kept, four columns per row (callee name, block label, site position, and the
-;; GENERATION that kept it), room for opt-inline-checked-max-caller-accepts
-;; rows. That is the per-caller verdict cap plus the relaxations' per-caller
-;; allowance, so it grows with the lock's bound N: four plus N - 1 rows, and the
-;; table is sized for N = 8 (opt-inline-checked-max-callees), so eleven rows.
-;;
-;; The generation column is what lets the rows mean two things at once. A row of
-;; the CURRENT generation names a site of the function this generation's rounds
-;; re-walk, and every walk rebuilds it (opt-inline-checked-accepted?). A row of
-;; an EARLIER generation names a site of a function that no longer exists as
-;; such: its inline is already inside the body this generation started from, so
-;; the row must never match a site again -- but it still counts, for the callee
-;; lock's distinct bodies and for the per-caller accept cap, because a caller
-;; does not get a fresh allowance by being walked twice.
-(define (opt-inline-checked-accepted-stride) : i64
-  4)
-
-(define opt-inline-checked-accepted : (__tl_dyn-array i64)
-  (__tl_make-array i64 44))
-(define opt-inline-checked-accepted-count : i64
-  0)
-
-;; The SCAN table: one row per candidate the scan walk found, six columns --
-;; callee name, block label, site position, the site's RICHNESS, which is what a
-;; free inline of it would be worth (how often the site runs times what its
-;; boundary costs), whether the site cleared the depth floor only because the
-;; floor was RELAXED for it, and whether the site is a direct tail call. Room
-;; for opt-inline-checked-scan-cap rows. A row whose richness has been set
-;; negative has already been armed as a target.
-(define (opt-inline-checked-scan-stride) : i64
-  6)
-
-(define opt-inline-checked-scan : (__tl_dyn-array i64)
-  (__tl_make-array i64 48))
-(define opt-inline-checked-scan-count : i64
-  0)
-
-;; Which GENERATION of this caller is being walked: 1 is the caller's own text,
-;; 2 the rescan of what generation 1 left. See
-;; opt-inline-checked-max-generations.
 (define opt-inline-checked-generation : i64
   1)
-
-;; This tier's blocks banked by EARLIER generations of this caller. The current
-;; generation's own are counted by opt-inline-caller-checked-blocks, which every
-;; walk rebuilds from its accepted rows; a previous generation's are already
-;; inside the function this one started from, so they are carried here and the
-;; block ceiling adds the two. The heavy gate needs no such carry: it reads the
-;; caller's block COUNT, and this generation's caller already contains them.
-(define opt-inline-checked-prior-blocks : i64
-  0)
-
-;; The blocks the caller's accepted sites added, summed as they were accepted.
-;; At a generation boundary this is exactly what the finished generations
-;; banked, which is what `prior-blocks` becomes.
-(define opt-inline-checked-accepted-blocks : i64
-  0)
-
-;; The armed target's own added-block count, recorded by the admission test so
-;; the accept can bank it without recomputing the callee's block list.
-(define opt-inline-checked-target-blocks : i64
-  0)
-
-;; Capture the armed target's own frequency. The trace frequency follows the
-;; walk and may describe another call by the time the verdict runs.
-(define opt-inline-checked-target-frequency : i64
-  0)
-
-;; Verdicts spent on the caller being walked, against the per-caller cap, and
-;; the relaxed one spent against its own.
-(define opt-inline-checked-caller-verdicts : i64
-  0)
-(define opt-inline-checked-caller-relaxed-verdicts : i64
-  0)
-
-;; Set by the admission test to say which kind of site it just admitted: a NEW
-;; candidate, which consumes the walk's one new-site slot, or a re-admission of
-;; an already-accepted site, which does not.
-(define opt-inline-checked-new-site? : bool
-  false)
-
-;; The plan cost of the state a verdict leaves behind -- the accepted body's
-;; cost when it keeps, the previous state's when it reverts -- so the next round
-;; prices its site against a baseline it does not have to re-optimize. Negative
-;; means "not known", which is what the first round starts from.
-(define opt-inline-checked-next-state-cost : i64
-  (- 0 1))
-
-;; Did the verdict just published deliver the WHOLE modelled saving, or only the
-;; half the accept window's floor demands? The window keeps a site anywhere in
-;; [boundary/2, 5*boundary/2]; an accept at the top of that range is one the model
-;; and the measurement agree on outright, and an accept near its floor is one
-;; that only just repaid. The verdict holds every body past the caller's first
-;; to it, and a fixture reads it back through
-;; opt-inline-checked-last-margin-clear-current?.
-(define opt-inline-checked-last-margin-clear? : bool
-  false)
-
-(define (opt-inline-checked-publish-margin! [clear? : bool]) : unit
-  (set! opt-inline-checked-last-margin-clear? clear?))
-
-;; ...for a fixture that drives the sequence by hand and asserts which reading
-;; the last verdict published.
-(define (opt-inline-checked-last-margin-clear-current?) : bool
-  opt-inline-checked-last-margin-clear?)
-
 (define opt-inline-caller-checked-blocks : i64
   0)
-(define opt-inline-caller-checked-taken? : bool
-  false)
-(define opt-inline-checked-site-weight : i64
-  0)
-
-;; The site's RAW loop depth, kept alongside its weight because the callee's
-;; body has to be priced at the depth it would land at, not at the product of
-;; two weights. The weight ladder saturates at opt-inline-census-depth-cap;
-;; multiplying a site weight by an internal weight does not, so a callee loop
-;; one level down from a site one level down would be charged 8 * 64 on the
-;; `before` side against 64 on the `after` side, and every such candidate would
-;; be accepted on the arithmetic alone.
-(define opt-inline-checked-site-depth : i64
-  0)
-
-;; The POSITION of the site's block in the caller's block list, set by the same
-;; walk that reads the site's depth. Position zero is the caller's entry block,
-;; which is the one block a caller runs exactly once per invocation -- see
-;; opt-inline-checked-effective-min-site-depth for why that is the question a
-;; depth-0 site has to answer.
 (define opt-inline-checked-site-position : i64
   (- 0 1))
 
+;; Per-caller cumulative residual budgets (reset per caller; carried across
+;; generation 1 -> 2 within the SAME caller; never shared across callers).
+(define opt-inline-static-caller-blocks : i64
+  0)
+(define opt-inline-static-caller-instrs : i64
+  0)
+(define opt-inline-static-caller-vars : i64
+  0)
+(define opt-inline-static-caller-sites : i64
+  0)
+(define opt-inline-static-caller-callees : (__tl_dyn-array i64)
+  (__tl_make-array i64 16))
+(define opt-inline-static-caller-callee-counts : (__tl_dyn-array i64)
+  (__tl_make-array i64 16))
+(define opt-inline-static-caller-callee-count : i64
+  0)
+(define opt-inline-static-caller-heavy-loops : i64
+  0)
+(define opt-inline-static-caller-cold-wrappers : i64
+  0)
+(define opt-inline-static-caller-initial-blocks : i64
+  0)
+(define opt-inline-static-caller-initial-instrs : i64
+  0)
+(define opt-inline-static-gen-call-carrying? : bool
+  false)
+
+;; Selected residual sites for the current generation's single cloner pass:
+;; 3 columns per row: (callee-name, block-label, site-pos).
+(define (opt-inline-static-selected-stride) : i64
+  3)
+
+(define opt-inline-static-selected : (__tl_dyn-array i64)
+  (__tl_make-array i64 96))
+(define opt-inline-static-selected-count : i64
+  0)
+
+(define (opt-inline-static-caller-begin!) : unit
+  (set! opt-inline-checked-position-refused? false)
+  (set! opt-inline-checked-generation 1)
+  (set! opt-inline-caller-checked-blocks 0)
+  (set! opt-inline-static-caller-blocks 0)
+  (set! opt-inline-static-caller-instrs 0)
+  (set! opt-inline-static-caller-vars 0)
+  (set! opt-inline-static-caller-sites 0)
+  (set! opt-inline-static-caller-callee-count 0)
+  (set! opt-inline-static-caller-heavy-loops 0)
+  (set! opt-inline-static-caller-cold-wrappers 0)
+  (set! opt-inline-static-caller-initial-blocks 0)
+  (set! opt-inline-static-caller-initial-instrs 0)
+  (set! opt-inline-static-gen-call-carrying? false)
+  (set! opt-inline-static-selected-count 0))
+
+(define (opt-inline-static-generation-begin!) : unit
+  (+= opt-inline-checked-generation 1)
+  (set! opt-inline-caller-checked-blocks 0)
+  (set! opt-inline-static-gen-call-carrying? false)
+  (set! opt-inline-static-selected-count 0))
+
+(define (opt-inline-static-callee-site-count [callee-name : i64]) : i64
+  (for [i (iterator.range 0 opt-inline-static-caller-callee-count)]
+    (when
+      (= (array-ref opt-inline-static-caller-callees i) callee-name)
+      (return (array-ref opt-inline-static-caller-callee-counts i))))
+  0)
+
+(define (opt-inline-static-callee-known? [callee-name : i64]) : bool
+  (> (opt-inline-static-callee-site-count callee-name) 0))
+
+(define (opt-inline-static-callee-allowed? [callee-name : i64]) : bool
+  (or
+    (opt-inline-static-callee-known? callee-name)
+    (< opt-inline-static-caller-callee-count (opt-inline-static-max-callees))))
+
+(define (opt-inline-static-record-callee! [callee-name : i64]) : unit
+  (for [i (iterator.range 0 opt-inline-static-caller-callee-count)]
+    (when
+      (= (array-ref opt-inline-static-caller-callees i) callee-name)
+      (set!
+        (array-ref opt-inline-static-caller-callee-counts i)
+        (+ (array-ref opt-inline-static-caller-callee-counts i) 1))
+      (return unit)))
+  (when
+    (<
+      opt-inline-static-caller-callee-count
+      (array-length opt-inline-static-caller-callees))
+    (set!
+      (array-ref
+        opt-inline-static-caller-callees
+        opt-inline-static-caller-callee-count)
+      callee-name)
+    (set!
+      (array-ref
+        opt-inline-static-caller-callee-counts
+        opt-inline-static-caller-callee-count)
+      1)
+    (+= opt-inline-static-caller-callee-count 1)))
+
+(define (opt-inline-static-selected?
+  [callee-name : i64]
+  [block-label : i64]
+  [site-pos : i64]) : bool
+  (for [row (iterator.range 0 opt-inline-static-selected-count)]
+    (let
+      [base : i64 (* row (opt-inline-static-selected-stride))]
+      (when
+        (and
+          (= (array-ref opt-inline-static-selected base) callee-name)
+          (= (array-ref opt-inline-static-selected (+ base 1)) block-label)
+          (= (array-ref opt-inline-static-selected (+ base 2)) site-pos))
+        (return true))))
+  false)
+
+(define (opt-inline-static-selected-reserve! [needed : i64]) : unit
+  (if (<= needed (array-length opt-inline-static-selected))
+    unit
+    (let
+      [old-len : i64 (array-length opt-inline-static-selected)]
+      [new-len : i64
+        (if (<= old-len 0)
+          96
+          old-len)]
+      (while (< new-len needed)
+        (set! new-len (* new-len 2)))
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle (ir.compiler-ir-label-arena)))
+        (let
+          [grown : (__tl_dyn-array i64) (__tl_make-array i64 new-len)]
+          [copy-len : i64
+            (*
+              opt-inline-static-selected-count
+              (opt-inline-static-selected-stride))]
+          (for [i (iterator.range 0 copy-len)]
+            (set! (array-ref grown i) (array-ref opt-inline-static-selected i)))
+          (set! opt-inline-static-selected grown))))))
+
+(define (opt-inline-static-selected-add!
+  [callee-name : i64]
+  [block-label : i64]
+  [site-pos : i64]) : unit
+  (let
+    [stride : i64 (opt-inline-static-selected-stride)]
+    [base : i64 (* opt-inline-static-selected-count stride)]
+    (opt-inline-static-selected-reserve! (+ base stride))
+    (set! (array-ref opt-inline-static-selected base) callee-name)
+    (set! (array-ref opt-inline-static-selected (+ base 1)) block-label)
+    (set! (array-ref opt-inline-static-selected (+ base 2)) site-pos)
+    (+= opt-inline-static-selected-count 1)))
+
+(define (opt-inline-checked-generation-current) : i64
+  opt-inline-checked-generation)
+
+(define (opt-inline-checked-set-active! [on : bool]) : unit
+  (set! opt-inline-checked-active? on))
+
+(define (opt-inline-checked-armed?) : bool
+  opt-inline-checked-active?)
+
 ;; --- INL-18: literal-argument specialization --------------------------------
-;;
-;; A site that passes a literal specializes the body it takes: the parameter
-;; folds, and with it every branch, bounds check and address computation that
-;; read it. The tier prices that fold on the callee alone -- a copy with the
-;; literal parameters pinned by a `Mov` at its entry, planned exactly as the
-;; callee is (opt-inline-checked-spec-gain) -- and reads it in three places:
-;;
-;;   * the CAP: a free inline of such a site saves the boundary AND the fold,
-;;     so the window's upper bound is read against both
-;;     (opt-inline-checked-window-ok-at?), and a site whose fold is large
-;;     would otherwise be refused on the cap for the very saving it delivers;
-;;   * the CEILING: a literal-argument site may grow its caller past the base
-;;     ceiling (opt-inline-checked-max-blocks-for), and past it the verdict
-;;     keeps only a site whose fold covers half the boundary
-;;     (`fold-carries?` in the verdict): with the ceiling alone standing down,
-;;     a site whose fold is small grows the caller for nothing;
-;;   * a TAIL-ONLY body -- every exit a direct tail call, no `Return` -- is a
-;;     candidate only at a literal-argument site (the tail-only clause): the
-;;     splice converts each tail call into a call plus a continuation, so the
-;;     body retires only its own boundary and its worth is the fold. Admitted
-;;     unconditionally, a parameterless tail-only driver merged into its bench
-;;     loop is a large loss. The bands never take the class: they do not
-;;     price.
 ;;
 ;; The frontend materializes a literal argument as a temp (`t = 1`, then
 ;; `f(t, ...)`), so a var argument the caller defines exactly once by a `Mov`
-;; of an `I64` counts as that literal (opt-inline-checked-literal-note!).
-;;
-;; A string literal argument specializes the same way (#8795): pinned by a
-;; `Mov` of the `String`, the callee's reads of its length fold
-;; (opt-descriptor-load-facts), so an inlined `string.eq` against a
-;; literal collapses to the literal's width. A slot's flag is 1 for an `I64`
-;; and 2 for a `String`, whose text sits in the parallel string lanes.
+;; of an `I64` or string literal counts as a literal for bounded local fold
+;; credit and band copy-size admission.
 (define (opt-inline-checked-literal-max) : i64
   32)
 
 (define opt-inline-checked-current-literal-strings : (__tl_dyn-array String)
-  (__tl_make-array String 32))
-(define opt-inline-checked-target-literal-strings : (__tl_dyn-array String)
   (__tl_make-array String 32))
 (define opt-inline-checked-literal-scan-string : (__tl_dyn-array String)
   (__tl_make-array String 1))
@@ -108334,12 +108827,6 @@
   (__tl_make-array i64 64))
 (define opt-inline-checked-current-literal-count : i64
   0)
-(define opt-inline-checked-target-literals : (__tl_dyn-array i64)
-  (__tl_make-array i64 64))
-(define opt-inline-checked-target-literal-count : i64
-  0)
-(define opt-inline-checked-target-over-ceiling? : bool
-  false)
 (define opt-inline-checked-literal-scan : (__tl_dyn-array i64)
   (__tl_make-array i64 3))
 
@@ -108348,13 +108835,9 @@
   ;; published String before that phase is rewound, including the scan lane.
   (for [slot (iterator.range 0 (opt-inline-checked-literal-max))]
     (set! (array-ref opt-inline-checked-current-literal-strings slot) "")
-    (set! (array-ref opt-inline-checked-target-literal-strings slot) "")
     (when
       (= (array-ref opt-inline-checked-current-literals (* 2 slot)) 2)
-      (set! (array-ref opt-inline-checked-current-literals (* 2 slot)) 0))
-    (when
-      (= (array-ref opt-inline-checked-target-literals (* 2 slot)) 2)
-      (set! (array-ref opt-inline-checked-target-literals (* 2 slot)) 0)))
+      (set! (array-ref opt-inline-checked-current-literals (* 2 slot)) 0)))
   (set! (array-ref opt-inline-checked-literal-scan-string 0) ""))
 
 ;; Set the definition count, literal flag and value cells. Only this module
@@ -108792,21 +109275,6 @@
               (opt-inline-checked-literal-note! i (& (array-ref values i)))))
           acc)])))
 
-(define (opt-inline-checked-adopt-literals!) : unit
-  (for [i (iterator.range 0 64)]
-    (let
-      [v : i64 (array-ref opt-inline-checked-current-literals i)]
-      (set! (array-ref opt-inline-checked-target-literals i) v)
-      (when
-        (and (= (% i 2) 0) (= v 2))
-        (set!
-          (array-ref opt-inline-checked-target-literal-strings (/ i 2))
-          (string.copy
-            (& (array-ref opt-inline-checked-current-literal-strings (/ i 2))))))))
-  (set!
-    opt-inline-checked-target-literal-count
-    opt-inline-checked-current-literal-count))
-
 (define (opt-inline-checked-literal-count-now) : i64
   opt-inline-checked-current-literal-count)
 
@@ -108816,914 +109284,55 @@
     (<= (opt-inline-return-count-blocks blocks) 0)
     (opt-inline-blocks-have-tail-call? blocks)))
 
-(define (opt-inline-checked-max-blocks-for [specializing? : bool]) : i64
-  (if specializing?
-    256
-    (opt-inline-checked-max-blocks)))
-
-(define (opt-inline-checked-borrowed-str-type?
-  [type-segment-bases : i64]
-  [ty : (& ast.AstType)]) : bool
-  (match ty
-    [(or (Ref _ inner) (MutRef _ inner))
-      (match (ast.ast-type-segment-bases-get type-segment-bases inner)
-        [(or (Str) (String)) true]
-        [(Region _ nested)
-          (match (ast.ast-type-segment-bases-get type-segment-bases nested)
-            [(or (Str) (String)) true]
-            [_ false])]
-        [_ false])]
-    [(Region _ inner)
-      (opt-inline-checked-borrowed-str-type?
-        type-segment-bases
-        (& (ast.ast-type-segment-bases-get type-segment-bases inner)))]
-    [_ false]))
-
-(define (opt-inline-checked-literal-movs
-  [type-segment-bases : i64]
-  [params : (& ir.CompilerIrParamSeq)]
-  [np : i64]) : ir.CompilerIrInstrSeq
-  (let
-    [limit : i64 (opt-inline-cost-min np (opt-inline-checked-literal-max))]
-    [builder : ir.CompilerIrInstrBuilder
-      (ir.compiler-ir-instr-builder-with-capacity limit)]
-    (for [index (iterator.range 0 limit)]
-      (let
-        [kind : i64 (array-ref opt-inline-checked-target-literals (* 2 index))]
-        (when
-          (or (= kind 1) (= kind 2))
-          (match (ir.compiler-ir-param-seq-borrow params index)
-            [(Param _ ty var)
-              (ir.compiler-ir-instr-builder-push!
-                (&mut builder)
-                (Mov
-                  var
-                  (if (= kind 1)
-                    (I64
-                      (array-ref
-                        opt-inline-checked-target-literals
-                        (+ (* 2 index) 1)))
-                    (let
-                      [text : String
-                        (string.copy
-                          (&
-                            (array-ref
-                              opt-inline-checked-target-literal-strings
-                              index)))]
-                      (if (opt-inline-checked-borrowed-str-type?
-                        type-segment-bases
-                        (& ty))
-                        (StrDesc text)
-                        (String text))))
-                  (ast.ty-node-persist ty)))]))))
-    (ir.compiler-ir-instr-builder-to-seq builder)))
-
-(define (opt-inline-checked-prefix-entry!
-  [out : (&mut out ir.CompilerIrBlockBuilder)]
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
-  [prefix : ir.CompilerIrInstrSeq]) : unit
-  (match blocks
-    [(slice) unit]
-    [(slice block & rest)
-      (match block
-        [(Block label instrs)
-          (ir.compiler-ir-block-builder-push!
-            out
-            (ir.CompilerIrBlock.Block
-              label
-              (opt-inline-append (& prefix) (& instrs))))
-          (ir.compiler-ir-block-builder-append-slice! out rest)])]))
-
-(define (opt-inline-checked-specialized
-  [type-segment-bases : i64]
-  [callee : (& callee ir.CompilerIrFunction)]) : OptMaybeFunction
-  (match (owned_view.compiler-owned-reference-shared-view callee)
-    [(Function name params ret vars blocks function-abi cold?)
-      (let
-        [prefix : ir.CompilerIrInstrSeq
-          (opt-inline-checked-literal-movs
-            type-segment-bases
-            (& params)
-            (opt-inline-param-count params))]
-        (if (= (ir.compiler-ir-instr-seq-count prefix) 0)
-          (No)
-          (Some
-            (Function
-              name
-              params
-              ret
-              vars
-              (opt-blocks-build blocks opt-inline-checked-prefix-entry! prefix)
-              function-abi
-              cold?))))]))
-
-(define (opt-inline-checked-spec-gain
-  [pools : ast.AstNodePoolContext]
-  [type-segment-bases : i64]
-  [callee : (& callee ir.CompilerIrFunction)]
-  [callee-cost : i64]
-  [site-depth : i64]
-  [site-weight : i64]) : i64
-  (match (opt-inline-checked-specialized type-segment-bases callee)
-    [(Some special)
-      (let
-        [special-cost : i64
-          (opt-inline-checked-plan-cost-at
-            pools
-            type-segment-bases
-            (& special)
-            site-depth
-            site-weight)]
-        (if (> callee-cost special-cost)
-          (- callee-cost special-cost)
-          0))]
-    [(No) 0]))
-
-(define opt-inline-checked-callee-slot : i64
-  (- 0 1))
-(define opt-inline-checked-callee-params : i64
-  0)
-
-;; The site depth and composite frequency the admission test last computed, or
-;; -1 when the candidate was refused before reaching them. They exist so the
-;; trace can report the two numbers the relaxed depth clause turns on without
-;; the test computing them twice.
-(define opt-inline-checked-trace-depth : i64
-  (- 0 1))
-(define opt-inline-checked-trace-frequency : i64
-  (- 0 1))
-
-;; ...and which reading of "runs once per invocation" the site's block cleared
-;; on (opt-inline-checked-position-class), or `none` for a site the depth clause
-;; refused, so a verdict table can be read a class at a time. Initialised to
-;; opt-inline-checked-pos-none, which is zero.
-(define opt-inline-checked-trace-pos : i64
-  0)
-
-;; ...and the STRUCTURAL class the same site's block carries before the caller
-;; clause is asked, so a census can tell a block that is not entry-equivalent at
-;; all from one whose caller the clause refused. `arms` is the dispatch's arm
-;; count where the block is a dispatch arm, -1 elsewhere.
-(define opt-inline-checked-trace-rawpos : i64
-  0)
-(define opt-inline-checked-trace-arms : i64
-  (- 0 1))
-
-;; ...and the census's one-level hot reference count for the same caller, which
-;; is what the composite frequency was before the call graph's synthetic counts
-;; replaced it. It is traced beside the new number so a verdict table reads as
-;; the comparison it is.
-(define opt-inline-checked-trace-hot : i64
-  (- 0 1))
-
-;; `--trace-passes` observability: one line per checked-tier candidate, naming
-;; the callee, the caller and the site, the two numbers the site clauses read,
-;; and the clause that decided. The string is built inside the guard, so a
-;; compile without the flag pays one boolean test per candidate; the tier's own
-;; throwaway measurement runs are suppressed exactly as the pass tracer is.
-;;
-;; THE VOCABULARY. A line is `inline-checked|<callee>|` and then, in order:
-;;
-;;   caller     the function being walked.
-;;   block      the label of the site's block in that caller. An `inl.`-prefixed
-;;              label is a block a previous generation's keep spliced in, so it
-;;              names a site the caller's own text never offered.
-;;   depth      the site's RAW loop depth in the caller, or -1 when the
-;;              candidate was refused before the site clauses computed it.
-;;   frequency  the composite site frequency: the caller's depth-weighted
-;;              reference count times the depth weight of the site's block.
-;;              -1 for the same reason.
-;;   pos        which reading of "runs exactly once per invocation" the site's
-;;              block cleared -- `entry`, `post`, `arm`, `dispatch`, or `none`
-;;              for a block that cleared none of them or was never asked
-;;              (opt-inline-checked-position-class).
-;;   rawpos     the same question asked of the block's SHAPE alone, before the
-;;              caller and callee clauses. `pos=none|rawpos=post` is a site
-;;              whose CALLER the clause turned down; `pos=none|rawpos=none` is a
-;;              block that is not entry-equivalent under any reading. `pos`
-;;              alone cannot say which: every refusal reads `none`, and a
-;;              dispatch's later arms would read as call-count refusals when
-;;              the arm reading never saw them -- only the FIRST arm of a
-;;              dispatch is a successor of the entry branch.
-;;   arms       the arm count of the dispatch, where the block is a dispatch
-;;              arm; -1 elsewhere. Read for the census and by no clause.
-;;   hot        the census's one-level hot reference count for the caller, which
-;;              is what `frequency` was before the call graph's synthetic counts
-;;              replaced it. Read for the trace and for nothing else.
-;;   instrs/np  the callee's instruction count and arity, which is what the size
-;;              clauses and the boundary cost read.
-;;   mode       `scan` (the walk that ranks a caller's candidates and admits
-;;              none) or `target` (the walk that admits the one site a round is
-;;              pricing).
-;;   site       `call` or `tail`, the site's class. A tail site reaches this
-;;              tier or it reaches nothing; no band is offered one.
-;;   gen        the generation of the caller's walk: 1 is the caller's own text,
-;;              2 the rescan of what generation 1 left.
-;;   <clause>   the clause that decided, as opt-inline-checked-clause-text
-;;              spells it, ALWAYS LAST. Every clause prints; see
-;;              opt-inline-checked-clause-traced?. Reading the refusals:
-;;              `disarmed` the tier is not armed on this walk; `readmitted` an
-;;              already-kept site of this caller, re-spliced by a later round;
-;;              `caller-taken` this walk has already placed its one new site;
-;;              `program-budget`/`caller-verdicts` the verdict allowances;
-;;              `not-target` a site of a target walk that is not the armed one;
-;;              `callee-lock` too many distinct bodies in this caller;
-;;              `unreferenced`, `callee-size`, `callee-blocks`, `address-taken`
-;;              the callee's own integer clauses; `heavy-gate`/`block-ceiling`
-;;              the growth budgets; `frequency` and `site-depth` the two site
-;;              clauses (a depth-0 site refused by `site-depth` was refused by
-;;              the entry-equivalence reading -- read `pos` against `rawpos` to
-;;              see which);
-;;              `relaxed-budget` a relaxed candidate the ranking could not
-;;              afford; `scanned` recorded by a scan walk; `admitted` the site
-;;              this round prices.
-;;
-;; Each candidate's verdict, if it reaches one, prints its own
-;; `inline-checked-verdict|` line below.
 (define (opt-inline-trace-enabled?) : bool
   (and compiler-opt-debug-trace-passes (not compiler-opt-debug-suppressed?)))
 
-(define (opt-inline-checked-trace-clause!
+(define (opt-inline-static-trace-site!
   [callee-name : i64]
-  [callee-instrs : i64]
-  [np : i64]
-  [tail-site? : bool]
-  [clause : i64]) : unit
+  [block-label : i64]
+  [site-depth : i64]
+  [frequency : i64]
+  [score : i64]
+  [net-benefit : i64]
+  [lit-credit : i64]
+  [penalty : i64]
+  [combined-live : i64]
+  [added-instrs : i64]
+  [added-blocks : i64]
+  [status : String]) : unit
   (when
-    (and (opt-inline-trace-enabled?) (opt-inline-checked-clause-traced? clause))
+    (opt-inline-trace-enabled?)
     (io.print-error
       (str_cat.str-cat
-        "inline-checked|"
+        "inline-static|"
         (ir.compiler-ir-symbol-text callee-name)
         "|caller="
         (ir.compiler-ir-symbol-text opt-inline-caller-name)
         "|block="
-        (ir.compiler-ir-label-text opt-inline-current-block-label)
+        (ir.compiler-ir-label-text block-label)
         "|depth="
-        (string.int->string opt-inline-checked-trace-depth)
-        "|frequency="
-        (string.int->string opt-inline-checked-trace-frequency)
-        "|pos="
-        (opt-inline-checked-pos-text opt-inline-checked-trace-pos)
-        "|rawpos="
-        (opt-inline-checked-pos-text opt-inline-checked-trace-rawpos)
-        "|arms="
-        (string.int->string opt-inline-checked-trace-arms)
-        "|hot="
-        (string.int->string opt-inline-checked-trace-hot)
+        (string.int->string site-depth)
+        "|freq="
+        (string.int->string frequency)
+        "|score="
+        (string.int->string score)
+        "|net="
+        (string.int->string net-benefit)
+        "|lit="
+        (string.int->string lit-credit)
+        "|pen="
+        (string.int->string penalty)
+        "|live="
+        (string.int->string combined-live)
         "|instrs="
-        (string.int->string callee-instrs)
-        "|np="
-        (string.int->string np)
-        "|mode="
-        (if opt-inline-checked-scanning?
-          "scan"
-          "target")
-        "|site="
-        (if tail-site?
-          "tail"
-          "call")
+        (string.int->string added-instrs)
+        "|blocks="
+        (string.int->string added-blocks)
         "|gen="
         (string.int->string opt-inline-checked-generation)
         "|"
-        (opt-inline-checked-clause-text clause)
+        status
         "\n"))))
-
-;; ...and one line per VERDICT: the priced numbers on both sides, the boundary a
-;; free inline would retire, the modelled saving, and which way the two-sided
-;; window fell. `window` names the SIDE it fell on -- `in`, `floor` or `cap`,
-;; opt-inline-checked-window-text -- because a `revert` with no side named is
-;; two opposite statements about the model written the same way, and the census
-;; is unreadable without it.
-;; `margin` reports whether the whole modelled saving survived re-optimization
-;; or only the half the window's floor demands -- the reading every body past
-;; the caller's first must deliver in its own right, and the reason a
-;; `window=in` line can still say `revert`.
-(define (opt-inline-checked-trace-verdict!
-  [callee-name : i64]
-  [site-depth : i64]
-  [site-weight : i64]
-  [np : i64]
-  [banked-cost : i64]
-  [callee-cost : i64]
-  [after : i64]
-  [boundary : i64]
-  [keep? : bool]
-  [margin-clear? : bool]
-  [spec-gain : i64]) : unit
-  (when
-    (opt-inline-trace-enabled?)
-    (let
-      [saving : i64 (- (+ banked-cost (+ boundary callee-cost)) after)]
-      (io.print-error
-        (str_cat.str-cat
-          "inline-checked-verdict|"
-          (ir.compiler-ir-symbol-text callee-name)
-          "|caller="
-          (ir.compiler-ir-symbol-text opt-inline-caller-name)
-          "|block="
-          (ir.compiler-ir-label-text opt-inline-checked-target-block)
-          "|depth="
-          (string.int->string site-depth)
-          "|weight="
-          (string.int->string site-weight)
-          "|np="
-          (string.int->string np)
-          "|banked="
-          (string.int->string banked-cost)
-          "|callee="
-          (string.int->string callee-cost)
-          "|after="
-          (string.int->string after)
-          "|boundary="
-          (string.int->string boundary)
-          "|saving="
-          (string.int->string saving)
-          "|window="
-          (opt-inline-checked-window-text saving boundary)
-          "|"
-          (if keep?
-            "keep"
-            "revert")
-          "|margin="
-          (if margin-clear?
-            "clear"
-            "slim")
-          "|class="
-          (if opt-inline-checked-target-relaxed?
-            "relaxed"
-            "core")
-          "|site="
-          (if opt-inline-checked-target-tail?
-            "tail"
-            "call")
-          "|gen="
-          (string.int->string opt-inline-checked-generation)
-          "|spec="
-          (string.int->string spec-gain)
-          "\n")))))
-
-;; Per-program state reset, run by the level-2 inline driver before the SCC
-;; walk. It resets the budget and the per-caller flags but does NOT arm the
-;; tier: arming is a separate act performed by the whole-program optimizer
-;; entries alone (opt-inline-checked-set-active!).
-;;
-;; That split is deliberate. opt-inline-program-functions-with-spans is also the
-;; optimizer unit tests' direct entry, and a large family of those tests asserts
-;; what the BANDS do -- which sites each band refuses and why. A refusal test
-;; for one band should hold that band's admission fixed; it should not silently
-;; also assert that no later admitter, arguing from a measurement rather than
-;; from a shape, ever takes the same site. Arming at the optimizer entries keeps
-;; every band fixture testing its band, and keeps the tier live on every path
-;; that actually compiles a program.
-;; Per-caller reset, run by the walk entries before a caller's scan walk. It
-;; empties the accepted and scan tables, returns the tier to scan mode and
-;; refunds the per-caller verdict allowance.
-(define (opt-inline-checked-caller-begin!) : unit
-  (opt-inline-price-memo-clear!)
-  (set! opt-inline-checked-accepted-count 0)
-  (set! opt-inline-checked-position-refused? false)
-  (set! opt-inline-checked-scan-count 0)
-  (set! opt-inline-checked-caller-verdicts 0)
-  (set! opt-inline-checked-caller-relaxed-verdicts 0)
-  (set! opt-inline-checked-target-relaxed? false)
-  (set! opt-inline-checked-target-tail? false)
-  (set! opt-inline-checked-last-margin-clear? false)
-  (set! opt-inline-checked-generation 1)
-  (set! opt-inline-checked-prior-blocks 0)
-  (set! opt-inline-checked-accepted-blocks 0)
-  (set! opt-inline-checked-target-blocks 0)
-  (set! opt-inline-checked-target-frequency 0)
-  (set! opt-inline-checked-scanning? true))
-
-;; ...and the per-GENERATION reset, run when a caller's rounds ended with a keep
-;; and the body they left is scanned again. It empties the scan table and
-;; returns the tier to scan mode, exactly as a caller's own start does, and it
-;; carries everything a caller is allowed to spend: the accepted table (whose
-;; rows now belong to a finished generation), the verdict counters, and the
-;; blocks the finished generations banked, which the block ceiling adds to this
-;; generation's own. Nothing is refunded, which is what bounds the rescan.
-(define (opt-inline-checked-generation-begin!) : unit
-  (+= opt-inline-checked-generation 1)
-  (set! opt-inline-checked-prior-blocks opt-inline-checked-accepted-blocks)
-  (set! opt-inline-checked-scan-count 0)
-  (set! opt-inline-checked-target-relaxed? false)
-  (set! opt-inline-checked-target-tail? false)
-  (set! opt-inline-checked-target-pos (- 0 1))
-  (set! opt-inline-checked-scanning? true))
-
-;; The generation the caller is being walked in, for a fixture that drives the
-;; sequence by hand.
-(define (opt-inline-checked-generation-current) : i64
-  opt-inline-checked-generation)
-
-;; --- callee-plan memo ---------------------------------------------------------
-;; A verdict prices the callee by optimizing its body alone and reading the plan
-;; at the site's depth (opt-inline-checked-plan-cost-at, whose entry-weight
-;; argument is unused). The same callee is priced at many sites, and in bottom-up
-;; SCC order its body is usually already final: one run per distinct body and
-;; depth answers them all. Entries hold the priced body itself -- a view into the
-;; inline stage's function index, whose bodies (replaced ones included) live until
-;; the stage ends -- and match structurally with opt-function-eq, so a body that
-;; changed is priced afresh. The memo is emptied whenever the checked tier begins
-;; a program and when an inline stage ends, so no entry outlives the stage that
-;; owns its body. The tables grow in the IR label arena (DELIBERATE-RAW #6620):
-;; verdicts run in a scratch arena that is rewound after each one.
-(define opt-inline-callee-cost-count : i64
-  0)
-(define opt-inline-callee-cost-funcs : (__tl_dyn-array ir.CompilerIrFunction)
-  (__tl_make-array ir.CompilerIrFunction 1))
-(define opt-inline-callee-cost-depths : (__tl_dyn-array i64)
-  (__tl_make-array i64 1))
-(define opt-inline-callee-cost-values : (__tl_dyn-array i64)
-  (__tl_make-array i64 1))
-
-(define (opt-inline-callee-cost-reset!) : unit
-  (set! opt-inline-callee-cost-count 0))
-
-(define (opt-inline-callee-cost-lookup
-  [type-segment-bases : i64]
-  [callee : (& callee ir.CompilerIrFunction)]
-  [depth : i64]) : i64
-  (for [i (iterator.range 0 opt-inline-callee-cost-count)]
-    (when
-      (and
-        (= (array-ref opt-inline-callee-cost-depths i) depth)
-        (let
-          [a
-            (compiler-opt-global-array-element-shared-view
-              opt-inline-callee-cost-funcs
-              i)]
-          (opt-function-eq type-segment-bases a callee)))
-      (return (array-ref opt-inline-callee-cost-values i))))
-  (- 0 1))
-
-(define (opt-inline-callee-cost-record!
-  [callee : (& callee ir.CompilerIrFunction)]
-  [depth : i64]
-  [cost : i64]) : unit
-  (when
-    (>=
-      opt-inline-callee-cost-count
-      (array-length opt-inline-callee-cost-funcs))
-    (in-arena
-      (unsafe
-        (arena.from-raw-handle (ir.compiler-ir-label-arena)))
-      (let
-        [size : i64 (* 2 (array-length opt-inline-callee-cost-funcs))]
-        [funcs : (__tl_dyn-array ir.CompilerIrFunction)
-          (__tl_make-array ir.CompilerIrFunction size)]
-        [depths : (__tl_dyn-array i64) (__tl_make-array i64 size)]
-        [values : (__tl_dyn-array i64) (__tl_make-array i64 size)]
-        (for [i (iterator.range 0 opt-inline-callee-cost-count)]
-          (set!
-            (array-ref funcs i)
-            (compiler-opt-global-array-element-shared-view
-              opt-inline-callee-cost-funcs
-              i))
-          (set!
-            (array-ref depths i)
-            (array-ref opt-inline-callee-cost-depths i))
-          (set!
-            (array-ref values i)
-            (array-ref opt-inline-callee-cost-values i)))
-        (set! opt-inline-callee-cost-funcs funcs)
-        (set! opt-inline-callee-cost-depths depths)
-        (set! opt-inline-callee-cost-values values))))
-  (set!
-    (array-ref opt-inline-callee-cost-funcs opt-inline-callee-cost-count)
-    (owned_view.compiler-owned-reference-shared-view callee))
-  (set!
-    (array-ref opt-inline-callee-cost-depths opt-inline-callee-cost-count)
-    depth)
-  (set!
-    (array-ref opt-inline-callee-cost-values opt-inline-callee-cost-count)
-    cost)
-  (+= opt-inline-callee-cost-count 1))
-
-(define (opt-inline-checked-program-begin!) : unit
-  (set! opt-inline-checked-budget (opt-inline-checked-program-budget))
-  (set!
-    opt-inline-checked-relaxed-budget
-    (opt-inline-checked-relaxed-program-budget))
-  (set! opt-inline-caller-checked-taken? false)
-  (opt-inline-callee-cost-reset!)
-  (opt-inline-checked-caller-begin!))
-
-;; Arm (or disarm) the tier. The whole-program optimizer entries arm it; a
-;; fixture disarms it to assert the banked-band-only rewrite against the
-;; measured one over the same input.
-(define (opt-inline-checked-set-active! [on : bool]) : unit
-  (set! opt-inline-checked-active? on))
-
-(define (opt-inline-checked-armed?) : bool
-  opt-inline-checked-active?)
-
-;; What is left of the verdict budget. A program whose sites all belong to a
-;; band never spends any of it, which is how a fixture asserts that a
-;; band-admitted site never reaches the check.
-(define (opt-inline-checked-budget-current) : i64
-  opt-inline-checked-budget)
-
-(define (opt-inline-checked-relaxed-budget-current) : i64
-  opt-inline-checked-relaxed-budget)
-
-;; Verdicts spent on, and sites kept in, the caller most recently walked. Both
-;; are what a fixture reads to assert the SEQUENCE: how many sites one caller
-;; was allowed to price, and how many of them survived their own verdict.
-(define (opt-inline-checked-caller-verdicts-current) : i64
-  opt-inline-checked-caller-verdicts)
-
-(define (opt-inline-checked-caller-relaxed-verdicts-current) : i64
-  opt-inline-checked-caller-relaxed-verdicts)
-
-;; Which budget the armed target draws on, for a fixture that drives the
-;; sequence by hand.
-(define (opt-inline-checked-target-relaxed-current?) : bool
-  opt-inline-checked-target-relaxed?)
-
-(define (opt-inline-checked-accepted-current) : i64
-  opt-inline-checked-accepted-count)
-
-;; --- the per-site key tables ------------------------------------------------
-;; Is this site one the caller already priced and kept in the current generation?
-(define (opt-inline-checked-accepted?
-  [callee-name : i64]
-  [block-label : i64]
-  [site-pos : i64]) : bool
-  (for [row (iterator.range 0 opt-inline-checked-accepted-count)]
-    (let
-      [base : i64 (* row (opt-inline-checked-accepted-stride))]
-      (when
-        (and
-          (= (array-ref opt-inline-checked-accepted base) callee-name)
-          (= (array-ref opt-inline-checked-accepted (+ base 1)) block-label)
-          (= (array-ref opt-inline-checked-accepted (+ base 2)) site-pos)
-          (=
-            (array-ref opt-inline-checked-accepted (+ base 3))
-            opt-inline-checked-generation))
-        (return true))))
-  false)
-
-;; Is this site the ONE new site the current target walk may admit?
-(define (opt-inline-checked-target-match?
-  [callee-name : i64]
-  [block-label : i64]
-  [site-pos : i64]) : bool
-  (and
-    (= callee-name opt-inline-checked-target-callee)
-    (= block-label opt-inline-checked-target-block)
-    (= site-pos opt-inline-checked-target-pos)))
-
-;; The armed target, for a fixture that drives the sequence by hand.
-(define (opt-inline-checked-target-callee-current) : i64
-  opt-inline-checked-target-callee)
-
-(define (opt-inline-checked-target-pos-current) : i64
-  opt-inline-checked-target-pos)
-
-(define (opt-inline-checked-scan-record!
-  [callee-name : i64]
-  [block-label : i64]
-  [site-pos : i64]
-  [richness : i64]
-  [depth-relaxed? : bool]
-  [tail-site? : bool]) : unit
-  (when
-    (< opt-inline-checked-scan-count (opt-inline-checked-scan-cap))
-    (let
-      [base : i64
-        (* opt-inline-checked-scan-count (opt-inline-checked-scan-stride))]
-      (set! (array-ref opt-inline-checked-scan base) callee-name)
-      (set! (array-ref opt-inline-checked-scan (+ base 1)) block-label)
-      (set! (array-ref opt-inline-checked-scan (+ base 2)) site-pos)
-      (set! (array-ref opt-inline-checked-scan (+ base 3)) richness)
-      (set!
-        (array-ref opt-inline-checked-scan (+ base 4))
-        (if depth-relaxed?
-          1
-          0))
-      (set!
-        (array-ref opt-inline-checked-scan (+ base 5))
-        (if tail-site?
-          1
-          0))
-      (+= opt-inline-checked-scan-count 1))))
-
-;; A BOUNDED NUMBER OF CALLEES PER CALLER.
-;;
-;; A caller's later sites are restricted to a bounded number of distinct
-;; bodies. The sequence's wins are all one body landing at the several sites
-;; that share it -- a map lookup at two probe sites of one caller, a line copy
-;; at two sites of a chunk runner -- and its losses are all a caller absorbing
-;; DIFFERENT bodies: a sort harness taking a fill loop and then a checksum
-;; loop, an interner taking a map insert and then a hash. The mechanism is the
-;; one the site-depth clause already records: the plan prices an allocation once per
-;; invocation and cannot see the tax a merged body lays on the caller's OTHER
-;; loops. Two copies of one body make one demand on the caller's frame twice
-;; over; two different bodies make two independent demands, and the second is
-;; what pushes the caller's own loops into spilling.
-;;
-;; A refused candidate does not claim the caller: only an accept does.
-;;
-;; WHY A BOUND AND NOT A MARGIN GATE. Another, different body is another
-;; independent demand on the caller's frame, and the plan prices that demand
-;; through an estimate -- but whether a second body is a loss depends on that
-;; body, not on the caller having one already.
-;;
-;; The answer to an estimate that can be wrong is the reading the tier already
-;; has of exactly that. The accept window keeps a site whose modelled saving is
-;; anywhere between half the free-inline prediction and two and a half times
-;; it; an accept at the window's floor repaid only the half the floor demands
-;; and is exactly the verdict the estimate's error decided. So EVERY BODY PAST
-;; THE FIRST IS HELD TO THE WHOLE MODELLED SAVING IN ITS OWN RIGHT (see
-;; opt-inline-checked-verdict), which is where that discipline decides
-;; something: it decides whether the body is KEPT. A second body that clears it
-;; is kept; one that clears the window's floor and not the clear margin
-;; reverts.
-;;
-;; Gating further bodies on the first -- a caller could not even PRICE another
-;; body unless its first accept came out clean -- prices nothing and refuses by
-;; proxy: a hot accessor site would be refused because the SAME caller's other
-;; accessor, ranked one place ahead of it and worth less, was kept with a slim
-;; saving. A slim accept is a statement about the body that was priced, not
-;; about the next one.
-;;
-;; So the lock states what it is for: a BOUND of opt-inline-checked-max-callees
-;; distinct bodies per caller, which is a compile-time bound and nothing else --
-;; every body still gets its own full re-plan verdict, and each is still charged
-;; to the relaxations' reserve and ranked behind every core row. The ranking
-;; decides WHICH bodies, and with the composite frequency propagated over the
-;; call graph the ranking is the program's own hotness.
-;;
-;; A body admitted by this relaxation is a RELAXED candidate on the same terms
-;; as a below-the-floor site: ranked last, and charged to the relaxations' own
-;; reserve (opt-inline-checked-relaxed-program-budget).
-;; Has `callee-name` appeared in the first `limit` accepted rows?
-(define (opt-inline-checked-accepted-callee-earlier?
-  [callee-name : i64]
-  [limit : i64]) : bool
-  (for [scan (iterator.range 0 limit)]
-    (when
-      (=
-        (array-ref
-          opt-inline-checked-accepted
-          (* scan (opt-inline-checked-accepted-stride)))
-        callee-name)
-      (return true)))
-  false)
-
-(define (opt-inline-checked-accepted-callee-count) : i64
-  (let
-    [acc : i64 0]
-    (for [row (iterator.range 0 opt-inline-checked-accepted-count)]
-      (unless
-        (opt-inline-checked-accepted-callee-earlier?
-          (array-ref
-            opt-inline-checked-accepted
-            (* row (opt-inline-checked-accepted-stride)))
-          row)
-        (+= acc 1)))
-    acc))
-
-;; How many DISTINCT callee bodies one caller may keep: N, and the lock is a
-;; BOUND on bodies rather than a rule about which body. What decides which of
-;; them a caller gets is the ranking, and the ranking is the composite
-;; frequency (opt-inline-checked-richness reads it as the numerator of worth per
-;; instruction copied), which is the call graph's synthetic count rather than
-;; a count of the caller's own reference sites -- so the bodies a caller spends
-;; its allowance on are the ones the program actually runs.
-;;
-;; Every body past the first is still held to the WHOLE modelled saving by its
-;; own verdict (opt-inline-checked-verdict): a body that clears the window's
-;; floor and not the clear margin reverts. N only says how many bodies a caller
-;; may put to that question.
-;;
-;; N is therefore a compile-time bound, not a correctness one: every body gets
-;; its own full re-plan verdict, and a caller's bodies are charged to the two
-;; program budgets (a body past the first is a RELAXED candidate, ranked
-;; behind every core row and drawing on the relaxations' reserve, which is
-;; stated as N - 1 per caller for exactly this reason).
-;;
-;; Why 8. At N = 2 one relaxed verdict per caller is not enough for a caller
-;; that holds two core sites and then a third worth exactly its boundary.
-;; Small programs decide the same at 4 and 8; a program the size of the
-;; compiler keeps many more bodies at 8 and builds a faster compiler, for a
-;; slightly slower opt2 self-compile, which is the price of the bound.
-(define (opt-inline-checked-max-callees) : i64
-  8)
-
-(define (opt-inline-checked-callee-first? [callee-name : i64]) : bool
-  (or
-    (= opt-inline-checked-accepted-count 0)
-    (opt-inline-checked-accepted-callee-earlier?
-      callee-name
-      opt-inline-checked-accepted-count)))
-
-(define (opt-inline-checked-second-body?) : bool
-  (not (opt-inline-checked-callee-first? opt-inline-checked-target-callee)))
-
-(define (opt-inline-checked-callee-allowed? [callee-name : i64]) : bool
-  (or
-    (opt-inline-checked-callee-first? callee-name)
-    (<
-      (opt-inline-checked-accepted-callee-count)
-      (opt-inline-checked-max-callees))))
-
-;; A row's CLASS. A core row is one this tier would have offered a verdict with
-;; no clause relaxed for it: its site cleared the unrelaxed depth floor, and its
-;; callee is the caller's first body (which is exactly
-;; opt-inline-checked-callee-first?). Every other row the lock still admits is a
-;; relaxed row.
-;;
-;; The class is asked at ARMING time rather than recorded with the row, because
-;; only half of it is a property of the row: the depth relaxation is fixed when
-;; the site is scanned, while the lock relaxation depends on what this caller
-;; has accepted since.
-(define (opt-inline-checked-row-core? [base : i64]) : bool
-  (and
-    (= (array-ref opt-inline-checked-scan (+ base 4)) 0)
-    (opt-inline-checked-callee-first? (array-ref opt-inline-checked-scan base))))
-
-(define (opt-inline-checked-row-relaxed? [base : i64]) : bool
-  (and
-    (not (opt-inline-checked-row-core? base))
-    (opt-inline-checked-callee-allowed?
-      (array-ref opt-inline-checked-scan base))))
-
-(define (opt-inline-checked-scan-best-from
-  [relaxed? : bool]
-  [best : i64]
-  [best-richness : i64]) : i64
-  (for [row (iterator.range 0 opt-inline-checked-scan-count)]
-    (let
-      [base : i64 (* row (opt-inline-checked-scan-stride))]
-      [richness : i64 (array-ref opt-inline-checked-scan (+ base 3))]
-      (when
-        (and
-          (> richness best-richness)
-          (if relaxed?
-            (opt-inline-checked-row-relaxed? base)
-            (opt-inline-checked-row-core? base)))
-        (set! best row)
-        (set! best-richness richness))))
-  best)
-
-(define (opt-inline-checked-trace-locked!) : unit
-  (when
-    (opt-inline-trace-enabled?)
-    (for [row (iterator.range 0 opt-inline-checked-scan-count)]
-      (let
-        [base : i64 (* row (opt-inline-checked-scan-stride))]
-        [richness : i64 (array-ref opt-inline-checked-scan (+ base 3))]
-        [callee-name : i64 (array-ref opt-inline-checked-scan base)]
-        [clause : i64
-          (if (not (opt-inline-checked-callee-allowed? callee-name))
-            8
-            (if (opt-inline-checked-row-relaxed? base)
-              17
-              (- 0 1)))]
-        (when
-          (and (>= richness 0) (>= clause 0))
-          (io.print-error
-            (str_cat.str-cat
-              "inline-checked|"
-              (ir.compiler-ir-symbol-text callee-name)
-              "|caller="
-              (ir.compiler-ir-symbol-text opt-inline-caller-name)
-              "|block="
-              (ir.compiler-ir-label-text
-                (array-ref opt-inline-checked-scan (+ base 1)))
-              "|richness="
-              (string.int->string richness)
-              "|mode=rank|"
-              (opt-inline-checked-clause-text clause)
-              "\n")))))))
-
-(define (opt-inline-checked-core-affordable?) : bool
-  (and
-    (<
-      opt-inline-checked-caller-verdicts
-      (opt-inline-checked-max-caller-verdicts))
-    (> opt-inline-checked-budget 0)))
-
-(define (opt-inline-checked-relaxed-affordable?) : bool
-  (and
-    (<
-      opt-inline-checked-caller-relaxed-verdicts
-      (opt-inline-checked-max-caller-relaxed-verdicts))
-    (> opt-inline-checked-relaxed-budget 0)))
-
-(define (opt-inline-checked-program-budget-spent?) : bool
-  (and
-    (<= opt-inline-checked-budget 0)
-    (<= opt-inline-checked-relaxed-budget 0)))
-
-(define (opt-inline-checked-caller-verdicts-spent?) : bool
-  (and
-    (>=
-      opt-inline-checked-caller-verdicts
-      (opt-inline-checked-max-caller-verdicts))
-    (>=
-      opt-inline-checked-caller-relaxed-verdicts
-      (opt-inline-checked-max-caller-relaxed-verdicts))))
-
-(define (opt-inline-checked-try-arm-class!
-  [relaxed? : bool]
-  [affordable? : bool]) : bool
-  (if (not affordable?)
-    false
-    (let
-      [row : i64 (opt-inline-checked-scan-best-from relaxed? (- 0 1) 0)]
-      (if (< row 0)
-        false
-        (let
-          [base : i64 (* row (opt-inline-checked-scan-stride))]
-          (set!
-            opt-inline-checked-target-callee
-            (array-ref opt-inline-checked-scan base))
-          (set!
-            opt-inline-checked-target-block
-            (array-ref opt-inline-checked-scan (+ base 1)))
-          (set!
-            opt-inline-checked-target-pos
-            (array-ref opt-inline-checked-scan (+ base 2)))
-          (set! (array-ref opt-inline-checked-scan (+ base 3)) (- 0 1))
-          (set!
-            opt-inline-checked-target-tail?
-            (= (array-ref opt-inline-checked-scan (+ base 5)) 1))
-          (set! opt-inline-checked-target-relaxed? relaxed?)
-          (set! opt-inline-checked-scanning? false)
-          true)))))
-
-;; Arm the next round's target: the richest CORE candidate the caller has left,
-;; and only when it has none the richest RELAXED one. The two classes are ranked
-;; apart and budgeted apart (opt-inline-checked-relaxed-program-budget), so a
-;; relaxation can only ever ADD a verdict to what the unrelaxed tier would have
-;; priced -- never take one, and never be priced ahead of one and change the
-;; state a core candidate is priced against. The row is spent here rather than
-;; at the verdict, so a target the current state can no longer place is never
-;; retried.
-(define (opt-inline-checked-arm-next-target!) : bool
-  (cond
-    [(opt-inline-checked-try-arm-class!
-        false
-        (opt-inline-checked-core-affordable?))
-      true]
-    [(opt-inline-checked-try-arm-class!
-        true
-        (opt-inline-checked-relaxed-affordable?))
-      true]
-    [else
-      (opt-inline-checked-trace-locked!)
-      false]))
-
-(define (opt-inline-checked-accept-target!) : unit
-  (when
-    (<
-      opt-inline-checked-accepted-count
-      (opt-inline-checked-max-caller-accepts))
-    (let
-      [base : i64
-        (*
-          opt-inline-checked-accepted-count
-          (opt-inline-checked-accepted-stride))]
-      (set!
-        (array-ref opt-inline-checked-accepted base)
-        opt-inline-checked-target-callee)
-      (set!
-        (array-ref opt-inline-checked-accepted (+ base 1))
-        opt-inline-checked-target-block)
-      (set!
-        (array-ref opt-inline-checked-accepted (+ base 2))
-        opt-inline-checked-target-pos)
-      (set!
-        (array-ref opt-inline-checked-accepted (+ base 3))
-        opt-inline-checked-generation)
-      (+= opt-inline-checked-accepted-blocks opt-inline-checked-target-blocks)
-      (+= opt-inline-checked-accepted-count 1))))
-
-(define (opt-inline-checked-spend-verdict!) : unit
-  (if opt-inline-checked-target-relaxed?
-    (begin
-      (-= opt-inline-checked-relaxed-budget 1)
-      (+= opt-inline-checked-caller-relaxed-verdicts 1))
-    (begin
-      (-= opt-inline-checked-budget 1)
-      (+= opt-inline-checked-caller-verdicts 1))))
-
-(define (opt-inline-checked-site-depth-now) : i64
-  (opt-inline-census-depths-build!
-    (& (array-ref opt-inline-caller-facts-blocks 0)))
-  (let
-    [pos : i64
-      (opt-inline-checked-find-block-idx
-        (& (array-ref opt-inline-caller-facts-blocks 0))
-        opt-inline-current-block-label)]
-    (set! opt-inline-checked-site-position pos)
-    (if (< pos 0)
-      0
-      (opt-inline-census-depth-at pos))))
 
 (define (opt-inline-checked-caller-count
   [index : (& index OptFunctionIndex)]
@@ -109775,570 +109384,6 @@
         1
         caller-count))))
 
-;; An ALREADY-ACCEPTED site skips every clause below. Its growth was priced in
-;; the round that kept it, and the two clauses that could refuse it now -- the
-;; block ceiling and the heavy gate, both of which count this tier's own blocks
-;; -- have only tightened since, because the accepted sites' blocks are exactly
-;; what they count. Re-refusing one would drop a kept inline out of the state
-;; the next verdict is priced against, and that verdict would then be pricing
-;; two changes rather than one, which is the whole thing this tier exists to
-;; avoid.
-;;
-;; A NEW candidate is ordered cheapest-first: the tier's own state and the
-;; target key, then the integer size clauses, then the growth budgets, and last
-;; the site weight, which builds a depth table over the caller. In scan mode the
-;; last step RECORDS the site and refuses it; in target mode it admits the one
-;; site the round is pricing.
-;;
-;; THERE IS NO CALL-FREE CLAUSE HERE, and the omission is the point. The static
-;; bands carry one (see opt-inline-blocks-call-free?) because their models price
-;; a callee by its instruction and block counts and a callee's own calls cost
-;; things those counts cannot carry. This tier does not price a body by counting
-;; it: it rebuilds the caller with the site, re-plans the merged function through
-;; a real register allocation, and keeps the site only when the measured saving
-;; lands inside the accept window. A callee's calls are inside everything it
-;; measures -- the merged caller's prologue, its callee-saved set and its spill
-;; traffic all move when an imported call takes the caller's leaf frame away --
-;; so the clause would only be refusing candidates the check is already able to
-;; refuse.
-;;
-;; The test answers with the CLAUSE, not with a bool: a conjunction that says
-;; only "no" would leave this tier unobservable, and the clause name is what
-;; `--trace-passes` reports and what every later admission question asks for.
-;; The evaluation order is the cheapest-first order above, so naming the clause
-;; costs a refused site nothing.
-;;
-;; Of the two site clauses, the composite FREQUENCY is tested first because the
-;; depth floor is stated in terms of it
-;; (opt-inline-checked-effective-min-site-depth); the order decides only the
-;; name the trace reports for a site that fails both.
-(define (opt-inline-checked-clause
-  [index : (& index OptFunctionIndex)]
-  [census : (& census OptInlineCensus)]
-  [ctx : (& OptInlineAdmitCtx)]
-  [blocks : (& ir.CompilerIrBlockList)]) : i64
-  (set! opt-inline-checked-trace-depth (- 0 1))
-  (set! opt-inline-checked-trace-frequency (- 0 1))
-  (set! opt-inline-checked-trace-pos (opt-inline-checked-pos-none))
-  (set! opt-inline-checked-trace-rawpos (opt-inline-checked-pos-none))
-  (set! opt-inline-checked-trace-arms (- 0 1))
-  (set! opt-inline-checked-trace-hot (- 0 1))
-  (cond
-    [(not opt-inline-checked-active?) 3]
-    [(opt-inline-checked-accepted?
-      ctx.callee-name
-      opt-inline-current-block-label
-      ctx.site-pos)
-      (set! opt-inline-checked-new-site? false)
-      2]
-    [opt-inline-caller-checked-taken? 4]
-    [(opt-inline-checked-program-budget-spent?) 5]
-    [(opt-inline-checked-caller-verdicts-spent?) 6]
-    [(not
-        (or
-          opt-inline-checked-scanning?
-          (opt-inline-checked-target-match?
-            ctx.callee-name
-            opt-inline-current-block-label
-            ctx.site-pos)))
-      7]
-    [(not (opt-inline-checked-callee-allowed? ctx.callee-name)) 8]
-    [(< ctx.refs 1) 9]
-    [(> ctx.callee-instrs (opt-inline-checked-max-body)) 10]
-    [(>
-        (ir.compiler-ir-block-list-count blocks)
-        (opt-inline-checked-max-blocks))
-      11]
-    [(opt-inline-census-address-taken? index census ctx.callee-name) 12]
-    [(and
-        (opt-inline-checked-tail-only-body? blocks)
-        (<= opt-inline-checked-current-literal-count 0))
-      19]
-    [(and
-        (opt-inline-tailrec-converted-slot? index opt-inline-caller-name)
-        (not (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)))
-      18]
-    [(opt-inline-cost-crosses-heavy-gate?
-        ctx.caller-blocks
-        (+ ctx.added-so-far opt-inline-caller-checked-blocks)
-        ctx.added-blocks)
-      13]
-    [(>
-        (+
-          opt-inline-checked-prior-blocks
-          (+ opt-inline-caller-checked-blocks ctx.added-blocks))
-        (opt-inline-checked-max-blocks-for
-          (> opt-inline-checked-current-literal-count 0)))
-      14]
-    [else
-      (let
-        [site-depth : i64 (opt-inline-checked-site-depth-now)]
-        [site-weight : i64 (opt-inline-census-depth-weight site-depth)]
-        [frequency : i64
-          (opt-inline-checked-site-frequency index census site-weight)]
-        [position-class : i64
-          (if (and
-            (= site-depth 0)
-            (>= frequency (opt-inline-checked-depth-relaxed-frequency)))
-            (let
-              [class : i64
-                (opt-inline-checked-position-class
-                  (& (array-ref opt-inline-caller-facts-blocks 0))
-                  opt-inline-checked-site-position
-                  opt-inline-current-block-label)]
-              (if (and
-                (= class (opt-inline-checked-pos-dispatch))
-                (not (opt-inline-checked-dispatch-callee-ok? blocks)))
-                (opt-inline-checked-pos-none)
-                class))
-            (if (= opt-inline-checked-site-position 0)
-              (opt-inline-checked-pos-entry)
-              (opt-inline-checked-pos-none)))]
-        (set! opt-inline-checked-trace-depth site-depth)
-        (set! opt-inline-checked-trace-frequency frequency)
-        (set! opt-inline-checked-trace-pos position-class)
-        (when
-          compiler-opt-debug-trace-passes
-          (set!
-            opt-inline-checked-trace-hot
-            (opt-inline-census-hot-refcount index census opt-inline-caller-name)))
-        (cond
-          [(< frequency (opt-inline-checked-min-frequency)) 15]
-          [(<
-            site-depth
-            (opt-inline-checked-effective-min-site-depth
-              frequency
-              (opt-inline-checked-entry-equivalent? position-class)
-              (opt-inline-blocks-call-free? blocks)))
-            (when
-              (and
-                (= site-depth 0)
-                (>= frequency (opt-inline-checked-depth-relaxed-frequency))
-                (=
-                  opt-inline-checked-trace-rawpos
-                  (opt-inline-checked-pos-none)))
-              (set! opt-inline-checked-position-refused? true))
-            16]
-          [opt-inline-checked-scanning?
-            (opt-inline-checked-scan-record!
-              ctx.callee-name
-              opt-inline-current-block-label
-              ctx.site-pos
-              (opt-inline-checked-richness frequency ctx.np ctx.callee-instrs)
-              (< site-depth (opt-inline-checked-min-site-depth))
-              ctx.tail-site?)
-            1]
-          [else
-            (set! opt-inline-checked-site-depth site-depth)
-            (set! opt-inline-checked-site-weight site-weight)
-            (set! opt-inline-checked-callee-params ctx.np)
-            (opt-inline-checked-adopt-literals!)
-            (set!
-              opt-inline-checked-target-over-ceiling?
-              (>
-                (+
-                  opt-inline-checked-prior-blocks
-                  (+ opt-inline-caller-checked-blocks ctx.added-blocks))
-                (opt-inline-checked-max-blocks)))
-            (set! opt-inline-checked-target-blocks ctx.added-blocks)
-            (set! opt-inline-checked-target-frequency frequency)
-            (set!
-              opt-inline-checked-callee-slot
-              (match (opt-function-index-slot index ctx.callee-name)
-                [(Some slot) slot]
-                [(None) (- 0 1)]))
-            (set! opt-inline-checked-new-site? true)
-            0]))]))
-
-(define (opt-inline-checked-ok?
-  [index : (& index OptFunctionIndex)]
-  [census : (& census OptInlineCensus)]
-  [ctx : (& OptInlineAdmitCtx)]
-  [blocks : (& ir.CompilerIrBlockList)]) : bool
-  (let
-    [clause : i64 (opt-inline-checked-clause index census ctx blocks)]
-    (opt-inline-checked-trace-clause!
-      ctx.callee-name
-      ctx.callee-instrs
-      ctx.np
-      ctx.tail-site?
-      clause)
-    (opt-inline-checked-clause-admits? clause)))
-
-;; --- pricing one function's plan --------------------------------------------
-;; Trial bodies live in rewindable scratch. Keep immutable snapshots in a
-;; separate arena, only for the current caller (including its rescans). The
-;; metadata array is process storage, like the callee memo above; count zero
-;; invalidates its snapshots BEFORE their arena is reset or destroyed.
-;; DELIBERATE-RAW (#6620): one lazy arena, enabled by the inline-stage entry and
-;; released at its exit. No allocation plan or assignment table is retained.
-(defstruct OptInlinePriceMemoEntry
-  (func ir.CompilerIrFunction)
-  (fingerprint i64)
-  (offset i64)
-  (type-bases i64)
-  (cost i64))
-
-(define opt-inline-price-memo-active? : bool
-  false)
-(define opt-inline-price-memo-arena : i64
-  0)
-(define opt-inline-price-memo-mark : i64
-  0)
-(define opt-inline-price-memo-count : i64
-  0)
-(define opt-inline-price-memo-entries : (__tl_dyn-array OptInlinePriceMemoEntry)
-  (__tl_make-array OptInlinePriceMemoEntry 64))
-
-(define (opt-inline-price-memo-clear!) : unit
-  (set! opt-inline-price-memo-count 0)
-  (when
-    (not (= opt-inline-price-memo-arena 0))
-    (let
-      [outer : i64 (arena.tl_arena_current)]
-      (unsafe
-        (arena.tl_arena_set opt-inline-price-memo-arena)
-        (arena.tl_region_reset opt-inline-price-memo-mark)
-        (arena.tl_arena_set outer)))))
-
-(define (opt-inline-price-memo-release!) : unit
-  (set! opt-inline-price-memo-active? false)
-  (set! opt-inline-price-memo-count 0)
-  (when
-    (not (= opt-inline-price-memo-arena 0))
-    (unsafe
-      (arena.tl_arena_destroy opt-inline-price-memo-arena)))
-  (set! opt-inline-price-memo-arena 0)
-  (set! opt-inline-price-memo-mark 0))
-
-(define (opt-inline-price-memo-begin!) : unit
-  (opt-inline-price-memo-release!)
-  (set! opt-inline-price-memo-active? true))
-
-(define (opt-inline-price-memo-fingerprint [func : (& ir.CompilerIrFunction)]) : i64
-  ;; Equal functions have equal merge shapes. This only selects a bucket:
-  ;; different instructions, types or ABI still require full equality below.
-  (hash.combine
-    (opt-symbol-hash (opt-function-name func))
-    (hash.i64 (opt-merge-shape func))))
-
-(define (opt-inline-price-memo-lookup
-  [type-segment-bases : i64]
-  [func : (& ir.CompilerIrFunction)]
-  [offset : i64]
-  [fingerprint : i64]) : i64
-  (when
-    opt-inline-price-memo-active?
-    (for [i (iterator.range 0 opt-inline-price-memo-count)]
-      (match (& (array-ref opt-inline-price-memo-entries i))
-        [(fields
-            [snapshot func]
-            [key fingerprint]
-            [depth offset]
-            [bases type-bases]
-            cost)
-          (when
-            (and
-              (= key fingerprint)
-              (= depth offset)
-              (= bases type-segment-bases)
-              (opt-function-eq type-segment-bases snapshot func))
-            (return cost))])))
-  -1)
-
-(define (opt-inline-price-memo-record!
-  [pools : ast.AstNodePoolContext]
-  [type-segment-bases : i64]
-  [func : (& ir.CompilerIrFunction)]
-  [offset : i64]
-  [fingerprint : i64]
-  [cost : i64]) : unit
-  ;; A full table only forgoes reuse. It never changes a verdict or its fuel.
-  (when
-    (and
-      opt-inline-price-memo-active?
-      (<
-        opt-inline-price-memo-count
-        (array-length opt-inline-price-memo-entries)))
-    (let
-      [outer : i64 (arena.tl_arena_current)]
-      (when
-        (= opt-inline-price-memo-arena 0)
-        (set! opt-inline-price-memo-arena (arena.tl_arena_make))
-        (unsafe
-          (arena.tl_arena_set opt-inline-price-memo-arena))
-        (set! opt-inline-price-memo-mark (arena.tl_region_mark)))
-      (unsafe
-        (arena.tl_arena_set opt-inline-price-memo-arena))
-      (set!
-        (array-ref opt-inline-price-memo-entries opt-inline-price-memo-count)
-        (OptInlinePriceMemoEntry
-          (ir.compiler-ir-clone-function pools func)
-          fingerprint
-          offset
-          type-segment-bases
-          cost))
-      (unsafe
-        (arena.tl_arena_set outer))
-      (+= opt-inline-price-memo-count 1))))
-
-(define (opt-inline-checked-weighted-instrs-at
-  [func : (& func ir.CompilerIrFunction)]
-  [offset : i64]) : i64
-  (match func
-    [(Function _ _ _ _ blocks _ _)
-      (opt-inline-census-depths-build! (& blocks))
-      (match blocks
-        [(Array seq)
-          (let
-            [acc : i64 0]
-            (for [position
-              (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
-              (match (ir.compiler-ir-block-seq-borrow seq position)
-                [(Block _ instrs)
-                  (+=
-                    acc
-                    (*
-                      (opt-inline-census-block-weight position offset)
-                      (ir.compiler-ir-instr-seq-count instrs)))]))
-            acc)])]))
-
-;; Callee-saved integer registers the plan homes a value in, read straight off
-;; the assignment table against the ABI's own callee-saved list, so no backend
-;; emission state is involved. The ABI is fixed to Linux on purpose: an
-;; admission verdict feeds codegen, and codegen must not depend on the target.
-;; The plan is read STANDALONE: this tier runs the allocator on one IR function
-;; from inside the optimizer, and the backend of this compile has not run yet.
-;; Nominal representation facts arrive as an explicit job-owned capability,
-;; which the checked-inline census does not take. The remaining image-scoped
-;; compatibility table contains only
-;; private-memory C call names. A standalone plan has no image, so that query
-;; must answer the way it answers in a fresh process: missing.
-;;
-;; That is not merely tidy. `compile --batch` reuses one process across entries,
-;; so on the second entry onward those globals still name the PREVIOUS entry's
-;; arena, which has been torn down -- and this tier is the first reader in the
-;; compile that reaches them, arriving before the backend re-installs. Reading
-;; it there would dereference freed storage. Suppressing the table for the
-;; duration of the measurement gives every entry the answers the first entry
-;; already gets, so the verdict does not depend on batch position either.
-(define (opt-inline-checked-alloc-cost
-  [type-segment-bases : i64]
-  [func : (& ir.CompilerIrFunction)]
-  [offset : i64]) : i64
-  (let
-    [saved-rbp-pool : bool reg.compiler-reg-rbp-pool-enabled]
-    [_standalone-pool : unit (reg.compiler-reg-set-rbp-pool-enabled! false)]
-    [_suppress-image-maps : unit (reg.compiler-reg-suppress-program-maps! true)]
-    [_suppress-reg-trace : unit (reg.compiler-reg-trace-set-suppressed! true)]
-    [_ladder-weights : unit
-      (reg.compiler-reg-block-weights-set-frequency! false)]
-    [plan : reg.CompilerRegPlan (reg.compiler-reg-plan-function-scalar func)]
-    [cost : i64
-      (match func
-        [(Function _ params _ vars blocks _ _)
-          (match blocks
-            [(Array seq)
-              (let
-                [weights : (__tl_dyn-array i64)
-                  (opt-inline-checked-census-weights (& blocks) offset)]
-                [types : reg.CompilerRegVarTypes
-                  (reg.compiler-reg-plan-types (& plan))]
-                (+
-                  (reg.compiler-reg-call-hole-plan-cost
-                    type-segment-bases
-                    (Linux)
-                    (& params)
-                    (& (reg.compiler-reg-var-types-representations types))
-                    (& seq)
-                    (& weights)
-                    vars
-                    (& plan))
-                  (reg.compiler-reg-scratch-borrow-cost
-                    (Linux)
-                    (& plan)
-                    vars
-                    (& seq)
-                    (& weights))))])])]
-    [_restore-image-maps : unit (reg.compiler-reg-suppress-program-maps! false)]
-    [_restore-reg-trace : unit (reg.compiler-reg-trace-set-suppressed! false)]
-    [_restore-weights : unit
-      (reg.compiler-reg-block-weights-set-frequency! true)]
-    [_restore-pool : unit
-      (reg.compiler-reg-set-rbp-pool-enabled! saved-rbp-pool)]
-    cost))
-
-;; INL-15: the block weights of the tier's currency, for the allocator's cost
-;; model. Position `p` weighs opt-inline-census-block-weight at the depth the
-;; body would sit at plus the block's own: a versioned loop's slow copy weighs
-;; nothing and its guard at most one rung below the cap (INL-14). The census
-;; must have been built for these blocks.
-(define (opt-inline-checked-census-weights
-  [blocks : (& ir.CompilerIrBlockList)]
-  [offset : i64]) : (__tl_dyn-array i64)
-  (let
-    [count : i64 (ir.compiler-ir-block-list-count blocks)]
-    [out : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    (for [p (iterator.range 0 count)]
-      (set! (array-ref out p) (opt-inline-census-block-weight p offset)))
-    out))
-
-;; `offset` and `entry-weight` place the body: `offset` is the loop depth its
-;; instructions would sit at, and `entry-weight` is how often the body is
-;; entered, which is what the prologue and the spill traffic pay per entry.
-;; The check's optimizer runs are MEASUREMENTS, not pipeline stages: their
-;; results are thrown away and only a bool escapes. So the developer
-;; observability hooks are silenced around them. Leaving them live would make
-;; `--trace-passes` report passes over functions the pipeline never optimized
-;; and would push throwaway generations into the `--dump-ir` buffer, which is
-;; what scripts/verify-ir-observability.sh reads.
-(define (opt-inline-checked-plan-cost-at
-  [pools : ast.AstNodePoolContext]
-  [type-segment-bases : i64]
-  [func : (& ir.CompilerIrFunction)]
-  [offset : i64]
-  [entry-weight : i64]) : i64
-  (let
-    [fingerprint : i64
-      (if opt-inline-price-memo-active?
-        (opt-inline-price-memo-fingerprint func)
-        0)]
-    [cached : i64
-      (opt-inline-price-memo-lookup type-segment-bases func offset fingerprint)]
-    (if (>= cached 0)
-      (begin
-        ;; A full price leaves these scalar postconditions even when its
-        ;; temporary analyses are discarded. Preserve them on the hit path.
-        (compiler-opt-debug-set-suppressed! false)
-        (reg.compiler-reg-suppress-program-maps! false)
-        (reg.compiler-reg-trace-set-suppressed! false)
-        (reg.compiler-reg-block-weights-set-frequency! true)
-        cached)
-      (let
-        [cost : i64
-          (opt-inline-checked-plan-cost-uncached-at
-            pools
-            type-segment-bases
-            func
-            offset
-            entry-weight)]
-        (opt-inline-price-memo-record!
-          pools
-          type-segment-bases
-          func
-          offset
-          fingerprint
-          cost)
-        cost))))
-
-(define (opt-inline-checked-plan-cost-uncached-at
-  [pools : ast.AstNodePoolContext]
-  [type-segment-bases : i64]
-  [func : (& ir.CompilerIrFunction)]
-  [offset : i64]
-  [_entry-weight : i64]) : i64
-  (let
-    [saved-verify : bool compiler-opt-debug-verify-ir]
-    [_silence : unit
-      (begin
-        (compiler-opt-debug-set-suppressed! true)
-        (set! compiler-opt-debug-verify-ir false))]
-    ;; D6: the plan is the frozen priced pipeline's output, the bodies this
-    ;; tier's window was calibrated against (see OptPassState).
-    [optimized : ir.CompilerIrFunction
-      (optimize-function-with-level-and-summaries
-        pools
-        type-segment-bases
-        func
-        2
-        (& (opt-program-summaries-empty-for true)))]
-    [_restore : unit
-      (begin
-        (compiler-opt-debug-set-suppressed! false)
-        (set! compiler-opt-debug-verify-ir saved-verify))]
-    ;; INL-15: the plan is priced by the allocator's own estimator in the
-    ;; tier's currency (opt-inline-checked-alloc-cost): weighted memory
-    ;; references, prologue at the entry weight -- which is `entry-weight`
-    ;; when `offset` is the site depth -- and the scratches the backend
-    ;; would borrow. The instruction walk builds the census the weights
-    ;; read, so it runs first.
-    [instrs : i64 (opt-inline-checked-weighted-instrs-at optimized offset)]
-    (+
-      instrs
-      (opt-inline-checked-alloc-cost type-segment-bases (& optimized) offset))))
-
-(define (opt-inline-checked-plan-cost
-  [pools : ast.AstNodePoolContext]
-  [type-segment-bases : i64]
-  [func : (& ir.CompilerIrFunction)]) : i64
-  (opt-inline-checked-plan-cost-at pools type-segment-bases func 0 1))
-
-;; INL-17: a body of at most sixty-four instructions per site execution is one
-;; the model prices well; the verdict says why, and INL-23 reads the same bound
-;; for a one-block body.
-(define (opt-inline-checked-small-body? [callee-cost : i64] [site-weight : i64]) : bool
-  (<= callee-cost (* 64 site-weight)))
-
-;; The accept window, named so it can be pinned on its own. `saving` is the
-;; modelled cost the inline removes; `boundary` is what a free inline would
-;; remove; `spec-gain` is the site's specialization gain (INL-18), added to the
-;; prediction the cap is read against. The floor is half the boundary and the
-;; cap two and a half times it; see opt-inline-checked-verdict for why the
-;; window is two-sided and why the cap sits where it does.
-(define (opt-inline-checked-window-ok-at?
-  [saving : i64]
-  [boundary : i64]
-  [spec-gain : i64]) : bool
-  (and
-    (>= (* 2 saving) boundary)
-    (<= (* 2 saving) (* 5 (+ boundary spec-gain)))))
-
-;; ...and WHICH SIDE of it a verdict fell on, for the trace. The window is
-;; two-sided: `floor` and `cap` are opposite statements about the model and a
-;; census that cannot tell them apart cannot be read at all.
-(define (opt-inline-checked-window-text [saving : i64] [boundary : i64]) : String
-  (cond
-    [(< (* 2 saving) boundary) "floor"]
-    [(> (* 2 saving) (* 5 boundary)) "cap"]
-    [else "in"]))
-
-;; The verdict. Both sides priced per invocation of the caller; see the tier
-;; comment for the model and the margin.
-;;
-;; A LOOP merged into a LOOP is not mispriced here, although both priced sides
-;; are dominated by the same nested term so the verdict turns on a residual.
-;; The fixes that argument suggests are wrong:
-;;
-;;   * REFUSING the class (an in-loop site with a cyclic callee, refused in this
-;;     tier) is a broad loss: the class is among the best merges, not the
-;;     worst;
-;;   * PRICING it with a term for the frame traffic the merged plan adds inside
-;;     the nest -- the plan proxy's own spill set, restricted to values whose
-;;     deepest reference is two loop levels in, weighted by the allocator's
-;;     spill weights and charged to `after` -- sees nothing: the proxy plans the
-;;     merged caller with no spills at all, while the function the backend
-;;     finally emits carries callee-saved pushes and frame references. The
-;;     proxy is a standalone scalar plan and the emitted plan is the product of
-;;     the backend's replan; where they differ this term cannot see the
-;;     difference, and charging it anyway is a net loss;
-;;   * the same reading disposes of pricing the `after` side with the inner
-;;     loop's trip weight on the P3 memory-class carriers: the standalone scalar
-;;     plan runs no P3 round and chooses no carriers.
-;;
-;; Where such a merge does lose, it is lost one pass earlier, at a PREDICTIVE
-;; band, to a caller whose loop did not exist yet. See
-;; opt-inline-caller-loop-free?.
-;;
-;; `banked-cost-in` is the priced state's cost when a previous round in this
-;; caller already computed it -- the sequence prices site after site against
-;; states it built itself, and re-optimizing a function this tier has already
-;; optimized to read the same integer back is a third of the check's cost for
-;; nothing. Negative means "not known". Whichever cost the verdict settles on
-;; for the state it leaves behind is published for the next round.
-;; INL-22. The bytes an sret callee writes through its `__sret` parameter: the
-;; widest store the body makes through it, read off the geps from the param
-;; (offset plus the word) and the copy_bytes into it. Zero for a callee with
-;; no sret parameter.
 (define (opt-inline-checked-sret-var [params : (& ir.CompilerIrParamSeq)]) : i64
   (let
     [position : i64 0]
@@ -110390,212 +109435,517 @@
   [callee : (& callee ir.CompilerIrFunction)]) : i64
   (/ (opt-inline-checked-sret-bytes callee) 8))
 
-(define (opt-inline-checked-verdict
-  [type-segment-bases : i64]
-  [checked : (& ir.CompilerIrFunction)]
-  [banked : (& ir.CompilerIrFunction)]
-  [callee : (& ir.CompilerIrFunction)]
-  [site-depth : i64]
-  [site-weight : i64]
-  [np : i64]
-  [banked-cost-in : i64]) : bool
-  (let
-    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
-    [after : i64
-      (opt-inline-checked-plan-cost pools type-segment-bases checked)]
-    [banked-cost : i64
-      (if (>= banked-cost-in 0)
-        banked-cost-in
-        (opt-inline-checked-plan-cost pools type-segment-bases banked))]
-    ;; The callee priced where the inline would put it: its instructions at the
-    ;; site's depth, its prologue and its spill traffic once per site
-    ;; execution.
-    [callee-cost : i64
-      (let
-        [memo : i64
-          (opt-inline-callee-cost-lookup type-segment-bases callee site-depth)]
-        (if (>= memo 0)
-          memo
-          (let
-            [priced : i64
-              (opt-inline-checked-plan-cost-at
-                pools
-                type-segment-bases
-                callee
-                site-depth
-                site-weight)]
-            (opt-inline-callee-cost-record! callee site-depth priced)
-            priced)))]
-    ;; INL-18: what the site's literal arguments fold out of the callee, priced
-    ;; on the callee alone with those parameters pinned. A free inline of such
-    ;; a site saves the boundary AND this, so the cap is read against both.
-    [spec-gain : i64
-      (if (> opt-inline-checked-target-literal-count 0)
-        (opt-inline-checked-spec-gain
-          pools
-          type-segment-bases
-          callee
-          callee-cost
-          site-depth
-          site-weight)
-        0)]
-    ;; INL-22: an sret callee's boundary is the call and the result copy.
-    [boundary : i64
-      (*
-        site-weight
-        (+
-          (opt-inline-checked-boundary-cost np)
-          (opt-inline-checked-sret-copy-cost callee)))]
-    [before : i64 (+ banked-cost (+ boundary callee-cost))]
-    ;; A TWO-SIDED window, not a threshold. A free inline -- the copy exactly as
-    ;; good as the callee, the boundary gone -- predicts a saving of exactly
-    ;; `boundary`. The lower bound is the ordinary demand that at least half
-    ;; that saving survives re-optimization. The UPPER bound is a statement
-    ;; about the model rather than about inlining: both sides are priced on a
-    ;; STANDALONE plan of each
-    ;; function (INL-15), and a merge that lets a hoist or a fold run also
-    ;; changes what the merged body's loops keep live -- the values the hoist
-    ;; lifts out of an inner loop are live across the outer one, and the inner
-    ;; loops spill -- which no standalone plan of the caller prices. A modelled
-    ;; saving many times what a free inline can produce is evidence of that,
-    ;; not evidence of a brilliant merge -- and every site the upper bound
-    ;; refuses presents that way: a scan loop merged into its drivers, a sort
-    ;; into its bench loop, a hash loop into its interner, each modelled at
-    ;; ten to a hundred times its boundary and each a loss when admitted.
-    ;;
-    ;; The bound is two and a half times the prediction, set at its own edge
-    ;; on BOTH sides. One rung down, at 2x, it refuses a hash-map probe merged
-    ;; into its insert at exactly 2.5x -- a few instructions past a free inline
-    ;; at a depth-0 site -- which is a real win lost. One rung up, at 3x, it
-    ;; admits the next sites in line, which lose. The window is wide at the
-    ;; top because the prediction is small where the best depth-0 merges are:
-    ;; a boundary of 6 + np is a handful of instructions, and a merge that
-    ;; folds one branch or retires one reload clears 2x on its own.
-    ;;
-    ;; So the tier keeps a site only when the model AGREES with the free-inline
-    ;; prediction: no less than half of it, no more than two and a half times
-    ;; it. Where it does not, the model is not trusted in either direction and
-    ;; the site reverts. This is the clear-margin discipline read as a
-    ;; confidence interval, which is the only honest reading of a two-sided
-    ;; estimate.
-    [saving : i64 (- before after)]
-    ;; The whole modelled saving survived, not merely the half the window's
-    ;; floor demands. Every body past the caller's first is held to it: the
-    ;; relaxation is for the case both sides of the model agree on, not for the
-    ;; case the window's floor barely admits.
-    [clear? : bool (>= saving boundary)]
-    ;; INL-17: the cap is a statement about the MODEL, and a body of at most
-    ;; sixty-four instructions per execution is one the model prices well --
-    ;; the cap-refused sites that gain are such leaves (small predicates and
-    ;; accessors), and the ones that lose are loop-carrying bodies of hundreds
-    ;; of instructions. A small body past the cap keeps on the floor alone.
-    [small-body? : bool
-      (opt-inline-checked-small-body? callee-cost site-weight)]
-    ;; INL-23: a one-block callee reaches this tier past the single-block
-    ;; tier's cap (opt-inline-multiblock-callee-shape-reason). Its splice adds
-    ;; no block and no branch, so the one thing that can go wrong is the one
-    ;; thing the standalone plans do not price: a straight-line body of a
-    ;; hundred instructions inside the caller's loop raises the pressure on the
-    ;; loop's carried values, and they spill on EVERY iteration, not only the
-    ;; ones that reach the body. A hundred-instruction body merged into a
-    ;; rename walk's loop models a saving squarely in the window and still
-    ;; loses: the loop's hot-path stack traffic doubles while the body itself
-    ;; runs on a small fraction of the iterations. The one-block bodies the
-    ;; tier gains from are small ones, such as a heap swap merged into the
-    ;; sift walkers. So a one-block body keeps
-    ;; only as a small body: the same statement about the model INL-17 makes,
-    ;; read as a ceiling instead of a floor.
-    [one-block? : bool
-      (match callee
-        [(Function _ _ _ _ cblocks _ _)
-          (<= (ir.compiler-ir-block-list-count cblocks) 1)])]
-    [one-block-ok? : bool (or (not one-block?) small-body?)]
-    ;; INL-18: past the base ceiling the caller is large and the plan's growth
-    ;; accounting is what the ceiling stopped trusting; a site is priced there
-    ;; only on what it folds, and the fold must cover half the boundary.
-    [fold-carries? : bool
-      (or
-        (not opt-inline-checked-target-over-ceiling?)
-        (>= (* 2 spec-gain) boundary))]
-    [keep? : bool
-      (and
-        one-block-ok?
-        fold-carries?
-        (or
-          (opt-inline-checked-window-ok-at? saving boundary spec-gain)
-          (and small-body? (>= (* 2 saving) boundary)))
-        (or (not (opt-inline-checked-second-body?)) clear?))]
-    [margin-clear? : bool (and keep? clear?)]
-    [_publish : unit
-      (begin
-        (opt-inline-checked-publish-margin! margin-clear?)
-        (set!
-          opt-inline-checked-next-state-cost
-          (if keep?
-            after
-            banked-cost)))]
-    [_trace : unit
-      (opt-inline-checked-trace-verdict!
-        opt-inline-checked-target-callee
-        site-depth
-        site-weight
-        np
-        banked-cost
-        callee-cost
-        after
-        boundary
-        keep?
-        margin-clear?
-        spec-gain)]
-    keep?))
+;; --- static benefit, literal-fold credit, pressure penalty & ranking --------
+(defstruct OptInlineStaticCandidate
+  (callee-slot i64)
+  (callee-name i64)
+  (block-idx i64)
+  (block-label i64)
+  (site-pos i64)
+  (tail-site? bool)
+  (acyclic? bool)
+  (site-depth i64)
+  (frequency i64)
+  (score i64)
+  (net-benefit i64)
+  (lit-credit i64)
+  (penalty i64)
+  (added-instrs i64)
+  (added-blocks i64)
+  (added-vars i64)
+  (combined-live i64)
+  (lit-count i64)
+  (depth-relaxed? bool)
+  (call-carrying? bool)
+  (has-alloc? bool))
 
-;; The check allocates three optimizer generations and three allocation plans
-;; per candidate and reads one bool out of them. Run it in the inline stage's
-;; verify scratch arena and rewind, exactly as the structural verifier does, so
-;; none of that survives into the program arena.
-(define (opt-inline-checked-verdict-reclaiming
-  [type-segment-bases : i64]
-  [checked : (& ir.CompilerIrFunction)]
-  [banked : (& ir.CompilerIrFunction)]
-  [callee : (& ir.CompilerIrFunction)]
+;; Bounded local literal-fold credit: uses the callee's frozen parameter-use
+;; masks and the site's recorded constant arguments. Never runs O2/SCCP.
+(define (opt-inline-static-literal-fold-credit
+  [summary : (& OptInlineCalleeSummary)]) : i64
+  (if (<= opt-inline-checked-current-literal-count 0)
+    0
+    (let
+      [limit : i64
+        (opt-inline-cost-min
+          summary.param-count
+          (opt-inline-checked-literal-max))]
+      [credit : i64 0]
+      (for [slot (iterator.range 0 limit)]
+        (let
+          [kind : i64
+            (array-ref opt-inline-checked-current-literals (* 2 slot))]
+          [bit : i64 (shl 1 slot)]
+          (cond
+            [(= kind 1)
+              (cond
+                [(not (= (bit-and summary.param-branch-mask bit) 0))
+                  (+= credit 6)]
+                [(not (= (bit-and summary.param-arith-mask bit) 0))
+                  (+= credit 2)]
+                [else unit])]
+            [(= kind 2)
+              (cond
+                [(not (= (bit-and summary.param-str-mask bit) 0))
+                  (+= credit 10)]
+                [(not (= (bit-and summary.param-branch-mask bit) 0))
+                  (+= credit 6)]
+                [else unit])]
+            [else unit])))
+      (when
+        (and (= credit 0) (<= summary.return-count 0) summary.has-tail-call?)
+        (set! credit 2))
+      (opt-inline-cost-min
+        credit
+        (opt-inline-cost-min 32 (/ summary.instr-count 2))))))
+
+;; Static pressure/frame penalty in the same per-execution currency as the ABI
+;; boundary + literal-fold credit.
+(define (opt-inline-static-pressure-penalty
+  [summary : (& OptInlineCalleeSummary)]
+  [caller-blocks : i64]
+  [caller-instrs : i64]
+  [caller-loop-free? : bool]
+  [caller-site-live : i64]
   [site-depth : i64]
-  [site-weight : i64]
-  [np : i64]
-  [banked-cost-in : i64]) : bool
+  [frequency : i64]
+  [lit-credit : i64]
+  [tail-site? : bool]) : i64
   (let
-    [scratch : arena.Arena compiler-opt-owned-state.inline-state.verify-scratch]
-    (if (= (arena.raw-handle scratch) 0)
-      (opt-inline-checked-verdict
-        type-segment-bases
-        checked
-        banked
-        callee
-        site-depth
-        site-weight
-        np
-        banked-cost-in)
+    [combined-live : i64 (+ caller-site-live summary.live-pressure)]
+    ;; combined-live counts call arguments in both caller and callee, so 16
+    ;; corresponds to ~14 distinct live GPRs on x86-64.
+    [live-overflow : i64
+      (if (> combined-live 16)
+        (- combined-live 16)
+        0)]
+    [nested-live-overflow : i64
+      (if (> combined-live 17)
+        (- combined-live 17)
+        0)]
+    [nested-loop? : bool (and (> site-depth 0) (not summary.acyclic?))]
+    [reg-pen : i64
+      (if nested-loop?
+        (* nested-live-overflow 2)
+        live-overflow)]
+    [loop-nest-pen : i64
+      (if (not nested-loop?)
+        0
+        (cond
+          ;; Driver-level outer loop (depth=1, freq<=8): nesting a multi-level
+          ;; loop, a large high-pressure loop, or an unspecialized big loop into
+          ;; a large driver frame saves 1 call/iter while fusing outer+inner
+          ;; live sets.
+          [(and
+              (= site-depth 1)
+              (<= frequency 8)
+              (or
+                (>= summary.max-loop-depth 2)
+                (and (> combined-live 14) (> summary.instr-count 80))
+                (and
+                  (= lit-credit 0)
+                  (> caller-blocks 16)
+                  (or
+                    (> summary.block-count 12)
+                    (> summary.instr-count 80)
+                    (and (> caller-instrs 500) (> combined-live 14))))))
+            (+ 16 (/ summary.loop-instrs 8))]
+          ;; Multi-loop callee (>= 2 sequential or nested loops) at depth 1
+          ;; under modest frequency (e.g. word+byte memcpy chunk helper): keep
+          ;; outlined so the caller's outer loop does not spill across both.
+          [(and
+              (= site-depth 1)
+              (<= frequency 64)
+              (= lit-credit 0)
+              (> caller-blocks 14)
+              (>= summary.loop-count 2))
+            (+ 16 (/ summary.loop-instrs 8))]
+          ;; Large unspecialized multi-loop callee (>= 2 loops, >= 32 blocks,
+          ;; > 160 instrs) nested into a depth >= 2 loop under modest frequency:
+          ;; fusing multiple loops into an outer loop nest bloats CFG and
+          ;; register pressure for a single call boundary.
+          [(and
+              (>= site-depth 2)
+              (<= frequency 64)
+              (= lit-credit 0)
+              (>= summary.loop-count 2)
+              (>= summary.block-count 32)
+              (> summary.instr-count 160))
+            (+ 16 (/ summary.loop-instrs 8))]
+          ;; Total loop-nest depth >= 4 from a multi-loop callee (> 160 instrs)
+          ;; into a non-trivial caller: severe cross-level register pressure.
+          [(and
+              (> caller-blocks 8)
+              (>= summary.max-loop-depth 2)
+              (>= (+ site-depth summary.max-loop-depth) 4)
+              (> summary.instr-count 160))
+            (+ 20 (/ summary.loop-instrs 8))]
+          ;; Large unspecialized loop-bearing callee (> 240 instrs) nested into
+          ;; a non-trivial caller's loop (e.g. multi-loop setup/split helpers).
+          [(and
+              (> caller-blocks 12)
+              (= lit-credit 0)
+              (> summary.instr-count 240))
+            (+ 20 (/ summary.loop-instrs 8))]
+          ;; Large deep inner loop under live register pressure.
+          [(and
+              (>= site-depth 2)
+              (> summary.loop-instrs 95)
+              (>= combined-live 16))
+            (+ 14 (/ (- summary.loop-instrs 95) 8))]
+          ;; Call-free single-level bounds-checked scan loop at depth 1: keep
+          ;; outlined in non-trivial callers so standalone BCE loop versioning
+          ;; and tight scan registers survive (and can still inline if the
+          ;; caller itself is absorbed into a deeper loop). Monotonic in size,
+          ;; block count, loop instructions, and register pressure.
+          [(and
+              (= site-depth 1)
+              (<= frequency 512)
+              (= lit-credit 0)
+              summary.has-bounds?
+              (= summary.call-count 0)
+              (= summary.loop-count 1)
+              (= summary.max-loop-depth 1)
+              (or
+                (and (> caller-blocks 8) (>= summary.block-count 10))
+                (and
+                  (> caller-blocks 16)
+                  (>= combined-live 14)
+                  (>= summary.param-count 2))))
+            (+ 10 (/ summary.loop-instrs 8))]
+          [else 0]))]
+    ;; Depth-0 loop-bearing callees: a large setup helper (> 220 instrs) inside
+    ;; a caller that already has loops, or an unspecialized single-param
+    ;; multi-block loop at a low-frequency non-tail site inside a multi-block
+    ;; caller, pays frame/CSR tax for a single call boundary.
+    [depth0-loop-pen : i64
+      (cond
+        [(and
+            (= site-depth 0)
+            (not summary.acyclic?)
+            (not caller-loop-free?)
+            (> summary.instr-count 220))
+          (+ 12 (/ summary.loop-instrs 8))]
+        [(and
+            (= site-depth 0)
+            (not tail-site?)
+            (not summary.acyclic?)
+            (<= frequency 8)
+            (= lit-credit 0)
+            (<= summary.param-count 1)
+            (>= summary.block-count 12)
+            (>= caller-blocks 8))
+          (+ 8 (/ summary.loop-instrs 8))]
+        [else 0])]
+    [alloc-pen : i64
+      (if summary.has-alloc?
+        2
+        0)]
+    [call-pen : i64
+      (if (> summary.call-count 0)
+        (if (= site-depth 0)
+          3
+          (if (and (> summary.non-trap-call-count 3) (> summary.instr-count 64))
+            (+ 3 summary.non-trap-call-count)
+            (+ 1 (/ summary.call-count 2))))
+        0)]
+    ;; Low-frequency depth-1 single-arg trap-bearing wrappers (e.g. slice view
+    ;; helpers) in compact driver loops with no absorbed inner loops: inlining
+    ;; adds trap blocks/spills without paying back.
+    [cold-wrapper-pen : i64
+      (if (and
+        (= site-depth 1)
+        (<= frequency 8)
+        (<= opt-inline-static-caller-initial-blocks 5)
+        (<= summary.param-count 1)
+        (>= summary.block-count 4)
+        (> summary.call-count 0))
+        8
+        0)]
+    ;; Peeling a self-recursive callee leaves the recursive call in the caller,
+    ;; so it does not retire the fixed call/return/frame boundary (6 at modest
+    ;; frequency, 5 at hot loops where peeling exposes a fast base-case exit)
+    ;; and still forces caller live values across the surviving call.
+    [self-rec-pen : i64
+      (if summary.self-recursive?
+        (+
+          (if (> frequency 32)
+            5
+            6)
+          (if (> caller-site-live 6)
+            (- caller-site-live 6)
+            0))
+        0)]
+    (+
+      reg-pen
+      (+
+        loop-nest-pen
+        (+
+          depth0-loop-pen
+          (+ alloc-pen (+ call-pen (+ cold-wrapper-pen self-rec-pen))))))))
+
+;; Canonical strict weak ordering on static inline candidates:
+;;   1. Higher static score (benefit / added-instruction) first
+;;   2. Tie-break by original caller block index ascending
+;;   3. Tie-break by original instruction position ascending
+;;   4. Tie-break by canonical callee symbol text ascending
+;; Completely independent of function declaration order.
+(define (opt-inline-static-candidate-better?
+  [a : (& OptInlineStaticCandidate)]
+  [b : (& OptInlineStaticCandidate)]) : bool
+  (cond
+    [(> a.score b.score) true]
+    [(< a.score b.score) false]
+    [(< a.block-idx b.block-idx) true]
+    [(> a.block-idx b.block-idx) false]
+    [(< a.site-pos b.site-pos) true]
+    [(> a.site-pos b.site-pos) false]
+    [else (< (opt-inline-symbol-text-cmp a.callee-name b.callee-name) 0)]))
+
+;; Explicit per-caller live-pressure cap for a candidate site.
+(define (opt-inline-static-live-pressure-cap
+  [site-depth : i64]
+  [acyclic? : bool]) : i64
+  (cond
+    [(and (> site-depth 0) (not acyclic?)) 22]
+    [(> site-depth 0) 24]
+    [else 28]))
+
+;; Explicit per-caller residual block budget.
+(define (opt-inline-static-max-caller-blocks [specializing? : bool]) : i64
+  (if (>= (opt-inline-static-icache-scale) 4)
+    (if specializing?
+      48
+      32)
+    (if specializing?
+      256
+      120)))
+
+;; Order-independent site admission budget: bounds program-wide callee
+;; duplication (refs * added-instrs), cold multi-ref depth-0 expansion, and
+;; scales residual body/depth/generation thresholds smoothly with whole-program
+;; IR size (L2 I-cache working-set pressure). Zero cross-caller fuel.
+(define (opt-inline-static-site-budget-ok?
+  [summary : (& OptInlineCalleeSummary)]
+  [refs : i64]
+  [site-depth : i64]
+  [frequency : i64]
+  [lit-credit : i64]
+  [added-instrs : i64]) : bool
+  (let
+    [scale : i64 (opt-inline-static-icache-scale)]
+    [raw-copy-cap : i64 (/ 2048 (+ 1 scale))]
+    [copy-cap : i64
+      (if (< raw-copy-cap 128)
+        128
+        raw-copy-cap)]
+    [copy-ok? : bool (or (<= refs 1) (<= (* refs added-instrs) copy-cap))]
+    [cold-d0-ok? : bool
+      (not (and (= site-depth 0) (>= refs 8) (<= frequency 8) (= lit-credit 0)))]
+    [scale-ok? : bool
+      (cond
+        [(<= scale 0) true]
+        [(< scale 4)
+          (let
+            [raw-body : i64 (/ 512 (+ 1 scale))]
+            [body-cap : i64
+              (if (< raw-body 24)
+                24
+                raw-body)]
+            [raw-deep : i64 (/ 512 (+ 1 (/ scale 2)))]
+            [deep-cap : i64
+              (if (< raw-deep 64)
+                64
+                raw-deep)]
+            (<=
+              added-instrs
+              (if (or (>= site-depth 2) (= refs 1) (>= lit-credit 6))
+                deep-cap
+                body-cap)))]
+        [else
+          (let
+            [raw-body : i64 (/ 512 (+ 1 scale))]
+            [body-cap : i64
+              (if (< raw-body 24)
+                24
+                raw-body)]
+            (and
+              (= opt-inline-checked-generation 1)
+              (>= site-depth 1)
+              (= summary.non-trap-call-count 0)
+              (or
+                (and (= refs 1) (<= added-instrs 64))
+                (and (>= site-depth 2) (<= added-instrs 64) (<= refs 4))
+                (and summary.acyclic? (<= added-instrs body-cap) (<= refs 4)))))])]
+    (and copy-ok? cold-d0-ok? scale-ok?)))
+
+;; Sort candidates canonically and select all that fit explicit per-caller
+;; instruction, block, live-pressure, frame-var, and distinct-callee budgets.
+;; Returns number of selected residual sites in this generation.
+(define (opt-inline-static-select-candidates!
+  [cands : (&mut (__tl_dyn-array OptInlineStaticCandidate))]
+  [count : i64]
+  [caller-blocks : i64]
+  [band-added-blocks : i64]) : i64
+  ;; Insertion sort in canonical order (count per caller is small).
+  (for [i (iterator.range 1 count)]
+    (let
+      [key : OptInlineStaticCandidate (array-ref cands i)]
+      [j : i64 (- i 1)]
+      (while (and
+        (>= j 0)
+        (opt-inline-static-candidate-better? (& key) (& (array-ref cands j))))
+        (set! (array-ref cands (+ j 1)) (array-ref cands j))
+        (-= j 1))
+      (set! (array-ref cands (+ j 1)) key)))
+  (let
+    [selected-now : i64 0]
+    [gen-blocks : i64 0]
+    (for [i (iterator.range 0 count)]
       (let
-        [enclosing : arena.Arena (arena.current)]
-        [_switch : unit
-          (unsafe
-            (arena.set! scratch))]
-        [mark : arena.ArenaMark (arena.mark)]
-        [ok : bool
-          (opt-inline-checked-verdict
-            type-segment-bases
-            checked
-            banked
-            callee
-            site-depth
-            site-weight
-            np
-            banked-cost-in)]
-        ;; Arena handles are stable roots; rewinding cannot require
-        ;; recapturing and republishing a newer physical head.
-        (unsafe
-          (arena.rewind mark)
-          (arena.set! enclosing))
-        ok))))
+        [cand : OptInlineStaticCandidate (array-ref cands i)]
+        [specializing? : bool (> cand.lit-count 0)]
+        [max-blocks : i64 (opt-inline-static-max-caller-blocks specializing?)]
+        [max-instrs : i64 (opt-inline-static-max-caller-instrs specializing?)]
+        [max-live : i64
+          (opt-inline-static-live-pressure-cap cand.site-depth cand.acyclic?)]
+        [prev-copies : i64
+          (opt-inline-static-callee-site-count cand.callee-name)]
+        ;; Avoid duplicating a loop-bearing callee excessively inside a shallow
+        ;; loop: preserves pure-call CSE and avoids code/pressure bloat from
+        ;; cloning large string/copy loops multiple times into one caller.
+        [dup-loop-ok? : bool
+          (cond
+            [(and
+                (= cand.site-depth 0)
+                (not cand.acyclic?)
+                (<= cand.frequency 8))
+              (< prev-copies 3)]
+            [(or cand.acyclic? (= cand.site-depth 0)) true]
+            [(and (< cand.frequency 64) (= cand.lit-count 0)) (= prev-copies 0)]
+            [(and
+                (= cand.site-depth 1)
+                cand.has-alloc?
+                (>= cand.added-instrs 150))
+              (= prev-copies 0)]
+            [(and
+                (> opt-inline-checked-generation 1)
+                (= cand.site-depth 1)
+                (>= cand.combined-live 14)
+                (>= cand.added-blocks 12)
+                (>= cand.added-instrs 64))
+              (= prev-copies 0)]
+            [(and
+                (= cand.site-depth 1)
+                (or (>= cand.added-blocks 12) (>= cand.added-instrs 64)))
+              (< prev-copies 2)]
+            [else true])]
+        ;; Do not bloat a small depth-0 wrapper that already took a body with a
+        ;; large tail-called body (> 96 instrs), which would prevent the wrapper
+        ;; itself from inlining into its hot loop callers.
+        [tail-wrapper-ok? : bool
+          (not
+            (and
+              cand.tail-site?
+              (= cand.site-depth 0)
+              (> cand.added-instrs 96)
+              (> opt-inline-static-caller-sites 0)
+              (<= opt-inline-static-caller-instrs 256)))]
+        [heavy-loop? : bool
+          (and
+            (not cand.acyclic?)
+            (= cand.site-depth 1)
+            (= cand.lit-credit 0)
+            (>= cand.combined-live 18)
+            (>= cand.added-instrs 180))]
+        [heavy-loop-ok? : bool
+          (or (not heavy-loop?) (= opt-inline-static-caller-heavy-loops 0))]
+        [cold-wrapper? : bool
+          (and
+            (= cand.site-depth 1)
+            (<= cand.frequency 8)
+            cand.call-carrying?
+            (>= cand.added-blocks 5))]
+        [cold-wrapper-cap : i64
+          (let
+            [scaled : i64 (/ opt-inline-static-caller-initial-instrs 36)]
+            (if (< scaled 4)
+              4
+              scaled))]
+        [cold-wrapper-ok? : bool
+          (or
+            (not cold-wrapper?)
+            (< opt-inline-static-caller-cold-wrappers cold-wrapper-cap))]
+        [fits? : bool
+          (and
+            dup-loop-ok?
+            tail-wrapper-ok?
+            heavy-loop-ok?
+            cold-wrapper-ok?
+            (<
+              opt-inline-static-caller-sites
+              (opt-inline-static-max-caller-sites))
+            (opt-inline-static-callee-allowed? cand.callee-name)
+            (<= cand.combined-live max-live)
+            (<=
+              (+ opt-inline-static-caller-blocks cand.added-blocks)
+              max-blocks)
+            (<=
+              (+ opt-inline-static-caller-instrs cand.added-instrs)
+              max-instrs)
+            (<=
+              (+ opt-inline-static-caller-vars cand.added-vars)
+              (opt-inline-static-max-caller-vars))
+            (not
+              (opt-inline-cost-crosses-heavy-gate?
+                caller-blocks
+                (+ band-added-blocks gen-blocks)
+                cand.added-blocks)))]
+        (if fits?
+          (begin
+            (opt-inline-static-selected-add!
+              cand.callee-name
+              cand.block-label
+              cand.site-pos)
+            (opt-inline-static-record-callee! cand.callee-name)
+            (when heavy-loop? (+= opt-inline-static-caller-heavy-loops 1))
+            (when cold-wrapper? (+= opt-inline-static-caller-cold-wrappers 1))
+            (+= opt-inline-static-caller-blocks cand.added-blocks)
+            (+= opt-inline-static-caller-instrs cand.added-instrs)
+            (+= opt-inline-static-caller-vars cand.added-vars)
+            (+= opt-inline-static-caller-sites 1)
+            (+= gen-blocks cand.added-blocks)
+            (+= selected-now 1)
+            (when
+              cand.call-carrying?
+              (set! opt-inline-static-gen-call-carrying? true))
+            (opt-inline-static-trace-site!
+              cand.callee-name
+              cand.block-label
+              cand.site-depth
+              cand.frequency
+              cand.score
+              cand.net-benefit
+              cand.lit-credit
+              cand.penalty
+              cand.combined-live
+              cand.added-instrs
+              cand.added-blocks
+              "admit"))
+          (opt-inline-static-trace-site!
+            cand.callee-name
+            cand.block-label
+            cand.site-depth
+            cand.frequency
+            cand.score
+            cand.net-benefit
+            cand.lit-credit
+            cand.penalty
+            cand.combined-live
+            cand.added-instrs
+            cand.added-blocks
+            "budget"))))
+    selected-now))
 
 (define (opt-inline-bounds-leaf-cost-inline?
   [callee-instrs : i64]
@@ -111099,10 +110449,10 @@
                 (if tail-site?
                   0
                   1))]
+            [summary : OptInlineCalleeSummary
+              (opt-inline-callee-summary-for index callee-name callee)]
             [tail-slots : i64
-              (if (and
-                (not tail-site?)
-                (opt-inline-blocks-have-tail-call? cblocks))
+              (if (and (not tail-site?) summary.has-tail-call?)
                 (- added-blocks 1)
                 0)]
             [staging : OptInlineArgStaging
@@ -111110,8 +110460,8 @@
                 cparams
                 cargs
                 cblocks
-                (opt-inline-param-mutating-blocks? cblocks np)
-                (opt-inline-params-have-sret? (& cparams)))]
+                summary.mutates-param?
+                summary.has-sret?)]
             [stage-args? : bool (> staging.count 0)]
             [merged-vars : i64
               (+
@@ -111121,8 +110471,7 @@
                     cvars
                     (opt-inline-frame-growth cvars np))
                   tail-slots))]
-            [callee-instrs : i64
-              (+ (opt-inline-multiblock-cost-instrs cblocks) staging.count)]
+            [callee-instrs : i64 (+ summary.instr-count staging.count)]
             [_size : unit
               (when
                 (or census.optimize-for-size (opt-inline-current-site-cold?))
@@ -111165,7 +110514,7 @@
               (and
                 (not stage-args?)
                 (opt-inline-tiny-predicate-callee? index callee census))]
-            [has-bounds? : bool (opt-inline-blocks-have-bounds-check? cblocks)]
+            [has-bounds? : bool summary.has-bounds?]
             [refs : i64 (opt-inline-census-refcount index census callee-name)]
             [hot-refs : i64
               (opt-inline-census-hot-refcount index census callee-name)]
@@ -111240,23 +110589,24 @@
                 (not budget-cost-ok?))]
             [branch-chain? : bool
               (opt-inline-branch-chain-ok? (& admit) (& cblocks))]
-            [converted-callee? : bool
-              (opt-inline-tailrec-converted-slot? index callee-name)]
+            [converted-callee? : bool summary.tailrec-converted?]
             [converted-leaf-ok? : bool
               (and
                 converted-callee?
                 (opt-inline-tailrec-converted-slot? index site-ctx.func-name)
                 (= absorb-class 1)
-                (opt-inline-blocks-call-free? cblocks)
-                (opt-inline-within-size-cap? (& cblocks) callee-instrs 72 12)
+                (= summary.call-count 0)
+                (<= callee-instrs 72)
+                (<= summary.block-count 12)
                 (opt-inline-bounds-loop-site-in-loop?))]
-            [one-block-callee? : bool
-              (<= (ir.compiler-ir-block-list-count cblocks) 1)]
+            [one-block-callee? : bool (<= summary.block-count 1)]
+            [tail-only-callee? : bool
+              (and (<= summary.return-count 0) summary.has-tail-call?)]
             [band-admits? : bool
               (and
                 (not tail-site?)
                 (not one-block-callee?)
-                (not (opt-inline-checked-tail-only-body? cblocks))
+                (not tail-only-callee?)
                 bounds-ok?
                 (or bounds-loop-ok? converted-leaf-ok?)
                 (not (opt-inline-checked-rescan-loop-import? cblocks))
@@ -111265,12 +110615,17 @@
                   hot-loop-leaf?
                   branch-chain?
                   single-site-absorb?))]
-            [_literals : unit (opt-inline-checked-record-literals! cargs)]
+            [_literals : unit
+              (when band-admits? (opt-inline-checked-record-literals! cargs))]
             [checked? : bool
               (and
                 (not band-admits?)
                 (not converted-callee?)
-                (opt-inline-checked-ok? index census (& admit) (& cblocks)))]
+                opt-inline-checked-active?
+                (opt-inline-static-selected?
+                  callee-name
+                  opt-inline-current-block-label
+                  site-pos))]
             [inline? : bool
               (and
                 (or (not converted-callee?) converted-leaf-ok?)
@@ -111302,9 +110657,7 @@
                   (and
                     (not tail-site?)
                     single-site-absorb?
-                    (not
-                      (opt-inline-tiny-predicate-acyclic-reclaiming?
-                        (& cblocks))))))]
+                    (not summary.acyclic?))))]
             (if inline?
               (SitePlan
                 (OptInlineSitePlan
@@ -111327,15 +110680,14 @@
 
 ;; Keep these two emission boundaries separate: prefix rewriting happens
 ;; before the site note; label/frame construction happens before import
-;; charging. The checked-new-site flag is read at charge time.
+;; charging.
 (define (opt-inline-site-note!
   [plan : (& plan OptInlineSitePlan)]
   [callee-name : i64]) : unit
   (let
     [_site-bump : unit (+= opt-inline-caller-site-count 1)]
     ;; INL-6: one `--trace-passes` line per site a BAND took,
-    ;; naming the band whose fuel it charges. The measured
-    ;; tier's sites are already traced by their own verdict.
+    ;; naming the band whose fuel it charges.
     [_band-trace : unit
       (if plan.band-admits?
         (opt-inline-trace-band-admit! callee-name plan)
@@ -111364,24 +110716,12 @@
       (if plan.accessor-import?
         (+= opt-inline-caller-accessor-blocks plan.added-blocks)
         unit)]
-    ;; The measured tier's own accounting: its blocks, and
-    ;; the flag that says THIS walk placed its one new site.
-    ;; A re-admitted accepted site adds its blocks -- a
-    ;; later candidate is budgeted against the caller's
-    ;; whole checked growth -- but does not consume the
-    ;; walk's new-site slot. The program budget is spent by
-    ;; the VERDICT, not here, because a rejected candidate
-    ;; costs the same work an accepted one does.
     [_checked-bump : unit
       (when
         plan.checked?
-        (+= opt-inline-caller-checked-blocks plan.added-blocks)
-        (if opt-inline-checked-new-site?
-          (set! opt-inline-caller-checked-taken? true)
-          unit))]
-    ;; A hot-loop, chain, accessor, absorb or checked
-    ;; import's blocks stay out of the shared accumulator;
-    ;; each gate charged its own above.
+        (+= opt-inline-caller-checked-blocks plan.added-blocks))]
+    ;; A hot-loop, chain, accessor, absorb or static-residual import's blocks
+    ;; stay out of the shared accumulator; each gate charged its own above.
     [added2 : i64
       (+
         prefix-added
@@ -111394,6 +110734,528 @@
           0
           plan.added-blocks))]
     added2))
+
+(defstruct OptInlineStaticPlanState
+  (func-name i64)
+  (caller-blocks i64)
+  (caller-np i64)
+  (caller-vars i64)
+  (caller-instrs i64)
+  (caller-scc i64)
+  (caller-tailrec? bool)
+  (depths-ready? bool)
+  (live OptInlineCallerLivePressure)
+  (cands (__tl_dyn-array OptInlineStaticCandidate))
+  (cand-cap i64)
+  (cand-count i64)
+  (sim-vars i64)
+  (sim-added i64)
+  (sim-band-total i64))
+
+(define (opt-inline-static-cand-copy [c : (& OptInlineStaticCandidate)]) : OptInlineStaticCandidate
+  (OptInlineStaticCandidate
+    c.callee-slot
+    c.callee-name
+    c.block-idx
+    c.block-label
+    c.site-pos
+    c.tail-site?
+    c.acyclic?
+    c.site-depth
+    c.frequency
+    c.score
+    c.net-benefit
+    c.lit-credit
+    c.penalty
+    c.added-instrs
+    c.added-blocks
+    c.added-vars
+    c.combined-live
+    c.lit-count
+    c.depth-relaxed?
+    c.call-carrying?
+    c.has-alloc?))
+
+(define (opt-inline-static-plan-call!
+  [st : (&mut OptInlineStaticPlanState)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [inputs : (OptInlineSpanInputs index census scc-result source-spans)]
+  [bi : i64]
+  [label : i64]
+  [icount : i64]
+  [pos : i64]
+  [cname : i64]
+  [cargs : (& ir.CompilerIrCallArgs)]
+  [tail-site? : bool]) : unit
+  (when
+    (or (not tail-site?) (= pos (- icount 1)))
+    (match (opt-inline-lookup-slot
+      inputs.index
+      cname
+      st.func-name
+      inputs.scc-result
+      st.caller-scc
+      true)
+      [(Some slot)
+        (let
+          [callee (& (array-ref inputs.index.values slot))]
+          [large-skip? : bool
+            (and
+              (>= (opt-inline-static-icache-scale) 4)
+              (< st.caller-blocks 896)
+              opt-inline-callee-summaries-active?
+              (< slot opt-inline-callee-summary-count)
+              (let
+                [s : OptInlineCalleeSummary
+                  (array-ref opt-inline-callee-summaries slot)]
+                (or
+                  s.tailrec-converted?
+                  (> s.non-trap-call-count 0)
+                  (> s.instr-count 64)
+                  (> s.block-count (opt-inline-checked-max-blocks)))))]
+          (unless
+            large-skip?
+            (let
+              [site-ctx : OptInlineSpanSiteCtx
+                (OptInlineSpanSiteCtx
+                  st.func-name
+                  st.caller-blocks
+                  st.caller-scc
+                  label
+                  label
+                  0
+                  icount
+                  0
+                  st.sim-vars
+                  st.sim-added)]
+              (match (opt-inline-multiblock-site-plan
+                callee
+                cargs
+                tail-site?
+                (& site-ctx)
+                pos
+                inputs.census
+                inputs.index)
+                [(SitePlan plan)
+                  ;; Band claims this site: mirror band fuel, skip residual pool.
+                  (set!
+                    st.sim-added
+                    (opt-inline-site-charge! (& plan) st.sim-added))
+                  (+= st.sim-band-total plan.added-blocks)]
+                [(NoSitePlan)
+                  ;; Residual site: skip cold blocks inside warm callers (the
+                  ;; cloner rejects cold-block residual sites anyway) so they
+                  ;; never burn per-caller budgets or evict warm sites.
+                  (unless
+                    (opt-inline-current-site-cold?)
+                    (let
+                      [summary : OptInlineCalleeSummary
+                        (opt-inline-callee-summary-for
+                          inputs.index
+                          cname
+                          callee)]
+                      [np : i64 summary.param-count]
+                      [refs : i64
+                        (opt-inline-census-refcount
+                          inputs.index
+                          inputs.census
+                          cname)]
+                      [added-blocks : i64
+                        (+
+                          summary.block-count
+                          (if tail-site?
+                            0
+                            1))]
+                      [tail-only? : bool
+                        (and (<= summary.return-count 0) summary.has-tail-call?)]
+                      (when
+                        (and
+                          (not summary.tailrec-converted?)
+                          (>= refs 1)
+                          (opt-inline-arity-ok? cargs np)
+                          (not
+                            (opt-inline-census-address-taken?
+                              inputs.index
+                              inputs.census
+                              cname))
+                          (<= summary.instr-count (opt-inline-checked-max-body))
+                          (<=
+                            summary.block-count
+                            (opt-inline-checked-max-blocks))
+                          (or
+                            (> summary.block-count 1)
+                            (<= summary.instr-count 96))
+                          (or (not st.caller-tailrec?) summary.acyclic?)
+                          (or
+                            (< (opt-inline-static-icache-scale) 4)
+                            (and
+                              (= opt-inline-checked-generation 1)
+                              (= summary.non-trap-call-count 0)
+                              (<= summary.instr-count 64)
+                              (<= refs 4))))
+                        (opt-inline-checked-record-literals! cargs)
+                        (let
+                          [lit-count : i64
+                            (opt-inline-checked-literal-count-now)]
+                          (when
+                            (or (not tail-only?) (> lit-count 0))
+                            (unless
+                              st.depths-ready?
+                              (opt-inline-census-depths-build! blocks)
+                              (set! st.depths-ready? true))
+                            (set! opt-inline-checked-site-position bi)
+                            (let
+                              [site-depth : i64 (opt-inline-census-depth-at bi)]
+                              [site-weight : i64
+                                (opt-inline-census-depth-weight site-depth)]
+                              [frequency : i64
+                                (opt-inline-checked-site-frequency
+                                  inputs.index
+                                  inputs.census
+                                  site-weight)]
+                              [raw-pos-class : i64
+                                (if (and
+                                  (= site-depth 0)
+                                  (= summary.call-count 0)
+                                  (< (opt-inline-static-icache-scale) 4)
+                                  (>=
+                                    frequency
+                                    (opt-inline-checked-depth-relaxed-frequency)))
+                                  (opt-inline-checked-position-class
+                                    blocks
+                                    bi
+                                    label)
+                                  (if (= bi 0)
+                                    (opt-inline-checked-pos-entry)
+                                    (opt-inline-checked-pos-none)))]
+                              [pos-class : i64
+                                (if (and
+                                  (=
+                                    raw-pos-class
+                                    (opt-inline-checked-pos-dispatch))
+                                  (not summary.acyclic?))
+                                  (opt-inline-checked-pos-none)
+                                  raw-pos-class)]
+                              [eff-min-depth : i64
+                                (opt-inline-checked-effective-min-site-depth
+                                  frequency
+                                  (opt-inline-checked-entry-equivalent?
+                                    pos-class)
+                                  (= summary.call-count 0))]
+                              [lit-credit : i64
+                                (opt-inline-static-literal-fold-credit
+                                  (& summary))]
+                              [rescan-cold-large? : bool
+                                (and
+                                  (> opt-inline-checked-generation 1)
+                                  (> site-depth 0)
+                                  (or
+                                    (and
+                                      (not summary.acyclic?)
+                                      (> frequency 0)
+                                      (<= frequency 64)
+                                      (or
+                                        summary.has-alloc?
+                                        (>= added-blocks 16)))
+                                    (and
+                                      (= site-depth 1)
+                                      (= lit-credit 0)
+                                      (<= frequency 512)
+                                      (or
+                                        (>= added-blocks 32)
+                                        (>= summary.instr-count 240)
+                                        (and
+                                          (not summary.acyclic?)
+                                          (or
+                                            summary.has-alloc?
+                                            (and
+                                              (> summary.non-trap-call-count 0)
+                                              (>= summary.instr-count 32))))))))]
+                              (when
+                                (and
+                                  (>=
+                                    frequency
+                                    (opt-inline-checked-min-frequency))
+                                  (< site-depth eff-min-depth)
+                                  (= site-depth 0)
+                                  (>=
+                                    frequency
+                                    (opt-inline-checked-depth-relaxed-frequency))
+                                  (=
+                                    raw-pos-class
+                                    (opt-inline-checked-pos-none)))
+                                (set! opt-inline-checked-position-refused? true))
+                              (when
+                                (and
+                                  (>=
+                                    frequency
+                                    (opt-inline-checked-min-frequency))
+                                  (>= site-depth eff-min-depth)
+                                  (not rescan-cold-large?)
+                                  (opt-inline-static-site-budget-ok?
+                                    (& summary)
+                                    refs
+                                    site-depth
+                                    frequency
+                                    lit-credit
+                                    (let
+                                      [eff : i64
+                                        (- summary.instr-count lit-credit)]
+                                      (if (< eff 1)
+                                        1
+                                        eff))))
+                                (unless
+                                  st.live.ready?
+                                  (set!
+                                    st.live
+                                    (opt-inline-compute-live-pressure
+                                      st.caller-vars
+                                      st.caller-np
+                                      blocks
+                                      true)))
+                                (when
+                                  (< st.caller-instrs 0)
+                                  (set!
+                                    st.caller-instrs
+                                    (opt-inline-multiblock-cost-instrs blocks))
+                                  (when
+                                    (= opt-inline-checked-generation 1)
+                                    (set!
+                                      opt-inline-static-caller-initial-instrs
+                                      st.caller-instrs)))
+                                (let
+                                  [flat-pos : i64
+                                    (+ (array-ref st.live.block-starts bi) pos)]
+                                  [caller-site-live : i64
+                                    (if (and
+                                      (>= flat-pos 0)
+                                      (< flat-pos st.live.total-instrs))
+                                      (array-ref st.live.live-at flat-pos)
+                                      0)]
+                                  [abi-boundary : i64
+                                    (+
+                                      (opt-inline-checked-boundary-cost np)
+                                      summary.sret-copy-words)]
+                                  [penalty : i64
+                                    (opt-inline-static-pressure-penalty
+                                      (& summary)
+                                      st.caller-blocks
+                                      st.caller-instrs
+                                      (opt-inline-caller-loop-free?)
+                                      caller-site-live
+                                      site-depth
+                                      frequency
+                                      lit-credit
+                                      tail-site?)]
+                                  [raw-margin : i64
+                                    (- (+ abi-boundary lit-credit) penalty)]
+                                  [added-instrs : i64
+                                    (let
+                                      [eff : i64
+                                        (- summary.instr-count lit-credit)]
+                                      (if (< eff 1)
+                                        1
+                                        eff))]
+                                  [added-vars : i64
+                                    (opt-inline-frame-growth
+                                      summary.var-count
+                                      np)]
+                                  [combined-live : i64
+                                    (+ caller-site-live summary.live-pressure)]
+                                  (if (> raw-margin 0)
+                                    (let
+                                      [net-benefit : i64
+                                        (opt-inline-synth-mul
+                                          frequency
+                                          raw-margin)]
+                                      [score : i64
+                                        (/ (* net-benefit 64) added-instrs)]
+                                      (when
+                                        (>= st.cand-count st.cand-cap)
+                                        (let
+                                          [new-cap : i64
+                                            (if (<= st.cand-cap 0)
+                                              16
+                                              (* st.cand-cap 2))]
+                                          [grown : (__tl_dyn-array
+                                            OptInlineStaticCandidate)
+                                            (__tl_make-array
+                                              OptInlineStaticCandidate
+                                              new-cap)]
+                                          (for [ci
+                                            (iterator.range 0 st.cand-count)]
+                                            (set!
+                                              (array-ref grown ci)
+                                              (opt-inline-static-cand-copy
+                                                (& (array-ref st.cands ci)))))
+                                          (set! st.cands grown)
+                                          (set! st.cand-cap new-cap)))
+                                      (set!
+                                        (array-ref st.cands st.cand-count)
+                                        (OptInlineStaticCandidate
+                                          slot
+                                          cname
+                                          bi
+                                          label
+                                          pos
+                                          tail-site?
+                                          summary.acyclic?
+                                          site-depth
+                                          frequency
+                                          score
+                                          net-benefit
+                                          lit-credit
+                                          penalty
+                                          added-instrs
+                                          added-blocks
+                                          added-vars
+                                          combined-live
+                                          lit-count
+                                          (<
+                                            site-depth
+                                            (opt-inline-checked-min-site-depth))
+                                          (> summary.call-count 0)
+                                          summary.has-alloc?))
+                                      (+= st.cand-count 1))
+                                    (opt-inline-static-trace-site!
+                                      cname
+                                      label
+                                      site-depth
+                                      frequency
+                                      0
+                                      raw-margin
+                                      lit-credit
+                                      penalty
+                                      combined-live
+                                      added-instrs
+                                      added-blocks
+                                      "unprofitable"))))))))))]))))]
+      [(None) unit])))
+
+(define (opt-inline-static-plan-instr!
+  [st : (&mut OptInlineStaticPlanState)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [inputs : (OptInlineSpanInputs index census scc-result source-spans)]
+  [bi : i64]
+  [label : i64]
+  [icount : i64]
+  [pos : i64]
+  [instr : (& ir.CompilerIrInstr)]) : unit
+  (match instr
+    [(Call _ cname cargs _)
+      (opt-inline-static-plan-call!
+        st
+        blocks
+        inputs
+        bi
+        label
+        icount
+        pos
+        cname
+        cargs
+        false)]
+    [(TailCall cname cargs _)
+      (opt-inline-static-plan-call!
+        st
+        blocks
+        inputs
+        bi
+        label
+        icount
+        pos
+        cname
+        cargs
+        true)]
+    [_ unit]))
+
+;; Read-only static planning pass for one caller generation:
+;; scans all direct call/tail-call sites against immutable caller facts and
+;; frozen/versioned callee summaries, excludes band-admitted sites, scores
+;; residual eligible sites by static benefit / added-instruction, ranks
+;; canonically, and selects all sites fitting per-caller budgets.
+(define (opt-inline-static-plan-caller!
+  [func-name : i64]
+  [caller-params : (& ir.CompilerIrParamSeq)]
+  [caller-vars : i64]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [phi-predecessors : OptLabelSet]
+  [inputs : (OptInlineSpanInputs index census scc-result source-spans)]
+  [caller-scc : i64]) : i64
+  (set! opt-inline-static-selected-count 0)
+  (when
+    (or
+      (not opt-inline-checked-active?)
+      inputs.census.optimize-for-size
+      (opt-inline-caller-is-cold? inputs.index func-name)
+      (and
+        (>= (opt-inline-static-icache-scale) 4)
+        (or
+          (> opt-inline-checked-generation 1)
+          (and
+            opt-inline-callee-summaries-active?
+            (match (opt-function-index-slot inputs.index func-name)
+              [(Some cslot)
+                (and
+                  (< cslot opt-inline-callee-summary-count)
+                  (array-ref opt-inline-callee-summaries cslot).acyclic?)]
+              [(None) false])))))
+    (return 0))
+  (let
+    [caller-blocks : i64 (ir.compiler-ir-block-list-count blocks)]
+    [st : OptInlineStaticPlanState
+      (OptInlineStaticPlanState
+        func-name
+        caller-blocks
+        (opt-inline-param-count caller-params)
+        caller-vars
+        (- 0 1)
+        caller-scc
+        (opt-inline-tailrec-converted-slot? inputs.index func-name)
+        false
+        (opt-inline-caller-live-pressure-empty)
+        (__tl_make-array OptInlineStaticCandidate 0)
+        0
+        0
+        caller-vars
+        0
+        0)]
+    (match blocks
+      [(Array seq)
+        (for [bi (iterator.range 0 caller-blocks)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block label iseq)
+              (when
+                (opt-inline-instr-seq-has-site? iseq)
+                (set!
+                  opt-inline-current-phi-predecessor?
+                  (opt-label-contains phi-predecessors label))
+                (set! opt-inline-current-block-label label)
+                (let
+                  [icount : i64 (ir.compiler-ir-instr-seq-count iseq)]
+                  (for [pos (iterator.range 0 icount)]
+                    (opt-inline-static-plan-instr!
+                      (&mut st)
+                      blocks
+                      inputs
+                      bi
+                      label
+                      icount
+                      pos
+                      (ir.compiler-ir-instr-seq-borrow iseq pos)))))]))])
+    ;; Reset simulated band counters before the real cloner pass runs.
+    (set! opt-inline-caller-hot-loop-blocks 0)
+    (set! opt-inline-caller-chain-blocks 0)
+    (set! opt-inline-caller-absorb-blocks 0)
+    (set! opt-inline-caller-accessor-blocks 0)
+    (set! opt-inline-caller-cyclic-absorbed? false)
+    (set! opt-inline-caller-checked-blocks 0)
+    (if (> st.cand-count 0)
+      (opt-inline-static-select-candidates!
+        (&mut st.cands)
+        st.cand-count
+        caller-blocks
+        st.sim-band-total)
+      0)))
 
 ;; A block with neither a direct call nor a direct tail call contains no inline
 ;; site: the multiblock rewrite fires only on CompilerIrInstr.Call, and the
@@ -112070,343 +111932,102 @@
           (arena.set! enclosing))
         ok))))
 
-;; The measured tier's SEQUENTIAL per-site pricing, shared by both walk entries.
-;;
-;; A caller is walked once in SCAN mode. The checked band admits nothing there,
-;; so that walk's result is exactly the caller's banked-band-only rewrite --
-;; same input function, same census, same caller facts -- which is what makes
-;; the baseline a restore rather than an approximation of one; and the same walk
-;; ranks every candidate it passes over. A caller with no candidate stops there
-;; and pays nothing.
-;;
-;; Then one ROUND per verdict, richest candidate first. A target walk rebuilds
-;; the caller with every site already kept PLUS the round's one new site, and
-;; the verdict prices exactly that difference against the state that preceded
-;; it. Keep, and the new state carries the site into the next round; revert, and
-;; the previous state is what the next round is priced against.
-;;
-;; WHY THE SEQUENCE. The all-or-nothing alternative -- admit every candidate in
-;; one walk and price the lot -- can only accept or lose the whole set, and a
-;; caller's sites are not all worth the same: the motivating case is an interner
-;; whose two leaves both belong in it and a third caller whose one accepted leaf
-;; would be dragged out by a sibling that does not repay. Per-site rollback is
-;; the only shape in which one caller can keep one callee and refuse another.
-;;
-;; WHY RICHEST FIRST, and it is load-bearing rather than tidiness: a verdict
-;; prices its site against the state that precedes it, so a poor site taken
-;; first spends a round AND leaves the rich site to be priced against a caller
-;; already carrying the poor one's blocks -- both of which cost the rich site
-;; its verdict. Ranking by the site's own free-inline worth puts the biggest
-;; claim in front of the smallest state.
-;;
-;; The program budget is spent by the VERDICT, so a round whose target the
-;; current state can no longer place -- the block ceiling counts the accepted
-;; sites' blocks, and that is the ceiling doing its job -- costs one walk and no
-;; budget, and the next candidate down the ranking is still measured.
-(define (opt-inline-checked-callee-at
-  [index : (& index OptFunctionIndex)]
-  [slot : i64]) : OptMaybeFunction
-  (if (or (< slot 0) (>= slot (opt-function-index-count index)))
-    (No)
-    (Some (opt-function-index-at-slot index slot))))
-
-(define (opt-inline-checked-keep?
-  [type-segment-bases : i64]
-  [index : (& index OptFunctionIndex)]
-  [checked : (& ir.CompilerIrFunction)]
-  [banked : (& ir.CompilerIrFunction)]
-  [banked-cost : i64]) : bool
-  (match (if (and
-    (> opt-inline-checked-generation 1)
-    opt-inline-checked-target-relaxed?
-    (> opt-inline-checked-site-depth 0)
-    (>= opt-inline-checked-target-blocks 12)
-    (> opt-inline-checked-target-frequency 0)
-    (<= opt-inline-checked-target-frequency 64))
-    (OptMaybeFunction.No)
-    (opt-inline-checked-callee-at index opt-inline-checked-callee-slot))
-    [(Some callee)
-      (opt-inline-checked-verdict-reclaiming
-        type-segment-bases
-        checked
-        banked
-        (& callee)
-        opt-inline-checked-site-depth
-        opt-inline-checked-site-weight
-        opt-inline-checked-callee-params
-        banked-cost)]
-    ;; Keep the banked state when the callee is missing or the rescan finds a
-    ;; large, cold expansion. The loop-weighted verdict overcredits rare arms.
-    [(No)
-      (opt-inline-checked-publish-margin! false)
-      (set! opt-inline-checked-next-state-cost banked-cost)
-      false]))
-
-;; INL-19. A generation prices the sites a KEEP exposes (above), and the
-;; single-reference absorb band exposes sites the same way: it moves a whole
-;; body into its caller -- "at any size", calls and all, the one band that
-;; imports a body carrying call sites -- and the walk that moved it does not
-;; re-enter the moved blocks. The sites inside were scanned once, in the
-;; absorbed callee's OWN text, where every one of them read as depth 0 and was
-;; refused on the depth floor; in the caller they sit inside the loop that
-;; absorbed them, and nothing has offered a verdict on them there.
-;;
-;; The shape is a large dispatch function absorbed into its caller's loop: every
-;; arm's helper call then sits at depth 1 in the absorbed loop, and without a
-;; rescan none of them is ever priced. Forcing the depth floor down by name
-;; instead prices them in the wrong text: the keeps grow the absorbed callee
-;; past the absorb band's size clause, the body stays out of line, and the
-;; caller pays for the boundary it just lost. The rescan prices them where they
-;; will run.
-;;
-;; The signal is the absorb band's own accumulator, read after the caller's
-;; first walk: a caller whose bands moved no body in has no exposed sites, and
-;; the other bands' bodies are call-free by their own clauses. A rescan over a
-;; moved body that carries no call finds no candidate and costs one walk.
+;; INL-19: a body the absorb band moved in exposes sites inside the caller.
 (define (opt-inline-checked-absorb-exposed-sites?) : bool
   (> opt-inline-caller-absorb-blocks 0))
 
-;; SW-SPINE: INL-19's rescan with a second trigger. A body ANY band moves in
-;; changes the caller's SHAPE, not only its text: the block that carried the
-;; call is call-free once the callee's body stands in it, and the position
-;; reading (opt-inline-checked-position-class) asks exactly that of every block
-;; between the entry and a site. The sites were scanned against the snapshot
-;; opt-inline-caller-facts-install! took before the walk. In
-;; `sccp-normalize-const`, for example, the entry still calls `sccp-class-of` in
-;; that snapshot, so no spine walk from the entry reaches the arm that calls
-;; `sccp-normalize-int-to-i64`, and the arm reads `none` -- in a caller whose
-;; every block is call-free by the time the walk ends, and whose `switch` the
-;; later passes fold. The signal is the conjunction of the two facts that make
-;; the refusal stale: the walk moved a body in (its site count), and a hot
-;; depth-0 site was refused because no reading reached its block (the flag the
-;; clause raises). A caller that moved nothing is still the snapshot; a caller
-;; with no such site has nothing the rescan could re-read. Both together are
-;; rare enough that the rescan's cost is one walk of those callers and nothing
-;; else.
-;;
-;; What the rescan does NOT re-read is the caller clause
-;; (opt-inline-checked-depth0-caller-ok?): a block a reading reached in the
-;; snapshot and that clause refused -- a caller with too many calls of its own
-;; for the post and arm readings -- stays refused, because the clause was
-;; calibrated against callers at their snapshot call counts, and re-asking it
-;; after a walk has moved the accessors in admits the class it exists to
-;; refuse: a table-clear loop moves into a grow helper's exit block, then with
-;; it into that helper's caller, which pays far more than the modelled saving.
+;; SW-SPINE: a walk moved a body in and a hot depth-0 site had been refused on
+;; position against the pre-walk snapshot.
 (define (opt-inline-checked-shape-changed-sites?) : bool
   (and opt-inline-checked-position-refused? (> opt-inline-caller-site-count 0)))
+
+(define opt-inline-caller-rewrote? : bool
+  false)
 
 (defstruct OptInlineFunctionSpans
   (function ir.CompilerIrFunction)
   (spans ir.CompilerSourceSpans))
 
-(define (opt-inline-function-with-spans-walk
-  [type-segment-bases : i64]
-  [func : (& ir.CompilerIrFunction)]
+(defenum OptInlinePassResult
+  (Unchanged ir.CompilerSourceSpans)
+  (Rewritten ir.CompilerIrBlockList i64 i64 ir.CompilerSourceSpans))
+
+;; Run one static planning + single-pass cloner + phi-repair step on a caller
+;; without running SSA reconstruction yet, so SSA reconstruction runs at most
+;; once per caller after all generations complete.
+(define (opt-inline-run-static-pass
+  [name : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [vars : i64]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [cold? : bool]
   [inputs : (OptInlineSpanInputs index census scc-result source-spans)]
   [caller-scc : i64]
-  [out-spans : ir.CompilerSourceSpans]) : OptInlineFunctionSpans
-  (match (owned_view.compiler-owned-reference-shared-view func)
-    [(Function name params ret vars blocks function-abi cold?)
-      (let
-        [caller-blocks : i64 (ir.compiler-ir-block-list-count blocks)]
-        [phi-predecessors : OptLabelSet
-          (opt-inline-blocks-phi-predecessors-add blocks (Nil))]
-        (set! opt-inline-caller-site-count 0)
-        (opt-inline-caller-facts-install!
-          inputs.index
-          inputs.census
+  [out-spans : ir.CompilerSourceSpans]
+  [require-residual? : bool]) : OptInlinePassResult
+  (let
+    [caller-blocks : i64 (ir.compiler-ir-block-list-count blocks)]
+    [phi-predecessors : OptLabelSet
+      (opt-inline-blocks-phi-predecessors-add blocks (Nil))]
+    (when
+      (= opt-inline-checked-generation 1)
+      (set! opt-inline-static-caller-initial-blocks caller-blocks))
+    (set! opt-inline-caller-site-count 0)
+    (opt-inline-caller-facts-install!
+      inputs.index
+      inputs.census
+      name
+      blocks
+      cold?)
+    (set! (array-ref opt-inline-pred-renames 0) (OptInlinePredRenameList.Nil))
+    (let
+      [selected : i64
+        (opt-inline-static-plan-caller!
           name
+          params
+          vars
           blocks
-          cold?)
-        (set!
-          (array-ref opt-inline-pred-renames 0)
-          (OptInlinePredRenameList.Nil))
-        (match (opt-inline-blocks-with-spans
-          (& blocks)
           phi-predecessors
           inputs
-          name
-          vars
-          caller-blocks
-          0
-          caller-scc
-          (compiler-opt-global-shared-view out-spans))
-          [(Blocks new-blocks new-vars added next-spans)
-            (when
-              (> opt-inline-caller-site-count 0)
-              (let
-                [repaired : ir.CompilerIrBlockList
-                  (opt-inline-repair-phi-predecessors
-                    new-blocks
-                    (& (array-ref opt-inline-pred-renames 0)))]
-                (when
-                  (opt-inline-structure-ok-reclaiming? (& repaired))
-                  (let
-                    [next : ir.CompilerIrFunction
-                      (Function
-                        name
-                        params
-                        ret
-                        new-vars
-                        repaired
-                        function-abi
-                        cold?)]
-                    [extra-blocks
-                      (+
-                        added
-                        (+
-                          opt-inline-caller-hot-loop-blocks
-                          (+
-                            opt-inline-caller-chain-blocks
-                            (+
-                              opt-inline-caller-accessor-blocks
-                              opt-inline-caller-absorb-blocks))))]
-                    (return
-                      (OptInlineFunctionSpans
-                        (if (> extra-blocks 0)
-                          (opt-ssa-construct-function
-                            type-segment-bases
-                            (& next))
-                          next)
-                        next-spans))))))])
-        (OptInlineFunctionSpans
-          (Function name params ret vars blocks function-abi cold?)
-          out-spans))]))
-
-;; One round: arm the richest remaining candidate, rebuild the caller with it,
-;; price it against `state`, and recurse on whichever side the verdict names.
-;; The recursion terminates because arming a target spends its scan row whether
-;; or not the walk can still place it.
-;;
-;; Re-walking is safe for the spans the rounds thread, but not for the reason the
-;; shape first suggests, so the argument is written out here.
-;;
-;; A spans value is (slots, len) by value, and every round's walk starts from
-;; the SAME `out-spans` value. Rounds therefore write their entries over each
-;; other's slots rather than after them, and the survivor's `len` can end up
-;; covering slots the LAST round wrote. What makes that harmless is that the
-;; instruction table is a KEY->span map, not a positional record, and the round
-;; ordering makes the last writer's key set a SUPERSET of the survivor's: a
-;; round rebuilds the accepted sites and adds at most the one armed target, so
-;; every key the survivor owns is also written by the last round, carrying the
-;; same span for the same instruction. A lookup of a survivor key therefore
-;; finds the survivor's span whichever round physically wrote the slot.
-;;
-;; That superset property is the invariant to preserve. A future round that can
-;; REMOVE an accepted site, or a walk that renumbers the caller's own values so
-;; the same instruction changes key between rounds, would break it -- and then
-;; the survivor would have to be rebuilt by a final disarmed walk rather than
-;; read back out of shared slots.
-(define (opt-inline-checked-span-rounds
-  [type-segment-bases : i64]
-  [func : (& ir.CompilerIrFunction)]
-  [inputs : (OptInlineSpanInputs index census scc-result source-spans)]
-  [caller-scc : i64]
-  [out-spans : (& ir.CompilerSourceSpans)]
-  [state : OptInlineFunctionSpans]
-  [state-cost : i64]) : OptInlineFunctionSpans
-  (while (opt-inline-checked-arm-next-target!)
-    (let
-      [candidate : OptInlineFunctionSpans
-        (opt-inline-function-with-spans-walk
-          type-segment-bases
-          func
-          inputs
-          caller-scc
-          (owned_view.compiler-owned-reference-shared-view out-spans))]
+          caller-scc)]
       (when
-        opt-inline-caller-checked-taken?
-        (opt-inline-checked-spend-verdict!)
-        (let
-          [keep? : bool
-            (opt-inline-checked-keep?
-              type-segment-bases
-              inputs.index
-              (& candidate.function)
-              (& state.function)
-              state-cost)]
-          [next-cost : i64 opt-inline-checked-next-state-cost]
-          (when
-            keep?
-            (opt-inline-checked-accept-target!)
-            (set! state candidate))
-          (set! state-cost next-cost)))))
-  state)
-
-;; The RESCAN: one more generation over what the last one left, for a caller
-;; whose rounds kept something. See opt-inline-checked-max-generations for what
-;; the extra generation is for and what bounds it.
-;;
-;; `state` is the previous generation's survivor, and it is this generation's
-;; base: the sites the copies exposed are sites of THAT function, and every
-;; round re-walks it exactly as generation one's rounds re-walked the caller's
-;; own text. The generation's baseline is its own scan walk, so the first
-;; verdict here is priced against a state that already carries whatever the
-;; bands take on the new body -- the same one-site difference every verdict in
-;; this tier prices.
-;;
-;; A generation that keeps NOTHING leaves the caller exactly as the previous one
-;; left it: `state`, not the rescan's own walk. The rescan is a search for more
-;; sites, and finding none must not be a rewrite.
-;;
-;; AND THAT DISCARD IS WHAT A KEEP CAN OVERTURN. A rescan generation's scan
-;; walk is a BAND rewrite of a caller the measured tier synthesized, and it is
-;; committed or thrown away by whether some verdict in this generation keeps --
-;; so a keep drags in a rewrite that nothing priced: a byte loop the rescan's
-;; walk absorbs into the loop a generation-one keep created, committed by an
-;; unrelated keep in the same generation.
-;;
-;; The fix is at the BAND (opt-inline-checked-rescan-loop-import?), not here,
-;; and the reason is that this tier's model cannot see the loss. Pricing the
-;; verdict against the previous survivor instead of against `banked` does not
-;; pay: it charges every keep for the INSTRUCTIONS its generation's band walk
-;; moved in -- a term the bands already price and pay for out of the
-;; boundaries they retire -- and splitting the baseline so only the ALLOCATION
-;; half of the walk's delta is charged does not move the verdict either. The
-;; plan model prices a loop absorbed into a loop as a bargain -- the callee's
-;; own cost at the site is charged on the `before` side at the site's weight --
-;; which is exactly the reading that is wrong here, so no baseline built out of
-;; it can tell the losing case from a harmless one. What separates them is a
-;; SHAPE: the losing absorbed body carries a loop.
-;;
-;; The generation's base is the previous survivor's FUNCTION and the previous
-;; survivor's SPANS: the spans a round starts from have to be the ones that
-;; describe the body it re-walks, and the superset argument at
-;; opt-inline-checked-span-rounds holds generation by generation for the same
-;; reason it holds round by round.
-(define (opt-inline-checked-span-generations
-  [type-segment-bases : i64]
-  [state : OptInlineFunctionSpans]
-  [inputs : (OptInlineSpanInputs index census scc-result source-spans)]
-  [caller-scc : i64]
-  [kept-before : i64]) : OptInlineFunctionSpans
-  (while (and
-    (< opt-inline-checked-generation (opt-inline-checked-max-generations))
-    (> (opt-inline-checked-accepted-current) kept-before))
-    (set! kept-before (opt-inline-checked-accepted-current))
-    (opt-inline-checked-generation-begin!)
-    (let
-      [banked : OptInlineFunctionSpans
-        (opt-inline-function-with-spans-walk
-          type-segment-bases
-          (& state.function)
-          inputs
-          caller-scc
-          (compiler-opt-global-shared-view state.spans))]
-      (when (= opt-inline-checked-scan-count 0) (break))
-      (let
-        [next : OptInlineFunctionSpans
-          (opt-inline-checked-span-rounds
-            type-segment-bases
-            (& state.function)
-            inputs
-            caller-scc
-            (& state.spans)
-            banked
-            (- 0 1))]
-        (when (<= (opt-inline-checked-accepted-current) kept-before) (break))
-        (set! state next))))
-  state)
+        (and require-residual? (<= selected 0))
+        (return (Unchanged out-spans))))
+    (match (opt-inline-blocks-with-spans
+      blocks
+      phi-predecessors
+      inputs
+      name
+      vars
+      caller-blocks
+      0
+      caller-scc
+      (compiler-opt-global-shared-view out-spans))
+      [(Blocks new-blocks new-vars added next-spans)
+        (when
+          (> opt-inline-caller-site-count 0)
+          (let
+            [repaired : ir.CompilerIrBlockList
+              (opt-inline-repair-phi-predecessors
+                new-blocks
+                (& (array-ref opt-inline-pred-renames 0)))]
+            (when
+              (opt-inline-structure-ok-reclaiming? (& repaired))
+              (let
+                [extra-blocks : i64
+                  (+
+                    added
+                    (+
+                      opt-inline-caller-hot-loop-blocks
+                      (+
+                        opt-inline-caller-chain-blocks
+                        (+
+                          opt-inline-caller-accessor-blocks
+                          (+
+                            opt-inline-caller-absorb-blocks
+                            opt-inline-caller-checked-blocks)))))]
+                (return (Rewritten repaired new-vars extra-blocks next-spans))))))])
+    (Unchanged out-spans)))
 
 (define (opt-inline-function-with-spans
   [type-segment-bases : i64]
@@ -112414,50 +112035,77 @@
   [inputs : (OptInlineSpanInputs index census scc-result source-spans)]
   [caller-scc : i64]
   [out-spans : ir.CompilerSourceSpans]) : OptInlineFunctionSpans
+  (opt-inline-static-caller-begin!)
+  (set! opt-inline-caller-rewrote? false)
+  ;; CSE-CALL: the caller's pure call sites, read before the walk; the finish
+  ;; below merges what inlining left.
   (let
-    [_begin : unit (opt-inline-checked-caller-begin!)]
-    ;; CSE-CALL: the caller's pure call sites, read before the walk (see
-    ;; opt-pure-call-inline-sites); the finish below merges what inlining left.
     [sites : OptPureCallTable (opt-pure-call-inline-sites func)]
-    [banked : OptInlineFunctionSpans
-      (opt-inline-function-with-spans-walk
-        type-segment-bases
-        func
-        inputs
-        caller-scc
-        (compiler-opt-global-shared-view out-spans))]
-    ;; INL-19: a body the absorb band moved in is scanned as a generation of
-    ;; its own, keep or no keep (opt-inline-checked-absorb-exposed-sites?).
-    [kept-before : i64
-      (if (or
-        (opt-inline-checked-absorb-exposed-sites?)
-        (opt-inline-checked-shape-changed-sites?))
-        (- 0 1)
-        0)]
-    (opt-pure-call-inline-finish-spans
-      (& sites)
-      (if (= opt-inline-checked-scan-count 0)
-        (if (< kept-before 0)
-          (opt-inline-checked-span-generations
-            type-segment-bases
-            banked
+    (match (owned_view.compiler-owned-reference-shared-view func)
+      [(Function name params ret vars blocks function-abi cold?)
+        (let
+          [cur-blocks : ir.CompilerIrBlockList blocks]
+          [cur-vars : i64 vars]
+          [cur-spans : ir.CompilerSourceSpans out-spans]
+          [total-extra : i64 0]
+          [rewrote? : bool false]
+          (match (opt-inline-run-static-pass
+            name
+            (& params)
+            cur-vars
+            (& cur-blocks)
+            cold?
             inputs
             caller-scc
-            kept-before)
-          banked)
-        (opt-inline-checked-span-generations
-          type-segment-bases
-          (opt-inline-checked-span-rounds
-            type-segment-bases
-            func
-            inputs
-            caller-scc
-            (& out-spans)
-            banked
-            (- 0 1))
-          inputs
-          caller-scc
-          kept-before)))))
+            cur-spans
+            false)
+            [(Rewritten next-blocks next-vars extra next-spans)
+              (set! cur-blocks next-blocks)
+              (set! cur-vars next-vars)
+              (set! total-extra extra)
+              (set! cur-spans next-spans)
+              (set! rewrote? true)]
+            [(Unchanged kept-spans) (set! cur-spans kept-spans)])
+          (when
+            (and
+              rewrote?
+              opt-inline-checked-active?
+              (< (opt-inline-static-icache-scale) 4)
+              (<
+                opt-inline-checked-generation
+                (opt-inline-static-max-generations))
+              (or
+                (opt-inline-checked-absorb-exposed-sites?)
+                opt-inline-static-gen-call-carrying?
+                (opt-inline-checked-shape-changed-sites?)))
+            (opt-inline-static-generation-begin!)
+            (match (opt-inline-run-static-pass
+              name
+              (& params)
+              cur-vars
+              (& cur-blocks)
+              cold?
+              inputs
+              caller-scc
+              cur-spans
+              true)
+              [(Rewritten next-blocks next-vars extra next-spans)
+                (set! cur-blocks next-blocks)
+                (set! cur-vars next-vars)
+                (+= total-extra extra)
+                (set! cur-spans next-spans)]
+              [(Unchanged kept-spans) (set! cur-spans kept-spans)]))
+          (set! opt-inline-caller-rewrote? rewrote?)
+          (let
+            [next : ir.CompilerIrFunction
+              (Function name params ret cur-vars cur-blocks function-abi cold?)]
+            [final-fn : ir.CompilerIrFunction
+              (if (> total-extra 0)
+                (opt-ssa-construct-function type-segment-bases (& next))
+                next)]
+            (opt-pure-call-inline-finish-spans
+              (& sites)
+              (OptInlineFunctionSpans final-fn cur-spans))))])))
 
 (define (opt-function-index-to-seq [index : OptFunctionIndex]) : ir.CompilerIrFunctionSeq
   (let
@@ -112492,6 +112140,47 @@
         [slot-index : i64 (array-ref next scc-id)]
         (set! (array-ref slots slot-index) slot)
         (set! (array-ref next scc-id) (+ slot-index 1))))
+    slots))
+
+;; Canonical bottom-up SCC slot order: sorts members inside every multi-node
+;; SCC by canonical symbol text so shuffled function declaration order produces
+;; identical synth counts and identical inline decisions.
+(define (opt-inline-slot-order-canonical
+  [index : (& index OptFunctionIndex)]
+  [scc-result : (& scc-result OptSccResult)]) : (__tl_dyn-array i64)
+  (let
+    [slots : (__tl_dyn-array i64) (opt-inline-slot-order scc-result)]
+    [scc-of (& scc-result.scc-of)]
+    [count : i64 (array-length slots)]
+    [start : i64 0]
+    (while (< start count)
+      (let
+        [scc-id : i64 (array-ref scc-of (array-ref slots start))]
+        [end : i64 (+ start 1)]
+        (while (and
+          (< end count)
+          (= (array-ref scc-of (array-ref slots end)) scc-id))
+          (+= end 1))
+        (when
+          (> (- end start) 1)
+          (for [i (iterator.range (+ start 1) end)]
+            (let
+              [key : i64 (array-ref slots i)]
+              [key-name : i64
+                (opt-function-name (& (array-ref index.values key)))]
+              [j : i64 (- i 1)]
+              (while (and
+                (>= j start)
+                (<
+                  (opt-inline-symbol-text-cmp
+                    key-name
+                    (opt-function-name
+                      (& (array-ref index.values (array-ref slots j)))))
+                  0))
+                (set! (array-ref slots (+ j 1)) (array-ref slots j))
+                (-= j 1))
+              (set! (array-ref slots (+ j 1)) key))))
+        (set! start end)))
     slots))
 
 ;; ---- opt1 tiny-leaf inlining -----------------------------------------------
@@ -112794,24 +112483,15 @@
   [scc-result : (& OptSccResult)]
   [spans : ir.CompilerSourceSpans]) : ir.CompilerSourceSpans
   (let
-    [slot-order : (__tl_dyn-array i64) (opt-inline-slot-order scc-result)]
+    [slot-order : (__tl_dyn-array i64)
+      (opt-inline-slot-order-canonical index scc-result)]
     [slot-count : i64 (array-length slot-order)]
     [current-spans : ir.CompilerSourceSpans spans]
-    ;; Each caller's rewrite -- its intermediate generations and working
-    ;; state -- is dead once its final body is known, so it runs in one phase
-    ;; of this scratch arena. Only the final body and the span rows the rewrite
-    ;; added escape before the phase is rewound: the body, cloned through the
-    ;; job's explicit pools, into the optimizer-input arena when the call has
-    ;; one (`opt-optimizer-input-place`), and the rows into the stage arena.
-    ;; Every visited slot is placed, rewritten or not, so every index body is
-    ;; resident there once the walk ends. Every table a rewrite leaves
-    ;; for later callers either grows in the IR label arena (census, synth,
-    ;; reach stamps, callee-cost memo), has fixed capacity (checked tier), or
-    ;; holds scalars (owned state); the memo's function views point at index
-    ;; bodies, which live in the optimizer-input or stage arena, both of which
-    ;; outlive the walk, or in a lowered-IR chunk, whose release clears the
-    ;; memo first (#9059). The per-walk caller globals are unpublished below
-    ;; before each rewind.
+    ;; Each caller's rewrite -- its planning state and intermediate blocks -- is
+    ;; dead once its final body is known, so it runs in one phase of this
+    ;; scratch arena. Only the final body and added span rows escape before
+    ;; rewind. Callee summaries hold only scalars and live in the IR label
+    ;; arena, refreshed when a rewritten lower-SCC body is placed.
     [scratch : arena.Arena (arena.make)]
     (for [index-pos (iterator.range 0 slot-count)]
       (let
@@ -112835,8 +112515,14 @@
             (set!
               current-spans
               (ir.compiler-source-spans-append-new current-spans (& next-spans)))])
+        (when
+          opt-inline-caller-rewrote?
+          (in-arena
+            scratch
+            (opt-inline-callee-summary-refresh!
+              slot
+              (& (array-ref index.values slot)))))
         (opt-inline-caller-walk-unpublish!)
-        (opt-inline-price-memo-clear!)
         (arena.rewind-safe! phase)
         ;; The slot's caller phase is complete: its body is placed and
         ;; published, its spans escaped and its scratch rewound. Only now may
@@ -112947,9 +112633,11 @@
                   census
                   graph
                   scc-result
-                  (& (opt-inline-slot-order scc-result))))]
-            [_begin-price-memo : unit (opt-inline-price-memo-begin!)]
-            [_begin-checked : unit (opt-inline-checked-program-begin!)]
+                  (& (opt-inline-slot-order-canonical (& index) (& scc-result)))))]
+            [_freeze-summaries : unit
+              (opt-inline-callee-summaries-freeze-for!
+                (& index)
+                (opt_level.opt-level-size? level))]
             [next-spans : ir.CompilerSourceSpans
               (opt-inline-process-scc-order-with-spans
                 pools
@@ -112977,8 +112665,7 @@
             (opt-inline-synth-reset!)
             (opt-inline-owned-state-reset! true)
             (opt-pure-call-inline-memory-reset!)
-            (opt-inline-callee-cost-reset!)
-            (opt-inline-price-memo-release!)
+            (opt-inline-callee-summaries-reset!)
             out)]))))
 
 (define (opt-function-seq-defines-from?
@@ -123894,7 +123581,6 @@
         (if (> (array-ref opt-inline-input-chunk-pending chunk) 0)
           0
           (begin
-            (opt-inline-callee-cost-reset!)
             (match (array-ref opt-inline-input-retirement 0)
               [(Retain) unit]
               [(Retire owner _ release-chunk) (release-chunk owner chunk)])

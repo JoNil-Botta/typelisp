@@ -50,6 +50,46 @@ owns the retained payload arena through lowering and releases it on both success
 and failure.
 Closure capture loads retain the inherited semantic bindings and owner markers;
 their slot types describe only runtime storage.
+Lambda capture classification (the capture policy, the selected capture list
+and a `let` initializer's capture class) reads the body as the node pool holds
+it at that moment, never a root read earlier: typing rewrites a local dotted
+place into its projection in place, and a capture can be named by such a place
+alone. A Query classifies after the body's one typing. A Capture check derives
+the capture list again after every body check; a changed list reruns the policy
+and the body check once and must then hold still, or the lambda is rejected.
+Two of those steps type a lambda body a second time: the Capture rerun, and a
+Query `let` whose lambda initializer changes capture class under typing. The
+second typing repeats nothing a user sees, because a typing of a body leaves
+only these behind:
+
+- Its result, a type or one diagnostic. The superseded typing's result is
+  dropped with it (`check-retyped-closure-body-*` in
+  `tests/cli/public-check.cases` count one diagnostic).
+- The rewritten dotted places. The rewrite is idempotent.
+- Nothing from macro expansion, which is not part of typing: the expansion pass
+  replaces each call with a `MacroExpansion` node before the checked walk, and
+  `macro-eval-transformer` is reached only from `macro-expand-call-unframed`,
+  which no `tc-*` typing function calls.
+- Nothing from compile-time evaluation beyond its result. Each typing that
+  reaches a `(comptime ...)` expression (`tc-infer-comptime-type`) or a fixed
+  array length (`tc-make-array-type`) evaluates it. Comptime code is pure
+  (SPEC 3.7.1.1: no `unsafe`, `extern` or host I/O, and `set!` reaches only
+  CTFE-local bindings), so it yields the same value or diagnostic each time.
+- Unused-`unsafe` blocks and deferred global-effect queries, both keyed: a block
+  by path and span (`tc-unused-unsafe-push`), a query by its call
+  (`tc-global-effect-query-pending?`).
+- The body's semantic-observer events, sent again. The first typing may stop
+  partway through the body, so the second stays observed. The lint recorder
+  keeps one fact per identity, as it must for a `let` lambda initializer, which
+  `tc-selected-lambda-consuming?` types first, and for a body's SPMD form
+  (`lint-retyped-closure-body-findings-once` in `tests/cli/public-lint.cases`).
+- Inlay hints, appended one per record, each of which the LSP reports. The
+  hints of the superseded typing are dropped before the second
+  (`tc-inlay-hint-rewind!`).
+
+The inline test `capture-retype-repeats-no-macro-run-or-inlay-hint`
+(`src/compiler_check_tests.tl`) checks, for each second typing, that it
+happened, ran no macro transformer and recorded no inlay hint of its own.
 Physical IR storage types are derived separately with regions erased.
 Semantic queries for operands and nested calls therefore receive the same
 brands as the original checked binding. An `in-arena` body also retains its
@@ -2892,6 +2932,7 @@ table and the gates; read it before changing CI structure.
 
 `typelisp --help` lists the commands and the global and common options;
 `typelisp <command> --help` shows each command's options.
+See [Machine-readable CLI events](cli-events.md) for the build, check and lint NDJSON stream.
 
 `cli_option_core.tl` owns common compile-option parsing, singleton presence,
 repeatable root/cfg ordering and diagnostics. Commands start from the shared

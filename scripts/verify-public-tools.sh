@@ -77,12 +77,14 @@ cli_transcripts_files() {
                 tests/cli/public-package-diagnostic-codes.cases \
                 tests/cli/public-package-archive-settings.cases \
                 tests/cli/public-package-tli.cases \
+                tests/cli/public-package-comptime-templates.cases \
                 tests/cli/public-package-opaque-provider.cases \
                 tests/cli/public-cond-diagnostics.cases
             ;;
         3)
             printf '%s\n' \
                 tests/cli/public-check.cases \
+                tests/cli/public-cli-events.cases \
                 tests/cli/public-root-read.cases \
                 tests/cli/public-fmt-doc.cases \
                 tests/cli/public-tool-diagnostic-codes.cases \

@@ -1,0 +1,270 @@
+# NDJSON from the public dispatcher; jq validates complete records and order.
+do none
+target -
+opt -
+
+case diagnostic-and-batch
+file bad.tl
+(import stdlib.comptime)
+(defmacro (reject) : Expr
+  `(comptime (comptime.comptime-error "café \"quoted\"")))
+(define (main) : i64 (reject))
+end-file
+file good.tl
+(define (main) : i64 0)
+end-file
+file batch.txt
+bad.tl
+good.tl
+end-file
+cwd .
+step macro-diagnostic
+exec "{{compiler}}" check bad.tl --message-format json > "{{dir}}/events"
+exit 1
+sh jq -e -s 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "command-status")] | length == 1) and .[-1].exit_code == 1 and any(.[]; .kind == "diagnostic" and .code == "E0505" and .severity == "error" and (.message | contains("café \"quoted\"")) and .position_encoding == "utf-8" and .primary.start.byte_offset != null and any(.secondary[]; (.macro_name // "") | endswith("reject")))' "{{dir}}/events" >/dev/null
+step partial-batch
+exec "{{compiler}}" check --message-format json --batch batch.txt > "{{dir}}/events"
+exit 0
+sh jq -e -s '[.[] | select(.kind == "check-result") | [.index,.exit_code]] == [[0,1],[1,0]] and .[-1].kind == "command-status" and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+step default-human
+run check good.tl
+stdout contains Type checking passed!
+stderr empty
+step explicit-human
+run check --message-format human good.tl
+stdout contains Type checking passed!
+stderr empty
+step machine-success
+exec "{{compiler}}" check --message-format json good.tl > "{{dir}}/events"
+exit 0
+stderr contains Type checking passed!
+sh jq -e -s 'length == 1 and .[0].schema_version == 1 and .[0].kind == "command-status" and .[0].exit_code == 0' "{{dir}}/events" >/dev/null
+
+case diagnostic-multiple-files
+file main.tl
+(import fixture)
+(define (main) : i64 0)
+end-file
+file fixture.tl
+(define fixture : i64
+end-file
+cwd .
+exec "{{compiler}}" check main.tl --message-format json > "{{dir}}/events"
+exit 1
+sh jq -e -s 'any(.[]; .kind == "diagnostic" and (.primary.path | endswith("fixture.tl")) and any(.secondary[]; (.span.path | endswith("main.tl")) and .span.start.byte_offset == 0))' "{{dir}}/events" >/dev/null
+
+case lint-fix-event
+file lint.tl
+(define (main) : i64
+  (begin
+    0
+    0))
+end-file
+step lint
+exec "{{compiler}}" lint "{{dir}}/lint.tl" --check --redundant-begin --message-format json > "{{dir}}/events"
+exit 1
+sh jq -e -s '.[-1].exit_code == 1 and any(.[]; .kind == "diagnostic" and .severity == "warning" and .code == "redundant-begin" and .primary.start.line == 2 and .primary.start.column == 3 and .primary.start.byte_offset == 23 and any(.fixes[]; .applicability == "machine-applicable" and (.edits | length) == 2 and all(.edits[]; (.span.path | endswith("lint.tl")) and .span.start.byte_offset != null and .replacement == "")))' "{{dir}}/events" >/dev/null
+step missing-lint-file
+exec "{{compiler}}" lint "{{dir}}/missing.tl" --message-format json > "{{dir}}/events"
+exit 134
+sh jq -e -s '.[0].kind == "diagnostic" and .[0].code == "E0603" and .[-1].kind == "command-status" and .[-1].exit_code == 134' "{{dir}}/events" >/dev/null
+
+case source-build-event
+file main.tl
+(define (main) : i64 0)
+end-file
+step build
+exec "{{compiler}}" build --message-format json "{{dir}}/main.tl" -o "{{dir}}/main{{exe}}" > "{{dir}}/events"
+exit 0
+sh jq -e -s '.[-1].kind == "command-status" and .[-1].exit_code == 0 and any(.[]; .kind == "native-tool" and .role == "linker" and .exit_code == 0) and any(.[]; .kind == "artifact" and .artifact_kind == "executable" and .state == "rebuilt")' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/main{{exe}}"
+step reference-consumer
+run build "{{root}}/examples/cli_events.tl" -o "{{dir}}/consumer{{exe}}"
+exec "{{dir}}/consumer{{exe}}" < "{{dir}}/events"
+stdout contains main{{exe}}
+step reference-consumer-trailing-data
+sh { cat "{{dir}}/events"; printf '{'; } > "{{dir}}/trailing"
+exec "{{dir}}/consumer{{exe}}" < "{{dir}}/trailing"
+exit 2
+
+step failed-link
+exec "{{compiler}}" build "{{dir}}/main.tl" --message-format json --link-lib typelisp-missing-event-fixture -o "{{dir}}/absent{{exe}}" > "{{dir}}/failed"
+exit 1
+sh jq -e -s '.[-1].exit_code == 1 and any(.[]; .kind == "native-tool" and .role == "linker" and .exit_code > 0) and all(.[]; .kind != "artifact")' "{{dir}}/failed" >/dev/null
+test ! -e "{{dir}}/absent{{exe}}"
+
+case package-build-events
+file prefs/typelisp/config.json
+{"version":1,"jobs":2}
+end-file
+file typelisp.pkg
+(package
+  (name "events-root")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (dependencies (alpha "alpha") (beta "beta")))
+end-file
+file src/main.tl
+(import alpha.src.lib as alpha)
+(import beta.src.lib as beta)
+(define (main) : i64 (+ alpha.a beta.b))
+end-file
+file alpha/typelisp.pkg
+(package (name "alpha") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file alpha/src/lib.tl
+(define a : i64 1)
+end-file
+file beta/typelisp.pkg
+(package (name "beta") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file beta/src/lib.tl
+(define b : i64 2)
+end-file
+sh CCV_prefs=$(cc_native_path "{{dir}}/prefs")
+step rebuild
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/rebuilt"
+exit 0
+sh jq -e -s 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "command-status")] | length == 1) and .[-1].exit_code == 0 and ([.[] | select(.kind == "artifact" and (.artifact_kind == "static-library" or .artifact_kind == "executable")) | .package] == ["alpha","beta","events-root"]) and all(.[] | select(.kind == "artifact"); .state == "rebuilt" and .profile == "dev") and any(.[]; .kind == "link-plan" and ([.inputs[] | select(.kind == "archive")] | length) >= 2)' "{{dir}}/rebuilt" >/dev/null
+step fresh
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/fresh"
+exit 0
+sh jq -e -s '.[-1].exit_code == 0 and ([.[] | select(.kind == "artifact" and (.artifact_kind == "static-library" or .artifact_kind == "executable")) | .package] == ["alpha","beta","events-root"]) and all(.[] | select(.kind == "artifact"); .state == "fresh")' "{{dir}}/fresh" >/dev/null
+step fresh-repeat
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/fresh-repeat"
+exit 0
+sh diff -u "{{dir}}/fresh" "{{dir}}/fresh-repeat"
+step deleted-library-assembly
+sh CCV_asm=$(jq -er 'select(.kind == "artifact" and .package == "alpha" and .artifact_kind == "assembly").path' "{{dir}}/fresh")
+sh rm "{{asm}}"
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/repaired"
+exit 0
+sh jq -e -s '.[-1].exit_code == 0 and ([.[] | select(.kind == "artifact" and .package == "alpha" and .artifact_kind == "assembly") | .state] == ["rebuilt"])' "{{dir}}/repaired" >/dev/null
+test -s "{{asm}}"
+step partial-failure
+sh printf '%s\n' '(define b : i64 missing)' > "{{dir}}/beta/src/lib.tl"
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/failed"
+exit 1
+sh jq -e -s '.[-1].exit_code == 1 and any(.[]; .kind == "artifact" and .package == "alpha") and any(.[]; .kind == "diagnostic" and (.message | contains("missing"))) and ([.[] | select(.kind == "package-result") | [.package, .exit_code]] == [["alpha",0],["beta",1]]) and all(.[] | select(.kind == "artifact"); .package != "events-root" and .package != "beta")' "{{dir}}/failed" >/dev/null
+
+case machine-output-closed-pipe
+hosts linux
+file main.tl
+(define (main) : i64 0)
+end-file
+exec bash -c 'exec 3> >(exit 0); wait $!; exec "$@" >&3' fixture "{{compiler}}" check --message-format json "{{dir}}/main.tl"
+exit 1
+stderr contains failed to write machine event stream
+
+case machine-progress-closed-pipe
+hosts linux
+file main.tl
+(define (main) : i64 0)
+end-file
+exec bash -c 'exec 3> >(exit 0); wait $!; exec "$@" 2>&3' fixture "{{compiler}}" check --message-format json "{{dir}}/main.tl" > "{{dir}}/events"
+exit 0
+sh jq -e -s 'length == 1 and .[0].kind == "command-status" and .[0].exit_code == 0' "{{dir}}/events" >/dev/null
+
+case missing-profile-value
+file main.tl
+(define (main) : i64 0)
+end-file
+step missing-last-value
+exec "{{compiler}}" check --profile --message-format json > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("--profile requires a value")) and .[1].command == "check" and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
+step format-followed-by-positional
+exec "{{compiler}}" check --profile --message-format json "{{dir}}/main.tl" > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("--profile requires a value")) and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
+
+case invalid-utf8-path
+hosts linux
+cwd .
+exec sh -c 'path=$(printf "bad-\377-☃.tl"); mkdir "$path"; exec "$1" check --message-format json "$path"' fixture "{{compiler}}" > "{{dir}}/events"
+exit 1
+sh iconv -f UTF-8 -t UTF-8 "{{dir}}/events" >/dev/null
+sh jq -e -s 'any(.[]; .kind == "diagnostic" and .primary.path == "bad-�-☃.tl" and .primary.start.byte_offset == null and (.message | contains("bad-�-☃.tl"))) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+
+case configured-prelude-offsets
+file main.tl
+(define (main) : i64 0)
+end-file
+file stdlib/core_macros.tl
+;; conflict
+(define different-length : i64 0)
+end-file
+file parse-root/stdlib/core_macros.tl
+;; first line from configured root
+(define bad : i64
+end-file
+file import-root/stdlib/core_macros.tl
+;; configured prelude has extra bytes
+(import stdlib.fixture)
+end-file
+file import-root/stdlib/fixture.tl
+(define bad : i64
+end-file
+cwd .
+step primary
+exec "{{compiler}}" check --stdlib-root parse-root/stdlib --message-format json main.tl > "{{dir}}/events"
+exit 1
+sh jq -e -s '.[0].code == "E0101" and .[0].primary.path == "stdlib/core_macros.tl" and .[0].primary.start.byte_offset == 35 and .[0].primary.end.byte_offset == 35 and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+step secondary
+exec "{{compiler}}" check --stdlib-root import-root/stdlib --message-format json main.tl > "{{dir}}/events"
+exit 1
+sh jq -e -s '.[0].code == "E0101" and .[0].primary.start.byte_offset == 0 and any(.[0].secondary[]; .span.path == "stdlib/core_macros.tl" and .span.start.byte_offset == 38 and .span.end.byte_offset == 60) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+
+case unreadable-package-lint
+hosts linux
+file lib.tl
+(define value : i64 1)
+end-file
+file typelisp.pkg
+(package (name "events-lint") (version "0.1.0") (kind "lib") (entry "lib.tl"))
+end-file
+file bin/typelisp.pkg
+(package (name "events-lint-bin") (version "0.1.0") (kind "bin") (entry "main.tl"))
+end-file
+file bin/main.tl
+(define (main) : i64 0)
+end-file
+file verify-read-error.sh
+set -eu
+compiler=$1
+dir=$2
+trap 'chmod 600 "$dir/lib.tl" "$dir/bin/main.tl"' EXIT
+chmod 000 "$dir/lib.tl" "$dir/bin/main.tl"
+verify() {
+    path=$1
+    shift
+    if ( : < "$path" ) 2>/dev/null; then
+        return
+    fi
+    status=0
+    "$compiler" lint --message-format json "$@" > "$dir/events" || status=$?
+    test "$status" = 134
+    jq -e -s --arg path "$path" 'map(.kind) == ["diagnostic","command-status"] and .[0].code == "E0603" and .[0].primary.path == $path and .[1].exit_code == 134' "$dir/events" >/dev/null
+}
+verify "$dir/lib.tl" --manifest-path "$dir/typelisp.pkg"
+verify "$dir/bin/main.tl" --manifest-path "$dir/bin/typelisp.pkg"
+end-file
+exec sh "{{dir}}/verify-read-error.sh" "{{compiler}}" "{{dir}}"
+stderr empty
+
+case blocked-library-package-job
+file typelisp.pkg
+(package (name "events-blocked") (version "0.1.0") (kind "lib") (entry "lib.tl"))
+end-file
+file lib.tl
+(define value : i64 1)
+end-file
+file target
+blocked
+end-file
+exec "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/events"
+exit 1
+sh jq -e -s 'map(.kind) == ["command-error","package-result","command-status"] and (.[0].message | contains("failed to create package output directory")) and .[1].package == "events-blocked" and .[1].profile == "dev" and .[1].exit_code == 1 and .[2].exit_code == 1' "{{dir}}/events" >/dev/null

@@ -16,3 +16,8 @@
 
 (define (use-fixed [p : (& k i64)] [cb : (-> (& k i64) i64)]) : i64
   (cb p))
+
+(define (callit [_p : (& i64)] [cb : (-> (& i64) i64)]) : i64
+  (let
+    [w : i64 3]
+    (cb (& w))))

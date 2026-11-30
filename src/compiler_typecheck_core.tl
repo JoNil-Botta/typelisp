@@ -42711,12 +42711,17 @@
         lifetime
         next-out))))
 
+;; INDEX is the first free elided-lifetime index of the enclosing signature, so
+;; a nested function type's elided inputs get identities of their own instead
+;; of repeating the enclosing ones (#9090, SPEC 3.10.4).
 (define (tc-elide-function-type
   [type-bases : i64]
   [args : ast.AstTypeList]
-  [ret : ast.AstType]) : ResultTcElidedType
+  [ret : ast.AstType]
+  [index : i64]) : ResultTcElidedType
   (let
-    [inputs : TcElidedTypes (try (tc-elide-input-type-list type-bases args 0))]
+    [inputs : TcElidedTypes
+      (try (tc-elide-input-type-list type-bases args index))]
     [input-types : ast.AstTypeList inputs.types]
     [lifetime : TcMaybeNameId
       (tc-signature-single-input-lifetime type-bases input-types)]
@@ -42735,7 +42740,8 @@
       (tc-elide-function-type
         type-bases
         (ast.ast-type-list-box-shared-view args)
-        (ast.ast-type-segment-bases-get type-bases ret))]
+        (ast.ast-type-segment-bases-get type-bases ret)
+        index)]
     [(Tuple elems)
       (let
         [items : TcElidedTypes
@@ -42875,7 +42881,8 @@
       (tc-elide-function-type
         type-bases
         (ast.ast-type-list-box-shared-view args)
-        (ast.ast-type-segment-bases-get type-bases ret))]
+        (ast.ast-type-segment-bases-get type-bases ret)
+        0)]
     [(Tuple elems)
       (let
         [items : TcElidedTypes
@@ -50184,7 +50191,7 @@
   [ret : ast.AstType]) : ResultTcUnit
   (let
     [normalized
-      (try (tc-elide-function-type (tc-context-type-bases ctx) args ret))]
+      (try (tc-elide-function-type (tc-context-type-bases ctx) args ret 0))]
     (match normalized.ty
       [(Func normalized-args normalized-ret)
         (let
@@ -52810,6 +52817,36 @@
         found)]
     [_ false]))
 
+;; Whether an elided lifetime of OWNED, those the function type FN-TY owns,
+;; also occurs inside a function type nested in FN-TY. There it is that nested
+;; type's own elided lifetime spelled the same (an annotation's elided lifetime
+;; is one name everywhere), which choosing OWNED would capture (#9090).
+(define (tc-func-type-elided-owned-nested?
+  [owned : TcNameIdList]
+  [fn-ty : (& fn-ty ast.AstType)]) : bool
+  (match fn-ty
+    [(Func params ret)
+      (let
+        [nested : TcNameIdList
+          (tc-type-collect-function-lifetimes-into
+            (& (ast.ty-node-get ret))
+            false
+            true
+            (tc-type-list-collect-function-lifetimes-at params false true Nil 0))]
+        [cursor : TcNameIdList owned]
+        [found : bool false]
+        (while (and (not found) (not (tc-name-id-list-empty? cursor)))
+          (let
+            [lifetime : i64 (tc-name-id-list-head cursor)]
+            (when
+              (and
+                (tc-elaborated-lifetime-hidden? lifetime)
+                (tc-name-id-list-contains nested lifetime))
+              (set! found true)))
+          (set! cursor (tc-name-id-list-rest cursor)))
+        found)]
+    [_ false]))
+
 ;; Whether SUBST takes a lifetime of OWNED to another name ACTUAL already has,
 ;; which a nested function type of ACTUAL may own: the renaming would capture
 ;; it.
@@ -52845,7 +52882,9 @@
   [owned : TcNameIdList]
   [expected : (& expected ast.AstType)]
   [actual : (& actual ast.AstType)]) : ast.AstType
-  (if (tc-name-id-list-empty? owned)
+  (if (or
+    (tc-name-id-list-empty? owned)
+    (tc-func-type-elided-owned-nested? owned actual))
     (ast.clone-ast-type actual)
     (let
       ;; Every lifetime of ACTUAL, the formal side, is a formal here, so each
@@ -52918,11 +52957,15 @@
         actual-owned
         (& expected)
         (& actual))]
+    ;; An annotation's elided lifetime names no binder of its own, so each
+    ;; function type owns its elided places afresh: it is never fixed below.
     (set!
       tc-func-coercion-bound-lifetimes
-      (tc-name-id-list-add-all
-        (tc-name-id-list-add-all outer expected-owned)
-        actual-owned))
+      (tc-name-id-list-difference
+        (tc-name-id-list-add-all
+          (tc-name-id-list-add-all outer expected-owned)
+          actual-owned)
+        (tc-name-id-list-add Nil cbi.compiler-builtin-id-fix-empty)))
     (let
       [result : bool
         (match expected

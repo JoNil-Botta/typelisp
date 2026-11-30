@@ -72361,65 +72361,358 @@
   [ty : ast.AstType]) : ResultLowerValue
   (lower-global-value-ref ctx (& names) expr ty))
 
-;; A fixed array of constant scalars is static data (#8369): the global's cell
-;; points at the exact element bytes, laid out at the element size `array-ref`
-;; addresses, instead of at a copy a startup initializer allocates and fills.
-;; Anything else is an unsupported global initializer, for which the caller
-;; builds a runtime initializer with its conversions.
+;; A compile-time-constant fixed array is static data (#8369): the global's cell
+;; points at the array's exact inline bytes instead of at storage a startup
+;; initializer fills one store at a time. Its leaves are scalar literals of
+;; their element's or field's kind and string literals; its inner nodes are
+;; array literals and struct and enum constructors. Anything else is an
+;; unsupported global initializer, for which the caller builds a runtime
+;; initializer with its conversions. A struct or enum global keeps its runtime
+;; initializer: its value lives inline in its cell, never behind a pointer.
 (define (lower-global-static-array
   [ctx : tc_core.TcContext]
   [names : (& LowerNameCache)]
   [expr : ast.AstExpr]
   [ty : ast.AstType]) : ResultLowerValue
   (let
-    [bytes : byte_buf_core.ByteBufBuilder (byte_buf_core.byte-buf-builder-new)]
-    (if (match expr
-      [(Array values)
-        (lower-static-array-encode! ctx names values ty (&mut bytes))]
-      [_ false])
-      (Ok
-        (StaticArray (byte_buf_core.byte-buf-builder-finish-string (& bytes))))
+    [resolved : ast.AstType (lower-static-data-type ctx ty)]
+    [size : i64 (lower-type-size ctx (& resolved))]
+    [data : LowerStaticData
+      (LowerStaticData
+        (byte_buf_core.byte-buf-builder-new)
+        (byte_buf_core.byte-buf-builder-new))]
+    (if (and
+      (match (& resolved)
+        [(Array _ _) true]
+        [_ false])
+      (lower-static-data-encode! ctx names expr resolved 0 (&mut data))
+      (lower-static-data-pad! (&mut data) size))
+      (begin
+        (byte_buf_core.byte-buf-builder-append-string
+          (&mut data.bytes)
+          (byte_buf_core.byte-buf-builder-finish-string (& data.relocs)))
+        (lower-static-data-push! (&mut data.bytes) size 8)
+        (Ok
+          (StaticArray
+            (byte_buf_core.byte-buf-builder-finish-string (& data.bytes)))))
       (Err (box (lower-diagnostic "lower: unsupported global initializer"))))))
 
-;; Appends the elements' little-endian bytes. False unless `ty` is `(Array T N)`
-;; and all N elements are constants of scalar T's kind; an empty array has no
-;; element to check, so it is (empty) static data for any T.
-(define (lower-static-array-encode!
+;; A static value's inline bytes and string relocation records (the
+;; `StaticArray` payload layout), written in ascending offset order.
+(defstruct LowerStaticData
+  (bytes byte_buf_core.ByteBufBuilder)
+  (relocs byte_buf_core.ByteBufBuilder))
+
+(define (lower-static-data-type [ctx : tc_core.TcContext] [ty : ast.AstType]) : ast.AstType
+  (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx ty)))
+
+;; Appends `width` little-endian bytes of `value`.
+(define (lower-static-data-push!
+  [bytes : (&mut bytes byte_buf_core.ByteBufBuilder)]
+  [value : i64]
+  [width : i64]) : unit
+  (for [byte (iterator.range 0 width)]
+    (byte_buf_core.byte-buf-builder-push
+      bytes
+      (cast (bit-and (shr value (* 8 byte)) 255) : u8))))
+
+;; Zero-fills the bytes up to `offset`; false when they already pass it.
+(define (lower-static-data-pad!
+  [data : (&mut data LowerStaticData)]
+  [offset : i64]) : bool
+  (let
+    [length : i64 (byte_buf_core.byte-buf-builder-len (& data.bytes))]
+    (when (> length offset) (return false))
+    (for [_ (iterator.range length offset)]
+      (byte_buf_core.byte-buf-builder-push (&mut data.bytes) (cast 0 : u8)))
+    true))
+
+;; Encodes the expression `id` as a value of resolved type `ty` at `offset`.
+(define (lower-static-data-encode-id!
   [ctx : tc_core.TcContext]
   [names : (& LowerNameCache)]
-  [values : ast.AstExprList]
+  [id : i64]
   [ty : ast.AstType]
-  [bytes : (&mut bytes byte_buf_core.ByteBufBuilder)]) : bool
-  (match (tc_core.tc-resolve-type ctx ty)
-    [(Array elem-id count)
-      (unless
-        (tc_core.tc-global-static-array? ctx (& values) elem-id count)
-        (return false))
-      (let
-        [elem-ty : ast.AstType
-          (tc_core.tc-resolve-type
-            ctx
-            (tc_core.tc-context-type-get ctx elem-id))]
-        [elem-size : i64 (lower-type-size ctx (& elem-ty))]
-        [index : i64 0]
-        [ok : bool (= values.len count)]
-        (while (and ok (< index values.len))
-          (match (lower-global-value-ref
-            ctx
-            names
-            (lower-context-expr-get ctx (ast.ast-expr-list-get values index 0))
-            (ast.clone-ast-type (& elem-ty)))
-            [(Ok value)
+  [offset : i64]
+  [data : (&mut data LowerStaticData)]) : bool
+  (let
+    [resolved : ast.AstType (lower-static-data-type ctx ty)]
+    [kind : i64
+      (tc_core.tc-global-static-scalar-kind
+        ctx
+        (ast.clone-ast-type (& resolved)))]
+    (if (>= kind 0)
+      (and
+        (= (tc_core.tc-global-static-array-element-kind ctx id) kind)
+        (lower-static-data-pad! data offset)
+        (match (lower-global-value-ref
+          ctx
+          names
+          (lower-context-expr-get ctx id)
+          (ast.clone-ast-type (& resolved)))
+          [(Ok value)
+            (lower-static-data-push!
+              (&mut data.bytes)
+              (lower-static-array-element-bits value)
+              (lower-type-size ctx (& resolved)))
+            true]
+          [(Err _) false]))
+      (lower-static-data-encode!
+        ctx
+        names
+        (lower-context-expr-get ctx id)
+        resolved
+        offset
+        data))))
+
+(define (lower-static-data-encode!
+  [ctx : tc_core.TcContext]
+  [names : (& LowerNameCache)]
+  [expr : ast.AstExpr]
+  [ty : ast.AstType]
+  [offset : i64]
+  [data : (&mut data LowerStaticData)]) : bool
+  (match expr
+    [(or (Spanned inner _) (MacroExpansion inner _ _) (Ann inner _))
+      (lower-static-data-encode!
+        ctx
+        names
+        (lower-context-expr-get ctx inner)
+        ty
+        offset
+        data)]
+    [_
+      (match (& ty)
+        [(String) (lower-static-data-string! ctx names expr offset data)]
+        [(Array elem-id count)
+          (match expr
+            [(Array values)
               (let
-                [bits : i64 (lower-static-array-element-bits value)]
-                (for [byte (iterator.range 0 elem-size)]
-                  (byte_buf_core.byte-buf-builder-push
-                    bytes
-                    (cast (bit-and (shr bits (* 8 byte)) 255) : u8))))]
-            [(Err _) (set! ok false)])
-          (+= index 1))
-        ok)]
+                [elem-ty : ast.AstType
+                  (lower-static-data-type
+                    ctx
+                    (tc_core.tc-context-type-get ctx elem-id))]
+                [stride : i64 (lower-type-size ctx (& elem-ty))]
+                (unless
+                  (and
+                    (= values.len count)
+                    (= (* stride count) (lower-type-size ctx ty)))
+                  (return false))
+                (for [index (iterator.range 0 count)]
+                  (unless
+                    (lower-static-data-encode-id!
+                      ctx
+                      names
+                      (ast.ast-expr-list-get (& values) index 0)
+                      (ast.clone-ast-type (& elem-ty))
+                      (+ offset (* index stride))
+                      data)
+                    (return false)))
+                true)]
+            [_ false])]
+        [(or (Struct _) (StructArgs _ _))
+          (lower-static-data-struct! ctx names expr ty offset data)]
+        [(or (Enum _) (EnumArgs _ _))
+          (lower-static-data-enum! ctx names expr ty offset data)]
+        [_ false])]))
+
+;; A `String` is its `{data, len}` pair; a non-empty literal's data word is
+;; recorded as a relocation to the literal.
+(define (lower-static-data-string!
+  [ctx : tc_core.TcContext]
+  [names : (& LowerNameCache)]
+  [expr : ast.AstExpr]
+  [offset : i64]
+  [data : (&mut data LowerStaticData)]) : bool
+  (match expr
+    [(Literal (String _))
+      (match (lower-global-value-ref ctx names expr (ast.AstType.String))
+        [(Ok (String text))
+          (let
+            [length : i64 (string.string-length (& text))]
+            (unless (lower-static-data-pad! data offset) (return false))
+            (when
+              (> length 0)
+              (lower-static-data-push! (&mut data.relocs) offset 8)
+              (lower-static-data-push! (&mut data.relocs) length 8)
+              (byte_buf_core.byte-buf-builder-append-string
+                (&mut data.relocs)
+                (string.copy (& text))))
+            (lower-static-data-push! (&mut data.bytes) 0 8)
+            (lower-static-data-push! (&mut data.bytes) length 8)
+            true)]
+        [_ false])]
     [_ false]))
+
+;; The name a constructor call's head spells, or -1.
+(define (lower-static-data-callee-id [ctx : tc_core.TcContext] [func-id : i64]) : i64
+  (match (lower-context-expr-get ctx func-id)
+    [(Spanned inner _) (lower-static-data-callee-id ctx inner)]
+    [(Var name) name]
+    [_ -1]))
+
+(define (lower-static-data-struct!
+  [ctx : tc_core.TcContext]
+  [names : (& LowerNameCache)]
+  [expr : ast.AstExpr]
+  [ty : (& ast.AstType)]
+  [offset : i64]
+  [data : (&mut data LowerStaticData)]) : bool
+  (match expr
+    [(Call func-id args)
+      (let
+        [name-id : i64 (lower-static-data-callee-id ctx func-id)]
+        [handle : i64
+          (lower-struct-type-handle-or
+            ctx
+            ty
+            (csym.compiler-symbols-missing-handle))]
+        (unless
+          (and
+            (>= name-id 0)
+            (csym.compiler-symbols-handle-found? handle)
+            (=
+              (csym.compiler-symbol-handle-kind handle)
+              (csym.compiler-symbol-kind-defstruct))
+            (lower-constructor-callee-id? ctx name-id name-id))
+          (return false))
+        ;; Field annotations resolve in the declaring module, as for
+        ;; `lower-construct-struct`.
+        (let
+          [field-ctx : tc_core.TcContext
+            (tc_core.tc-context-with-nominal-owner-handle-module ctx handle)]
+          (match (lower-struct-fields-at-handle field-ctx handle "")
+            [(Ok fields)
+              (unless (= args.len fields.len) (return false))
+              (for [index (iterator.range 0 fields.len)]
+                (match (ast.ast-field-def-list-get
+                  (& fields)
+                  index
+                  (ast.ast-field-def-fallback))
+                  [(Def field-name field-ty _ _)
+                    (let
+                      [field-offset : i64
+                        (lower-static-data-field-offset
+                          field-ctx
+                          (lower-struct-type-name-id-or ty -1)
+                          (ci.intern-syntax-id-value field-name))]
+                      (unless
+                        (and
+                          (>= field-offset 0)
+                          (lower-static-data-encode-id!
+                            ctx
+                            names
+                            (ast.ast-expr-list-get (& args) index 0)
+                            (tc_core.tc-resolve-type field-ctx field-ty)
+                            (+ offset field-offset)
+                            data))
+                        (return false)))]))
+              true]
+            [(Err _) false])))]
+    [_ false]))
+
+;; A layout offset, or -1. Each lookup reads the layout cache.
+(define (lower-static-data-field-offset
+  [ctx : tc_core.TcContext]
+  [layout-id : i64]
+  [name-id : i64]) : i64
+  (match (tc_core.tc-inline-aggregate-layout-for-id ctx layout-id)
+    [(Ok layout)
+      (tc_core.tc-inline-aggregate-layout-field-offset-id layout name-id)]
+    [(Err _) -1]))
+
+(define (lower-static-data-payload-offset
+  [ctx : tc_core.TcContext]
+  [layout-id : i64]
+  [variant-name-id : i64]
+  [index : i64]) : i64
+  (match (tc_core.tc-inline-aggregate-layout-for-id ctx layout-id)
+    [(Ok layout)
+      (tc_core.tc-inline-aggregate-layout-variant-payload-offset-id
+        layout
+        variant-name-id
+        index)]
+    [(Err _) -1]))
+
+;; An enum is its 8-byte tag (the variant index) and the variant's payload at
+;; its layout offsets; a nullary variant may be spelled without parentheses.
+(define (lower-static-data-enum!
+  [ctx : tc_core.TcContext]
+  [names : (& LowerNameCache)]
+  [expr : ast.AstExpr]
+  [ty : (& ast.AstType)]
+  [offset : i64]
+  [data : (&mut data LowerStaticData)]) : bool
+  (let
+    [name-id : i64
+      (match (& expr)
+        [(Call func-id _) (lower-static-data-callee-id ctx func-id)]
+        [(Var name) name]
+        [_ -1])]
+    [args : ast.AstExprList
+      (match expr
+        [(Call _ args) args]
+        [_ (ast.ast-expr-list-new)])]
+    [handle : i64
+      (if (>= name-id 0)
+        (lower-variant-constructor-handle-id-or
+          ctx
+          ""
+          name-id
+          ty
+          (csym.compiler-symbols-missing-handle))
+        (csym.compiler-symbols-missing-handle))]
+    [symbols : (& ctx csym.CompilerSymbols) (tc_core.tc-context-symbols ctx)]
+    (unless
+      (and
+        (csym.compiler-symbols-handle-found? handle)
+        (not (lower-top-level-callable-lookup-id? ctx name-id)))
+      (return false))
+    (match (csym.compiler-registries-variant-fields-indexed symbols handle)
+      [(Ok fields)
+        (let
+          [payload-types : ast.AstTypeList
+            (lower-variant-payload-fields-for-handle ctx handle ty fields)]
+          [count : i64 (ast.ast-type-list-len (& payload-types))]
+          [variant-name-id : i64
+            (match (csym.compiler-registries-variant-name-id-indexed
+              symbols
+              handle)
+              [(option_i64.Some id) id]
+              [(option_i64.None) -1])]
+          (unless
+            (and (= args.len count) (lower-static-data-pad! data offset))
+            (return false))
+          (lower-static-data-push!
+            (&mut data.bytes)
+            (csym.compiler-registry-handle-child-index handle)
+            8)
+          (for [index (iterator.range 0 count)]
+            (let
+              [payload-offset : i64
+                (lower-static-data-payload-offset
+                  ctx
+                  (lower-enum-type-name-id-or ty -1)
+                  variant-name-id
+                  index)]
+              (unless
+                (and
+                  (>= payload-offset 0)
+                  (lower-static-data-encode-id!
+                    ctx
+                    names
+                    (ast.ast-expr-list-get (& args) index 0)
+                    (tc_core.tc-context-type-get
+                      ctx
+                      (ast.ast-type-list-get
+                        (& payload-types)
+                        index
+                        (ast.ast-type-id-fallback)))
+                    (+ offset payload-offset)
+                    data))
+                (return false))))
+          true)]
+      [(Err _) false])))
 
 ;; The element's bits, little-endian from bit 0; only the element size's low
 ;; bytes are stored.

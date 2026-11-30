@@ -1,7 +1,7 @@
 # Machine-readable CLI events
 
-Pass `--message-format json` to `build`, `check`, `compile`, `lint`, `run`,
-`new`, `init`, or `clean` with the command's usual arguments. Add the option
+Pass `--message-format json` to `build`, `check`, `compile`, `doc`, `lint`,
+`run`, `new`, `init`, or `clean` with the command's usual arguments. Add the option
 among the command's options. The default format is `human`, which can also be
 selected explicitly. Lint's `--format` continues to select the human renderer.
 
@@ -74,6 +74,32 @@ require a schema version increment.
   and `exit_code` after that entry's diagnostics. A batch that processes
   its complete list retains its normal exit code of zero. Use the individual
   results to detect failed entries.
+- **`doc-output`** carries `artifact_kind`, nullable `package`, and rendered
+  `text` when the document is directed to stdout (for example, via
+  `/dev/stdout` on Linux). Other documentation outputs emit an `artifact`
+  after each successful write. Documentation artifacts use `target: "any"`
+  and a null `profile`. The kinds are `markdown`, `html`, `css`,
+  `javascript`, and `search-index`.
+- **`doc-open`** reports an `--open` request after the site files are written.
+  It carries the index `path`, `state` (`opened`, `skipped` or `failed`),
+  nullable `exit_code`, and nullable `message`. The command's status
+  reflects site generation. A skipped or failed open leaves a successful
+  generation at exit code zero.
+- **`doctest-source`** carries the original `path`, one-based fence
+  `source_line`, one-based example `index`, `virtual_path`, and extracted
+  TypeLisp `text`. Each example's typed diagnostics follow the source record
+  when available. Their spans can name the virtual source or imported files.
+- **`doctest-result`** carries the same location fields and the
+  `expectation` (`check`, `error`, or `run`), whether it was met (`passed`),
+  and a nullable failure `message`. An expected type error emits its typed
+  diagnostic and a passing result. An extraction error uses `expectation:
+  "extract"`, `index: -1` and omits `virtual_path`.
+- **`doctest-output`** precedes the result of an executed example. It carries
+  the same location fields, the process `exit_code`, `stdout` and `stderr`,
+  and the `expected_exit_code`, `expected_stdout` and `expected_stderr`.
+  The streams use the doctest comparison's newline normalization. Build and
+  check preflights typecheck runnable examples. Use `doc --test` to execute
+  those examples and compare their output.
 - **`command-status`** carries `command` and the exit code. It occurs exactly
   once, as the last record of a completed stream. Worker subprocesses
   contribute records in scheduler order and have no command-level status

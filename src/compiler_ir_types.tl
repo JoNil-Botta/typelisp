@@ -569,11 +569,59 @@
   ;; Runtime-initialized globals name their hidden initializer explicitly.
   (RuntimeGlobal i64)
   (Unit)
-  ;; A global initializer only: a fixed array of constant scalars as its exact
-  ;; little-endian element bytes, laid out as `array-ref` addresses them. The
-  ;; global's cell points at its own writable copy of the bytes; the element
-  ;; type and count are the global's declared `(Array T N)` (#8369).
+  ;; A global initializer only: a compile-time-constant fixed array, of
+  ;; scalars or of nested constant aggregates, as its exact inline bytes (#8369). The global's
+  ;; cell points at its own writable copy of the bytes. The payload layout is
+  ;; read by `compiler-ir-static-data-size` and `compiler-ir-static-data-relocs`.
   (StaticArray String))
+
+;; A non-empty string literal inside a `StaticArray` value: its `{data, len}`
+;; pair starts at `offset`, whose data word is the literal's address.
+(defstruct CompilerIrStaticDataReloc
+  (offset i64)
+  (text String))
+
+;; A `StaticArray` payload is the value's inline bytes (zero where a string's
+;; data word goes), then one record per non-empty string literal in ascending
+;; offset order -- its 8-byte offset, 8-byte text length and text -- and last
+;; the inline byte count as 8 bytes. All numbers are little-endian.
+(define (compiler-ir-static-data-word [payload : (& str)] [at : i64]) : i64
+  (let
+    [word : i64 0]
+    (for [byte (iterator.range 0 8)]
+      (set!
+        word
+        (bit-or
+          word
+          (shl (cast (string.string-ref payload (+ at byte)) : i64) (* 8 byte)))))
+    word))
+
+(define (compiler-ir-static-data-size [payload : (& str)]) : i64
+  (compiler-ir-static-data-word payload (- (string.string-length payload) 8)))
+
+(define (compiler-ir-static-data-relocs [payload : (& str)]) : (__tl_dyn-array
+    CompilerIrStaticDataReloc)
+  (let
+    [end : i64 (- (string.string-length payload) 8)]
+    [at : i64 (compiler-ir-static-data-size payload)]
+    [count : i64 0]
+    (while (< at end)
+      (+= count 1)
+      (+= at (+ 16 (compiler-ir-static-data-word payload (+ at 8)))))
+    (let
+      [relocs : (__tl_dyn-array CompilerIrStaticDataReloc)
+        (__tl_make-array CompilerIrStaticDataReloc count)]
+      (set! at (compiler-ir-static-data-size payload))
+      (for [index (iterator.range 0 count)]
+        (let
+          [length : i64 (compiler-ir-static-data-word payload (+ at 8))]
+          (set!
+            (array-ref relocs index)
+            (CompilerIrStaticDataReloc
+              (compiler-ir-static-data-word payload at)
+              (string.substring payload (+ at 16) length)))
+          (+= at (+ 16 length))))
+      relocs)))
 
 (defenum CompilerIrMaybeValue
   (No)

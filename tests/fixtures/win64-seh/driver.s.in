@@ -1,6 +1,6 @@
 # Win64 SEH unwind driver for scripts/verify-win64-seh-unwind.sh.
 #
-# tl_seh_drive_framed and tl_seh_drive_fpo save every nonvolatile register,
+# Each tl_seh_drive_<victim> entry saves every nonvolatile register,
 # load the seed win64_seh_unwind.tl expects into each (0x5eed000000000000 plus
 # the Windows register number for rbx, rbp, rsi, rdi, r12-r15; low 0x100 + N
 # and high 0x200 + N for xmmN), record their %rsp and return address at the
@@ -137,3 +137,4 @@ tl_seh_driver_recorded:
 
     SEH_DRIVE tl_seh_drive_framed, tl_seh_victim_framed
     SEH_DRIVE tl_seh_drive_fpo, tl_seh_victim_fpo
+    SEH_DRIVE tl_seh_drive_anchored, tl_seh_victim_anchored

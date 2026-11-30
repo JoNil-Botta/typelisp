@@ -15363,15 +15363,13 @@
 ;; A crossing whose store IS elided kills the value instead: either it reloads,
 ;; refreshing the register, or nothing downstream reads the value at all.
 ;;
-;; Availability is seeded from the converged forward answer for this block and
-;; advanced exactly as `compiler-reg-call-hole-flow-store-transfer` advances it,
-;; which is why the store fixpoint runs first and this one consumes it.
+;; Until the first crossing, every def clears both its pending read and its
+;; carrier availability. For the bits still pending at the crossing, the
+;; converged entry availability therefore remains valid. The crossing decides
+;; every remaining bit, so nothing after it can read the incoming register.
 ;;
-;; Unlike the per-block walk this generalises, the TERMINATOR is scanned: a
-;; branch condition and a tail call's outgoing arguments are reads, and the
-;; per-block version could only be safe about them by assuming one. `exit` is
-;; what the successors report, and is inherited by whatever the block itself
-;; does not decide.
+;; A branch condition and a tail call's arguments are reads too. If this scan
+;; reaches the terminator with pending bits, it inherits the successors' needs.
 (define (compiler-reg-call-hole-flow-reload-transfer
   [type-segment-bases : i64]
   [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
@@ -15386,52 +15384,70 @@
     [last : i64 (- count 1)]
     [pending : i64 full]
     [read : i64 0]
-    [held : i64 avail]
-    (for [index (iterator.range 0 count)]
+    [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
+    [index : i64 0]
+    (while (and (< index count) (not (= pending 0)))
       (let
         [instr : ir.CompilerIrInstr
           (compiler-reg-global-array-element-shared-view
             (owned_view.compiler-owned-reference-shared-view slots)
             index)]
-        [def-bit : i64
-          (compiler-reg-call-hole-selected-bit
-            selected
-            selected-count
-            (ir.compiler-ir-instr-dst instr))]
-        [bits : i64 pending]
-        (while (not (= bits 0))
+        [id-count : i64 (live.compiler-live-instr-use-ids! (& instr))]
+        [uses : i64 0]
+        (if (>= id-count 0)
+          (for [i (iterator.range 0 id-count)]
+            (set!
+              uses
+              (bit-or
+                uses
+                (compiler-reg-call-hole-selected-bit
+                  selected
+                  selected-count
+                  (array-ref ids i)))))
           (let
-            [j : i64 (compiler-reg-low-bit-index32 bits)]
-            (when
-              (compiler-reg-call-hole-instr-uses?
-                (& instr)
-                (array-ref selected j))
-              (set! read (bit-or read (shl 1 j)))
-              (set! pending (bit-and pending (bit-xor full (shl 1 j))))))
-          (set! bits (bit-and bits (- bits 1))))
-        (if (and
-          (< index last)
-          (compiler-reg-clobber-instr-kind? type-segment-bases (& instr) 0))
+            [instr-uses (live.compiler-live-instr-uses (& instr))]
+            [bits : i64 pending]
+            (while (not (= bits 0))
+              (let
+                [j : i64 (compiler-reg-low-bit-index32-nonzero bits)]
+                (when
+                  (live.compiler-live-set-contains?
+                    instr-uses
+                    (array-ref selected j))
+                  (set! uses (bit-or uses (shl 1 j)))))
+              (set! bits (bit-and bits (- bits 1))))))
+        (set! read (bit-or read (bit-and pending uses)))
+        (set! pending (bit-and pending (bit-not uses)))
+        (when
+          (not (= pending 0))
           (let
-            [carried : i64
-              (compiler-reg-call-hole-flow-carried-mask
-                (& (live.compiler-live-instr-set-vec-nth after index))
+            [def-bit : i64
+              (compiler-reg-call-hole-selected-bit
                 selected
                 selected-count
-                full
-                def-bit)]
-            ;; The stores this crossing emits are the carried values the
-            ;; carrier does not already hold; each one reads its register.
-            (set!
-              read
-              (bit-or
-                read
-                (bit-and pending (bit-and carried (bit-xor full held)))))
-            (set! pending 0)
-            (set! held (bit-or held carried)))
-          unit)
-        (set! pending (bit-and pending (bit-xor full def-bit)))
-        (set! held (bit-and held (bit-xor full def-bit)))))
+                (ir.compiler-ir-instr-dst instr))]
+            (set! pending (bit-and pending (bit-not def-bit)))
+            (when
+              (and
+                (not (= pending 0))
+                (< index last)
+                (compiler-reg-clobber-instr-kind?
+                  type-segment-bases
+                  (& instr)
+                  0))
+              (let
+                [carried : i64
+                  (compiler-reg-call-hole-flow-carried-mask
+                    (& (live.compiler-live-instr-set-vec-nth after index))
+                    selected
+                    selected-count
+                    full
+                    def-bit)]
+                (return
+                  (bit-or
+                    read
+                    (bit-and pending (bit-and carried (bit-not avail))))))))))
+      (+= index 1))
     (bit-or read (bit-and pending exit))))
 
 ;; `out[b]`: the union of every successor's `in`. A successor this function
@@ -25812,47 +25828,165 @@
       (+= i 1))
     hit))
 
-;; A pair component may evict only scalar register occupants that are strictly
-;; colder than the component's hottest member. An overlapping pair occupying
-;; this register, or an equal/hotter scalar, makes it unavailable; spill/remat
-;; homes and pairs in other registers do not occupy it. The returned positive
-;; cost ranks alternatives by the total displaced spill weight; -1 means
-;; unavailable. A zero cost is an already-free register.
-(define (compiler-reg-group-pair-reg-evict-cost
+;; Every pair candidate must respect shadows, including the callee-saved
+;; registers used by eviction-free loop shadows.
+(define (compiler-reg-group-pair-register-costs!
   [assignments : CompilerRegAssignmentTable]
+  [interval-index : (& CompilerRegIntervalIndex)]
+  [members : (& members (__tl_dyn-array i64))]
+  [count : i64]
   [conflicts : (& conflicts (__tl_dyn-array i64))]
   [conflict-count : i64]
   [weights : (& weights (__tl_dyn-array i64))]
   [component-weight : i64]
-  [reg : i64]) : i64
+  [split : (& CompilerRegCallSplit)]
+  [candidates : i64]
+  [costs : (&mut costs (Array i64 16))]) : unit
   (let
-    [i : i64 0]
-    [cost : i64 0]
-    [blocked : bool false]
-    (while (and (< i conflict-count) (not blocked))
+    [present : (__tl_dyn-array i64)
+      (compiler-reg-assignment-table-present assignments)]
+    [items : (__tl_dyn-array CompilerRegLocation)
+      (compiler-reg-assignment-table-items assignments)]
+    [blocked : i64 0]
+    [bits : i64 candidates]
+    (while (not (= bits 0))
       (let
-        [idx : i64 (array-ref conflicts i)]
-        (match (compiler-reg-assignment-table-lookup assignments idx)
-          [(Some location)
-            (match location
-              [(Register held)
-                (if (= held reg)
-                  (let
-                    [weight : i64 (compiler-reg-group-pair-weight weights idx)]
-                    (if (< weight component-weight)
-                      (+= cost (+ weight 1))
-                      (set! blocked true)))
-                  unit)]
-              [(RegisterPair first second)
-                (if (or (= first reg) (= second reg))
-                  (set! blocked true)
-                  unit)]
-              [(or (Spill _) (SpillPair _ _) (Remat _) (RematLoad _)) unit])]
-          [(No) unit])
-        (+= i 1)))
-    (if blocked
-      (- 0 1)
-      cost)))
+        [reg : i64 (compiler-reg-low-bit-index32-nonzero bits)]
+        (when
+          (compiler-reg-group-pair-shadow-reg-conflicts?
+            interval-index
+            members
+            count
+            split
+            reg)
+          (set! blocked (bit-or blocked (shl 1 reg)))))
+      (set! bits (bit-and bits (- bits 1))))
+    (for [i (iterator.range 0 conflict-count)]
+      (let
+        [var : i64 (array-ref conflicts i)]
+        (when
+          (and
+            (< var (array-length present))
+            (not (= (array-ref present var) 0)))
+          (match (& (array-ref items var))
+            [(Register reg)
+              (when
+                (and
+                  (>= reg 0)
+                  (< reg (array-length costs))
+                  (not
+                    (=
+                      0
+                      (bit-and
+                        (shl 1 reg)
+                        (bit-and candidates (bit-not blocked))))))
+                (let
+                  [weight : i64 (compiler-reg-group-pair-weight weights var)]
+                  (if (< weight component-weight)
+                    (+= (array-ref costs reg) (+ weight 1))
+                    (set! blocked (bit-or blocked (shl 1 reg))))))]
+            [(RegisterPair first second)
+              (when
+                (and (>= first 0) (< first (array-length costs)))
+                (set! blocked (bit-or blocked (shl 1 first))))
+              (when
+                (and (>= second 0) (< second (array-length costs)))
+                (set! blocked (bit-or blocked (shl 1 second))))]
+            [_ unit]))))
+    (set! bits (bit-and candidates blocked))
+    (while (not (= bits 0))
+      (set! (array-ref costs (compiler-reg-low-bit-index32-nonzero bits)) -1)
+      (set! bits (bit-and bits (- bits 1))))))
+
+(defstruct CompilerRegGroupPairIndex
+  (order (__tl_dyn-array i64))
+  (leaf-base i64)
+  (lo (__tl_dyn-array i64))
+  (hi (__tl_dyn-array i64))
+  (neg-starts (__tl_dyn-array i64))
+  (ends (__tl_dyn-array i64)))
+
+;; Index existing GP homes and group values that can acquire a pair later.
+;; The bounding range includes both the hull fallback and every live segment.
+;; Missing hulls are conservatively unbounded, as in the exact predicate.
+(define (compiler-reg-group-pair-index
+  [interval-index : (& CompilerRegIntervalIndex)]
+  [group-vars : (& live.CompilerLiveI64Set)]
+  [assignments : CompilerRegAssignmentTable]) : CompilerRegGroupPairIndex
+  (let
+    [vars : i64 (array-length interval-index.starts)]
+    [order : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [neg-starts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [ends : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [present : (__tl_dyn-array i64)
+      (compiler-reg-assignment-table-present assignments)]
+    [items : (__tl_dyn-array CompilerRegLocation)
+      (compiler-reg-assignment-table-items assignments)]
+    [count : i64 0]
+    [leaf-base : i64 1]
+    (for [var (iterator.range 0 vars)]
+      (when
+        (or
+          (live.compiler-live-set-contains? group-vars var)
+          (and
+            (< var (array-length present))
+            (not (= (array-ref present var) 0))
+            (match (& (array-ref items var))
+              [(Register reg)
+                (and (>= reg 0) (<= reg cabi.compiler-reg-id-r15))]
+              [(RegisterPair _ _) true]
+              [_ false])))
+        (let
+          [start : i64 (array-ref interval-index.starts var)]
+          [end : i64 (array-ref interval-index.ends var)]
+          (if (< start 0)
+            (begin
+              (set! start -1)
+              (set! end 9223372036854775807))
+            (when
+              (< var (array-length interval-index.segments))
+              (match (& (array-ref interval-index.segments var))
+                [(CompilerRegIntervalSeq slots len)
+                  (for [i (iterator.range 0 len)]
+                    (let
+                      [segment : CompilerRegInterval (array-ref slots i)]
+                      (when (< segment.start start) (set! start segment.start))
+                      (when (> segment.end end) (set! end segment.end))))])))
+          (set! (array-ref order count) var)
+          (set! (array-ref neg-starts var) (neg start))
+          (set! (array-ref ends var) end)
+          (+= count 1))))
+    (compiler-reg-greedy-sort! (&mut order) (& neg-starts) count)
+    (while (< leaf-base count)
+      (+= leaf-base leaf-base))
+    (let
+      [lo : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 leaf-base))]
+      [hi : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 leaf-base))]
+      [node : i64 (- leaf-base 1)]
+      (for [i (iterator.range 0 leaf-base)]
+        (if (< i count)
+          (let
+            [var : i64 (array-ref order i)]
+            (set!
+              (array-ref lo (+ leaf-base i))
+              (neg (array-ref neg-starts var)))
+            (set! (array-ref hi (+ leaf-base i)) (array-ref ends var)))
+          (begin
+            (set! (array-ref lo (+ leaf-base i)) 9223372036854775807)
+            (set! (array-ref hi (+ leaf-base i)) -1))))
+      (while (> node 0)
+        (let
+          [left : i64 (* 2 node)]
+          [left-hi : i64 (array-ref hi left)]
+          [right-hi : i64 (array-ref hi (+ left 1))]
+          (set! (array-ref lo node) (array-ref lo left))
+          (set!
+            (array-ref hi node)
+            (if (> left-hi right-hi)
+              left-hi
+              right-hi)))
+        (-= node 1))
+      (CompilerRegGroupPairIndex order leaf-base lo hi neg-starts ends))))
 
 (define (compiler-reg-group-pair-component-conflicts-var?
   [interval-index : (& interval-index CompilerRegIntervalIndex)]
@@ -25861,77 +25995,61 @@
   [var : i64]) : bool
   (let
     [i : i64 0]
-    [hit : bool false]
-    (while (and (< i count) (not hit))
-      (if (compiler-reg-vars-interfere-segmented-index?
-        interval-index
-        (array-ref members i)
-        var)
-        (set! hit true)
-        unit)
+    (while (< i count)
+      (when
+        (compiler-reg-vars-interfere-segmented-index?
+          interval-index
+          (array-ref members i)
+          var)
+        (return true))
       (+= i 1))
-    hit))
+    false))
 
-;; The ascending list of vars that interfere with ANY component member. Both
-;; the per-register evict COST and the accepted pair's eviction walk used to
-;; recompute this predicate per register, over every var, even though it reads
-;; only `interval-index` and the (fixed) member list -- neither of which the
-;; register search touches. Collecting it once per component leaves each of
-;; those walks visiting exactly the same vars in the same ascending order, so
-;; every cost and every eviction is unchanged; only the 19x repetition of the
-;; interference scan is gone.
+;; Query the component's bounding range against the flat tree. Only leaves
+;; whose bounds overlap it need the precise segmented interference test.
 (define (compiler-reg-group-pair-conflict-vars!
-  [interval-index : (& interval-index CompilerRegIntervalIndex)]
+  [index : (& CompilerRegGroupPairIndex)]
+  [interval-index : (& CompilerRegIntervalIndex)]
   [members : (& members (__tl_dyn-array i64))]
   [count : i64]
-  [vars : i64]
   [out : (&mut out (__tl_dyn-array i64))]) : i64
   (let
+    [start : i64 9223372036854775807]
+    [end : i64 -1]
+    [node : i64 1]
     [at : i64 0]
-    (for [idx (iterator.range 0 vars)]
+    (for [i (iterator.range 0 count)]
+      (let
+        [var : i64 (array-ref members i)]
+        [lo : i64 (neg (array-ref index.neg-starts var))]
+        [hi : i64 (array-ref index.ends var)]
+        (when (< lo start) (set! start lo))
+        (when (> hi end) (set! end hi))))
+    (while (> node 0)
       (when
-        (compiler-reg-group-pair-component-conflicts-var?
-          interval-index
-          members
-          count
-          idx)
-        (set! (array-ref out at) idx)
-        (+= at 1)))
+        (and
+          (<= (array-ref index.lo node) end)
+          (>= (array-ref index.hi node) start)
+          (not (= (array-ref index.hi node) -1)))
+        (if (< node index.leaf-base)
+          (begin
+            (set! node (* 2 node))
+            (continue))
+          (let
+            [var : i64 (array-ref index.order (- node index.leaf-base))]
+            (when
+              (compiler-reg-group-pair-component-conflicts-var?
+                interval-index
+                members
+                count
+                var)
+              (set! (array-ref out at) var)
+              (+= at 1)))))
+      ;; Retire this subtree and move to the next unvisited right sibling.
+      (while (= (bit-and node 1) 1)
+        (set! node (shr node 1)))
+      (when (> node 0) (+= node 1)))
     at))
-
-(define (compiler-reg-group-pair-component-register-cost
-  [assignments : CompilerRegAssignmentTable]
-  [interval-index : (& interval-index CompilerRegIntervalIndex)]
-  [members : (& members (__tl_dyn-array i64))]
-  [count : i64]
-  [conflicts : (& conflicts (__tl_dyn-array i64))]
-  [conflict-count : i64]
-  [weights : (& weights (__tl_dyn-array i64))]
-  [component-weight : i64]
-  [_caller-saved? : bool]
-  [split : (& CompilerRegCallSplit)]
-  [reg : i64]) : i64
-  ;; Every pair candidate -- caller-saved OR callee-saved -- must check the
-  ;; shadow table: P11b Phase 2 places loop-scoped shadows into callee-saved
-  ;; registers from `pool-with-loop-tail` whenever the register is free over
-  ;; the loop region (with zero evictions), and Phase 3 can also lend one via
-  ;; eviction. Skipping callee-saved registers when `evictions` is empty lets a
-  ;; later RegisterPair take the same callee-saved register across that loop
-  ;; and get clobbered by the loop shadow's preheader reload.
-  (if (compiler-reg-group-pair-shadow-reg-conflicts?
-    interval-index
-    members
-    count
-    split
-    reg)
-    (- 0 1)
-    (compiler-reg-group-pair-reg-evict-cost
-      assignments
-      conflicts
-      conflict-count
-      weights
-      component-weight
-      reg)))
 
 (define (compiler-reg-group-pair-evict-reg-conflicts!
   [assignments : CompilerRegAssignmentTable]
@@ -25957,22 +26075,39 @@
             [_ unit])]
         [(No) unit]))))
 
-;; Union-find root with full-path compression (iterative).
+;; Path halving during the Mov scan preserves its chosen representative.
 (define (compiler-reg-group-pair-find
   [parents : (&mut parents (__tl_dyn-array i64))]
   [v : i64]) : i64
   (let
-    [root : i64 v]
-    (while (not (= (array-ref parents root) root))
-      (set! root (array-ref parents root)))
-    (let
-      [cur : i64 v]
-      (while (not (= (array-ref parents cur) root))
+    [node : i64 v]
+    [parent : i64 (array-ref parents node)]
+    (while (not (= node parent))
+      (let
+        [grandparent : i64 (array-ref parents parent)]
+        (when (= parent grandparent) (return parent))
+        (set! (array-ref parents node) grandparent)
+        (set! node grandparent)
+        (set! parent (array-ref parents node))))
+    node))
+
+;; Prepend from high to low var id so each component retains ascending order.
+(define (compiler-reg-group-pair-link-members!
+  [group-vars : (& live.CompilerLiveI64Set)]
+  [parents : (&mut parents (__tl_dyn-array i64))]
+  [heads : (&mut heads (__tl_dyn-array i64))]
+  [next : (&mut next (__tl_dyn-array i64))]) : unit
+  (let
+    [var : i64 (- (array-length parents) 1)]
+    (compiler-reg-fill-i64-array heads -1)
+    (while (>= var 0)
+      (when
+        (live.compiler-live-set-contains? group-vars var)
         (let
-          [next : i64 (array-ref parents cur)]
-          (set! (array-ref parents cur) root)
-          (set! cur next))))
-    root))
+          [root : i64 (compiler-reg-group-pair-find parents var)]
+          (set! (array-ref next var) (array-ref heads root))
+          (set! (array-ref heads root) var)))
+      (-= var 1))))
 
 ;; Group-Mov value-carry edges: union dst/src when BOTH endpoints are sound
 ;; candidates and BOTH are SINGLE-DEF (the same-value coalescing rationale,
@@ -26125,9 +26260,6 @@
           [starts : (__tl_dyn-array i64)
             (owned_view.compiler-owned-reference-shared-view
               (& interval-index.starts))]
-          [ends : (__tl_dyn-array i64)
-            (owned_view.compiler-owned-reference-shared-view
-              (& interval-index.ends))]
           [vars : i64 (array-length starts)]
           [param-vars : live.CompilerLiveI64Set
             (compiler-reg-ineligible-params
@@ -26173,39 +26305,53 @@
             (& def-counts)
             (&mut parents)
             (&mut poisoned))
-          (for [v (iterator.range 0 vars)]
-            (if (and
-              (= (compiler-reg-group-pair-find (&mut parents) v) v)
-              (compiler-reg-group-pair-member-ok?
-                type-segment-bases
-                v
-                type-info
-                group-vars
-                excluded
-                starts
-                poisoned
-                assignments))
-              (compiler-reg-assign-group-pair-component
-                type-segment-bases
-                target-abi
-                v
-                vars
-                type-info
-                group-vars
-                (& param-vars)
-                excluded
-                caller-unsafe
-                starts
-                ends
-                poisoned
-                (&mut parents)
-                (&mut members)
+          (let
+            [heads : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+            [next : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+            [index : CompilerRegGroupPairIndex
+              (compiler-reg-group-pair-index
                 interval-index
-                assignments
-                weights
-                call-points
-                split)
-              unit))
+                group-vars
+                assignments)]
+            [conflicts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+            (compiler-reg-group-pair-link-members!
+              group-vars
+              (&mut parents)
+              (&mut heads)
+              (&mut next))
+            (for [v (iterator.range 0 vars)]
+              (if (and
+                (>= (array-ref heads v) 0)
+                (compiler-reg-group-pair-member-ok?
+                  type-segment-bases
+                  v
+                  type-info
+                  group-vars
+                  excluded
+                  starts
+                  poisoned
+                  assignments))
+                (compiler-reg-assign-group-pair-component
+                  type-segment-bases
+                  target-abi
+                  (array-ref heads v)
+                  type-info
+                  group-vars
+                  (& param-vars)
+                  excluded
+                  caller-unsafe
+                  starts
+                  poisoned
+                  (& next)
+                  (&mut members)
+                  (& index)
+                  (&mut conflicts)
+                  interval-index
+                  assignments
+                  weights
+                  call-points
+                  split)
+                unit)))
           assignments)])))
 
 (define (compiler-reg-group-pair-used-reg-mask
@@ -26241,19 +26387,18 @@
 (define (compiler-reg-assign-group-pair-component
   [type-segment-bases : i64]
   [target-abi : cabi.CompilerRegTargetAbi]
-  [r : i64]
-  [vars : i64]
+  [head : i64]
   [type-info : CompilerRegVarTypes]
   [group-vars : (& group-vars live.CompilerLiveI64Set)]
   [param-vars : (& param-vars live.CompilerLiveI64Set)]
   [excluded : (& excluded live.CompilerLiveI64Set)]
   [caller-unsafe : (& caller-unsafe live.CompilerLiveI64Set)]
   [starts : (& starts (__tl_dyn-array i64))]
-  ;; lint-allow: unused-variable
-  [ends : (& ends (__tl_dyn-array i64))]
   [poisoned : (& poisoned (__tl_dyn-array bool))]
-  [parents : (&mut parents (__tl_dyn-array i64))]
+  [next : (& next (__tl_dyn-array i64))]
   [members : (&mut members (__tl_dyn-array i64))]
+  [index : (& CompilerRegGroupPairIndex)]
+  [conflicts : (&mut conflicts (__tl_dyn-array i64))]
   [interval-index : (& CompilerRegIntervalIndex)]
   [assignments : CompilerRegAssignmentTable]
   [weights : (& weights (__tl_dyn-array i64))]
@@ -26263,27 +26408,27 @@
     [count : i64 0]
     [ok : bool true]
     [component-weight : i64 0]
-    (for [w (iterator.range 0 vars)]
-      (when
-        (= (compiler-reg-group-pair-find parents w) r)
-        (if (compiler-reg-group-pair-member-ok?
-          type-segment-bases
-          w
-          type-info
-          group-vars
-          excluded
-          starts
-          poisoned
-          assignments)
-          (begin
-            (set! (array-ref members count) w)
-            (+= count 1))
-          (set! ok false))
-        (let
-          [weight : i64 (compiler-reg-group-pair-weight weights w)]
-          (if (> weight component-weight)
-            (set! component-weight weight)
-            unit))))
+    [w : i64 head]
+    (while (and (>= w 0) ok)
+      (if (compiler-reg-group-pair-member-ok?
+        type-segment-bases
+        w
+        type-info
+        group-vars
+        excluded
+        starts
+        poisoned
+        assignments)
+        (begin
+          (set! (array-ref members count) w)
+          (+= count 1))
+        (set! ok false))
+      (let
+        [weight : i64 (compiler-reg-group-pair-weight weights w)]
+        (if (> weight component-weight)
+          (set! component-weight weight)
+          unit))
+      (set! w (array-ref next w)))
     (if (and ok (> component-weight 0) (> count 0))
       (let
         [has-param? : bool
@@ -26310,16 +26455,13 @@
             target-abi
             caller-saved-ok?
             has-param?)]
-        ;; The member-interference scan is the same for every candidate
-        ;; register, so collect the interfering vars once here.
-        [conflicts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [conflict-count : i64
           (compiler-reg-group-pair-conflict-vars!
+            index
             interval-index
             members
             count
-            vars
-            (&mut conflicts))]
+            conflicts)]
         [need-used-csr-guard? : bool
           (and
             has-param?
@@ -26327,11 +26469,13 @@
             (< component-weight (* 16 1024)))]
         [used-reg-mask : i64
           (if need-used-csr-guard?
-            (compiler-reg-group-pair-used-reg-mask assignments vars)
+            (compiler-reg-group-pair-used-reg-mask
+              assignments
+              (array-length starts))
             0)]
         [cand-regs : (__tl_dyn-array i64) (__tl_make-array i64 candidate-count)]
-        [cand-costs : (__tl_dyn-array i64)
-          (__tl_make-array i64 candidate-count)]
+        [costs : (Array i64 16) (make-array i64 16)]
+        [candidates : i64 0]
         [best0 : i64 (- 0 1)]
         [best1 : i64 (- 0 1)]
         [best-cost : i64 (- 0 1)]
@@ -26349,37 +26493,40 @@
                 caller-saved-ok?
                 has-param?
                 i)]
-            [cost : i64
-              (if (and
+            (set! (array-ref cand-regs i) reg)
+            (unless
+              (and
                 need-used-csr-guard?
                 (>= i caller-count)
                 (= (bit-and used-reg-mask (shl 1 reg)) 0))
-                (- 0 1)
-                (compiler-reg-group-pair-component-register-cost
-                  assignments
-                  interval-index
-                  members
-                  count
-                  conflicts
-                  conflict-count
-                  weights
-                  component-weight
-                  (< i caller-count)
-                  split
-                  reg))]
-            (set! (array-ref cand-regs i) reg)
-            (set! (array-ref cand-costs i) cost)))
+              (set! candidates (bit-or candidates (shl 1 reg))))))
+        (compiler-reg-group-pair-register-costs!
+          assignments
+          interval-index
+          members
+          count
+          conflicts
+          conflict-count
+          weights
+          component-weight
+          split
+          candidates
+          (&mut costs))
         (for [i0 (iterator.range 0 candidate-count)]
           (let
-            [cost0 : i64 (array-ref cand-costs i0)]
+            [reg0 : i64 (array-ref cand-regs i0)]
+            [cost0 : i64 (array-ref costs reg0)]
             (if (and
+              (not (= 0 (bit-and candidates (shl 1 reg0))))
               (>= cost0 0)
               (or (not has-param?) (< cost0 component-weight)))
               (for [i1 (iterator.range (+ i0 1) candidate-count)]
                 (let
-                  [cost1 : i64 (array-ref cand-costs i1)]
+                  [reg1 : i64 (array-ref cand-regs i1)]
+                  [cost1 : i64 (array-ref costs reg1)]
                   (when
                     (and
+                      (not (= 0 (bit-and candidates (shl 1 reg1))))
                       (>= cost1 0)
                       (or (not has-param?) (< (+ cost0 cost1) component-weight))
                       (or (< best-cost 0) (< (+ cost0 cost1) best-cost)))

@@ -23094,6 +23094,10 @@
                       hidden-name
                       cleanup-name
                       live-name)]
+                  ;; `lower-for-owned-drain-metadata-type`: the hidden
+                  ;; source and index of a `for` over an owned fixed array.
+                  [(Unit)
+                    (lower-for-owned-drain scope state hidden-name cleanup-name)]
                   [_ (Ok state)]))]
             [_ (Ok state)])]
         [_ (Ok state)]))
@@ -28558,11 +28562,67 @@
                             source-var)
                           index-name
                           index-var)]
+                      [drains? : bool
+                        (lower-for-owned-drain-array? ctx (& source-ty))]
+                      ;; The drain names the state by private names unique to
+                      ;; its variables: an exit from a nested loop over the
+                      ;; same `for` expansion must not find the inner state.
+                      [drain-source : i64
+                        (if drains?
+                          (cis.intern-lower-private-identity-raw
+                            (lower-cleanup-hidden-name-id
+                              index-allocated
+                              source-var))
+                          -1)]
+                      [drain-index : i64
+                        (if drains?
+                          (cis.intern-lower-private-identity-raw
+                            (lower-cleanup-hidden-name-id
+                              index-allocated
+                              index-var))
+                          -1)]
+                      [drain-source-ty : ast.AstType
+                        (if drains?
+                          (ast.clone-ast-type (& source-ty))
+                          (Unit))]
                       [bound-type-env : tc_core.TcTypeEnv
                         (tc_core.tc-bind-id
                           (tc_core.tc-bind-id type-env source-name source-ty)
                           index-name
                           (I64))]
+                      [drain-env : sym_i64_env.SymI64Env
+                        (if drains?
+                          (sym_i64_env.sym-i64-bind-id
+                            (sym_i64_env.sym-i64-bind-id
+                              bound-env
+                              drain-source
+                              source-var)
+                            drain-index
+                            index-var)
+                          bound-env)]
+                      [drain-type-env : tc_core.TcTypeEnv
+                        (if drains?
+                          (tc_core.tc-bind-id
+                            (tc_core.tc-bind-id
+                              bound-type-env
+                              drain-source
+                              drain-source-ty)
+                            drain-index
+                            (I64))
+                          bound-type-env)]
+                      ;; The state owns the elements it has not visited yet:
+                      ;; a return, a `try` error or a break out of an
+                      ;; enclosing loop drains them as a resource cleanup.
+                      [body-type-env : tc_core.TcTypeEnv
+                        (if drains?
+                          (tc_core.tc-bind-id
+                            drain-type-env
+                            (cis.intern-lower-private-identity-raw
+                              (lower-cleanup-marker-id index-allocated))
+                            (lower-for-owned-drain-metadata-type
+                              drain-source
+                              drain-index))
+                          drain-type-env)]
                       [lowered-body : LowerExpr
                         (try
                           (lower-expr
@@ -28570,19 +28630,259 @@
                             (lower-state-emit
                               index-allocated
                               (Mov index-var (I64 0) (I64)))
-                            bound-env
-                            bound-type-env
+                            drain-env
+                            body-type-env
                             body))]
                       (match lowered-body
                         [(Expr body-state _ body-ty)
-                          (Ok
-                            (Expr
-                              body-state
-                              Unit
-                              (if (tc_core.tc-never-type?
-                                (lower-global-shared-view body-ty))
-                                body-ty
-                                (Unit))))]))])])])))))
+                          (match body-ty
+                            [(Never) (Ok (Expr body-state Unit (Never)))]
+                            ;; The loop's own `break` and its end, including
+                            ;; a zipped source that ran out first.
+                            [_
+                              (Ok
+                                (Expr
+                                  (if drains?
+                                    (try
+                                      (lower-for-owned-drain
+                                        (LowerExprScope
+                                          ctx
+                                          drain-env
+                                          drain-type-env)
+                                        body-state
+                                        drain-source
+                                        drain-index))
+                                    body-state)
+                                  Unit
+                                  (Unit)))])]))])])])))))
+
+;; Cleanup metadata for a `for` over an owned fixed array: the third slot,
+;; `unit` where a move-aware resource keeps its liveness flag, marks the
+;; hidden source and index whose unvisited elements an exit drains.
+(define (lower-for-owned-drain-metadata-type
+  [source-name : i64]
+  [index-name : i64]) : ast.AstType
+  (ast.ast-ty-tuple
+    (ast.ast-type-cons
+      (& (Var source-name))
+      (&
+        (ast.ast-type-cons
+          (& (Var index-name))
+          (& (ast.ast-type-cons (& (Unit)) (& (ast.ast-type-list-new)))))))))
+
+;; An owned fixed array whose elements need cleanup: cleanup-owning structs or
+;; enums, or fixed arrays of them.
+(define (lower-for-owned-drain-array?
+  [ctx : tc_core.TcContext]
+  [ty : (& ast.AstType)]) : bool
+  (match (tc_core.tc-type-strip-region
+    (tc_core.tc-resolve-type ctx (ast.clone-ast-type ty)))
+    [(Array elem-id _)
+      (let
+        [elem-ty : ast.AstType (tc_core.tc-context-type-get ctx elem-id)]
+        (or
+          (tc_core.tc-cleanup-owning-aggregate-type?
+            ctx
+            (ast.clone-ast-type (& elem-ty)))
+          (lower-for-owned-drain-array? ctx (& elem-ty))))]
+    [_ false]))
+
+;; Clean the elements a `for` over an owned fixed array has not visited, the
+;; ones from its hidden index on, in index order (SPEC: "Cleanup-owning
+;; iterator state ... cleans unvisited consuming items").
+(define (lower-for-owned-drain
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [source-name : i64]
+  [index-name : i64]) : ResultLowerState
+  (let
+    [source-var : i64
+      (sym_i64_env.sym-i64-lookup-id-or
+        scope.env
+        source-name
+        (csym.compiler-symbols-missing-handle))]
+    [index-var : i64
+      (sym_i64_env.sym-i64-lookup-id-or
+        scope.env
+        index-name
+        (csym.compiler-symbols-missing-handle))]
+    (if (and
+      (csym.compiler-symbols-handle-found? source-var)
+      (csym.compiler-symbols-handle-found? index-var))
+      (match (tc_core.tc-lookup-id scope.type-env source-name)
+        [(Ok source-ty)
+          (lower-for-owned-drain-from
+            scope.ctx
+            state
+            scope.type-env
+            source-name
+            index-name
+            source-var
+            index-var
+            (& source-ty))]
+        [(Err message) (Err (box (lower-diagnostic message)))])
+      (Err (box (lower-diagnostic "lower: missing owned-array loop state"))))))
+
+;; Each step moves element `index` out, advances `index`, then cleans the
+;; element. Only the hidden names are bound while lowering the element read,
+;; so no user local can shadow them.
+(define (lower-for-owned-drain-from
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [type-env : tc_core.TcTypeEnv]
+  [source-name : i64]
+  [index-name : i64]
+  [source-var : i64]
+  [index-var : i64]
+  [array-ty : (& ast.AstType)]) : ResultLowerState
+  (match (tc_core.tc-type-strip-region
+    (tc_core.tc-resolve-type ctx (ast.clone-ast-type array-ty)))
+    [(Array elem-id length)
+      (let
+        [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
+        [item-id : i64
+          (ast.ast-expr-array-ref-with-pools
+            pools
+            (ast.ast-node-pool-context-expr-push pools (Var source-name))
+            (ast.ast-node-pool-context-expr-push pools (Var index-name)))]
+        [item-env : sym_i64_env.SymI64Env
+          (sym_i64_env.sym-i64-bind-id
+            (sym_i64_env.sym-i64-bind-id
+              (sym_i64_env.sym-i64-empty)
+              source-name
+              source-var)
+            index-name
+            index-var)]
+        [item-type-env : tc_core.TcTypeEnv
+          (tc_core.tc-bind-id
+            (tc_core.tc-bind-id
+              type-env
+              source-name
+              (ast.clone-ast-type array-ty))
+            index-name
+            (I64))]
+        (match (lower-state-fresh-label state "owned_drain_header")
+          [(Label header-label-state header-label)
+            (match (lower-state-fresh-label
+              header-label-state
+              "owned_drain_body")
+              [(Label body-label-state body-label)
+                (match (lower-state-fresh-label
+                  body-label-state
+                  "owned_drain_exit")
+                  [(Label exit-label-state exit-label)
+                    (match (lower-state-alloc-var
+                      (lower-state-finish-block
+                        (lower-state-emit exit-label-state (Jump header-label))
+                        header-label))
+                      [(Alloc cond-state cond-var)
+                        (let
+                          [body-start : LowerState
+                            (lower-state-finish-block
+                              (lower-state-emit
+                                (lower-state-emit
+                                  cond-state
+                                  (BinOp
+                                    cond-var
+                                    Lt
+                                    (Var index-var)
+                                    (I64 length)
+                                    (I64)))
+                                (Branch (Var cond-var) body-label exit-label))
+                              body-label)]
+                          [item : LowerExpr
+                            (try
+                              (lower-expr
+                                ctx
+                                body-start
+                                item-env
+                                item-type-env
+                                (lower-context-expr-get ctx item-id)))]
+                          (match item
+                            [(Expr item-state item-value _)
+                              (match (lower-state-alloc-var item-state)
+                                [(Alloc next-state next-var)
+                                  (let
+                                    [cleaned : LowerState
+                                      (try
+                                        (lower-for-owned-drain-item
+                                          ctx
+                                          (lower-state-emit
+                                            (lower-state-emit
+                                              next-state
+                                              (BinOp
+                                                next-var
+                                                Add
+                                                (Var index-var)
+                                                (I64 1)
+                                                (I64)))
+                                            (Mov index-var (Var next-var) (I64)))
+                                          type-env
+                                          source-name
+                                          index-name
+                                          item-value
+                                          (&
+                                            (tc_core.tc-context-type-get
+                                              ctx
+                                              elem-id))))]
+                                    (Ok
+                                      (lower-state-finish-block
+                                        (lower-state-emit
+                                          cleaned
+                                          (Jump header-label))
+                                        exit-label)))])]))])])])]))]
+    [_
+      (Err
+        (box
+          (lower-diagnostic
+            "lower: owned-array drain requires a fixed-array source")))]))
+
+;; A cleanup-owning element runs its declared cleanup, resolved as a global
+;; so no user local can shadow it. A fixed-array element is drained whole.
+(define (lower-for-owned-drain-item
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [type-env : tc_core.TcTypeEnv]
+  [source-name : i64]
+  [index-name : i64]
+  [item : ir.CompilerIrValue]
+  [item-ty : (& ast.AstType)]) : ResultLowerState
+  (if (tc_core.tc-cleanup-owning-aggregate-type?
+    ctx
+    (ast.clone-ast-type item-ty))
+    (match (lower-cleanup-symbol-for-type
+      ctx
+      state
+      (sym_i64_env.sym-i64-empty)
+      (ast.clone-ast-type item-ty))
+      [(Ok cleanup-symbol)
+        (match (lower-state-alloc-var state)
+          [(Alloc allocated var-id)
+            (Ok
+              (lower-state-emit
+                allocated
+                (Call var-id cleanup-symbol (One item) (Unit))))])]
+      [(Err message) (Err (box (lower-diagnostic message)))])
+    (match (lower-state-alloc-var state)
+      [(Alloc source-state source-var)
+        (match (lower-state-alloc-var source-state)
+          [(Alloc index-state index-var)
+            (lower-for-owned-drain-from
+              ctx
+              (lower-state-emit
+                (lower-state-emit
+                  index-state
+                  (Mov
+                    source-var
+                    item
+                    (lower-one-word-register-storage-type ctx item-ty)))
+                (Mov index-var (I64 0) (I64)))
+              type-env
+              source-name
+              index-name
+              source-var
+              index-var
+              item-ty)])])))
 
 (define (lower-for-owned-step-generated
   [ctx : tc_core.TcContext]
@@ -28618,14 +28918,26 @@
     (ast.ast-let-binding-list-push
       (&mut item-bindings)
       (ast.ast-let-binding-id binding-name (No) item-id))
-    (ast.ast-expr-if-with-pools
-      pools
-      (ast.ast-expr-binary-with-pools pools (Lt) index-id length-id)
-      (ast.ast-expr-let-with-pools
+    (let
+      [test-id : i64
+        (ast.ast-expr-binary-with-pools pools (Lt) index-id length-id)]
+      [item-step-id : i64
+        (ast.ast-expr-let-with-pools
+          pools
+          item-bindings
+          (ast.ast-node-pool-context-expr-push pools (Begin item-body-items)))]
+      ;; A done slot of literal `true` marks a step its `for` expansion has
+      ;; already guarded (`tc-for-owned-step-guarded?`).
+      (match (ast.ast-expr-unspan-with-pools
         pools
-        item-bindings
-        (ast.ast-node-pool-context-expr-push pools (Begin item-body-items)))
-      (ast.ast-expr-set-id-with-pools pools done-name true-id))))
+        (& (lower-context-expr-get ctx done-id)))
+        [(Literal (Bool true)) item-step-id]
+        [_
+          (ast.ast-expr-if-with-pools
+            pools
+            test-id
+            item-step-id
+            (ast.ast-expr-set-id-with-pools pools done-name true-id))]))))
 
 (define (lower-for-owned-step
   [ctx : tc_core.TcContext]

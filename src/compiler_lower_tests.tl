@@ -8766,7 +8766,14 @@
             (match initial
               [(I64 _) "i64"]
               [(StaticArray bytes)
-                (str_cat.str-cat "static:" (lower-test-byte-list bytes 0))]
+                (str_cat.str-cat
+                  "static:"
+                  (lower-test-byte-list
+                    (string.substring
+                      (& bytes)
+                      0
+                      (ir.compiler-ir-static-data-size (& bytes)))
+                    0))]
               [(RuntimeGlobal _) "runtime"]
               [(Function found)
                 (str_cat.str-cat "function:" (ir.compiler-ir-symbol-text found))]
@@ -8827,9 +8834,9 @@
       (string.int->string (cast (string.string-ref (& bytes) index) : i64))
       (lower-test-byte-list bytes (+ index 1)))))
 
-;; Constant scalar arrays lower to their exact element bytes (#8369); an element
-;; that is not a constant of the element's kind, or a non-scalar element type,
-;; keeps the runtime initializer.
+;; Constant arrays lower to their exact element bytes (#8369), nested arrays
+;; included; an element that is not a constant of the element's kind keeps the
+;; runtime initializer.
 (define (compiler-lower-static-array-global-mode-shape-ok?
   [mode : lower.CompilerLowerMode]) : bool
   (match (lower.lower-compiler-source-with-mode
@@ -8867,7 +8874,7 @@
                   "runtime")
                 (string.eq
                   (lower-test-global-initializer-kind globals "nested")
-                  "runtime"))])]
+                  "static:5,0,0,0,0,0,0,0,6,0,0,0,0,0,0,0"))])]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
         ok)]

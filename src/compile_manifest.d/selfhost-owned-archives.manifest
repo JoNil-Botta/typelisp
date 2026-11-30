@@ -1,0 +1,4 @@
+# Owned GNU and Microsoft archive profiles and export facts.
+case|selfhost_compiler_archive_tests|src/compiler_archive_tests.tl|assembly|exactly-one|direct
+contains|main:
+end

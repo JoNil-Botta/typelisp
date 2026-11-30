@@ -1,4 +1,4 @@
-;# Windows exclusive staging creation. The selected prefix is caller-trusted.
+;# Windows rooted staging, independent reads, publication and exact cleanup. The selected prefix is caller-trusted.
 ;# Every subsequent name is a single component relative to an owned directory.
 ;#
 ;# ```typelisp
@@ -32,7 +32,13 @@
   (WriteFailure)
   (FlushFailure)
   (CloseFailure)
-  (Closed))
+  (Closed)
+  (NotAttempted)
+  (SharingViolation)
+  (ReadOnly)
+  (CrossVolume)
+  (NotEmpty)
+  (DispositionMarked))
 
 ;: Operation and close results. Closed in the close slot means no close was attempted.
 (defstruct Status
@@ -121,6 +127,7 @@
 (defstruct HandleState
   (:opaque)
   (handle i64)
+  (owned-child bool)
   (status Status))
 
 ;: Move-only handle to a verified root or newly created directory.
@@ -133,11 +140,18 @@
   (:cleanup drop-file)
   (state (MutPtr HandleState) (:opaque) (:cleanup drop-state)))
 
+;: Independent verified reader. It carries no mutation authority.
+(defstruct Reader
+  (:cleanup drop-reader)
+  (state (MutPtr HandleState) (:opaque) (:cleanup drop-state)))
+
 (unsafe
   (define (new-state [handle : i64] [result : Outcome]) : (MutPtr HandleState)
     (let
       [memory : (__tl_dyn-array HandleState) (__tl_make-array HandleState 1)]
-      (set! (array-ref memory 0) (HandleState handle (Status result Closed)))
+      (set!
+        (array-ref memory 0)
+        (HandleState handle false (Status result Closed)))
       (unsafe
         (__tl_array-data memory)))))
 
@@ -153,6 +167,9 @@
     (Query)
     (ShortWrite)
     (ZeroWrite)
+    (ReadFailure)
+    (RenameFailure)
+    (DispositionFailure)
     (FlushAndClose)))
 
 (cfg
@@ -173,7 +190,11 @@
     (cond
       [(or (= n 2) (= n 3)) NotFound]
       [(or (= n 80) (= n 183)) AlreadyExists]
-      [(or (= n 5) (= n 19) (= n 32)) PermissionDenied]
+      [(= n 5) PermissionDenied]
+      [(= n 19) ReadOnly]
+      [(= n 32) SharingViolation]
+      [(= n 17) CrossVolume]
+      [(= n 145) NotEmpty]
       [(= n 267) WrongKind]
       [(= n 123) InvalidComponent]
       [(= n 206) NameTooLong]
@@ -257,6 +278,11 @@
       [tag : (MutPtr AttributeTag)]
       [size : u32]) : i32 (:symbol "GetFileInformationByHandleEx"))))
 
+(cfg
+  windows
+  (unsafe
+    (extern (file-type [handle : i64]) : u32 (:symbol "GetFileType"))))
+
 ;: FILE_TRAVERSE and FILE_READ_ATTRIBUTES for the retained root.
 (define root-access : u32
   (cast 0xa0 : u32))
@@ -268,7 +294,7 @@
 (cfg
   windows
   (unsafe
-    (define (verify-root [handle : i64] [cancel : (-> bool)]) : Outcome
+    (define (verify-kind [handle : i64] [directory : bool] [cancel : (-> bool)]) : Outcome
       (when (cancel) (return Cancelled))
       (let
         [info : AttributeTag (AttributeTag (cast 0 : u32) (cast 0 : u32))]
@@ -293,7 +319,14 @@
           [(cancel) Cancelled]
           [(!= (bit-and info.attributes (cast 0x400 : u32)) (cast 0 : u32))
             UnsafeResolution]
-          [(= (bit-and info.attributes (cast 0x10 : u32)) (cast 0 : u32))
+          [(!=
+              directory
+              (!= (bit-and info.attributes (cast 0x10 : u32)) (cast 0 : u32)))
+            WrongKind]
+          [(!=
+              (unsafe
+                (file-type handle))
+              (cast 1 : u32))
             WrongKind]
           [else Ok])))))
 
@@ -336,16 +369,17 @@
                   (new-state
                     -1
                     (win32-outcome (io.io-win-get-last-error) IoFailure)))
-                (Directory (admit handle (verify-root handle cancel))))))]))))
+                (Directory (admit handle (verify-kind handle true cancel))))))]))))
 
 (cfg
   windows
   (unsafe
-    (define (create-child
+    (define (acquire-child
       [parent : (& Directory)]
       [text : (& str)]
       [budget : i64]
       [directory : bool]
+      [create : bool]
       [cancel : (-> bool)]) : (MutPtr HandleState)
       (unsafe
         (let
@@ -359,25 +393,39 @@
                 handle
                 (__tl_array-data name)
                 (cast (* 2 (array-length name)) : u16)
-                (if directory
-                  directory-access
-                  (bit-or fs.fs-windows-synchronize (cast 0x82 : u32)))
+                (if create
+                  (bit-or
+                    (cast 0x10000 : u32)
+                    (if directory
+                      directory-access
+                      (bit-or fs.fs-windows-synchronize (cast 0x82 : u32))))
+                  (bit-or fs.fs-windows-synchronize (cast 0x81 : u32)))
                 (cast 7 : u32)
-                fs.fs-windows-file-create
+                (if create
+                  fs.fs-windows-file-create
+                  fs.fs-windows-file-open)
                 (bit-or
                   fs.fs-windows-file-synchronous-io-nonalert
                   (if directory
                     fs.fs-windows-file-directory-file
                     fs.fs-windows-file-non-directory-file)))
                 [(OkWindowsNtCreate child)
-                  (admit
-                    child
-                    (if (cancel)
-                      Cancelled
-                      Ok))]
+                  (let
+                    [state : (MutPtr HandleState)
+                      (admit
+                        child
+                        (if create
+                          (if (cancel)
+                            Cancelled
+                            Ok)
+                          (verify-kind child false cancel)))]
+                    (set! (deref state).owned-child create)
+                    state)]
                 [(WindowsNtCreateAlreadyExists) (new-state -1 AlreadyExists)]
                 [(WindowsNtCreateReparsePoint) (new-state -1 UnsafeResolution)]
                 [(WindowsNtCreateNotFound) (new-state -1 NotFound)]
+                [(WindowsNtCreateSharingViolation)
+                  (new-state -1 SharingViolation)]
                 [(WindowsNtCreateAccessDenied) (new-state -1 PermissionDenied)]
                 [(WindowsNtCreateWrongKind) (new-state -1 WrongKind)]
                 [(WindowsNtCreateInvalidName) (new-state -1 InvalidComponent)]
@@ -396,7 +444,7 @@
     [cancel : (-> bool)]) : Directory
     (Directory
       (unsafe
-        (create-child parent name budget true cancel)))))
+        (acquire-child parent name budget true true cancel)))))
 
 ;: Create one ordinary file exclusively relative to the borrowed directory.
 (cfg
@@ -408,7 +456,7 @@
     [cancel : (-> bool)]) : File
     (File
       (unsafe
-        (create-child parent name budget false cancel)))))
+        (acquire-child parent name budget false true cancel)))))
 
 (cfg
   windows
@@ -429,6 +477,24 @@
             [_ unit]))
         (unsafe
           (io.io-win-write-file handle data count written 0))))))
+
+(cfg
+  windows
+  (unsafe
+    (define (flush-handle [handle : i64]) : Outcome
+      (cfg
+        rooted-windows-test
+        (when
+          (match test-fault
+            [(FlushAndClose) true]
+            [_ false])
+          (return FlushFailure)))
+      (if (=
+        (unsafe
+          (io.io-win-flush-file-buffers handle))
+        0)
+        (win32-outcome (io.io-win-get-last-error) FlushFailure)
+        Ok))))
 
 (cfg
   windows
@@ -468,22 +534,27 @@
               (return WriteFailure))
             (+= offset (cast written : i64))))
         (when (cancel) (return Cancelled))
-        (when
-          flush
-          (cfg
-            rooted-windows-test
-            (when
-              (match test-fault
-                [(FlushAndClose) true]
-                [_ false])
-              (return FlushFailure)))
-          (when
-            (=
-              (unsafe
-                (io.io-win-flush-file-buffers handle))
-              (cast 0 : i32))
-            (return (win32-outcome (io.io-win-get-last-error) FlushFailure))))
-        Ok))))
+        (if flush
+          (unsafe
+            (flush-handle handle))
+          Ok)))))
+
+(cfg
+  windows
+  (define (write-file!
+    [file : (&mut File)]
+    [data : (& bytes)]
+    [promised : i64]
+    [flush : bool]
+    [cancel : (-> bool)]) : Outcome
+    (unsafe
+      (let
+        [handle : i64 (deref file.state).handle]
+        (when (= handle -1) (return Closed))
+        (let
+          [result : Outcome (write-contents handle data promised flush cancel)]
+          (set! (deref file.state).status (Status result Closed))
+          result)))))
 
 ;: Write the promised bytes, optionally flush, then report the operation and close independently.
 (cfg
@@ -502,11 +573,366 @@
           (= handle -1)
           (return (Finished (Status Closed Closed) executable)))
         (let
-          [operation : Outcome
-            (write-contents handle data promised flush cancel)]
-          (set! (deref file.state).status (Status operation Closed))
+          [operation : Outcome (write-file! file data promised flush cancel)]
           (close-state! file.state)
-          (Finished (file-status file) executable))))))
+          (Finished (Status operation (file-status file).close) executable))))))
+
+;: Acquire an independent read cursor relative to a retained directory.
+(cfg
+  windows
+  (define (open-reader
+    [parent : (& Directory)]
+    [name : (& str)]
+    [budget : i64]
+    [cancel : (-> bool)]) : Reader
+    (Reader
+      (unsafe
+        (acquire-child parent name budget false false cancel)))))
+
+;: Return acquisition and close results for a retained reader.
+(define (reader-status [reader : (& Reader)]) : Status
+  (unsafe
+    (deref reader.state).status))
+
+;: Close the independent read cursor once.
+(define (close-reader! [reader : (&mut Reader)]) : Outcome
+  (unsafe
+    (close-state! reader.state)))
+
+;: Close the staging writer without changing its directory entry.
+(define (close-file! [file : (&mut File)]) : Outcome
+  (unsafe
+    (close-state! file.state)))
+
+;: ReadFile progress and terminal outcomes for a caller-owned buffer.
+(defenum ReadResult
+  (Progress i64)
+  (EndOfFile)
+  (ZeroRequest)
+  (ReadError Outcome))
+
+;: Reuse the initialized prefix of storage. Positive short reads are progress.
+(cfg
+  windows
+  (define (read-into!
+    [reader : (&mut Reader)]
+    [storage : (&mut bytes)]
+    [count : i64]
+    [cancel : (-> bool)]) : ReadResult
+    (unsafe
+      (let
+        [handle : i64 (deref reader.state).handle]
+        [received : i32 (cast 0 : i32)]
+        (cond
+          [(= handle -1) (ReadError Closed)]
+          [(or
+              (< count 0)
+              (> count (byte_buf.bytes-mut-length storage))
+              (> count 0x7fffffff))
+            (ReadError LengthMismatch)]
+          [(cancel) (ReadError Cancelled)]
+          [(= count 0) ZeroRequest]
+          [(cfg
+              rooted-windows-test
+              (match test-fault
+                [(ReadFailure) true]
+                [_ false])
+              false)
+            (ReadError IoFailure)]
+          [(=
+              (io.io-win-read-file
+                handle
+                (byte_buf.bytes-mut-data storage)
+                (cast count : i32)
+                (ptr-addr-of received)
+                0)
+              0)
+            (let
+              [code : i32 (io.io-win-get-last-error)]
+              (if (= code 38)
+                EndOfFile
+                (ReadError (win32-outcome code IoFailure))))]
+          [(= received 0) EndOfFile]
+          [(or (< received 0) (> (cast received : i64) count))
+            (ReadError IoFailure)]
+          [else (Progress (cast received : i64))])))))
+
+(cfg
+  windows
+  (define (rewind! [reader : (&mut Reader)] [cancel : (-> bool)]) : Outcome
+    (unsafe
+      (let
+        [handle : i64 (deref reader.state).handle]
+        [position : i64 -1]
+        (cond
+          [(= handle -1) Closed]
+          [(cancel) Cancelled]
+          [(=
+              (io.io-win-set-file-pointer-ex
+                handle
+                0
+                (ptr-addr-of position)
+                (cast 0 : i32))
+              0)
+            (win32-outcome (io.io-win-get-last-error) IoFailure)]
+          [(!= position 0) IoFailure]
+          [else Ok])))))
+
+;: Select collision or replacement at the destination entry.
+(defenum RenamePolicy
+  (NoReplace)
+  (ReplaceExisting))
+
+;: Independent publication and pre-rename data flush results.
+(defstruct Publication
+  (operation Outcome)
+  (flush Outcome))
+
+;: Select atomic visibility, a source file flush, or required namespace durability.
+(defenum Durability
+  (Visible)
+  (FileData)
+  (Namespace))
+
+;: Probe only the length of a volume-GUID path. Network shares lack a local
+;: mount-manager GUID. No path is retrieved or used for an operation.
+(cfg
+  windows
+  (unsafe
+    (extern (guid-path-length
+      [handle : i64]
+      [buffer : i64]
+      [capacity : u32]
+      [flags : u32]) : u32 (:symbol "GetFinalPathNameByHandleW"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (volume-info
+      [handle : i64]
+      [label : i64]
+      [capacity : u32]
+      [serial : i64]
+      [max-component : i64]
+      [flags : i64]
+      [name : (MutPtr u16)]
+      [units : u32]) : i32 (:symbol "GetVolumeInformationByHandleW"))))
+
+(cfg
+  windows
+  (unsafe
+    (define (local-publication-volume? [handle : i64]) : bool
+      (unsafe
+        (let
+          [name : (Array u16 16) (make-array u16 16)]
+          (and
+            (!= (guid-path-length handle 0 (cast 0 : u32) (cast 9 : u32)) 0)
+            (!=
+              (volume-info
+                handle
+                0
+                (cast 0 : u32)
+                0
+                0
+                0
+                (ptr-addr-of (array-ref name 0))
+                (cast 16 : u32))
+              0)
+            (= (array-ref name 4) 0)
+            (or
+              (and
+                (= (array-ref name 0) 78)
+                (= (array-ref name 1) 84)
+                (= (array-ref name 2) 70)
+                (= (array-ref name 3) 83))
+              (and
+                (= (array-ref name 0) 82)
+                (= (array-ref name 1) 101)
+                (= (array-ref name 2) 70)
+                (= (array-ref name 3) 83)))))))))
+
+(cfg
+  windows
+  (unsafe
+    (define (rename-child!
+      [state : (MutPtr HandleState)]
+      [directory : bool]
+      [parent : (& Directory)]
+      [text : (& str)]
+      [budget : i64]
+      [policy : RenamePolicy]
+      [durability : Durability]
+      [cancel : (-> bool)]) : Publication
+      (unsafe
+        (let
+          [flush : Outcome NotAttempted]
+          [source : i64 (deref state).handle]
+          [destination : i64 (deref parent.state).handle]
+          (when
+            (or (= source -1) (= destination -1))
+            (return (Publication Closed flush)))
+          (unless
+            (deref state).owned-child
+            (return (Publication Unsupported flush)))
+          (match (deref state).status.operation
+            [(Ok) unit]
+            [_ (return (Publication (deref state).status.operation flush))])
+          (match durability
+            [(Namespace) (return (Publication Unsupported flush))]
+            [(FileData)
+              (when directory (return (Publication Unsupported flush)))]
+            [_ unit])
+          (match (wide-name text true budget)
+            [(Rejected reason) (Publication reason flush)]
+            [(Encoded units)
+              (when (cancel) (return (Publication Cancelled flush)))
+              (unless
+                (and
+                  (local-publication-volume? source)
+                  (local-publication-volume? destination))
+                (return (Publication Unsupported flush)))
+              (match durability
+                [(FileData)
+                  (set! flush (flush-handle source))
+                  (match flush
+                    [(Ok) unit]
+                    [_ (return (Publication NotAttempted flush))])]
+                [_ unit])
+              (let
+                [offset : i64
+                  (comptime
+                    (offset-of (type fs.FsWindowsRenameInfo) first-unit))]
+                [length : i64 (* 2 (array-length units))]
+                [size : i64
+                  (+ (comptime (size-of (type fs.FsWindowsRenameInfo))) length)]
+                ;; The codec caps length at 65,534 bytes. Round the flexible
+                ;; record up to native alignment, including its minimum sizeof.
+                [storage : (__tl_dyn-array u64)
+                  (__tl_make-array u64 (/ (+ size 7) 8))]
+                [info : (MutPtr fs.FsWindowsRenameInfo)
+                  (ptr-cast
+                    (__tl_array-data storage)
+                    : (MutPtr fs.FsWindowsRenameInfo))]
+                [name : (MutPtr u16)
+                  (ptr-cast
+                    (ptr-offset (ptr-cast info : (MutPtr u8)) offset)
+                    : (MutPtr u16))]
+                [flags : u32
+                  (cast
+                    (match policy
+                      [(ReplaceExisting) 3]
+                      [(NoReplace) 0])
+                    : u32)]
+                [i : i64 0]
+                (set! (deref info).flags flags)
+                (set! (deref info).root-directory destination)
+                (set! (deref info).name-bytes (cast length : u32))
+                (while (< i (array-length units))
+                  (ptr-write! (ptr-offset name i) (array-ref units i))
+                  (+= i 1))
+                (when (cancel) (return (Publication Cancelled flush)))
+                (cfg
+                  rooted-windows-test
+                  (when
+                    (match test-fault
+                      [(RenameFailure) true]
+                      [_ false])
+                    (return (Publication IoFailure flush))))
+                (Publication
+                  (if (=
+                    (fs.fs-win-set-file-information
+                      source
+                      (cast 22 : i32)
+                      (ptr-cast info : (Ptr u8))
+                      (cast size : u32))
+                    0)
+                    (win32-outcome (io.io-win-get-last-error) IoFailure)
+                    Ok)
+                  flush))]))))))
+
+(cfg
+  windows
+  (define (rename-file!
+    [file : (&mut File)]
+    [parent : (& Directory)]
+    [name : (& str)]
+    [budget : i64]
+    [policy : RenamePolicy]
+    [durability : Durability]
+    [cancel : (-> bool)]) : Publication
+    (unsafe
+      (rename-child!
+        file.state
+        false
+        parent
+        name
+        budget
+        policy
+        durability
+        cancel))))
+
+(cfg
+  windows
+  (define (rename-directory!
+    [dir : (&mut Directory)]
+    [parent : (& Directory)]
+    [name : (& str)]
+    [budget : i64]
+    [policy : RenamePolicy]
+    [durability : Durability]
+    [cancel : (-> bool)]) : Publication
+    (unsafe
+      (rename-child! dir.state true parent name budget policy durability cancel))))
+
+;: Consume only the original exclusive-create authority. Deletion may remain
+;: pending behind a reader even after our close succeeds.
+(cfg
+  windows
+  (unsafe
+    (define (dispose-child! [state : (MutPtr HandleState)] [cancel : (-> bool)]) : Status
+      (unsafe
+        (let
+          [handle : i64 (deref state).handle]
+          [mark : u8 (cast 1 : u8)]
+          (when (= handle -1) (return (Status Closed Closed)))
+          (unless
+            (deref state).owned-child
+            (return (Status Unsupported Closed)))
+          (let
+            [result : Outcome
+              (cond
+                [(cancel) Cancelled]
+                [(cfg
+                    rooted-windows-test
+                    (match test-fault
+                      [(DispositionFailure) true]
+                      [_ false])
+                    false)
+                  IoFailure]
+                [(=
+                    (fs.fs-win-set-file-information
+                      handle
+                      (cast 4 : i32)
+                      (ptr-cast (ptr-addr-of mark) : (Ptr u8))
+                      (cast 1 : u32))
+                    0)
+                  (win32-outcome (io.io-win-get-last-error) IoFailure)]
+                [else DispositionMarked])]
+            (set! (deref state).status (Status result Closed))
+            (close-state! state)
+            (deref state).status))))))
+
+(cfg
+  windows
+  (define (remove-file! [file : (&mut File)] [cancel : (-> bool)]) : Status
+    (unsafe
+      (dispose-child! file.state cancel))))
+
+(cfg
+  windows
+  (define (remove-directory! [dir : (&mut Directory)] [cancel : (-> bool)]) : Status
+    (unsafe
+      (dispose-child! dir.state cancel))))
 
 (cfg test (import stdlib.test))
 
@@ -621,7 +1047,7 @@
     (match (fs.fs-windows-nt-create-result-from-status
       (cast 0xc0000043 : i32)
       -1)
-      [(WindowsNtCreateAccessDenied) true]
+      [(WindowsNtCreateSharingViolation) true]
       [_ false])
     "SHARING_VIOLATION")
   (test.assert-true

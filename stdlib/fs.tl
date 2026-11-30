@@ -471,7 +471,8 @@
   (WindowsNtCreateNameTooLong)
   (WindowsNtCreateUnsupported)
   (WindowsNtCreateCancelled)
-  (WindowsNtCreateFailed))
+  (WindowsNtCreateFailed)
+  (WindowsNtCreateSharingViolation))
 
 ;: Windows object-lookup flag for case-insensitive name matching.
 (define fs-windows-obj-case-insensitive : u32
@@ -571,10 +572,8 @@
       (WindowsNtCreateReparsePoint)]
     [(or (= status (cast 0xc0000034 : i32)) (= status (cast 0xc000003a : i32)))
       (WindowsNtCreateNotFound)]
-    [(or
-        (= status (cast 0xc0000022 : i32))
-        (= status (cast 0xc0000043 : i32))
-        (= status (cast 0xc00000a2 : i32)))
+    [(= status (cast 0xc0000043 : i32)) (WindowsNtCreateSharingViolation)]
+    [(or (= status (cast 0xc0000022 : i32)) (= status (cast 0xc00000a2 : i32)))
       (WindowsNtCreateAccessDenied)]
     [(or (= status (cast 0xc00000ba : i32)) (= status (cast 0xc0000103 : i32)))
       (WindowsNtCreateWrongKind)]
@@ -625,6 +624,7 @@
 (define (windows-nt-create-access-denied? [result : FsWindowsNtCreateResult]) : bool
   (match (windows-nt-create-result-normalize result)
     [(WindowsNtCreateAccessDenied) true]
+    [(WindowsNtCreateSharingViolation) true]
     [_ false]))
 
 ;: Return true for an unclassified native failure.

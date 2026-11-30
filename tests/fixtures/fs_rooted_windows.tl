@@ -3,6 +3,8 @@
 (import stdlib.fs_rooted_windows as rooted)
 (import stdlib.byte_buf)
 (import stdlib.fs)
+(import stdlib.string)
+(import stdlib.iterator)
 
 (define (never) : bool
   false)
@@ -162,10 +164,275 @@
   (rooted.inject! rooted.Normal)
   true)
 
+(define (marked? [s : rooted.Status]) : bool
+  (and
+    (ok? s.close)
+    (match s.operation
+      [(DispositionMarked) true]
+      [_ false])))
+
+(define (read-payload?
+  [reader : (&mut rooted.Reader)]
+  [buf : (&mut byte_buf.ByteBuf)]
+  [expected : (& str)]) : bool
+  (and
+    (match (rooted.read-into! reader (byte_buf.as-mut-bytes buf) 16 never)
+      [(Progress n) (= n (string.string-length expected))]
+      [_ false])
+    (all? [i (iterator.range 0 (string.string-length expected))]
+      (=
+        (byte_buf.get buf i (cast 0 : u8))
+        (cast (string.string-ref expected i) : u8)))
+    (match (rooted.read-into! reader (byte_buf.as-mut-bytes buf) 16 never)
+      [(EndOfFile) true]
+      [_ false])))
+
+(define (publication [dir : (& rooted.Directory)]) : i64
+  (with
+    ([stage (rooted.create-file dir "stage" 255 never) rooted.drop-file]
+      [old (rooted.open-reader dir "PLAIN" 255 never) rooted.drop-reader])
+    (let
+      [data : String "replacement"]
+      [buf : byte_buf.ByteBuf (byte_buf.from-string "................")]
+      (unless
+        (ok?
+          (rooted.write-file!
+            (&mut stage)
+            (byte_buf.str-as-bytes (& data))
+            11
+            false
+            never))
+        (return 20))
+      (rooted.inject! rooted.FlushAndClose)
+      (let
+        [r : rooted.Publication
+          (rooted.rename-file!
+            (&mut stage)
+            dir
+            "unavailable"
+            255
+            rooted.NoReplace
+            rooted.FileData
+            never)]
+        (unless
+          (and
+            (match r.operation
+              [(NotAttempted) true]
+              [_ false])
+            (match r.flush
+              [(FlushFailure) true]
+              [_ false]))
+          (return 35)))
+      (rooted.inject! rooted.RenameFailure)
+      (let
+        [r : rooted.Publication
+          (rooted.rename-file!
+            (&mut stage)
+            dir
+            "unavailable"
+            255
+            rooted.NoReplace
+            rooted.FileData
+            never)]
+        (unless
+          (and
+            (match r.operation
+              [(IoFailure) true]
+              [_ false])
+            (ok? r.flush))
+          (return 36)))
+      (rooted.inject! rooted.Normal)
+      (unless
+        (match (rooted.rename-file!
+          (&mut stage)
+          dir
+          "unavailable"
+          255
+          rooted.NoReplace
+          rooted.Namespace
+          never).operation
+          [(Unsupported) true]
+          [_ false])
+        (return 21))
+      (unless
+        (match (rooted.rename-file!
+          (&mut stage)
+          dir
+          "plain"
+          255
+          rooted.NoReplace
+          rooted.Visible
+          never).operation
+          [(AlreadyExists) true]
+          [_ false])
+        (return 22))
+      (unless
+        (match (rooted.rename-file!
+          (&mut stage)
+          dir
+          "busy"
+          255
+          rooted.ReplaceExisting
+          rooted.Visible
+          never).operation
+          [(SharingViolation) true]
+          [_ false])
+        (return 23))
+      (unless
+        (ok?
+          (rooted.rename-file!
+            (&mut stage)
+            dir
+            "plain"
+            255
+            rooted.ReplaceExisting
+            rooted.FileData
+            never).operation)
+        (return 24))
+      (unless
+        (and
+          (read-payload? (&mut old) (&mut buf) "original")
+          (ok? (rooted.rewind! (&mut old) never))
+          (read-payload? (&mut old) (&mut buf) "original"))
+        (return 25))
+      (rooted.inject! rooted.Query)
+      (with
+        ([failed (rooted.open-reader dir "plain" 255 never) rooted.drop-reader])
+        (let
+          [s : rooted.Status (rooted.reader-status (& failed))]
+          (unless
+            (and
+              (ok? s.close)
+              (match s.operation
+                [(IoFailure) true]
+                [_ false]))
+            (return 39))))
+      (rooted.inject! rooted.Normal)
+      (with
+        ([fresh (rooted.open-reader dir "plain" 255 never) rooted.drop-reader])
+        (unless
+          (match (rooted.read-into!
+            (&mut fresh)
+            (byte_buf.as-mut-bytes (&mut buf))
+            0
+            never)
+            [(ZeroRequest) true]
+            [_ false])
+          (return 26))
+        (unless
+          (match (rooted.read-into!
+            (&mut fresh)
+            (byte_buf.as-mut-bytes (&mut buf))
+            17
+            never)
+            [(ReadError (LengthMismatch)) true]
+            [_ false])
+          (return 27))
+        (rooted.inject! rooted.ReadFailure)
+        (unless
+          (match (rooted.read-into!
+            (&mut fresh)
+            (byte_buf.as-mut-bytes (&mut buf))
+            16
+            never)
+            [(ReadError (IoFailure)) true]
+            [_ false])
+          (return 37))
+        (rooted.inject! rooted.Normal)
+        (unless
+          (read-payload? (&mut fresh) (&mut buf) "replacement")
+          (return 28)))
+      (unless
+        (ok?
+          (rooted.rename-file!
+            (&mut stage)
+            dir
+            "renamed"
+            255
+            rooted.NoReplace
+            rooted.Visible
+            never).operation)
+        (return 29))
+      (with
+        ([replacement
+            (rooted.create-file dir "plain" 255 never)
+            rooted.drop-file])
+        (unless
+          (ok? (finish (&mut replacement) 7).status.operation)
+          (return 30)))
+      (unless (marked? (rooted.remove-file! (&mut stage) never)) (return 31))))
+  (with
+    ([empty
+        (rooted.create-directory dir "empty-dir" 255 never)
+        rooted.drop-directory])
+    (unless
+      (ok?
+        (rooted.rename-directory!
+          (&mut empty)
+          dir
+          "moved-empty"
+          255
+          rooted.NoReplace
+          rooted.Visible
+          never).operation)
+      (return 32))
+    (unless (marked? (rooted.remove-directory! (&mut empty) never)) (return 33)))
+  (with
+    ([full (rooted.create-directory dir "full" 255 never) rooted.drop-directory])
+    (with
+      ([file (rooted.create-file (& full) "member" 255 never) rooted.drop-file])
+      (unless (ok? (rooted.close-file! (&mut file))) (return 40)))
+    (let
+      [s : rooted.Status (rooted.remove-directory! (&mut full) never)]
+      (unless
+        (and
+          (ok? s.close)
+          (match s.operation
+            [(NotEmpty) true]
+            [_ false]))
+        (return 41))))
+  (with
+    ([file (rooted.create-file dir "keep" 255 never) rooted.drop-file])
+    (rooted.inject! rooted.DispositionFailure)
+    (let
+      [s : rooted.Status (rooted.remove-file! (&mut file) never)]
+      (unless
+        (and
+          (match s.operation
+            [(IoFailure) true]
+            [_ false])
+          (ok? s.close))
+        (return 38)))
+    (rooted.inject! rooted.Normal))
+  0)
+
+(define (compete [dir : (& rooted.Directory)]) : bool
+  (let
+    [name : String (string.int->string (fs.process-id))]
+    (with
+      ([source (rooted.create-file dir (& name) 255 never) rooted.drop-file])
+      (match (rooted.rename-file!
+        (&mut source)
+        dir
+        "elected"
+        255
+        rooted.NoReplace
+        rooted.Visible
+        never).operation
+        [(Ok)
+          (with
+            ([marker
+                (rooted.create-file dir (& name) 255 never)
+                rooted.drop-file])
+            (ok? (rooted.file-status (& marker)).operation))]
+        [(AlreadyExists) (marked? (rooted.remove-file! (&mut source) never))]
+        [_ false]))))
+
 (define (main) : i64
   (with
     ([dir (rooted.open-root "." never) rooted.drop-directory])
     (unless (ok? (rooted.directory-status (& dir)).operation) (return 1))
+    (unless (compete (& dir)) (return 34))
     (with
       ([claim (rooted.create-file (& dir) "claim" 255 never) rooted.drop-file])
       (match (rooted.file-status (& claim)).operation
@@ -236,4 +503,9 @@
           (ok? (rooted.close-directory! (&mut child)))
           (closed? (rooted.close-directory! (&mut child))))
         (return 12)))
+    (with
+      ([pub (rooted.open-root "publication" never) rooted.drop-directory])
+      (let
+        [result : i64 (publication (& pub))]
+        (unless (= result 0) (return result))))
     42))

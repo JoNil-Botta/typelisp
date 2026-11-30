@@ -545,14 +545,14 @@ helpers (`file-open`, `file-close`, `file-read-chunk`, `file-write`,
 `IoError` model: mode violations, closed or invalid handles, and unsupported
 operations return structured `IoError` results rather than panicking.
 
-### Windows rooted exclusive creation
+### Windows rooted staging and publication
 
 Import `stdlib.fs_rooted_windows` with the Windows target. Bind the result of
 `open-root` or `create-directory` with `with` and `drop-directory`, and the
 result of `create-file` with `with` and `drop-file`. Inspect `directory-status`
 or `file-status` after acquisition. The selected prefix is caller-trusted.
 The leaf opens its final object with CreateFileW and checks the directory and
-reparse attributes on the acquired handle. Each child operation uses FILE_CREATE
+reparse attributes on the acquired handle. Exclusive child creation uses FILE_CREATE
 relative to the live directory, with reparse refusal and case-insensitive lookup.
 
 The name budget counts UTF-16 code units, up to 32,767 for a child. Validation
@@ -569,6 +569,38 @@ directory close error. Closing poisons the handle before its one close attempt.
 Lexical cleanup covers early exits. Cancellation after creation, short writes
 followed by failure and flush errors can leave a name for the staging owner
 to clean up. Executable intent is returned as metadata.
+
+Use `write-file!` to keep the staging handle after a checked write. Pass it
+to `rename-file!`, or pass an exclusively created directory to
+`rename-directory!`. The destination is one counted component relative to a
+live directory. Both policies use FileRenameInfoEx. `NoReplace` uses zero
+flags and reports an existing entry. `ReplaceExisting` requests replacement
+and POSIX semantics so delete-sharing readers can finish reading the old
+object. Rename applies to the destination entry current at commit time.
+Writers that require identity-based replacement must coordinate separately.
+
+`Visible` requests namespace publication. `FileData` calls FlushFileBuffers
+on the source file before rename. `Namespace` returns Unsupported before
+publication because this backend has no proven directory-entry crash flush.
+The backend requires a local volume GUID and an NTFS or ReFS filesystem
+report for both handles. The returned Publication records the flush and operation
+separately. A failed flush leaves the operation NotAttempted. Rejected information classes return Unsupported.
+Windows can report access denied for either a read-only destination or an
+ACL denial. Sharing violations have a separate outcome.
+
+Use `open-reader` with `drop-reader` and inspect `reader-status`. The open
+requests synchronous data/attribute reads and shares read, write and delete.
+It verifies the acquired disk file's attributes and refuses reparse entries.
+`read-into!` fills caller-initialized mutable bytes, returning a count for
+positive progress, including a short read. EOF, zero request and errors are
+distinct. `rewind!` checks the resulting offset on the same handle. Both
+operations use fixed stack storage.
+
+`remove-file!` and `remove-directory!` submit disposition on the original
+exclusive-create handle and close it once. A renamed child remains the owned
+object. The selected root and independent readers have no cleanup authority.
+DispositionMarked records acceptance. Other open handles can delay removal.
+The close result is recorded independently. Cleanup never reacquires a name.
 
 ### Streaming file read allocation
 

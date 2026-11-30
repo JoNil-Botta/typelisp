@@ -339,7 +339,7 @@ done
 # Assert the production leaf reaches each required Win32/NT boundary, and
 # that its only ntdll reference is the relative create. Replay above checks
 # byte-identical COFF for the same code.
-for symbol in CreateFileW GetFileInformationByHandleEx NtCreateFile WriteFile FlushFileBuffers CloseHandle GetLastError; do
+for symbol in CreateFileW GetFileInformationByHandleEx NtCreateFile WriteFile ReadFile SetFilePointerEx SetFileInformationByHandle GetVolumeInformationByHandleW GetFinalPathNameByHandleW FlushFileBuffers CloseHandle GetLastError; do
     assert_contains "$WORKDIR/rooted_create.forced.s" "    call $symbol"
 done
 if grep '^.extern Nt' "$WORKDIR/rooted_create.forced.s" | grep -vxF '.extern NtCreateFile'; then

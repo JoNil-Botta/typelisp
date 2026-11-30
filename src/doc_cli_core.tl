@@ -179,6 +179,23 @@
   (Ok)
   (Err String))
 
+(define (doc-extract-loaded-file [path : (& str)])
+  (:cold) : doc_extract.ResultDocExtraction
+  (match (compiler_load.compiler-load-canonical-source path)
+    [(or (CanonicalDisk text) (CanonicalEmbedded text))
+      (Ok (doc_extract.doc-extract-source text))]
+    [(CanonicalUnavailable error)
+      (Err
+        (cdiag.compiler-diagnostic-render-tool-source
+          (&
+            (cdiag.compiler-diagnostic-load
+              SourceRead
+              (cdiag.compiler-diagnostic-at-start
+                (string.copy path)
+                (str_cat.str-cat
+                  "doc: cannot read resolved source: "
+                  (io.error-message error)))))))]))
+
 (define (doc-modules-from-paths-into
   [paths : ast.AstDeclPathList]
   [seen : (&mut seen doc_path_map.Map)]
@@ -191,7 +208,7 @@
         (doc_path_map.insert-if-absent-ref! seen (string.copy (& path)) 1)
         (let
           [docs : doc_extract.DocExtraction
-            (try (doc_extract.doc-extract-file (& path)))]
+            (try (doc-extract-loaded-file (& path)))]
           (doc_module_vec.push-ref!
             modules
             (doc_render.DocModule.Module path docs))))
@@ -226,7 +243,7 @@
           1)
           (let
             [docs : doc_extract.DocExtraction
-              (match (doc_extract.doc-extract-file (& path))
+              (match (doc-extract-loaded-file (& path))
                 [(Ok docs) docs]
                 [(Err message) (return (Err (ReadError message)))])]
             [head-modules
@@ -398,7 +415,7 @@
                   source-generated-modules))
                 [(Ok markdown)
                   (doc-publish (& output-path) markdown "markdown" "")]
-                [(Err message) (doc-fail (& message) 134)]))]
+                [(Err message) (doc-fail (& message) 1)]))]
           [(Err error)
             (match error
               [(ReadError message) (events.report-error message)]

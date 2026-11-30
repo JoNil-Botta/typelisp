@@ -3750,9 +3750,15 @@
         (arena.tl_arena_destroy owner))
       unit)))
 
-(define (compiler-load-session-state-note-embedded-module!
+(define compiler-load-stdlib-origin-trusted : i64
+  1)
+(define compiler-load-stdlib-origin-embedded : i64
+  2)
+
+(define (compiler-load-session-state-note-stdlib-origin!
   [state : (& state CompilerLoadSessionState)]
-  [path : (& str)]) : unit
+  [path : (& str)]
+  [embedded? : bool]) : unit
   (let
     [state : CompilerLoadSessionState
       (owned_view.compiler-owned-reference-shared-view state)]
@@ -3761,9 +3767,11 @@
       (compiler-load-session-state-intern
         (owned_view.compiler-owned-shared-view state)
         (compiler-load-canonical-module-id-from-path path))]
-    (compiler-load-session-state-note-embedded-path!
-      (owned_view.compiler-owned-shared-view state)
-      (& source-path))
+    (when
+      embedded?
+      (compiler-load-session-state-note-embedded-path!
+        (owned_view.compiler-owned-shared-view state)
+        (& source-path)))
     ;; The map head belongs to this session. Its nodes outlive load-scoped
     ;; scratch arenas and remain valid until the next session intern reset.
     (in-arena
@@ -3776,12 +3784,24 @@
           (compiler-load-session-state-embedded-module-ids-shared-view
             (owned_view.compiler-owned-shared-view state))
           id
-          1)))))
+          (if embedded?
+            compiler-load-stdlib-origin-embedded
+            (sym_i64_env.sym-i64-lookup-id-or
+              (& (array-ref state.embedded-stdlib-provenance.module-ids 0))
+              id
+              compiler-load-stdlib-origin-trusted)))))))
+
+;; Hydrated and source-equivalent modules are trusted for macro routing,
+;; but hydration did not read the canonical text of their declarations.
+(define (compiler-load-session-state-note-embedded-module!
+  [state : (& state CompilerLoadSessionState)]
+  [path : (& str)]) : unit
+  (compiler-load-session-state-note-stdlib-origin! state path false))
 
 (define (compiler-load-note-embedded-module! [path : (& str)]) : unit
   (let
     [state (compiler-load-active-session-state-shared-view)]
-    (compiler-load-session-state-note-embedded-module! state path)))
+    (compiler-load-session-state-note-stdlib-origin! state path true)))
 
 ;: A stdlib module resolved from a root (or the working directory) whose
 ;: source, prepared as the payload prepares it (inline tests blanked, #8713;
@@ -3843,9 +3863,10 @@
               (compiler-load-session-state-note-stdlib-root!
                 (& state)
                 (& (string.substring (& norm-path) 0 (- path-len suffix-len))))))
-          (compiler-load-session-state-note-embedded-module!
+          (compiler-load-session-state-note-stdlib-origin!
             state
-            (& (str_cat.str-cat "stdlib/" suffix)))
+            (& (str_cat.str-cat "stdlib/" suffix))
+            false)
           (set! (array-ref state.embedded-stdlib-provenance.noted 0) true))))))
 
 (define (compiler-load-session-state-stdlib-proofs
@@ -5834,15 +5855,21 @@
 ;; The bytes an include embeds. An `include-str-lzss` of a TypeLisp `.tl`
 ;; source embeds it with its top-level inline tests blanked (#8713) and its
 ;; prose comments cut (#8659); every other include embeds `contents` exactly.
+;; The compiler-owned stdlib payload packs the disk source alongside that projection.
 (define (compiler-load-include-contents
   [kind : CompilerLoadIncludeKind]
+  [importer-path : (& importer-path str)]
   [include-path : (& include-path str)]
   [contents : String]) : String
   (match kind
     [(LzssString)
-      (if (compiler-load-tl-path? include-path)
-        (ces.compiler-embedded-stdlib-payload-source contents)
-        contents)]
+      (cond
+        [(not (compiler-load-tl-path? include-path)) contents]
+        [(compiler-load-path-suffix?
+            (& (compiler-load-normalize-path importer-path))
+            "src/compiler_embedded_stdlib_payload.tl")
+          (ces.compiler-embedded-stdlib-source-views (& contents))]
+        [else (ces.compiler-embedded-stdlib-payload-source contents)])]
     [_ contents]))
 
 (define (compiler-load-include-from-resolved-with-pools
@@ -5859,6 +5886,7 @@
       name
       (compiler-load-include-contents
         kind
+        (& importer-path)
         (& include-path)
         (compiler-load-session-read-source-text (string.copy resolved)))
       (& importer-path)
@@ -5875,7 +5903,11 @@
           kind
           pools
           name
-          (compiler-load-include-contents kind (& include-path) source)
+          (compiler-load-include-contents
+            kind
+            (& importer-path)
+            (& include-path)
+            source)
           (& importer-path)
           (& include-path)
           (& resolved))]
@@ -6385,9 +6417,10 @@
       [(CompilerLoadNoPath)
         (match (compiler-load-embedded-stdlib-source suffix)
           [(CompilerEmbeddedStdlibSomeSource source)
-            (compiler-load-session-state-note-embedded-module!
+            (compiler-load-session-state-note-stdlib-origin!
               load-state
-              (& (string.copy path)))
+              (& (string.copy path))
+              true)
             (compiler-load-session-state-note-embedded-stdlib-source!
               (owned_view.compiler-owned-shared-view load-state))
             (compiler-load-stdlib-prelude-source-with-roots-cfg-with-pools
@@ -13239,9 +13272,10 @@
                   [program
                     (try
                       (begin
-                        (compiler-load-session-state-note-embedded-module!
+                        (compiler-load-session-state-note-stdlib-origin!
                           load-state
-                          (& (string.copy path)))
+                          (& (string.copy path))
+                          true)
                         (if cache-current
                           (compiler-load-parse-embedded-source-diagnostic-session-id-with-pools
                             (owned_view.compiler-owned-shared-view load-state)
@@ -13698,20 +13732,23 @@
 
 ;; A source module's dotted identity corresponds to a path relative to
 ;; its import root. Generated modules can share that path as provenance.
-(define (compiler-load-module-path-suffix?
-  [path : (& str)]
-  [module-id : i64]
-  [module : (& str)]) : bool
+(define (compiler-load-path-suffix? [path : (& str)] [suffix : (& str)]) : bool
   (let
-    [suffix : String (compiler-load-dotted-module-path-id module-id module)]
-    [start : i64
-      (- (string.string-length path) (string.string-length (& suffix)))]
+    [start : i64 (- (string.string-length path) (string.string-length suffix))]
     (and
       (>= start 0)
       (or
         (= start 0)
         (compiler-load-path-separator? (string.string-ref path (- start 1))))
-      (string.is-string-prefix-at path (& suffix) start))))
+      (string.is-string-prefix-at path suffix start))))
+
+(define (compiler-load-module-path-suffix?
+  [path : (& str)]
+  [module-id : i64]
+  [module : (& str)]) : bool
+  (compiler-load-path-suffix?
+    path
+    (& (compiler-load-dotted-module-path-id module-id module))))
 
 (define (compiler-load-replay-module-id-from-path [path : (& str)]) : String
   (let
@@ -18623,7 +18660,7 @@
 ;: `stdlib/<suffix>` for an embedded suffix, and read from the image (or from a
 ;: disk copy identical to it) this session. A disk file under the cwd's
 ;: `stdlib/` is otherwise stdlib only under a configured stdlib root.
-(define (compiler-load-embedded-stdlib-provider-path? [path : (& str)]) : bool
+(define (compiler-load-embedded-stdlib-path-origin [path : (& str)]) : i64
   (let
     [normalized : String (compiler-load-normalize-path path)]
     [module-ids : sym_i64_env.SymI64Env
@@ -18633,12 +18670,50 @@
             (ptr-addr-of
               compiler-load-active-session-state.embedded-stdlib-provenance.module-ids)))
         0)]
-    (and
-      (compiler-load-embedded-stdlib-contains-path? (& normalized))
+    (if (compiler-load-embedded-stdlib-contains-path? (& normalized))
       (match (ci.intern-lookup
         (compiler-load-canonical-module-id-from-path (& normalized)))
-        [(InternLookupFound id) (sym_i64_env.sym-i64-contains-id module-ids id)]
-        [(InternLookupMissing) false]))))
+        [(InternLookupFound id)
+          (sym_i64_env.sym-i64-lookup-id-or (& module-ids) id 0)]
+        [(InternLookupMissing) 0])
+      0)))
+
+(define (compiler-load-embedded-stdlib-provider-path? [path : (& str)]) : bool
+  (> (compiler-load-embedded-stdlib-path-origin path) 0))
+
+(defenum CompilerLoadCanonicalSource
+  (CanonicalDisk String)
+  (CanonicalEmbedded String)
+  (CanonicalUnavailable io.IoError))
+
+;; Read canonical text for a path from the current resolved declaration graph.
+;; The equivalent-disk proof admits macros but cannot supply source prose.
+;; Prelude paths are logical and may designate a separately resolved root file.
+(define (compiler-load-canonical-source [path : (& str)])
+  (:cold) : CompilerLoadCanonicalSource
+  (let
+    [physical : String (compiler-load-prelude-source-path path false)]
+    [embedded? : bool
+      (and
+        (string.eq (& physical) path)
+        (=
+          (compiler-load-embedded-stdlib-path-origin path)
+          compiler-load-stdlib-origin-embedded)
+        (or
+          (compiler-load-prelude-importer? path)
+          (compiler-load-source-absent? path)))]
+    (if embedded?
+      (match (ces.compiler-embedded-stdlib-lookup-view
+        (compiler-load-stdlib-suffix (& (compiler-load-normalize-path path)))
+        true)
+        [(CompilerEmbeddedStdlibSomeSource text) (CanonicalEmbedded text)]
+        [(CompilerEmbeddedStdlibNoSource)
+          (CanonicalUnavailable (IoNotFound (string.copy path)))])
+      (match (compiler-load-session-state-try-read-source-text
+        (compiler-load-serial-test-session-state)
+        (& physical))
+        [(OkIoString text) (CanonicalDisk text)]
+        [(ErrIoString error) (CanonicalUnavailable error)]))))
 
 ;: Record a `<tli-stdlib>:...` provenance ID hydrated from a prebuilt stdlib
 ;: `.tli` in STATE's provenance arena (#8733).

@@ -2,7 +2,6 @@
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
-(import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.arena)
 (import stdlib.string)
@@ -1885,10 +1884,18 @@
           (compiler-semantic-decl-type ctx env (deref inner) kind name-id name)]
         [_ "macro"])]
     [_
-      (match (tc.tc-lookup-visible-id ctx env name-id)
+      ;; Render the resolved declaration's own type. A visibility lookup can
+      ;; find an unrelated binding with the same name at the use site.
+      (match (tc.tc-top-decl-type ctx decl)
         [(Ok ty) (tc.tc-type-render ty)]
         [(Err _)
-          (match (tc.tc-top-decl-type ctx decl)
+          (match (tc.tc-lookup-persistent-key-id
+            env
+            (tc.tc-module-name-id-by-id-for-session
+              (tc.tc-context-structural-session ctx)
+              (tc.tc-context-module-id ctx)
+              name-id)
+            name-id)
             [(Ok ty) (tc.tc-type-render ty)]
             [(Err _) ""])])]))
 
@@ -5893,17 +5900,14 @@
     [_ unit]))
 
 (define (compiler-semantic-source-for-path
-  [path : String]
+  [path : (& path str)]
   [entry-path : (& entry-path str)]
   [entry-source : (& entry-source str)])
-  (:cold) : String
+  (:cold) : cload.CompilerLoadCanonicalSource
   (cond
-    [(string.eq path entry-path) (string.copy entry-source)]
-    [(and
-        (not (string.eq path ""))
-        (io.file-exists? (owned_view.compiler-owned-shared-view path)))
-      (byte_buf.to-string (io.read-file path))]
-    [else ""]))
+    [(string.eq path entry-path) (CanonicalDisk (string.copy entry-source))]
+    [(string.eq path "") (CanonicalDisk "")]
+    [else (cload.compiler-load-canonical-source path)]))
 
 (define (compiler-semantic-record-macro-call-site!
   [state : CompilerSemanticWalkState]
@@ -6017,7 +6021,12 @@
           (set! cached-path (string.copy (& path)))
           (set!
             cached-source
-            (compiler-semantic-source-for-path path entry-path entry-source))
+            (match (compiler-semantic-source-for-path
+              (& path)
+              entry-path
+              entry-source)
+              [(CanonicalDisk source) source]
+              [_ ""]))
           (set!
             cached-starts
             (source_text.source-text-line-starts (& cached-source)))
@@ -6884,6 +6893,7 @@
             (__tl_make-array i64 13))]
         [cached-path : String ""]
         [cached-source : String ""]
+        [cached-embedded? : bool false]
         [form-search-start : i64 0]
         (for [index (iterator.range 0 (ast.ast-decl-list-len (& decls)))]
           (let
@@ -6923,18 +6933,20 @@
               path-changed
               (set! cached-path (string.copy (& path)))
               (set! form-search-start 0)
+              ;; Parser origins carry line and column. Rebuild byte offsets
+              ;; against this view, since the compile projection drops comments.
+              (set! cached-embedded? false)
               (set!
                 cached-source
-                (cond
-                  [(string.eq path entry-path) (string.copy (& entry-source))]
-                  [(and
-                      (not (string.eq path ""))
-                      (io.file-exists?
-                        (owned_view.compiler-owned-shared-view path)))
-                    (byte_buf.to-string
-                      (io.read-file
-                        (owned_view.compiler-owned-shared-view path)))]
-                  [else ""]))
+                (match (compiler-semantic-source-for-path
+                  (& path)
+                  (& entry-path)
+                  (& entry-source))
+                  [(CanonicalDisk text) text]
+                  [(CanonicalEmbedded text)
+                    (set! cached-embedded? true)
+                    text]
+                  [_ ""]))
               (set! walk-state.path (string.copy (& path)))
               (set! walk-state.source (string.copy (& cached-source)))
               (set!
@@ -7178,6 +7190,7 @@
                           (owned_view.compiler-owned-shared-view span)
                           (and
                             (not generated)
+                            (not cached-embedded?)
                             has-origin
                             (>= span.start-byte 0))
                           provenance))]
@@ -7191,9 +7204,11 @@
                         (+ record-index 1))
                       unit)))]
               [(None) unit])
-            (compiler-semantic-walk-decl!
-              (owned_view.compiler-owned-shared-view walk-state)
-              decl)))
+            (unless
+              cached-embedded?
+              (compiler-semantic-walk-decl!
+                (owned_view.compiler-owned-shared-view walk-state)
+                decl))))
         (tc.tc-context-restore-provider!
           ctx
           previous-provider

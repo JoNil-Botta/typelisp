@@ -1908,3 +1908,31 @@
             compressed-start
             raw-len
             (& (array-ref compiler-lzss-fixed-model-cell 0)))])]))
+
+;; Decode a bounded prefix of a trusted embedded source frame. The final
+;; token may cross the requested boundary into the decoder's match slack.
+(define (compiler-lzss-decode-frame-prefix
+  [payload : (& payload (__tl_dyn-array u8))]
+  [history : (& history (__tl_dyn-array u8))]
+  [raw-limit : i64]
+  [needed : i64]) : CompilerLzssBytes
+  (match (compiler-lzss-frame payload raw-limit)
+    [(Err message) (Err message)]
+    [(Ok raw-len start after)
+      (cond
+        [(and after (= (array-length history) 0))
+          (Err "compiler lzss: frame needs its preset window")]
+        [(>= needed raw-len) (compiler-lzss-decode payload history raw-limit)]
+        [else
+          (compiler-lzss-fixed-model-ensure!)
+          (let
+            [none : (__tl_dyn-array u8) (__tl_make-array u8 0)]
+            (compiler-lzss-decode-after
+              payload
+              start
+              (if after
+                history
+                (& none))
+              needed
+              true
+              (& (array-ref compiler-lzss-fixed-model-cell 0))))])]))

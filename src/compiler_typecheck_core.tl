@@ -43719,19 +43719,33 @@
         [_ (tc-tag-region region ty)])]))
 
 ;; The reserved `program` lifetime confines no value (it outlives every
-;; region), so a field's `program` reference tags nothing.
+;; region), so a field's `program` reference tags nothing. Nor does a lifetime
+;; a field's function type owns (#9090): a value of that type holds nothing of
+;; it, as it stands for every choice (`tc-type-collect-unbound-regions-into`).
 (define (tc-constructor-target-type
   [ctx : TcContext]
   [env : TcTypeEnv]
   [params : ast.AstTypeList]
   [ret : ast.AstType]) : ast.AstType
-  (tc-tag-constructor-region
-    ctx
-    env
-    (tc-tag-reference-lifetimes
+  (let
+    [lifetimes : TcNameIdList
       (tc-name-id-list-without-program
-        (tc-type-list-collect-reference-lifetimes params Nil))
-      ret)))
+        (tc-type-list-collect-reference-lifetimes-at (& params) Nil 0))]
+    [kept : TcNameIdList
+      (if (tc-name-id-list-empty? lifetimes)
+        lifetimes
+        (tc-name-id-list-filter-membership
+          lifetimes
+          (tc-type-list-collect-unbound-regions-at (& params) Nil Nil 0)
+          true))]
+    (tc-tag-constructor-region
+      ctx
+      env
+      (tc-tag-reference-lifetimes
+        (if (= (tc-name-id-list-len kept) (tc-name-id-list-len lifetimes))
+          lifetimes
+          kept)
+        ret))))
 
 (define (tc-project-from-region-container
   [container-ty : ast.AstType]
@@ -43919,13 +43933,14 @@
     context
     true))
 
-;; A constructor field (see `tc-region-can-flow-into-any`).
+;; A constructor field (see `tc-region-can-flow-into-any`). The lifetimes a
+;; function type of the field value owns hold nothing of a region (#9090).
 (define (tc-ensure-constructor-field-can-flow-into
   [env : TcTypeEnv]
   [target-ty : (& target-ty ast.AstType)]
   [value-ty : (& value-ty ast.AstType)]) : ResultTcUnit
   (let
-    [regions (tc-type-collect-regions value-ty)]
+    [regions (tc-type-collect-unbound-regions-into value-ty Nil Nil)]
     (if (tc-name-id-list-empty? regions)
       Ok
       ;; Fields must flow into the construction site. For an inline result,
@@ -52736,6 +52751,201 @@
     [(Region lifetime inner) (Some lifetime inner)]
     [_ (No)]))
 
+;; The owned lifetimes of the function types a conversion is comparing, from
+;; the outermost in: a function type nested in them reads these as fixed, as it
+;; was written in their scope (#9090).
+(define tc-func-coercion-bound-lifetimes : TcNameIdList
+  TcNameIdList.Nil)
+
+;; The lifetimes the function type FN-TY owns as a conversion in ENV reads it
+;; (#9090, SPEC 3.10.4): those its parameter types name outside every nested
+;; function type that are not fixed, as a call through the value reads them
+;; (`tc-call-value-owned-lifetimes`), nor `program`, nor the unconstrained
+;; lifetime, nor bound by an enclosing function type under comparison.
+(define (tc-func-type-coercion-owned-lifetimes
+  [env : TcTypeEnv]
+  [fn-ty : (& fn-ty ast.AstType)]) : TcNameIdList
+  (match fn-ty
+    [(Func params _)
+      (let
+        [cursor : TcNameIdList
+          (tc-name-id-list-without-program
+            (tc-type-list-collect-function-lifetimes-at params true false Nil 0))]
+        [out : TcNameIdList Nil]
+        (while (not (tc-name-id-list-empty? cursor))
+          (let
+            [lifetime : i64 (tc-name-id-list-head cursor)]
+            (unless
+              (or
+                (= lifetime (tc-unconstrained-lifetime-id))
+                (tc-lifetime-lexically-fixed? env lifetime)
+                (tc-name-id-list-contains
+                  tc-func-coercion-bound-lifetimes
+                  lifetime)
+                (tc-name-id-list-contains out lifetime))
+              (set! out (tc-name-id-list-add out lifetime))))
+          (set! cursor (tc-name-id-list-rest cursor)))
+        out)]
+    [_ Nil]))
+
+;; Whether a parameter of the function type FN-TY carries an `:invalidate`
+;; effect.
+(define (tc-func-type-has-invalidate-param? [fn-ty : (& fn-ty ast.AstType)]) : bool
+  (match fn-ty
+    [(Func params _)
+      (let
+        [index : i64 0]
+        [found : bool false]
+        (while (and (not found) (< index (ast.ast-type-list-len params)))
+          (when
+            (tc-type-invalidate-param?
+              (&
+                (ast.ty-node-get
+                  (ast.ast-type-list-get
+                    params
+                    index
+                    (ast.ast-type-id-fallback)))))
+            (set! found true))
+          (+= index 1))
+        found)]
+    [_ false]))
+
+;; Whether SUBST takes a lifetime of OWNED to another name ACTUAL already has,
+;; which a nested function type of ACTUAL may own: the renaming would capture
+;; it.
+(define (tc-func-type-instantiation-captures?
+  [subst : TcLifetimeSubst]
+  [owned : TcNameIdList]
+  [actual : (& actual ast.AstType)]) : bool
+  (let
+    [names : TcNameIdList
+      (tc-type-collect-reference-lifetimes (ast.clone-ast-type actual))]
+    [cursor : TcNameIdList owned]
+    [captures : bool false]
+    (while (and (not captures) (not (tc-name-id-list-empty? cursor)))
+      (let
+        [from : i64 (tc-name-id-list-head cursor)]
+        (match (tc-lifetime-subst-lookup subst from)
+          [(Some to)
+            (when
+              (and (not (= to from)) (tc-name-id-list-contains names to))
+              (set! captures true))]
+          [(No) unit]))
+      (set! cursor (tc-name-id-list-rest cursor)))
+    captures))
+
+;; ACTUAL with the lifetimes OWNED, those it owns, chosen for a conversion to
+;; EXPECTED (#9090): by place, as a call chooses them for its arguments, so an
+;; owned lifetime meets the other type's lifetime in the same place whatever
+;; either is spelled. ACTUAL itself when the shapes do not match or the choice
+;; would capture a name.
+(define (tc-func-type-instantiate-for
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [owned : TcNameIdList]
+  [expected : (& expected ast.AstType)]
+  [actual : (& actual ast.AstType)]) : ast.AstType
+  (if (tc-name-id-list-empty? owned)
+    (ast.clone-ast-type actual)
+    (let
+      ;; Every lifetime of ACTUAL, the formal side, is a formal here, so each
+      ;; place is recorded and none compared (a nested function type's own
+      ;; lifetimes are its conversion's); only OWNED are then chosen.
+      [formals : ast.AstLifetimeList
+        (tc-name-id-list-to-lifetime-list
+          (tc-type-collect-reference-lifetimes (ast.clone-ast-type actual)))]
+      (match (tc-infer-lifetime-subst-from-type
+        ctx
+        env
+        (ast.clone-ast-lifetime-list (& formals))
+        Nil
+        (ast.clone-ast-type actual)
+        (ast.clone-ast-type expected)
+        (TcVarianceContravariant))
+        [(Ok log)
+          (let
+            [solved : TcLifetimeSubst
+              (tc-call-lifetime-solve env (& formals) log)]
+            [subst : TcLifetimeSubst Nil]
+            [cursor : TcNameIdList owned]
+            (while (not (tc-name-id-list-empty? cursor))
+              (let
+                [from : i64 (tc-name-id-list-head cursor)]
+                (match (tc-lifetime-subst-lookup solved from)
+                  [(Some to)
+                    (set!
+                      subst
+                      (tc-lifetime-subst-push-kind
+                        subst
+                        from
+                        to
+                        (tc-lifetime-subst-binding-kind)))]
+                  [(No) unit]))
+              (set! cursor (tc-name-id-list-rest cursor)))
+            (if (tc-func-type-instantiation-captures? subst owned actual)
+              (ast.clone-ast-type actual)
+              (tc-lifetime-subst-type subst (ast.clone-ast-type actual))))]
+        [(Err _) (ast.clone-ast-type actual)]))))
+
+;; Whether a value of function type ACTUAL converts to function type EXPECTED
+;; (#9090, SPEC 3.10.4). The lifetimes ACTUAL owns hold for every choice, so
+;; they are chosen first (`tc-func-type-instantiate-for`); the lifetimes
+;; EXPECTED owns stay as they are, related to no other, so what converts holds
+;; for every choice a later call makes. A fixed lifetime is never chosen.
+;; Parameters then convert contravariantly and the result covariantly, with
+;; both types' owned lifetimes fixed for the function types nested in them.
+(define (tc-func-type-coercible?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expected : ast.AstType]
+  [actual : ast.AstType]) : bool
+  (let
+    [outer : TcNameIdList tc-func-coercion-bound-lifetimes]
+    [expected-owned : TcNameIdList
+      (tc-func-type-coercion-owned-lifetimes env (& expected))]
+    ;; A parameter's `:invalidate` effect names its region, which the effect
+    ;; and ownership checks pair by spelling: such a type is not renamed.
+    [actual-owned : TcNameIdList
+      (if (or
+        (tc-func-type-has-invalidate-param? (& expected))
+        (tc-func-type-has-invalidate-param? (& actual)))
+        Nil
+        (tc-func-type-coercion-owned-lifetimes env (& actual)))]
+    [instantiated : ast.AstType
+      (tc-func-type-instantiate-for
+        ctx
+        env
+        actual-owned
+        (& expected)
+        (& actual))]
+    (set!
+      tc-func-coercion-bound-lifetimes
+      (tc-name-id-list-add-all
+        (tc-name-id-list-add-all outer expected-owned)
+        actual-owned))
+    (let
+      [result : bool
+        (match expected
+          [(Func expected-params expected-ret)
+            (match instantiated
+              [(Func actual-params actual-ret)
+                (and
+                  (tc-type-list-coercible?
+                    ctx
+                    env
+                    (ast.ast-type-list-box-shared-view expected-params)
+                    (ast.ast-type-list-box-shared-view actual-params)
+                    true)
+                  (tc-type-coercible-core?
+                    ctx
+                    env
+                    (ast.ty-node-get expected-ret)
+                    (ast.ty-node-get actual-ret)))]
+              [_ false])]
+          [_ false])]
+      (set! tc-func-coercion-bound-lifetimes outer)
+      result)))
+
 (define (tc-type-coercible-nonregion-core?
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -52749,18 +52959,11 @@
       [(Func expected-params expected-ret)
         (match actual
           [(Func actual-params actual-ret)
-            (and
-              (tc-type-list-coercible?
-                ctx
-                env
-                (ast.ast-type-list-box-shared-view expected-params)
-                (ast.ast-type-list-box-shared-view actual-params)
-                true)
-              (tc-type-coercible-core?
-                ctx
-                env
-                (ast.ty-node-get expected-ret)
-                (ast.ty-node-get actual-ret)))]
+            (tc-func-type-coercible?
+              ctx
+              env
+              (Func expected-params expected-ret)
+              (Func actual-params actual-ret))]
           [_ false])]
       [(Tuple expected-elems)
         (match actual
@@ -52947,7 +53150,7 @@
 (define (tc-lifetime-diagnostic-name [role : String] [name : i64])
   (:cold) : String
   (cond
-    [(tc-elaborated-lifetime-hidden? name) "the signature's elided lifetime"]
+    [(tc-elaborated-lifetime-hidden? name) "an elided lifetime"]
     [(= name (tc-unconstrained-lifetime-id)) "an unconstrained lifetime"]
     [else
       (str_cat.str-cat role " lifetime `" (tc-lifetime-name-render name) "`")]))
@@ -52975,11 +53178,15 @@
       (tc-name-id-list-empty? required-lifetimes))
       (str_cat.str-cat "; " label " is invariant")
       (str_cat.str-cat
-        "; source lifetime `"
-        (tc-lifetime-name-render (tc-name-id-list-head source-lifetimes))
-        "` cannot satisfy required lifetime `"
-        (tc-lifetime-name-render (tc-name-id-list-head required-lifetimes))
-        "` because "
+        "; "
+        (tc-lifetime-diagnostic-name
+          "source"
+          (tc-name-id-list-head source-lifetimes))
+        " cannot satisfy "
+        (tc-lifetime-diagnostic-name
+          "required"
+          (tc-name-id-list-head required-lifetimes))
+        " because "
         label
         " is invariant"))))
 
@@ -53039,11 +53246,15 @@
       (tc-name-id-list-empty? required-lifetimes))
       (str_cat.str-cat "; " label " failed")
       (str_cat.str-cat
-        "; source lifetime `"
-        (tc-lifetime-name-render (tc-name-id-list-head source-lifetimes))
-        "` cannot satisfy required lifetime `"
-        (tc-lifetime-name-render (tc-name-id-list-head required-lifetimes))
-        "` because "
+        "; "
+        (tc-lifetime-diagnostic-name
+          "source"
+          (tc-name-id-list-head source-lifetimes))
+        " cannot satisfy "
+        (tc-lifetime-diagnostic-name
+          "required"
+          (tc-name-id-list-head required-lifetimes))
+        " because "
         label
         " failed"))))
 

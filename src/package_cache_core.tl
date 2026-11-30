@@ -54,27 +54,31 @@
   [root : (& str)]
   [digest : (& str)]
   [records : (& records codec.GitCheckoutInventory)]) : unit
-  (for [i (iterator.range 0 inputs.indexes.len)]
-    (when
-      (string.eq (& (array-ref inputs.indexes.slots i).root) root)
-      (return unit)))
   (let
-    [blobs : blob_map.Map
-      (blob_map.with-capacity (array-length records.entries))]
-    (for [i (iterator.range 0 (array-length records.entries))]
-      (let
-        [entry : (& records codec.GitInventoryEntry)
-          (& (array-ref records.entries i))]
-        (match (& entry.kind)
-          [(Directory) unit]
-          [(or (Regular) (Executable))
-            (blob_map.insert-ref!
-              (&mut blobs)
-              (string.copy (& entry.path))
-              (string.copy (& entry.object-id)))])))
-    (source_indexes.push-ref!
-      (&mut inputs.indexes)
-      (PackageSourceIndex (string.copy root) (string.copy digest) blobs))))
+    [canonical-root (fs.path-normalize root)]
+    (for [i (iterator.range 0 inputs.indexes.len)]
+      (when
+        (string.eq
+          (& (array-ref inputs.indexes.slots i).root)
+          (& canonical-root))
+        (return unit)))
+    (let
+      [blobs : blob_map.Map
+        (blob_map.with-capacity (array-length records.entries))]
+      (for [i (iterator.range 0 (array-length records.entries))]
+        (let
+          [entry : (& records codec.GitInventoryEntry)
+            (& (array-ref records.entries i))]
+          (match (& entry.kind)
+            [(Directory) unit]
+            [(or (Regular) (Executable))
+              (blob_map.insert-ref!
+                (&mut blobs)
+                (string.copy (& entry.path))
+                (string.copy (& entry.object-id)))])))
+      (source_indexes.push-ref!
+        (&mut inputs.indexes)
+        (PackageSourceIndex canonical-root (string.copy digest) blobs)))))
 
 (define (package-source-inputs-restore!
   [inputs : (&mut PackageSourceInputs)]

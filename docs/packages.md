@@ -207,6 +207,9 @@ inspected successfully. Run `typelisp cache --help` for the supported commands
 and options. The CLI rejects unknown commands or options, positional arguments,
 missing or duplicate option values, and unsupported message formats.
 
+To enable Bash completion for these commands, run
+`source scripts/typelisp-cache-completion.sh` from the repository checkout.
+
 Normal TypeLisp package dependencies belong to executable roots. A `staticlib`
 must be dependency-free: if it declares `(dependencies ...)`, validation stops
 at the first alias before resolving a local path or fetching a Git source. Move

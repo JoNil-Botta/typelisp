@@ -119,7 +119,7 @@ Global Options:
 
 Common Command Options:
     --message-format <human|json>  Machine events for build, check, compile,
-                                   doc, lint, run, new, init, and clean
+                                   doc, lint, run, new, init, clean, and cache
     --message-format json-telemetry  Include compiler timings and cache data for build, check, and compile
     --target <target>              linux-x86_64 or windows-x86_64
     --backend-mode <mode>          scalar, sse2, avx2, or avx512

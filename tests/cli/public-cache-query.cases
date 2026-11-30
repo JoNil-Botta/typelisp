@@ -49,9 +49,10 @@ stderr empty
 
 step location
 cwd p
-exec env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" "{{compiler}}" cache location --message-format json > "{{dir}}/location"
+exec env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" PATH="{{dir}}/bin:$PATH" CACHE_QUERY_GIT_LOG="{{gitlog}}" "{{compiler}}" cache location --message-format json > "{{dir}}/location"
 stderr empty
 sh jq -es 'map(.kind) == ["cache-location","command-status"] and .[0].origin == "default" and (.[0].root | endswith("/p/target/typelisp/cache/packages/v1")) and (.[0].manifest_path | endswith("/p/typelisp.pkg"))' "{{dir}}/location" >/dev/null
+test ! -e "{{dir}}/p/target"
 
 step subdirectory-location
 cwd p/sub
@@ -67,6 +68,12 @@ cwd p
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache location --manifest-path ./typelisp.pkg --message-format json > "{{dir}}/configured-explicit"
 stderr empty
 sh cmp "{{dir}}/configured" "{{dir}}/configured-explicit"
+test ! -e "{{dir}}/prefs/typelisp/cache"
+
+step configured-status
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" PATH="{{dir}}/bin:$PATH" CACHE_QUERY_GIT_LOG="{{gitlog}}" "{{compiler}}" cache status --manifest-path ./typelisp.pkg --message-format json > "{{dir}}/configured-status"
+stderr empty
+sh jq -es --slurpfile location "{{dir}}/configured" '.[0] == $location[0] and .[1].state == "missing" and .[2].state == "missing" and .[-1].exit_code == 0' "{{dir}}/configured-status" >/dev/null
 test ! -e "{{dir}}/prefs/typelisp/cache"
 
 step missing-root-and-lock
@@ -145,8 +152,36 @@ run cache {{each}} --help
 stdout empty
 stderr contains typelisp cache location
 stderr contains typelisp cache status
+stderr contains --manifest-path <path>
 stderr contains --message-format <human|json>
 stderr contains without verifying source integrity
+
+case cq-completion
+file completion-check.sh
+source "$1"
+expect() {
+    local expected=$1
+    shift
+    COMP_WORDS=(typelisp "$@")
+    COMP_CWORD=$((${#COMP_WORDS[@]} - 1))
+    _typelisp_cache_complete
+    [[ ${COMPREPLY[*]} == "$expected" ]]
+}
+expect cache ca
+expect 'location status --help -h' cache ''
+expect location cache lo
+expect status cache st
+expect '--manifest-path --message-format --help -h' cache location ''
+expect '--manifest-path --message-format --help -h' cache status ''
+expect 'human json' cache location --message-format ''
+expect json cache status --message-format j
+expect --manifest-path cache status --message-format json --
+expect '' cache status --manifest-path typelisp.pkg --message-format json --
+expect '' cache verify --
+touch 'custom manifest.pkg'
+expect 'custom manifest.pkg' cache status --manifest-path cust
+end-file
+sh cd "{{dir}}" && bash -e ./completion-check.sh "{{root}}/scripts/typelisp-cache-completion.sh"
 
 case cq-errors
 step no-subcommand
@@ -163,10 +198,26 @@ step invalid-format
 run cache status --message-format json-telemetry
 exit 1
 stderr contains --message-format requires human or json
+step absent-format-value
+run cache location --message-format
+exit 1
+stderr contains --message-format requires human or json
+step duplicate-format
+run cache location --message-format human --message-format json
+exit 1
+stderr contains duplicate --message-format
 step invalid-manifest-option
 run cache status --manifest-path
 exit 1
 stderr contains --manifest-path requires a value
+step duplicate-manifest-option
+run cache status --manifest-path first.pkg --manifest-path second.pkg
+exit 1
+stderr contains --manifest-path was provided more than once
+step missing-explicit-manifest
+run cache location --manifest-path "{{dir}}/absent.pkg"
+exit 1
+stderr contains package manifest is missing or is not a regular file
 step wrong-manifest-type
 run cache status --manifest-path "{{dir}}"
 exit 1

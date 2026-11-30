@@ -96,17 +96,44 @@
       [else (or (= code 33) (and (>= code 37) (<= code 38)) (= code 95))])))
 
 ;; Use the same byte membership in the lexer entry and the symbol-run scan.
+;; Class codes: 0 = not a symbol char, 1 = ordinary symbol char, 2 = ':'.
 (define (make-symbol-byte-table) : (Array u8 256)
   (let
     [classes : (Array u8 256) (make-array u8 256)]
     (for [byte (iterator.range 0 256)]
-      (when
-        (is-symbol-char (cast byte : char))
-        (set! (array-ref classes byte) (cast 1 : u8))))
+      (let
+        [c : char (cast byte : char)]
+        (when
+          (is-symbol-char c)
+          (set!
+            (array-ref classes byte)
+            (if (= c ':')
+              (cast 2 : u8)
+              (cast 1 : u8))))))
     classes))
 
 (define symbol-byte-table : (Array u8 256)
   (make-symbol-byte-table))
+
+;; Fast start-of-symbol table: 1 for symbol characters that unconditionally
+;; begin a symbol token (excludes digits 0..9, '-', and ':').
+(define (make-fast-symbol-start-table) : (Array u8 256)
+  (let
+    [classes : (Array u8 256) (make-array u8 256)]
+    (for [byte (iterator.range 0 256)]
+      (let
+        [c : char (cast byte : char)]
+        (when
+          (and
+            (is-symbol-char c)
+            (not (is-digit c))
+            (not (= c '-'))
+            (not (= c ':')))
+          (set! (array-ref classes byte) (cast 1 : u8)))))
+    classes))
+
+(define fast-symbol-start-table : (Array u8 256)
+  (make-fast-symbol-start-table))
 
 (define (lexer-intern-source-slice-id
   [owner : (LexerInternOwner intern-state)]
@@ -408,16 +435,14 @@
       (while (< end n)
         (let
           [code : u8 (ptr-read (ptr-offset bytes end))]
-          (when
-            (or
-              (=
-                (ptr-read (ptr-offset classes (cast code : i64)))
-                (cast 0 : u8))
+          [cls : u8 (ptr-read (ptr-offset classes (cast code : i64)))]
+          (unless
+            (= cls (cast 1 : u8))
+            (unless
               (and
-                (= code (cast ':' : u8))
-                (> end start)
-                (not (symbol-slice-eq? src start end "pkg"))))
-            (return end)))
+                (= cls (cast 2 : u8))
+                (or (= end start) (symbol-slice-eq? src start end "pkg")))
+              (return end))))
         (+= end 1))
       end)))
 
@@ -662,6 +687,12 @@
   (let
     [i : i64 0]
     [n : i64 (string.string-length src)]
+    [src-ptr : (Ptr u8)
+      (unsafe
+        (string-data src))]
+    [fast-sym-ptr : (Ptr u8)
+      (unsafe
+        (ptr-cast (__tl_array-data fast-symbol-start-table) : (Ptr u8)))]
     [count : i64 0]
     [line : i64 1]
     [col : i64 1]
@@ -669,106 +700,153 @@
     [message : String ""]
     [err-pos : i64 0]
     [limit : i64 (array-length lex-spanned-token-buffer)]
+    [buf-data : (MutPtr token.SpannedToken)
+      (unsafe
+        (ptr-cast
+          (__tl_array-data lex-spanned-token-buffer)
+          : (MutPtr token.SpannedToken)))]
     (begin
       (cfg compile-profile (lexer-intern-profile-note-source-bytes owner n))
       (while (and (< i n) ok)
         (when
           (> (+ count 2) limit)
           (spanned-token-buffer-ensure! (+ count 2) count)
-          (set! limit (array-length lex-spanned-token-buffer)))
+          (set! limit (array-length lex-spanned-token-buffer))
+          (set!
+            buf-data
+            (unsafe
+              (ptr-cast
+                (__tl_array-data lex-spanned-token-buffer)
+                : (MutPtr token.SpannedToken)))))
         (let
-          [c : char (__tl_string_ref src i)]
+          [b : u8
+            (unsafe
+              (ptr-read (ptr-offset src-ptr i)))]
+          [c : char (cast b : char)]
           (cond
-            [(is-space c)
-              (if (= c '\n')
-                (begin
-                  (+= line 1)
-                  (set! col 1))
-                (+= col 1))
-              (+= i 1)]
-            [(= c '(')
-              (set!
-                (array-ref lex-spanned-token-buffer count)
-                (token.spanned-token-new LParen line col))
-              (+= count 1)
+            [(= b (cast 32 : u8))
+              (let
+                [space-start : i64 i]
+                (+= i 1)
+                (while (and
+                  (< i n)
+                  (=
+                    (unsafe
+                      (ptr-read (ptr-offset src-ptr i)))
+                    (cast 32 : u8)))
+                  (+= i 1))
+                (+= col (- i space-start)))]
+            [(= b (cast 10 : u8))
+              (+= line 1)
               (+= i 1)
-              (+= col 1)]
-            [(= c '[')
-              (set!
-                (array-ref lex-spanned-token-buffer count)
-                (token.spanned-token-new LBracket line col))
+              (let
+                [indent-start : i64 i]
+                (while (and
+                  (< i n)
+                  (=
+                    (unsafe
+                      (ptr-read (ptr-offset src-ptr i)))
+                    (cast 32 : u8)))
+                  (+= i 1))
+                (set! col (+ 1 (- i indent-start))))]
+            [(= c '(')
+              (unsafe
+                (ptr-write!
+                  (ptr-offset buf-data count)
+                  (token.SpannedToken LParen (cast line : i32) (cast col : i32))))
               (+= count 1)
               (+= i 1)
               (+= col 1)]
             [(= c ')')
-              (set!
-                (array-ref lex-spanned-token-buffer count)
-                (token.spanned-token-new RParen line col))
+              (unsafe
+                (ptr-write!
+                  (ptr-offset buf-data count)
+                  (token.SpannedToken RParen (cast line : i32) (cast col : i32))))
+              (+= count 1)
+              (+= i 1)
+              (+= col 1)]
+            [(= c '[')
+              (unsafe
+                (ptr-write!
+                  (ptr-offset buf-data count)
+                  (token.SpannedToken
+                    LBracket
+                    (cast line : i32)
+                    (cast col : i32))))
               (+= count 1)
               (+= i 1)
               (+= col 1)]
             [(= c ']')
-              (set!
-                (array-ref lex-spanned-token-buffer count)
-                (token.spanned-token-new RBracket line col))
+              (unsafe
+                (ptr-write!
+                  (ptr-offset buf-data count)
+                  (token.SpannedToken
+                    RBracket
+                    (cast line : i32)
+                    (cast col : i32))))
               (+= count 1)
               (+= i 1)
               (+= col 1)]
-            [(= c '\'')
+            [(!=
+                (unsafe
+                  (ptr-read (ptr-offset fast-sym-ptr (cast b : i64))))
+                (cast 0 : u8))
               (let
-                [token-line : i64 line]
-                [token-col : i64 col]
-                (match (apostrophe-char-literal-result src i n)
-                  [(Ok value end)
-                    (set!
-                      (array-ref lex-spanned-token-buffer count)
-                      (token.spanned-token-new
-                        (Char value)
-                        token-line
-                        token-col))
+                [end : i64 (scan-symbol-end src i n)]
+                (unsafe
+                  (ptr-write!
+                    (ptr-offset buf-data count)
+                    (token.SpannedToken
+                      (Sym
+                        (token.token-intern-payload
+                          (lexer-intern-source-slice-id owner src i (- end i))))
+                      (cast line : i32)
+                      (cast col : i32))))
+                (+= count 1)
+                (+= col (- end i))
+                (set! i end))]
+            [(= c ':')
+              (let
+                [end : i64 (colon-token-end src i n)]
+                (if (> end (+ i 1))
+                  (begin
+                    (unsafe
+                      (ptr-write!
+                        (ptr-offset buf-data count)
+                        (token.SpannedToken
+                          (Sym
+                            (token.token-intern-payload
+                              (lexer-intern-source-slice-id
+                                owner
+                                src
+                                i
+                                (- end i))))
+                          (cast line : i32)
+                          (cast col : i32))))
                     (+= count 1)
                     (+= col (- end i))
-                    (set! i end)]
-                  [(Err err)
-                    (set! ok false)
-                    (set! message err)
-                    (set! err-pos i)]
-                  [(No)
-                    (set!
-                      (array-ref lex-spanned-token-buffer count)
-                      (token.spanned-token-new Quote line col))
+                    (set! i end))
+                  (begin
+                    (unsafe
+                      (ptr-write!
+                        (ptr-offset buf-data count)
+                        (token.SpannedToken
+                          (Sym
+                            (token.token-intern-payload
+                              (colon-intern-id owner src i)))
+                          (cast line : i32)
+                          (cast col : i32))))
                     (+= count 1)
-                    (+= i 1)
-                    (+= col 1)]))]
-            [(= c '`')
-              (set!
-                (array-ref lex-spanned-token-buffer count)
-                (token.spanned-token-new Backtick line col))
-              (+= count 1)
-              (+= i 1)
-              (+= col 1)]
-            [(= c ',')
-              (if (< (+ i 1) n)
-                (if (= (__tl_string_ref src (+ i 1)) '@')
-                  (begin
-                    (set!
-                      (array-ref lex-spanned-token-buffer count)
-                      (token.spanned-token-new CommaAt line col))
-                    (+= i 2)
-                    (+= col 2))
-                  (begin
-                    (set!
-                      (array-ref lex-spanned-token-buffer count)
-                      (token.spanned-token-new Comma line col))
-                    (+= i 1)
-                    (+= col 1)))
-                (begin
-                  (set!
-                    (array-ref lex-spanned-token-buffer count)
-                    (token.spanned-token-new Comma line col))
-                  (+= i 1)
-                  (+= col 1)))
-              (+= count 1)]
+                    (+= col 1)
+                    (+= i 1))))]
+            [(or (= c '\t') (= c '\r'))
+              (+= col 1)
+              (+= i 1)]
+            [(= c ';')
+              (let
+                [end : i64 (scan-comment-end src (+ i 1) n)]
+                (+= col (- end i))
+                (set! i end))]
             [(= c '"')
               (let
                 [start : i64 (+ i 1)]
@@ -785,12 +863,13 @@
                               text
                               0
                               (string.string-length text))]
-                          (set!
-                            (array-ref lex-spanned-token-buffer count)
-                            (token.spanned-token-new
-                              (Str (token.token-intern-payload string-id))
-                              token-line
-                              token-col))
+                          (unsafe
+                            (ptr-write!
+                              (ptr-offset buf-data count)
+                              (token.SpannedToken
+                                (Str (token.token-intern-payload string-id))
+                                (cast token-line : i32)
+                                (cast token-col : i32))))
                           (+= count 1)
                           (match (advance-position src i (+ end 1) line col)
                             [(Position next-line next-col)
@@ -805,11 +884,6 @@
                     (set! ok false)
                     (set! message err)
                     (set! err-pos i)]))]
-            [(= c ';')
-              (let
-                [end : i64 (scan-comment-end src (+ i 1) n)]
-                (+= col (- end i))
-                (set! i end))]
             [(or (is-digit c) (negative-number-start? src i n))
               (match (scan-number-end-result src i n)
                 [(Ok end)
@@ -817,20 +891,22 @@
                     [token-line : i64 line]
                     [token-col : i64 col]
                     (if (number-float? src i end n)
-                      (set!
-                        (array-ref lex-spanned-token-buffer count)
-                        (token.spanned-token-new
-                          (Float (string.substring src i (- end i)))
-                          token-line
-                          token-col))
-                      (set!
-                        (array-ref lex-spanned-token-buffer count)
-                        (token.spanned-token-new
-                          (Int
-                            (number-int-value src i end n)
-                            (number-int-source-text src i end n))
-                          token-line
-                          token-col)))
+                      (unsafe
+                        (ptr-write!
+                          (ptr-offset buf-data count)
+                          (token.SpannedToken
+                            (Float (string.substring src i (- end i)))
+                            (cast token-line : i32)
+                            (cast token-col : i32))))
+                      (unsafe
+                        (ptr-write!
+                          (ptr-offset buf-data count)
+                          (token.SpannedToken
+                            (Int
+                              (number-int-value src i end n)
+                              (number-int-source-text src i end n))
+                            (cast token-line : i32)
+                            (cast token-col : i32)))))
                     (+= count 1)
                     (+= col (- end i))
                     (set! i end))]
@@ -838,45 +914,97 @@
                   (set! ok false)
                   (set! message err)
                   (set! err-pos i)])]
-            [(= c ':')
+            [(= c '\'')
               (let
-                [end : i64 (colon-token-end src i n)]
-                (if (> end (+ i 1))
-                  (begin
-                    (set!
-                      (array-ref lex-spanned-token-buffer count)
-                      (token.spanned-token-new
-                        (Sym
-                          (token.token-intern-payload
-                            (lexer-intern-source-slice-id owner src i (- end i))))
-                        line
-                        col))
+                [token-line : i64 line]
+                [token-col : i64 col]
+                (match (apostrophe-char-literal-result src i n)
+                  [(Ok value end)
+                    (unsafe
+                      (ptr-write!
+                        (ptr-offset buf-data count)
+                        (token.SpannedToken
+                          (Char value)
+                          (cast token-line : i32)
+                          (cast token-col : i32))))
                     (+= count 1)
                     (+= col (- end i))
-                    (set! i end))
-                  (begin
-                    (set!
-                      (array-ref lex-spanned-token-buffer count)
-                      (token.spanned-token-new
-                        (Sym
-                          (token.token-intern-payload
-                            (colon-intern-id owner src i)))
-                        line
-                        col))
+                    (set! i end)]
+                  [(Err err)
+                    (set! ok false)
+                    (set! message err)
+                    (set! err-pos i)]
+                  [(No)
+                    (unsafe
+                      (ptr-write!
+                        (ptr-offset buf-data count)
+                        (token.SpannedToken
+                          Quote
+                          (cast line : i32)
+                          (cast col : i32))))
                     (+= count 1)
-                    (+= col 1)
-                    (+= i 1))))]
+                    (+= i 1)
+                    (+= col 1)]))]
+            [(= c '`')
+              (unsafe
+                (ptr-write!
+                  (ptr-offset buf-data count)
+                  (token.SpannedToken
+                    Backtick
+                    (cast line : i32)
+                    (cast col : i32))))
+              (+= count 1)
+              (+= i 1)
+              (+= col 1)]
+            [(= c ',')
+              (if (< (+ i 1) n)
+                (if (=
+                  (unsafe
+                    (ptr-read (ptr-offset src-ptr (+ i 1))))
+                  (cast '@' : u8))
+                  (begin
+                    (unsafe
+                      (ptr-write!
+                        (ptr-offset buf-data count)
+                        (token.SpannedToken
+                          CommaAt
+                          (cast line : i32)
+                          (cast col : i32))))
+                    (+= i 2)
+                    (+= col 2))
+                  (begin
+                    (unsafe
+                      (ptr-write!
+                        (ptr-offset buf-data count)
+                        (token.SpannedToken
+                          Comma
+                          (cast line : i32)
+                          (cast col : i32))))
+                    (+= i 1)
+                    (+= col 1)))
+                (begin
+                  (unsafe
+                    (ptr-write!
+                      (ptr-offset buf-data count)
+                      (token.SpannedToken
+                        Comma
+                        (cast line : i32)
+                        (cast col : i32))))
+                  (+= i 1)
+                  (+= col 1)))
+              (+= count 1)]
             [(is-symbol-char c)
               (let
                 [end : i64 (scan-symbol-end src i n)]
-                (set!
-                  (array-ref lex-spanned-token-buffer count)
-                  (token.spanned-token-new
-                    (Sym
-                      (token.token-intern-payload
-                        (lexer-intern-source-slice-id owner src i (- end i))))
-                    line
-                    col))
+                (unsafe
+                  (ptr-write!
+                    (ptr-offset buf-data count)
+                    (token.SpannedToken
+                      (Sym
+                        (token.token-intern-payload
+                          (lexer-intern-source-slice-id owner src i (- end i))))
+                      (cast line : i32)
+                      (cast col : i32))))
                 (+= count 1)
                 (+= col (- end i))
                 (set! i end))]
@@ -889,10 +1017,16 @@
           (when
             (>= count limit)
             (spanned-token-buffer-ensure! (+ count 1) count)
-            unit)
-          (set!
-            (array-ref lex-spanned-token-buffer count)
-            (token.spanned-token-new End line col))
+            (set!
+              buf-data
+              (unsafe
+                (ptr-cast
+                  (__tl_array-data lex-spanned-token-buffer)
+                  : (MutPtr token.SpannedToken)))))
+          (unsafe
+            (ptr-write!
+              (ptr-offset buf-data count)
+              (token.SpannedToken End (cast line : i32) (cast col : i32))))
           (Ok count))
         (Err (source-error-at src err-pos message))))))
 

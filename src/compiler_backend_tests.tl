@@ -51233,3 +51233,29 @@ entry:
               (< clobber-xmm2 0)))]
         [(Err _) false])
       "register-homed sysv-mem copy must run before Step 2 overwrites %rdi without clobbering %r10 or %xmm2")))
+
+;; A copy thunk takes its source and destination pointers in whatever
+;; registers held them, callee-saved ones included (`tl_copy_chunks_4` reads
+;; %r12 and writes %r13). The leaq fold must not treat a callee-saved register
+;; as dead at such a call: folding the address into the consumers and
+;; dropping the leaq hands the thunk a stale %r12. The same shape with an
+;; ordinary call still folds.
+(test
+  leaq-fold-keeps-copy-thunk-pointer
+  (let
+    [thunk : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_f:\n    pushq %r12\n    pushq %r13\n    subq $72, %rsp\n.Lf1_entry:\n    leaq 16(%rsp), %r12\n    movq %rbx, (%r12)\n    call tl_copy_chunks_4\n    movq %rax, %r12\n    movq %r12, (%rax)\n    addq $72, %rsp\n    popq %r13\n    popq %r12\n    ret\n"
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    [plain : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_f:\n    pushq %r12\n    pushq %r13\n    subq $72, %rsp\n.Lf1_entry:\n    leaq 16(%rsp), %r12\n    movq %rbx, (%r12)\n    call tl_alloc\n    movq %rax, %r12\n    movq %r12, (%rax)\n    addq $72, %rsp\n    popq %r13\n    popq %r12\n    ret\n"
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    (test.assert-true
+      (asm-has? thunk "    leaq 16(%rsp), %r12\n" "    call tl_copy_chunks_4\n")
+      "the copy thunk's %r12 source pointer stays materialized")
+    (test.assert-true
+      (not (asm-has? plain "    leaq 16(%rsp), %r12\n" "    call tl_alloc\n"))
+      "a callee-saved register is still dead at an ordinary call")))

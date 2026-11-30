@@ -1,0 +1,4 @@
+# Safety corpus cases: declaration-macro output scope (SPEC 3.7.2, #9721). A use-site definition never captures a template's free name.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+decl_macro_hygiene_capture|check-fail|tests/safety/decl_macro_hygiene/capture.tl|tests/safety/decl_macro_hygiene/genm.tl:4:6|error[E0201]: typecheck: unbound name limit
+decl_macro_hygiene_unbound|check-fail|tests/safety/decl_macro_hygiene/unbound.tl|tests/safety/decl_macro_hygiene/genm.tl:4:6|error[E0201]: typecheck: unbound name limit

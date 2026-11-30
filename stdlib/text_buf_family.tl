@@ -3,7 +3,10 @@
 ;# The two public families are emitted as one declaration splice each.  Owned
 ;# chunks use a typed chronological String store; borrowed chunks retain the
 ;# same dense committed prefix and one value-local String tail plus merge flag.
+(import stdlib.byte_buf)
 (import stdlib.comptime)
+(import stdlib.io)
+(import stdlib.string)
 
 (unsafe
   (extern (text-buf-family-copy-bytes!
@@ -579,6 +582,7 @@
 ;: `stdlib.text_buf` module documentation.
 (defmacro (borrowed) : Decls
   `(begin
+    (import stdlib.text_buf as text_buf)
     (defenum TextBufBorrowedChunk
       (:lifetimes text)
       (TextBufBorrowedChunkBorrowed (& text str))
@@ -675,7 +679,7 @@
               (match prefix
                 [(text_buf.TextBufChunkDense store visible-count)
                   (text_buf.TextBufChunkDense
-                    (text_buf_family.text-buf-owned-store-commit!
+                    (stdlib.text_buf_family.text-buf-owned-store-commit!
                       store
                       visible-count
                       old-tail-text
@@ -768,7 +772,7 @@
                     (match prefix
                       [(text_buf.TextBufChunkDense store visible-count)
                         (text_buf.TextBufChunkDense
-                          (text_buf_family.text-buf-owned-store-commit!
+                          (stdlib.text_buf_family.text-buf-owned-store-commit!
                             store
                             visible-count
                             old-tail
@@ -888,7 +892,7 @@
                         (match prefix
                           [(text_buf.TextBufChunkDense store visible-count)
                             (text_buf.TextBufChunkDense
-                              (text_buf_family.text-buf-owned-store-commit!
+                              (stdlib.text_buf_family.text-buf-owned-store-commit!
                                 store
                                 visible-count
                                 old-tail

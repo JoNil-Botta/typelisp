@@ -7333,7 +7333,7 @@
         (match (fs.file-lock-acquire (& guard))
           [(OkFsFileLock value) value]
           [(ErrFsFileLock error)
-            (io.print-error
+            (events.report-error
               (str_cat.str-cat
                 "build: lock package artifact directory: "
                 (io.error-message error)))
@@ -7343,32 +7343,30 @@
       (match (fs.file-lock-release lock)
         [(OkIoUnit) result]
         [(ErrIoUnit error)
-          (io.print-error
+          (events.report-error
             (str_cat.str-cat
               "build: unlock package artifact directory: "
               (io.error-message error)))
           (Finished 1)]))))
 
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (build-package-finish-job!
-    [name : (& str)]
-    [manifest-path : (& str)]
-    [target : (& str)]
-    [profile : (& str)]
-    [status : i64]) : i64
-    (when
-      (events.enabled?)
-      (with-scratch
-        (let
-          [out : events.EventRecord (events.begin-record "package-result")]
-          (events.string-field (&mut out) "package" name)
-          (events.string-field (&mut out) "manifest_path" manifest-path)
-          (events.string-field (&mut out) "target" target)
-          (events.string-field (&mut out) "profile" profile)
-          (events.int-field (&mut out) "exit_code" status)
-          (events.finish-record! out))))
-    status))
+(define (build-package-finish-job!
+  [name : (& str)]
+  [manifest-path : (& str)]
+  [target : (& str)]
+  [profile : (& str)]
+  [status : i64]) : i64
+  (when
+    (events.enabled?)
+    (with-scratch
+      (let
+        [out : events.EventRecord (events.begin-record "package-result")]
+        (events.string-field (&mut out) "package" name)
+        (events.string-field (&mut out) "manifest_path" manifest-path)
+        (events.string-field (&mut out) "target" target)
+        (events.string-field (&mut out) "profile" profile)
+        (events.int-field (&mut out) "exit_code" status)
+        (events.finish-record! out))))
+  status)
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -8902,7 +8900,7 @@
           (match (fs.file-lock-release lock)
             [(OkIoUnit) status]
             [(ErrIoUnit error)
-              (io.print-error
+              (events.report-error
                 (str_cat.str-cat
                   "build: unlock package graph: "
                   (io.error-message error)))
@@ -8911,7 +8909,7 @@
 
 (defenum ResultBuildPackageGraphLocks
   (Ok BuildPackageGraphLocks)
-  (Err io.IoError))
+  (Err i64 io.IoError))
 
 ;; Lock in physical directory order, since two graphs may name the same
 ;; library through different aliases. Within a graph the workers still emit
@@ -8937,7 +8935,10 @@
           (if (= index count)
             root-library
             (& (array-ref nodes.slots index).manifest-path))]
-        [guard (try (build-package-graph-guard path profile))]
+        [guard
+          (match (build-package-graph-guard path profile)
+            [(Ok value) value]
+            [(Err error) (return (Err index error))])]
         [slot : i64 index]
         (while (and
           (> slot 0)
@@ -8961,15 +8962,50 @@
           (match (fs.file-lock-acquire (& guard.path))
             [(ErrFsFileLock error)
               (build-package-graph-release-guards locks 1)
-              (return (Err error))]
+              (return (Err (array-ref order index) error))]
             [(OkFsFileLock lock) (set! locks (Held lock (box locks)))]))))
     (Ok locks)))
 
-(define (build-package-graph-locks-error [error : io.IoError])
+(define (build-package-graph-locks-error
+  [index : i64]
+  [error : io.IoError]
+  [nodes : (& nodes BuildPackageGraphNodeVec)]
+  [root-path : (& nodes str)]
+  [root-name : (& nodes str)]
+  [profile : (& pkg_profile.PackageProfile)]
+  [target : be_state.CompilerBackendTarget])
   (:cold) : i64
-  (io.print-error
-    (str_cat.str-cat "build: lock package graph: " (io.error-message error)))
-  1)
+  (let
+    [root? : bool (= index (build-package-graph-node-vec-len nodes))]
+    [path : (& nodes str)
+      (if root?
+        root-path
+        (& (array-ref nodes.slots index).manifest-path))]
+    [name : (& nodes str)
+      (if root?
+        root-name
+        (& (array-ref nodes.slots index).manifest.name))]
+    [output : String
+      (build-package-output-dir-profile
+        (load.compiler-load-dirname path)
+        name
+        (pkg_profile.clone-package-profile profile))]
+    (events.report-error
+      (if (=
+        (fs.file-kind-status (& (fs.dirname (& output))))
+        fs.fs-file-kind-directory-code)
+        (str_cat.str-cat "build: lock package graph: " (io.error-message error))
+        (str_cat.str-cat
+          "build: failed to create package output directory "
+          output)))
+    (build-package-finish-job!
+      name
+      path
+      (& (build_run_core.source-tool-target-name target))
+      (&
+        (pkg_profile.package-profile-name
+          (pkg_profile.clone-package-profile profile)))
+      1)))
 
 (define (build-package-emit-owned
   [manifest-path : String]
@@ -9051,7 +9087,15 @@
         (string.copy (& normalized-path))
         ""))
     (& resolved.values.profile))
-    [(Err error) (build-package-graph-locks-error error)]
+    [(Err index error)
+      (build-package-graph-locks-error
+        index
+        error
+        (& nodes)
+        (& normalized-path)
+        (& resolved-manifest.name)
+        (& resolved.values.profile)
+        target)]
     [(Ok locks)
       (let
         [status : i64
@@ -9481,7 +9525,15 @@
     (& nodes)
     ""
     (& graph-options.profile))
-    [(Err error) (build-package-graph-locks-error error)]
+    [(Err index error)
+      (build-package-graph-locks-error
+        index
+        error
+        (& nodes)
+        ""
+        ""
+        (& graph-options.profile)
+        target)]
     [(Ok locks)
       (let
         [status : i64

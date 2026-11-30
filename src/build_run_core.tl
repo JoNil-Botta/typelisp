@@ -1,3 +1,4 @@
+(import package_cache_core)
 (import compiler_diagnostic as cdiag)
 (import user_config_core as user_config)
 (import native_tool_config_core as native_tools)
@@ -2245,7 +2246,7 @@
 
 (define (source-tool-worker-append-invocation
   [args : process.ProcessStringList]
-  [paths : (& cli_option.CompilerInvocationPaths)]) : process.ProcessStringList
+  [paths : (& paths cli_option.CompilerInvocationPaths)]) : process.ProcessStringList
   (let
     [values : (Array String 15)
       (array
@@ -2278,6 +2279,18 @@
       (set!
         out
         (source-tool-args-append out (string.copy (& (array-ref values index))))))
+    (for [i (iterator.range 0 paths.fetched-sources.indexes.len)]
+      (let
+        [index : (& paths package_cache_core.PackageSourceIndex)
+          (& (array-ref paths.fetched-sources.indexes.slots i))]
+        (set!
+          out
+          (source-tool-args-append
+            (source-tool-worker-append-option
+              out
+              "--worker-source-inventory"
+              (string.copy (& index.root)))
+            (string.copy (& index.digest))))))
     (set!
       out
       (source-tool-worker-append-option

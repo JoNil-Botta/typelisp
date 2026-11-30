@@ -4486,8 +4486,11 @@ Example:
   `.typelisp-cache-commit`, and `.typelisp-cache-inventory`.
   Additional entries under the root `target/` directory are
   derived output. A fetched manifest entry must use the exact path of a regular
-  or executable file in the verified inventory. Tracked entries there still have to match, and no other
-  directory has this exclusion. Complete entries can be checked without Git
+  or executable file in the verified inventory. Source and include files read
+  from a fetched checkout, including transitive imports, must also have exact
+  inventory paths and match the recorded Git blobs. This applies to tracked
+  sources under the root `target/` as well. No other directory has the derived
+  output exclusion. Complete entries can be checked without Git
   or a network connection, including during locked replay. Older cache
   layouts are ignored. Partial or corrupt entries are replaced only after a
   new same-filesystem stage has been verified and marked complete. A per-key

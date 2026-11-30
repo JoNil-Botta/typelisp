@@ -109,7 +109,7 @@
           (byte_buf.bytes-data (byte_buf.as-bytes (& contents)))
           count)))))
 
-(define (compiler-load-try-read-file-text [path : (& source str)]) : io.ResultIoString
+(define (compiler-load-try-read-disk-text [path : (& source str)]) : io.ResultIoString
   (let
     [contents (try (io.try-read-file path))]
     (OkIoString (compiler-load-file-bytes-to-source contents))))
@@ -2920,18 +2920,86 @@
   [path : (& path str)]) : String
   (source_overlay.compiler-source-canonical-path (& provider.overlay.cwd) path))
 
-;; Every source file a load session consumes is read here: the admitted
-;; overlay entry for its canonical path when a provider is active, else the
-;; file itself. Resolution has already chosen `path`, so an overlay can change a
-;; source's bytes but not which file an import names.
-(define (compiler-load-session-state-try-read-source-text
+(define (compiler-load-fetched-source
+  [state : (& state CompilerLoadSessionState)]
+  [path : (& str)])
+  (:cold) : package_cache_core.PackageSourceMembership
+  (let
+    [sources : (& state package_cache_core.PackageSourceInputs)
+      (& state.invocation-paths.fetched-sources)]
+    (when (= sources.indexes.len 0) (return OutsideCheckout))
+    (let
+      [canonical
+        (source_overlay.compiler-source-canonical-path
+          (& state.invocation-paths.cwd)
+          path)]
+      (for [i (iterator.range 0 sources.indexes.len)]
+        (let
+          [index : (& state package_cache_core.PackageSourceIndex)
+            (& (array-ref sources.indexes.slots i))]
+          (when
+            (source_overlay.compiler-source-path-under?
+              (& index.root)
+              (& canonical))
+            (let
+              [start (+ (string.string-length (& index.root)) 1)]
+              (when
+                (> start (string.string-length (& canonical)))
+                (return Untracked))
+              (return
+                (package_cache_core.package-source-index-member
+                  index
+                  (string.substring-view
+                    (& canonical)
+                    start
+                    (- (string.string-length (& canonical)) start))))))))
+      OutsideCheckout)))
+
+(define (compiler-load-expected-source-blob
+  [state : (& CompilerLoadSessionState)]
+  [path : (& str)]) : io.ResultIoString
+  (match (compiler-load-fetched-source state path)
+    [(OutsideCheckout) (OkIoString "")]
+    [(Tracked id) (OkIoString id)]
+    [(Untracked) (ErrIoString (IoInvalidPath (string.copy path)))]))
+
+(define (compiler-load-check-source-blob
+  [id : (& str)]
+  [path : (& str)]
+  [text : String]) : io.ResultIoString
+  (if (or
+    (= (string.string-length id) 0)
+    (package_cache_core.package-source-blob-matches? id (& text)))
+    (OkIoString text)
+    (ErrIoString (IoInvalidPath (string.copy path)))))
+
+;; Disk-only source consumers, including hydrated macro fallback, use the same
+;; admission as the loader. Generated compiler artifacts have their own readers.
+(define (compiler-load-checked-disk-source
+  [expected : io.ResultIoString]
+  [path : (& str)]) : io.ResultIoString
+  (let
+    [id (try expected)]
+    (compiler-load-check-source-blob
+      (& id)
+      path
+      (try (compiler-load-try-read-disk-text path)))))
+
+(define (compiler-load-try-read-file-text [path : (& str)]) : io.ResultIoString
+  (compiler-load-checked-disk-source
+    (compiler-load-expected-source-blob
+      (& compiler-load-active-session-state)
+      path)
+    path))
+
+(define (compiler-load-session-state-selected-source
   [state : CompilerLoadSessionState]
   [path : (& path str)]) : io.ResultIoString
   (let
     [provider : CompilerLoadSourceProvider
       (compiler-load-session-state-source-provider (& state))]
     (if (not provider.active)
-      (compiler-load-try-read-file-text path)
+      (compiler-load-try-read-disk-text path)
       (let
         [canonical : String
           (compiler-load-source-provider-canonical-path (& provider) path)]
@@ -2941,7 +3009,7 @@
             (& canonical))]
         (if (< index 0)
           (let
-            [text (try (compiler-load-try-read-file-text path))]
+            [text (try (compiler-load-try-read-disk-text path))]
             (compiler-load-session-state-source-note!
               state
               (Disk)
@@ -2964,12 +3032,26 @@
                 (& provider.overlay)
                 index))))))))
 
+(define (compiler-load-session-state-try-read-source-text
+  [state : CompilerLoadSessionState]
+  [path : (& str)]) : io.ResultIoString
+  (let
+    [id (try (compiler-load-expected-source-blob (& state) path))]
+    (compiler-load-check-source-blob
+      (& id)
+      path
+      (try (compiler-load-session-state-selected-source state path)))))
+
+(define (compiler-load-require-source-text [result : io.ResultIoString]) : String
+  (match result
+    [(OkIoString text) text]
+    [(ErrIoString _) (io.panic "tl: read-file failed\n")]))
+
 (define (compiler-load-session-state-read-source-text
   [state : CompilerLoadSessionState]
   [path : (& path str)]) : String
-  (match (compiler-load-session-state-try-read-source-text state path)
-    [(OkIoString text) text]
-    [(ErrIoString _) (io.panic "tl: read-file failed\n")]))
+  (compiler-load-require-source-text
+    (compiler-load-session-state-try-read-source-text state path)))
 
 (define (compiler-load-session-source-provider-active?) : bool
   (let
@@ -2977,16 +3059,26 @@
       (compiler-load-active-session-state-shared-view)]
     (compiler-load-session-state-source-provider-active? state)))
 
-(define (compiler-load-session-read-source-text [path : (& path str)]) : String
-  (compiler-load-session-state-read-source-text
+(define (compiler-load-session-try-read-source-text [path : (& path str)]) : io.ResultIoString
+  (compiler-load-session-state-try-read-source-text
     (compiler-load-active-session-state-shared-view)
     path))
 
-;; Read an input other than a source that still decides what the check sees,
-;; such as a dependency's TLCI image. An active provider records it from disk.
-(define (compiler-load-session-try-read-input-text [path : (& path str)]) : io.ResultIoString
+(define (compiler-load-session-read-source-text [path : (& path str)]) : String
+  (compiler-load-require-source-text
+    (compiler-load-session-try-read-source-text path)))
+
+;; Record a disk input in the active provider. Manifests and hydrated macro
+;; sources require source admission. A generated TLCI image has its own checks.
+(define (compiler-load-session-try-read-input-text
+  [path : (& path str)]
+  [source-input : bool]) : io.ResultIoString
   (let
-    [text (try (compiler-load-try-read-file-text path))]
+    [text
+      (try
+        (if source-input
+          (compiler-load-try-read-file-text path)
+          (compiler-load-try-read-disk-text path)))]
     [state : CompilerLoadSessionState
       (compiler-load-active-session-state-shared-view)]
     [provider : CompilerLoadSourceProvider
@@ -3975,7 +4067,12 @@
   (match (compiler-load-embedded-stdlib-source (string.copy suffix))
     [(CompilerEmbeddedStdlibSomeSource embedded-text)
       (let
-        [disk-text : String (compiler-load-read-file-text disk-path)]
+        [disk-text : String
+          (match (compiler-load-checked-disk-source
+            (compiler-load-expected-source-blob state disk-path)
+            disk-path)
+            [(OkIoString text) text]
+            [(ErrIoString _) (return -1)])]
         (cond
           [(compiler-load-session-state-stdlib-proof-matches?
               state
@@ -5816,7 +5913,17 @@
       (compiler-load-include-contents
         kind
         (& include-path)
-        (compiler-load-session-read-source-text (string.copy resolved)))
+        (match (compiler-load-session-try-read-source-text (& resolved))
+          [(OkIoString text) text]
+          [(ErrIoString _)
+            (return
+              (Err
+                (box
+                  (compiler-load-include-read-error
+                    kind
+                    importer-path
+                    include-path
+                    resolved))))]))
       (& importer-path)
       (& include-path)
       (& resolved))
@@ -6249,7 +6356,13 @@
           path
           (compiler-load-source-with-paths-and-roots-cfg
             (& (string.copy path))
-            (& (compiler-load-session-read-source-text source-path))
+            (&
+              (match (compiler-load-session-try-read-source-text
+                (& source-path))
+                [(OkIoString text) text]
+                [(ErrIoString _)
+                  (return
+                    (Err (compiler-load-source-read-diagnostic (& source-path))))]))
             seen
             stdlib-roots
             cfgs))]
@@ -6324,9 +6437,13 @@
           (& (string.copy source-path)))
         (let
           [text : String
-            (compiler-load-session-state-read-source-text
+            (match (compiler-load-session-state-try-read-source-text
               (owned_view.compiler-owned-shared-view load-state)
-              (& source-path))]
+              (& source-path))
+              [(OkIoString value) value]
+              [(ErrIoString _)
+                (return
+                  (Err (compiler-load-source-read-diagnostic (& source-path))))])]
           (compiler-load-note-prelude-load-result
             path
             (compiler-load-stdlib-prelude-source-with-roots-cfg-with-pools
@@ -15269,7 +15386,13 @@
           path
           (compiler-load-package-stdlib-prelude-source-with-roots-cfg
             (& (string.copy path))
-            (& (compiler-load-session-read-source-text source-path))
+            (&
+              (match (compiler-load-session-try-read-source-text
+                (& source-path))
+                [(OkIoString text) text]
+                [(ErrIoString _)
+                  (return
+                    (Err (compiler-load-source-read-diagnostic (& source-path))))]))
             seen
             stdlib-roots
             (& (string.copy manifest-dir))
@@ -18105,6 +18228,13 @@
         [else -1])]))
 
 (define (compiler-load-manifest-present? [path : (& str)]) : bool
+  (when
+    (match (compiler-load-fetched-source
+      (& compiler-load-active-session-state)
+      path)
+      [(Untracked) true]
+      [_ false])
+    (return false))
   (let
     [count : i64 (array-length compiler-load-active-session-state.manifests)]
     (when
@@ -18143,7 +18273,7 @@
           (& (compiler-load-source-provider-canonical-path (& provider) path)))
         0))
       (OkIoString (compiler-load-session-read-source-text path))
-      (compiler-load-session-try-read-input-text path))))
+      (compiler-load-session-try-read-input-text path true))))
 
 (define (compiler-load-capture-manifest-input
   [path : (& str)]

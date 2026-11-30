@@ -537,7 +537,7 @@
             --worker-tools <linker> <cc> <archiver> <cwd> <as-origin> <link-origin> <cc-origin> <ar-origin>
             --worker-tool-env <role> <name> <value> --worker-stdlib-env <root>
             --worker-invocation <cwd> <stdlib> <exe> <remap> <temp> <lazy> <unified> <image> <verify> <force-source> <temp-origin> <lazy-origin> <image-origin> <program-origin> <git>
-            --worker-lock-controls <fault> <pause> <has-release> <release> --worker-extra-tli <file> --worker-entry-boundary <dir> --worker-manifest-input <path> <kind> <entry> <boundary> <size> --worker-config-origins <directory> <target> <backend> <opt> <debug> <profile> --worker-root-origin <origin> --worker-cfg-origin <origin> --worker-logical-root <root> --graph-cfg <name> --graph-stdlib-root <dir> --graph-debug --worker-sysroot-env <root> "
+            --worker-source-inventory <root> <digest> --worker-lock-controls <fault> <pause> <has-release> <release> --worker-extra-tli <file> --worker-entry-boundary <dir> --worker-manifest-input <path> <kind> <entry> <boundary> <size> --worker-config-origins <directory> <target> <backend> <opt> <debug> <profile> --worker-root-origin <origin> --worker-cfg-origin <origin> --worker-logical-root <root> --graph-cfg <name> --graph-stdlib-root <dir> --graph-debug --worker-sysroot-env <root> "
           (cli_option.cli-package-profile-options)
           (tli_cli.tli-sysroot-cli-options))
         idx
@@ -600,6 +600,7 @@
           false
           false
           (cli_option.CompilerInvocationOrigins "" "" "" "")
+          (package_cache_core.package-source-inputs-empty)
           (lock_controls.empty)
           (native_tools.empty)))]
     (when
@@ -617,6 +618,13 @@
             (&mut inputs)
             (&mut args))
           unit]
+        [(string.eq args.name "--worker-source-inventory")
+          (match (package_cache_core.package-source-inputs-restore!
+            (&mut options.paths.fetched-sources)
+            (& (cli_option.cli-args-value-at (& args) 1))
+            (& (cli_option.cli-args-value-at (& args) 2)))
+            [(Ok _) unit]
+            [(Err message) (cli_option.cli-args-fail! (&mut args) message)])]
         [(string.eq args.name "--worker-lock-controls")
           (set!
             options.paths.lock-controls
@@ -1830,9 +1838,10 @@
     (build-resolve-git-head (string.copy alias) (string.copy stage))))
 
 (define (build-package-cache-create-proof
+  [sources : (&mut package_cache_core.PackageSourceInputs)]
   [alias : (& str)]
   [stage : (& str)]
-  [_entry : (& str)]
+  [entry : (& str)]
   [key : (& package_cache_core.PackageCacheKey)])
   (:cold) : ResultBuildPackageString
   (let
@@ -1895,7 +1904,7 @@
       (let
         [path : String
           (cache_inventory.package-inventory-windows-destination-error
-            _entry
+            entry
             (& inventory))]
         (unless
           (string.eq (& path) "")
@@ -1927,7 +1936,13 @@
         key
         (& raw)
         (& encoded))
-        [(OkIoUnit) (Ok (string.copy stage))]
+        [(OkIoUnit)
+          (package_cache_core.package-source-inputs-add!
+            sources
+            (& (load.compiler-load-canonical-path entry))
+            (& (cache_inventory.package-inventory-digest (& encoded)))
+            (& inventory))
+          (Ok (string.copy stage))]
         [(ErrIoUnit error)
           (Err
             (build-package-failure
@@ -1939,6 +1954,7 @@
                 error)))]))))
 
 (define (build-package-cache-publish
+  [sources : (&mut package_cache_core.PackageSourceInputs)]
   [alias : (& str)]
   [stage : (& str)]
   [entry : (& str)]
@@ -1961,7 +1977,7 @@
               observed
               "`"))))))
   (let
-    [_ (try (build-package-cache-create-proof alias stage entry key))]
+    [_ (try (build-package-cache-create-proof sources alias stage entry key))]
     [_
       (try
         (build-package-cache-move-conflict
@@ -2018,6 +2034,7 @@
                 (str_cat.str-cat "build: " cleanup)))]))]))
 
 (define (build-package-cache-populate
+  [sources : (&mut package_cache_core.PackageSourceInputs)]
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
   [root : (& str)]
@@ -2031,13 +2048,26 @@
       [result : ResultBuildPackageString
         (match (build-package-cache-checkout alias dep (& stage))
           [(Ok commit)
-            (build-package-cache-publish alias (& stage) entry key (& commit))]
+            (build-package-cache-publish
+              sources
+              alias
+              (& stage)
+              entry
+              key
+              (& commit))]
           [(Err reason) (Err reason)])]
       (build-package-cache-finish-stage (& stage) result))
     ;; The caller resolved this detached stage's canonical HEAD.
-    (build-package-cache-publish alias prepared entry key (& key.commit))))
+    (build-package-cache-publish
+      sources
+      alias
+      prepared
+      entry
+      key
+      (& key.commit))))
 
 (define (build-package-cache-admit
+  [sources : (&mut package_cache_core.PackageSourceInputs)]
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
   [root : (& str)]
@@ -2046,11 +2076,28 @@
   [prepared : (& str)])
   (:cold) : ResultBuildPackageString
   (match (package_cache_core.package-cache-entry-state entry key)
-    [(CompleteHit inventory)
-      (build-package-validate-fetched-manifest entry (& inventory))]
-    [(Miss _) (build-package-cache-populate alias dep root entry key prepared)]
+    [(CompleteHit proof)
+      (let
+        [_
+          (try
+            (build-package-validate-fetched-manifest entry (& proof.records)))]
+        (package_cache_core.package-source-inputs-add!
+          sources
+          (& (load.compiler-load-canonical-path entry))
+          (& proof.digest)
+          (& proof.records))
+        (Ok (string.copy entry)))]
+    [(Miss _)
+      (build-package-cache-populate sources alias dep root entry key prepared)]
     [(PartialOrCorrupt _ reason)
-      (match (build-package-cache-populate alias dep root entry key prepared)
+      (match (build-package-cache-populate
+        sources
+        alias
+        dep
+        root
+        entry
+        key
+        prepared)
         [(Ok path) (Ok path)]
         [(Err failure)
           (Err
@@ -2064,6 +2111,7 @@
                 (build-package-render-failure failure))))])]))
 
 (define (build-fetch-github-dependency-cached
+  [sources : (&mut package_cache_core.PackageSourceInputs)]
   [manifest-dir : (& str)]
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
@@ -2109,6 +2157,7 @@
                     error))))])]
       [result : ResultBuildPackageString
         (build-package-cache-admit
+          sources
           alias
           dep
           (& root)
@@ -2140,6 +2189,7 @@
               (& key))))))))
 
 (define (build-resolve-github-dependency-from-lock
+  [sources : (&mut package_cache_core.PackageSourceInputs)]
   [manifest-dir : String]
   [alias : String]
   [dep : BuildGitDependency]
@@ -2151,6 +2201,7 @@
     [dep-root
       (try
         (build-fetch-github-dependency-cached
+          sources
           (& manifest-dir)
           (& alias)
           (& locked-dep)
@@ -2159,6 +2210,7 @@
     (Ok (BuildResolvedGitDependency dep-root entry))))
 
 (define (build-resolve-github-dependency-without-lock
+  [sources : (&mut package_cache_core.PackageSourceInputs)]
   [manifest-dir : String]
   [alias : String]
   [dep : BuildGitDependency])
@@ -2168,6 +2220,7 @@
       [dep-root
         (try
           (build-fetch-github-dependency-cached
+            sources
             (& manifest-dir)
             (& alias)
             (& dep)
@@ -2202,6 +2255,7 @@
                       "build: failed to resolve pinned Git checkout")))])])]
       [result : ResultBuildPackageString
         (build-fetch-github-dependency-cached
+          sources
           (& manifest-dir)
           (& alias)
           (& dep)
@@ -2213,6 +2267,7 @@
       (Ok (BuildResolvedGitDependency dep-root entry)))))
 
 (define (build-resolve-github-dependency
+  [sources : (&mut package_cache_core.PackageSourceInputs)]
   [manifest-dir : String]
   [alias : String]
   [dep : BuildGitDependency]
@@ -2220,7 +2275,11 @@
   [lock-policy : BuildPackageLockPolicy])
   (:cold) : ResultBuildResolvedGitDependency
   (if (build-package-lock-policy-update? lock-policy)
-    (build-resolve-github-dependency-without-lock manifest-dir alias dep)
+    (build-resolve-github-dependency-without-lock
+      sources
+      manifest-dir
+      alias
+      dep)
     (if (build-package-lock-policy-locked? lock-policy)
       (match (build-package-lock-entry-status
         lock-entries
@@ -2228,6 +2287,7 @@
         (& dep))
         [(Matched entry)
           (build-resolve-github-dependency-from-lock
+            sources
             manifest-dir
             alias
             dep
@@ -2250,14 +2310,20 @@
         (& dep))
         [(Some entry)
           (build-resolve-github-dependency-from-lock
+            sources
             manifest-dir
             alias
             dep
             entry)]
         [(No)
-          (build-resolve-github-dependency-without-lock manifest-dir alias dep)]))))
+          (build-resolve-github-dependency-without-lock
+            sources
+            manifest-dir
+            alias
+            dep)]))))
 
 (define (build-package-resolve-dep-with-lock
+  [sources : (&mut package_cache_core.PackageSourceInputs)]
   [manifest-dir : String]
   [lock-entries : package_lock_entry_vec.Vec]
   [lock-policy : BuildPackageLockPolicy]
@@ -2278,6 +2344,7 @@
         [resolved
           (try
             (build-resolve-github-dependency
+              sources
               manifest-dir
               (owned_view.compiler-owned-shared-view alias)
               git-dep
@@ -2379,6 +2446,7 @@
     (Ok "")))
 
 (define (build-package-resolve-deps-with-lock
+  [sources : (&mut package_cache_core.PackageSourceInputs)]
   [manifest-dir : String]
   [lock-entries : package_lock_entry_vec.Vec]
   [lock-policy : BuildPackageLockPolicy]
@@ -2395,6 +2463,7 @@
       [resolved-dep
         (try
           (build-package-resolve-dep-with-lock
+            sources
             (owned_view.compiler-owned-shared-view manifest-dir)
             (owned_view.compiler-owned-shared-view lock-entries)
             lock-policy
@@ -2402,6 +2471,7 @@
       [resolved-rest
         (try
           (build-package-resolve-deps-with-lock
+            sources
             (string.copy (& manifest-dir))
             lock-entries
             lock-policy
@@ -2432,7 +2502,7 @@
               [(Some _) true])))))))
 
 (define (build-package-resolve-manifest-deps
-  [controls : (& lock_controls.PackageLockTestControls)]
+  [paths : (&mut cli_option.CompilerInvocationPaths)]
   [manifest-path : String]
   [manifest : load.CompilerPkgManifest]
   [lock-policy : BuildPackageLockPolicy])
@@ -2464,6 +2534,7 @@
         [resolved
           (try
             (build-package-resolve-deps-with-lock
+              (&mut paths.fetched-sources)
               manifest-dir
               (owned_view.compiler-owned-shared-view lock-state.entries)
               lock-policy
@@ -2479,7 +2550,7 @@
           [_
             (try
               (build-package-maybe-write-lock
-                controls
+                (& paths.lock-controls)
                 lock-policy
                 lock-state
                 (owned_view.compiler-owned-shared-view resolved)))]
@@ -8493,11 +8564,11 @@
       (load.compiler-pkg-graph-target (& manifest.settings) (& out)))
     out))
 
-(define (build-package-graph-session
-  [paths : (& cli_option.CompilerInvocationPaths)]
+(define (build-package-graph-manifest-inputs
   [manifest-path : (& str)]
   [manifest : (& load.CompilerPkgManifest)]
-  [nodes : (& BuildPackageGraphNodeVec)]) : load.CompilerCommandSession
+  [nodes : (& BuildPackageGraphNodeVec)]) : (__tl_dyn-array
+    load.CompilerPackageManifestInput)
   (let
     [count : i64 (build-package-graph-node-vec-len nodes)]
     [inputs : (__tl_dyn-array load.CompilerPackageManifestInput)
@@ -8513,7 +8584,16 @@
           (load.compiler-package-manifest-input
             (& node.manifest-path)
             (& node.manifest)))))
-    (load.compiler-command-session-enter-with-manifests paths inputs)))
+    inputs))
+
+(define (build-package-graph-session
+  [paths : (& cli_option.CompilerInvocationPaths)]
+  [manifest-path : (& str)]
+  [manifest : (& load.CompilerPkgManifest)]
+  [nodes : (& BuildPackageGraphNodeVec)]) : load.CompilerCommandSession
+  (load.compiler-command-session-enter-with-manifests
+    paths
+    (build-package-graph-manifest-inputs manifest-path manifest nodes)))
 
 (defstruct BuildPackageGraphGuard
   (identity fs.FsFileIdentity)
@@ -8645,7 +8725,7 @@
 (define (build-package-emit-owned
   [manifest-path : String]
   [manifest : load.CompilerPkgManifest]
-  [graph-options : (& cli_option.CliCompileOptions)]
+  [graph-options : cli_option.CliCompileOptions]
   [resolved : load.ResolvedCompilerConfig]
   [lock-policy : BuildPackageLockPolicy]
   [producer-identity : String]
@@ -8670,7 +8750,7 @@
       (io.print-error sysroot-error)
       (return 1))
     (match (build-package-resolve-manifest-deps
-      (& graph-options.paths.lock-controls)
+      (&mut graph-options.paths)
       (string.copy (& normalized-path))
       (owned_view.compiler-owned-shared-view manifest)
       lock-policy)
@@ -8697,7 +8777,7 @@
                 normalized-path
                 resolved-manifest
                 graph.order
-                graph-options
+                (& graph-options)
                 resolved
                 target
                 lock-policy
@@ -8797,7 +8877,7 @@
 (define (build-package-emit
   [manifest-path : String]
   [manifest : load.CompilerPkgManifest]
-  [graph-options : (& cli_option.CliCompileOptions)]
+  [graph-options : cli_option.CliCompileOptions]
   [resolved : load.ResolvedCompilerConfig]
   [lock-policy : BuildPackageLockPolicy]
   [producer-identity : String]
@@ -8844,7 +8924,7 @@
                 (build-package-emit
                   path
                   manifest
-                  (& graph-options)
+                  graph-options
                   resolved
                   lock-policy
                   producer-identity
@@ -9103,7 +9183,7 @@
     [normalized-path : String
       (build-package-normalize-manifest-path manifest-path)]
     (match (build-package-resolve-manifest-deps
-      (& graph-options.paths.lock-controls)
+      (&mut graph-options.paths)
       (string.copy (& normalized-path))
       (owned_view.compiler-owned-shared-view manifest)
       lock-policy)

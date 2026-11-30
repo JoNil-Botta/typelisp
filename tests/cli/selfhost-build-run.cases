@@ -472,9 +472,22 @@ file remote/typelisp.pkg
   (kind staticlib))
 end-file
 file remote/src/lib.tl
-(define (remote-answer) : i64 43)
+(import middle)
+(define (remote-answer) : i64 (middle.answer))
 end-file
-sh git -C "{{dir}}/remote" init -q && git -C "{{dir}}/remote" add typelisp.pkg src/lib.tl
+file remote/src/middle.tl
+(import leaf)
+(define (answer) : i64 (+ 1 (leaf.value)))
+end-file
+file remote/src/leaf.tl
+(import stdlib.string)
+(include-str message "message.txt")
+(define (value) : i64 (if (string.contains (& message) "hello") 42 0))
+end-file
+file remote/src/message.txt
+hello
+end-file
+sh git -C "{{dir}}/remote" init -q && git -C "{{dir}}/remote" add typelisp.pkg src/lib.tl src/middle.tl src/leaf.tl src/message.txt
 sh git -C "{{dir}}/remote" -c user.email=typelisp@example.invalid -c user.name=typelisp commit -q -m "offline build fixture"
 sh CCV_rev=$(git -C "{{dir}}/remote" rev-parse HEAD)
 file -x root/typelisp.pkg

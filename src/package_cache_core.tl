@@ -14,6 +14,111 @@
 (import stdlib.io)
 (import stdlib.crypto_sha256 as sha256)
 (import stdlib.string)
+(import stdlib.hashmap)
+(import stdlib.vector)
+(import git_object_core as git)
+(import (hashmap.hashmap String String) as blob_map)
+
+;; Command-owned copies of authenticated blob identities. Workers receive the
+;; root and inventory digest and rebuild the same index from its proof file.
+(defstruct PackageSourceIndex
+  (root String)
+  (digest String)
+  (blobs blob_map.Map))
+
+(import (vector.vector PackageSourceIndex core) as source_indexes)
+
+(defstruct PackageSourceInputs
+  (indexes source_indexes.Vec))
+
+(define (package-source-inputs-empty) : PackageSourceInputs
+  (PackageSourceInputs (source_indexes.new)))
+
+(define (clone-package-source-inputs [inputs : (& inputs PackageSourceInputs)]) : PackageSourceInputs
+  (let
+    [out : PackageSourceInputs (package-source-inputs-empty)]
+    (for [i (iterator.range 0 inputs.indexes.len)]
+      (let
+        [index : (& inputs PackageSourceIndex)
+          (& (array-ref inputs.indexes.slots i))]
+        (source_indexes.push-ref!
+          (&mut out.indexes)
+          (PackageSourceIndex
+            (string.copy (& index.root))
+            (string.copy (& index.digest))
+            (blob_map.clone-map (& index.blobs))))))
+    out))
+
+(define (package-source-inputs-add!
+  [inputs : (&mut PackageSourceInputs)]
+  [root : (& str)]
+  [digest : (& str)]
+  [records : (& records codec.GitCheckoutInventory)]) : unit
+  (for [i (iterator.range 0 inputs.indexes.len)]
+    (when
+      (string.eq (& (array-ref inputs.indexes.slots i).root) root)
+      (return unit)))
+  (let
+    [blobs : blob_map.Map
+      (blob_map.with-capacity (array-length records.entries))]
+    (for [i (iterator.range 0 (array-length records.entries))]
+      (let
+        [entry : (& records codec.GitInventoryEntry)
+          (& (array-ref records.entries i))]
+        (match (& entry.kind)
+          [(Directory) unit]
+          [(or (Regular) (Executable))
+            (blob_map.insert-ref!
+              (&mut blobs)
+              (string.copy (& entry.path))
+              (string.copy (& entry.object-id)))])))
+    (source_indexes.push-ref!
+      (&mut inputs.indexes)
+      (PackageSourceIndex (string.copy root) (string.copy digest) blobs))))
+
+(define (package-source-inputs-restore!
+  [inputs : (&mut PackageSourceInputs)]
+  [root : (& str)]
+  [digest : (& str)]) : ResultPackageCacheProof
+  (let
+    [encoded
+      (try
+        (package-cache-read-proof-file
+          root
+          (& inventory.package-cache-inventory-name)))]
+    (unless
+      (and
+        (= (string.string-length digest) 64)
+        (string.eq (inventory.package-inventory-digest (& encoded)) digest))
+      (return (Err "build: worker checkout inventory digest mismatch")))
+    (match (codec.git-inventory-decode (& encoded))
+      [(Err message) (Err message)]
+      [(Ok records)
+        (package-source-inputs-add! inputs root digest (& records))
+        (Ok "")])))
+
+(defenum PackageSourceMembership
+  (OutsideCheckout)
+  (Untracked)
+  (Tracked String))
+
+(define (package-source-index-member
+  [index : (& PackageSourceIndex)]
+  [relative : (& str)]) : PackageSourceMembership
+  (match (blob_map.get-borrowed (& index.blobs) relative)
+    [(LookupMissing) Untracked]
+    [(LookupFound id) (Tracked id)]))
+
+(define (package-source-blob-matches? [id : (& str)] [source : (& str)]) : bool
+  (match (inventory.package-inventory-object-id
+    (&
+      (if (= (string.string-length id) 20)
+        git.GitObjectFormat.Sha1
+        git.GitObjectFormat.Sha256))
+    (Blob)
+    source)
+    [(Ok observed) (string.eq (& observed.binary) id)]
+    [_ false]))
 
 (defenum PackageCachePinKind
   (Rev)
@@ -39,7 +144,7 @@
 
 (defenum PackageCacheEntryState
   (Miss String)
-  (CompleteHit codec.GitCheckoutInventory)
+  (CompleteHit PackageVerifiedInventory)
   (PartialOrCorrupt String String))
 
 (define package-cache-version : String
@@ -185,10 +290,18 @@
     [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
     [_ false]))
 
+(defstruct PackageVerifiedInventory
+  (records codec.GitCheckoutInventory)
+  (digest String))
+
+(defenum ResultPackageVerifiedInventory
+  (Ok PackageVerifiedInventory)
+  (Err String))
+
 (define (package-cache-verify-entry
   [entry-path : (& str)]
   [key : (& PackageCacheKey)])
-  (:cold) : codec.ResultGitCheckoutInventory
+  (:cold) : ResultPackageVerifiedInventory
   (unless
     (inventory.package-inventory-directory? entry-path)
     (return (Err "checkout inventory: cache root is not a physical directory")))
@@ -238,7 +351,7 @@
           (& key.commit)
           (& raw)
           (& decoded))
-          [(Ok _) (Ok decoded)]
+          [(Ok _) (Ok (PackageVerifiedInventory decoded digest))]
           [(Err message) (Err message)])))))
 
 (define (package-cache-entry-state

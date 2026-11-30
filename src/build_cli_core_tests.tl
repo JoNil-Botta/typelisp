@@ -1,6 +1,5 @@
 (import native_tool_config_core as native_tools)
 (import cli_option_core as cli_option)
-(cfg test (import package_lock_controls_core as lock_controls))
 (import compiler_target_cfg_core as target_cfg)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import package_profile_core as pkg_profile)
@@ -12,6 +11,9 @@
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
 (cfg test (import stdlib.fs))
+(cfg test (import git_checkout_inventory_core as inventory))
+(cfg test (import git_checkout_inventory_tests as inventory_tests))
+(cfg test (import package_cache_core as cache))
 (cfg test (import stdlib.byte_buf))
 (import stdlib.io)
 (import stdlib.process)
@@ -541,7 +543,7 @@
             (build.build-package-graph-node-vec-new))]
         (and
           (match (build.build-package-resolve-manifest-deps
-            (& (lock_controls.empty))
+            (&mut (cli_option.compiler-invocation-paths))
             "unreadable/typelisp.pkg"
             resolve-manifest
             (Locked))
@@ -1497,6 +1499,79 @@
           "package `wb` (root/wb/typelisp.pkg) field `linux-libraries`")
         (string.eq (process.args-ref origins.values 2) "root/wb/vendor"))
       (io.panic "build: dependency link propagation smoke failed"))))
+
+(cfg
+  test
+  (define (build-package-source-membership-test?
+    [fixture : (& str)]
+    [empty-blob : (& str)]) : bool
+    (let
+      [paths (cli_option.compiler-invocation-paths)]
+      [root (fs.path-join (& paths.cwd) "source-fixture")]
+      [id (inventory_tests.git-inventory-test-from-hex empty-blob)]
+      [records
+        (match (inventory.git-inventory-decode
+          (& (inventory_tests.git-inventory-test-from-hex fixture)))
+          [(Ok value) value]
+          [(Err _) (return false)])]
+      (cache.package-source-inputs-add!
+        (&mut paths.fetched-sources)
+        (& root)
+        "unit"
+        (& records))
+      (let
+        [state (load.compiler-load-session-state-new-with-paths true (& paths))]
+        (and
+          (match (load.compiler-load-fetched-source
+            (& state)
+            "source-fixture/dir/plain")
+            [(Tracked blob)
+              (string.eq (& blob) (& (array-ref records.entries 1).object-id))]
+            [_ false])
+          (match (load.compiler-load-fetched-source
+            (& state)
+            "source-fixture/run")
+            [(Tracked blob)
+              (string.eq (& blob) (& (array-ref records.entries 2).object-id))]
+            [_ false])
+          (match (load.compiler-load-fetched-source
+            (& state)
+            "source-fixture/dir")
+            [(Untracked) true]
+            [_ false])
+          (match (load.compiler-load-fetched-source
+            (& state)
+            "source-fixture/Dir/plain")
+            [(Untracked) true]
+            [_ false])
+          (match (load.compiler-load-fetched-source
+            (& state)
+            "source-fixture/target/example.tl")
+            [(Untracked) true]
+            [_ false])
+          (match (load.compiler-load-fetched-source
+            (& state)
+            "source-fixture-other/src/lib.tl")
+            [(OutsideCheckout) true]
+            [_ false])
+          (match (load.compiler-load-check-source-blob (& id) "unit" "")
+            [(OkIoString _) true]
+            [_ false])
+          (match (load.compiler-load-check-source-blob (& id) "unit" "abc")
+            [(ErrIoString _) true]
+            [_ false]))))))
+
+(test
+  build-package-graph-fetched-source-membership
+  (unless
+    (and
+      (build-package-source-membership-test?
+        (& inventory_tests.git-inventory-sha1-mixed)
+        "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
+      (build-package-source-membership-test?
+        (& inventory_tests.git-inventory-sha256-mixed)
+        "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"))
+    (io.panic "fetched source membership mismatch")))
 
 (test
   build-package-graph-fetched-library-names

@@ -177,9 +177,10 @@ rejected.
 
 The root `.git` and cache bookkeeping are outside the inventory. Additional
 files under the root `target/` directory are derived outputs. Tracked files
-there can serve as the manifest entry when its spelling matches the recorded path.
-All tracked files still have to match the commit, and a nested `target/` elsewhere receives
-no exclusion. Version 1 and older alias-keyed checkouts are ignored. A corrupt entry is quarantined after a complete replacement is
+there can serve as the manifest entry or as imported sources. The compiler
+checks the path and blob of every source or include it loads from the fetched
+checkout, including transitive imports. Only exact tracked file names qualify.
+A nested `target/` elsewhere receives no exclusion. Version 1 and older alias-keyed checkouts are ignored. A corrupt entry is quarantined after a complete replacement is
 fetched and verified. On Windows the final paths for the verified checkout and
 its proof files must fit the host file APIs before the cache entry is published. If
 the remote is unavailable, verification failure stops the build and reports

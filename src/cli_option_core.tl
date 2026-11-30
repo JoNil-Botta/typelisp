@@ -1,5 +1,6 @@
 (import native_tool_config_core as native_tools)
 (import package_lock_controls_core as lock_controls)
+(import package_cache_core as pkg_cache)
 (import package_profile_core as pkg_profile)
 
 ;; cli_option_core.tl - The declarative option layer every command parses
@@ -369,6 +370,7 @@
   (verify-dependency-tlci bool)
   (force-dependency-source bool)
   (origins CompilerInvocationOrigins)
+  (fetched-sources pkg_cache.PackageSourceInputs)
   (lock-controls lock_controls.PackageLockTestControls)
   (native-tools native_tools.InvocationNativeTools))
 
@@ -537,6 +539,7 @@
         (if use-image
           "process executable image"
           "argv[0]"))
+      (pkg_cache.package-source-inputs-empty)
       lock-inputs
       native-tools)))
 
@@ -557,6 +560,7 @@
     paths.verify-dependency-tlci
     paths.force-dependency-source
     (clone-compiler-invocation-origins (& paths.origins))
+    (pkg_cache.clone-package-source-inputs (& paths.fetched-sources))
     (lock_controls.clone-controls (& paths.lock-controls))
     (native_tools.clone-invocation-native-tools (& paths.native-tools))))
 

@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-static-pe-link	31	all	TypeLisp Win64 PE linker	bootstrap-compiler	stage2	6144	build-stamp,embedded-image	scripts/verify-static-pe-link.sh	linux-2	windows-2	compiler,stdlib,corpus	Public Win64 builds, COFF fixtures and independent inspection exercise the staged compiler.

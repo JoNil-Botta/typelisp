@@ -471,6 +471,11 @@
   (WindowsNtCreateReparsePoint)
   (WindowsNtCreateNotFound)
   (WindowsNtCreateAccessDenied)
+  (WindowsNtCreateWrongKind)
+  (WindowsNtCreateInvalidName)
+  (WindowsNtCreateNameTooLong)
+  (WindowsNtCreateUnsupported)
+  (WindowsNtCreateCancelled)
   (WindowsNtCreateFailed))
 
 ;: Windows object-lookup flag for case-insensitive name matching.
@@ -560,14 +565,33 @@
 ;: Classify the private NTSTATUS result without exposing its numeric value.
 (define (fs-windows-nt-create-result-from-status [status : i32] [handle : i64]) : FsWindowsNtCreateResult
   (cond
-    [(>= status (cast 0 : i32)) (OkWindowsNtCreate handle)]
-    [(= status (cast -1073741771 : i32)) (WindowsNtCreateAlreadyExists)]
-    [(= status (cast -1073740533 : i32)) (WindowsNtCreateReparsePoint)]
-    [(or
-        (= status (cast -1073741772 : i32))
-        (= status (cast -1073741766 : i32)))
+    ;; A completed open can return STATUS_OPLOCK_BREAK_IN_PROGRESS.
+    [(and
+        (or (= status (cast 0 : i32)) (= status (cast 0x108 : i32)))
+        (!= handle -1)
+        (!= handle 0))
+      (OkWindowsNtCreate handle)]
+    [(= status (cast 0xc0000035 : i32)) (WindowsNtCreateAlreadyExists)]
+    [(or (= status (cast 0xc000050b : i32)) (= status (cast 0x104 : i32)))
+      (WindowsNtCreateReparsePoint)]
+    [(or (= status (cast 0xc0000034 : i32)) (= status (cast 0xc000003a : i32)))
       (WindowsNtCreateNotFound)]
-    [(= status (cast -1073741790 : i32)) (WindowsNtCreateAccessDenied)]
+    [(or
+        (= status (cast 0xc0000022 : i32))
+        (= status (cast 0xc0000043 : i32))
+        (= status (cast 0xc00000a2 : i32)))
+      (WindowsNtCreateAccessDenied)]
+    [(or (= status (cast 0xc00000ba : i32)) (= status (cast 0xc0000103 : i32)))
+      (WindowsNtCreateWrongKind)]
+    [(= status (cast 0xc0000033 : i32)) (WindowsNtCreateInvalidName)]
+    [(= status (cast 0xc0000106 : i32)) (WindowsNtCreateNameTooLong)]
+    [(or
+        (= status (cast 0xc00000bb : i32))
+        (= status (cast 0xc000000d : i32))
+        (= status (cast 0xc0000010 : i32))
+        (= status (cast 0xc0000002 : i32)))
+      (WindowsNtCreateUnsupported)]
+    [(= status (cast 0xc0000120 : i32)) (WindowsNtCreateCancelled)]
     [else (WindowsNtCreateFailed)]))
 
 ;: Return true when the native create operation produced an open handle.

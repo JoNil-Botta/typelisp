@@ -25,6 +25,7 @@
 (import compiler_object_archive as archive_object)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import linker_elf_static as static_elf)
+(import linker_pe_static as static_pe)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
@@ -1042,7 +1043,8 @@
 
 (define (source-tool-link-plan!
   [target : be_state.CompilerBackendTarget]
-  [origins : (& SourceToolLinkOrigins)]) : unit
+  [origins : (& SourceToolLinkOrigins)]
+  [host-reason : (& str)]) : unit
   (when
     (events.enabled?)
     (with-scratch
@@ -1052,6 +1054,9 @@
           (&mut out)
           "target"
           (& (source-tool-target-name target)))
+        (unless
+          (string.eq host-reason "")
+          (events.string-field (&mut out) "external_reason" host-reason))
         (events.field (&mut out) "inputs")
         (events.append (&mut out) "[")
         (for [index (iterator.range 0 (process.args-count (& origins.kinds)))]
@@ -1306,7 +1311,9 @@
 ;; fiber stack and no longer depends on this linker setting for correctness.
 (define (source-tool-windows-stack-reserve-arg)
   (:cold) : String
-  "/STACK:268435456")
+  (str_cat.str-cat
+    "/STACK:"
+    (string.int->string runtime_bindings.windows-stack-reserve)))
 
 (define (source-tool-windows-link-search-args
   [dirs : process.ProcessStringList])
@@ -1345,7 +1352,9 @@
           (process.args-cons
             "/SUBSYSTEM:CONSOLE"
             (process.args-cons
-              "/ENTRY:_tl_start"
+              (str_cat.str-cat
+                "/ENTRY:"
+                (string.copy (& runtime_bindings.windows-process-entry)))
               (process.args-cons
                 "/NODEFAULTLIB"
                 (process.args-cons
@@ -1607,6 +1616,33 @@
               (compiler_driver_core.compiler-driver-last-hydrated-archive-path)]
             (string.eq (& archive) (& hydrated))))))))
 
+(define (source-tool-pe-host-reason
+  [inputs : (& SourceToolLinkInputs)]
+  [debug? : bool]) : String
+  (cond
+    [debug? "Win64 debug information"]
+    [(> (process.args-count inputs.libs) 0)
+      (str_cat.str-cat "native library: " (process.args-ref inputs.libs 0))]
+    [(> (process.args-count inputs.search-dirs) 0)
+      (str_cat.str-cat
+        "native search directory: "
+        (process.args-ref inputs.search-dirs 0))]
+    [(> (process.args-count inputs.raw-args) 0)
+      (str_cat.str-cat
+        "native linker argument: "
+        (process.args-ref inputs.raw-args 0))]
+    [else ""]))
+
+(define (source-tool-static-pe?
+  [target : be_state.CompilerBackendTarget]
+  [inputs : (& SourceToolLinkInputs)]
+  [debug? : bool]) : bool
+  (and
+    (be_facts.compiler-backend-target-windows? target)
+    (let
+      [reason (source-tool-pe-host-reason inputs debug?)]
+      (string.eq (& reason) ""))))
+
 (define (source-tool-link
   [tools : (& native_tools.SourceToolBindings)]
   [target : be_state.CompilerBackendTarget]
@@ -1614,11 +1650,11 @@
   [bin-path : String]
   [link-inputs : SourceToolLinkInputs]
   [debug? : bool]
-  [capacity-fallback : (&mut bool)])
+  [external-fallback : (&mut bool)])
   (:cold) : SourceToolCommandStatus
-  (source-tool-link-plan! target (& link-inputs.origins))
   (match target
     [(Linux)
+      (source-tool-link-plan! target (& link-inputs.origins) "")
       (let
         [capacity : String ""]
         (when
@@ -1647,7 +1683,7 @@
                   (Err (str_cat.str-cat "Error: static ELF link: " message)))]
               [(Capacity reason)
                 (set! capacity reason)
-                (set! (deref capacity-fallback) true)])))
+                (set! (deref external-fallback) true)])))
         (match (source-tool-run-command-for
           tools
           (Linker)
@@ -1660,7 +1696,7 @@
           link-inputs)
           [(Ok) (Ok)]
           [(Err message)
-            (if (deref capacity-fallback)
+            (if (deref external-fallback)
               (Err
                 (str_cat.str-cat
                   "Error: static ELF link capacity: "
@@ -1670,15 +1706,61 @@
               (Err message))]))]
     [(Windows)
       (let
-        [command
-          (try
-            (source-tool-windows-linker-command
-              tools
-              obj-path
-              bin-path
-              (owned_view.compiler-owned-shared-view link-inputs)
-              debug?))]
-        (source-tool-run-command-for tools (Linker) target command link-inputs))]))
+        [reason (source-tool-pe-host-reason (& link-inputs) debug?)]
+        (when
+          (string.eq (& reason) "")
+          (let
+            [result : SourceToolCommandStatus
+              (with-scratch
+                (match (static_pe.link (& obj-path) (& link-inputs.archives))
+                  [(NeedsHost why)
+                    (set! (deref external-fallback) true)
+                    (Err why)]
+                  [(Failed why)
+                    (Err (str_cat.str-cat "Error: static PE link: " why))]
+                  [(Linked image)
+                    (match (static_elf.publish
+                      (& bin-path)
+                      (byte_buf.as-bytes (& image.bytes)))
+                      [(Ok) (Ok)]
+                      [(Err why) (Err why)])]))]
+            (unless
+              (deref external-fallback)
+              (source-tool-link-plan! target (& link-inputs.origins) "")
+              (source-tool-native-event!
+                "linker"
+                target
+                "typelisp-static-pe-v1"
+                (match (& result)
+                  [(Ok) 0]
+                  [(Err _) 1]))
+              (return result))
+            (match result
+              [(Err why) (set! reason why)]
+              [(Ok) unit])))
+        (source-tool-link-plan! target (& link-inputs.origins) (& reason))
+        (let
+          [command
+            (try
+              (source-tool-windows-linker-command
+                tools
+                obj-path
+                bin-path
+                (owned_view.compiler-owned-shared-view link-inputs)
+                debug?))]
+          (match (source-tool-run-command-for
+            tools
+            (Linker)
+            target
+            command
+            link-inputs)
+            [(Ok) (Ok)]
+            [(Err message)
+              (Err
+                (str_cat.str-cat
+                  message
+                  "\nnote: Windows host linker selected for "
+                  reason))])))]))
 
 (define (source-tool-archive-many
   [tools : (& native_tools.SourceToolBindings)]
@@ -1729,7 +1811,7 @@
   [bin-path : String]
   [link-inputs : SourceToolLinkInputs]
   [debug? : bool]
-  [capacity-fallback : (&mut bool)])
+  [external-fallback : (&mut bool)])
   (:cold) : SourceToolCommandStatus
   (let
     [_
@@ -1745,7 +1827,7 @@
       bin-path
       link-inputs
       debug?
-      capacity-fallback)))
+      external-fallback)))
 
 (define (source-tool-assemble-text-and-link
   [tools : (& native_tools.SourceToolBindings)]

@@ -64199,6 +64199,35 @@
                         (Err message))])]))]))
       (Ok arg))))
 
+;; The expected nominal result supplies caller-side names for contextual
+;; operands (including nested constructors). These are typing hints only:
+;; argument constraints are still collected against the declaration formals.
+(define (tc-constructor-context-subst
+  [ctx : TcContext]
+  [ret : (& ret ast.AstType)]
+  [expected : (& expected ast.AstMaybeType)]
+  [lifetimes : (& lifetimes ast.AstLifetimeList)]) : TcLifetimeSubst
+  (match expected
+    [(Some want)
+      (match (tc-type-strip-region
+        (tc-resolve-type ctx (ast.clone-ast-type want)))
+        [(or (StructArgs name actual) (EnumArgs name actual))
+          (match ret
+            [(or (StructArgs formal _) (EnumArgs formal _))
+              (when
+                (tc-nominal-name-id-eq? formal name)
+                (match (tc-infer-lifetime-list
+                  (ast.clone-ast-lifetime-list lifetimes)
+                  Nil
+                  (ast.clone-ast-lifetime-list lifetimes)
+                  (deref actual))
+                  [(Ok subst) (return subst)]
+                  [_ unit]))]
+            [_ unit])]
+        [_ unit])]
+    [_ unit])
+  TcLifetimeSubst.Nil)
+
 (define (tc-infer-call-lifetime-subst
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -64209,7 +64238,7 @@
   [ret : (& ret ast.AstType)]
   [expected : (& expected ast.AstMaybeType)]
   [evidence : (&mut evidence TcCallEvidence)]
-  [remember? : bool]) : ResultTcLifetimeSubst
+  [constructor? : bool]) : ResultTcLifetimeSubst
   (let
     [chains : TcCallLifetimeChains (tc-call-lifetime-chains-new)]
     [log : TcLifetimeSubst
@@ -64228,7 +64257,10 @@
           Nil
           evidence
           (&mut chains)
-          remember?))]
+          (if constructor?
+            (tc-constructor-context-subst ctx ret expected (& lifetimes))
+            TcLifetimeSubst.Nil)
+          (not constructor?)))]
     [recorded : TcLifetimeSubst
       (tc-call-lifetime-record-result ctx env (& lifetimes) log ret expected)]
     (Ok (tc-call-lifetime-solve env (& lifetimes) recorded))))
@@ -64747,6 +64779,7 @@
   [subst : TcLifetimeSubst]
   [evidence : (&mut evidence TcCallEvidence)]
   [chains : (&mut chains TcCallLifetimeChains)]
+  [context-subst : TcLifetimeSubst]
   [remember? : bool]) : ResultTcLifetimeSubst
   (if (>= index args.len)
     (if (>= index (ast.ast-type-list-len params))
@@ -64785,15 +64818,24 @@
             subst
             evidence
             chains
+            context-subst
             remember?)
           (match (let
             [hint : ast.AstType
-              (tc-call-want-region-inferred
-                env
-                (& lifetimes)
-                chains
-                (& subst)
-                (ast.clone-ast-type (& want)))]
+              (match context-subst
+                [(Nil)
+                  (tc-call-want-region-inferred
+                    env
+                    (& lifetimes)
+                    chains
+                    (& subst)
+                    (ast.clone-ast-type (& want)))]
+                ;; A caller name can also spell a different formal. Apply the
+                ;; result substitution once, without reinterpreting its names.
+                [_
+                  (tc-lifetime-subst-type
+                    context-subst
+                    (ast.clone-ast-type (& want)))])]
             [typed : ResultTcType
               (tc-call-effective-arg-type
                 ctx
@@ -64882,6 +64924,7 @@
                     next-subst
                     evidence
                     chains
+                    context-subst
                     remember?)]
                 [(Err _message)
                   (match (tc-infer-call-argument-lifetime-subst
@@ -64907,6 +64950,7 @@
                         next-subst
                         evidence
                         chains
+                        context-subst
                         remember?)]
                     [(Err _)
                       (let
@@ -64970,7 +65014,7 @@
           ret
           expected
           evidence
-          (not constructor?))]
+          constructor?)]
       [_
         (let
           ;; One memo for every field of this operation (#8998).
@@ -65001,7 +65045,7 @@
                   (& (tc-lifetime-subst-type hidden (ast.clone-ast-type ret)))
                   expected
                   evidence
-                  false)]
+                  true)]
               (set! tc-constructor-hidden-formals outer)
               inferred))
             [(Ok inferred)
@@ -65025,7 +65069,7 @@
                 ret
                 expected
                 evidence
-                false)]))])))
+                true)]))])))
 
 ;; The hidden formals a constructor's hidden inference is running with,
 ;; innermost first; an argument may hold a nested constructor call.

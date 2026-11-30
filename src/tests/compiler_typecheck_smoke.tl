@@ -688,6 +688,34 @@
   (let [items : (__tl_dyn-array (& n i64)) (__tl_make-array (& n i64) 0)] unit))"
       "typecheck: make-array element type (& n i64) is not zero-initializable (reason: reference); construct the elements explicitly")))
 
+(define (compiler-typecheck-constructor-array-context-tests-ok?) : bool
+  (and
+    (tc_tests.compiler-typecheck-ok?
+      "(defstruct Words (:lifetimes text) (items (__tl_dyn-array (& text str))))
+(defenum Groups (:lifetimes group) (Nested (Words group)) (Raw (__tl_dyn-array (& group str))))
+(define (empty [_ref : (& r str)]) : (Groups r) (Nested (Words (__tl_make-array))))
+(define (full [ref : (& r str)]) : (Groups r) (Raw (__tl_make-array ref)))
+(define (main) : unit unit)")
+    (tc_tests.compiler-typecheck-ok?
+      "(defstruct Refs (:lifetimes slot) (items (__tl_dyn-array (& slot i64))))
+(define (main) : unit
+  (let [value : i64 1] [slot : i64 2]
+    [refs : (Refs value) (Refs (__tl_make-array (& value)))]
+    unit))")
+    (tc_tests.compiler-typecheck-error-ok?
+      "(defstruct Refs (:lifetimes slot) (items (__tl_dyn-array (& slot i64))))
+(define (main) : unit (let [refs : (Refs unknown) (Refs (__tl_make-array))] unit))"
+      "typecheck: dynamic array literal element type is not supported")
+    (tc_tests.compiler-typecheck-error-ok?
+      "(defstruct Refs (:lifetimes slot) (items (__tl_dyn-array (&mut slot i64))))
+(define (main [n : i64]) : unit (let [refs : (Refs n) (Refs (__tl_make-array))] unit))"
+      "typecheck: dynamic array literal element type is not supported")
+    (tc_tests.compiler-typecheck-error-ok?
+      "(defstruct Refs (:lifetimes slot) (items (__tl_dyn-array (& slot i64))))
+(define (main [outer : i64]) : unit
+  (let [refs : (Refs outer) (let [inner : i64 1] (Refs (__tl_make-array (& inner))))] unit))"
+      "typecheck: array elements must have same type: expected (& outer i64), found (& inner i64)")))
+
 ;; An owned dynamic array is covariant in its element lifetimes (#8133): the
 ;; shortening moves the handle, and `&mut` keeps its referent invariant.
 (define (compiler-typecheck-dyn-array-covariance-tests-ok?) : bool
@@ -1043,6 +1071,7 @@
     (compiler-typecheck-closure-copy-tests-ok?)
     (compiler-typecheck-reference-return-container-tests-ok?)
     (compiler-typecheck-reference-dyn-array-tests-ok?)
+    (compiler-typecheck-constructor-array-context-tests-ok?)
     (compiler-typecheck-dyn-array-covariance-tests-ok?)
     (compiler-typecheck-signature-lifetime-alias-tests-ok?)
     (compiler-typecheck-bytes-referent-tests-ok?)))

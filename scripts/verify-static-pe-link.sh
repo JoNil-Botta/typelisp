@@ -13,6 +13,20 @@ trap 'rm -rf "$RUN"' EXIT
 mkdir "$RUN/no-tools"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1;; *) windows=0;; esac
 
+# Ubuntu's versioned LLVM packages install the tools together under /usr/lib.
+if [ "$windows" = 0 ] && ! command -v llvm-readobj >/dev/null 2>&1; then
+    for reader in /usr/lib/llvm-*/bin/llvm-readobj; do
+        if [ -x "$reader" ]; then
+            PATH="$PATH:${reader%/*}"
+            break
+        fi
+    done
+fi
+if ! command -v llvm-readobj >/dev/null 2>&1; then
+    echo 'Win64 PE verification requires llvm-readobj. Install LLVM or add its bin directory to PATH.' >&2
+    exit 127
+fi
+
 build() {
     PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build "$@" \
         --target windows-x86_64 --message-format json > "$RUN/events" || { cat "$RUN/events" >&2; return 1; }

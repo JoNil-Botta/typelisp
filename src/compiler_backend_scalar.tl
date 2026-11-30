@@ -20066,13 +20066,12 @@
     [slots : (__tl_dyn-array compiler_ir_types.CompilerIrInstr) instrs.slots]
     [count : i64 instrs.len]
     [out : i64 0]
-    (for [index (iterator.range 0 count)]
-      (+=
-        out
-        (compiler-backend-instr-return-count
-          (be_state.compiler-backend-global-array-element-shared-view
-            slots
-            index))))
+    [index : i64 0]
+    (while (< index count)
+      (match (& (array-ref slots index))
+        [(Return _) (+= out 1)]
+        [_ unit])
+      (+= index 1))
     out))
 
 (define (compiler-backend-swb-bare-label?

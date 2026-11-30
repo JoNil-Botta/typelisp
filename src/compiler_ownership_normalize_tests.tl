@@ -1286,8 +1286,11 @@
           (&mut limited)
           (&mut charged)
           1)
-          [(norm.NormalizeUnit.Err norm.OwnershipNormalizeFailure.Resource)
-            (unless (= charged 1) (return false))]
+          [(norm.NormalizeUnit.Err err)
+            (match (& (deref err))
+              [(norm.OwnershipNormalizeFailure.Resource)
+                (unless (= charged 1) (return false))]
+              [_ (return false)])]
           [_ (return false)])))
     (and (<= work (* size count)) (or (not large?) (>= old-work (* size size))))))
 
@@ -2400,14 +2403,16 @@
       (& variances)
       (ast.ty-node-get id))
       [(norm.NormalizeInt.Ok _) 1]
-      [(norm.NormalizeInt.Err (norm.OwnershipNormalizeFailure.Resource))
-        (if (and
-          (= shapes.roots.len 0)
-          (<= shapes.records-used records)
-          (<= shapes.work-used work))
-          0
-          -1)]
-      [(norm.NormalizeInt.Err _) -1])))
+      [(norm.NormalizeInt.Err err)
+        (match (& (deref err))
+          [(norm.OwnershipNormalizeFailure.Resource)
+            (if (and
+              (= shapes.roots.len 0)
+              (<= shapes.records-used records)
+              (<= shapes.work-used work))
+              0
+              -1)]
+          [_ -1])])))
 
 ;; The budget: the exact records and work a shape needs succeed and one less
 ;; of either fails closed, in both lanes; sharing is charged once; positions
@@ -2460,7 +2465,10 @@
         (&mut shapes)
         (& variances)
         (ast.ty-node-get (normalize-test-shape-balanced one 63)))
-        [(norm.NormalizeInt.Err (norm.OwnershipNormalizeFailure.Resource)) unit]
+        [(norm.NormalizeInt.Err err)
+          (match (& (deref err))
+            [(norm.OwnershipNormalizeFailure.Resource) unit]
+            [_ (when (= code 0) (set! code 4))])]
         [_ (when (= code 0) (set! code 4))]))
     ;; A chain of 200 type edges, reused 56 and 57 edges deeper: the walk
     ;; would reach 256 and 257.
@@ -2496,9 +2504,11 @@
             (match added
               [(norm.NormalizeInt.Ok _)
                 (when (= depth 57) (when (= code 0) (set! code 6)))]
-              [(norm.NormalizeInt.Err (norm.OwnershipNormalizeFailure.Resource))
-                (when (< depth 57) (when (= code 0) (set! code 7)))]
-              [_ (when (= code 0) (set! code 8))])))))
+              [(norm.NormalizeInt.Err err)
+                (match (& (deref err))
+                  [(norm.OwnershipNormalizeFailure.Resource)
+                    (when (< depth 57) (when (= code 0) (set! code 7)))]
+                  [_ (when (= code 0) (set! code 8))])])))))
     code))
 
 ;; Region edges are pushed as the positional relation pushed them (duplicates
@@ -2575,8 +2585,11 @@
       (&mut small)
       (& variances)
       ast.AstType.I64)
-      [(norm.NormalizeInt.Err (norm.OwnershipNormalizeFailure.Resource))
-        (unless (= small.roots.len 0) (set! ok false))]
+      [(norm.NormalizeInt.Err err)
+        (match (& (deref err))
+          [(norm.OwnershipNormalizeFailure.Resource)
+            (unless (= small.roots.len 0) (set! ok false))]
+          [_ (set! ok false)])]
       [_ (set! ok false)])
     (norm.normalize-relate!
       (&mut none)

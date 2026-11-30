@@ -442,13 +442,14 @@
 (define (compiler-symbol-map-missing-handle) : i64
   -1)
 
-(define (compiler-symbol-map-first-slot [key : i64] [capacity : i64]) : i64
-  (let
+(defmacro (compiler-symbol-map-first-slot [key : Expr] [capacity : Expr]) : i64
+  `(let
     ;; Opaque structural handles and direct name IDs are both session-stable
     ;; integers. Fold high owner bits before the power-of-two mask so adjacent
     ;; record slots do not form one long linear-probe cluster.
-    [folded : i64 (bit-xor key (bit-xor (shr key 17) (shr key 34)))]
-    (bit-and (* folded 6364136223846793005) (- capacity 1))))
+    [k : i64 ,key]
+    [folded : i64 (bit-xor k (bit-xor (shr k 17) (shr k 34)))]
+    (bit-and (* folded 6364136223846793005) (- ,capacity 1))))
 
 (define (compiler-symbol-map-lookup-handle-id
   [map : (& map CompilerSymbolMap)]
@@ -547,25 +548,99 @@
       (if (> old-capacity 0)
         (* old-capacity 2)
         4)]
+    [mask : i64 (- new-capacity 1)]
     ;; The old tables are taken out as the map gets fresh ones.
     [old-keys : (__tl_dyn-array i64)
       (replace! map.keys (__tl_make-array i64 new-capacity))]
     [old-values : (__tl_dyn-array i64)
       (replace! map.values (__tl_make-array i64 new-capacity))]
+    [old-key-data : (Ptr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data old-keys) : (Ptr i64)))]
+    [old-val-data : (Ptr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data old-values) : (Ptr i64)))]
+    [new-key-data : (MutPtr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data map.keys) : (MutPtr i64)))]
+    [new-val-data : (MutPtr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data map.values) : (MutPtr i64)))]
+    [copied : i64 0]
     ;; Even an empty reallocation invalidates a captured resolver. Appends
     ;; deliberately invalidate too; no prefix-preservation claim is made.
     (compiler-symbol-map-mutated! map)
-    (set! map.len 0)
     (set! map.deleted 0)
     (for [i (iterator.range 0 old-capacity)]
       (let
-        [encoded : i64 (array-ref old-keys i)]
-        (if (> encoded 0)
-          (compiler-symbol-map-put-no-grow!
-            map
-            (- encoded 1)
-            (array-ref old-values i))
-          unit)))))
+        [encoded : i64
+          (unsafe
+            (ptr-read (ptr-offset old-key-data i)))]
+        (when
+          (> encoded 0)
+          (let
+            [slot : i64
+              (compiler-symbol-map-first-slot (- encoded 1) new-capacity)]
+            (while (!=
+              (unsafe
+                (ptr-read (ptr-offset new-key-data slot)))
+              0)
+              (set! slot (bit-and (+ slot 1) mask)))
+            (unsafe
+              (ptr-write! (ptr-offset new-key-data slot) encoded)
+              (ptr-write!
+                (ptr-offset new-val-data slot)
+                (ptr-read (ptr-offset old-val-data i))))
+            (+= copied 1)))))
+    (set! map.len copied)))
+
+(define (compiler-symbol-map-put-if-absent!
+  [map : (&mut map CompilerSymbolMap)]
+  [key : i64]
+  [handle : i64]) : bool
+  (let
+    [capacity : i64 (array-length map.keys)]
+    [used : i64 (+ map.len map.deleted)]
+    (when
+      (or (<= capacity 0) (>= (* used 4) (* capacity 3)))
+      (compiler-symbol-map-grow! map)
+      (set! capacity (array-length map.keys)))
+    (let
+      [key-data : (MutPtr i64)
+        (unsafe
+          (ptr-cast (__tl_array-data map.keys) : (MutPtr i64)))]
+      [value-data : (MutPtr i64)
+        (unsafe
+          (ptr-cast (__tl_array-data map.values) : (MutPtr i64)))]
+      [mask : i64 (- capacity 1)]
+      [encoded : i64 (+ key 1)]
+      [slot : i64 (compiler-symbol-map-first-slot key capacity)]
+      [first-deleted : i64 -1]
+      (while true
+        (let
+          [present : i64
+            (unsafe
+              (ptr-read (ptr-offset key-data slot)))]
+          (cond
+            [(= present 0)
+              (let
+                [target : i64
+                  (if (>= first-deleted 0)
+                    first-deleted
+                    slot)]
+                (compiler-symbol-map-mutated! map)
+                (unsafe
+                  (ptr-write! (ptr-offset key-data target) encoded)
+                  (ptr-write! (ptr-offset value-data target) handle))
+                (+= map.len 1)
+                (when (>= first-deleted 0) (-= map.deleted 1))
+                (return true))]
+            [(= present -1)
+              (when (< first-deleted 0) (set! first-deleted slot))
+              (set! slot (bit-and (+ slot 1) mask))]
+            [(= present encoded) (return false)]
+            [else (set! slot (bit-and (+ slot 1) mask))])))
+      false)))
 
 (define (compiler-symbol-map-put!
   [map : (&mut map CompilerSymbolMap)]
@@ -631,14 +706,11 @@
     [decl-count : i64 (ast.ast-decl-list-len (& decls))]
     [decl-offset : i64 decls.offset]
     (for [index (iterator.range 0 decl-count)]
-      (let
-        [decl : ast.AstDecl
-          (ast.ast-array-shared-view decls.slots (+ decl-offset index))]
-        (match decl
-          [(or (Import _ _) (Module _) (Test _ _ _ _)) unit]
-          [(ModuleBody _ body-box)
-            (+= count (compiler-decl-list-index-count (deref body-box)))]
-          [_ (+= count 1)])))
+      (match (& (array-ref decls.slots (+ decl-offset index)))
+        [(or (Import _ _) (Module _) (Test _ _ _ _)) unit]
+        [(ModuleBody _ body-box)
+          (+= count (compiler-decl-list-index-count (& (deref body-box))))]
+        [_ (+= count 1)]))
     count))
 
 (define (compiler-symbols-empty-with-decls-and-capacity
@@ -1075,11 +1147,10 @@
   [handle : i64]) : CompilerSymbols
   (match (compiler-symbols-shared-view symbols)
     [(CompilerSymbols values types macros decls owner-names decl-count)
-      (if (compiler-symbol-map-contains-id? (& values) key-id)
-        (CompilerSymbols values types macros decls owner-names decl-count)
-        (begin
-          (compiler-symbol-map-bind-id! (&mut values) key-id handle)
-          (CompilerSymbols values types macros decls owner-names decl-count)))]))
+      (let
+        [_ : bool
+          (compiler-symbol-map-put-if-absent! (&mut values) key-id handle)]
+        (CompilerSymbols values types macros decls owner-names decl-count))]))
 
 (define (compiler-symbols-add-type-alias-key-id
   [symbols : (& CompilerSymbols)]
@@ -1087,11 +1158,10 @@
   [handle : i64]) : CompilerSymbols
   (match (compiler-symbols-shared-view symbols)
     [(CompilerSymbols values types macros decls owner-names decl-count)
-      (if (compiler-symbol-map-contains-id? (& types) key-id)
-        (CompilerSymbols values types macros decls owner-names decl-count)
-        (begin
-          (compiler-symbol-map-bind-id! (&mut types) key-id handle)
-          (CompilerSymbols values types macros decls owner-names decl-count)))]))
+      (let
+        [_ : bool
+          (compiler-symbol-map-put-if-absent! (&mut types) key-id handle)]
+        (CompilerSymbols values types macros decls owner-names decl-count))]))
 
 (define (compiler-symbols-add-macro-alias-key-id
   [symbols : (& CompilerSymbols)]
@@ -1100,13 +1170,13 @@
   [replace-existing? : bool]) : CompilerSymbols
   (match (compiler-symbols-shared-view symbols)
     [(CompilerSymbols values types macros decls owner-names decl-count)
-      (if (and
-        (not replace-existing?)
-        (compiler-symbol-map-contains-id? (& macros) key-id))
-        (CompilerSymbols values types macros decls owner-names decl-count)
-        (begin
-          (compiler-symbol-map-bind-id! (&mut macros) key-id handle)
-          (CompilerSymbols values types macros decls owner-names decl-count)))]))
+      (if replace-existing?
+        (compiler-symbol-map-bind-id! (&mut macros) key-id handle)
+        (let
+          [_ : bool
+            (compiler-symbol-map-put-if-absent! (&mut macros) key-id handle)]
+          unit))
+      (CompilerSymbols values types macros decls owner-names decl-count)]))
 
 (define (compiler-symbols-remove-macro-alias-if-handle
   [symbols : (& CompilerSymbols)]
@@ -1134,11 +1204,10 @@
   [handle : i64]) : CompilerRegistries
   (match (compiler-registries-shared-view registries)
     [(CompilerRegistries variants fields identity)
-      (if (compiler-symbol-map-contains-id? (& variants) key-id)
-        (CompilerRegistries variants fields identity)
-        (begin
-          (compiler-symbol-map-bind-id! (&mut variants) key-id handle)
-          (CompilerRegistries variants fields identity)))]))
+      (let
+        [_ : bool
+          (compiler-symbol-map-put-if-absent! (&mut variants) key-id handle)]
+        (CompilerRegistries variants fields identity))]))
 
 ;; SPEC 4.4.2 requires value and macro declarations to remain independent even
 ;; when their spelling is identical. Duplicate checks therefore consult only
@@ -1151,14 +1220,11 @@
   [handle : i64]) : ResultCompilerSymbols
   (match (compiler-symbols-shared-view symbols)
     [(CompilerSymbols values types macros decls owner-names decl-count)
-      (if (compiler-symbol-map-contains-id? (& values) name-id)
+      (if (compiler-symbol-map-put-if-absent! (&mut values) name-id handle)
+        (Ok (CompilerSymbols values types macros decls owner-names decl-count))
         (Err
           (compiler-symbols-duplicate-value-message
-            (compiler-symbol-module-key-by-id module-id decl-name-id)))
-        (begin
-          (compiler-symbol-map-bind-id! (&mut values) name-id handle)
-          (Ok
-            (CompilerSymbols values types macros decls owner-names decl-count))))]))
+            (compiler-symbol-module-key-by-id module-id decl-name-id))))]))
 
 (define (compiler-symbols-add-type-id
   [symbols : (& CompilerSymbols)]
@@ -1199,14 +1265,11 @@
   [handle : i64]) : ResultCompilerSymbols
   (match (compiler-symbols-shared-view symbols)
     [(CompilerSymbols values types macros decls owner-names decl-count)
-      (if (compiler-symbol-map-contains-id? (& macros) name-id)
+      (if (compiler-symbol-map-put-if-absent! (&mut macros) name-id handle)
+        (Ok (CompilerSymbols values types macros decls owner-names decl-count))
         (Err
           (compiler-symbols-duplicate-macro-message
-            (compiler-symbol-module-key-by-id module-id decl-name-id)))
-        (begin
-          (compiler-symbol-map-bind-id! (&mut macros) name-id handle)
-          (Ok
-            (CompilerSymbols values types macros decls owner-names decl-count))))]))
+            (compiler-symbol-module-key-by-id module-id decl-name-id))))]))
 
 ;; Whether `handle`'s declaration belongs to a module other than the root. A
 ;; variant handle is a registry handle (enum index x child stride + variant), so

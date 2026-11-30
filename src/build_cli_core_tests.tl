@@ -25,6 +25,7 @@
 (import (vector.vector String) as cli_svec)
 (import build_run_core)
 (import build_run_core_tests as build_run_tests)
+(cfg test (import cli_event_core as events))
 (cfg test (import compiler_ast_types as ast))
 (import compiler_load as load)
 (cfg test (import compiler_intern as ci))
@@ -1432,7 +1433,7 @@
         (build-package-graph-test-link-set "" "" "")
         (build-package-graph-test-link-set "" linux-search-path "")
         (build-package-graph-test-link-set "" "" ""))
-      (Fetched "fetched" (fs.current-dir)))))
+      (Fetched "fetched" (fs.current-dir) (events.CacheRemote "" false)))))
 
 ;; A direct dependency's `(link ...)` section reaches the binary's link (#6982):
 ;; archives, then libraries and search paths merged once across wrappers, raw

@@ -47320,12 +47320,14 @@ entry:
       (text_buf.render
         (be_data.compiler-backend-emit-string-rodata-into
           (compiler-backend-literal-section-strings)
+          (be_state.CompilerBackendTarget.Linux)
           true
           (text_buf.empty)))]
     [plain : String
       (text_buf.render
         (be_data.compiler-backend-emit-string-rodata-into
           (compiler-backend-literal-section-strings)
+          (be_state.CompilerBackendTarget.Linux)
           false
           (text_buf.empty)))]
     [unit-end : String "# typelisp literal unit end\n"]

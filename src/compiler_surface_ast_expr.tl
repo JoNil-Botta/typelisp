@@ -73,10 +73,12 @@
 (define (surface-ast-read-param!
   [reader : (&mut reader codec.SurfaceAstReader)])
   (:cold) : ast.AstParam
-  (Param
-    (codec.surface-ast-read-name! reader)
-    (codec.surface-ast-read-type! reader)
-    (codec.surface-ast-read-bool! reader)))
+  (let
+    [name : i64 (codec.surface-ast-read-name! reader)]
+    [ty : ast.AstType (codec.surface-ast-read-type! reader)]
+    (if (codec.surface-ast-read-bool! reader)
+      (ast.ast-comptime-param-id name ty)
+      (ast.ast-param-id name ty false))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)

@@ -20307,10 +20307,7 @@
               (tc-call-has-type-literal-arg? ctx args))
             (let
               [types : TcComptimeTypeArgs
-                (tc-call-comptime-type-args
-                  ctx
-                  (tc-context-expr-get ctx func-id)
-                  args)]
+                (tc-call-comptime-type-args ctx key args)]
               (when
                 (> types.len 0)
                 (set! params (tc-type-list-subst-comptime (& types) params))
@@ -68739,17 +68736,11 @@
 ;; the unspecialized call.
 (define (tc-call-comptime-type-args
   [ctx : TcContext]
-  [func : ast.AstExpr]
+  [key : i64]
   [args : (& args ast.AstExprList)]) : TcComptimeTypeArgs
-  (let
-    [handle : i64 (tc-call-direct-value-handle ctx func)]
-    (if (csym.compiler-symbols-handle-found? handle)
-      (match (csym.compiler-symbols-decl-at-index
-        (tc-context-symbols ctx)
-        (csym.compiler-symbol-handle-index handle))
-        [(Ok decl) (tc-decl-comptime-type-args ctx decl args)]
-        [(Err _) (tc-comptime-type-args-empty)])
-      (tc-comptime-type-args-empty))))
+  (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) key)
+    [(Ok decl) (tc-decl-comptime-type-args ctx decl args)]
+    [(Err _) (tc-comptime-type-args-empty)]))
 
 ;; Until a comptime parameter exists no call can need substitution, so an
 ;; ordinary call pays one counter test (see `ast-comptime-param-count`).

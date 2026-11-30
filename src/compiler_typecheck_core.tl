@@ -113967,6 +113967,79 @@
             (+ index 1)
             (macro-hygiene-env-bind-raw env template-id name-id)))])))
 
+;; A generated declaration's signature spells its lifetimes in two forms: the
+;; operand of `(& a T)` and an operand of a nominal type `(RB a)`. Both must
+;; name one lifetime, so the signature binds each spelling once, as a defstruct
+;; `(:lifetimes a)` does (#9722). `lifetime?` says `expr` is a nominal type's
+;; operand; a built-in type constructor's operands are types.
+(define (macro-hygiene-output-type-lifetimes-env
+  [expr-bases : i64]
+  [expr : ast.AstExpr]
+  [lifetime? : bool]
+  [env : MacroHygieneEnv]) : MacroHygieneEnv
+  (match (ast.ast-expr-unspan-with-segment-bases expr-bases (& expr))
+    [(Var name-id)
+      (if lifetime?
+        (macro-hygiene-output-bind-id env name-id)
+        env)]
+    [(Borrow _ lifetime-id place)
+      (macro-hygiene-output-type-lifetimes-env
+        expr-bases
+        (ast.ast-expr-segment-bases-get expr-bases place)
+        false
+        (if (< lifetime-id 0)
+          env
+          (macro-hygiene-output-bind-id env lifetime-id)))]
+    [(Call func-box args)
+      (match (ast.ast-expr-unspan-with-segment-bases
+        expr-bases
+        (& (ast.ast-expr-segment-bases-get expr-bases func-box)))
+        [(Var head-id)
+          (let
+            [session : cis.InternStructuralSessionHandle
+              (macro-hygiene-env-structural-session env)]
+            [source-head-id : i64
+              (tc-hygiene-template-source-id-or
+                session
+                head-id
+                (cis.intern-expression-name-fallback-id session head-id))]
+            [tag : i64
+              (parser.compiler-parse-default-dispatch-tag-id source-head-id)]
+            (if (ci.intern-colon-keyword-id? source-head-id)
+              env
+              (macro-hygiene-output-type-list-lifetimes-env
+                expr-bases
+                (& args)
+                0
+                (not
+                  (and
+                    (>= tag (parser.compiler-parse-tag-ty-i64))
+                    (<= tag (parser.compiler-parse-tag-ty-c-func))))
+                env)))]
+        [_ env])]
+    [_ env]))
+
+(define (macro-hygiene-output-type-list-lifetimes-env
+  [expr-bases : i64]
+  [items : (& items ast.AstExprList)]
+  [index : i64]
+  [lifetime? : bool]
+  [env : MacroHygieneEnv]) : MacroHygieneEnv
+  (if (>= index items.len)
+    env
+    (macro-hygiene-output-type-list-lifetimes-env
+      expr-bases
+      items
+      (+ index 1)
+      lifetime?
+      (macro-hygiene-output-type-lifetimes-env
+        expr-bases
+        (ast.ast-expr-segment-bases-get
+          expr-bases
+          (ast.ast-expr-list-get items index 0))
+        lifetime?
+        env))))
+
 (define (macro-hygiene-output-param-env
   [expr-bases : i64]
   [expr : ast.AstExpr]
@@ -113974,14 +114047,19 @@
   (match (ast.ast-expr-unspan-with-segment-bases expr-bases (& expr))
     [(BracketClause items)
       (if (> items.len 0)
-        (match (ast.ast-expr-unspan-with-segment-bases
+        (macro-hygiene-output-type-list-lifetimes-env
           expr-bases
-          (&
-            (ast.ast-expr-segment-bases-get
-              expr-bases
-              (ast.ast-expr-list-get (& items) 0 0))))
-          [(Var name-id) (macro-hygiene-output-bind-id env name-id)]
-          [_ env])
+          (& items)
+          1
+          false
+          (match (ast.ast-expr-unspan-with-segment-bases
+            expr-bases
+            (&
+              (ast.ast-expr-segment-bases-get
+                expr-bases
+                (ast.ast-expr-list-get (& items) 0 0))))
+            [(Var name-id) (macro-hygiene-output-bind-id env name-id)]
+            [_ env]))
         env)]
     [_ env]))
 
@@ -115382,6 +115460,37 @@
             depth))))
     out))
 
+;; The return type after a signature's `:` binds its lifetimes with the
+;; parameter types' (see `macro-hygiene-output-type-lifetimes-env`).
+(define (macro-hygiene-output-return-type-env
+  [expr-bases : i64]
+  [args : (& args ast.AstExprList)]
+  [env : MacroHygieneEnv]) : MacroHygieneEnv
+  (if (< args.len 3)
+    env
+    (match (ast.ast-expr-unspan-with-segment-bases
+      expr-bases
+      (&
+        (ast.ast-expr-segment-bases-get
+          expr-bases
+          (ast.ast-expr-list-get args 1 0))))
+      [(Var colon-id)
+        (if (=
+          (tc-hygiene-template-source-id-or
+            (macro-hygiene-env-structural-session env)
+            colon-id
+            colon-id)
+          (cbi.compiler-builtin-ctfe ":"))
+          (macro-hygiene-output-type-lifetimes-env
+            expr-bases
+            (ast.ast-expr-segment-bases-get
+              expr-bases
+              (ast.ast-expr-list-get args 2 0))
+            false
+            env)
+          env)]
+      [_ env])))
+
 (define (macro-hygiene-output-call-env
   [expr-bases : i64]
   [func : (& func ast.AstExpr)]
@@ -115422,12 +115531,15 @@
               (= tag (parser.compiler-parse-tag-decl-defmacro))
               (= tag (parser.compiler-parse-tag-decl-defdispatch)))
             (if (> count 0)
-              (macro-hygiene-output-signature-env
+              (macro-hygiene-output-return-type-env
                 expr-bases
-                (ast.ast-expr-segment-bases-get
+                args
+                (macro-hygiene-output-signature-env
                   expr-bases
-                  (ast.ast-expr-list-get args 0 0))
-                env)
+                  (ast.ast-expr-segment-bases-get
+                    expr-bases
+                    (ast.ast-expr-list-get args 0 0))
+                  env))
               env)]
           [else env]))]
     [_ env]))

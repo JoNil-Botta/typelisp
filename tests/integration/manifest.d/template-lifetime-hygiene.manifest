@@ -7,3 +7,7 @@ template_lifetime_caller_operands|all|0,1,2|tests/integration/template_lifetime_
 template_lifetime_native_stdlib|all|0,1,2|tests/integration/template_lifetime_hygiene/native_stdlib_lifetimes.tl|42|-|-|stdlib/eq.tl stdlib/hash.tl stdlib/queue.tl|-
 # Nested expansions of one macro share a free template lifetime per spelling (the outer lambda binds `a`, the inner expansion names it).
 template_lifetime_nested_same_macro|all|0,1,2|tests/integration/template_lifetime_hygiene/nested_same_macro.tl|42|-|-|lm.tl|-
+# A generated `define` that names a lifetime both as a nominal argument and in a reference type binds both spellings to one signature lifetime.
+template_lifetime_generated_define_struct_return|all|0,1,2|tests/integration/template_lifetime_hygiene/generated_define_struct_return.tl|42|-|-|-|-
+template_lifetime_generated_define_struct_body_ref|all|0,1,2|tests/integration/template_lifetime_hygiene/generated_define_struct_body_ref.tl|42|-|-|-|-
+template_lifetime_generated_define_enum_match|all|0,1,2|tests/integration/template_lifetime_hygiene/generated_define_enum_match.tl|42|-|-|-|-

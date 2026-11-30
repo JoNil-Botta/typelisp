@@ -106,6 +106,19 @@
       hint-bytes
       0)))
 
+;; Include the keys owned by the writer's per-member duplicate lookup in the
+;; shared admission limit. The reader obtains the same byte count from the
+;; first directory, excluding symbol terminators.
+(define (index-fits-retained?
+  [count : i64]
+  [names : i64]
+  [row-size : i64]
+  [available : i64]) : bool
+  (and
+    (>= names 0)
+    (<= names available)
+    (<= count (/ (- available names) row-size))))
+
 (define (index-work
   [ordinary : i64]
   [count : i64]
@@ -262,9 +275,13 @@
                 (member-error i "archive symbol count exceeds profile limit"))))
           (when
             (or
-              (> symbols.len (/ retained-left symbol-row-bytes))
+              (not
+                (index-fits-retained?
+                  symbols.len
+                  member.object.exports.name-bytes
+                  symbol-row-bytes
+                  retained-left))
               (> (+ symbol-count symbols.len) (/ work-left 25))
-              (< member.object.exports.name-bytes 0)
               (>
                 member.object.exports.name-bytes
                 (- object.max-name-bytes symbol-bytes))
@@ -276,7 +293,11 @@
                 (member-error
                   i
                   "archive export summary exceeds resource limits"))))
-          (-= retained-left (* symbols.len symbol-row-bytes))
+          (-=
+            retained-left
+            (+
+              (* symbols.len symbol-row-bytes)
+              member.object.exports.name-bytes))
           (+= symbol-count symbols.len)
           (let
             [known-exports (name_offsets.with-capacity symbols.len)]
@@ -934,7 +955,12 @@
         (when
           (and
             check.ok
-            (> count (/ check.retained-left (index-retained windows?))))
+            (not
+              (index-fits-retained?
+                count
+                names
+                (index-retained windows?)
+                check.retained-left)))
           (ar.fail! check (Container (RetainedLimit)) start (cast count : u64)))
         (when
           (and

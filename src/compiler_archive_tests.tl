@@ -294,6 +294,39 @@
             "found scaled budget boundary"))))))
 
 (test
+  owned-archive-retains-export-name-bytes
+  (let
+    [buffer (buf.with-capacity 4096)]
+    (for [_i (iterator.range 0 4096)]
+      (set! buffer (buf.push buffer (cast 120 : u8))))
+    (let
+      [name (buf.to-string buffer)]
+      (for [windows? (iterator.range 0 2)]
+        (let
+          [format
+            (if (= windows? 1)
+              (target.CompilerBackendTarget.Windows)
+              (target.CompilerBackendTarget.Linux))]
+          [rows (__tl_make-array (make-member format "x.o" "" (& name) ""))]
+          [data (encode rows format)]
+          [limits (archive.default-limits)]
+          (set! limits.max-retained-bytes 1024)
+          (match (archive.encode
+            (__tl_make-array (make-member format "x.o" "" (& name) ""))
+            format
+            limits)
+            [(Ok _) (test.assert-true false "charge copied export key")]
+            [(Err _) unit])
+          (match (archive.decode
+            (& data)
+            format
+            (core.ArchiveIdentity 37 91)
+            limits)
+            [(Decoded _)
+              (test.assert-true false "apply the shared export key budget")]
+            [(DecodeFailed _) unit]))))))
+
+(test
   duplicate-in-one-archive-member-is-invalid
   (let
     [format (target.CompilerBackendTarget.Linux)]

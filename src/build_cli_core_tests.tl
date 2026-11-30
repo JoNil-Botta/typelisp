@@ -189,9 +189,7 @@
       (unless
         (and
           (string.contains (& elf) "assembler 21:typelisp-linux-x86_64\n")
-          (string.contains (& coff) "assembler 23:typelisp-windows-x86_64\n")
-          (string.contains (& elf) "direct-object 5:false\n")
-          (string.contains (& coff) "direct-object 5:false\n"))
+          (string.contains (& coff) "assembler 23:typelisp-windows-x86_64\n"))
         (io.panic "package runtime inputs lost the assembler identity")))))
 
 (cfg

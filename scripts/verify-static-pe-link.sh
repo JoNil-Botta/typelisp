@@ -184,13 +184,13 @@ cmp "$RUN/main.exe" "$RUN/again.exe"
 if [ "$windows" = 1 ]; then
     (
         set -- src/main.tl --no-prebuilt-stdlib --cfg windows --cfg target-windows --cfg os-windows \
-            --stdlib-root stdlib --stdlib-root src
+            --stdlib-root stdlib --stdlib-root src --cfg compiler-build-identity --cfg embedded-stdlib-tlci --opt-level 2
         build "$@" -o "$RUN/gen1.exe"
         TL="$ROOT/$RUN/gen1.exe"
         build "$@" -o "$RUN/gen2.exe"
         cmp "$RUN/gen1.exe" "$RUN/gen2.exe"
         TL="$ROOT/$RUN/gen2.exe"
-        build tests/integration/hello.tl --no-prebuilt-stdlib -o "$RUN/from-gen2.exe"
+        build "$RUN/hydrated.tl" --sysroot "$sysroot" -o "$RUN/from-gen2.exe"
         execute "$RUN/from-gen2.exe"
     )
 fi

@@ -37,8 +37,8 @@
   (iat i64)
   (iat-size i64))
 
-;; Additional kernel32 functions declared by the Windows stdlib and CLI.
-(define stdlib-kernel-functions : (Array String 64)
+;; Additional kernel32 functions declared by the Windows stdlib, CLI and TLCI runtime.
+(define stdlib-kernel-functions : (Array String 65)
   (array
     "AreFileApisANSI"
     "CloseHandle"
@@ -102,6 +102,7 @@
     "TlsSetValue"
     "UnlockFileEx"
     "UpdateProcThreadAttribute"
+    "VirtualProtect"
     "WaitForSingleObject"
     "WideCharToMultiByte"))
 

@@ -1,0 +1,43 @@
+# Allocate/zero-fill fusion (gate stage2-regalloc-backend-asm-shape-gates): at
+# every opt level each `call tl_alloc` directly followed by `call tl_array_zero`
+# of the same buffer and byte count becomes one `call tl_alloc_zeroed`. See
+# tests/integration/alloc_zeroed_reuse.tl.
+
+args --stdlib-root {{root}}/stdlib
+
+case alloc-zeroed-fused
+source tests/integration/alloc_zeroed_reuse.tl
+target linux-x86_64 windows-x86_64
+opt 0 1 s
+in fn _tl_alloc_zeroed_reuse_dirty_words
+count = 1 ^[[:space:]]+call tl_alloc_zeroed$
+count = 0 ^[[:space:]]+call tl_alloc$
+count = 0 ^[[:space:]]+call tl_array_zero$
+
+# At -O2 the three array shapes inline into `main`, one fused entry each.
+case alloc-zeroed-fused-inlined
+source tests/integration/alloc_zeroed_reuse.tl
+target linux-x86_64
+opt 2
+in fn main
+count = 3 ^[[:space:]]+call tl_alloc_zeroed$
+count = 0 ^[[:space:]]+call tl_alloc$
+count = 0 ^[[:space:]]+call tl_array_zero$
+
+# Windows emits no symbol sizes, so `main`'s span runs on into the runtime,
+# whose fused entry still calls both helpers on its slow path.
+case alloc-zeroed-fused-inlined-windows
+source tests/integration/alloc_zeroed_reuse.tl
+target windows-x86_64
+opt 2
+in fn main
+count = 3 ^[[:space:]]+call tl_alloc_zeroed$
+
+# Reused storage still reads as zero at every level on the fused entry's fill
+# path (rewound arenas are not virgin).
+case alloc-zeroed-reuse-run
+source tests/integration/alloc_zeroed_reuse.tl
+target linux-x86_64
+opt 0 1 2 s
+do build-run
+exit 42

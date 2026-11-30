@@ -3166,6 +3166,18 @@ it owns, so it cannot store such an argument through a capture or return a
 capture under such a lifetime. Binding a function value does not make an owned
 lifetime escape. Rename a binding that an owned lifetime would otherwise meet.
 
+A function value converts to another function type (a binding's or field's
+type, an argument's parameter type) when the lifetimes it owns can be chosen,
+place by place, to make it that type under the variance of section 3.10.3. An
+owned lifetime meets the other type's lifetime in the same place, whatever
+either is spelled: `(-> (& x i64) i64)`, `(-> (& y i64) i64)` and
+`(-> (& i64) i64)` convert to one another, and a function that owns its
+lifetime converts to a type fixed to one, such as `(-> (& k i64) i64)` for a
+visible `k`. A lifetime the target type owns is chosen by each later call, so a
+fixed lifetime does not convert to it, and the lifetimes a function type owns
+stay fixed for the function types nested in it. A diagnostic names an elided
+lifetime "an elided lifetime".
+
 The lifetimes that a parameter's function type owns are chosen by the callee,
 afresh at each call it makes through the parameter; the caller does not choose
 them. In a signature, a lifetime that a parameter or result type names outside
@@ -7143,9 +7155,33 @@ nesting `with-arena` forms.
       (string.string-length s))))
 ```
 
+**Arena identity:** Each `with-arena` form, each time it runs, is one arena,
+distinct from every other: an enclosing or nested `with-arena`, a scratch body (below), and every
+first-class arena. The form identifies the arena; `ident` only lets types
+written in the body refer to it (`(in ident T)`, `(& ident T)`) and plays no
+part in deciding which arena a value belongs to or when that arena ends.
+
+A value allocated in the arena depends on it. So does a reference to that
+value or into it, and so does anything that holds one of these: a binding, a
+struct field, a tuple, array or `Box` element, an enum payload, a closure
+capture, or storage reached through a reference, wherever that storage was
+declared. The arena ends when control leaves the form: after the body's last
+expression, and at a `return`, `break`, `continue` or `try` propagation that
+crosses the form. A use of a value that depends on the arena, after the arena
+has ended, is rejected. A value that does not depend on it is unaffected, so
+a holder declared outside the form may be written inside it and read after
+it, as long as what it then holds was not allocated in the form.
+
+A first-class arena (`arena.make`, `arena.make-atomic`) is likewise one arena
+per owner. Its ends are explicit: `arena.destroy-safe!` (called directly, as
+a `with` cleanup, or through an `(:invalidate r)` parameter) ends the arena,
+and `arena.rewind-safe!` ends the allocations of a phase; the owner's brand carries its identity through types; the paragraphs on phase
+tokens, owner moves and invalidation effects below give those rules.
+
 **Static escape checking:** Values allocated inside a region are typed as
-`(in r T)` (see §3.9). The typechecker rejects any attempt to let a
-region-tagged value escape its scope:
+`(in r T)` (see §3.9). In addition to the identity rule, the typechecker
+rejects a region-tagged value leaving its scope at the point where it leaves,
+whether or not it is used afterwards:
 
 - As the result of the `with-arena` form (for example,
   `(with-arena r (string.int->string 42))`).
@@ -7156,9 +7192,12 @@ region-tagged value escape its scope:
   or an `(in q T)` parameter tied to the region is admitted under §3.9's
   confinement rule; any other exemption in the checker is not a guarantee.
 
-**Nested regions:** Inner and outer regions are distinct. A value allocated in
-an inner region may not escape to the outer region, and a value from an outer
-region may be used inside an inner region (it does not gain the inner tag).
+**Nested regions:** Inner and outer regions are distinct arenas. A value
+allocated in an inner region may not escape to the outer region, and a value
+from an outer region may be used inside an inner region (it does not gain the
+inner tag). The inner arena ends first, so nothing allocated in it can be
+reached after the inner form, including through a holder that belongs to the
+outer region; a holder that holds only outer storage stays usable.
 
 **The region name must be new at the form:** `ident` must not already name a
 lifetime or owner visible where the form appears. That includes:
@@ -7170,9 +7209,12 @@ lifetime or owner visible where the form appears. That includes:
 - the reserved `program` lifetime.
 
 Such a form is rejected at entry with a source-located diagnostic asking for the
-arena to be renamed. If the name were reused, the arena would share that
-lifetime's identity, and references into the arena would pass as references of
-the outer lifetime and could outlive the arena. This is an entry restriction
+arena to be renamed. The arena would still be its own arena, and a use of its
+values after it ends would still be rejected (arena identity, above). The rule
+exists for the types: they are compared by name, so with the name reused a
+`(& ident T)` or `(in ident T)` of the arena could not be told from one of the
+outer lifetime, and the static escape checks could not tell the two owners
+apart. This is an entry restriction
 only: inside an admissible arena, locals, parameters, pattern binders, loop
 items and SPMD indices may use any name, including one spelled like an
 enclosing lifetime, with their ordinary meaning (§5.7, §5.15), subject to the
@@ -7242,7 +7284,10 @@ arenas and `with-scratch` for one-shot scratch work.
 **Scratch body region:** the scratch arena is rewound (`with-escape`) or
 destroyed (`with-scratch`) when the form exits, so the checker checks the body
 under a fresh anonymous region scoped to the form, as it does a `with-arena`
-body. Body allocations carry that region, and the region checks reject (E0205)
+body. That region is an arena of its own in the sense of arena identity
+above: it ends at every exit of the form, after the clone-out has read the
+body's value, and a body allocation used after that is rejected.
+Body allocations carry that region, and the region checks reject (E0205)
 a body allocation that would outlive the form: stored into a binding, field or
 container declared outside the body or into a global, captured by a lambda,
 returned with `return`, or carried by a `try` error exit whose error payload is
@@ -9694,8 +9739,10 @@ is `examples/arena_lifetimes.tl`.
 #### Scoped regions — `with-arena`
 
 The `(with-arena ident body ...)` form (§5.16) gives programs a lexically
-scoped, type-safe region. The typechecker ensures no region-tagged value
-escapes the body, so the lowering can safely insert `tl_region_mark` at entry
+scoped, type-safe region. The checker tracks each form as its own arena and
+rejects any use, after the form exits, of a value allocated in it; it also
+rejects a region-tagged value leaving the body. The lowering can therefore
+insert `tl_region_mark` at entry
 and `tl_region_reset` at exit without risk of use-after-free. It is the
 preferred surface for deterministic, safe reclamation between phases.
 
@@ -9726,7 +9773,10 @@ program-lifetime arena when no scoped arena is active.
 #### Lifetime owners and the outlives model
 
 The checker treats a written lifetime name as the name of a visible owner,
-not as an independently quantified region. The owner classes are:
+not as an independently quantified region. For an arena the name is only how
+types refer to the owner: which arena a value depends on, and when that arena
+ends, follow the arena's identity (§5.16), a scoped arena's from its form and
+a first-class arena's from its owner. The owner classes are:
 
 - **Stack/frame owners:** function parameters and lexical bindings in the
   current frame. A reference type such as `(& x T)` names the stack slot or
@@ -9761,7 +9811,10 @@ introduced by an outer parameter, `let` binding, or `with-arena` outlives
 owners introduced in nested scopes. A nested stack slot or scoped arena does
 not outlive its enclosing owner, so references and region-tagged handles tied
 to the nested owner cannot be returned, stored into longer-lived bindings or
-aggregates, or captured by closures that may escape. The checker applies
+aggregates, or captured by closures that may escape. The outlives relation
+orders owners by their names; the end of a scoped arena is not decided by it
+but by the arena's identity, so two arenas are never taken for one. The
+checker applies
 non-lexical lifetime shortening across expression sequences and branches and
 uses conservative loop-body summaries.
 
@@ -10253,7 +10306,8 @@ in documentation passes.
   copy, non-`Copy` arguments move, memory-class aggregates receive private
   callee storage, and removed `:consume` syntax is rejected without changing
   the native ABI.
-- Arenas: scoped `(with-arena ...)` with static escape checking,
+- Arenas: scoped `(with-arena ...)` with ends checked by arena identity and
+  static escape checking,
   `with-escape`, `with-scratch`, `in-arena`, typed first-class `Arena`
   handles, and checker-proven phase-token rewind/destroy. `(with ...)`
   scoped resource cleanup, including cleanup-owning structs and enums.
@@ -10356,6 +10410,7 @@ scalarized extensions.
 | Feature | Status |
 |---------|--------|
 | Garbage collection / general `free` | Not planned: arenas are the reclamation model. |
+| Arena ends by identity (§5.16) | Scoped arenas (`with-arena`, `with-scratch` and `with-escape` bodies): implemented. First-class owners, phases and `:invalidate` parameters end by brand, as §5.16 states for them. A call that passes a value of one local first-class owner to a parameter its signature brands with another owner's arena is rejected as unsupported (E0211), the harmless calls with the unsound ones (#9256); between distinct brand parameters the brands stay invariant (E0206). |
 | SIMD early exits | Deferred; varying `while` provides per-lane loop exit, while source `return`/`break`/`continue` from SIMD regions remain unsupported. |
 | Public vector/mask/varying source value types | Deferred by design. |
 | Fact-erasing closure flows; mutation of captured names | Rejected by design: closure captures are by-value snapshots. All-Copy closures may copy while preserving reference provenance; non-Copy closures may move through checker-known local facts; mutable/consuming capabilities and required lifetime/ownership facts fail closed when erased. |

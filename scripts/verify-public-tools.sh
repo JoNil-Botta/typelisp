@@ -86,6 +86,8 @@ cli_transcripts_files() {
                 tests/cli/public-check.cases \
                 tests/cli/public-compile-events.cases \
                 tests/cli/public-cli-events.cases \
+                tests/cli/public-compiler-telemetry.cases \
+                tests/cli/public-doc-events.cases \
                 tests/cli/public-run-events.cases \
                 tests/cli/public-root-read.cases \
                 tests/cli/public-fmt-doc.cases \

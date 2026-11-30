@@ -523,13 +523,16 @@
         [(Ok) unit])
       (let
         [loaded : compiler_load.ResultCompilerLoadWithPaths
-          (compiler_load.compiler-load-package-file-with-runtime-cfg
+          (events.compiler-phase
+            "load"
             (& entry-path)
-            (& options.stdlib-bindings)
-            (& manifest-dir)
-            (& manifest.deps)
-            emit-entry
-            cfgs)]
+            (compiler_load.compiler-load-package-file-with-runtime-cfg
+              (& entry-path)
+              (& options.stdlib-bindings)
+              (& manifest-dir)
+              (& manifest.deps)
+              emit-entry
+              cfgs))]
         ;; Reachable paths own their strings and carry no session-local ids.
         [reachable : ast.AstDeclPathList
           (match (& loaded)

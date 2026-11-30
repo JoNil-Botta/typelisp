@@ -4,11 +4,13 @@
 (import stdlib.iterator)
 (import stdlib.byte_le as le)
 (import stdlib.byte_buf_core as buf)
+(import stdlib.crypto_sha256 as sha)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
 (import linker_elf_static_layout as plan)
 (import linker_elf_static_tables as tables)
 (import linker_elf_static_verify as verify)
+(import linker_elf_static_build_id as build_id)
 
 (defenum ResultImage
   (Ok (__tl_dyn-array u8))
@@ -213,11 +215,17 @@
     (phdr! out 4 1685382481 6 0 0 0 0 16)
     (let
       [note : i64 (+ 64 (* 56 p.headers))]
-      (phdr! out 5 4 4 note (+ plan.image-base note) 48 48 4)
-      (le.set-u32! out note 4)
-      (le.set-u32! out (+ note 4) 32)
-      (le.set-u32! out (+ note 8) 3)
-      (le.set-u32! out (+ note 12) 5590599))
+      (phdr!
+        out
+        5
+        4
+        4
+        note
+        (+ plan.image-base note)
+        build_id.note-size
+        build_id.note-size
+        build_id.note-alignment)
+      (build_id.write-note! out note))
     (when
       (= p.headers 7)
       (phdr!
@@ -242,6 +250,30 @@
         g
         (graph.LinkSymbol name boundary 0 true false false false 16 2 0))
       (Ok))))
+
+(define (write-build-id!
+  [image : (&mut (__tl_dyn-array u8))]
+  [p : (& plan.Plan)]) : graph.Status
+  ;; The allocated note has an all-zero descriptor until the complete file,
+  ;; including its symbol and section tables, has been serialized.
+  (let
+    [state : sha.Sha256State (sha.new)]
+    [descriptor : i64 (+ 80 (* p.headers 56))]
+    (match (unsafe
+      (sha.update-from-pointer!
+        (&mut state)
+        (ptr-cast (__tl_array-data (deref image)) : (Ptr u8))
+        (array-length image)))
+      [(Sha256UpdateErr _) (return (Err "cannot hash ELF image"))]
+      [(Sha256UpdateOk) unit])
+    (match (sha.finalize! (&mut state))
+      [(Sha256FinalizeErr _) (Err "cannot finalize ELF build ID")]
+      [(Sha256FinalizeOk digest)
+        (for [i (iterator.range 0 build_id.descriptor-size)]
+          (set!
+            (array-ref image (+ descriptor i))
+            (sha.digest-byte (& digest) i)))
+        (Ok)])))
 
 (define (render! [g : (&mut g graph.Graph)]) : ResultImage
   (let
@@ -292,5 +324,7 @@
                     (& (array-ref g.edges.slots e))))
                 (set! e (array-ref g.edges.slots e).next))))))
       (tables.install! (&mut out) (& metadata))
-      (try (verify.seal! (&mut out) (& p)))
+      (try (verify.structure (& out) (& p)))
+      (try (write-build-id! (&mut out) (& p)))
+      (try (build_id.verify-content (& out)))
       (Ok out))))

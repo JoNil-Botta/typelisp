@@ -1,3 +1,5 @@
+(import cli_event_core as events)
+(import compiler_driver_core as driver)
 (import native_tool_config_core as native_tools)
 (import build_run_core)
 (import build_cli_core)
@@ -86,127 +88,123 @@
   (:cold) : unit
   (cli_option.cli-tool-write-report (str_cat.str-cat "Wrote " output-path "\n")))
 
-(define (doc-write-text [output-path : (& output-path str)] [contents : String])
-  (:cold) : unit
+(define (doc-fail [message : (& str)] [status : i64]) : i64
+  (events.report-error message)
+  status)
+
+(define (doc-write-text
+  [output-path : (& str)]
+  [contents : String]
+  [kind : (& str)]
+  [package : (& str)])
+  (:cold) : i64
+  (when
+    (and (events.machine?) (fs.path-refers-to-stdout? output-path))
+    (when
+      (events.enabled?)
+      (with-scratch
+        (let
+          [out : events.EventRecord (events.begin-record "doc-output")]
+          (events.string-field (&mut out) "artifact_kind" kind)
+          (events.nullable-string-field (&mut out) "package" package)
+          (events.string-field (&mut out) "text" (& contents))
+          (events.finish-record! out))))
+    (return 0))
   (let
     [status : i64
       (io.write-file-status output-path (byte_buf.str-as-bytes (& contents)))]
     (when
       (!= status 0)
-      (io.panic
-        (cdiag.compiler-diagnostic-tool-message
-          (ToolWrite)
-          (io.write-file-failure-message output-path status))))))
+      (let
+        [message : String
+          (cdiag.compiler-diagnostic-tool-message
+            (ToolWrite)
+            (io.write-file-failure-message output-path status))]
+        (unless (events.machine?) (io.panic message))
+        (return (doc-fail (& message) 134))))
+    (events.artifact! package "any" "" kind output-path true)
+    0))
+
+(define (doc-publish
+  [output-path : (& str)]
+  [contents : String]
+  [kind : (& str)]
+  [package : (& str)]) : i64
+  (let
+    [status : i64 (doc-write-text output-path contents kind package)]
+    (when (= status 0) (doc-print-wrote (string.copy output-path)))
+    status))
 
 (define (doc-generate-file [input-path : String] [output-path : String])
   (:cold) : i64
+  (match (doc_extract.doc-extract-file (& input-path))
+    [(Err message) (doc-fail (& message) 134)]
+    [(Ok docs)
+      (doc-publish
+        (& output-path)
+        (doc_render.doc-render-markdown docs)
+        "markdown"
+        "")]))
+
+(defenum ResultDocModules
+  (Ok doc_module_vec.Vec)
+  (Err String))
+
+(define (doc-modules-from-inputs
+  [paths : (& doc_svec.Vec)]
+  [count : i64]
+  [relative-root : (& str)])
+  (:cold) : ResultDocModules
   (let
-    [source : String (cli_option.cli-tool-read-source (& input-path))]
-    [markdown : String
-      (doc_render.doc-render-markdown (doc_extract.doc-extract-source source))]
-    (doc-write-text output-path markdown)
-    (doc-print-wrote output-path)
-    0))
-
-(define (doc-read-modules [idx : i64] [end : i64])
-  (:cold) : doc_module_vec.Vec
-  (let
-    [modules : doc_module_vec.Vec (doc_module_vec.with-capacity (- end idx))]
-    (for [i (iterator.range idx end)]
-      (doc_module_vec.push-ref!
-        (&mut modules)
-        (doc_render.DocModule.Module
-          (io.arg i)
-          (doc_extract.doc-extract-file (io.arg i)))))
-    modules))
-
-(define (doc-modules-from-package-sources-from
-  [paths : doc_svec.Vec]
-  [modules : (&mut modules doc_module_vec.Vec)])
-  (:cold) : unit
-  (for [index (iterator.range 0 (doc_svec.len (& paths)))]
-    (let
-      [path : String (doc_svec.get (& paths) index "")]
-      (doc_module_vec.push-ref!
-        modules
-        (doc_render.DocModule.Module
-          (owned_view.compiler-owned-shared-view path)
-          (doc_extract.doc-extract-file path)))
-      unit)))
-
-(define (doc-modules-from-package-sources [paths : doc_svec.Vec])
-  (:cold) : doc_module_vec.Vec
-  (let
-    [modules : doc_module_vec.Vec
-      (doc_module_vec.with-capacity (doc_svec.len (& paths)))]
-    (doc-modules-from-package-sources-from paths (&mut modules))
-    modules))
-
-(define (doc-modules-from-package-sources-relative-from
-  [paths : (& paths doc_svec.Vec)]
-  [root : (& root str)]
-  [modules : (&mut modules doc_module_vec.Vec)])
-  (:cold) : unit
-  (for [index (iterator.range 0 (doc_svec.len (& paths)))]
-    (let
-      [path : String (doc_svec.get (& paths) index "")]
-      [relative : String
-        (compiler_load.compiler-load-root-relative-path root path)]
-      (doc_module_vec.push-ref!
-        modules
-        (doc_render.DocModule.Module
-          relative
-          (doc_extract.doc-extract-file path)))
-      unit)))
-
-(define (doc-modules-from-package-source-set
-  [source-set : (& source-set package_source_core.PackageSourceSet)])
-  (:cold) : doc_module_vec.Vec
-  (let
-    [root : String
-      (compiler_load.compiler-load-normalize-path source-set.manifest-dir)]
-    [modules : doc_module_vec.Vec
-      (doc_module_vec.with-capacity (doc_svec.len (& source-set.sources)))]
-    (doc-modules-from-package-sources-relative-from
-      source-set.sources
-      root
-      (&mut modules))
-    modules))
+    [modules : doc_module_vec.Vec (doc_module_vec.with-capacity count)]
+    (for [i (iterator.range 0 count)]
+      (let
+        [path : String (doc_svec.get paths i "")]
+        [docs : doc_extract.DocExtraction
+          (try (doc_extract.doc-extract-file (& path)))]
+        [label : String
+          (if (string.eq relative-root "")
+            path
+            (compiler_load.compiler-load-root-relative-path relative-root path))]
+        (doc_module_vec.push-ref!
+          (&mut modules)
+          (doc_render.DocModule.Module label docs))))
+    (Ok modules)))
 
 (define (doc-path-set-new)
   (:cold) : doc_path_map.Map
   (doc_path_map.with-capacity 64))
 
+(defenum ResultDocModulesAdded
+  (Ok)
+  (Err String))
+
 (define (doc-modules-from-paths-into
   [paths : ast.AstDeclPathList]
   [seen : (&mut seen doc_path_map.Map)]
   [modules : (&mut modules doc_module_vec.Vec)])
-  (:cold) : unit
+  (:cold) : ResultDocModulesAdded
   (match (ast.ast-decl-path-list-step paths)
-    [(Nil) unit]
+    [(Nil) Ok]
     [(Cons path rest)
-      (let
-        [rest : ast.AstDeclPathList rest]
-        (if (doc_path_map.insert-if-absent-ref!
-          seen
-          (owned_view.compiler-owned-shared-view path)
-          1)
-          (begin
-            (doc_module_vec.push-ref!
-              modules
-              (doc_render.DocModule.Module
-                (owned_view.compiler-owned-shared-view path)
-                (doc_extract.doc-extract-file path)))
-            (doc-modules-from-paths-into rest seen modules))
-          (doc-modules-from-paths-into rest seen modules)))]))
+      (when
+        (doc_path_map.insert-if-absent-ref! seen (string.copy (& path)) 1)
+        (let
+          [docs : doc_extract.DocExtraction
+            (try (doc_extract.doc-extract-file (& path)))]
+          (doc_module_vec.push-ref!
+            modules
+            (doc_render.DocModule.Module path docs))))
+      (doc-modules-from-paths-into rest seen modules)]))
 
 (define (doc-modules-from-paths [paths : ast.AstDeclPathList])
-  (:cold) : doc_module_vec.Vec
+  (:cold) : ResultDocModules
   (let
     [modules : doc_module_vec.Vec (doc_module_vec.new)]
     [seen : doc_path_map.Map (doc-path-set-new)]
-    (doc-modules-from-paths-into paths (&mut seen) (&mut modules))
-    modules))
+    (match (doc-modules-from-paths-into paths (&mut seen) (&mut modules))
+      [(Ok) (Ok modules)]
+      [(Err message) (Err message)])))
 
 (define (doc-generated-modules-from-source-paths-into
   [load-state : compiler_load.CompilerLoadSessionState]
@@ -216,7 +214,7 @@
   [paths : ast.AstDeclPathList]
   [seen : (&mut seen doc_path_map.Map)]
   [stdlib-roots : doc_svec.Vec])
-  (:cold) : doc_expand.ResultDocExpandedModules
+  (:cold) : doc_expand.ResultDocSourceExpansion
   (match (ast.ast-decl-path-list-step paths)
     [(Nil) (Ok (doc_module_vec.new))]
     [(Cons path rest)
@@ -228,8 +226,9 @@
           1)
           (let
             [docs : doc_extract.DocExtraction
-              (doc_extract.doc-extract-file
-                (owned_view.compiler-owned-shared-view path))]
+              (match (doc_extract.doc-extract-file (& path))
+                [(Ok docs) docs]
+                [(Err message) (return (Err (ReadError message)))])]
             [head-modules
               (try
                 (doc_expand.doc-expanded-generated-modules-from-source-docs-with-state-and-pools-and-intern-state
@@ -267,7 +266,7 @@
   [intern-state : ci.InternCompatState]
   [paths : ast.AstDeclPathList]
   [stdlib-roots : doc_svec.Vec])
-  (:cold) : doc_expand.ResultDocExpandedModules
+  (:cold) : doc_expand.ResultDocSourceExpansion
   (let
     [seen : doc_path_map.Map (doc-path-set-new)]
     (doc-generated-modules-from-source-paths-into
@@ -283,21 +282,19 @@
   [input-path : String]
   [paths : ast.AstDeclPathList]
   [generated-modules : doc_module_vec.Vec])
-  (:cold) : String
+  (:cold) : doc_extract.ResultDocText
   (let
     [modules : doc_module_vec.Vec
-      (doc-modules-from-paths
-        (ast.ast-decl-root-path-cons
-          (owned_view.compiler-owned-shared-view input-path)
-          paths))]
+      (try
+        (doc-modules-from-paths (ast.ast-decl-root-path-cons input-path paths)))]
     [all-modules : doc_module_vec.Vec
       (doc_render.doc-module-list-append modules generated-modules)]
-    (if (>
-      (doc_render.doc-module-list-count
-        (owned_view.compiler-owned-shared-view all-modules))
-      1)
-      (doc_render.doc-render-module-graph-markdown all-modules)
-      (doc_render.doc-render-markdown (doc_extract.doc-extract-file input-path)))))
+    (Ok
+      (if (> (doc_module_vec.len (& all-modules)) 1)
+        (doc_render.doc-render-module-graph-markdown all-modules)
+        (doc_render.doc-render-markdown
+          (doc_render.doc-module-docs
+            (doc_render.doc-module-list-ref (& all-modules) 0)))))))
 
 ;; Compilation may elide unused dotted imports after reading their surfaces.
 ;; Documentation graphs instead describe the source's complete explicit import
@@ -393,22 +390,38 @@
                   intern-state)
                   [(Ok modules) modules]
                   [(Err _) (doc_module_vec.new)])]
-              (doc-write-text
-                output-path
-                (doc-render-loaded-markdown
-                  input-path
-                  paths
-                  (doc_render.doc-module-list-append
-                    generated-modules
-                    source-generated-modules)))
-              (doc-print-wrote output-path)
-              0)]
-          [(Err message)
-            (io.print-error message)
+              (match (doc-render-loaded-markdown
+                input-path
+                paths
+                (doc_render.doc-module-list-append
+                  generated-modules
+                  source-generated-modules))
+                [(Ok markdown)
+                  (doc-publish (& output-path) markdown "markdown" "")]
+                [(Err message) (doc-fail (& message) 134)]))]
+          [(Err error)
+            (match error
+              [(ReadError message) (events.report-error message)]
+              [(ExpansionError failure)
+                (if (events.machine?)
+                  (let
+                    [diag : cdiag.CompilerDiagnostic
+                      (cdiag.compiler-diagnostic-with-fallback-path
+                        (deref failure.diagnostic)
+                        (string.copy (& failure.path)))]
+                    (doc_test.doc-example-emit-diagnostic!
+                      (& failure.path)
+                      (& failure.source)
+                      (& diag)))
+                  (io.print-error
+                    (cdiag.compiler-diagnostic-render-tool-source
+                      (deref failure.diagnostic))))])
             1])]
       [(Err diag)
-        (io.print-error
-          (cdiag.compiler-diagnostic-render-tool-source (deref diag)))
+        (if (events.machine?)
+          (driver.compiler-driver-report-source-diagnostic (deref diag))
+          (io.print-error
+            (cdiag.compiler-diagnostic-render-tool-source (deref diag))))
         1])))
 
 (define (doc-ensure-directory [path : String])
@@ -416,7 +429,7 @@
   (match (fs.try-mkdir-if-missing (& path))
     [(OkIoUnit) true]
     [(ErrIoUnit error)
-      (io.print-error
+      (events.report-error
         (cdiag.compiler-diagnostic-tool-message
           (ToolWrite)
           (str_cat.str-cat
@@ -474,29 +487,77 @@
           (OpenWith command program.origin session))))
     NoOpen))
 
+(define (doc-open-result!
+  [index-path : (& str)]
+  [display-path : (& str)]
+  [state : (& str)]
+  [message : (& str)]
+  [exit-code : i64]
+  [detail : (& str)]) : unit
+  (when
+    (events.enabled?)
+    (with-scratch
+      (let
+        [out : events.EventRecord (events.begin-record "doc-open")]
+        (events.string-field (&mut out) "path" index-path)
+        (events.string-field (&mut out) "state" state)
+        (events.field (&mut out) "exit_code")
+        (events.append
+          (&mut out)
+          (if (< exit-code 0)
+            "null"
+            (string.int->string exit-code)))
+        (events.nullable-string-field (&mut out) "message" detail)
+        (events.finish-record! out))))
+  (cli_option.cli-tool-write-report
+    (str_cat.str-cat (string.copy message) (string.copy display-path) "\n")))
+
 (define (doc-open-generated-index
-  [index-path : String]
-  [display-path : String]
+  [index-path : (& str)]
+  [display-path : (& str)]
   [viewer : DocViewer])
   (:cold) : unit
   (match viewer
     [(NoOpen) unit]
     [(NoGraphicalSession)
-      (cli_option.cli-tool-write-report
-        (str_cat.str-cat "Open skipped; generated index: " display-path "\n"))]
+      (doc-open-result!
+        index-path
+        display-path
+        "skipped"
+        "Open skipped; generated index: "
+        -1
+        "no graphical session")]
     [(OpenWith program _ _)
-      (let
-        [result : process.ResultProcessOutput
-          (process.run
-            (process.command-with-args
-              program
-              (process.args-single
-                (owned_view.compiler-owned-shared-view index-path))))]
-        (if (process.result-success? result)
-          (cli_option.cli-tool-write-report
-            (str_cat.str-cat "Opened " display-path "\n"))
-          (cli_option.cli-tool-write-report
-            (str_cat.str-cat "Open failed; generated index: " display-path "\n"))))]))
+      (match (process.run
+        (process.command-with-args
+          program
+          (process.args-single (string.copy index-path))))
+        [(OkProcessOutput output)
+          (let
+            [status : i64 (process.output-status (& output))]
+            (if (= status 0)
+              (doc-open-result!
+                index-path
+                display-path
+                "opened"
+                "Opened "
+                status
+                "")
+              (doc-open-result!
+                index-path
+                display-path
+                "failed"
+                "Open failed; generated index: "
+                status
+                "")))]
+        [(ErrProcessOutput error)
+          (doc-open-result!
+            index-path
+            display-path
+            "failed"
+            "Open failed; generated index: "
+            -1
+            (& (process.error-message error)))])]))
 
 ;: Implicit discovery can return an absolute ancestor path. Spell the index
 ;: relative to the current directory in status messages.
@@ -533,7 +594,7 @@
   (match (package_source_core.package-source-set-digest
     (owned_view.compiler-owned-shared-view source-set))
     [(Err message)
-      (io.print-error
+      (events.report-error
         (cdiag.compiler-diagnostic-tool-message
           (ToolRead)
           (str_cat.str-cat "doc: " message "\n")))
@@ -581,35 +642,78 @@
           (build_identity.compiler-build-git-hash-shared-view)]
         [source-identity : String
           (doc_local_site.doc-local-site-source-identity source-digest)]
+        [package : String (string.copy (& manifest.name))]
         [modules : doc_module_vec.Vec
-          (doc-modules-from-package-source-set source-set)]
-        (if (not (doc-ensure-directory target-dir))
-          1
-          (if (not (doc-ensure-directory output-dir))
-            1
-            (begin
-              (doc-write-text css-path (doc_local_site.doc-local-site-css))
-              (doc-write-text
-                client-path
-                (doc_local_site.doc-local-site-search-client))
-              (doc-write-text
-                search-path
-                (doc_local_site.doc-local-site-search-index
-                  compiler-identity
-                  source-identity
-                  package-identity
-                  (owned_view.compiler-owned-shared-view modules)))
-              (doc-write-text
-                index-path
-                (doc_local_site.doc-local-site-render-index
-                  manifest.name
-                  compiler-identity
-                  source-identity
-                  package-identity
-                  modules))
-              (doc-print-wrote (string.copy (& display-path)))
-              (doc-open-generated-index index-path display-path viewer)
-              0))))]))
+          (match (doc-modules-from-inputs
+            (& source-set.sources)
+            (doc_svec.len (& source-set.sources))
+            (&
+              (compiler_load.compiler-load-normalize-path
+                (& source-set.manifest-dir))))
+            [(Ok modules) modules]
+            [(Err message) (return (doc-fail (& message) 134))])]
+        (unless
+          (and
+            (doc-ensure-directory target-dir)
+            (doc-ensure-directory output-dir))
+          (return 1))
+        (let
+          [status : i64
+            (doc-write-text
+              (& css-path)
+              (doc_local_site.doc-local-site-css)
+              "css"
+              (& package))]
+          (unless (= status 0) (return status)))
+        (let
+          [status : i64
+            (doc-write-text
+              (& client-path)
+              (doc_local_site.doc-local-site-search-client)
+              "javascript"
+              (& package))]
+          (unless (= status 0) (return status)))
+        (let
+          [status : i64
+            (doc-write-text
+              (& search-path)
+              (doc_local_site.doc-local-site-search-index
+                compiler-identity
+                source-identity
+                package-identity
+                (owned_view.compiler-owned-shared-view modules))
+              "search-index"
+              (& package))]
+          (unless (= status 0) (return status)))
+        (let
+          [status : i64
+            (doc-write-text
+              (& index-path)
+              (doc_local_site.doc-local-site-render-index
+                manifest.name
+                compiler-identity
+                source-identity
+                package-identity
+                modules)
+              "html"
+              (& package))]
+          (unless (= status 0) (return status)))
+        (doc-print-wrote (string.copy (& display-path)))
+        (doc-open-generated-index (& index-path) (& display-path) viewer)
+        0)]))
+
+(define (doc-report-package-source-failure
+  [failure : package_source_core.PackageSourceFailure]) : i64
+  (if (events.machine?)
+    (match failure
+      [(ManifestFailure diag)
+        (driver.compiler-driver-report-source-diagnostic (deref diag))]
+      [(DiscoveryFailure message)
+        (events.report-error
+          (& (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message)))])
+    (io.print-error
+      (package_source_core.package-source-render-tool-failure failure)))
+  1)
 
 (define (doc-generate-package
   [manifest-path : String]
@@ -623,19 +727,21 @@
     "doc"
     manifest-path
     has-manifest)
-    [(Err failure)
-      (io.print-error
-        (package_source_core.package-source-render-tool-failure failure))
-      1]
+    [(Err failure) (doc-report-package-source-failure failure)]
     [(Ok source-set)
       (match output-path
         [(Some out)
-          (doc-write-text
-            out
-            (doc_render.doc-render-module-graph-markdown
-              (doc-modules-from-package-sources source-set.sources)))
-          (doc-print-wrote out)
-          0]
+          (match (doc-modules-from-inputs
+            (& source-set.sources)
+            (doc_svec.len (& source-set.sources))
+            "")
+            [(Err message) (doc-fail (& message) 134)]
+            [(Ok modules)
+              (doc-publish
+                (& out)
+                (doc_render.doc-render-module-graph-markdown modules)
+                "markdown"
+                (& source-set.manifest.name))])]
         [(No)
           (doc-generate-package-local-site
             source-set
@@ -646,28 +752,40 @@
 
 (define (doc-generate-html-file [input-path : String] [output-path : String])
   (:cold) : i64
-  (let
-    [source : String (cli_option.cli-tool-read-source (& input-path))]
-    [html : String (doc_html.doc-html-render-source input-path source)]
-    (doc-write-text output-path html)
-    (doc-print-wrote output-path)
-    0))
+  (match (doc_extract.doc-read-text (& input-path))
+    [(Err message) (doc-fail (& message) 134)]
+    [(Ok source)
+      (doc-publish
+        (& output-path)
+        (doc_html.doc-html-render-source input-path source)
+        "html"
+        "")]))
 
 (define (doc-generate-html-module-graph
   [first-input : i64]
+  [last-input : i64]
   [output-path : String])
   (:cold) : i64
   (let
-    [modules : doc_module_vec.Vec
-      (doc-read-modules first-input (- (io.arg-count) 1))]
-    (doc-write-text output-path (doc_html.doc-html-render-module-graph modules))
-    (doc-print-wrote output-path)
-    0))
+    [paths : doc_svec.Vec (doc_svec.with-capacity (- last-input first-input))]
+    (for [index (iterator.range first-input last-input)]
+      (doc_svec.push-ref! (&mut paths) (cli_option.cli-argv index)))
+    (match (doc-modules-from-inputs (& paths) (doc_svec.len (& paths)) "")
+      [(Err message) (doc-fail (& message) 134)]
+      [(Ok modules)
+        (doc-publish
+          (& output-path)
+          (doc_html.doc-html-render-module-graph modules)
+          "html"
+          "")])))
 
 (define (doc-test-file [input-path : String] [stdlib-roots : doc_svec.Vec])
   (:cold) : i64
-  (doc-test-print-file-report
-    (doc_test.doc-test-run-file-with-roots input-path stdlib-roots)))
+  (match (doc_extract.doc-read-text (& input-path))
+    [(Err message) (doc-fail (& message) 134)]
+    [(Ok source)
+      (doc-test-print-file-report
+        (doc_test.doc-test-run-source-with-roots input-path source stdlib-roots))]))
 
 (define (doc-test-print-file-report [report : doc_test.DocTestRunReport])
   (:cold) : i64
@@ -675,50 +793,30 @@
     [advisories : String (doc_test.doc-test-run-report-advisories (& report))]
     (when
       (> (string.string-length (& advisories)) 0)
-      (io.print-error advisories))
+      (build_run_core.source-tool-stderr-write advisories))
     (if (doc_test.doc-test-run-report-ok? (& report))
       (cli_option.cli-tool-write-report
         (str_cat.str-cat
           (doc_test.doc-test-run-report-render
             (owned_view.compiler-owned-shared-view report))
           "\n"))
-      (io.print-error
+      (build_run_core.source-tool-stderr-write
         (doc_test.doc-test-run-report-render
           (owned_view.compiler-owned-shared-view report))))
     (doc_test.doc-test-run-report-status report)))
-
-(define (doc-modules-from-input-paths-before-last
-  [paths : (& paths doc_svec.Vec)]
-  [index : i64]
-  [last-index : i64])
-  (:cold) : doc_module_vec.Vec
-  (let
-    [modules : doc_module_vec.Vec
-      (doc_module_vec.with-capacity (- last-index index))]
-    (for [i (iterator.range index last-index)]
-      (let
-        [path : String (doc_svec.get (& paths) i "")]
-        (doc_module_vec.push-ref!
-          (&mut modules)
-          (doc_render.DocModule.Module
-            (owned_view.compiler-owned-shared-view path)
-            (doc_extract.doc-extract-file path)))))
-    modules))
 
 (define (doc-generate-module-graph-from-input-paths [paths : doc_svec.Vec])
   (:cold) : i64
   (let
     [output-path : String (doc_svec.last (& paths) "")]
-    [modules : doc_module_vec.Vec
-      (doc-modules-from-input-paths-before-last
-        paths
-        0
-        (- (doc_svec.len (& paths)) 1))]
-    (doc-write-text
-      output-path
-      (doc_render.doc-render-module-graph-markdown modules))
-    (doc-print-wrote output-path)
-    0))
+    (match (doc-modules-from-inputs (& paths) (- (doc_svec.len (& paths)) 1) "")
+      [(Err message) (doc-fail (& message) 134)]
+      [(Ok modules)
+        (doc-publish
+          (& output-path)
+          (doc_render.doc-render-module-graph-markdown modules)
+          "markdown"
+          "")])))
 
 (define (doc-test-batch-paths-from-text [text : String])
   (:cold) : doc_svec.Vec
@@ -804,18 +902,22 @@
                 options.paths
                 prefix-stats)))])]))
 
+(define (doc-test-cli-options) : String
+  (str_cat.str-cat
+    "--stdlib-root <dir> --manifest-path <file> --batch <file> --prefix-cache-stats"
+    (cli_option.cli-package-profile-options)))
+
+(define (doc-default-cli-options) : String
+  (str_cat.str-cat
+    "--stdlib-root <dir> -o <out.md> --manifest-path <file> --open --no-deps"
+    (cli_option.cli-package-profile-options)))
+
 (define (doc-test-config-from [base : i64] [count : i64])
   (:cold) : ResultDocTestCliConfig
   (let
     [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
     [args : cli_option.CliArgs
-      (cli_option.cli-args
-        "doc"
-        (str_cat.str-cat
-          "--stdlib-root <dir> --manifest-path <file> --batch <file> --prefix-cache-stats"
-          (cli_option.cli-package-profile-options))
-        (+ base 1)
-        count)]
+      (cli_option.cli-args "doc" (doc-test-cli-options) (+ base 1) count)]
     [input-paths : doc_svec.Vec (doc_svec.new)]
     [manifest-path : String ""]
     [has-manifest : bool false]
@@ -974,10 +1076,7 @@
     "doc"
     manifest-path
     has-manifest)
-    [(Err failure)
-      (io.print-error
-        (package_source_core.package-source-render-tool-failure failure))
-      1]
+    [(Err failure) (doc-report-package-source-failure failure)]
     [(Ok source-set)
       (let
         [resolved : compiler_load.ResolvedCompilerConfig
@@ -1029,7 +1128,7 @@
             [(Err failure)
               (match failure
                 [(OperationalFailure message)
-                  (io.print-error
+                  (events.report-error
                     (cdiag.compiler-diagnostic-tool-message
                       (ToolDiscovery)
                       message))]
@@ -1112,13 +1211,7 @@
   (let
     [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
     [args : cli_option.CliArgs
-      (cli_option.cli-args
-        "doc"
-        (str_cat.str-cat
-          "--stdlib-root <dir> -o <out.md> --manifest-path <file> --open --no-deps"
-          (cli_option.cli-package-profile-options))
-        base
-        count)]
+      (cli_option.cli-args "doc" (doc-default-cli-options) base count)]
     [input-paths : doc_svec.Vec (doc_svec.new)]
     [output-path : DocMaybeString (No)]
     [manifest-path : String ""]
@@ -1172,7 +1265,7 @@
 
 (define (doc-invalid-args)
   (:cold) : i64
-  (io.print-error
+  (events.report-error
     (cdiag.compiler-diagnostic-tool-message
       (ToolUsage)
       "doc: expected input and output paths"))
@@ -1180,7 +1273,7 @@
 
 (define (doc-invalid-load-args)
   (:cold) : i64
-  (io.print-error
+  (events.report-error
     (cdiag.compiler-diagnostic-tool-message
       (ToolUsage)
       "doc: expected --load input and output paths"))
@@ -1188,7 +1281,7 @@
 
 (define (doc-invalid-html-args)
   (:cold) : i64
-  (io.print-error
+  (events.report-error
     (cdiag.compiler-diagnostic-tool-message
       (ToolUsage)
       "doc: expected --html input and output paths"))
@@ -1236,6 +1329,35 @@
     1
     (doc-command-kind-html value)))
 
+(define (doc-message-command-kind) : i64
+  (if (< (io.arg-count) 3)
+    0
+    (let
+      [first : String (io.arg 2)]
+      (if (string.eq (& first) "--message-format")
+        (if (> (io.arg-count) 4)
+          (doc-command-kind (io.arg 4))
+          0)
+        (doc-command-kind first)))))
+
+(define (doc-message-cli-options) : String
+  (match (doc-message-command-kind)
+    [1 (doc-test-cli-options)]
+    [2 ""]
+    [3 "--stdlib-root <dir>"]
+    [_ (doc-default-cli-options)]))
+
+(define (doc-message-arguments! [count : i64]) : bool
+  ;; --load takes the input and output verbatim before it parses any options.
+  (cli_option.cli-message-arguments-with-positionals!
+    doc-message-cli-options
+    2
+    count
+    (if (= (doc-message-command-kind) 3)
+      3
+      0)
+    false))
+
 ;; The doc subcommands below take a `base` offset: `base` is the index of the
 ;; command-kind argument, so kind-relative arguments are at `base+1`, `base+2`,
 (define (doc-test-run-inputs
@@ -1255,15 +1377,18 @@
           stdlib-roots
           (> (doc_svec.len (& input-paths)) 1)
           0))]
-    (if prefix-stats
-      (tc.tc-prefix-snapshot-cache-print-stats "doc-test-batch")
-      unit)
+    (when
+      prefix-stats
+      (build_run_core.source-tool-stderr-write
+        (str_cat.str-cat
+          (tc.tc-prefix-snapshot-cache-stats-line "doc-test-batch")
+          "\n")))
     status))
 
 ;; ... The unified dispatcher passes base=2.
-(define (doc-main-test [base : i64])
+(define (doc-main-test [base : i64] [count : i64])
   (:cold) : i64
-  (match (doc-test-config-from base (io.arg-count))
+  (match (doc-test-config-from base count)
     [(Ok config)
       (match config
         [(File input-paths stdlib-roots paths prefix-stats)
@@ -1273,35 +1398,36 @@
         [(Package manifest-path has-manifest options)
           (doc-test-package manifest-path has-manifest options)])]
     [(Err message)
-      (io.print-error
+      (events.report-error
         (cdiag.compiler-diagnostic-tool-message (ToolUsage) message))
       1]
     [(ReadError message)
-      (io.print-error
+      (events.report-error
         (cdiag.compiler-diagnostic-tool-message (ToolRead) message))
       1]))
 
-(define (doc-main-html [base : i64])
+(define (doc-main-html [base : i64] [count : i64])
   (:cold) : i64
-  (if (= (io.arg-count) (+ base 3))
-    (doc-generate-html-file (io.arg (+ base 1)) (io.arg (+ base 2)))
-    (if (> (io.arg-count) (+ base 3))
-      (doc-generate-html-module-graph (+ base 1) (io.arg (- (io.arg-count) 1)))
+  (if (= count (+ base 3))
+    (doc-generate-html-file
+      (cli_option.cli-argv (+ base 1))
+      (cli_option.cli-argv (+ base 2)))
+    (if (> count (+ base 3))
+      (doc-generate-html-module-graph
+        (+ base 1)
+        (- count 1)
+        (cli_option.cli-argv (- count 1)))
       (doc-invalid-html-args))))
 
-(define (doc-main-load [base : i64])
+(define (doc-main-load [base : i64] [count : i64])
   (:cold) : i64
-  (if (< (io.arg-count) (+ base 3))
+  (if (< count (+ base 3))
     (doc-invalid-load-args)
     (let
-      [input : String (io.arg (+ base 1))]
-      [output : String (io.arg (+ base 2))]
+      [input : String (cli_option.cli-argv (+ base 1))]
+      [output : String (cli_option.cli-argv (+ base 2))]
       [args : cli_option.CliArgs
-        (cli_option.cli-args
-          "doc"
-          "--stdlib-root <dir>"
-          (+ base 3)
-          (io.arg-count))]
+        (cli_option.cli-args "doc" "--stdlib-root <dir>" (+ base 3) count)]
       [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
       (while (cli_option.cli-args-next! (&mut args))
         (unless
@@ -1309,7 +1435,7 @@
           (cli_option.cli-args-fail-arg! (&mut args) "doc: unknown argument ")))
       (if args.failed
         (begin
-          (io.print-error
+          (events.report-error
             (cdiag.compiler-diagnostic-tool-message (ToolUsage) args.error))
           1)
         (let
@@ -1319,9 +1445,9 @@
             (compiler_load.compiler-command-session-enter (& options.paths))
             (doc-generate-loaded-file input output resolved.stdlib-bindings)))))))
 
-(define (doc-main-default [base : i64])
+(define (doc-main-default [base : i64] [count : i64])
   (:cold) : i64
-  (match (doc-default-config-from base (io.arg-count))
+  (match (doc-default-config-from base count)
     [(Ok config)
       (match config
         [(Explicit input-paths output-path stdlib-roots paths)
@@ -1339,21 +1465,24 @@
               (& paths.cwd)
               no-deps?))])]
     [(Err message)
-      (io.print-error
+      (events.report-error
         (cdiag.compiler-diagnostic-tool-message (ToolUsage) message))
       1]))
 
-(define (doc-main-dispatch [kind : i64] [base : i64])
+(define (doc-main-dispatch [kind : i64] [base : i64] [count : i64])
   (:cold) : i64
   (match kind
-    [1 (doc-main-test base)]
-    [2 (doc-main-html base)]
-    [3 (doc-main-load base)]
-    [_ (doc-main-default base)]))
+    [1 (doc-main-test base count)]
+    [2 (doc-main-html base count)]
+    [3 (doc-main-load base count)]
+    [_ (doc-main-default base count)]))
 
 ;; Run the `doc` command; `start` is the index of the command-kind argument.
 (define (doc-run-from [start : i64] [count : i64])
   (:cold) : i64
   (if (< count (+ start 1))
-    (doc-main-default start)
-    (doc-main-dispatch (doc-command-kind (io.arg start)) start)))
+    (doc-main-default start count)
+    (doc-main-dispatch
+      (doc-command-kind (cli_option.cli-argv start))
+      start
+      count)))

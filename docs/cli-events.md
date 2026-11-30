@@ -1,11 +1,12 @@
 # Machine-readable CLI events
 
-Use `typelisp build --message-format json`, `typelisp check --message-format json`,
-`typelisp compile --message-format json`, `typelisp lint --message-format json`,
-or `typelisp run --message-format json` with the usual source or package
-arguments. Add the option among the command's options. The default format is
-`human`, which can also be selected explicitly. Lint's `--format` continues to
-select the human renderer.
+Use `--message-format json` with `typelisp build`, `check`, `compile`, `doc`,
+`lint`, or `run` and the usual source or package arguments. Add the option
+among the command's options. The default format is `human`, which can also be
+selected explicitly. Lint's `--format` continues to select the human renderer.
+
+Use `--message-format json-telemetry` with `build`, `check`, or `compile` to
+include compiler timings and cache observations in the same NDJSON stream.
 
 JSON mode reserves stdout for UTF-8 NDJSON. Each line is one JSON object with
 `schema_version: 1` and a string `kind`. Stderr can carry human progress or
@@ -58,10 +59,64 @@ require a schema version increment.
   and `exit_code` after that entry's diagnostics. A batch that processes
   its complete list retains its normal exit code of zero. Use the individual
   results to detect failed entries.
+- **`compiler-phase`** carries `phase`, the source `path`, and `duration_ms`
+  measured by the host's monotonic clock. The duration can be zero for a short
+  operation or null if the clock was unavailable. A record marks the return
+  from the measured operation, including a returned error. Read diagnostics
+  and result records for the outcome.
+- **`compiler-cache`** carries `cache` and `path`. `package-library` reports a
+  `result` of `hit` or `miss` for the archive freshness decision when it is
+  evaluated. `package-runtime-assembly` reports the freshness decision for
+  assembly and runtime artifacts after assembly emission. For these two caches,
+  `path` is the runtime artifact path. `typecheck-prefix` reports `hits`,
+  `misses`, and `stores` from the prefix snapshot cache at the end of a compile
+  batch, including a batch that stopped at a failed entry. Its `path` is the
+  batch list. The counters have the same scope as `--prefix-cache-stats`.
+  A compile route that bypasses the prefix snapshot cache can report zero
+  for all three counters.
+- **`doc-output`** carries `artifact_kind`, nullable `package`, and rendered
+  `text` when the document is directed to stdout (for example, via
+  `/dev/stdout` on Linux). Other documentation outputs emit an `artifact`
+  after each successful write. Documentation artifacts use `target: "any"`
+  and a null `profile`. The kinds are `markdown`, `html`, `css`,
+  `javascript`, and `search-index`.
+- **`doc-open`** reports an `--open` request after the site files are written.
+  It carries the index `path`, `state` (`opened`, `skipped` or `failed`),
+  nullable `exit_code`, and nullable `message`. The command's status
+  reflects site generation. A skipped or failed open leaves a successful
+  generation at exit code zero.
+- **`doctest-source`** carries the original `path`, one-based fence
+  `source_line`, one-based example `index`, `virtual_path`, and extracted
+  TypeLisp `text`. Each example's typed diagnostics follow the source record
+  when available. Their spans can name the virtual source or imported files.
+- **`doctest-result`** carries the same location fields and the
+  `expectation` (`check`, `error`, or `run`), whether it was met (`passed`),
+  and a nullable failure `message`. An expected type error emits its typed
+  diagnostic and a passing result. An extraction error uses `expectation:
+  "extract"`, `index: -1` and omits `virtual_path`.
+- **`doctest-output`** precedes the result of an executed example. It carries
+  the same location fields, the process `exit_code`, `stdout` and `stderr`,
+  and the `expected_exit_code`, `expected_stdout` and `expected_stderr`.
+  The streams use the doctest comparison's newline normalization. Build and
+  check preflights typecheck runnable examples. Use `doc --test` to execute
+  those examples and compare their output.
 - **`command-status`** carries `command` and the exit code. It occurs exactly
   once, as the last record of a completed stream. Worker subprocesses
   contribute records in scheduler order and have no command-level status
   record of their own.
+
+The ordinary source-to-assembly route reports `load`, `lower` (including
+expansion and checking), `optimize`, and `backend` as each operation runs.
+Textual IR and direct COFF batch output report the loading and lowering phases.
+Interface-only `compile --emit-tli` reports loading and typechecking.
+Source checking reports `read`, `parse`, `load` for import resolution, and
+`typecheck`. Package checks report entry loading and typechecking. Package
+library builds report `load`, `typecheck`, `lower`, and `emit-modules` when
+they reach those operations. A fresh library can return after loading and the
+cache lookup. Timings exclude artifact publication and external tools.
+Package workers replay telemetry with their other records in scheduler order.
+For comparisons between otherwise identical invocations, normalize
+`duration_ms`.
 
 A span has a path and start and end positions. The compiler uses one-based
 lines and byte columns with `position_encoding: "utf-8"`. The end is exclusive.

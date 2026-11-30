@@ -1,6 +1,7 @@
 ;; Test access to the object route and structural readback for deliberately
 ;; malformed inputs. Public executables use the compiler's ordinary driver.
 (import linker_elf_static as linker)
+(import linker_elf_static_build_id as build_id)
 (import linker_elf_static_layout as layout)
 (import linker_elf_static_image as image)
 (import linker_elf_static_verify as verify)
@@ -55,12 +56,20 @@
         (return (Err "RWX accepted")))
       (Ok))))
 
+(define (verify-id [path : (& str)]) : graph.Status
+  (let
+    [bytes : (__tl_dyn-array u8)
+      (byte_buf.to-array (io.read-file (string.copy path)))]
+    (build_id.verify-content (& bytes))))
+
 (define (main) : i64
-  (match (if (string.eq (io.arg 1) "--mutations")
-    (mutations (string.copy (io.arg 2)))
-    (match (linker.link (io.arg 1) (io.arg 2) (io.arg 3))
-      [(Linked) (graph.Status.Ok)]
-      [(or (Capacity reason) (Failed reason)) (graph.Status.Err reason)]))
+  (match (cond
+    [(string.eq (io.arg 1) "--mutations") (mutations (string.copy (io.arg 2)))]
+    [(string.eq (io.arg 1) "--verify-id") (verify-id (io.arg 2))]
+    [else
+      (match (linker.link (io.arg 1) (io.arg 2) (io.arg 3))
+        [(Linked) (graph.Status.Ok)]
+        [(or (Capacity reason) (Failed reason)) (graph.Status.Err reason)])])
     [(Ok) 0]
     [(Err e)
       (io.eprint "{}\n" e)

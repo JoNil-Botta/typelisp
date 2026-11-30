@@ -11,6 +11,10 @@
 ;; item docs. Pending item docs at EOF are ignored. Declaration identities are read
 ;; from the captured top-level form with the formatter token lexer so original
 ;; source text remains available as the item signature.
+(import cli_event_core as events)
+(import compiler_diagnostic as cdiag)
+(import stdlib.io)
+(import stdlib.byte_buf)
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
@@ -681,6 +685,29 @@
                   (set! i (source_text.next-line-start src line-end)))))))))
     (Extraction module-doc (doc-item-array-to-list items))))
 
-(define (doc-extract-file [path : String])
-  (:cold) : DocExtraction
-  (doc-extract-source (cli_option.cli-tool-read-source (& path))))
+(defenum ResultDocText
+  (Ok String)
+  (Err String))
+
+(define (doc-read-text [path : (& str)]) : ResultDocText
+  (match (io.try-read-file path)
+    [(OkIoBytes contents) (Ok (byte_buf.to-string contents))]
+    [(ErrIoBytes error)
+      (unless (events.machine?) (cli_option.cli-tool-panic-read error))
+      (Err
+        (cdiag.compiler-diagnostic-tool-message
+          (ToolRead)
+          (str_cat.str-cat
+            "doc: cannot read '"
+            (string.copy path)
+            "': "
+            (io.error-message error)
+            "\n")))]))
+
+(defenum ResultDocExtraction
+  (Ok DocExtraction)
+  (Err String))
+
+(define (doc-extract-file [path : (& str)])
+  (:cold) : ResultDocExtraction
+  (Ok (doc-extract-source (try (doc-read-text path)))))

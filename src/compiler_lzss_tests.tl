@@ -2,6 +2,7 @@
 ;; round trips and the rejection of malformed or truncated frames.
 (import stdlib.string)
 (import stdlib.byte_buf_core)
+(import stdlib.str_cat_runtime as str_cat)
 (import compiler_lzss as lzss)
 
 ;; Every table of the fixed model is a complete prefix code: each symbol has a
@@ -239,6 +240,64 @@
           (return false))))
     (compiler-lzss-test-same? (& out) text)))
 
+;; A stream coded after a preset window: the window seeds matches and the first
+;; literal context, and decodes back to exactly the bytes after it, whether the
+;; whole stream is expanded or a soft prefix of it.
+(define (compiler-lzss-test-history-round-trip?
+  [window : (& window str)]
+  [text : (& text str)]) : bool
+  (let
+    [joined : String (str_cat.str-cat (string.copy window) (string.copy text))]
+    [history : i64 (string.string-length window)]
+    [model : lzss.CompilerLzssModel
+      (lzss.compiler-lzss-model-from-spec (& lzss.compiler-lzss-fixed-spec))]
+    [tokens : (__tl_dyn-array lzss.CompilerLzssToken)
+      (lzss.compiler-lzss-tokenize (& joined) history (& model))]
+    [writer : lzss.CompilerLzssWriter (lzss.compiler-lzss-writer)]
+    (lzss.compiler-lzss-emit
+      (& joined)
+      history
+      (& tokens)
+      (& model)
+      (&mut writer))
+    (let
+      [body : String (lzss.compiler-lzss-finish-writer (&mut writer))]
+      [packed : (__tl_dyn-array u8) (compiler-lzss-test-bytes-of (& body))]
+      [prefix : (__tl_dyn-array u8) (compiler-lzss-test-bytes-of window)]
+      [raw : i64 (string.string-length text)]
+      (and
+        (match (lzss.compiler-lzss-decode-after
+          (& packed)
+          0
+          (& prefix)
+          raw
+          false
+          (& model))
+          [(Ok bytes) (compiler-lzss-test-same? (& bytes) text)]
+          [(Err _) false])
+        (match (lzss.compiler-lzss-decode-after
+          (& packed)
+          0
+          (& prefix)
+          (/ raw 2)
+          true
+          (& model))
+          [(Ok bytes)
+            (and
+              (>= (array-length bytes) (/ raw 2))
+              (let
+                [same : bool true]
+                [index : i64 0]
+                (while (< index (/ raw 2))
+                  (unless
+                    (=
+                      (array-ref bytes index)
+                      (cast (string.string-ref text index) : u8))
+                    (set! same false))
+                  (+= index 1))
+                same))]
+          [(Err _) false])))))
+
 ;; The stored-model path: the same bytes decode through a model parsed from its
 ;; spec, and a prefix decode stops exactly at the requested length.
 (define (compiler-lzss-test-stored-model-ok?) : bool
@@ -247,9 +306,9 @@
     [stored : lzss.CompilerLzssModel
       (lzss.compiler-lzss-model-from-spec (& lzss.compiler-lzss-fixed-spec))]
     [tokens : (__tl_dyn-array lzss.CompilerLzssToken)
-      (lzss.compiler-lzss-tokenize (& text) (& stored))]
+      (lzss.compiler-lzss-tokenize (& text) 0 (& stored))]
     [writer : lzss.CompilerLzssWriter (lzss.compiler-lzss-writer)]
-    (lzss.compiler-lzss-emit (& text) (& tokens) (& stored) (&mut writer))
+    (lzss.compiler-lzss-emit (& text) 0 (& tokens) (& stored) (&mut writer))
     (let
       [body : String (lzss.compiler-lzss-finish-writer (&mut writer))]
       [packed : (__tl_dyn-array u8) (compiler-lzss-test-bytes-of (& body))]
@@ -481,6 +540,9 @@
       [(not (compiler-lzss-test-round-trip? (& repeat))) 6]
       [(not (compiler-lzss-test-round-trip? (& noise))) 7]
       [(not (compiler-lzss-test-stored-model-ok?)) 16]
+      [(not (compiler-lzss-test-history-round-trip? (& repeat) (& repeat))) 20]
+      [(not (compiler-lzss-test-history-round-trip? (& noise) (& repeat))) 21]
+      [(not (compiler-lzss-test-history-round-trip? "" (& noise))) 22]
       [(not (compiler-lzss-test-match-corruption-safe?)) 17]
       [(not
           (compiler-lzss-test-truncations-rejected?

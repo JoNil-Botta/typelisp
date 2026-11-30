@@ -426,8 +426,8 @@
     (ir.CompilerIrBinOp.BitAnd)
     (ir.CompilerIrBinOp.BitOr)
     (ir.CompilerIrBinOp.BitXor)
-    (ir.CompilerIrBinOp.Shl (ast.clone-ast-type (& shift-ty)))
-    (ir.CompilerIrBinOp.Shr shift-ty)
+    (ir.compiler-ir-binop-shl (& shift-ty))
+    (ir.compiler-ir-binop-shr (& shift-ty))
     (ir.CompilerIrBinOp.Rotr)))
 
 ;; The binary operator the renderer spells `name`, or -1.
@@ -849,8 +849,8 @@
           [args : ir.CompilerIrCallArgs (ir-text-call-args! cur)]
           [ty : ast.AstType (ir-text-typed! cur)]
           (if (string.eq op "call*")
-            (CallIndirect dst callee args ty)
-            (CallIndirectC dst callee args ty)))]
+            (ir.ir-instr-call-indirect dst callee args ty)
+            (ir.ir-instr-call-indirect-c dst callee args ty)))]
       [(string.eq op "phi")
         (let
           [inputs : ir.CompilerIrPhiInputSeq (ir-text-phi-inputs! cur)]

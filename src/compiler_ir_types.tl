@@ -77,26 +77,104 @@
   (BitAnd)
   (BitOr)
   (BitXor)
-  ;; Scalar shifts carry the independently typed RHS count.  The BinOp
-  ;; instruction's type field remains the lhs/result type; this payload is
-  ;; metadata used by lowering, optimization, and backend guard emission.
-  (Shl ast.AstType)
-  (Shr ast.AstType)
+  ;; Scalar shifts carry the independently typed RHS count encoded as unit
+  ;; variants so `CompilerIrBinOp` stays a one-word Copy enum (8 B) instead of
+  ;; inflating every `BinOp` instruction with a 24 B `AstType`. The BinOp
+  ;; instruction's type field remains the lhs/result type; the encoded count
+  ;; type is metadata used by lowering, optimization, and backend guards.
+  (ShlI8)
+  (ShlI16)
+  (ShlI32)
+  (ShlI64)
+  (ShlU8)
+  (ShlU16)
+  (ShlU32)
+  (ShlU64)
+  (ShlOther)
+  (ShrI8)
+  (ShrI16)
+  (ShrI32)
+  (ShrI64)
+  (ShrU8)
+  (ShrU16)
+  (ShrU32)
+  (ShrU64)
+  (ShrOther)
   ;; IR-only rotate right by an immediate count in `(0, width)`. The optimizer
   ;; forms it from `bit_or (shr x k) (shl x (width - k))` over an unsigned
   ;; 32/64-bit `x` once both shifts are single-use, so the backend emits one
   ;; `ror` instead of two shifts and an `or`. The count is an `i64` constant.
   (Rotr))
 
+(define (compiler-ir-binop-shl [rhs-ty : (& ast.AstType)]) : CompilerIrBinOp
+  (match rhs-ty
+    [(I8) (ShlI8)]
+    [(I16) (ShlI16)]
+    [(I32) (ShlI32)]
+    [(I64) (ShlI64)]
+    [(U8) (ShlU8)]
+    [(U16) (ShlU16)]
+    [(U32) (ShlU32)]
+    [(U64) (ShlU64)]
+    [(or (Region _ inner) (Invalidate _ inner))
+      (let
+        [unwrapped : ast.AstType (ast.ty-node-get inner)]
+        (compiler-ir-binop-shl (& unwrapped)))]
+    [_ (ShlOther)]))
+
+(define (compiler-ir-binop-shr [rhs-ty : (& ast.AstType)]) : CompilerIrBinOp
+  (match rhs-ty
+    [(I8) (ShrI8)]
+    [(I16) (ShrI16)]
+    [(I32) (ShrI32)]
+    [(I64) (ShrI64)]
+    [(U8) (ShrU8)]
+    [(U16) (ShrU16)]
+    [(U32) (ShrU32)]
+    [(U64) (ShrU64)]
+    [(or (Region _ inner) (Invalidate _ inner))
+      (let
+        [unwrapped : ast.AstType (ast.ty-node-get inner)]
+        (compiler-ir-binop-shr (& unwrapped)))]
+    [_ (ShrOther)]))
+
+(define (compiler-ir-binop-shl? [op : (& CompilerIrBinOp)]) : bool
+  (match op
+    [(or (ShlI8) (ShlI16) (ShlI32) (ShlI64) (ShlU8) (ShlU16) (ShlU32) (ShlU64)
+         (ShlOther))
+      true]
+    [_ false]))
+
+(define (compiler-ir-binop-shr? [op : (& CompilerIrBinOp)]) : bool
+  (match op
+    [(or (ShrI8) (ShrI16) (ShrI32) (ShrI64) (ShrU8) (ShrU16) (ShrU32) (ShrU64)
+         (ShrOther))
+      true]
+    [_ false]))
+
+(define (compiler-ir-binop-shift? [op : (& CompilerIrBinOp)]) : bool
+  (or (compiler-ir-binop-shl? op) (compiler-ir-binop-shr? op)))
+
+(define (compiler-ir-binop-shift-count-type [op : (& CompilerIrBinOp)]) : ast.AstType
+  (match op
+    [(or (ShlI8) (ShrI8)) (I8)]
+    [(or (ShlI16) (ShrI16)) (I16)]
+    [(or (ShlI32) (ShrI32)) (I32)]
+    [(or (ShlI64) (ShrI64)) (I64)]
+    [(or (ShlU8) (ShrU8)) (U8)]
+    [(or (ShlU16) (ShrU16)) (U16)]
+    [(or (ShlU32) (ShrU32)) (U32)]
+    [(or (ShlU64) (ShrU64)) (U64)]
+    [_ (Unit)]))
+
 ;; Return the RHS operand type carried by a shift.  All non-shift operations
 ;; use the instruction operand type for both operands.
 (define (compiler-ir-binop-rhs-type
   [op : CompilerIrBinOp]
   [operand-ty : ast.AstType]) : ast.AstType
-  (match op
-    [(Shl rhs-ty) rhs-ty]
-    [(Shr rhs-ty) rhs-ty]
-    [_ operand-ty]))
+  (if (compiler-ir-binop-shift? (& op))
+    (compiler-ir-binop-shift-count-type (& op))
+    operand-ty))
 
 ;; Scalar comparison instructions carry their operand type in the `BinOp`
 ;; type field. Their destination is always `bool`; every other binary op uses
@@ -552,28 +630,32 @@
     (compiler-ir-symbol-domain? symbol)
     (< (compiler-ir-symbol-slot-unchecked symbol) compiler-ir-symbol-count)))
 
+;; Variants 0..4 (`Var`, `Global`, `GlobalAddr`, `Function`, `RuntimeGlobal`)
+;; are kept contiguous and aligned with `CompilerIrUseKind` tags 0..4 so
+;; hot operand-use checks avoid multi-branch tag chains. Rare string-literal
+;; payloads are boxed so `CompilerIrValue` stays 16 B instead of 24 B.
 (defenum CompilerIrValue
   (Var i64)
   (Global i64)
   (GlobalAddr i64)
   (Function i64)
+  ;; Runtime-initialized globals name their hidden initializer explicitly.
+  (RuntimeGlobal i64)
   (I64 i64)
   (F64 u64)
   (Bool bool)
   (Char char)
-  (String String)
+  (String (Box String))
   ;; Static 16-byte `{data_ptr, len}` descriptor emitted in `.rodata` (or
   ;; `.data.rel.ro` under PIC) ONLY for borrowed string literals `(& "lit")`.
-  (StrDesc String)
-  (Bytes String)
-  ;; Runtime-initialized globals name their hidden initializer explicitly.
-  (RuntimeGlobal i64)
+  (StrDesc (Box String))
+  (Bytes (Box String))
   (Unit)
   ;; A global initializer only: a compile-time-constant fixed array, of
   ;; scalars or of nested constant aggregates, as its exact inline bytes (#8369). The global's
   ;; cell points at its own writable copy of the bytes. The payload layout is
   ;; read by `compiler-ir-static-data-size` and `compiler-ir-static-data-relocs`.
-  (StaticArray String))
+  (StaticArray (Box String)))
 
 ;; A non-empty string literal inside a `StaticArray` value: its `{data, len}`
 ;; pair starts at `offset`, whose data word is the literal's address.
@@ -631,15 +713,24 @@
   (slots (__tl_dyn-array CompilerIrValue))
   (len i64))
 
+(defstruct CompilerIrCallArgsTwo
+  (first CompilerIrValue)
+  (second CompilerIrValue))
+
 (defenum CompilerIrCallArgs
   (Nil)
   (One CompilerIrValue)
-  (Two CompilerIrValue CompilerIrValue)
+  (Two (Box CompilerIrCallArgsTwo))
   (Array (__tl_dyn-array CompilerIrValue))
   ;; Assertion that this argument is the hidden output range. Consumers must
   ;; prove storage provenance and match the current callee ABI before treating
   ;; it as a call-scoped borrow or the result as its alias.
   (Sret (__tl_dyn-array CompilerIrValue) i64))
+
+(define (compiler-ir-call-args-two
+  [first : CompilerIrValue]
+  [second : CompilerIrValue]) : CompilerIrCallArgs
+  (Two (box (CompilerIrCallArgsTwo first second))))
 
 (defenum CompilerIrSpmdBackend
   (Scalar)
@@ -775,10 +866,12 @@
         (compiler_ir_types.CompilerIrCallArgs.Nil)]
       [(compiler_ir_types.CompilerIrCallArgs.One value)
         (compiler_ir_types.CompilerIrCallArgs.One (,mapper ,@contexts value))]
-      [(compiler_ir_types.CompilerIrCallArgs.Two a b)
-        (compiler_ir_types.CompilerIrCallArgs.Two
-          (,mapper ,@contexts a)
-          (,mapper ,@contexts b))]
+      [(compiler_ir_types.CompilerIrCallArgs.Two pair-box)
+        (let
+          [pair (compiler-ir-box-shared-view pair-box)]
+          (compiler-ir-call-args-two
+            (,mapper ,@contexts pair.first)
+            (,mapper ,@contexts pair.second)))]
       [(compiler_ir_types.CompilerIrCallArgs.Array values)
         (let
           [count : i64 (array-length values)]
@@ -818,9 +911,11 @@
       [(compiler_ir_types.CompilerIrCallArgs.Nil) unit]
       [(compiler_ir_types.CompilerIrCallArgs.One value)
         (,visitor ,@contexts value)]
-      [(compiler_ir_types.CompilerIrCallArgs.Two a b)
-        (,visitor ,@contexts a)
-        (,visitor ,@contexts b)]
+      [(compiler_ir_types.CompilerIrCallArgs.Two pair-box)
+        (let
+          [pair (compiler-ir-box-shared-view pair-box)]
+          (,visitor ,@contexts pair.first)
+          (,visitor ,@contexts pair.second))]
       [(or (compiler_ir_types.CompilerIrCallArgs.Array values)
            (compiler_ir_types.CompilerIrCallArgs.Sret values _))
         (let
@@ -992,6 +1087,18 @@
   (lanes i64)
   (ty ast.AstType))
 
+(defstruct CompilerIrInstrCallIndirectPayload
+  (dst i64)
+  (callee CompilerIrValue)
+  (args CompilerIrCallArgs)
+  (ty ast.AstType))
+
+(defstruct CompilerIrInstrCallIndirectCPayload
+  (dst i64)
+  (callee CompilerIrValue)
+  (args CompilerIrCallArgs)
+  (ty ast.AstType))
+
 (defstruct CompilerIrInstrCallCAbiStoreResultPayload
   (base CompilerIrValue)
   (name i64)
@@ -1131,44 +1238,31 @@
   (OwnedString)
   (DynamicArray i64))
 
+;; Variants are grouped into four contiguous categories (inline dst-defining,
+;; non-defining, boxed dst-defining, and conditional-dst `SpmdCall`), with
+;; oversized rare variants boxed to keep `CompilerIrInstr` at 80 bytes:
+;;   0..26 : inline dst-defining variants (`dst : i64` at field 0)
+;;   27..43: non-defining variants
+;;   44..52: boxed dst-defining variants (`dst : i64` at field 0 of payload)
+;;   53    : `SpmdCall` (conditional dst)
 (defenum CompilerIrInstr
+  ;; --- 0..26: inline dst-defining (`dst : i64` at field 0) ---
   (Mov i64 CompilerIrValue ast.AstType)
   (Alloc i64 ast.AstType)
   (AddrOf i64 i64 i64)
   (Gep i64 CompilerIrValue CompilerIrValue ast.AstType)
   (Load i64 CompilerIrValue ast.AstType)
-  ;; Checked non-Copy move into an owned aggregate field/path. This is the
-  ;; actual typed store, not a second proof-only record; raw/unsafe writes use
-  ;; StorePtr and cannot establish an ownership edge.
-  (StoreOwned CompilerIrValue CompilerIrValue ast.AstType)
-  (StorePtr CompilerIrValue CompilerIrValue ast.AstType)
-  (CopyBytes CompilerIrValue CompilerIrValue i64)
-  (BoundsCheck CompilerIrValue CompilerIrValue i64)
   (Cast i64 CompilerIrValue ast.AstType ast.AstType)
   (Bitcast i64 CompilerIrValue ast.AstType ast.AstType)
   (BinOp i64 CompilerIrBinOp CompilerIrValue CompilerIrValue ast.AstType)
   (UnOp i64 CompilerIrUnOp CompilerIrValue ast.AstType)
   (LaneId i64 i64 ast.AstType)
   (Splat i64 CompilerIrValue i64 ast.AstType)
-  (VectorBinOp (Box CompilerIrInstrVectorBinOpPayload))
-  ;; Inclusive, carry-seeded lane prefix. For associative `op`, the result
-  ;; lanes are `out[0] = op(carry[lanes - 1], src[0])` and
-  ;; `out[i] = op(out[i - 1], src[i])`. Sum with Unit carry is a
-  ;; local prefix seeded with zero. SplatLast projects the last lane of a
-  ;; local prefix into every lane and takes Unit carry.
-  (VectorPrefix (Box CompilerIrInstrVectorPrefixPayload))
   (VectorReduce i64 CompilerIrVectorReduceOp CompilerIrValue i64 ast.AstType)
-  (VectorCompare (Box CompilerIrInstrVectorComparePayload))
   (MaskBinOp i64 CompilerIrMaskBinOp CompilerIrValue CompilerIrValue i64)
   (MaskNot i64 CompilerIrValue i64)
   (MaskReduce i64 CompilerIrMaskReduceOp CompilerIrValue i64)
-  (Select (Box CompilerIrInstrSelectPayload))
   (VectorLoad i64 CompilerIrValue CompilerIrValue i64 ast.AstType)
-  (VectorStore (Box CompilerIrInstrVectorStorePayload))
-  (PredicatedStore (Box CompilerIrInstrPredicatedStorePayload))
-  (PredicatedLoad (Box CompilerIrInstrPredicatedLoadPayload))
-  (GatherLoad (Box CompilerIrInstrGatherLoadPayload))
-  (VectorShuffle (Box CompilerIrInstrVectorShufflePayload))
   (TailMask i64 CompilerIrValue CompilerIrValue i64)
   (EntryArgc i64)
   (EntryArgv i64)
@@ -1179,25 +1273,6 @@
   ;; arguments) carried as call-args. Lowers to a `syscall` instruction.
   (Syscall i64 CompilerIrCallArgs)
   (Call i64 i64 CompilerIrCallArgs ast.AstType)
-  (CallIndirect i64 CompilerIrValue CompilerIrCallArgs ast.AstType)
-  (CallIndirectC i64 CompilerIrValue CompilerIrCallArgs ast.AstType)
-  ;; System V C aggregate returns can arrive in two ABI result registers. These
-  ;; instructions emit the call and immediately store those result slots into the
-  ;; provided aggregate buffer, preserving the classifier's slot offsets.
-  (CallCAbiStoreResult (Box CompilerIrInstrCallCAbiStoreResultPayload))
-  (CallIndirectCAbiStoreResult
-    (Box CompilerIrInstrCallIndirectCAbiStoreResultPayload))
-  (SpmdCall (Box CompilerIrInstrSpmdCallPayload))
-  (TailCall i64 CompilerIrCallArgs ast.AstType)
-  (Store i64 CompilerIrValue ast.AstType)
-  (Jump i64)
-  (Branch CompilerIrValue i64 i64)
-  ;; A compare-chain edge produced only for an exhaustive enum match that is
-  ;; eligible for dense switch formation.  It renders and executes exactly
-  ;; like Branch; the distinct variant is the proof carried into the switch
-  ;; former without recovering semantics from a label spelling.
-  (TotalEnumBranch CompilerIrValue i64 i64)
-  (Return CompilerIrMaybeValue)
   (Phi i64 CompilerIrPhiInputSeq ast.AstType)
   ;; Multi-word register groups. A small (<=16 B) inline struct/enum whose fields
   ;; are all word-class can live in N general-purpose registers (N =
@@ -1209,6 +1284,32 @@
   ;; and the backend lowers the operations as register/slot word moves.
   (Pack i64 CompilerIrValueSeq ast.AstType)
   (Word i64 CompilerIrValue i64 ast.AstType)
+  ;; --- 27..43: non-defining ---
+  ;; Checked non-Copy move into an owned aggregate field/path. This is the
+  ;; actual typed store, not a second proof-only record; raw/unsafe writes use
+  ;; StorePtr and cannot establish an ownership edge.
+  (StoreOwned CompilerIrValue CompilerIrValue ast.AstType)
+  (StorePtr CompilerIrValue CompilerIrValue ast.AstType)
+  (CopyBytes CompilerIrValue CompilerIrValue i64)
+  (BoundsCheck CompilerIrValue CompilerIrValue i64)
+  (VectorStore (Box CompilerIrInstrVectorStorePayload))
+  (PredicatedStore (Box CompilerIrInstrPredicatedStorePayload))
+  ;; System V C aggregate returns can arrive in two ABI result registers. These
+  ;; instructions emit the call and immediately store those result slots into the
+  ;; provided aggregate buffer, preserving the classifier's slot offsets.
+  (CallCAbiStoreResult (Box CompilerIrInstrCallCAbiStoreResultPayload))
+  (CallIndirectCAbiStoreResult
+    (Box CompilerIrInstrCallIndirectCAbiStoreResultPayload))
+  (TailCall i64 CompilerIrCallArgs ast.AstType)
+  (Store i64 CompilerIrValue ast.AstType)
+  (Jump i64)
+  (Branch CompilerIrValue i64 i64)
+  ;; A compare-chain edge produced only for an exhaustive enum match that is
+  ;; eligible for dense switch formation.  It renders and executes exactly
+  ;; like Branch; the distinct variant is the proof carried into the switch
+  ;; former without recovering semantics from a label spelling.
+  (TotalEnumBranch CompilerIrValue i64 i64)
+  (Return CompilerIrMaybeValue)
   (TailCallIndirect CompilerIrValue CompilerIrCallArgs ast.AstType)
   (Switch CompilerIrValue i64 CompilerIrSwitchCaseSeq i64)
   ;; `trap-label = compiler-ir-label-none` is the optimizer's pending
@@ -1216,7 +1317,38 @@
   ;; enum case and abort block, then stores that block's explicit label here.
   ;; The ordinary default edge may subsequently point through a jump-only
   ;; preheader; backends never infer this proof from rendered label text.
-  (TotalEnumSwitch CompilerIrValue i64 CompilerIrSwitchCaseSeq i64 i64))
+  (TotalEnumSwitch CompilerIrValue i64 CompilerIrSwitchCaseSeq i64 i64)
+  ;; --- 44..52: boxed dst-defining (`dst : i64` at field 0 of payload) ---
+  (VectorBinOp (Box CompilerIrInstrVectorBinOpPayload))
+  ;; Inclusive, carry-seeded lane prefix. For associative `op`, the result
+  ;; lanes are `out[0] = op(carry[lanes - 1], src[0])` and
+  ;; `out[i] = op(out[i - 1], src[i])`. Sum with Unit carry is a
+  ;; local prefix seeded with zero. SplatLast projects the last lane of a
+  ;; local prefix into every lane and takes Unit carry.
+  (VectorPrefix (Box CompilerIrInstrVectorPrefixPayload))
+  (VectorCompare (Box CompilerIrInstrVectorComparePayload))
+  (Select (Box CompilerIrInstrSelectPayload))
+  (PredicatedLoad (Box CompilerIrInstrPredicatedLoadPayload))
+  (GatherLoad (Box CompilerIrInstrGatherLoadPayload))
+  (VectorShuffle (Box CompilerIrInstrVectorShufflePayload))
+  (CallIndirect (Box CompilerIrInstrCallIndirectPayload))
+  (CallIndirectC (Box CompilerIrInstrCallIndirectCPayload))
+  ;; --- 53: conditional dst ---
+  (SpmdCall (Box CompilerIrInstrSpmdCallPayload)))
+
+(define (ir-instr-call-indirect
+  [dst : i64]
+  [callee : CompilerIrValue]
+  [args : CompilerIrCallArgs]
+  [ty : ast.AstType]) : CompilerIrInstr
+  (CallIndirect (box (CompilerIrInstrCallIndirectPayload dst callee args ty))))
+
+(define (ir-instr-call-indirect-c
+  [dst : i64]
+  [callee : CompilerIrValue]
+  [args : CompilerIrCallArgs]
+  [ty : ast.AstType]) : CompilerIrInstr
+  (CallIndirectC (box (CompilerIrInstrCallIndirectCPayload dst callee args ty))))
 
 (define (compiler-ir-descriptor-pair-handle-type
   [kind : CompilerIrDescriptorPairKind]) : ast.AstType
@@ -1654,41 +1786,40 @@
     [(Mask) (Mask)]))
 
 ;: The var `instr` defines, or `none` when it defines none. One of the
-;: hottest primitives of an optimized self-compile: a match lowers to a linear
-;: tag compare chain, so the arms are ordered by dynamic frequency, and the
-;: frequent non-defining shapes (terminators, memory writers) answer near the
-;: front instead of walking the whole chain.
+;: hottest primitives of an optimized self-compile.
 (define (compiler-ir-instr-dst-or
   [instr : (& instr CompilerIrInstr)]
   [none : i64]) : i64
   (match instr
-    [(or (Alloc dst _) (Gep dst _ _ _) (Mov dst _ _) (Call dst _ _ _)
-         (BinOp dst _ _ _ _) (Load dst _ _) (AddrOf dst _ _) (Phi dst _ _)
-         (Cast dst _ _ _) (UnOp dst _ _ _) (Word dst _ _ _) (Pack dst _ _)
-         (Bitcast dst _ _ _) (LaneId dst _ _) (Splat dst _ _ _)
-         (VectorReduce dst _ _ _ _) (MaskBinOp dst _ _ _ _) (MaskNot dst _ _)
-         (MaskReduce dst _ _ _) (VectorLoad dst _ _ _ _) (TailMask dst _ _ _)
-         (EntryArgc dst) (EntryArgv dst) (EntryEnvp dst) (CpuId dst _ _ _)
-         (Xgetbv dst _) (Syscall dst _) (CallIndirect dst _ _ _)
-         (CallIndirectC dst _ _ _))
+    [(or (Mov dst _ _) (Alloc dst _) (AddrOf dst _ _) (Gep dst _ _ _)
+         (Load dst _ _) (Cast dst _ _ _) (Bitcast dst _ _ _) (BinOp dst _ _ _ _)
+         (UnOp dst _ _ _) (Pack dst _ _) (Word dst _ _ _) (Call dst _ _ _)
+         (Syscall dst _) (Phi dst _ _) (EntryArgc dst) (EntryArgv dst)
+         (EntryEnvp dst) (CpuId dst _ _ _) (Xgetbv dst _) (Splat dst _ _ _)
+         (VectorLoad dst _ _ _ _) (VectorReduce dst _ _ _ _) (LaneId dst _ _)
+         (TailMask dst _ _ _) (MaskNot dst _ _) (MaskBinOp dst _ _ _ _)
+         (MaskReduce dst _ _ _))
       dst]
-    [(or (Branch _ _ _) (StorePtr _ _ _) (StoreOwned _ _ _) (Return _) (Jump _)
-         (CopyBytes _ _ _) (BoundsCheck _ _ _) (TailCall _ _ _) (Store _ _ _)
-         (TotalEnumBranch _ _ _) (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)
-         (VectorStore _) (PredicatedStore _) (CallCAbiStoreResult _)
-         (CallIndirectCAbiStoreResult _) (TailCallIndirect _ _ _))
+    [(or (StoreOwned _ _ _) (StorePtr _ _ _) (CopyBytes _ _ _)
+         (BoundsCheck _ _ _) (VectorStore _) (PredicatedStore _)
+         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
+         (TailCall _ _ _) (Store _ _ _) (Jump _) (Branch _ _ _)
+         (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
+         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       none]
-    [(SpmdCall payload-box)
-      (match (& (deref payload-box).result)
+    [(VectorBinOp payload) payload.dst]
+    [(VectorPrefix payload) payload.dst]
+    [(VectorCompare payload) payload.dst]
+    [(Select payload) payload.dst]
+    [(PredicatedLoad payload) payload.dst]
+    [(GatherLoad payload) payload.dst]
+    [(VectorShuffle payload) payload.dst]
+    [(CallIndirect payload) payload.dst]
+    [(CallIndirectC payload) payload.dst]
+    [(SpmdCall payload)
+      (match (& payload.result)
         [(Unit) none]
-        [(Value dst _ _) dst])]
-    [(VectorBinOp payload-box) (deref payload-box).dst]
-    [(VectorPrefix payload-box) (deref payload-box).dst]
-    [(VectorCompare payload-box) (deref payload-box).dst]
-    [(Select payload-box) (deref payload-box).dst]
-    [(PredicatedLoad payload-box) (deref payload-box).dst]
-    [(GatherLoad payload-box) (deref payload-box).dst]
-    [(VectorShuffle payload-box) (deref payload-box).dst]))
+        [(Value dst _ _) dst])]))
 
 ;: The var `instr` defines, or -1. Var ids are nonnegative.
 (define (compiler-ir-instr-dst [instr : (& instr CompilerIrInstr)]) : i64
@@ -1703,10 +1834,11 @@
 (define (compiler-ir-instr-dst-type [instr : CompilerIrInstr]) : ast.AstMaybeType
   (match instr
     [(or (Mov _ _ ty) (Load _ _ ty) (Cast _ _ _ ty) (Bitcast _ _ _ ty)
-         (UnOp _ _ _ ty) (VectorReduce _ _ _ _ ty) (Call _ _ _ ty)
-         (CallIndirect _ _ _ ty) (CallIndirectC _ _ _ ty) (Phi _ _ ty)
+         (UnOp _ _ _ ty) (VectorReduce _ _ _ _ ty) (Call _ _ _ ty) (Phi _ _ ty)
          (Pack _ _ ty) (Word _ _ _ ty))
       (Some ty)]
+    [(CallIndirect (box payload)) (Some payload.ty)]
+    [(CallIndirectC (box payload)) (Some payload.ty)]
     [(BinOp _ op _ _ ty) (Some (compiler-ir-binop-result-type (& op) ty))]
     [(MaskReduce _ _ _ _) (Some (Bool))]
     [(Select (box payload))
@@ -1773,9 +1905,11 @@
     [(compiler_ir_types.CompilerIrCallArgs.Nil) unit]
     [(compiler_ir_types.CompilerIrCallArgs.One value)
       (set! ,acc (,folder ,@contexts ,acc value))]
-    [(compiler_ir_types.CompilerIrCallArgs.Two a b)
-      (set! ,acc (,folder ,@contexts ,acc a))
-      (set! ,acc (,folder ,@contexts ,acc b))]
+    [(compiler_ir_types.CompilerIrCallArgs.Two pair-box)
+      (let
+        [pair (compiler-ir-box-shared-view pair-box)]
+        (set! ,acc (,folder ,@contexts ,acc pair.first))
+        (set! ,acc (,folder ,@contexts ,acc pair.second)))]
     [(compiler_ir_types.CompilerIrCallArgs.Array values)
       (compiler-ir-value-array-fold-into! values ,acc ,folder ,@contexts)]
     [(compiler_ir_types.CompilerIrCallArgs.Sret values _)
@@ -2367,12 +2501,16 @@
         (compiler-ir-use-step args ,call-arg args ,@tail)]
       [(compiler_ir_types.CompilerIrInstr.Call _ _ args _)
         (compiler-ir-use-step args ,call-arg args ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.CallIndirect _ callee args _)
-        (compiler-ir-use-step value ,address callee ,@tail)
-        (compiler-ir-use-step args ,call-arg args ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.CallIndirectC _ callee args _)
-        (compiler-ir-use-step value ,address callee ,@tail)
-        (compiler-ir-use-step args ,call-arg args ,@tail)]
+      [(compiler_ir_types.CompilerIrInstr.CallIndirect payload-box)
+        (let
+          [payload (compiler-ir-box-shared-view payload-box)]
+          (compiler-ir-use-step value ,address payload.callee ,@tail)
+          (compiler-ir-use-step args ,call-arg payload.args ,@tail))]
+      [(compiler_ir_types.CompilerIrInstr.CallIndirectC payload-box)
+        (let
+          [payload (compiler-ir-box-shared-view payload-box)]
+          (compiler-ir-use-step value ,address payload.callee ,@tail)
+          (compiler-ir-use-step args ,call-arg payload.args ,@tail))]
       [(compiler_ir_types.CompilerIrInstr.CallCAbiStoreResult payload-box)
         (let
           [payload (compiler-ir-box-shared-view payload-box)]
@@ -2721,18 +2859,22 @@
           name
           (compiler-ir-map-use args ,call-arg args ,@use-tail)
           (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.CallIndirect dst callee args ty)
-        (compiler_ir_types.CompilerIrInstr.CallIndirect
-          (compiler-ir-map-field dst ,@def-tail)
-          (compiler-ir-map-use value ,address callee ,@use-tail)
-          (compiler-ir-map-use args ,call-arg args ,@use-tail)
-          (compiler-ir-map-field ty ,@type-tail))]
-      [(compiler_ir_types.CompilerIrInstr.CallIndirectC dst callee args ty)
-        (compiler_ir_types.CompilerIrInstr.CallIndirectC
-          (compiler-ir-map-field dst ,@def-tail)
-          (compiler-ir-map-use value ,address callee ,@use-tail)
-          (compiler-ir-map-use args ,call-arg args ,@use-tail)
-          (compiler-ir-map-field ty ,@type-tail))]
+      [(compiler_ir_types.CompilerIrInstr.CallIndirect payload-box)
+        (let
+          [payload (compiler-ir-box-shared-view payload-box)]
+          (ir-instr-call-indirect
+            (compiler-ir-map-field payload.dst ,@def-tail)
+            (compiler-ir-map-use value ,address payload.callee ,@use-tail)
+            (compiler-ir-map-use args ,call-arg payload.args ,@use-tail)
+            (compiler-ir-map-field payload.ty ,@type-tail)))]
+      [(compiler_ir_types.CompilerIrInstr.CallIndirectC payload-box)
+        (let
+          [payload (compiler-ir-box-shared-view payload-box)]
+          (ir-instr-call-indirect-c
+            (compiler-ir-map-field payload.dst ,@def-tail)
+            (compiler-ir-map-use value ,address payload.callee ,@use-tail)
+            (compiler-ir-map-use args ,call-arg payload.args ,@use-tail)
+            (compiler-ir-map-field payload.ty ,@type-tail)))]
       [(compiler_ir_types.CompilerIrInstr.CallCAbiStoreResult payload-box)
         (let
           [payload (compiler-ir-box-shared-view payload-box)]
@@ -2925,15 +3067,31 @@
   shared-zero-capacity
   compiler-ir-maybe-value-list-empty-storage)
 
-;; A list's first push takes four slots rather than the list default of one.
-(define (compiler-ir-id-push! [ids : (&mut ids CompilerIrIdList)] [id : i64]) : unit
+;; Outlined cold grow/initial-allocation path so `compiler-ir-id-push!` stays
+;; a lean fast path without spilling registers or allocating stack frames.
+(define (compiler-ir-id-push-slow!
+  [ids : (&mut ids CompilerIrIdList)]
+  [id : i64])
+  (:cold) : unit
   (when (= (array-length ids.slots) 0) (set! ids.slots (__tl_make-array i64 4)))
   (compiler-ir-id-list-push ids id))
 
-;; A short operand: a non-negative var id, -1 for a constant, -2 for a symbol
-;; or a negative var id (so malformed vars fall through to full walks).
-(define (compiler-ir-value-short-use [value : (& value CompilerIrValue)]) : i64
-  (match value
+;; A list's first push takes four slots rather than the list default of one.
+(define (compiler-ir-id-push! [ids : (&mut ids CompilerIrIdList)] [id : i64]) : unit
+  (let
+    [len : i64 ids.len]
+    (if (< len (array-length ids.slots))
+      (begin
+        (set! (array-ref ids.slots len) id)
+        (set! ids.len (+ len 1)))
+      (compiler-ir-id-push-slow! ids id))))
+
+;; Inline short-operand decoder for `CompilerIrValue`.
+;; Expands as a safe 3-arm match (no `ptr-addr-of`, so no stack frame/spills,
+;; and no inner jump table) with `Var` checked first via `test; jne` and zero
+;; calls so `compiler-ir-instr-short-var-uses` stays a zero-frame leaf function.
+(defmacro (compiler-ir-value-short-use-inline [value : Expr]) : Expr
+  `(match ,value
     [(Var id)
       (if (< id 0)
         -2
@@ -2941,13 +3099,133 @@
     [(or (Global _) (GlobalAddr _) (Function _) (RuntimeGlobal _)) -2]
     [_ -1]))
 
-(define (compiler-ir-use-var-id-push!
+;; A short operand: a non-negative var id, -1 for a constant, -2 for a symbol
+;; or a negative var id (so malformed vars fall through to full walks).
+(define (compiler-ir-value-short-use [value : (& value CompilerIrValue)]) : i64
+  (compiler-ir-value-short-use-inline value))
+
+(define (compiler-ir-value-push-var-id!
   [ids : (&mut ids CompilerIrIdList)]
-  [_role : CompilerIrOperandRole]
-  [value : CompilerIrValue]) : unit
+  [value : (& value CompilerIrValue)]) : unit
   (match value
     [(Var id) (compiler-ir-id-push! ids id)]
     [_ unit]))
+
+(define (compiler-ir-call-args-push-var-ids!
+  [ids : (&mut ids CompilerIrIdList)]
+  [args : (& args CompilerIrCallArgs)]) : unit
+  (match args
+    [(Nil) unit]
+    [(One value) (compiler-ir-value-push-var-id! ids value)]
+    [(Two pair)
+      (compiler-ir-value-push-var-id! ids (& pair.first))
+      (compiler-ir-value-push-var-id! ids (& pair.second))]
+    [(or (Array values) (Sret values _))
+      (let
+        [count : i64 (array-length values)]
+        [index : i64 0]
+        (while (< index count)
+          (compiler-ir-value-push-var-id! ids (& (array-ref values index)))
+          (set! index (+ index 1))))]))
+
+;; Collect var ids for non-short instruction shapes directly through borrowed
+;; references (no value copies, no shared-view bridge, and no giant stack frame
+;; on the short-use fast path of `compiler-ir-instr-use-var-ids-into!`).
+(define (compiler-ir-instr-complex-use-var-ids-into!
+  [instr : (& instr CompilerIrInstr)]
+  [out : (&mut out CompilerIrIdList)]) : unit
+  (match instr
+    [(or (Call _ _ args _) (TailCall _ args _) (Syscall _ args))
+      (compiler-ir-call-args-push-var-ids! out args)]
+    [(Phi _ inputs _)
+      (let
+        [index : i64 0]
+        (while (< index inputs.len)
+          (let
+            [inp (compiler-ir-phi-input-seq-borrow inputs index)]
+            (compiler-ir-value-push-var-id! out (& inp.value)))
+          (set! index (+ index 1))))]
+    [(Return maybe)
+      (match maybe
+        [(Some value) (compiler-ir-value-push-var-id! out value)]
+        [(No) unit])]
+    [(Pack _ words _)
+      (let
+        [index : i64 0]
+        (while (< index words.len)
+          (compiler-ir-value-push-var-id! out (& (array-ref words.slots index)))
+          (set! index (+ index 1))))]
+    [(TailCallIndirect callee args _)
+      (compiler-ir-value-push-var-id! out callee)
+      (compiler-ir-call-args-push-var-ids! out args)]
+    [(CallIndirect payload)
+      (compiler-ir-value-push-var-id! out (& payload.callee))
+      (compiler-ir-call-args-push-var-ids! out (& payload.args))]
+    [(CallIndirectC payload)
+      (compiler-ir-value-push-var-id! out (& payload.callee))
+      (compiler-ir-call-args-push-var-ids! out (& payload.args))]
+    [(CallCAbiStoreResult payload)
+      (compiler-ir-value-push-var-id! out (& payload.base))
+      (compiler-ir-call-args-push-var-ids! out (& payload.args))]
+    [(CallIndirectCAbiStoreResult payload)
+      (compiler-ir-value-push-var-id! out (& payload.base))
+      (compiler-ir-value-push-var-id! out (& payload.callee))
+      (compiler-ir-call-args-push-var-ids! out (& payload.args))]
+    [(SpmdCall payload)
+      (compiler-ir-value-push-var-id! out (& payload.active-mask))
+      (let
+        [index : i64 0]
+        (while (< index payload.args.len)
+          (match (& (array-ref payload.args.slots index))
+            [(Arg _ value _) (compiler-ir-value-push-var-id! out value)])
+          (set! index (+ index 1))))]
+    [(VectorBinOp payload)
+      (compiler-ir-value-push-var-id! out (& payload.lhs))
+      (compiler-ir-value-push-var-id! out (& payload.rhs))]
+    [(VectorPrefix payload)
+      (compiler-ir-value-push-var-id! out (& payload.src))
+      (compiler-ir-value-push-var-id! out (& payload.carry))]
+    [(VectorCompare payload)
+      (compiler-ir-value-push-var-id! out (& payload.lhs))
+      (compiler-ir-value-push-var-id! out (& payload.rhs))]
+    [(Select payload)
+      (compiler-ir-value-push-var-id! out (& payload.mask))
+      (compiler-ir-value-push-var-id! out (& payload.on-true))
+      (compiler-ir-value-push-var-id! out (& payload.on-false))]
+    [(VectorStore payload)
+      (compiler-ir-value-push-var-id! out (& payload.base))
+      (compiler-ir-value-push-var-id! out (& payload.index))
+      (compiler-ir-value-push-var-id! out (& payload.value))]
+    [(PredicatedStore payload)
+      (compiler-ir-value-push-var-id! out (& payload.base))
+      (compiler-ir-value-push-var-id! out (& payload.index))
+      (compiler-ir-value-push-var-id! out (& payload.value))
+      (compiler-ir-value-push-var-id! out (& payload.mask))]
+    [(PredicatedLoad payload)
+      (compiler-ir-value-push-var-id! out (& payload.base))
+      (compiler-ir-value-push-var-id! out (& payload.index))
+      (compiler-ir-value-push-var-id! out (& payload.mask))]
+    [(GatherLoad payload)
+      (compiler-ir-value-push-var-id! out (& payload.base))
+      (compiler-ir-value-push-var-id! out (& payload.index-base))
+      (compiler-ir-value-push-var-id! out (& payload.index))]
+    [(VectorShuffle payload)
+      (compiler-ir-value-push-var-id! out (& payload.source))
+      (compiler-ir-value-push-var-id! out (& payload.selector-low))
+      (match (& payload.selector-high)
+        [(Some value) (compiler-ir-value-push-var-id! out value)]
+        [(No) unit])
+      (compiler-ir-value-push-var-id! out (& payload.active-lanes))]
+    [(or (Alloc _ _) (Jump _) (LaneId _ _ _) (AddrOf _ _ _) (EntryArgc _)
+         (EntryArgv _) (EntryEnvp _) (Gep _ _ _ _) (StorePtr _ _ _)
+         (StoreOwned _ _ _) (VectorLoad _ _ _ _ _) (BinOp _ _ _ _ _)
+         (BoundsCheck _ _ _) (TailMask _ _ _ _) (CpuId _ _ _ _)
+         (CopyBytes _ _ _) (MaskBinOp _ _ _ _ _) (Mov _ _ _) (Cast _ _ _ _)
+         (UnOp _ _ _ _) (Word _ _ _ _) (Store _ _ _) (Bitcast _ _ _ _)
+         (Splat _ _ _ _) (Xgetbv _ _) (Load _ _ _) (Branch _ _ _)
+         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (TotalEnumBranch _ _ _)
+         (VectorReduce _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _))
+      unit]))
 
 ;: The var uses of an instruction with at most two operands, in operand order:
 ;: `first` then `second`, each a var id, or negative for an operand that is not
@@ -2984,10 +3262,10 @@
         `(CompilerIrShortVarUses
           true
           ,(if has-first?
-            `(compiler-ir-value-short-use ,first)
+            `(compiler-ir-value-short-use-inline ,first)
             '-1)
           ,(if has-second?
-            `(compiler-ir-value-short-use ,second)
+            `(compiler-ir-value-short-use-inline ,second)
             '-1))]
       [_
         `(begin
@@ -3118,24 +3396,83 @@
       (begin
         (when (>= short.first 0) (compiler-ir-id-push! out short.first))
         (when (>= short.second 0) (compiler-ir-id-push! out short.second)))
-      (compiler-ir-instr-visit-uses
-        (owned_view.compiler-owned-reference-shared-view instr)
-        compiler-ir-use-var-id-push!
-        out))))
+      (compiler-ir-instr-complex-use-var-ids-into! instr out))))
+
+(define (compiler-ir-use-list-push-slow!
+  [out : (&mut out CompilerIrUseList)]
+  [role : CompilerIrOperandRole]
+  [kind : CompilerIrUseKind]
+  [id : i64])
+  (:cold) : unit
+  (when
+    (= (array-length out.slots) 0)
+    (set! out.slots (__tl_make-array CompilerIrUse 4)))
+  (compiler-ir-use-list-push out (CompilerIrUse role kind id)))
+
+(define (compiler-ir-use-borrowed-push-non-var!
+  [out : (&mut out CompilerIrUseList)]
+  [role : CompilerIrOperandRole]
+  [value : (& value CompilerIrValue)])
+  (:cold) : unit
+  (match value
+    [(Global id)
+      (let
+        [len : i64 out.len]
+        (if (< len (array-length out.slots))
+          (begin
+            (set! (array-ref out.slots len) (CompilerIrUse role (GlobalUse) id))
+            (set! out.len (+ len 1)))
+          (compiler-ir-use-list-push-slow! out role (GlobalUse) id)))]
+    [(GlobalAddr id)
+      (let
+        [len : i64 out.len]
+        (if (< len (array-length out.slots))
+          (begin
+            (set!
+              (array-ref out.slots len)
+              (CompilerIrUse role (GlobalAddrUse) id))
+            (set! out.len (+ len 1)))
+          (compiler-ir-use-list-push-slow! out role (GlobalAddrUse) id)))]
+    [(Function id)
+      (let
+        [len : i64 out.len]
+        (if (< len (array-length out.slots))
+          (begin
+            (set!
+              (array-ref out.slots len)
+              (CompilerIrUse role (FunctionUse) id))
+            (set! out.len (+ len 1)))
+          (compiler-ir-use-list-push-slow! out role (FunctionUse) id)))]
+    [(RuntimeGlobal id)
+      (let
+        [len : i64 out.len]
+        (if (< len (array-length out.slots))
+          (begin
+            (set!
+              (array-ref out.slots len)
+              (CompilerIrUse role (RuntimeGlobalUse) id))
+            (set! out.len (+ len 1)))
+          (compiler-ir-use-list-push-slow! out role (RuntimeGlobalUse) id)))]
+    [_ unit]))
 
 (define (compiler-ir-use-borrowed-push!
   [out : (&mut out CompilerIrUseList)]
   [vars? : bool]
   [role : CompilerIrOperandRole]
   [value : (& value CompilerIrValue)]) : unit
-  (let
-    [use : CompilerIrUse (compiler-ir-value-use role value)]
-    (unless
-      (or (= use.kind (NoUse)) (and (not vars?) (= use.kind (VarUse))))
+  (match value
+    [(Var id)
       (when
-        (= (array-length out.slots) 0)
-        (set! out.slots (__tl_make-array CompilerIrUse 4)))
-      (compiler-ir-use-list-push out use))))
+        vars?
+        (let
+          [len : i64 out.len]
+          (if (< len (array-length out.slots))
+            (begin
+              (set! (array-ref out.slots len) (CompilerIrUse role (VarUse) id))
+              (set! out.len (+ len 1)))
+            (compiler-ir-use-list-push-slow! out role (VarUse) id))))]
+    [(I64 _) unit]
+    [_ (compiler-ir-use-borrowed-push-non-var! out role value)]))
 
 (define (compiler-ir-use-push!
   [out : (&mut out CompilerIrUseList)]
@@ -3150,22 +3487,153 @@
   [value : (& value CompilerIrValue)]) : CompilerIrUse
   (match value
     [(Var id) (CompilerIrUse role (VarUse) id)]
+    [(I64 _) (CompilerIrUse role (NoUse) -1)]
     [(Global id) (CompilerIrUse role (GlobalUse) id)]
     [(GlobalAddr id) (CompilerIrUse role (GlobalAddrUse) id)]
     [(Function id) (CompilerIrUse role (FunctionUse) id)]
     [(RuntimeGlobal id) (CompilerIrUse role (RuntimeGlobalUse) id)]
     [_ (CompilerIrUse role (NoUse) -1)]))
 
+(define (compiler-ir-call-args-borrowed-uses-push!
+  [out : (&mut out CompilerIrUseList)]
+  [vars? : bool]
+  [args : (& args CompilerIrCallArgs)]) : unit
+  (match args
+    [(Nil) unit]
+    [(One value) (compiler-ir-use-borrowed-push! out vars? (CallArg) value)]
+    [(Two pair)
+      (compiler-ir-use-borrowed-push! out vars? (CallArg) (& pair.first))
+      (compiler-ir-use-borrowed-push! out vars? (CallArg) (& pair.second))]
+    [(or (Array values) (Sret values _))
+      (let
+        [count : i64 (array-length values)]
+        [index : i64 0]
+        (while (< index count)
+          (compiler-ir-use-borrowed-push!
+            out
+            vars?
+            (CallArg)
+            (& (array-ref values index)))
+          (set! index (+ index 1))))]))
+
 ;: Collect uses after the short decoder has reported a complex instruction.
 (define (compiler-ir-instr-complex-uses-into!
   [instr : (& instr CompilerIrInstr)]
   [vars? : bool]
   [out : (&mut out CompilerIrUseList)]) : unit
-  (compiler-ir-instr-visit-uses
-    (owned_view.compiler-owned-reference-shared-view instr)
-    compiler-ir-use-push!
-    out
-    vars?))
+  (match instr
+    [(or (Call _ _ args _) (TailCall _ args _) (Syscall _ args))
+      (compiler-ir-call-args-borrowed-uses-push! out vars? args)]
+    [(Phi _ inputs _)
+      (let
+        [index : i64 0]
+        (while (< index inputs.len)
+          (let
+            [inp (compiler-ir-phi-input-seq-borrow inputs index)]
+            (compiler-ir-use-borrowed-push! out vars? (PhiInput) (& inp.value)))
+          (set! index (+ index 1))))]
+    [(Return maybe)
+      (match maybe
+        [(Some value) (compiler-ir-use-borrowed-push! out vars? (Scalar) value)]
+        [(No) unit])]
+    [(Pack _ words _)
+      (let
+        [index : i64 0]
+        (while (< index words.len)
+          (compiler-ir-use-borrowed-push!
+            out
+            vars?
+            (Scalar)
+            (& (array-ref words.slots index)))
+          (set! index (+ index 1))))]
+    [(TailCallIndirect callee args _)
+      (compiler-ir-use-borrowed-push! out vars? (Address) callee)
+      (compiler-ir-call-args-borrowed-uses-push! out vars? args)]
+    [(CallIndirect payload)
+      (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.callee))
+      (compiler-ir-call-args-borrowed-uses-push! out vars? (& payload.args))]
+    [(CallIndirectC payload)
+      (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.callee))
+      (compiler-ir-call-args-borrowed-uses-push! out vars? (& payload.args))]
+    [(CallCAbiStoreResult payload)
+      (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.base))
+      (compiler-ir-call-args-borrowed-uses-push! out vars? (& payload.args))]
+    [(CallIndirectCAbiStoreResult payload)
+      (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.base))
+      (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.callee))
+      (compiler-ir-call-args-borrowed-uses-push! out vars? (& payload.args))]
+    [(SpmdCall payload)
+      (compiler-ir-use-borrowed-push! out vars? (Mask) (& payload.active-mask))
+      (let
+        [index : i64 0]
+        (while (< index payload.args.len)
+          (match (& (array-ref payload.args.slots index))
+            [(Arg class value _)
+              (compiler-ir-use-borrowed-push!
+                out
+                vars?
+                (compiler-ir-spmd-value-class-role class)
+                value)])
+          (set! index (+ index 1))))]
+    [(VectorBinOp payload)
+      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.lhs))
+      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.rhs))]
+    [(VectorPrefix payload)
+      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.src))
+      (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.carry))]
+    [(VectorCompare payload)
+      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.lhs))
+      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.rhs))]
+    [(Select payload)
+      (compiler-ir-use-borrowed-push! out vars? (Mask) (& payload.mask))
+      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.on-true))
+      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.on-false))]
+    [(VectorStore payload)
+      (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.base))
+      (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.index))
+      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.value))]
+    [(PredicatedStore payload)
+      (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.base))
+      (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.index))
+      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.value))
+      (compiler-ir-use-borrowed-push! out vars? (Mask) (& payload.mask))]
+    [(PredicatedLoad payload)
+      (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.base))
+      (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.index))
+      (compiler-ir-use-borrowed-push! out vars? (Mask) (& payload.mask))]
+    [(GatherLoad payload)
+      (compiler-ir-use-borrowed-push! out vars? (Address) (& payload.base))
+      (compiler-ir-use-borrowed-push!
+        out
+        vars?
+        (Address)
+        (& payload.index-base))
+      (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.index))]
+    [(VectorShuffle payload)
+      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.source))
+      (compiler-ir-use-borrowed-push!
+        out
+        vars?
+        (Vector)
+        (& payload.selector-low))
+      (match (& payload.selector-high)
+        [(Some value) (compiler-ir-use-borrowed-push! out vars? (Vector) value)]
+        [(No) unit])
+      (compiler-ir-use-borrowed-push!
+        out
+        vars?
+        (Scalar)
+        (& payload.active-lanes))]
+    [(or (Alloc _ _) (Jump _) (LaneId _ _ _) (AddrOf _ _ _) (EntryArgc _)
+         (EntryArgv _) (EntryEnvp _) (Gep _ _ _ _) (StorePtr _ _ _)
+         (StoreOwned _ _ _) (VectorLoad _ _ _ _ _) (BinOp _ _ _ _ _)
+         (BoundsCheck _ _ _) (TailMask _ _ _ _) (CpuId _ _ _ _)
+         (CopyBytes _ _ _) (MaskBinOp _ _ _ _ _) (Mov _ _ _) (Cast _ _ _ _)
+         (UnOp _ _ _ _) (Word _ _ _ _) (Store _ _ _) (Bitcast _ _ _ _)
+         (Splat _ _ _ _) (Xgetbv _ _) (Load _ _ _) (Branch _ _ _)
+         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (TotalEnumBranch _ _ _)
+         (VectorReduce _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _))
+      unit]))
 
 ;; The uses of `instr`, in operand order: its var uses too when `vars?`.
 (define (compiler-ir-instr-uses-with-into!
@@ -3422,8 +3890,8 @@
     [(compiler_ir_types.CompilerIrInstr.Xgetbv _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.Syscall _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.Call _ _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.CallIndirect _ _ _ _) unit]
-    [(compiler_ir_types.CompilerIrInstr.CallIndirectC _ _ _ _) unit]
+    [(compiler_ir_types.CompilerIrInstr.CallIndirect _) unit]
+    [(compiler_ir_types.CompilerIrInstr.CallIndirectC _) unit]
     [(compiler_ir_types.CompilerIrInstr.CallCAbiStoreResult _) unit]
     [(compiler_ir_types.CompilerIrInstr.CallIndirectCAbiStoreResult _) unit]
     [(compiler_ir_types.CompilerIrInstr.SpmdCall _) unit]
@@ -6179,8 +6647,8 @@
     [(CompilerIrInstr.Xgetbv _ _) false]
     [(CompilerIrInstr.Syscall _ _) false]
     [(CompilerIrInstr.Call _ _ _ _) false]
-    [(CompilerIrInstr.CallIndirect _ _ _ _) false]
-    [(CompilerIrInstr.CallIndirectC _ _ _ _) false]
+    [(CompilerIrInstr.CallIndirect _) false]
+    [(CompilerIrInstr.CallIndirectC _) false]
     [(CompilerIrInstr.CallCAbiStoreResult _) false]
     [(CompilerIrInstr.CallIndirectCAbiStoreResult _) false]
     [(CompilerIrInstr.SpmdCall _) false]
@@ -7048,10 +7516,10 @@
     [(F64 n) (F64 n)]
     [(Bool b) (Bool b)]
     [(Char c) (Char c)]
-    [(String s) (String (string.copy s))]
-    [(StrDesc s) (StrDesc (string.copy s))]
-    [(Bytes s) (Bytes (string.copy s))]
-    [(StaticArray s) (StaticArray (string.copy s))]
+    [(String s) (String (box (string.copy s)))]
+    [(StrDesc s) (StrDesc (box (string.copy s)))]
+    [(Bytes s) (Bytes (box (string.copy s)))]
+    [(StaticArray s) (StaticArray (box (string.copy s)))]
     [(RuntimeGlobal init) (RuntimeGlobal (compiler-ir-symbol-clone init))]
     [(Unit) (Unit)]))
 
@@ -7498,30 +7966,7 @@
     (ast.AstExternLinkInputList slots items.len)))
 
 (define (clone-compiler-ir-bin-op [op : (& CompilerIrBinOp)]) : CompilerIrBinOp
-  (match op
-    [(Add) (Add)]
-    [(Sub) (Sub)]
-    [(Mul) (Mul)]
-    [(Div) (Div)]
-    [(Mod) (Mod)]
-    [(SafeDiv) (SafeDiv)]
-    [(SafeMod) (SafeMod)]
-    [(Eq) (Eq)]
-    [(Ne) (Ne)]
-    [(Lt) (Lt)]
-    [(Le) (Le)]
-    [(Gt) (Gt)]
-    [(Ge) (Ge)]
-    [(BitTestEq) (BitTestEq)]
-    [(BitTestNe) (BitTestNe)]
-    [(And) (And)]
-    [(Or) (Or)]
-    [(BitAnd) (BitAnd)]
-    [(BitOr) (BitOr)]
-    [(BitXor) (BitXor)]
-    [(Shl rhs-ty) (Shl (ast.clone-ast-type rhs-ty))]
-    [(Shr rhs-ty) (Shr (ast.clone-ast-type rhs-ty))]
-    [(Rotr) (Rotr)]))
+  (deref op))
 
 (define (clone-compiler-ir-maybe-value [value : (& CompilerIrMaybeValue)]) : CompilerIrMaybeValue
   (match value
@@ -7542,8 +7987,10 @@
   (match args
     [(Nil) (Nil)]
     [(One value) (One (compiler-ir-clone-value value))]
-    [(Two first second)
-      (Two (compiler-ir-clone-value first) (compiler-ir-clone-value second))]
+    [(Two pair)
+      (compiler-ir-call-args-two
+        (compiler-ir-clone-value (& pair.first))
+        (compiler-ir-clone-value (& pair.second)))]
     [(Array slots)
       (let
         [len : i64 (array-length slots)]
@@ -7915,18 +8362,18 @@
     [(Syscall dst args) (Syscall dst (clone-compiler-ir-call-args args))]
     [(Call dst name args ty)
       (Call dst name (clone-compiler-ir-call-args args) (ast.clone-ast-type ty))]
-    [(CallIndirect dst callee args ty)
-      (CallIndirect
-        dst
-        (compiler-ir-clone-value callee)
-        (clone-compiler-ir-call-args args)
-        (ast.clone-ast-type ty))]
-    [(CallIndirectC dst callee args ty)
-      (CallIndirectC
-        dst
-        (compiler-ir-clone-value callee)
-        (clone-compiler-ir-call-args args)
-        (ast.clone-ast-type ty))]
+    [(CallIndirect payload)
+      (ir-instr-call-indirect
+        payload.dst
+        (compiler-ir-clone-value (& payload.callee))
+        (clone-compiler-ir-call-args (& payload.args))
+        (ast.clone-ast-type (& payload.ty)))]
+    [(CallIndirectC payload)
+      (ir-instr-call-indirect-c
+        payload.dst
+        (compiler-ir-clone-value (& payload.callee))
+        (clone-compiler-ir-call-args (& payload.args))
+        (ast.clone-ast-type (& payload.ty)))]
     [(CallCAbiStoreResult payload)
       (ir-instr-call-cabi-store-result
         (compiler-ir-clone-value (& payload.base))
@@ -8533,7 +8980,7 @@
     [(= values.len 0) (Nil)]
     [(= values.len 1) (One (compiler-ir-value-seq-ref values 0))]
     [(= values.len 2)
-      (Two
+      (compiler-ir-call-args-two
         (compiler-ir-value-seq-ref values 0)
         (compiler-ir-value-seq-ref values 1))]
     [else (compiler-ir-call-args-array values)]))
@@ -8563,27 +9010,27 @@
 
 (define (compiler-ir-call-args-render [args : (& CompilerIrCallArgs)])
   (:cold) : String
-  (match (owned_view.compiler-owned-reference-shared-view args)
+  (match args
     [(Nil) ""]
     [(One a) (compiler-ir-value-render a)]
-    [(Two a b)
+    [(Two pair)
       (str_cat.str-cat
-        (compiler-ir-value-render a)
+        (compiler-ir-value-render (& pair.first))
         ", "
-        (compiler-ir-value-render b))]
-    [(Array values) (compiler-ir-call-args-array-render (& values) 0)]
+        (compiler-ir-value-render (& pair.second)))]
+    [(Array values) (compiler-ir-call-args-array-render values 0)]
     [(Sret values index)
       (str_cat.str-cat
         "[sret arg "
         (string.int->string index)
         "] "
-        (compiler-ir-call-args-array-render (& values) 0))]))
+        (compiler-ir-call-args-array-render values 0))]))
 
 (define (compiler-ir-call-args-count [args : (& CompilerIrCallArgs)]) : i64
   (match args
     [(Nil) 0]
     [(One _) 1]
-    [(Two _ _) 2]
+    [(Two _) 2]
     [(or (Array values) (Sret values _)) (array-length values)]))
 
 (define (compiler-ir-spmd-backend-render [backend : CompilerIrSpmdBackend]) : String
@@ -9228,7 +9675,7 @@
         (compiler-ir-call-args-render (& args))
         ") : "
         (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
-    [(CallIndirect dst callee args ty)
+    [(CallIndirect (box (fields dst callee args ty)))
       (str_cat.str-cat
         (compiler-ir-dst-render dst)
         "call* "
@@ -9237,7 +9684,7 @@
         (compiler-ir-call-args-render (& args))
         ") : "
         (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
-    [(CallIndirectC dst callee args ty)
+    [(CallIndirectC (box (fields dst callee args ty)))
       (str_cat.str-cat
         (compiler-ir-dst-render dst)
         "call_c* "
@@ -9867,9 +10314,8 @@
     ;; Selector validation may call the standard nonreturning OOB abort path,
     ;; but the valid path falls through like an ordinary instruction. Unknown
     ;; keeps it effectful without classifying it as a CFG terminator.
-    [(or (VectorShuffle _) (Syscall _ _) (CallIndirect _ _ _ _)
-         (CallIndirectC _ _ _ _) (CallCAbiStoreResult _)
-         (CallIndirectCAbiStoreResult _) (SpmdCall _))
+    [(or (VectorShuffle _) (Syscall _ _) (CallIndirect _) (CallIndirectC _)
+         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _))
       Unknown]
     [(or (CpuId _ _ _ _) (Xgetbv _ _)) CpuProbe]
     [(Call _ name _ _) (compiler-ir-direct-call-effect-id name)]
@@ -9902,7 +10348,10 @@
     [(or (Add) (Sub) (Mul) (SafeDiv) (SafeMod) (Eq) (Ne) (Lt) (Le) (Gt) (Ge)
          (BitTestEq) (BitTestNe) (And) (Or) (BitAnd) (BitOr) (BitXor) (Rotr))
       None]
-    [(or (Div) (Mod) (Shl _) (Shr _)) Operands]))
+    [(or (Div) (Mod) (ShlI8) (ShlI16) (ShlI32) (ShlI64) (ShlU8) (ShlU16)
+         (ShlU32) (ShlU64) (ShlOther) (ShrI8) (ShrI16) (ShrI32) (ShrI64) (ShrU8)
+         (ShrU16) (ShrU32) (ShrU64) (ShrOther))
+      Operands]))
 
 ;; Whether some operands make OP fault. This is the operator-level answer every
 ;; pass shares; a pass that proves the operands safe may still admit it.
@@ -9918,10 +10367,9 @@
       (compiler-ir-binop-fault (& (deref payload-box).op))]
     ;; Selector validation takes the out-of-bounds abort path.
     [(or (VectorShuffle _) (BoundsCheck _ _ _)) Check]
-    [(or (Syscall _ _) (Call _ _ _ _) (CallIndirect _ _ _ _)
-         (CallIndirectC _ _ _ _) (CallCAbiStoreResult _)
-         (CallIndirectCAbiStoreResult _) (SpmdCall _) (TailCall _ _ _)
-         (TailCallIndirect _ _ _))
+    [(or (Syscall _ _) (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
+         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
+         (TailCall _ _ _) (TailCallIndirect _ _ _))
       Call]
     ;; Safe code reaches a memory access only through its explicit checks.
     [(or (Mov _ _ _) (AddrOf _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
@@ -11144,15 +11592,16 @@
     b))
 
 (define (compiler-ir-instr-call-arg-count [instr : (& CompilerIrInstr)]) : i64
-  (match (owned_view.compiler-owned-reference-shared-view instr)
-    [(or (Call _ _ args _) (CallIndirect _ _ args _) (CallIndirectC _ _ args _)
-         (TailCall _ args _) (TailCallIndirect _ args _))
-      (compiler-ir-call-args-count (& args))]
-    [(CallCAbiStoreResult (box (fields args)))
-      (compiler-ir-call-args-count (& args))]
-    [(CallIndirectCAbiStoreResult (box (fields args)))
-      (compiler-ir-call-args-count (& args))]
-    [(SpmdCall (box (fields args))) (compiler-ir-spmd-call-arg-seq-count args)]
+  (match instr
+    [(or (Call _ _ args _) (TailCall _ args _) (TailCallIndirect _ args _))
+      (compiler-ir-call-args-count args)]
+    [(CallIndirect payload) (compiler-ir-call-args-count (& payload.args))]
+    [(CallIndirectC payload) (compiler-ir-call-args-count (& payload.args))]
+    [(CallCAbiStoreResult payload)
+      (compiler-ir-call-args-count (& payload.args))]
+    [(CallIndirectCAbiStoreResult payload)
+      (compiler-ir-call-args-count (& payload.args))]
+    [(SpmdCall payload) (compiler-ir-spmd-call-arg-seq-count (& payload.args))]
     [_ 0]))
 
 (define (compiler-ir-instr-phi-input-count [instr : (& CompilerIrInstr)]) : i64
@@ -11266,7 +11715,8 @@
   (match args
     [(CompilerIrCallArgs.Nil) (- 0 1)]
     [(CompilerIrCallArgs.One a) (compiler-ir-value-var-or a (- 0 1))]
-    [(CompilerIrCallArgs.Two a _) (compiler-ir-value-var-or a (- 0 1))]
+    [(CompilerIrCallArgs.Two (box pair))
+      (compiler-ir-value-var-or pair.first (- 0 1))]
     [(CompilerIrCallArgs.Array values)
       (if (> (array-length values) 0)
         (compiler-ir-value-var-or
@@ -11290,9 +11740,9 @@
       (if (= (compiler-ir-call-args-slot-var args) slot-var)
         dst
         (- 0 1))]
-    [(CompilerIrInstr.CallIndirect dst _ args _)
-      (if (= (compiler-ir-call-args-slot-var args) slot-var)
-        dst
+    [(CompilerIrInstr.CallIndirect (box payload))
+      (if (= (compiler-ir-call-args-slot-var payload.args) slot-var)
+        payload.dst
         (- 0 1))]
     [_ (- 0 1)]))
 
@@ -11756,8 +12206,12 @@
     [(BitAnd) "bitand"]
     [(BitOr) "bitor"]
     [(BitXor) "bitxor"]
-    [(Shl _) "shl"]
-    [(Shr _) "shr"]
+    [(or (ShlI8) (ShlI16) (ShlI32) (ShlI64) (ShlU8) (ShlU16) (ShlU32) (ShlU64)
+         (ShlOther))
+      "shl"]
+    [(or (ShrI8) (ShrI16) (ShrI32) (ShrI64) (ShrU8) (ShrU16) (ShrU32) (ShrU64)
+         (ShrOther))
+      "shr"]
     [(Rotr) "rotr"]))
 
 (defstruct CompilerIrRepresentationVarTypes
@@ -11932,7 +12386,7 @@
   [types : (& types CompilerIrRepresentationVarTypes)]) : unit
   (match instr
     ;; The index does not type indirect-call results or a scalar Select.
-    [(or (CallIndirect _ _ _ _) (CallIndirectC _ _ _ _) (Select _)) unit]
+    [(or (CallIndirect _) (CallIndirectC _) (Select _)) unit]
     [_
       (match (compiler-ir-instr-dst-type
         (owned_view.compiler-owned-reference-shared-view instr))
@@ -12328,14 +12782,26 @@
     [(or (Mov _ _ ty) (Alloc _ ty) (Gep _ _ _ ty) (Load _ _ ty)
          (StoreOwned _ _ ty) (StorePtr _ _ ty) (BinOp _ _ _ _ ty)
          (UnOp _ _ _ ty) (Splat _ _ _ ty) (VectorReduce _ _ _ _ ty)
-         (VectorLoad _ _ _ _ ty) (Call _ _ _ ty) (CallIndirect _ _ _ ty)
-         (CallIndirectC _ _ _ ty) (TailCall _ _ ty) (Store _ _ ty) (Phi _ _ ty)
-         (Pack _ _ ty) (Word _ _ _ ty) (TailCallIndirect _ _ ty))
+         (VectorLoad _ _ _ _ ty) (Call _ _ _ ty) (TailCall _ _ ty)
+         (Store _ _ ty) (Phi _ _ ty) (Pack _ _ ty) (Word _ _ _ ty)
+         (TailCallIndirect _ _ ty))
       (compiler-ir-representation-collect-one-type
         type-segment-bases
         false
         (& index)
         (& ty))]
+    [(CallIndirect payload)
+      (compiler-ir-representation-collect-one-type
+        type-segment-bases
+        false
+        (& index)
+        (& payload.ty))]
+    [(CallIndirectC payload)
+      (compiler-ir-representation-collect-one-type
+        type-segment-bases
+        false
+        (& index)
+        (& payload.ty))]
     [(or (Cast _ _ from-ty to-ty) (Bitcast _ _ from-ty to-ty))
       (compiler-ir-representation-collect-one-type
         type-segment-bases
@@ -12946,8 +13412,16 @@
          (TailCall _ _ _) (TailCallIndirect _ _ _) (Switch _ _ _ _)
          (TotalEnumSwitch _ _ _ _ _))
       true]
-    [(or (Call _ _ _ ty) (CallIndirect _ _ _ ty) (CallIndirectC _ _ _ ty))
+    [(Call _ _ _ ty)
       (match (& ty)
+        [(ast.AstType.Never) true]
+        [_ false])]
+    [(CallIndirect payload)
+      (match (& payload.ty)
+        [(ast.AstType.Never) true]
+        [_ false])]
+    [(CallIndirectC payload)
+      (match (& payload.ty)
         [(ast.AstType.Never) true]
         [_ false])]
     [_ false]))

@@ -1,5 +1,6 @@
 ;; One NDJSON stream per CLI process. Package workers write their own records
 ;; to captured stdout, and the scheduler relays them in its normal wait order.
+(import package_cache_core as package_cache)
 (import stdlib.io)
 (import stdlib.json)
 (import stdlib.string)
@@ -15,6 +16,16 @@
   false)
 (define event-write-status : i64
   0)
+
+(defstruct CacheRemote
+  (component String)
+  (public? bool))
+
+(define cache-remote : CacheRemote
+  (CacheRemote "" false))
+
+(define (set-cache-remote! [remote : CacheRemote]) : unit
+  (set! cache-remote remote))
 
 (define (enabled?) : bool
   (and event-mode (= event-write-status 0)))
@@ -107,12 +118,139 @@
       (string.substring value start (- length start)))
     (buf.byte-buf-builder-finish-string (& out))))
 
-(define (json-quote [out : (&mut EventRecord)] [value : (& str)]) : unit
-  (append out "\"")
+(define (append-json-string-content
+  [out : (&mut EventRecord)]
+  [value : (& str)]) : unit
   (match (utf8.validate value)
     [(Valid) (append out (json.escape-string value))]
-    [(Invalid _) (append out (json.escape-string (& (json-utf8 value))))])
+    [(Invalid _) (append out (json.escape-string (& (json-utf8 value))))]))
+
+;; The normalized owner/repo.git form can contain escaped dots and a single
+;; escaped slash. Preserve those paths for consumers that locate artifacts.
+(define (public-github-cache-component?
+  [value : (& str)]
+  [start : i64]
+  [end : i64]) : bool
+  (let
+    [index : i64 start]
+    [slash : i64 -1]
+    [suffix : i64 (- end 8)]
+    (unless
+      (and
+        (> suffix start)
+        (string.is-string-prefix-at value "_x2e_git" suffix))
+      (return false))
+    (while (< index suffix)
+      (cond
+        [(string.is-string-prefix-at value "_x2f_" index)
+          (when (or (>= slash 0) (= index start)) (return false))
+          (set! slash index)
+          (+= index 5)]
+        [(string.is-string-prefix-at value "_x2e_" index) (+= index 5)]
+        [(string.is-string-prefix-at value "_x" index) (return false)]
+        [else (+= index 1)]))
+    (and (>= slash 0) (< (+ slash 5) suffix))))
+
+(define (remote-path-separator? [byte : char]) : bool
+  (or (= byte '/') (= byte '\\')))
+
+;; Filesystem normalization can collapse the slashes in a URL that was
+;; interpreted as a path. Look for credentials in either spelling.
+(define (credentialed-url-end [value : (& str)] [colon : i64] [limit : i64]) : i64
+  (let
+    [end : i64 (+ colon 1)]
+    [in-authority? : bool true]
+    [sensitive? : bool false]
+    (when
+      (or
+        (< colon 2)
+        (>= end limit)
+        (not (remote-path-separator? (string.string-ref value end))))
+      (return 0))
+    (while (and
+      (< end limit)
+      (remote-path-separator? (string.string-ref value end)))
+      (+= end 1))
+    (while (< end limit)
+      (let
+        [byte : char (string.string-ref value end)]
+        (when
+          (or
+            (string.is-char-whitespace byte)
+            (= byte '"')
+            (= byte '<')
+            (= byte '>'))
+          (break))
+        (when
+          (or (= byte '?') (and in-authority? (or (= byte '@') (= byte '%'))))
+          (set! sensitive? true))
+        (when (remote-path-separator? byte) (set! in-authority? false))
+        (+= end 1)))
+    (if sensitive?
+      end
+      0)))
+
+;; Remote URLs can enter diagnostics directly or through the reversible
+;; cache path encoding. Mask them before escaping and before worker relay.
+(define (json-quote-with-cache-path
+  [out : (&mut EventRecord)]
+  [value : (& str)]
+  [cache-path? : bool]) : unit
+  (append out "\"")
+  (let
+    [prefix : String "https_x3a__x2f__x2f_github_x2e_com_x2f_"]
+    [limit : i64 (string.string-length value)]
+    [start : i64 0]
+    [index : i64 0]
+    (while (< index limit)
+      (let
+        [byte : char (string.string-ref value index)]
+        [mask-start : i64 index]
+        [end : i64 0]
+        (cond
+          [(= byte ':')
+            (set! mask-start (+ index 1))
+            (set! end (credentialed-url-end value index limit))]
+          [(and (= byte 'h') (string.is-string-prefix-at value prefix index))
+            (let
+              [remote-start : i64 (+ index (string.string-length prefix))]
+              [remote-end : i64 remote-start]
+              (while (and
+                (< remote-end limit)
+                (package_cache.package-cache-safe-code?
+                  (cast (string.string-ref value remote-end) : i64)))
+                (+= remote-end 1))
+              (if (if (and
+                cache-path?
+                (or
+                  (= index 0)
+                  (remote-path-separator? (string.string-ref value (- index 1))))
+                (< remote-end limit)
+                (remote-path-separator? (string.string-ref value remote-end))
+                (string.eq
+                  (& cache-remote.component)
+                  (string.substring-view value index (- remote-end index))))
+                cache-remote.public?
+                (public-github-cache-component? value remote-start remote-end))
+                (set! index (- remote-end 1))
+                (set! end remote-end)))]
+          [else unit])
+        (if (> end index)
+          (begin
+            (append-json-string-content
+              out
+              (string.substring-view value start (- mask-start start)))
+            (append out "<redacted-remote>")
+            (set! start end)
+            (set! index end))
+          (+= index 1))))
+    (append-json-string-content
+      out
+      (string.substring-view value start (- limit start))))
   (append out "\""))
+
+(define (json-quote [out : (&mut EventRecord)] [value : (& str)]) : unit
+  (json-quote-with-cache-path out value false))
 
 (define (begin-record [kind : (& str)]) : EventRecord
   (let
@@ -136,6 +274,13 @@
   [value : (& str)]) : unit
   (field out key)
   (json-quote out value))
+
+(define (cache-path-field
+  [out : (&mut EventRecord)]
+  [key : (& str)]
+  [path : (& str)]) : unit
+  (field out key)
+  (json-quote-with-cache-path out path true))
 
 (define (int-field [out : (&mut EventRecord)] [key : (& str)] [value : i64]) : unit
   (field out key)
@@ -244,10 +389,10 @@
       (let
         [out : EventRecord (begin-record "artifact")]
         (nullable-string-field (&mut out) "package" package)
-        (string-field (&mut out) "target" target)
+        (nullable-string-field (&mut out) "target" target)
         (nullable-string-field (&mut out) "profile" profile)
         (string-field (&mut out) "artifact_kind" artifact-kind)
-        (string-field (&mut out) "path" path)
+        (cache-path-field (&mut out) "path" path)
         (string-field
           (&mut out)
           "state"

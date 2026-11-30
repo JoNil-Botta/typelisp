@@ -3386,7 +3386,11 @@
   ;; deferred synchronization owner proof, and the publication call
   ;; expressions deferred to it (`tc-sync-proof-check`).
   (sync-proof-open? bool)
-  (sync-proofs (__tl_dyn-array i64)))
+  (sync-proofs (__tl_dyn-array i64))
+  ;; The serial of the selected body lease whose typing is inside a `let`
+  ;; lambda initializer that was typed beforehand, or 0
+  ;; (`tc-infer-selected-let-init-at`).
+  (let-lambda-pretyped-lease u64))
 
 ;; Serialized identity allocation, not a registry of bodies or payloads.
 ;; Structural interner owners use a packed-key range and cannot supply this
@@ -24613,7 +24617,8 @@
         (__tl_make-array i64 0)
         (__tl_make-array i64 0)
         false
-        (__tl_make-array i64 0)))
+        (__tl_make-array i64 0)
+        (cast 0 : u64)))
     (TcBodyState
       (cast
         (unsafe
@@ -24637,6 +24642,18 @@
 
 (define (tc-body-state-data-set! [state : TcBodyState] [data : TcBodyStateData]) : unit
   (tc-state-cell-write! state.address TcBodyStateData data))
+
+;; The serial of the lease whose typing is inside a pretyped `let` lambda
+;; initializer, or 0 (`let-lambda-pretyped-lease`).
+(define (tc-body-let-lambda-pretyped-lease [state : TcBodyState]) : u64
+  (unsafe
+    (deref (tc-body-state-view state)).let-lambda-pretyped-lease))
+
+(define (tc-body-let-lambda-pretyped-lease-set!
+  [state : TcBodyState]
+  [serial : u64]) : unit
+  (unsafe
+    (set! (deref (tc-body-state-ptr state)).let-lambda-pretyped-lease serial)))
 
 ;; Open the named body's synchronization owner proofs, or close them.
 (define (tc-body-sync-proof-open! [state : TcBodyState] [open? : bool]) : unit
@@ -70664,13 +70681,15 @@
           rest-cursor
           bound
           body)
+        ;; The type first: walking the body for every binder would make
+        ;; classifying nested lambdas cubic in their depth (#10271).
         (if (and
+          (tc-type-contains-reference? (& ty))
           (tc-expr-uses-free-name?
             expr-bases
             (tc-global-shared-view body)
             (tc-env-key-name-text key)
-            (tc-global-shared-view bound))
-          (tc-type-contains-reference? (& ty)))
+            (tc-global-shared-view bound)))
           true
           (tc-type-env-scoped-lambda-captures-reference-scan
             expr-bases
@@ -70726,6 +70745,18 @@
               (tc-lambda-capture-has-move-only? ctx expr-bases env params body))])]
       [_ false])))
 
+;; The type of the let initializer `init` when it is a lambda: typing it
+;; rewrites its body's local dotted places.
+(define (tc-selected-lambda-init-type
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [init : ast.AstExpr]) : ResultTcType
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc-context-expr-bases ctx)
+    (& init))
+    [(ast.AstExpr.Lambda _) (tc-expr ctx env (tc-global-shared-view init))]
+    [_ (ResultTcType.Err "")]))
+
 ;; Whether the let-bound lambda `init` is a consuming closure (call
 ;; capability once): its body, checked by the ownership graph on its own
 ;; store, moves a capture out.
@@ -70733,6 +70764,8 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [init : ast.AstExpr]
+  ;; The type of `init` (`tc-selected-lambda-init-type`).
+  [init-type : (& init-type ResultTcType)]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
   [selected : (& selected TcSelectedBindings)]
@@ -70743,7 +70776,7 @@
     [(ast.AstExpr.Lambda lambda-box)
       (match (ast.ast-lambda-box-shared-view lambda-box)
         [(ast.AstLambda.Lambda params _ body-id)
-          (match (tc-expr ctx env (tc-global-shared-view init))
+          (match init-type
             [(ResultTcType.Ok ty)
               (match (tc-selected-lambda-captures
                 ctx
@@ -70757,7 +70790,7 @@
                       (tc-selected-no-types)]
                     [index : i64 0]
                     [ret : ast.AstType
-                      (match (tc-resolve-type ctx (tc-global-shared-view ty))
+                      (match (tc-resolve-type ctx (ast.clone-ast-type ty))
                         [(ast.AstType.Func _ result) (ast.ty-node-get result)]
                         [_ ast.AstType.Never])]
                     (while (< index (array-length captures))
@@ -71741,17 +71774,26 @@
             TcSelectedSink.Query)])]
     [(TcSelectedSink.Capture store lease selected)
       (let
-        ;; First: this types a lambda initializer, so the classifications
-        ;; after it read the body with its local dotted places rewritten.
-        [consuming? : bool
-          (tc-selected-lambda-consuming?
-            ctx
-            env
-            (tc-context-expr-get ctx init-id)
-            store
-            lease
-            (& selected)
-            (tc-global-shared-view source))]
+        [body-state : TcBodyState (tc-context-body-state ctx)]
+        [enclosing : u64 (tc-body-let-lambda-pretyped-lease body-state)]
+        ;; An enclosing lambda initializer of this body was typed before its
+        ;; selected typing, which is now inside it: that typing reached this
+        ;; initializer and rewrote its body's local dotted places.
+        [pretyped? : bool (= enclosing lease.serial)]
+        ;; First: otherwise this types a lambda initializer, so the
+        ;; classifications after it read the body with its local dotted
+        ;; places rewritten.
+        [init-type : ResultTcType
+          (if pretyped?
+            (ResultTcType.Err "")
+            (tc-selected-lambda-init-type
+              ctx
+              env
+              (tc-context-expr-get ctx init-id)))]
+        [pretyping? : bool
+          (match init-type
+            [(ResultTcType.Ok _) true]
+            [(ResultTcType.Err _) false])]
         [captures-move-only? : bool
           (tc-selected-lambda-captures-move-only?
             ctx
@@ -71760,19 +71802,52 @@
             store
             lease
             (& selected))]
-        (tc-infer-selected-let-init-classified
-          ctx
-          env
-          name
-          maybe-ty
-          init-id
-          bindings
-          index
-          body
-          source
-          (tc-let-init-capture-class ctx env init-id captures-move-only?)
-          consuming?
-          (TcSelectedSink.Capture store lease selected)))]))
+        [class : i64
+          (tc-let-init-capture-class ctx env init-id captures-move-only?)]
+        ;; Only a move-only capturing lambda's call capability is read
+        ;; (`tc-infer-selected-let-init-classified`). Checking the body for
+        ;; it otherwise, or typing a pretyped initializer again, would type
+        ;; every nested `let` lambda once more per enclosing one (#10271).
+        [consuming? : bool
+          (and
+            (>= class 2)
+            (tc-selected-lambda-consuming?
+              ctx
+              env
+              (tc-context-expr-get ctx init-id)
+              (&
+                (if pretyped?
+                  (tc-selected-lambda-init-type
+                    ctx
+                    env
+                    (tc-context-expr-get ctx init-id))
+                  init-type))
+              store
+              lease
+              (& selected)
+              (tc-global-shared-view source)))]
+        [_enter : unit
+          (when
+            pretyping?
+            (tc-body-let-lambda-pretyped-lease-set! body-state lease.serial))]
+        [result : (TcSelectedResult store lease intern bind)
+          (tc-infer-selected-let-init-classified
+            ctx
+            env
+            name
+            maybe-ty
+            init-id
+            bindings
+            index
+            body
+            source
+            class
+            consuming?
+            (TcSelectedSink.Capture store lease selected))]
+        (when
+          pretyping?
+          (tc-body-let-lambda-pretyped-lease-set! body-state enclosing))
+        result)]))
 
 ;; Whether `expr` reads a field: a field projection of a name or of another
 ;; field read, or a dotted name.
@@ -98304,13 +98379,15 @@
               body
               move-only?
               seen)]
+          ;; The type first, as in
+          ;; `tc-type-env-scoped-lambda-captures-reference-scan`.
           [(and
+              (or (not move-only?) (tc-type-move-only? ctx ty))
               (tc-expr-uses-free-name?
                 expr-bases
                 (tc-global-shared-view body)
                 (tc-global-shared-view name)
-                (tc-global-shared-view bound))
-              (or (not move-only?) (tc-type-move-only? ctx ty)))
+                (tc-global-shared-view bound)))
             true]
           [else
             (tc-lambda-capture-scan?

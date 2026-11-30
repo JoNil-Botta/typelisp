@@ -1,0 +1,74 @@
+# Use the same source graph with both loader entry points. "warm" loads it
+# before macro expansion. Both variants also reach an in-progress import
+# through the cycle between cycle and partner.
+do none
+case loader-import-identity
+target linux-x86_64 windows-x86_64
+opt 0 1 2
+each cold warm
+file typelisp.pkg
+(package
+  (name "import_identity")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "main.tl"))
+end-file
+file payload.tl
+(module actual.payload)
+(define answer : i64 14)
+end-file
+file cycle.tl
+(module actual.cycle)
+(import partner as peer)
+
+(define answer : i64 7)
+(define (total) : i64 (+ answer (peer.from-cycle)))
+end-file
+file partner.tl
+(module actual.partner)
+(import cycle as back)
+
+(define (from-cycle) : i64 back.answer)
+end-file
+file emitter.tl
+(defmacro (load-payload) : Decls
+  `(begin
+    (import payload as generated)
+    (import payload.answer as selected)
+    (define (read-answer) : i64 (+ generated.answer selected))))
+end-file
+file main.tl
+(import emitter as macros)
+(import cycle as loop-module)
+(cfg warm (import payload as source))
+(cfg warm (import payload as second))
+(macros.load-payload)
+
+(define (main) : i64
+  (cfg warm
+    (if (and (= source.answer 14) (= second.answer actual.payload.answer))
+      (+ (loop-module.total) (read-answer))
+      1)
+    (+ (loop-module.total) (read-answer))))
+end-file
+
+step check-source
+run check "{{dir}}/main.tl" --target {{target}} --cfg {{each}}
+stdout contains Type checking passed!
+stderr empty
+step compile-source
+run compile "{{dir}}/main.tl" --target {{target}} --opt-level {{opt}} --cfg {{each}} -o "{{dir}}/main.s"
+stderr empty
+step check-package
+run check --manifest-path "{{dir}}/typelisp.pkg" --target {{target}} --cfg {{each}}
+stdout contains Type checking passed!
+stderr empty
+
+step run-source
+run run "{{dir}}/main.tl" --target {{host-target}} --opt-level {{opt}} --cfg {{each}}
+exit 42
+stderr empty
+step run-package
+run run --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --opt-level {{opt}} --cfg {{each}}
+exit 42
+stderr empty

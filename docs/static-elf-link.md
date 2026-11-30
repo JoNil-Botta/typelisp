@@ -58,21 +58,17 @@ The linker checks serialized header, segment, section and table bounds before
 opening the private output exclusively with executable creation permissions
 subject to the process umask. The build driver atomically replaces the
 destination after a successful write and close. The GNU note contains the
-content ID introduced in #10221, SHA-256 of the complete file with its
-32-byte descriptor zeroed. The writer patches only the descriptor in the
-serialized image. Before publication the build-ID verifier locates the note
-through the section-name table and the matching read-only `PT_NOTE`, then
-recomputes the digest from immutable bytes using a constant-size zero buffer.
+content ID introduced in #10221. The writer hashes the complete serialized
+image in one SHA-256 update while its 32-byte descriptor is still zeroed,
+then patches the descriptor at the planned offset. Before publication the
+verifier locates the note from the serialized section-name table and the
+matching read-only `PT_NOTE`, then independently recomputes the digest
+from immutable bytes using a 32-byte zero buffer.
 
-The #7446 v1 transcript codec accepts caller-supplied canonical manifest and
-resolved-profile bytes. In order it hashes the length-framed ASCII domain
-`typelisp-elf-build-id`, the schema integer 1, the length-framed manifest and
-profile, and the length-framed image with its descriptor zeroed. All lengths
-and the schema number use unsigned 64-bit little-endian encoding. The static
-route uses the content ID until #7037 supplies authoritative semantic bytes.
-The codec and verifier currently support the owned static `ET_EXEC` row over
-an in-memory image. Replayable-source validation and the other final output
-kinds remain open.
+Verification covers the in-memory image for the owned Linux x86-64 static
+`ET_EXEC` route. The canonical build ID in #7446 remains open and depends
+on #7037 for the canonical manifest and resolved-profile bytes.
+Replayable-source validation and the other final output kinds remain open.
 
 Run `scripts/ci-verify.sh --gates stage2-static-elf-link` for public build/run
 coverage, GNU execution parity, TLS, abort diagnostics, determinism, build-ID

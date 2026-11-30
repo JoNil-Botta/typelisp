@@ -5,6 +5,8 @@ set -eu
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 TL=${TYPELISP_BIN:?compiler required}
+case "$TL" in */*) ;; *) TL=$(command -v "$TL");; esac
+case "$TL" in /*) ;; *) TL="$ROOT/$TL";; esac
 WORK="$ROOT/target/exp/static-elf-link"
 mkdir -p "$WORK"
 RUN=$(mktemp -d "$WORK/run.XXXXXXXX")
@@ -39,31 +41,6 @@ zero_descriptor() {
     head -c "$2" "$1"
     dd if=/dev/zero bs=32 count=1 status=none
     tail -c "+$(($2 + 33))" "$1"
-}
-
-u64le() {
-    set -- "$1" 8
-    while test "$2" -gt 0; do
-        printf '%b' "\\0$(printf '%03o' "$(($1 % 256))")"
-        set -- "$(($1 / 256))" "$(($2 - 1))"
-    done
-}
-
-frame() {
-    u64le "$(wc -c < "$1")"
-    cat "$1"
-}
-
-oracle_canonical_id() {
-    {
-        u64le 21
-        printf 'typelisp-elf-build-id'
-        u64le 1
-        frame "$2"
-        frame "$3"
-        u64le "$(wc -c < "$1")"
-        zero_descriptor "$1" "$(note_descriptor "$1")"
-    } | sha256sum | cut -d' ' -f1
 }
 
 verify_note() {
@@ -178,33 +155,16 @@ cmp "$RUN/argv.bin" "$RUN/repeat"
 test ! -e "$ELF_DENIED"
 
 "$TL" build tools/elf-static-oracle/main.tl --stdlib-root src --stdlib-root stdlib -o "$RUN/driver"
-# The canonical codec is tested with supplied binary semantic frames, separately
-# from the shipping content ID. Use real published ELF bytes for both oracles.
 if ! command -v llvm-readelf >/dev/null 2>&1; then
     echo 'LLVM note reader unavailable; GNU and independent SHA-256 oracles still run.'
 fi
-printf 'manifest\000\377' > "$RUN/manifest"
-printf 'profile\000\200' > "$RUN/profile"
-printf 'manifest\000\376' > "$RUN/manifest-changed"
-printf 'profile\000\201' > "$RUN/profile-changed"
-: > "$RUN/empty"
 for binary in "$RUN/argv.bin" "$RUN/hydrated"; do
     verify_note "$binary"
     "$RUN/driver" --verify-id "$binary"
-    original=$("$RUN/driver" --canonical-id "$binary" "$RUN/manifest" "$RUN/profile")
-    test "$original" = "$(oracle_canonical_id "$binary" "$RUN/manifest" "$RUN/profile")"
-    for pair in 'manifest-changed profile' 'manifest profile-changed' 'empty empty'; do
-        set -- $pair
-        changed=$("$RUN/driver" --canonical-id "$binary" "$RUN/$1" "$RUN/$2")
-        test "$changed" = "$(oracle_canonical_id "$binary" "$RUN/$1" "$RUN/$2")"
-        test "$changed" != "$original"
-    done
 done
 
 binary="$RUN/argv.bin"
 descriptor=$(note_descriptor "$binary")
-original=$("$RUN/driver" --canonical-id "$binary" "$RUN/manifest" "$RUN/profile")
-test "$original" = "$("$RUN/driver" --canonical-id "$RUN/other-root/relocated" "$RUN/manifest" "$RUN/profile")"
 
 overwrite() {
     cp "$binary" "$RUN/corrupt"
@@ -217,19 +177,15 @@ reject_id() {
     grep -Fq "$1" "$RUN/rejected.err"
 }
 
-# Canonical hashing substitutes the descriptor and covers every other byte.
+# A zeroed descriptor and a changed byte outside it must both be rejected.
 cp "$binary" "$RUN/corrupt"
 dd if=/dev/zero of="$RUN/corrupt" bs=1 seek="$descriptor" count=32 conv=notrunc status=none
 reject_id 'digest mismatch'
-test "$original" = "$("$RUN/driver" --canonical-id "$RUN/corrupt" "$RUN/manifest" "$RUN/profile")"
 overwrite 63 '\0377'
 reject_id 'header tables'
 # Change a byte outside the descriptor and the headers.
 overwrite 2000 '\0377'
 reject_id 'digest mismatch'
-changed=$("$RUN/driver" --canonical-id "$RUN/corrupt" "$RUN/manifest" "$RUN/profile")
-test "$changed" = "$(oracle_canonical_id "$RUN/corrupt" "$RUN/manifest" "$RUN/profile")"
-test "$changed" != "$original"
 
 # Derive the table offsets with the host ELF reader and mutate just one field.
 sh=$(readelf -h "$binary" | awk '/Start of section headers:/ {print $5}')

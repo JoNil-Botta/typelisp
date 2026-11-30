@@ -242,7 +242,3 @@
                         (Err "static ELF symbol outside its output section"))))]
                 [else (return (Err "invalid static ELF symbol section"))])))))
       (Ok))))
-
-(define (seal! [image : (&mut (__tl_dyn-array u8))] [p : (& layout.Plan)]) : graph.Status
-  (try (structure image p))
-  (build_id.seal-content! image))

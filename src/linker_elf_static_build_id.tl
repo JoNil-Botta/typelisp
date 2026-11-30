@@ -1,7 +1,6 @@
 ;; Build identity for the owned Linux x86-64 static ET_EXEC row.
 (import linker_elf_static_layout as layout)
 (import linker_static_graph as graph)
-(import stdlib.byte_buf as buf)
 (import stdlib.byte_le as le)
 (import stdlib.byte_reader as reader)
 (import stdlib.crypto_sha256 as sha)
@@ -179,76 +178,40 @@
 (define (hash-status [result : sha.Sha256UpdateResult]) : graph.Status
   (match result
     [(Sha256UpdateOk) (Ok)]
-    [(Sha256UpdateErr _) (Err "cannot hash ELF build ID transcript")]))
+    [(Sha256UpdateErr _) (Err "cannot hash ELF image")]))
 
-(define (hash-image!
-  [state : (&mut sha.Sha256State)]
-  [image : (& (__tl_dyn-array u8))]
-  [descriptor : i64]) : DigestResult
+(define (content-digest [image : (& (__tl_dyn-array u8))] [descriptor : i64]) : DigestResult
   (let
     [size : i64 (array-length image)]
     (unless
       (reader.range-present? size descriptor descriptor-size)
       (return (Err "invalid build ID descriptor range")))
     (let
+      [state : sha.Sha256State (sha.new)]
       [zeros : (Array u8 32) (make-array u8 32)]
       [after : i64 (+ descriptor descriptor-size)]
       (unsafe
         (let
           [bytes : (Ptr u8)
             (ptr-cast (__tl_array-data (deref image)) : (Ptr u8))]
-          (try (hash-status (sha.update-from-pointer! state bytes descriptor)))
+          (try
+            (hash-status
+              (sha.update-from-pointer! (&mut state) bytes descriptor)))
           (try
             (hash-status
               (sha.update-from-pointer!
-                state
+                (&mut state)
                 (ptr-cast (ptr-addr-of zeros) : (Ptr u8))
                 descriptor-size)))
           (try
             (hash-status
               (sha.update-from-pointer!
-                state
+                (&mut state)
                 (ptr-offset bytes after)
                 (- size after))))))
-      (match (sha.finalize! state)
+      (match (sha.finalize! (&mut state))
         [(Sha256FinalizeErr _) (Err "cannot finalize ELF build ID")]
         [(Sha256FinalizeOk digest) (Ok digest)]))))
-
-(define (hash-u64! [state : (&mut sha.Sha256State)] [value : i64]) : graph.Status
-  (let
-    [bytes : (Array u8 8) (make-array u8 8)]
-    (for [i (iterator.range 0 8)]
-      (set! (array-ref bytes i) (le.byte-le-byte value (* i 8))))
-    (hash-status
-      (unsafe
-        (sha.update-from-pointer!
-          state
-          (ptr-cast (ptr-addr-of bytes) : (Ptr u8))
-          8)))))
-
-(define (hash-frame! [state : (&mut sha.Sha256State)] [bytes : (& bytes)]) : graph.Status
-  (try (hash-u64! state (buf.bytes-length bytes)))
-  (hash-status (sha.update! state bytes)))
-
-;; The caller supplies exact, validated semantic bytes from the link codec.
-(define (canonical-digest
-  [image : (& (__tl_dyn-array u8))]
-  [manifest : (& bytes)]
-  [profile : (& bytes)]) : DigestResult
-  (let
-    [descriptor : i64 (try (locate image))]
-    [state : sha.Sha256State (sha.new)]
-    (try (hash-frame! (&mut state) (buf.str-as-bytes "typelisp-elf-build-id")))
-    (try (hash-u64! (&mut state) 1))
-    (try (hash-frame! (&mut state) manifest))
-    (try (hash-frame! (&mut state) profile))
-    (try (hash-u64! (&mut state) (array-length image)))
-    (hash-image! (&mut state) image descriptor)))
-
-(define (content-digest [image : (& (__tl_dyn-array u8))] [descriptor : i64]) : DigestResult
-  (let
-    [state : sha.Sha256State (sha.new)]
-    (hash-image! (&mut state) image descriptor)))
 
 (define (verify-content [image : (& (__tl_dyn-array u8))]) : graph.Status
   (let
@@ -259,16 +222,3 @@
         (= (array-ref image (+ descriptor i)) (sha.digest-byte (& digest) i))
         (return (Err "GNU build ID digest mismatch"))))
     (Ok)))
-
-(define (seal-content! [image : (&mut (__tl_dyn-array u8))]) : graph.Status
-  (let
-    [descriptor : i64 (try (locate image))]
-    (for [i (iterator.range 0 descriptor-size)]
-      (unless
-        (= (le.byte-le-at image (+ descriptor i)) 0)
-        (return (Err "GNU build ID placeholder is not zero"))))
-    (let
-      [digest : sha.Sha256Digest (try (content-digest image descriptor))]
-      (for [i (iterator.range 0 descriptor-size)]
-        (set! (array-ref image (+ descriptor i)) (sha.digest-byte (& digest) i))))
-    (verify-content image)))

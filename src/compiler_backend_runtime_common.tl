@@ -695,6 +695,96 @@ __tl_null_arena:
       (+= size 8))
     out))
 
+;; `tl_alloc_zeroed(bytes)`, which the backend calls in place of a `tl_alloc`
+;; directly followed by `tl_array_zero` of the same buffer and byte count. It is
+;; `tl_alloc`'s ordinary bump with the fill (or its virgin-arena skip, as in
+;; `tl_array_zero`) done in place. A size that overflows leaves for
+;; `abort-label`, a shared arena for `atomic-label` and an exhausted segment for
+;; `new-label`, each in `tl_alloc`'s own register state at that branch (rounded
+;; size in `size-reg`, arena in %r8) with the byte count in %rdx. `slow-body`
+;; defines those labels; it may return through `.L_tl_alloc_zeroed_check` with
+;; the buffer in %rax, the current segment in %r9 and the byte count in %rdx.
+;; `zero-size-takes-slot` mirrors a `tl_alloc` that rounds a zero-byte request up
+;; to one slot. On Win64 %rdi is callee-saved, so the fill keeps it in %r11 when
+;; `save-rdi` is set.
+(define (compiler-backend-runtime-alloc-zeroed-function
+  [current-arena-load : (& current-arena-load str)]
+  [usable-end-offset : (& usable-end-offset str)]
+  [size-reg : (& size-reg str)]
+  [zero-size-takes-slot : bool]
+  [save-rdi : bool]
+  [profile : bool]
+  [abort-label : (& abort-label str)]
+  [atomic-label : (& atomic-label str)]
+  [new-label : (& new-label str)]
+  [slow-body : String]) : String
+  (let
+    [round : String
+      (if zero-size-takes-slot
+        (str_cat.str-cat "    cmpq $1, %rdx\n    adcq $7, " size-reg "\n")
+        (str_cat.str-cat "    addq $7, " size-reg "\n"))]
+    [head : String
+      (str_cat.str-cat
+        "tl_alloc_zeroed:\n    movq "
+        size-reg
+        ", %rdx\n"
+        round
+        "    jc "
+        abort-label
+        "\n    andq $-8, "
+        size-reg
+        "\n"
+        current-arena-load)]
+    [bump : String
+      (str_cat.str-cat
+        (str_cat.str-cat
+          "    testq $1, 48(%r8)\n    jnz "
+          atomic-label
+          "\n    movq 56(%r8), %r9\n    movq 16(%r9), %rax\n    movq %rax, %r10\n    addq "
+          size-reg
+          ", %r10\n    jc "
+          abort-label)
+        "\n    cmpq "
+        usable-end-offset
+        "(%r9), %r10\n    ja "
+        new-label
+        "\n    movq %r10, 16(%r9)\n")]
+    [account : String
+      (compiler-backend-runtime-profile-alloc-account
+        size-reg
+        ".L_tl_alloc_zeroed_profile_done"
+        profile)]
+    [fill : String
+      (str_cat.str-cat
+        ".L_tl_alloc_zeroed_check:
+    cmpq $64, %rdx
+    jb .L_tl_alloc_zeroed_fill
+    testq $5, 48(%r9)
+    jnz .L_tl_alloc_zeroed_fill
+    ret
+.L_tl_alloc_zeroed_fill:
+"
+        (if save-rdi
+          "    movq %rdi, %r11\n"
+          "")
+        "    movq %rax, %r8
+    movq %rax, %rdi
+    movq %rdx, %rcx
+    shrq $3, %rcx
+    xorl %eax, %eax
+    rep stosq
+    movq %rdx, %rcx
+    andq $7, %rcx
+    rep stosb
+"
+        (if save-rdi
+          "    movq %r11, %rdi\n"
+          "")
+        "    movq %r8, %rax
+    ret
+")]
+    (str_cat.str-cat head bump account fill slow-body)))
+
 (define (compiler-backend-runtime-region-mark-functions
   [current-arena-load : String]) : String
   (str_cat.str-cat

@@ -117,6 +117,7 @@ Global Options:
 
 Common Command Options:
     --message-format <human|json>  Machine events for build, check, compile, doc, lint, and run
+    --message-format json-telemetry  Include compiler timings and cache data for build, check, and compile
     --target <target>              linux-x86_64 or windows-x86_64
     --backend-mode <mode>          scalar, sse2, avx2, or avx512
     --manifest-path <file>         Package manifest path
@@ -174,7 +175,7 @@ Summary:
     Build a source file or package artifact.
 
 Options:
-    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
+    --message-format <human|json|json-telemetry>  Write NDJSON events to stdout in JSON modes
     -o <exe>                       Source build executable output path
     --deps-only                    Build package dependencies without building the root package
     --manifest-path <file>         Defaults to nearest typelisp.pkg upward
@@ -249,7 +250,7 @@ Summary:
     Type check a source file or package.
 
 Options:
-    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
+    --message-format <human|json|json-telemetry>  Write NDJSON events to stdout in JSON modes
     --manifest-path <file>         Defaults to nearest typelisp.pkg upward
     --profile dev|release          Package dependency profile (default dev)
     --release                      Alias for --profile release
@@ -385,7 +386,7 @@ Summary:
 
 Options:
     -o <file>                      Output assembly, IR, or .tli file
-    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
+    --message-format <human|json|json-telemetry>  Write NDJSON events to stdout in JSON modes
     --batch <file>                 Read input|output pairs and compile them in one process
     --windows-coff-plan <file>     Read input|object|assembly[|force-assembly] rows and write source|kind|path|reason|archive results
     --prefix-cache-stats           Print typecheck prefix-cache stats for a batch
@@ -676,22 +677,26 @@ Options:
       (cli_option.cli-message-arguments!
         compile_cli_core.compile-message-cli-options
         2
-        count)]
+        count
+        true)]
     [(cli-eq? command "build")
       (cli_option.cli-message-arguments!
         build_cli_core.build-message-cli-options
         2
-        count)]
+        count
+        true)]
     [(cli-eq? command "check")
       (cli_option.cli-message-arguments!
         check_cli_core.check-cli-options
         2
-        count)]
+        count
+        true)]
     [(cli-eq? command "lint")
       (cli_option.cli-message-arguments!
         lint_driver_core.lint-cli-options
         2
-        count)]
+        count
+        false)]
     [(cli-eq? command "doc") (doc_cli_core.doc-message-arguments! count)]
     [(cli-eq? command "run") (run_cli_core.run-cli-message-arguments! 2 count)]
     [else true]))

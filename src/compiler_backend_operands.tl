@@ -5564,7 +5564,10 @@
             (cbi.compiler-builtin-backend-runtime-profile-id? name-id)))
         (and
           (be_state.compiler-backend-runtime-tail-arena-debug? provides-tail)
-          (cbi.compiler-builtin-backend-runtime-arena-debug-id? name-id)))]))
+          (cbi.compiler-builtin-backend-runtime-arena-debug-id? name-id))
+        ;; The backend fuses an allocation and its zero fill into this helper,
+        ;; which calls both, so it ships wherever the allocator does.
+        (and alloc (cbi.compiler-builtin-backend-tl-alloc-zeroed-id? name-id)))]))
 
 ;; First index of a byte in [start, end), or end if absent.
 (define (compiler-backend-peephole-scan-byte-range

@@ -1355,7 +1355,8 @@
     count
     (if (= (doc-message-command-kind) 3)
       3
-      0)))
+      0)
+    false))
 
 ;; The doc subcommands below take a `base` offset: `base` is the index of the
 ;; command-kind argument, so kind-relative arguments are at `base+1`, `base+2`,

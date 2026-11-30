@@ -1,6 +1,7 @@
 ;; One section per output class. String offsets in symbols and section headers
 ;; refer to the same table. Input locals precede the resolved global winners.
 (import linker_elf_static_layout as layout)
+(import linker_elf_static_build_id as build_id)
 (import linker_elf_static_input as input)
 (import linker_static_graph as graph)
 (import compiler_object_elf as elf)
@@ -130,7 +131,7 @@
           0)))
     (let
       [note : i64 (+ 64 (* 56 p.headers))]
-      [note-name : i64 (intern! (&mut t.names) ".note.gnu.build-id")]
+      [note-name : i64 (intern! (&mut t.names) (& build_id.note-name))]
       [sym-name : i64 (intern! (&mut t.names) ".symtab")]
       [str-name : i64 (intern! (&mut t.names) ".strtab")]
       (elf.compiler-object-elf-push-section-header!
@@ -140,10 +141,10 @@
         2
         (+ layout.image-base note)
         note
-        48
+        build_id.note-size
         0
         0
-        4
+        build_id.note-alignment
         0)
       (elf.compiler-object-elf-push-section-header!
         (&mut t.headers)

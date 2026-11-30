@@ -1535,7 +1535,9 @@
 
 (define (compiler-backend-alloc-call-count [asm : (& asm str)]) : i64
   (+
-    (backend.compiler-backend-string-count asm "    call tl_alloc\n")
+    (+
+      (backend.compiler-backend-string-count asm "    call tl_alloc\n")
+      (backend.compiler-backend-string-count asm "    call tl_alloc_zeroed\n"))
     (+
       (backend.compiler-backend-string-count asm "    call .L_tl_alloc8\n")
       (+
@@ -5067,8 +5069,8 @@
 
 ;; A loop-wide literal home is injected just after its resolved preheader label.
 ;; The array allocation below makes that preheader callful: injecting the
-;; 2^32 literal there puts it in a caller-saved register before `tl_alloc` and
-;; `tl_array_zero`, and the subtraction loop later observes the clobbered home.
+;; 2^32 literal there puts it in a caller-saved register before the fused
+;; `tl_alloc_zeroed`, and the subtraction loop later observes the clobbered home.
 ;; This is the reduced `stdlib.format/bn-sub` failure from #6875. The callful
 ;; refusal is also tested directly below (`compiler-backend-const-hoist-test-
 ;; inject`), independently of this source's register and loop plan.
@@ -5128,7 +5130,7 @@
       (let
         [body : String (compiler-backend-asm-function-body asm "_tl_bn_sub")]
         (and
-          (asm-has? body "    call tl_alloc\n" "    call tl_array_zero\n")
+          (asm-has? body "    call tl_alloc_zeroed\n")
           ;; A declined hoist rematerializes at the loop use. The ordinary use
           ;; spelling is `movq`; `movabsq` is unique to the preheader injection.
           (asm-has? body "    movq $4294967296")
@@ -24488,6 +24490,7 @@ entry:
       (compiler-backend-runtime-global-symbol-ok? asm "tl_arena_make")
       (compiler-backend-runtime-global-symbol-ok? asm "tl_arena_make_atomic"))
     (compiler-backend-runtime-global-symbol-ok? asm "tl_memcpy_fresh")
+    (compiler-backend-runtime-global-symbol-ok? asm "tl_alloc_zeroed")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_arena_make_small")
     (be_state.backend-and8
       (compiler-backend-runtime-global-symbol-ok? asm "tl_arena_destroy")
@@ -24512,7 +24515,7 @@ entry:
 
 (define (compiler-backend-runtime-linux-global-symbols-ok? [asm : String]) : bool
   (and
-    (= (backend.compiler-backend-string-count asm "    .globl ") 27)
+    (= (backend.compiler-backend-string-count asm "    .globl ") 28)
     (compiler-backend-runtime-common-global-symbols-ok? asm)
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_init")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_local_word_addr")
@@ -24522,7 +24525,7 @@ entry:
 
 (define (compiler-backend-runtime-windows-global-symbols-ok? [asm : String]) : bool
   (and
-    (= (backend.compiler-backend-string-count asm "    .globl ") 29)
+    (= (backend.compiler-backend-string-count asm "    .globl ") 30)
     (compiler-backend-runtime-common-global-symbols-ok? asm)
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_entry_ptr")
     (compiler-backend-runtime-global-symbol-ok? asm "__chkstk")
@@ -24537,9 +24540,9 @@ entry:
     (= (backend.compiler-backend-string-count asm "    lock ") 14)
     (if (be_facts.compiler-backend-target-windows? target)
       (and
-        ;; tl_array_zero reads the current arena once for its virgin-arena
-        ;; zero-fill skip; the remaining reads are the allocator/region paths.
-        (= (backend.compiler-backend-string-count asm "%gs:0x28") 23)
+        ;; tl_array_zero and tl_alloc_zeroed's bump each read the current
+        ;; arena once; the remaining reads are the allocator/region paths.
+        (= (backend.compiler-backend-string-count asm "%gs:0x28") 24)
         (=
           (backend.compiler-backend-string-count
             asm
@@ -24550,7 +24553,8 @@ entry:
           (backend.compiler-backend-string-count
             asm
             "%fs:tl_current_arena@tpoff")
-          22)
+          ;; tl_alloc_zeroed reads it for its bump and again after the CAS path.
+          24)
         (= (backend.compiler-backend-string-count asm "%gs:0x28") 0)))))
 
 (define (compiler-backend-test-runtime-functions-for-target
@@ -28812,7 +28816,7 @@ entry:
           (asm-has? asm "main:\n")
           (asm-has?
             body
-            "    call tl_alloc\n"
+            "    call tl_alloc_zeroed\n"
             "call tl_oob_abort"
             "make_array_len_ok")
           (>= (backend.compiler-backend-string-count body "    cmpq ") 2)
@@ -35059,9 +35063,18 @@ entry:
     (compiler-backend-outlined-fast-alloc-multi-size-source)
     target)
     [(Ok asm)
-      (and
-        (asm-has? asm "    call .L_tl_alloc24\n" "    call .L_tl_alloc40\n")
-        (asm-lacks? asm "_slow:\n    call .L_tl_alloc" "    call tl_alloc\n"))]
+      ;; Each user body uses its outlined stub. The Win64 runtime's fused
+      ;; `tl_alloc_zeroed` slow path calls `tl_alloc` itself, so the direct
+      ;; call is ruled out per body rather than over the whole output.
+      (let
+        [make3 : String (compiler-backend-asm-function-body asm "_tl_make3")]
+        [make5 : String (compiler-backend-asm-function-body asm "_tl_make5")]
+        (and
+          (asm-has? make3 "    call .L_tl_alloc24\n")
+          (asm-has? make5 "    call .L_tl_alloc40\n")
+          (asm-lacks? asm "_slow:\n    call .L_tl_alloc")
+          (asm-lacks? make3 "    call tl_alloc\n")
+          (asm-lacks? make5 "    call tl_alloc\n")))]
     [(Err _) false]))
 
 (define (compiler-backend-outlined-fast-alloc-multi-size-ok?) : bool

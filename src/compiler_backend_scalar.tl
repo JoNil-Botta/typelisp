@@ -8086,10 +8086,16 @@
                       ;; qualifying loop: collect its unclaimed magic sites
                       (let
                         [loop-count : i64 0]
+                        ;; One point before the injection block's first
+                        ;; instruction: the magic is written ahead of it, so a
+                        ;; value that instruction reads (and that dies there)
+                        ;; still occupies its register at the injection.
                         [lo : i64
-                          (if (and (>= site 0) (< site rlo))
-                            (array-ref points site)
-                            (array-ref points rlo))]
+                          (-
+                            (if (and (>= site 0) (< site rlo))
+                              (array-ref points site)
+                              (array-ref points rlo))
+                            1)]
                         [hi : i64 (array-ref points (+ le 1))]
                         [inject-label : i64
                           (if (= h 0)

@@ -901,6 +901,97 @@
         [_ false])]
     [_ false]))
 
+;; Both operands name one value: the same var after copy resolution.
+(define (opt-range-same-var?
+  [st : (& OptRangeState)]
+  [lhs : (& ir.CompilerIrValue)]
+  [rhs : (& ir.CompilerIrValue)]) : bool
+  (match lhs
+    [(Var a)
+      (match rhs
+        [(Var b)
+          (= (opt-range-resolve-copy st a) (opt-range-resolve-copy st b))]
+        [_ false])]
+    [_ false]))
+
+(define (opt-range-value-addr-taken?
+  [st : (& st OptRangeState)]
+  [val : (& ir.CompilerIrValue)]) : bool
+  (match val
+    [(Var v) (opt-range-addr-taken? st v)]
+    [_ false]))
+
+;; A `x != K` a dominating edge established (relational kind 3, recorded on
+;; x itself): an interval cannot hold a hole, and a u64's interval is the whole
+;; line, so a divisor tested against zero needs the fact spelled out.
+(define (opt-range-ne-literal-holds?
+  [st : (& st OptRangeState)]
+  [val : (& ir.CompilerIrValue)]
+  [k : i64]) : bool
+  (match val
+    [(Var v)
+      (let
+        [root : i64 (opt-range-resolve-copy st v)]
+        (for [i (iterator.range 0 st.rel-len)]
+          (let
+            [rf : (& st OptRangeRelFact) (& (array-ref st.rels i))]
+            (when
+              (and (= rf.kind 3) (= rf.lhs root) (= rf.offset k))
+              (return true))))
+        false)]
+    [_ false]))
+
+(define (opt-range-note-ne!
+  [st : (&mut OptRangeState)]
+  [val : (& ir.CompilerIrValue)]
+  [other : (& OptRangeVal)]) : unit
+  (match val
+    [(Var v)
+      (when
+        (opt-range-is-const? other)
+        (let
+          [root : i64 (opt-range-resolve-copy st v)]
+          (opt-range-rel-push! st 3 root root other.lo)))]
+    [_ unit]))
+
+;; An integer Div/Mod whose divisor excludes 0 cannot fault on a zero divisor.
+;; A signed one also needs the divisor to exclude -1, unless (64-bit) the
+;; dividend's range excludes MIN: only `MIN / -1` overflows. Either way the backend may then drop
+;; its trap guard (`SafeDiv`/`SafeMod`).
+(define (opt-range-divmod-safe?
+  [st : (& st OptRangeState)]
+  [a : (& OptRangeVal)]
+  [b : (& OptRangeVal)]
+  [rhs : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]) : bool
+  (cond
+    [(or (= a.kind opt-range-kind-bottom) (= b.kind opt-range-kind-bottom))
+      false]
+    [(opt-range-type-is-i64? ty)
+      (and
+        (or (> b.lo 0) (< b.hi 0) (opt-range-ne-literal-holds? st rhs 0))
+        (or
+          (> b.lo (- 0 1))
+          (< b.hi (- 0 1))
+          (opt-range-ne-literal-holds? st rhs (- 0 1))
+          (> a.lo opt-range-i64-min)))]
+    [(opt-range-type-is-u64? ty)
+      (let
+        [ub : OptRangeVal (opt-range-u64-bounds b)]
+        (or (>= ub.kz (cast 1 : u64)) (opt-range-ne-literal-holds? st rhs 0)))]
+    ;; Narrower integers: no MIN exception, and an unsigned value's interval
+    ;; is its own non-negative range.
+    [(opt-range-type-signed? ty)
+      (and
+        (or (> b.lo 0) (< b.hi 0) (opt-range-ne-literal-holds? st rhs 0))
+        (or
+          (> b.lo (- 0 1))
+          (< b.hi (- 0 1))
+          (opt-range-ne-literal-holds? st rhs (- 0 1))))]
+    [(> (opt-range-type-int-width ty) 1)
+      (or (> b.lo 0) (opt-range-ne-literal-holds? st rhs 0))]
+    [else false]))
+
 (define (opt-range-eval-compare
   [st : (& OptRangeState)]
   [nonneg-globals : (& opt_i64_i64_map.Map)]
@@ -917,6 +1008,12 @@
       [(or (= a.kind opt-range-kind-bottom) (= b.kind opt-range-kind-bottom))
         -1]
       [(not (or signed? unsigned?)) -1]
+      ;; An integer compared with itself: `x <= x` holds whatever x is.
+      [(opt-range-same-var? st lhs rhs)
+        (match op
+          [(or (Eq) (Le) (Ge)) 1]
+          [(or (Ne) (Lt) (Gt)) 0]
+          [_ -1])]
       [else
         (match op
           [(Eq)
@@ -1498,7 +1595,9 @@
             [_ unit]))]
       [(Ne)
         (opt-range-refine-ne-var! st block-dense nonneg-globals lhs (& a) (& b))
-        (opt-range-refine-ne-var! st block-dense nonneg-globals rhs (& b) (& a))]
+        (opt-range-refine-ne-var! st block-dense nonneg-globals rhs (& b) (& a))
+        (opt-range-note-ne! st lhs (& b))
+        (opt-range-note-ne! st rhs (& a))]
       [_ unit])))
 
 (define (opt-range-refine-cmp-unsigned!
@@ -2955,6 +3054,43 @@
     [(or (Div) (Mod) (SafeDiv) (SafeMod)) true]
     [_ false]))
 
+;; A branch on a compare defined above the facts the branch's own block has
+;; learned: the compare re-read where the branch stands, since a dominating edge
+;; may decide what nothing decided at the definition (a value numbered copy of a
+;; guard's test, say). Its operands are single-definition values, so they name
+;; the same values here. 1 true, 0 false, -1 undecided.
+(define (opt-range-cond-recheck
+  [st : (& OptRangeState)]
+  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [cond-v : (& ir.CompilerIrValue)]) : i64
+  (match cond-v
+    [(Var v)
+      (let
+        [root : i64 (opt-range-resolve-copy st v)]
+        (if (and
+          (>= root 0)
+          (< root st.frame)
+          (= (array-ref st.def-kind root) 2))
+          (match (& (array-ref block-dense (array-ref st.def-block root)))
+            [(Block _ instrs)
+              (match (ir.compiler-ir-instr-seq-borrow
+                instrs
+                (array-ref st.def-pos root))
+                [(BinOp _ op lhs rhs ty)
+                  (if (ir.compiler-ir-binop-compare? (& op))
+                    (opt-range-eval-compare
+                      st
+                      nonneg-globals
+                      (& op)
+                      (& lhs)
+                      (& rhs)
+                      (& ty))
+                    -1)]
+                [_ -1])])
+          -1))]
+    [_ -1]))
+
 (define (opt-range-process-block!
   [st : (&mut OptRangeState)]
   [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
@@ -3009,6 +3145,8 @@
           ;;   9 = fold mask -> Mov dst rhs
           ;;  10 = fold mask -> Mov dst (I64 0)
           ;;  11 = retype signed Div/Mod/SafeDiv/SafeMod -> U64
+          ;;  12 = Div/Mod -> SafeDiv/SafeMod (opt-range-divmod-safe?)
+          ;;  13 = both 11 and 12
           [actions : (__tl_dyn-array i64) (opt-range-i64-arr n)]
           [changed? : bool false]
           (for [pos (iterator.range 0 n)]
@@ -3081,19 +3219,45 @@
                         (set! changed? true))]
                     [(and
                         (not (opt-range-addr-taken? st dst))
-                        (opt-range-divmod-op? (& op))
-                        (opt-range-type-is-i64? (& ty))
-                        (match (& rhs)
-                          [(I64 divisor)
-                            (be_div.compiler-backend-unsigned-divmod-profitable?
-                              divisor)]
-                          [_ false]))
+                        (opt-range-divmod-op? (& op)))
                       (let
                         [lr : OptRangeVal
                           (opt-range-value-get st nonneg-globals (& lhs))]
+                        [retype? : bool
+                          (and
+                            (opt-range-type-is-i64? (& ty))
+                            (>= lr.lo 0)
+                            (match (& rhs)
+                              [(I64 divisor)
+                                (be_div.compiler-backend-unsigned-divmod-profitable?
+                                  divisor)]
+                              [_ false]))]
+                        [safe? : bool
+                          (and
+                            (match (& op)
+                              [(or (Div) (Mod)) true]
+                              [_ false])
+                            ;; A storage-backed operand is no value fact.
+                            (not (opt-range-value-addr-taken? st (& lhs)))
+                            (not (opt-range-value-addr-taken? st (& rhs)))
+                            (opt-range-divmod-safe?
+                              st
+                              (& lr)
+                              (&
+                                (opt-range-value-get st nonneg-globals (& rhs)))
+                              (& rhs)
+                              (& ty)))]
                         (when
-                          (>= lr.lo 0)
-                          (set! (array-ref actions pos) 11)
+                          (or retype? safe?)
+                          (set!
+                            (array-ref actions pos)
+                            (+
+                              (if retype?
+                                11
+                                12)
+                              (if (and retype? safe?)
+                                2
+                                0)))
                           (set! changed? true)))]
                     [(and
                         (not (opt-range-addr-taken? st dst))
@@ -3161,11 +3325,21 @@
                     (let
                       [cr : OptRangeVal
                         (opt-range-value-get st nonneg-globals (& cond-v))]
+                      [verdict : i64
+                        (if (opt-range-is-const? (& cr))
+                          (if (!= cr.lo 0)
+                            1
+                            0)
+                          (opt-range-cond-recheck
+                            st
+                            block-dense
+                            nonneg-globals
+                            (& cond-v)))]
                       (when
-                        (opt-range-is-const? (& cr))
+                        (>= verdict 0)
                         (set!
                           (array-ref actions pos)
-                          (if (!= cr.lo 0)
+                          (if (= verdict 1)
                             4
                             5))
                         (set! changed? true)))]
@@ -3224,6 +3398,18 @@
         [(= act 9) (ir.CompilerIrInstr.Mov dst rhs ty)]
         [(= act 10) (ir.CompilerIrInstr.Mov dst (I64 0) ty)]
         [(= act 11) (ir.CompilerIrInstr.BinOp dst op lhs rhs (U64))]
+        [(or (= act 12) (= act 13))
+          (ir.CompilerIrInstr.BinOp
+            dst
+            (match op
+              [(Div) (SafeDiv)]
+              [(Mod) (SafeMod)]
+              [_ op])
+            lhs
+            rhs
+            (if (= act 13)
+              (U64)
+              ty))]
         [else (ir.CompilerIrInstr.BinOp dst op lhs rhs ty)])]
     [(Branch c t f)
       (cond

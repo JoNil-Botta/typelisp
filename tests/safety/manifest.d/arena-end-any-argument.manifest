@@ -1,0 +1,7 @@
+# Safety corpus cases: an arena end whose argument is not a plain local (#9256). A place, a call result and a `with` cleanup destroy, each followed by a read of a value held under a local lifetime.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_end_place_destroy_reject|check-fail|tests/safety/arena_end_place_destroy_reject.tl|tests/safety/arena_end_place_destroy_reject.tl:16:20|source lifetime `r` does not outlive required lifetime `y`
+arena_end_place_invalidate_call_reject|check-fail|tests/safety/arena_end_place_invalidate_call_reject.tl|tests/safety/arena_end_place_invalidate_call_reject.tl:16:20|source lifetime `r` does not outlive required lifetime `y`
+arena_end_with_cleanup_destroy_reject|check-fail|tests/safety/arena_end_with_cleanup_destroy_reject.tl|tests/safety/arena_end_with_cleanup_destroy_reject.tl:16:20|source lifetime `r` does not outlive required lifetime `y`
+arena_end_call_result_reject|check-fail|tests/safety/arena_end_call_result_reject.tl|tests/safety/arena_end_call_result_reject.tl:15:20|source lifetime `r` does not outlive required lifetime `y`

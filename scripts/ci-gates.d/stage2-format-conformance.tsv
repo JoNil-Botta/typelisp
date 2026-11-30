@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-format-conformance	760	all	stage2 format conformance	bootstrap-compiler	stage2	1024	-	scripts/verify-format-conformance.sh	linux-2	windows-2	compiler,stdlib,corpus	Checks format grammar and retained Arguments via raw byte and semantic diagnostic oracles on disk-source and embedded routes.

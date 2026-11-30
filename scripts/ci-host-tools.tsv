@@ -26,3 +26,4 @@ C provenance utilities	linux	c-measured-region-instruction-harness-self-tests,li
 realpath	linux	linux-self-compile-measurement	command -v realpath	install coreutils for scratch-path validation
 PowerShell 7 (pwsh)	windows	stage2-compile-profile-verifier,tlci-native-route-sustained-stress	command -v pwsh	install PowerShell 7 (winget install Microsoft.PowerShell)
 GDB	linux	stage2-linux-stack-protection	command -v gdb	install GDB for guard-fault address and signal witnesses
+jq	all	stage2-format-conformance	command -v jq	install jq (Debian/Ubuntu: apt install jq, Fedora: dnf install jq, Windows: winget install jqlang.jq)

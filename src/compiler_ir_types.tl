@@ -3216,7 +3216,16 @@
         [(Some value) (compiler-ir-value-push-var-id! out value)]
         [(No) unit])
       (compiler-ir-value-push-var-id! out (& payload.active-lanes))]
-    [_ unit]))
+    [(or (Alloc _ _) (Jump _) (LaneId _ _ _) (AddrOf _ _ _) (EntryArgc _)
+         (EntryArgv _) (EntryEnvp _) (Gep _ _ _ _) (StorePtr _ _ _)
+         (StoreOwned _ _ _) (VectorLoad _ _ _ _ _) (BinOp _ _ _ _ _)
+         (BoundsCheck _ _ _) (TailMask _ _ _ _) (CpuId _ _ _ _)
+         (CopyBytes _ _ _) (MaskBinOp _ _ _ _ _) (Mov _ _ _) (Cast _ _ _ _)
+         (UnOp _ _ _ _) (Word _ _ _ _) (Store _ _ _) (Bitcast _ _ _ _)
+         (Splat _ _ _ _) (Xgetbv _ _) (Load _ _ _) (Branch _ _ _)
+         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (TotalEnumBranch _ _ _)
+         (VectorReduce _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _))
+      unit]))
 
 ;: The var uses of an instruction with at most two operands, in operand order:
 ;: `first` then `second`, each a var id, or negative for an operand that is not
@@ -3521,7 +3530,7 @@
         (while (< index inputs.len)
           (let
             [inp (compiler-ir-phi-input-seq-borrow inputs index)]
-            (compiler-ir-use-borrowed-push! out vars? (Scalar) (& inp.value)))
+            (compiler-ir-use-borrowed-push! out vars? (PhiInput) (& inp.value)))
           (set! index (+ index 1))))]
     [(Return maybe)
       (match maybe
@@ -3615,7 +3624,16 @@
         vars?
         (Scalar)
         (& payload.active-lanes))]
-    [_ unit]))
+    [(or (Alloc _ _) (Jump _) (LaneId _ _ _) (AddrOf _ _ _) (EntryArgc _)
+         (EntryArgv _) (EntryEnvp _) (Gep _ _ _ _) (StorePtr _ _ _)
+         (StoreOwned _ _ _) (VectorLoad _ _ _ _ _) (BinOp _ _ _ _ _)
+         (BoundsCheck _ _ _) (TailMask _ _ _ _) (CpuId _ _ _ _)
+         (CopyBytes _ _ _) (MaskBinOp _ _ _ _ _) (Mov _ _ _) (Cast _ _ _ _)
+         (UnOp _ _ _ _) (Word _ _ _ _) (Store _ _ _) (Bitcast _ _ _ _)
+         (Splat _ _ _ _) (Xgetbv _ _) (Load _ _ _) (Branch _ _ _)
+         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (TotalEnumBranch _ _ _)
+         (VectorReduce _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _))
+      unit]))
 
 ;; The uses of `instr`, in operand order: its var uses too when `vars?`.
 (define (compiler-ir-instr-uses-with-into!

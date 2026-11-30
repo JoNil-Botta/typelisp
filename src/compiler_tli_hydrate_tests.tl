@@ -2324,3 +2324,41 @@
       (unsafe
         ;; lint-allow: raw-arena-op -- destroy shared test bundle arena after both sessions release.
         (arena.tl_arena_destroy shared-arena)))))
+
+;; Decoding compact TLI shift binops unwraps Region/Invalidate directly on
+;; `TliType` without consulting the active global AST pool or allocating AST nodes.
+(test
+  tli-compact-dec-binop-region-invalidate-shift
+  (let
+    [shl-reg : tli.TliCompactBinOp
+      (tli.TliCompactBinOp.Shl (tli.TliType.Region "r" (box (tli.TliType.U8))))]
+    [shr-inv : tli.TliCompactBinOp
+      (tli.TliCompactBinOp.Shr
+        (tli.TliType.Invalidate "r" (box (tli.TliType.I16))))]
+    [shr-nested : tli.TliCompactBinOp
+      (tli.TliCompactBinOp.Shr
+        (tli.TliType.Region
+          "r1"
+          (box (tli.TliType.Invalidate "r2" (box (tli.TliType.U32))))))]
+    [shl-other : tli.TliCompactBinOp
+      (tli.TliCompactBinOp.Shl (tli.TliType.Unit))]
+    (test.assert-true
+      (match (compact.tli-compact-dec-binop (& shl-reg))
+        [(ir.CompilerIrBinOp.ShlU8) true]
+        [_ false])
+      "Region-wrapped u8 Shl decodes to ShlU8")
+    (test.assert-true
+      (match (compact.tli-compact-dec-binop (& shr-inv))
+        [(ir.CompilerIrBinOp.ShrI16) true]
+        [_ false])
+      "Invalidate-wrapped i16 Shr decodes to ShrI16")
+    (test.assert-true
+      (match (compact.tli-compact-dec-binop (& shr-nested))
+        [(ir.CompilerIrBinOp.ShrU32) true]
+        [_ false])
+      "nested Region/Invalidate u32 Shr decodes to ShrU32")
+    (test.assert-true
+      (match (compact.tli-compact-dec-binop (& shl-other))
+        [(ir.CompilerIrBinOp.ShlOther) true]
+        [_ false])
+      "non-integer Shl decodes to ShlOther")))

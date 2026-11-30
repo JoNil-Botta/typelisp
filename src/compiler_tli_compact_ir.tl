@@ -2124,9 +2124,48 @@
                 (tli-compact-dec-value (& (array-ref args.args i)))))
             (ir.CompilerIrCallArgs.Array out))]))))
 
-(define (tli-compact-dec-binop
-  [pools : ast.AstNodePoolContext]
-  [op : (& tli.TliCompactBinOp)]) : ir.CompilerIrBinOp
+(define (tli-compact-dec-shift-binop [right? : bool] [ty : (& tli.TliType)]) : ir.CompilerIrBinOp
+  (match ty
+    [(tli.TliType.I8)
+      (if right?
+        (ir.CompilerIrBinOp.ShrI8)
+        (ir.CompilerIrBinOp.ShlI8))]
+    [(tli.TliType.I16)
+      (if right?
+        (ir.CompilerIrBinOp.ShrI16)
+        (ir.CompilerIrBinOp.ShlI16))]
+    [(tli.TliType.I32)
+      (if right?
+        (ir.CompilerIrBinOp.ShrI32)
+        (ir.CompilerIrBinOp.ShlI32))]
+    [(tli.TliType.I64)
+      (if right?
+        (ir.CompilerIrBinOp.ShrI64)
+        (ir.CompilerIrBinOp.ShlI64))]
+    [(tli.TliType.U8)
+      (if right?
+        (ir.CompilerIrBinOp.ShrU8)
+        (ir.CompilerIrBinOp.ShlU8))]
+    [(tli.TliType.U16)
+      (if right?
+        (ir.CompilerIrBinOp.ShrU16)
+        (ir.CompilerIrBinOp.ShlU16))]
+    [(tli.TliType.U32)
+      (if right?
+        (ir.CompilerIrBinOp.ShrU32)
+        (ir.CompilerIrBinOp.ShlU32))]
+    [(tli.TliType.U64)
+      (if right?
+        (ir.CompilerIrBinOp.ShrU64)
+        (ir.CompilerIrBinOp.ShlU64))]
+    [(or (tli.TliType.Region _ inner) (tli.TliType.Invalidate _ inner))
+      (tli-compact-dec-shift-binop right? (& (deref inner)))]
+    [_
+      (if right?
+        (ir.CompilerIrBinOp.ShrOther)
+        (ir.CompilerIrBinOp.ShlOther))]))
+
+(define (tli-compact-dec-binop [op : (& tli.TliCompactBinOp)]) : ir.CompilerIrBinOp
   (match op
     [(tli.TliCompactBinOp.Add) (ir.CompilerIrBinOp.Add)]
     [(tli.TliCompactBinOp.Sub) (ir.CompilerIrBinOp.Sub)]
@@ -2148,14 +2187,8 @@
     [(tli.TliCompactBinOp.BitAnd) (ir.CompilerIrBinOp.BitAnd)]
     [(tli.TliCompactBinOp.BitOr) (ir.CompilerIrBinOp.BitOr)]
     [(tli.TliCompactBinOp.BitXor) (ir.CompilerIrBinOp.BitXor)]
-    [(tli.TliCompactBinOp.Shl ty)
-      (let
-        [ast-ty : ast.AstType (tli-compact-type-to-ast pools ty)]
-        (ir.compiler-ir-binop-shl (& ast-ty)))]
-    [(tli.TliCompactBinOp.Shr ty)
-      (let
-        [ast-ty : ast.AstType (tli-compact-type-to-ast pools ty)]
-        (ir.compiler-ir-binop-shr (& ast-ty)))]
+    [(tli.TliCompactBinOp.Shl ty) (tli-compact-dec-shift-binop false ty)]
+    [(tli.TliCompactBinOp.Shr ty) (tli-compact-dec-shift-binop true ty)]
     [(tli.TliCompactBinOp.Rotr) (ir.CompilerIrBinOp.Rotr)]))
 
 (define (tli-compact-dec-unop [op : (& tli.TliCompactUnOp)]) : ir.CompilerIrUnOp
@@ -2224,7 +2257,7 @@
     [(tli.TliCompactInstr.BinOp d op a b t)
       (ir.CompilerIrInstr.BinOp
         d
-        (tli-compact-dec-binop pools op)
+        (tli-compact-dec-binop op)
         (tli-compact-dec-value a)
         (tli-compact-dec-value b)
         (tli-compact-type-to-ast pools t))]

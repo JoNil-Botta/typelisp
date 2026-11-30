@@ -5213,8 +5213,101 @@
       (= short.first 11)
       (= short.second -1))))
 
+(define (compiler-ir-smoke-visit-use-into!
+  [out : (&mut out compiler_ir_types.CompilerIrUseList)]
+  [vars? : bool]
+  [role : compiler_ir_types.CompilerIrOperandRole]
+  [value : compiler_ir_types.CompilerIrValue]) : unit
+  (compiler_ir_types.compiler-ir-use-borrowed-push! out vars? role (& value)))
+
+(define (compiler-ir-smoke-use-list-eq?
+  [a : (& a compiler_ir_types.CompilerIrUseList)]
+  [b : (& b compiler_ir_types.CompilerIrUseList)]) : bool
+  (if (!= a.len b.len)
+    false
+    (let
+      [index : i64 0]
+      (while (< index a.len)
+        (let
+          [ua : compiler_ir_types.CompilerIrUse
+            (compiler_ir_types.compiler-ir-use-list-get
+              a
+              index
+              (compiler_ir_types.compiler-ir-use-fallback))]
+          [ub : compiler_ir_types.CompilerIrUse
+            (compiler_ir_types.compiler-ir-use-list-get
+              b
+              index
+              (compiler_ir_types.compiler-ir-use-fallback))]
+          (unless
+            (and (= ua.role ub.role) (= ua.kind ub.kind) (= ua.id ub.id))
+            (return false)))
+        (set! index (+ index 1)))
+      true)))
+
+(define (compiler-ir-smoke-make-phi [g-sym : i64]) : compiler_ir_types.CompilerIrInstr
+  (compiler_ir_types.CompilerIrInstr.Phi
+    9
+    (compiler_ir_types.compiler-ir-phi-input-seq-prepend
+      (compiler_ir_types.CompilerIrValue.Var 13)
+      (compiler_ir_types.compiler-ir-label "bb0")
+      (&
+        (compiler_ir_types.compiler-ir-phi-input-seq-prepend
+          (compiler_ir_types.CompilerIrValue.Global g-sym)
+          (compiler_ir_types.compiler-ir-label "bb1")
+          (&
+            (compiler_ir_types.compiler-ir-phi-input-seq-prepend
+              (compiler_ir_types.CompilerIrValue.I64 7)
+              (compiler_ir_types.compiler-ir-label "bb2")
+              (& (compiler_ir_types.compiler-ir-phi-input-seq-empty)))))))
+    (ast.AstType.I64)))
+
+;; Verify Phi operand roles from `compiler-ir-instr-uses-into!` and
+;; `compiler-ir-instr-symbol-uses-into!` match `compiler-ir-instr-visit-uses`.
+(define (compiler-ir-smoke-phi-role-parity-ok?) : bool
+  (let
+    [g-sym : i64 (compiler-ir-smoke-symbol-id "phi_global")]
+    [phi : compiler_ir_types.CompilerIrInstr (compiler-ir-smoke-make-phi g-sym)]
+    [all-into : compiler_ir_types.CompilerIrUseList
+      (compiler_ir_types.compiler-ir-use-list-new)]
+    [sym-into : compiler_ir_types.CompilerIrUseList
+      (compiler_ir_types.compiler-ir-use-list-new)]
+    [all-visit : compiler_ir_types.CompilerIrUseList
+      (compiler_ir_types.compiler-ir-use-list-new)]
+    [sym-visit : compiler_ir_types.CompilerIrUseList
+      (compiler_ir_types.compiler-ir-use-list-new)]
+    (compiler_ir_types.compiler-ir-instr-uses-into! (& phi) (&mut all-into))
+    (compiler_ir_types.compiler-ir-instr-symbol-uses-into!
+      (& phi)
+      (&mut sym-into))
+    (compiler_ir_types.compiler-ir-instr-visit-uses
+      (compiler-ir-smoke-make-phi g-sym)
+      compiler-ir-smoke-visit-use-into!
+      (&mut all-visit)
+      true)
+    (compiler_ir_types.compiler-ir-instr-visit-uses
+      (compiler-ir-smoke-make-phi g-sym)
+      compiler-ir-smoke-visit-use-into!
+      (&mut sym-visit)
+      false)
+    (and
+      (= all-into.len 2)
+      (= sym-into.len 1)
+      (=
+        (array-ref all-into.slots 0).role
+        (compiler_ir_types.CompilerIrOperandRole.PhiInput))
+      (=
+        (array-ref all-into.slots 1).role
+        (compiler_ir_types.CompilerIrOperandRole.PhiInput))
+      (=
+        (array-ref sym-into.slots 0).role
+        (compiler_ir_types.CompilerIrOperandRole.PhiInput))
+      (compiler-ir-smoke-use-list-eq? (& all-into) (& all-visit))
+      (compiler-ir-smoke-use-list-eq? (& sym-into) (& sym-visit)))))
+
 (define (main) : i64
   (unless (compiler-ir-smoke-compact-layout-ok?) (return 29))
+  (unless (compiler-ir-smoke-phi-role-parity-ok?) (return 30))
   (let
     [frame-failure : i64 (compiler-ir-smoke-frame-exposure-failure)]
     [site-failure : i64 (compiler-ir-smoke-frame-site-failure)]

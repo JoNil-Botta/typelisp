@@ -73461,7 +73461,11 @@
       (tc-for-owned-name-or-error ctx index-id "source index" sink)]
     [binding-name : i64
       (tc-for-owned-name-or-error ctx binding-id "item binding" sink)]
-    [done-name : i64 (tc-for-owned-name-or-error ctx done-id "done flag" sink)]
+    [guarded? : bool (tc-for-owned-step-guarded? ctx done-id)]
+    [done-name : i64
+      (if guarded?
+        -1
+        (tc-for-owned-name-or-error ctx done-id "done flag" sink))]
     (match (match (& sink)
       [(TcSelectedSink.Query)
         (match (tc-expr-id ctx env source-id)
@@ -73521,6 +73525,7 @@
                           env
                           binding-name
                           index-name
+                          guarded?
                           done-name
                           body-id
                           elem-ty
@@ -73563,6 +73568,7 @@
   [env : TcTypeEnv]
   [binding-name : i64]
   [index-name : i64]
+  [guarded? : bool]
   [done-name : i64]
   [body-id : i64]
   [elem-ty : ast.AstType]
@@ -73576,86 +73582,159 @@
     lease
     intern
     bind)
-  (let
-    [condition : (TcSelectedResult store lease intern bind)
+  (if guarded?
+    (tc-selected-for-owned-step-guarded
+      ctx
+      env
+      binding-name
+      index-name
+      body-id
+      elem-ty
+      place
+      index-read
+      syntax
+      source
+      sink)
+    (let
+      [condition : (TcSelectedResult store lease intern bind)
+        (match index-read
+          [(TcSelectedOccurrence.Selected read)
+            (match (tc-selected-publish-literal
+              ast.AstType.I64
+              (ast.ast-lit-int length)
+              (tc-global-shared-view source)
+              sink)
+              [(TcSelectedResult.Err message next)
+                (TcSelectedResult.Err message next)]
+              [(TcSelectedResult.Ok
+                  _
+                  (TcSelectedOccurrence.Selected limit)
+                  next)
+                (tc-selected-publish
+                  (ResultTcType.Ok ast.AstType.Bool)
+                  typed.TypedSyntax.Generated
+                  (tc-global-shared-view source)
+                  (typed.TypedOperation.Binary ast.AstBinOp.Lt)
+                  (tc-selected-ids-of2 read limit)
+                  next)]
+              [(TcSelectedResult.Ok _ _ next)
+                (TcSelectedResult.Ok
+                  ast.AstType.Bool
+                  TcSelectedOccurrence.Unrepresented
+                  next)])]
+          [_
+            (TcSelectedResult.Ok
+              ast.AstType.Bool
+              TcSelectedOccurrence.Unrepresented
+              sink)])]
+      (match condition
+        [(TcSelectedResult.Err message next)
+          (TcSelectedResult.Err message next)]
+        [(TcSelectedResult.Ok _ tested next)
+          (match (tc-infer-selected-in-scope
+            env
+            next
+            tc-infer-selected-for-owned-item
+            ctx
+            env
+            binding-name
+            index-name
+            body-id
+            elem-ty
+            (if (tc-selected-represented? (& tested))
+              place
+              TcSelectedPlace.Unrepresented)
+            (tc-global-shared-view source))
+            [(TcSelectedResult.Err message after)
+              (TcSelectedResult.Err message after)]
+            [(TcSelectedResult.Ok _ then-branch after)
+              (if (tc-selected-represented? (& then-branch))
+                (match (tc-selected-publish-literal
+                  ast.AstType.Bool
+                  (ast.AstLiteral.Bool true)
+                  (tc-global-shared-view source)
+                  after)
+                  [(TcSelectedResult.Err message finished)
+                    (TcSelectedResult.Err message finished)]
+                  [(TcSelectedResult.Ok _ truth finished)
+                    (match (tc-selected-variable-assignment
+                      ctx
+                      env
+                      done-name
+                      truth
+                      (tc-global-shared-view source)
+                      finished)
+                      [(TcSelectedResult.Err message closed)
+                        (TcSelectedResult.Err message closed)]
+                      [(TcSelectedResult.Ok _ else-branch closed)
+                        (tc-selected-publish-if
+                          (ResultTcType.Ok ast.AstType.Unit)
+                          syntax
+                          source
+                          tested
+                          then-branch
+                          else-branch
+                          closed)])])
+                (TcSelectedResult.Ok
+                  ast.AstType.Unit
+                  TcSelectedOccurrence.Unrepresented
+                  after))])]))))
+
+;; A guarded step (`tc-for-owned-step-guarded?`): the index read, then the item
+;; and body, in sequence.
+(define (tc-selected-for-owned-step-guarded
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [binding-name : i64]
+  [index-name : i64]
+  [body-id : i64]
+  [elem-ty : ast.AstType]
+  [place : TcSelectedPlace]
+  [index-read : TcSelectedOccurrence]
+  [syntax : typed.TypedSyntax]
+  [source : ownership.OwnershipSource]
+  [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedResult
+    store
+    lease
+    intern
+    bind)
+  (match (tc-infer-selected-in-scope
+    env
+    sink
+    tc-infer-selected-for-owned-item
+    ctx
+    env
+    binding-name
+    index-name
+    body-id
+    elem-ty
+    (if (tc-selected-represented? (& index-read))
+      place
+      TcSelectedPlace.Unrepresented)
+    source)
+    [(TcSelectedResult.Err message after) (TcSelectedResult.Err message after)]
+    [(TcSelectedResult.Ok _ item after)
       (match index-read
         [(TcSelectedOccurrence.Selected read)
-          (match (tc-selected-publish-literal
-            ast.AstType.I64
-            (ast.ast-lit-int length)
-            (tc-global-shared-view source)
-            sink)
-            [(TcSelectedResult.Err message next)
-              (TcSelectedResult.Err message next)]
-            [(TcSelectedResult.Ok _ (TcSelectedOccurrence.Selected limit) next)
-              (tc-selected-publish
-                (ResultTcType.Ok ast.AstType.Bool)
-                typed.TypedSyntax.Generated
-                (tc-global-shared-view source)
-                (typed.TypedOperation.Binary ast.AstBinOp.Lt)
-                (tc-selected-ids-of2 read limit)
-                next)]
-            [(TcSelectedResult.Ok _ _ next)
-              (TcSelectedResult.Ok
-                ast.AstType.Bool
-                TcSelectedOccurrence.Unrepresented
-                next)])]
-        [_
-          (TcSelectedResult.Ok
-            ast.AstType.Bool
-            TcSelectedOccurrence.Unrepresented
-            sink)])]
-    (match condition
-      [(TcSelectedResult.Err message next) (TcSelectedResult.Err message next)]
-      [(TcSelectedResult.Ok _ tested next)
-        (match (tc-infer-selected-in-scope
-          env
-          next
-          tc-infer-selected-for-owned-item
-          ctx
-          env
-          binding-name
-          index-name
-          body-id
-          elem-ty
-          (if (tc-selected-represented? (& tested))
-            place
-            TcSelectedPlace.Unrepresented)
-          (tc-global-shared-view source))
-          [(TcSelectedResult.Err message after)
-            (TcSelectedResult.Err message after)]
-          [(TcSelectedResult.Ok _ then-branch after)
-            (if (tc-selected-represented? (& then-branch))
-              (match (tc-selected-publish-literal
-                ast.AstType.Bool
-                (ast.AstLiteral.Bool true)
-                (tc-global-shared-view source)
-                after)
-                [(TcSelectedResult.Err message finished)
-                  (TcSelectedResult.Err message finished)]
-                [(TcSelectedResult.Ok _ truth finished)
-                  (match (tc-selected-variable-assignment
-                    ctx
-                    env
-                    done-name
-                    truth
-                    (tc-global-shared-view source)
-                    finished)
-                    [(TcSelectedResult.Err message closed)
-                      (TcSelectedResult.Err message closed)]
-                    [(TcSelectedResult.Ok _ else-branch closed)
-                      (tc-selected-publish-if
-                        (ResultTcType.Ok ast.AstType.Unit)
-                        syntax
-                        source
-                        tested
-                        then-branch
-                        else-branch
-                        closed)])])
+          (match item
+            [(TcSelectedOccurrence.Selected item-id)
+              (tc-selected-publish-flow
+                (ResultTcType.Ok ast.AstType.Unit)
+                syntax
+                source
+                typed.TypedOperation.Sequence
+                (tc-selected-ids-of2 read item-id)
+                after)]
+            [_
               (TcSelectedResult.Ok
                 ast.AstType.Unit
                 TcSelectedOccurrence.Unrepresented
-                after))])])))
+                after)])]
+        [_
+          (TcSelectedResult.Ok
+            ast.AstType.Unit
+            TcSelectedOccurrence.Unrepresented
+            after)])]))
 
 (define (tc-infer-selected-for-owned-item
   [ctx : TcContext]
@@ -94116,6 +94195,18 @@
       (=
         (csym.compiler-symbol-handle-kind handle)
         (csym.compiler-symbol-kind-extern)))))
+
+(define (tc-for-owned-step-guarded? [ctx : TcContext] [done-id : i64]) : bool
+  ;; A step whose done slot is the literal `true` is already guarded by its
+  ;; `for` expansion: it only moves its item out and runs its body, with no
+  ;; Done edge (`for` zips an owned array of cleanup-owning elements so).
+  (let
+    [pools : ast.AstNodePoolContext (tc-context-pools ctx)]
+    (match (ast.ast-expr-unspan-with-pools
+      pools
+      (& (tc-context-expr-get ctx done-id)))
+      [(Literal (Bool true)) true]
+      [_ false])))
 
 (define (tc-for-owned-name-id-result
   [ctx : TcContext]

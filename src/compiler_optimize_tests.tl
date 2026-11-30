@@ -18066,19 +18066,14 @@
     [summary : opt.OptInlineCalleeSummary
       (opt.opt-inline-callee-summary-compute (& forwarder) false 0)]
     [_record : unit
-      (begin
-        (let
-          [args (ir.CompilerIrCallArgs.Array (opt-inline-specialization-args))]
-          (opt.opt-inline-checked-record-literals! args))
-        (opt.opt-inline-checked-adopt-literals!))]
+      (let
+        [args (ir.CompilerIrCallArgs.Array (opt-inline-specialization-args))]
+        (opt.opt-inline-checked-record-literals! args))]
     [recorded : i64 (opt.opt-inline-checked-literal-count-now)]
     [credit-with-lit : i64
       (opt.opt-inline-static-literal-fold-credit (& summary))]
     [no-args : ir.CompilerIrCallArgs Nil]
-    [_clear : unit
-      (begin
-        (opt.opt-inline-checked-record-literals! no-args)
-        (opt.opt-inline-checked-adopt-literals!))]
+    [_clear : unit (opt.opt-inline-checked-record-literals! no-args)]
     [credit-no-lit : i64
       (opt.opt-inline-static-literal-fold-credit (& summary))]
     (cond
@@ -18636,6 +18631,576 @@
           (not budget-copy-over?)
           budget-cold-d0-ok?
           (not budget-cold-d0-reject?))))))
+
+;; Item 1: `opt-inline-static-selected` must hold all `max-caller-sites` (24)
+;; entries without silently dropping sites #22-#24, and dynamically grow past
+;; its initial capacity if more rows are added.
+(define (compiler-optimize-inline-static-selected-capacity-ok?) : bool
+  (let
+    [a : i64 (opt-inline-checked-seq-callee-a)]
+    [cands : (__tl_dyn-array opt.OptInlineStaticCandidate)
+      (__tl_make-array opt.OptInlineStaticCandidate 25)]
+    (for [i (iterator.range 0 25)]
+      (set!
+        (array-ref cands i)
+        (opt-inline-static-test-candidate a i i (- 1000 i) 2 8 6)))
+    (opt.opt-inline-callee-summaries-reset!)
+    (opt.opt-inline-static-caller-begin!)
+    (let
+      [selected : i64
+        (opt.opt-inline-static-select-candidates! (&mut cands) 25 10 0)]
+      [all-24-recorded? : bool true]
+      (for [i (iterator.range 0 24)]
+        (unless
+          (opt.opt-inline-static-selected? a (+ 100 i) i)
+          (set! all-24-recorded? false)))
+      (let
+        [site25-absent? : bool (not (opt.opt-inline-static-selected? a 124 24))]
+        ;; Also verify dynamic growth beyond the initial 96-i64 (32-row) buffer.
+        (opt.opt-inline-static-caller-begin!)
+        (for [i (iterator.range 0 36)]
+          (opt.opt-inline-static-selected-add! a (+ 200 i) i))
+        (let
+          [row0? : bool (opt.opt-inline-static-selected? a 200 0)]
+          [row23? : bool (opt.opt-inline-static-selected? a 223 23)]
+          [row35? : bool (opt.opt-inline-static-selected? a 235 35)]
+          (opt.opt-inline-static-caller-begin!)
+          (and
+            (= selected 24)
+            all-24-recorded?
+            site25-absent?
+            row0?
+            row23?
+            row35?))))))
+
+;; Item 2: cold-block sites inside warm callers must not burn residual caller
+;; budgets or evict warm-block sites. Places 24 residual calls inside a cold
+;; block (at lower block index than the warm block so canonical tie-breaking
+;; visits them first) and 1 residual call in a warm block; only the warm site
+;; should be selected and inlined.
+(define (compiler-optimize-inline-static-cold-block-budget-ok?) : bool
+  (let
+    [cold-fn : ir.CompilerIrFunction
+      (match (irt.func
+        "function @cold_abort_sink(x=%0:i64) -> i64 vars 2 {
+         entry:
+           %1 = call ext_abort(%0) : i64
+           return %1
+         }")
+        [(Function name params ret-ty frame blocks abi _)
+          (Function name params ret-ty frame blocks abi true)])]
+    [res-callee : ir.CompilerIrFunction
+      (irt.func
+        "function @cold_budget_callee(a=%0:i64, b=%1:i64) -> i64 vars 6 {
+       entry:
+         %2 = add %0, %1 : i64
+         branch %0, tblk, fblk
+       tblk:
+         %3 = call ext_touch(%2) : i64
+         %4 = add %3, %1 : i64
+         return %4
+       fblk:
+         %5 = sub %2, %1 : i64
+         return %5
+       }")]
+    [warm-caller : ir.CompilerIrFunction
+      (irt.func
+        "function @cold_budget_caller(n=%0:i64, a=%1:i64, b=%2:i64) -> i64 vars 40 {
+       entry:
+         %3 = mov 0 : i64
+         jump header
+       header:
+         %4 = phi [%3, entry], [%32, latch] : i64
+         branch %0, cold_blk, warm_blk
+       cold_blk:
+         %5 = call cold_budget_callee(%1, %4) : i64
+         %6 = call cold_budget_callee(%5, %2) : i64
+         %7 = call cold_budget_callee(%6, %2) : i64
+         %8 = call cold_budget_callee(%7, %2) : i64
+         %9 = call cold_budget_callee(%8, %2) : i64
+         %10 = call cold_budget_callee(%9, %2) : i64
+         %11 = call cold_budget_callee(%10, %2) : i64
+         %12 = call cold_budget_callee(%11, %2) : i64
+         %13 = call cold_budget_callee(%12, %2) : i64
+         %14 = call cold_budget_callee(%13, %2) : i64
+         %15 = call cold_budget_callee(%14, %2) : i64
+         %16 = call cold_budget_callee(%15, %2) : i64
+         %17 = call cold_budget_callee(%16, %2) : i64
+         %18 = call cold_budget_callee(%17, %2) : i64
+         %19 = call cold_budget_callee(%18, %2) : i64
+         %20 = call cold_budget_callee(%19, %2) : i64
+         %21 = call cold_budget_callee(%20, %2) : i64
+         %22 = call cold_budget_callee(%21, %2) : i64
+         %23 = call cold_budget_callee(%22, %2) : i64
+         %24 = call cold_budget_callee(%23, %2) : i64
+         %25 = call cold_budget_callee(%24, %2) : i64
+         %26 = call cold_budget_callee(%25, %2) : i64
+         %27 = call cold_budget_callee(%26, %2) : i64
+         %28 = call cold_budget_callee(%27, %2) : i64
+         %29 = call cold_abort_sink(%28) : i64
+         return %29
+       warm_blk:
+         %30 = call cold_budget_callee(%1, %4) : i64
+         %31 = add %30, %2 : i64
+         jump latch
+       latch:
+         %32 = add %4, %31 : i64
+         branch %32, header, exit
+       exit:
+         return %32
+       }")]
+    [driver : ir.CompilerIrFunction
+      (irt.func
+        "function @main(n=%0:i64, a=%1:i64, b=%2:i64) -> i64 vars 8 {
+       entry:
+         %3 = mov 0 : i64
+         jump header
+       header:
+         %4 = phi [%3, entry], [%6, header] : i64
+         %5 = call cold_budget_caller(%0, %1, %2) : i64
+         %6 = add %4, %5 : i64
+         branch %6, header, exit
+       exit:
+         return %6
+       }")]
+    [program : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (& driver)
+        (&
+          (ir.compiler-ir-function-seq-prepend
+            (& warm-caller)
+            (&
+              (ir.compiler-ir-function-seq-prepend
+                (& res-callee)
+                (&
+                  (ir.compiler-ir-function-seq-prepend
+                    (& cold-fn)
+                    (& (ir.compiler-ir-function-seq-empty)))))))))]
+    [_arm : unit (opt.opt-inline-checked-set-active! true)]
+    [optimized : ir.CompilerIrFunctionSeq
+      (opt-test-inline-program-functions
+        (ast.ast-node-pool-reader-type-segment-bases)
+        program
+        2)]
+    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
+    [surviving-calls : i64
+      (opt-count-direct-call-name-function-seq
+        optimized
+        "cold_budget_caller"
+        "cold_budget_callee")]
+    [verified? : bool
+      (opt-inline-mb2-main-verified? optimized "cold_budget_caller")]
+    ;; All 24 cold-block calls stay outlined, and the 1 warm-block call is
+    ;; inlined instead of being evicted by exhausted cold-block budgets.
+    (and verified? (= surviving-calls 24))))
+
+;; Items 3 & 4: monotonic static inliner heuristics (gen-2 dup-loop cap,
+;; bounds-checked loop-nest penalty across 60->61 instrs, live-pressure
+;; self-recursion penalty without has-bounds? special-case) and -Os summary
+;; skipping of live-pressure / loop-depth.
+(define (compiler-optimize-inline-static-monotonic-heuristics-ok?) : bool
+  (let
+    [a : i64 (opt-inline-checked-seq-callee-a)]
+    ;; 3(a): gen-2 depth-1 high-pressure cyclic callee with 24 blocks gets at
+    ;; most 1 copy (monotonic with 23 blocks, never jumping back up to 2 copies
+    ;; at 24).
+    [c23-0 : opt.OptInlineStaticCandidate
+      (opt.OptInlineStaticCandidate
+        0
+        a
+        0
+        100
+        0
+        false
+        false
+        1
+        512
+        500
+        500
+        0
+        0
+        80
+        23
+        4
+        16
+        0
+        false
+        false
+        false)]
+    [c23-1 : opt.OptInlineStaticCandidate
+      (opt.OptInlineStaticCandidate
+        0
+        a
+        1
+        101
+        0
+        false
+        false
+        1
+        512
+        500
+        500
+        0
+        0
+        80
+        23
+        4
+        16
+        0
+        false
+        false
+        false)]
+    [c24-0 : opt.OptInlineStaticCandidate
+      (opt.OptInlineStaticCandidate
+        0
+        a
+        0
+        100
+        0
+        false
+        false
+        1
+        512
+        500
+        500
+        0
+        0
+        80
+        24
+        4
+        16
+        0
+        false
+        false
+        false)]
+    [c24-1 : opt.OptInlineStaticCandidate
+      (opt.OptInlineStaticCandidate
+        0
+        a
+        1
+        101
+        0
+        false
+        false
+        1
+        512
+        500
+        500
+        0
+        0
+        80
+        24
+        4
+        16
+        0
+        false
+        false
+        false)]
+    [arr23 : (__tl_dyn-array opt.OptInlineStaticCandidate)
+      (__tl_make-array opt.OptInlineStaticCandidate 2)]
+    [arr24 : (__tl_dyn-array opt.OptInlineStaticCandidate)
+      (__tl_make-array opt.OptInlineStaticCandidate 2)]
+    (set! (array-ref arr23 0) c23-0)
+    (set! (array-ref arr23 1) c23-1)
+    (set! (array-ref arr24 0) c24-0)
+    (set! (array-ref arr24 1) c24-1)
+    (opt.opt-inline-callee-summaries-reset!)
+    (opt.opt-inline-static-caller-begin!)
+    (opt.opt-inline-static-generation-begin!)
+    (let
+      [sel23 : i64
+        (opt.opt-inline-static-select-candidates! (&mut arr23) 2 10 0)]
+      (opt.opt-inline-static-caller-begin!)
+      (opt.opt-inline-static-generation-begin!)
+      (let
+        [sel24 : i64
+          (opt.opt-inline-static-select-candidates! (&mut arr24) 2 10 0)]
+        ;; 3(b): bounds-checked loop-nest penalty is monotonic across 60 -> 61.
+        [s-b60 : opt.OptInlineCalleeSummary
+          (opt.OptInlineCalleeSummary
+            0
+            a
+            2
+            8
+            60
+            12
+            1
+            0
+            0
+            false
+            true
+            false
+            40
+            1
+            1
+            false
+            false
+            false
+            0
+            false
+            6
+            0
+            0
+            0
+            false
+            false
+            false)]
+        [s-b61 : opt.OptInlineCalleeSummary
+          (opt.OptInlineCalleeSummary
+            0
+            a
+            2
+            8
+            61
+            12
+            1
+            0
+            0
+            false
+            true
+            false
+            40
+            1
+            1
+            false
+            false
+            false
+            0
+            false
+            6
+            0
+            0
+            0
+            false
+            false
+            false)]
+        [s-b100 : opt.OptInlineCalleeSummary
+          (opt.OptInlineCalleeSummary
+            0
+            a
+            2
+            8
+            100
+            12
+            1
+            0
+            0
+            false
+            true
+            false
+            80
+            1
+            1
+            false
+            false
+            false
+            0
+            false
+            6
+            0
+            0
+            0
+            false
+            false
+            false)]
+        [pen60 : i64
+          (opt.opt-inline-static-pressure-penalty
+            (& s-b60)
+            12
+            80
+            false
+            6
+            1
+            512
+            0
+            false)]
+        [pen61 : i64
+          (opt.opt-inline-static-pressure-penalty
+            (& s-b61)
+            12
+            80
+            false
+            6
+            1
+            512
+            0
+            false)]
+        [pen100 : i64
+          (opt.opt-inline-static-pressure-penalty
+            (& s-b100)
+            12
+            80
+            false
+            6
+            1
+            512
+            0
+            false)]
+        ;; 3(c): self-recursive penalty is monotonic in caller-site-live and
+        ;; identical regardless of has-bounds? (no has-bounds? special-case).
+        [s-rec-nobounds : opt.OptInlineCalleeSummary
+          (opt.OptInlineCalleeSummary
+            0
+            a
+            2
+            4
+            18
+            4
+            1
+            1
+            1
+            false
+            false
+            true
+            0
+            0
+            0
+            false
+            false
+            false
+            0
+            false
+            4
+            0
+            0
+            0
+            false
+            false
+            true)]
+        [s-rec-bounds : opt.OptInlineCalleeSummary
+          (opt.OptInlineCalleeSummary
+            0
+            a
+            2
+            4
+            18
+            4
+            1
+            1
+            1
+            false
+            true
+            true
+            0
+            0
+            0
+            false
+            false
+            false
+            0
+            false
+            4
+            0
+            0
+            0
+            false
+            false
+            true)]
+        [s-nonrec : opt.OptInlineCalleeSummary
+          (opt.OptInlineCalleeSummary
+            0
+            a
+            2
+            4
+            18
+            4
+            1
+            1
+            1
+            false
+            false
+            true
+            0
+            0
+            0
+            false
+            false
+            false
+            0
+            false
+            4
+            0
+            0
+            0
+            false
+            false
+            false)]
+        [pen-rec-nb-lo : i64
+          (opt.opt-inline-static-pressure-penalty
+            (& s-rec-nobounds)
+            6
+            40
+            false
+            2
+            1
+            8
+            0
+            false)]
+        [pen-rec-b-lo : i64
+          (opt.opt-inline-static-pressure-penalty
+            (& s-rec-bounds)
+            6
+            40
+            false
+            2
+            1
+            8
+            0
+            false)]
+        [pen-rec-nb-hi : i64
+          (opt.opt-inline-static-pressure-penalty
+            (& s-rec-nobounds)
+            6
+            40
+            false
+            7
+            1
+            8
+            0
+            false)]
+        [pen-nonrec-lo : i64
+          (opt.opt-inline-static-pressure-penalty
+            (& s-nonrec)
+            6
+            40
+            false
+            2
+            1
+            8
+            0
+            false)]
+        ;; 4: -Os summary freeze skips live-pressure and loop-depth.
+        [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
+        [leaf : ir.CompilerIrFunction
+          (opt-inline-dup-leaf-plain symbols.inline-switch)]
+        [seq : ir.CompilerIrFunctionSeq
+          (ir.compiler-ir-function-seq-prepend
+            (& leaf)
+            (& (ir.compiler-ir-function-seq-empty)))]
+        [index : opt.OptFunctionIndex (opt.opt-function-index-build seq)]
+        [_freeze-os : unit
+          (opt.opt-inline-callee-summaries-freeze-for! (& index) true)]
+        [s-os : opt.OptInlineCalleeSummary
+          (opt.opt-inline-callee-summary-for
+            (& index)
+            symbols.inline-switch
+            (& leaf))]
+        [_reset : unit (opt.opt-inline-callee-summaries-reset!)]
+        (opt.opt-inline-static-caller-begin!)
+        (and
+          (= sel23 1)
+          (= sel24 1)
+          (> pen60 0)
+          (>= pen61 pen60)
+          (>= pen100 pen61)
+          (= pen-rec-nb-lo pen-rec-b-lo)
+          (> pen-rec-nb-lo pen-nonrec-lo)
+          (> pen-rec-nb-hi pen-rec-nb-lo)
+          (> s-os.instr-count 0)
+          (> s-os.block-count 0)
+          (= s-os.live-pressure 0)
+          (= s-os.loop-instrs 0)
+          (= s-os.max-loop-depth 0))))))
 
 ;; Order-independence unit test: runs the full static inliner on a multi-function
 ;; program containing multiple callers, shared call-carrying & leaf callees,
@@ -19469,23 +20034,7 @@
     ;; THE TRUE ENTRY SITE is untouched by the caller clause: the caller of
     ;; shape 1 carries three calls and its entry block is still entry-equivalent
     (= (opt-inline-pos-site 1 0 "entry") (opt.opt-inline-checked-pos-entry))
-    (= (opt-inline-pos-floor (opt.opt-inline-checked-pos-entry)) 0)
-    ;; the trace names each reading, and `none` is what a refused site reports
-    (string.eq
-      (opt.opt-inline-checked-pos-text (opt.opt-inline-checked-pos-entry))
-      "entry")
-    (string.eq
-      (opt.opt-inline-checked-pos-text (opt.opt-inline-checked-pos-post))
-      "post")
-    (string.eq
-      (opt.opt-inline-checked-pos-text (opt.opt-inline-checked-pos-arm))
-      "arm")
-    (string.eq
-      (opt.opt-inline-checked-pos-text (opt.opt-inline-checked-pos-dispatch))
-      "dispatch")
-    (string.eq
-      (opt.opt-inline-checked-pos-text (opt.opt-inline-checked-pos-none))
-      "none")))
+    (= (opt-inline-pos-floor (opt.opt-inline-checked-pos-entry)) 0)))
 
 ;; The recorded loser's own shape: a SEVEN-parameter builder with a loop of its
 ;; own, call-free and bounds-free, at a straight-line site. Seven parameters is
@@ -63549,18 +64098,16 @@ done:
   (opt.opt-inline-checked-literal-string-set! 1 "integer")
   (opt.opt-inline-checked-literal-set! 1 7)
   (opt.opt-inline-checked-literal-string-set! 31 "last")
-  (opt.opt-inline-checked-adopt-literals!)
-  (opt.opt-inline-checked-clear-literals-from! 0)
   (opt.opt-inline-checked-literal-scan-set! 0 0 0)
   (opt.opt-inline-checked-literal-scan-blocks! (& (opt-sl-test-blocks)) 23)
   (opt.opt-inline-checked-unpublish-strings!)
   (if (and
     (string.eq (array-ref opt.opt-inline-checked-current-literal-strings 0) "")
     (string.eq (array-ref opt.opt-inline-checked-current-literal-strings 1) "")
-    (string.eq (array-ref opt.opt-inline-checked-target-literal-strings 31) "")
+    (string.eq (array-ref opt.opt-inline-checked-current-literal-strings 31) "")
     (string.eq (array-ref opt.opt-inline-checked-literal-scan-string 0) "")
-    (= (array-ref opt.opt-inline-checked-target-literals 62) 0)
-    (= (array-ref opt.opt-inline-checked-target-literals 2) 1))
+    (= (array-ref opt.opt-inline-checked-current-literals 62) 0)
+    (= (array-ref opt.opt-inline-checked-current-literals 2) 1))
     42
     160))
 

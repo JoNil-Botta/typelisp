@@ -2731,6 +2731,24 @@
     "static candidate ranking breaks ties canonically and enforces per-caller block and live-pressure budgets"))
 
 (test
+  inline-static-selected-capacity
+  (test.assert-true
+    (ot.compiler-optimize-inline-static-selected-capacity-ok?)
+    "static selection buffer holds all 24 caller sites without truncating sites 22-24 and grows dynamically"))
+
+(test
+  inline-static-cold-block-budget
+  (test.assert-true
+    (ot.compiler-optimize-inline-static-cold-block-budget-ok?)
+    "cold-block residual sites inside warm callers do not burn budgets or evict warm-block sites"))
+
+(test
+  inline-static-monotonic-heuristics
+  (test.assert-true
+    (ot.compiler-optimize-inline-static-monotonic-heuristics-ok?)
+    "static inliner loop-dup, loop-nest, and self-recursion rules are monotonic and -Os summaries skip live-pressure/loop-depth"))
+
+(test
   inline-static-order-independence
   (test.assert-i64-eq
     (ot.compiler-optimize-inline-static-order-independence-self-test)

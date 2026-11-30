@@ -1,0 +1,22 @@
+# Peephole size rewrites at -O2 (gate stage2-regalloc-backend-asm-shape-gates):
+# - `movq $N, MEM` stores a register that already holds N.
+
+args --stdlib-root {{root}}/stdlib
+
+file peephole_size.tl
+(defstruct Labels (name String) (tag String) (n i64))
+
+(define (make-labels [n : i64]) : Labels
+  (Labels "abcdefghij" "klmnopqrst" n))
+
+(define (main) : i64
+  (if (= (make-labels 7).n 7) 42 1))
+end-file
+
+case peephole-size-known-immediate-store
+source {{work}}/peephole_size.tl
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_peephole_size_make_labels
+count = 2 ^[[:space:]]+movq %[a-z0-9]+, (8|24)\(%[a-z0-9]+\)$
+not-match ^[[:space:]]+movq [$]10,

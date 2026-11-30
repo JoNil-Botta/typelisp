@@ -46,6 +46,13 @@
   (unsafe
     (extern (get-handle-count [process : i64] [count : (MutPtr i32)]) : i32 (:symbol "GetProcessHandleCount"))))
 
+(cfg
+  (not (any process-linux-test-hooks process-windows-test-hooks))
+  (import stdlib.thread))
+(cfg
+  (not (any process-linux-test-hooks process-windows-test-hooks))
+  (import (thread.handle i64) as launch_thread))
+
 (define (marker [name : (& str)] [kind : (& str)]) : String
   (str_cat.str-cat name "." kind))
 
@@ -486,6 +493,38 @@
             "contained stdin writes the full payload and delivers EOF"))]
       [(process.ErrProcessChild error) (io.panic (process.error-message error))])))
 
+(cfg
+  (not (any process-linux-test-hooks process-windows-test-hooks))
+  (define (parallel-stdin-task) : i64
+    (read-marker "parallel-start")
+    (check-stdin)
+    17))
+
+(cfg
+  (not (any process-linux-test-hooks process-windows-test-hooks))
+  (define (check-parallel-start) : unit
+    (match (launch_thread.spawn
+      (lambda () : i64
+        (parallel-stdin-task)))
+      [(launch_thread.I64SpawnOk first)
+        (match (launch_thread.spawn
+          (lambda () : i64
+            (parallel-stdin-task)))
+          [(launch_thread.I64SpawnOk second)
+            (write-marker "parallel-start" "go")
+            (test.assert-i64-eq
+              (launch_thread.join-value-or (launch_thread.join first) -1)
+              17
+              "first native launcher thread")
+            (test.assert-i64-eq
+              (launch_thread.join-value-or (launch_thread.join second) -1)
+              17
+              "second native launcher thread")
+            (fs.remove-file-status "parallel-start")
+            unit]
+          [(launch_thread.I64SpawnErr message) (io.panic message)])]
+      [(launch_thread.I64SpawnErr message) (io.panic message)])))
+
 (define (read-input) : i64
   (let
     [payload : byte_buf.ByteBuf (io.read-stdin-bytes 262144)]
@@ -504,7 +543,10 @@
         (unsafe
           (run-ignored-sigchld)))
       (run-owner-exit)
-      (check-stdin)
+      (cfg
+        (any process-linux-test-hooks process-windows-test-hooks)
+        (check-stdin)
+        (check-parallel-start))
       (run-faults)
       (cfg
         process-windows-test-hooks

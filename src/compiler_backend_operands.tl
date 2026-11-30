@@ -5433,69 +5433,63 @@
   [data : (Ptr u8)]
   [start : i64]
   [len : i64]) : i64
-  (if (< len 3)
-    compiler-backend-control-mnemonic-none
-    (let
-      [b0 : i64 (be_state.compiler-backend-peephole-byte-at data start)]
-      [b1 : i64 (be_state.compiler-backend-peephole-byte-at data (+ start 1))]
-      [b2 : i64 (be_state.compiler-backend-peephole-byte-at data (+ start 2))]
-      [key3 : i64 (+ b0 (+ (* b1 256) (* b2 65536)))]
-      (cond
-        [(= len 3)
-          (cond
-            [(= key3 7368560) compiler-backend-control-mnemonic-pop]
-            [(= key3 7628146) compiler-backend-control-mnemonic-ret]
-            [(= key3 7368042) compiler-backend-control-mnemonic-jmp]
-            [else compiler-backend-control-mnemonic-none])]
-        [(>= len 4)
-          (let
-            [b3 : i64
-              (be_state.compiler-backend-peephole-byte-at data (+ start 3))]
-            [key4 : i64 (+ key3 (* b3 16777216))]
+  (cond
+    [(< len 3) compiler-backend-control-mnemonic-none]
+    [(= len 3)
+      (let
+        [head : i64
+          (cast
+            (unsafe
+              (ptr-read (ptr-cast (ptr-offset data start) : (Ptr u16))))
+            : i64)]
+        [word : i64
+          (bit-or
+            head
+            (shl
+              (be_state.compiler-backend-peephole-byte-at data (+ start 2))
+              16))]
+        (cond
+          [(= word 7368560) compiler-backend-control-mnemonic-pop]
+          [(= word 7628146) compiler-backend-control-mnemonic-ret]
+          [(= word 7368042) compiler-backend-control-mnemonic-jmp]
+          [else compiler-backend-control-mnemonic-none]))]
+    [else
+      (let
+        [word : i64
+          (cast
+            (unsafe
+              (ptr-read (ptr-cast (ptr-offset data start) : (Ptr u32))))
+            : i64)]
+        (cond
+          [(= len 4)
             (cond
-              [(= len 4)
-                (cond
-                  [(= key4 1903587181) compiler-backend-control-mnemonic-movq]
-                  [(= key4 1902208364) compiler-backend-control-mnemonic-leaq]
-                  [(= key4 1752397168) compiler-backend-control-mnemonic-push]
-                  [(= key4 1903193968) compiler-backend-control-mnemonic-pop]
-                  [(= key4 1902278003) compiler-backend-control-mnemonic-subq]
-                  [(= key4 1902404705) compiler-backend-control-mnemonic-addq]
-                  [else compiler-backend-control-mnemonic-none])]
-              [(= len 5)
-                (let
-                  [b4 : i64
-                    (be_state.compiler-backend-peephole-byte-at
-                      data
-                      (+ start 4))]
-                  (cond
-                    [(and (= key4 1752397168) (= b4 113))
-                      compiler-backend-control-mnemonic-push]
-                    [(and (= key4 1986094444) (= b4 101))
-                      compiler-backend-control-mnemonic-leave]
-                    [else compiler-backend-control-mnemonic-none]))]
-              [(= len 7)
-                (if (and
-                  (= key4 1668512115)
-                  (=
-                    (be_state.compiler-backend-peephole-byte-at
-                      data
-                      (+ start 4))
-                    97)
-                  (=
-                    (be_state.compiler-backend-peephole-byte-at
-                      data
-                      (+ start 5))
-                    108)
-                  (=
-                    (be_state.compiler-backend-peephole-byte-at
-                      data
-                      (+ start 6))
-                    108))
-                  compiler-backend-control-mnemonic-syscall
-                  compiler-backend-control-mnemonic-none)]
-              [else compiler-backend-control-mnemonic-none]))]
-        [else compiler-backend-control-mnemonic-none]))))
+              [(= word 1903587181) compiler-backend-control-mnemonic-movq]
+              [(= word 1902208364) compiler-backend-control-mnemonic-leaq]
+              [(= word 1752397168) compiler-backend-control-mnemonic-push]
+              [(= word 1903193968) compiler-backend-control-mnemonic-pop]
+              [(= word 1902278003) compiler-backend-control-mnemonic-subq]
+              [(= word 1902404705) compiler-backend-control-mnemonic-addq]
+              [else compiler-backend-control-mnemonic-none])]
+          [(= len 5)
+            (let
+              [b4 : i64
+                (be_state.compiler-backend-peephole-byte-at data (+ start 4))]
+              (cond
+                [(and (= word 1752397168) (= b4 113))
+                  compiler-backend-control-mnemonic-push]
+                [(and (= word 1986094444) (= b4 101))
+                  compiler-backend-control-mnemonic-leave]
+                [else compiler-backend-control-mnemonic-none]))]
+          [(and
+              (= len 7)
+              (= word 1668512115)
+              (compiler-backend-peephole-range-eq?
+                data
+                (+ start 4)
+                (+ start 7)
+                "all"))
+            compiler-backend-control-mnemonic-syscall]
+          [else compiler-backend-control-mnemonic-none]))]))
 
 (define (compiler-backend-red-zone?
   [backend-state : be_state.CompilerBackendState]) : bool
@@ -5576,64 +5570,22 @@
           (be_state.compiler-backend-runtime-tail-arena-debug? provides-tail)
           (cbi.compiler-builtin-backend-runtime-arena-debug-id? name-id)))]))
 
-;; First index of `target` in [start, end), or `end` when the byte is absent.
-;;
-;; Every pass over emitted assembly asks this question of the same bytes: where
-;; is the next line end, token end, `%` or `(`? Keep this scan inline so the
-;; assembly walks need no runtime call for each delimiter.
-;;
-;; `end` is the not-found answer (not -1) because that is what the line walk
-;; wants -- an unterminated last line ends at the text end -- and every other
-;; caller already carries the same bound it passed in, so it tests `>= stop`.
-;;
-;; `(x - ones) & ~x & highs` is non-zero exactly when some byte of `x` is zero,
-;; so xoring the word with the broadcast target turns "byte equals target" into
-;; "byte is zero". The word loop stops eight bytes short of `end` and the tail
-;; runs byte-wise, so no load ever reaches past the caller's range. Both loops
-;; read only bytes the byte-at-a-time scan would have read.
-;;
-;; The hit position needs no second scan: the lowest set bit of the mask sits at
-;; bit 8k+7 of the first matching byte k, and multiplying that isolated bit
-;; (shifted down to 2^8k, masked because the arithmetic shift of the k=7 case
-;; smears the sign) by the descending byte-index table 0x0001020304050607 lifts
-;; that table's byte 7-k -- which holds exactly k -- into the product's top byte.
+;; First index of a byte in [start, end), or end if absent.
 (define (compiler-backend-peephole-scan-byte-range
   [data : (Ptr u8)]
   [start : i64]
   [end : i64]
   [target : i64]) : i64
   (let
-    ;; 0x0101010101010101, 0x8080808080808080, 2^57-1, 0x0001020304050607
-    [ones : i64 72340172838076673]
-    [highs : i64 -9187201950435737472]
-    [low-bit-mask : i64 144115188075855871]
-    [byte-index : i64 283686952306183]
-    [broadcast : i64 (* target ones)]
-    [limit : i64 (- end 8)]
-    [i : i64 start]
-    (while (<= i limit)
-      (let
-        [word : i64
-          (unsafe
-            (ptr-read (ptr-cast (ptr-offset data i) : (Ptr i64))))]
-        [x : i64 (bit-xor word broadcast)]
-        [hits : i64 (bit-and (bit-and (- x ones) (bit-xor x -1)) highs)]
-        (when
-          (not (= hits 0))
-          (return
-            (+
-              i
-              (shr
-                (*
-                  (bit-and (shr (bit-and hits (- 0 hits)) 7) low-bit-mask)
-                  byte-index)
-                56))))
-        (+= i 8)))
-    (while (< i end)
-      (if (= (be_state.compiler-backend-peephole-byte-at data i) target)
-        (return i)
-        (+= i 1)))
-    end))
+    [offset : i64
+      (unsafe
+        (string.string-runtime-index-of-byte
+          (ptr-offset data start)
+          (- end start)
+          (cast target : u8)))]
+    (if (< offset 0)
+      end
+      (+ start offset))))
 
 (define (compiler-backend-peephole-register-operand?
   [operand : (& operand str)]) : bool
@@ -5641,7 +5593,15 @@
     (> (string.string-length operand) 0)
     (= (string.string-ref operand 0) '%')))
 
-;; True iff the byte range [s,e) of `data` equals the literal `lit` exactly.
+;; Both ranges must contain length readable bytes.
+(define (compiler-backend-peephole-bytes-eq?
+  [left : (Ptr u8)]
+  [right : (Ptr u8)]
+  [length : i64]) : bool
+  (unsafe
+    (string.string-bytes-eq left right length)))
+
+;; True iff the byte range [s,e) of data equals lit exactly.
 (define (compiler-backend-peephole-range-eq?
   [data : (Ptr u8)]
   [s : i64]
@@ -5649,22 +5609,13 @@
   [lit : (& lit str)]) : bool
   (let
     [ln : i64 (string.string-length lit)]
-    (if (not (= (- e s) ln))
-      false
-      (let
-        [ld : (Ptr u8)
-          (unsafe
-            (string-data lit))]
-        [k : i64 0]
-        [ok : bool true]
-        (while (and ok (< k ln))
-          (if (=
-            (be_state.compiler-backend-peephole-byte-at data (+ s k))
-            (be_state.compiler-backend-peephole-byte-at ld k))
-            unit
-            (set! ok false))
-          (+= k 1))
-        ok))))
+    (and
+      (= (- e s) ln)
+      (unsafe
+        (compiler-backend-peephole-bytes-eq?
+          (ptr-offset data s)
+          (string-data lit)
+          ln)))))
 
 (define (compiler-backend-peephole-ranges-eq?
   [left : (Ptr u8)]
@@ -5675,19 +5626,13 @@
   [re : i64]) : bool
   (let
     [len : i64 (- le ls)]
-    (if (not (= len (- re rs)))
-      false
-      (let
-        [i : i64 0]
-        [same : bool true]
-        (while (and same (< i len))
-          (if (=
-            (be_state.compiler-backend-peephole-byte-at left (+ ls i))
-            (be_state.compiler-backend-peephole-byte-at right (+ rs i)))
-            unit
-            (set! same false))
-          (+= i 1))
-        same))))
+    (and
+      (= len (- re rs))
+      (unsafe
+        (compiler-backend-peephole-bytes-eq?
+          (ptr-offset left ls)
+          (ptr-offset right rs)
+          len)))))
 
 (define (compiler-backend-string-prefix-at?
   [text : (& text str)]

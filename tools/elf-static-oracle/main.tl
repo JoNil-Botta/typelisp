@@ -58,7 +58,9 @@
 (define (main) : i64
   (match (if (string.eq (io.arg 1) "--mutations")
     (mutations (string.copy (io.arg 2)))
-    (linker.link (io.arg 1) (io.arg 2) (io.arg 3)))
+    (match (linker.link (io.arg 1) (io.arg 2) (io.arg 3))
+      [(Linked) (graph.Status.Ok)]
+      [(or (Capacity reason) (Failed reason)) (graph.Status.Err reason)]))
     [(Ok) 0]
     [(Err e)
       (io.eprint "{}\n" e)

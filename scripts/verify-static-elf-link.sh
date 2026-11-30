@@ -79,6 +79,33 @@ denied "$TL" build --no-prebuilt-stdlib --stdlib-root stdlib "$RUN/argv.tl" -o "
 cmp "$RUN/argv.bin" "$RUN/repeat"
 test ! -e "$ELF_DENIED"
 
+# No ld executable exists on the captured package tool PATH.
+mkdir -p "$RUN/no-ld" "$RUN/pkg/src"
+ln -s "$(command -v git)" "$RUN/no-ld/git"
+cat > "$RUN/pkg/typelisp.pkg" <<'PKG'
+(package (name "closed") (version "0.1.0") (kind bin))
+PKG
+printf '(define (main) : i64 42)\n' > "$RUN/pkg/src/main.tl"
+for state in Built Fresh; do
+    TYPELISP_SYSROOT=none PATH="$RUN/no-ld" "$TL" build --manifest-path "$RUN/pkg/typelisp.pkg" > "$RUN/pkg.log"
+    grep -F "$state $RUN/pkg/target/dev/closed" "$RUN/pkg.log"
+done
+grep -Fxq "runtime artifact tool 22:typelisp-static-elf-v1" "$RUN/pkg/target/dev/closed.runtime-inputs"
+capture "$RUN/pkg-run" "$RUN/pkg/target/dev/closed"
+test "$(cat "$RUN/pkg-run.status")" = 42
+
+# Cross the standalone reader's 64 MiB default using a real compiler object.
+truncate -s 65M "$RUN/blob"
+printf '\052' | dd of="$RUN/blob" bs=1 seek=$((65*1024*1024-1)) conv=notrunc status=none
+cat > "$RUN/large.tl" <<'TL'
+(include-bin payload "blob")
+(define (main) : i64 (cast (array-ref payload (- (array-length payload) 1)) : i64))
+TL
+denied "$TL" build --no-prebuilt-stdlib "$RUN/large.tl" -o "$RUN/large"
+capture "$RUN/large-run" "$RUN/large"
+test "$(cat "$RUN/large-run.status")" = 42
+test ! -e "$ELF_DENIED"
+
 # An unsuccessful selected link cannot damage an earlier executable.
 cat > "$RUN/missing.tl" <<'TL'
 (extern (missing) : i64 (:symbol "missing_static_link_definition"))
@@ -175,5 +202,65 @@ capture "$RUN/bad" "$RUN/driver" "$RUN/no-table.o" '' "$RUN/bad-image"
 test "$(cat "$RUN/bad.status")" != 0
 grep -q 'undefined reference to __start_tl_abort_sites' "$RUN/bad.err"
 test ! -e "$RUN/bad-image"
+
+# A tentative root is a request for an initialized archive definition.
+cat > "$RUN/common.s" <<'ASM'
+.comm x,4,4
+.text
+.globl _tl_start
+_tl_start: mov x(%rip), %edi
+mov $60, %eax
+syscall
+ASM
+cat > "$RUN/strong.s" <<'ASM'
+.data
+.balign 4
+.globl x
+x: .long 43
+ASM
+as -mx86-used-note=no "$RUN/common.s" -o "$RUN/common.o"
+as -mx86-used-note=no "$RUN/strong.s" -o "$RUN/strong.o"
+ar crs "$RUN/strong.a" "$RUN/strong.o"
+ld -static -e _tl_start --gc-sections "$RUN/common.o" "$RUN/strong.a" -o "$RUN/common.gnu"
+"$RUN/driver" "$RUN/common.o" "$RUN/strong.a" "$RUN/common"
+capture "$RUN/common-gnu" "$RUN/common.gnu"
+capture "$RUN/common-run" "$RUN/common"
+test "$(cat "$RUN/common-run.status")" = 43
+cmp "$RUN/common-gnu.status" "$RUN/common-run.status"
+
+# The peer has no incoming relocation. Its only root is group membership.
+cat > "$RUN/group.s" <<'ASM'
+.text
+.globl _tl_start
+_tl_start: jmp f
+.section .text.f,"axG",@progbits,f,comdat
+.globl f
+f: ret
+.section .rodata.g,"aG",@progbits,f,comdat
+.globl g
+g: .quad 4321
+ASM
+as -mx86-used-note=no "$RUN/group.s" -o "$RUN/group.o"
+"$RUN/driver" "$RUN/group.o" '' "$RUN/group"
+ld -static -e _tl_start --gc-sections "$RUN/group.o" -o "$RUN/group.gnu"
+for binary in "$RUN/group" "$RUN/group.gnu"; do
+    nm "$binary" | grep -Eq ' R g$'
+done
+
+# Each member requests its preceding member, across all 4096 index entries.
+mkdir "$RUN/chain"
+i=0
+while test "$i" -lt 4096; do
+    if test "$i" = 0; then body='mov $42, %edi; mov $60, %eax; syscall'
+    else body="jmp v$((i - 1))"; fi
+    printf '.text\n.globl v%d\nv%d: %s\n' "$i" "$i" "$body" |
+        as -mx86-used-note=no -o "$RUN/chain/$(printf '%04d' "$i").o"
+    i=$((i + 1))
+done
+ar crs "$RUN/chain.a" "$RUN"/chain/*.o
+printf '.text\n.globl _tl_start\n_tl_start: jmp v4095\n' | as -mx86-used-note=no -o "$RUN/chain.o"
+"$RUN/driver" "$RUN/chain.o" "$RUN/chain.a" "$RUN/chain-exe"
+capture "$RUN/chain-run" "$RUN/chain-exe"
+test "$(cat "$RUN/chain-run.status")" = 42
 
 echo 'Static ELF build/run, GNU parity, layout, relocation bounds and publication passed.'

@@ -6,8 +6,11 @@ static linker. The input is the compiler's assembled ELF64 object, optionally
 followed by the single stdlib archive recorded by stdlib interface hydration.
 Source `build`, `run` and callers of the same build driver use this route.
 Debug/backtrace builds, other archive lists, native link declarations and
-cross-host builds use their existing tool bindings. Once the driver selects
-the static linker, an error ends the build.
+cross-host builds use their existing tool bindings. A closed package records
+the internal linker identity in its freshness transcript. If a reader or
+layout capacity is exceeded, the driver invokes the configured external
+linker and records that tool for package freshness. Invalid ELF, unresolved
+symbols, relocation errors and publication failures end the build.
 
 The entry is the global definition of `_tl_start`. The compiler's entry and
 syscall runtime keep ownership of argv, TLS setup and exit. The output is a
@@ -22,9 +25,10 @@ bytes preceding the runtime thread pointer, with at most 16-byte alignment.
 
 * The ELF object reader validates the section, symbol, relocation and group
   records. The GNU/System V archive reader validates the runtime archive and
-  its index. Undefined strong symbols request indexed members in index order,
-  repeating until no member is added. A selected member must define the
-  indexed name. Weak undefined references do not request a member.
+  its index. Undefined strong symbols request indexed members. Tentative symbols
+  request candidates with initialized strong definitions. A worklist visits
+  requested hints in index order, deferring earlier hints to the next pass.
+  A selected member must define the indexed name. Weak undefined references do not request a member.
 * Section and symbol indices are rebased per object. Named global definitions
   outrank tentative definitions, which outrank weak definitions. Tentative
   definitions combine maximum size and alignment. The first weak definition
@@ -32,14 +36,14 @@ bytes preceding the runtime thread pointer, with at most 16-byte alignment.
   A reachable undefined strong symbol fails even when the reference lies in a
   selected archive member. Unresolved weak references have value zero.
 * Section selection starts at the entry and follows relocation targets and
-  associated `SHF_LINK_ORDER` abort rows. Local symbols keep their input
-  identity. The output groups live `tl_abort_sites` rows and resolves their
+  associated `SHF_LINK_ORDER` abort rows and allocated peers of winning
+  COMDAT groups. Local symbols keep their input identity. The output groups live `tl_abort_sites` rows and resolves their
   start/stop references only when a contribution survives. Included byte-aligned mergeable strings keep their
   original bytes and offsets.
 * Accepted loadable data is executable or read-only `PROGBITS`, writable
   `PROGBITS`, writable `NOBITS`, and zero-initialized TLS. Section alignment
-  is a power of two through 4096. The image limit is 256 MiB. Fixed-width
-  RELA fields support absolute 64-bit, unsigned and signed 32-bit,
+  is a power of two through 4096. The image limit is 256 MiB and the object and
+  archive input limits are 512 MiB each. Fixed-width RELA fields support absolute 64-bit, unsigned and signed 32-bit,
   PC32, PLT32 and local-exec TPOFF32. A relocation must fit both the input
   field and the mathematical result width. Overlapping fields and absolute
   input symbol values above INT64_MAX are rejected. No dynamic loader is involved.

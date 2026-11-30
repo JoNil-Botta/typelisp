@@ -80,7 +80,9 @@
               (+= cursor (array-ref g.sections.slots i).size)
               (when
                 (> cursor max-image)
-                (return (Err "static ELF image exceeds layout limit")))))
+                (return
+                  (Err
+                    (graph.capacity! g "static ELF image exceeds layout limit"))))))
           (set! (array-ref p.ranges class).end cursor))))
     (let
       [s : (& g graph.LinkSymbol) (& (array-ref g.symbols.slots entry))]

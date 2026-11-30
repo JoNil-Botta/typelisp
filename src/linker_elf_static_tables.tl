@@ -75,7 +75,7 @@
       (le.push-u64! (&mut t.symbols) value)
       (le.push-u64! (&mut t.symbols) sym.size))))
 
-(define (build [g : (& graph.Graph)] [p : (& p layout.Plan)]) : ResultTables
+(define (build [g : (&mut graph.Graph)] [p : (& p layout.Plan)]) : ResultTables
   (let
     [t : Tables
       (Tables
@@ -173,7 +173,8 @@
     (set! t.end (+ t.sh-off t.headers.len))
     (when
       (> t.end layout.max-image)
-      (return (Err "static ELF metadata exceeds layout limit")))
+      (return
+        (Err (graph.capacity! g "static ELF metadata exceeds layout limit"))))
     (Ok t)))
 
 (define (install! [out : (&mut (__tl_dyn-array u8))] [t : (& Tables)]) : unit

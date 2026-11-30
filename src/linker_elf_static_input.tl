@@ -107,13 +107,15 @@
           (or (< class 0) (and s.gnu-stack (elf.flag? s.flags 4)))
           (return (Err (cat.str-cat "unsupported ELF section: " name))))
         (when
+          (and (> class 0) (= s.alignment (cast 0 : u64)))
+          (return (Err "invalid allocated section alignment")))
+        (when
           (and
             (> class 0)
             (or
-              (= s.alignment (cast 0 : u64))
               (> s.alignment (cast 4096 : u64))
               (> s.size (cast 268435456 : u64))))
-          (return (Err "ELF section exceeds layout limits")))
+          (return (Err (graph.capacity! g "ELF section exceeds layout limits"))))
         (let
           [n : i64
             (if (and (> class 0) (!= s.section-type 8))
@@ -137,8 +139,28 @@
               -1
               -1
               -1
+              -1
               false
               0)))))
+    ;; A ring keeps every allocated peer live from any entry into a winning group.
+    (for [i (iterator.range 0 (array-length obj.groups))]
+      (let
+        [group : (& o elf.ElfGroup) (& (array-ref obj.groups i))]
+        [first : i64 -1]
+        [last : i64 -1]
+        (for [j (iterator.range 0 group.member-count)]
+          (let
+            [sec : i64
+              (+ base (array-ref obj.members (+ group.member-start j)).index)]
+            (when
+              (> (array-ref g.sections.slots sec).class 0)
+              (if (< last 0)
+                (set! first sec)
+                (set! (array-ref g.sections.slots last).group-peer sec))
+              (set! last sec))))
+        (when
+          (>= last 0)
+          (set! (array-ref g.sections.slots last).group-peer first))))
     (for [i (iterator.range 0 count)]
       (when
         (= (array-ref g.sections.slots (+ base i)).class abort-rows)
@@ -204,10 +226,12 @@
               (not weak)
               (not tls)
               (> s.value (cast 0 : u64))
-              (elf.alignment? s.value)
-              (<= s.value (cast 4096 : u64))
-              (<= s.size (cast 268435456 : u64)))
+              (elf.alignment? s.value))
             (return (Err "invalid common symbol storage")))
+          (when
+            (or (> s.value (cast 4096 : u64)) (> s.size (cast 268435456 : u64)))
+            (return
+              (Err (graph.capacity! g "common symbol exceeds layout limits"))))
           (graph.add-section!
             g
             (graph.LinkSection
@@ -216,6 +240,7 @@
               (cast s.value : i64)
               (cast s.size : i64)
               (__tl_make-array u8 0)
+              -1
               -1
               -1
               -1
@@ -265,22 +290,134 @@
               -1)))))
     (Ok)))
 
+(define max-input : i64
+  536870912)
+
+(define (compiler-request [identity : i64]) : elf.ElfReadRequest
+  (let
+    [limits : elf.ElfLimits (elf.default-limits)]
+    ;; Permit a full-size image payload plus non-loadable object metadata.
+    (set! limits.max-input-bytes max-input)
+    (elf.ElfReadRequest
+      (elf.ElfIdentity (cast identity : u64) (cast 0 : u64))
+      limits)))
+
+(define (read-error [g : (&mut graph.Graph)] [error : (& elf.ElfError)]) : graph.Status
+  (match error.kind
+    [(or (InputLimit) (SectionLimit) (SymbolLimit) (RelocationLimit)
+         (GroupLimit) (NoteLimit) (StringLimit) (RetainedLimit) (WorkLimit))
+      (Err (graph.capacity! g "ELF object exceeds reader capacity"))]
+    [_
+      (Err
+        (cat.str-cat
+          "invalid ELF object at byte "
+          (string.int->string error.offset)))]))
+
 (define (add-object!
   [g : (&mut graph.Graph)]
   [signatures : (&mut names.Map)]
   [bytes : (& b (__tl_dyn-array u8))]) : graph.Status
+  (match (elf.read-object bytes (& (compiler-request g.sections.len)))
+    [(ReadObject obj) (consume! g signatures (& obj))]
+    [(ReadFailed error) (read-error g (& error))]))
+
+;; Heap keys are (archive pass * hint count + index). Demands introduced
+;; behind the cursor belong to the following pass, as in a sequential scan.
+(defstruct Requests
+  (heads names.Map)
+  (next (__tl_dyn-array i64))
+  (heap (__tl_dyn-array i64))
+  (len i64))
+
+(define (push! [q : (&mut Requests)] [key : i64]) : unit
   (let
-    [request : elf.ElfReadRequest
-      (elf.ElfReadRequest
-        (elf.ElfIdentity (cast g.sections.len : u64) (cast 0 : u64))
-        (elf.default-limits))]
-    (match (elf.read-object bytes (& request))
-      [(ReadObject obj) (consume! g signatures (& obj))]
-      [(ReadFailed error)
-        (Err
-          (cat.str-cat
-            "invalid ELF object at byte "
-            (string.int->string error.offset)))])))
+    [i : i64 q.len]
+    (+= q.len 1)
+    (while (> i 0)
+      (let
+        [parent : i64 (/ (- i 1) 2)]
+        (when (<= (array-ref q.heap parent) key) (break))
+        (set! (array-ref q.heap i) (array-ref q.heap parent))
+        (set! i parent)))
+    (set! (array-ref q.heap i) key)))
+
+(define (pop! [q : (&mut Requests)]) : i64
+  (let
+    [result : i64 (array-ref q.heap 0)]
+    [key : i64 (array-ref q.heap (- q.len 1))]
+    [i : i64 0]
+    (-= q.len 1)
+    (while (< (+ (* i 2) 1) q.len)
+      (let
+        [child : i64 (+ (* i 2) 1)]
+        (when
+          (and
+            (< (+ child 1) q.len)
+            (< (array-ref q.heap (+ child 1)) (array-ref q.heap child)))
+          (+= child 1))
+        (when (<= key (array-ref q.heap child)) (break))
+        (set! (array-ref q.heap i) (array-ref q.heap child))
+        (set! i child)))
+    (set! (array-ref q.heap i) key)
+    result))
+
+(define (demand? [g : (& graph.Graph)] [winner : i64]) : bool
+  (or
+    (= winner graph.undefined)
+    (and (>= winner 0) (array-ref g.symbols.slots winner).common)))
+
+(define (schedule!
+  [q : (&mut Requests)]
+  [g : (& g graph.Graph)]
+  [start : i64]
+  [cursor : i64]) : unit
+  (let
+    [count : i64 (array-length q.next)]
+    (for [j (iterator.range start g.symbols.len)]
+      (let
+        [s : (& g graph.LinkSymbol) (& (array-ref g.symbols.slots j))]
+        (when
+          (and s.global (demand? g (graph.global g (& s.name))))
+          (let
+            [i : i64
+              (names.lookup-value-or
+                (names.get-borrowed (& q.heads) (& s.name))
+                -1)]
+            (when
+              (>= i 0)
+              (names.insert-ref! (&mut q.heads) (string.copy (& s.name)) -1)
+              (while (>= i 0)
+                (let
+                  [pass : i64
+                    (if (< cursor 0)
+                      0
+                      (/ cursor count))]
+                  (when (and (>= cursor 0) (<= i (% cursor count))) (+= pass 1))
+                  (push! q (+ (* pass count) i)))
+                (set! i (array-ref q.next i))))))))))
+
+;; The ar index carries no binding or section information. For a tentative
+;; definition inspect the candidate before admitting its other definitions.
+(define (initialized-definition?
+  [obj : (& o (elf.ElfObject input))]
+  [name : (& str)]) : bool
+  (for [i (iterator.range 0 (array-length obj.symbols))]
+    (let
+      [s : (& o elf.ElfSymbol) (& (array-ref obj.symbols i))]
+      (when
+        (and
+          (match s.binding
+            [(Global) true]
+            [_ false])
+          (match s.section
+            [(or (DefinedSection _) (Absolute)) true]
+            [_ false])
+          (= s.name.size (string.string-length name))
+          (let
+            [candidate : String (span-name obj.bytes (& s.name))]
+            (string.eq (& candidate) name)))
+        (return true))))
+  false)
 
 (define (extract!
   [g : (&mut graph.Graph)]
@@ -290,65 +427,85 @@
     bytes
     (archive.ArchiveIdentity (cast 1 : u64) (cast 0 : u64))
     (GnuSystemV)
-    (archive.ArchiveLimits 67108864 16384 67108864 4 1048576 1 536870912))
+    (archive.ArchiveLimits max-input 16384 67108864 4 1048576 1 536870912))
     [(ReadFailed error)
-      (Err
-        (cat.str-cat
-          "invalid runtime archive at byte "
-          (string.int->string error.offset)))]
+      (match error.kind
+        [(Container
+            (or
+              (InputLimit)
+              (MemberLimit)
+              (RetainedLimit)
+              (SpecialLimit)
+              (IndexLimit)
+              (WorkLimit)))
+          (Err (graph.capacity! g "runtime archive exceeds reader capacity"))]
+        [_
+          (Err
+            (cat.str-cat
+              "invalid runtime archive at byte "
+              (string.int->string error.offset)))])]
     [(ReadArchive lib)
       (let
+        [count : i64 (array-length lib.hints)]
         [loaded : (__tl_dyn-array bool)
           (__tl_make-array bool (array-length lib.members))]
-        [changed : bool true]
-        [work : i64 16777216]
+        [q : Requests
+          (Requests
+            (names.with-capacity 32)
+            (__tl_make-array i64 count)
+            (__tl_make-array i64 count)
+            0)]
         (when
           (< lib.index-member 0)
           (return (Err "runtime archive has no symbol index")))
-        (while changed
-          (when
-            (< work (array-length lib.hints))
-            (return (Err "runtime archive extraction work limit")))
-          (-= work (array-length lib.hints))
-          (set! changed false)
-          (for [i (iterator.range 0 (array-length lib.hints))]
-            (let
-              [hint : (& lib ar.ArSymbolHint) (& (array-ref lib.hints i))]
-              [ordinal : i64 hint.target.ordinal]
-              (unless
-                (array-ref loaded ordinal)
-                (let
-                  [name : (& input str)
-                    (string.substring-view
-                      bytes
-                      hint.name-offset
-                      hint.name-size)]
-                  (when
-                    (= (graph.global g name) graph.undefined)
-                    (let
-                      [m : (& lib ar.ArMember)
-                        (& (array-ref lib.members ordinal))]
-                      [contents : byte_buf.ByteBuf
-                        (byte_buf.from-bytes-range
-                          (byte_buf.str-as-bytes bytes)
-                          m.content-offset
-                          m.content-size)]
-                      (try
-                        (add-object!
-                          g
-                          signatures
-                          (& (byte_buf.to-array contents))))
-                      (when
-                        (< (graph.global g name) 0)
-                        (return
-                          (Err
-                            (cat.str-cat
-                              "runtime archive index names missing definition: "
-                              (string.copy name)))))
-                      (when
-                        (< (graph.global g name) 0)
-                        (return
-                          (Err "runtime archive index disagrees with member")))
-                      (set! (array-ref loaded ordinal) true)
-                      (set! changed true))))))))
+        (for [i (iterator.range 0 count)]
+          (let
+            [hint : (& lib ar.ArSymbolHint) (& (array-ref lib.hints i))]
+            [name : (& input str)
+              (string.substring-view bytes hint.name-offset hint.name-size)]
+            (set!
+              (array-ref q.next i)
+              (names.lookup-value-or (names.get-borrowed (& q.heads) name) -1))
+            (names.insert-ref! (&mut q.heads) (string.copy name) i)))
+        (schedule! (&mut q) g 0 -1)
+        (while (> q.len 0)
+          (let
+            [key : i64 (pop! (&mut q))]
+            [hint : (& lib ar.ArSymbolHint)
+              (& (array-ref lib.hints (% key count)))]
+            [ordinal : i64 hint.target.ordinal]
+            [name : (& input str)
+              (string.substring-view bytes hint.name-offset hint.name-size)]
+            [prior : i64 (graph.global g name)]
+            (when
+              (and (not (array-ref loaded ordinal)) (demand? g prior))
+              (let
+                [m : (& lib ar.ArMember) (& (array-ref lib.members ordinal))]
+                [raw : (__tl_dyn-array u8)
+                  (byte_buf.to-array
+                    (byte_buf.from-bytes-range
+                      (byte_buf.str-as-bytes bytes)
+                      m.content-offset
+                      m.content-size))]
+                (match (elf.read-object
+                  (& raw)
+                  (& (compiler-request g.sections.len)))
+                  [(ReadFailed error) (return (read-error g (& error)))]
+                  [(ReadObject obj)
+                    (when
+                      (or
+                        (= prior graph.undefined)
+                        (initialized-definition? (& obj) name))
+                      (let
+                        [start : i64 g.symbols.len]
+                        (try (consume! g signatures (& obj)))
+                        (when
+                          (< (graph.global g name) 0)
+                          (return
+                            (Err
+                              (cat.str-cat
+                                "runtime archive index names missing definition: "
+                                (string.copy name)))))
+                        (set! (array-ref loaded ordinal) true)
+                        (schedule! (&mut q) g start key)))])))))
         (Ok))]))

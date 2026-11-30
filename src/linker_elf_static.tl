@@ -4,7 +4,9 @@
 (import linker_static_graph as graph)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as names)
+(import stdlib.fs)
 (import stdlib.io)
+(import stdlib.clone)
 (import stdlib.byte_buf)
 (import stdlib.string)
 
@@ -34,29 +36,50 @@
         (Ok)
         (Err (io.error-message (io.error-from-status path status)))))))
 
-(define (link [object : (& str)] [archive : (& str)] [path : (& str)]) : graph.Status
+(define (link-graph
+  [g : (&mut graph.Graph)]
+  [object : (& str)]
+  [archive : (& str)]
+  [path : (& str)]) : graph.Status
   (let
-    [g : graph.Graph (graph.new)]
     [groups : names.Map (names.with-capacity 32)]
+    (when
+      (or
+        (> (fs.file-size-status object) input.max-input)
+        (and
+          (not (string.eq archive ""))
+          (> (fs.file-size-status archive) input.max-input)))
+      (return
+        (Err (graph.capacity! g "static ELF input exceeds reader capacity"))))
     (match (io.try-read-file object)
       [(ErrIoBytes e) (return (Err (io.error-message e)))]
       [(OkIoBytes contents)
         (try
-          (input.add-object!
-            (&mut g)
-            (&mut groups)
-            (& (byte_buf.to-array contents))))])
+          (input.add-object! g (&mut groups) (& (byte_buf.to-array contents))))])
     (unless
       (string.eq archive "")
       (match (io.try-read-file archive)
         [(ErrIoBytes e) (return (Err (io.error-message e)))]
         [(OkIoBytes contents)
           (try
-            (input.extract!
-              (&mut g)
-              (&mut groups)
-              (& (byte_buf.to-string contents))))]))
+            (input.extract! g (&mut groups) (& (byte_buf.to-string contents))))]))
     (let
-      [out : byte_buf.ByteBuf
-        (byte_buf.from-array (try (image.render! (&mut g))))]
+      [out : byte_buf.ByteBuf (byte_buf.from-array (try (image.render! g)))]
       (publish path (byte_buf.as-bytes (& out))))))
+
+(defenum LinkResult
+  (Linked)
+  (Capacity String)
+  (Failed String))
+
+(clone.gen-clone LinkResult)
+
+(define (link [object : (& str)] [archive : (& str)] [path : (& str)]) : LinkResult
+  (let
+    [g : graph.Graph (graph.new)]
+    (match (link-graph (&mut g) object archive path)
+      [(Ok) (Linked)]
+      [(Err reason)
+        (if g.capacity-exceeded
+          (Capacity reason)
+          (Failed reason))])))

@@ -1491,45 +1491,61 @@
                 (byte_buf.bytes-length bytes)))]
           (source-tool-assemble-text target (& asm-path) (& obj-path) (& asm)))])))
 
+(define (source-tool-static-elf?
+  [target : be_state.CompilerBackendTarget]
+  [inputs : (& SourceToolLinkInputs)]
+  [debug? : bool])
+  (:cold) : bool
+  (and
+    (match target
+      [(Linux) true]
+      [(Windows) false])
+    (not (fs.windows?))
+    (not debug?)
+    (not (source-tool-linux-crt-entry? target inputs))
+    (let
+      [count : i64 (process.args-count inputs.archives)]
+      (or
+        (= count 0)
+        (and
+          (= count 1)
+          (compiler_driver_core.compiler-driver-last-hydrated-stdlib?)
+          (let
+            [archive : String (process.args-ref inputs.archives 0)]
+            [hydrated : String
+              (compiler_driver_core.compiler-driver-last-hydrated-archive-path)]
+            (string.eq (& archive) (& hydrated))))))))
+
 (define (source-tool-link
   [tools : (& native_tools.SourceToolBindings)]
   [target : be_state.CompilerBackendTarget]
   [obj-path : String]
   [bin-path : String]
   [link-inputs : SourceToolLinkInputs]
-  [debug? : bool])
+  [debug? : bool]
+  [capacity-fallback : (&mut bool)])
   (:cold) : SourceToolCommandStatus
   (match target
     [(Linux)
       (let
-        ;; Only the implicitly hydrated stdlib uses the owned archive resolver.
-        ;; Package archives and explicit native declarations keep the toolchain
-        ;; semantics under which the compiler chose their startup code.
-        [count : i64 (process.args-count link-inputs.archives)]
-        [archive : String
-          (if (= count 1)
-            (process.args-ref link-inputs.archives 0)
-            "")]
-        [hydrated : String
-          (compiler_driver_core.compiler-driver-last-hydrated-archive-path)]
+        [capacity : String ""]
         (when
-          (and
-            (not (fs.windows?))
-            (not debug?)
-            (not (source-tool-linux-crt-entry? target (& link-inputs)))
-            (or
-              (= count 0)
-              (and
-                (= count 1)
-                (compiler_driver_core.compiler-driver-last-hydrated-stdlib?)
-                (string.eq (& archive) (& hydrated)))))
-          (return
-            (with-scratch
-              (match (static_elf.link (& obj-path) (& archive) (& bin-path))
-                [(Ok) (Ok)]
-                [(Err message)
-                  (Err (str_cat.str-cat "Error: static ELF link: " message))]))))
-        (source-tool-run-command-for
+          (source-tool-static-elf? target (& link-inputs) debug?)
+          (let
+            [archive : String
+              (if (= (process.args-count link-inputs.archives) 1)
+                (process.args-ref link-inputs.archives 0)
+                "")]
+            (match (with-scratch
+              (static_elf.link (& obj-path) (& archive) (& bin-path)))
+              [(Linked) (return (Ok))]
+              [(Failed message)
+                (return
+                  (Err (str_cat.str-cat "Error: static ELF link: " message)))]
+              [(Capacity reason)
+                (set! capacity reason)
+                (set! (deref capacity-fallback) true)])))
+        (match (source-tool-run-command-for
           tools
           "linker"
           target
@@ -1538,7 +1554,17 @@
             obj-path
             bin-path
             (owned_view.compiler-owned-shared-view link-inputs))
-          link-inputs))]
+          link-inputs)
+          [(Ok) (Ok)]
+          [(Err message)
+            (if (deref capacity-fallback)
+              (Err
+                (str_cat.str-cat
+                  "Error: static ELF link capacity: "
+                  capacity
+                  "; external link: "
+                  message))
+              (Err message))]))]
     [(Windows)
       (let
         [command
@@ -1593,7 +1619,8 @@
   [obj-path : String]
   [bin-path : String]
   [link-inputs : SourceToolLinkInputs]
-  [debug? : bool])
+  [debug? : bool]
+  [capacity-fallback : (&mut bool)])
   (:cold) : SourceToolCommandStatus
   (let
     [_
@@ -1602,7 +1629,14 @@
           target
           asm-path
           (owned_view.compiler-owned-shared-view obj-path)))]
-    (source-tool-link tools target obj-path bin-path link-inputs debug?)))
+    (source-tool-link
+      tools
+      target
+      obj-path
+      bin-path
+      link-inputs
+      debug?
+      capacity-fallback)))
 
 (define (source-tool-assemble-text-and-link
   [tools : (& native_tools.SourceToolBindings)]
@@ -1615,11 +1649,19 @@
   [debug? : bool])
   (:cold) : SourceToolCommandStatus
   (let
+    [fallback : bool false]
     [_
       (try
         (with-scratch
           (source-tool-assemble-text target (& asm-path) (& obj-path) asm)))]
-    (source-tool-link tools target obj-path bin-path link-inputs debug?)))
+    (source-tool-link
+      tools
+      target
+      obj-path
+      bin-path
+      link-inputs
+      debug?
+      (&mut fallback))))
 
 (define (source-tool-assemble-and-archive
   [tools : (& native_tools.SourceToolBindings)]

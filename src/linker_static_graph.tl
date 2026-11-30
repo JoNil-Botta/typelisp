@@ -17,6 +17,7 @@
   (alignment i64)
   (size i64)
   (bytes (__tl_dyn-array u8))
+  (group-peer i64)
   (first-edge i64)
   (first-child i64)
   (next-child i64)
@@ -46,7 +47,8 @@
   (sections sections.Vec)
   (symbols symbols.Vec)
   (edges edges.Vec)
-  (globals names.Map))
+  (globals names.Map)
+  (capacity-exceeded bool))
 
 (defenum Status
   (Ok)
@@ -62,7 +64,16 @@
   -6)
 
 (define (new) : Graph
-  (Graph (sections.new) (symbols.new) (edges.new) (names.with-capacity 256)))
+  (Graph
+    (sections.new)
+    (symbols.new)
+    (edges.new)
+    (names.with-capacity 256)
+    false))
+
+(define (capacity! [g : (&mut Graph)] [reason : String]) : String
+  (set! (deref g).capacity-exceeded true)
+  reason)
 
 (define (global [g : (& Graph)] [name : (& str)]) : i64
   (names.lookup-value-or (names.get-borrowed (& g.globals) name) absent))
@@ -148,8 +159,10 @@
     (while (< index work.len)
       (let
         [source : i64 (array-ref work.slots index)]
+        [peer : i64 (array-ref g.sections.slots source).group-peer]
         [child : i64 (array-ref g.sections.slots source).first-child]
         [edge : i64 (array-ref g.sections.slots source).first-edge]
+        (when (>= peer 0) (enqueue! g (&mut work) peer))
         (while (>= child 0)
           (enqueue! g (&mut work) child)
           (set! child (array-ref g.sections.slots child).next-child))

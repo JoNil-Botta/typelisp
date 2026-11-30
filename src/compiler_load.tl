@@ -5829,15 +5829,28 @@
           (& (compiler-load-include-lzss-history importer-path include-path)))]
       [(Binary) (compiler-load-include-bin-def-with-pools pools name contents)])))
 
+(define (compiler-load-include-site-diagnostic
+  [site : (& ast.AstDeclList)]
+  [importer-path : String]
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
+  (match (parser.compiler-parse-decl-origin-span site 0)
+    [(Some span)
+      (cdiag.compiler-diagnostic-from-ast-span importer-path span message)]
+    ;; Virtual include requests have no parsed declaration origin.
+    [(None) (cdiag.compiler-diagnostic-at-start importer-path message)]))
+
 (define (compiler-load-include-read-error
   [kind : CompilerLoadIncludeKind]
+  [site : (& ast.AstDeclList)]
   [importer-path : String]
   [include-path : String]
   [resolved : String])
   (:cold) : cdiag.CompilerDiagnostic
   (cdiag.compiler-diagnostic-load
     IncludeRead
-    (cdiag.compiler-diagnostic-at-start
+    (compiler-load-include-site-diagnostic
+      site
       (string.copy importer-path)
       (str_cat.str-cat
         "compiler-load: cannot read "
@@ -5874,31 +5887,31 @@
 
 (define (compiler-load-include-from-resolved-with-pools
   [kind : CompilerLoadIncludeKind]
+  [site : (& ast.AstDeclList)]
   [importer-path : String]
   [include-path : String]
   [resolved : String]
   [name : i64]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadInclude
-  (if (io.file-exists? (string.copy resolved))
-    (compiler-load-include-def-with-pools
-      kind
-      pools
-      name
-      (compiler-load-include-contents
-        kind
-        (& importer-path)
-        (& include-path)
-        (compiler-load-session-read-source-text (string.copy resolved)))
-      (& importer-path)
-      (& include-path)
-      (& resolved))
-    (match (compiler-load-embedded-stdlib-source-for-path
-      (& (string.copy resolved)))
-      [(CompilerEmbeddedStdlibSomeSource source)
-        (compiler-load-session-state-note-embedded-source!
-          (compiler-load-active-session-state-shared-view)
-          (& resolved)
-          (& source))
+  (let
+    [state : CompilerLoadSessionState
+      (compiler-load-active-session-state-shared-view)]
+    [contents : io.ResultIoString
+      (if (io.file-exists? (string.copy resolved))
+        (compiler-load-session-state-try-read-source-text state (& resolved))
+        (match (compiler-load-embedded-stdlib-source-for-path
+          (& (string.copy resolved)))
+          [(CompilerEmbeddedStdlibSomeSource source)
+            (compiler-load-session-state-note-embedded-source!
+              state
+              (& resolved)
+              (& source))
+            (io.ResultIoString.OkIoString source)]
+          [(CompilerEmbeddedStdlibNoSource)
+            (io.ResultIoString.ErrIoString
+              (io.IoError.IoNotFound (string.copy resolved)))]))]
+    (match contents
+      [(OkIoString source)
         (compiler-load-include-def-with-pools
           kind
           pools
@@ -5911,17 +5924,19 @@
           (& importer-path)
           (& include-path)
           (& resolved))]
-      [(CompilerEmbeddedStdlibNoSource)
+      [(ErrIoString _)
         (Err
           (box
             (compiler-load-include-read-error
               kind
+              site
               importer-path
               include-path
               resolved)))])))
 
 (define (compiler-load-include-from-resolved
   [kind : CompilerLoadIncludeKind]
+  [site : (& ast.AstDeclList)]
   [importer-path : String]
   [include-path : String]
   [resolved : String]
@@ -5931,6 +5946,7 @@
     [result : ResultCompilerLoadInclude
       (compiler-load-include-from-resolved-with-pools
         kind
+        site
         importer-path
         include-path
         resolved
@@ -5942,6 +5958,7 @@
 
 (define (compiler-load-expand-include-with-pools
   [kind : CompilerLoadIncludeKind]
+  [site : (& ast.AstDeclList)]
   [importer-path : String]
   [include-path : String]
   [name : i64]
@@ -5954,6 +5971,7 @@
     [(Ok resolved)
       (compiler-load-include-from-resolved-with-pools
         kind
+        site
         importer-path
         include-path
         resolved
@@ -5965,7 +5983,7 @@
         (box
           (cdiag.compiler-diagnostic-load
             ImportResolution
-            (cdiag.compiler-diagnostic-at-start importer-path message))))]))
+            (compiler-load-include-site-diagnostic site importer-path message))))]))
 
 (define (compiler-load-decl-list-prepend-with-origin
   [head : (& ast.AstDecl)]
@@ -11347,7 +11365,11 @@
           [(ModuleBody target-module-id body-box)
             (let
               [target-module : String (ci.intern-str target-module-id)]
-              [body : ast.AstDeclList (ast.clone-ast-decl-list body-box)]
+              ;; Copy the list without cloning nested bodies or losing origins.
+              [body : ast.AstDeclList
+                (compiler-load-decl-list-append
+                  body-box
+                  (& (ast.ast-decl-list-new)))]
               (if (or
                 (compiler-load-decl-list-has-module-id?
                   (& body)
@@ -11746,6 +11768,7 @@
                 (try
                   (compiler-load-expand-include-with-pools
                     RuntimeString
+                    decls
                     (string.copy importer-path)
                     (string.copy include-path)
                     name
@@ -11778,6 +11801,7 @@
                 (try
                   (compiler-load-expand-include-with-pools
                     ComptimeString
+                    decls
                     (string.copy importer-path)
                     (string.copy include-path)
                     name
@@ -11810,6 +11834,7 @@
                 (try
                   (compiler-load-expand-include-with-pools
                     LzssString
+                    decls
                     (string.copy importer-path)
                     (string.copy include-path)
                     name
@@ -11842,6 +11867,7 @@
                 (try
                   (compiler-load-expand-include-with-pools
                     Binary
+                    decls
                     (string.copy importer-path)
                     (string.copy include-path)
                     name
@@ -14344,6 +14370,7 @@
 
 (define (compiler-load-package-expand-include
   [kind : CompilerLoadIncludeKind]
+  [site : (& ast.AstDeclList)]
   [importer-path : String]
   [include-path : String]
   [name : i64]
@@ -14362,6 +14389,7 @@
     [(Ok resolved)
       (compiler-load-include-from-resolved
         kind
+        site
         importer-path
         include-path
         resolved
@@ -14372,7 +14400,7 @@
         (box
           (cdiag.compiler-diagnostic-load
             ImportResolution
-            (cdiag.compiler-diagnostic-at-start importer-path message))))]))
+            (compiler-load-include-site-diagnostic site importer-path message))))]))
 
 (define (compiler-load-package-decls-with-module-and-roots
   [decls : (& ast.AstDeclList)]
@@ -14402,9 +14430,8 @@
           [(ModuleBody target-module-id body-box)
             (let
               [target-module : String (ci.intern-str target-module-id)]
-              [body : ast.AstDeclList (ast.clone-ast-decl-list body-box)]
               (match (compiler-load-package-decls-with-module-and-roots
-                (& body)
+                body-box
                 importer-scan-decls
                 (string.copy importer-path)
                 importer-path-id
@@ -14841,6 +14868,7 @@
                 (try
                   (compiler-load-package-expand-include
                     RuntimeString
+                    decls
                     (string.copy importer-path)
                     (string.copy include-path)
                     name
@@ -14875,6 +14903,7 @@
                 (try
                   (compiler-load-package-expand-include
                     ComptimeString
+                    decls
                     (string.copy importer-path)
                     (string.copy include-path)
                     name
@@ -14909,6 +14938,7 @@
                 (try
                   (compiler-load-package-expand-include
                     LzssString
+                    decls
                     (string.copy importer-path)
                     (string.copy include-path)
                     name
@@ -14943,6 +14973,7 @@
                 (try
                   (compiler-load-package-expand-include
                     Binary
+                    decls
                     (string.copy importer-path)
                     (string.copy include-path)
                     name

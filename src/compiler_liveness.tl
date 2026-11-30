@@ -912,7 +912,7 @@
   (match args
     [(Nil) (compiler-live-set-empty)]
     [(One value) (compiler-live-value-vars (& value))]
-    [(Two a b) (compiler-live-values2-vars (& a) (& b))]
+    [(Two pair) (compiler-live-values2-vars (& pair.first) (& pair.second))]
     [(or (Array values) (Sret values _))
       (compiler-live-call-args-array-vars (& values) 0)]))
 
@@ -1055,13 +1055,13 @@
                   (set! (array-ref out 0) id)
                   1)))]
           [_ 0])]
-      [(Two a b)
+      [(Two pair)
         (compiler-live-use-ids-push-pair!
           out
-          (match a
+          (match (& pair.first)
             [(Var id) id]
             [_ -1])
-          (match b
+          (match (& pair.second)
             [(Var id) id]
             [_ -1]))]
       [(or (Array values) (Sret values _))

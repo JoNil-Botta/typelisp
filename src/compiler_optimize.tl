@@ -10645,7 +10645,28 @@
   (define (opt-verify-test-post-set! [value : bool]) : unit
     (set! opt-verify-test-post? value)))
 
+(define (opt-verify-diagnostics-active?) : bool
+  (or compiler-opt-debug-verify-ir (cfg test opt-verify-test-active? false)))
+
+;; These postchecks validate rewrites whose output validity follows from the
+;; input and the rewrite itself. Keep their full verifier in diagnostic builds
+;; and under --verify-ir, including the mutation harness's attribution.
 (defmacro (opt-verify-post [_name : Expr] [body : Expr]) : Expr
+  (let
+    [post `(opt-verify-post-at ,_name ,body)]
+    (if (and
+      (comptime.expr-string? _name)
+      (let
+        [name : String (comptime.expr-string-value _name)]
+        (or
+          (string.eq name "rotate_ssa")
+          (string.eq name "opt-licm-unswitch-final"))))
+      `(if (opt-verify-diagnostics-active?)
+        ,post
+        (ResultCompilerOptimizeVerify.Ok))
+      post)))
+
+(defmacro (opt-verify-post-at [_name : Expr] [body : Expr]) : Expr
   `(opt-verify-at
     (if (< opt-verify-boundary-label 0)
       (string.copy (& ,_name))
@@ -89978,15 +89999,26 @@
         (ir.compiler-ir-block-list-instruction-count (& left-blocks))
         (ir.compiler-ir-block-list-instruction-count (& right-blocks))))))
 
+(define (opt-uniform-phi-rotate-original
+  [func : ir.CompilerIrFunction]
+  [context : OptCfgContext]
+  [verdict : OptSsaVerdict]) : OptFunctionCtxResult
+  (match verdict
+    [(Refused) (Result func context)]
+    [(Accepted) (opt-rotate-ssa-function-with-context-result context true func)]
+    [(Unchecked)
+      (opt-rotate-ssa-function-with-context-result context false func)]))
+
 (define (opt-uniform-phi-rotate-with-context
   [func : ir.CompilerIrFunction]
-  [context : OptCfgContext]) : OptFunctionCtxResult
+  [context : OptCfgContext]
+  [verdict : OptSsaVerdict]) : OptFunctionCtxResult
   (match (opt-uniform-phi-function-pass
     (compiler-opt-global-shared-view func)
     (& context))
     [(Result substituted changed)
       (if (not changed)
-        (opt-rotate-ssa-function-with-context-result context false substituted)
+        (opt-uniform-phi-rotate-original substituted context verdict)
         (match (opt-rotate-ssa-function-with-context-result
           (compiler-opt-global-shared-view context)
           false
@@ -89997,13 +90029,14 @@
                 (opt-cfg-index-refresh-blocks!
                   (& context.index)
                   (& (opt-function-blocks (& func))))
-                (opt-rotate-ssa-function-with-context-result context false func))
+                (opt-uniform-phi-rotate-original func context verdict))
               (Result rotated rotated-context))]))]))
 
 (define (opt-uniform-phi-rotate-gated [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
   (match (opt-uniform-phi-rotate-with-context
     (owned_view.compiler-owned-reference-shared-view func)
-    (opt-cfg-context-build (opt-function-blocks func)))
+    (opt-cfg-context-build (opt-function-blocks func))
+    (Unchecked))
     [(Result next _) next]))
 
 ;; --- GS-1: guard-first dominator sinking -------------------------------------
@@ -97136,6 +97169,15 @@
             [(Result final _) (Result final true)])
           (Result next changed?))])))
 
+(defenum OptSsaVerdict
+  (Unchecked)
+  (Accepted)
+  (Refused))
+
+(defstruct OptSsaVerification
+  (gen i64)
+  (verdict OptSsaVerdict))
+
 (defstruct OptPassState
   (type-segment-bases i64)
   (profile-state profile_state.CompilerProfileState)
@@ -97144,7 +97186,7 @@
   (analysis OptAnalysisCache)
   (uses OptUseCache)
   (body-gen i64)
-  (ssa-verified-gen i64)
+  (ssa-verification OptSsaVerification)
   ;; Whether a stage reported a change since the state was made.
   (changed? bool))
 
@@ -97173,7 +97215,7 @@
       (OptAnalysisCache.Empty)
       (opt-use-cache-new)
       0
-      -1
+      (OptSsaVerification -1 (Unchecked))
       changed?)))
 
 (defmacro (opt-pass-func [state : Expr]) : Expr
@@ -97312,24 +97354,43 @@
     (= frame (opt-function-frame func))
     (= storage (opt-pass-body-storage func))))
 
+;; Both entry helpers ask the same full SSA predicate. Reuse its result
+;; only for this generation, and let diagnostic queries keep their own
+;; verifier boundaries.
+(define (opt-pass-ssa-verdict [state : (& OptPassState)]) : OptSsaVerdict
+  (if (and
+    (not (opt-verify-diagnostics-active?))
+    (= state.ssa-verification.gen state.body-gen))
+    state.ssa-verification.verdict
+    (Unchecked)))
+
 (define (opt-pass-ssa-verified? [state : (& OptPassState)]) : bool
-  (and
-    (cfg test (not opt-verify-test-active?) true)
-    (not compiler-opt-debug-verify-ir)
-    (= state.ssa-verified-gen state.body-gen)))
+  (match (opt-pass-ssa-verdict state)
+    [(Accepted) true]
+    [_ false]))
 
 (define (opt-pass-note-verified [state : OptPassState]) : OptPassState
-  (set! state.ssa-verified-gen state.body-gen)
+  (set! state.ssa-verification (OptSsaVerification state.body-gen (Accepted)))
   state)
 
 (define (opt-pass-verify-entry! [pass : String] [state : (&mut OptPassState)]) : bool
-  (if (opt-pass-ssa-verified? state)
-    true
-    (let
-      [verified? : bool
-        (opt-verify-entry? pass (& state.func) (& (opt-pass-ctx state)))]
-      (when verified? (set! state.ssa-verified-gen state.body-gen))
-      verified?)))
+  (match (opt-pass-ssa-verdict state)
+    [(Accepted) true]
+    [(Refused) false]
+    [(Unchecked)
+      (let
+        [verified? : bool
+          (opt-verify-entry? pass (& state.func) (& (opt-pass-ctx state)))]
+        (when
+          (opt-pass-context-valid? state)
+          (set!
+            state.ssa-verification
+            (OptSsaVerification
+              state.body-gen
+              (if verified?
+                (Accepted)
+                (Refused)))))
+        verified?)]))
 
 (define (opt-pass-invalidate-body! [state : (&mut OptPassState)]) : unit
   (+= state.body-gen 1)
@@ -97405,7 +97466,11 @@
           (opt-pass-frame state)
           blocks))
       (+= state.body-gen 1)
-      (when verified? (set! state.ssa-verified-gen state.body-gen))))
+      (when
+        verified?
+        (set!
+          state.ssa-verification
+          (OptSsaVerification state.body-gen (Accepted))))))
   state)
 
 ;; Use only for passes that allocate fresh blocks when they edit the body.
@@ -97447,6 +97512,29 @@
     (if verified?
       (opt-pass-note-verified next)
       next)))
+
+;; Value numbering replaces uses with equivalent dominating definitions.
+(define (opt-pass-with-admitted-func
+  [admitted? : bool]
+  [func : ir.CompilerIrFunction]
+  [state : OptPassState]) : OptPassState
+  (let
+    [next : OptPassState (opt-pass-with-func func state)]
+    (if admitted?
+      (opt-pass-note-verified next)
+      next)))
+
+;; An instruction pass that returns the original body on refusal and verifies
+;; every replacement can publish acceptance with the new generation.
+(define (opt-pass-with-verified-func
+  [func : ir.CompilerIrFunction]
+  [state : OptPassState]) : OptPassState
+  (let
+    [gen : i64 state.body-gen]
+    [next : OptPassState (opt-pass-with-immutable-func func state)]
+    (if (= gen next.body-gen)
+      next
+      (opt-pass-note-verified next))))
 
 (define (opt-pass-with-block-ctx
   [result : OptBlockCtxResult]
@@ -97499,7 +97587,7 @@
   [priced? : bool]
   [uses : OptUseCache]
   [body-gen : i64]
-  [ssa-verified-gen : i64]
+  [ssa-verification : OptSsaVerification]
   [changed? : bool]
   [storage : u64]
   [frame : i64]
@@ -97516,12 +97604,16 @@
             (Cfg ctx)
             uses
             body-gen
-            ssa-verified-gen
+            ssa-verification
             changed?)]
         (unless
           (opt-pass-same-body? (& next.func) storage frame)
           (opt-pass-invalidate-body! (&mut next))
-          (when preserve-ssa? (set! next.ssa-verified-gen next.body-gen)))
+          (when
+            preserve-ssa?
+            (set!
+              next.ssa-verification
+              (OptSsaVerification next.body-gen (Accepted)))))
         next)]))
 
 ;; Move `state`'s function and context into `step` as `func` and `ctx`, names
@@ -97548,11 +97640,41 @@
           (__tl-project-field ,state priced?)
           (__tl-project-field ,state uses)
           (__tl-project-field ,state body-gen)
-          (__tl-project-field ,state ssa-verified-gen)
+          (__tl-project-field ,state ssa-verification)
           (__tl-project-field ,state changed?)
           old-storage
           old-frame
           preserve-ssa?)))))
+
+;; Use only when a pass's sole refusal path returns its original function.
+;; The instrumented path retains each pass's own attribution and trace.
+(defmacro (opt-pass-ssa-only
+  [pass : Expr]
+  [state : Expr]
+  [verified? : Expr]
+  [next : Expr]) : Expr
+  `(let
+    [observe? : bool
+      (or (opt-verify-diagnostics-active?) compiler-opt-debug-trace-passes)]
+    ,(comptime.expr-let-scope
+      "admitted?"
+      `(or
+        ,verified?
+        (and (not observe?) (opt-pass-verify-entry! ,pass (&mut ,state))))
+      `(if (or observe? ,(comptime.expr-var "admitted?"))
+        ,next
+        ,state))))
+
+(defmacro (opt-stage-ssa-loop
+  [pass : Expr]
+  [state : Expr]
+  [verified? : Expr]
+  [step : Expr]) : Expr
+  `(opt-stage
+    ,pass
+    (opt-loop-only
+      ,state
+      (opt-pass-ssa-only ,pass ,state ,verified? (opt-pass-move ,state ,step)))))
 
 ;; A declined rewrite returns the context it read. The cache already holds it
 ;; if one was needed, and stays empty when the precheck skipped the build.
@@ -97764,13 +97886,14 @@
         (owned_view.compiler-owned-reference-shared-view func)
         false)]
     [next : OptPassState
-      (optimize-function-round-with-summaries pools state summaries)]
+      (optimize-function-round-with-summaries pools state summaries false)]
     next.func))
 
 (define (optimize-function-round-with-summaries
   [pools : ast.AstNodePoolContext]
   [state : OptPassState]
-  [summaries : OptProgramSummaries]) : OptPassState
+  [summaries : OptProgramSummaries]
+  [cold-speed? : bool]) : OptPassState
   (let
     [type-segment-bases : i64 state.type-segment-bases]
     [load-cse-profile : profile_state.CompilerProfileMetrics
@@ -98176,25 +98299,28 @@
     ;; internal error.
     [verified? : bool (opt-pass-verify-entry! "loop_cluster" (&mut s))]
     [s
-      (opt-stage-loop
+      (opt-stage-ssa-loop
         "preheaders"
         s
-        (opt-loop-preheaders-function-with-context-result ctx verified? func))]
+        verified?
+        (opt-loop-preheaders-function-with-context-result ctx admitted? func))]
     [s
       (if summaries.optimize-for-size
         s
-        (opt-stage-loop
+        (opt-stage-ssa-loop
           "rotate_ssa"
           s
-          (opt-rotate-ssa-function-with-context-result ctx verified? func)))]
+          verified?
+          (opt-rotate-ssa-function-with-context-result ctx admitted? func)))]
     [s
-      (opt-stage-loop
+      (opt-stage-ssa-loop
         "scratch_reset"
         s
+        verified?
         (opt-scratch-reset-function-with-context-result
           type-segment-bases
           (& ctx)
-          verified?
+          admitted?
           (& func)))]
     ;; Retire dead phi webs before the loop passes read them: a dead phi cycle
     ;; reads its loop-defined input like any other reader, and both `flag_exit`
@@ -98213,17 +98339,21 @@
       (opt-pass-observed
         (opt-loop-only
           s
-          (opt-pass-move
+          (opt-pass-ssa-only
+            "licm"
             s
-            (opt-licm-function-with-context-result-and-direct-call-clean
-              type-segment-bases
-              (& ctx)
-              verified?
-              (& summaries.direct-call-clean)
-              (& summaries.return-alias)
-              (& summaries.global-cell)
-              false
-              (& func))))
+            verified?
+            (opt-pass-move
+              s
+              (opt-licm-function-with-context-result-and-direct-call-clean
+                type-segment-bases
+                (& ctx)
+                admitted?
+                (& summaries.direct-call-clean)
+                (& summaries.return-alias)
+                (& summaries.global-cell)
+                false
+                (& func)))))
         "licm")]
     ;; The lowerer's checked moves into owned places arrive as `store_owned`;
     ;; everything below LICM reads them as the ordinary `store_ptr` they are.
@@ -98243,23 +98373,25 @@
         (opt-pass-successor-sink type-segment-bases s)
         "pre_induction_sink")]
     [s
-      (opt-stage-loop
+      (opt-stage-ssa-loop
         "induction"
         s
+        verified?
         (opt-induction-function-with-context-result
           type-segment-bases
           (& ctx)
-          verified?
+          admitted?
           (& func)))]
     ;; Monotone-flag loop-exit conversion runs on induction's output and ahead
     ;; of versioning: the loop it hands the versioner has lost its flag test
     ;; and its clearing arm, so the clone the versioner has to fit inside
     ;; `opt-bce-mb-instr-max` is strictly smaller.
     [s
-      (opt-stage-loop
+      (opt-stage-ssa-loop
         "flag_exit"
         s
-        (opt-flag-exit-function-with-context-result (& ctx) verified? (& func)))]
+        verified?
+        (opt-flag-exit-function-with-context-result (& ctx) admitted? (& func)))]
     ;; Bounds-check loop versioning runs on induction's output so its
     ;; check-free fast clone reaches the unroller INSIDE the same pipeline
     ;; iteration (a lowered while loop rotates in iteration 1 and only reaches
@@ -98272,16 +98404,20 @@
           [_priced-on : unit (set! opt-bce-in-priced-pipeline? s.priced?)]
           [res : OptPassState
             (opt-pass-observed
-              (opt-pass-move
+              (opt-pass-ssa-only
+                "bce_version"
                 s
-                (opt-bce-version-function-with-context-result
-                  type-segment-bases
-                  (& summaries.direct-call-clean)
-                  (& summaries.global-cell.len-eq)
-                  (& summaries.global-cell.len-eq-clean)
-                  ctx
-                  verified?
-                  func))
+                verified?
+                (opt-pass-move
+                  s
+                  (opt-bce-version-function-with-context-result
+                    type-segment-bases
+                    (& summaries.direct-call-clean)
+                    (& summaries.global-cell.len-eq)
+                    (& summaries.global-cell.len-eq-clean)
+                    ctx
+                    admitted?
+                    func)))
               "bce_version")]
           (set! opt-bce-in-priced-pipeline? false)
           res))]
@@ -98314,10 +98450,11 @@
     ;; `__bce_guard`, which is what licenses dropping the loop (see the pass
     ;; header).
     [s
-      (opt-stage-loop
+      (opt-stage-ssa-loop
         "fill_call"
         s
-        (opt-fill-call-function-with-context-result (& ctx) verified? (& func)))]
+        verified?
+        (opt-fill-call-function-with-context-result (& ctx) admitted? (& func)))]
     ;; Element copies become one tl_mem_copy_fwd (bytes) or tl_mem_copy8_fwd
     ;; (i64/u64 slots) call, and for the same reason fills do: it has to happen
     ;; BEFORE the unroller, both because the unrolled body is what costs 3.5
@@ -98325,10 +98462,11 @@
     ;; and because the rewrite reads the versioner's own freshly built
     ;; `__bce_guard` for its trip-count fact (see the pass header).
     [s
-      (opt-stage-loop
+      (opt-stage-ssa-loop
         "copy_call"
         s
-        (opt-copy-call-function-with-context-result (& ctx) verified? (& func)))]
+        verified?
+        (opt-copy-call-function-with-context-result (& ctx) admitted? (& func)))]
     ;; Canonical counted-loop unrolling (x4) runs on the versioned blocks. A
     ;; successful rewrite versions at most one loop per pipeline iteration and
     ;; rebuilds the context for the new CFG, so the stages below keep valid
@@ -98360,13 +98498,14 @@
     ;; it has to see their output rather than take their input away. The
     ;; retired form is handed straight to affine-fold/GVN below.
     [s
-      (opt-stage-loop
+      (opt-stage-ssa-loop
         "lftr"
         s
+        verified?
         (opt-lftr-function-with-context-result
           type-segment-bases
           (& ctx)
-          verified?
+          admitted?
           (& func)))]
     ;; LFTR materializes an end pointer in an inner loop's preheader after the
     ;; ordinary LICM run. Give that fresh invariant (and any induction-created
@@ -98374,13 +98513,14 @@
     ;; otherwise an enclosing repetition loop recomputes it forever because the
     ;; fixpoint rebuilds the LFTR shape after each earlier LICM run.
     [s
-      (opt-stage-loop
+      (opt-stage-ssa-loop
         "post_lftr_licm"
         s
+        verified?
         (opt-licm-function-with-context-result-and-direct-call-clean
           type-segment-bases
           (& ctx)
-          verified?
+          admitted?
           (& summaries.direct-call-clean)
           (& summaries.return-alias)
           (& summaries.global-cell)
@@ -98395,13 +98535,14 @@
     ;; array base is still defined INSIDE the body, so the address is not yet
     ;; recognizable as base-plus-invariant.
     [s
-      (opt-stage-loop
+      (opt-stage-ssa-loop
         "gep_offset"
         s
+        verified?
         (opt-gep-offset-function-with-context-result
           type-segment-bases
           (& ctx)
-          verified?
+          admitted?
           (& func)))]
     ;; Affine chain folding must see the unroller's output INSIDE the same
     ;; pipeline iteration: a lowered while loop spends iteration 1 on
@@ -98429,25 +98570,33 @@
     [s
       (opt-stage
         "global_gvn"
-        (opt-pass-with-func
-          (opt-global-value-number-function-with-context-cached
-            type-segment-bases
-            (& (opt-pass-ctx (& s)))
-            verified?
-            (&mut s.uses)
-            (opt-pass-func s))
-          s))]
+        (opt-pass-ssa-only
+          "global_gvn"
+          s
+          verified?
+          (opt-pass-with-admitted-func
+            admitted?
+            (opt-global-value-number-function-with-context-cached
+              type-segment-bases
+              (& (opt-pass-ctx (& s)))
+              admitted?
+              (&mut s.uses)
+              (opt-pass-func s))
+            s)))]
     [s
       (opt-stage
         "divrem_safety"
-        (opt-pass-with-immutable-blocks
-          (opt-divrem-safety-blocks-with-context
+        (opt-pass-with-ssa-preserving-func
+          (opt-function-with-frame-blocks
+            (& s.func)
             (opt-pass-frame s)
-            type-segment-bases
-            (& summaries.representations)
-            (opt-pass-ctx (& s))
-            (& (opt-pass-params s))
-            (opt-pass-blocks s))
+            (opt-divrem-safety-blocks-with-context
+              (opt-pass-frame s)
+              type-segment-bases
+              (& summaries.representations)
+              (opt-pass-ctx (& s))
+              (& (opt-pass-params s))
+              (opt-pass-blocks s)))
           s))]
     [s
       (opt-stage
@@ -98471,7 +98620,7 @@
     [s
       (opt-stage-unobserved
         "gep_split"
-        (opt-pass-with-immutable-func
+        (opt-pass-with-verified-func
           (opt-gep-split-function type-segment-bases (& s.func))
           s))]
     ;; Second rotation round. `flag_exit` is what makes a guarded compare loop
@@ -98522,10 +98671,12 @@
     [s
       (if summaries.optimize-for-size
         s
-        (opt-stage-loop
-          "rotate_ssa"
-          s
-          (opt-uniform-phi-rotate-with-context func ctx)))]
+        (let
+          [verdict : OptSsaVerdict (opt-pass-ssa-verdict (& s))]
+          (opt-stage-loop
+            "rotate_ssa"
+            s
+            (opt-uniform-phi-rotate-with-context func ctx verdict))))]
     ;; Sink loop-closing compares next to their branches so the backend's
     ;; compare+branch fusion fires past the flag-safe pointer-increment Gep
     ;; (the counted-fill shape's setl/movzbq/test/jne becomes cmp;jcc).
@@ -98555,17 +98706,19 @@
     ;; backend's memory-operand fold requires: running below it would separate
     ;; pairs it had just made adjacent.
     [s
-      (opt-stage
-        "guard_sink"
-        (if (opt-pass-verify-entry! "guard_sink" (&mut s))
-          (opt-pass-with-verified-instructions
-            (opt-guard-sink-function-pass
-              (& summaries.global-cell)
-              (& (opt-pass-ctx (& s)))
-              true
-              (opt-pass-func s))
-            s)
-          s))]
+      (if cold-speed?
+        s
+        (opt-stage
+          "guard_sink"
+          (if (opt-pass-verify-entry! "guard_sink" (&mut s))
+            (opt-pass-with-verified-instructions
+              (opt-guard-sink-function-pass
+                (& summaries.global-cell)
+                (& (opt-pass-ctx (& s)))
+                true
+                (opt-pass-func s))
+              s)
+            s)))]
     ;; BCE versioning runs after the early bool-branch pass and may be the
     ;; final CFG rewrite at the two-iteration fixpoint cap. Lower its
     ;; materialized And guards here, after the passes that consume a single
@@ -98845,7 +98998,8 @@
         type-segment-bases
         func
         remaining
-        summaries)]
+        summaries
+        false)]
     (Result state.func state.changed?)))
 
 (define (optimize-function-fixed-state
@@ -98853,7 +99007,8 @@
   [type-segment-bases : i64]
   [func : ir.CompilerIrFunction]
   [remaining : i64]
-  [summaries : (& OptProgramSummaries)]) : OptPassState
+  [summaries : (& OptProgramSummaries)]
+  [cold-speed? : bool]) : OptPassState
   (let
     [summary : OptProgramSummaries
       (owned_view.compiler-owned-reference-shared-view summaries)]
@@ -98874,7 +99029,8 @@
           (optimize-function-round-with-summaries
             pools
             s
-            (compiler-opt-global-shared-view summary)))
+            (compiler-opt-global-shared-view summary)
+            cold-speed?))
         (when
           (opt-function-eq type-segment-bases (& before) (& s.func))
           (set! s.changed? changed?)
@@ -100345,14 +100501,18 @@
           (match (& func)
             [(Function _ _ _ _ _ _ cold?) cold?])]
         [size-opt? : bool (or (opt_level.opt-level-size? level) func-cold?)]
+        [cold-speed? : bool (and func-cold? (opt_level.opt-level-speed? level))]
         [_size : unit (set! summaries.optimize-for-size size-opt?)]
         [s : OptPassState
           (optimize-function-fixed-state
             pools
             type-segment-bases
             func
-            (optimize-function-max-iterations)
-            (& summaries))]
+            (if cold-speed?
+              1
+              (optimize-function-max-iterations))
+            (& summaries)
+            cold-speed?)]
         [_late-addr-taken : unit (opt-function-addr-taken-invalidate!)]
         ;; IT-2 rides the same below-the-fixpoint slot, immediately below
         ;; GAP-1's sweep: that sweep is the last thing that can still decide a

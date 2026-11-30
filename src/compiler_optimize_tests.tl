@@ -54192,6 +54192,12 @@ done:
 (test
   opt-rotate-ssa-homed-candidate-commits-only-when-verified
   (let
+    [debug : opt.CompilerOptDebugScope
+      (opt.compiler-opt-debug-enter!
+        (cis.InternStructuralSessionHandle 0)
+        false
+        ""
+        true)]
     [regions : opt.OptRoundRegions (opt.opt-round-regions-new)]
     (opt.opt-round-regions-enter! (& regions) 1)
     (opt.opt-round-regions-enter-work! (& regions))
@@ -54231,6 +54237,7 @@ done:
       (opt.opt-function-addr-taken-install!
         0
         (& (ir.compiler-ir-block-list-empty)))
+      (opt.compiler-opt-debug-leave! debug)
       (test.assert-true
         (match failed
           [(No) true]
@@ -87107,6 +87114,100 @@ done:
       0
       "collection-local descriptor replacement leaves the shared empty slots unchanged")
     unit))
+
+(test
+  pass-state-caches-ssa-acceptance-and-refusal
+  (let
+    [func (opt-test-function (irt.instrs "%0 = mov 1 : i64\nreturn %0"))]
+    [state
+      (opt.opt-pass-ensure-context
+        (opt.opt-pass-state
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (profile_state.compiler-profile-state-new)
+          false
+          func
+          false))]
+    (test.assert-true
+      (opt.opt-pass-verify-entry! "first" (&mut state))
+      "valid SSA")
+    (test.assert-true
+      (opt.opt-pass-verify-entry! "second" (&mut state))
+      "cached acceptance")
+    (test.assert-true
+      (match (opt.opt-pass-ssa-verdict (& state))
+        [(Accepted) true]
+        [_ false])
+      "acceptance is cached")
+    (set!
+      state
+      (opt.opt-pass-with-blocks
+        (irt.blocks "entry:\n%0 = mov 1 : i64\n%0 = mov 2 : i64\nreturn %0")
+        state))
+    (test.assert-true
+      (match (opt.opt-pass-ssa-verdict (& state))
+        [(Unchecked) true]
+        [_ false])
+      "a new generation invalidates acceptance")
+    (test.assert-true
+      (not (opt.opt-pass-verify-entry! "first" (&mut state)))
+      "duplicate definitions refuse SSA")
+    (test.assert-true
+      (not (opt.opt-pass-verify-entry! "second" (&mut state)))
+      "cached refusal")
+    (test.assert-true
+      (match (opt.opt-pass-ssa-verdict (& state))
+        [(Refused) true]
+        [_ false])
+      "refusal is cached")
+    (set!
+      state
+      (opt.opt-pass-with-blocks
+        (irt.blocks "entry:\n%0 = mov 2 : i64\nreturn %0")
+        state))
+    (test.assert-true
+      (match (opt.opt-pass-ssa-verdict (& state))
+        [(Unchecked) true]
+        [_ false])
+      "a new generation invalidates refusal")
+    (test.assert-true
+      (opt.opt-pass-verify-entry! "fixed" (&mut state))
+      "valid again")))
+
+(test
+  verifier-diagnostic-postcheck-gating
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (cis.InternStructuralSessionHandle 0)]
+    [previous : opt.CompilerOptDebugScope
+      (opt.compiler-opt-debug-enter! session false "" false)]
+    (test.assert-true
+      (opt.opt-verify-ok?
+        (&
+          (opt.opt-verify-post
+            "rotate_ssa"
+            (opt.ResultCompilerOptimizeVerify.Err "probe"))))
+      "ordinary builds skip the rotation postcheck")
+    (test.assert-true
+      (not
+        (opt.opt-verify-ok?
+          (&
+            (opt.opt-verify-post
+              "preheaders"
+              (opt.ResultCompilerOptimizeVerify.Err "probe")))))
+      "ordinary builds retain rejecting checks")
+    (opt.compiler-opt-debug-leave! previous)
+    (let
+      [previous : opt.CompilerOptDebugScope
+        (opt.compiler-opt-debug-enter! session false "" true)]
+      (test.assert-true
+        (not
+          (opt.opt-verify-ok?
+            (&
+              (opt.opt-verify-post
+                "rotate_ssa"
+                (opt.ResultCompilerOptimizeVerify.Err "probe")))))
+        "--verify-ir runs the rotation postcheck")
+      (opt.compiler-opt-debug-leave! previous))))
 
 (test
   full-verifier-pass-mutation-coverage

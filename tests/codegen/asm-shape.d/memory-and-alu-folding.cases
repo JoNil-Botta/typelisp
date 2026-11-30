@@ -19,7 +19,7 @@ case global-handle-cse
 source tests/integration/global_handle_cse.tl
 in fn _tl_global_handle_cse_probe
 count-fixed = 1 _tl_global_handle_cse_gtab(%rip)
-match call (\.L_tl_abort_)?tl_oob_abort
+match call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 
 # GAP4: one length load and one data load survive the interleaved stores, and
 # the store goes through the forwarded data register. With inline 16-byte
@@ -52,7 +52,7 @@ source tests/integration/cmp_fold_load.tl
 in fn _tl_cmp_fold_load_check
 contains cmpq %rsi, 8(%rdi)
 not-match ^[[:space:]]+movq .*\(%r[^)]*\), %r
-not-match call (\.L_tl_abort_)?tl_oob_abort
+not-match call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 
 # M6-I: a scalar global read folds into the compare's rip-relative operand, on
 # either side, with the unfolded branch sense; a twice-read local refuses.
@@ -99,11 +99,12 @@ in fn _tl_global_len_fold_probe_sum
 count = 1 ^[[:space:]]+leaq _tl_global_len_fold_glf_items\(%rip\), %r[a-z0-9]+$
 count = 2 ^[[:space:]]+cmpq 8\(%r[a-z0-9]+\), %r[a-z0-9]+$
 capture handle ^[[:space:]]+leaq _tl_global_len_fold_glf_items\(%rip\), (%r[a-z0-9]+)$
+capture handle_reg ^[[:space:]]+leaq _tl_global_len_fold_glf_items\(%rip\), %(r[a-z0-9]+)$
 match ^[[:space:]]+cmpq 8\({{handle}}\), %r[a-z0-9]+$
 match ^[[:space:]]+movq \({{handle}}\), %r
 narrow from:^\.[A-Za-z0-9_.]*bounds_ok\.[0-9]+\.cold:$
-match ^[[:space:]]+(pushq 8\({{handle}}\)|movq 8\({{handle}}\), %r8)$
-contains call .L_tl_abort_tl_oob_abort_at
+# The length staging is the shared thunk's, spelled in its name (COLD-2).
+match ^[[:space:]]+call tl_abort_thunk\.o\.(.*_)?(pushq\.8P{{handle_reg}}Q|movq\.8P{{handle_reg}}QC\.r8)(_|$)
 
 # RMW-2 / INL-6: each `g = g op k` update of a global cell is one
 # memory-operand instruction with no staging load before or store after it,

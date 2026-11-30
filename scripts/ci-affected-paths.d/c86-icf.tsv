@@ -1,2 +1,0 @@
-path	required	advisory	reason
-tests/integration/c86_icf.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Identical code folding of twin helpers is pinned through asm-shape.d/c86-icf.cases.

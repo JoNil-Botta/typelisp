@@ -12,7 +12,9 @@ set -eu
 #    tests/fixtures/win64-seh/savereg-oracle.expected.
 # 2. Virtual unwind. tests/fixtures/win64-seh/win64_seh_unwind.tl at
 #    --opt-level 2 must keep seh-victim-framed as a described rbp frame and
-#    seh-victim-fpo as a push prologue. Linked with driver.s.in, its probe
+#    seh-victim-fpo as a push prologue, and seh-victim-anchored must reach the
+#    probe through a cold %rbp-anchored frame below 1 KiB (UWOP_SET_FPREG).
+#    Linked with driver.s.in, its probe
 #    unwinds through each victim with RtlVirtualUnwind and must recover every
 #    nonvolatile register the driver seeded, and the driver's %rsp and %rip.
 
@@ -118,6 +120,16 @@ printf 'seh-victim-framed:\n%s\nseh-victim-fpo:\n%s\n' "$framed" "$fpo"
     && [ "$(count_rows "$fpo" 'SAVE_NONVOL')" -eq 0 ] \
     && [ "$(count_rows "$fpo" 'SET_FPREG')" -eq 0 ] \
     || fail "seh-victim-fpo is not a push prologue"
+# A cold frame of 128..1023 bytes anchored at %rbp = %rsp + A.
+anchored=$(function_rows "$WORK/fixture.rows" '_tl_win64_seh_unwind_seh_anchored_frame')
+printf 'seh-anchored-frame:\n%s\n' "$anchored"
+anchored_alloc=$(printf '%s\n' "$anchored" | sed -n 's/.*ALLOC_[A-Z]* size=\([0-9]*\)$/\1/p')
+[ "$(count_rows "$anchored" '^FrameRegister: RBP ')" -eq 1 ] \
+    && [ "$(count_rows "$anchored" 'SET_FPREG reg=RBP, offset=')" -eq 1 ] \
+    && [ "$(count_rows "$anchored" 'PUSH_NONVOL reg=RBP$')" -eq 1 ] \
+    && [ "$(count_rows "$anchored" 'ALLOC_')" -eq 1 ] \
+    && [ "$anchored_alloc" -ge 128 ] && [ "$anchored_alloc" -le 1023 ] \
+    || fail "seh-anchored-frame is not a described %rbp-anchored frame of 128..1023 bytes"
 
 # Small Platform leaf entries share the driver's RSI/RDI preservation frame
 # (8-byte alignment frame; the Internal body reserves no shadow space, #8438).
@@ -148,5 +160,6 @@ cat "$WORK/run.out"
 [ "$status" -eq 0 ] \
     && grep -q '^framed mismatch=0 ' "$WORK/run.out" \
     && grep -q '^fpo mismatch=0 ' "$WORK/run.out" \
+    && grep -q '^anchored mismatch=0 ' "$WORK/run.out" \
     || fail "virtual unwind through the win64 SEH fixture did not recover the seeded registers (exit $status)"
 echo "win64 SEH virtual unwind recovered every seeded register"

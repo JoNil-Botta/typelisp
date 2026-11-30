@@ -1,0 +1,44 @@
+# %rbp frame anchoring of cold functions (gate
+# stage2-regalloc-backend-asm-shape-gates): a cold function whose register
+# plan leaves %rbp unused is anchored at `%rbp = %rsp + A` whenever the anchor
+# scorer's net byte estimate clears its margin, with no frame-size cutoff. See tests/integration/c86_rbp_anchor.tl.
+
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
+
+# A frame below 1 KiB with many slot accesses: the prologue pushes %rbp and
+# anchors it inside the frame, and the slots are addressed as disp8(%rbp).
+case rbp-anchor-cold-sub-kib-frame
+source tests/integration/c86_rbp_anchor.tl
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_c86_rbp_anchor_wide_frame
+after ^_tl_c86_rbp_anchor_wide_frame:$
+next-line ^[[:space:]]+pushq %rbp$
+after ^[[:space:]]+pushq %rbp$
+next-line ^[[:space:]]+subq \$[1-9][0-9][0-9], %rsp$
+after ^[[:space:]]+subq \$[1-9][0-9][0-9], %rsp$
+next-line ^[[:space:]]+leaq (112|128|240)\(%rsp\), %rbp$
+count >= 24 ^[[:space:]]+mov[a-z]* .*-?[0-9]{1,3}\(%rbp\)
+not-match ^[[:space:]]+mov[a-z]* .*[0-9]{3}\(%rsp\)
+after ^[[:space:]]+addq \$[0-9]+, %rsp$
+next-line ^[[:space:]]+popq %rbp$
+after ^[[:space:]]+popq %rbp$
+next-line ^[[:space:]]+ret$
+
+# A few outgoing stack arguments do not pay for an anchor.
+case rbp-anchor-cold-unprofitable-frame
+source tests/integration/c86_rbp_anchor.tl
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_c86_rbp_anchor_narrow_frame
+not-contains %rbp
+
+# Debug info never anchors: the frame slots stay %rsp-addressed.
+case rbp-anchor-off-with-debug-info
+source tests/integration/c86_rbp_anchor.tl
+args -g
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_c86_rbp_anchor_wide_frame
+count >= 20 ^[[:space:]]+mov[a-z]* .*[0-9]{3}\(%rsp\)
+not-match ^[[:space:]]+leaq [0-9]+\(%rsp\), %rbp$

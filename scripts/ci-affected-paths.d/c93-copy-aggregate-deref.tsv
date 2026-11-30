@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/copy_aggregate_deref.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Scalar field reads through a reference to a memory-class Copy struct are pinned through asm-shape.d/copy-aggregate-deref.cases.

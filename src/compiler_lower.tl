@@ -69489,6 +69489,39 @@
         [_ false])]
     [(Err _) false]))
 
+(define (lower-tail-call-declaration-handle
+  [ctx : tc_core.TcContext]
+  [type-env : tc_core.TcTypeEnv]
+  [name : i64]) : i64
+  (let
+    [first-dot : i64
+      (tc_core.tc-name-first-dot-id
+        (tc_core.tc-context-structural-session ctx)
+        name)]
+    (if (< first-dot 0)
+      (tc_core.tc-call-direct-value-handle ctx (Var name))
+      ;; Direct lowering emits the source symbol. A dotted access must have
+      ;; an exact function binding which agrees with the resolved declaration.
+      ;; Leave aliases requiring a rewrite and local fields to ordinary calls.
+      (let
+        [missing : i64 (csym.compiler-symbols-missing-handle)]
+        [handle : i64
+          (csym.compiler-symbols-lookup-value-id-or
+            (tc_core.tc-context-symbols ctx)
+            name
+            missing)]
+        (if (and
+          (lower-function-define-handle? handle)
+          (not
+            (tc_core.tc-source-leading-segment-wins-over-exact-id-from-dot?
+              ctx
+              type-env
+              name
+              first-dot))
+          (= handle (tc_core.tc-move-value-symbol-handle-id ctx name)))
+          handle
+          missing)))))
+
 (define (lower-tail-call-direct-supported?
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -69512,7 +69545,7 @@
       false]
     [(lower-tail-call-self-target? state name) true]
     [(lower-function-define-handle?
-        (tc_core.tc-call-direct-value-handle ctx (Var name)))
+        (lower-tail-call-declaration-handle ctx type-env name))
       (match (lower-lookup-type-id
         ctx
         (lower-state-type-cache state)

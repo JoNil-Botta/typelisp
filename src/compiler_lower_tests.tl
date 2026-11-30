@@ -7720,10 +7720,20 @@
 (define (make [n : i64]) : Big (Big n n n))
 (define (new) : Big (make 4))
 "]
+    [consumer : String
+      "(module use)
+(import bag)
+(import bag as b)
+(define (invoke [n : i64]) : bag.Big (bag.make n))
+(define (invoke-alias [n : i64]) : b.Big (b.make n))
+"]
     [orders : (Array String 2)
       (array
-        (str_cat.str-cat (string.copy (& foreign)) (string.copy (& bag)))
-        (str_cat.str-cat bag foreign))]
+        (str_cat.str-cat
+          (string.copy (& foreign))
+          (string.copy (& bag))
+          (string.copy (& consumer)))
+        (str_cat.str-cat bag foreign consumer))]
     (for [source (& orders)]
       (match (lower-test-functions
         (lower.lower-compiler-source (string.copy source)))
@@ -7732,6 +7742,20 @@
             (lower-test-function-tail-call-count functions "bag/new" "bag/make")
             1
             "forward the result slot to the function defined in bag")
+          (test.assert-i64-eq
+            (lower-test-function-tail-call-count
+              functions
+              "use/invoke"
+              "bag/make")
+            1
+            "forward the result slot through a qualified import")
+          (test.assert-i64-eq
+            (lower-test-function-call-count
+              functions
+              "use/invoke-alias"
+              "bag/make")
+            1
+            "the ordinary aliased call retains its target")
           (test.assert-i64-eq
             (lower-test-function-call-count
               functions

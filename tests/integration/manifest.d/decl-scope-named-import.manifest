@@ -1,0 +1,1 @@
+decl_scope_named_import|all|-,0,2|tests/integration/decl_scope_named_import.tl|9|-|-|decl_scope_dep.tl decl_scope_provider.tl decl_scope_named_provider.tl|-

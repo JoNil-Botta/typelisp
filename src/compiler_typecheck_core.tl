@@ -102792,6 +102792,7 @@
   (active-outputs tc_i64_i64_map.Map)
   (deferred-scopes tc_i64_i64_map.Map)
   (bindings tc_i64_i64_map.Map)
+  (module-aliases tc_i64_i64_map.Map)
   (imports tc_i64_i64_map.Map)
   (import-next tc_i64_i64_map.Map))
 
@@ -114290,6 +114291,7 @@
                 (tc_i64_i64_map.with-capacity 8)
                 (tc_i64_i64_map.with-capacity 16)
                 (tc_i64_i64_map.with-capacity 8)
+                (tc_i64_i64_map.with-capacity 8)
                 (tc_i64_i64_map.with-capacity 8)))]
           (set!
             address
@@ -114389,6 +114391,22 @@
         (when
           (>= local 0)
           (return (macro-hygiene-global-id session local member false)))
+        (when
+          (>= leading 0)
+          (let
+            [target : i64
+              (tc_i64_i64_map.get-value-or
+                (& scopes.module-aliases)
+                (csym.compiler-composite-pair-key-id current leading)
+                -1)]
+            (when
+              (>= target 0)
+              (return
+                (macro-hygiene-global-id
+                  session
+                  target
+                  (ci.intern-dotted-tail-id member)
+                  false)))))
         (let
           [edge : i64
             (tc_i64_i64_map.get-value-or (& scopes.imports) current -1)]
@@ -130470,67 +130488,71 @@
               (& call-expr)
               "typecheck: import macro placeholder must contain a call")))])))
 
-;; The trailing import marker records the module actually materialized by
-;; the normal import expander, including the memoized expansion path.
-(define (macro-publish-flat-output-scope
+;; The trailing marker is the binding the loader actually committed. Loaded
+;; dependency rows preceding it belong to their own importers.
+(define (macro-publish-output-import
   [state : TcMacroState]
   [owner-id : i64]
   [key-id : i64]
   [expanded : (& ast.AstDeclList)]) : unit
   (when
-    (>= key-id 0)
-    (let
-      [n : i64 (ast.ast-decl-list-len expanded)]
-      (when
-        (> n 0)
-        (match (ast.ast-decl-list-ref-borrowed expanded (- n 1))
-          [(Import
-              _
-              (Spec (or (Module) (ModuleAll)) _ (Some target) (Some alias) _))
-            (when
-              (= alias cbi.compiler-builtin-id-fix-empty)
+    (and (>= key-id 0) (> expanded.len 0))
+    (match (ast.ast-decl-list-ref-borrowed expanded (- expanded.len 1))
+      [(Import _ (Spec kind _ (Some target) (Some alias) _))
+        (let
+          [cell : (MutPtr MacroDeclScopeState) (macro-decl-scopes state)]
+          [scopes : MacroDeclScopeState
+            (unsafe
+              (ptr-read cell))]
+          [scope : i64
+            (tc_i64_i64_map.get-value-or
+              (& scopes.active-outputs)
+              (macro-decls-output-scope-id owner-id key-id)
+              -1)]
+          (in-arena
+            (unsafe
+              (arena.from-raw-handle (macro-expand-scratch-arena-get state)))
+            (while (>= scope 0)
               (let
-                [cell : (MutPtr MacroDeclScopeState) (macro-decl-scopes state)]
-                [scopes : MacroDeclScopeState
-                  (unsafe
-                    (ptr-read cell))]
-                [scope : i64
-                  (tc_i64_i64_map.get-value-or
-                    (& scopes.active-outputs)
-                    (macro-decls-output-scope-id owner-id key-id)
-                    -1)]
-                (in-arena
-                  (unsafe
-                    (arena.from-raw-handle
-                      (macro-expand-scratch-arena-get state)))
-                  (while (>= scope 0)
-                    (let
-                      [edge : i64
-                        (csym.compiler-composite-pair-key-id scope target)]
-                      (when
-                        (=
-                          (tc_i64_i64_map.get-value-or
-                            (& scopes.import-next)
-                            edge
+                [key : i64 (csym.compiler-composite-pair-key-id scope alias)]
+                (match kind
+                  [(ModuleItem _)
+                    (tc_i64_i64_map.insert-ref!
+                      (&mut scopes.bindings)
+                      key
+                      (macro-source-module-id owner-id))]
+                  [(or (Module) (ModuleAll))
+                    (if (!= alias cbi.compiler-builtin-id-fix-empty)
+                      (tc_i64_i64_map.insert-ref!
+                        (&mut scopes.module-aliases)
+                        key
+                        target)
+                      (let
+                        [edge : i64
+                          (csym.compiler-composite-pair-key-id scope target)]
+                        (when
+                          (=
+                            (tc_i64_i64_map.get-value-or
+                              (& scopes.import-next)
+                              edge
+                              -2)
                             -2)
-                          -2)
-                        (tc_i64_i64_map.insert-ref!
-                          (&mut scopes.import-next)
-                          edge
-                          (tc_i64_i64_map.get-value-or
-                            (& scopes.imports)
+                          (tc_i64_i64_map.insert-ref!
+                            (&mut scopes.import-next)
+                            edge
+                            (tc_i64_i64_map.get-value-or
+                              (& scopes.imports)
+                              scope
+                              -1))
+                          (tc_i64_i64_map.insert-ref!
+                            (&mut scopes.imports)
                             scope
-                            -1))
-                        (tc_i64_i64_map.insert-ref!
-                          (&mut scopes.imports)
-                          scope
-                          edge))
-                      (set!
-                        scope
-                        (ci.intern-composite-right-id-unchecked scope)))))
-                (unsafe
-                  (ptr-write! cell scopes))))]
-          [_ unit])))))
+                            edge))))]
+                  [_ unit])
+                (set! scope (ci.intern-composite-right-id-unchecked scope)))))
+          (unsafe
+            (ptr-write! cell scopes)))]
+      [_ unit])))
 
 (define (macro-expand-decl-with-path
   [ctx : TcContext]
@@ -130577,14 +130599,11 @@
                     false)]
                 (match (& result)
                   [(Ok expanded _)
-                    (match (& alias)
-                      [(No)
-                        (macro-publish-flat-output-scope
-                          (tc-context-macro-state ctx)
-                          module-id
-                          (tc-macro-call-site-state-active-decl site-state).key-id
-                          expanded)]
-                      [(Some _) unit])]
+                    (macro-publish-output-import
+                      (tc-context-macro-state ctx)
+                      module-id
+                      (tc-macro-call-site-state-active-decl site-state).key-id
+                      expanded)]
                   [_ unit])
                 result)]
             [(MacroDecls call-id context)
@@ -133330,7 +133349,7 @@
                                 [_scope : unit
                                   (match generated-meta
                                     [(Some _ _ _ key)
-                                      (macro-publish-flat-output-scope
+                                      (macro-publish-output-import
                                         macro-state
                                         cur-module-id
                                         (ci.intern key)

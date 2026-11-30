@@ -1,442 +1,336 @@
-;# stdlib/sync.tl - Safe synchronization helpers over the raw thread substrate.
-;#
-;# Provides first concrete synchronization surfaces for native threads:
-;# `(channel i64)` for copyable scalar ownership transfer,
-;# `ChannelI64PairChannel` for a move-based two-field aggregate channel,
-;# `ChannelString` for atomic arena-owned text messages, and `(mutex i64)` for
-;# shared scalar mutation through a lexical cleanup guard. Channel handles are
-;# small copyable values; a mutex handle is a move-only checked registry
-;# authority (`stdlib.concurrency_registry`) that `share` duplicates. Shared
-;# state lives in runtime-owned OS memory and is serialized with
-;# semaphore-backed synchronization.
-;#
-;# `ChannelString` accepts heap-backed messages only when their storage is owned
-;# by a spanning atomic arena. `(mutex i64)` makes the protected scalar race-free
-;# only while mutation goes through its lexical guard; atomic arena allocation
-;# alone does not protect ordinary mutable storage.
-;# Raw address/slot atomics, OS handles, allocation/free, and raw handle
-;# reconstruction carry declaration-level unsafe effects. Typed operations
-;# discharge those effects only for their own live runtime-owned cells:
-;# i64 slots are eight-byte aligned, semaphore release/acquire publishes ring
-;# entries, and close succeeds only under each type's live-user protocol.
-;# Public channel record construction is not a capability check; callers that
-;# forge channel records are outside this proof and need checked capabilities.
-;# A mutex handle or guard constructed in safe code is harmless: every mutex
-;# operation validates its registry authority, and guard access and cleanup act
-;# only for the registered holder.
-;# The direct `SyncI64Channel` operations are raw-record adapters; generated
-;# `(channel i64)`/`(mutex i64)` own the safe i64 surface.
-;# Pair and String channels remain handwritten safe typed APIs until #7718
-;# supplies sealed checked capabilities for every channel family.
-;#
-;# Usage: `(import stdlib.sync)`
-;# Generated `max-capacity` and `raw-field-count` are zero-argument accessors.
-;# Generated `(empty-raw)` returns a zero-valued raw i64 channel sentinel.
-;#
-;# ```typelisp
-;# (import stdlib.sync)
-;# (import (sync.channel i64) as channel_i64)
-;#
-;# (define ok : bool
-;#   (match (channel_i64.create 2)
-;#     [(channel_i64.CreateErr _) false]
-;#     [(channel_i64.CreateOk ch)
-;#       (begin
-;#         (channel_i64.close ch)
-;#         true)]))
-;# ```
+;# Generated checked channels and mutexes for native threads.
+;# Each channel authority must be released, and one live authority must close
+;# the resource once all operations have finished. Close discards queued values.
+;# Arena-backed payload storage stays owned by its spanning atomic arena.
 (import stdlib.comptime)
 (import stdlib.concurrency_registry as registry)
 (import stdlib.thread)
 
-;: Emit a generated bounded channel module for copyable scalar messages.
-;:
-;: The first generated surface supports `i64` and uses the same seven-field
-;: runtime handle, allocation, semaphore, and ring-buffer protocol as the raw
-;: `SyncI64Channel` substrate.
-;: Generated raw load/store and `to-raw` are unsafe; ordinary send/recv/close
-;: re-enter the raw substrate only for a handle returned by `create`.
+;: Generate a bounded ring with an issued, payload-specific authority.
 (defmacro (channel [T : type]) : Module
   (let
     [module-name : comptime.Expr
       (comptime.expr-var
         (comptime.string-append "stdlib.sync.channel.generated." (type-key T)))]
-    (match (type-key T)
-      ["i64"
-        `(begin
-          (module ,module-name)
-          (import stdlib.sync as sync)
-          (defstruct Channel
-            (raw sync.SyncI64Channel (:opaque)))
-          (defenum CreateResult
-            (CreateOk Channel)
-            (CreateErr i64))
-          (defenum SendResult
-            (SendOk)
-            (SendErr i64))
-          (defenum RecvResult
-            (RecvOk i64)
-            (RecvErr i64))
-          (define (max-capacity) : i64
-            1048576)
-          (define (raw-field-count) : i64
-            sync.i64-channel-raw-field-count)
-          (define (empty-raw) : sync.SyncI64Channel
-            (sync.i64-channel-empty-raw))
-          (unsafe
-            (define (to-raw [channel : Channel]) : sync.SyncI64Channel
-              channel.raw))
-          (define (create-capacity-ok? [capacity : i64]) : bool
-            (sync.i64-channel-create-capacity-ok? capacity))
-          (define (create [capacity : i64]) : CreateResult
-            (match (unsafe
-              (sync.i64-channel-create capacity))
-              [(sync.SyncI64ChannelCreateOk raw) (CreateOk (Channel raw))]
-              [(sync.SyncI64ChannelCreateErr code) (CreateErr code)]))
-          (define (create-capacity-or [capacity : i64] [fallback : Channel]) : Channel
-            (match (create capacity)
-              [(CreateOk channel) channel]
-              [(CreateErr _) fallback]))
-          (define (send [channel : Channel] [value : i64]) : SendResult
-            (match (unsafe
-              (sync.i64-channel-send channel.raw value))
-              [(sync.SyncI64ChannelSendOk) (SendOk)]
-              [(sync.SyncI64ChannelSendErr code) (SendErr code)]))
-          (define (send-value-ok? [channel : Channel] [value : i64]) : bool
-            (match (send channel value)
-              [(SendOk) true]
-              [(SendErr _) false]))
-          (define (recv [channel : Channel]) : RecvResult
-            (match (unsafe
-              (sync.i64-channel-recv channel.raw))
-              [(sync.SyncI64ChannelRecvOk value) (RecvOk value)]
-              [(sync.SyncI64ChannelRecvErr code) (RecvErr code)]))
-          (define (recv-or [channel : Channel] [fallback : i64]) : i64
-            (match (recv channel)
-              [(RecvOk value) value]
-              [(RecvErr _) fallback]))
-          (define (close [channel : Channel]) : bool
+    `(begin
+      (module ,module-name)
+      (import stdlib.sync as sync)
+      (import stdlib.concurrency_registry as registry)
+      (defstruct Channel
+        (:cleanup release)
+        (authority registry.ConcurrencyAuthority (:opaque) (:owned)))
+      (defenum CreateResult
+        (:cleanup cleanup-create-result)
+        (CreateOk Channel (:owned))
+        (CreateErr i64))
+      (defenum ShareResult
+        (:cleanup cleanup-share-result)
+        (Shared Channel (:owned))
+        (ShareErr))
+      (defenum SendResult
+        (SendOk)
+        (SendErr i64 ,T)
+        (SendCommittedPoisoned))
+      (defenum RecvResult
+        (RecvOk ,T)
+        (RecvErr i64)
+        (RecvCommittedPoisoned ,T))
+      (define family-marker : i64
+        0)
+      (define (family) : i64
+        (unsafe
+          (cast (ptr->int (ptr-addr-of family-marker)) : i64)))
+      (define (max-capacity) : i64
+        sync.channel-max-capacity)
+      (define (create [capacity : i64]) : CreateResult
+        (match (unsafe
+          (sync.channel-register
+            (family)
+            capacity
+            (comptime (size-of ,(comptime.type-expr T)))
+            (comptime (align-of ,(comptime.type-expr T)))))
+          [(registry.ConcurrencyShareErr) (CreateErr 1)]
+          [(registry.ConcurrencyShared auth) (CreateOk (Channel auth))]))
+      (define (share [ch : (& ch Channel)]) : ShareResult
+        (match (registry.concurrency-share (& ch.authority) (family))
+          [(registry.ConcurrencyShareErr) (ShareErr)]
+          [(registry.ConcurrencyShared auth) (Shared (Channel auth))]))
+      (define (send [ch : (& ch Channel)] [value : ,T]) : SendResult
+        (let
+          [lease : registry.ConcurrencyLease
             (unsafe
-              (sync.i64-channel-close channel.raw)))
-          (unsafe
-            (define (store-raw!
-              [channel : Channel]
-              [dst : (&mut dst (__tl_dyn-array i64))]
-              [offset : i64]) : unit
-              (unsafe
-                (sync.i64-channel-store-raw! channel.raw dst offset))))
-          (unsafe
-            (define (load-raw
-              [src : (& src (__tl_dyn-array i64))]
-              [offset : i64]) : Channel
-              (Channel
+              (registry.concurrency-acquire (& ch.authority) (family) 7))]
+          (if lease.ok
+            (let
+              [slot : i64
                 (unsafe
-                  (sync.i64-channel-load-raw src offset))))))]
-      [_
-        `(begin
-          (module ,module-name))])))
+                  (sync.channel-reserve (& lease) true))]
+              (if (< slot 0)
+                (begin
+                  (unsafe
+                    (registry.concurrency-release lease))
+                  (SendErr 2 value))
+                (begin
+                  (unsafe
+                    (ptr-write!
+                      (ptr-offset
+                        (int->ptr (cast lease.field2 : u64) : (MutPtr ,T))
+                        slot)
+                      value))
+                  (if (unsafe
+                    (sync.channel-commit lease true slot))
+                    (SendOk)
+                    (SendCommittedPoisoned)))))
+            (SendErr 1 value))))
+      (define (recv [ch : (& ch Channel)]) : RecvResult
+        (let
+          [lease : registry.ConcurrencyLease
+            (unsafe
+              (registry.concurrency-acquire (& ch.authority) (family) 7))]
+          (if lease.ok
+            (let
+              [slot : i64
+                (unsafe
+                  (sync.channel-reserve (& lease) false))]
+              (if (< slot 0)
+                (begin
+                  (unsafe
+                    (registry.concurrency-release lease))
+                  (RecvErr 2))
+                (let
+                  [value : ,T
+                    (unsafe
+                      (ptr-read
+                        (ptr-offset
+                          (int->ptr (cast lease.field2 : u64) : (Ptr ,T))
+                          slot)))]
+                  (if (unsafe
+                    (sync.channel-commit lease false slot))
+                    (RecvOk value)
+                    (RecvCommittedPoisoned value)))))
+            (RecvErr 1))))
+      (define (close [ch : (& ch Channel)]) : bool
+        (unsafe
+          (sync.channel-close (& ch.authority) (family))))
+      (define (raw-field-count) : i64
+        2)
+      (unsafe
+        (define (store-raw!
+          [ch : (& ch Channel)]
+          [dst : (&mut dst (__tl_dyn-array i64))]
+          [offset : i64]) : bool
+          (if (or (< offset 0) (> offset (- (array-length dst) 2)))
+            false
+            (begin
+              (set!
+                (array-ref dst offset)
+                (registry.concurrency-authority-token (& ch.authority)))
+              (set!
+                (array-ref dst (+ offset 1))
+                (registry.concurrency-authority-address (& ch.authority)))
+              true))))
+      (unsafe
+        (define (load-raw [src : (& src (__tl_dyn-array i64))] [offset : i64]) : ShareResult
+          (if (or (< offset 0) (> offset (- (array-length src) 2)))
+            (ShareErr)
+            (match (unsafe
+              (registry.concurrency-share-identity-token
+                (array-ref src offset)
+                (array-ref src (+ offset 1))
+                (family)
+                7))
+              [(registry.ConcurrencyTokenErr) (ShareErr)]
+              [(registry.ConcurrencyToken token)
+                (Shared (Channel (registry.ConcurrencyAuthority token)))])))))))
 
-;: Emit a generated mutex module for protected scalar values.
-;:
-;: The `i64` surface is a checked resource: a `Mutex` owns one issued registry
-;: authority, `share` issues another for the same mutex, and every operation
-;: validates its handle before touching the cell or semaphore, so a forged,
-;: stale or closed handle fails closed. `lock` returns a `Guard` whose single
-;: grant token is registered as the holder; guard access and cleanup act only
-;: for the current holder, so a guard constructed in safe code cannot unlock or
-;: read anything. Raw word transfer (`store-raw!`/`load-raw`) is unsafe.
+;: Generate a checked mutex and a lexical guard for a sendable payload.
+;: Each instantiation uses the address of its own static marker as its
+;: registry family. A guard can exchange ownership of the cell's one value.
 (defmacro (mutex [T : type]) : Module
   (let
     [module-name : comptime.Expr
       (comptime.expr-var
         (comptime.string-append "stdlib.sync.mutex.generated." (type-key T)))]
     [set-name : comptime.Expr (comptime.expr-var "set!")]
-    (match (type-key T)
-      ["i64"
-        `(begin
-          (module ,module-name)
-          (import stdlib.sync as sync)
-          (import stdlib.concurrency_registry as registry)
-          (defstruct Mutex
-            (:cleanup release)
-            (authority registry.ConcurrencyAuthority (:owned)))
-          (define (unlock-grant [grant : (Box i64)]) : unit
-            (sync.i64-mutex-unlock-grant grant))
-          (defstruct Guard
-            (:cleanup unlock)
-            (grant (Box i64) (:cleanup unlock-grant)))
-          (defenum CreateResult
-            (:cleanup cleanup-create-result)
-            (CreateOk Mutex (:owned))
-            (CreateErr i64))
-          (defenum ShareResult
-            (:cleanup cleanup-share-result)
-            (Shared Mutex (:owned))
-            (ShareErr))
-          (define (raw-field-count) : i64
-            sync.i64-mutex-raw-field-count)
-          (define (empty) : Mutex
-            (Mutex (registry.ConcurrencyAuthority (box 0))))
-          (define (create [initial : i64]) : CreateResult
-            (match (unsafe
-              (sync.i64-mutex-register initial))
-              [(registry.ConcurrencyShareErr) (CreateErr 1)]
-              [(registry.ConcurrencyShared authority)
-                (CreateOk (Mutex authority))]))
-          (define (create-initial-or [initial : i64] [fallback : Mutex]) : Mutex
-            (match (unsafe
-              (sync.i64-mutex-register initial))
-              [(registry.ConcurrencyShareErr) fallback]
-              [(registry.ConcurrencyShared authority)
-                (release fallback)
-                (Mutex authority)]))
-          (define (create-initial-ok? [initial : i64]) : bool
-            (match (create initial)
-              [(CreateErr _) false]
-              [(CreateOk mutex) (close (& mutex))]))
-          (define (share [mutex : (& mutex Mutex)]) : ShareResult
-            (match (registry.concurrency-share
-              (& mutex.authority)
-              registry.concurrency-family-mutex-i64)
-              [(registry.ConcurrencyShareErr) (ShareErr)]
-              [(registry.ConcurrencyShared authority)
-                (Shared (Mutex authority))]))
-          (define (lock [mutex : (& mutex Mutex)]) : Guard
-            (Guard
+    [replace-name : comptime.Expr (comptime.expr-var "replace!")]
+    [scalar-ops : comptime.ExprList
+      (match (type-key T)
+        ["i64"
+          (match `(begin
+            (unsafe
+              (define (value-slot [guard : (& guard Guard)]) : i64
+                (unsafe
+                  (sync.mutex-guard-payload (family) (& guard.grant)))))
+            (define (get [guard : (& guard Guard)]) : i64
               (unsafe
-                (sync.i64-mutex-lock-grant (& mutex.authority)))))
-          (define (get [guard : (& guard Guard)]) : i64
-            (sync.i64-mutex-guard-apply (& guard.grant) 0 0))
-          (define (,set-name [guard : (& guard Guard)] [value : i64]) : unit
-            (let
-              [_stored : i64
-                (sync.i64-mutex-guard-apply (& guard.grant) 1 value)]
-              unit))
-          (define (add! [guard : (& guard Guard)] [delta : i64]) : i64
-            (sync.i64-mutex-guard-apply (& guard.grant) 2 delta))
-          (define (close [mutex : (& mutex Mutex)]) : bool
-            (sync.i64-mutex-close (& mutex.authority)))
-          (unsafe
-            (define (store-raw!
-              [mutex : (& mutex Mutex)]
-              [dst : (&mut dst (__tl_dyn-array i64))]
-              [offset : i64]) : bool
-              (match (unsafe
-                (registry.concurrency-share-token
-                  (& mutex.authority)
-                  registry.concurrency-family-mutex-i64))
-                [(registry.ConcurrencyTokenErr) false]
-                [(registry.ConcurrencyToken token)
-                  (set!
-                    (array-ref dst offset)
-                    (registry.concurrency-token-address (& token)))
-                  true])))
-          (unsafe
-            (define (load-raw
-              [src : (& src (__tl_dyn-array i64))]
-              [offset : i64]) : Mutex
-              (Mutex
-                (registry.ConcurrencyAuthority
+                (sync.read-i64 (value-slot guard) 0)))
+            (define (,set-name [guard : (& guard Guard)] [value : i64]) : unit
+              (unsafe
+                (sync.write-i64! (value-slot guard) 0 value)))
+            (define (add! [guard : (& guard Guard)] [delta : i64]) : i64
+              (let
+                [slot : i64
                   (unsafe
-                    (sync.i64-mutex-token-at (array-ref src offset))))))))]
-      [_
-        `(begin
-          (module ,module-name))])))
+                    (value-slot guard))]
+                [value : i64
+                  (+
+                    (unsafe
+                      (sync.read-i64 slot 0))
+                    delta)]
+                (unsafe
+                  (sync.write-i64! slot 0 value))
+                value)))
+            [(comptime.Expr.Begin decls) decls]
+            [_ (comptime.expr-list-empty)])]
+        [_ (comptime.expr-list-empty)])]
+    `(begin
+      (module ,module-name)
+      (import stdlib.sync as sync)
+      (import stdlib.concurrency_registry as registry)
+      (define family-marker : i64
+        0)
+      (unsafe
+        (define (family) : i64
+          (unsafe
+            (cast (ptr->int (ptr-addr-of family-marker)) : i64))))
+      (defstruct Mutex
+        (:cleanup release)
+        (authority registry.ConcurrencyAuthority (:owned) (:opaque)))
+      (define (unlock-grant [grant : (Box i64)]) : unit
+        (unsafe
+          (sync.mutex-unlock-grant (family) grant)))
+      (defstruct Guard
+        (:cleanup unlock)
+        (grant (Box i64) (:cleanup unlock-grant) (:opaque)))
+      (defenum CreateResult
+        (:cleanup cleanup-create-result)
+        (CreateOk Mutex (:owned))
+        (CreateErr i64))
+      (defenum ShareResult
+        (:cleanup cleanup-share-result)
+        (Shared Mutex (:owned))
+        (ShareErr))
+      (define (raw-field-count) : i64
+        sync.mutex-raw-field-count)
+      (define (empty) : Mutex
+        (Mutex (registry.ConcurrencyAuthority (box 0))))
+      (unsafe
+        (define (register-initial [initial : ,T]) : registry.ConcurrencyShareResult
+          (let
+            [cell : i64
+              (unsafe
+                (sync.mutex-allocate
+                  (comptime (size-of ,(comptime.type-expr T)))
+                  (comptime (align-of ,(comptime.type-expr T)))))]
+            (if (= cell 0)
+              (registry.ConcurrencyShareErr)
+              (let
+                [address : i64
+                  (unsafe
+                    (sync.read-i64 cell sync.mutex-cell-payload-slot))]
+                (unsafe
+                  (ptr-write!
+                    (int->ptr (cast address : u64) : (MutPtr ,T))
+                    initial))
+                (unsafe
+                  (sync.mutex-register (family) cell)))))))
+      (define (create [initial : ,T]) : CreateResult
+        (match (unsafe
+          (register-initial initial))
+          [(registry.ConcurrencyShareErr) (CreateErr 1)]
+          [(registry.ConcurrencyShared authority) (CreateOk (Mutex authority))]))
+      (define (create-initial-or [initial : ,T] [fallback : Mutex]) : Mutex
+        (match (unsafe
+          (register-initial initial))
+          [(registry.ConcurrencyShareErr) fallback]
+          [(registry.ConcurrencyShared authority)
+            (release fallback)
+            (Mutex authority)]))
+      (define (create-initial-ok? [initial : ,T]) : bool
+        (match (unsafe
+          (register-initial initial))
+          [(registry.ConcurrencyShareErr) false]
+          [(registry.ConcurrencyShared authority)
+            (unsafe
+              (sync.mutex-close (family) (& authority)))]))
+      (define (share [mutex : (& mutex Mutex)]) : ShareResult
+        (match (registry.concurrency-share
+          (& mutex.authority)
+          (unsafe
+            (family)))
+          [(registry.ConcurrencyShareErr) (ShareErr)]
+          [(registry.ConcurrencyShared authority) (Shared (Mutex authority))]))
+      (define (lock [mutex : (& mutex Mutex)]) : Guard
+        (Guard
+          (unsafe
+            (sync.mutex-lock-grant (family) (& mutex.authority)))))
+      (define (,replace-name [guard : (& guard Guard)] [value : ,T]) : ,T
+        (let
+          [address : i64
+            (unsafe
+              (sync.mutex-guard-payload (family) (& guard.grant)))]
+          [slot : (MutPtr ,T)
+            (unsafe
+              (int->ptr (cast address : u64) : (MutPtr ,T)))]
+          [previous : ,T
+            (unsafe
+              (ptr-read slot))]
+          (unsafe
+            (ptr-write! slot value))
+          previous))
+      (define (close [mutex : (& mutex Mutex)]) : bool
+        (unsafe
+          (sync.mutex-close (family) (& mutex.authority))))
+      (unsafe
+        (define (store-raw!
+          [mutex : (& mutex Mutex)]
+          [dst : (&mut dst (__tl_dyn-array i64))]
+          [offset : i64]) : bool
+          (match (unsafe
+            (registry.concurrency-share-token (& mutex.authority) (family)))
+            [(registry.ConcurrencyTokenErr) false]
+            [(registry.ConcurrencyToken token)
+              (set!
+                (array-ref dst offset)
+                (registry.concurrency-token-address (& token)))
+              true])))
+      (unsafe
+        (define (load-raw [src : (& src (__tl_dyn-array i64))] [offset : i64]) : Mutex
+          (Mutex
+            (registry.ConcurrencyAuthority
+              (unsafe
+                (sync.mutex-token-at (array-ref src offset)))))))
+      ,@scalar-ops)))
 
 ;: Maximum supported channel capacity for this first concrete channel surface.
 (define channel-max-capacity : i64
   1048576)
 
-;: Number of raw `i64` fields needed to serialize a `SyncI64Channel` handle.
-(define i64-channel-raw-field-count : i64
-  7)
-
-;: Number of raw `i64` fields needed to serialize a `ChannelI64PairChannel`.
-(define channel-i64-pair-raw-field-count : i64
-  7)
-
-;: Number of raw `i64` fields needed to serialize a `ChannelString`.
-(define channel-string-raw-field-count : i64
-  7)
-
-;: Raw words in a transferred `(mutex i64)` handle: its issued token's Box
+;: Raw words in a transferred `(mutex T)` handle: its issued token's Box
 ;: address (see the generated `store-raw!`/`load-raw`).
-(define i64-mutex-raw-field-count : i64
+(define mutex-raw-field-count : i64
   1)
 
-;: Registry fields of one `i64` mutex: its runtime-owned cell and semaphore.
-(define i64-mutex-registry-field-count : i64
+;: Registry fields of one mutex: its runtime-owned cell and semaphore.
+(define mutex-registry-field-count : i64
   2)
 
-;: Bytes of an `i64` mutex cell: the protected value, the holder word and the
-;: grant address.
-(define i64-mutex-cell-byte-count : i64
-  24)
-
-;: Cell slot holding the protected value.
-(define i64-mutex-cell-value-slot : i64
+;: Header slot for the allocation length.
+(define mutex-cell-bytes-slot : i64
   0)
 
+;: Header slot for the aligned payload address.
+(define mutex-cell-payload-slot : i64
+  3)
+
 ;: Cell slot holding the grant address while a guard holds the lock, or 0.
-(define i64-mutex-cell-holder-slot : i64
+(define mutex-cell-holder-slot : i64
   1)
 
 ;: Cell slot holding the Box address of the mutex's grant: the registry
 ;: authority issued at create that every guard of this mutex carries.
-(define i64-mutex-cell-grant-slot : i64
+(define mutex-cell-grant-slot : i64
   2)
-
-;: Runtime-owned bounded channel handle for `i64` messages.
-(defstruct SyncI64Channel
-  (slots-addr i64 (:opaque))
-  (state-addr i64 (:opaque))
-  (capacity i64 (:opaque))
-  (slots-bytes i64 (:opaque))
-  (mutex-handle i64 (:opaque))
-  (items-handle i64 (:opaque))
-  (spaces-handle i64 (:opaque)))
-
-;: Return the zero-valued raw i64 channel fallback sentinel.
-(define (i64-channel-empty-raw) : SyncI64Channel
-  (SyncI64Channel 0 0 0 0 0 0 0))
-
-;: Move-transferred two-field aggregate message for `ChannelI64PairChannel`.
-(defstruct ChannelI64Pair
-  (left i64)
-  (right i64))
-
-;: Runtime-owned bounded channel handle for `ChannelI64Pair` messages.
-(defstruct ChannelI64PairChannel
-  (slots-addr i64)
-  (state-addr i64)
-  (capacity i64)
-  (slots-bytes i64)
-  (mutex-handle i64)
-  (items-handle i64)
-  (spaces-handle i64))
-
-;: Runtime-owned bounded channel handle for `String` messages.
-(defstruct ChannelString
-  (slots-addr i64)
-  (state-addr i64)
-  (capacity i64)
-  (slots-bytes i64)
-  (mutex-handle i64)
-  (items-handle i64)
-  (spaces-handle i64))
-
-;: Result returned by `i64-channel-create`.
-(defenum SyncI64ChannelCreateResult
-  (SyncI64ChannelCreateOk SyncI64Channel)
-  (SyncI64ChannelCreateErr i64))
-
-;: Result returned by `channel-i64-pair-create`.
-(defenum ChannelI64PairCreateResult
-  (ChannelI64PairCreateOk ChannelI64PairChannel)
-  (ChannelI64PairCreateErr i64))
-
-;: Result returned by `channel-string-create`.
-(defenum ChannelStringCreateResult
-  (ChannelStringCreateOk ChannelString)
-  (ChannelStringCreateErr i64))
-
-;: Result returned by `i64-channel-send`.
-(defenum SyncI64ChannelSendResult
-  (SyncI64ChannelSendOk)
-  (SyncI64ChannelSendErr i64))
-
-;: Result returned by `channel-i64-pair-send`.
-(defenum ChannelI64PairSendResult
-  (ChannelI64PairSendOk)
-  (ChannelI64PairSendErr i64))
-
-;: Result returned by `channel-string-send`.
-(defenum ChannelStringSendResult
-  (ChannelStringSendOk)
-  (ChannelStringSendErr i64))
-
-;: Result returned by `i64-channel-recv`.
-(defenum SyncI64ChannelRecvResult
-  (SyncI64ChannelRecvOk i64)
-  (SyncI64ChannelRecvErr i64))
-
-;: Result returned by `channel-i64-pair-recv`.
-(defenum ChannelI64PairRecvResult
-  (ChannelI64PairRecvOk ChannelI64Pair)
-  (ChannelI64PairRecvErr i64))
-
-;: Result returned by `channel-string-recv`.
-(defenum ChannelStringRecvResult
-  (ChannelStringRecvOk String)
-  (ChannelStringRecvErr i64))
-
-;: Construct a successful `i64-channel-send` result.
-(define (i64-channel-send-ok-result) : SyncI64ChannelSendResult
-  SyncI64ChannelSendOk)
-
-;: Construct a failed `i64-channel-send` result.
-(define (i64-channel-send-err-result [_message : String]) : SyncI64ChannelSendResult
-  (SyncI64ChannelSendErr 1))
-
-;: Construct a successful `channel-i64-pair-send` result.
-(define (channel-i64-pair-send-ok-result) : ChannelI64PairSendResult
-  ChannelI64PairSendOk)
-
-;: Construct a failed `channel-i64-pair-send` result.
-(define (channel-i64-pair-send-err-result [_message : String]) : ChannelI64PairSendResult
-  (ChannelI64PairSendErr 1))
-
-;: Construct a successful `channel-string-send` result.
-(define (channel-string-send-ok-result) : ChannelStringSendResult
-  ChannelStringSendOk)
-
-;: Construct a failed `channel-string-send` result.
-(define (channel-string-send-err-result [_message : String]) : ChannelStringSendResult
-  (ChannelStringSendErr 1))
-
-;: Construct a successful `i64-channel-recv` result.
-(define (i64-channel-recv-ok-result [value : i64]) : SyncI64ChannelRecvResult
-  (SyncI64ChannelRecvOk value))
-
-;: Construct a failed `i64-channel-recv` result.
-(define (i64-channel-recv-err-result [_message : String]) : SyncI64ChannelRecvResult
-  (SyncI64ChannelRecvErr 1))
-
-;: Construct a successful `channel-i64-pair-recv` result.
-(define (channel-i64-pair-recv-ok-result [value : ChannelI64Pair]) : ChannelI64PairRecvResult
-  (ChannelI64PairRecvOk value))
-
-;: Construct a failed `channel-i64-pair-recv` result.
-(define (channel-i64-pair-recv-err-result [_message : String]) : ChannelI64PairRecvResult
-  (ChannelI64PairRecvErr 1))
-
-;: Construct a failed `channel-string-recv` result.
-(define (channel-string-recv-err-result [_message : String]) : ChannelStringRecvResult
-  (ChannelStringRecvErr 1))
-
-;: Construct a successful `i64-channel-create` result.
-(define (i64-channel-create-ok-result [value : SyncI64Channel]) : SyncI64ChannelCreateResult
-  (SyncI64ChannelCreateOk value))
-
-;: Construct a failed `i64-channel-create` result.
-(define (i64-channel-create-err-result [_message : String]) : SyncI64ChannelCreateResult
-  (SyncI64ChannelCreateErr 1))
-
-;: Construct a successful `channel-i64-pair-create` result.
-(define (channel-i64-pair-create-ok-result [value : ChannelI64PairChannel]) : ChannelI64PairCreateResult
-  (ChannelI64PairCreateOk value))
-
-;: Construct a failed `channel-i64-pair-create` result.
-(define (channel-i64-pair-create-err-result [_message : String]) : ChannelI64PairCreateResult
-  (ChannelI64PairCreateErr 1))
-
-;: Construct a successful `channel-string-create` result.
-(define (channel-string-create-ok-result [value : ChannelString]) : ChannelStringCreateResult
-  (ChannelStringCreateOk value))
-
-;: Construct a failed `channel-string-create` result.
-(define (channel-string-create-err-result [_message : String]) : ChannelStringCreateResult
-  (ChannelStringCreateErr 1))
 
 ;: Windows kernel32 `VirtualAlloc` for runtime-owned channel storage.
 (cfg
@@ -511,12 +405,6 @@
   (define (addr->mut-i64 [addr : i64]) : (MutPtr i64)
     (unsafe
       (int->ptr (cast addr : u64) : (MutPtr i64)))))
-
-;: Convert an integer address into a mutable `String` pointer.
-(unsafe
-  (define (addr->mut-string [addr : i64]) : (MutPtr String)
-    (unsafe
-      (int->ptr (cast addr : u64) : (MutPtr String)))))
 
 ;: Raw atomic compatibility calls require proof of live, aligned, initialized
 ;: runtime-owned storage. The checked address/slot wrappers below establish
@@ -636,29 +524,6 @@
           slot)
         value))))
 
-;: Read one `String` slot from runtime-owned storage.
-(unsafe
-  (define (read-string [addr : i64] [slot : i64]) : String
-    (unsafe
-      (ptr-read
-        (ptr-cast
-          (ptr-offset
-            (unsafe
-              (addr->mut-string addr))
-            slot)
-          : (Ptr String))))))
-
-;: Write one `String` slot into runtime-owned storage.
-(unsafe
-  (define (write-string! [addr : i64] [slot : i64] [value : String]) : unit
-    (unsafe
-      (ptr-write!
-        (ptr-offset
-          (unsafe
-            (addr->mut-string addr))
-          slot)
-        value))))
-
 ;: Wrap a raw semaphore handle for calls into `thread.tl`.
 (unsafe
   (define (semaphore [handle : i64]) : thread.ThreadSemaphore
@@ -688,89 +553,107 @@
         (unsafe
           (semaphore handle))))))
 
-;: Create one registered `i64` mutex whose cell holds `initial`, and issue its
-;: grant: a second registry authority, unowned and revoked only by close, whose
-;: Box address every guard of this mutex carries. A failure leaves no cell,
-;: semaphore, registry row or authority behind.
+;: Allocate the header plus enough padding to align the protected value.
 (unsafe
-  (define (i64-mutex-register [initial : i64]) : registry.ConcurrencyShareResult
+  (define (mutex-allocate [size : i64] [alignment : i64]) : i64
     (let
-      [cell : i64
-        (unsafe
-          (runtime-alloc i64-mutex-cell-byte-count))]
-      (if (= cell 0)
-        (ConcurrencyShareErr)
-        (begin
-          (unsafe
-            (write-i64! cell i64-mutex-cell-value-slot initial))
-          (unsafe
-            (write-i64! cell i64-mutex-cell-holder-slot 0))
-          (unsafe
-            (write-i64! cell i64-mutex-cell-grant-slot 0))
-          (let
-            [handle : i64
+      [header : i64 32]
+      [bytes : i64 (+ (+ header (- alignment 1)) size)]
+      (if (< bytes header)
+        0
+        (let
+          [cell : i64
+            (unsafe
+              (runtime-alloc bytes))]
+          (if (= cell 0)
+            0
+            (let
+              [address : i64
+                (bit-and (+ (+ cell header) (- alignment 1)) (neg alignment))]
               (unsafe
-                (thread.semaphore-create-handle-or 1 -1))]
-            (if (= handle -1)
-              (let
-                [_freed : bool
-                  (unsafe
-                    (runtime-free cell i64-mutex-cell-byte-count))]
-                (ConcurrencyShareErr))
-              (match (unsafe
-                (registry.concurrency-register
-                  registry.concurrency-family-mutex-i64
-                  i64-mutex-registry-field-count
-                  cell
-                  handle
-                  0
-                  0
-                  0
-                  0
-                  0))
-                [(ConcurrencyShareErr)
-                  (let
-                    [_closed : bool
-                      (unsafe
-                        (semaphore-close handle))]
-                    [_freed : bool
-                      (unsafe
-                        (runtime-free cell i64-mutex-cell-byte-count))]
-                    (ConcurrencyShareErr))]
-                [(ConcurrencyShared authority)
-                  (match (unsafe
-                    (registry.concurrency-share-token
-                      (& authority)
-                      registry.concurrency-family-mutex-i64))
-                    [(ConcurrencyTokenErr)
-                      (let
-                        [_closed : bool (i64-mutex-close (& authority))]
-                        (ConcurrencyShareErr))]
-                    [(ConcurrencyToken grant)
-                      (unsafe
-                        (write-i64!
-                          cell
-                          i64-mutex-cell-grant-slot
-                          (registry.concurrency-token-address (& grant))))
-                      (ConcurrencyShared authority)])]))))))))
+                (write-i64! cell mutex-cell-bytes-slot bytes))
+              (unsafe
+                (write-i64! cell mutex-cell-holder-slot 0))
+              (unsafe
+                (write-i64! cell mutex-cell-grant-slot 0))
+              (unsafe
+                (write-i64! cell mutex-cell-payload-slot address))
+              cell)))))))
+
+;: Register a fully initialized cell; reclaim it on every failure.
+(unsafe
+  (define (mutex-register [family : i64] [cell : i64]) : registry.ConcurrencyShareResult
+    (let
+      [handle : i64
+        (unsafe
+          (thread.semaphore-create-handle-or 1 -1))]
+      (if (= handle -1)
+        (let
+          [_freed : bool
+            (unsafe
+              (runtime-free
+                cell
+                (unsafe
+                  (read-i64 cell mutex-cell-bytes-slot))))]
+          (ConcurrencyShareErr))
+        (match (unsafe
+          (registry.concurrency-register
+            family
+            mutex-registry-field-count
+            cell
+            handle
+            0
+            0
+            0
+            0
+            0))
+          [(ConcurrencyShareErr)
+            (let
+              [_closed : bool
+                (unsafe
+                  (semaphore-close handle))]
+              [_freed : bool
+                (unsafe
+                  (runtime-free
+                    cell
+                    (unsafe
+                      (read-i64 cell mutex-cell-bytes-slot))))]
+              (ConcurrencyShareErr))]
+          [(ConcurrencyShared authority)
+            (match (unsafe
+              (registry.concurrency-share-token (& authority) family))
+              [(ConcurrencyTokenErr)
+                (let
+                  [_closed : bool
+                    (unsafe
+                      (mutex-close family (& authority)))]
+                  (ConcurrencyShareErr))]
+              [(ConcurrencyToken grant)
+                (unsafe
+                  (write-i64!
+                    cell
+                    mutex-cell-grant-slot
+                    (registry.concurrency-token-address (& grant))))
+                (ConcurrencyShared authority)])])))))
 
 ;: Lock the mutex `authority` names and return its grant for the guard. The
 ;: lease taken first lasts through the wait and the guard's lifetime, so close
-;: fails until `i64-mutex-unlock-grant` releases it. Once the semaphore is
+;: fails until `mutex-unlock-grant` releases it. Once the semaphore is
 ;: held the grant address becomes the holder, and the guard receives the one
 ;: live Box at that address: the semaphore admits one holder, a Box is
 ;: move-only, and cleanup consumes it, so no other copy exists. A forged,
 ;: stale or closed authority aborts before the cell or the semaphore is touched.
 (unsafe
-  (define (i64-mutex-lock-grant
+  (define (mutex-lock-grant
+    [family : i64]
     [authority : (& authority registry.ConcurrencyAuthority)]) : (Box i64)
     (let
       [lease : registry.ConcurrencyLease
         (unsafe
           (registry.concurrency-acquire
             authority
-            registry.concurrency-family-mutex-i64
-            i64-mutex-registry-field-count))]
+            family
+            mutex-registry-field-count))]
       (if (not lease.ok)
         (abort 134)
         (if (not
@@ -784,26 +667,29 @@
           (let
             [grant : i64
               (unsafe
-                (read-i64 lease.field0 i64-mutex-cell-grant-slot))]
+                (read-i64 lease.field0 mutex-cell-grant-slot))]
             (unsafe
-              (atomic-i64-store! lease.field0 i64-mutex-cell-holder-slot grant))
+              (atomic-i64-store! lease.field0 mutex-cell-holder-slot grant))
             (unsafe
-              (i64-mutex-token-at grant))))))))
+              (mutex-token-at grant))))))))
 
 ;: While the caller holds the registry lock, the cell of the mutex whose
 ;: current holder is the grant identity (`token`, `address`), or 0. Close
 ;: detaches rows under the same lock, so the cell stays live until the caller
 ;: releases it; no lease is needed.
 (unsafe
-  (define (i64-mutex-holder-cell-locked [token : i64] [address : i64]) : i64
+  (define (mutex-holder-cell-locked
+    [family : i64]
+    [token : i64]
+    [address : i64]) : i64
     (let
       [slot : i64
         (unsafe
           (registry.concurrency-locked-resource
             token
             address
-            registry.concurrency-family-mutex-i64
-            i64-mutex-registry-field-count))]
+            family
+            mutex-registry-field-count))]
       (if (< slot 0)
         0
         (let
@@ -812,1384 +698,487 @@
               (registry.concurrency-locked-field slot 0))]
           (if (=
             (unsafe
-              (atomic-i64-load cell i64-mutex-cell-holder-slot))
+              (atomic-i64-load cell mutex-cell-holder-slot))
             address)
             cell
             0))))))
 
-;: Guard access through a borrowed grant: read the protected value (mode 0),
-;: store `operand` (mode 1) or add it (mode 2), and return the resulting value.
-;: The grant must be the current holder, checked in the same registry critical
-;: section as the access; any other grant aborts before the value is touched.
-(define (i64-mutex-guard-apply
-  [grant : (& grant (Box i64))]
-  [mode : i64]
-  [operand : i64]) : i64
-  (let
-    [address : i64 (registry.concurrency-token-address grant)]
-    [token : i64
-      (unsafe
-        (read-i64 address 0))]
-    (unsafe
-      (registry.concurrency-lock!))
+;: A live guard owns the semaphore and holds a registry lease. Those keep
+;: the cell exclusively accessible after its grant is validated.
+(unsafe
+  (define (mutex-guard-payload [family : i64] [grant : (& grant (Box i64))]) : i64
     (let
-      [cell : i64
+      [address : i64 (registry.concurrency-token-address grant)]
+      [token : i64
         (unsafe
-          (i64-mutex-holder-cell-locked token address))]
-      (if (= cell 0)
-        (begin
+          (read-i64 address 0))]
+      (unsafe
+        (registry.concurrency-lock!))
+      (let
+        [cell : i64
           (unsafe
-            (registry.concurrency-unlock!))
-          (abort 134))
-        (let
-          [value : i64
-            (cond
-              [(= mode 1) operand]
-              [(= mode 2)
-                (+
-                  (unsafe
-                    (read-i64 cell i64-mutex-cell-value-slot))
-                  operand)]
-              [else
-                (unsafe
-                  (read-i64 cell i64-mutex-cell-value-slot))])]
-          (if (= mode 0)
-            unit
-            (unsafe
-              (write-i64! cell i64-mutex-cell-value-slot value)))
+            (mutex-holder-cell-locked family token address))]
+        (unsafe
+          (registry.concurrency-unlock!))
+        (if (= cell 0)
+          (abort 134)
           (unsafe
-            (registry.concurrency-unlock!))
-          value)))))
+            (read-i64 cell mutex-cell-payload-slot)))))))
 
 ;: Guard cleanup: when `grant` is the current holder, clear the holder under
 ;: the registry lock, then post the semaphore and release the lease `lock`
 ;: took; any other Box touches nothing. The grant authority itself stays
 ;: registered until close. Exactly one live guard holds the grant, so this
 ;: unlocks exactly once.
-(define (i64-mutex-unlock-grant [grant : (Box i64)]) : unit
-  (let
-    [identity : registry.ConcurrencyBoxIdentity
-      (registry.concurrency-owned-box-identity grant)]
-    (unsafe
-      (registry.concurrency-lock!))
+(unsafe
+  (define (mutex-unlock-grant [family : i64] [grant : (Box i64)]) : unit
     (let
-      [slot : i64
-        (unsafe
-          (registry.concurrency-locked-resource
-            identity.token
-            identity.address
-            registry.concurrency-family-mutex-i64
-            i64-mutex-registry-field-count))]
-      [cell : i64
-        (if (< slot 0)
-          0
-          (let
-            [candidate : i64
-              (unsafe
-                (registry.concurrency-locked-field slot 0))]
-            (if (=
-              (unsafe
-                (atomic-i64-load candidate i64-mutex-cell-holder-slot))
-              identity.address)
-              candidate
-              0)))]
-      [handle : i64
-        (if (= cell 0)
-          0
-          (unsafe
-            (registry.concurrency-locked-field slot 1)))]
-      [generation : i64
-        (if (= cell 0)
-          0
-          (unsafe
-            (registry.concurrency-locked-generation slot)))]
-      (if (= cell 0)
-        unit
-        (unsafe
-          (atomic-i64-store! cell i64-mutex-cell-holder-slot 0)))
+      [identity : registry.ConcurrencyBoxIdentity
+        (registry.concurrency-owned-box-identity grant)]
       (unsafe
-        (registry.concurrency-unlock!))
-      (if (= cell 0)
-        unit
-        (let
-          [_posted : bool
+        (registry.concurrency-lock!))
+      (let
+        [slot : i64
+          (unsafe
+            (registry.concurrency-locked-resource
+              identity.token
+              identity.address
+              family
+              mutex-registry-field-count))]
+        [cell : i64
+          (if (< slot 0)
+            0
+            (let
+              [candidate : i64
+                (unsafe
+                  (registry.concurrency-locked-field slot 0))]
+              (if (=
+                (unsafe
+                  (atomic-i64-load candidate mutex-cell-holder-slot))
+                identity.address)
+                candidate
+                0)))]
+        [handle : i64
+          (if (= cell 0)
+            0
             (unsafe
-              (semaphore-post handle))]
-          [_released : bool
+              (registry.concurrency-locked-field slot 1)))]
+        [generation : i64
+          (if (= cell 0)
+            0
             (unsafe
-              (registry.concurrency-release
-                (registry.ConcurrencyLease
-                  true
-                  slot
-                  generation
-                  registry.concurrency-family-mutex-i64
-                  i64-mutex-registry-field-count
-                  0
-                  0
-                  0
-                  0
-                  0
-                  0
-                  0
-                  "")))]
-          unit)))))
+              (registry.concurrency-locked-generation slot)))]
+        (if (= cell 0)
+          unit
+          (unsafe
+            (atomic-i64-store! cell mutex-cell-holder-slot 0)))
+        (unsafe
+          (registry.concurrency-unlock!))
+        (if (= cell 0)
+          unit
+          (let
+            [_posted : bool
+              (unsafe
+                (semaphore-post handle))]
+            [_released : bool
+              (unsafe
+                (registry.concurrency-release
+                  (registry.ConcurrencyLease
+                    true
+                    slot
+                    generation
+                    family
+                    mutex-registry-field-count
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    0
+                    "")))]
+            unit))))))
 
 ;: Close the mutex `authority` names: detach it from the registry, which
 ;: revokes every handle, then close its semaphore and free its cell. Fails
 ;: while any lock attempt or guard holds a lease, or for a forged, stale or
 ;: already-closed handle.
-(define (i64-mutex-close
-  [authority : (& authority registry.ConcurrencyAuthority)]) : bool
-  (let
-    [claim : registry.ConcurrencyClaim
-      (unsafe
-        (registry.concurrency-close
-          authority
-          registry.concurrency-family-mutex-i64
-          i64-mutex-registry-field-count))]
-    (if claim.ok
-      (let
-        [closed : bool
-          (unsafe
-            (semaphore-close claim.field1))]
-        [freed : bool
-          (unsafe
-            (runtime-free claim.field0 i64-mutex-cell-byte-count))]
-        (and closed freed))
-      false)))
+(unsafe
+  (define (mutex-close
+    [family : i64]
+    [authority : (& authority registry.ConcurrencyAuthority)]) : bool
+    (let
+      [claim : registry.ConcurrencyClaim
+        (unsafe
+          (registry.concurrency-close
+            authority
+            family
+            mutex-registry-field-count))]
+      (if claim.ok
+        (let
+          [closed : bool
+            (unsafe
+              (semaphore-close claim.field1))]
+          [freed : bool
+            (unsafe
+              (runtime-free
+                claim.field0
+                (unsafe
+                  (read-i64 claim.field0 mutex-cell-bytes-slot))))]
+          (and closed freed))
+        false))))
 
 ;: Rebuild the token Box stored at `address` by the generated `store-raw!`.
 (unsafe
-  (define (i64-mutex-token-at [address : i64]) : (Box i64)
+  (define (mutex-token-at [address : i64]) : (Box i64)
     (let
       [word : i64 address]
       (unsafe
         (ptr-read (ptr-cast (ptr-addr-of word) : (Ptr (Box i64))))))))
 
-;: Return the next ring index for a channel with `capacity`.
-(define (i64-channel-next-index [capacity : i64] [index : i64]) : i64
-  (let
-    [next : i64 (+ index 1)]
-    (if (>= next capacity)
-      0
-      next)))
-
-;: Build a channel handle from allocated storage and semaphore handles.
+;: A channel has one mapping. Words 0..3 are head, tail, occupied count and
+;: poison. Test instrumentation uses words 4 and 5 for faults and waits. Payloads
+;: follow the header. The registry owns the mapping, byte length, slot base,
+;: capacity, mutex, items and spaces, in that order.
 (unsafe
-  (define (i64-channel-handle
-    [slots-addr : i64]
-    [state-addr : i64]
-    [capacity : i64]
-    [slots-bytes : i64]
-    [mutex : thread.ThreadSemaphore]
-    [items : thread.ThreadSemaphore]
-    [spaces : thread.ThreadSemaphore]) : SyncI64Channel
-    (SyncI64Channel
-      slots-addr
-      state-addr
-      capacity
-      slots-bytes
-      mutex.handle
-      items.handle
-      spaces.handle)))
-
-;: Finish channel creation after storage allocation.
-(unsafe
-  (define (i64-channel-create-semaphores
-    [slots-addr : i64]
-    [state-addr : i64]
-    [capacity : i64]
-    [slots-bytes : i64]) : SyncI64ChannelCreateResult
-    (let
-      [mutex-handle : i64
-        (unsafe
-          (thread.semaphore-create-handle-or 1 -1))]
-      (if (= mutex-handle -1)
-        (begin
-          (unsafe
-            (runtime-free slots-addr slots-bytes))
-          (unsafe
-            (runtime-free state-addr 16))
-          (i64-channel-create-err-result "sync: semaphore create failed"))
-        (let
-          [items-handle : i64
-            (unsafe
-              (thread.semaphore-create-handle-or 0 -1))]
-          (if (= items-handle -1)
-            (begin
-              (unsafe
-                (semaphore-close mutex-handle))
-              (unsafe
-                (runtime-free slots-addr slots-bytes))
-              (unsafe
-                (runtime-free state-addr 16))
-              (i64-channel-create-err-result "sync: semaphore create failed"))
-            (let
-              [spaces-handle : i64
-                (unsafe
-                  (thread.semaphore-create-handle-or capacity -1))]
-              (if (= spaces-handle -1)
-                (begin
-                  (unsafe
-                    (semaphore-close mutex-handle))
-                  (unsafe
-                    (semaphore-close items-handle))
-                  (unsafe
-                    (runtime-free slots-addr slots-bytes))
-                  (unsafe
-                    (runtime-free state-addr 16))
-                  (i64-channel-create-err-result
-                    "sync: semaphore create failed"))
-                (begin
-                  (unsafe
-                    (write-i64! state-addr 0 0))
-                  (unsafe
-                    (write-i64! state-addr 1 0))
-                  (i64-channel-create-ok-result
-                    (SyncI64Channel
-                      slots-addr
-                      state-addr
-                      capacity
-                      slots-bytes
-                      mutex-handle
-                      items-handle
-                      spaces-handle)))))))))))
-
-;: Create a bounded `i64` channel with `capacity` queued messages.
-(unsafe
-  (define (i64-channel-create [capacity : i64]) : SyncI64ChannelCreateResult
-    (if (<= capacity 0)
-      (i64-channel-create-err-result "sync: channel capacity must be positive")
-      (if (> capacity channel-max-capacity)
-        (i64-channel-create-err-result "sync: channel capacity exceeds maximum")
-        (let
-          [slots-bytes : i64 (* capacity 8)]
-          [slots-addr : i64
-            (unsafe
-              (runtime-alloc slots-bytes))]
-          (if (= slots-addr 0)
-            (i64-channel-create-err-result "sync: channel allocation failed")
-            (let
-              [state-addr : i64
-                (unsafe
-                  (runtime-alloc 16))]
-              (if (= state-addr 0)
-                (begin
-                  (unsafe
-                    (runtime-free slots-addr slots-bytes))
-                  (i64-channel-create-err-result
-                    "sync: channel allocation failed"))
-                (unsafe
-                  (i64-channel-create-semaphores
-                    slots-addr
-                    state-addr
-                    capacity
-                    slots-bytes))))))))))
-
-;: Send `value`, blocking until one slot is available.
-(unsafe
-  (define (i64-channel-send [channel : SyncI64Channel] [value : i64]) : SyncI64ChannelSendResult
-    (if (not
+  (define (channel-new-semaphore [initial : i64]) : i64
+    (cfg
+      windows
       (unsafe
-        (semaphore-wait channel.spaces-handle)))
-      (i64-channel-send-err-result "sync: channel send wait failed")
-      (if (not
-        (unsafe
-          (semaphore-wait channel.mutex-handle)))
-        (begin
-          (unsafe
-            (semaphore-post channel.spaces-handle))
-          (i64-channel-send-err-result "sync: channel lock failed"))
-        (let
-          [tail : i64
-            (unsafe
-              (read-i64 channel.state-addr 1))]
-          (unsafe
-            (write-i64! channel.slots-addr tail value))
-          (unsafe
-            (write-i64!
-              channel.state-addr
-              1
-              (i64-channel-next-index channel.capacity tail)))
-          (if (not
-            (unsafe
-              (semaphore-post channel.mutex-handle)))
-            (i64-channel-send-err-result "sync: channel unlock failed")
-            (if (unsafe
-              (semaphore-post channel.items-handle))
-              (i64-channel-send-ok-result)
-              (i64-channel-send-err-result "sync: channel send signal failed"))))))))
-
-;: Receive one value, blocking until one queued message is available.
-(unsafe
-  (define (i64-channel-recv [channel : SyncI64Channel]) : SyncI64ChannelRecvResult
-    (if (not
+        (thread.semaphore-create-handle-or initial -1))
+      ;; EFD_SEMAPHORE | EFD_NONBLOCK | EFD_CLOEXEC. Competing readers may
+      ;; consume poll readiness before our read. EAGAIN must never block.
       (unsafe
-        (semaphore-wait channel.items-handle)))
-      (i64-channel-recv-err-result "sync: channel recv wait failed")
-      (if (not
-        (unsafe
-          (semaphore-wait channel.mutex-handle)))
-        (begin
-          (unsafe
-            (semaphore-post channel.items-handle))
-          (i64-channel-recv-err-result "sync: channel lock failed"))
-        (let
-          [head : i64
-            (unsafe
-              (read-i64 channel.state-addr 0))]
-          [value : i64
-            (unsafe
-              (read-i64 channel.slots-addr head))]
-          (unsafe
-            (write-i64!
-              channel.state-addr
-              0
-              (i64-channel-next-index channel.capacity head)))
-          (if (not
-            (unsafe
-              (semaphore-post channel.mutex-handle)))
-            (i64-channel-recv-err-result "sync: channel unlock failed")
-            (if (unsafe
-              (semaphore-post channel.spaces-handle))
-              (i64-channel-recv-ok-result value)
-              (i64-channel-recv-err-result "sync: channel recv signal failed"))))))))
+        (syscall 290 initial 526337)))))
 
-;: Close channel resources after all senders/receivers are done.
+;: Attempt every successfully acquired resource even if a host close fails.
 (unsafe
-  (define (i64-channel-close [channel : SyncI64Channel]) : bool
+  (define (channel-dispose
+    [mapping : i64]
+    [bytes : i64]
+    [mutex-h : i64]
+    [items : i64]
+    [spaces : i64]) : bool
     (let
-      [ok : bool true]
-      (set!
-        ok
-        (if (unsafe
-          (semaphore-close channel.mutex-handle))
-          ok
-          false))
-      (set!
-        ok
-        (if (unsafe
-          (semaphore-close channel.items-handle))
-          ok
-          false))
-      (set!
-        ok
-        (if (unsafe
-          (semaphore-close channel.spaces-handle))
-          ok
-          false))
-      (set!
-        ok
-        (if (unsafe
-          (runtime-free channel.slots-addr channel.slots-bytes))
-          ok
-          false))
-      (set!
-        ok
-        (if (unsafe
-          (runtime-free channel.state-addr 16))
-          ok
-          false))
-      ok)))
-
-;: Store a channel handle into a raw `i64` array at `offset`.
-(unsafe
-  (define (i64-channel-store-raw!
-    [channel : SyncI64Channel]
-    [dst : (&mut dst (__tl_dyn-array i64))]
-    [offset : i64]) : unit
-    (set! (array-ref dst offset) channel.slots-addr)
-    (set! (array-ref dst (+ offset 1)) channel.state-addr)
-    (set! (array-ref dst (+ offset 2)) channel.capacity)
-    (set! (array-ref dst (+ offset 3)) channel.slots-bytes)
-    (set! (array-ref dst (+ offset 4)) channel.mutex-handle)
-    (set! (array-ref dst (+ offset 5)) channel.items-handle)
-    (set! (array-ref dst (+ offset 6)) channel.spaces-handle)))
-
-;: Rebuild a channel handle from a raw `i64` array at `offset`.
-(unsafe
-  (define (i64-channel-load-raw
-    [src : (& src (__tl_dyn-array i64))]
-    [offset : i64]) : SyncI64Channel
-    (SyncI64Channel
-      (array-ref src offset)
-      (array-ref src (+ offset 1))
-      (array-ref src (+ offset 2))
-      (array-ref src (+ offset 3))
-      (array-ref src (+ offset 4))
-      (array-ref src (+ offset 5))
-      (array-ref src (+ offset 6)))))
-
-;: Return the next ring index for `channel`.
-(define (channel-i64-pair-next-index
-  [channel : ChannelI64PairChannel]
-  [index : i64]) : i64
-  (let
-    [next : i64 (+ index 1)]
-    (if (>= next channel.capacity)
-      0
-      next)))
-
-;: Build a pair channel handle from allocated storage and semaphore handles.
-(unsafe
-  (define (channel-i64-pair-handle
-    [slots-addr : i64]
-    [state-addr : i64]
-    [capacity : i64]
-    [slots-bytes : i64]
-    [mutex : thread.ThreadSemaphore]
-    [items : thread.ThreadSemaphore]
-    [spaces : thread.ThreadSemaphore]) : ChannelI64PairChannel
-    (ChannelI64PairChannel
-      slots-addr
-      state-addr
-      capacity
-      slots-bytes
-      mutex.handle
-      items.handle
-      spaces.handle)))
-
-;: Finish pair channel creation after storage allocation.
-(unsafe
-  (define (channel-i64-pair-create-semaphores
-    [slots-addr : i64]
-    [state-addr : i64]
-    [capacity : i64]
-    [slots-bytes : i64]) : ChannelI64PairCreateResult
-    (let
-      [mutex-handle : i64
+      [a : bool
+        (or
+          (< mutex-h 0)
+          (unsafe
+            (semaphore-close mutex-h)))]
+      [b : bool
+        (or
+          (< items 0)
+          (unsafe
+            (semaphore-close items)))]
+      [c : bool
+        (or
+          (< spaces 0)
+          (unsafe
+            (semaphore-close spaces)))]
+      [d : bool
         (unsafe
-          (thread.semaphore-create-handle-or 1 -1))]
-      (if (= mutex-handle -1)
-        (begin
-          (unsafe
-            (runtime-free slots-addr slots-bytes))
-          (unsafe
-            (runtime-free state-addr 16))
-          (channel-i64-pair-create-err-result "sync: semaphore create failed"))
-        (let
-          [items-handle : i64
-            (unsafe
-              (thread.semaphore-create-handle-or 0 -1))]
-          (if (= items-handle -1)
-            (begin
-              (unsafe
-                (semaphore-close mutex-handle))
-              (unsafe
-                (runtime-free slots-addr slots-bytes))
-              (unsafe
-                (runtime-free state-addr 16))
-              (channel-i64-pair-create-err-result
-                "sync: semaphore create failed"))
-            (let
-              [spaces-handle : i64
-                (unsafe
-                  (thread.semaphore-create-handle-or capacity -1))]
-              (if (= spaces-handle -1)
-                (begin
-                  (unsafe
-                    (semaphore-close mutex-handle))
-                  (unsafe
-                    (semaphore-close items-handle))
-                  (unsafe
-                    (runtime-free slots-addr slots-bytes))
-                  (unsafe
-                    (runtime-free state-addr 16))
-                  (channel-i64-pair-create-err-result
-                    "sync: semaphore create failed"))
-                (begin
-                  (unsafe
-                    (write-i64! state-addr 0 0))
-                  (unsafe
-                    (write-i64! state-addr 1 0))
-                  (channel-i64-pair-create-ok-result
-                    (ChannelI64PairChannel
-                      slots-addr
-                      state-addr
-                      capacity
-                      slots-bytes
-                      mutex-handle
-                      items-handle
-                      spaces-handle)))))))))))
+          (runtime-free mapping bytes))]
+      (and a b c d))))
 
-;: Create a bounded `ChannelI64Pair` channel with `capacity` queued messages.
-(define (channel-i64-pair-create [capacity : i64]) : ChannelI64PairCreateResult
-  (if (<= capacity 0)
-    (channel-i64-pair-create-err-result
-      "sync: channel capacity must be positive")
-    (if (> capacity channel-max-capacity)
-      (channel-i64-pair-create-err-result
-        "sync: channel capacity exceeds maximum")
+;: Allocate and issue only after every handle exists. OS mappings are zeroed.
+(unsafe
+  (define (channel-register
+    [family : i64]
+    [capacity : i64]
+    [size : i64]
+    [alignment : i64]) : registry.ConcurrencyShareResult
+    (when
+      (or
+        (<= capacity 0)
+        (> capacity channel-max-capacity)
+        (< size 0)
+        (<= alignment 0)
+        (> alignment 9223372036854775759)
+        (> size (/ (- 9223372036854775759 alignment) capacity)))
+      (return (registry.ConcurrencyShareErr)))
+    (let
+      [bytes : i64 (+ (+ 48 alignment) (* capacity size))]
+      [mapping : i64
+        (unsafe
+          (runtime-alloc bytes))]
+      (when (= mapping 0) (return (registry.ConcurrencyShareErr)))
       (let
-        [slots-bytes : i64 (* capacity 16)]
-        [slots-addr : i64
+        [start : i64 (+ mapping 48)]
+        [slots : i64 (+ start (% (- alignment (% start alignment)) alignment))]
+        [mutex-h : i64
           (unsafe
-            (runtime-alloc slots-bytes))]
-        (if (= slots-addr 0)
-          (channel-i64-pair-create-err-result "sync: channel allocation failed")
+            (channel-new-semaphore 1))]
+        [items : i64
+          (if (< mutex-h 0)
+            -1
+            (unsafe
+              (channel-new-semaphore 0)))]
+        [spaces : i64
+          (if (< items 0)
+            -1
+            (unsafe
+              (channel-new-semaphore capacity)))]
+        (if (< spaces 0)
+          (begin
+            (unsafe
+              (channel-dispose mapping bytes mutex-h items spaces))
+            (registry.ConcurrencyShareErr))
+          (match (unsafe
+            (registry.concurrency-register
+              family
+              7
+              mapping
+              bytes
+              slots
+              capacity
+              mutex-h
+              items
+              spaces))
+            [(registry.ConcurrencyShared auth)
+              (registry.ConcurrencyShared auth)]
+            [(registry.ConcurrencyShareErr)
+              (unsafe
+                (channel-dispose mapping bytes mutex-h items spaces))
+              (registry.ConcurrencyShareErr)]))))))
+
+;: Linux pollfd layout for a single bounded wait.
+(cfg
+  (not windows)
+  (defstruct ChannelPollFd
+    (:repr c)
+    (fd i32)
+    (events i16)
+    (revents i16)))
+
+;: Wait one slice. 1 consumed a token, 0 retries after timeout or interrupt,
+;: -1 is a host failure. The Linux fast path reads an available token directly.
+(unsafe
+  (define (channel-wait-step [handle : i64]) : i64
+    (cfg
+      windows
+      (let
+        [result : u32
+          (unsafe
+            (thread.thread-windows-wait-single handle (cast 50 : u32)))]
+        (cond
+          [(= result thread.windows-wait-object-0) 1]
+          [(= result thread.windows-wait-timeout) 0]
+          [else -1]))
+      (let
+        [word : i64 0]
+        [n : i64
+          (unsafe
+            (syscall 0 handle (cast (ptr->int (ptr-addr-of word)) : i64) 8))]
+        (cond
+          [(= n 8) 1]
+          [(= n -4) 0]
+          [(= n -11)
+            (let
+              [pollfd : ChannelPollFd
+                (ChannelPollFd
+                  (cast handle : i32)
+                  (cast 1 : i16)
+                  (cast 0 : i16))]
+              [ready : i64
+                (unsafe
+                  (syscall 7 (cast (ptr->int (ptr-addr-of pollfd)) : i64) 1 50))]
+              (if (or
+                (= ready 0)
+                (= ready -4)
+                (and (= ready 1) (= pollfd.revents (cast 1 : i16))))
+                0
+                -1))]
+          [else -1])))))
+
+;: Test fault injection is per mapping, consumed by exactly one operation.
+(unsafe
+  (define (channel-fault? [_state : i64] [_step : i64]) : bool
+    (cfg
+      test
+      (let
+        [mask : i64 (shl 1 _step)]
+        (while true
           (let
-            [state-addr : i64
+            [bits : i64
               (unsafe
-                (runtime-alloc 16))]
-            (if (= state-addr 0)
-              (begin
+                (atomic-i64-load _state 4))]
+            (when (= (bit-and bits mask) 0) (return false))
+            (when
+              (=
                 (unsafe
-                  (runtime-free slots-addr slots-bytes))
-                (channel-i64-pair-create-err-result
-                  "sync: channel allocation failed"))
-              (unsafe
-                (channel-i64-pair-create-semaphores
-                  slots-addr
-                  state-addr
-                  capacity
-                  slots-bytes)))))))))
-
-;: Send `value`, blocking until one pair slot is available.
-(define (channel-i64-pair-send
-  [channel : ChannelI64PairChannel]
-  [value : ChannelI64Pair]) : ChannelI64PairSendResult
-  (if (not
-    (unsafe
-      (semaphore-wait channel.spaces-handle)))
-    (channel-i64-pair-send-err-result "sync: channel send wait failed")
-    (if (not
-      (unsafe
-        (semaphore-wait channel.mutex-handle)))
-      (begin
-        (unsafe
-          (semaphore-post channel.spaces-handle))
-        (channel-i64-pair-send-err-result "sync: channel lock failed"))
-      (let
-        [tail : i64
-          (unsafe
-            (read-i64 channel.state-addr 1))]
-        [slot : i64 (* tail 2)]
-        (unsafe
-          (write-i64! channel.slots-addr slot value.left))
-        (unsafe
-          (write-i64! channel.slots-addr (+ slot 1) value.right))
-        (unsafe
-          (write-i64!
-            channel.state-addr
-            1
-            (channel-i64-pair-next-index channel tail)))
-        (if (not
-          (unsafe
-            (semaphore-post channel.mutex-handle)))
-          (channel-i64-pair-send-err-result "sync: channel unlock failed")
-          (if (unsafe
-            (semaphore-post channel.items-handle))
-            (channel-i64-pair-send-ok-result)
-            (channel-i64-pair-send-err-result
-              "sync: channel send signal failed")))))))
-
-;: Receive one pair value, blocking until one queued message is available.
-(define (channel-i64-pair-recv [channel : ChannelI64PairChannel]) : ChannelI64PairRecvResult
-  (if (not
-    (unsafe
-      (semaphore-wait channel.items-handle)))
-    (channel-i64-pair-recv-err-result "sync: channel recv wait failed")
-    (if (not
-      (unsafe
-        (semaphore-wait channel.mutex-handle)))
-      (begin
-        (unsafe
-          (semaphore-post channel.items-handle))
-        (channel-i64-pair-recv-err-result "sync: channel lock failed"))
-      (let
-        [head : i64
-          (unsafe
-            (read-i64 channel.state-addr 0))]
-        [slot : i64 (* head 2)]
-        [left : i64
-          (unsafe
-            (read-i64 channel.slots-addr slot))]
-        [right : i64
-          (unsafe
-            (read-i64 channel.slots-addr (+ slot 1)))]
-        (unsafe
-          (write-i64!
-            channel.state-addr
-            0
-            (channel-i64-pair-next-index channel head)))
-        (if (not
-          (unsafe
-            (semaphore-post channel.mutex-handle)))
-          (channel-i64-pair-recv-err-result "sync: channel unlock failed")
-          (if (unsafe
-            (semaphore-post channel.spaces-handle))
-            (channel-i64-pair-recv-ok-result (ChannelI64Pair left right))
-            (channel-i64-pair-recv-err-result
-              "sync: channel recv signal failed")))))))
-
-;: Close pair channel resources after all senders/receivers are done.
-(define (channel-i64-pair-close [channel : ChannelI64PairChannel]) : bool
-  (let
-    [ok : bool true]
-    (set!
-      ok
-      (if (unsafe
-        (semaphore-close channel.mutex-handle))
-        ok
-        false))
-    (set!
-      ok
-      (if (unsafe
-        (semaphore-close channel.items-handle))
-        ok
-        false))
-    (set!
-      ok
-      (if (unsafe
-        (semaphore-close channel.spaces-handle))
-        ok
-        false))
-    (set!
-      ok
-      (if (unsafe
-        (runtime-free channel.slots-addr channel.slots-bytes))
-        ok
-        false))
-    (set!
-      ok
-      (if (unsafe
-        (runtime-free channel.state-addr 16))
-        ok
-        false))
-    ok))
-
-;: Store a pair channel handle into a raw `i64` array at `offset`.
-(unsafe
-  (define (channel-i64-pair-store-raw!
-    [channel : ChannelI64PairChannel]
-    [dst : (&mut dst (__tl_dyn-array i64))]
-    [offset : i64]) : unit
-    (set! (array-ref dst offset) channel.slots-addr)
-    (set! (array-ref dst (+ offset 1)) channel.state-addr)
-    (set! (array-ref dst (+ offset 2)) channel.capacity)
-    (set! (array-ref dst (+ offset 3)) channel.slots-bytes)
-    (set! (array-ref dst (+ offset 4)) channel.mutex-handle)
-    (set! (array-ref dst (+ offset 5)) channel.items-handle)
-    (set! (array-ref dst (+ offset 6)) channel.spaces-handle)))
-
-;: Rebuild a pair channel handle from a raw `i64` array at `offset`.
-(unsafe
-  (define (channel-i64-pair-load-raw
-    [src : (& src (__tl_dyn-array i64))]
-    [offset : i64]) : ChannelI64PairChannel
-    (ChannelI64PairChannel
-      (array-ref src offset)
-      (array-ref src (+ offset 1))
-      (array-ref src (+ offset 2))
-      (array-ref src (+ offset 3))
-      (array-ref src (+ offset 4))
-      (array-ref src (+ offset 5))
-      (array-ref src (+ offset 6)))))
-
-;: Return the next ring index for `channel`.
-(define (channel-string-next-index [channel : ChannelString] [index : i64]) : i64
-  (let
-    [next : i64 (+ index 1)]
-    (if (>= next channel.capacity)
-      0
-      next)))
-
-;: Build a string channel handle from allocated storage and semaphore handles.
-(unsafe
-  (define (channel-string-handle
-    [slots-addr : i64]
-    [state-addr : i64]
-    [capacity : i64]
-    [slots-bytes : i64]
-    [mutex : thread.ThreadSemaphore]
-    [items : thread.ThreadSemaphore]
-    [spaces : thread.ThreadSemaphore]) : ChannelString
-    (ChannelString
-      slots-addr
-      state-addr
-      capacity
-      slots-bytes
-      mutex.handle
-      items.handle
-      spaces.handle)))
-
-;: Finish string channel creation after storage allocation.
-(unsafe
-  (define (channel-string-create-semaphores
-    [slots-addr : i64]
-    [state-addr : i64]
-    [capacity : i64]
-    [slots-bytes : i64]) : ChannelStringCreateResult
-    (let
-      [mutex-handle : i64
-        (unsafe
-          (thread.semaphore-create-handle-or 1 -1))]
-      (if (= mutex-handle -1)
-        (begin
-          (unsafe
-            (runtime-free slots-addr slots-bytes))
-          (unsafe
-            (runtime-free state-addr 16))
-          (channel-string-create-err-result "sync: semaphore create failed"))
-        (let
-          [items-handle : i64
-            (unsafe
-              (thread.semaphore-create-handle-or 0 -1))]
-          (if (= items-handle -1)
-            (begin
-              (unsafe
-                (semaphore-close mutex-handle))
-              (unsafe
-                (runtime-free slots-addr slots-bytes))
-              (unsafe
-                (runtime-free state-addr 16))
-              (channel-string-create-err-result "sync: semaphore create failed"))
-            (let
-              [spaces-handle : i64
-                (unsafe
-                  (thread.semaphore-create-handle-or capacity -1))]
-              (if (= spaces-handle -1)
-                (begin
-                  (unsafe
-                    (semaphore-close mutex-handle))
-                  (unsafe
-                    (semaphore-close items-handle))
-                  (unsafe
-                    (runtime-free slots-addr slots-bytes))
-                  (unsafe
-                    (runtime-free state-addr 16))
-                  (channel-string-create-err-result
-                    "sync: semaphore create failed"))
-                (begin
-                  (unsafe
-                    (write-i64! state-addr 0 0))
-                  (unsafe
-                    (write-i64! state-addr 1 0))
-                  (channel-string-create-ok-result
-                    (ChannelString
-                      slots-addr
-                      state-addr
-                      capacity
-                      slots-bytes
-                      mutex-handle
-                      items-handle
-                      spaces-handle)))))))))))
-
-;: Create a bounded `String` channel with `capacity` queued messages.
-(define (channel-string-create [capacity : i64]) : ChannelStringCreateResult
-  (if (<= capacity 0)
-    (channel-string-create-err-result "sync: channel capacity must be positive")
-    (if (> capacity channel-max-capacity)
-      (channel-string-create-err-result
-        "sync: channel capacity exceeds maximum")
-      (let
-        [slots-bytes : i64 (* capacity (comptime (size-of (type String))))]
-        [slots-addr : i64
-          (unsafe
-            (runtime-alloc slots-bytes))]
-        (if (= slots-addr 0)
-          (channel-string-create-err-result "sync: channel allocation failed")
-          (let
-            [state-addr : i64
-              (unsafe
-                (runtime-alloc 16))]
-            (if (= state-addr 0)
-              (begin
-                (unsafe
-                  (runtime-free slots-addr slots-bytes))
-                (channel-string-create-err-result
-                  "sync: channel allocation failed"))
-              (unsafe
-                (channel-string-create-semaphores
-                  slots-addr
-                  state-addr
-                  capacity
-                  slots-bytes)))))))))
-
-;: Send `value`, blocking until one string slot is available.
-(define (channel-string-send [channel : ChannelString] [value : String]) : ChannelStringSendResult
-  (if (not
-    (unsafe
-      (semaphore-wait channel.spaces-handle)))
-    (channel-string-send-err-result "sync: channel send wait failed")
-    (if (not
-      (unsafe
-        (semaphore-wait channel.mutex-handle)))
-      (begin
-        (unsafe
-          (semaphore-post channel.spaces-handle))
-        (channel-string-send-err-result "sync: channel lock failed"))
-      (let
-        [tail : i64
-          (unsafe
-            (read-i64 channel.state-addr 1))]
-        (unsafe
-          (write-string! channel.slots-addr tail value))
-        (unsafe
-          (write-i64!
-            channel.state-addr
-            1
-            (channel-string-next-index channel tail)))
-        (if (not
-          (unsafe
-            (semaphore-post channel.mutex-handle)))
-          (channel-string-send-err-result "sync: channel unlock failed")
-          (if (unsafe
-            (semaphore-post channel.items-handle))
-            (channel-string-send-ok-result)
-            (channel-string-send-err-result "sync: channel send signal failed")))))))
-
-;: Receive one string value, blocking until one queued message is available.
-(define (channel-string-recv [channel : ChannelString]) : ChannelStringRecvResult
-  (if (not
-    (unsafe
-      (semaphore-wait channel.items-handle)))
-    (channel-string-recv-err-result "sync: channel recv wait failed")
-    (if (not
-      (unsafe
-        (semaphore-wait channel.mutex-handle)))
-      (begin
-        (unsafe
-          (semaphore-post channel.items-handle))
-        (channel-string-recv-err-result "sync: channel lock failed"))
-      (let
-        [head : i64
-          (unsafe
-            (read-i64 channel.state-addr 0))]
-        [value : String
-          (unsafe
-            (read-string channel.slots-addr head))]
-        (unsafe
-          (write-i64!
-            channel.state-addr
-            0
-            (channel-string-next-index channel head)))
-        (if (not
-          (unsafe
-            (semaphore-post channel.mutex-handle)))
-          (channel-string-recv-err-result "sync: channel unlock failed")
-          (if (unsafe
-            (semaphore-post channel.spaces-handle))
-            (ChannelStringRecvOk value)
-            (channel-string-recv-err-result "sync: channel recv signal failed")))))))
-
-;: Close string channel resources after all senders/receivers are done.
-(define (channel-string-close [channel : ChannelString]) : bool
-  (let
-    [ok : bool true]
-    (set!
-      ok
-      (if (unsafe
-        (semaphore-close channel.mutex-handle))
-        ok
-        false))
-    (set!
-      ok
-      (if (unsafe
-        (semaphore-close channel.items-handle))
-        ok
-        false))
-    (set!
-      ok
-      (if (unsafe
-        (semaphore-close channel.spaces-handle))
-        ok
-        false))
-    (set!
-      ok
-      (if (unsafe
-        (runtime-free channel.slots-addr channel.slots-bytes))
-        ok
-        false))
-    (set!
-      ok
-      (if (unsafe
-        (runtime-free channel.state-addr 16))
-        ok
-        false))
-    ok))
-
-;: Store a string channel handle into a raw `i64` array at `offset`.
-(unsafe
-  (define (channel-string-store-raw!
-    [channel : ChannelString]
-    [dst : (&mut dst (__tl_dyn-array i64))]
-    [offset : i64]) : unit
-    (set! (array-ref dst offset) channel.slots-addr)
-    (set! (array-ref dst (+ offset 1)) channel.state-addr)
-    (set! (array-ref dst (+ offset 2)) channel.capacity)
-    (set! (array-ref dst (+ offset 3)) channel.slots-bytes)
-    (set! (array-ref dst (+ offset 4)) channel.mutex-handle)
-    (set! (array-ref dst (+ offset 5)) channel.items-handle)
-    (set! (array-ref dst (+ offset 6)) channel.spaces-handle)))
-
-;: Rebuild a string channel handle from a raw `i64` array at `offset`.
-(unsafe
-  (define (channel-string-load-raw
-    [src : (& src (__tl_dyn-array i64))]
-    [offset : i64]) : ChannelString
-    (ChannelString
-      (array-ref src offset)
-      (array-ref src (+ offset 1))
-      (array-ref src (+ offset 2))
-      (array-ref src (+ offset 3))
-      (array-ref src (+ offset 4))
-      (array-ref src (+ offset 5))
-      (array-ref src (+ offset 6)))))
-
-;: Return true when creating an i64 channel with `capacity` succeeds.
-(define (i64-channel-create-capacity-ok? [capacity : i64]) : bool
-  (if (> capacity 0)
-    (<= capacity channel-max-capacity)
-    false))
-
-;: Create an i64 channel with `capacity`, or return `fallback` on error.
-(unsafe
-  (define (i64-channel-create-capacity-or
-    [capacity : i64]
-    [fallback : SyncI64Channel]) : SyncI64Channel
-    (if (not (i64-channel-create-capacity-ok? capacity))
-      fallback
-      (let
-        [slots-bytes : i64 (* capacity 8)]
-        [slots-addr : i64
-          (unsafe
-            (runtime-alloc slots-bytes))]
-        (if (= slots-addr 0)
-          fallback
-          (let
-            [state-addr : i64
-              (unsafe
-                (runtime-alloc 16))]
-            (if (= state-addr 0)
-              (begin
-                (unsafe
-                  (runtime-free slots-addr slots-bytes))
-                fallback)
-              (let
-                [mutex-handle : i64
-                  (unsafe
-                    (thread.semaphore-create-handle-or 1 -1))]
-                (if (= mutex-handle -1)
-                  (begin
-                    (unsafe
-                      (runtime-free slots-addr slots-bytes))
-                    (unsafe
-                      (runtime-free state-addr 16))
-                    fallback)
-                  (let
-                    [items-handle : i64
-                      (unsafe
-                        (thread.semaphore-create-handle-or 0 -1))]
-                    (if (= items-handle -1)
-                      (begin
-                        (unsafe
-                          (semaphore-close mutex-handle))
-                        (unsafe
-                          (runtime-free slots-addr slots-bytes))
-                        (unsafe
-                          (runtime-free state-addr 16))
-                        fallback)
-                      (let
-                        [spaces-handle : i64
-                          (unsafe
-                            (thread.semaphore-create-handle-or capacity -1))]
-                        (if (= spaces-handle -1)
-                          (begin
-                            (unsafe
-                              (semaphore-close mutex-handle))
-                            (unsafe
-                              (semaphore-close items-handle))
-                            (unsafe
-                              (runtime-free slots-addr slots-bytes))
-                            (unsafe
-                              (runtime-free state-addr 16))
-                            fallback)
-                          (begin
-                            (unsafe
-                              (write-i64! state-addr 0 0))
-                            (unsafe
-                              (write-i64! state-addr 1 0))
-                            (SyncI64Channel
-                              slots-addr
-                              state-addr
-                              capacity
-                              slots-bytes
-                              mutex-handle
-                              items-handle
-                              spaces-handle)))))))))))))))
-
-;: Send one i64 value and return whether the send succeeded.
-(unsafe
-  (define (i64-channel-send-value-ok? [channel : SyncI64Channel] [value : i64]) : bool
-    (if (not
-      (unsafe
-        (semaphore-wait channel.spaces-handle)))
-      false
-      (if (not
-        (unsafe
-          (semaphore-wait channel.mutex-handle)))
-        (begin
-          (unsafe
-            (semaphore-post channel.spaces-handle))
-          false)
-        (let
-          [tail : i64
-            (unsafe
-              (read-i64 channel.state-addr 1))]
-          (unsafe
-            (write-i64! channel.slots-addr tail value))
-          (unsafe
-            (write-i64!
-              channel.state-addr
-              1
-              (i64-channel-next-index channel.capacity tail)))
-          (if (not
-            (unsafe
-              (semaphore-post channel.mutex-handle)))
-            false
-            (unsafe
-              (semaphore-post channel.items-handle))))))))
-
-;: Receive one i64 value, or return `fallback` on error.
-(unsafe
-  (define (i64-channel-recv-or [channel : SyncI64Channel] [fallback : i64]) : i64
-    (if (not
-      (unsafe
-        (semaphore-wait channel.items-handle)))
-      fallback
-      (if (not
-        (unsafe
-          (semaphore-wait channel.mutex-handle)))
-        (begin
-          (unsafe
-            (semaphore-post channel.items-handle))
-          fallback)
-        (let
-          [head : i64
-            (unsafe
-              (read-i64 channel.state-addr 0))]
-          [value : i64
-            (unsafe
-              (read-i64 channel.slots-addr head))]
-          (unsafe
-            (write-i64!
-              channel.state-addr
-              0
-              (i64-channel-next-index channel.capacity head)))
-          (if (not
-            (unsafe
-              (semaphore-post channel.mutex-handle)))
-            fallback
-            (if (unsafe
-              (semaphore-post channel.spaces-handle))
-              value
-              fallback)))))))
-
-;: Return true when creating a pair channel with `capacity` succeeds.
-(define (channel-i64-pair-create-capacity-ok? [capacity : i64]) : bool
-  (if (> capacity 0)
-    (<= capacity channel-max-capacity)
-    false))
-
-;: Create a pair channel with `capacity`, or return `fallback` on error.
-(define (channel-i64-pair-create-capacity-or
-  [capacity : i64]
-  [fallback : ChannelI64PairChannel]) : ChannelI64PairChannel
-  (if (not (channel-i64-pair-create-capacity-ok? capacity))
-    fallback
-    (let
-      [slots-bytes : i64 (* capacity 16)]
-      [slots-addr : i64
-        (unsafe
-          (runtime-alloc slots-bytes))]
-      (if (= slots-addr 0)
-        fallback
-        (let
-          [state-addr : i64
-            (unsafe
-              (runtime-alloc 16))]
-          (if (= state-addr 0)
-            (begin
-              (unsafe
-                (runtime-free slots-addr slots-bytes))
-              fallback)
-            (let
-              [mutex-handle : i64
-                (unsafe
-                  (thread.semaphore-create-handle-or 1 -1))]
-              (if (= mutex-handle -1)
-                (begin
-                  (unsafe
-                    (runtime-free slots-addr slots-bytes))
-                  (unsafe
-                    (runtime-free state-addr 16))
-                  fallback)
-                (let
-                  [items-handle : i64
-                    (unsafe
-                      (thread.semaphore-create-handle-or 0 -1))]
-                  (if (= items-handle -1)
-                    (begin
-                      (unsafe
-                        (semaphore-close mutex-handle))
-                      (unsafe
-                        (runtime-free slots-addr slots-bytes))
-                      (unsafe
-                        (runtime-free state-addr 16))
-                      fallback)
-                    (let
-                      [spaces-handle : i64
-                        (unsafe
-                          (thread.semaphore-create-handle-or capacity -1))]
-                      (if (= spaces-handle -1)
-                        (begin
-                          (unsafe
-                            (semaphore-close mutex-handle))
-                          (unsafe
-                            (semaphore-close items-handle))
-                          (unsafe
-                            (runtime-free slots-addr slots-bytes))
-                          (unsafe
-                            (runtime-free state-addr 16))
-                          fallback)
-                        (begin
-                          (unsafe
-                            (write-i64! state-addr 0 0))
-                          (unsafe
-                            (write-i64! state-addr 1 0))
-                          (ChannelI64PairChannel
-                            slots-addr
-                            state-addr
-                            capacity
-                            slots-bytes
-                            mutex-handle
-                            items-handle
-                            spaces-handle))))))))))))))
-
-;: Send one pair value and return whether the send succeeded.
-(define (channel-i64-pair-send-value-ok?
-  [channel : ChannelI64PairChannel]
-  [value : ChannelI64Pair]) : bool
-  (if (not
-    (unsafe
-      (semaphore-wait channel.spaces-handle)))
-    false
-    (if (not
-      (unsafe
-        (semaphore-wait channel.mutex-handle)))
-      (begin
-        (unsafe
-          (semaphore-post channel.spaces-handle))
+                  (atomic-i64-cas! _state 4 bits (- bits mask)))
+                bits)
+              (return true))))
         false)
-      (let
-        [tail : i64
-          (unsafe
-            (read-i64 channel.state-addr 1))]
-        [slot : i64 (* tail 2)]
-        (unsafe
-          (write-i64! channel.slots-addr slot value.left))
-        (unsafe
-          (write-i64! channel.slots-addr (+ slot 1) value.right))
-        (unsafe
-          (write-i64!
-            channel.state-addr
-            1
-            (channel-i64-pair-next-index channel tail)))
-        (if (not
-          (unsafe
-            (semaphore-post channel.mutex-handle)))
-          false
-          (unsafe
-            (semaphore-post channel.items-handle)))))))
+      false)))
 
-;: Receive one pair value, or return `fallback` on error.
-(define (channel-i64-pair-recv-or
-  [channel : ChannelI64PairChannel]
-  [fallback : ChannelI64Pair]) : ChannelI64Pair
-  (if (not
-    (unsafe
-      (semaphore-wait channel.items-handle)))
-    fallback
-    (if (not
+(unsafe
+  (define (channel-wait [state : i64] [handle : i64] [step : i64]) : bool
+    (when
       (unsafe
-        (semaphore-wait channel.mutex-handle)))
-      (begin
-        (unsafe
-          (semaphore-post channel.items-handle))
-        fallback)
+        (channel-fault? state step))
+      (return false))
+    (while (=
+      (unsafe
+        (atomic-i64-load state 3))
+      0)
       (let
-        [head : i64
+        [result : i64
           (unsafe
-            (read-i64 channel.state-addr 0))]
-        [slot : i64 (* head 2)]
-        [left : i64
+            (channel-wait-step handle))]
+        (when (= result 1) (return true))
+        (when (< result 0) (return false))
+        (cfg
+          test
           (unsafe
-            (read-i64 channel.slots-addr slot))]
-        [right : i64
-          (unsafe
-            (read-i64 channel.slots-addr (+ slot 1)))]
-        (unsafe
-          (write-i64!
-            channel.state-addr
-            0
-            (channel-i64-pair-next-index channel head)))
-        (if (not
-          (unsafe
-            (semaphore-post channel.mutex-handle)))
-          fallback
-          (if (unsafe
-            (semaphore-post channel.spaces-handle))
-            (ChannelI64Pair left right)
-            fallback))))))
-
-;: Return true when creating a string channel with `capacity` succeeds.
-(define (channel-string-create-capacity-ok? [capacity : i64]) : bool
-  (if (> capacity 0)
-    (<= capacity channel-max-capacity)
+            (atomic-i64-add! state 5 1))
+          unit)))
     false))
 
-;: Create a string channel with `capacity`, or return `fallback` on error.
-(define (channel-string-create-capacity-or
-  [capacity : i64]
-  [fallback : ChannelString]) : ChannelString
-  (if (not (channel-string-create-capacity-ok? capacity))
-    fallback
-    (let
-      [slots-bytes : i64 (* capacity (comptime (size-of (type String))))]
-      [slots-addr : i64
-        (unsafe
-          (runtime-alloc slots-bytes))]
-      (if (= slots-addr 0)
-        fallback
-        (let
-          [state-addr : i64
+;: EINTR has no effect on an eventfd write. Retry it without allocating.
+(unsafe
+  (define (channel-post [state : i64] [handle : i64] [step : i64]) : bool
+    (when
+      (unsafe
+        (channel-fault? state step))
+      (return false))
+    (cfg
+      windows
+      (unsafe
+        (semaphore-post handle))
+      (let
+        [word : i64 1]
+        [result : i64 -4]
+        (while (= result -4)
+          (set!
+            result
             (unsafe
-              (runtime-alloc 16))]
-          (if (= state-addr 0)
-            (begin
-              (unsafe
-                (runtime-free slots-addr slots-bytes))
-              fallback)
-            (let
-              [mutex-handle : i64
-                (unsafe
-                  (thread.semaphore-create-handle-or 1 -1))]
-              (if (= mutex-handle -1)
-                (begin
-                  (unsafe
-                    (runtime-free slots-addr slots-bytes))
-                  (unsafe
-                    (runtime-free state-addr 16))
-                  fallback)
-                (let
-                  [items-handle : i64
-                    (unsafe
-                      (thread.semaphore-create-handle-or 0 -1))]
-                  (if (= items-handle -1)
-                    (begin
-                      (unsafe
-                        (semaphore-close mutex-handle))
-                      (unsafe
-                        (runtime-free slots-addr slots-bytes))
-                      (unsafe
-                        (runtime-free state-addr 16))
-                      fallback)
-                    (let
-                      [spaces-handle : i64
-                        (unsafe
-                          (thread.semaphore-create-handle-or capacity -1))]
-                      (if (= spaces-handle -1)
-                        (begin
-                          (unsafe
-                            (semaphore-close mutex-handle))
-                          (unsafe
-                            (semaphore-close items-handle))
-                          (unsafe
-                            (runtime-free slots-addr slots-bytes))
-                          (unsafe
-                            (runtime-free state-addr 16))
-                          fallback)
-                        (begin
-                          (unsafe
-                            (write-i64! state-addr 0 0))
-                          (unsafe
-                            (write-i64! state-addr 1 0))
-                          (ChannelString
-                            slots-addr
-                            state-addr
-                            capacity
-                            slots-bytes
-                            mutex-handle
-                            items-handle
-                            spaces-handle))))))))))))))
+              (syscall 1 handle (cast (ptr->int (ptr-addr-of word)) : i64) 8))))
+        (= result 8)))))
 
-;: Send one string value and return whether the send succeeded.
-(define (channel-string-send-value-ok?
-  [channel : ChannelString]
-  [value : String]) : bool
-  (if (not
-    (unsafe
-      (semaphore-wait channel.spaces-handle)))
-    false
-    (if (not
-      (unsafe
-        (semaphore-wait channel.mutex-handle)))
+;: Failure to restore a token or release the mutex closes admission. Existing
+;: waiters observe poison on the next timeout even when the host cannot wake.
+(unsafe
+  (define (channel-restore [state : i64] [handle : i64] [step : i64]) : bool
+    (if (unsafe
+      (channel-post state handle step))
+      true
       (begin
         (unsafe
-          (semaphore-post channel.spaces-handle))
-        false)
-      (let
-        [tail : i64
-          (unsafe
-            (read-i64 channel.state-addr 1))]
+          (atomic-i64-store! state 3 1))
+        false))))
+
+;: Reserve the source token and mutex. Signal the destination *before* moving
+;: the value, under the mutex: its waiter cannot inspect the slot until unlock.
+;: A failed signal therefore rolls back without moving the payload or indices.
+(unsafe
+  (define (channel-reserve
+    [lease : (& lease registry.ConcurrencyLease)]
+    [send? : bool]) : i64
+    (let
+      [state : i64 lease.field0]
+      [source : i64
+        (if send?
+          lease.field6
+          lease.field5)]
+      [dest : i64
+        (if send?
+          lease.field5
+          lease.field6)]
+      (unless
         (unsafe
-          (write-string! channel.slots-addr tail value))
+          (channel-wait state source 1))
+        (return -1))
+      (unless
         (unsafe
-          (write-i64!
-            channel.state-addr
+          (channel-wait state lease.field4 2))
+        (let
+          [_restored : bool
+            (unsafe
+              (channel-restore state source 5))]
+          unit)
+        (return -1))
+      (when
+        (or
+          (!=
+            (unsafe
+              (atomic-i64-load state 3))
+            0)
+          (not
+            (unsafe
+              (channel-post state dest 3))))
+        (let
+          [_restored : bool
+            (unsafe
+              (channel-restore state source 5))]
+          unit)
+        (let
+          [_unlocked : bool
+            (unsafe
+              (channel-restore state lease.field4 4))]
+          unit)
+        (return -1))
+      (unsafe
+        (read-i64
+          state
+          (if send?
             1
-            (channel-string-next-index channel tail)))
-        (if (not
-          (unsafe
-            (semaphore-post channel.mutex-handle)))
-          false
-          (unsafe
-            (semaphore-post channel.items-handle)))))))
+            0))))))
 
-;: Receive one string value, or return `fallback` on error.
-(define (channel-string-recv-or [channel : ChannelString] [fallback : String]) : String
-  (if (not
-    (unsafe
-      (semaphore-wait channel.items-handle)))
-    fallback
-    (if (not
+;: After reservation, the slot transfer and index update cannot fail. Unlock
+;: failure poisons the ring but the caller still receives the committed result.
+(unsafe
+  (define (channel-commit
+    [lease : registry.ConcurrencyLease]
+    [send? : bool]
+    [slot : i64]) : bool
+    (let
+      [state : i64 lease.field0]
+      [count : i64
+        (unsafe
+          (read-i64 state 2))]
       (unsafe
-        (semaphore-wait channel.mutex-handle)))
-      (begin
-        (unsafe
-          (semaphore-post channel.items-handle))
-        fallback)
+        (write-i64!
+          state
+          (if send?
+            1
+            0)
+          (% (+ slot 1) lease.field3)))
+      (unsafe
+        (write-i64!
+          state
+          2
+          (if send?
+            (+ count 1)
+            (- count 1))))
       (let
-        [head : i64
+        [ok : bool
           (unsafe
-            (read-i64 channel.state-addr 0))]
-        [value : String
-          (unsafe
-            (read-string channel.slots-addr head))]
+            (channel-restore state lease.field4 4))]
         (unsafe
-          (write-i64!
-            channel.state-addr
-            0
-            (channel-string-next-index channel head)))
-        (if (not
-          (unsafe
-            (semaphore-post channel.mutex-handle)))
-          fallback
-          (if (unsafe
-            (semaphore-post channel.spaces-handle))
-            value
-            fallback))))))
+          (registry.concurrency-release lease))
+        ok))))
+
+;: Detach only at zero leases. All legal payloads have no per-value cleanup
+;: hook. Discarding the occupied slots releases their arena-backed descriptors
+;: with the mapping; underlying allocations belong to their spanning arenas.
+(unsafe
+  (define (channel-close
+    [auth : (& auth registry.ConcurrencyAuthority)]
+    [family : i64]) : bool
+    (let
+      [claim : registry.ConcurrencyClaim
+        (unsafe
+          (registry.concurrency-close auth family 7))]
+      (and
+        claim.ok
+        (unsafe
+          (channel-dispose
+            claim.field0
+            claim.field1
+            claim.field4
+            claim.field5
+            claim.field6))))))
 
 ;: Inline test failure helper.
 (define (test-fail) : unit
@@ -2204,17 +1193,6 @@
 
 (test
   sync-api
-  (test-assert (= i64-channel-raw-field-count 7))
-  (test-assert (= channel-i64-pair-raw-field-count 7))
-  (test-assert (= channel-string-raw-field-count 7))
-  (test-assert (= i64-mutex-raw-field-count 1))
-  (test-assert (= i64-mutex-registry-field-count 2))
-  (test-assert (not (i64-channel-create-capacity-ok? 0)))
-  (test-assert
-    (not (i64-channel-create-capacity-ok? (+ channel-max-capacity 1))))
-  (test-assert (not (channel-i64-pair-create-capacity-ok? 0)))
-  (test-assert
-    (not (channel-i64-pair-create-capacity-ok? (+ channel-max-capacity 1))))
-  (test-assert (not (channel-string-create-capacity-ok? 0)))
-  (test-assert
-    (not (channel-string-create-capacity-ok? (+ channel-max-capacity 1)))))
+  (test-assert (= mutex-raw-field-count 1))
+  (test-assert (= mutex-registry-field-count 2))
+  (test-assert (= channel-max-capacity 1048576)))

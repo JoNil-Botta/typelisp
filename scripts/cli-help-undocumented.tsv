@@ -20,6 +20,7 @@ build	--package-link	internal: passes a manifest native link declaration to the 
 build	--worker-lock-controls	internal: passes the submitting command's package lock test controls
 build	--worker-extra-tli	internal: transfers a captured extra TLI location to a package worker
 build	--worker-entry-boundary	internal: preserves the admitted package entry directory boundary
+build	--worker-edit-input	internal: describes the captured manifest and optional lock in the dependency worker stdin stream
 build	--worker-manifest-input	internal: describes a captured dependency manifest in the worker stdin stream
 build	--worker-config-origins	internal: passes the resolved scalar origins and manifest directory to the worker
 build	--worker-root-origin	internal: passes the origin of one resolved stdlib root to the worker

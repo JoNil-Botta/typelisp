@@ -1,4 +1,5 @@
 (import native_tool_config_core as native_tools)
+(import package_lock_core as package_edit)
 (import package_profile_core as pkg_profile)
 (import compiler_target_cfg_core as target_cfg)
 (import cli_option_core as cli_option)
@@ -2983,8 +2984,13 @@
 ;; Read an input other than a source that still decides what the check sees,
 ;; such as a dependency's TLCI image. An active provider records it from disk.
 (define (compiler-load-session-try-read-input-text [path : (& path str)]) : io.ResultIoString
+  (compiler-load-note-input-text path (compiler-load-try-read-file-text path)))
+
+(define (compiler-load-note-input-text
+  [path : (& str)]
+  [result : io.ResultIoString]) : io.ResultIoString
   (let
-    [text (try (compiler-load-try-read-file-text path))]
+    [text (try result)]
     [state : CompilerLoadSessionState
       (compiler-load-active-session-state-shared-view)]
     [provider : CompilerLoadSourceProvider
@@ -18105,6 +18111,13 @@
   [source : (& str)]) : ResultCompilerPkgManifestDiagnostic
   (compiler-load-parse-manifest-source path source false))
 
+(define (compiler-load-validate-package-edit [path : String] [text : String])
+  (:cold) : package_edit.ResultPackageLockString
+  (match (compiler-load-parse-manifest-diagnostic-infer-kind path (& text))
+    [(Ok _) (Ok "")]
+    [(Err diag)
+      (Err (cdiag.compiler-diagnostic-render-source (deref diag) text))]))
+
 (define (compiler-load-parse-manifest-diagnostic-infer-kind
   [path : String]
   [source : (& str)]) : ResultCompilerPkgManifestDiagnostic
@@ -18227,7 +18240,11 @@
           (& (compiler-load-source-provider-canonical-path (& provider) path)))
         0))
       (OkIoString (compiler-load-session-read-source-text path))
-      (compiler-load-session-try-read-input-text path))))
+      (compiler-load-note-input-text
+        path
+        (package_edit.package-edit-manifest-text
+          path
+          compiler-load-try-read-file-text)))))
 
 (define (compiler-load-capture-manifest-input
   [path : (& str)]
@@ -18307,11 +18324,10 @@
         (compiler-load-render-captured-manifest-diagnostic
           (& (array-ref compiler-load-active-session-state.manifests frozen))
           diag)))
-    (if (io.file-exists? (string.copy (& path)))
-      (cdiag.compiler-diagnostic-render-source
-        diag
-        (compiler-load-session-read-source-text (& path)))
-      (cdiag.compiler-diagnostic-render-tool-source (& diag)))))
+    (match (compiler-load-manifest-source (& path))
+      [(OkIoString source)
+        (cdiag.compiler-diagnostic-render-source diag source)]
+      [(ErrIoString _) (cdiag.compiler-diagnostic-render-tool-source (& diag))])))
 
 ;; Package errors can point to binary artifacts or a checkout directory.
 ;; Only manifest errors use the manifest snapshot for source snippets.

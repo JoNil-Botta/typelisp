@@ -154,6 +154,14 @@ broader pass/analysis safety contracts. Shared checked tooling facts remain the
 migration in [#7110](https://github.com/JoNil-Botta/typelisp/issues/7110).
 Extend these authorities instead of introducing parallel registries.
 
+Package readers and mutation clients share the edit guard in
+[package_lock_core](../src/package_lock_core.tl). The journal publication
+divides abandonable preparation from replayable intent. Recovery and
+publication validate both destination identities under the guard. The loader
+keeps admitted manifest bytes, and dependency workers receive the associated
+optional lock snapshot before dispatch. See the [package reader and recovery
+protocol](packages.md) for stage ownership, conflict handling and durability.
+
 ## Evolving the design
 
 Any worker may improve the design with evidence in its claimed task. There is

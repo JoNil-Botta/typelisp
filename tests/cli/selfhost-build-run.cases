@@ -798,7 +798,7 @@ end-if
 # wins.
 sh : > "{{dir}}/identical.release" && CCV_release=$(cc_native_path "{{dir}}/identical.release")
 sh TYPELISP_PACKAGE_LOCK_TEST_PAUSE=before-lock TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/package-lock-identical-first.out" 2> "{{dir}}/package-lock-identical-first.err" & CCV_first=$!
-sh WORKDIR="{{dir}}" wait_for_package_lock_stage "{{dir}}/root" "{{first}}" package-lock-identical-first
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/identical.release.ready" ready "{{first}}" package-lock-identical-first
 sh cp "{{dir}}/root/typelisp.lock" "{{dir}}/concurrent-locked.before"
 step package-lock-concurrent-locked
 exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
@@ -824,7 +824,7 @@ same "{{dir}}/lock-rev2" "{{dir}}/root/typelisp.lock"
 sh cp "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock" && git -C "{{dir}}/remote" branch -f next "{{rev2}}"
 sh : > "{{dir}}/conflict.release" && CCV_release=$(cc_native_path "{{dir}}/conflict.release")
 sh TYPELISP_PACKAGE_LOCK_TEST_PAUSE=before-lock TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/package-lock-conflict-first.out" 2> "{{dir}}/package-lock-conflict-first.err" & CCV_first=$!
-sh WORKDIR="{{dir}}" wait_for_package_lock_stage "{{dir}}/root" "{{first}}" package-lock-conflict-first
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/conflict.release.ready" ready "{{first}}" package-lock-conflict-first
 file remote/src/lib.tl
 (define (remote-answer) : i64 53)
 end-file
@@ -1476,3 +1476,21 @@ stderr empty
 exec "{{dir}}/unstamped{{exe}}"
 stderr empty
 same "{{stdout}}" "{{dir}}/unstamped.expected"
+
+case pe
+sh . "{{root}}/scripts/lib-package-lock-test-wait.sh"
+file old.pkg
+(package (name "before") (version "1") (kind bin))
+end-file
+file new.pkg
+;; café
+(package (name "after") (version "2") (kind bin))
+end-file
+file new.lock
+(typelisp-lock (version "v1") (dependencies))
+end-file
+step package-edit-probe-build
+run build "{{root}}/tests/fixtures/package_edit_writer.tl" --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib" --opt-level 0 -o "{{dir}}/writer{{exe}}"
+exit 0
+step package-edit-recovery-transcript
+sh verify_package_edit_interruptions "{{dir}}" "{{dir}}/writer{{exe}}" "{{compiler}}"

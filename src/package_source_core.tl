@@ -497,7 +497,8 @@
     (string.eq name ".git")
     (string.eq name ".hg")
     (string.eq name ".svn")
-    (string.eq name ".jj")))
+    (string.eq name ".jj")
+    (string.eq name (package_lock_core.package-edit-area-name))))
 
 (define (package-source-test-dir? [name : String])
   (:cold) : bool

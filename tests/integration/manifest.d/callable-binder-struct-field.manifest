@@ -1,0 +1,11 @@
+# Native integration cases: a struct-declared lifetime of a function-typed field is chosen from the expected type (#9090).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+callable_binder_struct_field_annotated|all|0,1,2|tests/integration/callable_binder_struct_field_annotated.tl|42|-|-|-|-
+callable_binder_struct_field_return|all|0,1,2|tests/integration/callable_binder_struct_field_return.tl|42|-|-|-|-
+callable_binder_struct_field_argument|all|0,1,2|tests/integration/callable_binder_struct_field_argument.tl|42|-|-|-|-
+callable_binder_struct_field_nested|all|0,1,2|tests/integration/callable_binder_struct_field_nested.tl|42|-|-|-|-
+callable_binder_struct_field_refbox_param|all|0,1,2|tests/integration/callable_binder_struct_field_refbox_param.tl|42|-|-|-|-
+callable_binder_struct_field_reference_field|all|0,1,2|tests/integration/callable_binder_struct_field_reference_field.tl|42|-|-|-|-
+callable_binder_struct_field_nested_only|all|0,1,2|tests/integration/callable_binder_struct_field_nested_only.tl|42|-|-|-|-
+callable_binder_struct_field_enum_payload|all|0,1,2|tests/integration/callable_binder_struct_field_enum_payload.tl|42|-|-|-|-

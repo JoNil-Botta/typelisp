@@ -105,6 +105,31 @@ the singleton `Begin` rule alongside the `While` body-list contract.
 | ELF shared-object metadata | [DSO reader](../src/linker_elf_dso_reader.tl) | Translate dynamic addresses through unique file-backed load extents, preserve input ownership and version identities under the [DSO contract](compiler-invariants.md#elf-shared-object-metadata); #8293/#7101 own provider selection and resolution. |
 | AMD64 short import syntax | [COFF import reader](../src/linker_coff_import_reader.tl) | Preserve physical archive member IDs, original spellings and literal IAT symbols under the [import contract](compiler-invariants.md#coff-short-import-input); #7102 owns selection and #7175 owns PE import layout. |
 
+Closed non-debug Win64 executables use the [PE linker](../src/linker_pe_static.tl)
+through the ordinary build/run driver. The process ABI uses the compiler's
+`_tl_start` entry, console subsystem, 256 MiB stack reserve and fixed image base.
+The driver selects the host linker for debug or declared native controls.
+A live external outside the built-in Win32 providers and supplied archives
+also requires the host linker. Package freshness records that tool on fallback.
+
+The [COFF adapter](../src/linker_pe_input.tl) translates physical symbol slots
+and auxiliary section records into the shared static graph. Archive index
+entries identify physical members. Live edges trigger extraction, COMDAT
+associations retain the owner's metadata, and stable subsection order preserves
+the compiler's table boundaries. Selected SDK short imports and the freestanding
+provider list produce named or ordinal IAT slots. Direct calls use RIP-relative
+thunks. No SDK discovery is required for the built-in providers.
+
+The PE linker accepts section-number references to `.pdata` and rejects incoming
+address and section-offset relocations because sorting can move their target row.
+After relocation the linker sorts runtime functions and re-reads the image's
+headers, mapped extents, imports, unwind records, manifest resource and static
+TLS template, index and callbacks. The fixed-base profile sets NX compatibility
+and strips base relocations. The driver writes the verified bytes into its
+private staging path before atomic replacement. The
+[PE linker gate](../scripts/verify-static-pe-link.sh) inspects published images
+with LLVM and executes its fixtures on Windows.
+
 Optimizer, backend, driver/CLI and LSP implementations consume shared IR; its
 supporting import closure must not depend back on them. AST, intern/identity
 and explicit standard-library support remain legitimate dependencies. The

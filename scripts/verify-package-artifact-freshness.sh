@@ -594,6 +594,11 @@ EOF
     chmod +x "$FAIL_LINK_DIR/ld"
     PATH="$FAIL_LINK_DIR:$PATH" run_graph failed-link
 else
+    # Exercise a declared native link input so the injected host linker owns
+    # this failure even when closed dependency archives link in-process.
+    sed 's/(entry "src\/main.tl")/(entry "src\/main.tl") (link (windows-libraries "kernel32"))/' \
+        "$WORK/pkg/typelisp.pkg" > "$WORK/native.pkg"
+    mv "$WORK/native.pkg" "$WORK/pkg/typelisp.pkg"
     TYPELISP_WINDOWS_LINK=where.exe
     export TYPELISP_WINDOWS_LINK
     run_graph failed-link

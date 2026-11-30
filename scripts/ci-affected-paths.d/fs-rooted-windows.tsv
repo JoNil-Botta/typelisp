@@ -1,0 +1,5 @@
+path	required	advisory	reason
+stdlib/fs_rooted_windows.tl	stage2-stdlib-modules-and-fixtures,stage2-windows-coff-batch-plan	@stdlib	Windows exclusive creation module and native linking contract.
+tests/fixtures/fs_rooted_windows.tl	stage2-windows-coff-batch-plan	@corpus	Rooted Windows native API fixture.
+scripts/verify-fs-rooted-windows.ps1	stage2-windows-coff-batch-plan	@corpus	Native concurrency and filesystem observations for both link paths.
+scripts/verify-compile-batch-windows-coff.sh	stage2-windows-coff-batch-plan	@corpus	Direct and forced-assembly link/run gate.

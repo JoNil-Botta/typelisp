@@ -1,0 +1,6 @@
+path	required	advisory	reason
+src/linker_pe_*.tl	stage2-static-pe-link	-	Win64 PE input, resolution, layout and final verification.
+src/compiler_runtime_bindings.tl	stage2-static-pe-link	-	Closed Win64 process ABI and providers.
+tools/pe-static-oracle/*	stage2-static-pe-link	-	PE object and mutation oracle.
+scripts/verify-static-pe-link.sh	stage2-static-pe-link	-	Public PE linker gate.
+src/tests/fixtures/coff_import_amd64/sdk-acquire-*.bin	stage2-static-pe-link	-	Microsoft SDK members used in the PE import oracle.

@@ -2812,6 +2812,13 @@
             [frame-view-param? : bool
               (and
                 view-type?
+                (not
+                  (try
+                    (normalize-owned-handle-parameter!
+                      (& state)
+                      store
+                      lease
+                      place)))
                 (=
                   (try (normalize-box-view! (& state) store lease place-typed))
                   0))]
@@ -4944,6 +4951,8 @@
           ;; Reassigning a view-typed binder may replace a view-alias with a
           ;; call-returned frame copy, so promote it to `frame-view-places` and
           ;; retire its frame storage and opaque referents at its declaring scope.
+          ;; An `(in r (&mut r T))` parameter is no view: reassigned, it is still
+          ;; dereferenced through its entry loan, as a plain `(&mut r T)` is.
           (when
             assign?
             (let
@@ -4951,6 +4960,13 @@
               (when
                 (and
                   (try (normalize-view-type! store lease dest-typed))
+                  (not
+                    (try
+                      (normalize-owned-handle-parameter!
+                        (& state)
+                        store
+                        lease
+                        dest)))
                   (not (normalize-i64-member? (& state.frame-view-places) dest)))
                 (normalize-push! state.frame-view-places dest))))
           ;; Reassigning an initialized cleanup owner would lose its cleanup.
@@ -7124,6 +7140,52 @@
             [(ast.AstType.Region _ _) true]
             [_ false]))]
       [(typed.TypedTypeValueResult.Err error) (normalize-bool-typed error)])))
+
+;; Whether `place` is the binder of a `Parameter` typed `(in r (&mut r T))` of
+;; an arena region `r`: the shape typing reads as the exclusive reference
+;; itself (`tc-selected-owned-handle-parameter?` in compiler_typecheck_core.tl),
+;; so it is no view, at entry or when reassigned. A class erases only an
+;; arena's tag, so a region-tagged record of exclusive-reference class has an
+;; arena region.
+(define (normalize-owned-handle-parameter!
+  [state : (& state NormalizeState)]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [place : i64]) : NormalizeBool
+  (let
+    [slot : i64 (normalize-binder-of state place)]
+    [type : i64 (array-ref state.place-typed place)]
+    (if (or
+      (<= slot 0)
+      (< type 0)
+      (!= (normalize-reference-kind state place) 2))
+      (NormalizeBool.Ok false)
+      (let
+        [parameter? : bool
+          (match (typed.typed-binder-get!
+            store
+            lease
+            (typed.TypedBinderId
+              (typed.typed-handle-copy
+                (& (array-ref state.binders (- slot 1)).handle))))
+            [(typed.TypedBinderView.Ok binder)
+              (match (& binder.kind)
+                [(typed.TypedBinderKind.Parameter) true]
+                [_ false])]
+            [(typed.TypedBinderView.Err error)
+              (return (normalize-bool-typed error))])]
+        (match (typed.typed-type-value-at! store lease type)
+          [(typed.TypedTypeValueResult.Ok value)
+            (NormalizeBool.Ok
+              (and
+                parameter?
+                (match value
+                  [(ast.AstType.Region region inner)
+                    (match (ast.ty-node-get inner)
+                      [(ast.AstType.MutRef lifetime _) (= lifetime region)]
+                      [_ false])]
+                  [_ false])))]
+          [(typed.TypedTypeValueResult.Err error) (normalize-bool-typed error)])))))
 
 ;; Whether the region-tagged typed type record `type` keeps no storage of its
 ;; binder's own: a move-only value (an arena allocation), or a view, whose

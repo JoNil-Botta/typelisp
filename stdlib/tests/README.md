@@ -554,6 +554,12 @@ Inline stdlib coverage:
   interior NUL rejection, and active-arena pointer allocation through
   `ffi.c-string-alloc` / `ffi.cstr`.
 - `fs.tl` owns inline tests for variadic path joins.
+- The Windows COFF batch verifier links `tests/fixtures/fs_rooted_windows.tl`
+  through direct objects and forced assembly. Two independent callers contend
+  for a single file in each temporary directory. The verifier checks the
+  UTF-16 name and file bytes after renaming the retained parent. Module inline
+  tests cover encoding limits and status classification. The safety corpus
+  checks move-only ownership and private state access.
 - `fs_api.tl` owns standalone tests for dirname/basename/extension helpers,
   path normalization, safe relative paths, temp-dir creation, recoverable
   cleanup helpers, Linux file/directory rename behavior, directory iteration

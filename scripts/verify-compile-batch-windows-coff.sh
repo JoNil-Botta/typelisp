@@ -264,6 +264,7 @@ write_differential_rows string_data tests/integration/string_length.tl
 write_differential_rows string_record_extent tests/integration/string_record_extent.tl
 write_differential_rows allowed_external "$ALLOWED_EXTERN_SOURCE"
 write_differential_rows nt_create_file "$NT_CREATE_FILE_SOURCE"
+write_differential_rows rooted_create tests/fixtures/fs_rooted_windows.tl
 write_differential_rows nt_open_file "$NT_OPEN_FILE_SOURCE"
 write_differential_rows float_position "$FLOAT_POSITION_SOURCE"
 write_differential_rows runtime_trap tests/safety/division_by_zero_trap.tl
@@ -280,7 +281,7 @@ if ! TYPELISP_WINDOWS_CLANG=__typelisp_unexpected_batch_assembler__.exe \
     "$COMPILER" compile --batch "$DIFFERENTIAL_LIST" \
     --windows-coff-plan "$DIFFERENTIAL_PLAN" \
     --target windows-x86_64 \
-    --cfg windows \
+    --cfg windows --cfg rooted-windows-test \
     --stdlib-root stdlib \
     --stdlib-root src \
     --no-prebuilt-stdlib \
@@ -306,6 +307,7 @@ write_differential_expected string_data tests/integration/string_length.tl
 write_differential_expected string_record_extent tests/integration/string_record_extent.tl
 write_differential_expected allowed_external "$ALLOWED_EXTERN_SOURCE"
 write_differential_expected nt_create_file "$NT_CREATE_FILE_SOURCE"
+write_differential_expected rooted_create tests/fixtures/fs_rooted_windows.tl
 write_differential_expected nt_open_file "$NT_OPEN_FILE_SOURCE"
 write_differential_expected float_position "$FLOAT_POSITION_SOURCE"
 write_differential_expected runtime_trap tests/safety/division_by_zero_trap.tl
@@ -321,7 +323,7 @@ cmp "$DIFFERENTIAL_EXPECTED" "$DIFFERENTIAL_PLAN" ||
     fail "Windows COFF differential plan changed classification"
 
 for differential_case in ordinary string_data string_record_extent \
-    allowed_external nt_create_file nt_open_file float_position runtime_trap \
+    allowed_external nt_create_file rooted_create nt_open_file float_position runtime_trap \
     wide_immediate branch_phi_switch tail_call register_group pointer_copy \
     bounds_check string_match u64_float_casts; do
     [ -s "$WORKDIR/$differential_case.direct.obj" ] ||
@@ -334,6 +336,15 @@ for differential_case in ordinary string_data string_record_extent \
         fail "differential forced row wrote an object: $differential_case"
     replay_coff "$WORKDIR/$differential_case.forced.s" "$WORKDIR/$differential_case.direct.obj"
 done
+# Assert the production leaf reaches each required Win32/NT boundary, and
+# that its only ntdll reference is the relative create. Replay above checks
+# byte-identical COFF for the same code.
+for symbol in CreateFileW GetFileInformationByHandleEx NtCreateFile WriteFile FlushFileBuffers CloseHandle GetLastError; do
+    assert_contains "$WORKDIR/rooted_create.forced.s" "    call $symbol"
+done
+if grep '^.extern Nt' "$WORKDIR/rooted_create.forced.s" | grep -vxF '.extern NtCreateFile'; then
+    fail "unexpected ntdll import in rooted create fixture"
+fi
 [ -s "$WORKDIR/u64_float_casts.forced.s" ] ||
     fail "forced assembly text sentinel is missing"
 [ ! -e "$WORKDIR/u64_float_casts.forced-unused.obj" ] ||
@@ -478,6 +489,14 @@ if [ "$HOST_OS" = windows ]; then
             fail "Windows COFF differential runner omitted exit: $_diff_label"
         DIFFERENTIAL_EXIT=$(tr -d '\r\n' < "$_diff_exit")
     }
+
+    "$CLANG" --target=x86_64-pc-windows-msvc -c "$WORKDIR/rooted_create.forced.s" -o "$WORKDIR/rooted_create.forced.obj"
+    for route in direct forced; do
+        exe="$WORKDIR/rooted_create.$route.exe"
+        link_differential_object "$WORKDIR/rooted_create.$route.obj" "$exe"
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -aw "$ROOT/scripts/verify-fs-rooted-windows.ps1")" \
+            -Executable "$(cygpath -aw "$exe")" -Directory "$(cygpath -aw "$WORKDIR/rooted-tree-$route")"
+    done
 
     echo "[compile-batch-windows-coff] direct-object/forced-assembly differential"
     for differential_case in ordinary string_data string_record_extent \

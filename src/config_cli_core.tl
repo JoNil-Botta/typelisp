@@ -74,7 +74,13 @@
 
 (define (config-manifest-error-detail [message : (& str)] [path : (& str)]) : String
   (let
-    [quoted-path : String (str_cat.str-cat-scoped "'" path "'")]
+    ;; Restrict the exception to a quoted path under this manifest's directory.
+    ;; Continue scanning the rest of the diagnostic for URL fields.
+    [end : i64 (fs.last-separator-index path)]
+    [quoted-path : String
+      (if (< end 0)
+        ""
+        (str_cat.str-cat "'" (string.substring path 0 (+ end 1))))]
     (if (config-contains-url? message (& quoted-path))
       "<redacted>"
       (string.copy message))))
@@ -962,3 +968,19 @@
                       structured
                       verbose
                       (& manifest.settings)))])]))))))
+
+(test
+  config-preserves-quoted-recovery-paths
+  (let
+    [path : String "C:/work/pkg/typelisp.pkg"]
+    [image : String
+      "package-lock transaction recovery failed for 'C:/work\\pkg/.typelisp-package-edit/image.2': expected a regular file"]
+    (unless
+      (and
+        (string.eq (config-manifest-error-detail (& image) (& path)) (& image))
+        (string.eq
+          (config-manifest-error-detail
+            "bad field at 'C:/work/pkg/typelisp.pkg': https:/example.invalid/secret"
+            (& path))
+          "<redacted>"))
+      (io.panic "config: recovery path or URL redaction changed"))))

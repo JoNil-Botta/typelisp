@@ -700,6 +700,16 @@
     "': "
     detail))
 
+(define (package-edit-clone-lock [input : (& ResultPackageLockSnapshot)]) : ResultPackageLockSnapshot
+  (match input
+    [(Err message) (Err (string.copy message))]
+    [(Ok file)
+      (Ok
+        (PackageLockSnapshot
+          (string.copy (& file.path))
+          (string.copy (& file.source))
+          file.existed))]))
+
 (define (package-edit-read-file [path : String])
   (:cold) : ResultPackageLockSnapshot
   (match (io.try-file-exists? (& path))
@@ -1008,6 +1018,31 @@
   (:cold) : String
   (package-edit-member guard ".claimed"))
 
+(define (package-edit-owner [area : (& str)]) : String
+  (fs.path-join area "owned.v1"))
+
+(define (package-edit-owned? [root : (& str)]) : io.ResultIoBool
+  (let
+    [area : String (package-edit-area root)]
+    (match (fs.try-file-kind-no-follow (& area))
+      [(OkFsFileKind kind)
+        (if (fs.file-kind-directory? kind)
+          (match (fs.try-file-kind-no-follow (& (package-edit-owner (& area))))
+            [(OkFsFileKind marker) (OkIoBool (fs.file-kind-directory? marker))]
+            [(ErrFsFileKind error)
+              (if (match (& error)
+                [(IoNotFound _) true]
+                [_ false])
+                (OkIoBool false)
+                (ErrIoBool error))])
+          (OkIoBool false))]
+      [(ErrFsFileKind error)
+        (if (match (& error)
+          [(IoNotFound _) true]
+          [_ false])
+          (OkIoBool false)
+          (ErrIoBool error))])))
+
 (define (package-edit-claimed? [guard : (& str)])
   (:cold) : io.ResultIoBool
   (match (fs.try-file-kind-no-follow (& (package-edit-claim guard)))
@@ -1057,7 +1092,7 @@
   (try (package-edit-mkdir (package-edit-claim guard)))
   (try (package-edit-checkpoint controls "after-claim" guard))
   (match (package-edit-mkdir (string.copy area))
-    [(Ok path) (Ok path)]
+    [(Ok path) (package-edit-mkdir (package-edit-owner (& path)))]
     [(Err message)
       (try (package-edit-rmdir (package-edit-claim guard)))
       (Err message)]))
@@ -1297,7 +1332,11 @@
   (match (package-edit-claimed? guard)
     [(ErrIoBool error) (Err (io.error-message error))]
     [(OkIoBool claimed)
-      (unless claimed (return (Ok "")))
+      (unless
+        claimed
+        (match (package-edit-owned? root)
+          [(ErrIoBool error) (return (Err (io.error-message error)))]
+          [(OkIoBool owned) (unless owned (return (Ok "")))]))
       (let
         [area : String (package-edit-area root)]
         (match (fs.try-file-kind-no-follow (& area))
@@ -1315,6 +1354,7 @@
                   [(ErrIoBool error) (return (Err (io.error-message error)))]
                   [(OkIoBool exists) (when exists (return (Ok "")))])))
             (try (package-edit-recover-area (& area) root))
+            (try (package-edit-rmdir (package-edit-owner (& area))))
             (try (package-edit-rmdir area))]
           [(ErrFsFileKind error)
             (unless
@@ -1347,15 +1387,10 @@
     [(OkIoUnit) (Ok "")]
     [(ErrIoUnit error) (Err (io.error-message error))]))
 
-(defenum ResultPackageEditBool
-  (Ok bool)
-  (Err String))
-
-(define (package-edit-enrolled? [candidate : (& str)])
-  (:cold) : ResultPackageEditBool
-  (match (io.try-file-exists? candidate)
-    [(OkIoBool present) (Ok present)]
-    [(ErrIoBool error) (Err (io.error-message error))]))
+(define (package-edit-enrolled? [root : (& str)] [guard : (& str)]) : io.ResultIoBool
+  (if (try (io.try-file-exists? guard))
+    (OkIoBool true)
+    (package-edit-owned? root)))
 
 (define (package-edit-capture [manifest : String] [lock-path : String])
   (:cold) : ResultPackageEditSnapshot
@@ -1363,13 +1398,19 @@
     [root : String (fs.dirname (& lock-path))]
     [candidate : String (package-edit-guard-name (& root))]
     (unless
-      (try (package-edit-enrolled? (& candidate)))
+      (match (package-edit-enrolled? (& root) (& candidate))
+        [(OkIoBool present) present]
+        [(ErrIoBool error) (return (Err (io.error-message error)))])
       (let
         [first : ResultPackageEditSnapshot
           (package-edit-read-pair
             (string.copy (& manifest))
             (string.copy (& lock-path)))]
-        (unless (try (package-edit-enrolled? (& candidate))) (return first))))
+        (unless
+          (match (package-edit-enrolled? (& root) (& candidate))
+            [(OkIoBool present) present]
+            [(ErrIoBool error) (return (Err (io.error-message error)))])
+          (return first))))
     (let
       [guard (try (package-lock-transaction-lock-path (& lock-path)))]
       [lock (try (package-edit-acquire (& guard)))]
@@ -1379,18 +1420,6 @@
           [(Ok _) (package-edit-read-pair manifest lock-path)])]
       [_ (try (package-edit-release lock))]
       result)))
-
-(define (package-edit-for-resolution [manifest : (& str)] [source : (& str)])
-  (:cold) : ResultPackageEditSnapshot
-  (let
-    [pair
-      (try
-        (package-edit-capture
-          (string.copy manifest)
-          (fs.path-join (& (fs.dirname manifest)) (& (package-lock-file-name)))))]
-    (if (and pair.manifest.existed (string.eq (& pair.manifest.source) source))
-      (Ok pair)
-      (Err (package-edit-conflict manifest)))))
 
 (define (package-lock-transaction-read [path : String])
   (:cold) : ResultPackageEditSnapshot
@@ -1680,21 +1709,37 @@
   (fs.path-join root "target/typelisp/locks/package-lock.writer-lock"))
 
 ;; A pristine read-only package has no coordination artifacts. Check AFTER
-;; reading: the guard exists before a writer can change either document and
-;; remains present for the life of the package. Once observed, discard that
+;; reading: the guard exists before a writer can change either document.
+;; The private owner marker survives removal of derived outputs. Discard that
 ;; read and capture again under the writer's guard.
+(define (package-edit-admit-files
+  [path : (& str)]
+  [read-text : (-> (& str) io.ResultIoString)]
+  [lock-input : (&mut ResultPackageLockSnapshot)]) : io.ResultIoString
+  (let
+    [source (try (read-text path))]
+    (set!
+      (deref lock-input)
+      (package-edit-read-file
+        (fs.path-join (& (fs.dirname path)) (& (package-lock-file-name)))))
+    (OkIoString source)))
+
 (define (package-edit-manifest-text
   [path : (& str)]
-  [read-text : (-> (& str) io.ResultIoString)])
+  [read-text : (-> (& str) io.ResultIoString)]
+  [lock-input : (&mut ResultPackageLockSnapshot)])
   (:cold) : io.ResultIoString
   (let
     [root : String (fs.dirname path)]
     [candidate : String (package-edit-guard-name (& root))]
     (unless
-      (try (io.try-file-exists? (& candidate)))
+      (try (package-edit-enrolled? (& root) (& candidate)))
       (let
-        [first : io.ResultIoString (read-text path)]
-        (unless (try (io.try-file-exists? (& candidate))) (return first))))
+        [first : io.ResultIoString
+          (package-edit-admit-files path read-text lock-input)]
+        (unless
+          (try (package-edit-enrolled? (& root) (& candidate)))
+          (return first))))
     (let
       [guard : String
         (match (package-lock-transaction-lock-path path)
@@ -1707,7 +1752,7 @@
       [result : io.ResultIoString
         (match (package-edit-recover (& guard) (& root) true)
           [(Err message) (ErrIoString (IoUnknown message))]
-          [(Ok _) (read-text path)])]
+          [(Ok _) (package-edit-admit-files path read-text lock-input)])]
       (match (package-edit-release lock)
         [(Err message) (ErrIoString (IoUnknown message))]
         [(Ok _) result]))))

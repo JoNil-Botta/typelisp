@@ -265,15 +265,10 @@
   (Ok BuildResolvedPkgDeps)
   (Err BuildPackageFailure))
 
-(defenum BuildPackageLockInput
-  (FromDisk)
-  (FromParent bool String))
-
 (defstruct BuildPackageWorkerConfig
   (manifest-path String)
   (tools native_tools.SourceToolBindings)
   (inputs load.CompilerPackageManifestInputs)
-  (lock-input BuildPackageLockInput)
   (resolved load.ResolvedCompilerConfig)
   (graph-options cli_option.CliCompileOptions)
   (lock-policy BuildPackageLockPolicy)
@@ -552,7 +547,6 @@
     [has-manifest : bool false]
     [graph-cfg-names : cli_svec.Vec (cli_svec.new)]
     [graph-roots : cli_svec.Vec (cli_svec.new)]
-    [lock-input : BuildPackageLockInput FromDisk]
     [inputs : load.CompilerPackageManifestInputs
       (load.compiler-package-manifest-inputs-empty)]
     [extra-tli : cli_svec.Vec (cli_svec.new)]
@@ -582,7 +576,8 @@
         (load.compiler-pkg-settings-empty)
         ""
         ""
-        "")]
+        ""
+        (load.compiler-pkg-unread-lock))]
     [has-metadata : bool false]
     [has-tools : bool false]
     [has-invocation : bool false]
@@ -717,12 +712,14 @@
                 (string.eq (& presence) "absent"))
               (return (Err "build: invalid worker lock presence")))
             (set!
-              lock-input
-              (FromParent
-                (string.eq (& presence) "present")
-                (try
-                  (build_run_core.source-tool-read-worker-manifest
-                    (& (cli_option.cli-args-value-at (& args) 3)))))))]
+              manifest.lock-input
+              (Ok
+                (package_lock_core.PackageLockSnapshot
+                  ""
+                  (try
+                    (build_run_core.source-tool-read-worker-manifest
+                      (& (cli_option.cli-args-value-at (& args) 3))))
+                  (string.eq (& presence) "present")))))]
         [(string.eq args.name "--worker-entry-boundary")
           (set!
             manifest.entry-boundary
@@ -917,7 +914,6 @@
                 (& options.paths.native-tools)
                 (target_cfg.clone-compiler-target-cfg (& options.target)))
               inputs
-              lock-input
               (load.ResolvedCompilerConfig
                 (load.ResolvedCompilerValues
                   options.target
@@ -938,9 +934,16 @@
 
 (define (build-load-manifest [manifest-path : String])
   (:cold) : ResultBuildManifest
-  (match (load.compiler-load-read-manifest (& manifest-path))
-    [(Ok manifest) (Ok manifest)]
-    [(Err diag) (Err (ManifestFailure diag))]))
+  (build-admit-manifest manifest-path true))
+
+(define (build-admit-manifest [manifest-path : String] [coordinate : bool])
+  (:cold) : ResultBuildManifest
+  (let
+    [input
+      (load.compiler-load-admit-manifest-input (& manifest-path) "" coordinate)]
+    (match input.value
+      [(Admitted manifest) (Ok manifest)]
+      [(Rejected _ diag _ _) (Err (ManifestFailure diag))])))
 
 (define (build-package-output-dir-profile
   [manifest-dir : String]
@@ -1197,6 +1200,33 @@
   (match provenance
     [(Local) (Ok "")]
     [(Fetched alias checkout-root _)
+      ;; A checkout is package input. It cannot enroll the caller in local
+      ;; transaction recovery, even if its manifest and entry are regular files.
+      (for [member
+        (array
+          (package_lock_core.package-edit-area (& checkout-root))
+          (package_lock_core.package-edit-guard-name (& checkout-root))
+          (package_lock_core.package-edit-claim
+            (& (package_lock_core.package-edit-guard-name (& checkout-root)))))]
+        (match (fs.try-file-kind-no-follow (& member))
+          [(OkFsFileKind _)
+            (return
+              (Err
+                (build-package-failure
+                  CacheIntegrity
+                  (string.copy (& checkout-root))
+                  "build: fetched checkout contains package edit state")))]
+          [(ErrFsFileKind error)
+            (unless
+              (match (& error)
+                [(IoNotFound _) true]
+                [_ false])
+              (return
+                (Err
+                  (build-package-failure
+                    CacheIntegrity
+                    (string.copy (& checkout-root))
+                    (io.error-message error)))))]))
       (let
         [_
           (try
@@ -1343,61 +1373,63 @@
     (package_lock_core.package-lock-file-name)))
 
 (define (build-load-package-lock
+  [controls : (& lock_controls.PackageLockTestControls)]
   [manifest-path : (& str)]
   [manifest-text : (& str)]
-  [input : BuildPackageLockInput])
+  [input : (& package_lock_core.ResultPackageLockSnapshot)])
   (:cold) : ResultBuildPackageLockState
   (let
     [path : String
       (build-package-lock-path
         (load.compiler-load-dirname (string.copy manifest-path)))]
-    [result : package_lock_core.ResultPackageEditSnapshot
-      (match input
-        [(FromDisk)
-          (package_lock_core.package-edit-for-resolution
-            manifest-path
-            manifest-text)]
-        [(FromParent present source)
-          (Ok
-            (package_lock_core.PackageEditSnapshot
-              (package_lock_core.PackageLockSnapshot
-                (string.copy manifest-path)
-                (string.copy manifest-text)
-                true)
-              (package_lock_core.PackageLockSnapshot
+    [_
+      (match (package_lock_core.package-lock-transaction-maybe-pause
+        controls
+        "after-admission")
+        [(Ok _) unit]
+        [(Err message)
+          (return
+            (Err
+              (build-package-failure
+                LockPublication
                 (string.copy (& path))
-                source
-                present)))])]
-    (match result
-      [(Err message)
-        (Err
-          (build-package-failure
-            LockPublication
-            (string.copy (& path))
-            (str_cat.str-cat "build: " message)))]
-      [(Ok snapshot)
-        (if snapshot.lock.existed
-          (match (package_lock_core.package-lock-parse (& snapshot.lock.source))
-            [(Err message)
-              (Err
-                (build-package-failure
-                  LockFormat
-                  (string.copy (& path))
-                  (str_cat.str-cat
-                    "build: invalid package lock '"
-                    path
-                    "': "
-                    (if (events.machine?)
-                      "invalid lock syntax or fields"
-                      message))))]
-            [(Ok lock)
-              (Ok (BuildPackageLockState path lock.entries true snapshot))])
-          (Ok
-            (BuildPackageLockState
-              path
-              (package_lock_entry_vec.new)
-              false
-              snapshot)))])))
+                message)))])]
+    [snapshot : package_lock_core.PackageEditSnapshot
+      (match input
+        [(Err message)
+          (return
+            (Err
+              (build-package-failure
+                LockPublication
+                (string.copy (& path))
+                (str_cat.str-cat "build: " (string.copy message)))))]
+        [(Ok file)
+          (package_lock_core.PackageEditSnapshot
+            (package_lock_core.PackageLockSnapshot
+              (string.copy manifest-path)
+              (string.copy manifest-text)
+              true)
+            (package_lock_core.PackageLockSnapshot
+              (string.copy (& path))
+              (string.copy (& file.source))
+              file.existed))])]
+    (if snapshot.lock.existed
+      (match (package_lock_core.package-lock-parse (& snapshot.lock.source))
+        [(Err message)
+          (Err
+            (build-package-failure
+              LockFormat
+              (string.copy (& path))
+              (str_cat.str-cat
+                "build: invalid package lock '"
+                path
+                "': "
+                (if (events.machine?)
+                  "invalid lock syntax or fields"
+                  message))))]
+        [(Ok lock) (Ok (BuildPackageLockState path lock.entries true snapshot))])
+      (Ok
+        (BuildPackageLockState path (package_lock_entry_vec.new) false snapshot)))))
 
 (define (build-write-package-lock
   [controls : (& lock_controls.PackageLockTestControls)]
@@ -2480,20 +2512,6 @@
   [manifest : load.CompilerPkgManifest]
   [lock-policy : BuildPackageLockPolicy])
   (:cold) : ResultBuildManifest
-  (build-package-resolve-manifest-deps-with-input
-    controls
-    manifest-path
-    manifest
-    lock-policy
-    FromDisk))
-
-(define (build-package-resolve-manifest-deps-with-input
-  [controls : (& lock_controls.PackageLockTestControls)]
-  [manifest-path : String]
-  [manifest : load.CompilerPkgManifest]
-  [lock-policy : BuildPackageLockPolicy]
-  [input : BuildPackageLockInput])
-  (:cold) : ResultBuildManifest
   (match manifest.kind
     [(CompilerPkgKindLib)
       ;; Libraries have no normal dependency resolution or lock contract.
@@ -2518,9 +2536,10 @@
         [lock-state
           (try
             (build-load-package-lock
+              controls
               (& manifest-path)
               (& manifest.source-text)
-              input))]
+              (& manifest.lock-input)))]
         [resolved
           (try
             (build-package-resolve-deps-with-lock
@@ -2554,7 +2573,8 @@
               manifest.settings
               manifest.source-digest
               manifest.source-text
-              manifest.entry-boundary))))]))
+              manifest.entry-boundary
+              manifest.lock-input))))]))
 
 (define (build-package-normalize-manifest-path [manifest-path : String])
   (:cold) : String
@@ -2665,8 +2685,11 @@
       (try
         (build-package-validate-fetched-checkout-before-manifest
           (owned_view.compiler-owned-shared-view provenance)))]
-    (match (build-load-manifest
-      (owned_view.compiler-owned-shared-view dep-manifest-path))
+    (match (build-admit-manifest
+      (owned_view.compiler-owned-shared-view dep-manifest-path)
+      (match (& provenance)
+        [(Local) true]
+        [(Fetched _ _ _) false]))
       [(Err failure)
         (match failure
           [(ManifestFailure diag)
@@ -4747,7 +4770,9 @@
             (let
               [dep-manifest-path : String
                 (fs.path-join (& dep-dir) "typelisp.pkg")]
-              (match (build-load-manifest (string.copy (& dep-manifest-path)))
+              (match (build-admit-manifest
+                (string.copy (& dep-manifest-path))
+                false)
                 [(Err _) unit]
                 [(Ok dep-manifest)
                   (set!
@@ -9284,7 +9309,6 @@
           graph-options
           (& tools)
           lock-policy
-          FromDisk
           producer-identity))]))
 
 (define (build-package-deps-only-emit-resolved
@@ -9293,19 +9317,17 @@
   [graph-options : cli_option.CliCompileOptions]
   [tools : (& native_tools.SourceToolBindings)]
   [lock-policy : BuildPackageLockPolicy]
-  [input : BuildPackageLockInput]
   [producer-identity : String]) : i64
   (let
     [target : be_state.CompilerBackendTarget
       (build_run_core.source-tool-backend-target graph-options.target)]
     [normalized-path : String
       (build-package-normalize-manifest-path manifest-path)]
-    (match (build-package-resolve-manifest-deps-with-input
+    (match (build-package-resolve-manifest-deps
       (& graph-options.paths.lock-controls)
       (string.copy (& normalized-path))
       (owned_view.compiler-owned-shared-view manifest)
-      lock-policy
-      input)
+      lock-policy)
       [(Err failure)
         (build-package-print-failure failure)
         1]
@@ -9363,7 +9385,6 @@
           config.graph-options
           (& config.tools)
           config.lock-policy
-          config.lock-input
           producer))]))
 
 (define (build-package-deps-only-run-from

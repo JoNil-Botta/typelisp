@@ -496,6 +496,19 @@ exit 43
 stdout empty
 stderr empty
 
+step fetched-package-edit-state
+# Exercise the same legacy prefetch admission as the first build.
+sh rm "{{dir}}/root/typelisp.lock"
+file root/target/typelisp/git-deps/remote/.typelisp-package-edit/note
+ordinary checkout data
+end-file
+run build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains fetched checkout contains package edit state
+in file {{dir}}/root/target/typelisp/git-deps/remote/.typelisp-package-edit/note
+contains ordinary checkout data
+test ! -e "{{dir}}/root/target/typelisp/git-deps/remote/target/typelisp/locks/package-lock.writer-lock"
+
 # The package cache: a first fetch fills it, an offline rebuild hits it, a
 # cache entry is confined to its locked checkout, and a corrupt entry is
 # preserved and refetched. The git remote is local, through insteadOf.

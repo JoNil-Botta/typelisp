@@ -70,6 +70,9 @@ verify_package_edit_interruptions() {
         cp "$WORKDIR/old.pkg" "$edit_manifest"
         rm -f "$edit_root/typelisp.lock"
         interrupt_package_edit "$phase"
+        if [ "$phase" = after-manifest ]; then
+            rm -rf "$edit_root/target"
+        fi
         if [ "$phase" = after-journal-removal ]; then
             # Cleanup may have removed any prefix before process death.
             rm "$edit_area/image.0" "$edit_area/image.1"
@@ -96,6 +99,11 @@ verify_package_edit_interruptions() {
     if "$edit_compiler" config show --manifest-path "$edit_manifest" >"$WORKDIR/config" 2>"$WORKDIR/conflict"; then fail "accepted malformed journal"; fi
     grep -F 'malformed journal' "$WORKDIR/conflict" && [ ! -e "$edit_root/typelisp.lock" ] || fail "malformed journal changed destination"
     cp "$WORKDIR/saved-journal" "$edit_area/journal"
+    mv "$edit_area/image.2" "$WORKDIR/saved-image"
+    mkdir "$edit_area/image.2"
+    if "$edit_compiler" config show --manifest-path "$edit_manifest" >"$WORKDIR/config" 2>"$WORKDIR/conflict"; then fail "accepted directory image"; fi
+    grep -Fq 'expected a regular file' "$WORKDIR/conflict" || fail "image recovery reason lost"
+    rmdir "$edit_area/image.2" && mv "$WORKDIR/saved-image" "$edit_area/image.2"
     case $(uname -s) in
         Linux*)
             mv "$edit_area/image.3" "$WORKDIR/outside-image"
@@ -122,6 +130,22 @@ verify_package_edit_interruptions() {
     rm "$edit_release"
     wait "$edit_pid" && wait "$reader_pid" || fail "overlapping reader or writer failed"
     cmp "$edit_root/typelisp.lock" "$edit_lock" && cmp "$WORKDIR/config" "$WORKDIR/reader.out" || fail "reader generation mismatch"
+    # Resolve from the admitted generation after a cooperating edit changes both files.
+    mkdir -p "$edit_root/src"
+    echo '(define (main) : i64 0)' >"$edit_root/src/main.tl"
+    cp "$WORKDIR/old.pkg" "$edit_manifest"
+    rm "$edit_root/typelisp.lock"
+    rm -f "$edit_release.ready"; : >"$edit_release"
+    TYPELISP_PACKAGE_LOCK_TEST_PAUSE=after-admission TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="$(cc_native_path "$edit_release")" \
+        "$edit_compiler" build --locked --manifest-path "$edit_manifest" >"$WORKDIR/locked.out" 2>"$WORKDIR/locked.err" &
+    reader_pid=$!
+    wait_for_package_lock_text "$edit_release.ready" ready "$reader_pid" locked
+    winner_lock="$WORKDIR/winner.lock"
+    echo '(typelisp-lock (version "v1") (dependencies (dependency (alias "winner") (url "https://github.com/a/b.git") (pin (branch "main")) (commit "1111111111111111111111111111111111111111"))))' >"$winner_lock"
+    "$edit_writer" "$edit_root" "$edit_new" "$winner_lock" || fail "concurrent edit failed"
+    rm "$edit_release"
+    wait "$reader_pid" || package_lock_wait_failure "admitted locked build failed"
+    grep -Fq before "$WORKDIR/locked.out" && cmp "$edit_manifest" "$edit_new" && cmp "$edit_root/typelisp.lock" "$winner_lock" || fail "locked build lost admitted generation"
     # Both proposals captured the same generation before the second writer
     # publishes. Include the stale no-op and a manifest-only different winner.
     for race in equivalent manifest-conflict stale-noop; do

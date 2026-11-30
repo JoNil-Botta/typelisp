@@ -3120,10 +3120,8 @@
         (target_cfg.clone-compiler-target-cfg (& target)))]
     [worker-paths : cli_option.CompilerInvocationPaths
       (cli_option.clone-compiler-invocation-paths (& options.paths))]
-    [pair
-      (match (package_edit.package-edit-for-resolution
-        manifest-path
-        (& manifest.source-text))
+    [lock-file
+      (match (package_edit.package-edit-clone-lock (& manifest.lock-input))
         [(Err message)
           (return
             (Err
@@ -3133,7 +3131,7 @@
                     (cdiag.compiler-diagnostic-package-at-start
                       LockPublication
                       (string.copy manifest-path)
-                      message))))))]
+                      (string.copy message)))))))]
         [(Ok snapshot) snapshot])]
     ;; The worker header travels on stdin. Freeze the pair before dispatch,
     ;; alongside the already acquired manifest metadata and native inputs.
@@ -3143,11 +3141,11 @@
           (source-tool-worker-append-option
             (source-tool-worker-append-manifest a3 manifest)
             "--worker-edit-input"
-            (string.int->string (string.string-length (& pair.manifest.source))))
-          (if pair.lock.existed
+            (string.int->string (string.string-length (& manifest.source-text))))
+          (if lock-file.existed
             "present"
             "absent"))
-        (string.int->string (string.string-length (& pair.lock.source))))]
+        (string.int->string (string.string-length (& lock-file.source))))]
     ;; The subprocess runs the unified compiler image with a build subcommand.
     (set! worker-paths.executable (string.copy (& exe)))
     (set!
@@ -3199,8 +3197,8 @@
           (byte_buf.append-bytes
             (byte_buf.append-bytes
               (byte_buf.new)
-              (byte_buf.str-as-bytes (& pair.manifest.source)))
-            (byte_buf.str-as-bytes (& pair.lock.source)))
+              (byte_buf.str-as-bytes (& manifest.source-text)))
+            (byte_buf.str-as-bytes (& lock-file.source)))
           (events.machine?))
           [(Ok command) command]
           [(Err failure) (return (Err (ManifestFailure failure)))])]

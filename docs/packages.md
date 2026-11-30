@@ -347,8 +347,7 @@ Package edits publish one generation of `typelisp.pkg` and the optional
 `typelisp.lock`. The package reader recovers outstanding edits under the
 crash-released `target/typelisp/locks/package-lock.writer-lock` guard. A
 reader in a pristine package can capture its inputs without creating build
-artifacts if the guard is still absent after the last file read. Once created, the guard
-is permanent. Dependency resolution binds the exact manifest and lock bytes
+artifacts if the guard and private ownership marker are still absent after the last file read. Dependency resolution binds the exact manifest and lock bytes
 before fetching. The dependency worker receives those bytes over stdin.
 Compilation and network access take place after guard release.
 
@@ -360,14 +359,14 @@ before its single atomic replacement.
 
 For a manifest edit, a claim beside the guard reserves a private
 `.typelisp-package-edit` directory on the package filesystem. A pre-existing
-unclaimed directory blocks publication. The writer stages the old and new
+unclaimed directory blocks publication. An ownership marker inside the reserved area lets readers recover even after derived files under `target/` have been cleared. The writer stages the old and new
 images, including lock absence, then publishes their versioned SHA-256 journal
 by atomic rename. A reader after process termination discards a partial
 preparation before journal publication or completes the published edit. It
 checks both destinations against the recorded generations before replay.
 Unrelated destination bytes or damaged journal data produce a diagnostic and
 preserve the evidence. Restore the expected bytes before retrying recovery.
-Only the four fixed image names, replacement stage and journal belong to the
+Only the four fixed image names, ownership marker, replacement stage and journal belong to the
 transaction. Journal data never supplies a pathname.
 
 These guarantees cover cooperating processes and process termination on Linux

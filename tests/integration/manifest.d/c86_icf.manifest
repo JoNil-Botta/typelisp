@@ -1,2 +1,0 @@
-# Identical code folding: two identical helpers share one body, a differing pair does not.
-c86_icf|all|0,2|tests/integration/c86_icf.tl|52|-|-|-|-

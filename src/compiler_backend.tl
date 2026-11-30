@@ -29275,14 +29275,11 @@ tl_shared_object_init:
                     (Ok
                       (text_buf.append
                         (text_buf.empty)
-                        (compiler-backend-fold-closed-image
+                        (compiler-backend-closed-executable-finish
                           backend-state
                           target
-                          (compiler-backend-closed-executable-finish
-                            backend-state
-                            target
-                            emit-entry
-                            (text_buf.render final)))))]
+                          emit-entry
+                          (text_buf.render final))))]
                   [(and
                     emit-entry
                     (be_state.compiler-backend-state-tail-merging-enabled?
@@ -29298,13 +29295,10 @@ tl_shared_object_init:
                     (Ok
                       (text_buf.append
                         (text_buf.empty)
-                        (compiler-backend-fold-closed-image
-                          backend-state
-                          target
-                          (be_peephole.compiler-backend-machine-outline
-                            (text_buf.render final)
-                            true
-                            false))))]
+                        (be_peephole.compiler-backend-machine-outline
+                          (text_buf.render final)
+                          true
+                          false)))]
                   [else
                     (compiler-backend-cold-outline-reset!)
                     (Ok final)]))]
@@ -29408,20 +29402,6 @@ tl_shared_object_init:
           crt-entry
           profile-state))]
     (Ok (text_buf.render buf))))
-
-;; Last, over the final bodies of a closed image: identical functions share
-;; one body (runtime_prune.fold-identical-functions).
-(define (compiler-backend-fold-closed-image
-  [backend-state : be_state.CompilerBackendState]
-  [target : be_state.CompilerBackendTarget]
-  [asm : String]) : String
-  (if (and
-    (be_state.compiler-backend-state-closed-executable? backend-state)
-    (not (be_state.compiler-backend-state-debug-info? backend-state)))
-    (runtime_prune.fold-identical-functions
-      asm
-      (be_state.compiler-backend-target-coff? target))
-    asm))
 
 ;; The closed program is the whole text, so only now are helper fragments
 ;; known dead and every surviving return tail known. Size-mode epilogue

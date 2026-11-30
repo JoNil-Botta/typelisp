@@ -385,6 +385,7 @@ fi
     "$LINK_LIB_DIR/ffi_add7.obj" \
     > "$WORKDIR/link-lib.stdout" 2> "$WORKDIR/link-lib.stderr"
 assert_empty "$WORKDIR/link-lib.stderr"
+cp "$LINK_LIB_DIR/ffi_add7.lib" "$WORKDIR/foreign-first.lib"
 
 LINK_SEARCH=$(to_windows_path "$LINK_LIB_DIR")
 LINK_SEARCH_METADATA=$(printf '%s' "$LINK_SEARCH" | sed 's/\\/\\\\/g; s/"/\\"/g')
@@ -624,13 +625,16 @@ if [ "$public_run_link_metadata_status" -ne 42 ]; then
 fi
 assert_empty "$WORKDIR/public-run-link-metadata.stdout"
 assert_empty "$WORKDIR/public-run-link-metadata.stderr"
+cmp "$WORKDIR/foreign-first.lib" "$LINK_LIB_DIR/ffi_add7.lib"
 
 echo "[windows-native-link:$SMOKE_NAME] smoke passed"
 }
 
-run_windows_archive_smoke() {
+run_windows_archive_smoke() (
     ARCHIVE_SMOKE_NAME=$1
     ARCHIVER_OVERRIDE=$2
+    FORCED_LINK=$3
+    EXPECTED_LINKER=$4
     ARCHIVE_WORKDIR="$ROOT/target/native-archive-windows-$ARCHIVE_SMOKE_NAME"
     ARCHIVE_LIB_PKG="$ARCHIVE_WORKDIR/archive-lib"
     ARCHIVE_APP_PKG="$ARCHIVE_WORKDIR/archive-app"
@@ -638,17 +642,28 @@ run_windows_archive_smoke() {
     ARCHIVE_TLI="$ARCHIVE_LIB_PKG/target/dev/archive_lib.tli"
     ARCHIVE_ASM="$ARCHIVE_LIB_PKG/target/dev/archive_lib.s"
     ARCHIVE_APP="$ARCHIVE_APP_PKG/target/dev/archive_app.exe"
+    FOREIGN_LIB="$ARCHIVE_LIB_PKG/vendor/ffi_add7.lib"
+
+    if [ -n "$FORCED_LINK" ]; then
+        export TYPELISP_WINDOWS_LINK=$FORCED_LINK
+    else
+        unset TYPELISP_WINDOWS_LINK
+    fi
 
     rm -rf "$ARCHIVE_WORKDIR"
-    mkdir -p "$ARCHIVE_LIB_PKG/src" "$ARCHIVE_APP_PKG/src"
+    mkdir -p "$ARCHIVE_LIB_PKG/src" "$ARCHIVE_LIB_PKG/vendor" "$ARCHIVE_APP_PKG/src"
+    cp "$LINK_LIB_DIR/ffi_add7.lib" "$FOREIGN_LIB"
     cat > "$ARCHIVE_LIB_PKG/typelisp.pkg" <<'EOF'
 (package
   (name "archive_lib")
   (version "0.1.0")
-  (kind staticlib))
+  (kind staticlib)
+  (link (windows-search-paths "vendor") (windows-libraries "ffi_add7")))
 EOF
     cat > "$ARCHIVE_LIB_PKG/src/lib.tl" <<'EOF'
-(define (archive-answer) : i64 42)
+(extern (ffi_add7 [value : i64]) : i64)
+(define archive-base : i64 40)
+(define (archive-answer) : i64 (ffi_add7 (- archive-base 5)))
 EOF
     cat > "$ARCHIVE_APP_PKG/typelisp.pkg" <<'EOF'
 (package
@@ -660,7 +675,7 @@ EOF
 EOF
     cat > "$ARCHIVE_APP_PKG/src/main.tl" <<'EOF'
 (import archive_lib.src.lib as archive_lib)
-(define (main) : i64 (archive_lib.archive-answer))
+(define (main) : i64 (+ (archive_lib.archive-answer) (- archive_lib.archive-base 40)))
 EOF
 
     if [ -n "$ARCHIVER_OVERRIDE" ]; then
@@ -710,7 +725,7 @@ EOF
     fi
 
     if ! "$COMPILER" build --manifest-path "$ARCHIVE_APP_PKG/typelisp.pkg" \
-        --target windows-x86_64 --opt-level 0 \
+        --target windows-x86_64 --opt-level 0 --message-format json \
         > "$ARCHIVE_WORKDIR/build-consumer.stdout" \
         2> "$ARCHIVE_WORKDIR/build-consumer.stderr"; then
         sed 's/^/  /' "$ARCHIVE_WORKDIR/build-consumer.stdout" >&2 || true
@@ -718,6 +733,23 @@ EOF
         fail "archive package consumer build failed ($ARCHIVE_SMOKE_NAME)"
     fi
     assert_empty "$ARCHIVE_WORKDIR/build-consumer.stderr"
+    # The wrapper's native requirement must reach the consumer link and
+    # select the intended external linker.
+    jq -e --arg linker "$EXPECTED_LINKER" -s '
+        any(.[]; .kind == "link-plan" and
+            .external_reason == "native library: ffi_add7" and
+            any(.inputs[]; .kind == "archive" and (.value | endswith("archive_lib.lib"))) and
+            any(.inputs[]; .kind == "library" and .value == "ffi_add7" and
+                (.declared_by | endswith("field `windows-libraries`")))) and
+        ([.[] | select(.kind == "native-tool" and .role == "linker")] |
+            length == 1 and
+            all(.[]; .exit_code == 0 and
+                (.tool | ascii_downcase | gsub("\\\\"; "/") | split("/") | last |
+                    rtrimstr(".exe")) == $linker))
+    ' "$ARCHIVE_WORKDIR/build-consumer.stdout" >/dev/null || {
+        cat "$ARCHIVE_WORKDIR/build-consumer.stdout" >&2
+        fail "archive consumer did not use $EXPECTED_LINKER ($ARCHIVE_SMOKE_NAME)"
+    }
     [ -x "$ARCHIVE_APP" ] || fail "archive package consumer did not write $ARCHIVE_APP"
 
     set +e
@@ -731,8 +763,9 @@ EOF
     fi
     assert_empty "$ARCHIVE_WORKDIR/consumer.stdout"
     assert_empty "$ARCHIVE_WORKDIR/consumer.stderr"
+    cmp "$LINK_LIB_DIR/ffi_add7.lib" "$FOREIGN_LIB"
     echo "[windows-native-archive:$ARCHIVE_SMOKE_NAME] deterministic archive smoke passed"
-}
+)
 
 run_windows_link_smoke msvc-auto ""
 
@@ -742,9 +775,9 @@ if [ -z "$LLD_LINK_COMMAND" ]; then
 fi
 run_windows_link_smoke lld-link "$LLD_LINK_COMMAND"
 
-run_windows_archive_smoke msvc-auto ""
+run_windows_archive_smoke msvc-auto "" "" link
 LLVM_AR_OVERRIDE=$(to_windows_path "$LLVM_AR_PATH")
-TYPELISP_WINDOWS_LINK="$LLD_LINK_COMMAND" run_windows_archive_smoke llvm-ar "$LLVM_AR_OVERRIDE"
-TYPELISP_WINDOWS_LINK="$LLD_LINK_COMMAND" run_windows_archive_smoke poisoned "$(to_windows_path "$COMPILER")"
+run_windows_archive_smoke llvm-ar "$LLVM_AR_OVERRIDE" "$LLD_LINK_COMMAND" lld-link
+run_windows_archive_smoke poisoned "$(to_windows_path "$COMPILER")" "$LLD_LINK_COMMAND" lld-link
 
 echo "windows native link smoke passed"

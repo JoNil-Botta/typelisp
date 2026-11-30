@@ -2579,14 +2579,24 @@ powershell -ep Bypass -f scripts\fetch-stage0.ps1
 bash scripts/check-bootstrap-fixpoint.sh target/stage0/typelisp.exe
 ```
 
-The owned-archive oracle gate builds both target profiles twice with poisoned
-assembler and archiver commands, inspects the indexes with GNU and LLVM tools,
-and links real consumers. The Windows native-link gate also exercises
-`llvm-ar` on a foreign object fixture and tests TypeLisp-owned `.lib` files
-with MSVC and LLD. The package archive smoke passes an incompatible
-`TYPELISP_WINDOWS_LIB` value to verify that owned publication does not use the
-override. The artifact freshness gate injects an oversized export name to
-check that archive preflight failures preserve the previous generation.
+The owned-archive oracle and stage0 publication smoke build both target
+profiles on both hosts. They compare clean archives from different package
+directories with an empty tool PATH and unusable overrides, check archive
+freshness after changing the tool environment, and verify placeholder members
+and replaced export indexes. GNU and LLVM tools inspect the indexes and link
+consumers that reference exported functions and data. Both the default
+package consumer and the COFF LLD consumer run on Windows. The separate
+Windows native-link gate links a package wrapper against a foreign archive
+using MSVC and LLD. It checks the wrapper's propagated link requirement in
+the linker events, runs the consumer, and compares the foreign archive
+before and after the build.
+
+The artifact freshness gate injects an oversized export name and checks that
+the previous archive, assembly, interface and freshness record survive.
+The Linux archive gate exercises sysroot publication separately. Hosted
+checks compare clean builds within each host. Cross-host byte comparison,
+package rename-failure injection and cancellation during package commit
+remain open coverage.
 
 The bootstrap's embedded-stdlib smoke runs the generated compiler from a
 scratch directory without a colocated `stdlib/`, then checks that

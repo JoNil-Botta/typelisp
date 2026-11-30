@@ -4613,10 +4613,12 @@ Example:
   member and export order. COFF includes that directory and a second,
   little-endian linker member sorted by raw symbol bytes with stable ties.
   Long names share a first-use name table. GNU represents zero members by
-  the archive signature, while COFF emits both empty linker members. Archive
-  production uses the same resolved external definitions as object emission,
-  including COFF COMDAT keys. The profile version is a package runtime
-  freshness input. Foreign archives remain final-link inputs. Library packages
+  the archive signature, while COFF emits both empty linker members. A package
+  with no emitted module objects uses one logical placeholder object with an
+  empty export inventory. The in-process assemblers supply the resolved
+  external definitions, including COFF COMDAT keys. Package runtime freshness
+  includes the target, archive profile and route, and a digest of the archive
+  bytes. Foreign archives pass through as final-link inputs. Library packages
   (`kind "lib"`) also produce a host comptime image named
   `<package-name>.tlci` in the same profile directory. Executable packages
   (`kind "bin"`) produce only runtime artifacts. Direct dependency

@@ -251,6 +251,49 @@
       [(Err _) unit])))
 
 (test
+  owned-archive-budget-boundaries
+  (for [windows? (iterator.range 0 2)]
+    (let
+      [format
+        (if (= windows? 1)
+          (target.CompilerBackendTarget.Windows)
+          (target.CompilerBackendTarget.Linux))]
+      [data (encode (fixture format) format)]
+      [identity (core.ArchiveIdentity 37 91)]
+      (for [budget (iterator.range 0 2)]
+        (let
+          [lo : i64 0]
+          [hi : i64 8192]
+          (while (< lo hi)
+            (let
+              [limit (+ lo (/ (- hi lo) 2))]
+              [limits (archive.default-limits)]
+              (if (= budget 0)
+                (set! limits.max-retained-bytes limit)
+                (set! limits.max-work limit))
+              (match (archive.decode (& data) format identity limits)
+                [(Decoded _)
+                  (match (archive.encode (fixture format) format limits)
+                    [(Ok bytes)
+                      (let
+                        [result (buf.to-string bytes)]
+                        (test.assert-true
+                          (string.eq (& result) (& data))
+                          "tight budget preserves archive bytes"))]
+                    [(Err _)
+                      (test.assert-true false "writer admits reader budget")])
+                  (set! hi limit)]
+                [(DecodeFailed _)
+                  (match (archive.encode (fixture format) format limits)
+                    [(Ok _)
+                      (test.assert-true false "writer rejects reader budget")]
+                    [(Err _) unit])
+                  (set! lo (+ limit 1))])))
+          (test.assert-true
+            (and (> lo 0) (< lo 8192))
+            "found scaled budget boundary"))))))
+
+(test
   duplicate-in-one-archive-member-is-invalid
   (let
     [format (target.CompilerBackendTarget.Linux)]

@@ -49,9 +49,6 @@
     [indices (__tl_make-array i64 n)]
     [first-global : i64 0]
     [exports (archive.empty-summary)]
-    (when
-      (and archive? (> n archive.max-symbols))
-      (return (Err "archive assembly exceeds symbol row limit")))
     (elf.push-symbol! (&mut syms) 0 0 0 0 0 0)
     (buf.byte-buf-builder-push (&mut strs) (cast 0 : u8))
     (for [i (iterator.range 0 image.items.len)]
@@ -167,6 +164,9 @@
   [image : (&mut img asm.Image)]
   [debug : (& dbg.Debug)]
   [archive? : bool]) : archive.ResultObject
+  (when
+    (and archive? (> image.table.entries.len archive.max-symbols))
+    (return (Err "archive assembly exceeds symbol row limit")))
   (for [i (iterator.range 0 image.items.len)]
     (try (asm.relax! (&mut (array-ref image.items.slots i)) i (& image.table))))
   (let

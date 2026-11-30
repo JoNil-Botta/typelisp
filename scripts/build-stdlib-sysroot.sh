@@ -203,22 +203,31 @@ PUBLISH_LOCK_HELD=0
 ROLLBACK=0
 cleanup() {
     status=$?
+    keep_backups=0
+    trap '' HUP INT TERM
     if [ "$ROLLBACK" -eq 1 ]; then
         for file in stdlib.tli libstdlib.a; do
+            # A completed rename consumes its staged file. Check the source
+            # so a signal between the rename and the next command is safe.
+            if [ -e "$STAGED/$file" ]; then
+                continue
+            fi
             if [ -f "$WORKDIR/previous/$file" ]; then
-                mv -f -- "$WORKDIR/previous/$file" "$DEST_DIR/$file" || {
-                    echo "build-stdlib-sysroot: rollback failed; backups remain in $WORKDIR/previous" >&2
-                    exit 1
-                }
+                mv -f -- "$WORKDIR/previous/$file" "$DEST_DIR/$file" || keep_backups=1
             else
-                rm -f -- "$DEST_DIR/$file" || exit 1
+                rm -f -- "$DEST_DIR/$file" || keep_backups=1
             fi
         done
     fi
     if [ "$PUBLISH_LOCK_HELD" -eq 1 ]; then
-        bounded_pool_unlock "$LOCK_DIR"
+        bounded_pool_unlock "$LOCK_DIR" || status=1
     fi
-    rm -rf -- "$WORKDIR"
+    if [ "$keep_backups" -eq 1 ]; then
+        echo "build-stdlib-sysroot: rollback failed; staging retained in $WORKDIR" >&2
+        status=1
+    else
+        rm -rf -- "$WORKDIR" || status=1
+    fi
     exit "$status"
 }
 trap cleanup EXIT
@@ -281,16 +290,7 @@ BOUNDED_POOL_LABEL=sysroot-publish
 mkdir -p "$LOCK_DIR"
 bounded_pool_lock "$LOCK_DIR"
 PUBLISH_LOCK_HELD=1
-if [ ! -e "$DEST_DIR" ]; then
-    mv -- "$STAGED" "$DEST_DIR"
-elif [ "$NL_HOST_OS" = linux ] &&
-    mv --help | grep -q -- '--exchange' &&
-    [ ! -L "$DEST_DIR" ] &&
-    [ -f "$DEST_DIR/stdlib.tli" ] &&
-    [ -f "$DEST_DIR/libstdlib.a" ] &&
-    [ "$(find "$DEST_DIR" -mindepth 1 -maxdepth 1 -printf x)" = xx ]; then
-    mv --no-copy --exchange -T -- "$STAGED" "$DEST_DIR"
-else
+publish_portable() {
     # Hosts without directory exchange keep the public files in place.
     # Back up both paths under the publisher lock before replacing either.
     mkdir "$WORKDIR/previous"
@@ -305,6 +305,26 @@ else
     mv -f -- "$TLI_TMP" "$DEST_DIR/stdlib.tli"
     mv -f -- "$LIB_TMP" "$DEST_DIR/libstdlib.a"
     ROLLBACK=0
+}
+
+if [ ! -e "$DEST_DIR" ]; then
+    mv -- "$STAGED" "$DEST_DIR"
+elif [ "$NL_HOST_OS" = linux ] &&
+    mv --help | grep -q -- '--exchange' &&
+    [ ! -L "$DEST_DIR" ] &&
+    [ -f "$DEST_DIR/stdlib.tli" ] &&
+    [ -f "$DEST_DIR/libstdlib.a" ] &&
+    [ "$(find "$DEST_DIR" -mindepth 1 -maxdepth 1 -printf x)" = xx ]; then
+    before_exchange=$(stat -c '%d:%i' -- "$STAGED" "$DEST_DIR")
+    if ! mv --no-copy --exchange -T -- "$STAGED" "$DEST_DIR"; then
+        # Exchange is atomic, but the filesystem may reject it. Fall back
+        # only if both directories are still at their original paths.
+        [ "$(stat -c '%d:%i' -- "$STAGED" "$DEST_DIR")" = "$before_exchange" ] ||
+            fail "build-stdlib-sysroot: publication directories changed during failed exchange"
+        publish_portable
+    fi
+else
+    publish_portable
 fi
 
 echo "[build-stdlib-sysroot] installed $DEST_DIR/stdlib.tli and $DEST_DIR/libstdlib.a (modules=$MOD_COUNT)"

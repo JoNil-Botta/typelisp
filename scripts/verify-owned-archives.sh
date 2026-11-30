@@ -165,37 +165,54 @@ fi
 cmp "$PAIR/stdlib.tli" "$WORK/first.tli"
 cmp "$PAIR/libstdlib.a" "$WORK/first-stdlib.a"
 
-# Force the portable publisher and fail its second replacement. The previous
-# interface and archive must both survive, even after the first replacement.
+# Advertise exchange support while rejecting the operation on this filesystem.
+# Also exercise a persistent failure at the second portable destination.
 REAL_MV=$(command -v mv)
 export REAL_MV PAIR
 cat > "$WORK/tools/mv" <<'EOF_MV'
 #!/bin/sh
 set -eu
 if [ "$1" = --help ]; then
+    echo '  --exchange'
     exit 0
 fi
-if [ "$#" -eq 4 ] && [ "$1" = -f ] && [ "$4" = "$PAIR/libstdlib.a" ]; then
+if [ "$1" = --no-copy ] && [ "$2" = --exchange ]; then
+    echo 'injected unsupported directory exchange' >&2
+    exit 96
+fi
+if [ "${FAIL_ARCHIVE_RENAME:-0}" = 1 ] &&
+    [ "$#" -eq 4 ] && [ "$1" = -f ] && [ "$4" = "$PAIR/libstdlib.a" ]; then
     case "$3" in
         */.stage.*/lib/*/libstdlib.a)
             # Distinguish the first replacement from the previous generation
             # even when both builds would produce the same interface bytes.
             printf 'injected during publication\n' >> "$PAIR/stdlib.tli"
-            echo 'injected archive publication failure' >&2
-            exit 97
             ;;
     esac
+    echo 'injected archive publication failure' >&2
+    exit 97
 fi
 exec "$REAL_MV" "$@"
 EOF_MV
 chmod +x "$WORK/tools/mv"
-if PATH="$WORK/tools:$PATH" TYPELISP_SYSROOT_NO_TLCI=1 \
+if FAIL_ARCHIVE_RENAME=1 PATH="$WORK/tools:$PATH" TYPELISP_SYSROOT_NO_TLCI=1 \
     scripts/build-stdlib-sysroot.sh "$COMPILER" "$SYSROOT" --opt-level 1 --jobs 2 \
     > "$WORK/sysroot-failed.log" 2>&1; then
     fail "sysroot unexpectedly published after an injected rename failure"
 fi
 grep -F 'injected archive publication failure' "$WORK/sysroot-failed.log"
+if grep -F 'rollback failed' "$WORK/sysroot-failed.log"; then
+    fail "rollback attempted to rename the untouched archive"
+fi
 cmp "$PAIR/stdlib.tli" "$WORK/first.tli"
 cmp "$PAIR/libstdlib.a" "$WORK/first-stdlib.a"
 [ ! -e "$SYSROOT/lib/.$TRIPLE.publish/lock" ] || fail "failed publication retained its lock"
-echo "sysroot pair reproduced across worker counts and survived failed publication"
+build_sysroot 2 > "$WORK/sysroot-retry.log" 2>&1 || {
+    tail -n 40 "$WORK/sysroot-retry.log" >&2
+    fail "sysroot publication retry failed"
+}
+grep -F 'injected unsupported directory exchange' "$WORK/sysroot-retry.log"
+cmp "$PAIR/stdlib.tli" "$WORK/first.tli"
+cmp "$PAIR/libstdlib.a" "$WORK/first-stdlib.a"
+[ ! -e "$SYSROOT/lib/.$TRIPLE.publish/lock" ] || fail "publication retry retained its lock"
+echo "sysroot pair reproduced across worker counts, survived failed publication and retried through portable publication"

@@ -21,6 +21,8 @@
   65535)
 (define max-archive-bytes : i64
   536870912)
+(define max-format-bytes : i64
+  4294967295)
 
 (define (default-limits) : core.ArchiveLimits
   (core.ArchiveLimits max-archive-bytes 65538 8388608 3 262144 65539 4294967296))
@@ -73,6 +75,60 @@
 (define (member-size [payload : i64]) : i64
   (+ 60 (+ payload (% payload 2))))
 
+(define decoded-member-bytes : i64
+  (comptime (size-of (type ar.ArMember))))
+(define hint-bytes : i64
+  (comptime (size-of (type ar.ArSymbolHint))))
+(define order-bytes : i64
+  (comptime (* 2 (size-of (type i64)))))
+
+;; The owned reader and writer preflight the same costs. The base covers
+;; the container passes, strict headers and claim bits, plus output copies.
+(define (base-work [total : i64] [rows : i64]) : i64
+  (+ 47 (* 266 rows) (* 4 total)))
+
+(define (name-work [size : i64]) : i64
+  (+
+    64
+    (* 8 size)
+    (if (> size 15)
+      (+ size 2)
+      0)))
+
+(define (long-name-retained [size : i64]) : i64
+  (+ 64 size))
+
+(define (index-retained [windows? : bool]) : i64
+  (+
+    hint-bytes
+    order-bytes
+    (if windows?
+      hint-bytes
+      0)))
+
+(define (index-work
+  [ordinary : i64]
+  [count : i64]
+  [names : i64]
+  [windows? : bool]) : i64
+  (let
+    [width : i64 1]
+    [passes : i64 0]
+    (while (< width count)
+      (set! width (* width 2))
+      (+= passes 1))
+    ;; At most 17 probes per index mapping at the profile member ceiling.
+    ;; Charge each merge comparison to the row consumed by that comparison.
+    ;; Its name bounds the bytes compared. Both formats check duplicates.
+    (+
+      8
+      (* 25 count)
+      (* 3 names)
+      (* passes (+ count (* 2 names)))
+      (if windows?
+        (+ 8 (* 4 ordinary) (* 4 count) names)
+        0))))
+
 (define (supported-payload? [bytes : (& str)] [windows? : bool]) : bool
   (and
     (not (string.is-string-prefix-at bytes "!<arch>\n" 0))
@@ -102,18 +158,22 @@
           1
           0))]
     [cap : i64
-      (if (< limits.max-input-bytes 4294967295)
+      (if (< limits.max-input-bytes max-format-bytes)
         limits.max-input-bytes
-        4294967295)]
+        max-format-bytes)]
     (unless (core.valid-limits? limits) (return (Err "invalid archive limits")))
     (when
       (or
+        (> count max-archive-members)
         (> count (- limits.max-members base-specials))
-        (> count (/ limits.max-retained-bytes core.retained-member-bytes))
-        (> count max-archive-members))
+        (>
+          (+
+            (* (+ count base-specials) core.retained-member-bytes)
+            (* count decoded-member-bytes))
+          limits.max-retained-bytes))
       (return (Err "archive member count exceeds profile limit")))
     (when
-      (> (+ 32 (* count 152)) limits.max-work)
+      (> (base-work 0 (+ count base-specials)) limits.max-work)
       (return (Err "archive member layout exceeds work limit")))
     (let
       [headers (__tl_make-array i64 count)]
@@ -122,11 +182,15 @@
       [long-size : i64 0]
       [symbol-count : i64 0]
       [symbol-bytes : i64 0]
-      [max-symbol-size : i64 0]
       [body-size : i64 0]
       [retained-left
-        (- limits.max-retained-bytes (* count core.retained-member-bytes))]
-      [work-left (- limits.max-work (+ 32 (* count 152)))]
+        (-
+          limits.max-retained-bytes
+          (+
+            (* (+ count base-specials) core.retained-member-bytes)
+            (* count decoded-member-bytes)))]
+      [work-left (- limits.max-work (base-work 0 (+ count base-specials)))]
+      [symbol-row-bytes (index-retained windows?)]
       [long-end : i64
         (if windows?
           1
@@ -159,14 +223,12 @@
           (+= body-size (member-size size))
           (set! (array-ref names i) -1)
           (when
+            (> (name-work name-size) work-left)
+            (return
+              (Err (member-error i "archive member name exceeds work limit"))))
+          (-= work-left (name-work name-size))
+          (when
             (> name-size 15)
-            (unless
-              (and (<= name-size retained-left) (<= (* 4 name-size) work-left))
-              (return
-                (Err
-                  (member-error i "archive long name exceeds resource limits"))))
-            (-= retained-left name-size)
-            (-= work-left (* 4 name-size))
             (let
               [old
                 (name_offsets.lookup-value-or
@@ -175,6 +237,14 @@
               (if (>= old 0)
                 (set! (array-ref names i) old)
                 (begin
+                  (when
+                    (> (long-name-retained name-size) retained-left)
+                    (return
+                      (Err
+                        (member-error
+                          i
+                          "archive long name exceeds retained limit"))))
+                  (-= retained-left (long-name-retained name-size))
                   (set! (array-ref names i) long-size)
                   (name_offsets.insert-ref!
                     (&mut known)
@@ -192,21 +262,21 @@
                 (member-error i "archive symbol count exceeds profile limit"))))
           (when
             (or
-              (> symbols.len (/ retained-left 64))
-              (> symbols.len (/ work-left 32))
+              (> symbols.len (/ retained-left symbol-row-bytes))
+              (> (+ symbol-count symbols.len) (/ work-left 25))
               (< member.object.exports.name-bytes 0)
               (>
                 member.object.exports.name-bytes
                 (- object.max-name-bytes symbol-bytes))
-              (> member.object.exports.name-bytes retained-left)
-              (> member.object.exports.name-bytes (/ work-left 8)))
+              (>
+                (+ symbol-bytes member.object.exports.name-bytes)
+                (/ work-left 3)))
             (return
               (Err
                 (member-error
                   i
                   "archive export summary exceeds resource limits"))))
-          (-= retained-left (* symbols.len 64))
-          (-= work-left (* symbols.len 32))
+          (-= retained-left (* symbols.len symbol-row-bytes))
           (+= symbol-count symbols.len)
           (let
             [known-exports (name_offsets.with-capacity symbols.len)]
@@ -224,8 +294,6 @@
                       (-
                         member.object.exports.name-bytes
                         (- symbol-bytes before)))
-                    (<= size retained-left)
-                    (<= size (/ work-left 8))
                     (> ordinal previous-ordinal)
                     (object.valid-export-name? name))
                   (return
@@ -235,8 +303,6 @@
                         (str_cat.str-cat
                           "invalid export or archive symbol name budget exceeded at index "
                           (string.int->string j))))))
-                (-= retained-left size)
-                (-= work-left (* size 8))
                 (let
                   [first
                     (name_offsets.lookup-value-or
@@ -258,7 +324,6 @@
                     (string.copy name)
                     ordinal))
                 (set! previous-ordinal ordinal)
-                (when (> size max-symbol-size) (set! max-symbol-size size))
                 (+= symbol-bytes size)))
             (unless
               (= member.object.exports.name-bytes (- symbol-bytes before))
@@ -294,20 +359,22 @@
                   (member-size long-size)
                   0))))]
         [total (+ start body-size)]
-        ;; 18 merge passes suffice for the profile symbol-count ceiling.
-        [sort-work
-          (if windows?
-            (* 36 (* symbol-count (+ 1 max-symbol-size)))
-            0)]
+        [extra-rows (- specials base-specials)]
         (when
           (or
             (> total cap)
             (> specials limits.max-special-members)
             (> (+ count specials) limits.max-members)
+            (> (* extra-rows core.retained-member-bytes) retained-left)
             (>
-              (+ count specials)
-              (/ limits.max-retained-bytes core.retained-member-bytes))
-            (> (+ sort-work (* total 4) (* specials 152)) work-left))
+              (+
+                (-
+                  (base-work total (+ count specials))
+                  (base-work 0 (+ count base-specials)))
+                (if (> base-specials 0)
+                  (index-work count symbol-count symbol-bytes windows?)
+                  0))
+              work-left))
           (return (Err "archive layout exceeds size, member or work limit")))
         (for [i (iterator.range 0 count)]
           (+= (array-ref headers i) start))
@@ -817,7 +884,9 @@
           (if (= start (deref next-long))
             (begin
               (unless
-                (and (< previous 0) (ar.reserve! check 1 (+ 64 size) start))
+                (and
+                  (< previous 0)
+                  (ar.reserve! check 1 (long-name-retained size) start))
                 (ar.fail! check (NameReference) at (cast relative : u64))
                 (return bad))
               (name_offsets.insert-ref! names (string.copy name) relative)
@@ -837,7 +906,10 @@
 (define (strict-first!
   [check : (&mut ar.ArCheck)]
   [directory : (& dir (core.ArchiveDirectory input))]
-  [session : (&mut core.ArchiveSession)]) : (__tl_dyn-array ar.ArSymbolHint)
+  [session : (&mut core.ArchiveSession)]
+  [ordinary : i64]
+  [work-left : i64]
+  [windows? : bool]) : (__tl_dyn-array ar.ArSymbolHint)
   (let
     [raw : (& dir core.ArchiveMember) (& (array-ref directory.members 0))]
     [entry
@@ -850,12 +922,25 @@
     [start raw.payload-offset]
     [end (+ start raw.payload-size)]
     [count (ar.word! check directory.bytes start end 4 false)]
+    [names (- (- raw.payload-size 4) (* 5 count))]
     [_
-      (when
-        (or
-          (> count object.max-symbols)
-          (> (- (- raw.payload-size 4) (* 5 count)) object.max-name-bytes))
-        (ar.fail! check (IndexSize) start (cast count : u64)))]
+      (begin
+        (when
+          (or
+            (> count object.max-symbols)
+            (< names count)
+            (> names object.max-name-bytes))
+          (ar.fail! check (IndexSize) start (cast count : u64)))
+        (when
+          (and
+            check.ok
+            (> count (/ check.retained-left (index-retained windows?))))
+          (ar.fail! check (Container (RetainedLimit)) start (cast count : u64)))
+        (when
+          (and
+            check.ok
+            (> (index-work ordinary count names windows?) work-left))
+          (ar.fail! check (Container (WorkLimit)) start (cast count : u64))))]
     [hints
       (if check.ok
         (ar.read-index! check directory session (& entry) (GnuSystemV))
@@ -890,7 +975,7 @@
     [count (array-length first)]
     [empty (__tl_make-array i64 0)]
     (unless
-      (and (ar.charge! check count 0) (ar.reserve! check count 16 0))
+      (and (ar.charge! check count 0) (ar.reserve! check count order-bytes 0))
       (return empty))
     (let
       [order (__tl_make-array i64 count)]
@@ -979,11 +1064,7 @@
       (unless
         (and
           (ar.charge! check count start)
-          (ar.reserve!
-            check
-            count
-            (comptime (size-of (type ar.ArSymbolHint)))
-            start))
+          (ar.reserve! check count hint-bytes start))
         (return empty))
       (for [i (iterator.range 0 ordinary)]
         (let
@@ -1060,6 +1141,10 @@
     [prefix indices]
     [table-start : i64 -1]
     [table-end : i64 -1]
+    [work-left
+      (-
+        directory.limits.max-work
+        (base-work (string.string-length bytes) count))]
     [check
       (ar.ArCheck
         true
@@ -1085,15 +1170,15 @@
     (when
       (and (not windows?) (> count 0) (= count prefix))
       (return (DecodeFailed check.error)))
+    (when
+      (< work-left 0)
+      (ar.fail! (&mut check) (Container (WorkLimit)) 0 (cast 0 : u64))
+      (return (DecodeFailed check.error)))
     (unless
       (and
         (<= (- count prefix) max-archive-members)
         (ar.charge! (&mut check) (* 64 count) 0)
-        (ar.reserve!
-          (&mut check)
-          (- count prefix)
-          (comptime (size-of (type ar.ArMember)))
-          0))
+        (ar.reserve! (&mut check) (- count prefix) decoded-member-bytes 0))
       (ar.fail! (&mut check) (Container (MemberLimit)) 0 (cast count : u64))
       (return (DecodeFailed check.error)))
     (for [i (iterator.range 0 count)]
@@ -1140,6 +1225,15 @@
               (&mut names)
               windows?)]
           (unless check.ok (return (DecodeFailed check.error)))
+          (-= work-left (name-work member.name-size))
+          (when
+            (< work-left 0)
+            (ar.fail!
+              (&mut check)
+              (Container (WorkLimit))
+              member.name-offset
+              (cast 0 : u64))
+            (return (DecodeFailed check.error)))
           (unless
             (supported-payload?
               (string.substring-view
@@ -1169,7 +1263,13 @@
             [first
               (if (= indices 0)
                 (__tl_make-array ar.ArSymbolHint 0)
-                (strict-first! (&mut check) (& directory) (&mut session)))]
+                (strict-first!
+                  (&mut check)
+                  (& directory)
+                  (&mut session)
+                  (- count prefix)
+                  work-left
+                  windows?))]
             (unless check.ok (return (DecodeFailed check.error)))
             (set!
               check.error.member
@@ -1195,6 +1295,11 @@
   [format : target.CompilerBackendTarget]
   [identity : core.ArchiveIdentity]
   [limits : core.ArchiveLimits]) : (DecodeResult input)
+  (when
+    (> (string.string-length bytes) max-format-bytes)
+    (return
+      (DecodeFailed
+        (ar.container-error (core.ArchiveError (InputLimit) identity -1 0)))))
   (let
     [windows?
       (match format

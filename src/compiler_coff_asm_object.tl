@@ -191,9 +191,6 @@
     [offset (+ 20 (* n 40))]
     (when (> n 32767) (return (Err "too many COFF sections")))
     (byte_le.push-u32! (&mut strings) 0)
-    (when
-      (and archive? (> m archive.max-symbols))
-      (return (Err "archive assembly exceeds symbol row limit")))
     (for [i (iterator.range 0 n)]
       (let
         [s : (& img asm.Section) (& (array-ref image.items.slots i))]

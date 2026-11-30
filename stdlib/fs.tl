@@ -468,6 +468,7 @@
   (WindowsNtCreateAccessDenied)
   (WindowsNtCreateWrongKind)
   (WindowsNtCreateInvalidName)
+  (WindowsNtCreateNameTooLong)
   (WindowsNtCreateUnsupported)
   (WindowsNtCreateCancelled)
   (WindowsNtCreateFailed))
@@ -559,7 +560,11 @@
 ;: Classify the private NTSTATUS result without exposing its numeric value.
 (define (fs-windows-nt-create-result-from-status [status : i32] [handle : i64]) : FsWindowsNtCreateResult
   (cond
-    [(and (= status (cast 0 : i32)) (!= handle -1) (!= handle 0))
+    ;; A completed open can return STATUS_OPLOCK_BREAK_IN_PROGRESS.
+    [(and
+        (or (= status (cast 0 : i32)) (= status (cast 0x108 : i32)))
+        (!= handle -1)
+        (!= handle 0))
       (OkWindowsNtCreate handle)]
     [(= status (cast 0xc0000035 : i32)) (WindowsNtCreateAlreadyExists)]
     [(or (= status (cast 0xc000050b : i32)) (= status (cast 0x104 : i32)))
@@ -573,8 +578,8 @@
       (WindowsNtCreateAccessDenied)]
     [(or (= status (cast 0xc00000ba : i32)) (= status (cast 0xc0000103 : i32)))
       (WindowsNtCreateWrongKind)]
-    [(or (= status (cast 0xc0000033 : i32)) (= status (cast 0xc0000106 : i32)))
-      (WindowsNtCreateInvalidName)]
+    [(= status (cast 0xc0000033 : i32)) (WindowsNtCreateInvalidName)]
+    [(= status (cast 0xc0000106 : i32)) (WindowsNtCreateNameTooLong)]
     [(or
         (= status (cast 0xc00000bb : i32))
         (= status (cast 0xc000000d : i32))

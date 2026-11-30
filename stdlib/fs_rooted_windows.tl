@@ -381,6 +381,7 @@
                 [(WindowsNtCreateAccessDenied) (new-state -1 PermissionDenied)]
                 [(WindowsNtCreateWrongKind) (new-state -1 WrongKind)]
                 [(WindowsNtCreateInvalidName) (new-state -1 InvalidComponent)]
+                [(WindowsNtCreateNameTooLong) (new-state -1 NameTooLong)]
                 [(WindowsNtCreateUnsupported) (new-state -1 Unsupported)]
                 [(WindowsNtCreateCancelled) (new-state -1 Cancelled)]
                 [(WindowsNtCreateFailed) (new-state -1 IoFailure)])]))))))
@@ -585,6 +586,16 @@
 
 (test
   windows-native-create-status
+  (test.assert-i64-eq
+    (fs.windows-nt-create-handle-or
+      (fs.fs-windows-nt-create-result-from-status (cast 0x108 : i32) 42)
+      -1)
+    42
+    "OPLOCK_BREAK_IN_PROGRESS retains the completed handle")
+  (test.assert-true
+    (fs.windows-nt-create-failed?
+      (fs.fs-windows-nt-create-result-from-status (cast 0x108 : i32) 0))
+    "OPLOCK_BREAK_IN_PROGRESS requires a valid handle")
   (test.assert-true
     (match (fs.fs-windows-nt-create-result-from-status
       (cast 0xc00000ba : i32)
@@ -603,7 +614,7 @@
     (match (fs.fs-windows-nt-create-result-from-status
       (cast 0xc0000106 : i32)
       -1)
-      [(WindowsNtCreateInvalidName) true]
+      [(WindowsNtCreateNameTooLong) true]
       [_ false])
     "NAME_TOO_LONG")
   (test.assert-true

@@ -1,0 +1,5 @@
+# Native integration cases: deeply nested `let`-bound lambdas type in time
+# polynomial in their depth (#10271); a blowup times the case out.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+let_lambda_depth_32|all|0,1,2|tests/integration/let_lambda_depth_32.tl|42|-|-|-|-

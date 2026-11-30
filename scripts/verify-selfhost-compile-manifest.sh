@@ -196,7 +196,8 @@ compiler_batch_path() {
 # - count-at-least: the needle's line count; if that is below the minimum, the
 #   symbol regex's line count when it is positive, else (stage1) the summed
 #   compact line counts.
-# Every symbol regex requires its bare symbol literally, so keeping only the
+# Every symbol regex requires its bare symbol literally (an abort helper's
+# operand-thunk alternative has its own `tl_abort_thunk.` key), so keeping only the
 # lines that hold a key never drops a line a regex would have matched;
 # `expectation_add` refuses a needle for which that does not hold. Compact
 # spellings are known only after the metadata is read, so that rare fallback
@@ -240,6 +241,11 @@ expectation_add() {
                     ;;
             esac
             printf '%s\n' "$expectation_symbol" >> "$case_expectation_keys"
+            case "$2" in
+                "call _tl_oob_abort_at" | "call _tl_div_abort_at" | "call _tl_shift_abort_at" | "call _tl_panic_at")
+                    printf '%s\n' "tl_abort_thunk." >> "$case_expectation_keys"
+                    ;;
+            esac
             ;;
     esac
 }
@@ -288,6 +294,7 @@ function derive(i,    s, sym, an, word, lead) {
     word = "([^A-Za-z0-9_]|$)"
     lead = "(_tl_(" an "+_u2etl_colon_colon|" an "+_)?|tl_)"
     re[i] = ""
+    thunk[i] = ""
     sym = ""
     if (s == "match_nested") { re[i] = "_match_"; sym = "_match_" }
     else if (starts(s, ".L_tl_") && ends(s, ":")) { sym = no_colon(substr(s, 7)); re[i] = "(_tl__u2eL_tl_" sym "|_tl_" sym "|\\.L_tl_" sym ")" }
@@ -296,10 +303,13 @@ function derive(i,    s, sym, an, word, lead) {
     else if (starts(s, "_tl_")) { sym = substr(s, 5); re[i] = lead sym word }
     else if (starts(s, "call _tl_")) {
         sym = substr(s, 10)
-        # Located aborts call a local thunk for the same runtime helper.
-        if (sym ~ /^(oob_abort|div_abort|shift_abort|panic)_at$/)
-            lead = "(" lead "|\\.L_tl_abort_tl_)"
         re[i] = "call[ \t\v\f\r]+" lead sym word
+        # Located aborts call a local thunk for the same runtime helper, or a
+        # shared operand thunk named by the first letter of the helper.
+        if (sym ~ /^(oob_abort|div_abort|shift_abort|panic)_at$/) {
+            thunk[i] = "tl_abort_thunk."
+            re[i] = "call[ \t\v\f\r]+((" lead "|\\.L_tl_abort_tl_)" sym word "|tl_abort_thunk\\." substr(sym, 1, 1) "\\.)"
+        }
     }
     else if (starts(s, "call .L_tl_")) { sym = substr(s, 12); re[i] = "call[ \t\v\f\r]+(_tl__u2eL_tl_" sym "|_tl_" sym "|\\.L_tl_" sym ")" }
     symbol[i] = sym
@@ -351,7 +361,7 @@ BEGIN {
     }
     for (i = 1; i <= n; i++) {
         if (index(line, needle[i]) > 0) lit[i]++
-        if (re[i] != "" && index(line, symbol[i]) > 0 && line ~ re[i]) rec[i]++
+        if (re[i] != "" && (index(line, symbol[i]) > 0 || (thunk[i] != "" && index(line, thunk[i]) > 0)) && line ~ re[i]) rec[i]++
     }
 }
 END {
@@ -822,6 +832,11 @@ expectation_self_test() {
         'main:\n    call tl_panic_at\n' 'contains|call _tl_panic_at'
     expectation_self_test_case abort_thunk stage1 exactly-one pass \
         'main:\n    call .L_tl_abort_tl_panic_at\n' 'contains|call _tl_panic_at'
+    expectation_self_test_case abort_operand_thunk stage1 exactly-one pass \
+        'main:\n    call tl_abort_thunk.p.movq.raxC.rdi\n' 'contains|call _tl_panic_at'
+    expectation_self_test_case abort_operand_thunk_other stage1 exactly-one \
+        "$(at abort_operand_thunk_other "is missing expected text [call _tl_panic_at]" stage1)" \
+        'main:\n    call tl_abort_thunk.o.movq.raxC.rdi\n' 'contains|call _tl_panic_at'
     expectation_self_test_case abort_thunk_uncalled stage1 exactly-one \
         "$(at abort_thunk_uncalled "is missing expected text [call _tl_panic_at]" stage1)" \
         'main:\n    call .L_tl_abort_tl_panic_at_other\n.L_tl_abort_tl_panic_at:\n    jmp tl_panic_at\n' 'contains|call _tl_panic_at'

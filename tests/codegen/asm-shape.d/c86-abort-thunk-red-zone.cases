@@ -1,0 +1,39 @@
+# Located abort operand thunks stay out of red-zone functions (gate
+# stage2-regalloc-backend-asm-shape-gates). A thunk call writes its return
+# address at -8(%rsp), so a stub operand loaded through a register pointing
+# into the red zone would read a clobbered frame; such a stub keeps its staging
+# inline and calls the abort entry directly.
+
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
+
+file abort_thunk_red_zone.tl
+(defstruct V
+  (a (__tl_dyn-array i64))
+  (b (__tl_dyn-array bool))
+  (c (__tl_dyn-array i32))
+  (d (__tl_dyn-array i64))
+  (e (__tl_dyn-array i64)))
+
+(defstruct H (pad i64) (pad2 i64) (pad3 i64) (v V))
+
+(define (view-b? [v : (& v V)] [i : i64]) : bool
+  (array-ref v.b i))
+
+;; The view is copied into the red zone and its `b` length is the bounds
+;; check's operand, read through the register that points at the copy.
+(define (copied-view-b? [p : (MutPtr H)] [i : i64]) : bool
+  (let
+    [v : V (unsafe (__tl-project-field (ptr-read p) v))]
+    (view-b? (& v) i)))
+end-file
+
+case abort-thunk-red-zone-stub-stays-inline
+source {{work}}/abort_thunk_red_zone.tl
+args --no-entry
+target linux-x86_64
+opt 2
+in fn _tl_abort_thunk_red_zone_copied_view_b_question
+match ^[[:space:]]+leaq -[0-9]+\(%rsp\), %rax$
+match ^[[:space:]]+pushq 8\(%rax\)$
+match ^[[:space:]]+call \.L_tl_abort_tl_oob_abort_at$
+not-contains tl_abort_thunk.

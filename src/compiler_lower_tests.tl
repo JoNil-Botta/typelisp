@@ -30,6 +30,24 @@
 (import compiler_owned_view as owned_view)
 
 (test
+  compiler-lower-aligned-inline-storage-slot-count
+  ;; Exercise representability by arithmetic alone. No frame is allocated.
+  (test.assert-true
+    (and
+      (= (lower.lower-inline-storage-slot-count 0) 1)
+      (= (lower.lower-inline-storage-slot-count 8) 1)
+      (= (lower.lower-inline-storage-slot-count 9) 2)
+      (= (lower.lower-inline-storage-slot-count 268435456) 33554432)
+      (=
+        (lower.lower-inline-storage-slot-count 9223372036854775792)
+        1152921504606846974)
+      (= (lower.lower-inline-storage-slot-count 9223372036854775793) -1)
+      (=
+        (lower.lower-inline-storage-slot-count ast.ast-inline-layout-max-size)
+        -1))
+    "inline storage must fit an aligned stack frame"))
+
+(test
   compiler-lower-unresolved-logical-id-is-not-a-root
   (let
     [all-functions : lower_i64_i64_map.Map (lower_i64_i64_map.new)]
@@ -927,7 +945,8 @@
 
 (define (lower-test-product-instr? [instr : ir.CompilerIrInstr]) : bool
   (match instr
-    [(or (BinOp _ (Mul) _ _ (I64)) (BinOp _ (Shl _) _ _ (I64))) true]
+    [(BinOp _ (Mul) _ _ (I64)) true]
+    [(BinOp _ op _ _ (I64)) (ir.compiler-ir-binop-shl? (& op))]
     [_ false]))
 
 (define (lower-test-product-shape-blocks
@@ -2349,9 +2368,11 @@
                       [used : i64
                         (if (string.eq consumer "")
                           (match (ir.clone-compiler-ir-instr (& instr))
-                            [(or (CallIndirect _ (Var value) _ _)
-                                 (TailCallIndirect (Var value) _ _))
-                              value]
+                            [(TailCallIndirect (Var value) _ _) value]
+                            [(CallIndirect (box (fields callee)))
+                              (match callee
+                                [(Var value) value]
+                                [_ -1])]
                             [_ -1])
                           (match (ir.clone-compiler-ir-instr (& instr))
                             [(or (Call _ target args _)
@@ -2360,7 +2381,10 @@
                                 (ir.compiler-ir-symbol-text target)
                                 consumer)
                                 (match args
-                                  [(Two (Var value) _) value]
+                                  [(Two (box (fields first)))
+                                    (match first
+                                      [(Var value) value]
+                                      [_ -1])]
                                   [_ -1])
                                 -1)]
                             [_ -1]))]
@@ -4046,20 +4070,24 @@
                                 (and
                                   ok?
                                   (compiler-lower-never-call-args-ok? args ty)))]
-                            [(ir.CompilerIrInstr.CallIndirect _ _ args ty)
+                            [(ir.CompilerIrInstr.CallIndirect (box payload))
                               (set! seen (+ seen 1))
                               (set!
                                 ok?
                                 (and
                                   ok?
-                                  (compiler-lower-never-call-args-ok? args ty)))]
-                            [(ir.CompilerIrInstr.CallIndirectC _ _ args ty)
+                                  (compiler-lower-never-call-args-ok?
+                                    payload.args
+                                    payload.ty)))]
+                            [(ir.CompilerIrInstr.CallIndirectC (box payload))
                               (set! seen (+ seen 1))
                               (set!
                                 ok?
                                 (and
                                   ok?
-                                  (compiler-lower-never-call-args-ok? args ty)))]
+                                  (compiler-lower-never-call-args-ok?
+                                    payload.args
+                                    payload.ty)))]
                             [_ unit])
                           (set! i (+ i 1)))))])
                 (set! b (+ b 1))))
@@ -4655,7 +4683,7 @@
 
 (define (lower-test-instr-indirect-call-count [instr : ir.CompilerIrInstr]) : i64
   (match instr
-    [(CallIndirect _ _ _ _) 1]
+    [(CallIndirect _) 1]
     [_ 0]))
 
 (define (lower-test-instr-indirect-tail-call-count [instr : ir.CompilerIrInstr]) : i64
@@ -4665,12 +4693,16 @@
 
 (define (lower-test-instr-indirect-c-call-count [instr : ir.CompilerIrInstr]) : i64
   (match instr
-    [(CallIndirectC _ _ _ _) 1]
+    [(CallIndirectC _) 1]
     [_ 0]))
 
 (define (lower-test-instr-indirect-unit-count [instr : ir.CompilerIrInstr]) : i64
   (match instr
-    [(or (CallIndirect _ _ _ ty) (TailCallIndirect _ _ ty))
+    [(TailCallIndirect _ _ ty)
+      (match ty
+        [(Unit) 1]
+        [_ 0])]
+    [(CallIndirect (box (fields ty)))
       (match ty
         [(Unit) 1]
         [_ 0])]
@@ -4692,10 +4724,10 @@
   (match args
     [(Nil) 0]
     [(One value) (lower-test-value-function-count value name)]
-    [(Two a b)
+    [(Two (box pair))
       (+
-        (lower-test-value-function-count a name)
-        (lower-test-value-function-count b name))]
+        (lower-test-value-function-count pair.first name)
+        (lower-test-value-function-count pair.second name))]
     [(or (Array values) (Sret values _))
       (lower-test-call-args-array-function-count values name 0)]))
 
@@ -4725,7 +4757,9 @@
   [instr : ir.CompilerIrInstr]
   [function-name : (& function-name str)]) : i64
   (match instr
-    [(or (CallIndirect _ func _ _) (TailCallIndirect func _ _))
+    [(TailCallIndirect func _ _)
+      (lower-test-value-function-count func function-name)]
+    [(CallIndirect (box (fields [func callee])))
       (lower-test-value-function-count func function-name)]
     [_ 0]))
 
@@ -5019,18 +5053,11 @@
       (match want
         [(BitXor) true]
         [_ false])]
-    [(Shl actual-count-ty)
-      (match want
-        [(Shl want-count-ty) (tc_core.tc-type-eq actual-count-ty want-count-ty)]
-        [_ false])]
-    [(Shr actual-count-ty)
-      (match want
-        [(Shr want-count-ty) (tc_core.tc-type-eq actual-count-ty want-count-ty)]
-        [_ false])]
     [(Rotr)
       (match want
         [(Rotr) true]
-        [_ false])]))
+        [_ false])]
+    [_ (= actual want)]))
 
 (define (lower-test-instr-binop-op-count
   [instr : ir.CompilerIrInstr]
@@ -5962,7 +5989,7 @@
 ;; 1 when the call's first two arguments are two different variables.
 (define (lower-test-call-args-distinct-vars [args : ir.CompilerIrCallArgs]) : i64
   (match args
-    [(Two a b) (lower-test-values-distinct-vars a b)]
+    [(Two (box pair)) (lower-test-values-distinct-vars pair.first pair.second)]
     [(or (Array values) (Sret values _))
       (lower-test-call-args-array-distinct-vars values)]
     [_ 0]))
@@ -7314,8 +7341,8 @@
         (> (lower-test-function-binop-op-count functions "bits" BitAnd) 1)
         (> (lower-test-function-binop-op-count functions "bits" BitOr) 0)
         (> (lower-test-function-binop-op-count functions "bits" BitXor) 1)
-        (> (lower-test-function-binop-op-count functions "bits" (Shl (I32))) 0)
-        (> (lower-test-function-binop-op-count functions "bits" (Shr (I32))) 0)
+        (> (lower-test-function-binop-op-count functions "bits" (ShlI32)) 0)
+        (> (lower-test-function-binop-op-count functions "bits" (ShrI32)) 0)
         (> (lower-test-function-binop-op-count functions "floaty" Add) 0)
         (> (lower-test-function-binop-op-count functions "floaty" Lt) 0)
         (> (lower-test-count functions "casts" (Cast)) 0))]
@@ -8662,8 +8689,8 @@
               (and (= dst 0) (= src 1))
               (when (< captured 0) (return false))
               (set! replaced true))]
-          [(ir.CompilerIrInstr.CallIndirectC _ callee _ _)
-            (match callee
+          [(ir.CompilerIrInstr.CallIndirectC (box payload))
+            (match (& payload.callee)
               [(ir.CompilerIrValue.Var id)
                 (if (and replaced (= id captured))
                   (set! calls (+ calls 1))
@@ -8765,7 +8792,7 @@
           (return
             (match initial
               [(I64 _) "i64"]
-              [(StaticArray bytes)
+              [(StaticArray (box bytes))
                 (str_cat.str-cat
                   "static:"
                   (lower-test-byte-list
@@ -11193,12 +11220,12 @@
                   (lower-test-function-vector-binop-op-count
                     functions
                     "fill"
-                    (Shl (I64)))]
+                    (ShlI64))]
                 [shr-count : i64
                   (lower-test-function-vector-binop-op-count
                     functions
                     "fill"
-                    (Shr (I64)))]
+                    (ShrI64))]
                 [abort-count : i64
                   (lower-test-functions-call-count functions "tl_shift_abort")]
                 [shape-count : i64
@@ -11242,12 +11269,12 @@
                   (lower-test-function-vector-binop-op-count
                     functions
                     "fill"
-                    (Shl (I16)))]
+                    (ShlI16))]
                 [shr-count : i64
                   (lower-test-function-vector-binop-op-count
                     functions
                     "fill"
-                    (Shr (I16)))]
+                    (ShrI16))]
                 [abort-count : i64
                   (lower-test-functions-call-count functions "tl_shift_abort")]
                 [shape-count : i64
@@ -15598,18 +15625,12 @@
     (lower.lower-compiler-source (compiler-lower-scalar-shift-count-source)))
     [(Some functions)
       (and
+        (= (lower-test-function-binop-op-count functions "shift-u8" (ShlU8)) 1)
         (=
-          (lower-test-function-binop-op-count functions "shift-u8" (Shl (U8)))
+          (lower-test-function-binop-op-count functions "shift-u64" (ShrU64))
           1)
-        (=
-          (lower-test-function-binop-op-count functions "shift-u64" (Shr (U64)))
-          1)
-        (=
-          (lower-test-function-binop-op-count functions "shift-u8" (Shl (U64)))
-          0)
-        (=
-          (lower-test-function-binop-op-count functions "shift-u64" (Shr (U8)))
-          0))]
+        (= (lower-test-function-binop-op-count functions "shift-u8" (ShlU64)) 0)
+        (= (lower-test-function-binop-op-count functions "shift-u64" (ShrU8)) 0))]
     [_ false]))
 
 (test

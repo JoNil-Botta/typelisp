@@ -1,0 +1,10 @@
+# Safety corpus cases: arena ends by identity (#9256). The listed holes with their accepted twins, and the rows that keep typing-side checks the ownership graph does not replace.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_identity_nested_same_name_field_store_reject|check-fail|tests/safety/arena_identity_nested_same_name_field_store_reject.tl|tests/safety/arena_identity_nested_same_name_field_store_reject.tl:17:7|with-arena 'phase' reuses the name of a visible lifetime or owner; rename the arena
+arena_identity_nested_field_store_reject|check-fail|tests/safety/arena_identity_nested_field_store_reject.tl|-|struct field assignment type mismatch: expected (& phase i64), found (& inner i64)
+arena_identity_nested_outer_borrow_ok|run-exit|tests/safety/arena_identity_nested_outer_borrow_ok.tl|42|-
+arena_bare_param_branded_caller_scalar_ok|run-exit|tests/safety/arena_bare_param_branded_caller_scalar_ok.tl|42|-
+arena_branded_call_other_arena_harmless_reject|check-fail|tests/safety/arena_branded_call_other_arena_harmless_reject.tl|-|the ownership checker does not support a construct in this function body
+arena_atomic_owner_return_reject|check-fail|tests/safety/arena_atomic_owner_return_reject.tl|tests/safety/arena_atomic_owner_return_reject.tl:13:13|region-tagged value cannot escape arena owner
+arena_atomic_owner_try_reject|check-fail|tests/safety/arena_atomic_owner_try_reject.tl|tests/safety/arena_atomic_owner_try_reject.tl:16:19|region-tagged value cannot escape arena owner

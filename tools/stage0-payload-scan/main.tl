@@ -149,7 +149,8 @@
   [raw : i64]
   [stream : i64]
   [count : i64]
-  [groups : i64]) : String
+  [groups : i64]
+  [dictionary-stream : i64]) : String
   (let
     [model-end : i64
       (+ start (codec.compiler-embedded-stdlib-tlci-codec-group-table))]
@@ -168,7 +169,7 @@
       (return "invalid group table"))
     (let
       [directory : i64 (+ model-end (* groups group-bytes))]
-      [stream-cursor : i64 0]
+      [stream-cursor : i64 dictionary-stream]
       [raw-cursor : i64 0]
       [record : i64 model-end]
       (while (< record directory)
@@ -288,6 +289,16 @@
           9223372036854775807
           stream-word)]
       [groups : i64 (tlci.tlci-read-u64 data (+ start 76))]
+      [dictionary : i64
+        (tlci.tlci-read-u64
+          data
+          (+ start (codec.compiler-embedded-stdlib-tlci-codec-dictionary-field)))]
+      [dictionary-stream : i64
+        (tlci.tlci-read-u64
+          data
+          (+
+            start
+            (codec.compiler-embedded-stdlib-tlci-codec-dictionary-stream-field)))]
       [record-bytes : i64
         (frames.compiler-embedded-stdlib-tlci-frames-record-bytes)]
       (when
@@ -300,7 +311,12 @@
           (< stream 1)
           (< groups 1)
           (> groups count)
-          (> count (/ (- index-size model-end) record-bytes)))
+          (> count (/ (- index-size model-end) record-bytes))
+          (< dictionary 0)
+          (> dictionary 268435456)
+          (< dictionary-stream 0)
+          (>= dictionary-stream stream)
+          (!= (= dictionary 0) (= dictionary-stream 0)))
         (return (Marker)))
       (let
         [error : String
@@ -311,7 +327,8 @@
             raw
             stream
             count
-            groups)]
+            groups
+            dictionary-stream)]
         (if (> (string.string-length (& error)) 0)
           (Invalid error)
           (Valid raw stream (+ start index-size stream)))))))
@@ -618,13 +635,13 @@
   (let
     [ordinary : i64 (- count 1)]
     [groups : i64 (+ 1 (/ (+ ordinary (- width 1)) width))]
-    [group-table : i64 (+ 84 4413)]
+    [group-table : i64 (+ 100 2207)]
     [directory : i64 (+ group-table (* groups 32))]
     [names : i64 (+ directory (* count 80))]
     [index-end : i64 (+ names ordinary)]
     [data : (__tl_dyn-array u8) (__tl_make-array u8 (+ index-end groups))]
     [magic : (__tl_dyn-array u8)
-      (fixture-bytes (& "__typelisp_embedded_stdlib_tlci_v4__"))]
+      (fixture-bytes (& "__typelisp_embedded_stdlib_tlci_v5__"))]
     (byte_buf.byte-buf-copy-slots-range-into (&mut data) 0 (& magic) 0 36)
     (byte_le.set-u64! (&mut data) 36 (* count 176))
     (byte_le.set-u64! (&mut data) 44 index-end)
@@ -687,7 +704,7 @@
   [count : i64]
   [groups : i64]) : unit
   (let
-    [size : i64 (+ 84 4413 (* groups 32) (* count 80) (- count 1) groups)]
+    [size : i64 (+ 100 2207 (* groups 32) (* count 80) (- count 1) groups)]
     [expected : String (format.format "1 {} {} {}" (* count 176) groups size)]
     (fixture-counts (& "TLCH group layout") data false (& expected))))
 
@@ -696,7 +713,7 @@
   (let
     [bad-hash : (__tl_dyn-array u8)
       (fixture-prefix single (array-length single))]
-    [directory : i64 (+ 84 4413 32)]
+    [directory : i64 (+ 100 2207 32)]
     (set! (array-ref (&mut bad-hash) directory) (cast 88 : u8))
     (fixture-reject
       (& "index-hash")
@@ -724,7 +741,7 @@
     [partial : (__tl_dyn-array u8) (fixture-v3 18 16)]
     [singleton : (__tl_dyn-array u8) (fixture-v3 4 1)]
     [pairs : (__tl_dyn-array u8) (fixture-v3 6 2)]
-    [directory : i64 (+ 84 4413 (* 4 32))]
+    [directory : i64 (+ 100 2207 (* 4 32))]
     (fixture-v3-counts (& partial) 18 3)
     (fixture-v3-counts (& singleton) 4 4)
     (fixture-v3-counts (& pairs) 6 4)

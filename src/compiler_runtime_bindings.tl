@@ -18,6 +18,10 @@
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 
+(define windows-process-entry : String
+  "_tl_start")
+(define windows-stack-reserve : i64
+  268435456)
 (define compiler-runtime-bindings-text : String
   "windows-x86_64\tConvertThreadToFiber\tfunction\tkernel32.lib\talways
 windows-x86_64\tCreateFiberEx\tfunction\tkernel32.lib\talways

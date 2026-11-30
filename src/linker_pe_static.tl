@@ -1,0 +1,234 @@
+;; The driver owns staging, cache generation, replacement and rollback.
+(import compiler_runtime_bindings as runtime)
+(import linker_static_graph as graph)
+(import linker_pe_input as input)
+(import linker_pe_resolve as resolve)
+(import linker_pe_imports as imp)
+(import linker_pe_layout as layout)
+(import linker_pe_verify as verify)
+(import stdlib.process)
+(import stdlib.fs)
+(import stdlib.io)
+(import stdlib.byte_buf as buf)
+(import stdlib.byte_buf_core as bytes)
+(import stdlib.byte_le as le)
+(import stdlib.string)
+(import stdlib.iterator)
+
+(defstruct Tls
+  (directory i64)
+  (index i64)
+  (skip-sentinel bool)
+  (synthesize bool))
+
+(defenum ResultTls
+  (Ok Tls)
+  (Err String))
+
+(defstruct VerifiedImage
+  (bytes buf.ByteBuf)
+  (entry i64)
+  (tls layout.TlsClaim)
+  (thunk i64))
+
+(defenum ResultImage
+  (Ok VerifiedImage)
+  (Err String))
+
+(define (prepare-tls! [g : (&mut g graph.Graph)]) : ResultTls
+  (let
+    [template? false]
+    [has-callbacks? false]
+    [start? false]
+    [end? false]
+    [dir (graph.global g "_tls_used")]
+    [idx (graph.global g "_tls_index")]
+    (for [i (iterator.range 1 g.sections.len)]
+      (let
+        [s : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
+        (when
+          s.live
+          (when (and (= s.class input.tls) (> s.size 0)) (set! template? true))
+          (when
+            (= s.class input.callbacks)
+            (unless
+              (= (% s.size 8) 0)
+              (return (Err "partial TLS callback pointer")))
+            (set! has-callbacks? true)
+            (when
+              (string.eq (& s.name) ".CRT$XLA")
+              (when
+                (or
+                  start?
+                  (!= s.size 8)
+                  (!= (le.read-u64 (& s.bytes) 0) 0)
+                  (>= s.first-edge 0))
+                (return (Err "invalid TLS callback start sentinel")))
+              (set! start? true))
+            (when
+              (string.eq (& s.name) ".CRT$XLZ")
+              (when
+                (or
+                  end?
+                  (!= s.size 8)
+                  (!= (le.read-u64 (& s.bytes) 0) 0)
+                  (>= s.first-edge 0))
+                (return (Err "invalid TLS callback end sentinel")))
+              (set! end? true))))))
+    (unless
+      template?
+      (when
+        (or has-callbacks? (>= dir 0) (>= idx 0))
+        (return (Err "TLS metadata without template")))
+      (return (Ok (Tls -1 -1 false false))))
+    (when
+      (and has-callbacks? (not end?))
+      (imp.section! g ".CRT$XLZ" input.callbacks 8 8))
+    (when
+      (< idx 0)
+      (let
+        [section g.sections.len]
+        (imp.section! g ".data" input.data 4 4)
+        (set! idx g.symbols.len)
+        (try (imp.symbol! g "_tls_index" section 0 true))))
+    (if (>= dir 0)
+      (Ok (Tls dir idx start? false))
+      (let
+        [section g.sections.len]
+        [symbol g.symbols.len]
+        (imp.section! g ".rdata" input.rodata 8 40)
+        (try (imp.symbol! g "_tls_used" section 0 true))
+        (Ok (Tls symbol idx start? true))))))
+
+(define (image! [g : (&mut g graph.Graph)] [s : (& imp.State)]) : ResultImage
+  (let
+    [imports (try (imp.layout! g s))]
+    [tls (try (prepare-tls! g))]
+    [p (try (layout.plan! g))]
+    [entry
+      (layout.rva g (& p) (graph.global g (& runtime.windows-process-entry)))]
+    [claim (layout.TlsClaim 0 0 0 0 0)]
+    (try (layout.relocate! g (& p)))
+    (let
+      [out (__tl_make-array u8 p.file-size)]
+      (for [i (iterator.range 1 g.sections.len)]
+        (let
+          [sec : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
+          (when
+            (and sec.live (> (array-length sec.bytes) 0))
+            (bytes.byte-buf-builder-copy-array-range-into
+              (&mut out)
+              (+ (array-ref p.sections sec.class).file sec.offset)
+              (& sec.bytes)
+              0
+              sec.size))))
+      (when
+        (>= tls.directory 0)
+        (let
+          [id (array-ref g.symbols.slots tls.directory).section]
+          (unless
+            (and
+              (>= id 0)
+              (= (array-ref g.sections.slots id).class input.rodata)
+              (array-ref g.sections.slots id).live)
+            (return (Err "invalid TLS directory symbol"))))
+        (let
+          [r : (& p layout.Span) (& (array-ref p.sections input.tls))]
+          [cb : (& p layout.Span) (& (array-ref p.sections input.callbacks))]
+          [id (array-ref g.symbols.slots tls.index).section]
+          [align r.alignment]
+          [bits : i64 1]
+          (unless
+            (and (>= id 0) (array-ref g.sections.slots id).live)
+            (return (Err "invalid TLS index symbol")))
+          (while (> align 1)
+            (set! align (/ align 2))
+            (+= bits 1))
+          (set!
+            claim
+            (layout.TlsClaim
+              (layout.rva g (& p) tls.directory)
+              (layout.rva g (& p) tls.index)
+              p.tls-init
+              (shl bits 20)
+              (if (> cb.size 0)
+                (+
+                  layout.base-va
+                  cb.rva
+                  (if tls.skip-sentinel
+                    8
+                    0))
+                0)))
+          (when
+            tls.synthesize
+            (let
+              [at
+                (verify.file-at
+                  (& (array-ref p.sections input.rodata))
+                  claim.address)]
+              (le.set-u64! (&mut out) at (+ layout.base-va r.rva))
+              (le.set-u64!
+                (&mut out)
+                (+ at 8)
+                (+ layout.base-va r.rva claim.initialized))
+              (le.set-u64! (&mut out) (+ at 16) (+ layout.base-va claim.index))
+              (le.set-u64! (&mut out) (+ at 24) claim.first-callback)
+              (le.set-u32! (&mut out) (+ at 32) (- r.size claim.initialized))
+              (le.set-u32! (&mut out) (+ at 36) claim.alignment)))))
+      (layout.headers! (&mut out) (& p) entry (& imports) claim.address)
+      (verify.sort-functions!
+        (&mut out)
+        (array-ref p.sections input.pdata).file
+        (array-ref p.sections input.pdata).size)
+      (let
+        [thunk
+          (if (< imports.thunks 0)
+            0
+            (+
+              (array-ref p.sections input.code).rva
+              (array-ref g.sections.slots imports.thunks).offset))]
+        (try (verify.verify (& out) s entry (& claim) thunk))
+        (Ok (VerifiedImage (buf.from-array out) entry claim thunk))))))
+
+(define (resolve-image
+  [object : (& str)]
+  [libraries : (& process.ProcessStringList)]
+  [s : (&mut imp.State)]) : ResultImage
+  (let
+    [g (graph.new)]
+    [libs (resolve.new)]
+    (graph.add-section!
+      (&mut g)
+      (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 -1 -1 false 0))
+    (when
+      (> (fs.file-size-status object) input.max-bytes)
+      (return (Err "COFF object exceeds input limit")))
+    (match (io.try-read-file object)
+      [(ErrIoBytes error) (return (Err (io.error-message error)))]
+      [(OkIoBytes contents)
+        (try
+          (input.object! (&mut g) (&mut libs.keys) (& (buf.to-array contents))))])
+    (for [i (iterator.range 0 (process.args-count libraries))]
+      (let
+        [path (process.args-ref libraries i)]
+        (when
+          (> (fs.file-size-status (& path)) (- input.max-bytes libs.bytes))
+          (return (Err "COFF archive exceeds input limit")))
+        (try (resolve.open! (&mut libs) (& path)))))
+    (try (resolve.select! (&mut g) (&mut libs) s))
+    (image! (&mut g) s)))
+
+(defenum ResultLink
+  (Linked VerifiedImage)
+  (NeedsHost String)
+  (Failed String))
+
+(define (link [object : (& str)] [libraries : (& process.ProcessStringList)]) : ResultLink
+  (let
+    [s (imp.new)]
+    (match (resolve-image object libraries (&mut s))
+      [(Ok image) (Linked image)]
+      [(Err message)
+        (if s.needs-host
+          (NeedsHost message)
+          (Failed message))])))

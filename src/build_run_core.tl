@@ -24,6 +24,7 @@
 (import compiler_object_archive as archive_object)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import linker_elf_static as static_elf)
+(import linker_pe_static as static_pe)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
@@ -1290,7 +1291,9 @@
 ;; fiber stack and no longer depends on this linker setting for correctness.
 (define (source-tool-windows-stack-reserve-arg)
   (:cold) : String
-  "/STACK:268435456")
+  (str_cat.str-cat
+    "/STACK:"
+    (string.int->string runtime_bindings.windows-stack-reserve)))
 
 (define (source-tool-windows-link-search-args
   [dirs : process.ProcessStringList])
@@ -1329,7 +1332,9 @@
           (process.args-cons
             "/SUBSYSTEM:CONSOLE"
             (process.args-cons
-              "/ENTRY:_tl_start"
+              (str_cat.str-cat
+                "/ENTRY:"
+                (string.copy (& runtime_bindings.windows-process-entry)))
               (process.args-cons
                 "/NODEFAULTLIB"
                 (process.args-cons
@@ -1591,6 +1596,17 @@
               (compiler_driver_core.compiler-driver-last-hydrated-archive-path)]
             (string.eq (& archive) (& hydrated))))))))
 
+(define (source-tool-static-pe?
+  [target : be_state.CompilerBackendTarget]
+  [inputs : (& SourceToolLinkInputs)]
+  [debug? : bool]) : bool
+  (and
+    (be_facts.compiler-backend-target-windows? target)
+    (not debug?)
+    (= (process.args-count inputs.libs) 0)
+    (= (process.args-count inputs.search-dirs) 0)
+    (= (process.args-count inputs.raw-args) 0)))
+
 (define (source-tool-link
   [tools : (& native_tools.SourceToolBindings)]
   [target : be_state.CompilerBackendTarget]
@@ -1598,7 +1614,7 @@
   [bin-path : String]
   [link-inputs : SourceToolLinkInputs]
   [debug? : bool]
-  [capacity-fallback : (&mut bool)])
+  [external-fallback : (&mut bool)])
   (:cold) : SourceToolCommandStatus
   (source-tool-link-plan! target (& link-inputs.origins))
   (match target
@@ -1631,7 +1647,7 @@
                   (Err (str_cat.str-cat "Error: static ELF link: " message)))]
               [(Capacity reason)
                 (set! capacity reason)
-                (set! (deref capacity-fallback) true)])))
+                (set! (deref external-fallback) true)])))
         (match (source-tool-run-command-for
           tools
           (Linker)
@@ -1644,7 +1660,7 @@
           link-inputs)
           [(Ok) (Ok)]
           [(Err message)
-            (if (deref capacity-fallback)
+            (if (deref external-fallback)
               (Err
                 (str_cat.str-cat
                   "Error: static ELF link capacity: "
@@ -1653,6 +1669,33 @@
                   message))
               (Err message))]))]
     [(Windows)
+      (when
+        (source-tool-static-pe? target (& link-inputs) debug?)
+        (let
+          [result : SourceToolCommandStatus
+            (with-scratch
+              (match (static_pe.link (& obj-path) (& link-inputs.archives))
+                [(NeedsHost _)
+                  (set! (deref external-fallback) true)
+                  (Ok)]
+                [(Failed reason)
+                  (Err (str_cat.str-cat "Error: static PE link: " reason))]
+                [(Linked image)
+                  (match (static_elf.publish
+                    (& bin-path)
+                    (byte_buf.as-bytes (& image.bytes)))
+                    [(Ok) (Ok)]
+                    [(Err reason) (Err reason)])]))]
+          (unless
+            (deref external-fallback)
+            (source-tool-native-event!
+              "linker"
+              target
+              "typelisp-static-pe-v1"
+              (match (& result)
+                [(Ok) 0]
+                [(Err _) 1]))
+            (return result))))
       (let
         [command
           (try
@@ -1713,7 +1756,7 @@
   [bin-path : String]
   [link-inputs : SourceToolLinkInputs]
   [debug? : bool]
-  [capacity-fallback : (&mut bool)])
+  [external-fallback : (&mut bool)])
   (:cold) : SourceToolCommandStatus
   (let
     [_
@@ -1729,7 +1772,7 @@
       bin-path
       link-inputs
       debug?
-      capacity-fallback)))
+      external-fallback)))
 
 (define (source-tool-assemble-text-and-link
   [tools : (& native_tools.SourceToolBindings)]

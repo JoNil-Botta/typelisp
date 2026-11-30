@@ -116,7 +116,7 @@ Global Options:
     --version                      Show the compiler build git hash and date
 
 Common Command Options:
-    --message-format <human|json>  Machine events for build, check, compile, and lint
+    --message-format <human|json>  Machine events for build, check, compile, lint, and run
     --target <target>              linux-x86_64 or windows-x86_64
     --backend-mode <mode>          scalar, sse2, avx2, or avx512
     --manifest-path <file>         Package manifest path
@@ -221,6 +221,7 @@ Summary:
     Compile, link, and run a source file or package binary.
 
 Options:
+    --message-format <human|json>  Write NDJSON to stdout and program output to stderr in json mode
     --manifest-path <file>         Defaults to nearest typelisp.pkg upward for package runs
     --profile dev|release          Package build profile (default dev)
     --release                      Alias for --profile release
@@ -543,7 +544,9 @@ Options:
 
 (define (cli-print-help-text [text : String] [code : i64])
   (:cold) : i64
-  (cli-err text)
+  (if (events.machine?)
+    (events.write-progress (& text))
+    (cli-err text))
   code)
 
 (define (cli-print-help [code : i64])
@@ -631,11 +634,7 @@ Options:
         (doc_cli_core.doc-run-from 2 count))]
     [(cli-eq? command "compile")
       (if (cli-subcommand-help-request? count)
-        (if (events.machine?)
-          (begin
-            (events.write-progress (& (cli-compile-help-text)))
-            0)
-          (cli-print-help-text (cli-compile-help-text) 0))
+        (cli-print-help-text (cli-compile-help-text) 0)
         (compile_cli_core.compile-cli-run count))]
     [(cli-eq? command "expand")
       (if (cli-subcommand-help-request? count)
@@ -692,6 +691,7 @@ Options:
         lint_driver_core.lint-cli-options
         2
         count)]
+    [(cli-eq? command "run") (run_cli_core.run-cli-message-arguments! 2 count)]
     [else true]))
 
 (define (cli-run-command [command : String] [count : i64]) : i64

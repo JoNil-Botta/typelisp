@@ -120,7 +120,8 @@
   (cwd ProcessRuntimeMaybeString)
   (env ProcessRuntimeEnvList)
   (env-policy i64)
-  (stdin ProcessRuntimeMaybeString))
+  (stdin ProcessRuntimeMaybeString)
+  (inherit-stdout-to-stderr bool))
 
 ;: Private captured output data.
 (defstruct ProcessRuntimeOutput
@@ -634,7 +635,8 @@
     cwd
     env
     process-runtime-env-inherit
-    stdin))
+    stdin
+    false))
 
 ;: Construct a private runtime command with an explicit environment policy
 ;: code (`process-runtime-env-inherit` or `process-runtime-env-exact`).
@@ -645,7 +647,7 @@
   [env : ProcessRuntimeEnvList]
   [env-policy : i64]
   [stdin : ProcessRuntimeMaybeString]) : ProcessRuntimeCommand
-  (ProcessRuntimeCommand executable argv cwd env env-policy stdin))
+  (ProcessRuntimeCommand executable argv cwd env env-policy stdin false))
 
 ;: Return the number of runtime argv entries.
 (define (args-count [args : (& args ProcessRuntimeStringList)]) : i64
@@ -1387,6 +1389,7 @@
   (stdin-w i64)
   (exec-r i64)
   (exec-w i64)
+  (stdout-to-stderr bool)
   (failed bool)
   (failure-result i64))
 
@@ -2387,7 +2390,22 @@
   (define (linux-prepare-inherit [command : ProcessRuntimeCommand]) : ProcessLinuxInheritedSpawn
     (cfg
       windows
-      (ProcessLinuxInheritedSpawn 0 0 0 0 0 false 0 0 -1 -1 -1 -1 true -38)
+      (ProcessLinuxInheritedSpawn
+        0
+        0
+        0
+        0
+        0
+        false
+        0
+        0
+        -1
+        -1
+        -1
+        -1
+        false
+        true
+        -38)
       (unsafe
         (let
           [exec-cstr : (__tl_dyn-array u8)
@@ -2424,11 +2442,16 @@
           [stdin-w : i64 -1]
           [exec-r : i64 -1]
           [exec-w : i64 -1]
-          [failed : bool false]
-          [failure-result : i64 0]
+          [stdout-to-stderr : bool command.inherit-stdout-to-stderr]
+          ;; Check stderr before a private pipe can occupy its descriptor.
+          [failure-result : i64
+            (if stdout-to-stderr
+              (syscall 72 2 1 0)
+              0)]
+          [failed : bool (< failure-result 0)]
           [pbuf : (__tl_dyn-array i32) (__tl_make-array i32 2)]
           [ebuf : (__tl_dyn-array i32) (__tl_make-array i32 2)]
-          (if has-stdin
+          (if (and has-stdin (not failed))
             (let
               [result : i64
                 (unsafe
@@ -2456,6 +2479,21 @@
                   (set! exec-r (cast (array-ref ebuf 0) : i64))
                   (set! exec-w (cast (array-ref ebuf 1) : i64)))))
             unit)
+          ;; With stdin and stdout closed, pipe2 can place the exec-status
+          ;; writer on fd 1. Keep it close-on-exec and outside stdio.
+          (when
+            (and (not failed) stdout-to-stderr (= exec-w 1))
+            (let
+              [writer : i64 (syscall 72 exec-w 1030 3)]
+              (set!
+                failure-result
+                (if (< writer 0)
+                  writer
+                  (let
+                    [old-writer : i64 exec-w]
+                    (set! exec-w writer)
+                    (linux-close-if old-writer))))
+              (set! failed (< failure-result 0))))
           (ProcessLinuxInheritedSpawn
             exec-addr
             argv-addr
@@ -2469,6 +2507,7 @@
             stdin-w
             exec-r
             exec-w
+            stdout-to-stderr
             failed
             failure-result))))))
 
@@ -2861,8 +2900,7 @@
             spawn.marker-addr
             process-linux-child-stage-exec))))))
 
-;: Child path after vfork for inherited stdout/stderr: wire only an explicitly
-;: supplied stdin pipe, leave descriptors 1 and 2 untouched, then execve.
+;: Child path after vfork: wire configured stdin and stdout before execve.
 (unsafe
   (define (linux-exec-child-inherit [spawn : ProcessLinuxInheritedSpawn]) : never
     (unsafe
@@ -2920,6 +2958,20 @@
                       process-linux-child-stage-close-stdin-read)]
                   [else unit])))
             unit)
+          (when
+            (and
+              spawn.stdout-to-stderr
+              (<
+                (linux-child-dup2-retry
+                  process-linux-child-syscall-dup-stdout
+                  2
+                  1
+                  true)
+                0))
+            (linux-child-fail
+              spawn.exec-w
+              spawn.marker-addr
+              process-linux-child-stage-dup-stdout))
           (if (not (= spawn.cwd-addr 0))
             (if (<
               (unsafe
@@ -4703,7 +4755,8 @@
       [state : (&mut ProcessWindowsSpawn)]
       [failure : (&mut ProcessWindowsFailure)]
       [configured-stdin? : bool]
-      [capture? : bool]) : bool
+      [capture? : bool]
+      [stdout-to-stderr : bool]) : bool
       (unsafe
         (if configured-stdin?
           (let
@@ -4765,7 +4818,11 @@
           state.stdout
           (if capture?
             (windows-make-temp-file failure)
-            (windows-duplicate-standard-handle -11 failure)))
+            (windows-duplicate-standard-handle
+              (if stdout-to-stderr
+                -12
+                -11)
+              failure)))
         (when (= state.stdout 0) (return false))
         (set!
           state.stderr
@@ -5200,7 +5257,8 @@
               state
               failure
               (maybe-present? (command-stdin command))
-              capture?)
+              capture?
+              command.inherit-stdout-to-stderr)
             (windows-create command state failure))
           (windows-close-owned
             (&mut state.thread)

@@ -126,15 +126,15 @@
 (define process-exact-env-max-bytes : i64
   2097152)
 
-;: Process command data: executable path, argv, cwd, env and its policy, and
-;: stdin.
+;: Process command data: executable path, argv, cwd, environment and streams.
 (defstruct ProcessCommand
   (executable String)
   (argv ProcessStringList)
   (cwd ProcessMaybeString)
   (env ProcessEnvList)
   (env-policy ProcessEnvPolicy)
-  (stdin ProcessMaybeString))
+  (stdin ProcessMaybeString)
+  (inherit-stdout-to-stderr bool))
 
 ;: Captured process result data.
 (defstruct ProcessOutput
@@ -570,7 +570,8 @@
     (ProcessNoString)
     (env-empty)
     (ProcessEnvInherit)
-    (ProcessNoString)))
+    (ProcessNoString)
+    false))
 
 ;: Construct a process command from an executable and a vector-backed argv
 ;: buffer. The command keeps the dense public ABI after one conversion.
@@ -585,7 +586,8 @@
     command.cwd
     command.env
     command.env-policy
-    command.stdin))
+    command.stdin
+    command.inherit-stdout-to-stderr))
 
 ;: Return a copy of `command` with `args` appended after existing argv entries.
 (define (command-with-args
@@ -597,7 +599,8 @@
     command.cwd
     command.env
     command.env-policy
-    command.stdin))
+    command.stdin
+    command.inherit-stdout-to-stderr))
 
 ;: Return a copy of `command` with the full argv list replaced by a
 ;: vector-backed argv buffer converted once at the compatibility boundary.
@@ -610,7 +613,8 @@
     command.cwd
     command.env
     command.env-policy
-    command.stdin))
+    command.stdin
+    command.inherit-stdout-to-stderr))
 
 ;: Return a copy of `command` with vector-backed args appended after existing
 ;: argv entries through one dense conversion and one append.
@@ -627,7 +631,7 @@
   [cwd : ProcessMaybeString]
   [env : ProcessEnvList]
   [stdin : ProcessMaybeString]) : ProcessCommand
-  (ProcessCommand executable argv cwd env (ProcessEnvInherit) stdin))
+  (ProcessCommand executable argv cwd env (ProcessEnvInherit) stdin false))
 
 ;: Return a copy of `command` with cwd set to `cwd`.
 (define (command-with-cwd [command : ProcessCommand] [cwd : String]) : ProcessCommand
@@ -637,7 +641,8 @@
     (ProcessSomeString cwd)
     command.env
     command.env-policy
-    command.stdin))
+    command.stdin
+    command.inherit-stdout-to-stderr))
 
 ;: Return a copy of `command` with an additional env override, inheriting the
 ;: rest of the parent environment.
@@ -651,7 +656,8 @@
     command.cwd
     (env-cons name value command.env)
     (ProcessEnvInherit)
-    command.stdin))
+    command.stdin
+    command.inherit-stdout-to-stderr))
 
 ;: Return a copy of `command` with the full env override list replaced,
 ;: inheriting the rest of the parent environment.
@@ -664,7 +670,8 @@
     command.cwd
     env
     (ProcessEnvInherit)
-    command.stdin))
+    command.stdin
+    command.inherit-stdout-to-stderr))
 
 ;: Filter the named entries out of the inherited environment. Explicit
 ;: overrides still apply. An exact environment already controls inheritance.
@@ -687,7 +694,8 @@
     command.cwd
     env
     (ProcessEnvExact)
-    command.stdin))
+    command.stdin
+    command.inherit-stdout-to-stderr))
 
 ;: Return a copy of `command` with one more exact-environment row in front of
 ;: its existing rows; the parent environment is not inherited.
@@ -701,7 +709,8 @@
     command.cwd
     (env-cons name value command.env)
     (ProcessEnvExact)
-    command.stdin))
+    command.stdin
+    command.inherit-stdout-to-stderr))
 
 ;: Return a copy of `command` whose child environment is exactly the
 ;: vector-backed rows, converted to dense public storage.
@@ -727,7 +736,14 @@
     command.cwd
     command.env
     command.env-policy
-    (ProcessSomeString stdin)))
+    (ProcessSomeString stdin)
+    command.inherit-stdout-to-stderr))
+
+;: Route the child's stdout to the caller's stderr when using `inherit`.
+;: Captured execution still returns both streams separately.
+(define (command-with-stdout-to-stderr [command : ProcessCommand]) : ProcessCommand
+  (set! command.inherit-stdout-to-stderr true)
+  command)
 
 ;: Return the executable path from `command`.
 (define (command-executable [command : (& command ProcessCommand)]) : String
@@ -1142,15 +1158,19 @@
 
 ;: Convert a public command to the runtime module's no-cycle representation.
 (define (runtime-command [command : (& command ProcessCommand)]) : process_runtime.ProcessRuntimeCommand
-  (process_runtime.command-full-with-env-policy
-    (string.copy (& command.executable))
-    (runtime-args (& command.argv))
-    (runtime-maybe-string (& command.cwd))
-    (runtime-command-env command)
-    (if (command-env-exact? command)
-      process_runtime.process-runtime-env-exact
-      process_runtime.process-runtime-env-inherit)
-    (runtime-maybe-string (& command.stdin))))
+  (let
+    [runtime : process_runtime.ProcessRuntimeCommand
+      (process_runtime.command-full-with-env-policy
+        (string.copy (& command.executable))
+        (runtime-args (& command.argv))
+        (runtime-maybe-string (& command.cwd))
+        (runtime-command-env command)
+        (if (command-env-exact? command)
+          process_runtime.process-runtime-env-exact
+          process_runtime.process-runtime-env-inherit)
+        (runtime-maybe-string (& command.stdin)))]
+    (set! runtime.inherit-stdout-to-stderr command.inherit-stdout-to-stderr)
+    runtime))
 
 ;: Convert a runtime captured-output result to the public result enum.
 (define (output-from-runtime

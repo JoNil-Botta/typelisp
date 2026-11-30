@@ -21060,7 +21060,8 @@
         sink)]
     [(typed.TypedSyntax.Source read)
       (let
-        [owned : ast.AstType (tc-selected-strip-regions actual)]
+        [owned : ast.AstType
+          (tc-selected-strip-regions (ast.clone-ast-type (& actual)))]
         (match (tc-infer-selected-place-id
           ctx
           env
@@ -21070,13 +21071,25 @@
           [(TcSelectedPlaceResult.Err message next)
             (TcSelectedResult.Err message next)]
           [(TcSelectedPlaceResult.Ok _ place next)
-            (match (tc-selected-place-project
-              (tc-global-shared-view owned)
-              (tc-global-shared-view owned)
-              place
-              typed.TypedProjectionKind.Deref
-              (tc-global-shared-view source)
+            (match (match (tc-selected-owned-handle-place
+              ctx
+              (& place)
+              (& actual)
               next)
+              ;; The parameter holds the reference itself: the read moves it.
+              [(TcSelectedCounted.Counted 1 checked)
+                (TcSelectedPlaceResult.Ok
+                  (ast.clone-ast-type (& owned))
+                  place
+                  checked)]
+              [(TcSelectedCounted.Counted _ checked)
+                (tc-selected-place-project
+                  (tc-global-shared-view owned)
+                  (tc-global-shared-view owned)
+                  place
+                  typed.TypedProjectionKind.Deref
+                  (tc-global-shared-view source)
+                  checked)])
               [(TcSelectedPlaceResult.Err message after)
                 (TcSelectedResult.Err message after)]
               [(TcSelectedPlaceResult.Ok _ derefed after)
@@ -22693,10 +22706,18 @@
                     (match (typed.typed-type-value-at! store lease type-index)
                       [(typed.TypedTypeValueResult.Ok value) value]
                       [(typed.TypedTypeValueResult.Err _) ast.AstType.Never]))]
-                (if (tc-selected-view-binder-type?
-                  ctx
-                  env
-                  (tc-global-shared-view place-type))
+                (if (and
+                  (not
+                    (tc-selected-owned-handle-parameter?
+                      ctx
+                      store
+                      lease
+                      (& id)
+                      (& place-type)))
+                  (tc-selected-view-binder-type?
+                    ctx
+                    env
+                    (tc-global-shared-view place-type)))
                   (let
                     [referent : ast.AstType
                       (tc-resolve-type
@@ -22742,6 +22763,84 @@
         (not (tc-selected-arena-region? env region))
         (not (tc-type-copyable? ctx ty)))]
     [_ false]))
+
+;; Whether place `id` is a signature parameter of type `(in r (&mut r T))`
+;; whose region `r` is one of the body's arena regions (#9536). The graph
+;; erases that tag (`tc-selected-arena-erase`), so the binder holds the
+;; exclusive reference itself and is no view: a parameter is initialized by
+;; its caller's move, while a view is bound inside a body, as a `Local`. The
+;; reference's own lifetime is the tag's region, so the plain `(&mut r T)` a
+;; whole read yields still ends with `r`.
+(define (tc-selected-owned-handle-parameter?
+  [ctx : TcContext]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : (& id typed.TypedPlaceId)]
+  [type : (& type ast.AstType)]) : bool
+  (let
+    [resolved : ast.AstType (tc-resolve-type ctx (ast.clone-ast-type type))]
+    [root : TcSelectedBinder
+      (match (typed.typed-place-get!
+        store
+        lease
+        (typed.TypedPlaceId (typed.typed-handle-copy (& id.handle))))
+        [(typed.TypedPlaceView.Ok row)
+          (match (& row.kind)
+            [(typed.TypedPlaceKind.Root binder)
+              (TcSelectedBinder.Found
+                (typed.TypedBinderId
+                  (typed.typed-handle-copy (& binder.handle))))]
+            [(typed.TypedPlaceKind.Projection _ _)
+              TcSelectedBinder.Unrepresented])]
+        [(typed.TypedPlaceView.Err _) TcSelectedBinder.Unrepresented])]
+    (and
+      (match (tc-selected-arena-view-region
+        ctx
+        (typed.typed-arena-regions-copy (& store))
+        (ast.clone-ast-type (& resolved)))
+        [(TcSelectedMaybeRegion.Some region)
+          (match (& resolved)
+            [(ast.AstType.Region _ inner)
+              (match (ast.ty-node-get inner)
+                [(ast.AstType.MutRef lifetime _) (= lifetime region)]
+                [_ false])]
+            [_ false])]
+        [(TcSelectedMaybeRegion.No) false])
+      (match root
+        [(TcSelectedBinder.Found binder)
+          (match (typed.typed-binder-get! store lease binder)
+            [(typed.TypedBinderView.Ok row)
+              (match (& row.kind)
+                [(typed.TypedBinderKind.Parameter) true]
+                [_ false])]
+            [(typed.TypedBinderView.Err _) false])]
+        [(TcSelectedBinder.Unrepresented) false]))))
+
+;; 1 when `place` is such a parameter (`tc-selected-owned-handle-parameter?`),
+;; 0 otherwise or in a query, which records no binders.
+(define (tc-selected-owned-handle-place
+  [ctx : TcContext]
+  [place : (& place TcSelectedPlace)]
+  [type : (& type ast.AstType)]
+  [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedCounted
+    store
+    lease
+    intern
+    bind)
+  (match sink
+    [(TcSelectedSink.Capture store lease bindings)
+      (let
+        [handle : i64
+          (match place
+            [(TcSelectedPlace.Selected id _)
+              (if (tc-selected-owned-handle-parameter? ctx store lease id type)
+                1
+                0)]
+            [(TcSelectedPlace.Unrepresented) 0])]
+        (TcSelectedCounted.Counted
+          handle
+          (TcSelectedSink.Capture store lease bindings)))]
+    [(TcSelectedSink.Query) (TcSelectedCounted.Counted 0 TcSelectedSink.Query)]))
 
 ;; A value a projection reads, moves out of or writes in place is held in a
 ;; temporary, like Rust's place for `f().x`: FormPlace child 0 initializes a

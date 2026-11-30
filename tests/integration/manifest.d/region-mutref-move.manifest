@@ -1,0 +1,9 @@
+# Native integration cases: moving an arena-branded `(in r (&mut r T))` parameter's reference (#9536).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+region_mutref_move_annotated|all|0,1,2|tests/integration/region_mutref_move_annotated.tl|42|-|-|stdlib/arena.tl|-
+region_mutref_move_same_lifetime|all|0,1,2|tests/integration/region_mutref_move_same_lifetime.tl|42|-|-|stdlib/arena.tl|-
+region_mutref_move_shortened|all|0,1,2|tests/integration/region_mutref_move_shortened.tl|42|-|-|stdlib/arena.tl|-
+region_mutref_move_helper|all|0,1,2|tests/integration/region_mutref_move_helper.tl|42|-|-|stdlib/arena.tl|-
+region_mutref_move_helper_return|all|0,1,2|tests/integration/region_mutref_move_helper_return.tl|42|-|-|stdlib/arena.tl|-
+region_mutref_move_deref_write|all|0,1,2|tests/integration/region_mutref_move_deref_write.tl|42|-|-|stdlib/arena.tl|-

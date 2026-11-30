@@ -3136,10 +3136,9 @@
   [backend-state : be_state.CompilerBackendState]
   [typecheck-state : compiler_typecheck_core.TcJobState]
   [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerDriverEmit
-  (match (events.compiler-phase
-    "optimize"
-    (& input-path)
-    (compiler-driver-optimize-for-backend
+  (let
+    [optimize-start : i64 (events.compiler-phase-start)]
+    (match (compiler-driver-optimize-for-backend
       route
       pools
       program
@@ -3148,93 +3147,107 @@
       profile-state
       backend-state
       typecheck-state
-      lower-state))
-    [(Exhausted)
-      (Err (box (compiler-driver-ty-node-pool-exhausted-diagnostic input-path)))]
-    [(Program optimized optimized-spans)
-      (let
-        [optimized : compiler_ir_types.CompilerIrProgram
-          (if (and
-            (be_state.compiler-backend-target-elf? target)
-            (be_state.compiler-backend-state-closed-executable? backend-state))
-            (compiler_optimize.compiler-optimize-prune-orphan-initializers
-              optimized)
-            optimized)]
-        [emit-target : be_state.CompilerBackendTarget
-          (if has-target
-            target
-            (Linux))]
-        [_start : unit
+      lower-state)
+      [(Exhausted)
+        (when
+          (>= optimize-start -1)
+          (events.compiler-phase-finish!
+            optimize-start
+            "optimize"
+            (& input-path)))
+        (Err
+          (box (compiler-driver-ty-node-pool-exhausted-diagnostic input-path)))]
+      [(Program optimized optimized-spans)
+        (let
+          [optimized : compiler_ir_types.CompilerIrProgram
+            (if (and
+              (be_state.compiler-backend-target-elf? target)
+              (be_state.compiler-backend-state-closed-executable? backend-state))
+              (compiler_optimize.compiler-optimize-prune-orphan-initializers
+                optimized)
+              optimized)]
+          [_finish-optimize : unit
+            (when
+              (>= optimize-start -1)
+              (events.compiler-phase-finish!
+                optimize-start
+                "optimize"
+                (& input-path)))]
+          [emit-target : be_state.CompilerBackendTarget
+            (if has-target
+              target
+              (Linux))]
+          [_start : unit
+            (cfg
+              compile-profile
+              (compiler-driver-profile-start-phase profile-state)
+              unit)]
+          [phase-start : i64 (events.compiler-phase-start)]
+          [result : ResultCompilerDriverEmit
+            (match route
+              [(Assembly)
+                (match (compiler_backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+                  backend-state
+                  pools
+                  optimized
+                  emit-target
+                  mode
+                  optimized-spans
+                  emit-entry
+                  crt-entry
+                  profile-state)
+                  [(Ok asm) (Assembly asm)]
+                  [(Err diagnostic) (Err diagnostic)])]
+              [(Buffer)
+                (match (compiler_backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
+                  backend-state
+                  pools
+                  optimized
+                  emit-target
+                  mode
+                  optimized-spans
+                  emit-entry
+                  crt-entry
+                  profile-state)
+                  [(Ok buf) (Buffer buf)]
+                  [(Err diagnostic) (Err diagnostic)])]
+              [(Pic)
+                (match (compiler_backend.compiler-backend-emit-program-pic-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+                  backend-state
+                  pools
+                  optimized
+                  emit-target
+                  mode
+                  optimized-spans
+                  emit-entry
+                  crt-entry
+                  profile-state)
+                  [(Ok output) (Pic output)]
+                  [(Err diagnostic) (Err diagnostic)])]
+              [(Ir) (io.panic "compiler driver: invalid assembly emit route")])]
+          (when
+            (>= phase-start -1)
+            (events.compiler-phase-finish! phase-start "backend" (& input-path)))
           (cfg
             compile-profile
-            (compiler-driver-profile-start-phase profile-state)
-            unit)]
-        [phase-start : i64 (events.compiler-phase-start)]
-        [result : ResultCompilerDriverEmit
+            (compiler-driver-profile-finish-phase profile-state "backend"))
           (match route
-            [(Assembly)
-              (match (compiler_backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                backend-state
-                pools
-                optimized
-                emit-target
-                mode
-                optimized-spans
-                emit-entry
-                crt-entry
-                profile-state)
-                [(Ok asm) (Assembly asm)]
-                [(Err diagnostic) (Err diagnostic)])]
             [(Buffer)
-              (match (compiler_backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
-                backend-state
-                pools
-                optimized
-                emit-target
-                mode
-                optimized-spans
-                emit-entry
-                crt-entry
-                profile-state)
-                [(Ok buf) (Buffer buf)]
-                [(Err diagnostic) (Err diagnostic)])]
-            [(Pic)
-              (match (compiler_backend.compiler-backend-emit-program-pic-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
-                backend-state
-                pools
-                optimized
-                emit-target
-                mode
-                optimized-spans
-                emit-entry
-                crt-entry
-                profile-state)
-                [(Ok output) (Pic output)]
-                [(Err diagnostic) (Err diagnostic)])]
-            [(Ir) (io.panic "compiler driver: invalid assembly emit route")])]
-        (when
-          (>= phase-start -1)
-          (events.compiler-phase-finish! phase-start "backend" (& input-path)))
-        (cfg
-          compile-profile
-          (compiler-driver-profile-finish-phase profile-state "backend"))
-        (match route
-          [(Buffer)
-            (compiler-driver-allocation-profile-snapshot-for-job!
-              typecheck-state
-              "backend"
-              lower-state)
-            (compiler-driver-allocation-profile-backend-output-snapshot!
-              backend-state)]
-          [_ unit])
-        (match result
-          [(Err diagnostic)
-            (Err
-              (box
-                (compiler_diagnostic.compiler-diagnostic-with-fallback-path
-                  (deref diagnostic)
-                  input-path)))]
-          [_ result]))]))
+              (compiler-driver-allocation-profile-snapshot-for-job!
+                typecheck-state
+                "backend"
+                lower-state)
+              (compiler-driver-allocation-profile-backend-output-snapshot!
+                backend-state)]
+            [_ unit])
+          (match result
+            [(Err diagnostic)
+              (Err
+                (box
+                  (compiler_diagnostic.compiler-diagnostic-with-fallback-path
+                    (deref diagnostic)
+                    input-path)))]
+            [_ result]))])))
 
 (define (compiler-driver-restore-arena-owner-current! [return-arena : i64]) : unit
   ;; Public handles remain stable owner roots across growth, so restoring the
@@ -4639,6 +4652,7 @@
       (owned_view.compiler-owned-shared-view state.parser-state)]
     [parse-cfgs : sym_i64_env.SymI64Env
       (compiler_parse_core.compiler-parse-state-cfgs (& parser-state) cfgs)]
+    [load-start : i64 (events.compiler-phase-start)]
     ;; The sysroot archive is compiled for the executable code model (non-PIC),
     ;; so shared-object compiles stay on source stdlib.
     (match (if (be_state.compiler-backend-state-shared-object-code-model?
@@ -4657,6 +4671,9 @@
         opt-level
         true))
       [(Err tli-msg)
+        (when
+          (>= load-start -1)
+          (events.compiler-phase-finish! load-start "load" (& input-path)))
         (let
           [return-arena : i64 compiler-driver-pending-frontend-return-arena]
           (when
@@ -4680,17 +4697,20 @@
                 (arena.tl_arena_destroy frontend-arena)))
             failed))]
       [(Ok)
-        (match (events.compiler-phase
-          "load"
-          (& input-path)
-          (compiler-driver-load-file-with-runtime-with-state-pools-and-surface
-            (owned_view.compiler-owned-shared-view state.load-session)
-            input-path
-            (owned_view.compiler-owned-shared-view stdlib-roots)
-            parse-cfgs
-            pools
-            (compiler-driver-state-surface-arena state)
-            (compiler-driver-state-profile state)))
+        (match (let
+          [loaded : compiler_load.ResultCompilerLoadWithPaths
+            (compiler-driver-load-file-with-runtime-with-state-pools-and-surface
+              (owned_view.compiler-owned-shared-view state.load-session)
+              input-path
+              (owned_view.compiler-owned-shared-view stdlib-roots)
+              parse-cfgs
+              pools
+              (compiler-driver-state-surface-arena state)
+              (compiler-driver-state-profile state))]
+          (when
+            (>= load-start -1)
+            (events.compiler-phase-finish! load-start "load" (& input-path)))
+          loaded)
           [(Ok decls paths modules _)
             (begin
               (cfg

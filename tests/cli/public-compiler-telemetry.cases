@@ -15,6 +15,11 @@ exec "{{compiler}}" compile main.tl --message-format json-telemetry -o main.s > 
 sh cmp "{{dir}}/main.s" "{{dir}}/reference.s"
 sh jq -e -s 'map(.kind) == ["artifact","command-status"]' "{{dir}}/plain" >/dev/null
 sh jq -e -s 'map(.kind) == ["compiler-phase","compiler-phase","compiler-phase","compiler-phase","artifact","command-status"] and (.[0:4] | map(.phase)) == ["load","lower","optimize","backend"] and all(.[0:4][]; .schema_version == 1 and .path == "main.tl" and (.duration_ms | type == "number" and . >= 0 and floor == .)) and .[-1].exit_code == 0' "{{dir}}/measured" >/dev/null
+step compile-missing-sysroot
+exec "{{compiler}}" compile main.tl --sysroot missing-sysroot --message-format json-telemetry -o missing.s > measured
+exit 1
+sh jq -e -s 'map(.kind) == ["compiler-phase","diagnostic","command-status"] and .[0].phase == "load" and .[0].path == "main.tl" and (.[1].message | contains("sysroot: missing prebuilt stdlib archive")) and .[2].command == "compile" and .[2].exit_code == 1' "{{dir}}/measured" >/dev/null
+test ! -e "{{dir}}/missing.s"
 step compile-interface
 exec "{{compiler}}" compile main.tl --emit-tli --message-format json-telemetry -o main.tli > measured
 sh jq -e -s 'map(.kind) == ["compiler-phase","compiler-phase","artifact","command-status"] and (.[0:2] | map(.phase)) == ["load","typecheck"] and .[2].artifact_kind == "tli" and .[-1].exit_code == 0' "{{dir}}/measured" >/dev/null

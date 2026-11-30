@@ -1376,6 +1376,26 @@ tl_backtrace_stack_set:
 
 ")
 
+;; `tl_alloc_zeroed(bytes)`: the -Os backend fuses an allocation and its zero
+;; fill into this one entry. It keeps the byte count on its own stack, which
+;; also keeps both nested entries at the ABI stack alignment, and returns the
+;; buffer in %rax. Both helpers it reaches keep their own contracts, including
+;; the zero fill's virgin-arena skip.
+(define (compiler-backend-runtime-linux-alloc-zeroed-functions) : String
+  "    .globl tl_alloc_zeroed
+    .type tl_alloc_zeroed,@function
+tl_alloc_zeroed:
+    pushq %rdi
+    call tl_alloc
+    movq (%rsp), %rsi
+    movq %rax, (%rsp)
+    movq %rax, %rdi
+    call tl_array_zero
+    popq %rax
+    ret
+    .size tl_alloc_zeroed, . - tl_alloc_zeroed
+")
+
 (define (compiler-backend-runtime-linux-render
   [closed : bool]
   [enabled : bool]
@@ -1494,7 +1514,8 @@ tl_backtrace_stack_set:
             debug-text)
           (compiler-backend-runtime-linux-aligned-alloc-functions-base
             profile
-            debug-text)))
+            debug-text)
+          (compiler-backend-runtime-linux-alloc-zeroed-functions)))
       (compiler-backend-runtime-linux-render
         closed
         (and

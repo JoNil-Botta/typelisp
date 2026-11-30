@@ -31,6 +31,8 @@
   -1)
 (define compiler-builtin-id-tl-alloc-global : i64
   -1)
+(define compiler-builtin-id-tl-alloc-zeroed : i64
+  -1)
 (define compiler-builtin-id-tl-region-mark : i64
   -1)
 (define compiler-builtin-id-tl-region-reset : i64
@@ -1398,6 +1400,7 @@
           (id compiler-builtin-id-arena-destroy-safe-base 307 "destroy-safe!")
           (id compiler-builtin-id-tl-memcpy 325 "tl_memcpy")
           (id compiler-builtin-id-tl-memcpy-fresh 326 "tl_memcpy_fresh")
+          (id compiler-builtin-id-tl-alloc-zeroed 327 "tl_alloc_zeroed")
           ;; Captured into their slots but never loaded, so they stay -1.
           (id compiler-builtin-id-fix-LetBinding 311)
           (id compiler-builtin-id-fix-LetBindingList 312))
@@ -2615,6 +2618,7 @@
       compiler-builtin-id-tl-arena-make)
     (= name-id compiler-builtin-id-tl-alloc-aligned)
     (= name-id compiler-builtin-id-tl-alloc-global)
+    (= name-id compiler-builtin-id-tl-alloc-zeroed)
     (compiler-builtin-id-any4?
       name-id
       compiler-builtin-id-tl-arena-make-small
@@ -2791,6 +2795,10 @@
 (define (compiler-builtin-backend-tl-array-zero-id? [name-id : i64]) : bool
   (compiler-builtin-refresh!)
   (= name-id compiler-builtin-id-tl-array-zero))
+
+(define (compiler-builtin-backend-tl-alloc-zeroed-id? [name-id : i64]) : bool
+  (compiler-builtin-refresh!)
+  (= name-id compiler-builtin-id-tl-alloc-zeroed))
 
 (define (compiler-builtin-backend-tl-mem-fill8-id? [name-id : i64]) : bool
   (compiler-builtin-refresh!)

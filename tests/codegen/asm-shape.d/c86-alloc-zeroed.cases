@@ -1,0 +1,32 @@
+# -Os allocate/zero-fill fusion (gate stage2-regalloc-backend-asm-shape-gates):
+# under -Os each `call tl_alloc` directly followed by `call tl_array_zero` of the
+# same buffer and byte count becomes one `call tl_alloc_zeroed`; -O0/-O1/-O2
+# keep both calls. See tests/integration/alloc_zeroed_reuse.tl.
+
+args --stdlib-root {{root}}/stdlib
+
+case alloc-zeroed-fused-at-os
+source tests/integration/alloc_zeroed_reuse.tl
+target linux-x86_64 windows-x86_64
+opt s
+in fn _tl_alloc_zeroed_reuse_dirty_words
+count = 1 ^[[:space:]]+call tl_alloc_zeroed$
+count = 0 ^[[:space:]]+call tl_alloc$
+count = 0 ^[[:space:]]+call tl_array_zero$
+
+case alloc-zeroed-off-below-os
+source tests/integration/alloc_zeroed_reuse.tl
+target linux-x86_64 windows-x86_64
+opt 0 1 2
+in asm
+count = 0 ^[[:space:]]+call tl_alloc_zeroed$
+count >= 1 ^[[:space:]]+call tl_array_zero$
+
+# Reused storage still reads as zero at every level, including the fused -Os
+# entry on its fill path (rewound arenas are not virgin).
+case alloc-zeroed-reuse-run
+source tests/integration/alloc_zeroed_reuse.tl
+target linux-x86_64
+opt 0 2 s
+do build-run
+exit 42

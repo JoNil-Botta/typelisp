@@ -2093,6 +2093,24 @@ tl_tlci_call_macro_entry:
 
 ")
 
+;; `tl_alloc_zeroed(bytes)`: the -Os backend fuses an allocation and its zero
+;; fill into this one entry. It keeps the byte count on its own stack, which
+;; also keeps both nested entries at the ABI stack alignment, and returns the
+;; buffer in %rax. Both helpers it reaches keep their own contracts, including
+;; the zero fill's virgin-arena skip.
+(define (compiler-backend-runtime-windows-alloc-zeroed-functions) : String
+  "    .globl tl_alloc_zeroed
+tl_alloc_zeroed:
+    pushq %rcx
+    call tl_alloc
+    movq (%rsp), %rdx
+    movq %rax, (%rsp)
+    movq %rax, %rcx
+    call tl_array_zero
+    popq %rax
+    ret
+")
+
 (define (compiler-backend-runtime-windows-render
   [closed : bool]
   [enabled : bool]
@@ -2203,7 +2221,8 @@ tl_tlci_call_macro_entry:
             debug-text)
           (compiler-backend-runtime-windows-aligned-alloc-functions-base
             profile
-            debug-text)))
+            debug-text)
+          (compiler-backend-runtime-windows-alloc-zeroed-functions)))
       (compiler-backend-runtime-windows-render
         closed
         (and

@@ -1,0 +1,229 @@
+# stage2-public-tool-cli-transcripts-3
+do none
+target -
+opt -
+
+file p/typelisp.pkg
+(package (name "query_fixture") (version "1"))
+end-file
+file p/sub/sentinel
+keep
+end-file
+file prefs/typelisp/config.json
+{"version":1,"cache-dir":"cache"}
+end-file
+file outside
+outside the cache
+end-file
+
+file lock
+(typelisp-lock (version "v1")
+  (dependencies
+    (dependency (alias "z_complete") (url "https://github.com/a/b.git") (pin (branch "stable")) (commit "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+    (dependency (alias "a_missing") (url "https://github.com/a/b.git") (pin (tag "café\nBIDI_FIXTURE")) (commit "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+    (dependency (alias "b_partial") (url "https://github.com/a/b.git") (pin (branch "stable")) (commit "cccccccccccccccccccccccccccccccccccccccc"))
+    (dependency (alias "c_schema") (url "https://github.com/a/b.git") (pin (branch "stable")) (commit "dddddddddddddddddddddddddddddddddddddddd"))
+    (dependency (alias "d_wrong") (url "https://github.com/a/b.git") (pin (branch "stable")) (commit "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"))
+    (dependency (alias "m_malformed") (url "https://github.com/a/b.git") (pin (branch "stable")) (commit "ffffffffffffffffffffffffffffffffffffffff"))
+    (dependency (alias "s_secret") (url "ssh://CACHE_SECRET@server/repo") (pin (branch "https://PIN_SECRET@server/")) (commit "1111111111111111111111111111111111111111"))))
+end-file
+
+file git-stub.tl
+(import stdlib.byte_buf)
+(import stdlib.env)
+(import stdlib.io)
+(define (main) : i64
+  (io.write-file (& (env.var-value "CACHE_QUERY_GIT_LOG")) (byte_buf.str-as-bytes "called"))
+  91)
+end-file
+
+case cq
+sh cp -R "{{work}}/p" "{{work}}/prefs" "{{dir}}/" && cp "{{work}}/outside" "{{dir}}/outside"
+sh mkdir -p "{{dir}}/bin" "{{dir}}/empty-prefs"
+sh CCV_config=$(cc_native_path "{{dir}}/empty-prefs"); CCV_cfg=$(cc_native_path "{{dir}}/prefs"); CCV_gitlog=$(cc_native_path "{{dir}}/git.log")
+sh CCV_base="{{dir}}/p/target/typelisp/cache/packages/v1"; CCV_rev="{{base}}/git/https_x3a__x2f__x2f_github_x2e_com_x2f_a_x2f_b_x2e_git/rev"
+sh CCV_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; CCV_c=cccccccccccccccccccccccccccccccccccccccc; CCV_d=dddddddddddddddddddddddddddddddddddddddd; CCV_e=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee; CCV_f=ffffffffffffffffffffffffffffffffffffffff
+step fixture
+run build "{{work}}/git-stub.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
+stderr empty
+
+step location
+cwd p
+exec env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" "{{compiler}}" cache location --message-format json > "{{dir}}/location"
+stderr empty
+sh jq -es 'map(.kind) == ["cache-location","command-status"] and .[0].origin == "default" and (.[0].root | endswith("/p/target/typelisp/cache/packages/v1")) and (.[0].manifest_path | endswith("/p/typelisp.pkg"))' "{{dir}}/location" >/dev/null
+
+step subdirectory-location
+cwd p/sub
+exec env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" "{{compiler}}" cache location --message-format json > "{{dir}}/sub-location"
+stderr empty
+sh cmp "{{dir}}/location" "{{dir}}/sub-location"
+
+step configured-location
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache location --message-format json > "{{dir}}/configured"
+stderr empty
+sh jq -es '.[0].origin == "configured" and (.[0].root | test("/prefs/typelisp/cache/[0-9a-f]{64}/v1$"))' "{{dir}}/configured" >/dev/null
+cwd p
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache location --manifest-path ./typelisp.pkg --message-format json > "{{dir}}/configured-explicit"
+stderr empty
+sh cmp "{{dir}}/configured" "{{dir}}/configured-explicit"
+test ! -e "{{dir}}/prefs/typelisp/cache"
+
+step missing-root-and-lock
+cwd p/sub
+exec env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" PATH="{{dir}}/bin:$PATH" CACHE_QUERY_GIT_LOG="{{gitlog}}" "{{compiler}}" cache status --message-format json > "{{dir}}/absent"
+stderr empty
+sh jq -es 'map(.kind) == ["cache-location","cache-inventory","cache-lock","command-status"] and .[1].state == "missing" and .[2].state == "missing" and .[-1].exit_code == 0' "{{dir}}/absent" >/dev/null
+test ! -e "{{dir}}/p/target"
+test ! -e "{{dir}}/p/typelisp.lock"
+
+step seed-cache
+sh sed "s/BIDI_FIXTURE/$(printf '\342\200\256')/" "{{work}}/lock" > "{{dir}}/p/typelisp.lock"
+sh mkdir -p "{{rev}}/{{a}}" "{{rev}}/{{c}}" "{{rev}}/{{d}}" "{{rev}}/{{e}}" "{{rev}}/{{f}}" "{{rev}}/{{a}}.corrupt.1" "{{base}}/_staging/git"
+sh CCV_private="{{base}}/git/ssh_x3a__x2f__x2f_CACHE_SECRET_x40_server_x2f_repo/rev/123456789abcdef0123456789abcdef012345678"; mkdir -p "{{private}}"
+sh printf 'typelisp-package-cache-v1\nurl=https://github.com/a/b.git\ncommit=%s\n' "{{a}}" > "{{rev}}/{{a}}/typelisp-cache-entry.txt"
+sh printf 'typelisp-package-cache-v1 complete\n' > "{{rev}}/{{a}}/.typelisp-cache-complete"
+sh cp "{{dir}}/p/typelisp.pkg" "{{rev}}/{{a}}/typelisp.pkg"
+sh cp "{{rev}}/{{a}}/typelisp-cache-entry.txt" "{{rev}}/{{c}}/typelisp-cache-entry.txt"
+sh printf 'typelisp-package-cache-v99\nurl=https://github.com/a/b.git\ncommit=%s\n' "{{d}}" > "{{rev}}/{{d}}/typelisp-cache-entry.txt"
+sh cp "{{rev}}/{{a}}/typelisp-cache-entry.txt" "{{rev}}/{{e}}/typelisp-cache-entry.txt"
+sh printf 'malformed metadata\n' > "{{rev}}/{{f}}/typelisp-cache-entry.txt"
+sh for d in "{{d}}" "{{e}}" "{{f}}"; do cp "{{rev}}/{{a}}/.typelisp-cache-complete" "{{rev}}/$d/"; done
+sh printf 'bytes' > "{{rev}}/{{a}}/payload"
+sh if [ "{{host-target}}" = linux-x86_64 ]; then printf 'newline-name' > "{{rev}}/{{a}}/$(printf 'line\nbreak')"; ln -s "{{dir}}/outside" "{{rev}}/{{a}}/linked"; fi
+sh CCV_total=$(find "{{rev}}/{{a}}" -type f -printf '%s\n' | awk '{ total += $1 } END { print total }')
+sh find "{{dir}}/p" "{{dir}}/outside" "{{dir}}/prefs" -printf '%p|%y|%s|%T@\n' | LC_ALL=C sort > "{{dir}}/before"
+
+step status
+exec env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" PATH="{{dir}}/bin:$PATH" CACHE_QUERY_GIT_LOG="{{gitlog}}" "{{compiler}}" cache status --message-format json > "{{dir}}/events"
+stderr empty
+sh jq -es --argjson bytes "{{total}}" 'all(.[]; .schema_version == 1) and .[1].state == "present" and .[2].state == "present" and ([.[] | select(.kind == "cache-reference") | [.dependency,.state,.integrity]] == [["a_missing","missing","unverified"],["b_partial","partial","unverified"],["c_schema","corrupt","unverified"],["d_wrong","corrupt","unverified"],["m_malformed","corrupt","unverified"],["s_secret","missing","unverified"],["z_complete","metadata-complete","unverified"]]) and (.[3].pin_value == "café\n\u202e") and (.[9].size_bytes == $bytes) and (.[10] | .kind == "cache-orphan" and .state == "unreferenced" and .integrity == "unverified" and .size_bytes == 0) and .[-1].kind == "command-status" and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+sh grep -F '\u202e' "{{dir}}/events"
+sh ! grep -E 'CACHE_SECRET|PIN_SECRET' "{{dir}}/events"
+step human
+exec env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" PATH="{{dir}}/bin:$PATH" CACHE_QUERY_GIT_LOG="{{gitlog}}" "{{compiler}}" cache status
+stderr empty
+stdout contains metadata-complete [integrity unverified
+stdout contains missing completion marker
+stdout contains <redacted-remote>
+stdout contains café\n\u202e
+stdout not-contains CACHE_SECRET
+stdout not-contains PIN_SECRET
+step repeated-observation
+exec env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" PATH="{{dir}}/bin:$PATH" CACHE_QUERY_GIT_LOG="{{gitlog}}" "{{compiler}}" cache status --message-format json > "{{dir}}/again"
+stderr empty
+sh cmp "{{dir}}/events" "{{dir}}/again"
+sh find "{{dir}}/p" "{{dir}}/outside" "{{dir}}/prefs" -printf '%p|%y|%s|%T@\n' | LC_ALL=C sort > "{{dir}}/after"
+sh cmp "{{dir}}/before" "{{dir}}/after"
+test ! -e "{{dir}}/git.log"
+
+step inventory-failure
+sh mkdir "{{rev}}/unexpected"
+exec env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" "{{compiler}}" cache status --message-format json > "{{dir}}/failure"
+exit 1
+stderr empty
+sh jq -es 'any(.[]; .kind == "cache-inventory-error" and .message == "invalid revision entry name") and any(.[]; .kind == "cache-orphan") and .[-1].exit_code == 1' "{{dir}}/failure" >/dev/null
+
+
+step invalid-lock
+sh printf 'LOCK_SECRET malformed\n' > "{{dir}}/p/typelisp.lock"
+exec env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" "{{compiler}}" cache status --message-format json > "{{dir}}/invalid"
+exit 1
+stderr empty
+sh jq -es '.[2].kind == "cache-lock" and .[2].state == "invalid" and map(.kind) == ["cache-location","cache-inventory","cache-lock","cache-inventory-error","command-status"]' "{{dir}}/invalid" >/dev/null
+sh ! grep -F LOCK_SECRET "{{dir}}/invalid"
+
+step no-lock-with-orphans
+sh rm "{{dir}}/p/typelisp.lock" && rmdir "{{rev}}/unexpected"
+exec env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" "{{compiler}}" cache status --message-format json > "{{dir}}/orphans"
+stderr empty
+sh jq -es '([.[] | select(.kind == "cache-orphan") | .commit] == ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","cccccccccccccccccccccccccccccccccccccccc","dddddddddddddddddddddddddddddddddddddddd","eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","ffffffffffffffffffffffffffffffffffffffff","123456789abcdef0123456789abcdef012345678"]) and .[2].state == "missing" and .[-1].exit_code == 0' "{{dir}}/orphans" >/dev/null
+
+case cq-help
+each location status
+run cache {{each}} --help
+stdout empty
+stderr contains typelisp cache location
+stderr contains typelisp cache status
+stderr contains --message-format <human|json>
+stderr contains without verifying source integrity
+
+case cq-errors
+step no-subcommand
+run cache
+exit 1
+stderr contains cache: expected 'location' or 'status'
+step unknown-subcommand
+run cache verify --message-format json
+exit 1
+stderr empty
+stdout contains "kind":"command-error"
+stdout contains "exit_code":1
+step invalid-format
+run cache status --message-format json-telemetry
+exit 1
+stderr contains --message-format requires human or json
+step invalid-manifest-option
+run cache status --manifest-path
+exit 1
+stderr contains --manifest-path requires a value
+step wrong-manifest-type
+run cache status --manifest-path "{{dir}}"
+exit 1
+stderr contains package manifest is missing or is not a regular file
+step unknown-option
+run cache status --target linux-x86_64
+exit 1
+stderr contains cache: unknown option
+step unexpected-positional
+run cache status extra
+exit 1
+stderr contains cache: unexpected positional argument
+
+case cq-build
+file p/typelisp.pkg
+(package (name "query_root") (version "1") (kind bin)
+  (dependencies (remote (github "a/b" (rev "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))))
+end-file
+file p/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 remote.answer)
+end-file
+file p/typelisp.lock
+(typelisp-lock (version "v1")
+  (dependencies
+    (dependency (alias "remote") (url "https://github.com/a/b.git")
+      (pin (rev "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+      (commit "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))))
+end-file
+file dep/typelisp.pkg
+(package (name "query_dep") (version "1") (kind staticlib))
+end-file
+file dep/src/lib.tl
+(define answer : i64 0)
+end-file
+# The configured namespace adds 64 characters. Keep the cache fixture short
+# enough for the Windows path budget documented in #9516.
+sh mkdir -p "{{dir}}/bin" "{{dir}}/prefs/typelisp" "{{root}}/target/exp"
+sh CCV_short=$(mktemp -d "{{root}}/target/exp/q.XXXXXX")
+sh jq -n --arg cache "$(cc_native_path "{{short}}")" '{version:1, "cache-dir":$cache}' > "{{dir}}/prefs/typelisp/config.json"
+sh CCV_cfg=$(cc_native_path "{{dir}}/prefs"); CCV_gitlog=$(cc_native_path "{{dir}}/git.log")
+step fixture
+run build "{{work}}/git-stub.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
+stderr empty
+step configured-root
+cwd p
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache location --message-format json > "{{dir}}/location"
+stderr empty
+sh CCV_root=$(jq -rs '.[0].root' "{{dir}}/location")
+sh CCV_commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; CCV_entry="{{root}}/git/https_x3a__x2f__x2f_github_x2e_com_x2f_a_x2f_b_x2e_git/rev/{{commit}}"
+sh mkdir -p "{{entry}}" && cp -R "{{dir}}/dep/." "{{entry}}/"
+sh printf 'typelisp-package-cache-v1\nurl=https://github.com/a/b.git\ncommit=%s\n' "{{commit}}" > "{{entry}}/typelisp-cache-entry.txt"
+sh printf 'typelisp-package-cache-v1 complete\n' > "{{entry}}/.typelisp-cache-complete"
+step locked-build
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" PATH="{{dir}}/bin:$PATH" CACHE_QUERY_GIT_LOG="{{gitlog}}" "{{compiler}}" build --locked --opt-level 0 --message-format json > "{{dir}}/build"
+stderr contains Built
+sh jq -es 'any(.[]; .kind == "git-cache" and .cache == "versioned" and .outcome == "hit" and .dependency == "remote") and all(.[]; .kind != "git-invocation") and .[-1].exit_code == 0' "{{dir}}/build" >/dev/null
+test ! -e "{{dir}}/git.log"
+test ! -e "{{dir}}/p/target/typelisp/cache"
+sh rm -rf -- "{{short}}"

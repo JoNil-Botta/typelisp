@@ -252,6 +252,48 @@
 (define (json-quote [out : (&mut EventRecord)] [value : (& str)]) : unit
   (json-quote-with-cache-path out value false))
 
+(define (quoted-text [value : (& str)]) : String
+  (let
+    [out : EventRecord (EventRecord (buf.byte-buf-builder-with-capacity 64))]
+    (json-quote (&mut out) value)
+    (let
+      [quoted : String (buf.byte-buf-builder-finish-string (& out.bytes))]
+      [safe : EventRecord (EventRecord (buf.byte-buf-builder-with-capacity 64))]
+      [length : i64 (string.string-length (& quoted))]
+      [start : i64 0]
+      [index : i64 0]
+      (while (< index length)
+        (match (utf8.decode-prefix-at (& quoted) index length)
+          [(Scalar scalar next)
+            (let
+              [code : i64 (cast scalar.value : i64)]
+              (when
+                (or
+                  (and (>= code 0x7f) (<= code 0x9f))
+                  (= code 0x061c)
+                  (and (>= code 0x200b) (<= code 0x200f))
+                  (and (>= code 0x2028) (<= code 0x202e))
+                  (and (>= code 0x2060) (<= code 0x206f))
+                  (= code 0xfeff))
+                (append
+                  (&mut safe)
+                  (string.substring (& quoted) start (- index start)))
+                (append (&mut safe) "\\u")
+                (append (&mut safe) (json.hex-digit (/ code 4096)))
+                (append (&mut safe) (json.hex-digit (% (/ code 256) 16)))
+                (append (&mut safe) (json.hex-digit (% (/ code 16) 16)))
+                (append (&mut safe) (json.hex-digit (% code 16)))
+                (set! start next))
+              (set! index next))]
+          [_ (set! index length)]))
+      (if (= start 0)
+        quoted
+        (begin
+          (append
+            (&mut safe)
+            (string.substring (& quoted) start (- length start)))
+          (buf.byte-buf-builder-finish-string (& safe.bytes)))))))
+
 (define (begin-record [kind : (& str)]) : EventRecord
   (let
     [out : EventRecord (EventRecord (buf.byte-buf-builder-with-capacity 256))]

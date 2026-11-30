@@ -1,7 +1,7 @@
 # Machine-readable CLI events
 
 Pass `--message-format json` to `build`, `check`, `compile`, `doc`, `lint`,
-`run`, `new`, `init`, or `clean` with the command's usual arguments. Add the option
+`run`, `new`, `init`, `clean`, or `cache` with the command's usual arguments. Add the option
 among the command's options. The default format is `human`, which can also be
 selected explicitly. Lint's `--format` continues to select the human renderer.
 
@@ -55,6 +55,21 @@ require a schema version increment.
   Experiment cleanup reports successful removals in lexical traversal order,
   with each directory following its contents. In a dry run, the removal list
   is human progress on stderr.
+- **`cache-location`** gives the effective `root`, selected `manifest_path`,
+  and its `origin` (`default` or `configured`).
+- **`cache-inventory`** and **`cache-lock`** carry an observed `state`. The
+  latter also carries the lockfile `path`. An invalid lock yields an inventory
+  error and leaves the orphan set unknown.
+- **`cache-reference`** and **`cache-orphan`** carry the cache-relative
+  `path`, `slot_id` (SHA-256 of the remote directory component), `commit`,
+  observed `state`, nullable `detail`, and nullable `size_bytes`.
+  `integrity` is `unverified` throughout. A reference also carries the
+  `dependency` alias, `remote`, `remote_id` (SHA-256 of the declared URL),
+  `pin_kind` and `pin_value`. Credential-bearing remote names and pin values
+  are redacted. The slot ID and commit identify a physical slot even if its path
+  is redacted.
+- **`cache-inventory-error`** carries `scope` and a stable `message`
+  describing a lock read or cache traversal failure.
 - **`git-invocation`** carries `operation`, the package `dependency` alias
   (null for compiler identity lookups), and `exit_code` (null for a process
   error). The record excludes arguments, remotes, environment and child output.

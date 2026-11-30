@@ -171,6 +171,42 @@ use the same format, and a newly fetched checkout must report the expected
 canonical HEAD before the package cache is marked complete. Valid complete
 cache hits require no Git process.
 
+### Inspecting the package cache
+
+`typelisp cache location` prints the effective versioned cache directory and the
+selected manifest. Run it from the package directory or a subdirectory, or
+supply `--manifest-path <path>`. The command uses the same project namespace
+as builds when `cache-dir` is configured. The cache directory can be absent.
+
+`typelisp cache status` also inspects the selected package's `typelisp.lock`
+and lists all of its declared remote references in alias order, including
+inactive references. It can run without a lockfile, a `target` directory, or
+a buildable target. It lists published revision slots unreferenced by that lock
+in cache path order. Staging and quarantine directories are excluded.
+
+- `missing` means the locked slot could not be found. `partial` means an entry
+  exists but lacks metadata or its completion marker.
+- `corrupt` means the metadata, marker, cached manifest, or entry type failed
+  a check. `metadata-complete` means the metadata and marker matched and a
+  regular cached manifest was observed.
+- `unreferenced` identifies an orphan directory. `unavailable` indicates a
+  failed observation, such as an inaccessible directory or a disappearing
+  entry during the scan.
+
+Sizes count regular-file bytes, including metadata, repository internals and
+derived outputs. Link and special nodes contribute no bytes. Filesystem
+observations are best effort while publishers are active. Every entry reports
+unverified integrity. Neither query invokes Git, downloads sources, acquires
+a writer lock, creates directories, repairs entries, or changes files.
+
+Both commands accept `--message-format <human|json>`. JSON uses the schema-1
+[CLI event stream](cli-events.md). Unavailable observations, inventory or lock
+errors, missing or non-regular selected manifests, and invalid arguments yield
+a nonzero exit. Ordinary missing, partial and corrupt cache states can be
+inspected successfully. Run `typelisp cache --help` for the supported commands
+and options. The CLI rejects unknown commands or options, positional arguments,
+missing or duplicate option values, and unsupported message formats.
+
 Normal TypeLisp package dependencies belong to executable roots. A `staticlib`
 must be dependency-free: if it declares `(dependencies ...)`, validation stops
 at the first alias before resolving a local path or fetching a Git source. Move

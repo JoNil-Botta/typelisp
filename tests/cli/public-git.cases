@@ -440,9 +440,15 @@ file auth/src/main.tl
 end-file
 exec "{{compiler}}" build --message-format json --manifest-path "{{dir}}/auth/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
 exit 1
-sh jq -e -s 'map(.kind) == ["diagnostic","command-status"] and (.[0].primary.path | contains("<redacted-remote>")) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+stderr empty
+sh jq -e -s 'map(.kind) == ["diagnostic","command-status"] and .[0].code == "E0401" and (.[0].primary.path | contains("<redacted-remote>")) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
 in file {{dir}}/events
 not-contains authority-secret
+step rejected-credentialed-url-human
+run build --manifest-path "{{dir}}/auth/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stdout empty
+stderr match ^dependency .*: invalid package manifest: error\[E0401\]:
 
 # String-source admission and unchanged source-form controls, Refs #8191.
 

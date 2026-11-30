@@ -116,7 +116,8 @@ Global Options:
     --version                      Show the compiler build git hash and date
 
 Common Command Options:
-    --message-format <human|json>  Machine events for build, check, compile, and lint
+    --message-format <human|json>  Machine events for build, check, compile,
+                                   lint, run, new, init, and clean
     --target <target>              linux-x86_64 or windows-x86_64
     --backend-mode <mode>          scalar, sse2, avx2, or avx512
     --manifest-path <file>         Package manifest path
@@ -222,6 +223,7 @@ Summary:
     Compile, link, and run a source file or package binary.
 
 Options:
+    --message-format <human|json>  Write NDJSON to stdout and program output to stderr in json mode
     --manifest-path <file>         Defaults to nearest typelisp.pkg upward for package runs
     --profile dev|release          Package build profile (default dev)
     --release                      Alias for --profile release
@@ -546,7 +548,9 @@ Options:
 
 (define (cli-print-help-text [text : String] [code : i64])
   (:cold) : i64
-  (cli-err text)
+  (if (events.machine?)
+    (events.write-progress (& text))
+    (cli-err text))
   code)
 
 (define (cli-print-help [code : i64])
@@ -603,7 +607,7 @@ Options:
         (config_cli_core.config-run-from 2 count))]
     [(cli-eq? command "clean")
       (if (cli-subcommand-help-request? count)
-        (cli-package-operation-help (cli-clean-help-text))
+        (cli-print-help-text (cli-clean-help-text) 0)
         (clean_cli_core.clean-run-from 2 count))]
     [(cli-eq? command "run")
       (if (cli-subcommand-help-request? count)
@@ -634,11 +638,7 @@ Options:
         (doc_cli_core.doc-run-from 2 count))]
     [(cli-eq? command "compile")
       (if (cli-subcommand-help-request? count)
-        (if (events.machine?)
-          (begin
-            (events.write-progress (& (cli-compile-help-text)))
-            0)
-          (cli-print-help-text (cli-compile-help-text) 0))
+        (cli-print-help-text (cli-compile-help-text) 0)
         (compile_cli_core.compile-cli-run count))]
     [(cli-eq? command "expand")
       (if (cli-subcommand-help-request? count)
@@ -662,24 +662,16 @@ Options:
         (repl_cli_core.repl-run-from 2 count))]
     [(cli-eq? command "new")
       (if (cli-subcommand-help-request? count)
-        (cli-package-operation-help (cli-new-help-text))
+        (cli-print-help-text (cli-new-help-text) 0)
         (scaffold_cli_core.scaffold-new-run-from 2 count))]
     [(cli-eq? command "init")
       (if (cli-subcommand-help-request? count)
-        (cli-package-operation-help (cli-init-help-text))
+        (cli-print-help-text (cli-init-help-text) 0)
         (scaffold_cli_core.scaffold-init-run-from 2 count))]
     [else
       (cli-err (cli-cat "typelisp: unknown subcommand " command))
       (cli-err "\n\n")
       (cli-print-help 1)]))
-
-(define (cli-package-operation-help [text : String])
-  (:cold) : i64
-  (if (events.machine?)
-    (begin
-      (events.write-progress (& text))
-      0)
-    (cli-print-help-text text 0)))
 
 (define (cli-message-arguments [command : (& str)] [count : i64]) : bool
   (cond
@@ -713,6 +705,7 @@ Options:
         lint_driver_core.lint-cli-options
         2
         count)]
+    [(cli-eq? command "run") (run_cli_core.run-cli-message-arguments! 2 count)]
     [else true]))
 
 (define (cli-run-command [command : String] [count : i64]) : i64

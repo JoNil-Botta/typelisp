@@ -382,3 +382,25 @@
       (begin
         (/ 1 0)
         unit))))
+
+(test
+  source-tool-external-archiver-rejects-unknown-windows-command
+  (let
+    [tools : native_tools.SourceToolBindings (native_tools.empty-bindings)]
+    (set! tools.archiver (process.command "llvm-lib.exe" (process.args-empty)))
+    (match (build_run.source-tool-windows-archiver-command
+      (& tools)
+      "input.obj"
+      "output.lib")
+      [(Err message)
+        (if (string.is-string-prefix-at
+          (& message)
+          "TYPELISP_WINDOWS_LIB must resolve to"
+          0)
+          unit
+          (begin
+            (/ 1 0)
+            unit))]
+      [(Ok _)
+        (/ 1 0)
+        unit])))

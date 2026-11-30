@@ -2754,18 +2754,17 @@
     (cast (array-ref compiler-reg-low-bit-index32-table slot) : i64)))
 
 (define (compiler-reg-segment-flush-var!
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
+  [segments : (&mut rows (__tl_dyn-array CompilerRegIntervalSeq))]
   [starts : (&mut starts (__tl_dyn-array i64))]
   [ends : (&mut ends (__tl_dyn-array i64))]
   [var : i64]) : unit
   (if (or (< var 0) (>= var (array-length starts)) (< (array-ref starts var) 0))
     unit
     (let
-      [existing : CompilerRegIntervalSeq
-        (compiler-reg-global-array-element-shared-view segments var)]
+      [existing : (& rows CompilerRegIntervalSeq) (& (array-ref segments var))]
       [interval : CompilerRegInterval
         (CompilerRegInterval var (array-ref starts var) (array-ref ends var))]
-      (if (compiler-reg-interval-seq-empty? existing)
+      (if (= existing.len 0)
         (let
           [slots : (__tl_dyn-array CompilerRegInterval)
             (__tl_make-array CompilerRegInterval 1)]
@@ -2773,13 +2772,13 @@
           (set! (array-ref segments var) (CompilerRegIntervalSeq slots 1)))
         (set!
           (array-ref segments var)
-          (compiler-reg-interval-seq-append (& existing) interval)))
+          (compiler-reg-interval-seq-append existing interval)))
       (set! (array-ref starts var) -1)
       (set! (array-ref ends var) -1)
       unit)))
 
 (define (compiler-reg-segment-note-point!
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
+  [segments : (&mut (__tl_dyn-array CompilerRegIntervalSeq))]
   [starts : (&mut starts (__tl_dyn-array i64))]
   [ends : (&mut ends (__tl_dyn-array i64))]
   [var : i64]
@@ -2801,377 +2800,267 @@
             (set! (array-ref starts var) point)
             (set! (array-ref ends var) point)))))))
 
-;; Segment build for one instruction point: a def/use pass at `point` followed
-;; by a live-after pass bridging `point`/`point + 1`. This replaces the four
-;; separate word walks it once was (defs@point, uses@point, live-after@point,
-;; live-after@point+1), and the def/use pass now takes the var ids directly
-;; instead of decoding them back out of freshly built per-instruction bitsets.
-;;
-;; Equivalence: every step below reads and writes only the slot of the variable
-;; it is handling, and the coarse `starts`/`ends` arrays are always distinct
-;; from the segment `segment-starts`/`segment-ends` arrays, so operations on
-;; different variables -- and the coarse-vs-segment operations for one variable
-;; -- commute. The per-variable order is therefore all that matters, and it is
-;; preserved:
-;;   * defs and uses apply the SAME idempotent pair (extend the coarse interval
-;;     to `point`, note `point` in the segment), so a variable that is both a
-;;     def and a use gets one application, whether the two arrive OR'd into one
-;;     word (the set form) or as a def id plus a use id (the id form);
-;;   * live-after still notes `point` before `point + 1` (fused into the per-bit
-;;     body of `compiler-reg-extend-segment-after-words!`) and still extends the
-;;     coarse interval to `point + 1`.
-;;
-;; Bridging live-after into the SEGMENT at `point` (LLVM SlotIndex semantics: a
-;; value live-OUT of this instruction is live AT it) makes a pass-through value
-;; one continuous segment instead of degenerate single-point segments that
-;; wrongly fail the half-open overlap test. A value whose LAST use is here is
-;; NOT in live-after, so it still ends at `point`, preserving the def/use touch
-;; that lets a copy/two-address result coalesce. Defs are marked at `point`
-;; first, so this never extends a def back.
-;;
-;; The def/use half of the walk for one variable:
-(define (compiler-reg-extend-segment-touch!
-  [starts : (&mut starts (__tl_dyn-array i64))]
-  [ends : (&mut ends (__tl_dyn-array i64))]
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (&mut segment-starts (__tl_dyn-array i64))]
-  [segment-ends : (&mut segment-ends (__tl_dyn-array i64))]
+(defstruct CompilerRegSegmentBuild
+  (starts (__tl_dyn-array i64))
+  (ends (__tl_dyn-array i64))
+  (segments (__tl_dyn-array CompilerRegIntervalSeq))
+  (segment-starts (__tl_dyn-array i64))
+  (segment-ends (__tl_dyn-array i64))
+  (edge-precise? bool)
+  (mask-words (__tl_dyn-array i64))
+  (mask-count i64))
+
+;; Consecutive live-after bits bridge adjacent spans. Keep the run open and
+;; write its trailing endpoint when the bit drops out.
+(define (compiler-reg-segment-run-end!
+  [build : (&mut CompilerRegSegmentBuild)]
+  [var : i64]
+  [point : i64]) : unit
+  (when
+    (and (>= var 0) (< var (array-length build.segment-ends)))
+    (when
+      (> point (array-ref build.segment-ends var))
+      (set! (array-ref build.segment-ends var) point))
+    (unless
+      build.edge-precise?
+      (when
+        (> point (array-ref build.ends var))
+        (set! (array-ref build.ends var) point)))))
+
+(define (compiler-reg-segment-build-touch!
+  [build : (&mut CompilerRegSegmentBuild)]
   [var : i64]
   [point : i64]) : unit
   (unless
-    (< var 0)
-    (compiler-reg-extend-interval starts ends var point)
-    (compiler-reg-segment-note-point!
-      segments
-      segment-starts
-      segment-ends
+    build.edge-precise?
+    (compiler-reg-extend-interval
+      (&mut build.starts)
+      (&mut build.ends)
       var
-      point)))
-
-(define (compiler-reg-extend-segment-touch-ids!
-  [starts : (&mut starts (__tl_dyn-array i64))]
-  [ends : (&mut ends (__tl_dyn-array i64))]
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (&mut segment-starts (__tl_dyn-array i64))]
-  [segment-ends : (&mut segment-ends (__tl_dyn-array i64))]
-  [ids : (& (__tl_dyn-array i64))]
-  [id-count : i64]
-  [point : i64]) : unit
-  (for [index (iterator.range 0 id-count)]
-    (compiler-reg-extend-segment-touch!
-      starts
-      ends
-      (compiler-reg-global-shared-view segments)
-      segment-starts
-      segment-ends
-      (array-ref ids index)
-      point)))
-
-;; The live-after half: bridge every value live out of this instruction across
-;; the `point`/`next` pair. This one stays a word walk and does not become an id
-;; list -- live-after is a whole live row, not a one-or-two-bit per-instruction
-;; set.
-;;
-;; A whole row is not a full row, though, and the walk pays for the difference:
-;; most of the words it reads are zero and carry the loop to the next word and
-;; nothing else. Two things are therefore kept out of the per-word step.
-;; `compiler-live-set-word-at-bounded` reloads the set handle, the array handle
-;; behind it and the data pointer behind that on every call, so the pointer is
-;; taken once up front (`compiler-live-set-word-data`; heap allocation is a bump
-;; into the active arena and nothing is moved or freed under a live value, and
-;; nothing here writes to `live-after`, so it stays valid across the calls in
-;; the body). And the word's bit base belongs to the bits, not to the word:
-;; computing it in the item expression lets the loop hoist it into the inner
-;; walk's preheader, charging only the words that carry a bit instead of every
-;; word. Same words, same order, same values.
-;;
-;; The per-bit body spells out BOTH bridges instead of calling them: the segment
-;; note, and the body of `compiler-reg-extend-interval`, which is NOT inlined
-;; because ten other call sites keep it out of line, so calling it would cost
-;; this walk a call/ret, four argument moves and a second `var < 0` test on
-;; every live bit. The two bridges touch DISJOINT arrays --
-;; `segments`/`segment-starts`/`segment-ends` versus `starts`/`ends` -- so they
-;; commute, and the fused body applies exactly the same steps to the same slots
-;; in the same order:
-;;   * the segment half opens a segment when none is open, raises its end while
-;;     `point` still adjoins it, and otherwise flushes and reopens. That is
-;;     `(note-point! .. point)` followed by `(note-point! .. next)` -- with no
-;;     open segment the pair opens one segment [point, next]; with
-;;     `point <= end + 1` the first note can only raise `end` to `point`, which
-;;     leaves `next <= end' + 1` true, so the second raises `end` to
-;;     `max(end, next)`; with `point > end + 1` the first flushes and reopens at
-;;     `point` and the second raises `end` to `next`;
-;;   * the coarse half then extends `[starts[var], ends[var]]` to cover `next`,
-;;     which is the body `compiler-reg-extend-interval` still runs for its other
-;;     callers.
-;; ONE range guard covers both halves, and the four i64 arrays are indexed
-;; through backing pointers taken once in the preheader instead of through their
-;; handles. This is what the fused loop is for: `compiler-reg-segment-flush-var!`
-;; sits in the cold reopen arm, and a call in the loop stops the optimizer
-;; hoisting anything out of it, so through the handles EVERY live bit would
-;; re-read a handle, the length behind it and the data pointer behind that, then
-;; re-test the same index -- array metadata per bit for two reads the loop has
-;; already proven in range.
-;;
-;; The guard is what makes the raw indexing sound, and it is proven here rather
-;; than assumed: `var-limit` is the MINIMUM of all four lengths, so
-;; `0 <= item-var < var-limit` puts the index inside every one of them. (In
-;; practice the four are equal -- `compiler-reg-live-interval-selection` is the
-;; only root of this walk and allocates each as `(__tl_make-array i64 vars)` --
-;; but nothing here depends on that.) `item-var < 0` stays tested: it cannot
-;; happen (`index >= 0` and the De Bruijn table holds 0..31) but it is the other
-;; half of the range proof, not a redundant test.
-;;
-;; The pointers stay valid across the loop. Nothing resizes these arrays --
-;; `compiler-reg-segment-flush-var!` writes `segment-starts`/`segment-ends`
-;; slots and one `segments` slot, and the sequence it appends to is a fresh
-;; allocation -- and heap allocation is a bump into the active arena that never
-;; moves or frees a live value. flush-var!'s own writes go through the handles
-;; while this loop reads and writes through the pointers, but both name the same
-;; backing store, so the -1 it parks in the flushed row is exactly what the next
-;; `ptr-read` of that row sees.
-(define (compiler-reg-extend-segment-after-words!
-  [starts : (& (__tl_dyn-array i64))]
-  [ends : (& (__tl_dyn-array i64))]
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (__tl_dyn-array i64)]
-  [segment-ends : (__tl_dyn-array i64)]
-  [live-after : (& live.CompilerLiveI64Set)]
-  [point : i64]) : unit
-  (let
-    [after-words : i64 (live.compiler-live-set-word-count live-after)]
-    [after-data : (MutPtr i64) (live.compiler-live-set-word-data live-after)]
-    [starts-len : i64 (array-length starts)]
-    [ends-len : i64 (array-length ends)]
-    [segment-starts-len : i64 (array-length segment-starts)]
-    [segment-ends-len : i64 (array-length segment-ends)]
-    [coarse-limit : i64
-      (if (< starts-len ends-len)
-        starts-len
-        ends-len)]
-    [segment-limit : i64
-      (if (< segment-starts-len segment-ends-len)
-        segment-starts-len
-        segment-ends-len)]
-    [var-limit : i64
-      (if (< coarse-limit segment-limit)
-        coarse-limit
-        segment-limit)]
-    [starts-data : (MutPtr i64)
-      (unsafe
-        (__tl_array-data
-          (owned_view.compiler-owned-reference-shared-view starts)))]
-    [ends-data : (MutPtr i64)
-      (unsafe
-        (__tl_array-data (owned_view.compiler-owned-reference-shared-view ends)))]
-    [segment-starts-data : (MutPtr i64)
-      (unsafe
-        (__tl_array-data segment-starts))]
-    [segment-ends-data : (MutPtr i64)
-      (unsafe
-        (__tl_array-data segment-ends))]
-    [next : i64 (+ point 1)]
-    (for [index (iterator.range 0 after-words)]
-      (let
-        [after-bits : i64
-          (live.compiler-live-set-word-at-data after-data index)]
-        (while (not (= after-bits 0))
-          (let
-            [item-var : i64
-              (+
-                (* index (live.compiler-live-set-word-bits))
-                (compiler-reg-low-bit-index32-nonzero after-bits))]
-            (if (or (< item-var 0) (>= item-var var-limit))
-              unit
-              (let
-                [open-start : i64
-                  (unsafe
-                    (ptr-read (ptr-offset segment-starts-data item-var)))]
-                (if (< open-start 0)
-                  (unsafe
-                    (ptr-write! (ptr-offset segment-starts-data item-var) point)
-                    (ptr-write! (ptr-offset segment-ends-data item-var) next))
-                  (let
-                    [open-end : i64
-                      (unsafe
-                        (ptr-read (ptr-offset segment-ends-data item-var)))]
-                    (if (<= point (+ open-end 1))
-                      (if (> next open-end)
-                        (unsafe
-                          (ptr-write!
-                            (ptr-offset segment-ends-data item-var)
-                            next))
-                        unit)
-                      (begin
-                        (compiler-reg-segment-flush-var!
-                          (compiler-reg-global-shared-view segments)
-                          (&mut segment-starts)
-                          (&mut segment-ends)
-                          item-var)
-                        (unsafe
-                          (ptr-write!
-                            (ptr-offset segment-starts-data item-var)
-                            point)
-                          (ptr-write!
-                            (ptr-offset segment-ends-data item-var)
-                            next))))))
-                (let
-                  [start : i64
-                    (unsafe
-                      (ptr-read (ptr-offset starts-data item-var)))]
-                  [end : i64
-                    (unsafe
-                      (ptr-read (ptr-offset ends-data item-var)))]
-                  (if (< start 0)
-                    (unsafe
-                      (ptr-write! (ptr-offset starts-data item-var) next)
-                      (ptr-write! (ptr-offset ends-data item-var) next))
-                    (begin
-                      (if (< next start)
-                        (unsafe
-                          (ptr-write! (ptr-offset starts-data item-var) next))
-                        unit)
-                      (if (> next end)
-                        (unsafe
-                          (ptr-write! (ptr-offset ends-data item-var) next))
-                        unit)))
-                  unit)))
-            (set! after-bits (bit-and after-bits (- after-bits 1)))))))))
-
-;; Id-driven build: the def is one var id and the uses are a short id list, so
-;; neither needs a bitset. Only the per-variable ORDER of the two passes is
-;; observable (every step reads and writes just the slots of the variable it
-;; handles -- `starts`/`ends`, `segment-starts`/`segment-ends` and `segments`
-;; are var-indexed and compiler-reg-segment-flush-var! touches only that var's
-;; row -- so steps for different variables commute), and it is the same order
-;; the fused walk used: def/use at `point` first, then the live-after span.
-(define (compiler-reg-extend-segment-ids!
-  [starts : (__tl_dyn-array i64)]
-  [ends : (__tl_dyn-array i64)]
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (__tl_dyn-array i64)]
-  [segment-ends : (__tl_dyn-array i64)]
-  [def-var : i64]
-  [ids : (& (__tl_dyn-array i64))]
-  [id-count : i64]
-  [live-after : (& live.CompilerLiveI64Set)]
-  [point : i64]) : unit
-  (compiler-reg-extend-segment-touch!
-    (&mut starts)
-    (&mut ends)
-    (compiler-reg-global-shared-view segments)
-    (&mut segment-starts)
-    (&mut segment-ends)
-    def-var
-    point)
-  (compiler-reg-extend-segment-touch-ids!
-    (&mut starts)
-    (&mut ends)
-    (compiler-reg-global-shared-view segments)
-    (&mut segment-starts)
-    (&mut segment-ends)
-    ids
-    id-count
-    point)
-  (compiler-reg-extend-segment-after-words!
-    (& starts)
-    (& ends)
-    segments
-    segment-starts
-    segment-ends
-    live-after
+      point))
+  (compiler-reg-segment-note-point!
+    (&mut build.segments)
+    (&mut build.segment-starts)
+    (&mut build.segment-ends)
+    var
     point))
 
-;; Bitset build, kept for the rare instruction whose use list is wider than the
-;; id buffer. Same two passes in the same per-variable order.
-(define (compiler-reg-extend-segment-sets!
-  [starts : (__tl_dyn-array i64)]
-  [ends : (__tl_dyn-array i64)]
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (__tl_dyn-array i64)]
-  [segment-ends : (__tl_dyn-array i64)]
-  [defs : (& live.CompilerLiveI64Set)]
-  [uses : (& live.CompilerLiveI64Set)]
-  [live-after : (& live.CompilerLiveI64Set)]
-  [point : i64]) : unit
+;; Inside a block, before = uses | (after - defs). Only a def or a use can
+;; change the after bit, so the operand walk also handles those transitions.
+;; The first instruction still compares rows because adjacent layout blocks
+;; need not be connected in the CFG.
+(define (compiler-reg-extend-segment-touch!
+  [build : (&mut CompilerRegSegmentBuild)]
+  [before : (& live.CompilerLiveI64Set)]
+  [after : (& live.CompilerLiveI64Set)]
+  [var : i64]
+  [point : i64]
+  [sparse? : bool]) : unit
+  (when (< var 0) (return unit))
+  (when
+    build.edge-precise?
+    (let
+      [word : i64 (live.compiler-live-set-word-index var)]
+      (when
+        (or
+          (>= word build.mask-count)
+          (=
+            (bit-and
+              (array-ref build.mask-words word)
+              (live.compiler-live-set-bit-mask var))
+            0))
+        (return unit))))
   (let
-    [defs-words : i64 (live.compiler-live-set-word-count defs)]
-    [uses-words : i64 (live.compiler-live-set-word-count uses)]
-    [word-count : i64
-      (if (>= defs-words uses-words)
-        defs-words
-        uses-words)]
-    (for [index (iterator.range 0 word-count)]
+    [was-live? : bool (live.compiler-live-set-contains? before var)]
+    [stays-live? : bool
+      (and sparse? (live.compiler-live-set-contains? after var))]
+    (if was-live?
+      (unless stays-live? (compiler-reg-segment-run-end! build var point))
+      (begin
+        (compiler-reg-segment-build-touch! build var point)
+        (when stays-live? (compiler-reg-segment-run-end! build var (+ point 1)))))))
+
+(defenum CompilerRegSegmentTransition
+  (After)
+  (Entry)
+  (SeedOnly))
+
+(define (compiler-reg-segment-changed-word!
+  [build : (&mut CompilerRegSegmentBuild)]
+  [old : i64]
+  [new : i64]
+  [index : i64]
+  [point : i64]
+  [transition : CompilerRegSegmentTransition]) : unit
+  (let
+    [seed? : bool
+      (match transition
+        [(After) false]
+        [_ true])]
+    [changed : i64 (bit-xor old new)]
+    (match transition
+      [(SeedOnly) (set! changed (bit-and changed new))]
+      [_ unit])
+    (when
+      build.edge-precise?
+      (set! changed (bit-and changed (array-ref build.mask-words index))))
+    (while (not (= changed 0))
       (let
-        [base : i64 (* index (live.compiler-live-set-word-bits))]
-        ;; `compiler-live-set-word-at-bounded` is an unchecked read, so each
-        ;; set is only touched inside its own word range; a shorter set
-        ;; contributes no bits for the trailing words, exactly as its own
-        ;; walk did.
-        [touched : i64
-          (bit-or
-            (if (< index defs-words)
-              (live.compiler-live-set-word-at-bounded defs index)
-              0)
-            (if (< index uses-words)
-              (live.compiler-live-set-word-at-bounded uses index)
-              0))]
-        (while (not (= touched 0))
-          (let
-            [item-var : i64
-              (+ base (compiler-reg-low-bit-index32-nonzero touched))]
-            (compiler-reg-extend-segment-touch!
-              (&mut starts)
-              (&mut ends)
-              (compiler-reg-global-shared-view segments)
-              (&mut segment-starts)
-              (&mut segment-ends)
-              item-var
+        [var : i64
+          (+
+            (* index (live.compiler-live-set-word-bits))
+            (compiler-reg-low-bit-index32-nonzero changed))]
+        (cond
+          [(= (bit-and new (bit-and changed (- 0 changed))) 0)
+            (compiler-reg-segment-run-end! build var (- point 1))]
+          [seed?
+            (compiler-reg-segment-build-touch!
+              build
+              var
+              (compiler-reg-live-in-block-point point))]
+          [else
+            ;; A live-after bit alone starts the segment at point and
+            ;; the coarse range at point+1.
+            (unless
+              build.edge-precise?
+              (compiler-reg-extend-interval
+                (&mut build.starts)
+                (&mut build.ends)
+                var
+                (+ point 1)))
+            (compiler-reg-segment-note-point!
+              (&mut build.segments)
+              (&mut build.segment-starts)
+              (&mut build.segment-ends)
+              var
               point)
-            (set! touched (bit-and touched (- touched 1)))))))
-    (compiler-reg-extend-segment-after-words!
-      (& starts)
-      (& ends)
-      segments
-      segment-starts
-      segment-ends
-      live-after
-      point)))
+            (compiler-reg-segment-run-end! build var (+ point 1))])
+        (set! changed (bit-and changed (- changed 1)))))))
+
+;; The common prefix needs no per-word length checks. Test four words at a
+;; time and decode individual bits only in the groups that actually changed.
+(define (compiler-reg-extend-segment-after-words!
+  [build : (&mut CompilerRegSegmentBuild)]
+  [before : (& live.CompilerLiveI64Set)]
+  [after : (& live.CompilerLiveI64Set)]
+  [point : i64]
+  [transition : CompilerRegSegmentTransition]) : unit
+  (let
+    [before-count : i64 (live.compiler-live-set-word-count before)]
+    [after-count : i64 (live.compiler-live-set-word-count after)]
+    [before-data : (MutPtr i64) (live.compiler-live-set-word-data before)]
+    [after-data : (MutPtr i64) (live.compiler-live-set-word-data after)]
+    [end : i64
+      (match transition
+        [(SeedOnly) after-count]
+        [_ (live.compiler-live-set-max after-count before-count)])]
+    [count : i64
+      (if (and build.edge-precise? (< build.mask-count end))
+        build.mask-count
+        end)]
+    [shared : i64
+      (live.compiler-live-set-min
+        count
+        (live.compiler-live-set-min before-count after-count))]
+    [index : i64 0]
+    (while (<= (+ index 4) shared)
+      (unless
+        (and
+          (=
+            (live.compiler-live-set-word-at-data before-data index)
+            (live.compiler-live-set-word-at-data after-data index))
+          (=
+            (live.compiler-live-set-word-at-data before-data (+ index 1))
+            (live.compiler-live-set-word-at-data after-data (+ index 1)))
+          (=
+            (live.compiler-live-set-word-at-data before-data (+ index 2))
+            (live.compiler-live-set-word-at-data after-data (+ index 2)))
+          (=
+            (live.compiler-live-set-word-at-data before-data (+ index 3))
+            (live.compiler-live-set-word-at-data after-data (+ index 3))))
+        (for [word (iterator.range index (+ index 4))]
+          (let
+            [old : i64 (live.compiler-live-set-word-at-data before-data word)]
+            [new : i64 (live.compiler-live-set-word-at-data after-data word)]
+            (unless
+              (= old new)
+              (compiler-reg-segment-changed-word!
+                build
+                old
+                new
+                word
+                point
+                transition)))))
+      (+= index 4))
+    (for [word (iterator.range index count)]
+      (let
+        [old : i64
+          (if (< word before-count)
+            (live.compiler-live-set-word-at-data before-data word)
+            0)]
+        [new : i64
+          (if (< word after-count)
+            (live.compiler-live-set-word-at-data after-data word)
+            0)]
+        (unless
+          (= old new)
+          (compiler-reg-segment-changed-word!
+            build
+            old
+            new
+            word
+            point
+            transition))))))
 
 (define (compiler-reg-extend-segment-instr!
-  [starts : (& (__tl_dyn-array i64))]
-  [ends : (& (__tl_dyn-array i64))]
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (& (__tl_dyn-array i64))]
-  [segment-ends : (& (__tl_dyn-array i64))]
-  [live-after : (& live.CompilerLiveI64Set)]
+  [build : (&mut CompilerRegSegmentBuild)]
+  [before : (& live.CompilerLiveI64Set)]
+  [after : (& live.CompilerLiveI64Set)]
   [point : i64]
-  [instr : (& ir.CompilerIrInstr)]) : unit
+  [instr : (& ir.CompilerIrInstr)]
+  [sparse? : bool]) : unit
   (let
     [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
-    [id-count : i64 (live.compiler-live-instr-use-ids! instr)]
+    [id-count : i64
+      (if build.edge-precise?
+        (live.compiler-live-instr-use-ids-nophi! instr)
+        (live.compiler-live-instr-use-ids! instr))]
+    (compiler-reg-extend-segment-touch!
+      build
+      before
+      after
+      (ir.compiler-ir-instr-dst instr)
+      point
+      sparse?)
     (if (< id-count 0)
-      (compiler-reg-extend-segment-sets!
-        (owned_view.compiler-owned-reference-shared-view starts)
-        (owned_view.compiler-owned-reference-shared-view ends)
-        segments
-        (owned_view.compiler-owned-reference-shared-view segment-starts)
-        (owned_view.compiler-owned-reference-shared-view segment-ends)
-        (& (live.compiler-live-instr-defs instr))
-        (& (live.compiler-live-instr-uses instr))
-        live-after
-        point)
-      (compiler-reg-extend-segment-ids!
-        (owned_view.compiler-owned-reference-shared-view starts)
-        (owned_view.compiler-owned-reference-shared-view ends)
-        segments
-        (owned_view.compiler-owned-reference-shared-view segment-starts)
-        (owned_view.compiler-owned-reference-shared-view segment-ends)
-        (ir.compiler-ir-instr-dst instr)
-        (& ids)
-        id-count
-        live-after
-        point))))
+      (let
+        [uses : live.CompilerLiveI64Set
+          (if build.edge-precise?
+            (live.compiler-live-instr-uses-nophi instr)
+            (live.compiler-live-instr-uses instr))]
+        [word-count : i64 (live.compiler-live-set-word-count (& uses))]
+        (for [index (iterator.range 0 word-count)]
+          (let
+            [bits : i64 (live.compiler-live-set-word-at-bounded (& uses) index)]
+            (while (not (= bits 0))
+              (compiler-reg-extend-segment-touch!
+                build
+                before
+                after
+                (+
+                  (* index (live.compiler-live-set-word-bits))
+                  (compiler-reg-low-bit-index32-nonzero bits))
+                point
+                sparse?)
+              (set! bits (bit-and bits (- bits 1)))))))
+      (for [index (iterator.range 0 id-count)]
+        (compiler-reg-extend-segment-touch!
+          build
+          before
+          after
+          (array-ref ids index)
+          point
+          sparse?)))))
 
 (define (compiler-reg-extend-set-words
   [starts : (&mut starts (__tl_dyn-array i64))]
@@ -3349,56 +3238,6 @@
     (- point 1)
     0))
 
-(define (compiler-reg-segment-live-in-word!
-  [starts : (&mut starts (__tl_dyn-array i64))]
-  [ends : (&mut ends (__tl_dyn-array i64))]
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (&mut segment-starts (__tl_dyn-array i64))]
-  [segment-ends : (&mut segment-ends (__tl_dyn-array i64))]
-  [bits : i64]
-  [var-base : i64]
-  [point : i64]) : unit
-  (unless
-    (= bits 0)
-    (compiler-reg-extend-segment-touch!
-      starts
-      ends
-      (compiler-reg-global-shared-view segments)
-      segment-starts
-      segment-ends
-      (+ var-base (compiler-reg-low-bit-index32-nonzero bits))
-      point)
-    (compiler-reg-segment-live-in-word!
-      starts
-      ends
-      segments
-      segment-starts
-      segment-ends
-      (bit-and bits (- bits 1))
-      var-base
-      point)))
-
-(define (compiler-reg-segment-live-in!
-  [starts : (&mut starts (__tl_dyn-array i64))]
-  [ends : (&mut ends (__tl_dyn-array i64))]
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (&mut segment-starts (__tl_dyn-array i64))]
-  [segment-ends : (&mut segment-ends (__tl_dyn-array i64))]
-  [set : (& live.CompilerLiveI64Set)]
-  [point : i64]) : unit
-  (let
-    [count : i64 (live.compiler-live-set-word-count set)]
-    (for [index (iterator.range 0 count)]
-      (compiler-reg-segment-live-in-word!
-        starts
-        ends
-        (compiler-reg-global-shared-view segments)
-        segment-starts
-        segment-ends
-        (live.compiler-live-set-word-at-bounded set index)
-        (* index (live.compiler-live-set-word-bits))
-        point))))
-
 (define (compiler-reg-live-intervals-blocks-with-live
   [blocks : (& ir.CompilerIrBlockList)]
   [liveness : (& live.CompilerFunctionLiveness)]
@@ -3475,57 +3314,18 @@
           (- vars 1)
           (& (compiler-reg-interval-seq-empty))))]))
 
-(define (compiler-reg-live-interval-selection-instr-seq
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [live-afters : (& live.CompilerLiveInstrSetVec)]
-  [point : i64]
-  [starts : (& (__tl_dyn-array i64))]
-  [ends : (& (__tl_dyn-array i64))]
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (& (__tl_dyn-array i64))]
-  [segment-ends : (& (__tl_dyn-array i64))]) : i64
-  (let
-    [slots : (__tl_dyn-array ir.CompilerIrInstr)
-      (owned_view.compiler-owned-reference-shared-view (& instrs.slots))]
-    [count : i64 instrs.len]
-    [after-items : (__tl_dyn-array live.CompilerLiveI64Set)
-      (owned_view.compiler-owned-reference-shared-view (& live-afters.items))]
-    [out-point : i64 point]
-    (for [index (iterator.range 0 count)]
-      (let
-        [live-after : live.CompilerLiveI64Set
-          (if (< index (array-length after-items))
-            (compiler-reg-global-array-element-shared-view after-items index)
-            (live.compiler-live-set-empty))]
-        [instr : ir.CompilerIrInstr
-          (compiler-reg-global-array-element-shared-view slots index)]
-        (compiler-reg-extend-segment-instr!
-          starts
-          ends
-          (compiler-reg-global-shared-view segments)
-          segment-starts
-          segment-ends
-          (& live-after)
-          out-point
-          (& instr))
-        (+= out-point 2)))
-    out-point))
-
 (define (compiler-reg-live-interval-selection-blocks
   [blocks : (& ir.CompilerIrBlockList)]
   [liveness : (& live.CompilerFunctionLiveness)]
   [point : i64]
-  [starts : (__tl_dyn-array i64)]
-  [ends : (__tl_dyn-array i64)]
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (__tl_dyn-array i64)]
-  [segment-ends : (__tl_dyn-array i64)]
-  [seed-live-in? : bool]) : i64
+  [build : (&mut CompilerRegSegmentBuild)]
+  [seed-live-in? : bool]) : unit
   (match blocks
     [(Array seq)
       (let
         [count : i64 (ir.compiler-ir-block-seq-count seq)]
         [out-point : i64 point]
+        [before : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
         (for [i (iterator.range 0 count)]
           (match (ir.compiler-ir-block-seq-borrow seq i)
             [(Block label instrs)
@@ -3534,29 +3334,65 @@
                   (live.compiler-live-function-find-block liveness label)]
                 [live-afters : live.CompilerLiveInstrSetVec
                   (compiler-reg-live-maybe-block-afters (& live-block))]
-                [_live-in : unit
-                  (if seed-live-in?
-                    (compiler-reg-segment-live-in!
-                      (&mut starts)
-                      (&mut ends)
-                      (compiler-reg-global-shared-view segments)
-                      (&mut segment-starts)
-                      (&mut segment-ends)
-                      (& (compiler-reg-live-maybe-block-live-in (& live-block)))
-                      (compiler-reg-live-in-block-point out-point))
-                    unit)]
-                (set!
-                  out-point
-                  (compiler-reg-live-interval-selection-instr-seq
-                    (& instrs)
-                    (& live-afters)
-                    out-point
-                    (& starts)
-                    (& ends)
-                    (compiler-reg-global-shared-view segments)
-                    (& segment-starts)
-                    (& segment-ends))))]))
-        out-point)]))
+                [after-count : i64 (array-length live-afters.items)]
+                [entry? : bool
+                  (and
+                    seed-live-in?
+                    (> instrs.len 0)
+                    (> after-count 0)
+                    ;; The block use/def walk handles leading phis in parallel.
+                    ;; Conservative instruction rows process them one at a time.
+                    (or
+                      build.edge-precise?
+                      (match (ir.compiler-ir-instr-seq-borrow instrs 0)
+                        [(Phi _ _ _) false]
+                        [_ true])))]
+                (when
+                  seed-live-in?
+                  (let
+                    [entry : live.CompilerLiveI64Set
+                      (compiler-reg-live-maybe-block-live-in (& live-block))]
+                    (compiler-reg-extend-segment-after-words!
+                      build
+                      (& before)
+                      (& entry)
+                      out-point
+                      (if entry?
+                        Entry
+                        SeedOnly))
+                    (when entry? (set! before entry))))
+                (for [index (iterator.range 0 instrs.len)]
+                  (let
+                    [after : live.CompilerLiveI64Set
+                      (live.compiler-live-instr-set-vec-nth
+                        (& live-afters)
+                        index)]
+                    [sparse? : bool
+                      (and (or entry? (> index 0)) (< index after-count))]
+                    (compiler-reg-extend-segment-instr!
+                      build
+                      (& before)
+                      (& after)
+                      out-point
+                      (ir.compiler-ir-instr-seq-borrow instrs index)
+                      sparse?)
+                    (unless
+                      sparse?
+                      (compiler-reg-extend-segment-after-words!
+                        build
+                        (& before)
+                        (& after)
+                        out-point
+                        After))
+                    (set! before after)
+                    (+= out-point 2))))]))
+        (compiler-reg-extend-segment-after-words!
+          build
+          (& before)
+          (& (live.compiler-live-set-empty))
+          out-point
+          After)
+        unit)]))
 
 (define (compiler-reg-live-interval-selection
   [func : (& ir.CompilerIrFunction)]
@@ -3574,13 +3410,8 @@
 ;; belongs to the previous block in the emission order and would report an
 ;; unrelated instruction's registers occupied.
 ;;
-;; With the bridge off, the coarse starts/ends this returns are exactly the ones
-;; `compiler-reg-live-intervals` produces: both walks visit the same blocks in
-;; the same order at the same points, and `compiler-reg-extend-segment-touch!` /
-;; `compiler-reg-extend-segment-after-words!` apply the same
-;; `compiler-reg-extend-interval` calls (def/use at `point`, live-after at
-;; `point + 1`) that `compiler-reg-extend-instr` does. Only the extra per-var
-;; segment rows are new.
+;; With the bridge off, the coarse hull covers exactly the def/use points and
+;; the points immediately after each instruction where a variable was live.
 (define (compiler-reg-live-interval-selection-with-live-in
   [func : (& ir.CompilerIrFunction)]
   [liveness : (& live.CompilerFunctionLiveness)]
@@ -3588,70 +3419,46 @@
   (match func
     [(Function _ _ _ vars blocks _ _)
       (let
-        [starts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-        [ends : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-        [segments : (__tl_dyn-array CompilerRegIntervalSeq)
-          (__tl_make-array CompilerRegIntervalSeq vars)]
-        [segment-starts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-        [segment-ends : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-        (compiler-reg-fill-i64-array (&mut starts) -1)
-        (compiler-reg-fill-i64-array (&mut ends) -1)
-        (compiler-reg-fill-i64-array (&mut segment-starts) -1)
-        (compiler-reg-fill-i64-array (&mut segment-ends) -1)
+        [build : CompilerRegSegmentBuild
+          (CompilerRegSegmentBuild
+            (__tl_make-array i64 vars)
+            (__tl_make-array i64 vars)
+            (__tl_make-array CompilerRegIntervalSeq vars)
+            (__tl_make-array i64 vars)
+            (__tl_make-array i64 vars)
+            false
+            (__tl_make-array i64 0)
+            0)]
+        (compiler-reg-fill-i64-array (&mut build.starts) -1)
+        (compiler-reg-fill-i64-array (&mut build.ends) -1)
+        (compiler-reg-fill-i64-array (&mut build.segment-starts) -1)
+        (compiler-reg-fill-i64-array (&mut build.segment-ends) -1)
         (compiler-reg-live-interval-selection-blocks
           (& blocks)
           liveness
           0
-          (compiler-reg-global-shared-view starts)
-          (compiler-reg-global-shared-view ends)
-          (compiler-reg-global-shared-view segments)
-          (compiler-reg-global-shared-view segment-starts)
-          (compiler-reg-global-shared-view segment-ends)
+          (&mut build)
           seed-live-in?)
         (for [index (iterator.range 0 vars)]
           (compiler-reg-segment-flush-var!
-            (compiler-reg-global-shared-view segments)
-            (&mut segment-starts)
-            (&mut segment-ends)
+            (&mut build.segments)
+            (&mut build.segment-starts)
+            (&mut build.segment-ends)
             index))
-        (Selection
-          (compiler-reg-interval-arrays-to-seq
-            starts
-            ends
-            (- vars 1)
-            (& (compiler-reg-interval-seq-empty)))
-          (CompilerRegIntervalIndex starts ends segments)))]))
+        (let
+          [starts : (__tl_dyn-array i64) build.starts]
+          [ends : (__tl_dyn-array i64) build.ends]
+          [segments : (__tl_dyn-array CompilerRegIntervalSeq) build.segments]
+          (Selection
+            (compiler-reg-interval-arrays-to-seq
+              starts
+              ends
+              (- vars 1)
+              (& (compiler-reg-interval-seq-empty)))
+            (CompilerRegIntervalIndex starts ends segments))))]))
 
-;; ---------------------------------------------------------------------------
-;; Edge-precise segment build (used only for the coalescer's interference index).
-;; Identical to the conservative builder EXCEPT a phi instruction contributes NO
-;; uses at the phi point -- its inputs are edge-uses, already kept live to the end
-;; of their own predecessor by compiler-live-analyze-function-edge-precise's
-;; phi-out live-out. The phi result is still a def at the phi point, and live-after
-;; bridging is unchanged. This drops the spurious phi-input segments that make a
-;; loop carry falsely interfere with itself.
-;;
-;; The single consumer (`compiler-reg-hybrid-coalesce-index`) reads ONLY the
-;; per-var segment rows of the phi-touched vars, and takes the coarse
-;; start/end arrays from the CONSERVATIVE index -- so the EP build's coarse
-;; interval work is dead, and so is every segment row of a var the mask does
-;; not select (only a small fraction of vars are phi-touched). This build
-;; therefore takes the mask up front and writes only the rows that will be
-;; read.
-;;
-;; Row equivalence: every step of the walk reads and writes only the slots of
-;; the variable it is handling (`segment-starts` / `segment-ends` / `segments`
-;; are var-indexed and `compiler-reg-segment-flush-var!` touches one row), so
-;; steps for different variables commute and dropping the unselected ones
-;; leaves each selected variable seeing exactly the same ordered sequence of
-;; touches -- def/use at `point`, then the live-after span `point`/`point + 1`,
-;; in ascending word then ascending bit order -- that the unmasked walk gave
-;; it. The rows the mask drops are the rows the consumer discards.
-;; ---------------------------------------------------------------------------
-;; Pack the 0/1 phi-touched mask into live-set-shaped words so the live-after
-;; bridge can select its bits with one AND. Returns the word array; the count
-;; of words up to and including the last non-empty one is taken separately so
-;; the bridge can stop early.
+;; The edge-precise walk uses the same segment builder with phi inputs
+;; omitted and a packed mask selecting the vars used by the hybrid index.
 (define (compiler-reg-ep-mask-words
   [mask : (& mask (__tl_dyn-array i64))]
   [vars : i64]) : (__tl_dyn-array i64)
@@ -3688,40 +3495,6 @@
   [var : i64]) : bool
   (and (>= var 0) (< var (array-length mask)) (= (array-ref mask var) 1)))
 
-(define (compiler-reg-ep-touch!
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (&mut segment-starts (__tl_dyn-array i64))]
-  [segment-ends : (&mut segment-ends (__tl_dyn-array i64))]
-  [mask : (& mask (__tl_dyn-array i64))]
-  [var : i64]
-  [point : i64]) : unit
-  (if (compiler-reg-ep-selected? mask var)
-    (compiler-reg-segment-note-point!
-      segments
-      segment-starts
-      segment-ends
-      var
-      point)
-    unit))
-
-(define (compiler-reg-ep-touch-ids!
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (&mut segment-starts (__tl_dyn-array i64))]
-  [segment-ends : (&mut segment-ends (__tl_dyn-array i64))]
-  [mask : (& mask (__tl_dyn-array i64))]
-  [ids : (& (__tl_dyn-array i64))]
-  [id-count : i64]
-  [point : i64]) : unit
-  (for [index (iterator.range 0 id-count)]
-    (compiler-reg-ep-touch!
-      (compiler-reg-global-shared-view segments)
-      segment-starts
-      segment-ends
-      mask
-      (array-ref ids index)
-      point)))
-
-;; ---------------------------------------------------------------------------
 ;; LP-1: the allocation-side EP mode.
 ;;
 ;;   0 = off. The allocation interval index is the CONSERVATIVE segment
@@ -3738,394 +3511,6 @@
 (define (compiler-reg-ep-alloc-mode) : i64
   2)
 
-;; Masked block live-in seeding for the EP walk.
-;;
-;; The conservative builder opens a live-in value's segment one point BELOW the
-;; block's first instruction (`compiler-reg-live-in-block-point`), and that
-;; anchor is load-bearing: a segment/hull start is read as the value's own
-;; definition, so a clobber AT it is not spanned. Under a block layout that puts
-;; a block where a value merely flows IN ahead of the block that defines it, a
-;; row that opened at the first instruction instead would declare a value live
-;; ACROSS an opening call not call-spanning and hand it a caller-saved home.
-;;
-;; The EP walk was written for the coalescer, which reads its rows only to RELAX
-;; interference among phi-touched vars and never lets them reach a clobber-span
-;; test, so it never needed the bridge. The allocation index does, so the walk
-;; takes the seeding as a parameter: the coalescer keeps passing false and its
-;; rows stay byte-identical, and only the allocation build pays for -- and gets
-;; -- the bridge. With it, an EP row differs from the conservative row of the
-;; same var in exactly one way: the phi-point use touches are gone.
-(define (compiler-reg-ep-segment-live-in-word!
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (&mut segment-starts (__tl_dyn-array i64))]
-  [segment-ends : (&mut segment-ends (__tl_dyn-array i64))]
-  [bits : i64]
-  [var-base : i64]
-  [point : i64]) : unit
-  (unless
-    (= bits 0)
-    (compiler-reg-segment-note-point!
-      (compiler-reg-global-shared-view segments)
-      segment-starts
-      segment-ends
-      (+ var-base (compiler-reg-low-bit-index32-nonzero bits))
-      point)
-    (compiler-reg-ep-segment-live-in-word!
-      segments
-      segment-starts
-      segment-ends
-      (bit-and bits (- bits 1))
-      var-base
-      point)))
-
-(define (compiler-reg-ep-segment-live-in!
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (&mut segment-starts (__tl_dyn-array i64))]
-  [segment-ends : (&mut segment-ends (__tl_dyn-array i64))]
-  [set : (& live.CompilerLiveI64Set)]
-  [mask-words : (& mask-words (__tl_dyn-array i64))]
-  [mask-limit : i64]
-  [point : i64]) : unit
-  (let
-    [set-words : i64 (live.compiler-live-set-word-count set)]
-    [mask-len : i64 (array-length mask-words)]
-    [word-limit : i64
-      (if (< set-words mask-limit)
-        set-words
-        mask-limit)]
-    [limit : i64
-      (if (< word-limit mask-len)
-        word-limit
-        mask-len)]
-    (for [index (iterator.range 0 limit)]
-      (compiler-reg-ep-segment-live-in-word!
-        (compiler-reg-global-shared-view segments)
-        segment-starts
-        segment-ends
-        (bit-and
-          (live.compiler-live-set-word-at-bounded set index)
-          (array-ref mask-words index))
-        (* index (live.compiler-live-set-word-bits))
-        point))))
-
-;; The segment-bridge body is spelled out here rather than called, exactly as
-;; the conservative walk (`compiler-reg-extend-segment-after-words!`) spells out
-;; its own copy: a shared helper would be a call per live bit in BOTH walks, and
-;; two callers keep it out of line. The steps and their order are identical in
-;; both -- open the segment when none is open, otherwise raise its end when
-;; `point` still adjoins it, and otherwise flush and reopen -- so the rows
-;; produced are the same.
-;;
-;; This is the phi-masked twin of `compiler-reg-extend-segment-after-words!` and
-;; it takes the same treatment for the same reason. `flush-var!` sits in the
-;; cold reopen arm, and a call in the loop stops the optimizer hoisting anything
-;; out of it, so through the handles every live bit would re-read a handle, the
-;; length behind it and the data pointer behind that, for each of the two arrays
-;; it touches -- array metadata for reads the loop has already proven in range.
-;; The three word arrays and the live-after backing are read through pointers
-;; taken once in the preheader, and the word's bit base moves into the item
-;; expression so the inner walk's preheader charges it to the words that carry a
-;; bit rather than to every word. Same words, same order, same values.
-;;
-;; Both range proofs are LOCAL and neither rests on a caller contract:
-;;   * `limit` is the minimum of `after-words`, `mask-limit` AND the mask array's
-;;     own length, so `0 <= index < limit` is inside both backings. The third
-;;     term never binds -- `compiler-reg-ep-mask-word-limit` counts down from
-;;     `(array-length words)` -- but taking it here is what makes the raw mask
-;;     read sound without knowing that.
-;;   * `var-limit` is the MINIMUM of the two segment array lengths, so
-;;     `0 <= item-var < var-limit` puts the index inside both.
-;;     `item-var` is already in range on every path (the mask word only carries
-;;     bits for `v < vars`, and both arrays are `vars` long), so the arm the
-;;     guard adds is dead. `item-var < 0` cannot happen either -- `index >= 0`
-;;     and the De Bruijn table holds 0..31 -- but it is the other half of the
-;;     range proof, not a redundant test.
-;; The pointers stay valid across the loop for the reason the conservative walk
-;; gives: heap allocation is a bump into the active arena that never moves or
-;; frees a live value, nothing here resizes these arrays, and nothing writes to
-;; `live-after` or `mask-words`. `flush-var!` writes `segment-starts` /
-;; `segment-ends` slots through the handles while this loop reads and writes
-;; through the pointers, but both name the same backing store, so the -1 it
-;; parks in the flushed row is exactly what the next `ptr-read` of that row
-;; sees.
-(define (compiler-reg-ep-after-words!
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (__tl_dyn-array i64)]
-  [segment-ends : (__tl_dyn-array i64)]
-  [live-after : (& live.CompilerLiveI64Set)]
-  [mask-words : (& (__tl_dyn-array i64))]
-  [mask-limit : i64]
-  [point : i64]) : unit
-  (let
-    [after-words : i64 (live.compiler-live-set-word-count live-after)]
-    [after-data : (MutPtr i64) (live.compiler-live-set-word-data live-after)]
-    [mask-len : i64 (array-length mask-words)]
-    [mask-data : (MutPtr i64)
-      (unsafe
-        (__tl_array-data
-          (owned_view.compiler-owned-reference-shared-view mask-words)))]
-    [word-limit : i64
-      (if (< after-words mask-limit)
-        after-words
-        mask-limit)]
-    [limit : i64
-      (if (< word-limit mask-len)
-        word-limit
-        mask-len)]
-    [segment-starts-len : i64 (array-length segment-starts)]
-    [segment-ends-len : i64 (array-length segment-ends)]
-    [var-limit : i64
-      (if (< segment-starts-len segment-ends-len)
-        segment-starts-len
-        segment-ends-len)]
-    [segment-starts-data : (MutPtr i64)
-      (unsafe
-        (__tl_array-data segment-starts))]
-    [segment-ends-data : (MutPtr i64)
-      (unsafe
-        (__tl_array-data segment-ends))]
-    [next : i64 (+ point 1)]
-    (for [index (iterator.range 0 limit)]
-      (let
-        [after-bits : i64
-          (bit-and
-            (live.compiler-live-set-word-at-data after-data index)
-            (unsafe
-              (ptr-read (ptr-offset mask-data index))))]
-        (while (not (= after-bits 0))
-          (let
-            [item-var : i64
-              (+
-                (* index (live.compiler-live-set-word-bits))
-                (compiler-reg-low-bit-index32-nonzero after-bits))]
-            (if (or (< item-var 0) (>= item-var var-limit))
-              unit
-              (let
-                [open-start : i64
-                  (unsafe
-                    (ptr-read (ptr-offset segment-starts-data item-var)))]
-                (if (< open-start 0)
-                  (unsafe
-                    (ptr-write! (ptr-offset segment-starts-data item-var) point)
-                    (ptr-write! (ptr-offset segment-ends-data item-var) next))
-                  (let
-                    [open-end : i64
-                      (unsafe
-                        (ptr-read (ptr-offset segment-ends-data item-var)))]
-                    (if (<= point (+ open-end 1))
-                      (if (> next open-end)
-                        (unsafe
-                          (ptr-write!
-                            (ptr-offset segment-ends-data item-var)
-                            next))
-                        unit)
-                      (begin
-                        (compiler-reg-segment-flush-var!
-                          (compiler-reg-global-shared-view segments)
-                          (&mut segment-starts)
-                          (&mut segment-ends)
-                          item-var)
-                        (unsafe
-                          (ptr-write!
-                            (ptr-offset segment-starts-data item-var)
-                            point)
-                          (ptr-write!
-                            (ptr-offset segment-ends-data item-var)
-                            next))))))))
-            (set! after-bits (bit-and after-bits (- after-bits 1)))))))))
-
-(define (compiler-reg-ep-sets!
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (__tl_dyn-array i64)]
-  [segment-ends : (__tl_dyn-array i64)]
-  [defs : (& live.CompilerLiveI64Set)]
-  [uses : (& live.CompilerLiveI64Set)]
-  [live-after : (& live.CompilerLiveI64Set)]
-  [mask-words : (& (__tl_dyn-array i64))]
-  [mask-limit : i64]
-  [point : i64]) : unit
-  (let
-    [defs-words : i64 (live.compiler-live-set-word-count defs)]
-    [uses-words : i64 (live.compiler-live-set-word-count uses)]
-    [widest : i64
-      (if (>= defs-words uses-words)
-        defs-words
-        uses-words)]
-    [word-count : i64
-      (if (< widest mask-limit)
-        widest
-        mask-limit)]
-    (for [index (iterator.range 0 word-count)]
-      (let
-        [base : i64 (* index (live.compiler-live-set-word-bits))]
-        [touched : i64
-          (bit-and
-            (bit-or
-              (if (< index defs-words)
-                (live.compiler-live-set-word-at-bounded defs index)
-                0)
-              (if (< index uses-words)
-                (live.compiler-live-set-word-at-bounded uses index)
-                0))
-            (array-ref mask-words index))]
-        (while (not (= touched 0))
-          (let
-            [item-var : i64
-              (+ base (compiler-reg-low-bit-index32-nonzero touched))]
-            (compiler-reg-segment-note-point!
-              (compiler-reg-global-shared-view segments)
-              (&mut segment-starts)
-              (&mut segment-ends)
-              item-var
-              point)
-            (set! touched (bit-and touched (- touched 1)))))))
-    (compiler-reg-ep-after-words!
-      segments
-      segment-starts
-      segment-ends
-      live-after
-      mask-words
-      mask-limit
-      point)))
-
-(define (compiler-reg-extend-segment-instr-ep!
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (__tl_dyn-array i64)]
-  [segment-ends : (__tl_dyn-array i64)]
-  [mask : (& mask (__tl_dyn-array i64))]
-  [mask-words : (& (__tl_dyn-array i64))]
-  [mask-limit : i64]
-  [live-after : (& live.CompilerLiveI64Set)]
-  [point : i64]
-  [instr : (& ir.CompilerIrInstr)]) : unit
-  (let
-    [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
-    [id-count : i64 (live.compiler-live-instr-use-ids-nophi! instr)]
-    (if (< id-count 0)
-      (compiler-reg-ep-sets!
-        segments
-        segment-starts
-        segment-ends
-        (& (live.compiler-live-instr-defs instr))
-        (& (live.compiler-live-instr-uses-nophi instr))
-        live-after
-        mask-words
-        mask-limit
-        point)
-      (begin
-        (compiler-reg-ep-touch!
-          (compiler-reg-global-shared-view segments)
-          (&mut segment-starts)
-          (&mut segment-ends)
-          mask
-          (ir.compiler-ir-instr-dst instr)
-          point)
-        (compiler-reg-ep-touch-ids!
-          (compiler-reg-global-shared-view segments)
-          (&mut segment-starts)
-          (&mut segment-ends)
-          mask
-          (& ids)
-          id-count
-          point)
-        (compiler-reg-ep-after-words!
-          segments
-          segment-starts
-          segment-ends
-          live-after
-          mask-words
-          mask-limit
-          point)))))
-
-(define (compiler-reg-live-interval-selection-ep-instr-seq
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [live-afters : (& live.CompilerLiveInstrSetVec)]
-  [point : i64]
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (& (__tl_dyn-array i64))]
-  [segment-ends : (& (__tl_dyn-array i64))]
-  [mask : (& mask (__tl_dyn-array i64))]
-  [mask-words : (& (__tl_dyn-array i64))]
-  [mask-limit : i64]) : i64
-  (let
-    [slots : (__tl_dyn-array ir.CompilerIrInstr)
-      (owned_view.compiler-owned-reference-shared-view (& instrs.slots))]
-    [count : i64 instrs.len]
-    [after-items : (__tl_dyn-array live.CompilerLiveI64Set)
-      (owned_view.compiler-owned-reference-shared-view (& live-afters.items))]
-    [out-point : i64 point]
-    (for [index (iterator.range 0 count)]
-      (let
-        [live-after : live.CompilerLiveI64Set
-          (if (< index (array-length after-items))
-            (compiler-reg-global-array-element-shared-view after-items index)
-            (live.compiler-live-set-empty))]
-        [instr : ir.CompilerIrInstr
-          (compiler-reg-global-array-element-shared-view slots index)]
-        (compiler-reg-extend-segment-instr-ep!
-          (compiler-reg-global-shared-view segments)
-          (owned_view.compiler-owned-reference-shared-view segment-starts)
-          (owned_view.compiler-owned-reference-shared-view segment-ends)
-          mask
-          mask-words
-          mask-limit
-          (& live-after)
-          out-point
-          (& instr))
-        (+= out-point 2)))
-    out-point))
-
-(define (compiler-reg-live-interval-selection-ep-blocks
-  [blocks : (& ir.CompilerIrBlockList)]
-  [liveness : (& live.CompilerFunctionLiveness)]
-  [point : i64]
-  [segments : (__tl_dyn-array CompilerRegIntervalSeq)]
-  [segment-starts : (__tl_dyn-array i64)]
-  [segment-ends : (__tl_dyn-array i64)]
-  [mask : (& mask (__tl_dyn-array i64))]
-  [mask-words : (& (__tl_dyn-array i64))]
-  [mask-limit : i64]
-  [seed-live-in? : bool]) : i64
-  (match blocks
-    [(Array seq)
-      (let
-        [count : i64 (ir.compiler-ir-block-seq-count seq)]
-        [out-point : i64 point]
-        (for [i (iterator.range 0 count)]
-          (match (ir.compiler-ir-block-seq-borrow seq i)
-            [(Block label instrs)
-              (let
-                [live-block : live.CompilerLiveMaybeBlock
-                  (live.compiler-live-function-find-block liveness label)]
-                [live-afters : live.CompilerLiveInstrSetVec
-                  (compiler-reg-live-maybe-block-afters (& live-block))]
-                [_live-in : unit
-                  (if seed-live-in?
-                    (compiler-reg-ep-segment-live-in!
-                      (compiler-reg-global-shared-view segments)
-                      (&mut segment-starts)
-                      (&mut segment-ends)
-                      (& (compiler-reg-live-maybe-block-live-in (& live-block)))
-                      mask-words
-                      mask-limit
-                      (compiler-reg-live-in-block-point out-point))
-                    unit)]
-                (set!
-                  out-point
-                  (compiler-reg-live-interval-selection-ep-instr-seq
-                    (& instrs)
-                    (& live-afters)
-                    out-point
-                    (compiler-reg-global-shared-view segments)
-                    (& segment-starts)
-                    (& segment-ends)
-                    mask
-                    mask-words
-                    mask-limit)))]))
-        out-point)]))
-
-;; Returns just the per-var EP segment rows for the masked vars; every other
-;; row is the empty sequence the consumer would have discarded anyway.
 (define (compiler-reg-live-interval-selection-ep-segments
   [func : (& ir.CompilerIrFunction)]
   [liveness : (& live.CompilerFunctionLiveness)]
@@ -4134,40 +3519,38 @@
   (match func
     [(Function _ _ _ vars blocks _ _)
       (let
-        [segments : (__tl_dyn-array CompilerRegIntervalSeq)
-          (__tl_make-array CompilerRegIntervalSeq vars)]
-        [segment-starts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-        [segment-ends : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [mask-words : (__tl_dyn-array i64)
           (compiler-reg-ep-mask-words mask vars)]
-        [mask-limit : i64 (compiler-reg-ep-mask-word-limit mask-words)]
-        (compiler-reg-fill-i64-array (&mut segment-starts) -1)
-        (compiler-reg-fill-i64-array (&mut segment-ends) -1)
-        (if (> mask-limit 0)
-          (let
-            [_end-point : i64
-              (compiler-reg-live-interval-selection-ep-blocks
-                (& blocks)
-                liveness
-                0
-                (compiler-reg-global-shared-view segments)
-                (compiler-reg-global-shared-view segment-starts)
-                (compiler-reg-global-shared-view segment-ends)
-                mask
-                (& mask-words)
-                mask-limit
-                seed-live-in?)]
-            unit)
-          unit)
-        (for [index (iterator.range 0 vars)]
-          (if (compiler-reg-ep-selected? mask index)
-            (compiler-reg-segment-flush-var!
-              (compiler-reg-global-shared-view segments)
-              (&mut segment-starts)
-              (&mut segment-ends)
-              index)
-            unit))
-        segments)]))
+        [mask-count : i64 (compiler-reg-ep-mask-word-limit (& mask-words))]
+        [build : CompilerRegSegmentBuild
+          (CompilerRegSegmentBuild
+            (__tl_make-array i64 0)
+            (__tl_make-array i64 0)
+            (__tl_make-array CompilerRegIntervalSeq vars)
+            (__tl_make-array i64 vars)
+            (__tl_make-array i64 vars)
+            true
+            mask-words
+            mask-count)]
+        (when
+          (> mask-count 0)
+          (compiler-reg-fill-i64-array (&mut build.segment-starts) -1)
+          (compiler-reg-fill-i64-array (&mut build.segment-ends) -1)
+          (compiler-reg-live-interval-selection-blocks
+            (& blocks)
+            liveness
+            0
+            (&mut build)
+            seed-live-in?)
+          (for [index (iterator.range 0 vars)]
+            (when
+              (compiler-reg-ep-selected? mask index)
+              (compiler-reg-segment-flush-var!
+                (&mut build.segments)
+                (&mut build.segment-starts)
+                (&mut build.segment-ends)
+                index))))
+        build.segments)]))
 
 ;; ---------------------------------------------------------------------------
 ;; Hybrid coalescing interference index (SOUND containment of edge-precise).
@@ -8469,18 +7852,17 @@
     (compiler-reg-coalesce-map-init! parents sizes (+ index 1))))
 
 (define (compiler-reg-coalesce-map-root-from-parents
-  [parents : (& parents (__tl_dyn-array i64))]
+  [parents : (& (__tl_dyn-array i64))]
   [var : i64]) : i64
-  (if (or (< var 0) (>= var (array-length parents)))
-    (- 0 1)
-    (array-ref parents var)))
+  (when (or (< var 0) (>= var (array-length parents))) (return -1))
+  (let
+    [root : i64 var]
+    (while (not (= root (array-ref parents root)))
+      (set! root (array-ref parents root)))
+    root))
 
-;; The per-var half of the coalescing pair test, computed once per map build.
-;; A class scan tests every member pair of two classes, and the versions of one
-;; value along a long straight-line function all join one class, so the pair
-;; test runs quadratically often in the length of that chain. With these arrays
-;; a pair whose spans are apart costs a few loads.
-;;
+;; Precompute register classes and segment hulls for the endpoint test and
+;; bounded joins between small classes.
 ;; `kinds[v]` folds the group and type conjuncts: -1 for a register-group member,
 ;; else v's `compiler-reg-register-class`. Two vars are outside the groups and
 ;; may share a register exactly when their kinds are equal and not -1.
@@ -8577,16 +7959,10 @@
                 right))))
         (compiler-reg-same-value-class? sv-parents left right)))))
 
-;; Class member chains. A coalescing class is tracked as a flat root array
-;; (`parents[v]` is v's class root), and every question a join asks is about
-;; the MEMBERS of one or two classes -- which the root array alone can only
-;; answer by scanning every var of the function, once per member of the other
-;; class. `next` threads each class's members starting at its root (a root is
-;; always a member of its own class: roots only ever absorb), `-1` terminated,
-;; and `tail[root]` is the chain's last member, so a merge splices the loser's
-;; chain behind the winner's in O(1) and relabels only the loser's members.
-;; Every use is an AND over a pure pairwise test, so walking a chain decides
-;; exactly what the index scan did, in any order.
+;; Parent links are compressed on lookup and flattened for consumers after the
+;; move walk. The root remains the lowest member id. The independent member
+;; chain splices in constant time and lets the interval index visit only the
+;; members of a class.
 (define (compiler-reg-coalesce-chains-init!
   [next : (&mut next (__tl_dyn-array i64))]
   [tail : (&mut tail (__tl_dyn-array i64))]) : unit
@@ -8646,17 +8022,425 @@
       (set! member (array-ref next member)))
     ok))
 
-;; Per-pair join (LLVM joinVirtRegs structure): maintain a per-root merged COARSE
-;; interval [start,end] -- the union extent of the class members. Two roots with
-;; DISJOINT coarse extents provably have no interfering member pair (each member's
-;; segments lie within its coarse interval, which lies within the root extent), so
-;; they join in O(1) without the O(n^2) all-pairs class scan. This is a sound
-;; SUBSET of classes-compatible? (coarse-disjoint => segment-disjoint => every
-;; cross pair non-interfering; the class is type-homogeneous and src/dst types are
-;; already checked), so the coalescing RESULT is identical -- only the common
-;; disjoint case takes the fast path. When extents overlap, the exact
-;; classes-compatible? check still decides, preserving coalescing semantics
-;; precisely.
+;; Each index stores a class's intervals in start order. The subtree summary
+;; keeps the two greatest ends with distinct same-value tags so a prefix
+;; query can exclude the incoming value in logarithmic time.
+(defstruct CompilerRegCoalesceNode
+  (start i64)
+  (end i64)
+  (tag i64)
+  (left i64)
+  (right i64)
+  (best i64)
+  (second i64))
+
+(defstruct CompilerRegCoalesceTrees
+  (coarse i64)
+  (missing-segments i64)
+  (segments i64))
+
+(defstruct CompilerRegCoalesceGeometry
+  (roots (__tl_dyn-array CompilerRegCoalesceTrees))
+  (offsets (__tl_dyn-array i64))
+  (nodes (__tl_dyn-array CompilerRegCoalesceNode)))
+
+(define (compiler-reg-coalesce-geometry-empty) : CompilerRegCoalesceGeometry
+  (CompilerRegCoalesceGeometry
+    (__tl_make-array CompilerRegCoalesceTrees 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array CompilerRegCoalesceNode 0)))
+
+(define (compiler-reg-coalesce-geometry-init!
+  [geometry : (&mut CompilerRegCoalesceGeometry)]
+  [intervals : (& CompilerRegIntervalIndex)]
+  [count : i64]) : unit
+  (let
+    [offsets : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [cursor : i64 1]
+    (for [var (iterator.range 0 count)]
+      (set! (array-ref offsets var) cursor)
+      (+=
+        cursor
+        (+
+          1
+          (if (< var (array-length intervals.segments))
+            (let
+              [len : i64 (array-ref intervals.segments var).len]
+              (if (> len 0)
+                len
+                1))
+            1))))
+    (set! geometry.roots (__tl_make-array CompilerRegCoalesceTrees count))
+    (set! geometry.offsets offsets)
+    (set! geometry.nodes (__tl_make-array CompilerRegCoalesceNode cursor))
+    (set! (array-ref geometry.nodes 0).end -9223372036854775808)))
+
+(define (compiler-reg-coalesce-node-refresh!
+  [nodes : (&mut (__tl_dyn-array CompilerRegCoalesceNode))]
+  [node : i64]) : unit
+  (let
+    [left : i64 (array-ref nodes node).left]
+    [right : i64 (array-ref nodes node).right]
+    [candidates : (Array i64 4)
+      (array
+        (array-ref nodes left).best
+        (array-ref nodes left).second
+        (array-ref nodes right).best
+        (array-ref nodes right).second)]
+    [best : i64 node]
+    [second : i64 0]
+    (for [index (iterator.range 0 4)]
+      (let
+        [candidate : i64 (array-ref candidates index)]
+        [end : i64 (array-ref nodes candidate).end]
+        (when
+          (not (= candidate 0))
+          (if (> end (array-ref nodes best).end)
+            (begin
+              (when
+                (not
+                  (= (array-ref nodes candidate).tag (array-ref nodes best).tag))
+                (set! second best))
+              (set! best candidate))
+            (when
+              (and
+                (not
+                  (= (array-ref nodes candidate).tag (array-ref nodes best).tag))
+                (> end (array-ref nodes second).end))
+              (set! second candidate))))))
+    (set! (array-ref nodes node).best best)
+    (set! (array-ref nodes node).second second)))
+
+;; A deterministic permutation of dense node ids gives the treap's priorities
+;; independently of interval start order, including long monotone copy chains.
+(define (compiler-reg-coalesce-node-priority [node : i64]) : i64
+  (let
+    [mixed : i64
+      (bit-and (* (bit-xor node (shr node 16)) 0x45d9f3b) 0xffffffff)]
+    [mixed2 : i64
+      (bit-and (* (bit-xor mixed (shr mixed 16)) 0x45d9f3b) 0xffffffff)]
+    (bit-xor mixed2 (shr mixed2 16))))
+
+(define (compiler-reg-coalesce-tree-insert!
+  [nodes : (&mut (__tl_dyn-array CompilerRegCoalesceNode))]
+  [root : i64]
+  [node : i64]) : i64
+  (when (= root 0) (return node))
+  (let
+    [start : i64 (array-ref nodes node).start]
+    [root-start : i64 (array-ref nodes root).start]
+    [out : i64 root]
+    (if (or (< start root-start) (and (= start root-start) (< node root)))
+      (let
+        [child : i64
+          (compiler-reg-coalesce-tree-insert!
+            nodes
+            (array-ref nodes root).left
+            node)]
+        (if (<
+          (compiler-reg-coalesce-node-priority child)
+          (compiler-reg-coalesce-node-priority root))
+          (begin
+            (set! (array-ref nodes root).left (array-ref nodes child).right)
+            (set! (array-ref nodes child).right root)
+            (set! out child))
+          (set! (array-ref nodes root).left child)))
+      (let
+        [child : i64
+          (compiler-reg-coalesce-tree-insert!
+            nodes
+            (array-ref nodes root).right
+            node)]
+        (if (<
+          (compiler-reg-coalesce-node-priority child)
+          (compiler-reg-coalesce-node-priority root))
+          (begin
+            (set! (array-ref nodes root).right (array-ref nodes child).left)
+            (set! (array-ref nodes child).left root)
+            (set! out child))
+          (set! (array-ref nodes root).right child))))
+    (compiler-reg-coalesce-node-refresh! nodes root)
+    (unless (= out root) (compiler-reg-coalesce-node-refresh! nodes out))
+    out))
+
+(define (compiler-reg-coalesce-tree-end
+  [nodes : (& (__tl_dyn-array CompilerRegCoalesceNode))]
+  [root : i64]
+  [tag : i64]) : i64
+  (let
+    [best : i64 (array-ref nodes root).best]
+    (array-ref
+      nodes
+      (if (= (array-ref nodes best).tag tag)
+        (array-ref nodes root).second
+        best)).end))
+
+(define (compiler-reg-coalesce-tree-hits?
+  [nodes : (& (__tl_dyn-array CompilerRegCoalesceNode))]
+  [root : i64]
+  [start : i64]
+  [end : i64]
+  [tag : i64]) : bool
+  (when (= root 0) (return false))
+  (let
+    [node : CompilerRegCoalesceNode (array-ref nodes root)]
+    (if (>= node.start end)
+      (compiler-reg-coalesce-tree-hits? nodes node.left start end tag)
+      (or
+        (and (> node.end start) (not (= node.tag tag)))
+        (> (compiler-reg-coalesce-tree-end nodes node.left tag) start)
+        (compiler-reg-coalesce-tree-hits? nodes node.right start end tag)))))
+
+;; At zero, a parameter's preceding prologue point belongs to its range.
+(define (compiler-reg-coalesce-effective-start [start : i64]) : i64
+  (if (= start 0)
+    -1
+    start))
+
+(define (compiler-reg-coalesce-tag
+  [sv-parents : (&mut (__tl_dyn-array i64))]
+  [var : i64]) : i64
+  (let
+    [tag : i64 (compiler-reg-sv-find sv-parents var)]
+    (if (< tag 0)
+      (- -1 var)
+      tag)))
+
+(define (compiler-reg-coalesce-coarse-interval
+  [intervals : (& CompilerRegIntervalIndex)]
+  [var : i64]) : CompilerRegInterval
+  (match (compiler-reg-interval-index-lookup intervals var)
+    [(Some interval) interval]
+    [(No) (CompilerRegInterval var -9223372036854775808 9223372036854775807)]))
+
+(define (compiler-reg-coalesce-tree-add!
+  [nodes : (&mut (__tl_dyn-array CompilerRegCoalesceNode))]
+  [tree : i64]
+  [id : i64]
+  [start : i64]
+  [end : i64]
+  [tag : i64]) : i64
+  (set!
+    (array-ref nodes id)
+    (CompilerRegCoalesceNode
+      (compiler-reg-coalesce-effective-start start)
+      end
+      tag
+      0
+      0
+      id
+      0))
+  (compiler-reg-coalesce-tree-insert! nodes tree id))
+
+(define (compiler-reg-coalesce-index-var!
+  [geometry : (&mut CompilerRegCoalesceGeometry)]
+  [trees : CompilerRegCoalesceTrees]
+  [intervals : (& intervals CompilerRegIntervalIndex)]
+  [var : i64]
+  [tag : i64]) : CompilerRegCoalesceTrees
+  (let
+    [id : i64 (array-ref geometry.offsets var)]
+    [coarse : CompilerRegInterval
+      (compiler-reg-coalesce-coarse-interval intervals var)]
+    [out : CompilerRegCoalesceTrees trees]
+    (set!
+      out.coarse
+      (compiler-reg-coalesce-tree-add!
+        (&mut geometry.nodes)
+        out.coarse
+        id
+        coarse.start
+        coarse.end
+        tag))
+    (if (and
+      (< var (array-length intervals.segments))
+      (> (array-ref intervals.segments var).len 0))
+      (let
+        [segments : (& intervals CompilerRegIntervalSeq)
+          (& (array-ref intervals.segments var))]
+        (for [i (iterator.range 0 segments.len)]
+          (set!
+            out.segments
+            (compiler-reg-coalesce-tree-add!
+              (&mut geometry.nodes)
+              out.segments
+              (+ id i 1)
+              (array-ref segments.slots i).start
+              (array-ref segments.slots i).end
+              tag))))
+      (set!
+        out.missing-segments
+        (compiler-reg-coalesce-tree-add!
+          (&mut geometry.nodes)
+          out.missing-segments
+          (+ id 1)
+          coarse.start
+          coarse.end
+          tag)))
+    out))
+
+(define (compiler-reg-coalesce-index-chain!
+  [geometry : (&mut CompilerRegCoalesceGeometry)]
+  [trees : CompilerRegCoalesceTrees]
+  [next : (& (__tl_dyn-array i64))]
+  [intervals : (& intervals CompilerRegIntervalIndex)]
+  [sv-parents : (&mut (__tl_dyn-array i64))]
+  [head : i64]) : CompilerRegCoalesceTrees
+  (let
+    [member : i64 head]
+    [out : CompilerRegCoalesceTrees trees]
+    (while (>= member 0)
+      (set!
+        out
+        (compiler-reg-coalesce-index-var!
+          geometry
+          out
+          intervals
+          member
+          (compiler-reg-coalesce-tag sv-parents member)))
+      (set! member (array-ref next member)))
+    out))
+
+(define (compiler-reg-coalesce-index-hits-var?
+  [geometry : (& CompilerRegCoalesceGeometry)]
+  [trees : CompilerRegCoalesceTrees]
+  [intervals : (& intervals CompilerRegIntervalIndex)]
+  [var : i64]
+  [strict : bool]
+  [tag : i64]) : bool
+  (let
+    [coarse : CompilerRegInterval
+      (compiler-reg-coalesce-coarse-interval intervals var)]
+    [has-segments? : bool
+      (and
+        (not strict)
+        (< var (array-length intervals.segments))
+        (> (array-ref intervals.segments var).len 0))]
+    (when
+      (compiler-reg-coalesce-tree-hits?
+        (& geometry.nodes)
+        (if has-segments?
+          trees.missing-segments
+          trees.coarse)
+        (compiler-reg-coalesce-effective-start coarse.start)
+        coarse.end
+        tag)
+      (return true))
+    (when
+      has-segments?
+      (let
+        [segments : (& intervals CompilerRegIntervalSeq)
+          (& (array-ref intervals.segments var))]
+        (for [i (iterator.range 0 segments.len)]
+          (let
+            [start : i64 (array-ref segments.slots i).start]
+            [end : i64 (array-ref segments.slots i).end]
+            (when
+              (compiler-reg-coalesce-tree-hits?
+                (& geometry.nodes)
+                trees.segments
+                (compiler-reg-coalesce-effective-start start)
+                end
+                tag)
+              (return true))))))
+    false))
+
+;; Keep the pair test for small joins. Larger joins probe the smaller class
+;; against the bigger class's index; extending that index touches just the
+;; absorbed members. Strict queries use the coarse index. Segmented queries
+;; use coarse intervals only for pairs lacking segments on either side.
+(define (compiler-reg-coalesce-index-compatible?
+  [geometry : (&mut CompilerRegCoalesceGeometry)]
+  [next : (& (__tl_dyn-array i64))]
+  [intervals : (& CompilerRegIntervalIndex)]
+  [facts : (& CompilerRegCoalesceFacts)]
+  [small : i64]
+  [large : i64]
+  [large-size : i64]
+  [strict : bool]
+  [sv-parents : (&mut (__tl_dyn-array i64))]) : bool
+  (when
+    (<= large-size 8)
+    (return
+      (compiler-reg-coalesce-map-classes-compatible?
+        next
+        intervals
+        facts
+        small
+        large
+        strict
+        sv-parents)))
+  (when
+    (= (array-length geometry.roots) 0)
+    (compiler-reg-coalesce-geometry-init!
+      geometry
+      intervals
+      (array-length next)))
+  (let
+    [trees : CompilerRegCoalesceTrees
+      (CompilerRegCoalesceTrees
+        (array-ref geometry.roots large).coarse
+        (array-ref geometry.roots large).missing-segments
+        (array-ref geometry.roots large).segments)]
+    [member : i64 small]
+    (when
+      (= trees.coarse 0)
+      (set!
+        trees
+        (compiler-reg-coalesce-index-chain!
+          geometry
+          trees
+          next
+          intervals
+          sv-parents
+          large))
+      (set! (array-ref geometry.roots large) trees))
+    (while (>= member 0)
+      (when
+        (compiler-reg-coalesce-index-hits-var?
+          geometry
+          trees
+          intervals
+          member
+          strict
+          (compiler-reg-coalesce-tag sv-parents member))
+        (return false))
+      (set! member (array-ref next member)))
+    true))
+
+(define (compiler-reg-coalesce-index-merge!
+  [geometry : (&mut CompilerRegCoalesceGeometry)]
+  [next : (& (__tl_dyn-array i64))]
+  [intervals : (& CompilerRegIntervalIndex)]
+  [sv-parents : (&mut (__tl_dyn-array i64))]
+  [small : i64]
+  [large : i64]
+  [winner : i64]) : unit
+  (when
+    (> (array-length geometry.roots) 0)
+    (let
+      [trees : CompilerRegCoalesceTrees
+        (CompilerRegCoalesceTrees
+          (array-ref geometry.roots large).coarse
+          (array-ref geometry.roots large).missing-segments
+          (array-ref geometry.roots large).segments)]
+      (set! (array-ref geometry.roots small) (CompilerRegCoalesceTrees 0 0 0))
+      (set! (array-ref geometry.roots large) (CompilerRegCoalesceTrees 0 0 0))
+      (when
+        (not (= trees.coarse 0))
+        (set!
+          (array-ref geometry.roots winner)
+          (compiler-reg-coalesce-index-chain!
+            geometry
+            trees
+            next
+            intervals
+            sv-parents
+            small))))))
+
+;; Cache the coarse extent of each class. A disjoint extent can accept a
+;; join immediately after the endpoint test. Otherwise the class query
+;; checks individual live-range holes and same-value tags.
 (define (compiler-reg-coalesce-init-coarse!
   [root-start : (&mut root-start (__tl_dyn-array i64))]
   [root-end : (&mut root-end (__tl_dyn-array i64))]
@@ -8724,13 +8508,9 @@
     (if (> loser-end winner-end)
       (set! (array-ref root-end winner) loser-end)
       unit))
-  (let
-    [member : i64 loser]
-    (while (>= member 0)
-      (set! (array-ref parents member) winner)
-      (set! member (array-ref next member)))
-    (set! (array-ref next (array-ref tail winner)) loser)
-    (set! (array-ref tail winner) (array-ref tail loser))))
+  (set! (array-ref parents loser) winner)
+  (set! (array-ref next (array-ref tail winner)) loser)
+  (set! (array-ref tail winner) (array-ref tail loser)))
 
 (define (compiler-reg-coalesce-map-try-merge!
   [parents : (__tl_dyn-array i64)]
@@ -8739,6 +8519,7 @@
   [tail : (__tl_dyn-array i64)]
   [root-start : (__tl_dyn-array i64)]
   [root-end : (__tl_dyn-array i64)]
+  [geometry : (&mut CompilerRegCoalesceGeometry)]
   [intervals : (& intervals CompilerRegIntervalIndex)]
   [facts : (& facts CompilerRegCoalesceFacts)]
   [left : i64]
@@ -8746,58 +8527,80 @@
   [strict : bool]
   [sv-parents : (&mut sv-parents (__tl_dyn-array i64))]) : bool
   (let
-    [left-root : i64 (compiler-reg-coalesce-map-root-from-parents parents left)]
-    [right-root : i64
-      (compiler-reg-coalesce-map-root-from-parents parents right)]
-    (cond
-      [(or (< left-root 0) (< right-root 0) (= left-root right-root)) false]
-      [(not
-          (compiler-reg-coalesce-vars-compatible?
-            intervals
-            facts
-            left
-            right
-            strict
-            sv-parents))
-        false]
-      [(or
-          (and
-            (= (array-ref sizes left-root) 1)
-            (= (array-ref sizes right-root) 1))
-          ;; per-pair join fast path: disjoint merged extents => trivially legal.
-          (compiler-reg-coalesce-coarse-disjoint?
-            root-start
-            root-end
-            left-root
-            right-root)
-          (compiler-reg-coalesce-map-classes-compatible?
-            next
-            intervals
-            facts
-            left-root
-            right-root
-            strict
-            sv-parents))
-        (let
-          [winner : i64
-            (if (< left-root right-root)
+    [left-root : i64 (compiler-reg-sv-find (&mut parents) left)]
+    [right-root : i64 (compiler-reg-sv-find (&mut parents) right)]
+    (when
+      (or (< left-root 0) (< right-root 0) (= left-root right-root))
+      (return false))
+    (let
+      [left-smaller? : bool
+        (< (array-ref sizes left-root) (array-ref sizes right-root))]
+      [small : i64
+        (if left-smaller?
+          left-root
+          right-root)]
+      [large : i64
+        (if left-smaller?
+          right-root
+          left-root)]
+      (cond
+        [(not
+            (compiler-reg-coalesce-vars-compatible?
+              intervals
+              facts
+              left
+              right
+              strict
+              sv-parents))
+          false]
+        [(or
+            (and
+              (= (array-ref sizes left-root) 1)
+              (= (array-ref sizes right-root) 1))
+            ;; per-pair join fast path: disjoint merged extents => trivially legal.
+            (compiler-reg-coalesce-coarse-disjoint?
+              root-start
+              root-end
               left-root
-              right-root)]
-          [loser : i64
-            (if (< left-root right-root)
-              right-root
-              left-root)]
-          (compiler-reg-coalesce-map-merge-root-into!
-            parents
-            sizes
-            next
-            tail
-            root-start
-            root-end
-            winner
-            loser)
-          true)]
-      [else false])))
+              right-root)
+            (compiler-reg-coalesce-index-compatible?
+              geometry
+              next
+              intervals
+              facts
+              small
+              large
+              (array-ref sizes large)
+              strict
+              sv-parents))
+          (let
+            [winner : i64
+              (if (< left-root right-root)
+                left-root
+                right-root)]
+            [loser : i64
+              (if (< left-root right-root)
+                right-root
+                left-root)]
+            (compiler-reg-coalesce-index-merge!
+              geometry
+              next
+              intervals
+              sv-parents
+              small
+              large
+              winner)
+            (compiler-reg-coalesce-map-merge-root-into!
+              parents
+              sizes
+              next
+              tail
+              root-start
+              root-end
+              winner
+              loser)
+            true)]
+        [else false]))))
 
 (define (compiler-reg-coalesce-map-merge-moves!
   [parents : (__tl_dyn-array i64)]
@@ -8807,6 +8610,7 @@
   [root-start : (__tl_dyn-array i64)]
   [root-end : (__tl_dyn-array i64)]
   [moves : (& moves CompilerRegMoveSeq)]
+  [geometry : (&mut CompilerRegCoalesceGeometry)]
   [intervals : (& intervals CompilerRegIntervalIndex)]
   [facts : (& facts CompilerRegCoalesceFacts)]
   [changed : bool]
@@ -8826,6 +8630,7 @@
             (compiler-reg-global-shared-view tail)
             (compiler-reg-global-shared-view root-start)
             (compiler-reg-global-shared-view root-end)
+            geometry
             intervals
             facts
             item.src
@@ -8844,6 +8649,7 @@
   [root-start : (__tl_dyn-array i64)]
   [root-end : (__tl_dyn-array i64)]
   [moves : (& moves CompilerRegMoveSeq)]
+  [geometry : (&mut CompilerRegCoalesceGeometry)]
   [intervals : (& intervals CompilerRegIntervalIndex)]
   [facts : (& facts CompilerRegCoalesceFacts)]
   [sv-parents : (& (__tl_dyn-array i64))]) : unit
@@ -8855,6 +8661,7 @@
     root-start
     root-end
     moves
+    geometry
     intervals
     facts
     false
@@ -8881,6 +8688,8 @@
       [root-end : (__tl_dyn-array i64) (__tl_make-array i64 n)]
       [next : (__tl_dyn-array i64) (__tl_make-array i64 n)]
       [tail : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+      [geometry : CompilerRegCoalesceGeometry
+        (compiler-reg-coalesce-geometry-empty)]
       [facts : CompilerRegCoalesceFacts
         (compiler-reg-coalesce-facts-build intervals types group-vars n)]
       (compiler-reg-coalesce-map-init! (&mut parents) (&mut sizes) 0)
@@ -8899,9 +8708,12 @@
         root-start
         root-end
         moves
+        (&mut geometry)
         intervals
         (& facts)
         sv-parents)
+      (for [var (iterator.range 0 n)]
+        (compiler-reg-sv-find (&mut parents) var))
       (CompilerRegCoalesceMap parents))))
 
 (define (compiler-reg-assignment-table-empty?
@@ -11115,7 +10927,7 @@
 ;; through a shared helper: that helper would be a real call on the hottest
 ;; edge of the pass (P28's single-caller inlining cliff -- several callers here
 ;; would keep it out of line), so the body is written out the way
-;; compiler-reg-extend-segment-after-words! spells its segment bridge inline.
+;; avoids another call for each set bit.
 ;; `marks` keeps the boolean "referenced at all" fact and `refs` counts one
 ;; reference per visited value; the frame-order pass ranks a frame's colours by
 ;; those counts. Both stores ride the one walk: a second walk that only counted

@@ -61,11 +61,39 @@
             (cast 32 : u8)))))
     output))
 
-(define (encode
+;; Layout validation must precede this shared header emission.
+(define (append-header
+  [bytes : buf.ByteBuf]
+  [name : (& str)]
+  [metadata : (& (Array i64 4))]
+  [size : i64]
+  [profile : (& p archive.ArchiveProfile)]) : buf.ByteBuf
+  (set! bytes (buf.append-bytes bytes (buf.str-as-bytes name)))
+  (for [field (iterator.range 0 5)]
+    (let
+      [rule : (& p archive.ArchiveNumberRule)
+        (& (array-ref profile.numbers field))]
+      (set!
+        bytes
+        (append-number
+          bytes
+          (if (= field 4)
+            size
+            (array-ref metadata field))
+          rule.radix
+          (array-ref archive.field-widths field)))))
+  (buf.append-bytes bytes (buf.str-as-bytes "`\n")))
+
+(defenum ArchiveBufferResult
+  (:must-use)
+  (Buffer buf.ByteBuf)
+  (BufferFailed archive.ArchiveError))
+
+(define (encode-buffer
   [members : (& m (Slice ArchiveEncodeMember))]
   [identity : archive.ArchiveIdentity]
   [profile : (& p archive.ArchiveProfile)]
-  [limits : archive.ArchiveLimits]) : ArchiveOutputResult
+  [limits : archive.ArchiveLimits]) : ArchiveBufferResult
   (let
     [count : i64 (array-length members)]
     [patterns : i64 (array-length profile.special-names)]
@@ -75,14 +103,14 @@
     (unless
       (archive.valid-limits? (& limits))
       (return
-        (OutputFailed (archive.ArchiveError (InvalidLimits) identity -1 0))))
+        (BufferFailed (archive.ArchiveError (InvalidLimits) identity -1 0))))
     (when
       (> total limits.max-input-bytes)
-      (return (OutputFailed (archive.ArchiveError (InputLimit) identity -1 0))))
+      (return (BufferFailed (archive.ArchiveError (InputLimit) identity -1 0))))
     (match (archive.check-profile profile work)
       [(ProfileReady remaining) (set! work remaining)]
       [(ProfileFailed kind offset)
-        (return (OutputFailed (archive.ArchiveError kind identity -1 offset)))])
+        (return (BufferFailed (archive.ArchiveError kind identity -1 offset)))])
     ;; Validate the entire plan and reserve all output work before allocating.
     (for [index (iterator.range 0 count)]
       (let
@@ -92,23 +120,23 @@
         (when
           (>= index limits.max-members)
           (return
-            (OutputFailed
+            (BufferFailed
               (archive.ArchiveError (MemberLimit) identity index total))))
         (when
           (>= index (/ limits.max-retained-bytes archive.retained-member-bytes))
           (return
-            (OutputFailed
+            (BufferFailed
               (archive.ArchiveError (RetainedLimit) identity index total))))
         (when
           (or (< work 120) (> patterns (/ (- work 120) 16)))
           (return
-            (OutputFailed
+            (BufferFailed
               (archive.ArchiveError (WorkLimit) identity index total))))
         (set! work (- (- work 120) (* patterns 16)))
         (unless
           (archive.valid-name? (& member.raw-name) profile.ascii-names)
           (return
-            (OutputFailed (archive.ArchiveError (BadName) identity index total))))
+            (BufferFailed (archive.ArchiveError (BadName) identity index total))))
         (for [field (iterator.range 0 5)]
           (unless
             (number-fits?
@@ -118,7 +146,7 @@
               (array-ref archive.field-widths field)
               (& (array-ref profile.numbers field)))
             (return
-              (OutputFailed
+              (BufferFailed
                 (archive.ArchiveError
                   (InvalidEncoder)
                   identity
@@ -129,7 +157,7 @@
           (when
             (>= specials limits.max-special-members)
             (return
-              (OutputFailed
+              (BufferFailed
                 (archive.ArchiveError (SpecialLimit) identity index total))))
           (+= specials 1))
         ;; Subtraction checks make each subsequent addition representable.
@@ -138,20 +166,20 @@
             (< (- limits.max-input-bytes total) 60)
             (> size (- (- limits.max-input-bytes total) 60)))
           (return
-            (OutputFailed
+            (BufferFailed
               (archive.ArchiveError (InputLimit) identity index total))))
         (set! total (+ (+ total 60) size))
         (when
           (> pad (- limits.max-input-bytes total))
           (return
-            (OutputFailed
+            (BufferFailed
               (archive.ArchiveError (InputLimit) identity index total))))
         (+= total pad)))
-    ;; Zero-initialization, writes and the final String copy are all bounded.
+    ;; Bound zero-initialization, writes and compatibility conversion.
     (when
       (> total (/ work 3))
       (return
-        (OutputFailed (archive.ArchiveError (WorkLimit) identity -1 total))))
+        (BufferFailed (archive.ArchiveError (WorkLimit) identity -1 total))))
     (let
       [output : buf.ByteBuf (buf.with-capacity total)]
       (set! output (buf.append-bytes output (buf.str-as-bytes "!<arch>\n")))
@@ -162,28 +190,28 @@
           [size : i64 (string.string-length (& member.payload))]
           (set!
             output
-            (buf.append-bytes output (buf.str-as-bytes (& member.raw-name))))
-          (for [field (iterator.range 0 5)]
-            (let
-              [rule : (& p archive.ArchiveNumberRule)
-                (& (array-ref profile.numbers field))]
-              (set!
-                output
-                (append-number
-                  output
-                  (if (= field 4)
-                    size
-                    (array-ref member.metadata field))
-                  rule.radix
-                  (array-ref archive.field-widths field)))))
-          (set! output (buf.append-bytes output (buf.str-as-bytes "`\n")))
+            (append-header
+              output
+              (& member.raw-name)
+              (& member.metadata)
+              size
+              profile))
           (set!
             output
             (buf.append-bytes output (buf.str-as-bytes (& member.payload))))
           (when
             (!= (% size 2) 0)
             (set! output (buf.push output (cast 10 : u8))))))
-      (Output (buf.to-string output)))))
+      (Buffer output))))
+
+(define (encode
+  [members : (& m (Slice ArchiveEncodeMember))]
+  [identity : archive.ArchiveIdentity]
+  [profile : (& p archive.ArchiveProfile)]
+  [limits : archive.ArchiveLimits]) : ArchiveOutputResult
+  (match (encode-buffer members identity profile limits)
+    [(Buffer bytes) (Output (buf.to-string bytes))]
+    [(BufferFailed error) (OutputFailed error)]))
 
 (define (append-hex [output : buf.ByteBuf] [value : u64] [digits : i64]) : buf.ByteBuf
   (let

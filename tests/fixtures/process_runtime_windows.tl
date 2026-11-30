@@ -214,8 +214,39 @@
           3221225477
           37)))))
 
+(define (bounded-byte-stream [first : u8]) : String
+  (let
+    [bytes : (__tl_dyn-array u8) (__tl_make-array u8 3)]
+    (set! (array-ref bytes 0) first)
+    (set! (array-ref bytes 2) (cast 255 : u8))
+    (unsafe
+      (string-from-bytes (io.array-const-ptr bytes) 3))))
+
+(unsafe
+  (define (bounded-peer [name : String]) : i64
+    (unsafe
+      (let
+        [ready : i64
+          (release-event (& (str_cat.str-cat (string.copy (& name)) "-ready")))]
+        [release : i64 (release-event (& name))]
+        (io.print "{}" (bounded-byte-stream (cast 65 : u8)))
+        (io.eprint "{}" (bounded-byte-stream (cast 66 : u8)))
+        (test.assert-true (!= (set-event ready) 0) "bounded peer ready")
+        (test.assert-i64-eq
+          (cast (wait-single release 15000) : i64)
+          0
+          "bounded peer released")
+        (test.assert-true
+          (!= (close-handle release) 0)
+          "peer closes release event")
+        (test.assert-true (!= (close-handle ready) 0) "peer closes ready event")
+        3221225477))))
+
 (define (child [mode : String]) : i64
   (cond
+    [(string.eq (& mode) "bounded")
+      (unsafe
+        (bounded-peer (io.arg 2)))]
     [(string.eq (& mode) "async-one")
       (unsafe
         (async-peer true))]
@@ -393,6 +424,136 @@
         (test.assert-true
           (!= (close-handle ready) 0)
           "close parent ready event")))))
+
+(define (expect-bounded-error
+  [result : process.ProcessWaitResult]
+  [message : String]) : unit
+  (match result
+    [(ProcessWaitErr error)
+      (test.assert-string-eq
+        (& (process.error-message error))
+        (& message)
+        "bounded wait error")]
+    [_ (io.panic "expected bounded wait error")]))
+
+(define (expect-bounded-output
+  [result : process.ResultProcessOutput]
+  [status : i64]) : unit
+  (expect
+    result
+    status
+    (bounded-byte-stream (cast 65 : u8))
+    (bounded-byte-stream (cast 66 : u8))))
+
+(unsafe
+  (define (assert-bounded-lifecycle [mode : i64]) : unit
+    (unsafe
+      (let
+        [name : String
+          (str_cat.str-cat
+            "TypeLispBounded-"
+            (string.int->string (cast (get-pid) : i64)))]
+        [ready : i64
+          (release-event (& (str_cat.str-cat (string.copy (& name)) "-ready")))]
+        [release : i64 (release-event (& name))]
+        (with
+          ([child
+              (start-child
+                (process.command-with-stdin
+                  (process.command-with-arg (command "bounded") name)
+                  (payload)))
+              process.cleanup-process-child])
+          (test.assert-i64-eq
+            (cast (wait-single ready 15000) : i64)
+            0
+            "wait for bounded peer")
+          (expect-bounded-error
+            (process.wait-for (&mut child) -1)
+            "process: wait duration must be nonnegative")
+          (cfg
+            process-windows-test-hooks
+            (begin
+              (process_runtime.windows-test-arm 17 1 0)
+              (expect-bounded-error
+                (process.wait-for (&mut child) 0)
+                "process: WaitForSingleObject failed (1234)"))
+            unit)
+          (if (= mode 2)
+            (with
+              ([timed
+                  (process.wait-for (&mut child) 0)
+                  process.cleanup-process-wait-result])
+              (match (& timed)
+                [(ProcessWaitTimeout _) unit]
+                [_ (io.panic "expected a dropped timeout")])
+              (test.assert-true
+                (!= (set-event release) 0)
+                "release dropped peer"))
+            (match (process.wait-for
+              (&mut child)
+              (if (= mode 0)
+                0
+                20))
+              [(ProcessWaitTimeout timeout-child)
+                (with
+                  ([live timeout-child process.cleanup-process-child])
+                  (expect-bounded-error
+                    (process.wait-for (&mut child) 0)
+                    "process: invalid or consumed child capability")
+                  (if (= mode 0)
+                    (begin
+                      (test.assert-true
+                        (!= (set-event release) 0)
+                        "release natural peer")
+                      (match (process.wait-for (&mut live) 9223372036854775807)
+                        [(ProcessWaitReady output)
+                          (expect-bounded-output
+                            (process.OkProcessOutput output)
+                            3221225477)]
+                        [_ (io.panic "large wait missed natural completion")]))
+                    (begin
+                      (cfg
+                        process-windows-test-hooks
+                        (begin
+                          (process_runtime.windows-test-arm 32 1 0)
+                          (match (process.terminate-and-wait (&mut live))
+                            [(ErrProcessOutput error)
+                              (test.assert-string-eq
+                                (& (process.error-message error))
+                                "process: TerminateProcess failed (1234)"
+                                "termination failure retains owner")]
+                            [_ (io.panic "injected termination succeeded")]))
+                        unit)
+                      (cfg
+                        process-windows-test-hooks
+                        (begin
+                          (process_runtime.windows-test-arm 17 1 0)
+                          (match (process.terminate-and-wait (&mut live))
+                            [(ErrProcessOutput error)
+                              (test.assert-string-eq
+                                (& (process.error-message error))
+                                "process: WaitForSingleObject failed (1234)"
+                                "failed reap retains owner")]
+                            [_ (io.panic "injected termination wait succeeded")])
+                          (match (process.wait-for (&mut live) 5000)
+                            [(ProcessWaitReady output)
+                              (expect-bounded-output
+                                (process.OkProcessOutput output)
+                                1)]
+                            [_ (io.panic "failed reap lost child")]))
+                        (expect-bounded-output
+                          (process.terminate-and-wait (&mut live))
+                          1))))
+                  (expect-bounded-error
+                    (process.wait-for (&mut live) 0)
+                    "process: invalid or consumed child capability"))]
+              [_ (io.panic "expected live bounded child")])))
+        (test.assert-true
+          (!= (close-handle release) 0)
+          "parent closes release event")
+        (test.assert-true
+          (!= (close-handle ready) 0)
+          "parent closes ready event")))))
 
 (define (assert-async-drop) : unit
   (with
@@ -758,10 +919,15 @@
           0
           "short write injection consumed"))
       unit)
+    (unsafe
+      (assert-bounded-lifecycle 0)
+      (assert-bounded-lifecycle 2))
     (let
       [jobs : i64 0]
       (while (< jobs 32)
         (assert-async-drop)
+        (unsafe
+          (assert-bounded-lifecycle 1))
         (with
           ([child
               (start-child (command "simple"))

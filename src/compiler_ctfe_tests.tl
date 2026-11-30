@@ -4685,7 +4685,10 @@
         (if (ast.ast-node-pool-has-active-context?)
           (Some (ast.ast-node-pool-context-active-live))
           (None))]
-      (when (= source 2) (ast.ast-node-pool-context-install! caller-pools))
+      (when
+        (= source 2)
+        (unsafe
+          (ast.ast-node-pool-context-install! caller-pools)))
       (let
         [ok? : bool
           (match (ctfe.compiler-ctfe-eval
@@ -4721,7 +4724,9 @@
         (when
           (= source 2)
           (match previous
-            [(Some pools) (ast.ast-node-pool-context-install! pools)]
+            [(Some pools)
+              (unsafe
+                (ast.ast-node-pool-context-install! pools))]
             [(None) (ast.ast-node-pool-active-context-clear!)]))
         ok?))))
 

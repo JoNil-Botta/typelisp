@@ -2919,21 +2919,19 @@
   (source_overlay.compiler-source-canonical-path (& provider.overlay.cwd) path))
 
 (define (compiler-load-fetched-source
-  [state : (& state CompilerLoadSessionState)]
+  [paths : (& paths cli_option.CompilerInvocationPaths)]
   [path : (& str)])
   (:cold) : package_cache_core.PackageSourceMembership
   (let
-    [sources : (& state package_cache_core.PackageSourceInputs)
-      (& state.invocation-paths.fetched-sources)]
+    [sources : (& paths package_cache_core.PackageSourceInputs)
+      (& paths.fetched-sources)]
     (when (= sources.indexes.len 0) (return OutsideCheckout))
     (let
       [canonical
-        (source_overlay.compiler-source-canonical-path
-          (& state.invocation-paths.cwd)
-          path)]
+        (source_overlay.compiler-source-canonical-path (& paths.cwd) path)]
       (for [i (iterator.range 0 sources.indexes.len)]
         (let
-          [index : (& state package_cache_core.PackageSourceIndex)
+          [index : (& paths package_cache_core.PackageSourceIndex)
             (& (array-ref sources.indexes.slots i))]
           (when
             (source_overlay.compiler-source-path-under?
@@ -2956,7 +2954,7 @@
 (define (compiler-load-expected-source-blob
   [state : (& CompilerLoadSessionState)]
   [path : (& str)]) : io.ResultIoString
-  (match (compiler-load-fetched-source state path)
+  (match (compiler-load-fetched-source (& state.invocation-paths) path)
     [(OutsideCheckout) (OkIoString "")]
     [(Tracked id) (OkIoString id)]
     [(Untracked) (ErrIoString (IoInvalidPath (string.copy path)))]))
@@ -18287,7 +18285,7 @@
 (define (compiler-load-manifest-present? [path : (& str)]) : bool
   (when
     (match (compiler-load-fetched-source
-      (& compiler-load-active-session-state)
+      (& compiler-load-active-session-state.invocation-paths)
       path)
       [(Untracked) true]
       [_ false])
@@ -18329,8 +18327,22 @@
           (& provider.overlay)
           (& (compiler-load-source-provider-canonical-path (& provider) path)))
         0))
-      (OkIoString (compiler-load-session-read-source-text path))
+      (compiler-load-session-try-read-source-text path)
       (compiler-load-session-try-read-input-text path true))))
+
+(define (compiler-load-parse-acquired-manifest
+  [path : (& str)]
+  [source : (& str)]) : ResultCompilerPkgManifestDiagnostic
+  (let
+    [manifest
+      (try
+        (compiler-load-parse-manifest-diagnostic-infer-kind
+          (string.copy path)
+          source))]
+    (set!
+      manifest.entry-boundary
+      (compiler-load-acquire-entry-boundary path (& manifest.entry)))
+    (Ok manifest)))
 
 (define (compiler-load-capture-manifest-input
   [path : (& str)]
@@ -18346,14 +18358,8 @@
       (compiler-load-canonical-path path)
       (match (compiler-load-manifest-source path)
         [(OkIoString source)
-          (match (compiler-load-parse-manifest-diagnostic-infer-kind
-            (string.copy path)
-            (& source))
-            [(Ok manifest)
-              (set!
-                manifest.entry-boundary
-                (compiler-load-acquire-entry-boundary path (& manifest.entry)))
-              (Admitted manifest)]
+          (match (compiler-load-parse-acquired-manifest path (& source))
+            [(Ok manifest) (Admitted manifest)]
             [(Err diag)
               (let
                 [rendered : String
@@ -18401,6 +18407,9 @@
 
 (define (compiler-load-render-manifest-diagnostic
   [diag : cdiag.CompilerDiagnostic]) : String
+  (when
+    (cdiag.compiler-diagnostic-source-read-failure? (& diag))
+    (return (cdiag.compiler-diagnostic-render-tool-source (& diag))))
   (let
     [path : String (cdiag.compiler-diagnostic-path (& diag))]
     [frozen : i64 (compiler-load-manifest-input-index (& path))]
@@ -18410,11 +18419,9 @@
         (compiler-load-render-captured-manifest-diagnostic
           (& (array-ref compiler-load-active-session-state.manifests frozen))
           diag)))
-    (if (io.file-exists? (string.copy (& path)))
-      (cdiag.compiler-diagnostic-render-source
-        diag
-        (compiler-load-session-read-source-text (& path)))
-      (cdiag.compiler-diagnostic-render-tool-source (& diag)))))
+    (match (compiler-load-manifest-source (& path))
+      [(OkIoString text) (cdiag.compiler-diagnostic-render-source diag text)]
+      [(ErrIoString _) (cdiag.compiler-diagnostic-render-tool-source (& diag))])))
 
 ;; Package errors can point to binary artifacts or a checkout directory.
 ;; Only manifest errors use the manifest snapshot for source snippets.

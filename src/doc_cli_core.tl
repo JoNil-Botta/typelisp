@@ -953,6 +953,7 @@
         [(Err failure) (return (Err failure))])]
     [graph
       (match (build_cli_core.build-package-dependency-graph
+        paths
         (string.copy (& path))
         (& declared-deps)
         (& resolved.deps))

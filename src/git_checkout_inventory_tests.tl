@@ -44,11 +44,18 @@
         (and
           (= (inv.git-inventory-format-tag (& decoded.format)) format)
           (= (array-length decoded.entries) count)
-          (= (inv.git-inventory-has-file? (& decoded) "dir/plain") (> count 0))
-          (= (inv.git-inventory-has-file? (& decoded) "run") (> count 0))
-          (not (inv.git-inventory-has-file? (& decoded) "dir"))
-          (not (inv.git-inventory-has-file? (& decoded) "Dir/plain"))
-          (not (inv.git-inventory-has-file? (& decoded) "target/extra.tl"))
+          (=
+            (not
+              (string.eq (inv.git-inventory-file-id (& decoded) "dir/plain") ""))
+            (> count 0))
+          (=
+            (not (string.eq (inv.git-inventory-file-id (& decoded) "run") ""))
+            (> count 0))
+          (string.eq (inv.git-inventory-file-id (& decoded) "dir") "")
+          (string.eq (inv.git-inventory-file-id (& decoded) "Dir/plain") "")
+          (string.eq
+            (inv.git-inventory-file-id (& decoded) "target/extra.tl")
+            "")
           (match (inv.git-inventory-encode (& decoded))
             [(Err _) false]
             [(Ok encoded) (string.eq (& encoded) (& binary))]))])))

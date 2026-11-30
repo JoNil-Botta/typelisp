@@ -52,10 +52,10 @@
     [(Regular) 2]
     [(Executable) 3]))
 
-(define (git-inventory-has-file?
+(define (git-inventory-file-id
   [inventory : (& owner GitCheckoutInventory)]
   [path : (& str)])
-  (:cold) : bool
+  (:cold) : String
   (for [i (iterator.range 0 (array-length inventory.entries))]
     (let
       [entry : (& owner GitInventoryEntry) (& (array-ref inventory.entries i))]
@@ -63,10 +63,9 @@
         (string.eq (& entry.path) path)
         (return
           (match (& entry.kind)
-            [(Directory) false]
-            [(Regular) true]
-            [(Executable) true])))))
-  false)
+            [(Directory) ""]
+            [(or (Regular) (Executable)) (string.copy (& entry.object-id))])))))
+  "")
 
 (define (git-inventory-path-valid? [path : (& str)])
   (:cold) : bool

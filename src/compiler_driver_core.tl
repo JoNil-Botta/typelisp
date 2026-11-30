@@ -6262,12 +6262,18 @@
   (:cold) : compiler_diagnostic.CompilerDiagnosticSource
   (if (string.eq path "")
     (compiler_diagnostic.compiler-diagnostic-source-unavailable)
-    (match (io.try-read-file path)
-      [(OkIoBytes source)
-        (compiler_diagnostic.compiler-diagnostic-source-index
-          (byte_buf.to-string source))]
-      [(ErrIoBytes _)
-        (if (compiler_load.compiler-load-embedded-stdlib-provider-path? path)
+    (match (compiler_load.compiler-load-session-try-read-source-text path)
+      [(OkIoString text)
+        (compiler_diagnostic.compiler-diagnostic-source-index text)]
+      [(ErrIoString _)
+        (if (and
+          (compiler_load.compiler-load-embedded-stdlib-provider-path? path)
+          (compiler_load.compiler-load-source-absent? path)
+          (match (compiler_load.compiler-load-expected-source-blob
+            (& compiler_load.compiler-load-active-session-state)
+            path)
+            [(OkIoString id) (= (string.string-length (& id)) 0)]
+            [_ false]))
           (match (compiler_load.compiler-load-embedded-stdlib-source-for-path
             path)
             [(embedded_stdlib.CompilerEmbeddedStdlibSomeSource text)
@@ -6276,21 +6282,18 @@
               (compiler_diagnostic.compiler-diagnostic-source-unavailable)])
           (compiler_diagnostic.compiler-diagnostic-source-unavailable))])))
 
-(define (compiler-driver-diagnostic-human-source-read [path : (& path str)])
-  (:cold) : compiler_diagnostic.CompilerDiagnosticSource
-  (let
-    [source : compiler_diagnostic.CompilerDiagnosticSource
-      (compiler-driver-diagnostic-source-read path)]
-    (if (= source.lines 0)
-      (compiler_diagnostic.compiler-diagnostic-source-index "")
-      source)))
-
 ;; `compiler-driver-render-source-diagnostic` for one diagnostic of a batch,
 ;; reusing the batch's already read and indexed texts.
 (define (compiler-driver-render-source-diagnostic-from
   [sources : (&mut sources compiler_diagnostic.CompilerDiagnosticSources)]
   [diag : compiler_diagnostic.CompilerDiagnostic])
   (:cold) : String
+  (when
+    (compiler_diagnostic.compiler-diagnostic-source-read-failure? (& diag))
+    (return
+      (compiler_diagnostic.compiler-diagnostic-render-indexed-source
+        (& diag)
+        (& (compiler_diagnostic.compiler-diagnostic-source-unavailable)))))
   (let
     [path : String (compiler_diagnostic.compiler-diagnostic-path (& diag))]
     [load-failure? : bool
@@ -6320,7 +6323,7 @@
               (& source-path)
               load-failure?
               (not (string.eq source-path path)))
-            compiler-driver-diagnostic-human-source-read)]
+            compiler-driver-diagnostic-source-read)]
         (text_buf.append!
           rendered
           (compiler_diagnostic.compiler-diagnostic-render-secondary-span
@@ -6335,7 +6338,7 @@
           (compiler_load.compiler-load-prelude-source-path
             (& path)
             load-failure?)
-          compiler-driver-diagnostic-human-source-read)]
+          compiler-driver-diagnostic-source-read)]
       (compiler_diagnostic.compiler-diagnostic-render-indexed-source-with-labels
         (& diag)
         (& (array-ref sources.sources slot))
@@ -6352,15 +6355,20 @@
     compiler-driver-diagnostic-source-read
     compiler_load.compiler-load-prelude-diagnostic-source-path))
 
+(define (compiler-driver-emit-diagnostic!
+  [diag : (& compiler_diagnostic.CompilerDiagnostic)]
+  [phase : (& str)]) : unit
+  (with-scratch
+    (let
+      [sources (compiler-driver-diagnostic-sources-new)]
+      (compiler-driver-emit-diagnostic-from! (&mut sources) diag phase))))
+
 (define (compiler-driver-emit-or-render-source-diagnostic
   [diag : compiler_diagnostic.CompilerDiagnostic]) : String
   (if (events.machine?)
-    (with-scratch
-      (let
-        [sources : compiler_diagnostic.CompilerDiagnosticSources
-          (compiler-driver-diagnostic-sources-new)]
-        (compiler-driver-emit-diagnostic-from! (&mut sources) (& diag) "")
-        ""))
+    (begin
+      (compiler-driver-emit-diagnostic! (& diag) "")
+      "")
     (compiler-driver-render-source-diagnostic diag)))
 
 (define (compiler-driver-report-source-diagnostic

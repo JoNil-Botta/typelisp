@@ -2586,7 +2586,7 @@
         [(Err diag)
           (cli_option.cli-args-fail!
             args
-            (load.compiler-load-render-manifest-diagnostic (deref diag)))]
+            (cdiag.compiler-diagnostic-render-source (deref diag) source))]
         [(Ok manifest)
           (cond
             [(string.eq kind "lib") (set! manifest.kind CompilerPkgKindLib)]
@@ -2627,28 +2627,29 @@
 
 (defstruct SourceToolWorkerManifestFailure
   (alias String)
-  (diagnostic (Box cdiag.CompilerDiagnostic)))
+  (diagnostic (Box cdiag.CompilerDiagnostic))
+  (rendered String))
 
 (define (source-tool-render-worker-manifest-failure
   [failure : SourceToolWorkerManifestFailure]) : String
   (source-tool-dependency-error
     (& failure.alias)
-    (str_cat.str-cat
-      "invalid package manifest: "
-      (load.compiler-load-render-manifest-diagnostic (deref failure.diagnostic)))))
+    (str_cat.str-cat "invalid package manifest: " failure.rendered)))
 
 (define (source-tool-report-worker-manifest-failure
   [failure : SourceToolWorkerManifestFailure])
   (:cold) : unit
   (if (events.machine?)
-    (cdiag.compiler-diagnostic-emit! (& (deref failure.diagnostic)) "")
+    (compiler_driver_core.compiler-driver-emit-diagnostic!
+      (& (deref failure.diagnostic))
+      "")
     (io.print-error (source-tool-render-worker-manifest-failure failure))))
 
 (define (source-tool-report-package-diagnostic
   [diag : cdiag.CompilerDiagnostic])
   (:cold) : unit
   (if (events.machine?)
-    (cdiag.compiler-diagnostic-emit! (& diag) "")
+    (compiler_driver_core.compiler-driver-emit-diagnostic! (& diag) "")
     (io.print-error (load.compiler-load-render-package-diagnostic diag))))
 
 (define (source-tool-report-package-source-failure
@@ -2658,7 +2659,9 @@
   (if (events.machine?)
     (match failure
       [(ManifestFailure diag)
-        (cdiag.compiler-diagnostic-emit! (& (deref diag)) "")]
+        (compiler_driver_core.compiler-driver-emit-diagnostic!
+          (& (deref diag))
+          "")]
       [(DiscoveryFailure message)
         (if discovery-diagnostic?
           (cdiag.compiler-diagnostic-report-tool-error
@@ -2684,11 +2687,12 @@
   [payload : SourceToolWorkerPayload]
   [input : (& load.CompilerPackageManifestInput)]) : ResultSourceToolWorkerPayload
   (match (& input.value)
-    [(Rejected alias diag _ _)
+    [(Rejected alias diag rendered _)
       (Err
         (SourceToolWorkerManifestFailure
           (string.copy alias)
-          (box (cdiag.clone-compiler-diagnostic diag))))]
+          (box (cdiag.clone-compiler-diagnostic diag))
+          (string.copy rendered)))]
     [(Admitted manifest)
       (Ok
         (SourceToolWorkerPayload

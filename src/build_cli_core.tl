@@ -108,6 +108,10 @@
   (Err String))
 
 (defenum BuildPackageFailure
+  (FetchedManifestFailure
+    String
+    (Box compiler_diagnostic.CompilerDiagnostic)
+    String)
   (ManifestFailure (Box compiler_diagnostic.CompilerDiagnostic))
   (DependencyManifestFailure
     String
@@ -381,6 +385,14 @@
 (define (build-package-render-failure [failure : BuildPackageFailure])
   (:cold) : String
   (match failure
+    [(FetchedManifestFailure alias diag source)
+      (build_run_core.source-tool-dependency-error
+        (& alias)
+        (str_cat.str-cat
+          "invalid package manifest: "
+          (compiler_diagnostic.compiler-diagnostic-render-source
+            (deref diag)
+            source)))]
     [(ManifestFailure diag) (build-invalid-manifest-message (deref diag))]
     [(DependencyManifestFailure alias diag)
       (build_run_core.source-tool-dependency-error
@@ -395,9 +407,16 @@
   (:cold) : unit
   (if (events.machine?)
     (match failure
+      [(FetchedManifestFailure _ diag source)
+        (compiler_diagnostic.compiler-diagnostic-emit-indexed!
+          (& (deref diag))
+          ""
+          (& (compiler_diagnostic.compiler-diagnostic-source-index source)))]
       [(or (ManifestFailure diag) (DependencyManifestFailure _ diag)
            (PackageFailure diag))
-        (compiler_diagnostic.compiler-diagnostic-emit! (& (deref diag)) "")]
+        (compiler_driver_core.compiler-driver-emit-diagnostic!
+          (& (deref diag))
+          "")]
       [(OperationalFailure message) (events.report-error message)])
     (io.print-error (build-package-render-failure failure))))
 
@@ -1283,14 +1302,46 @@
       "windows-"
       (& manifest.link.windows))))
 
+;; Use the same bytes for the Git object check, the parse and any error
+;; excerpt. The graph carries the parsed manifest into worker metadata.
+(define (build-package-read-fetched-manifest
+  [path : (& str)]
+  [id : (& str)]
+  [alias : (& str)])
+  (:cold) : ResultBuildManifest
+  (when
+    (> (string.string-length id) 0)
+    (match (load.compiler-load-checked-disk-source
+      (OkIoString (string.copy id))
+      path)
+      [(OkIoString source)
+        (match (load.compiler-load-parse-acquired-manifest path (& source))
+          [(Ok manifest) (return (Ok manifest))]
+          [(Err diag)
+            (return
+              (Err (FetchedManifestFailure (string.copy alias) diag source)))])]
+      [(ErrIoString _) unit]))
+  (Err
+    (build-package-failure
+      CacheIntegrity
+      (string.copy path)
+      (str_cat.str-cat
+        "build: cannot authenticate fetched manifest "
+        (string.copy path)))))
+
 (define (build-package-validate-fetched-manifest
   [root : (& str)]
   [inventory : (& inventory_codec.GitCheckoutInventory)])
   (:cold) : ResultBuildPackageString
-  (match (build-load-manifest (fs.path-join root "typelisp.pkg"))
+  (match (build-package-read-fetched-manifest
+    (& (fs.path-join root "typelisp.pkg"))
+    (& (inventory_codec.git-inventory-file-id inventory "typelisp.pkg"))
+    "")
     [(Ok manifest)
-      (unless
-        (inventory_codec.git-inventory-has-file? inventory (& manifest.entry))
+      (when
+        (string.eq
+          (inventory_codec.git-inventory-file-id inventory (& manifest.entry))
+          "")
         (return
           (Err
             (build-package-failure
@@ -1304,7 +1355,8 @@
                 "` does not name a committed file in the checkout inventory")))))
       (build-package-validate-fetched-native-link root (& manifest))]
     ;; The graph loader reports rejected manifests with their dependency alias.
-    [(Err _) (Ok "")]))
+    [(Err (FetchedManifestFailure _ _ _)) (Ok "")]
+    [(Err failure) (Err failure)]))
 
 (define (build-package-validate-fetched-checkout
   [provenance : BuildPackageSourceProvenance]
@@ -2664,7 +2716,25 @@
   (set! state.order (build-package-graph-node-vec-push state.order node))
   state)
 
+(define (build-package-read-graph-manifest
+  [paths : (& cli_option.CompilerInvocationPaths)]
+  [provenance : (& BuildPackageSourceProvenance)]
+  [path : (& str)]
+  [alias : (& str)])
+  (:cold) : ResultBuildManifest
+  (let
+    [id : String
+      (match (load.compiler-load-fetched-source paths path)
+        [(Tracked blob) blob]
+        [(OutsideCheckout)
+          (match provenance
+            [(Local) (return (build-load-manifest (string.copy path)))]
+            [(Fetched _ _) ""])]
+        [(Untracked) ""])]
+    (build-package-read-fetched-manifest path (& id) alias)))
+
 (define (build-package-load-dep-node
+  [paths : (& cli_option.CompilerInvocationPaths)]
   [manifest-dir : String]
   [declared-dep : load.CompilerPkgDep]
   [resolved-dep : load.CompilerPkgDep])
@@ -2683,8 +2753,11 @@
       (try
         (build-package-validate-fetched-checkout-before-manifest
           (owned_view.compiler-owned-shared-view provenance)))]
-    (match (build-load-manifest
-      (owned_view.compiler-owned-shared-view dep-manifest-path))
+    (match (build-package-read-graph-manifest
+      paths
+      (& provenance)
+      (& dep-manifest-path)
+      (& resolved-dep.alias))
       [(Err failure)
         (match failure
           [(ManifestFailure diag)
@@ -2754,6 +2827,7 @@
                 node))]))]))
 
 (define (build-package-graph-add-deps
+  [paths : (& cli_option.CompilerInvocationPaths)]
   [manifest-dir : String]
   [declared-deps : (& load.CompilerPkgDepList)]
   [resolved-deps : (& load.CompilerPkgDepList)]
@@ -2766,11 +2840,13 @@
       [node
         (try
           (build-package-load-dep-node
+            paths
             (owned_view.compiler-owned-shared-view manifest-dir)
             (load.compiler-pkg-dep-list-at declared-deps index)
             (load.compiler-pkg-dep-list-at resolved-deps index)))]
       [next-state (try (build-package-graph-add-node node state))]
       (build-package-graph-add-deps
+        paths
         manifest-dir
         declared-deps
         resolved-deps
@@ -2778,6 +2854,7 @@
         next-state))))
 
 (define (build-package-dependency-graph
+  [paths : (& cli_option.CompilerInvocationPaths)]
   [manifest-path : String]
   [declared-deps : (& load.CompilerPkgDeps)]
   [resolved-deps : (& load.CompilerPkgDeps)])
@@ -2795,6 +2872,7 @@
     [state
       (try
         (build-package-graph-add-deps
+          paths
           root-dir
           (& declared-deps.ordered)
           (& resolved-deps.ordered)
@@ -9044,6 +9122,7 @@
         1]
       [(Ok resolved-manifest)
         (match (build-package-dependency-graph
+          (& graph-options.paths)
           (string.copy (& normalized-path))
           (& manifest.deps)
           (& resolved-manifest.deps))
@@ -9492,6 +9571,7 @@
         1]
       [(Ok resolved-manifest)
         (match (build-package-dependency-graph
+          (& graph-options.paths)
           (string.copy (& normalized-path))
           (& manifest.deps)
           (& resolved-manifest.deps))

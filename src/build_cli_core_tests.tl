@@ -1521,34 +1521,34 @@
         [state (load.compiler-load-session-state-new-with-paths true (& paths))]
         (and
           (match (load.compiler-load-fetched-source
-            (& state)
+            (& state.invocation-paths)
             "source-fixture/dir/plain")
             [(Tracked blob)
               (string.eq (& blob) (& (array-ref records.entries 1).object-id))]
             [_ false])
           (match (load.compiler-load-fetched-source
-            (& state)
+            (& state.invocation-paths)
             "source-fixture/run")
             [(Tracked blob)
               (string.eq (& blob) (& (array-ref records.entries 2).object-id))]
             [_ false])
           (match (load.compiler-load-fetched-source
-            (& state)
+            (& state.invocation-paths)
             "source-fixture/dir")
             [(Untracked) true]
             [_ false])
           (match (load.compiler-load-fetched-source
-            (& state)
+            (& state.invocation-paths)
             "source-fixture/Dir/plain")
             [(Untracked) true]
             [_ false])
           (match (load.compiler-load-fetched-source
-            (& state)
+            (& state.invocation-paths)
             "source-fixture/target/example.tl")
             [(Untracked) true]
             [_ false])
           (match (load.compiler-load-fetched-source
-            (& state)
+            (& state.invocation-paths)
             "source-fixture-other/src/lib.tl")
             [(OutsideCheckout) true]
             [_ false])
@@ -1570,6 +1570,22 @@
         (& inventory_tests.git-inventory-sha256-mixed)
         "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"))
     (io.panic "fetched source membership mismatch")))
+
+(test
+  build-package-graph-authenticated-manifest
+  (let
+    [path "tests/spmd/package_callable/typelisp.pkg"]
+    [id
+      (inventory_tests.git-inventory-test-from-hex
+        "5e9cfd53094a18bbaac268a12c8389a1a1e6c262")]
+    (match (build.build-package-read-fetched-manifest (& path) (& id) "library")
+      [(Ok manifest)
+        (unless
+          (and
+            (string.eq (& manifest.name) "spmd_fixture")
+            (cache.package-source-blob-matches? (& id) (& manifest.source-text)))
+          (io.panic "graph did not retain the admitted manifest"))]
+      [(Err _) (io.panic "committed fixture manifest was not admitted")])))
 
 (test
   build-package-graph-fetched-library-names

@@ -666,6 +666,15 @@
       "comptime"]
     [else "typecheck"]))
 
+(define (compiler-diagnostic-source-read-failure?
+  [diag : (& CompilerDiagnostic)]) : bool
+  (let
+    [code (compiler-diagnostic-code-or-empty diag)]
+    (or
+      (string.eq (& code) (compiler-diagnostic-code-load-source-read))
+      (string.eq (& code) "E0410")
+      (string.eq (& code) "E0401"))))
+
 (define (compiler-diagnostic-load-failure? [diag : (& diag CompilerDiagnostic)]) : bool
   (match (compiler-diagnostic-category diag)
     [(CompilerDiagnosticSomeString category)
@@ -2595,7 +2604,7 @@
   [sources : (&mut CompilerDiagnosticSources)]
   [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
   [resolve : (-> (& callback-path str) bool bool String)]
-  [load-failure? : bool]
+  [diag : (& diag CompilerDiagnostic)]
   [primary : (& primary CompilerDiagnosticSource)]) : unit
   (let
     [path : String
@@ -2605,6 +2614,14 @@
     (events.append out "{\"path\":")
     (events.json-quote out (& path))
     (when
+      (compiler-diagnostic-source-read-failure? diag)
+      (diagnostic-json-span-range
+        out
+        span
+        (& (compiler-diagnostic-source-unavailable)))
+      (events.append out "}")
+      (return unit))
+    (when
       (and (> primary.lines 0) (string.eq (& path) fallback))
       (diagnostic-json-span-range out span primary)
       (events.append out "}")
@@ -2613,7 +2630,10 @@
       [slot : i64
         (compiler-diagnostic-sources-slot
           sources
-          (resolve (& path) load-failure? (not (string.eq (& path) fallback)))
+          (resolve
+            (& path)
+            (compiler-diagnostic-load-failure? diag)
+            (not (string.eq (& path) fallback)))
           read-source)]
       (diagnostic-json-span-range out span (& (array-ref sources.sources slot))))
     (events.append out "}")))
@@ -2659,7 +2679,7 @@
   [sources : (&mut CompilerDiagnosticSources)]
   [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
   [resolve : (-> (& callback-path str) bool bool String)]
-  [load-failure? : bool]
+  [diag : (& diag CompilerDiagnostic)]
   [primary : (& primary CompilerDiagnosticSource)]) : unit
   (events.append out "{\"span\":")
   (diagnostic-json-span
@@ -2669,7 +2689,7 @@
     sources
     read-source
     resolve
-    load-failure?
+    diag
     primary)
   (diagnostic-json-optional out "label" (& label.label))
   (diagnostic-json-optional out "macro_name" (& label.macro-name))
@@ -2682,7 +2702,7 @@
   [sources : (&mut CompilerDiagnosticSources)]
   [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
   [resolve : (-> (& callback-path str) bool bool String)]
-  [load-failure? : bool]
+  [diag : (& diag CompilerDiagnostic)]
   [primary : (& primary CompilerDiagnosticSource)]) : unit
   (events.field out "secondary")
   (events.append out "[")
@@ -2695,7 +2715,7 @@
       sources
       read-source
       resolve
-      load-failure?
+      diag
       primary))
   (events.append out "]"))
 
@@ -2706,7 +2726,7 @@
   [sources : (&mut CompilerDiagnosticSources)]
   [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
   [resolve : (-> (& callback-path str) bool bool String)]
-  [load-failure? : bool]
+  [diag : (& diag CompilerDiagnostic)]
   [primary : (& primary CompilerDiagnosticSource)]) : unit
   (events.append out "{\"span\":")
   (diagnostic-json-span
@@ -2716,7 +2736,7 @@
     sources
     read-source
     resolve
-    load-failure?
+    diag
     primary)
   (events.string-field out "replacement" (& edit.replacement))
   (events.append out "}"))
@@ -2728,7 +2748,7 @@
   [sources : (&mut CompilerDiagnosticSources)]
   [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
   [resolve : (-> (& callback-path str) bool bool String)]
-  [load-failure? : bool]
+  [diag : (& diag CompilerDiagnostic)]
   [primary : (& primary CompilerDiagnosticSource)]) : unit
   (events.append out "{\"title\":")
   (events.json-quote out (& fix.title))
@@ -2747,7 +2767,7 @@
       sources
       read-source
       resolve
-      load-failure?
+      diag
       primary))
   (events.append out "]}"))
 
@@ -2758,7 +2778,7 @@
   [sources : (&mut CompilerDiagnosticSources)]
   [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
   [resolve : (-> (& callback-path str) bool bool String)]
-  [load-failure? : bool]
+  [diag : (& diag CompilerDiagnostic)]
   [primary : (& primary CompilerDiagnosticSource)]) : unit
   (events.field out "fixes")
   (events.append out "[")
@@ -2771,17 +2791,16 @@
       sources
       read-source
       resolve
-      load-failure?
+      diag
       primary))
   (events.append out "]"))
 
 (define (diagnostic-emit-with-sources!
-  [diag : (& CompilerDiagnostic)]
+  [diag : (& diag CompilerDiagnostic)]
   [phase : (& str)]
   [sources : (&mut CompilerDiagnosticSources)]
   [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
   [resolve : (-> (& callback-path str) bool bool String)]
-  [load-failure? : bool]
   [primary : (& primary CompilerDiagnosticSource)]) : unit
   (when
     (events.enabled?)
@@ -2805,7 +2824,7 @@
         sources
         read-source
         resolve
-        load-failure?
+        diag
         primary)
       (diagnostic-json-secondary
         (&mut out)
@@ -2814,7 +2833,7 @@
         sources
         read-source
         resolve
-        load-failure?
+        diag
         primary)
       (events.field (&mut out) "notes")
       (events.append (&mut out) "[")
@@ -2829,7 +2848,7 @@
         sources
         read-source
         resolve
-        load-failure?
+        diag
         primary)
       (events.finish-record! out))))
 
@@ -2853,7 +2872,6 @@
       sources
       read-source
       resolve
-      (compiler-diagnostic-load-failure? diag)
       (& (compiler-diagnostic-source-unavailable)))))
 
 (define (diagnostic-emit-from-disk!
@@ -2871,7 +2889,6 @@
           (&mut sources)
           diagnostic-json-source
           diagnostic-identity-path
-          false
           primary)]
       unit)))
 

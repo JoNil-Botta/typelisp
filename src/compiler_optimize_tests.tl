@@ -54395,6 +54395,12 @@ done:
 (test
   opt-rotate-ssa-homed-candidate-commits-only-when-verified
   (let
+    [debug : opt.CompilerOptDebugScope
+      (opt.compiler-opt-debug-enter!
+        (cis.InternStructuralSessionHandle 0)
+        false
+        ""
+        true)]
     [regions : opt.OptRoundRegions (opt.opt-round-regions-new)]
     (opt.opt-round-regions-enter! (& regions) 1)
     (opt.opt-round-regions-enter-work! (& regions))
@@ -54434,6 +54440,7 @@ done:
       (opt.opt-function-addr-taken-install!
         0
         (& (ir.compiler-ir-block-list-empty)))
+      (opt.compiler-opt-debug-leave! debug)
       (test.assert-true
         (match failed
           [(No) true]

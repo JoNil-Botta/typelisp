@@ -23,6 +23,7 @@ tests/integration/c_abi_sysv_register_aggregate_args.tl	ir-observability-golden	
 tests/integration/c_abi_win64_nested_aggregate.tl	ir-observability-golden	@corpus	Direct fixture input in verify-ir-observability.sh.
 tests/integration/calc.tl	stage2-deterministic-assembly,stage2-selfhost-compile-manifest	@corpus	Direct fixture input in check-deterministic-asm.sh.
 tests/integration/compile_profile_cross_file_single_compilation.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_ctfe_import_order.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
 tests/integration/compile_profile_ctfe_splice_delta.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
 tests/integration/compile_profile_generated_import_inert.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
 tests/integration/compile_profile_generated_import.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.

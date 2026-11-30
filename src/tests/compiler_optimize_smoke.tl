@@ -2458,11 +2458,11 @@
 (define (smoke-c27-if-convert-compare-self-test) : i64
   (let
     [converted : ir.CompilerIrFunction
-      (ot.opt-if-convert-function
+      (ot.opt-join-select-function
         (ast.ast-node-pool-reader-type-segment-bases)
         (smoke-c27-if-convert-function false))]
     [conditional : ir.CompilerIrFunction
-      (ot.opt-if-convert-function
+      (ot.opt-join-select-function
         (ast.ast-node-pool-reader-type-segment-bases)
         (smoke-c27-if-convert-function true))]
     [single-use : ir.CompilerIrFunction
@@ -3639,30 +3639,30 @@
     "a rotated loop's header test folds when both joining edges decide it, and is refused when they disagree or one decides nothing"))
 
 (test
-  ubound-narrowed-loop-test
+  bounds-narrow-loop-test
   (test.assert-i64-eq
-    (ot.compiler-optimize-ubound-self-test)
+    (ot.compiler-optimize-bounds-narrow-self-test)
     42
     "a multi-path advance loop drops its header check for one unsigned test against min(bound, length), and the rewrite is idempotent"))
 
 (test
-  ubound-self-loop
+  bounds-narrow-self-loop
   (test.assert-i64-eq
-    (ot.compiler-optimize-ubound-self-loop-self-test)
+    (ot.compiler-optimize-bounds-narrow-self-loop-self-test)
     42
     "a self-loop drops its first check, remaps every phi, rewrites its latch and exit edges, and is idempotent"))
 
 (test
-  ubound-self-loop-refusals
+  bounds-narrow-self-loop-refusals
   (test.assert-i64-eq
-    (ot.compiler-optimize-ubound-self-loop-refusal-self-test)
+    (ot.compiler-optimize-bounds-narrow-self-loop-refusal-self-test)
     42
     "self-loops retain entry-guard, length, first-check, compare-use and seed refusals"))
 
 (test
-  ubound-refusals
+  bounds-narrow-refusals
   (test.assert-i64-eq
-    (ot.compiler-optimize-ubound-refusal-self-test)
+    (ot.compiler-optimize-bounds-narrow-refusal-self-test)
     42
     "a missing entry guard, an opaque length, an instruction ahead of the check, a second reader of the loop compare and a negative seed are refused"))
 
@@ -3702,9 +3702,9 @@
     "a store, call or division between members, an over-cap span and a zero bound are refused"))
 
 (test
-  ubound-tangled-phi-web
+  bounds-narrow-tangled-phi-web
   (test.assert-i64-eq
-    (ot.compiler-optimize-ubound-tangled-self-test)
+    (ot.compiler-optimize-bounds-narrow-tangled-self-test)
     42
     "mutually dependent header phis and a three-edge phi terminate the search and are refused"))
 

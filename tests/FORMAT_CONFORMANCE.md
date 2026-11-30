@@ -22,11 +22,11 @@ Runtime goldens are raw bytes, including high bytes and newline.
 Compile failures compare one semantic check diagnostic, preserving the
 primary location and source-local expansion spans.
 
-A retained named operand using a call or cast expression directly reproduces
-E0205 (reference value would escape lexical scope) on both routes. For example,
-`(format.args "{name}" (format.named name (cast 3 : i64)))` fails when the
-result is bound and replayed. Binding the value first passes, as does the same
-call in a positional slot. The matrix covers those working forms.
+Retained named integer literals, casts, and calls are evaluated once and can
+be replayed by value. The integration fixture `tests/integration/format_arguments.tl`
+checks evaluation order and repeated replay. The safety fixture
+`tests/safety/format_arguments_lifetime_escape_reject.tl` checks E0205 when
+a retained borrow would outlive its owner.
 
 The pinned Rust syntax documentation describes a `usize` bound for decimal
 integers. The checked-in TypeLisp overflow cases target the signed `i64`
@@ -66,7 +66,7 @@ the tested TypeLisp adaptation there.
 | argument-missing-implicit | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#positional-parameters) | Missing implicit positional operand is rejected | #6644 | format-conformance-argument-missing-implicit | none | source+embedded | portable | none | green | - |
 | argument-named | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#named-parameters) | Explicit named operand is spelled with format.named and may be reused | #6644 | format-conformance-argument-named | String | source+embedded | portable | string-materialization | green | - |
 | argument-positional-after-named | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#named-parameters) | Positional operands after named operands are rejected | #6644 | format-conformance-argument-positional-after-named | none | source+embedded | portable | none | green | - |
-| argument-raw-name | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#syntax) | Raw identifier syntax is rejected inside a placeholder | #6644 | format-conformance-argument-raw-name | none | source+embedded | portable | none | approved-difference | TypeLisp contextual names need no raw-identifier spelling at the binding site. |
+| argument-raw-name | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#syntax) | Raw identifier syntax is rejected inside a placeholder | #6644 | format-conformance-argument-raw-name | none | source+embedded | portable | none | green | - |
 | argument-unknown-capture | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#named-parameters) | A name with no explicit operand or lexical binding is diagnosed | #6644 | format-conformance-argument-unknown-capture | none | source+embedded | portable | none | green | - |
 | argument-unused-named | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#named-parameters) | Every explicit named operand must be used | #6644 | format-conformance-argument-unused-named | none | source+embedded | portable | none | green | - |
 | argument-unused-positional | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#positional-parameters) | Every explicit positional operand must be used | #6644 | format-conformance-argument-unused-positional | none | source+embedded | portable | none | green | - |
@@ -80,7 +80,7 @@ the tested TypeLisp adaptation there.
 | precision-half-even | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Fixed float precision uses ties-to-even for exact dyadic halves | #6798 | format-conformance-precision-half-even | String | source+embedded | portable | string-materialization | green | - |
 | precision-indexed | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Indexed precision does not advance the implicit cursor | #6647 | format-conformance-precision-indexed | String | source+embedded | portable | string-materialization | green | - |
 | precision-literal | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Literal text precision truncates before padding | #6797 | format-conformance-precision-literal | String | source+embedded | portable | string-materialization | green | - |
-| precision-missing | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | A precision dot requires a count | #6647 | format-conformance-precision-missing | none | source+embedded | portable | none | green | - |
+| precision-missing | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | TypeLisp rejects an empty precision | #6647 | format-conformance-precision-missing | none | source+embedded | portable | none | approved-difference | Rust 1.98.0 accepts an empty precision after the dot. TypeLisp requires an explicit precision count. |
 | precision-named | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Named precision is resolved as a count reference | #6647 | format-conformance-precision-named | String | source+embedded | portable | string-materialization | approved-difference | TypeLisp dynamic counts require i64. Rust requires usize. |
 | precision-overflow | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Precision exceeding signed i64 is rejected | #6647 | format-conformance-precision-overflow | none | source+embedded | portable | none | approved-difference | TypeLisp bounds inline precision by signed i64. Pinned rustc 1.98.0 limits inline integers to u16. |
 | precision-star-implicit | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Star consumes the count before the implicit value | #6647 | format-conformance-precision-star-implicit | String | source+embedded | portable | string-materialization | green | - |

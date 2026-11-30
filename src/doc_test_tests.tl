@@ -1069,6 +1069,7 @@ typecheck: return type mismatch"))]
         2
         0
         false
+        ""
         (check_core.ResultCompilerCheck.Ok
           (CompilerTypecheckSummary 1 0 0)
           (doc-test-advisory-list-single warning))
@@ -1094,6 +1095,7 @@ typecheck: return type mismatch"))]
         6
         1
         true
+        ""
         (check_core.ResultCompilerCheck.Err
           (cdiag.compiler-diagnostic-list-box-single (box fatal))
           (doc-test-advisory-list-single err-warning))

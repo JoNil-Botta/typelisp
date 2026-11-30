@@ -6384,6 +6384,27 @@
             (compiler_diagnostic.compiler-diagnostic-list-ref diagnostics index)
             ""))))))
 
+(define (compiler-driver-emit-advisories-from!
+  [sources : (&mut compiler_diagnostic.CompilerDiagnosticSources)]
+  [advisories : (& compiler_diagnostic.CompilerAdvisoryList)]) : unit
+  (for [index
+    (iterator.range
+      0
+      (compiler_diagnostic.compiler-advisory-list-count advisories))]
+    (let
+      [advisory : compiler_diagnostic.CompilerAdvisory
+        (compiler_diagnostic.compiler-advisory-list-get advisories index)]
+      [diagnostic : compiler_diagnostic.CompilerDiagnostic
+        (compiler_diagnostic.compiler-advisory-diagnostic (& advisory))]
+      [phase : String
+        (match (compiler_diagnostic.compiler-advisory-phase (& advisory))
+          [(Semantic) "semantic"]
+          [(Lowering) "lowering"]
+          [(Optimization) "optimization"]
+          [(RegisterAllocation) "register-allocation"]
+          [(Backend) "backend"])]
+      (compiler-driver-emit-diagnostic-from! sources (& diagnostic) (& phase)))))
+
 (define (compiler-driver-append-advisories
   [advisories : (& advisories compiler_diagnostic.CompilerAdvisoryList)]
   [out : text_buf.TextBuf]) : text_buf.TextBuf
@@ -6391,30 +6412,13 @@
     [count : i64 (compiler_diagnostic.compiler-advisory-list-count advisories)]
     (when
       (events.machine?)
-      (with-scratch
-        (let
-          [sources : compiler_diagnostic.CompilerDiagnosticSources
-            (compiler-driver-diagnostic-sources-new)]
-          (for [index (iterator.range 0 count)]
-            (let
-              [advisory : compiler_diagnostic.CompilerAdvisory
-                (compiler_diagnostic.compiler-advisory-list-get
-                  advisories
-                  index)]
-              [diagnostic : compiler_diagnostic.CompilerDiagnostic
-                (compiler_diagnostic.compiler-advisory-diagnostic (& advisory))]
-              [phase : String
-                (match (compiler_diagnostic.compiler-advisory-phase
-                  (& advisory))
-                  [(Semantic) "semantic"]
-                  [(Lowering) "lowering"]
-                  [(Optimization) "optimization"]
-                  [(RegisterAllocation) "register-allocation"]
-                  [(Backend) "backend"])]
-              (compiler-driver-emit-diagnostic-from!
-                (&mut sources)
-                (& diagnostic)
-                (& phase))))))
+      (when
+        (events.enabled?)
+        (with-scratch
+          (let
+            [sources : compiler_diagnostic.CompilerDiagnosticSources
+              (compiler-driver-diagnostic-sources-new)]
+            (compiler-driver-emit-advisories-from! (&mut sources) advisories))))
       (return out))
     (if (= count 0)
       out

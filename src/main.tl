@@ -116,7 +116,7 @@ Global Options:
     --version                      Show the compiler build git hash and date
 
 Common Command Options:
-    --message-format <human|json>  Machine events for build, check, and lint
+    --message-format <human|json>  Machine events for build, check, lint, and doc
     --target <target>              linux-x86_64 or windows-x86_64
     --backend-mode <mode>          scalar, sse2, avx2, or avx512
     --manifest-path <file>         Package manifest path
@@ -365,6 +365,7 @@ Options:
     --profile dev|release          Dependency profile for package doctests (default dev)
     --release                      Alias for --profile release
     --stdlib-root <dir>            Search root for stdlib/... imports
+    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
 
 Output:
     Package docs default to the offline HTML site target/doc/index.html beside the manifest.
@@ -626,7 +627,11 @@ Options:
         (test_cli_core.tltest-run-from 2 count))]
     [(cli-eq? command "doc")
       (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-doc-help-text) 0)
+        (begin
+          (if (events.machine?)
+            (events.write-progress (& (cli-doc-help-text)))
+            (cli-err (& (cli-doc-help-text))))
+          0)
         (doc_cli_core.doc-run-from 2 count))]
     [(cli-eq? command "compile")
       (if (cli-subcommand-help-request? count)
@@ -682,6 +687,7 @@ Options:
         lint_driver_core.lint-cli-options
         2
         count)]
+    [(cli-eq? command "doc") (doc_cli_core.doc-message-arguments! count)]
     [else true]))
 
 (define (cli-run-command [command : String] [count : i64]) : i64

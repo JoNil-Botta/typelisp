@@ -116,7 +116,7 @@ Global Options:
     --version                      Show the compiler build git hash and date
 
 Common Command Options:
-    --message-format <human|json>  Machine events for build, check, compile, lint, and run
+    --message-format <human|json>  Machine events for build, check, compile, doc, lint, and run
     --target <target>              linux-x86_64 or windows-x86_64
     --backend-mode <mode>          scalar, sse2, avx2, or avx512
     --manifest-path <file>         Package manifest path
@@ -366,6 +366,7 @@ Options:
     --profile dev|release          Dependency profile for package doctests (default dev)
     --release                      Alias for --profile release
     --stdlib-root <dir>            Search root for stdlib/... imports
+    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
 
 Output:
     Package docs default to the offline HTML site target/doc/index.html beside the manifest.
@@ -691,6 +692,7 @@ Options:
         lint_driver_core.lint-cli-options
         2
         count)]
+    [(cli-eq? command "doc") (doc_cli_core.doc-message-arguments! count)]
     [(cli-eq? command "run") (run_cli_core.run-cli-message-arguments! 2 count)]
     [else true]))
 

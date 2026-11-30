@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/c86_rbp_anchor.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Cold %rbp frame anchoring is pinned through opt2 assembly-shape cases.

@@ -1,0 +1,284 @@
+# Public NDJSON transcripts for documentation and shared doctest producers.
+do none
+target -
+opt -
+
+case doc-event-artifacts
+file source.tl
+;# A "quoted" module.
+;: Documented answer.
+(define answer : i64 42)
+end-file
+file other.tl
+;: Another value.
+(define other : i64 7)
+end-file
+file malformed.tl
+(define broken : i64
+end-file
+file broken-example.tl
+;# (import (does.not.exist i64) as broken)
+(define answer : i64 42)
+end-file
+cwd .
+step markdown
+exec "{{compiler}}" doc source.tl --message-format json simple.md > "{{dir}}/markdown"
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","command-status"] and all(.[]; .schema_version == 1) and .[0].artifact_kind == "markdown" and .[0].path == "simple.md" and .[0].package == null and .[0].state == "rebuilt" and .[1].command == "doc" and .[1].exit_code == 0' "{{dir}}/markdown" >/dev/null
+in file {{dir}}/simple.md
+contains A "quoted" module.
+step human
+run doc source.tl --message-format human human.md
+stdout contains Wrote human.md
+stderr empty
+sh cmp "{{dir}}/human.md" "{{dir}}/simple.md"
+step explicit-graph
+exec "{{compiler}}" doc source.tl other.tl combined.md --message-format json > "{{dir}}/graph"
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","command-status"] and .[0].path == "combined.md"' "{{dir}}/graph" >/dev/null
+in file {{dir}}/combined.md
+contains Another value.
+step html
+exec "{{compiler}}" doc --message-format json --html source.tl other.tl graph.html > "{{dir}}/html"
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","command-status"] and .[0].artifact_kind == "html" and .[0].path == "graph.html"' "{{dir}}/html" >/dev/null
+in file {{dir}}/graph.html
+contains <!doctype html>
+step load
+exec "{{compiler}}" doc --load source.tl --message-format json loaded.md > "{{dir}}/load"
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","command-status"] and .[0].artifact_kind == "markdown" and .[0].path == "loaded.md"' "{{dir}}/load" >/dev/null
+sh cmp "{{dir}}/loaded.md" "{{dir}}/simple.md"
+step option-value
+exec "{{compiler}}" doc source.tl -o --message-format --message-format json > "{{dir}}/option-value"
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","command-status"] and .[0].path == "--message-format"' "{{dir}}/option-value" >/dev/null
+test -s "{{dir}}/--message-format"
+step load-positional
+exec "{{compiler}}" doc --load source.tl --stdlib-root --message-format json > "{{dir}}/load-positional"
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","command-status"] and .[0].path == "--stdlib-root"' "{{dir}}/load-positional" >/dev/null
+test -s "{{dir}}/--stdlib-root"
+step read-failure
+exec "{{compiler}}" doc --html source.tl missing.tl absent.html --message-format json > "{{dir}}/failed"
+exit 134
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("E0603")) and .[1].exit_code == 134' "{{dir}}/failed" >/dev/null
+test ! -e "{{dir}}/absent.html"
+step load-diagnostic
+exec "{{compiler}}" doc --load malformed.tl absent.md --message-format json > "{{dir}}/failed"
+exit 1
+sh jq -e -s 'map(.kind) == ["diagnostic","command-status"] and (.[0].primary.path | endswith("malformed.tl")) and .[1].exit_code == 1' "{{dir}}/failed" >/dev/null
+test ! -e "{{dir}}/absent.md"
+step load-example-diagnostic
+exec "{{compiler}}" doc --load broken-example.tl absent.md --message-format json > "{{dir}}/failed-example"
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["diagnostic","command-status"] and .[0].code == "E0501" and .[0].primary == {path:"broken-example.tl.doc-examples.tl",start:{line:2,column:9,byte_offset:50},end:{line:2,column:28,byte_offset:69}} and .[1].command == "doc" and .[1].exit_code == 1' "{{dir}}/failed-example" >/dev/null
+test ! -e "{{dir}}/absent.md"
+step load-example-human
+run doc --load broken-example.tl absent.md
+exit 1
+stdout empty
+stderr contains error[E0501]: :2:9: typecheck: unknown qualified name does.not.exist
+step help
+exec "{{compiler}}" doc --help --message-format json > "{{dir}}/help"
+exit 0
+stderr contains --message-format <human|json>
+sh jq -e -s 'length == 1 and .[0].kind == "command-status" and .[0].exit_code == 0' "{{dir}}/help" >/dev/null
+step duplicate-format
+exec "{{compiler}}" doc --message-format json --help --message-format human > "{{dir}}/failed"
+exit 1
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("duplicate --message-format")) and .[1].exit_code == 1' "{{dir}}/failed" >/dev/null
+
+case doc-event-stdout
+hosts linux
+file source.tl
+;# Documents remain queryable.
+(define answer : i64 42)
+end-file
+cwd .
+step redirected-stdout
+exec "{{compiler}}" doc --message-format json source.tl -o /dev/stdout > "{{dir}}/document"
+exit 0
+sh jq -e -s 'map(.kind) == ["doc-output","command-status"] and .[0].artifact_kind == "markdown" and (.[0].text | contains("Documents remain queryable.")) and .[1].exit_code == 0' "{{dir}}/document" >/dev/null
+step dot-component
+exec "{{compiler}}" doc --message-format json source.tl /dev/./stdout > "{{dir}}/alias"
+exit 0
+sh cmp "{{dir}}/document" "{{dir}}/alias"
+step symlink-to-piped-stdout
+sh ln -s /proc/self/fd/1 "{{dir}}/stdout-link"
+exec "{{compiler}}" doc --message-format json source.tl stdout-link | cat > "{{dir}}/alias"
+exit 0
+sh cmp "{{dir}}/document" "{{dir}}/alias"
+step hardlink-to-redirected-stdout
+sh ln "{{dir}}/alias" "{{dir}}/stdout-hardlink"
+exec "{{compiler}}" doc --message-format json source.tl stdout-hardlink > "{{dir}}/alias"
+exit 0
+sh cmp "{{dir}}/document" "{{dir}}/alias"
+step separate-output-file
+exec "{{compiler}}" doc --message-format json source.tl ordinary.md > "{{dir}}/artifact"
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","command-status"] and .[0].path == "ordinary.md" and .[1].exit_code == 0' "{{dir}}/artifact" >/dev/null
+sh jq -j '.text // empty' "{{dir}}/document" | cmp "{{dir}}/ordinary.md" -
+
+case doc-event-site
+file typelisp.pkg
+(package (name "docs-events") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file src/lib.tl
+;# Package docs.
+;: Documented answer.
+(define answer : i64 42)
+end-file
+file viewer.tl
+(define (main) : i64 0)
+end-file
+cwd .
+step build-viewer
+run build viewer.tl -o viewer{{exe}}
+step package-markdown
+exec "{{compiler}}" doc --message-format json -o pkg.md > "{{dir}}/markdown"
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","command-status"] and .[0].package == "docs-events" and .[0].artifact_kind == "markdown" and .[0].path == "pkg.md"' "{{dir}}/markdown" >/dev/null
+test -s "{{dir}}/pkg.md"
+step partial-publication
+sh mkdir -p "{{dir}}/target/doc/typelisp-docs.js"
+exec env DISPLAY=:0 WT_SESSION=fixture TYPELISP_DOC_OPEN_PROGRAM="{{native-dir}}/viewer{{exe}}" "{{compiler}}" doc --open --message-format json > "{{dir}}/partial"
+exit 134
+sh jq -e -s 'map(.kind) == ["artifact","command-error","command-status"] and .[0].artifact_kind == "css" and .[0].package == "docs-events" and (.[1].message | contains("E0604")) and .[-1].exit_code == 134' "{{dir}}/partial" >/dev/null
+test -s "{{dir}}/target/doc/typelisp-docs.css"
+test ! -e "{{dir}}/target/doc/index.html"
+step published-and-opened
+sh rmdir "{{dir}}/target/doc/typelisp-docs.js"
+exec env DISPLAY=:0 WT_SESSION=fixture TYPELISP_DOC_OPEN_PROGRAM="{{native-dir}}/viewer{{exe}}" "{{compiler}}" doc --open --message-format json > "{{dir}}/site"
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","artifact","artifact","artifact","doc-open","command-status"] and (.[0:4] | map(.artifact_kind) == ["css","javascript","search-index","html"] and all(.[]; .package == "docs-events" and .target == "any" and .state == "rebuilt")) and .[4].state == "opened" and .[4].exit_code == 0 and .[4].path == .[3].path and .[-1].exit_code == 0' "{{dir}}/site" >/dev/null
+test -s "{{dir}}/target/doc/index.html"
+test -s "{{dir}}/target/doc/typelisp-docs.js"
+test -s "{{dir}}/target/doc/typelisp-docs-search-index.js"
+step implicit-site
+exec "{{compiler}}" doc --message-format json > "{{dir}}/implicit"
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","artifact","artifact","artifact","command-status"] and .[-1].exit_code == 0' "{{dir}}/implicit" >/dev/null
+step failed-open
+exec env DISPLAY=:0 WT_SESSION=fixture TYPELISP_DOC_OPEN_PROGRAM="{{native-dir}}/missing-viewer{{exe}}" "{{compiler}}" doc --open --message-format json > "{{dir}}/failed-open"
+exit 0
+sh jq -e -s '.[-2].kind == "doc-open" and .[-2].state == "failed" and .[-2].exit_code == null and (.[-2].message | length > 0) and .[-1].exit_code == 0' "{{dir}}/failed-open" >/dev/null
+step skipped-open
+exec env DISPLAY= WAYLAND_DISPLAY= WT_SESSION= SESSIONNAME=Services "{{compiler}}" doc --open --message-format json > "{{dir}}/skipped"
+exit 0
+sh jq -e -s '.[-2].kind == "doc-open" and .[-2].state == "skipped" and .[-2].exit_code == null and .[-1].exit_code == 0' "{{dir}}/skipped" >/dev/null
+
+case doc-event-fences
+file fences.tl
+;# ```typelisp
+;# (define (good) : i64 42)
+;# ```
+;#
+;# ```typelisp expect-error
+;# (define (bad) : i64 true)
+;# ```
+;#
+;# ```typelisp expect-error
+;# (define (unexpected-good) : i64 42)
+;# ```
+;#
+;# ```typelisp run
+;# ;; doctest-exit: 0
+;# ;; doctest-stdout: literal:expected\n
+;# (import stdlib.io)
+;# (define (main) : i64 (begin (io.print-format "{}\n" "actual") 7))
+;# ```
+(define (main) : i64 0)
+end-file
+file malformed.tl
+;# ```typelisp maybe
+;# (define (invalid) : i64 0)
+;# ```
+end-file
+file run-fences.tl
+;# ```typelisp run
+;# ;; doctest-exit: 0
+;# (define (main) : i64 0)
+;# ```
+;#
+;# ```typelisp run
+;# ;; doctest-exit: 0
+;# (define (main) : i64 false)
+;# ```
+end-file
+file batch.txt
+fences.tl
+missing.tl
+malformed.tl
+end-file
+cwd .
+step batch
+exec "{{compiler}}" doc --test --batch batch.txt --message-format json > "{{dir}}/fences"
+exit 1
+sh jq -e -s 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "command-status")] | length == 1) and .[-1].exit_code == 1 and ([.[] | select(.kind == "doctest-result") | [.index,.expectation,.passed]] == [[1,"check",true],[2,"error",true],[3,"error",false],[4,"run",false],[-1,"extract",false]]) and any(.[]; .kind == "doctest-source" and .index == 2 and .source_line == 5 and (.text | contains("(bad)"))) and any(.[]; .kind == "diagnostic" and .code == "E0206" and (.primary.path | endswith(".doctest.2")) and .primary.start.byte_offset == 20) and any(.[]; .kind == "doctest-output" and .expected_exit_code == 0 and .exit_code == 7 and .expected_stdout == "expected\n" and .stdout == "actual\n") and any(.[]; .kind == "command-error" and (.message | contains("missing.tl"))) and all(.[]; .kind != "artifact")' "{{dir}}/fences" >/dev/null
+step run-pass-and-compile-failure
+exec "{{compiler}}" doc --test run-fences.tl --message-format json > "{{dir}}/runnable"
+exit 1
+sh jq -e -s '([.[] | select(.kind == "doctest-result") | [.expectation,.passed]] == [["run",true],["run",false]]) and any(.[]; .kind == "doctest-output" and .index == 1 and .expected_exit_code == 0 and .exit_code == 0) and any(.[]; .kind == "diagnostic" and .code == "E0206" and (.primary.path | endswith("run-fences.tl.doctest.2")) and .primary.start.byte_offset != null) and .[-1].exit_code == 1' "{{dir}}/runnable" >/dev/null
+step check-preflight
+exec "{{compiler}}" check fences.tl --message-format json > "{{dir}}/preflight"
+exit 1
+sh jq -e -s '([.[] | select(.kind == "doctest-result") | [.index,.passed]] == [[1,true],[2,true],[3,false],[4,true]]) and all(.[]; .kind != "doctest-output") and .[-1].command == "check" and .[-1].exit_code == 1' "{{dir}}/preflight" >/dev/null
+
+case doc-event-package-workers
+file prefs/typelisp/config.json
+{"version":1,"jobs":2}
+end-file
+file typelisp.pkg
+(package (name "docs-root") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (dependencies (alpha "alpha") (beta "beta")))
+end-file
+file src/main.tl
+(import alpha.src.lib as alpha)
+(import beta.src.lib as beta)
+;: Main program example.
+;: ```typelisp
+;: (define (example) : i64 0)
+;: ```
+(define (main) : i64 (+ alpha.a beta.b))
+end-file
+file alpha/typelisp.pkg
+(package (name "alpha") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file alpha/src/lib.tl
+;# ```typelisp
+;# (define (first) : i64 1)
+;# ```
+(define a : i64 1)
+end-file
+file beta/typelisp.pkg
+(package (name "beta") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+end-file
+file beta/src/lib.tl
+;# ```typelisp
+;# (define (second) : i64 true)
+;# ```
+(define b : i64 2)
+end-file
+file fixed_beta.tl
+;# ```typelisp expect-error
+;# (define (second) : i64 true)
+;# ```
+(define b : i64 2)
+end-file
+sh CCV_prefs=$(cc_native_path "{{dir}}/prefs")
+cwd .
+step partial-failure
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json > "{{dir}}/failed"
+exit 1
+sh jq -e -s 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "command-status")] | length == 1) and .[-1].command == "build" and .[-1].exit_code == 1 and ([.[] | select(.kind == "doctest-result") | .passed] == [true,false]) and ([.[] | select(.kind == "package-result") | [.package,.exit_code]] == [["alpha",0],["beta",1]]) and any(.[]; .kind == "diagnostic" and (.primary.path | endswith("beta/src/lib.tl.doctest.1"))) and all(.[] | select(.kind == "artifact"); .package == "alpha")' "{{dir}}/failed" >/dev/null
+step recovery
+sh cp "{{dir}}/fixed_beta.tl" "{{dir}}/beta/src/lib.tl"
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json > "{{dir}}/recovered"
+exit 0
+sh jq -e -s '([.[] | select(.kind == "command-status")] | length == 1) and .[-1].exit_code == 0 and any(.[]; .kind == "doctest-result" and .passed and .expectation == "error" and (.path | endswith("beta/src/lib.tl"))) and any(.[]; .kind == "artifact" and .package == "docs-root" and .artifact_kind == "executable")' "{{dir}}/recovered" >/dev/null
+step package-doc-test
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" doc --test --message-format json > "{{dir}}/doctested"
+exit 0
+sh jq -e -s '([.[] | select(.kind == "command-status")] | length == 1) and .[-1].command == "doc" and .[-1].exit_code == 0 and any(.[]; .kind == "doctest-result" and .passed and (.path | endswith("src/main.tl")))' "{{dir}}/doctested" >/dev/null

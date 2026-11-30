@@ -1,13 +1,16 @@
-;; Compiler-owned stdlib catalog envelope: one stored model, one index of frames
-;; and independently decodable groups of frames.
+;; Compiler-owned stdlib catalog envelope: one stored model, one shared
+;; dictionary, one index of frames and independently decodable groups of frames.
 ;;
 ;; Layout: a 36-byte marker; the total raw length, index end, frame count, index
-;; hash, stream length and group count (u64 each); the stored model as one
-;; 'A' + code-length character per symbol; a group table of 32-byte records
-;; (stream offset, stream length, raw offset, raw length); the frame records;
-;; the frame names; then the token stream. Frame zero is its own group and the
-;; rest come sixteen at a time, so a reader expands only the group holding the
-;; frame it needs.
+;; hash, stream length, group count, dictionary length and dictionary stream
+;; length (u64 each); the stored model as 4-bit code lengths, two symbols per
+;; byte with the even one in the low half; a group table of 32-byte records (stream offset, stream length, raw
+;; offset, raw length); the frame records; the frame names; then the token
+;; stream. The stream starts with the dictionary, coded on its own; every group
+;; after it is coded with the dictionary as its preset window, so a match may
+;; reach back into it. Frame zero is its own group and every other frame is a
+;; group of one, so a reader expands the dictionary once and then only the
+;; group holding the frame it needs.
 (import stdlib.string)
 (import compiler_lzss as lzss)
 
@@ -16,17 +19,29 @@
   (Ok lzss.CompilerLzssModel))
 
 (define (compiler-embedded-stdlib-tlci-codec-prefix) : String
-  "__typelisp_embedded_stdlib_tlci_v4__")
+  "__typelisp_embedded_stdlib_tlci_v5__")
 
-;; magic(36) + raw, index end, count, hash, stream bytes, groups (6 * 8).
+;; magic(36) + raw, index end, count, hash, stream bytes, groups, dictionary
+;; bytes, dictionary stream bytes (8 * 8).
 (define (compiler-embedded-stdlib-tlci-codec-header-bytes) : i64
+  100)
+
+;; Header offsets of the dictionary's raw and stream lengths.
+(define (compiler-embedded-stdlib-tlci-codec-dictionary-field) : i64
   84)
+
+(define (compiler-embedded-stdlib-tlci-codec-dictionary-stream-field) : i64
+  92)
+
+;; Raw bytes of the shared dictionary the encoder trains on the frames.
+(define (compiler-embedded-stdlib-tlci-codec-dictionary-bytes) : i64
+  16384)
 
 (define (compiler-embedded-stdlib-tlci-codec-model-start) : i64
   (compiler-embedded-stdlib-tlci-codec-header-bytes))
 
 (define (compiler-embedded-stdlib-tlci-codec-model-bytes) : i64
-  (lzss.compiler-lzss-model-spec-bytes))
+  (/ (+ (lzss.compiler-lzss-model-spec-bytes) 1) 2))
 
 (define (compiler-embedded-stdlib-tlci-codec-group-bytes) : i64
   32)
@@ -104,26 +119,32 @@
         (compiler-embedded-stdlib-tlci-codec-model-bytes)))
     (return (Err "embedded stdlib tlci codec: truncated model")))
   (let
-    [spec : String
-      (lzss.compiler-lzss-spec-string
-        payload
-        (compiler-embedded-stdlib-tlci-codec-model-start)
-        (compiler-embedded-stdlib-tlci-codec-model-bytes))]
-    [lengths : (__tl_dyn-array i64) (lzss.compiler-lzss-spec-lengths (& spec))]
+    [count : i64 (lzss.compiler-lzss-model-spec-bytes)]
+    [start : i64 (compiler-embedded-stdlib-tlci-codec-model-start)]
+    [lengths : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [index : i64 0]
+    (while (< index count)
+      (let
+        [packed : i64 (cast (array-ref payload (+ start (/ index 2))) : i64)]
+        (set!
+          (array-ref lengths index)
+          (if (= (% index 2) 0)
+            (bit-and packed 15)
+            (shr packed 4))))
+      (set! index (+ index 1)))
     (match (lzss.compiler-lzss-model-check (& lengths))
       [(lzss.CompilerLzssCheck.Err message) (Err message)]
       [(lzss.CompilerLzssCheck.Ok _)
         (Ok (lzss.compiler-lzss-model-from-lengths lengths))])))
 
-;; Expand one group of frames; every frame's bytes follow in order. With
-;; `soft`, `raw-len` may fall inside a token: the token that crosses it
-;; finishes, so the caller gets at least `raw-len` bytes.
+;; Expand one group of frames after `dictionary`; every frame's bytes follow in
+;; order. With `soft`, `raw-len` may fall inside a token: the token that
+;; crosses it finishes, so the caller gets at least `raw-len` bytes.
 (define (compiler-embedded-stdlib-tlci-codec-decode-group-prefix
   [payload : (& payload (__tl_dyn-array u8))]
   [start : i64]
+  [dictionary : (& dictionary (__tl_dyn-array u8))]
   [raw-len : i64]
   [soft : bool]
   [model : (& model lzss.CompilerLzssModel)]) : lzss.CompilerLzssBytes
-  (if soft
-    (lzss.compiler-lzss-decode-prefix-soft payload start raw-len model)
-    (lzss.compiler-lzss-decode-prefix payload start raw-len model)))
+  (lzss.compiler-lzss-decode-after payload start dictionary raw-len soft model))

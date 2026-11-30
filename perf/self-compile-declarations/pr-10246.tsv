@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-5444.148	src/main.tl no longer lowers, optimizes and allocates registers for __global_init of the 467-row vector-forms table (one store per field); the table is encoded once as static bytes. Local same-host measurement: M(head) 117,059,356,783 vs M(main) 117,700,133,698 Ir (-640,776,915); no work skipped

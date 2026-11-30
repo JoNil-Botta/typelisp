@@ -1,4 +1,4 @@
-;; .tli v2 is a standalone wire format. Callers own the arena in which they
+;; .tli is a standalone wire format. Callers own the arena in which they
 ;; open a directory and decode its records.
 (import compiler_tli_types as tli)
 (import compiler_incremental_binary as binary)
@@ -175,6 +175,14 @@
 
 (define (tli-write-u64! [ctx : (&mut ctx TliWriteContext)] [value : i64]) : unit
   (when (not ctx.collecting?) (le.push-u64! (&mut ctx.out) value)))
+
+(define (tli-write-blob!
+  [ctx : (&mut ctx TliWriteContext)]
+  [bytes : (& bytes (__tl_dyn-array u8))]) : unit
+  (when
+    (not ctx.collecting?)
+    (le.push-u32! (&mut ctx.out) (array-length bytes))
+    (buf.byte-buf-builder-append-array (&mut ctx.out) bytes)))
 
 (define (tli-write-digest!
   [ctx : (&mut ctx TliWriteContext)]
@@ -624,10 +632,7 @@
         (binary.compiler-incremental-binary-push-string! (&mut ctx.out) text))]
     [(tli.TliConst.Bytes bytes)
       (tli-write-u8! ctx 6)
-      (tli-write-u32! ctx (array-length bytes))
-      (when
-        (not ctx.collecting?)
-        (buf.byte-buf-builder-append-array (&mut ctx.out) bytes))]))
+      (tli-write-blob! ctx bytes)]))
 
 (define (tli-write-value-decl!
   [ctx : (&mut ctx TliWriteContext)]
@@ -906,7 +911,11 @@
               (set! (array-ref starts slot) ctx.out.len)
               (tli-write-dispatch! ctx (& (array-ref row.dispatches key.index)))))
           (set! (array-ref starts count) ctx.out.len)
-          (tli-sort-tied-rows! (&mut ctx.out) slots (& starts) count))))))
+          (tli-sort-tied-rows! (&mut ctx.out) slots (& starts) count)))))
+  (when
+    (!= (bit-and row.flags tli.tli-module-has-templates) 0)
+    (tli-write-blob! ctx (& row.templates.identity))
+    (tli-write-blob! ctx (& row.templates.ast))))
 
 (define (tli-write-compact-value!
   [ctx : (&mut ctx TliWriteContext)]
@@ -3039,7 +3048,8 @@
     (while (and rd.cursor.ok? (< index length))
       (let
         [name : String (tli-read-name! rd pool)]
-        [flags : i64 (tli-read-flags! rd 31)]
+        [flags : i64
+          (tli-read-flags! rd (bit-or 31 tli.tli-module-has-templates))]
         [start : i64 (cursor.read-u64! (&mut rd.cursor))]
         [size : i64 (cursor.read-u64! (&mut rd.cursor))]
         [digest : (Array u8 32) (tli-read-digest! rd)]
@@ -3430,6 +3440,26 @@
     tli-max-owned-bytes
     tli-max-string-bytes))
 
+(define (tli-read-template-payload!
+  [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
+  [module-flags : i64]
+  [bundle-flags : i64]) : tli.TliTemplatePayload
+  (if (= (bit-and module-flags tli.tli-module-has-templates) 0)
+    (tli.tli-template-payload-empty)
+    (let
+      [identity : (__tl_dyn-array u8) (tli-read-blob! rd)]
+      [ast : (__tl_dyn-array u8) (tli-read-blob! rd)]
+      (when
+        (!= (bit-and bundle-flags tli.tli-is-stdlib-bundle) 0)
+        (tli-fail!
+          rd
+          tli-error-tag
+          "TLI stdlib record cannot contain package templates"))
+      (when
+        (or (= (array-length identity) 0) (= (array-length ast) 0))
+        (tli-fail! rd tli-error-tag "TLI template payload is empty"))
+      (tli.TliTemplatePayload identity ast))))
+
 (define (tli-read-record!
   [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
   [pool : (& pool TliPool)]
@@ -3440,7 +3470,7 @@
     [source : String (tli-read-name! rd pool)]
     [source-hash : (Array u8 32) (tli-read-digest! rd)]
     [cfg-hash : (Array u8 32) (tli-read-digest! rd)]
-    [flags : i64 (tli-read-flags! rd 31)]
+    [flags : i64 (tli-read-flags! rd (bit-or 31 tli.tli-module-has-templates))]
     (when
       (not (and (= flags entry.flags) (string.eq (& name) (& entry.name))))
       (tli-fail!
@@ -3459,7 +3489,8 @@
       (tli-read-fn-decls! rd pool directory)
       (tli-read-value-decls! rd pool)
       (tli-read-macro-handles! rd pool)
-      (tli-read-dispatches! rd pool directory))))
+      (tli-read-dispatches! rd pool directory)
+      (tli-read-template-payload! rd flags directory.flags))))
 
 (defenum TliBudgetedModuleResult
   (Ok tli.TliModuleRecord i64)

@@ -2579,11 +2579,14 @@ powershell -ep Bypass -f scripts\fetch-stage0.ps1
 bash scripts/check-bootstrap-fixpoint.sh target/stage0/typelisp.exe
 ```
 
-The Windows native-link gate also requires `llvm-ar` and verifies deterministic
-package `.lib` output through both compiler tool discovery and an explicit
-`TYPELISP_WINDOWS_LIB=llvm-ar` override. That override accepts only MSVC
-`lib[.exe]` and `llvm-ar[.exe]` executable basenames so the compiler can select
-the documented reproducible argument contract.
+The owned-archive oracle gate builds both target profiles twice with poisoned
+assembler and archiver commands, inspects the indexes with GNU and LLVM tools,
+and links real consumers. The Windows native-link gate also exercises
+`llvm-ar` on a foreign object fixture and tests TypeLisp-owned `.lib` files
+with MSVC and LLD. The package archive smoke passes an incompatible
+`TYPELISP_WINDOWS_LIB` value to verify that owned publication does not use the
+override. The artifact freshness gate injects an oversized export name to
+check that archive preflight failures preserve the previous generation.
 
 The bootstrap's embedded-stdlib smoke runs the generated compiler from a
 scratch directory without a colocated `stdlib/`, then checks that

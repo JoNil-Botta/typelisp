@@ -468,7 +468,10 @@ EOF
     [ ! -s "$err" ] || fail "tool-wrapper seed build wrote stderr: $(cat "$err")"
     assert_contains "$ROOT_INPUTS" 'assembler 21:typelisp-linux-x86_64'
     assert_contains "$DEP_INPUTS" 'assembler 21:typelisp-linux-x86_64'
-    assert_contains "$TOOL_LOG" ar
+    assert_contains "$DEP_INPUTS" 'archive-profile 9:gnu-ar-v1'
+    if grep -Fxq ar "$TOOL_LOG"; then
+        fail "package build invoked an external archiver"
+    fi
     assert_contains "$TOOL_LOG" ld
     if grep -Fxq cc "$TOOL_LOG"; then
         fail "archive-only package build used the C linker driver"
@@ -493,12 +496,18 @@ EOF
         fail "package build invoked an external assembler"
     fi
 
-    printf '\n# tool identity change\n' >> "$WRAP/ar"
-    printf '\n# tool identity change\n' >> "$WRAP/ld"
+    printf '\n# external archiver identity change\n' >> "$WRAP/ar"
+    run_graph archiver-identity
+    [ "$code" -eq 0 ] || fail "external archiver identity check failed: $(cat "$err")"
+    assert_artifact_role "$out" Fresh "fresh_root$EXE_SUFFIX"
+    assert_artifact_role "$out" Fresh "${LIB_PREFIX}fresh_dep$LIB_SUFFIX"
+    [ "$(wc -l < "$TOOL_LOG" | tr -d ' ')" -eq "$after_calls" ] || fail "external archiver identity change invoked native tools"
+
+    printf '\n# linker identity change\n' >> "$WRAP/ld"
     run_graph tool-identity
     [ "$code" -eq 0 ] || fail "tool-identity rebuild failed: $(cat "$err")"
     assert_artifact_role "$out" Built "fresh_root$EXE_SUFFIX"
-    assert_artifact_role "$out" Built "${LIB_PREFIX}fresh_dep$LIB_SUFFIX"
+    assert_artifact_role "$out" Fresh "${LIB_PREFIX}fresh_dep$LIB_SUFFIX"
     assert_artifact_role "$out" Fresh "fresh_dep.tlci"
     identity_calls=$(wc -l < "$TOOL_LOG" | tr -d ' ')
     [ "$identity_calls" -gt "$after_calls" ] || fail "tool identity change did not invoke native tools"
@@ -555,17 +564,16 @@ snapshot "$WORK/serial.after" \
     "$SERIAL_RUNTIME.runtime-inputs"
 assert_same "$WORK/serial.before" "$WORK/serial.after"
 
-# A failed library rebuild must preserve both runtime artifacts and the TLI.
-printf '(define (serial-value) : i64 8)\n' > "$WORK/serial/src/lib.tl"
-if [ "$HOST_OS" = linux ]; then
-    mkdir -p "$WORK/fail-archive"
-    printf '#!/usr/bin/env sh\nexit 97\n' > "$WORK/fail-archive/ar"
-    chmod +x "$WORK/fail-archive/ar"
-    PATH="$WORK/fail-archive:$PATH" run_serial failed-archive
-else
-    TYPELISP_WINDOWS_LIB=where.exe run_serial failed-archive
-fi
-[ "$code" -ne 0 ] || fail "failing archiver package build unexpectedly succeeded"
+# An archive export outside the bounded plan must preserve the generation.
+awk 'BEGIN {
+    printf "(define ("
+    for (i = 0; i < 4096; i++) printf "x"
+    print ") : i64 8)"
+}' > "$WORK/serial/src/lib.tl"
+run_serial failed-archive
+[ "$code" -ne 0 ] || fail "oversized archive export unexpectedly succeeded"
+grep -F 'invalid archive export name at symbol' "$err" >/dev/null ||
+    fail "archive failure did not report the export limit: $(cat "$err")"
 snapshot "$WORK/serial.failure" \
     "$SERIAL_TLI" \
     "$SERIAL_RUNTIME" \

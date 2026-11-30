@@ -245,7 +245,7 @@
         (io.arg 0)
         (process.args-cons "leader" (process.args-single (string.copy name))))]
     (process.start-contained
-      (if (string.eq name "forced")
+      (if (or (string.eq name "forced") (string.eq name "bounded-forced"))
         ;; More than a pipe's capacity. Neither the leader nor its descendants
         ;; read stdin, so start must publish the owner independently of input.
         (process.command-with-stdin
@@ -260,6 +260,24 @@
   (fs.remove-file-status (marker name "release"))
   unit)
 
+(define (assert-output [output : process.ProcessOutput] [status : i64]) : unit
+  (test.assert-i64-eq
+    (process.output-status output)
+    status
+    "direct child exit status")
+  (test.assert-true
+    (string.contains (process.output-stdout output) "worker")
+    "capture descendant stdout")
+  (test.assert-true
+    (string.contains (process.output-stdout output) "grandchild")
+    "capture grandchild stdout")
+  (test.assert-true
+    (string.contains (process.output-stderr output) "worker")
+    "capture descendant stderr")
+  (test.assert-true
+    (string.contains (process.output-stderr output) "grandchild")
+    "capture grandchild stderr"))
+
 (define (run-drop [name : (& str)] [other : (&mut process.ProcessChild)]) : unit
   (match (launch name)
     [(process.OkProcessChild child)
@@ -271,23 +289,7 @@
           ([_owner child process.cleanup-process-child])
           (write-marker (marker "natural" "release") "go")
           (match (process.wait other)
-            [(process.OkProcessOutput output)
-              (test.assert-i64-eq
-                (process.output-status output)
-                23
-                "preserve natural exit status")
-              (test.assert-true
-                (string.contains (process.output-stdout output) "worker")
-                "capture descendant stdout")
-              (test.assert-true
-                (string.contains (process.output-stdout output) "grandchild")
-                "capture grandchild stdout")
-              (test.assert-true
-                (string.contains (process.output-stderr output) "worker")
-                "capture descendant stderr")
-              (test.assert-true
-                (string.contains (process.output-stderr output) "grandchild")
-                "capture grandchild stderr")]
+            [(process.OkProcessOutput output) (assert-output output 23)]
             [(process.ErrProcessOutput error)
               (io.panic (process.error-message error))])
           (assert-running leader)
@@ -318,6 +320,133 @@
     (test.assert-i64-eq (handle-count) before "no leaked handle or descriptor")
     (clear-markers "natural")
     (clear-markers "forced")))
+
+(define (assert-consumed [owner : (&mut process.ProcessChild)]) : unit
+  (match (process.wait-for owner 0)
+    [(process.ProcessWaitErr (process.ProcessWaitFailed detail))
+      (test.assert-true
+        (string.contains detail "invalid or consumed")
+        "operation consumed original owner")]
+    [_ (io.panic "expected consumed child")]))
+
+(define (run-bounded [name : (& str)] [force? : bool] [duration : i64]) : unit
+  (let
+    [before : i64 (handle-count)]
+    (match (launch name)
+      [(process.OkProcessChild child)
+        (with
+          ([owner child process.cleanup-process-child])
+          (let
+            [leader : i64 (target-handle name "leader")]
+            [worker : i64 (target-handle name "worker")]
+            [grandchild : i64 (target-handle name "grandchild")]
+            (match (process.wait-for (&mut owner) duration)
+              [(process.ProcessWaitTimeout moved)
+                (with
+                  ([live moved process.cleanup-process-child])
+                  (assert-consumed (&mut owner))
+                  (assert-running leader)
+                  (assert-running worker)
+                  (assert-running grandchild)
+                  (if force?
+                    (match (process.terminate-and-wait (&mut live))
+                      [(process.OkProcessOutput output)
+                        (assert-output output (cfg windows 1 137))]
+                      [(process.ErrProcessOutput error)
+                        (io.panic (process.error-message error))])
+                    (begin
+                      (write-marker (marker name "release") "go")
+                      (match (process.wait-for (&mut live) 5000)
+                        [(process.ProcessWaitReady output)
+                          (assert-output output 23)]
+                        [(process.ProcessWaitErr error)
+                          (io.panic (process.error-message error))]
+                        [_ (io.panic "contained tree did not settle")])))
+                  (assert-consumed (&mut live)))]
+              [(process.ProcessWaitErr error)
+                (io.panic (process.error-message error))]
+              [_ (io.panic "live contained tree should time out")])
+            (assert-drained leader)
+            (assert-drained worker)
+            (assert-drained grandchild)))]
+      [(process.ErrProcessChild error) (io.panic (process.error-message error))])
+    (test.assert-i64-eq
+      (handle-count)
+      before
+      "bounded settlement releases resources")
+    (clear-markers name)))
+
+(cfg
+  (any process-linux-test-hooks process-windows-test-hooks)
+  (define (run-recoverable-faults) : unit
+    (let
+      [before : i64 (handle-count)]
+      (match (launch "retry")
+        [(process.OkProcessChild child)
+          (with
+            ([owner child process.cleanup-process-child])
+            (let
+              [leader : i64 (target-handle "retry" "leader")]
+              [worker : i64 (target-handle "retry" "worker")]
+              [grandchild : i64 (target-handle "retry" "grandchild")]
+              (cfg
+                windows
+                (runtime.windows-test-arm 17 1 0)
+                (begin
+                  (hooks.reset!)
+                  (hooks.fail-on! runtime.process-linux-syscall-observe 1 5)))
+              (match (process.wait-for (&mut owner) 0)
+                [(process.ProcessWaitErr (process.ProcessWaitFailed detail))
+                  (test.assert-true
+                    (string.contains
+                      detail
+                      (cfg windows "WaitForSingleObject" "wait failed"))
+                    "bounded observation preserves native failure")]
+                [_ (io.panic "expected observation error")])
+              (cfg
+                windows
+                (runtime.windows-test-arm 17 1 0)
+                (begin
+                  (hooks.reset!)
+                  (hooks.fail-on! runtime.process-linux-syscall-wait-before 1 5)))
+              (match (process.wait (&mut owner))
+                [(process.ErrProcessOutput (process.ProcessWaitFailed detail))
+                  (test.assert-true
+                    (string.contains
+                      detail
+                      (cfg windows "WaitForSingleObject" "wait failed"))
+                    "blocking wait preserves native failure")]
+                [_ (io.panic "expected pre-reap wait error")])
+              (cfg
+                windows
+                (runtime.windows-test-arm 44 1 0)
+                (begin
+                  (hooks.reset!)
+                  (hooks.fail-on! runtime.process-linux-syscall-kill 1 5)))
+              (match (process.terminate-and-wait (&mut owner))
+                [(process.ErrProcessOutput (process.ProcessWaitFailed detail))
+                  (test.assert-true
+                    (string.contains
+                      detail
+                      (cfg windows "TerminateJobObject" "terminate failed (-5)"))
+                    "force request preserves native failure")]
+                [_ (io.panic "expected termination request error")])
+              (assert-running leader)
+              (assert-running worker)
+              (assert-running grandchild)
+              (match (process.terminate-and-wait (&mut owner))
+                [(process.OkProcessOutput output)
+                  (assert-output output (cfg windows 1 137))]
+                [(process.ErrProcessOutput error)
+                  (io.panic (process.error-message error))])
+              (assert-consumed (&mut owner))
+              (assert-drained leader)
+              (assert-drained worker)
+              (assert-drained grandchild)))]
+        [(process.ErrProcessChild error)
+          (io.panic (process.error-message error))])
+      (test.assert-i64-eq (handle-count) before "retry releases all resources")
+      (clear-markers "retry"))))
 
 (cfg
   (not windows)
@@ -365,6 +494,34 @@
             unit)
           (set! attempt (+ attempt 1)))))))
 
+(define (run-force-after-natural) : unit
+  (let
+    [before : i64 (handle-count)]
+    (match (launch "boundary")
+      [(process.OkProcessChild child)
+        (with
+          ([owner child process.cleanup-process-child])
+          (let
+            [leader : i64 (target-handle "boundary" "leader")]
+            [worker : i64 (target-handle "boundary" "worker")]
+            [grandchild : i64 (target-handle "boundary" "grandchild")]
+            (write-marker (marker "boundary" "release") "go")
+            (await-drain leader)
+            (assert-drained leader)
+            (match (process.terminate-and-wait (&mut owner))
+              [(process.OkProcessOutput output) (assert-output output 23)]
+              [(process.ErrProcessOutput error)
+                (io.panic (process.error-message error))])
+            (assert-consumed (&mut owner))
+            (assert-drained worker)
+            (assert-drained grandchild)))]
+      [(process.ErrProcessChild error) (io.panic (process.error-message error))])
+    (test.assert-i64-eq
+      (handle-count)
+      before
+      "natural exit at force boundary releases resources")
+    (clear-markers "boundary")))
+
 (define (run-owner-exit) : unit
   (let
     [before : i64 (handle-count)]
@@ -396,7 +553,10 @@
 
 (cfg
   (any process-linux-test-hooks process-windows-test-hooks)
-  (define (run-finalize-fault [operation : i64] [message : (& str)]) : unit
+  (define (run-finalize-fault
+    [operation : i64]
+    [cleanup : i64]
+    [message : (& str)]) : unit
     (let
       [before : i64 (handle-count)]
       (match (launch "finalize-fault")
@@ -409,15 +569,20 @@
               [grandchild : i64 (target-handle "finalize-fault" "grandchild")]
               (cfg
                 windows
-                (runtime.windows-test-arm operation 1 0)
-                (hooks.fail-on! operation 1 5))
+                (runtime.windows-test-arm operation 1 cleanup)
+                (begin
+                  (hooks.reset!)
+                  (hooks.fail-on! operation 1 5)
+                  (when (!= cleanup 0) (hooks.fail-second-on! cleanup 1 9))))
               (write-marker (marker "finalize-fault" "release") "go")
-              (match (process.wait (&mut owner))
-                [(process.ErrProcessOutput (process.ProcessWaitFailed detail))
-                  (test.assert-true
+              (match (process.wait-for (&mut owner) 5000)
+                [(process.ProcessWaitErr (process.ProcessWaitFailed detail))
+                  (unless
                     (string.contains detail message)
-                    "checked finalization operation")]
+                    (io.panic
+                      (str_cat.str-cat "unexpected finalization error: " detail)))]
                 [_ (io.panic "expected contained wait error")])
+              (assert-consumed (&mut owner))
               (assert-drained leader)
               (assert-drained worker)
               (assert-drained grandchild)))]
@@ -554,6 +719,12 @@
         (unsafe
           (run-ignored-sigchld)))
       (run-owner-exit)
+      (run-bounded "bounded-natural" false 0)
+      (run-bounded "bounded-forced" true 25)
+      (run-force-after-natural)
+      (cfg
+        (any process-linux-test-hooks process-windows-test-hooks)
+        (run-recoverable-faults))
       (cfg
         (any process-linux-test-hooks process-windows-test-hooks)
         (check-stdin)
@@ -562,16 +733,26 @@
       (cfg
         process-windows-test-hooks
         (begin
-          (run-finalize-fault 44 "TerminateJobObject")
-          (run-finalize-fault 45 "QueryInformationJobObject")
-          (run-finalize-fault 20 "SetFilePointerEx(end)")))
+          (run-finalize-fault 44 0 "TerminateJobObject")
+          (run-finalize-fault 45 0 "QueryInformationJobObject")
+          (run-finalize-fault 20 0 "SetFilePointerEx(end)")
+          (run-finalize-fault
+            19
+            24
+            "GetExitCodeProcess failed (1234); cleanup: CloseHandle(job) failed (1235)")))
       (cfg
         process-linux-test-hooks
         (begin
           (hooks.reset!)
           (run-finalize-fault
             runtime.process-linux-syscall-capture-seek
+            0
             "stdout capture")
+          (hooks.reset!)
+          (run-finalize-fault
+            runtime.process-linux-syscall-wait
+            runtime.process-linux-syscall-close
+            "wait failed; cleanup: close failed (-9)")
           (hooks.reset!)))
       0]
     [(string.eq (io.arg 1) "leave-live-child") (leave-live-child)]

@@ -870,3 +870,107 @@ exit 0
 stderr empty
 stdout contains lint: 0 finding(s)
 stdout not-contains region value would escape
+
+# A closure whose only mention of a capture is a dotted field place has its
+# body typed again for its captures (#9097): as an argument, bound by `let`,
+# and bound by `let` beside a move-only capture. Each finding in the body is
+# reported once, and `late`, read only after the dotted write, counts as used.
+case lint-retyped-closure-body-findings-once
+file retyped_argument.tl
+(defstruct Cell
+  (value i64))
+
+(define (take [f : (-> i64 unit)]) : unit
+  (f 3))
+
+(define (main) : i64
+  (let
+    [c (Cell 42)]
+    [late : i64 5]
+    (take
+      (lambda ([n : i64]) : unit
+        (begin
+          (set! c.value n)
+          (let
+            [spare : i64 7]
+            [sum : i64 (+ n late)]
+            (unsafe
+              (set! c.value sum))))))
+    c.value))
+end-file
+file retyped_let.tl
+(defstruct Cell
+  (value i64))
+
+(define (bump [c : (&mut h Cell)] [late : i64]) : unit
+  ((lambda () : unit
+      (let
+        [put
+          (lambda ([n : i64]) : unit
+            (begin
+              (set! c.value n)
+              (let
+                [spare : i64 7]
+                [sum : i64 (+ n late)]
+                (unsafe
+                  (set! c.value sum)))))]
+        (put 41)))))
+
+(define (main) : i64
+  (let
+    [c (Cell 1)]
+    (bump (&mut c) 5)
+    c.value))
+end-file
+file retyped_let_route.tl
+(defstruct Cell
+  (value i64))
+
+(defstruct Named
+  (label String)
+  (weight i64))
+
+(define (weigh [named : (& Named)]) : i64
+  named.weight)
+
+(define (bump [c : (&mut h Cell)] [owned : Named] [late : i64]) : unit
+  ((lambda () : unit
+      (let
+        [put
+          (lambda ([n : i64]) : unit
+            (begin
+              (set! c.value (weigh (& owned)))
+              (let
+                [spare : i64 7]
+                [sum : i64 (+ n late)]
+                (unsafe
+                  (set! c.value sum)))))]
+        (put 41)))))
+
+(define (main) : i64
+  (let
+    [c (Cell 1)]
+    (bump (&mut c) (Named "weight" 1) 5)
+    c.value))
+end-file
+step argument
+run lint "{{dir}}/retyped_argument.tl"
+stderr empty
+stdout count = 1 unused variable: spare is never used
+stdout count = 1 unused unsafe block: body does not require unsafe context
+stdout count = 0 unused variable: late
+stdout contains lint: 2 finding(s)
+step let
+run lint "{{dir}}/retyped_let.tl"
+stderr empty
+stdout count = 1 unused variable: spare is never used
+stdout count = 1 unused unsafe block: body does not require unsafe context
+stdout count = 0 unused variable: late
+stdout contains lint: 3 finding(s)
+step let-route
+run lint "{{dir}}/retyped_let_route.tl"
+stderr empty
+stdout count = 1 unused variable: spare is never used
+stdout count = 1 unused unsafe block: body does not require unsafe context
+stdout count = 0 unused variable: late
+stdout contains lint: 3 finding(s)

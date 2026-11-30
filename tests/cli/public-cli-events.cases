@@ -114,6 +114,7 @@ file alpha/typelisp.pkg
 (package (name "alpha") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
 end-file
 file alpha/src/lib.tl
+(defmacro (increment [value : Expr]) : Expr `(+ ,value 1))
 (define a : i64 1)
 end-file
 file beta/typelisp.pkg
@@ -131,6 +132,8 @@ step fresh
 exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/fresh"
 exit 0
 sh jq -e -s '.[-1].exit_code == 0 and ([.[] | select(.kind == "artifact" and (.artifact_kind == "static-library" or .artifact_kind == "executable")) | .package] == ["alpha","beta","events-root"]) and all(.[] | select(.kind == "artifact"); .state == "fresh")' "{{dir}}/fresh" >/dev/null
+sh for state in rebuilt fresh; do jq -e -s 'map(select(.kind == "artifact" and .artifact_kind == "static-library")) | length == 2 and all(.[]; .archive_route == "in-process-assembler-exports" and .archive_profile == (if .target == "windows-x86_64" then "ms-coff-lib-v1" else "gnu-ar-v1" end) and (.archive_digest | test("^[0-9]+:-?[0-9]+:-?[0-9]+$")))' "{{dir}}/$state" >/dev/null || exit 1; done
+sh for state in rebuilt fresh; do for package in alpha beta; do inputs=$(jq -er --arg package "$package" 'select(.kind == "artifact" and .package == $package and .artifact_kind == "runtime-inputs").path' "{{dir}}/$state") && digest=$(jq -er --arg package "$package" 'select(.kind == "artifact" and .package == $package and .artifact_kind == "static-library").archive_digest' "{{dir}}/$state") && grep -Fx "runtime-output ${#digest}:$digest" "$inputs" >/dev/null || exit 1; done; done
 step fresh-repeat
 exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/fresh-repeat"
 exit 0
@@ -142,6 +145,20 @@ exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --
 exit 0
 sh jq -e -s '.[-1].exit_code == 0 and ([.[] | select(.kind == "artifact" and .package == "alpha" and .artifact_kind == "assembly") | .state] == ["rebuilt"])' "{{dir}}/repaired" >/dev/null
 test -s "{{asm}}"
+step retire-library-companion
+sh CCV_tlci=$(jq -er 'select(.kind == "artifact" and .package == "alpha" and .artifact_kind == "tlci").path' "{{dir}}/repaired")
+test -s "{{tlci}}"
+sh printf '%s\n' '(define a : i64 1)' > "{{dir}}/alpha/src/lib.tl"
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/retired"
+exit 0
+test ! -e "{{tlci}}"
+sh jq -e -s 'any(.[]; .kind == "artifact" and .package == "alpha" and .artifact_kind == "static-library" and .state == "rebuilt") and all(.[]; .package != "alpha" or .artifact_kind != "tlci")' "{{dir}}/retired" >/dev/null
+step reject-nonregular-library-companion
+sh mkdir "{{tlci}}"
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/blocked"
+exit 1
+sh jq -e -s 'any(.[]; .kind == "command-error" and (.message | contains("not a regular file"))) and all(.[]; .kind != "artifact" or .package != "alpha")' "{{dir}}/blocked" >/dev/null
+sh rmdir "{{tlci}}"
 step partial-failure
 sh printf '%s\n' '(define b : i64 missing)' > "{{dir}}/beta/src/lib.tl"
 exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/failed"

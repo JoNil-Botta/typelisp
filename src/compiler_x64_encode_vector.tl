@@ -124,18 +124,24 @@
     [v (bit-and (bit-xor vvvv 15) 15)]
     (match form.kind
       [(Vex)
-        (if (and (= form.map 1) (= form.w 0) (= mode.x 0) (= mode.b 0))
+        (if (and
+          (= (cast form.map : i64) 1)
+          (= (cast form.w : i64) 0)
+          (= mode.x 0)
+          (= mode.b 0))
           (begin
             (enc.emit-byte! encoder 0xc5)
             (enc.emit-byte!
               encoder
-              (+ (* r 128) (+ (* v 8) (+ (* length 4) form.pp)))))
+              (+ (* r 128) (+ (* v 8) (+ (* length 4) (cast form.pp : i64))))))
           (begin
             (enc.emit-byte! encoder 0xc4)
-            (enc.emit-byte! encoder (+ head form.map))
+            (enc.emit-byte! encoder (+ head (cast form.map : i64)))
             (enc.emit-byte!
               encoder
-              (+ (* form.w 128) (+ (* v 8) (+ (* length 4) form.pp))))))]
+              (+
+                (* (cast form.w : i64) 128)
+                (+ (* v 8) (+ (* length 4) (cast form.pp : i64)))))))]
       [(Evex)
         (let
           [r-high (- 1 (enc.register-bit reg 4))]
@@ -150,8 +156,14 @@
               128
               0)]
           (enc.emit-byte! encoder 0x62)
-          (enc.emit-byte! encoder (+ head (+ (* r-high 16) form.map)))
-          (enc.emit-byte! encoder (+ (* form.w 128) (+ (* v 8) (+ 4 form.pp))))
+          (enc.emit-byte!
+            encoder
+            (+ head (+ (* r-high 16) (cast form.map : i64))))
+          (enc.emit-byte!
+            encoder
+            (+
+              (* (cast form.w : i64) 128)
+              (+ (* v 8) (+ 4 (cast form.pp : i64)))))
           (enc.emit-byte! encoder (+ z (+ (* length 32) (+ (* v-high 8) mask)))))]
       [_ (begin)])))
 
@@ -162,9 +174,11 @@
       (match form.kind
         [(Evex) true]
         [_ false]))
-    (or (= vector.mask 0) (> form.fields.mask 0))
-    (or (not (= form.fields.mask 3)) (> vector.mask 0))
-    (or (not vector.zero) (and (> vector.mask 0) (= form.fields.mask 2)))
+    (or (= vector.mask 0) (> (cast form.fields.mask : i64) 0))
+    (or (not (= (cast form.fields.mask : i64) 3)) (> vector.mask 0))
+    (or
+      (not vector.zero)
+      (and (> vector.mask 0) (= (cast form.fields.mask : i64) 2)))
     (signature-matches? (& form.signatures) vector)))
 
 (define (emit-form!
@@ -173,23 +187,23 @@
   [ops : (& ops (Array op.Operand 4))]
   [vector : VectorOperands]) : bool
   (let
-    [rm : (& ops op.Operand) (& (array-ref ops form.fields.rm))]
+    [rm : (& ops op.Operand) (& (array-ref ops (cast form.fields.rm : i64)))]
     [reg
-      (if (< form.fields.reg 0)
-        (enc.group (- -1 form.fields.reg))
-        (op.operand-register (& (array-ref ops form.fields.reg))))]
+      (if (< (cast form.fields.reg : i64) 0)
+        (enc.group (- -1 (cast form.fields.reg : i64)))
+        (op.operand-register (& (array-ref ops (cast form.fields.reg : i64)))))]
     [vvvv
-      (if (< form.fields.vvvv 0)
+      (if (< (cast form.fields.vvvv : i64) 0)
         0
-        (array-ref ops form.fields.vvvv).reg.number)]
+        (array-ref ops (cast form.fields.vvvv : i64)).reg.number)]
     [length
-      (if (< form.fields.length 0)
+      (if (< (cast form.fields.length : i64) 0)
         vector.length
-        form.fields.length)]
+        (cast form.fields.length : i64))]
     [scale
-      (if (< form.fields.disp-scale 0)
+      (if (< (cast form.fields.disp-scale : i64) 0)
         (shl (cast 16 : i64) length)
-        form.fields.disp-scale)]
+        (cast form.fields.disp-scale : i64))]
     [mode (enc.modrm rm scale)]
     (when
       (and
@@ -197,17 +211,17 @@
         (or
           (= rm.index.number reg.number)
           (and
-            (>= form.fields.vvvv 0)
+            (>= (cast form.fields.vvvv : i64) 0)
             (or (= rm.index.number vvvv) (= reg.number vvvv)))))
       (return false))
     (match form.kind
       [(Legacy)
         (enc.emit-legacy!
           encoder
-          form.opcode
-          form.map
-          (prefix-byte form.pp)
-          (= form.w 1)
+          (cast form.opcode : i64)
+          (cast form.map : i64)
+          (prefix-byte (cast form.pp : i64))
+          (= (cast form.w : i64) 1)
           reg
           rm)]
       [_
@@ -221,15 +235,17 @@
           length
           vector.mask
           vector.zero)
-        (enc.emit-byte! encoder form.opcode)
+        (enc.emit-byte! encoder (cast form.opcode : i64))
         (enc.emit-modrm! encoder mode reg.number rm)])
     (cond
-      [(= form.fields.immediate 0)
+      [(= (cast form.fields.immediate : i64) 0)
         (enc.emit-field! encoder (& (array-ref ops 0)) 1 (Absolute))]
-      [(> form.fields.immediate 0)
+      [(> (cast form.fields.immediate : i64) 0)
         (enc.emit-byte!
           encoder
-          (shl (array-ref ops (- form.fields.immediate 1)).reg.number 4))]
+          (shl
+            (array-ref ops (- (cast form.fields.immediate : i64) 1)).reg.number
+            4))]
       [else (begin)])
     true))
 

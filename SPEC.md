@@ -2449,7 +2449,12 @@ protocol lookup:
 
 - An owned `(Array T N)` evaluates into hidden loop state and yields each `T`
   by value. A non-`Copy` source is consumed once; moving an item transfers that
-  element to the body. A structurally `Copy` source remains reusable.
+  element to the body. A structurally `Copy` source remains reusable. The
+  hidden state owns the elements not yet yielded: every exit from the loop
+  (`break`, `return`, `try` propagation, or a zipped source reporting `Done`)
+  cleans each of them once, in index order, and a fixed-array element is
+  cleaned whole. In a zip, an item of such an array is taken only after every
+  clause has yielded, so a later `Done` leaves it with the hidden state.
 - A shared reference to `(Array T N)`, `(Slice T)` or `(__tl_dyn-array T)`
   yields `(& source T)`.
 - A mutable reference to `(Array T N)`, `(Slice T)` or `(__tl_dyn-array T)`
@@ -3165,6 +3170,20 @@ under section 3.10.3. A lambda body is checked for every choice of the lifetimes
 it owns, so it cannot store such an argument through a capture or return a
 capture under such a lifetime. Binding a function value does not make an owned
 lifetime escape. Rename a binding that an owned lifetime would otherwise meet.
+
+A function value converts to another function type (a binding's or field's
+type, an argument's parameter type) when the lifetimes it owns can be chosen,
+place by place, to make it that type under the variance of section 3.10.3. An
+owned lifetime meets the other type's lifetime in the same place, whatever
+either is spelled: `(-> (& x i64) i64)`, `(-> (& y i64) i64)` and
+`(-> (& i64) i64)` convert to one another, and a function that owns its
+lifetime converts to a type fixed to one, such as `(-> (& k i64) i64)` for a
+visible `k`. A lifetime the target type owns is chosen by each later call, so a
+fixed lifetime does not convert to it, and the lifetimes a function type owns
+stay fixed for the function types nested in it. A diagnostic names an elided
+lifetime "an elided lifetime". When a call infers its own lifetimes, a lifetime
+that a function-typed argument owns constrains none of them, so the inferred
+lifetimes do not depend on the order of the arguments.
 
 The lifetimes that a parameter's function type owns are chosen by the callee,
 afresh at each call it makes through the parameter; the caller does not choose
@@ -4233,6 +4252,13 @@ this compiler only writes v3.
   character literals and comments follow the lexer's rules, and a source the
   lexer would reject, or whose brackets do not balance, is compressed
   unchanged.
+- When the including module `m.tl` has a sibling file `m.tlsd`, a `.tl` path is
+  compressed after that file's bytes as a preset window: matches may reach
+  into the window, and the first byte's literal context is the window's last
+  byte. Such a payload writes `+` between its decimal length and the newline,
+  and decodes only after that same window. The compiler's embedded stdlib
+  sources share one such dictionary, trained over all of them and embedded
+  once as its own payload.
 
 This form exists for compiler-owned payload tables: the compiler embeds its
 stdlib source table through it. The embedded stdlib therefore carries no

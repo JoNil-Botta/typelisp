@@ -1,5 +1,6 @@
 ;; Explicit compressed compile-only inputs for the embedded stdlib payload.
 (import stdlib.string)
+(import compiler_embedded_stdlib_payload_dictionary as dictionary)
 
 (include-str-lzss payload-arena "../stdlib/arena.tl")
 
@@ -193,6 +194,10 @@
   `(CompilerEmbeddedStdlibPayloadSome
     (unsafe
       (ptr-read (ptr-addr-of ,payload)))))
+
+(define (compiler-embedded-stdlib-payload-dictionary) : (__tl_dyn-array u8)
+  (unsafe
+    (ptr-read (ptr-addr-of dictionary.payload-dictionary))))
 
 (define (compiler-embedded-stdlib-payload-lookup [suffix : String]) : CompilerEmbeddedStdlibPayload
   (cond

@@ -1,0 +1,215 @@
+# Package lifecycle events on the public CLI.
+do none
+target -
+opt -
+
+case scaffold-events
+cwd .
+step new-package
+exec "{{compiler}}" new --message-format json --lib sample > "{{dir}}/events"
+exit 0
+stderr contains scaffold: created staticlib package sample
+sh jq -e -s 'map(.kind) == ["artifact","artifact","artifact","command-status"] and all(.[]; .schema_version == 1) and [.[0:3][] | .artifact_kind] == ["package-manifest","package-source","scaffold-ignore"] and all(.[0:3][]; .package == "sample" and .target == null and .profile == null and .state == "rebuilt") and .[-1].command == "new" and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/sample/typelisp.pkg"
+test -f "{{dir}}/sample/src/lib.tl"
+test -f "{{dir}}/sample/.gitignore"
+step init-existing-ignore
+file init/.gitignore
+/custom/
+end-file
+cwd init
+exec "{{compiler}}" init sample --message-format json > "{{dir}}/events"
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact","artifact","command-status"] and .[0].path == "./typelisp.pkg" and .[1].path == "./src/main.tl" and .[-1].command == "init" and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+in file {{dir}}/init/.gitignore
+contains /custom/
+not-contains /target/
+step init-refuses-overwrite
+exec "{{compiler}}" init --message-format json sample > "{{dir}}/events"
+exit 1
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("refusing to overwrite")) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+step usage
+exec "{{compiler}}" init --message-format json --lib > "{{dir}}/events"
+exit 2
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and .[-1].exit_code == 2' "{{dir}}/events" >/dev/null
+step help
+exec "{{compiler}}" new --help --message-format json > "{{dir}}/events"
+exit 0
+stderr contains Scaffold a new package directory
+sh jq -e -s 'map(.kind) == ["command-status"] and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+step explicit-human
+run new human --message-format human
+exit 0
+stdout contains scaffold: created bin package human
+stderr empty
+step duplicate-format
+exec "{{compiler}}" new --message-format json foo --message-format human > "{{dir}}/events"
+exit 1
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("duplicate --message-format")) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+test ! -d "{{dir}}/init/foo"
+step new-name-exceeds-component-limit
+cwd .
+sh CCV_long_name=$(printf '%0300d' 0)
+exec "{{compiler}}" new --message-format json "{{long_name}}" > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -e -s --arg name "{{long_name}}" 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("could not create directory") and contains($name)) and .[-1].command == "new" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+
+case scaffold-partial
+file src/main.tl
+(define (main) : i64 9)
+end-file
+cwd .
+exec "{{compiler}}" init partial --message-format json > "{{dir}}/events"
+exit 1
+sh jq -e -s 'map(.kind) == ["artifact","command-error","command-status"] and .[0].artifact_kind == "package-manifest" and .[0].path == "./typelisp.pkg" and (.[1].message | contains("refusing to overwrite")) and .[-1].command == "init" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/typelisp.pkg"
+test ! -e "{{dir}}/.gitignore"
+in file {{dir}}/src/main.tl
+contains (define (main) : i64 9)
+if-host linux
+step gitignore-probe-error
+sh mkdir "{{dir}}/ignore-loop" && ln -s .gitignore "{{dir}}/ignore-loop/.gitignore"
+cwd ignore-loop
+exec "{{compiler}}" init partial --message-format json > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["artifact","artifact","command-error","command-status"] and (.[2].message | contains("could not inspect file") and contains(".gitignore")) and .[-1].command == "init" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+test -L "{{dir}}/ignore-loop/.gitignore"
+end-if
+
+case clean-events
+file typelisp.pkg
+(package (name "app") (version "0.1.0") (kind bin))
+end-file
+file target/dev/app.s
+assembly
+end-file
+file target/release/app.tli
+interface
+end-file
+step dry-run
+exec "{{compiler}}" clean --manifest-path "{{dir}}/typelisp.pkg" --dry-run --message-format json > "{{dir}}/events"
+exit 0
+stderr contains Would remove:
+sh jq -e -s 'map(.kind) == ["command-status"] and .[-1].command == "clean" and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/target/dev/app.s"
+step remove
+exec "{{compiler}}" clean --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/events"
+exit 0
+sh jq -e -s 'map(.kind) == ["artifact-removed","artifact-removed","artifact-removed","artifact-removed","command-status"] and (.[0].path | endswith("/dev/app.s")) and (.[1].path | endswith("/dev")) and (.[2].path | endswith("/release/app.tli")) and (.[3].path | endswith("/release")) and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+test ! -e "{{dir}}/target/dev"
+test ! -e "{{dir}}/target/release"
+step idempotent
+exec "{{compiler}}" clean --manifest-path "{{dir}}/typelisp.pkg" --message-format json > "{{dir}}/events"
+exit 0
+stderr empty
+sh jq -e -s 'map(.kind) == ["command-status"] and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+step invalid-manifest
+file bad.pkg
+(package (unrecognized "bad"))
+end-file
+exec "{{compiler}}" clean --message-format json --manifest-path "{{dir}}/bad.pkg" > "{{dir}}/events"
+exit 1
+sh jq -e -s 'map(.kind) == ["diagnostic","command-status"] and .[0].severity == "error" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+step manifest-argument
+file --message-format
+(package (name "app") (version "0.1.0") (kind bin))
+end-file
+cwd .
+run clean --manifest-path --message-format
+exit 0
+stdout empty
+stderr empty
+
+case clean-partial
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file src/main.s
+assembly
+end-file
+file src/main.o
+object
+end-file
+sh mkdir -p "{{dir}}/src/main.ir"
+exec "{{compiler}}" clean "{{dir}}/src/main.tl" --message-format json > "{{dir}}/events"
+exit 1
+sh jq -e -s 'map(.kind) == ["artifact-removed","command-error","artifact-removed","command-status"] and (.[0].path | endswith("/src/main.s")) and (.[1].message | contains("main.ir")) and (.[2].path | endswith("/src/main.o")) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/src/main.tl"
+test -d "{{dir}}/src/main.ir"
+test ! -e "{{dir}}/src/main.s"
+test ! -e "{{dir}}/src/main.o"
+
+case clean-probe-error
+if-host linux
+file src/main.s
+assembly
+end-file
+file src/main.o
+object
+end-file
+sh ln -s main.ir "{{dir}}/src/main.ir"
+step dry-run
+exec "{{compiler}}" clean "{{dir}}/src/main.tl" --dry-run --message-format json > "{{dir}}/events"
+exit 1
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("failed to inspect") and contains("main.ir")) and .[-1].command == "clean" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+test -f "{{dir}}/src/main.s"
+test -f "{{dir}}/src/main.o"
+step remove
+exec "{{compiler}}" clean "{{dir}}/src/main.tl" --message-format json > "{{dir}}/events"
+exit 1
+sh jq -e -s 'map(.kind) == ["artifact-removed","command-error","artifact-removed","command-status"] and (.[0].path | endswith("/main.s")) and (.[1].message | contains("failed to inspect") and contains("main.ir")) and (.[2].path | endswith("/main.o")) and .[-1].command == "clean" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+test -L "{{dir}}/src/main.ir"
+test ! -e "{{dir}}/src/main.s"
+test ! -e "{{dir}}/src/main.o"
+step absent
+sh rm "{{dir}}/src/main.ir"
+exec "{{compiler}}" clean "{{dir}}/src/main.tl" --message-format json > "{{dir}}/events"
+exit 0
+stderr empty
+sh jq -e -s 'map(.kind) == ["command-status"] and .[-1].command == "clean" and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+end-if
+
+case manifest-probe-error
+if-host linux
+file typelisp.pkg
+(package (name "parent") (version "0.1.0") (kind bin))
+end-file
+sh mkdir "{{dir}}/child" && ln -s typelisp.pkg "{{dir}}/child/typelisp.pkg"
+cwd child
+exec "{{compiler}}" clean --message-format json > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["diagnostic","command-status"] and .[0].code == "E0401" and (.[0].message | contains("cannot read package manifest")) and .[0].primary.path == "typelisp.pkg" and .[-1].command == "clean" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+end-if
+
+case clean-experiments-events
+file typelisp.pkg
+(package (name "app") (version "0.1.0") (kind bin))
+end-file
+# Create in reverse lexical order. The refused path stops traversal after a.
+file target/exp/z/last
+third
+end-file
+file target/exp/a/first
+first
+end-file
+file target/exp/m/.git/keep
+protected
+end-file
+exec "{{compiler}}" clean --experiments --manifest-path "{{dir}}/typelisp.pkg" --message-format json > "{{dir}}/events"
+exit 1
+sh jq -e -s 'map(.kind) == ["artifact-removed","artifact-removed","command-error","command-status"] and (.[0].path | (split("\\") | join("/")) | endswith("/exp/a/first")) and (.[1].path | (split("\\") | join("/")) | endswith("/exp/a")) and (.[2].message | contains("refusing VCS metadata path")) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+test ! -e "{{dir}}/target/exp/a"
+test -f "{{dir}}/target/exp/z/last"
+test -f "{{dir}}/target/exp/m/.git/keep"
+if-host linux
+step root-probe-error
+sh ln -s exp "{{dir}}/target/loop" && mv "{{dir}}/target/exp" "{{dir}}/target/saved" && mv "{{dir}}/target/loop" "{{dir}}/target/exp"
+exec "{{compiler}}" clean --experiments --manifest-path "{{dir}}/typelisp.pkg" --message-format json > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("failed to inspect") and contains("target/exp")) and .[-1].command == "clean" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+test -L "{{dir}}/target/exp"
+end-if

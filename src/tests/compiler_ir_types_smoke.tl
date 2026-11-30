@@ -623,7 +623,7 @@
         10)]
     [two-mapped : compiler_ir_types.CompilerIrCallArgs
       (compiler_ir_types.compiler-ir-call-args-map
-        (compiler_ir_types.CompilerIrCallArgs.Two (I64 7) (Var 2))
+        (compiler_ir_types.compiler-ir-call-args-two (I64 7) (Var 2))
         compiler-ir-smoke-map-value
         10)]
     [many : compiler_ir_types.CompilerIrCallArgs
@@ -651,7 +651,7 @@
           compiler-ir-smoke-record-value!
           (compiler_ir_types.compiler-ir-global-shared-view seen))
         (compiler_ir_types.compiler-ir-call-args-visit
-          (compiler_ir_types.CompilerIrCallArgs.Two (Var 2) (I64 7))
+          (compiler_ir_types.compiler-ir-call-args-two (Var 2) (I64 7))
           compiler-ir-smoke-record-value!
           (compiler_ir_types.compiler-ir-global-shared-view seen))
         (compiler_ir_types.compiler-ir-call-args-visit
@@ -670,7 +670,13 @@
         [(One (Var id)) (= id 11)]
         [_ false])
       (match two-mapped
-        [(Two (I64 literal) (Var id)) (and (= literal 7) (= id 12))]
+        [(Two (box pair))
+          (match pair.first
+            [(I64 literal)
+              (match pair.second
+                [(Var id) (and (= literal 7) (= id 12))]
+                [_ false])]
+            [_ false])]
         [_ false])
       (match many-mapped
         [(Array values)
@@ -1112,7 +1118,7 @@
 (define (compiler-ir-smoke-access-helpers-ok?) : bool
   (let
     [call-indirect : compiler_ir_types.CompilerIrInstr
-      (CallIndirect 9 (Var 1) Nil (I64))]
+      (compiler_ir_types.ir-instr-call-indirect 9 (Var 1) Nil (I64))]
     [instrs : compiler_ir_types.CompilerIrInstrSeq
       (compiler-ir-types-smoke-instr-seq-prepend
         (Mov 7 (I64 10) (I64))
@@ -3264,31 +3270,51 @@
     [(= index 33) (EntryEnvp 1)]
     [(= index 34) (CpuId 1 (operand-var 10) (operand-var 11) 4)]
     [(= index 35) (Xgetbv 1 (operand-var 10))]
-    [(= index 36) (Syscall 1 (Two (operand-var 10) (operand-var 11)))]
-    [(= index 37) (Call 1 0 (Two (operand-var 10) (operand-var 11)) (I64))]
+    [(= index 36)
+      (Syscall
+        1
+        (compiler_ir_types.compiler-ir-call-args-two
+          (operand-var 10)
+          (operand-var 11)))]
+    [(= index 37)
+      (Call
+        1
+        0
+        (compiler_ir_types.compiler-ir-call-args-two
+          (operand-var 10)
+          (operand-var 11))
+        (I64))]
     [(= index 38)
-      (CallIndirect
+      (compiler_ir_types.ir-instr-call-indirect
         1
         (operand-var 10)
-        (Two (operand-var 11) (operand-var 12))
+        (compiler_ir_types.compiler-ir-call-args-two
+          (operand-var 11)
+          (operand-var 12))
         (I64))]
     [(= index 39)
-      (CallIndirectC
+      (compiler_ir_types.ir-instr-call-indirect-c
         1
         (operand-var 10)
-        (Two (operand-var 11) (operand-var 12))
+        (compiler_ir_types.compiler-ir-call-args-two
+          (operand-var 11)
+          (operand-var 12))
         (I64))]
     [(= index 40)
       (compiler_ir_types.ir-instr-call-cabi-store-result
         (operand-var 10)
         0
-        (Two (operand-var 11) (operand-var 12))
+        (compiler_ir_types.compiler-ir-call-args-two
+          (operand-var 11)
+          (operand-var 12))
         (compiler-ir-smoke-operand-slots))]
     [(= index 41)
       (compiler_ir_types.ir-instr-call-indirect-cabi-store-result
         (operand-var 10)
         (operand-var 11)
-        (Two (operand-var 12) (operand-var 13))
+        (compiler_ir_types.compiler-ir-call-args-two
+          (operand-var 12)
+          (operand-var 13))
         (compiler-ir-smoke-operand-slots))]
     [(= index 42)
       (SpmdCall
@@ -3303,7 +3329,13 @@
               (Arg (Varying) (operand-var 12) (I64)))
             (Value 1 (Varying) (I64))
             (compiler-ir-smoke-operand-origin))))]
-    [(= index 43) (TailCall 0 (Two (operand-var 10) (operand-var 11)) (I64))]
+    [(= index 43)
+      (TailCall
+        0
+        (compiler_ir_types.compiler-ir-call-args-two
+          (operand-var 10)
+          (operand-var 11))
+        (I64))]
     [(= index 44) (Store 0 (operand-var 10) (I64))]
     [(= index 45) (Jump 70)]
     [(= index 46) (Branch (operand-var 10) 70 71)]
@@ -3332,7 +3364,9 @@
     [(= index 52)
       (TailCallIndirect
         (operand-var 10)
-        (Two (operand-var 11) (operand-var 12))
+        (compiler_ir_types.compiler-ir-call-args-two
+          (operand-var 11)
+          (operand-var 12))
         (I64))]
     [(= index 53)
       (Switch
@@ -3525,7 +3559,7 @@
     (compiler-ir-effect-is?
       (TailCall
         (compiler_ir_types.compiler-ir-test-symbol "fact_loop")
-        (Two (Var 3) (I64 1))
+        (compiler_ir_types.compiler-ir-call-args-two (Var 3) (I64 1))
         (I64))
       ControlFlow)
     (compiler-ir-effect-is?
@@ -3661,8 +3695,8 @@
         (compiler_ir_types.CompilerIrBinOp.BitAnd)
         (compiler_ir_types.CompilerIrBinOp.BitOr)
         (compiler_ir_types.CompilerIrBinOp.BitXor)
-        (compiler_ir_types.CompilerIrBinOp.Shl (ast.clone-ast-type (& i64-ty)))
-        (compiler_ir_types.CompilerIrBinOp.Shr (ast.clone-ast-type (& i64-ty))))]
+        (compiler_ir_types.compiler-ir-binop-shl (& i64-ty))
+        (compiler_ir_types.compiler-ir-binop-shr (& i64-ty)))]
     [out : String ""]
     (for [index (iterator.range 0 22)]
       (set!
@@ -3909,7 +3943,7 @@
       (&
         (TailCall
           (compiler_ir_types.compiler-ir-test-symbol "fact_loop")
-          (Two (Var 3) (I64 1))
+          (compiler_ir_types.compiler-ir-call-args-two (Var 3) (I64 1))
           (I64))))
     "  tailcall fact_loop(%3, 1) : i64"))
 
@@ -5125,7 +5159,155 @@
       (return 15))
     0))
 
+;; Pin the compacted IR layout sizes and verify hot accessors on inline and
+;; boxed variants so layout regressions fail immediately.
+(define (compiler-ir-smoke-compact-layout-ok?) : bool
+  (let
+    [shl-u8 : compiler_ir_types.CompilerIrBinOp
+      (compiler_ir_types.compiler-ir-binop-shl (& (ast.AstType.U8)))]
+    [shr-i32 : compiler_ir_types.CompilerIrBinOp
+      (compiler_ir_types.compiler-ir-binop-shr (& (ast.AstType.I32)))]
+    [reg-u8 : ast.AstType
+      (ast.ast-ty-region (compiler-ir-smoke-symbol-id "r") (& (ast.AstType.U8)))]
+    [shr-reg-u8 : compiler_ir_types.CompilerIrBinOp
+      (compiler_ir_types.compiler-ir-binop-shr (& reg-u8))]
+    [call-ind : compiler_ir_types.CompilerIrInstr
+      (compiler_ir_types.ir-instr-call-indirect
+        77
+        (compiler_ir_types.CompilerIrValue.Var 3)
+        (compiler_ir_types.compiler-ir-call-args-two
+          (compiler_ir_types.CompilerIrValue.Var 5)
+          (compiler_ir_types.CompilerIrValue.I64 9))
+        (ast.AstType.I64))]
+    [call-ind-c : compiler_ir_types.CompilerIrInstr
+      (compiler_ir_types.ir-instr-call-indirect-c
+        88
+        (compiler_ir_types.CompilerIrValue.Var 4)
+        (compiler_ir_types.CompilerIrCallArgs.One
+          (compiler_ir_types.CompilerIrValue.String (box "ok")))
+        (ast.AstType.I64))]
+    [binop : compiler_ir_types.CompilerIrInstr
+      (compiler_ir_types.CompilerIrInstr.BinOp
+        19
+        shl-u8
+        (compiler_ir_types.CompilerIrValue.Var 11)
+        (compiler_ir_types.CompilerIrValue.I64 3)
+        (ast.AstType.U64))]
+    [short : compiler_ir_types.CompilerIrShortVarUses
+      (compiler_ir_types.compiler-ir-instr-short-var-uses (& binop))]
+    (and
+      (= (comptime (size-of (type compiler_ir_types.CompilerIrBinOp))) 8)
+      (= (comptime (size-of (type compiler_ir_types.CompilerIrValue))) 16)
+      (= (comptime (size-of (type compiler_ir_types.CompilerIrMaybeValue))) 24)
+      (= (comptime (size-of (type compiler_ir_types.CompilerIrCallArgs))) 32)
+      (= (comptime (size-of (type compiler_ir_types.CompilerIrInstr))) 80)
+      (compiler_ir_types.compiler-ir-binop-shl? (& shl-u8))
+      (compiler_ir_types.compiler-ir-binop-shr? (& shr-i32))
+      (match shr-reg-u8
+        [(ShrU8) true]
+        [_ false])
+      (= (compiler_ir_types.compiler-ir-instr-dst (& binop)) 19)
+      (= (compiler_ir_types.compiler-ir-instr-dst (& call-ind)) 77)
+      (= (compiler_ir_types.compiler-ir-instr-dst (& call-ind-c)) 88)
+      short.fits?
+      (= short.first 11)
+      (= short.second -1))))
+
+(define (compiler-ir-smoke-visit-use-into!
+  [out : (&mut out compiler_ir_types.CompilerIrUseList)]
+  [vars? : bool]
+  [role : compiler_ir_types.CompilerIrOperandRole]
+  [value : compiler_ir_types.CompilerIrValue]) : unit
+  (compiler_ir_types.compiler-ir-use-borrowed-push! out vars? role (& value)))
+
+(define (compiler-ir-smoke-use-list-eq?
+  [a : (& a compiler_ir_types.CompilerIrUseList)]
+  [b : (& b compiler_ir_types.CompilerIrUseList)]) : bool
+  (if (!= a.len b.len)
+    false
+    (let
+      [index : i64 0]
+      (while (< index a.len)
+        (let
+          [ua : compiler_ir_types.CompilerIrUse
+            (compiler_ir_types.compiler-ir-use-list-get
+              a
+              index
+              (compiler_ir_types.compiler-ir-use-fallback))]
+          [ub : compiler_ir_types.CompilerIrUse
+            (compiler_ir_types.compiler-ir-use-list-get
+              b
+              index
+              (compiler_ir_types.compiler-ir-use-fallback))]
+          (unless
+            (and (= ua.role ub.role) (= ua.kind ub.kind) (= ua.id ub.id))
+            (return false)))
+        (set! index (+ index 1)))
+      true)))
+
+(define (compiler-ir-smoke-make-phi [g-sym : i64]) : compiler_ir_types.CompilerIrInstr
+  (compiler_ir_types.CompilerIrInstr.Phi
+    9
+    (compiler_ir_types.compiler-ir-phi-input-seq-prepend
+      (compiler_ir_types.CompilerIrValue.Var 13)
+      (compiler_ir_types.compiler-ir-label "bb0")
+      (&
+        (compiler_ir_types.compiler-ir-phi-input-seq-prepend
+          (compiler_ir_types.CompilerIrValue.Global g-sym)
+          (compiler_ir_types.compiler-ir-label "bb1")
+          (&
+            (compiler_ir_types.compiler-ir-phi-input-seq-prepend
+              (compiler_ir_types.CompilerIrValue.I64 7)
+              (compiler_ir_types.compiler-ir-label "bb2")
+              (& (compiler_ir_types.compiler-ir-phi-input-seq-empty)))))))
+    (ast.AstType.I64)))
+
+;; Verify Phi operand roles from `compiler-ir-instr-uses-into!` and
+;; `compiler-ir-instr-symbol-uses-into!` match `compiler-ir-instr-visit-uses`.
+(define (compiler-ir-smoke-phi-role-parity-ok?) : bool
+  (let
+    [g-sym : i64 (compiler-ir-smoke-symbol-id "phi_global")]
+    [phi : compiler_ir_types.CompilerIrInstr (compiler-ir-smoke-make-phi g-sym)]
+    [all-into : compiler_ir_types.CompilerIrUseList
+      (compiler_ir_types.compiler-ir-use-list-new)]
+    [sym-into : compiler_ir_types.CompilerIrUseList
+      (compiler_ir_types.compiler-ir-use-list-new)]
+    [all-visit : compiler_ir_types.CompilerIrUseList
+      (compiler_ir_types.compiler-ir-use-list-new)]
+    [sym-visit : compiler_ir_types.CompilerIrUseList
+      (compiler_ir_types.compiler-ir-use-list-new)]
+    (compiler_ir_types.compiler-ir-instr-uses-into! (& phi) (&mut all-into))
+    (compiler_ir_types.compiler-ir-instr-symbol-uses-into!
+      (& phi)
+      (&mut sym-into))
+    (compiler_ir_types.compiler-ir-instr-visit-uses
+      (compiler-ir-smoke-make-phi g-sym)
+      compiler-ir-smoke-visit-use-into!
+      (&mut all-visit)
+      true)
+    (compiler_ir_types.compiler-ir-instr-visit-uses
+      (compiler-ir-smoke-make-phi g-sym)
+      compiler-ir-smoke-visit-use-into!
+      (&mut sym-visit)
+      false)
+    (and
+      (= all-into.len 2)
+      (= sym-into.len 1)
+      (=
+        (array-ref all-into.slots 0).role
+        (compiler_ir_types.CompilerIrOperandRole.PhiInput))
+      (=
+        (array-ref all-into.slots 1).role
+        (compiler_ir_types.CompilerIrOperandRole.PhiInput))
+      (=
+        (array-ref sym-into.slots 0).role
+        (compiler_ir_types.CompilerIrOperandRole.PhiInput))
+      (compiler-ir-smoke-use-list-eq? (& all-into) (& all-visit))
+      (compiler-ir-smoke-use-list-eq? (& sym-into) (& sym-visit)))))
+
 (define (main) : i64
+  (unless (compiler-ir-smoke-compact-layout-ok?) (return 29))
+  (unless (compiler-ir-smoke-phi-role-parity-ok?) (return 30))
   (let
     [frame-failure : i64 (compiler-ir-smoke-frame-exposure-failure)]
     [site-failure : i64 (compiler-ir-smoke-frame-site-failure)]

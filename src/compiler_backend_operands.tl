@@ -418,9 +418,7 @@
     (match elem-ty
       [(or (I8) (U8)) true]
       [_ false])
-    (match op
-      [(or (Shl _) (Shr _)) true]
-      [_ false])))
+    (compiler_ir_types.compiler-ir-binop-shift? op)))
 
 (define (compiler-backend-word-vector-shift?
   [op : (& op compiler_ir_types.CompilerIrBinOp)]
@@ -429,9 +427,7 @@
     (match elem-ty
       [(or (I16) (U16)) true]
       [_ false])
-    (match op
-      [(or (Shl _) (Shr _)) true]
-      [_ false])))
+    (compiler_ir_types.compiler-ir-binop-shift? op)))
 
 (define (compiler-backend-avx2-vector-reduce-op-mnemonic
   [op : compiler_ir_types.CompilerIrVectorReduceOp]
@@ -5568,7 +5564,10 @@
             (cbi.compiler-builtin-backend-runtime-profile-id? name-id)))
         (and
           (be_state.compiler-backend-runtime-tail-arena-debug? provides-tail)
-          (cbi.compiler-builtin-backend-runtime-arena-debug-id? name-id)))]))
+          (cbi.compiler-builtin-backend-runtime-arena-debug-id? name-id))
+        ;; The backend fuses an allocation and its zero fill into this helper,
+        ;; which calls both, so it ships wherever the allocator does.
+        (and alloc (cbi.compiler-builtin-backend-tl-alloc-zeroed-id? name-id)))]))
 
 ;; First index of a byte in [start, end), or end if absent.
 (define (compiler-backend-peephole-scan-byte-range

@@ -81,10 +81,12 @@
 
 ;; Walk the command's own arities so an option value that happens to match
 ;; the format flag is left alone. A repeated format is a usage error.
-(define (cli-message-arguments!
+(define (cli-message-arguments-with-positionals!
   [option-specs : (-> String)]
   [start : i64]
-  [count : i64]) : bool
+  [count : i64]
+  [positionals : i64]
+  [compiler-telemetry? : bool]) : bool
   (let
     [index : i64 start]
     (while (and
@@ -104,28 +106,54 @@
                 (if (< (+ index 1) count)
                   (io.arg (+ index 1))
                   "")]
+              [telemetry? : bool
+                (and compiler-telemetry? (string.eq value "json-telemetry"))]
               (cond
                 [(> cli-message-index 0)
                   (events.report-error "typelisp: duplicate --message-format\n")
                   (return false)]
-                [(not (or (string.eq value "json") (string.eq value "human")))
+                [(not
+                  (or
+                    telemetry?
+                    (string.eq value "json")
+                    (string.eq value "human")))
                   (events.report-error
-                    "typelisp: --message-format requires human or json\n")
+                    (if compiler-telemetry?
+                      "typelisp: --message-format requires human, json, or json-telemetry\n"
+                      "typelisp: --message-format requires human or json\n"))
                   (return false)]
                 [else
                   (set! cli-message-index index)
-                  (when (string.eq value "json") (events.enable! false))
+                  (if telemetry?
+                    (events.enable-compiler-telemetry! false)
+                    (when (string.eq value "json") (events.enable! false)))
                   (+= index 2)]))
-            (match (cli-option-lookup (& specs) (& arg))
-              [(Found name arity)
-                (if (and
-                  (cli-option-rejects-flag-value? (& name))
-                  (< (+ index 1) count)
-                  (cli-flag? (& (io.arg (+ index 1)))))
-                  (+= index 1)
-                  (+= index (+ arity 1)))]
-              [(None) (+= index 1)]))))
+            (if (> positionals 0)
+              (begin
+                (-= positionals 1)
+                (+= index 1))
+              (match (cli-option-lookup (& specs) (& arg))
+                [(Found name arity)
+                  (if (and
+                    (cli-option-rejects-flag-value? (& name))
+                    (< (+ index 1) count)
+                    (cli-flag? (& (io.arg (+ index 1)))))
+                    (+= index 1)
+                    (+= index (+ arity 1)))]
+                [(None) (+= index 1)])))))
       true)))
+
+(define (cli-message-arguments!
+  [option-specs : (-> String)]
+  [start : i64]
+  [count : i64]
+  [compiler-telemetry? : bool]) : bool
+  (cli-message-arguments-with-positionals!
+    option-specs
+    start
+    count
+    0
+    compiler-telemetry?))
 
 (define (cli-args-at [args : (& CliArgs)] [index : i64]) : String
   (if (> (cli_svec.len (& args.framed)) 0)

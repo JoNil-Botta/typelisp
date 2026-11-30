@@ -1,0 +1,4 @@
+# Constant aggregate globals emitted as static data (no startup initializer).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+constant_aggregate_globals|all|0,1,2|tests/integration/constant_aggregate_globals.tl|42|-|-|stdlib/string.tl|-

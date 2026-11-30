@@ -2521,29 +2521,36 @@
         (+= slot 1)))
     (if (>= found 0)
       found
-      (begin
-        (if (= sources.count (array-length sources.paths))
-          (let
-            [capacity : i64 (* 2 (array-length sources.paths))]
-            [paths : (__tl_dyn-array String) (__tl_make-array String capacity)]
-            [texts : (__tl_dyn-array CompilerDiagnosticSource)
-              (__tl_make-array CompilerDiagnosticSource capacity)]
-            (for [index (iterator.range 0 sources.count)]
-              (set!
-                (array-ref paths index)
-                (replace! (array-ref sources.paths index) ""))
-              (set!
-                (array-ref texts index)
-                (replace!
-                  (array-ref sources.sources index)
-                  (compiler-diagnostic-source-unavailable))))
-            (set! sources.paths paths)
-            (set! sources.sources texts))
-          unit)
-        (set! (array-ref sources.sources sources.count) (read-source (& path)))
-        (set! (array-ref sources.paths sources.count) path)
-        (+= sources.count 1)
-        (- sources.count 1)))))
+      (let
+        [source : CompilerDiagnosticSource (read-source (& path))]
+        (compiler-diagnostic-sources-add! sources path source)))))
+
+(define (compiler-diagnostic-sources-add!
+  [sources : (&mut CompilerDiagnosticSources)]
+  [path : String]
+  [source : CompilerDiagnosticSource]) : i64
+  (if (= sources.count (array-length sources.paths))
+    (let
+      [capacity : i64 (* 2 (array-length sources.paths))]
+      [paths : (__tl_dyn-array String) (__tl_make-array String capacity)]
+      [texts : (__tl_dyn-array CompilerDiagnosticSource)
+        (__tl_make-array CompilerDiagnosticSource capacity)]
+      (for [index (iterator.range 0 sources.count)]
+        (set!
+          (array-ref paths index)
+          (replace! (array-ref sources.paths index) ""))
+        (set!
+          (array-ref texts index)
+          (replace!
+            (array-ref sources.sources index)
+            (compiler-diagnostic-source-unavailable))))
+      (set! sources.paths paths)
+      (set! sources.sources texts))
+    unit)
+  (set! (array-ref sources.sources sources.count) source)
+  (set! (array-ref sources.paths sources.count) path)
+  (+= sources.count 1)
+  (- sources.count 1))
 
 ;; Serialize the native diagnostic while the producer's source and spans live.
 ;; The writer owns only one record at a time.

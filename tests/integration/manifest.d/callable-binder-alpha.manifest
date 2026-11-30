@@ -1,0 +1,12 @@
+# Native integration cases: owned lifetimes of function types convert by place (#9090).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+callable_binder_alpha_elided_annotation|all|0,1,2|tests/integration/callable_binder_alpha_elided_annotation.tl|42|-|-|-|-
+callable_binder_alpha_renamed_annotation|all|0,1,2|tests/integration/callable_binder_alpha_renamed_annotation.tl|42|-|-|-|-
+callable_binder_alpha_named_elided_annotation|all|0,1,2|tests/integration/callable_binder_alpha_named_elided_annotation.tl|42|-|-|-|-
+callable_binder_alpha_fixed_instantiation|all|0,1,2|tests/integration/callable_binder_alpha_fixed_instantiation.tl|42|-|-|-|-
+callable_binder_alpha_struct_field|all|0,1,2|tests/integration/callable_binder_alpha_struct_field.tl|42|-|-|-|-
+callable_binder_alpha_nested_callback|all|0,1,2|tests/integration/callable_binder_alpha_nested_callback.tl|42|-|-|-|-
+callable_binder_alpha_imported|all|0,1,2|tests/integration/callable_binder_alpha_imported.tl|42|-|-|callable_binder_alpha_imported_dep.tl|-
+callable_binder_alpha_nested_elided|all|0,1,2|tests/integration/callable_binder_alpha_nested_elided.tl|42|-|-|-|-
+callable_binder_alpha_reversed_order|all|0,1,2|tests/integration/callable_binder_alpha_reversed_order.tl|42|-|-|-|-

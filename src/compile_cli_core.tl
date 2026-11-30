@@ -1993,6 +1993,10 @@
           has-windows-coff-plan
           windows-coff-plan-path)
         (let
+          [telemetry-path : String
+            (if (events.compiler-telemetry?)
+              (string.copy (& batch-path))
+              "")]
           [status : i64
             (begin
               (compiler_driver_core.compiler-driver-state-prefix-cache-enable!
@@ -2051,6 +2055,28 @@
               state
               "compile-batch")
             unit)
+          (when
+            (events.compiler-telemetry?)
+            (with-scratch
+              (let
+                [cache (& state.typecheck-prefix-cache)]
+                [out : events.EventRecord
+                  (events.begin-record "compiler-cache")]
+                (events.string-field (&mut out) "cache" "typecheck-prefix")
+                (events.string-field (&mut out) "path" (& telemetry-path))
+                (events.int-field
+                  (&mut out)
+                  "hits"
+                  (tc_core.tc-prefix-snapshot-cache-hit-count-for-state cache))
+                (events.int-field
+                  (&mut out)
+                  "misses"
+                  (tc_core.tc-prefix-snapshot-cache-miss-count-for-state cache))
+                (events.int-field
+                  (&mut out)
+                  "stores"
+                  (tc_core.tc-prefix-snapshot-cache-store-count-for-state cache))
+                (events.finish-record! out))))
           (tli_cli.tli-batch-cache-end!)
           (compiler_driver_core.compiler-driver-state-release-stdlib-proofs!
             state)
@@ -2251,10 +2277,13 @@
               (events.report-error tli-msg)
               1]
             [(Ok)
-              (match (compiler_driver_core.compiler-driver-load-file-with-runtime
-                (string.copy (& input-path))
-                (cli_svec.clone-vec (& stdlib-roots))
-                emit-cfgs)
+              (match (events.compiler-phase
+                "load"
+                (& input-path)
+                (compiler_driver_core.compiler-driver-load-file-with-runtime
+                  (string.copy (& input-path))
+                  (cli_svec.clone-vec (& stdlib-roots))
+                  emit-cfgs))
                 [(Err diag)
                   (compiler_driver_core.compiler-driver-emit-diagnostic!
                     (& (__tl-box-place diag)))
@@ -2305,7 +2334,10 @@
                     [target-triple : String
                       (tli_cli.tli-sysroot-target-triple target-cfg)]
                     (set! request.retain-global-call-effects true)
-                    (match (tc_api.typecheck-compiler-request-checked request)
+                    (match (events.compiler-phase
+                      "typecheck"
+                      (& input-path)
+                      (tc_api.typecheck-compiler-request-checked request))
                       [(or (Partial diagnostics _ _ _) (Err diagnostics))
                         (compiler_driver_core.compiler-driver-emit-diagnostics!
                           (& (__tl-box-place diagnostics)))

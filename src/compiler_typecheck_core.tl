@@ -3386,7 +3386,11 @@
   ;; deferred synchronization owner proof, and the publication call
   ;; expressions deferred to it (`tc-sync-proof-check`).
   (sync-proof-open? bool)
-  (sync-proofs (__tl_dyn-array i64)))
+  (sync-proofs (__tl_dyn-array i64))
+  ;; The serial of the selected body lease whose typing is inside a `let`
+  ;; lambda initializer that was typed beforehand, or 0
+  ;; (`tc-infer-selected-let-init-at`).
+  (let-lambda-pretyped-lease u64))
 
 ;; Serialized identity allocation, not a registry of bodies or payloads.
 ;; Structural interner owners use a packed-key range and cannot supply this
@@ -20307,10 +20311,7 @@
               (tc-call-has-type-literal-arg? ctx args))
             (let
               [types : TcComptimeTypeArgs
-                (tc-call-comptime-type-args
-                  ctx
-                  (tc-context-expr-get ctx func-id)
-                  args)]
+                (tc-call-comptime-type-args ctx key args)]
               (when
                 (> types.len 0)
                 (set! params (tc-type-list-subst-comptime (& types) params))
@@ -24616,7 +24617,8 @@
         (__tl_make-array i64 0)
         (__tl_make-array i64 0)
         false
-        (__tl_make-array i64 0)))
+        (__tl_make-array i64 0)
+        (cast 0 : u64)))
     (TcBodyState
       (cast
         (unsafe
@@ -24640,6 +24642,18 @@
 
 (define (tc-body-state-data-set! [state : TcBodyState] [data : TcBodyStateData]) : unit
   (tc-state-cell-write! state.address TcBodyStateData data))
+
+;; The serial of the lease whose typing is inside a pretyped `let` lambda
+;; initializer, or 0 (`let-lambda-pretyped-lease`).
+(define (tc-body-let-lambda-pretyped-lease [state : TcBodyState]) : u64
+  (unsafe
+    (deref (tc-body-state-view state)).let-lambda-pretyped-lease))
+
+(define (tc-body-let-lambda-pretyped-lease-set!
+  [state : TcBodyState]
+  [serial : u64]) : unit
+  (unsafe
+    (set! (deref (tc-body-state-ptr state)).let-lambda-pretyped-lease serial)))
 
 ;; Open the named body's synchronization owner proofs, or close them.
 (define (tc-body-sync-proof-open! [state : TcBodyState] [open? : bool]) : unit
@@ -27102,6 +27116,21 @@
     [text : String (tc-message-text message)]
     (tc-diag-string-prefix? (& text) prefix)))
 
+;; These assignment errors point to the target. Operand and lifetime
+;; diagnostics keep their existing spans and caller-origin frames.
+(define (tc-assignment-origin-error? [code : (& str)] [text : (& str)]) : bool
+  (or
+    (and
+      (string.eq code "E0206")
+      (tc-diag-string-prefix? text "typecheck: assignment type mismatch"))
+    (and
+      (string.eq code "E0220")
+      (or
+        (tc-diag-string-prefix? text "typecheck: cannot assign to global `")
+        (tc-diag-string-prefix?
+          text
+          "typecheck: cannot assign to part of global `")))))
+
 ;; True when the untagged text of `message` is `expected`.
 (define (tc-message-text-is? [message : (& message str)] [expected : String]) : bool
   (let
@@ -27602,9 +27631,12 @@
         (not spmd?)
         (>= macro-name-id 0)
         (not inner-decoded.primary-origin-claimed)
-        (string.eq
-          (cdiag.compiler-diagnostic-code-or-empty (& inner-diag))
-          "E0505"))]
+        (let
+          [code : String
+            (cdiag.compiler-diagnostic-code-or-empty (& inner-diag))]
+          (or
+            (string.eq (& code) "E0505")
+            (tc-assignment-origin-error? (& code) (& inner-diag.message)))))]
     [origin-diag : cdiag.CompilerDiagnostic
       (if claim-origin
         (cdiag.compiler-diagnostic-with-path
@@ -42711,12 +42743,17 @@
         lifetime
         next-out))))
 
+;; INDEX is the first free elided-lifetime index of the enclosing signature, so
+;; a nested function type's elided inputs get identities of their own instead
+;; of repeating the enclosing ones (#9090, SPEC 3.10.4).
 (define (tc-elide-function-type
   [type-bases : i64]
   [args : ast.AstTypeList]
-  [ret : ast.AstType]) : ResultTcElidedType
+  [ret : ast.AstType]
+  [index : i64]) : ResultTcElidedType
   (let
-    [inputs : TcElidedTypes (try (tc-elide-input-type-list type-bases args 0))]
+    [inputs : TcElidedTypes
+      (try (tc-elide-input-type-list type-bases args index))]
     [input-types : ast.AstTypeList inputs.types]
     [lifetime : TcMaybeNameId
       (tc-signature-single-input-lifetime type-bases input-types)]
@@ -42735,7 +42772,8 @@
       (tc-elide-function-type
         type-bases
         (ast.ast-type-list-box-shared-view args)
-        (ast.ast-type-segment-bases-get type-bases ret))]
+        (ast.ast-type-segment-bases-get type-bases ret)
+        index)]
     [(Tuple elems)
       (let
         [items : TcElidedTypes
@@ -42875,7 +42913,8 @@
       (tc-elide-function-type
         type-bases
         (ast.ast-type-list-box-shared-view args)
-        (ast.ast-type-segment-bases-get type-bases ret))]
+        (ast.ast-type-segment-bases-get type-bases ret)
+        0)]
     [(Tuple elems)
       (let
         [items : TcElidedTypes
@@ -43719,19 +43758,33 @@
         [_ (tc-tag-region region ty)])]))
 
 ;; The reserved `program` lifetime confines no value (it outlives every
-;; region), so a field's `program` reference tags nothing.
+;; region), so a field's `program` reference tags nothing. Nor does a lifetime
+;; a field's function type owns (#9090): a value of that type holds nothing of
+;; it, as it stands for every choice (`tc-type-collect-unbound-regions-into`).
 (define (tc-constructor-target-type
   [ctx : TcContext]
   [env : TcTypeEnv]
   [params : ast.AstTypeList]
   [ret : ast.AstType]) : ast.AstType
-  (tc-tag-constructor-region
-    ctx
-    env
-    (tc-tag-reference-lifetimes
+  (let
+    [lifetimes : TcNameIdList
       (tc-name-id-list-without-program
-        (tc-type-list-collect-reference-lifetimes params Nil))
-      ret)))
+        (tc-type-list-collect-reference-lifetimes-at (& params) Nil 0))]
+    [kept : TcNameIdList
+      (if (tc-name-id-list-empty? lifetimes)
+        lifetimes
+        (tc-name-id-list-filter-membership
+          lifetimes
+          (tc-type-list-collect-unbound-regions-at (& params) Nil Nil 0)
+          true))]
+    (tc-tag-constructor-region
+      ctx
+      env
+      (tc-tag-reference-lifetimes
+        (if (= (tc-name-id-list-len kept) (tc-name-id-list-len lifetimes))
+          lifetimes
+          kept)
+        ret))))
 
 (define (tc-project-from-region-container
   [container-ty : ast.AstType]
@@ -43919,13 +43972,14 @@
     context
     true))
 
-;; A constructor field (see `tc-region-can-flow-into-any`).
+;; A constructor field (see `tc-region-can-flow-into-any`). The lifetimes a
+;; function type of the field value owns hold nothing of a region (#9090).
 (define (tc-ensure-constructor-field-can-flow-into
   [env : TcTypeEnv]
   [target-ty : (& target-ty ast.AstType)]
   [value-ty : (& value-ty ast.AstType)]) : ResultTcUnit
   (let
-    [regions (tc-type-collect-regions value-ty)]
+    [regions (tc-type-collect-unbound-regions-into value-ty Nil Nil)]
     (if (tc-name-id-list-empty? regions)
       Ok
       ;; Fields must flow into the construction site. For an inline result,
@@ -50169,7 +50223,7 @@
   [ret : ast.AstType]) : ResultTcUnit
   (let
     [normalized
-      (try (tc-elide-function-type (tc-context-type-bases ctx) args ret))]
+      (try (tc-elide-function-type (tc-context-type-bases ctx) args ret 0))]
     (match normalized.ty
       [(Func normalized-args normalized-ret)
         (let
@@ -52736,6 +52790,272 @@
     [(Region lifetime inner) (Some lifetime inner)]
     [_ (No)]))
 
+;; The owned lifetimes of the function types a conversion is comparing, from
+;; the outermost in: a function type nested in them reads these as fixed, as it
+;; was written in their scope (#9090).
+(define tc-func-coercion-bound-lifetimes : TcNameIdList
+  TcNameIdList.Nil)
+
+;; Whether a call is walking an argument's type against its formal
+;; (`tc-infer-call-argument-lifetime-subst`), and the lifetimes the function
+;; types of that argument being walked own (#9090). A conversion inside the
+;; walk clears the flag for its own inference.
+(define tc-call-argument-walk? : bool
+  false)
+(define tc-call-argument-owned-lifetimes : TcNameIdList
+  TcNameIdList.Nil)
+
+;; The lifetimes the function type FN-TY owns as a conversion in ENV reads it
+;; (#9090, SPEC 3.10.4): those its parameter types name outside every nested
+;; function type that are not fixed, as a call through the value reads them
+;; (`tc-call-value-owned-lifetimes`), nor `program`, nor the unconstrained
+;; lifetime, nor bound by an enclosing function type under comparison.
+(define (tc-func-type-coercion-owned-lifetimes
+  [env : TcTypeEnv]
+  [fn-ty : (& fn-ty ast.AstType)]) : TcNameIdList
+  (match fn-ty
+    [(Func params _)
+      (let
+        [cursor : TcNameIdList
+          (tc-name-id-list-without-program
+            (tc-type-list-collect-function-lifetimes-at params true false Nil 0))]
+        [out : TcNameIdList Nil]
+        (while (not (tc-name-id-list-empty? cursor))
+          (let
+            [lifetime : i64 (tc-name-id-list-head cursor)]
+            (unless
+              (or
+                (= lifetime (tc-unconstrained-lifetime-id))
+                (tc-lifetime-lexically-fixed? env lifetime)
+                (tc-name-id-list-contains
+                  tc-func-coercion-bound-lifetimes
+                  lifetime)
+                (tc-name-id-list-contains out lifetime))
+              (set! out (tc-name-id-list-add out lifetime))))
+          (set! cursor (tc-name-id-list-rest cursor)))
+        out)]
+    [_ Nil]))
+
+;; Whether a parameter of the function type FN-TY carries an `:invalidate`
+;; effect.
+(define (tc-func-type-has-invalidate-param? [fn-ty : (& fn-ty ast.AstType)]) : bool
+  (match fn-ty
+    [(Func params _)
+      (let
+        [index : i64 0]
+        [found : bool false]
+        (while (and (not found) (< index (ast.ast-type-list-len params)))
+          (when
+            (tc-type-invalidate-param?
+              (&
+                (ast.ty-node-get
+                  (ast.ast-type-list-get
+                    params
+                    index
+                    (ast.ast-type-id-fallback)))))
+            (set! found true))
+          (+= index 1))
+        found)]
+    [_ false]))
+
+;; Whether an elided lifetime of OWNED, those the function type FN-TY owns,
+;; also occurs inside a function type nested in FN-TY. There it is that nested
+;; type's own elided lifetime spelled the same (an annotation's elided lifetime
+;; is one name everywhere), which choosing OWNED would capture (#9090).
+(define (tc-func-type-elided-owned-nested?
+  [owned : TcNameIdList]
+  [fn-ty : (& fn-ty ast.AstType)]) : bool
+  (match fn-ty
+    [(Func params ret)
+      (let
+        [nested : TcNameIdList
+          (tc-type-collect-function-lifetimes-into
+            (& (ast.ty-node-get ret))
+            false
+            true
+            (tc-type-list-collect-function-lifetimes-at params false true Nil 0))]
+        [cursor : TcNameIdList owned]
+        [found : bool false]
+        (while (and (not found) (not (tc-name-id-list-empty? cursor)))
+          (let
+            [lifetime : i64 (tc-name-id-list-head cursor)]
+            (when
+              (and
+                (tc-elaborated-lifetime-hidden? lifetime)
+                (tc-name-id-list-contains nested lifetime))
+              (set! found true)))
+          (set! cursor (tc-name-id-list-rest cursor)))
+        found)]
+    [_ false]))
+
+;; Whether SUBST takes a lifetime of OWNED to another name ACTUAL already has,
+;; which a nested function type of ACTUAL may own: the renaming would capture
+;; it.
+(define (tc-func-type-instantiation-captures?
+  [subst : TcLifetimeSubst]
+  [owned : TcNameIdList]
+  [actual : (& actual ast.AstType)]) : bool
+  (let
+    [names : TcNameIdList
+      (tc-type-collect-reference-lifetimes (ast.clone-ast-type actual))]
+    [cursor : TcNameIdList owned]
+    [captures : bool false]
+    (while (and (not captures) (not (tc-name-id-list-empty? cursor)))
+      (let
+        [from : i64 (tc-name-id-list-head cursor)]
+        (match (tc-lifetime-subst-lookup subst from)
+          [(Some to)
+            (when
+              (and (not (= to from)) (tc-name-id-list-contains names to))
+              (set! captures true))]
+          [(No) unit]))
+      (set! cursor (tc-name-id-list-rest cursor)))
+    captures))
+
+;; The places of the lifetimes FORMALS of ACTUAL walked against EXPECTED, as a
+;; conversion reads them: outside any call argument walk, so the lifetimes
+;; EXPECTED owns are recorded (`tc-infer-call-lifetime-name`).
+(define (tc-func-type-instantiation-log
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [formals : ast.AstLifetimeList]
+  [expected : ast.AstType]
+  [actual : ast.AstType]) : ResultTcLifetimeSubst
+  (let
+    [outer-walk : bool tc-call-argument-walk?]
+    [outer-owned : TcNameIdList tc-call-argument-owned-lifetimes]
+    (set! tc-call-argument-walk? false)
+    (set! tc-call-argument-owned-lifetimes Nil)
+    (let
+      [result : ResultTcLifetimeSubst
+        (tc-infer-lifetime-subst-from-type
+          ctx
+          env
+          formals
+          Nil
+          actual
+          expected
+          (TcVarianceContravariant))]
+      (set! tc-call-argument-walk? outer-walk)
+      (set! tc-call-argument-owned-lifetimes outer-owned)
+      result)))
+
+;; ACTUAL with the lifetimes OWNED, those it owns, chosen for a conversion to
+;; EXPECTED (#9090): by place, as a call chooses them for its arguments, so an
+;; owned lifetime meets the other type's lifetime in the same place whatever
+;; either is spelled. ACTUAL itself when the shapes do not match or the choice
+;; would capture a name.
+(define (tc-func-type-instantiate-for
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [owned : TcNameIdList]
+  [expected : (& expected ast.AstType)]
+  [actual : (& actual ast.AstType)]) : ast.AstType
+  (if (or
+    (tc-name-id-list-empty? owned)
+    (tc-func-type-elided-owned-nested? owned actual))
+    (ast.clone-ast-type actual)
+    (let
+      ;; Every lifetime of ACTUAL, the formal side, is a formal here, so each
+      ;; place is recorded and none compared (a nested function type's own
+      ;; lifetimes are its conversion's); only OWNED are then chosen.
+      [formals : ast.AstLifetimeList
+        (tc-name-id-list-to-lifetime-list
+          (tc-type-collect-reference-lifetimes (ast.clone-ast-type actual)))]
+      (match (tc-func-type-instantiation-log
+        ctx
+        env
+        (ast.clone-ast-lifetime-list (& formals))
+        (ast.clone-ast-type expected)
+        (ast.clone-ast-type actual))
+        [(Ok log)
+          (let
+            [solved : TcLifetimeSubst
+              (tc-call-lifetime-solve env (& formals) log)]
+            [subst : TcLifetimeSubst Nil]
+            [cursor : TcNameIdList owned]
+            (while (not (tc-name-id-list-empty? cursor))
+              (let
+                [from : i64 (tc-name-id-list-head cursor)]
+                (match (tc-lifetime-subst-lookup solved from)
+                  [(Some to)
+                    (set!
+                      subst
+                      (tc-lifetime-subst-push-kind
+                        subst
+                        from
+                        to
+                        (tc-lifetime-subst-binding-kind)))]
+                  [(No) unit]))
+              (set! cursor (tc-name-id-list-rest cursor)))
+            (if (tc-func-type-instantiation-captures? subst owned actual)
+              (ast.clone-ast-type actual)
+              (tc-lifetime-subst-type subst (ast.clone-ast-type actual))))]
+        [(Err _) (ast.clone-ast-type actual)]))))
+
+;; Whether a value of function type ACTUAL converts to function type EXPECTED
+;; (#9090, SPEC 3.10.4). The lifetimes ACTUAL owns hold for every choice, so
+;; they are chosen first (`tc-func-type-instantiate-for`); the lifetimes
+;; EXPECTED owns stay as they are, related to no other, so what converts holds
+;; for every choice a later call makes. A fixed lifetime is never chosen.
+;; Parameters then convert contravariantly and the result covariantly, with
+;; both types' owned lifetimes fixed for the function types nested in them.
+(define (tc-func-type-coercible?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expected : ast.AstType]
+  [actual : ast.AstType]) : bool
+  (let
+    [outer : TcNameIdList tc-func-coercion-bound-lifetimes]
+    [expected-owned : TcNameIdList
+      (tc-func-type-coercion-owned-lifetimes env (& expected))]
+    ;; A parameter's `:invalidate` effect names its region, which the effect
+    ;; and ownership checks pair by spelling: such a type is not renamed.
+    [actual-owned : TcNameIdList
+      (if (or
+        (tc-func-type-has-invalidate-param? (& expected))
+        (tc-func-type-has-invalidate-param? (& actual)))
+        Nil
+        (tc-func-type-coercion-owned-lifetimes env (& actual)))]
+    [instantiated : ast.AstType
+      (tc-func-type-instantiate-for
+        ctx
+        env
+        actual-owned
+        (& expected)
+        (& actual))]
+    ;; An annotation's elided lifetime names no binder of its own, so each
+    ;; function type owns its elided places afresh: it is never fixed below.
+    (set!
+      tc-func-coercion-bound-lifetimes
+      (tc-name-id-list-difference
+        (tc-name-id-list-add-all
+          (tc-name-id-list-add-all outer expected-owned)
+          actual-owned)
+        (tc-name-id-list-add Nil cbi.compiler-builtin-id-fix-empty)))
+    (let
+      [result : bool
+        (match expected
+          [(Func expected-params expected-ret)
+            (match instantiated
+              [(Func actual-params actual-ret)
+                (and
+                  (tc-type-list-coercible?
+                    ctx
+                    env
+                    (ast.ast-type-list-box-shared-view expected-params)
+                    (ast.ast-type-list-box-shared-view actual-params)
+                    true)
+                  (tc-type-coercible-core?
+                    ctx
+                    env
+                    (ast.ty-node-get expected-ret)
+                    (ast.ty-node-get actual-ret)))]
+              [_ false])]
+          [_ false])]
+      (set! tc-func-coercion-bound-lifetimes outer)
+      result)))
+
 (define (tc-type-coercible-nonregion-core?
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -52749,18 +53069,11 @@
       [(Func expected-params expected-ret)
         (match actual
           [(Func actual-params actual-ret)
-            (and
-              (tc-type-list-coercible?
-                ctx
-                env
-                (ast.ast-type-list-box-shared-view expected-params)
-                (ast.ast-type-list-box-shared-view actual-params)
-                true)
-              (tc-type-coercible-core?
-                ctx
-                env
-                (ast.ty-node-get expected-ret)
-                (ast.ty-node-get actual-ret)))]
+            (tc-func-type-coercible?
+              ctx
+              env
+              (Func expected-params expected-ret)
+              (Func actual-params actual-ret))]
           [_ false])]
       [(Tuple expected-elems)
         (match actual
@@ -52947,7 +53260,7 @@
 (define (tc-lifetime-diagnostic-name [role : String] [name : i64])
   (:cold) : String
   (cond
-    [(tc-elaborated-lifetime-hidden? name) "the signature's elided lifetime"]
+    [(tc-elaborated-lifetime-hidden? name) "an elided lifetime"]
     [(= name (tc-unconstrained-lifetime-id)) "an unconstrained lifetime"]
     [else
       (str_cat.str-cat role " lifetime `" (tc-lifetime-name-render name) "`")]))
@@ -52975,11 +53288,15 @@
       (tc-name-id-list-empty? required-lifetimes))
       (str_cat.str-cat "; " label " is invariant")
       (str_cat.str-cat
-        "; source lifetime `"
-        (tc-lifetime-name-render (tc-name-id-list-head source-lifetimes))
-        "` cannot satisfy required lifetime `"
-        (tc-lifetime-name-render (tc-name-id-list-head required-lifetimes))
-        "` because "
+        "; "
+        (tc-lifetime-diagnostic-name
+          "source"
+          (tc-name-id-list-head source-lifetimes))
+        " cannot satisfy "
+        (tc-lifetime-diagnostic-name
+          "required"
+          (tc-name-id-list-head required-lifetimes))
+        " because "
         label
         " is invariant"))))
 
@@ -53039,11 +53356,15 @@
       (tc-name-id-list-empty? required-lifetimes))
       (str_cat.str-cat "; " label " failed")
       (str_cat.str-cat
-        "; source lifetime `"
-        (tc-lifetime-name-render (tc-name-id-list-head source-lifetimes))
-        "` cannot satisfy required lifetime `"
-        (tc-lifetime-name-render (tc-name-id-list-head required-lifetimes))
-        "` because "
+        "; "
+        (tc-lifetime-diagnostic-name
+          "source"
+          (tc-name-id-list-head source-lifetimes))
+        " cannot satisfy "
+        (tc-lifetime-diagnostic-name
+          "required"
+          (tc-name-id-list-head required-lifetimes))
+        " because "
         label
         " failed"))))
 
@@ -62011,7 +62332,14 @@
             message)])]
     [else
       (match (tc-global-shared-view inner)
-        [(Set _ _) (Err message)]
+        [(Set _ _)
+          (if (and
+            (cdiag.compiler-diagnostic-typecheck-tagged? (& message))
+            (tc-assignment-origin-error?
+              (& (cdiag.compiler-diagnostic-typecheck-tag-code (& message)))
+              (& (tc-message-text (& message)))))
+            (Err (tc-located-error span message))
+            (Err message))]
         [(Spanned nested-box _)
           (tc-locate-spanned-error
             (tc-context-expr-bases ctx)
@@ -62876,29 +63204,40 @@
   [formal : i64]
   [actual : i64]
   [variance : TcVariance]) : ResultTcLifetimeSubst
-  (if (tc-lifetime-list-contains-at? params formal 0)
-    ;; An argument typed as its field's hidden formal echoes the expected
-    ;; type (`tc-infer-call-or-constructor-lifetime-subst`): only an unshadowed
-    ;; `program` or an unconstrained lifetime coerces to that unbound name, so
-    ;; it binds `program` where `program` is unshadowed, else the unconstrained
-    ;; lifetime.
-    (Ok
-      (tc-call-lifetime-record
-        subst
-        formal
-        (cond
-          [(not
-              (and
-                (= formal actual)
-                (tc-name-id-list-contains tc-constructor-hidden-formals formal)))
-            actual]
-          [(tc-name-bound-id? env (tc-program-lifetime-name-id))
-            (tc-unconstrained-lifetime-id)]
-          [else (tc-program-lifetime-name-id)])
-        variance))
-    (if (tc-lifetime-coercible-for-variance? env variance formal actual)
-      (Ok subst)
-      (Err (tc-call-lifetime-subst-mismatch-message)))))
+  (cond
+    ;; A lifetime a function-typed argument owns stands for every choice
+    ;; (#9090): the argument's final check chooses it by place, so it is
+    ;; neither a solution for a formal nor compared with one here, and the
+    ;; solve cannot depend on argument order.
+    [(and
+        (tc-name-id-list-contains tc-call-argument-owned-lifetimes actual)
+        (not (tc-name-id-list-contains tc-constructor-hidden-formals actual)))
+      (Ok subst)]
+    [(tc-lifetime-list-contains-at? params formal 0)
+      ;; An argument typed as its field's hidden formal echoes the expected
+      ;; type (`tc-infer-call-or-constructor-lifetime-subst`): only an unshadowed
+      ;; `program` or an unconstrained lifetime coerces to that unbound name, so
+      ;; it binds `program` where `program` is unshadowed, else the unconstrained
+      ;; lifetime.
+      (Ok
+        (tc-call-lifetime-record
+          subst
+          formal
+          (cond
+            [(not
+                (and
+                  (= formal actual)
+                  (tc-name-id-list-contains
+                    tc-constructor-hidden-formals
+                    formal)))
+              actual]
+            [(tc-name-bound-id? env (tc-program-lifetime-name-id))
+              (tc-unconstrained-lifetime-id)]
+            [else (tc-program-lifetime-name-id)])
+          variance))]
+    [(tc-lifetime-coercible-for-variance? env variance formal actual)
+      (Ok subst)]
+    [else (Err (tc-call-lifetime-subst-mismatch-message))]))
 
 (define (tc-infer-call-nominal-lifetime-list
   [ctx : TcContext]
@@ -63041,6 +63380,15 @@
   (let
     [want : ast.AstType (tc-resolve-type ctx (tc-global-shared-view formal))]
     [got : ast.AstType (tc-resolve-type ctx (tc-global-shared-view actual))]
+    ;; As in `tc-func-type-coercible?`, a function type with an `:invalidate`
+    ;; parameter is not renamed, so its lifetimes are recorded as written.
+    [got-owned : TcNameIdList
+      (if (and
+        tc-call-argument-walk?
+        (not (tc-func-type-has-invalidate-param? (& want)))
+        (not (tc-func-type-has-invalidate-param? (& got))))
+        (tc-func-type-coercion-owned-lifetimes env (& got))
+        Nil)]
     (match want
       [(Ref formal-lifetime formal-inner)
         (match got
@@ -63232,24 +63580,32 @@
         (match got
           [(Func actual-params actual-ret)
             (let
-              [next-subst
-                (try
-                  (tc-infer-lifetime-subst-from-type-list
+              [outer : TcNameIdList tc-call-argument-owned-lifetimes]
+              (set!
+                tc-call-argument-owned-lifetimes
+                (tc-name-id-list-add-all outer got-owned))
+              (let
+                [result : ResultTcLifetimeSubst
+                  (match (tc-infer-lifetime-subst-from-type-list
                     ctx
                     env
                     (tc-global-shared-view params)
                     subst
                     (ast.ast-type-list-box-shared-view formal-params)
                     (ast.ast-type-list-box-shared-view actual-params)
-                    (tc-variance-flip position)))]
-              (tc-infer-lifetime-subst-from-type
-                ctx
-                env
-                params
-                next-subst
-                (ast.ty-node-get formal-ret)
-                (ast.ty-node-get actual-ret)
-                position))]
+                    (tc-variance-flip position))
+                    [(Ok next-subst)
+                      (tc-infer-lifetime-subst-from-type
+                        ctx
+                        env
+                        params
+                        next-subst
+                        (ast.ty-node-get formal-ret)
+                        (ast.ty-node-get actual-ret)
+                        position)]
+                    [(Err message) (Err message)])]
+                (set! tc-call-argument-owned-lifetimes outer)
+                result))]
           [_ (Err (tc-call-lifetime-subst-mismatch-message))])]
       [(Tuple formal-elems)
         (match got
@@ -64381,6 +64737,44 @@
         ;; The shapes differ: the argument check reports it.
         [(Err _) (No)]))))
 
+;; The call's constraints LOG with the argument of type GOT walked against its
+;; formal WANT, from the mixed-source canonical forms when MIXED?. The lifetimes
+;; a function type of the argument owns are not recorded (#9090,
+;; `tc-infer-call-lifetime-name`).
+(define (tc-infer-call-argument-lifetime-subst
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [lifetimes : ast.AstLifetimeList]
+  [log : TcLifetimeSubst]
+  [want : ast.AstType]
+  [got : ast.AstType]
+  [mixed? : bool]) : ResultTcLifetimeSubst
+  (let
+    [outer-walk : bool tc-call-argument-walk?]
+    [outer-owned : TcNameIdList tc-call-argument-owned-lifetimes]
+    (set! tc-call-argument-walk? true)
+    (let
+      [result : ResultTcLifetimeSubst
+        (if mixed?
+          (tc-infer-lifetime-subst-from-mixed-source-type
+            ctx
+            env
+            lifetimes
+            log
+            want
+            got)
+          (tc-infer-lifetime-subst-from-type
+            ctx
+            env
+            lifetimes
+            log
+            want
+            got
+            (TcVarianceCovariant)))]
+      (set! tc-call-argument-walk? outer-walk)
+      (set! tc-call-argument-owned-lifetimes outer-owned)
+      result)))
+
 (define (tc-infer-call-lifetime-subst-at
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -64507,14 +64901,14 @@
                             (tc-type-render (tc-type-without-regions want)))
                           detail))))]
                 [(No) unit])
-              (match (tc-infer-lifetime-subst-from-type
+              (match (tc-infer-call-argument-lifetime-subst
                 ctx
                 env
                 (tc-global-shared-view lifetimes)
                 subst
                 (tc-global-shared-view want)
                 (tc-global-shared-view got)
-                (TcVarianceCovariant))
+                false)
                 [(Ok next-subst)
                   (tc-infer-call-lifetime-subst-at
                     ctx
@@ -64532,13 +64926,14 @@
                     chains
                     remember?)]
                 [(Err _message)
-                  (match (tc-infer-lifetime-subst-from-mixed-source-type
+                  (match (tc-infer-call-argument-lifetime-subst
                     ctx
                     env
                     (tc-global-shared-view lifetimes)
                     subst
                     (tc-global-shared-view want)
-                    (tc-global-shared-view got))
+                    (tc-global-shared-view got)
+                    true)
                     [(Ok next-subst)
                       (tc-infer-call-lifetime-subst-at
                         ctx
@@ -68485,17 +68880,11 @@
 ;; the unspecialized call.
 (define (tc-call-comptime-type-args
   [ctx : TcContext]
-  [func : ast.AstExpr]
+  [key : i64]
   [args : (& args ast.AstExprList)]) : TcComptimeTypeArgs
-  (let
-    [handle : i64 (tc-call-direct-value-handle ctx func)]
-    (if (csym.compiler-symbols-handle-found? handle)
-      (match (csym.compiler-symbols-decl-at-index
-        (tc-context-symbols ctx)
-        (csym.compiler-symbol-handle-index handle))
-        [(Ok decl) (tc-decl-comptime-type-args ctx decl args)]
-        [(Err _) (tc-comptime-type-args-empty)])
-      (tc-comptime-type-args-empty))))
+  (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) key)
+    [(Ok decl) (tc-decl-comptime-type-args ctx decl args)]
+    [(Err _) (tc-comptime-type-args-empty)]))
 
 ;; Until a comptime parameter exists no call can need substitution, so an
 ;; ordinary call pays one counter test (see `ast-comptime-param-count`).
@@ -70317,13 +70706,15 @@
           rest-cursor
           bound
           body)
+        ;; The type first: walking the body for every binder would make
+        ;; classifying nested lambdas cubic in their depth (#10271).
         (if (and
+          (tc-type-contains-reference? (& ty))
           (tc-expr-uses-free-name?
             expr-bases
             (tc-global-shared-view body)
             (tc-env-key-name-text key)
-            (tc-global-shared-view bound))
-          (tc-type-contains-reference? (& ty)))
+            (tc-global-shared-view bound)))
           true
           (tc-type-env-scoped-lambda-captures-reference-scan
             expr-bases
@@ -70379,6 +70770,18 @@
               (tc-lambda-capture-has-move-only? ctx expr-bases env params body))])]
       [_ false])))
 
+;; The type of the let initializer `init` when it is a lambda: typing it
+;; rewrites its body's local dotted places.
+(define (tc-selected-lambda-init-type
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [init : ast.AstExpr]) : ResultTcType
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc-context-expr-bases ctx)
+    (& init))
+    [(ast.AstExpr.Lambda _) (tc-expr ctx env (tc-global-shared-view init))]
+    [_ (ResultTcType.Err "")]))
+
 ;; Whether the let-bound lambda `init` is a consuming closure (call
 ;; capability once): its body, checked by the ownership graph on its own
 ;; store, moves a capture out.
@@ -70386,6 +70789,8 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [init : ast.AstExpr]
+  ;; The type of `init` (`tc-selected-lambda-init-type`).
+  [init-type : (& init-type ResultTcType)]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
   [selected : (& selected TcSelectedBindings)]
@@ -70396,7 +70801,7 @@
     [(ast.AstExpr.Lambda lambda-box)
       (match (ast.ast-lambda-box-shared-view lambda-box)
         [(ast.AstLambda.Lambda params _ body-id)
-          (match (tc-expr ctx env (tc-global-shared-view init))
+          (match init-type
             [(ResultTcType.Ok ty)
               (match (tc-selected-lambda-captures
                 ctx
@@ -70410,7 +70815,7 @@
                       (tc-selected-no-types)]
                     [index : i64 0]
                     [ret : ast.AstType
-                      (match (tc-resolve-type ctx (tc-global-shared-view ty))
+                      (match (tc-resolve-type ctx (ast.clone-ast-type ty))
                         [(ast.AstType.Func _ result) (ast.ty-node-get result)]
                         [_ ast.AstType.Never])]
                     (while (< index (array-length captures))
@@ -71394,17 +71799,26 @@
             TcSelectedSink.Query)])]
     [(TcSelectedSink.Capture store lease selected)
       (let
-        ;; First: this types a lambda initializer, so the classifications
-        ;; after it read the body with its local dotted places rewritten.
-        [consuming? : bool
-          (tc-selected-lambda-consuming?
-            ctx
-            env
-            (tc-context-expr-get ctx init-id)
-            store
-            lease
-            (& selected)
-            (tc-global-shared-view source))]
+        [body-state : TcBodyState (tc-context-body-state ctx)]
+        [enclosing : u64 (tc-body-let-lambda-pretyped-lease body-state)]
+        ;; An enclosing lambda initializer of this body was typed before its
+        ;; selected typing, which is now inside it: that typing reached this
+        ;; initializer and rewrote its body's local dotted places.
+        [pretyped? : bool (= enclosing lease.serial)]
+        ;; First: otherwise this types a lambda initializer, so the
+        ;; classifications after it read the body with its local dotted
+        ;; places rewritten.
+        [init-type : ResultTcType
+          (if pretyped?
+            (ResultTcType.Err "")
+            (tc-selected-lambda-init-type
+              ctx
+              env
+              (tc-context-expr-get ctx init-id)))]
+        [pretyping? : bool
+          (match init-type
+            [(ResultTcType.Ok _) true]
+            [(ResultTcType.Err _) false])]
         [captures-move-only? : bool
           (tc-selected-lambda-captures-move-only?
             ctx
@@ -71413,19 +71827,52 @@
             store
             lease
             (& selected))]
-        (tc-infer-selected-let-init-classified
-          ctx
-          env
-          name
-          maybe-ty
-          init-id
-          bindings
-          index
-          body
-          source
-          (tc-let-init-capture-class ctx env init-id captures-move-only?)
-          consuming?
-          (TcSelectedSink.Capture store lease selected)))]))
+        [class : i64
+          (tc-let-init-capture-class ctx env init-id captures-move-only?)]
+        ;; Only a move-only capturing lambda's call capability is read
+        ;; (`tc-infer-selected-let-init-classified`). Checking the body for
+        ;; it otherwise, or typing a pretyped initializer again, would type
+        ;; every nested `let` lambda once more per enclosing one (#10271).
+        [consuming? : bool
+          (and
+            (>= class 2)
+            (tc-selected-lambda-consuming?
+              ctx
+              env
+              (tc-context-expr-get ctx init-id)
+              (&
+                (if pretyped?
+                  (tc-selected-lambda-init-type
+                    ctx
+                    env
+                    (tc-context-expr-get ctx init-id))
+                  init-type))
+              store
+              lease
+              (& selected)
+              (tc-global-shared-view source)))]
+        [_enter : unit
+          (when
+            pretyping?
+            (tc-body-let-lambda-pretyped-lease-set! body-state lease.serial))]
+        [result : (TcSelectedResult store lease intern bind)
+          (tc-infer-selected-let-init-classified
+            ctx
+            env
+            name
+            maybe-ty
+            init-id
+            bindings
+            index
+            body
+            source
+            class
+            consuming?
+            (TcSelectedSink.Capture store lease selected))]
+        (when
+          pretyping?
+          (tc-body-let-lambda-pretyped-lease-set! body-state enclosing))
+        result)]))
 
 ;; Whether `expr` reads a field: a field projection of a name or of another
 ;; field read, or a dotted name.
@@ -73014,7 +73461,11 @@
       (tc-for-owned-name-or-error ctx index-id "source index" sink)]
     [binding-name : i64
       (tc-for-owned-name-or-error ctx binding-id "item binding" sink)]
-    [done-name : i64 (tc-for-owned-name-or-error ctx done-id "done flag" sink)]
+    [guarded? : bool (tc-for-owned-step-guarded? ctx done-id)]
+    [done-name : i64
+      (if guarded?
+        -1
+        (tc-for-owned-name-or-error ctx done-id "done flag" sink))]
     (match (match (& sink)
       [(TcSelectedSink.Query)
         (match (tc-expr-id ctx env source-id)
@@ -73074,6 +73525,7 @@
                           env
                           binding-name
                           index-name
+                          guarded?
                           done-name
                           body-id
                           elem-ty
@@ -73116,6 +73568,7 @@
   [env : TcTypeEnv]
   [binding-name : i64]
   [index-name : i64]
+  [guarded? : bool]
   [done-name : i64]
   [body-id : i64]
   [elem-ty : ast.AstType]
@@ -73129,86 +73582,159 @@
     lease
     intern
     bind)
-  (let
-    [condition : (TcSelectedResult store lease intern bind)
+  (if guarded?
+    (tc-selected-for-owned-step-guarded
+      ctx
+      env
+      binding-name
+      index-name
+      body-id
+      elem-ty
+      place
+      index-read
+      syntax
+      source
+      sink)
+    (let
+      [condition : (TcSelectedResult store lease intern bind)
+        (match index-read
+          [(TcSelectedOccurrence.Selected read)
+            (match (tc-selected-publish-literal
+              ast.AstType.I64
+              (ast.ast-lit-int length)
+              (tc-global-shared-view source)
+              sink)
+              [(TcSelectedResult.Err message next)
+                (TcSelectedResult.Err message next)]
+              [(TcSelectedResult.Ok
+                  _
+                  (TcSelectedOccurrence.Selected limit)
+                  next)
+                (tc-selected-publish
+                  (ResultTcType.Ok ast.AstType.Bool)
+                  typed.TypedSyntax.Generated
+                  (tc-global-shared-view source)
+                  (typed.TypedOperation.Binary ast.AstBinOp.Lt)
+                  (tc-selected-ids-of2 read limit)
+                  next)]
+              [(TcSelectedResult.Ok _ _ next)
+                (TcSelectedResult.Ok
+                  ast.AstType.Bool
+                  TcSelectedOccurrence.Unrepresented
+                  next)])]
+          [_
+            (TcSelectedResult.Ok
+              ast.AstType.Bool
+              TcSelectedOccurrence.Unrepresented
+              sink)])]
+      (match condition
+        [(TcSelectedResult.Err message next)
+          (TcSelectedResult.Err message next)]
+        [(TcSelectedResult.Ok _ tested next)
+          (match (tc-infer-selected-in-scope
+            env
+            next
+            tc-infer-selected-for-owned-item
+            ctx
+            env
+            binding-name
+            index-name
+            body-id
+            elem-ty
+            (if (tc-selected-represented? (& tested))
+              place
+              TcSelectedPlace.Unrepresented)
+            (tc-global-shared-view source))
+            [(TcSelectedResult.Err message after)
+              (TcSelectedResult.Err message after)]
+            [(TcSelectedResult.Ok _ then-branch after)
+              (if (tc-selected-represented? (& then-branch))
+                (match (tc-selected-publish-literal
+                  ast.AstType.Bool
+                  (ast.AstLiteral.Bool true)
+                  (tc-global-shared-view source)
+                  after)
+                  [(TcSelectedResult.Err message finished)
+                    (TcSelectedResult.Err message finished)]
+                  [(TcSelectedResult.Ok _ truth finished)
+                    (match (tc-selected-variable-assignment
+                      ctx
+                      env
+                      done-name
+                      truth
+                      (tc-global-shared-view source)
+                      finished)
+                      [(TcSelectedResult.Err message closed)
+                        (TcSelectedResult.Err message closed)]
+                      [(TcSelectedResult.Ok _ else-branch closed)
+                        (tc-selected-publish-if
+                          (ResultTcType.Ok ast.AstType.Unit)
+                          syntax
+                          source
+                          tested
+                          then-branch
+                          else-branch
+                          closed)])])
+                (TcSelectedResult.Ok
+                  ast.AstType.Unit
+                  TcSelectedOccurrence.Unrepresented
+                  after))])]))))
+
+;; A guarded step (`tc-for-owned-step-guarded?`): the index read, then the item
+;; and body, in sequence.
+(define (tc-selected-for-owned-step-guarded
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [binding-name : i64]
+  [index-name : i64]
+  [body-id : i64]
+  [elem-ty : ast.AstType]
+  [place : TcSelectedPlace]
+  [index-read : TcSelectedOccurrence]
+  [syntax : typed.TypedSyntax]
+  [source : ownership.OwnershipSource]
+  [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedResult
+    store
+    lease
+    intern
+    bind)
+  (match (tc-infer-selected-in-scope
+    env
+    sink
+    tc-infer-selected-for-owned-item
+    ctx
+    env
+    binding-name
+    index-name
+    body-id
+    elem-ty
+    (if (tc-selected-represented? (& index-read))
+      place
+      TcSelectedPlace.Unrepresented)
+    source)
+    [(TcSelectedResult.Err message after) (TcSelectedResult.Err message after)]
+    [(TcSelectedResult.Ok _ item after)
       (match index-read
         [(TcSelectedOccurrence.Selected read)
-          (match (tc-selected-publish-literal
-            ast.AstType.I64
-            (ast.ast-lit-int length)
-            (tc-global-shared-view source)
-            sink)
-            [(TcSelectedResult.Err message next)
-              (TcSelectedResult.Err message next)]
-            [(TcSelectedResult.Ok _ (TcSelectedOccurrence.Selected limit) next)
-              (tc-selected-publish
-                (ResultTcType.Ok ast.AstType.Bool)
-                typed.TypedSyntax.Generated
-                (tc-global-shared-view source)
-                (typed.TypedOperation.Binary ast.AstBinOp.Lt)
-                (tc-selected-ids-of2 read limit)
-                next)]
-            [(TcSelectedResult.Ok _ _ next)
-              (TcSelectedResult.Ok
-                ast.AstType.Bool
-                TcSelectedOccurrence.Unrepresented
-                next)])]
-        [_
-          (TcSelectedResult.Ok
-            ast.AstType.Bool
-            TcSelectedOccurrence.Unrepresented
-            sink)])]
-    (match condition
-      [(TcSelectedResult.Err message next) (TcSelectedResult.Err message next)]
-      [(TcSelectedResult.Ok _ tested next)
-        (match (tc-infer-selected-in-scope
-          env
-          next
-          tc-infer-selected-for-owned-item
-          ctx
-          env
-          binding-name
-          index-name
-          body-id
-          elem-ty
-          (if (tc-selected-represented? (& tested))
-            place
-            TcSelectedPlace.Unrepresented)
-          (tc-global-shared-view source))
-          [(TcSelectedResult.Err message after)
-            (TcSelectedResult.Err message after)]
-          [(TcSelectedResult.Ok _ then-branch after)
-            (if (tc-selected-represented? (& then-branch))
-              (match (tc-selected-publish-literal
-                ast.AstType.Bool
-                (ast.AstLiteral.Bool true)
-                (tc-global-shared-view source)
-                after)
-                [(TcSelectedResult.Err message finished)
-                  (TcSelectedResult.Err message finished)]
-                [(TcSelectedResult.Ok _ truth finished)
-                  (match (tc-selected-variable-assignment
-                    ctx
-                    env
-                    done-name
-                    truth
-                    (tc-global-shared-view source)
-                    finished)
-                    [(TcSelectedResult.Err message closed)
-                      (TcSelectedResult.Err message closed)]
-                    [(TcSelectedResult.Ok _ else-branch closed)
-                      (tc-selected-publish-if
-                        (ResultTcType.Ok ast.AstType.Unit)
-                        syntax
-                        source
-                        tested
-                        then-branch
-                        else-branch
-                        closed)])])
+          (match item
+            [(TcSelectedOccurrence.Selected item-id)
+              (tc-selected-publish-flow
+                (ResultTcType.Ok ast.AstType.Unit)
+                syntax
+                source
+                typed.TypedOperation.Sequence
+                (tc-selected-ids-of2 read item-id)
+                after)]
+            [_
               (TcSelectedResult.Ok
                 ast.AstType.Unit
                 TcSelectedOccurrence.Unrepresented
-                after))])])))
+                after)])]
+        [_
+          (TcSelectedResult.Ok
+            ast.AstType.Unit
+            TcSelectedOccurrence.Unrepresented
+            after)])]))
 
 (define (tc-infer-selected-for-owned-item
   [ctx : TcContext]
@@ -93670,6 +94196,18 @@
         (csym.compiler-symbol-handle-kind handle)
         (csym.compiler-symbol-kind-extern)))))
 
+(define (tc-for-owned-step-guarded? [ctx : TcContext] [done-id : i64]) : bool
+  ;; A step whose done slot is the literal `true` is already guarded by its
+  ;; `for` expansion: it only moves its item out and runs its body, with no
+  ;; Done edge (`for` zips an owned array of cleanup-owning elements so).
+  (let
+    [pools : ast.AstNodePoolContext (tc-context-pools ctx)]
+    (match (ast.ast-expr-unspan-with-pools
+      pools
+      (& (tc-context-expr-get ctx done-id)))
+      [(Literal (Bool true)) true]
+      [_ false])))
+
 (define (tc-for-owned-name-id-result
   [ctx : TcContext]
   [expr-id : i64]
@@ -97957,13 +98495,15 @@
               body
               move-only?
               seen)]
+          ;; The type first, as in
+          ;; `tc-type-env-scoped-lambda-captures-reference-scan`.
           [(and
+              (or (not move-only?) (tc-type-move-only? ctx ty))
               (tc-expr-uses-free-name?
                 expr-bases
                 (tc-global-shared-view body)
                 (tc-global-shared-view name)
-                (tc-global-shared-view bound))
-              (or (not move-only?) (tc-type-move-only? ctx ty)))
+                (tc-global-shared-view bound)))
             true]
           [else
             (tc-lambda-capture-scan?
@@ -99617,6 +100157,20 @@
     [(Literal (Char _)) 3]
     [_ -1]))
 
+;; The literal kind `tc-global-static-array-element-kind` must report for a
+;; static scalar of type `ty`, or -2 when `ty` is not a scalar.
+(define (tc-global-static-scalar-kind [ctx : TcContext] [ty : ast.AstType]) : i64
+  (let
+    [resolved : ast.AstType (tc-resolve-type ctx ty)]
+    (match (& resolved)
+      [(Bool) 2]
+      [(Char) 3]
+      [(or (F32) (F64)) 1]
+      [_
+        (if (tc-integer-type? resolved)
+          0
+          -2)])))
+
 (define (tc-global-static-array?
   [ctx : TcContext]
   [values : (& values ast.AstExprList)]
@@ -99624,16 +100178,8 @@
   [count : i64]) : bool
   (when (!= values.len count) (return false))
   (let
-    [elem : ast.AstType (tc-resolve-type ctx (tc-context-type-get ctx elem-id))]
     [kind : i64
-      (match (& elem)
-        [(Bool) 2]
-        [(Char) 3]
-        [(or (F32) (F64)) 1]
-        [_
-          (if (tc-integer-type? elem)
-            0
-            -2)])]
+      (tc-global-static-scalar-kind ctx (tc-context-type-get ctx elem-id))]
     (for [index (iterator.range 0 count)]
       (when
         (!=

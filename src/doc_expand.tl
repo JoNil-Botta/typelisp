@@ -75,7 +75,20 @@
 
 (defenum ResultDocExpandedModules
   (Ok doc_module_vec.Vec)
-  (Err String))
+  (Err (Box cdiag.CompilerDiagnostic)))
+
+(defstruct DocExampleDiagnostic
+  (diagnostic (Box cdiag.CompilerDiagnostic))
+  (path String)
+  (source String))
+
+(defenum DocSourceError
+  (ReadError String)
+  (ExpansionError DocExampleDiagnostic))
+
+(defenum ResultDocSourceExpansion
+  (Ok doc_module_vec.Vec)
+  (Err DocSourceError))
 
 ;; Compact, immutable view of the pool/interner owners needed while rendering
 ;; expanded declarations. Keeping these handles explicit prevents a nested or
@@ -1257,8 +1270,7 @@
                   ctx
                   expanded-decls
                   targets)))])]
-      [(Err diag)
-        (Err (cdiag.compiler-diagnostic-render-tool-source (deref diag)))])))
+      [(Err diag) (Err diag)])))
 
 (define (doc-expand-find-prefix
   [text : (& text str)]
@@ -1372,7 +1384,7 @@
   [stdlib-roots : doc_svec.Vec]
   [pools : ast.AstNodePoolContext]
   [intern-state : ci.InternCompatState])
-  (:cold) : ResultDocExpandedModules
+  (:cold) : ResultDocSourceExpansion
   (match docs
     [(Extraction module-doc _)
       (let
@@ -1388,11 +1400,13 @@
               (ast.ast-node-pool-context-install! pools))
             (ci.intern-compat-state-install! intern-state)
             (let
+              [path : String (doc-cat2 source-path ".doc-examples.tl")]
+              [source : String (doc-expanded-example-source scan.forms)]
               [loaded : compiler_load.ResultCompilerLoadWithPaths
                 (compiler_load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
                   (owned_view.compiler-owned-shared-view load-state)
-                  (& (doc-cat2 source-path ".doc-examples.tl"))
-                  (& (doc-expanded-example-source scan.forms))
+                  (& path)
+                  (& source)
                   (sym_i64_env.sym-i64-empty)
                   (& stdlib-roots)
                   No
@@ -1403,7 +1417,7 @@
               (unsafe
                 (ast.ast-node-pool-context-install! pools))
               (ci.intern-compat-state-capture-from-globals! (&mut intern-state))
-              (match loaded
+              (match (match loaded
                 [(Ok decls paths _ _)
                   (doc-expanded-generated-modules-from-loaded-decls-with-state-and-pools-and-intern-state
                     load-state
@@ -1413,6 +1427,7 @@
                     stdlib-roots
                     pools
                     intern-state)]
+                [(Err diag) (ResultDocExpandedModules.Err diag)])
+                [(Ok modules) (Ok modules)]
                 [(Err diag)
-                  (Err
-                    (cdiag.compiler-diagnostic-render-tool-source (deref diag)))])))))]))
+                  (Err (ExpansionError (DocExampleDiagnostic diag path source)))])))))]))

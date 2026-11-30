@@ -3061,9 +3061,10 @@
     (set!
       (array-ref items 4)
       (json.JsonString
-        (if machine?
-          "json"
-          "human")))
+        (cond
+          [(not machine?) "human"]
+          [(events.compiler-telemetry?) "json-telemetry"]
+          [else "json"])))
     (for [i (iterator.range prefix count)]
       (set!
         (array-ref items (+ worker-preference-count (- i prefix)))
@@ -3114,9 +3115,13 @@
                 (cli_svec.get (& args.framed) 1 "")
                 (cli_svec.get (& args.framed) 2 "")
                 (cli_svec.get (& args.framed) 3 "")))
-            (when
-              (string.eq (cli_svec.get (& args.framed) 4 "") "json")
-              (events.enable! true)))]
+            (let
+              [format : String (cli_svec.get (& args.framed) 4 "")]
+              (cond
+                [(string.eq format "json-telemetry")
+                  (events.enable-compiler-telemetry! true)]
+                [(string.eq format "json") (events.enable! true)]
+                [else unit])))]
         [_ (cli_option.cli-args-fail! args "build: invalid worker header")])]))
 
 (define (source-tool-command-with-manifest-inputs

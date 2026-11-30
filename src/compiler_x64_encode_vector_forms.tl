@@ -18,22 +18,24 @@
   (Evex))
 
 (defstruct Fields
-  (reg i64)
-  (rm i64)
-  (vvvv i64)
-  (immediate i64)
-  (length i64)
-  (disp-scale i64)
-  (mask i64))
+  (reg i8)
+  (rm i8)
+  (vvvv i8)
+  (immediate i8)
+  (length i8)
+  (disp-scale i8)
+  (mask i8))
 
+;; Fields are the narrowest types that hold their values: the table is static
+;; data, so every byte saved per row is saved 467 times.
 (defstruct VectorForm
   (name String)
   (signatures String)
   (kind VectorPrefix)
-  (map i64)
-  (pp i64)
-  (w i64)
-  (opcode i64)
+  (map i8)
+  (pp i8)
+  (w i8)
+  (opcode u8)
   (fields Fields))
 
 (define vector-forms : (Array VectorForm 467)

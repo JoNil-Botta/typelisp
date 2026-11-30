@@ -1376,6 +1376,43 @@ tl_backtrace_stack_set:
 
 ")
 
+;; `tl_alloc_zeroed(bytes)`: the backend fuses an allocation and its zero fill
+;; into this one entry. An exhausted segment, or an arena that must first be
+;; mapped (flag 16, as `tl_alloc` tests it), tail-jumps into `tl_alloc`'s
+;; new-segment path: its buffer comes from a fresh, zero-filled mapping, so it
+;; needs no fill. A shared arena calls `tl_alloc`'s CAS path, keeping the byte
+;; count on the stack (which also keeps that entry at `tl_alloc`'s stack
+;; alignment), and then clears the buffer or skips a virgin segment like
+;; `tl_array_zero`.
+(define (compiler-backend-runtime-linux-alloc-zeroed-functions [profile : bool]) : String
+  (str_cat.str-cat
+    "    .globl tl_alloc_zeroed
+    .type tl_alloc_zeroed,@function
+"
+    (runtime_common.compiler-backend-runtime-alloc-zeroed-function
+      (& (compiler-backend-current-arena-load "%r8"))
+      (& (compiler-backend-runtime-usable-end-offset))
+      (& "%rdi")
+      false
+      false
+      profile
+      (& ".L_tl_alloc_abort")
+      (& ".L_tl_alloc_zeroed_atomic")
+      (& ".L_tl_alloc_new_arena")
+      (str_cat.str-cat
+        ".L_tl_alloc_zeroed_atomic:
+    testb $16, 48(%r8)
+    jnz .L_tl_alloc_new_arena
+    pushq %rdx
+    call .L_tl_alloc_atomic
+    popq %rdx
+"
+        (compiler-backend-current-arena-load "%r9")
+        "    movq 56(%r9), %r9
+    jmp .L_tl_alloc_zeroed_check
+    .size tl_alloc_zeroed, . - tl_alloc_zeroed
+"))))
+
 (define (compiler-backend-runtime-linux-render
   [closed : bool]
   [enabled : bool]
@@ -1494,7 +1531,8 @@ tl_backtrace_stack_set:
             debug-text)
           (compiler-backend-runtime-linux-aligned-alloc-functions-base
             profile
-            debug-text)))
+            debug-text)
+          (compiler-backend-runtime-linux-alloc-zeroed-functions profile)))
       (compiler-backend-runtime-linux-render
         closed
         (and

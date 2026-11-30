@@ -1187,6 +1187,43 @@
       (+= log 1))
     log))
 
+;; The directives of a `StaticArray` payload's bytes after `buf`: each string
+;; literal's data word is its address. Padded to 8 bytes so the next global
+;; stays aligned.
+(define (compiler-backend-static-data-asm
+  [bytes : (& str)]
+  [buf : text_buf.TextBuf]) : String
+  (let
+    [size : i64 (compiler_ir_types.compiler-ir-static-data-size bytes)]
+    [relocs : (__tl_dyn-array compiler_ir_types.CompilerIrStaticDataReloc)
+      (compiler_ir_types.compiler-ir-static-data-relocs bytes)]
+    [cursor : i64 0]
+    (for [reloc (& relocs)]
+      (when
+        (> reloc.offset cursor)
+        (set!
+          buf
+          (compiler-backend-emit-byte-directives-into
+            (string.substring bytes cursor (- reloc.offset cursor))
+            buf)))
+      (set!
+        buf
+        (text_buf.append
+          buf
+          (str_cat.str-cat
+            "    .quad "
+            (be_facts.compiler-backend-string-data-label (& reloc.text))
+            "\n")))
+      (set! cursor (+ reloc.offset 8)))
+    (when
+      (or (> size cursor) (= size 0))
+      (set!
+        buf
+        (compiler-backend-emit-byte-directives-into
+          (string.substring bytes cursor (- size cursor))
+          buf)))
+    (text_buf.render (text_buf.append buf "    .balign 8\n"))))
+
 (define (compiler-backend-global-value-asm
   [type-segment-bases : i64]
   [ty : compiler_ast_types.AstType]
@@ -1219,19 +1256,17 @@
     ;; element bytes that follow it: writable, one copy per global (never
     ;; deduplicated, so a store through one global's elements cannot show
     ;; through another's), and padded to 8 bytes so the next global stays
-    ;; aligned. The cell keeps the pointer every `(Array T N)` value is.
-    [(StaticArray bytes)
+    ;; aligned. The cell keeps the pointer every `(Array T N)` value is. A
+    ;; string literal's data word is its address.
+    [(StaticArray (box bytes))
       (let
         [payload (str_cat.str-cat ".L_tl_array_data_" (string.copy symbol))]
         (Ok
-          (text_buf.render
+          (compiler-backend-static-data-asm
+            (& bytes)
             (text_buf.append
-              (compiler-backend-emit-byte-directives-into
-                bytes
-                (text_buf.append
-                  (text_buf.empty)
-                  (str_cat.str-cat "    .quad " payload "\n" payload ":\n")))
-              "    .balign 8\n"))))]
+              (text_buf.empty)
+              (str_cat.str-cat "    .quad " payload "\n" payload ":\n")))))]
     [(or (Global name) (GlobalAddr name))
       (Ok
         (str_cat.str-cat
@@ -1247,7 +1282,7 @@
           (be_operand.compiler-backend-closure-descriptor-label
             (be_state.compiler-backend-symbol-text-index program-index name))
           "\n"))]
-    [(String text)
+    [(String (box text))
       (let
         [n : i64 (string.string-length (& text))]
         (if (= n 0)
@@ -1259,7 +1294,7 @@
               "\n    .quad "
               (string.int->string n)
               "\n"))))]
-    [(Bytes text)
+    [(Bytes (box text))
       (Ok
         (str_cat.str-cat
           "    .quad "

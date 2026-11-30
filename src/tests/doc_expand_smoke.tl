@@ -269,9 +269,11 @@
                   (string.contains rendered "### new"))
                   42
                   (io.panic "doc-expand: generated module docs smoke mismatch")))]
-            [(Err message)
+            [(Err diag)
               (io.panic
-                (doc_expand.doc-cat2 "doc-expand: expansion failed: " message))]))]
+                (doc_expand.doc-cat2
+                  "doc-expand: expansion failed: "
+                  (cdiag.compiler-diagnostic-render-tool-source (deref diag))))]))]
       [(Err diag)
         (io.panic
           (doc_expand.doc-cat2

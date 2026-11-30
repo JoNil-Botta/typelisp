@@ -6735,6 +6735,7 @@
               (return 1)]
             [(Ok s) s])]
         [mods-dir : String (fs.path-join (& stage.dir) "mods")]
+        [templates : tli_extract.TliPackageTemplates (None)]
         (unless
           (build-mkdir-ok? (& mods-dir))
           (build-package-runtime-scope-release! scope)
@@ -6745,7 +6746,10 @@
               mods-dir))
           (return 1))
         (tc_core.tc-checked-let-binding-facts-begin! let-facts false)
-        (match (tli_extract.tli-typecheck-for-extract-and-lower tc-req)
+        (match (tli_extract.tli-typecheck-for-extract-and-lower-with-templates
+          tc-req
+          true
+          (&mut templates))
           [(or (Partial diagnostics _ _ _) (Err diagnostics))
             ;; The diagnostic names package-runtime sources: render it first.
             (let
@@ -6810,10 +6814,12 @@
                     (events.report-error message)
                     (return 1)])]
               [all-sources : (__tl_dyn-array tli_extract.TliSource)
-                (tli_extract.tli-extract-add-generated-sources
-                  ctx
-                  (& checked-paths)
-                  (& pre-sources))]
+                (tli_extract.tli-extract-add-package-template-sources
+                  (& templates)
+                  (tli_extract.tli-extract-add-generated-sources
+                    ctx
+                    (& checked-paths)
+                    (& pre-sources)))]
               [all-records : (__tl_dyn-array tli_extract.TliExtractModule)
                 (tli_extract.tli-extract-extend-records records (& all-sources))]
               [companion : tli_extract.TliPackageCompanionBinding
@@ -6834,6 +6840,21 @@
                   target-triple
                   true
                   (& companion))]
+              (match (tli_extract.tli-extract-package-templates!
+                (&mut bundle)
+                (& all-sources)
+                (& request.manifest.name)
+                (& templates)
+                (tc_core.tc-context-pools ctx))
+                [(Ok) unit]
+                [(Err message)
+                  (tc_core.tc-global-call-effects-finish! job)
+                  (tc_core.tc-checked-let-binding-facts-finish! let-facts)
+                  (build-package-runtime-scope-release! scope)
+                  (build-package-lib-clean-mods-dir! (& mods-dir))
+                  (build-package-clean-stage stage)
+                  (io.print-error message)
+                  (return 1)])
               (build-package-lib-snapshot-external-imports!
                 (&mut bundle)
                 (& scope.state.load-session))

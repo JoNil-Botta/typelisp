@@ -7,6 +7,9 @@
 (import compiler_cfg_core as cfg_core)
 (import compiler_float as cfloat)
 (import compiler_intern as intern)
+(import compiler_intern_state as intern_state)
+(import compiler_surface_ast as surface_ast)
+(import compiler_surface_identity as surface_identity)
 (import compiler_symbols as csym)
 (import tlci_core as tlci)
 (import sym_i64_env)
@@ -1577,6 +1580,290 @@
     owner-id
     provenance-id)
   (ast.ast-decl-module-list-push-id modules owner-id))
+
+(define (tli-template-surface-key
+  [row : (& row tli.TliModuleRecord)]
+  [package-name : (& str)]
+  [build : (& str)])
+  (:cold) : surface_identity.SurfaceIdentityKey
+  (let
+    [owner : String
+      (if (> (string.string-length package-name) 0)
+        (string.copy package-name)
+        ;; An explicitly loaded interface has no manifest registration.
+        (let
+          [end : i64
+            (string.index-of-byte (& row.source-path) 0 (cast 47 : u8))]
+          (if (> end 0)
+            (string.substring (& row.source-path) 0 end)
+            "")))]
+    (surface_identity.SurfaceIdentityKey
+      owner
+      (__tl_make-array (string.copy (& row.name)))
+      (sha256.to-hex (& (sha256.Sha256Digest row.source-sha256)))
+      (string.copy build)
+      (sha256.to-hex (& (sha256.Sha256Digest row.cfg-fingerprint-sha256))))))
+
+(define (tli-template-structural-session)
+  (:cold) : intern_state.InternStructuralSessionHandle
+  (let
+    [interns : intern.InternCompatState
+      (intern.intern-compat-state-capture-active)]
+    (intern_state.intern-structural-session-handle-from-source-names
+      (intern.intern-source-name-session-handle-from-state (& interns)))))
+
+(define (tli-template-decl? [decl : (& ast.AstDecl)]) : bool
+  (match (ast.ast-decl-unwrapped decl)
+    [(DefFn _ _ params _ _ _)
+      (any? [index (iterator.range 0 params.len)]
+        (match (ast.ast-param-list-get
+          (& params)
+          index
+          (ast.ast-param-fallback))
+          [(Param _ _ comptime?) comptime?]))]
+    [_ false]))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (defenum TliTemplateEncodeResult
+    (Ok tli.TliTemplatePayload)
+    (Err String)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (tli-template-encode
+    [row : (& row tli.TliModuleRecord)]
+    [package-name : (& str)]
+    [build : (& str)]
+    [decls : (& ast.AstDeclList)]
+    [pools : ast.AstNodePoolContext])
+    (:cold) : TliTemplateEncodeResult
+    (let
+      [module-id : i64 (tli-hydrate-name (& row.name))]
+      [path-id : i64 (tli-hydrate-name (& row.source-path))]
+      [paths : ast.AstDeclPathList (ast.ast-decl-path-list-new)]
+      [modules : ast.AstDeclModuleList (ast.ast-decl-module-list-new)]
+      (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+        (unless
+          (tli-template-decl? (ast.ast-decl-list-ref-borrowed decls index))
+          (return (Err "TLI template payload contains a runtime declaration")))
+        (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+          (&mut paths)
+          (string.copy (& row.source-path))
+          module-id
+          path-id)
+        (ast.ast-decl-module-list-push-id (&mut modules) module-id))
+      (match (surface_ast.surface-ast-encode-selected
+        (tli-template-surface-key row package-name build)
+        (tli-template-structural-session)
+        decls
+        (& paths)
+        (& modules)
+        pools)
+        [(Err message) (Err message)]
+        [(Ok identity-bytes ast-bytes)
+          (if (or
+            (> (array-length identity-bytes) codec.tli-max-count)
+            (> (array-length ast-bytes) codec.tli-max-count))
+            (Err "TLI template payload exceeds the blob size limit")
+            (Ok (tli.TliTemplatePayload identity-bytes ast-bytes)))]))))
+
+(defenum TliTemplateDecodeResult
+  (Ok ast.AstDeclList)
+  (Err tli.TliDecodeError String))
+
+(defstruct TliTemplateGraphBounds
+  (expr-limit i64)
+  (type-limit i64)
+  (valid bool))
+
+(define (tli-template-check-expr-id!
+  [bounds : (&mut bounds TliTemplateGraphBounds)]
+  [id : i64])
+  (:cold) : unit
+  (when (or (< id 0) (>= id bounds.expr-limit)) (set! bounds.valid false)))
+
+(define (tli-template-check-type-id!
+  [bounds : (&mut bounds TliTemplateGraphBounds)]
+  [id : i64])
+  (:cold) : unit
+  (when (or (< id 0) (>= id bounds.type-limit)) (set! bounds.valid false)))
+
+(define (tli-template-check-type!
+  [bounds : (&mut TliTemplateGraphBounds)]
+  [ty : ast.AstType])
+  (:cold) : unit
+  (ast.ast-type-for-each-child ty tli-template-check-type-id! bounds))
+
+(define (tli-template-check-pattern!
+  [bounds : (&mut TliTemplateGraphBounds)]
+  [pattern : ast.AstPattern])
+  (:cold) : unit
+  (match pattern
+    [(Var _ (Some ty)) (tli-template-check-type! bounds ty)]
+    [(or (Tuple items) (Array items) (Slice items _) (Or items)
+         (Variant _ items) (Fields items) (Field _ items))
+      (let
+        [patterns : ast.AstPatternList (deref items)]
+        (for [index (iterator.range 0 (ast.ast-pattern-list-len (& patterns)))]
+          (tli-template-check-pattern!
+            bounds
+            (ast.ast-pattern-list-get
+              (& patterns)
+              index
+              (ast.ast-pattern-fallback)))))]
+    [_ unit]))
+
+;; The surface writer compacts children before parents. Validate this order
+;; before passing IDs to the AST remapper, whose input is a producer-owned DAG.
+(define (tli-template-graph-valid?
+  [pools : ast.AstNodePoolContext]
+  [decls : (& ast.AstDeclList)])
+  (:cold) : bool
+  (let
+    [bounds : TliTemplateGraphBounds (TliTemplateGraphBounds 0 0 true)]
+    [children : ast.AstExprChildList (ast.ast-expr-child-list-with-capacity 0)]
+    [types : i64 (ast.ast-node-pool-context-type-len pools)]
+    [exprs : i64 (ast.ast-node-pool-context-expr-len pools)]
+    (for [index (iterator.range 0 types)]
+      (set! bounds.type-limit index)
+      (tli-template-check-type!
+        (&mut bounds)
+        (ast.ast-node-pool-context-type-get pools index)))
+    (set! bounds.type-limit types)
+    (for [index (iterator.range 0 exprs)]
+      (set! bounds.expr-limit index)
+      (ast.ast-expr-child-list-truncate! (&mut children) 0)
+      (ast.ast-expr-children-into!
+        (ast.ast-node-pool-context-expr-get pools index)
+        (&mut children))
+      (for [child (iterator.range 0 children.len)]
+        (match (ast.ast-expr-child-list-get
+          (& children)
+          child
+          (ast.ast-expr-child-fallback))
+          [(Expr id) (tli-template-check-expr-id! (&mut bounds) id)]
+          [(TypeId id) (tli-template-check-type-id! (&mut bounds) id)]
+          [(Type ty) (tli-template-check-type! (&mut bounds) ty)]
+          [(Pattern pattern)
+            (tli-template-check-pattern! (&mut bounds) pattern)])))
+    (set! bounds.expr-limit exprs)
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (let
+        [decl : ast.AstDecl (ast.ast-decl-list-ref decls index)]
+        (match (ast.ast-decl-unwrapped (& decl))
+          [(DefFn _ _ params ret body _)
+            (tli-template-check-expr-id! (&mut bounds) body)
+            (tli-template-check-type! (&mut bounds) ret)
+            (for [param-index (iterator.range 0 params.len)]
+              (match (ast.ast-param-list-get
+                (& params)
+                param-index
+                (ast.ast-param-fallback))
+                [(Param _ ty _) (tli-template-check-type! (&mut bounds) ty)]))]
+          [_ (set! bounds.valid false)])
+        (match (ast.ast-decl-generated-meta (& decl))
+          [(Some _ _ args _)
+            (for [arg-index (iterator.range 0 args.len)]
+              (tli-template-check-expr-id!
+                (&mut bounds)
+                (ast.ast-expr-list-get (& args) arg-index -1)))]
+          [(No) unit])))
+    bounds.valid))
+
+(define (tli-template-decode-into
+  [row : (& row tli.TliModuleRecord)]
+  [key : (& surface_identity.SurfaceIdentityKey)]
+  [source-pools : ast.AstNodePoolContext]
+  [pools : ast.AstNodePoolContext])
+  (:cold) : TliTemplateDecodeResult
+  (match (surface_identity.surface-identity-hydrate
+    (& row.templates.identity)
+    key)
+    [(or (Err message) (KeyMismatch message))
+      (Err tli.TliDecodeError.UnknownTag message)]
+    [(Ok identity)
+      (match (surface_ast.surface-ast-decode
+        (& row.templates.ast)
+        (tli-template-structural-session)
+        (& identity.remap)
+        source-pools)
+        [(Err message) (Err tli.TliDecodeError.UnknownTag message)]
+        [(Limit message) (Err tli.TliDecodeError.Limit message)]
+        [(Ok decoded)
+          (let
+            [module-id : i64 (tli-hydrate-name (& row.name))]
+            [path-id : i64 (tli-hydrate-name (& row.source-path))]
+            [count : i64 (ast.ast-decl-list-len (& decoded.decls))]
+            (when
+              (= count 0)
+              (return
+                (Err
+                  tli.TliDecodeError.UnknownTag
+                  "TLI template surface is empty")))
+            (for [index (iterator.range 0 count)]
+              (unless
+                (and
+                  (=
+                    (ast.ast-decl-path-list-owner-id (& decoded.paths) index -1)
+                    module-id)
+                  (=
+                    (ast.ast-decl-path-list-provenance-id
+                      (& decoded.paths)
+                      index
+                      -1)
+                    path-id)
+                  (=
+                    (ast.ast-decl-module-list-get-id
+                      (& decoded.modules)
+                      index
+                      -1)
+                    module-id)
+                  (string.eq
+                    (ast.ast-decl-path-list-get (& decoded.paths) index "")
+                    (& row.source-path))
+                  (tli-template-decl?
+                    (ast.ast-decl-list-ref-borrowed (& decoded.decls) index)))
+                (return
+                  (Err
+                    tli.TliDecodeError.UnknownTag
+                    "TLI template declaration disagrees with its module record"))))
+            (unless
+              (tli-template-graph-valid? source-pools (& decoded.decls))
+              (return
+                (Err
+                  tli.TliDecodeError.UnknownTag
+                  "TLI template references an invalid AST node")))
+            (match (ast.ast-program-copy-append-with-pools
+              source-pools
+              pools
+              (& (ast.ast-program decoded.decls)))
+              [(AstProgramCompaction program _)
+                (match program
+                  [(Program decls) (Ok (deref decls))])]))])]))
+
+(define (tli-template-decode
+  [row : (& row tli.TliModuleRecord)]
+  [package-name : (& str)]
+  [build : (& str)]
+  [pools : ast.AstNodePoolContext])
+  (:cold) : TliTemplateDecodeResult
+  (let
+    [scratch : arena.Arena (arena.make)]
+    [source-pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities-in-arena
+        0
+        0
+        (arena.raw-handle scratch))]
+    [decoded : TliTemplateDecodeResult
+      (tli-template-decode-into
+        row
+        (& (tli-template-surface-key row package-name build))
+        source-pools
+        pools)]
+    (ast.ast-node-pool-context-destroy-storage! source-pools)
+    (arena.destroy-safe! scratch)
+    decoded))
 
 (define (tli-hydrate-struct-cleanup [row : (& tli.TliCleanup)]) : ast.AstStructCleanup
   (match row
@@ -3677,6 +3964,44 @@
                 (& (array-ref multi.bundles.slots b-idx).package-root)
                 (& (array-ref multi.bundles.slots b-idx).spmd-callables)
                 (& (array-ref multi.bundles.slots b-idx).cfg-names))
+              (when
+                (!=
+                  (bit-and
+                    (array-ref
+                      (array-ref multi.bundles.slots b-idx).records
+                      local).flags
+                    tli.tli-module-has-templates)
+                  0)
+                (match (tli-template-decode
+                  (&
+                    (array-ref
+                      (array-ref multi.bundles.slots b-idx).records
+                      local))
+                  (& (array-ref multi.bundles.slots b-idx).package-name)
+                  (&
+                    (array-ref multi.bundles.slots b-idx).directory.compiler-build)
+                  pools)
+                  [(Err kind message)
+                    (set! multi.failed true)
+                    (return
+                      (Err
+                        (tli.TliDecodeFailure
+                          kind
+                          (array-ref
+                            (array-ref multi.bundles.slots b-idx).directory.entries
+                            local).record-offset
+                          message)))]
+                  [(Ok templates)
+                    (for [index
+                      (iterator.range 0 (ast.ast-decl-list-len (& templates)))]
+                      (tli-hydrate-push-decl!
+                        (&mut decls)
+                        (&mut paths)
+                        (&mut modules)
+                        (ast.ast-decl-list-ref (& templates) index)
+                        (& phys-path)
+                        mod-id
+                        prov-id))]))
               (set! out-seen (sym_i64_env.sym-i64-bind-id out-seen prov-id 1))
               (set!
                 out-seen

@@ -6175,6 +6175,60 @@ high:
       (not framed.ok)
       (string.eq framed.text body))))
 
+;; Double-spaced 3-letter mnemonics such as `pop  %rbx` or `jmp  .L1` have a
+;; space at byte `m + 4`, so the FPO rebase fast path must not assume `tok = 4`
+;; without matching `"movq "` first. Otherwise `pop` is misclassified as `none`
+;; and silently corrupts `%rsp` delta tracking.
+(define (compiler-backend-rsp-rebase-double-space-mnemonic-ok?) : bool
+  (let
+    [backend-state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [_abi : unit (compiler-backend-set-current-fn-linux! backend-state)]
+    [balanced : be_peephole.CompilerBackendRspRebaseResult
+      (be_peephole.compiler-backend-rsp-rebase-full-result
+        "    pushq %rax
+    movq -8(%rbp), %rcx
+    pop  %rbx
+    movq -8(%rbp), %rdx
+    jmp  .L1
+.L1:
+    leave
+    ret
+"
+        64
+        true
+        (be_peephole.compiler-backend-rsp-rebase-make-push-regs)
+        0
+        0
+        backend-state)]
+    [unbalanced : be_peephole.CompilerBackendRspRebaseResult
+      (be_peephole.compiler-backend-rsp-rebase-full-result
+        "    pop  %rbx
+    leave
+    ret
+"
+        64
+        true
+        (be_peephole.compiler-backend-rsp-rebase-make-push-regs)
+        0
+        0
+        backend-state)]
+    (and
+      balanced.ok
+      (string.eq
+        balanced.text
+        "    pushq %rax
+    movq 64(%rsp), %rcx
+    pop  %rbx
+    movq 56(%rsp), %rdx
+    jmp  .L1
+.L1:
+    addq $72, %rsp
+    ret
+")
+      (not unbalanced.ok))))
+
 ;; GAP1 corollary: a function whose ONLY frame references were callee-save
 ;; slots reaches the push prologue with a DEAD slot region. `frame = 0` with an
 ;; odd push count makes the prologue subq vanish (S = frame + 0), and the
@@ -42108,6 +42162,7 @@ b_keep:
         (compiler-backend-callee-save-pop-epilogue-ok?)
         (compiler-backend-callee-save-push-prologue-rebase-ok?)
         (compiler-backend-rsp-rebase-indexed-pool-base-ok?)
+        (compiler-backend-rsp-rebase-double-space-mnemonic-ok?)
         (compiler-backend-csr-unused-save-trim-ok?)
         (compiler-backend-csr-narrow-spelling-keeps-save-ok?)
         (compiler-backend-frame-squeeze-rebase-ok?)

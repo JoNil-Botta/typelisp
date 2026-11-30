@@ -14,10 +14,11 @@ mkdir "$RUN/no-tools"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1;; *) windows=0;; esac
 
 # Ubuntu's versioned LLVM packages install the tools together under /usr/lib.
+# Prefer the newest suite because llvm-lib before LLVM 17 writes GNU archives.
 if [ "$windows" = 0 ] && ! command -v llvm-readobj >/dev/null 2>&1; then
-    for reader in /usr/lib/llvm-*/bin/llvm-readobj; do
+    for reader in $(printf '%s\n' /usr/lib/llvm-*/bin/llvm-readobj | LC_ALL=C sort -Vr); do
         if [ -x "$reader" ]; then
-            PATH="$PATH:${reader%/*}"
+            PATH="${reader%/*}:$PATH"
             break
         fi
     done
@@ -130,7 +131,7 @@ clang --target=x86_64-pc-windows-msvc -Wa,-defsym,archive_tls=1 \
 if llvm-ar --help | grep -q '=coff'; then
     llvm-ar --format=coff rcsD "$RUN/tls.lib" "$RUN/tls-member.obj" "$RUN/unused-member.obj"
 else
-    # LLVM 18 supports writing COFF through its lib driver.
+    # LLVM 17 and 18 write COFF through the lib driver.
     (cd "$RUN" && MSYS2_ARG_CONV_EXCL='/out:' llvm-lib /out:tls.lib tls-member.obj unused-member.obj)
 fi
 "$RUN/oracle.exe" --archive-padding "$RUN/tls.lib"

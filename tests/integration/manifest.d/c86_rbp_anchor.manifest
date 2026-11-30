@@ -1,0 +1,2 @@
+# %rbp frame anchoring of cold functions below 1 KiB of frame.
+c86_rbp_anchor|all|0,2|tests/integration/c86_rbp_anchor.tl|77|-|-|-|-

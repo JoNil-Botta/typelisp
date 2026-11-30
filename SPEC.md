@@ -2449,7 +2449,12 @@ protocol lookup:
 
 - An owned `(Array T N)` evaluates into hidden loop state and yields each `T`
   by value. A non-`Copy` source is consumed once; moving an item transfers that
-  element to the body. A structurally `Copy` source remains reusable.
+  element to the body. A structurally `Copy` source remains reusable. The
+  hidden state owns the elements not yet yielded: every exit from the loop
+  (`break`, `return`, `try` propagation, or a zipped source reporting `Done`)
+  cleans each of them once, in index order, and a fixed-array element is
+  cleaned whole. In a zip, an item of such an array is taken only after every
+  clause has yielded, so a later `Done` leaves it with the hidden state.
 - A shared reference to `(Array T N)`, `(Slice T)` or `(__tl_dyn-array T)`
   yields `(& source T)`.
 - A mutable reference to `(Array T N)`, `(Slice T)` or `(__tl_dyn-array T)`
@@ -3178,7 +3183,16 @@ fixed lifetime does not convert to it, and the lifetimes a function type owns
 stay fixed for the function types nested in it. A diagnostic names an elided
 lifetime "an elided lifetime". When a call infers its own lifetimes, a lifetime
 that a function-typed argument owns constrains none of them, so the inferred
-lifetimes do not depend on the order of the arguments.
+lifetimes do not depend on the order of the arguments. A lifetime of the call
+that no argument constrains, such as a struct's declared lifetime used only by a
+field given a function that owns its lifetime, is chosen from the type the
+call's result must have (an annotation, a parameter or field type, a declared
+result) where that type names a lifetime of the call site. An argument that is
+itself a call whose lifetime is still unchosen counts as constraining nothing
+while another argument or that type names a lifetime of the call site, and it
+then takes the lifetime chosen for the enclosing call. With no such type the
+lifetime stays unchosen and binding the value is rejected (E0205): annotate the
+binding.
 
 The lifetimes that a parameter's function type owns are chosen by the callee,
 afresh at each call it makes through the parameter; the caller does not choose

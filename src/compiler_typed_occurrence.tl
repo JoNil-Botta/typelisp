@@ -1813,24 +1813,26 @@
           ;; ArenaScope (as Sequence) takes this arm.
           [_ TypedOccurrenceCategory.Value])]
       [handle : TypedHandle (typed-fresh! store store.occurrence-count)]
-      [index : i64 0]
-      (while (< index count)
-        (set!
-          (array-ref store.children (+ store.child-count index))
-          (TypedOccurrenceId
-            (typed-handle-copy (& (array-ref children index).handle))))
-        (set! index (+ index 1)))
-      (set!
-        (array-ref store.occurrences store.occurrence-count)
-        (TypedOccurrence
-          handle.serial
-          type
-          category
-          syntax
-          origin
-          operation
-          store.child-count
-          count))
+      (when
+        (> count 0)
+        (unsafe
+          (string.string-runtime-copy-bytes!
+            (ptr-cast
+              (ptr-offset (__tl_array-data store.children) store.child-count)
+              : (MutPtr u8))
+            (ptr-cast (__tl_array-data (deref children)) : (Ptr u8))
+            (* count (comptime (size-of (type TypedOccurrenceId)))))))
+      (let
+        [_slot : (&mut store TypedOccurrence)
+          (&mut (array-ref store.occurrences store.occurrence-count))]
+        (set! _slot.serial handle.serial)
+        (set! _slot.type type)
+        (set! _slot.category category)
+        (set! _slot.syntax syntax)
+        (set! _slot.origin origin)
+        (set! _slot.operation operation)
+        (set! _slot.child-start store.child-count)
+        (set! _slot.child-count count))
       (set! store.child-count (+ store.child-count count))
       (set! store.occurrence-count (+ store.occurrence-count 1))
       (TypedOccurrenceResult.Ok (TypedOccurrenceId handle)))))
@@ -1952,6 +1954,34 @@
             (typed-handle-copy
               (& (array-ref store.children (+ node.child-start index)).handle))))
         (TypedChildResult.Err TypedError.Unknown)))))
+
+(define (typed-children-copy-into!
+  [store : (&mut store TypedStore)]
+  [_lease : (& lease (TypedBodyLease intern))]
+  [id : (& id TypedOccurrenceId)]
+  [out : (&mut out (__tl_dyn-array TypedOccurrenceId))]
+  [count : i64]) : TypedResult
+  (if (not store.live?)
+    (TypedResult.Err TypedError.Lease)
+    (let
+      [node : (& store TypedOccurrence)
+        (& (array-ref store.occurrences id.handle.index))]
+      (if (or
+        (< count 0)
+        (> count node.child-count)
+        (> count (array-length out)))
+        (TypedResult.Err TypedError.Unknown)
+        (begin
+          (when
+            (> count 0)
+            (unsafe
+              (string.string-runtime-copy-bytes!
+                (ptr-cast (__tl_array-data (deref out)) : (MutPtr u8))
+                (ptr-cast
+                  (ptr-offset (__tl_array-data store.children) node.child-start)
+                  : (Ptr u8))
+                (* count (comptime (size-of (type TypedOccurrenceId)))))))
+          (TypedResult.Ok unit))))))
 
 (define (typed-type-get!
   [store : (&mut store TypedStore)]

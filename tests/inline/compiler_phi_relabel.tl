@@ -13,8 +13,8 @@
     [5 (F64 9223372036854775808)]
     [6 (Bool true)]
     [7 (Char 'x')]
-    [8 (String "preserved string")]
-    [9 (Bytes "preserved bytes")]
+    [8 (String (box "preserved string"))]
+    [9 (Bytes (box "preserved bytes"))]
     [10 (RuntimeGlobal 110)]
     [_ (Unit)]))
 

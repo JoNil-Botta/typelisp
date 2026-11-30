@@ -65,7 +65,7 @@ tests/integration/functions.tl	stage2-allocation-profile-verifier,stage2-backend
 tests/integration/generated_import_alias_scopes.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
 tests/integration/generated_option_result_families.tl	ir-observability-golden	@corpus	Direct fixture input in verify-ir-observability.sh.
 tests/integration/hash_length_chain.tl	ir-observability-golden	@corpus	Direct fixture input in verify-ir-observability.sh.
-tests/integration/hello.tl	stage2-deterministic-assembly,stage2-windows-coff-batch-plan	@corpus	Direct fixture input in check-deterministic-asm.sh, verify-compile-batch-windows-coff.sh.
+tests/integration/hello.tl	stage2-deterministic-assembly,stage2-windows-coff-batch-plan,stage2-static-pe-link	@corpus	Direct fixture input for deterministic assembly, Windows COFF emission and PE linking.
 tests/integration/hidden_sret_source_name.tl	ir-observability-golden	@corpus	Direct fixture input in verify-ir-observability.sh.
 tests/integration/implicit_core_prelude.tl	stage2-prelude-macro-mutation-guard	@corpus	Direct fixture input in verify-prelude-mutation.sh.
 tests/integration/integer_literal_boundary_matrix.tl	stage2-windows-coff-batch-plan	@corpus	Direct fixture input in verify-compile-batch-windows-coff.sh.

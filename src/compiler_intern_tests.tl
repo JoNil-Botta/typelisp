@@ -386,6 +386,10 @@
       (if (= (array-ref table.structural-cache-raws index) 0)
         unit
         (set! clear? false)))
+    (for [index (iterator.range 0 16384)]
+      (if (= (array-ref table.pair-fast-cache (+ (shl index 2) 2)) 0)
+        unit
+        (set! clear? false)))
     clear?))
 
 ;; Pairs and triples through the composite paths, which write the cache.
@@ -424,6 +428,8 @@
     [triple-other-right : i64
       (+ right (ci.intern-structural-triple-cache-capacity))]
     [pair-slot : i64 (ci.intern-structural-pair-cache-slot left right)]
+    [pair-fast-raw-slot : i64
+      (+ (ci.intern-structural-pair-fast-cache-base left right) 2)]
     [pair-secondary : i64
       (ci.intern-structural-pair-cache-secondary-slot left right)]
     [triple-slot : i64 (ci.intern-structural-triple-cache-slot left 0 right)]
@@ -465,6 +471,11 @@
           pair-other)
         (=
           (ci.intern-active-i64-ref
+            ci.intern-active-structural-pair-fast-cache-address
+            pair-fast-raw-slot)
+          pair-other)
+        (=
+          (ci.intern-active-i64-ref
             ci.intern-active-structural-cache-raws-address
             pair-secondary)
           pair)
@@ -492,12 +503,21 @@
           pair)
         (=
           (ci.intern-active-i64-ref
+            ci.intern-active-structural-pair-fast-cache-address
+            pair-fast-raw-slot)
+          pair)
+        (=
+          (ci.intern-active-i64-ref
             ci.intern-active-structural-cache-raws-address
             triple-slot)
           triple)
         (= ci.intern-active-structural-len 4)))
-    ;; Clear both placements without removing records to require canonical
-    ;; table lookup, then require publication to both placements again.
+    ;; Clear all cache placements without removing records to require canonical
+    ;; table lookup, then require publication to every placement again.
+    (ci.intern-active-i64-set!
+      ci.intern-active-structural-pair-fast-cache-address
+      pair-fast-raw-slot
+      0)
     (ci.intern-active-i64-set!
       ci.intern-active-structural-cache-raws-address
       pair-slot
@@ -520,6 +540,11 @@
         ok
         (= (ci.intern-composite-pair-id left right) pair)
         (= (ci.intern-composite-triple-id left 0 right) triple)
+        (=
+          (ci.intern-active-i64-ref
+            ci.intern-active-structural-pair-fast-cache-address
+            pair-fast-raw-slot)
+          pair)
         (=
           (ci.intern-active-i64-ref
             ci.intern-active-structural-cache-raws-address

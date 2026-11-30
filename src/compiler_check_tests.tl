@@ -679,9 +679,8 @@
       5
       10)))
 
-;; An error raised while checking a captured caller operand is located at the
-;; whole operand, the span its own Spanned view carried before the operand's
-;; caller-origin marker took that view's place.
+;; A captured operand keeps its caller location, including the target span
+;; when the operand is an assignment and the error comes from that assignment.
 (define (compiler-check-caller-operand-view-spans-ok?) : bool
   (and
     (compiler-check-first-diagnostic-exact?
@@ -700,9 +699,9 @@
   0)"
       "typecheck: assignment type mismatch: expected i64, found String"
       8
-      11
+      17
       8
-      24)
+      17)
     (compiler-check-first-diagnostic-exact?
       "tests/caller_operand_overflow.tl"
       "(defmacro (once [e : Expr]) : Expr e)
@@ -750,9 +749,9 @@
   0)"
       "typecheck: assignment type mismatch: expected i64, found String"
       8
-      12
+      18
       8
-      25)
+      18)
     (match (check_core.compiler-check-source
       "tests/caller_operand_boundary.tl"
       "(defmacro (once [e : Expr]) : Expr e)

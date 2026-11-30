@@ -966,11 +966,39 @@ stderr empty
 stdout count = 1 unused variable: spare is never used
 stdout count = 1 unused unsafe block: body does not require unsafe context
 stdout count = 0 unused variable: late
-stdout contains lint: 3 finding(s)
+stdout contains lint: 2 finding(s)
 step let-route
 run lint "{{dir}}/retyped_let_route.tl"
 stderr empty
 stdout count = 1 unused variable: spare is never used
 stdout count = 1 unused unsafe block: body does not require unsafe context
 stdout count = 0 unused variable: late
-stdout contains lint: 3 finding(s)
+stdout contains lint: 2 finding(s)
+
+case lint-dotted-assignment-uses-base
+file dotted_assignment.tl
+(defstruct Cell (value i64))
+(defstruct Holder (cell Cell))
+
+(define (write-field [holder : (&mut Holder)] [value : i64]) : unit
+  (set! holder.cell.value value))
+
+(define (write-shadow [cell : (&mut Cell)]) : unit
+  (let [cell (Cell 0)]
+    (set! cell.value 42)))
+
+(define (write-binding [rebound : i64]) : unit
+  (set! rebound 42))
+end-file
+step check
+run check "{{dir}}/dotted_assignment.tl"
+stderr empty
+stdout contains Type checking passed!
+step lint
+run lint "{{dir}}/dotted_assignment.tl"
+stderr empty
+stdout contains unused variable: cell is never used
+stdout contains dotted_assignment.tl:7:
+stdout not-contains dotted_assignment.tl:8:
+stdout contains unused variable: rebound is never used
+stdout contains lint: 2 finding(s)

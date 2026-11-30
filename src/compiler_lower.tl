@@ -14558,7 +14558,7 @@
     [len : i64 (string.string-length text)]
     (if (= len 0)
       (ir.compiler-ir-value-seq2 (I64 0) (I64 0))
-      (ir.compiler-ir-value-seq2 (String (string.copy text)) (I64 len)))))
+      (ir.compiler-ir-value-seq2 (String (box (string.copy text))) (I64 len)))))
 
 (define (lower-materialize
   [state : LowerState]
@@ -14651,7 +14651,8 @@
     [(Bool b) (Bool b)]
     [(Char c) (Char c)]
     [(String string-id)
-      (String (ci.intern-source-name-session-handle-str source-names string-id))]
+      (String
+        (box (ci.intern-source-name-session-handle-str source-names string-id)))]
     [(Unit) Unit]))
 
 (define (lower-binop [op : ast.AstBinOp] [rhs-ty : ast.AstType]) : ir.CompilerIrBinOp
@@ -14672,8 +14673,8 @@
     [(BitAnd) BitAnd]
     [(BitOr) BitOr]
     [(BitXor) BitXor]
-    [(Shl) (Shl rhs-ty)]
-    [(Shr) (Shr rhs-ty)]))
+    [(Shl) (ir.compiler-ir-binop-shl (& rhs-ty))]
+    [(Shr) (ir.compiler-ir-binop-shr (& rhs-ty))]))
 
 (define (lower-unop [op : ast.AstUnOp]) : ir.CompilerIrUnOp
   (match op
@@ -16147,7 +16148,7 @@
                 (if (> left 0)
                   (lower-emit-binop-borrowed
                     bits-state
-                    (Shl (I64))
+                    (ShlI64)
                     bits-value
                     (& (I64 left))
                     (& (I64)))
@@ -16156,7 +16157,7 @@
                 [(Expr shl-state shl-value _)
                   (match (lower-emit-binop-borrowed
                     shl-state
-                    (Shr (I64))
+                    (ShrI64)
                     shl-value
                     (& (I64 right))
                     (&
@@ -16227,7 +16228,7 @@
                       (if (> byte-offset 0)
                         (lower-emit-binop-borrowed
                           mask-state
-                          (Shl (I64))
+                          (ShlI64)
                           mask-value
                           (& (I64 (* byte-offset 8)))
                           (& (I64)))
@@ -17358,21 +17359,21 @@
   (match (& value)
     [(ir.CompilerIrValue.String text)
       (let
-        [len : i64 (string.string-length (& text))]
+        [len : i64 (string.string-length text)]
         (Fields
           state
           (if (= len 0)
             (I64 0)
-            (String (string.copy (& text))))
+            (String (box (string.copy text))))
           (I64 len)))]
     [(ir.CompilerIrValue.StrDesc text)
       (let
-        [len : i64 (string.string-length (& text))]
+        [len : i64 (string.string-length text)]
         (Fields
           state
           (if (= len 0)
             (I64 0)
-            (String (string.copy (& text))))
+            (String (box (string.copy text))))
           (I64 len)))]
     [_
       (if (lower-type-register-group? ctx ty)
@@ -18196,18 +18197,18 @@
                         (& (ast.AstLiteral.String text-id))
                         (& (ast.AstType.String)))]
                     (match lit-val
-                      [(ir.CompilerIrValue.String text)
+                      [(ir.CompilerIrValue.String text-box)
                         (lower-materialize-at-expr
                           ctx
                           state
-                          (ir.CompilerIrValue.StrDesc text)
+                          (ir.CompilerIrValue.StrDesc text-box)
                           expr-ty
                           origin)]
                       [_
                         (lower-materialize-at-expr
                           ctx
                           state
-                          (ir.CompilerIrValue.StrDesc "")
+                          (ir.CompilerIrValue.StrDesc (box ""))
                           expr-ty
                           origin)]))]
                 [_
@@ -18221,7 +18222,7 @@
                               ctx
                               inner-state
                               (ir.CompilerIrValue.StrDesc
-                                (string.copy (& text)))
+                                (box (string.copy text)))
                               expr-ty
                               origin)]
                           [_
@@ -23094,6 +23095,10 @@
                       hidden-name
                       cleanup-name
                       live-name)]
+                  ;; `lower-for-owned-drain-metadata-type`: the hidden
+                  ;; source and index of a `for` over an owned fixed array.
+                  [(Unit)
+                    (lower-for-owned-drain scope state hidden-name cleanup-name)]
                   [_ (Ok state)]))]
             [_ (Ok state)])]
         [_ (Ok state)]))
@@ -28558,11 +28563,67 @@
                             source-var)
                           index-name
                           index-var)]
+                      [drains? : bool
+                        (lower-for-owned-drain-array? ctx (& source-ty))]
+                      ;; The drain names the state by private names unique to
+                      ;; its variables: an exit from a nested loop over the
+                      ;; same `for` expansion must not find the inner state.
+                      [drain-source : i64
+                        (if drains?
+                          (cis.intern-lower-private-identity-raw
+                            (lower-cleanup-hidden-name-id
+                              index-allocated
+                              source-var))
+                          -1)]
+                      [drain-index : i64
+                        (if drains?
+                          (cis.intern-lower-private-identity-raw
+                            (lower-cleanup-hidden-name-id
+                              index-allocated
+                              index-var))
+                          -1)]
+                      [drain-source-ty : ast.AstType
+                        (if drains?
+                          (ast.clone-ast-type (& source-ty))
+                          (Unit))]
                       [bound-type-env : tc_core.TcTypeEnv
                         (tc_core.tc-bind-id
                           (tc_core.tc-bind-id type-env source-name source-ty)
                           index-name
                           (I64))]
+                      [drain-env : sym_i64_env.SymI64Env
+                        (if drains?
+                          (sym_i64_env.sym-i64-bind-id
+                            (sym_i64_env.sym-i64-bind-id
+                              bound-env
+                              drain-source
+                              source-var)
+                            drain-index
+                            index-var)
+                          bound-env)]
+                      [drain-type-env : tc_core.TcTypeEnv
+                        (if drains?
+                          (tc_core.tc-bind-id
+                            (tc_core.tc-bind-id
+                              bound-type-env
+                              drain-source
+                              drain-source-ty)
+                            drain-index
+                            (I64))
+                          bound-type-env)]
+                      ;; The state owns the elements it has not visited yet:
+                      ;; a return, a `try` error or a break out of an
+                      ;; enclosing loop drains them as a resource cleanup.
+                      [body-type-env : tc_core.TcTypeEnv
+                        (if drains?
+                          (tc_core.tc-bind-id
+                            drain-type-env
+                            (cis.intern-lower-private-identity-raw
+                              (lower-cleanup-marker-id index-allocated))
+                            (lower-for-owned-drain-metadata-type
+                              drain-source
+                              drain-index))
+                          drain-type-env)]
                       [lowered-body : LowerExpr
                         (try
                           (lower-expr
@@ -28570,19 +28631,259 @@
                             (lower-state-emit
                               index-allocated
                               (Mov index-var (I64 0) (I64)))
-                            bound-env
-                            bound-type-env
+                            drain-env
+                            body-type-env
                             body))]
                       (match lowered-body
                         [(Expr body-state _ body-ty)
-                          (Ok
-                            (Expr
-                              body-state
-                              Unit
-                              (if (tc_core.tc-never-type?
-                                (lower-global-shared-view body-ty))
-                                body-ty
-                                (Unit))))]))])])])))))
+                          (match body-ty
+                            [(Never) (Ok (Expr body-state Unit (Never)))]
+                            ;; The loop's own `break` and its end, including
+                            ;; a zipped source that ran out first.
+                            [_
+                              (Ok
+                                (Expr
+                                  (if drains?
+                                    (try
+                                      (lower-for-owned-drain
+                                        (LowerExprScope
+                                          ctx
+                                          drain-env
+                                          drain-type-env)
+                                        body-state
+                                        drain-source
+                                        drain-index))
+                                    body-state)
+                                  Unit
+                                  (Unit)))])]))])])])))))
+
+;; Cleanup metadata for a `for` over an owned fixed array: the third slot,
+;; `unit` where a move-aware resource keeps its liveness flag, marks the
+;; hidden source and index whose unvisited elements an exit drains.
+(define (lower-for-owned-drain-metadata-type
+  [source-name : i64]
+  [index-name : i64]) : ast.AstType
+  (ast.ast-ty-tuple
+    (ast.ast-type-cons
+      (& (Var source-name))
+      (&
+        (ast.ast-type-cons
+          (& (Var index-name))
+          (& (ast.ast-type-cons (& (Unit)) (& (ast.ast-type-list-new)))))))))
+
+;; An owned fixed array whose elements need cleanup: cleanup-owning structs or
+;; enums, or fixed arrays of them.
+(define (lower-for-owned-drain-array?
+  [ctx : tc_core.TcContext]
+  [ty : (& ast.AstType)]) : bool
+  (match (tc_core.tc-type-strip-region
+    (tc_core.tc-resolve-type ctx (ast.clone-ast-type ty)))
+    [(Array elem-id _)
+      (let
+        [elem-ty : ast.AstType (tc_core.tc-context-type-get ctx elem-id)]
+        (or
+          (tc_core.tc-cleanup-owning-aggregate-type?
+            ctx
+            (ast.clone-ast-type (& elem-ty)))
+          (lower-for-owned-drain-array? ctx (& elem-ty))))]
+    [_ false]))
+
+;; Clean the elements a `for` over an owned fixed array has not visited, the
+;; ones from its hidden index on, in index order (SPEC: "Cleanup-owning
+;; iterator state ... cleans unvisited consuming items").
+(define (lower-for-owned-drain
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [source-name : i64]
+  [index-name : i64]) : ResultLowerState
+  (let
+    [source-var : i64
+      (sym_i64_env.sym-i64-lookup-id-or
+        scope.env
+        source-name
+        (csym.compiler-symbols-missing-handle))]
+    [index-var : i64
+      (sym_i64_env.sym-i64-lookup-id-or
+        scope.env
+        index-name
+        (csym.compiler-symbols-missing-handle))]
+    (if (and
+      (csym.compiler-symbols-handle-found? source-var)
+      (csym.compiler-symbols-handle-found? index-var))
+      (match (tc_core.tc-lookup-id scope.type-env source-name)
+        [(Ok source-ty)
+          (lower-for-owned-drain-from
+            scope.ctx
+            state
+            scope.type-env
+            source-name
+            index-name
+            source-var
+            index-var
+            (& source-ty))]
+        [(Err message) (Err (box (lower-diagnostic message)))])
+      (Err (box (lower-diagnostic "lower: missing owned-array loop state"))))))
+
+;; Each step moves element `index` out, advances `index`, then cleans the
+;; element. Only the hidden names are bound while lowering the element read,
+;; so no user local can shadow them.
+(define (lower-for-owned-drain-from
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [type-env : tc_core.TcTypeEnv]
+  [source-name : i64]
+  [index-name : i64]
+  [source-var : i64]
+  [index-var : i64]
+  [array-ty : (& ast.AstType)]) : ResultLowerState
+  (match (tc_core.tc-type-strip-region
+    (tc_core.tc-resolve-type ctx (ast.clone-ast-type array-ty)))
+    [(Array elem-id length)
+      (let
+        [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
+        [item-id : i64
+          (ast.ast-expr-array-ref-with-pools
+            pools
+            (ast.ast-node-pool-context-expr-push pools (Var source-name))
+            (ast.ast-node-pool-context-expr-push pools (Var index-name)))]
+        [item-env : sym_i64_env.SymI64Env
+          (sym_i64_env.sym-i64-bind-id
+            (sym_i64_env.sym-i64-bind-id
+              (sym_i64_env.sym-i64-empty)
+              source-name
+              source-var)
+            index-name
+            index-var)]
+        [item-type-env : tc_core.TcTypeEnv
+          (tc_core.tc-bind-id
+            (tc_core.tc-bind-id
+              type-env
+              source-name
+              (ast.clone-ast-type array-ty))
+            index-name
+            (I64))]
+        (match (lower-state-fresh-label state "owned_drain_header")
+          [(Label header-label-state header-label)
+            (match (lower-state-fresh-label
+              header-label-state
+              "owned_drain_body")
+              [(Label body-label-state body-label)
+                (match (lower-state-fresh-label
+                  body-label-state
+                  "owned_drain_exit")
+                  [(Label exit-label-state exit-label)
+                    (match (lower-state-alloc-var
+                      (lower-state-finish-block
+                        (lower-state-emit exit-label-state (Jump header-label))
+                        header-label))
+                      [(Alloc cond-state cond-var)
+                        (let
+                          [body-start : LowerState
+                            (lower-state-finish-block
+                              (lower-state-emit
+                                (lower-state-emit
+                                  cond-state
+                                  (BinOp
+                                    cond-var
+                                    Lt
+                                    (Var index-var)
+                                    (I64 length)
+                                    (I64)))
+                                (Branch (Var cond-var) body-label exit-label))
+                              body-label)]
+                          [item : LowerExpr
+                            (try
+                              (lower-expr
+                                ctx
+                                body-start
+                                item-env
+                                item-type-env
+                                (lower-context-expr-get ctx item-id)))]
+                          (match item
+                            [(Expr item-state item-value _)
+                              (match (lower-state-alloc-var item-state)
+                                [(Alloc next-state next-var)
+                                  (let
+                                    [cleaned : LowerState
+                                      (try
+                                        (lower-for-owned-drain-item
+                                          ctx
+                                          (lower-state-emit
+                                            (lower-state-emit
+                                              next-state
+                                              (BinOp
+                                                next-var
+                                                Add
+                                                (Var index-var)
+                                                (I64 1)
+                                                (I64)))
+                                            (Mov index-var (Var next-var) (I64)))
+                                          type-env
+                                          source-name
+                                          index-name
+                                          item-value
+                                          (&
+                                            (tc_core.tc-context-type-get
+                                              ctx
+                                              elem-id))))]
+                                    (Ok
+                                      (lower-state-finish-block
+                                        (lower-state-emit
+                                          cleaned
+                                          (Jump header-label))
+                                        exit-label)))])]))])])])]))]
+    [_
+      (Err
+        (box
+          (lower-diagnostic
+            "lower: owned-array drain requires a fixed-array source")))]))
+
+;; A cleanup-owning element runs its declared cleanup, resolved as a global
+;; so no user local can shadow it. A fixed-array element is drained whole.
+(define (lower-for-owned-drain-item
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [type-env : tc_core.TcTypeEnv]
+  [source-name : i64]
+  [index-name : i64]
+  [item : ir.CompilerIrValue]
+  [item-ty : (& ast.AstType)]) : ResultLowerState
+  (if (tc_core.tc-cleanup-owning-aggregate-type?
+    ctx
+    (ast.clone-ast-type item-ty))
+    (match (lower-cleanup-symbol-for-type
+      ctx
+      state
+      (sym_i64_env.sym-i64-empty)
+      (ast.clone-ast-type item-ty))
+      [(Ok cleanup-symbol)
+        (match (lower-state-alloc-var state)
+          [(Alloc allocated var-id)
+            (Ok
+              (lower-state-emit
+                allocated
+                (Call var-id cleanup-symbol (One item) (Unit))))])]
+      [(Err message) (Err (box (lower-diagnostic message)))])
+    (match (lower-state-alloc-var state)
+      [(Alloc source-state source-var)
+        (match (lower-state-alloc-var source-state)
+          [(Alloc index-state index-var)
+            (lower-for-owned-drain-from
+              ctx
+              (lower-state-emit
+                (lower-state-emit
+                  index-state
+                  (Mov
+                    source-var
+                    item
+                    (lower-one-word-register-storage-type ctx item-ty)))
+                (Mov index-var (I64 0) (I64)))
+              type-env
+              source-name
+              index-name
+              source-var
+              index-var
+              item-ty)])])))
 
 (define (lower-for-owned-step-generated
   [ctx : tc_core.TcContext]
@@ -28618,14 +28919,26 @@
     (ast.ast-let-binding-list-push
       (&mut item-bindings)
       (ast.ast-let-binding-id binding-name (No) item-id))
-    (ast.ast-expr-if-with-pools
-      pools
-      (ast.ast-expr-binary-with-pools pools (Lt) index-id length-id)
-      (ast.ast-expr-let-with-pools
+    (let
+      [test-id : i64
+        (ast.ast-expr-binary-with-pools pools (Lt) index-id length-id)]
+      [item-step-id : i64
+        (ast.ast-expr-let-with-pools
+          pools
+          item-bindings
+          (ast.ast-node-pool-context-expr-push pools (Begin item-body-items)))]
+      ;; A done slot of literal `true` marks a step its `for` expansion has
+      ;; already guarded (`tc-for-owned-step-guarded?`).
+      (match (ast.ast-expr-unspan-with-pools
         pools
-        item-bindings
-        (ast.ast-node-pool-context-expr-push pools (Begin item-body-items)))
-      (ast.ast-expr-set-id-with-pools pools done-name true-id))))
+        (& (lower-context-expr-get ctx done-id)))
+        [(Literal (Bool true)) item-step-id]
+        [_
+          (ast.ast-expr-if-with-pools
+            pools
+            test-id
+            item-step-id
+            (ast.ast-expr-set-id-with-pools pools done-name true-id))]))))
 
 (define (lower-for-owned-step
   [ctx : tc_core.TcContext]
@@ -29411,11 +29724,11 @@
         ty)]
     (if (and contextual? (lower-str-ref-type? ctx ty))
       (match value
-        [(ir.CompilerIrValue.String text)
+        [(ir.CompilerIrValue.String text-box)
           (lower-materialize-at-expr
             ctx
             state
-            (ir.CompilerIrValue.StrDesc text)
+            (ir.CompilerIrValue.StrDesc text-box)
             ty
             origin)]
         [_ (lower-materialize-at-expr ctx state value ty origin)])
@@ -29446,7 +29759,12 @@
     [(Literal lit)
       (lower-expr-literal scope.ctx state lit expr-ty origin false)]
     [(BinaryData bytes)
-      (lower-materialize-at-expr scope.ctx state (Bytes bytes) expr-ty origin)]
+      (lower-materialize-at-expr
+        scope.ctx
+        state
+        (Bytes (box bytes))
+        expr-ty
+        origin)]
     [(SpmdProgramIndex)
       (let
         [data (lower-state-box state)]
@@ -30604,7 +30922,7 @@
             [(ir.CompilerIrValue.String text)
               (lower-materialize
                 next-state
-                (ir.CompilerIrValue.StrDesc (string.copy (& text)))
+                (ir.CompilerIrValue.StrDesc (box (string.copy text)))
                 expected-ty)]
             [_
               (lower-borrow-copy-to-inline-storage
@@ -34412,8 +34730,12 @@
         (ast.clone-ast-type ty))]
     [(Indirect func-value)
       (if c-abi?
-        (CallIndirectC dst func-value args (ast.clone-ast-type ty))
-        (CallIndirect dst func-value args (ast.clone-ast-type ty)))]))
+        (ir.ir-instr-call-indirect-c
+          dst
+          func-value
+          args
+          (ast.clone-ast-type ty))
+        (ir.ir-instr-call-indirect dst func-value args (ast.clone-ast-type ty)))]))
 
 (define (lower-call-target-store-result-instr
   [state : LowerState]
@@ -38887,7 +39209,7 @@
             (Call
               var-id
               (lower-atomic-pointer-raw-symbol name elem-ty)
-              (Two ptr value)
+              (ir.compiler-ir-call-args-two ptr value)
               (lower-one-word-register-storage-type ctx result-ty))
             origin)
           (Var var-id)
@@ -39193,7 +39515,7 @@
             (Call
               var-id
               (lower-atomic-raw-symbol symbol)
-              (Two ptr value)
+              (ir.compiler-ir-call-args-two ptr value)
               (lower-one-word-register-storage-type ctx result-ty))
             origin)
           (Var var-id)
@@ -52643,9 +52965,7 @@
       (Bool))))
 
 (define (lower-vector-map-binop-shift? [op : (& ir.CompilerIrBinOp)]) : bool
-  (match op
-    [(or (Shl _) (Shr _)) true]
-    [_ false]))
+  (ir.compiler-ir-binop-shift? op))
 
 (define (lower-emit-checked-vector-shift
   [state : LowerState]
@@ -54817,21 +55137,7 @@
       (match right
         [(BitXor) true]
         [_ false])]
-    [(Shl left-count-ty)
-      (match right
-        [(Shl right-count-ty)
-          (tc_core.tc-type-eq
-            (ast.clone-ast-type left-count-ty)
-            (ast.clone-ast-type right-count-ty))]
-        [_ false])]
-    [(Shr left-count-ty)
-      (match right
-        [(Shr right-count-ty)
-          (tc_core.tc-type-eq
-            (ast.clone-ast-type left-count-ty)
-            (ast.clone-ast-type right-count-ty))]
-        [_ false])]
-    [_ false]))
+    [_ (and (ir.compiler-ir-binop-shift? left) (= (deref left) (deref right)))]))
 
 (define (lower-vector-map-value-key-eq?
   [left : (& LowerVectorMapValueKey)]
@@ -57416,8 +57722,8 @@
                       (tc_core.tc-type-without-regions right-ty)]
                     [typed-ir-op : ir.CompilerIrBinOp
                       (match ast-op
-                        [(Shl) (Shl (lower-global-shared-view count-ty))]
-                        [_ (Shr (lower-global-shared-view count-ty))])]
+                        [(Shl) (ir.compiler-ir-binop-shl (& count-ty))]
+                        [_ (ir.compiler-ir-binop-shr (& count-ty))])]
                     (if (and
                       (tc_core.tc-integer-type?
                         (lower-global-shared-view count-ty))
@@ -64852,8 +65158,9 @@
                       (lower-emit-load
                         s
                         (Bytes
-                          (byte_buf_core.byte-buf-builder-finish-string
-                            (& bytes)))
+                          (box
+                            (byte_buf_core.byte-buf-builder-finish-string
+                              (& bytes))))
                         (U64)))
                     (I64 0)
                     lanes
@@ -64931,12 +65238,12 @@
                     (lower-emit-binop s (Mul) word (I64 factor) (U64)))]
                 [group
                   (lower-built-value
-                    (lower-emit-binop s (Shr (I64)) product (I64 shift) (U64)))]
+                    (lower-emit-binop s (ShrI64) product (I64 shift) (U64)))]
                 [placed
                   (lower-built-value
                     (lower-emit-binop
                       s
-                      (Shl (I64))
+                      (ShlI64)
                       group
                       (I64 (* i per-word))
                       (U64)))]
@@ -65215,7 +65522,7 @@
     (let
       [end-bit
         (lower-built-value
-          (lower-emit-binop s (Shl (U64)) (I64 1) remaining (U64)))]
+          (lower-emit-binop s (ShlU64) (I64 1) remaining (U64)))]
       (lower-state-emit s (BinOp bits (Sub) end-bit (I64 1) (U64))))
     (lower-spmd-jump-to s ready)
     (Var bits)))
@@ -72374,7 +72681,7 @@
           (tc_core.tc-context-source-names ctx)
           lit
           ty))]
-    [(BinaryData bytes) (Ok (Bytes bytes))]
+    [(BinaryData bytes) (Ok (Bytes (box bytes)))]
     [(SpmdProgramIndex) (Ok (I64 0))]
     [(SpmdProgramCount) (Ok (I64 1))]
     [(Var name)
@@ -72453,7 +72760,7 @@
         (lower-static-data-push! (&mut data.bytes) size 8)
         (Ok
           (StaticArray
-            (byte_buf_core.byte-buf-builder-finish-string (& data.bytes)))))
+            (box (byte_buf_core.byte-buf-builder-finish-string (& data.bytes))))))
       (Err (box (lower-diagnostic "lower: unsupported global initializer"))))))
 
 ;; A static value's inline bytes and string relocation records (the
@@ -72586,7 +72893,7 @@
   (match expr
     [(Literal (String _))
       (match (lower-global-value-ref ctx names expr (ast.AstType.String))
-        [(Ok (String text))
+        [(Ok (String (box text)))
           (let
             [length : i64 (string.string-length (& text))]
             (unless (lower-static-data-pad! data offset) (return false))
@@ -74538,7 +74845,7 @@
           ;; checked dispatch signature before the indirect call so ABI lowering
           ;; never has to infer the signature from an untyped cache word.
           (Cast base (Var cached-word-var) (I64) fn-ty)
-          (CallIndirect (+ base 1) (Var base) args ret-ty)))]
+          (ir.ir-instr-call-indirect (+ base 1) (Var base) args ret-ty)))]
     [_
       (let
         [ret-instr : ir.CompilerIrInstr
@@ -74550,7 +74857,7 @@
             ;; checked dispatch signature before the indirect call so ABI lowering
             ;; never has to infer the signature from an untyped cache word.
             (Cast base (Var cached-word-var) (I64) fn-ty)
-            (CallIndirect (+ base 1) (Var base) args ret-ty)
+            (ir.ir-instr-call-indirect (+ base 1) (Var base) args ret-ty)
             ret-instr)))]))
 
 (define (lower-dispatch-select-block
@@ -74604,7 +74911,7 @@
       (ir.CompilerIrInstr.Cast (+ base 3) (Var (+ base 2)) (I64) fn-ty))
     (ir.compiler-ir-instr-builder-push!
       (&mut instrs)
-      (ir.CompilerIrInstr.CallIndirect (+ base 4) (Var (+ base 3)) args ret-ty))
+      (ir.ir-instr-call-indirect (+ base 4) (Var (+ base 3)) args ret-ty))
     (unless never? (ir.compiler-ir-instr-builder-push! (&mut instrs) ret-instr))
     (Block label (ir.compiler-ir-instr-builder-to-seq instrs))))
 

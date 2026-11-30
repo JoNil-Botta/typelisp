@@ -68,7 +68,9 @@ require a schema version increment.
   can follow publication if releasing the lock fails.
 - **`link-plan`** carries `target` and the ordered native declaration
   `inputs` with `kind`, `value` and `declared_by`. Repeated declarations are
-  preserved. `native-tool` carries `role`, `tool`, `target` and `exit_code`.
+  preserved. When a Windows link selects an external linker, `external_reason`
+  identifies the requested debug or native feature, or the unresolved symbol.
+  `native-tool` carries `role`, `tool`, `target` and `exit_code`.
   The current roles are `linker` and `archiver`. An exit code of null means
   the tool failed to start or report a status.
 - **`package-result`** carries the completed job's `package`, `manifest_path`,

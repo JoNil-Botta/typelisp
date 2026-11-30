@@ -128,4 +128,52 @@ if cmp -s "$MUTATION_DIR/a.s" "$MUTATION_DIR/b.s"; then
     exit 1
 fi
 
+# An ordinary module can share the manifest's filename. The build selection
+# travels with the declaration even when the manifest is at a different path.
+SELECTION_DIR="$WORKDIR/packing-selection"
+mkdir -p "$SELECTION_DIR/src" "$SELECTION_DIR/offline/src"
+cp stdlib/string.tl "$SELECTION_DIR/canonical-string.tl"
+printf ';: Canonical prose.\n(define value : i64 42)\n' > "$SELECTION_DIR/input.tl"
+cat > "$SELECTION_DIR/src/compiler_embedded_stdlib_payload.tl" <<'EOF'
+(include-str-lzss witness "../input.tl")
+EOF
+cat > "$SELECTION_DIR/alternate_manifest.tl" <<'EOF'
+(define compiler-pack-embedded-stdlib-sources : bool true)
+(include-str-lzss witness "input.tl")
+EOF
+cat > "$SELECTION_DIR/offline/src/manifest.tl" <<'EOF'
+(define compiler-pack-embedded-stdlib-sources : bool true)
+(include-str-lzss witness "../stdlib/string.tl")
+EOF
+cat > "$SELECTION_DIR/main.tl" <<'EOF'
+(import src.compiler_embedded_stdlib_payload as ordinary)
+(import alternate_manifest as manifest)
+(import offline.src.manifest as offline)
+(import compiler_embedded_stdlib as embedded)
+(import stdlib.string)
+
+(include-str original "input.tl")
+(include-str canonical-string "canonical-string.tl")
+
+(define (restores? [frame : (& frame (__tl_dyn-array u8))] [original : (& str)]) : bool
+  (match (embedded.compiler-embedded-stdlib-source-view frame true)
+    [(CompilerEmbeddedStdlibSomeSource source) (string.eq source original)]
+    [(CompilerEmbeddedStdlibNoSource) false]))
+
+(define (main) : i64
+  (match (embedded.compiler-embedded-stdlib-source-view (& ordinary.witness) true)
+    [(CompilerEmbeddedStdlibSomeSource _) 1]
+    [(CompilerEmbeddedStdlibNoSource)
+      (if (and (restores? (& manifest.witness) (& original))
+               (restores? (& offline.witness) (& canonical-string)))
+        42
+        2)]))
+EOF
+status=0
+"$COMPILER" run "$SELECTION_DIR/main.tl" --stdlib-root stdlib --stdlib-root src || status=$?
+if [ "$status" -ne 42 ]; then
+    echo "embedded stdlib packing-selection verifier exited $status, expected 42" >&2
+    exit 1
+fi
+
 echo "embedded stdlib build payload is complete and exact"

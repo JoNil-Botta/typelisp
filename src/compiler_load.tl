@@ -728,6 +728,7 @@
 
 (defstruct CompilerLoadEmbeddedStdlibProvenanceState
   (module-ids (__tl_dyn-array sym_i64_env.SymI64Env))
+  (embedded-source-paths (__tl_dyn-array sym_i64_env.SymI64Env))
   (equivalence-cache (__tl_dyn-array sym_i64_env.SymI64Env))
   ;; Physical source path -> stdlib suffix, for each stdlib module read from a
   ;; path not already spelled `stdlib/<suffix>` (#8430). The module's name
@@ -1065,6 +1066,7 @@
 
 (define (compiler-load-embedded-stdlib-provenance-state-new) : CompilerLoadEmbeddedStdlibProvenanceState
   (CompilerLoadEmbeddedStdlibProvenanceState
+    (__tl_make-array (sym_i64_env.sym-i64-empty))
     (__tl_make-array (sym_i64_env.sym-i64-empty))
     (__tl_make-array (sym_i64_env.sym-i64-empty))
     (__tl_make-array (sym_i64_env.sym-i64-empty))
@@ -3712,6 +3714,10 @@
     0
     (sym_i64_env.sym-i64-empty))
   (owned_view.compiler-owned-cell-set!
+    state.embedded-stdlib-provenance.embedded-source-paths
+    0
+    (sym_i64_env.sym-i64-empty))
+  (owned_view.compiler-owned-cell-set!
     state.embedded-stdlib-provenance.equivalence-cache
     0
     (sym_i64_env.sym-i64-empty))
@@ -3778,11 +3784,26 @@
       (unsafe
         (arena.from-raw-handle
           (compiler-load-session-state-embedded-provenance-arena state)))
+      (when
+        embedded?
+        (let
+          [paths : sym_i64_env.SymI64Env
+            (array-ref state.embedded-stdlib-provenance.embedded-source-paths 0)]
+          [path-id : i64
+            (compiler-load-session-state-intern
+              (owned_view.compiler-owned-shared-view state)
+              (string.copy path))]
+          (unless
+            (sym_i64_env.sym-i64-contains-id (& paths) path-id)
+            (set!
+              (array-ref
+                state.embedded-stdlib-provenance.embedded-source-paths
+                0)
+              (sym_i64_env.sym-i64-bind-id paths path-id 1)))))
       (set!
         (array-ref state.embedded-stdlib-provenance.module-ids 0)
         (sym_i64_env.sym-i64-bind-id
-          (compiler-load-session-state-embedded-module-ids-shared-view
-            (owned_view.compiler-owned-shared-view state))
+          (array-ref state.embedded-stdlib-provenance.module-ids 0)
           id
           (if embedded?
             compiler-load-stdlib-origin-embedded
@@ -5700,7 +5721,23 @@
   (RuntimeString)
   (ComptimeString)
   (LzssString)
+  (PackedStdlibSource)
   (Binary))
+
+;; The first non-import declaration of the compiler's payload manifest opts
+;; its compressed source inputs into canonical source packing.
+(define (compiler-load-lzss-include-kind
+  [importer-scan-decls : (& ast.AstDeclList)]) : CompilerLoadIncludeKind
+  (if (= (ast.ast-decl-list-len importer-scan-decls) 0)
+    LzssString
+    (match (ast.ast-decl-list-ref-borrowed importer-scan-decls 0)
+      [(Def _ name _ _)
+        (if (string.eq
+          (ci.intern-str name)
+          "compiler-pack-embedded-stdlib-sources")
+          PackedStdlibSource
+          LzssString)]
+      [_ LzssString])))
 
 (define (compiler-load-include-str-def-with-pools
   [pools : ast.AstNodePoolContext]
@@ -5821,7 +5858,7 @@
         (compiler-load-include-str-def-with-pools pools name contents)]
       [(ComptimeString)
         (compiler-load-include-str-comptime-def-with-pools pools name contents)]
-      [(LzssString)
+      [(or (LzssString) (PackedStdlibSource))
         (compiler-load-include-str-lzss-def-with-pools
           pools
           name
@@ -5865,25 +5902,48 @@
         resolved
         ")"))))
 
-;; The bytes an include embeds. An `include-str-lzss` of a TypeLisp `.tl`
-;; source embeds it with its top-level inline tests blanked (#8713) and its
-;; prose comments cut (#8659); every other include embeds `contents` exactly.
-;; The compiler-owned stdlib payload packs the disk source alongside that projection.
-(define (compiler-load-include-contents
-  [kind : CompilerLoadIncludeKind]
-  [importer-path : (& importer-path str)]
-  [include-path : (& include-path str)]
-  [contents : String]) : String
-  (match kind
-    [(LzssString)
-      (cond
-        [(not (compiler-load-tl-path? include-path)) contents]
-        [(compiler-load-path-suffix?
-            (& (compiler-load-normalize-path importer-path))
-            "src/compiler_embedded_stdlib_payload.tl")
-          (ces.compiler-embedded-stdlib-source-views (& contents))]
-        [else (ces.compiler-embedded-stdlib-payload-source contents)])]
-    [_ contents]))
+;; The manifest's sibling stdlib inputs also name an embedded suffix when
+;; resolved from an absolute path or a cwd below the checkout root.
+(define (compiler-load-packed-stdlib-embedded-path
+  [include-path : (& str)]
+  [resolved : (& str)]) : String
+  (let
+    [input : String (compiler-load-normalize-path include-path)]
+    (if (compiler-load-string-prefix-at? (& input) "../stdlib/" 0)
+      (string.substring (& input) 3 (- (string.string-length (& input)) 3))
+      (string.copy resolved))))
+
+;; Read canonical bytes for the manifest, including when a successor is
+;; built from embedded source. A projection-only seed can still bootstrap,
+;; but its bytes must stay a projection-only frame until disk source is used.
+(define (compiler-load-include-embedded-contents
+  [state : CompilerLoadSessionState]
+  [path : (& str)]
+  [pack? : bool]) : io.ResultIoString
+  (when
+    (and pack? (compiler-load-embedded-stdlib-contains-path? path))
+    (match (ces.compiler-embedded-stdlib-lookup-view
+      (compiler-load-stdlib-suffix path)
+      true)
+      [(CompilerEmbeddedStdlibSomeSource canonical)
+        (let
+          [packed : String
+            (ces.compiler-embedded-stdlib-source-views (& canonical))]
+          (compiler-load-session-state-note-embedded-source!
+            state
+            path
+            (& canonical))
+          (return (OkIoString packed)))]
+      [(CompilerEmbeddedStdlibNoSource) unit]))
+  (match (compiler-load-embedded-stdlib-source-for-path path)
+    [(CompilerEmbeddedStdlibSomeSource projection)
+      (compiler-load-session-state-note-embedded-source!
+        state
+        path
+        (& projection))
+      (OkIoString projection)]
+    [(CompilerEmbeddedStdlibNoSource)
+      (ErrIoString (IoNotFound (string.copy path)))]))
 
 (define (compiler-load-include-from-resolved-with-pools
   [kind : CompilerLoadIncludeKind]
@@ -5896,31 +5956,45 @@
   (let
     [state : CompilerLoadSessionState
       (compiler-load-active-session-state-shared-view)]
+    [pack? : bool
+      (and
+        (compiler-load-tl-path? (& include-path))
+        (match kind
+          [(PackedStdlibSource) true]
+          [_ false]))]
     [contents : io.ResultIoString
-      (if (io.file-exists? (string.copy resolved))
-        (compiler-load-session-state-try-read-source-text state (& resolved))
-        (match (compiler-load-embedded-stdlib-source-for-path
-          (& (string.copy resolved)))
-          [(CompilerEmbeddedStdlibSomeSource source)
-            (compiler-load-session-state-note-embedded-source!
-              state
-              (& resolved)
-              (& source))
-            (io.ResultIoString.OkIoString source)]
-          [(CompilerEmbeddedStdlibNoSource)
-            (io.ResultIoString.ErrIoString
-              (io.IoError.IoNotFound (string.copy resolved)))]))]
+      (if (compiler-load-source-absent? (& resolved))
+        (compiler-load-include-embedded-contents
+          state
+          (&
+            (if pack?
+              (compiler-load-packed-stdlib-embedded-path
+                (& include-path)
+                (& resolved))
+              (string.copy (& resolved))))
+          pack?)
+        (match (compiler-load-session-state-try-read-source-text
+          state
+          (& resolved))
+          [(OkIoString source)
+            (OkIoString
+              (cond
+                [pack? (ces.compiler-embedded-stdlib-source-views (& source))]
+                [(and
+                    (compiler-load-tl-path? (& include-path))
+                    (match kind
+                      [(LzssString) true]
+                      [_ false]))
+                  (ces.compiler-embedded-stdlib-payload-source source)]
+                [else source]))]
+          [(ErrIoString error) (ErrIoString error)]))]
     (match contents
       [(OkIoString source)
         (compiler-load-include-def-with-pools
           kind
           pools
           name
-          (compiler-load-include-contents
-            kind
-            (& importer-path)
-            (& include-path)
-            source)
+          source
           (& importer-path)
           (& include-path)
           (& resolved))]
@@ -6025,7 +6099,7 @@
       (Ok
         (match kind
           ;; Preserve the existing LZSS declaration-origin policy.
-          [(LzssString)
+          [(or (LzssString) (PackedStdlibSource))
             (ast.ast-decl-list-prepend-builder
               (owned_view.compiler-owned-reference-shared-view expanded)
               decls)]
@@ -11833,7 +11907,8 @@
               [expanded
                 (try
                   (compiler-load-expand-include-with-pools
-                    LzssString
+                    (compiler-load-lzss-include-kind
+                      (& traversal.importer-scan-decls))
                     decls
                     (string.copy importer-path)
                     (string.copy include-path)
@@ -14937,7 +15012,7 @@
               [expanded
                 (try
                   (compiler-load-package-expand-include
-                    LzssString
+                    (compiler-load-lzss-include-kind importer-scan-decls)
                     decls
                     (string.copy importer-path)
                     (string.copy include-path)
@@ -18723,26 +18798,28 @@
 (define (compiler-load-canonical-source [path : (& str)])
   (:cold) : CompilerLoadCanonicalSource
   (let
-    [physical : String (compiler-load-prelude-source-path path false)]
+    [normalized : String (compiler-load-normalize-path path)]
+    [state : CompilerLoadSessionState (compiler-load-serial-test-session-state)]
     [embedded? : bool
-      (and
-        (string.eq (& physical) path)
-        (=
-          (compiler-load-embedded-stdlib-path-origin path)
-          compiler-load-stdlib-origin-embedded)
-        (or
-          (compiler-load-prelude-importer? path)
-          (compiler-load-source-absent? path)))]
+      (match (ci.intern-lookup (string.copy (& normalized)))
+        [(InternLookupFound id)
+          (sym_i64_env.sym-i64-contains-id
+            (&
+              (array-ref
+                state.embedded-stdlib-provenance.embedded-source-paths
+                0))
+            id)]
+        [(InternLookupMissing) false])]
     (if embedded?
       (match (ces.compiler-embedded-stdlib-lookup-view
-        (compiler-load-stdlib-suffix (& (compiler-load-normalize-path path)))
+        (compiler-load-stdlib-suffix (& normalized))
         true)
         [(CompilerEmbeddedStdlibSomeSource text) (CanonicalEmbedded text)]
         [(CompilerEmbeddedStdlibNoSource)
           (CanonicalUnavailable (IoNotFound (string.copy path)))])
       (match (compiler-load-session-state-try-read-source-text
-        (compiler-load-serial-test-session-state)
-        (& physical))
+        state
+        (& (compiler-load-prelude-source-path path false)))
         [(OkIoString text) (CanonicalDisk text)]
         [(ErrIoString error) (CanonicalUnavailable error)]))))
 

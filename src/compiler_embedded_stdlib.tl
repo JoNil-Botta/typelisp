@@ -493,9 +493,10 @@
 ;; (prose, `;:` or `;#` doc) outside those forms is dropped along with its
 ;; immediately preceding horizontal whitespace while keeping `\r`/`\n` line
 ;; breaks; `name:` directives (`lint-allow:`, `doctest-exit:`, etc.) are kept
-;; whole. All other bytes are kept, so each remaining token keeps its exact line
-;; and column. A source the lexer's scanners reject, or one whose brackets do
-;; not balance, is returned unchanged.
+;; whole. All other bytes are kept. Tokens retain their line numbers, while
+;; a range removed earlier on the same line shifts their columns. A source
+;; the lexer's scanners reject, or one whose brackets do not balance, is
+;; returned unchanged.
 (define (compiler-embedded-stdlib-pack-source
   [projection : String]
   [patch : String]) : String

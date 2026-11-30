@@ -1,3 +1,5 @@
+(import compiler_embedded_stdlib as ces)
+
 ;; compiler_semantic_index.tl - Owned semantic source index for compiler tooling.
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
@@ -1537,6 +1539,74 @@
         (if (<= target-col 1)
           start
           (+ start (compiler-semantic-i64-min (- target-col 1) (- limit start)))))]))
+
+;; Omitted ranges retain their newlines. Within each line, advance over the
+;; removed bytes that precede the projected position. At a collapsed boundary
+;; a start belongs to the text on its right and an exclusive end to its left.
+(define (compiler-semantic-canonical-column
+  [ranges : (& ces.CompilerEmbeddedStdlibTestRanges)]
+  [starts : (& starts (__tl_dyn-array i64))]
+  [source-len : i64]
+  [line : i64]
+  [col : i64]
+  [start? : bool])
+  (:cold) : i64
+  (match ranges
+    [(Unscannable) col]
+    [(Ranges omitted count)
+      (when (or (<= line 0) (> line (array-length starts))) (return col))
+      (let
+        [first : i64 (array-ref starts (- line 1))]
+        [limit : i64
+          (if (< line (array-length starts))
+            (- (array-ref starts line) 1)
+            source-len)]
+        [offset : i64 (+ first col -1)]
+        (for [index (iterator.range 0 count)]
+          (let
+            [at : i64 (array-ref omitted (* index 2))]
+            [end : i64 (+ (array-ref omitted (+ (* index 2) 1)) 1)]
+            [left : i64
+              (if (< at first)
+                first
+                at)]
+            (when
+              (or (> left offset) (and (= left offset) (not start?)))
+              (return (+ (- offset first) 1)))
+            (when
+              (> end left)
+              (+= offset (- (compiler-semantic-i64-min end limit) left)))))
+        (+ (- offset first) 1))]))
+
+(define (compiler-semantic-canonical-origin
+  [ranges : (& ces.CompilerEmbeddedStdlibTestRanges)]
+  [state : (& state CompilerSemanticWalkState)]
+  [origin : ast.AstSourceSpan])
+  (:cold) : ast.AstSourceSpan
+  (match ranges
+    [(Unscannable) origin]
+    [_
+      (let
+        [start-line : i64 (ast.ast-source-span-start-line origin)]
+        [end-line : i64 (ast.ast-source-span-end-line origin)]
+        [len : i64 (string.string-length (& state.source))]
+        (ast.ast-source-span
+          start-line
+          (compiler-semantic-canonical-column
+            ranges
+            (& state.line-starts)
+            len
+            start-line
+            (ast.ast-source-span-start-col origin)
+            true)
+          end-line
+          (compiler-semantic-canonical-column
+            ranges
+            (& state.line-starts)
+            len
+            end-line
+            (ast.ast-source-span-end-col origin)
+            false)))]))
 
 (define (compiler-semantic-state-source-offset
   [state : (& state CompilerSemanticWalkState)]
@@ -6894,6 +6964,7 @@
         [cached-path : String ""]
         [cached-source : String ""]
         [cached-embedded? : bool false]
+        [cached-omissions : ces.CompilerEmbeddedStdlibTestRanges (Unscannable)]
         [form-search-start : i64 0]
         (for [index (iterator.range 0 (ast.ast-decl-list-len (& decls)))]
           (let
@@ -6933,8 +7004,6 @@
               path-changed
               (set! cached-path (string.copy (& path)))
               (set! form-search-start 0)
-              ;; Parser origins carry line and column. Rebuild byte offsets
-              ;; against this view, since the compile projection drops comments.
               (set! cached-embedded? false)
               (set!
                 cached-source
@@ -6947,6 +7016,12 @@
                     (set! cached-embedded? true)
                     text]
                   [_ ""]))
+              (set!
+                cached-omissions
+                (if cached-embedded?
+                  (ces.compiler-embedded-stdlib-inline-test-ranges
+                    (& cached-source))
+                  (Unscannable)))
               (set! walk-state.path (string.copy (& path)))
               (set! walk-state.source (string.copy (& cached-source)))
               (set!
@@ -7005,6 +7080,11 @@
                   (owned_view.compiler-owned-shared-view decl))
                   [(Some origin)
                     (let
+                      [origin : ast.AstSourceSpan
+                        (compiler-semantic-canonical-origin
+                          (& cached-omissions)
+                          (& walk-state)
+                          origin)]
                       [form-start : i64
                         (if (or generated (string.eq cached-source ""))
                           -1
@@ -7033,10 +7113,17 @@
                       (tc.tc-context-structural-session walk-state.ctx)
                       name-id)]
                   [maybe-origin : parse_core.CompilerParseMaybeDeclSpan
-                    (compiler-semantic-decl-origin
+                    (match (compiler-semantic-decl-origin
                       (& decls)
                       index
-                      (owned_view.compiler-owned-shared-view decl))]
+                      (owned_view.compiler-owned-shared-view decl))
+                      [(Some origin)
+                        (Some
+                          (compiler-semantic-canonical-origin
+                            (& cached-omissions)
+                            (& walk-state)
+                            origin))]
+                      [(None) None])]
                   [semantic-origin : CompilerSemanticMaybeOrigin
                     (match kind
                       [(or (Struct) (Enum))
@@ -7077,7 +7164,14 @@
                       [(Some origin)
                         (compiler-semantic-exact-span-from-origin
                           walk-state
-                          origin)]
+                          (parse_core.CompilerParseSemanticOrigin
+                            origin.kind
+                            origin.written-name
+                            (compiler-semantic-canonical-origin
+                              (& cached-omissions)
+                              (& walk-state)
+                              origin.span)
+                            origin.ordinal))]
                       [(None)
                         (match maybe-origin
                           [(Some origin)

@@ -7142,8 +7142,8 @@ nesting `with-arena` forms.
       (string.string-length s))))
 ```
 
-**Arena identity:** Each `with-arena` form is one arena, distinct from every
-other: an enclosing or nested `with-arena`, a scratch body (below), and every
+**Arena identity:** Each `with-arena` form, each time it runs, is one arena,
+distinct from every other: an enclosing or nested `with-arena`, a scratch body (below), and every
 first-class arena. The form identifies the arena; `ident` only lets types
 written in the body refer to it (`(in ident T)`, `(& ident T)`) and plays no
 part in deciding which arena a value belongs to or when that arena ends.
@@ -7160,9 +7160,9 @@ a holder declared outside the form may be written inside it and read after
 it, as long as what it then holds was not allocated in the form.
 
 A first-class arena (`arena.make`, `arena.make-atomic`) is likewise one arena
-per owner. Its ends are the explicit ones, `arena.destroy-safe!`,
-`arena.rewind-safe!` and a call with an `(:invalidate r)` parameter, and the
-owner's brand carries its identity through types; the paragraphs on phase
+per owner. Its ends are explicit: `arena.destroy-safe!` (called directly, as
+a `with` cleanup, or through an `(:invalidate r)` parameter) ends the arena,
+and `arena.rewind-safe!` ends the allocations of a phase; the owner's brand carries its identity through types; the paragraphs on phase
 tokens, owner moves and invalidation effects below give those rules.
 
 **Static escape checking:** Values allocated inside a region are typed as
@@ -10397,7 +10397,7 @@ scalarized extensions.
 | Feature | Status |
 |---------|--------|
 | Garbage collection / general `free` | Not planned: arenas are the reclamation model. |
-| Arena ends by identity (§5.16) | Scoped arenas (`with-arena`, `with-scratch` and `with-escape` bodies): implemented. First-class owners, phases and `:invalidate` parameters end by brand, as §5.16 states for them. A call that passes a value of one first-class arena to a parameter its signature brands with another arena is rejected as unsupported (E0211), the harmless calls with the unsound ones (#9256). |
+| Arena ends by identity (§5.16) | Scoped arenas (`with-arena`, `with-scratch` and `with-escape` bodies): implemented. First-class owners, phases and `:invalidate` parameters end by brand, as §5.16 states for them. A call that passes a value of one local first-class owner to a parameter its signature brands with another owner's arena is rejected as unsupported (E0211), the harmless calls with the unsound ones (#9256); between distinct brand parameters the brands stay invariant (E0206). |
 | SIMD early exits | Deferred; varying `while` provides per-lane loop exit, while source `return`/`break`/`continue` from SIMD regions remain unsupported. |
 | Public vector/mask/varying source value types | Deferred by design. |
 | Fact-erasing closure flows; mutation of captured names | Rejected by design: closure captures are by-value snapshots. All-Copy closures may copy while preserving reference provenance; non-Copy closures may move through checker-known local facts; mutable/consuming capabilities and required lifetime/ownership facts fail closed when erased. |

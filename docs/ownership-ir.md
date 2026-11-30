@@ -771,14 +771,14 @@ rejected the rows that stayed rejected.
 | Check | Flips | Rows that need it, or who else rejects |
 | --- | --- | --- |
 | `with-arena` result carries its region (`tc-infer-selected-with-region`) | 1 | `callable_binder_scoped_arena_name_reject`: a lambda type naming the region allocates nothing. Of 45 other rows the graph rejects 21, the exit-flow check 16. |
-| Early exit crosses an arena (`tc-check-early-exit-regions`), `try` error exit (`tc-check-try-exit-regions`) | 0 | The exit-flow check rejects 12 of 13 rows and E0211 one; the graph none. The exit-flow check exempts an active atomic owner because this check rejects it: `arena_atomic_owner_return_reject`, `arena_atomic_owner_try_reject`. |
+| Early exit crosses an arena (`tc-check-early-exit-regions`), `try` error exit (`tc-check-try-exit-regions`) | 2 | The exit-flow check rejects 12 of 13 rows and E0211 one; the graph none. The exit-flow check exempts an active atomic owner because this check rejects it: `arena_atomic_owner_return_reject`, `arena_atomic_owner_try_reject`. |
 | Store flow with explicit ends (`tc-ensure-regions-can-flow-into`) | 19 | `arena_bare_param_return_reject`, `arena_bare_param_branded_caller_reject` (#8173), `scratch_body_global_store_reject`, `arena_store_outer_array_growth_reject`, the `arena_activation_*` and `arena_owner_value_*` rows. |
 | Constructor field flow (`tc-ensure-constructor-field-can-flow-into`) | 0 | `arena_branded_in_arena_wrong_storage_reject` is otherwise rejected only as unsupported (E0211). |
 | Lambda capture of a region-tagged value | 2 | `arena_cookbook_closure_capture_reject`, `in_arena_ordinary_lambda_capture_reject`. |
 | Region-tagged value passed by value to a plain parameter | 2 | `arena_branded_in_arena_plain_field_reject`, `vector_aggregate_ref_rvalue_call_reject`. |
 | Clone-out result (`tc-clone-out-type`) | 0 | Typing's clone-out type rule (E0206) rejects the one row; the graph does not see clone-out types. |
 | Lambda result is region-tagged (`tc-lambda-return-type`) | 0 | A lambda returning an arena string and called inside the arena is accepted without it; the one corpus row falls to the capture rule. |
-| `with-arena` name must be new (`tc-with-region-collides?`, #9593) | 4 | The four `region_arena_collision_*_reject` rows, all harmless programs. With the rule off the graph rejects 15 of the 20 unsound same-name rows and typing's other checks the remaining 5. Typing's remaining region checks compare names, so the rule stays while they do. |
+| `with-arena` name must be new (`tc-with-region-collides?`, #9593) | 4 | The four `region_arena_collision_*_reject` rows, all harmless programs. With the rule off the graph rejects 16 of the 21 unsound same-name rows (including `arena_identity_nested_same_name_field_store_reject`) and typing's other checks the remaining 5. Typing's remaining region checks compare names, so the rule stays while they do. |
 | Exit flow into the declared result (`tc-selected-early-exit-flow`, #9442) | 15 | The `arena_return_untied_*`, `arena_return_*_activation_reject` and `arena_try_untied_*` rows. |
 | Callee stores under a scoped arena (`tc-arena-store-late-diagnostics`, #8681) | 37 | The `arena_store_*` rows: the graph is per body. |
 

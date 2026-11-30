@@ -9,6 +9,7 @@
 (import linker_elf_static_layout as plan)
 (import linker_elf_static_tables as tables)
 (import linker_elf_static_verify as verify)
+(import linker_elf_static_build_id as build_id)
 
 (defenum ResultImage
   (Ok (__tl_dyn-array u8))
@@ -213,11 +214,17 @@
     (phdr! out 4 1685382481 6 0 0 0 0 16)
     (let
       [note : i64 (+ 64 (* 56 p.headers))]
-      (phdr! out 5 4 4 note (+ plan.image-base note) 48 48 4)
-      (le.set-u32! out note 4)
-      (le.set-u32! out (+ note 4) 32)
-      (le.set-u32! out (+ note 8) 3)
-      (le.set-u32! out (+ note 12) 5590599))
+      (phdr!
+        out
+        5
+        4
+        4
+        note
+        (+ plan.image-base note)
+        build_id.note-size
+        build_id.note-size
+        build_id.note-alignment)
+      (build_id.write-note! out note))
     (when
       (= p.headers 7)
       (phdr!

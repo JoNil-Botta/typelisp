@@ -1,6 +1,7 @@
 ;; Test access to the object route and structural readback for deliberately
 ;; malformed inputs. Public executables use the compiler's ordinary driver.
 (import linker_elf_static as linker)
+(import linker_elf_static_build_id as build_id)
 (import linker_elf_static_layout as layout)
 (import linker_elf_static_image as image)
 (import linker_elf_static_verify as verify)
@@ -12,6 +13,7 @@
 (import stdlib.byte_buf)
 (import stdlib.byte_le as le)
 (import stdlib.string)
+(import stdlib.crypto_sha256 as sha)
 
 (define (rejects-field?
   [bytes : (&mut (__tl_dyn-array u8))]
@@ -55,12 +57,40 @@
         (return (Err "RWX accepted")))
       (Ok))))
 
+(define (verify-id [path : (& str)]) : graph.Status
+  (let
+    [bytes : (__tl_dyn-array u8)
+      (byte_buf.to-array (io.read-file (string.copy path)))]
+    (build_id.verify-content (& bytes))))
+
+(define (canonical-id
+  [path : (& str)]
+  [manifest-path : (& str)]
+  [profile-path : (& str)]) : graph.Status
+  (let
+    [bytes : (__tl_dyn-array u8)
+      (byte_buf.to-array (io.read-file (string.copy path)))]
+    [manifest : byte_buf.ByteBuf (io.read-file (string.copy manifest-path))]
+    [profile : byte_buf.ByteBuf (io.read-file (string.copy profile-path))]
+    [digest : sha.Sha256Digest
+      (try
+        (build_id.canonical-digest
+          (& bytes)
+          (byte_buf.as-bytes (& manifest))
+          (byte_buf.as-bytes (& profile))))]
+    (io.print "{}\n" (sha.to-hex (& digest)))
+    (Ok)))
+
 (define (main) : i64
-  (match (if (string.eq (io.arg 1) "--mutations")
-    (mutations (string.copy (io.arg 2)))
-    (match (linker.link (io.arg 1) (io.arg 2) (io.arg 3))
-      [(Linked) (graph.Status.Ok)]
-      [(or (Capacity reason) (Failed reason)) (graph.Status.Err reason)]))
+  (match (cond
+    [(string.eq (io.arg 1) "--mutations") (mutations (string.copy (io.arg 2)))]
+    [(string.eq (io.arg 1) "--verify-id") (verify-id (io.arg 2))]
+    [(string.eq (io.arg 1) "--canonical-id")
+      (canonical-id (io.arg 2) (io.arg 3) (io.arg 4))]
+    [else
+      (match (linker.link (io.arg 1) (io.arg 2) (io.arg 3))
+        [(Linked) (graph.Status.Ok)]
+        [(or (Capacity reason) (Failed reason)) (graph.Status.Err reason)])])
     [(Ok) 0]
     [(Err e)
       (io.eprint "{}\n" e)

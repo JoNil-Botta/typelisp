@@ -28,6 +28,66 @@ capture() {
     echo "$status" >"$prefix.status"
 }
 
+note_descriptor() {
+    set -- $(readelf -Wl "$1" | awk '$1 == "NOTE" {print $2, $5, $6, $7, $NF}')
+    test "$#" = 5 && test "$(($2))" = 48 && test "$(($3))" = 48 &&
+        test "$4" = R && test "$(($5))" = 4 || return 1
+    printf '%s\n' "$(($1 + 16))"
+}
+
+zero_descriptor() {
+    head -c "$2" "$1"
+    dd if=/dev/zero bs=32 count=1 status=none
+    tail -c "+$(($2 + 33))" "$1"
+}
+
+u64le() {
+    set -- "$1" 8
+    while test "$2" -gt 0; do
+        printf '%b' "\\0$(printf '%03o' "$(($1 % 256))")"
+        set -- "$(($1 / 256))" "$(($2 - 1))"
+    done
+}
+
+frame() {
+    u64le "$(wc -c < "$1")"
+    cat "$1"
+}
+
+oracle_canonical_id() {
+    {
+        u64le 21
+        printf 'typelisp-elf-build-id'
+        u64le 1
+        frame "$2"
+        frame "$3"
+        u64le "$(wc -c < "$1")"
+        zero_descriptor "$1" "$(note_descriptor "$1")"
+    } | sha256sum | cut -d' ' -f1
+}
+
+verify_note() {
+    descriptor=$(note_descriptor "$1")
+    section=$(readelf -WS "$1" | awk '
+        /[.]note[.]gnu[.]build-id/ {
+            sub(/^.*[.]note[.]gnu[.]build-id +/, "")
+            if ($1 != "NOTE" || $6 != "A" || $9 != 4) exit 1
+            print $3, $4
+            count++
+        }
+        END { if (count != 1) exit 1 }
+    ')
+    set -- "$1" $section
+    test "$#" = 3
+    test "$((0x$2))" = "$((descriptor - 16))"
+    test "$((0x$3))" = 48
+    expected=$(zero_descriptor "$1" "$descriptor" | sha256sum | cut -d' ' -f1)
+    test "$expected" = "$(readelf -n "$1" | awk '/Build ID:/ {print $NF}')"
+    if command -v llvm-readelf >/dev/null 2>&1; then
+        test "$expected" = "$(llvm-readelf --notes "$1" | awk '/Build ID:/ {print $NF}')"
+    fi
+}
+
 cat > "$RUN/argv.tl" <<'TL'
 (import stdlib.io)
 (define (main) : i64
@@ -60,11 +120,7 @@ for source in "$RUN/argv.tl" tests/integration/runtime_panic_site_trap.tl tests/
     entry=$(readelf -h "$binary" | awk '/Entry point/ {print $NF}')
     start=$(nm "$binary" | awk '$3 == "_tl_start" {print "0x"$1}')
     test "$((entry))" = "$((start))"
-    # Recompute the content ID independently with only its descriptor zeroed.
-    offset=$(readelf -Wl "$binary" | awk '$1 == "NOTE" {print $2}')
-    cp "$binary" "$RUN/zero"
-    dd if=/dev/zero of="$RUN/zero" bs=1 count=32 seek=$((offset+16)) conv=notrunc status=none
-    test "$(sha256sum "$RUN/zero" | cut -d' ' -f1)" = "$(readelf -n "$binary" | awk '/Build ID:/ {print $NF}')"
+    verify_note "$binary"
 done
 TYPELISP_SYSROOT=none capture "$RUN/run" denied "$TL" run "$RUN/argv.tl" --stdlib-root stdlib -- hello
 test "$(cat "$RUN/run.status")" = 37
@@ -77,6 +133,10 @@ test "$(cat "$RUN/h.status")" = 37
 test "$(cat "$RUN/h.out")" = 'argument hello'
 denied "$TL" build --no-prebuilt-stdlib --stdlib-root stdlib "$RUN/argv.tl" -o "$RUN/repeat"
 cmp "$RUN/argv.bin" "$RUN/repeat"
+mkdir "$RUN/other-root"
+cp "$RUN/argv.tl" "$RUN/other-root/argv.tl"
+(cd "$RUN/other-root"; denied "$TL" build --no-prebuilt-stdlib --stdlib-root "$ROOT/stdlib" argv.tl -o relocated)
+cmp "$RUN/argv.bin" "$RUN/other-root/relocated"
 test ! -e "$ELF_DENIED"
 
 # No ld executable exists on the captured package tool PATH.
@@ -118,6 +178,97 @@ cmp "$RUN/argv.bin" "$RUN/repeat"
 test ! -e "$ELF_DENIED"
 
 "$TL" build tools/elf-static-oracle/main.tl --stdlib-root src --stdlib-root stdlib -o "$RUN/driver"
+# The canonical codec is tested with supplied binary semantic frames, separately
+# from the shipping content ID. Use real published ELF bytes for both oracles.
+if ! command -v llvm-readelf >/dev/null 2>&1; then
+    echo 'LLVM note reader unavailable; GNU and independent SHA-256 oracles still run.'
+fi
+printf 'manifest\000\377' > "$RUN/manifest"
+printf 'profile\000\200' > "$RUN/profile"
+printf 'manifest\000\376' > "$RUN/manifest-changed"
+printf 'profile\000\201' > "$RUN/profile-changed"
+: > "$RUN/empty"
+for binary in "$RUN/argv.bin" "$RUN/hydrated"; do
+    verify_note "$binary"
+    "$RUN/driver" --verify-id "$binary"
+    original=$("$RUN/driver" --canonical-id "$binary" "$RUN/manifest" "$RUN/profile")
+    test "$original" = "$(oracle_canonical_id "$binary" "$RUN/manifest" "$RUN/profile")"
+    for pair in 'manifest-changed profile' 'manifest profile-changed' 'empty empty'; do
+        set -- $pair
+        changed=$("$RUN/driver" --canonical-id "$binary" "$RUN/$1" "$RUN/$2")
+        test "$changed" = "$(oracle_canonical_id "$binary" "$RUN/$1" "$RUN/$2")"
+        test "$changed" != "$original"
+    done
+done
+
+binary="$RUN/argv.bin"
+descriptor=$(note_descriptor "$binary")
+original=$("$RUN/driver" --canonical-id "$binary" "$RUN/manifest" "$RUN/profile")
+test "$original" = "$("$RUN/driver" --canonical-id "$RUN/other-root/relocated" "$RUN/manifest" "$RUN/profile")"
+
+overwrite() {
+    cp "$binary" "$RUN/corrupt"
+    printf '%b' "$2" | dd of="$RUN/corrupt" bs=1 seek="$1" conv=notrunc status=none
+}
+
+reject_id() {
+    capture "$RUN/rejected" "$RUN/driver" --verify-id "$RUN/corrupt"
+    test "$(cat "$RUN/rejected.status")" = 1
+    grep -Fq "$1" "$RUN/rejected.err"
+}
+
+# Canonical hashing substitutes the descriptor and covers every other byte.
+cp "$binary" "$RUN/corrupt"
+dd if=/dev/zero of="$RUN/corrupt" bs=1 seek="$descriptor" count=32 conv=notrunc status=none
+reject_id 'digest mismatch'
+test "$original" = "$("$RUN/driver" --canonical-id "$RUN/corrupt" "$RUN/manifest" "$RUN/profile")"
+overwrite 63 '\0377'
+reject_id 'header tables'
+# Change a byte outside the descriptor and the headers.
+overwrite 2000 '\0377'
+reject_id 'digest mismatch'
+changed=$("$RUN/driver" --canonical-id "$RUN/corrupt" "$RUN/manifest" "$RUN/profile")
+test "$changed" = "$(oracle_canonical_id "$RUN/corrupt" "$RUN/manifest" "$RUN/profile")"
+test "$changed" != "$original"
+
+# Derive the table offsets with the host ELF reader and mutate just one field.
+sh=$(readelf -h "$binary" | awk '/Start of section headers:/ {print $5}')
+ph=$(readelf -h "$binary" | awk '/Start of program headers:/ {print $5}')
+for field in "$((descriptor - 16))" "$((descriptor - 12))" "$((descriptor - 8))" "$((descriptor - 1))"; do
+    overwrite "$field" '\0377'
+    reject_id 'invalid GNU build ID note'
+done
+cp "$binary" "$RUN/corrupt"
+dd if="$binary" of="$RUN/corrupt" bs=1 skip="$((ph + 5 * 56))" seek="$((ph + 6 * 56))" count=56 conv=notrunc status=none
+reject_id 'duplicate GNU build ID segment'
+overwrite "$((ph + 5 * 56))" '\0000'
+reject_id 'missing GNU build ID segment'
+overwrite "$((ph + 5 * 56 + 8))" '\0001'
+reject_id 'GNU build ID segment'
+cp "$binary" "$RUN/corrupt"
+dd if="$binary" of="$RUN/corrupt" bs=1 skip="$((sh + 7 * 64))" seek="$((sh + 6 * 64))" count=64 conv=notrunc status=none
+reject_id 'duplicate GNU build ID section'
+cp "$binary" "$RUN/corrupt"
+dd if=/dev/zero of="$RUN/corrupt" bs=1 seek="$((sh + 7 * 64))" count=4 conv=notrunc status=none
+printf '\001' | dd of="$RUN/corrupt" bs=1 seek="$((sh + 7 * 64 + 4))" conv=notrunc status=none
+reject_id 'missing GNU build ID section'
+cp "$binary" "$RUN/corrupt"
+dd if="$binary" of="$RUN/corrupt" bs=1 skip="$((sh + 7 * 64 + 24))" seek="$((sh + 1 * 64 + 24))" count=8 conv=notrunc status=none
+reject_id 'section range near GNU build ID'
+overwrite "$((sh + 7 * 64 + 48))" '\0010'
+reject_id 'GNU build ID section'
+overwrite "$((sh + 7 * 64 + 24))" '\0000\0000'
+reject_id 'GNU build ID section range'
+overwrite "$((sh + 7 * 64 + 31))" '\0377'
+reject_id 'GNU build ID section range'
+overwrite "$((sh + 7 * 64))" '\0377\0377\0377\0377'
+reject_id 'section name offset'
+cp "$binary" "$RUN/corrupt"
+truncate -s "$((descriptor + 31))" "$RUN/corrupt"
+reject_id 'header tables'
+: > "$RUN/corrupt"
+reject_id 'image size'
+
 # The compiler must still select CRT startup and a native provider when an
 # explicit library requires them.
 cat > "$RUN/native.tl" <<'TL'

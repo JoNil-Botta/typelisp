@@ -141124,6 +141124,122 @@
           (set! (array-ref next len) name)
           (TcPoisonNameList next (+ len 1))))]))
 
+;; Whether the walk may leave DECL of a hydrated module unchecked. These are
+;; the bodiless declarations hydration projects: their check types no
+;; expression, so it publishes no lowering fact and only validates what the
+;; `.tli` producer already validated. A wildcard import is excluded because
+;; building its module's view records unqualified-import owners.
+(define (tc-hydrated-decl-check-inert? [decl : (& decl ast.AstDecl)]) : bool
+  (match decl
+    [(or (Extern _ _ _ _ _) (DefMacro _ _ _ _ _) (DefStruct _ _ _ _ _)
+         (DefStructLifetimes _ _ _ _ _ _) (DefEnum _ _ _ _)
+         (DefEnumLifetimes _ _ _ _ _))
+      true]
+    [(Unsafe inner)
+      (match inner
+        [(Extern _ _ _ _ _) true]
+        [_ false])]
+    [(Import _ (Spec _ _ _ (Some alias) _))
+      (!= alias cbi.compiler-builtin-id-fix-empty)]
+    [(Import _ _) true]
+    [_ false]))
+
+(define (tc-hydrated-module-decls-check-inert?
+  [state : TcMacroState]
+  [decls : (& decls ast.AstDeclList)]
+  [module-id : i64]) : bool
+  (tc-module-decl-index-ensure! state decls)
+  (unsafe
+    (let
+      [module-index : (Ptr TcModuleDeclIndexStateData)
+        (ptr-cast
+          (tc-module-decl-index-state-ptr state)
+          : (Ptr TcModuleDeclIndexStateData))]
+      [slot : i64 (tc-module-decl-index-slot module-index module-id)]
+      (when (< slot 0) (return false))
+      (for [j
+        (iterator.range
+          (array-ref (deref module-index).starts slot)
+          (array-ref (deref module-index).ends slot))]
+        (unless
+          (tc-hydrated-decl-check-inert?
+            (&
+              (array-ref
+                decls.slots
+                (+ decls.offset (array-ref (deref module-index).positions j)))))
+          (return false)))
+      true)))
+
+;; Whether every declaration of MODULE-ID in the checked program is a hydrated
+;; one the walk may leave unchecked. A hydrated `.tli` passed its digest and
+;; compiler-build match before projection, so this build already checked them.
+;; The answer covers the whole module, so each of its runs gets the same one.
+;; Observed jobs and complete let facts walk every declaration.
+(define (tc-hydrated-module-check-inert? [ctx : TcContext] [module-id : i64]) : bool
+  (and
+    (tc-tli-hydrated-module? ctx module-id)
+    (= (tc-context-semantic-observer ctx).address 0)
+    (not (macro-segmented-program-active? (tc-context-job-state ctx)))
+    (not
+      (tc-checked-let-binding-facts-complete-required?
+        (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))))
+    (match (tc-context-program ctx)
+      [(Program decls-box)
+        (tc-hydrated-module-decls-check-inert?
+          (tc-context-macro-state ctx)
+          (& (deref decls-box))
+          module-id)])))
+
+;; `count` is the number of declarations stepped over, or -1 when the module
+;; must be entered and checked instead.
+(defstruct TcInertRunSkip
+  (count i64)
+  (summary CompilerTypecheckSummary))
+
+;; Step over the declarations that follow the marker of MODULE-ID, up to the
+;; next module marker, when the module is inert: each still counts in the
+;; summary and keeps its checked-let ordinal.
+(define (tc-check-decls-skip-inert-run
+  [ctx : TcContext]
+  [module-id : i64]
+  [decls : (& decls ast.AstDeclList)]
+  [summary : CompilerTypecheckSummary]) : TcInertRunSkip
+  (let
+    [facts : TcCheckedLetBindingFactState
+      (tc-job-state-checked-let-binding-facts (tc-context-job-state ctx))]
+    [len : i64 (ast.ast-decl-list-len decls)]
+    [run-summary : CompilerTypecheckSummary summary]
+    [count : i64 0]
+    (unless
+      (tc-hydrated-module-check-inert? ctx module-id)
+      (return (TcInertRunSkip -1 run-summary)))
+    (while (< count len)
+      (let
+        [decl : ast.AstDecl
+          (ast.ast-decl-list-get decls count (ast.ast-decl-fallback))]
+        (cond
+          [(match (& decl)
+              [(Module _) true]
+              [_ false])
+            (break)]
+          [(tc-hydrated-decl-check-inert? (& decl))
+            (tc-checked-let-binding-facts-set-current-declaration!
+              facts
+              (+ decls.offset count))
+            (tc-checked-let-binding-facts-record-declaration!
+              facts
+              module-id
+              (& decl))
+            (set! run-summary (tc-summary-add-decl run-summary decl))
+            (+= count 1)]
+          [else (return (TcInertRunSkip -1 run-summary))])))
+    ;; Leave the per-declaration caches as a checked declaration does.
+    (tc-unbound-suggestion-snapshot-reset!)
+    (tc-poison-observation-reset!)
+    (tc-nominal-owner-cache-reset-for-job! (tc-context-job-state ctx))
+    (tc-macro-helper-env-cache-reset! (tc-context-macro-state ctx))
+    (TcInertRunSkip count run-summary)))
+
 (define (tc-check-decls-with-paths-in-module
   [ctx : TcContext]
   [top-env : TcTypeEnv]
@@ -141243,35 +141359,64 @@
             (match (tc-global-shared-view decl)
               [(Module next-module)
                 (tc-context-capture-active-pools! ctx)
-                (match (tc-module-local-env-cached-id
-                  ctx
-                  top-env
-                  (tc-env-key-name-text next-module)
-                  next-module
-                  (tc-global-shared-view cur-cache))
-                  [(Ok next-local-env next-cache)
+                (let
+                  [run : TcInertRunSkip
+                    (tc-check-decls-skip-inert-run
+                      ctx
+                      next-module
+                      (& rest)
+                      cur-summary)]
+                  (if (>= run.count 0)
+                    (begin
+                      (set! cur-decls (tc-decl-list-drop rest run.count))
+                      (set!
+                        cur-paths
+                        (tc-decl-path-list-drop rest-paths run.count))
+                      (set! cur-summary run.summary))
                     (match (tc-module-local-env-cached-id
                       ctx
                       top-env
                       (tc-env-key-name-text next-module)
                       next-module
                       (tc-global-shared-view cur-cache))
-                      [(Ok next-local-env-copy _)
-                        (let
-                          [entered : TcPoisonModuleEnv
-                            (tc-poison-module-envs-enter!
-                              (&mut poison-module-envs)
-                              next-module
-                              next-local-env
-                              next-local-env-copy
-                              poison-names)]
-                          (set! cur-decls rest)
-                          (set! cur-paths rest-paths)
-                          (set! cur-module (tc-env-key-name-text next-module))
-                          (set! cur-module-id next-module)
-                          (set! cur-cache next-cache)
-                          (set! cur-global-env entered.global-env)
-                          (set! cur-local-env entered.local-env))]
+                      [(Ok next-local-env next-cache)
+                        (match (tc-module-local-env-cached-id
+                          ctx
+                          top-env
+                          (tc-env-key-name-text next-module)
+                          next-module
+                          (tc-global-shared-view cur-cache))
+                          [(Ok next-local-env-copy _)
+                            (let
+                              [entered : TcPoisonModuleEnv
+                                (tc-poison-module-envs-enter!
+                                  (&mut poison-module-envs)
+                                  next-module
+                                  next-local-env
+                                  next-local-env-copy
+                                  poison-names)]
+                              (set! cur-decls rest)
+                              (set! cur-paths rest-paths)
+                              (set!
+                                cur-module
+                                (tc-env-key-name-text next-module))
+                              (set! cur-module-id next-module)
+                              (set! cur-cache next-cache)
+                              (set! cur-global-env entered.global-env)
+                              (set! cur-local-env entered.local-env))]
+                          [(Err message)
+                            (cdiag.compiler-diagnostic-list-push!
+                              (&mut diagnostics)
+                              (tc-typecheck-diag-with-rest-path
+                                (tc-context-expr-bases ctx)
+                                (& rest)
+                                decl
+                                decl-path
+                                message))
+                            (set!
+                              result
+                              (Err (box (tc-global-shared-view diagnostics))))
+                            (set! done true)])]
                       [(Err message)
                         (cdiag.compiler-diagnostic-list-push!
                           (&mut diagnostics)
@@ -141284,20 +141429,7 @@
                         (set!
                           result
                           (Err (box (tc-global-shared-view diagnostics))))
-                        (set! done true)])]
-                  [(Err message)
-                    (cdiag.compiler-diagnostic-list-push!
-                      (&mut diagnostics)
-                      (tc-typecheck-diag-with-rest-path
-                        (tc-context-expr-bases ctx)
-                        (& rest)
-                        decl
-                        decl-path
-                        message))
-                    (set!
-                      result
-                      (Err (box (tc-global-shared-view diagnostics))))
-                    (set! done true)])]
+                        (set! done true)])))]
               [_
                 (tc-context-set-decl-path-provenance! ctx (& cur-paths))
                 (let

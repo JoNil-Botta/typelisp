@@ -1243,12 +1243,16 @@
           (process_runtime.tl_process_start (runtime-command command)))))))
 
 ;: Start a command in an owned Linux process group or Windows Job.
-;: Successful completion settles the entire group or Job before reading
-;: capture. A timed wait that expires returns the live group or Job capability.
+;: Linux drains adopted descendants through ECHILD. Windows tears down the
+;: Job and locks both captures against writes before readback. An expired
+;: timed wait returns the live child capability.
 ;: Explicit termination and dropping also terminate the direct child.
 ;: This is lifecycle containment. Linux processes that change their process
 ;: group or session can escape. This mode requires Linux 5.9 or newer or a
-;: Windows host that permits assigning the new process to a Job.
+;: Windows 10 / Server 2016 or newer host permitting assignment at creation.
+;: Windows retains read handles that exclude capture writers during readback.
+;: A Linux drain timeout preserves the supervisor, its saved direct status,
+;: and the child capability for a later wait. Drop waits for the drain.
 (define (start-contained [command : ProcessCommand]) : ResultProcessChild
   (let
     [validation : ProcessMaybeString (command-validation-error command)]

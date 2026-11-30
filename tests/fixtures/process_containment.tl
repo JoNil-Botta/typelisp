@@ -1,6 +1,7 @@
 (import stdlib.byte_buf)
 (import stdlib.fs)
 (import stdlib.io)
+(cfg windows (import stdlib.iterator))
 (import stdlib.process)
 (cfg
   (any windows process-linux-test-hooks)
@@ -182,6 +183,12 @@
                 (cast (ptr->int (__tl_array-data info)) : i64))
               0)
             "start descendant")
+          (when
+            (string.eq mode "race-writer")
+            (test.assert-i64-eq
+              (cast (wait-single (cast (array-ref info 0) : i64) 5000) : i64)
+              0
+              "racing writer exited"))
           (test.assert-true
             (!= (close-handle (cast (array-ref info 1) : i64)) 0)
             "close descendant thread")
@@ -192,6 +199,14 @@
 (define (run-worker [name : (& str)] [mode : (& str)]) : i64
   (io.write-print-piece 1 false mode)
   (io.print-error mode)
+  (cfg
+    (not windows)
+    (unsafe
+      (when
+        (and (string.eq name "late-drain") (string.eq mode "grandchild"))
+        ;; This adopted child exits on our release marker, so the supervisor
+        ;; cannot see ECHILD before the caller has exercised its retry.
+        (test.assert-i64-eq (syscall 109 0 0) 0 "isolate the late descendant"))))
   (publish-pid name mode)
   (when
     (string.eq mode "worker")
@@ -208,9 +223,23 @@
     (let
       [_ready : String (read-marker (marker name "grandchild"))]
       unit))
+  (cfg
+    windows
+    (unsafe
+      (when
+        (and
+          (string.eq mode "worker")
+          (or (string.eq name "race-natural") (string.eq name "race-forced")))
+        (while true
+          (native-launch name "race-writer")))))
   (let
     [attempt : i64 0]
-    [release : String (marker name "release")]
+    [release : String
+      (marker
+        name
+        (if (string.eq name "late-drain")
+          "release-late"
+          "release"))]
     (while (< attempt 15000)
       (when
         (and
@@ -234,6 +263,14 @@
         [pid : i64 (syscall 57)]
         (test.assert-true (>= pid 0) "fork worker")
         (when (= pid 0) (io.platform-exit (run-worker name "worker"))))))
+  (cfg
+    windows
+    (unsafe
+      (when
+        (string.eq name "held-writer")
+        (write-marker
+          (marker name "handle")
+          (string.int->string (get-std-handle -11))))))
   (publish-pid name "leader")
   (read-marker (marker name "release"))
   23)
@@ -340,6 +377,15 @@
             [leader : i64 (target-handle name "leader")]
             [worker : i64 (target-handle name "worker")]
             [grandchild : i64 (target-handle name "grandchild")]
+            (cfg
+              windows
+              (when
+                (or
+                  (string.eq name "race-natural")
+                  (string.eq name "race-forced"))
+                (let
+                  [_ready : String (read-marker (marker name "racing"))]
+                  unit)))
             (match (process.wait-for (&mut owner) duration)
               [(process.ProcessWaitTimeout moved)
                 (with
@@ -479,11 +525,149 @@
             (syscall 13 17 ignore-address old-address 8)
             0
             "ignore launcher SIGCHLD")
+          (match (process.start-contained
+            (process.command (io.arg 0) (process.args-single "check-sigchld")))
+            [(process.OkProcessChild child)
+              (with
+                ([owner child process.cleanup-process-child])
+                (test.assert-i64-eq
+                  (process.result-status-or (process.wait (&mut owner)) -1)
+                  27
+                  "exec preserves inherited SIG_IGN"))]
+            [(process.ErrProcessChild error)
+              (io.panic (process.error-message error))])
           (run-concurrent)
           (test.assert-i64-eq
             (syscall 13 17 old-address 0 8)
             0
             "restore launcher SIGCHLD"))))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (check-sigchld) : i64
+      (unsafe
+        (let
+          [action : (Array i64 4) (make-array i64 4)]
+          (test.assert-i64-eq
+            (syscall 13 17 0 (cast (ptr->int (__tl_array-data action)) : i64) 8)
+            0
+            "query target SIGCHLD disposition")
+          (test.assert-i64-eq
+            (array-ref action 0)
+            1
+            "target sees SIG_IGN after exec")
+          27)))))
+
+(cfg
+  (not windows)
+  (define (run-late-drain) : unit
+    (match (launch "late-drain")
+      [(process.OkProcessChild child)
+        (with
+          ([owner child process.cleanup-process-child])
+          (let
+            [worker : i64 (target-handle "late-drain" "worker")]
+            [grandchild : i64 (target-handle "late-drain" "grandchild")]
+            (write-marker (marker "late-drain" "release") "go")
+            (match (process.wait (&mut owner))
+              [(process.ErrProcessOutput (process.ProcessWaitFailed detail))
+                (test.assert-true
+                  (string.contains detail "-110")
+                  "drain deadline")]
+              [_ (io.panic "expected recoverable drain timeout")])
+            (assert-running grandchild)
+            (write-marker (marker "late-drain" "release-late") "go")
+            (match (process.terminate-and-wait (&mut owner))
+              [(process.OkProcessOutput output) (assert-output output 23)]
+              [(process.ErrProcessOutput error)
+                (io.panic (process.error-message error))])
+            (assert-drained worker)
+            (assert-drained grandchild)
+            (assert-consumed (&mut owner))))]
+      [(process.ErrProcessChild error) (io.panic (process.error-message error))])
+    (fs.remove-file-status (marker "late-drain" "release-late"))
+    (clear-markers "late-drain")))
+
+(cfg
+  process-windows-test-hooks
+  (unsafe
+    (define (run-early-owner-exit) : unit
+      (unsafe
+        (let
+          [pid : i64
+            (match (process.output
+              (process.command
+                (io.arg 0)
+                (process.args-single "exit-during-create")))
+              [(process.OkProcessOutput output)
+                (test.assert-i64-eq
+                  (process.output-status output)
+                  73
+                  "owner exited before resume")
+                (string.>int (process.output-stdout output))]
+              [(process.ErrProcessOutput error)
+                (io.panic (process.error-message error))])]
+          (test.assert-true (> pid 0) "owner returned the suspended target PID")
+          (let
+            [target : i64 (open-process 0x100000 0 (cast pid : i32))]
+            (if (= target 0)
+              (test.assert-i64-eq
+                (cast (io.io-win-get-last-error) : i64)
+                87
+                "suspended process already gone")
+              (begin
+                (await-drain target)
+                (assert-drained target)))))))))
+
+(cfg
+  windows
+  (unsafe
+    (define (run-held-writer) : unit
+      (unsafe
+        (match (launch "held-writer")
+          [(process.OkProcessChild child)
+            (with
+              ([owner child process.cleanup-process-child])
+              (let
+                [pid : i64
+                  (string.>int (read-marker (marker "held-writer" "leader")))]
+                [source : i64 (open-process 0x40 0 (cast pid : i32))]
+                [writer : i64
+                  (string.>int (read-marker (marker "held-writer" "handle")))]
+                [copy : i64 0]
+                (test.assert-true
+                  (!= source 0)
+                  "open leader for DuplicateHandle")
+                (test.assert-true
+                  (!=
+                    (runtime.win-duplicate-handle
+                      source
+                      writer
+                      (get-current-process)
+                      (ptr-addr-of copy)
+                      0
+                      0
+                      2)
+                    0)
+                  "hold a capture writer outside the Job")
+                (test.assert-true (!= (close-handle source) 0) "close leader")
+                (match (process.terminate-and-wait (&mut owner))
+                  [(process.ErrProcessOutput (process.ProcessWaitFailed detail))
+                    (test.assert-true
+                      (string.contains
+                        detail
+                        "ReOpenFile(exclude capture writers) failed (32)")
+                      "outstanding writer prevents readback")]
+                  [_ (io.panic "expected capture sharing violation")])
+                (test.assert-true
+                  (!= (close-handle copy) 0)
+                  "release retained writer")
+                (assert-consumed (&mut owner))))]
+          [(process.ErrProcessChild error)
+            (io.panic (process.error-message error))])
+        (fs.remove-file-status (marker "held-writer" "handle"))
+        (clear-markers "held-writer")))))
 
 (define (leave-live-child) : never
   (match (launch "orphaned")
@@ -650,7 +834,9 @@
         (runtime.windows-test-arm 41 1 0)
         (assert-spawn-failed (launch "failed") "SetInformationJobObject")
         (runtime.windows-test-arm 42 1 0)
-        (assert-spawn-failed (launch "failed") "AssignProcessToJobObject")
+        (assert-spawn-failed
+          (launch "failed")
+          "UpdateProcThreadAttribute(job list)")
         (runtime.windows-test-arm 43 1 0)
         (assert-spawn-failed (launch "failed") "ResumeThread")))
     (assert-spawn-failed
@@ -755,6 +941,29 @@
         (unsafe
           (run-ignored-sigchld)))
       (run-owner-exit)
+      (cfg
+        windows
+        (unsafe
+          (run-held-writer)))
+      (cfg
+        windows
+        (for [_attempt (iterator.range 0 6)]
+          (run-bounded "race-natural" false 0)
+          (test.assert-i64-eq
+            (fs.remove-file-status (marker "race-natural" "racing"))
+            0
+            "remove race marker")
+          (run-bounded "race-forced" true 0)
+          (test.assert-i64-eq
+            (fs.remove-file-status (marker "race-forced" "racing"))
+            0
+            "remove race marker")
+          unit))
+      (cfg
+        process-windows-test-hooks
+        (unsafe
+          (run-early-owner-exit)))
+      (cfg (not windows) (run-late-drain))
       (run-bounded "bounded-natural" false 0)
       (run-bounded "bounded-forced" true 25)
       (run-force-after-natural)
@@ -771,6 +980,7 @@
         (begin
           (run-finalize-fault 44 0 "TerminateJobObject")
           (run-finalize-fault 45 0 "QueryInformationJobObject")
+          (run-finalize-fault 47 0 "LockFileEx(capture)")
           (run-finalize-fault 20 0 "SetFilePointerEx(end)")
           (run-finalize-fault
             19
@@ -790,6 +1000,29 @@
             runtime.process-linux-syscall-close
             "wait failed; cleanup: close failed (-9)")
           (hooks.reset!)))
+      0]
+    [(string.eq (io.arg 1) "check-sigchld")
+      (cfg
+        windows
+        1
+        (unsafe
+          (check-sigchld)))]
+    [(string.eq (io.arg 1) "exit-during-create")
+      (cfg
+        process-windows-test-hooks
+        (begin
+          (runtime.windows-test-arm 46 1 0)
+          (assert-spawn-failed
+            (launch "early-exit")
+            "owner should exit during creation")
+          0)
+        0)]
+    [(string.eq (io.arg 1) "race-writer")
+      (io.print "racing writer")
+      (io.print-error "racing writer")
+      (unless
+        (io.file-exists? (marker (io.arg 2) "racing"))
+        (write-marker (marker (io.arg 2) "racing") "ready"))
       0]
     [(string.eq (io.arg 1) "leave-live-child") (leave-live-child)]
     [(string.eq (io.arg 1) "read-input") (read-input)]

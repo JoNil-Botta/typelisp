@@ -108,11 +108,13 @@
       (cli_option.cli-message-arguments!
         run-cli-source-options
         start
-        (run-cli-source-options-end (+ idx 1) count))
+        (run-cli-source-options-end (+ idx 1) count)
+        false)
       (cli_option.cli-message-arguments!
         build_cli_core.build-package-cli-options
         start
-        (run-cli-package-options-end io.arg idx count)))))
+        (run-cli-package-options-end io.arg idx count)
+        false))))
 
 (define (run-cli-package-config-from [idx : i64] [count : i64])
   (:cold) : ResultRunCliConfig

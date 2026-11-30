@@ -5,6 +5,9 @@ Use `--message-format json` with `typelisp build`, `check`, `compile`, `doc`,
 among the command's options. The default format is `human`, which can also be
 selected explicitly. Lint's `--format` continues to select the human renderer.
 
+Use `--message-format json-telemetry` with `build`, `check`, or `compile` to
+include compiler timings and cache observations in the same NDJSON stream.
+
 JSON mode reserves stdout for UTF-8 NDJSON. Each line is one JSON object with
 `schema_version: 1` and a string `kind`. Stderr can carry human progress or
 external tool output. Keep the two descriptors separate. Drain stdout as the
@@ -56,6 +59,21 @@ require a schema version increment.
   and `exit_code` after that entry's diagnostics. A batch that processes
   its complete list retains its normal exit code of zero. Use the individual
   results to detect failed entries.
+- **`compiler-phase`** carries `phase`, the source `path`, and `duration_ms`
+  measured by the host's monotonic clock. The duration can be zero for a short
+  operation or null if the clock was unavailable. A record marks the return
+  from the measured operation, including a returned error. Read diagnostics
+  and result records for the outcome.
+- **`compiler-cache`** carries `cache` and `path`. `package-library` reports a
+  `result` of `hit` or `miss` for the archive freshness decision when it is
+  evaluated. `package-runtime-assembly` reports the freshness decision for
+  assembly and runtime artifacts after assembly emission. For these two caches,
+  `path` is the runtime artifact path. `typecheck-prefix` reports `hits`,
+  `misses`, and `stores` from the prefix snapshot cache at the end of a compile
+  batch, including a batch that stopped at a failed entry. Its `path` is the
+  batch list. The counters have the same scope as `--prefix-cache-stats`.
+  A compile route that bypasses the prefix snapshot cache can report zero
+  for all three counters.
 - **`doc-output`** carries `artifact_kind`, nullable `package`, and rendered
   `text` when the document is directed to stdout (for example, via
   `/dev/stdout` on Linux). Other documentation outputs emit an `artifact`
@@ -86,6 +104,19 @@ require a schema version increment.
   once, as the last record of a completed stream. Worker subprocesses
   contribute records in scheduler order and have no command-level status
   record of their own.
+
+The ordinary source-to-assembly route reports `load`, `lower` (including
+expansion and checking), `optimize`, and `backend` as each operation runs.
+Textual IR and direct COFF batch output report the loading and lowering phases.
+Interface-only `compile --emit-tli` reports loading and typechecking.
+Source checking reports `read`, `parse`, `load` for import resolution, and
+`typecheck`. Package checks report entry loading and typechecking. Package
+library builds report `load`, `typecheck`, `lower`, and `emit-modules` when
+they reach those operations. A fresh library can return after loading and the
+cache lookup. Timings exclude artifact publication and external tools.
+Package workers replay telemetry with their other records in scheduler order.
+For comparisons between otherwise identical invocations, normalize
+`duration_ms`.
 
 A span has a path and start and end positions. The compiler uses one-based
 lines and byte columns with `position_encoding: "utf-8"`. The end is exclusive.

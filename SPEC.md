@@ -2449,7 +2449,12 @@ protocol lookup:
 
 - An owned `(Array T N)` evaluates into hidden loop state and yields each `T`
   by value. A non-`Copy` source is consumed once; moving an item transfers that
-  element to the body. A structurally `Copy` source remains reusable.
+  element to the body. A structurally `Copy` source remains reusable. The
+  hidden state owns the elements not yet yielded: every exit from the loop
+  (`break`, `return`, `try` propagation, or a zipped source reporting `Done`)
+  cleans each of them once, in index order, and a fixed-array element is
+  cleaned whole. In a zip, an item of such an array is taken only after every
+  clause has yielded, so a later `Done` leaves it with the hidden state.
 - A shared reference to `(Array T N)`, `(Slice T)` or `(__tl_dyn-array T)`
   yields `(& source T)`.
 - A mutable reference to `(Array T N)`, `(Slice T)` or `(__tl_dyn-array T)`

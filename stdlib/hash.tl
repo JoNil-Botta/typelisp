@@ -34,25 +34,31 @@
 ;: Normalize any integer into the public hash range.
 (define (normalize [value : i64]) : i64
   (let
-    [m : i64 2147483647]
-    [raw : i64 (% value 2147483647)]
-    (if (< raw 0)
-      (+ raw m)
-      raw)))
+    [r1 : i64 (+ (bit-and value 0x7fffffff) (shr value 31))]
+    [r2 : i64 (+ (bit-and r1 0x7fffffff) (shr r1 31))]
+    (if (< r2 0)
+      (+ r2 0x7fffffff)
+      (if (>= r2 0x7fffffff)
+        (- r2 0x7fffffff)
+        r2))))
 
 ;: Combine an accumulated hash value with one component hash.
 ;:
 ;: The result is deterministic and non-cryptographic. The `+ 1` delimiter keeps
 ;: `combine 0 0` distinct from an untouched empty accumulator.
 (define (combine [seed : i64] [component : i64]) : i64
-  (stdlib.hash.normalize
-    (+
-      (+ (* (stdlib.hash.normalize seed) 131) (stdlib.hash.normalize component))
-      1)))
+  (stdlib.hash.combine-normalized
+    (stdlib.hash.normalize seed)
+    (stdlib.hash.normalize component)))
 
 ;: Combine already-normalized hash parts without re-normalizing inputs.
 (define (combine-normalized [seed : i64] [component : i64]) : i64
-  (stdlib.hash.normalize (+ (+ (* seed 131) component) 1)))
+  (let
+    [next : i64 (+ (+ (* seed 131) component) 1)]
+    [reduced : i64 (+ (bit-and next 0x7fffffff) (shr next 31))]
+    (if (>= reduced 0x7fffffff)
+      (- reduced 0x7fffffff)
+      reduced)))
 
 ;: Hash an `i64` key value.
 (define (i64 [value : i64]) : i64
@@ -87,14 +93,42 @@
 (define (string-key [key : (& key str)]) : i64
   (let
     [n : i64 (string-length key)]
+    [ptr : (Ptr u8)
+      (unsafe
+        (string-data key))]
     [i : i64 0]
+    [end4 : i64 (- n 3)]
     [hash : i64 0]
-    (while (>= (- n i) 4)
+    (while (< i end4)
       (let
-        [h1 : i64 (+ (+ (* hash 131) (cast (string-ref key i) : i64)) 1)]
-        [h2 : i64 (+ (+ (* h1 131) (cast (string-ref key (+ i 1)) : i64)) 1)]
-        [h3 : i64 (+ (+ (* h2 131) (cast (string-ref key (+ i 2)) : i64)) 1)]
-        [h4 : i64 (+ (+ (* h3 131) (cast (string-ref key (+ i 3)) : i64)) 1)]
+        [b0 : i64
+          (cast
+            (unsafe
+              (ptr-read (ptr-offset ptr i)))
+            : i64)]
+        [b1 : i64
+          (cast
+            (unsafe
+              (ptr-read (ptr-offset ptr (+ i 1))))
+            : i64)]
+        [b2 : i64
+          (cast
+            (unsafe
+              (ptr-read (ptr-offset ptr (+ i 2))))
+            : i64)]
+        [b3 : i64
+          (cast
+            (unsafe
+              (ptr-read (ptr-offset ptr (+ i 3))))
+            : i64)]
+        [h4 : i64
+          (+
+            (+
+              (+
+                (+ (* hash 294499921) (* b0 2248091))
+                (+ (* b1 17161) (* b2 131)))
+              b3)
+            2265384)]
         [reduced : i64 (+ (bit-and h4 0x7fffffff) (shr h4 31))]
         (set!
           hash
@@ -102,16 +136,27 @@
             (- reduced 0x7fffffff)
             reduced))
         (set! i (+ i 4))))
-    (while (< i n)
+    (when
+      (< i n)
+      (while (< i n)
+        (set!
+          hash
+          (+
+            (+
+              (* hash 131)
+              (cast
+                (unsafe
+                  (ptr-read (ptr-offset ptr i)))
+                : i64))
+            1))
+        (set! i (+ i 1)))
       (let
-        [next : i64 (+ (+ (* hash 131) (cast (string-ref key i) : i64)) 1)]
-        [reduced : i64 (+ (bit-and next 0x7fffffff) (shr next 31))]
+        [reduced : i64 (+ (bit-and hash 0x7fffffff) (shr hash 31))]
         (set!
           hash
           (if (>= reduced 0x7fffffff)
             (- reduced 0x7fffffff)
-            reduced))
-        (set! i (+ i 1))))
+            reduced))))
     hash))
 
 ;: Return true when two borrowed string keys are equal.
@@ -148,33 +193,41 @@
     [value : comptime.Expr `(stdlib.hash.hash-value ,operand)]
     [borrowed : comptime.Expr `(stdlib.hash.hash-ref ,operand)]
     (match (type-kind T)
-      ["unit" `(stdlib.hash.combine 11 0)]
+      ["unit" `1442]
       ["bool"
-        `(stdlib.hash.combine
-          13
-          (if ,value
-            1
-            0))]
-      ["char"
-        `(stdlib.hash.combine 17 (stdlib.hash.normalize (cast ,value : i64)))]
+        `(if ,value
+          1705
+          1704)]
+      ["char" `(stdlib.hash.combine-normalized 17 (cast ,value : i64))]
       ["i64"
-        `(stdlib.hash.combine 19 (stdlib.hash.normalize (cast ,value : i64)))]
+        `(stdlib.hash.combine-normalized
+          19
+          (stdlib.hash.normalize (cast ,value : i64)))]
       ["i32"
-        `(stdlib.hash.combine 23 (stdlib.hash.normalize (cast ,value : i64)))]
+        `(stdlib.hash.combine-normalized
+          23
+          (stdlib.hash.normalize (cast ,value : i64)))]
       ["i16"
-        `(stdlib.hash.combine 29 (stdlib.hash.normalize (cast ,value : i64)))]
+        `(stdlib.hash.combine-normalized
+          29
+          (stdlib.hash.normalize (cast ,value : i64)))]
       ["i8"
-        `(stdlib.hash.combine 31 (stdlib.hash.normalize (cast ,value : i64)))]
+        `(stdlib.hash.combine-normalized
+          31
+          (stdlib.hash.normalize (cast ,value : i64)))]
       ["u64"
-        `(stdlib.hash.combine 37 (stdlib.hash.normalize (cast ,value : i64)))]
+        `(stdlib.hash.combine-normalized
+          37
+          (stdlib.hash.normalize (cast ,value : i64)))]
       ["u32"
-        `(stdlib.hash.combine 41 (stdlib.hash.normalize (cast ,value : i64)))]
-      ["u16"
-        `(stdlib.hash.combine 43 (stdlib.hash.normalize (cast ,value : i64)))]
-      ["u8"
-        `(stdlib.hash.combine 47 (stdlib.hash.normalize (cast ,value : i64)))]
-      ["string" `(stdlib.hash.combine 53 (stdlib.hash.string-key ,borrowed))]
-      ["struct" `(stdlib.hash.owner-hash ,T ,operand)]
+        `(stdlib.hash.combine-normalized
+          41
+          (stdlib.hash.normalize (cast ,value : i64)))]
+      ["u16" `(stdlib.hash.combine-normalized 43 (cast ,value : i64))]
+      ["u8" `(stdlib.hash.combine-normalized 47 (cast ,value : i64))]
+      ["string"
+        `(stdlib.hash.combine-normalized 53 (stdlib.hash.string-key ,borrowed))]
+      ["struct" `(stdlib.hash.normalize (stdlib.hash.owner-hash ,T ,operand))]
       ["tuple"
         `(let
           [__hash_tuple_value ,borrowed]
@@ -201,7 +254,7 @@
               ,length-expr
               ,borrowed
               ,(comptime.expr-string element-path))))]
-      ["enum" `(stdlib.hash.owner-hash ,T ,operand)]
+      ["enum" `(stdlib.hash.normalize (stdlib.hash.owner-hash ,T ,operand))]
       [_
         (comptime.comptime-error
           (comptime.string-append
@@ -235,8 +288,8 @@
             [next-index : comptime.Expr (comptime.expr-int (+ index 1))]
             [position-expr : comptime.Expr (comptime.expr-int (+ 1000 index))]
             [next-seed : comptime.Expr
-              `(stdlib.hash.combine
-                (stdlib.hash.combine ,seed ,position-expr)
+              `(stdlib.hash.combine-normalized
+                (stdlib.hash.combine-normalized ,seed ,position-expr)
                 (stdlib.hash.inline-hash
                   ,field-type
                   ,field-value
@@ -277,8 +330,8 @@
             [next-index : comptime.Expr (comptime.expr-int (+ index 1))]
             [position-expr : comptime.Expr (comptime.expr-int (+ 2000 index))]
             [next-seed : comptime.Expr
-              `(stdlib.hash.combine
-                (stdlib.hash.combine ,seed ,position-expr)
+              `(stdlib.hash.combine-normalized
+                (stdlib.hash.combine-normalized ,seed ,position-expr)
                 (stdlib.hash.inline-hash
                   ,element-type
                   ,element-value
@@ -306,8 +359,8 @@
     (while (< __hash_i ,length-expr)
       (set!
         __hash_seed
-        (stdlib.hash.combine
-          (stdlib.hash.combine __hash_seed (+ 3000 __hash_i))
+        (stdlib.hash.combine-normalized
+          (stdlib.hash.combine-normalized __hash_seed (+ 3000 __hash_i))
           (stdlib.hash.inline-hash
             ,element-type
             (__tl_array-ref (deref __hash_array) __hash_i)
@@ -367,8 +420,8 @@
                 [position-expr : comptime.Expr
                   (comptime.expr-int (+ 4000 payload-index))]
                 [next-seed : comptime.Expr
-                  `(stdlib.hash.combine
-                    (stdlib.hash.combine ,seed ,position-expr)
+                  `(stdlib.hash.combine-normalized
+                    (stdlib.hash.combine-normalized ,seed ,position-expr)
                     (stdlib.hash.inline-hash
                       ,payload-type
                       ,payload-value
@@ -413,9 +466,7 @@
               variant-name
               (comptime.pattern-list-bindings payload-prefix payload-count))]
           [variant-seed : comptime.Expr
-            `(stdlib.hash.combine
-              71
-              ,(comptime.expr-int (+ 5000 variant-index)))]
+            (comptime.expr-int (+ (+ (* 71 131) (+ 5000 variant-index)) 1))]
           [body : comptime.Expr
             `(stdlib.hash.enum-hash-payloads
               ,value-type

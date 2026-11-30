@@ -40,7 +40,7 @@ not-match ^[[:space:]]+addq \$1, %r[a-z0-9]+$
 count = 1 ^[[:space:]]+leaq 16\(%r[a-z0-9]+\), %r[a-z0-9]+$
 count = 1 ^[[:space:]]+cmpq %r[a-z0-9]+, %r[a-z0-9]+$
 match ^[[:space:]]+(shlq \$4, %r[a-z0-9]+|imulq \$16, %r[a-z0-9]+, %r[a-z0-9]+)$
-not-match call (\.L_tl_abort_)?tl_oob_abort
+not-match call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 
 # No jmp may target a label reached by falling through label definitions only;
 # a then-only branch loses its merge jump, a two-armed one keeps it, and the

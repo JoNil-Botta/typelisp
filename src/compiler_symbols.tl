@@ -2693,7 +2693,7 @@
   [module-id : i64]
   [name-id : i64]
   [_index : i64]
-  [decl-path : String]) : CompilerMaybeString
+  [decl-path : (& str)]) : CompilerMaybeString
   (match (compiler-symbols-lookup-value-in-module-id symbols module-id name-id)
     [(Some existing)
       (if (and
@@ -2712,7 +2712,9 @@
           (CompilerSomeString
             (str_cat.str-cat
               (compiler-symbols-duplicate-value-message display-name)
-              (compiler-symbols-duplicate-location-suffix first-path decl-path)))))]
+              (compiler-symbols-duplicate-location-suffix
+                first-path
+                (string.copy decl-path))))))]
     [(None) CompilerNoString]))
 
 (define (compiler-symbols-duplicate-value-message-for-decl-with-paths-id
@@ -2722,7 +2724,7 @@
   [module-id : i64]
   [decl : (& ast.AstDecl)]
   [index : i64]
-  [decl-path : String]) : CompilerMaybeString
+  [decl-path : (& str)]) : CompilerMaybeString
   (match (owned_view.compiler-owned-reference-shared-view decl)
     [(or (Def _ name _ _) (DefFn _ name _ _ _ _) (Extern _ name _ _ _)
          (DefDispatch _ name _))
@@ -3110,7 +3112,7 @@
                   cur-module-id
                   (& (compiler-symbols-decl-shared-view decl-master))
                   cur-index
-                  (string.copy (& decl-path)))
+                  (& decl-path))
                   [(CompilerSomeString message)
                     (compiler-symbols-note-last-error!
                       decl-origin-key

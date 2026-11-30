@@ -32,16 +32,23 @@
       end
       count)))
 
-;; One group's frames back to back: a group is one window, so a match may reach
-;; back into the frames before it but never across groups.
+;; One group's frames back to back after the dictionary: a group is one window
+;; that starts with the dictionary, so a match may reach back into it and into
+;; the frames before it but never across groups.
 (define (compiler-embedded-stdlib-tlci-frames-group-source
   [images : (& images (__tl_dyn-array (__tl_dyn-array u8)))]
+  [dictionary : (& dictionary (__tl_dyn-array u8))]
   [group : i64]) : String
   (let
     [count : i64 (array-length images)]
     [end : i64 (compiler-embedded-stdlib-tlci-frames-group-end count group)]
     [index : i64 (codec.compiler-embedded-stdlib-tlci-codec-group-first group)]
     [out : buf.ByteBufBuilder (buf.byte-buf-builder-new)]
+    (buf.byte-buf-builder-append-array-range
+      (&mut out)
+      dictionary
+      0
+      (array-length dictionary))
     (while (< index end)
       (buf.byte-buf-builder-append-array-range
         (&mut out)
@@ -51,31 +58,60 @@
       (set! index (+ index 1)))
     (buf.byte-buf-builder-to-string (& out))))
 
-;; Re-price every group with the model these code lengths describe, then return
-;; the lengths of the token stream that model produced.
-(define (compiler-embedded-stdlib-tlci-frames-refine
+;; Count the symbols of the dictionary and of every group coded after it under
+;; `model`.
+(define (compiler-embedded-stdlib-tlci-frames-count
   [images : (& images (__tl_dyn-array (__tl_dyn-array u8)))]
-  [lengths : (__tl_dyn-array i64)]) : (__tl_dyn-array i64)
+  [dictionary : (& dictionary (__tl_dyn-array u8))]
+  [model : (& model lzss.CompilerLzssModel)]) : encoder.CompilerEmbeddedStdlibTlciEncoderFrequencies
   (let
-    [model : lzss.CompilerLzssModel
-      (lzss.compiler-lzss-model-from-lengths (clone.deep lengths))]
     [counts : encoder.CompilerEmbeddedStdlibTlciEncoderFrequencies
       (encoder.compiler-embedded-stdlib-tlci-encoder-frequencies)]
     [groups : i64
       (codec.compiler-embedded-stdlib-tlci-codec-group-count
         (array-length images))]
+    [history : i64 (array-length dictionary)]
     [group : i64 0]
-    (while (< group groups)
+    (when
+      (> history 0)
       (let
         [source : String
-          (compiler-embedded-stdlib-tlci-frames-group-source images group)]
+          (compiler-embedded-stdlib-tlci-frames-source dictionary)]
         [tokens : (__tl_dyn-array lzss.CompilerLzssToken)
-          (lzss.compiler-lzss-tokenize (& source) (& model))]
+          (lzss.compiler-lzss-tokenize (& source) 0 model)]
         (encoder.compiler-embedded-stdlib-tlci-encoder-count!
           (&mut counts)
           (& source)
+          0
+          (& tokens))))
+    (while (< group groups)
+      (let
+        [source : String
+          (compiler-embedded-stdlib-tlci-frames-group-source
+            images
+            dictionary
+            group)]
+        [tokens : (__tl_dyn-array lzss.CompilerLzssToken)
+          (lzss.compiler-lzss-tokenize (& source) history model)]
+        (encoder.compiler-embedded-stdlib-tlci-encoder-count!
+          (&mut counts)
+          (& source)
+          history
           (& tokens)))
       (set! group (+ group 1)))
+    counts))
+
+;; Re-price every group with the model these code lengths describe, then return
+;; the lengths of the token stream that model produced.
+(define (compiler-embedded-stdlib-tlci-frames-refine
+  [images : (& images (__tl_dyn-array (__tl_dyn-array u8)))]
+  [dictionary : (& dictionary (__tl_dyn-array u8))]
+  [lengths : (__tl_dyn-array i64)]) : (__tl_dyn-array i64)
+  (let
+    [model : lzss.CompilerLzssModel
+      (lzss.compiler-lzss-model-from-lengths (clone.deep lengths))]
+    [counts : encoder.CompilerEmbeddedStdlibTlciEncoderFrequencies
+      (compiler-embedded-stdlib-tlci-frames-count images dictionary (& model))]
     (encoder.compiler-embedded-stdlib-tlci-encoder-lengths (& counts))))
 
 (define (compiler-embedded-stdlib-tlci-frames-encode
@@ -105,136 +141,166 @@
     (let
       [groups : i64
         (codec.compiler-embedded-stdlib-tlci-codec-group-count count)]
+      [dictionary : (__tl_dyn-array u8)
+        (encoder.compiler-embedded-stdlib-tlci-encoder-dictionary
+          images
+          (codec.compiler-embedded-stdlib-tlci-codec-dictionary-bytes))]
+      [history : i64 (array-length (& dictionary))]
       [frequencies : encoder.CompilerEmbeddedStdlibTlciEncoderFrequencies
-        (encoder.compiler-embedded-stdlib-tlci-encoder-frequencies)]
-      (lzss.compiler-lzss-fixed-model-ensure!)
+        (begin
+          (lzss.compiler-lzss-fixed-model-ensure!)
+          (compiler-embedded-stdlib-tlci-frames-count
+            images
+            (& dictionary)
+            (& (array-ref lzss.compiler-lzss-fixed-model-cell 0))))]
+      ;; Refine twice: each model re-prices the tokenizer that produced it.
+      [first-lengths
+        (encoder.compiler-embedded-stdlib-tlci-encoder-lengths (& frequencies))]
+      [refined-once
+        (compiler-embedded-stdlib-tlci-frames-refine
+          images
+          (& dictionary)
+          first-lengths)]
+      [lengths
+        (compiler-embedded-stdlib-tlci-frames-refine
+          images
+          (& dictionary)
+          refined-once)]
+      [spec (encoder.compiler-embedded-stdlib-tlci-encoder-spec (& lengths))]
+      [model : lzss.CompilerLzssModel
+        (lzss.compiler-lzss-model-from-lengths (clone.deep lengths))]
+      [record-bytes : i64
+        (frames.compiler-embedded-stdlib-tlci-frames-record-bytes)]
+      [directory : i64
+        (codec.compiler-embedded-stdlib-tlci-codec-directory groups)]
+      [index-end : i64 (+ (+ directory (* count record-bytes)) name-bytes)]
+      [name-cursor : i64 (+ directory (* count record-bytes))]
+      [out : buf.ByteBufBuilder (buf.byte-buf-builder-new)]
+      [stream : buf.ByteBufBuilder (buf.byte-buf-builder-new)]
+      [group-stream-offset : i64 0]
+      [dictionary-stream : i64 0]
+      [group-raw-offset : i64 0]
+      [raw-offset : i64 0]
+      (buf.byte-buf-builder-append-string
+        (&mut out)
+        (frames.compiler-embedded-stdlib-tlci-frames-prefix))
+      (tlci.tlci-push-u64! (&mut out) raw-total)
+      (tlci.tlci-push-u64! (&mut out) index-end)
+      (tlci.tlci-push-u64! (&mut out) count)
+      (tlci.tlci-push-u64! (&mut out) 0)
+      (tlci.tlci-push-u64! (&mut out) 0)
+      (tlci.tlci-push-u64! (&mut out) groups)
+      (tlci.tlci-push-u64! (&mut out) history)
+      (tlci.tlci-push-u64! (&mut out) 0)
+      (buf.byte-buf-builder-append-string (&mut out) spec)
+      ;; The dictionary's stream comes first, coded on its own.
+      (when
+        (> history 0)
+        (let
+          [source : String
+            (compiler-embedded-stdlib-tlci-frames-source (& dictionary))]
+          [tokens : (__tl_dyn-array lzss.CompilerLzssToken)
+            (lzss.compiler-lzss-tokenize (& source) 0 (& model))]
+          [writer : lzss.CompilerLzssWriter (lzss.compiler-lzss-writer)]
+          (lzss.compiler-lzss-emit
+            (& source)
+            0
+            (& tokens)
+            (& model)
+            (&mut writer))
+          (let
+            [bytes : String (lzss.compiler-lzss-finish-writer (&mut writer))]
+            (set! dictionary-stream (string.string-length (& bytes)))
+            (set! group-stream-offset dictionary-stream)
+            (buf.byte-buf-builder-append-string (&mut stream) bytes))))
+      ;; Tokenize and emit one group at a time, recording its stream range.
       (set! index 0)
       (while (< index groups)
         (let
           [source : String
-            (compiler-embedded-stdlib-tlci-frames-group-source images index)]
+            (compiler-embedded-stdlib-tlci-frames-group-source
+              images
+              (& dictionary)
+              index)]
           [tokens : (__tl_dyn-array lzss.CompilerLzssToken)
-            (lzss.compiler-lzss-tokenize
-              (& source)
-              (& (array-ref lzss.compiler-lzss-fixed-model-cell 0)))]
-          (encoder.compiler-embedded-stdlib-tlci-encoder-count!
-            (&mut frequencies)
+            (lzss.compiler-lzss-tokenize (& source) history (& model))]
+          [writer : lzss.CompilerLzssWriter (lzss.compiler-lzss-writer)]
+          (lzss.compiler-lzss-emit
             (& source)
-            (& tokens)))
+            history
+            (& tokens)
+            (& model)
+            (&mut writer))
+          (let
+            [bytes : String (lzss.compiler-lzss-finish-writer (&mut writer))]
+            [bytes-len : i64 (string.string-length (& bytes))]
+            [raw-group-len : i64 (- (string.string-length (& source)) history)]
+            (tlci.tlci-push-u64! (&mut out) group-stream-offset)
+            (tlci.tlci-push-u64! (&mut out) bytes-len)
+            (tlci.tlci-push-u64! (&mut out) group-raw-offset)
+            (tlci.tlci-push-u64! (&mut out) raw-group-len)
+            (buf.byte-buf-builder-append-string (&mut stream) bytes)
+            (+= group-stream-offset bytes-len)
+            (+= group-raw-offset raw-group-len)))
         (set! index (+ index 1)))
-      ;; Refine twice: each model re-prices the tokenizer that produced it.
-      (let
-        [first-lengths
-          (encoder.compiler-embedded-stdlib-tlci-encoder-lengths
-            (& frequencies))]
-        [refined-once
-          (compiler-embedded-stdlib-tlci-frames-refine images first-lengths)]
-        [lengths
-          (compiler-embedded-stdlib-tlci-frames-refine images refined-once)]
-        [spec (encoder.compiler-embedded-stdlib-tlci-encoder-spec (& lengths))]
-        [model : lzss.CompilerLzssModel
-          (lzss.compiler-lzss-model-from-lengths (clone.deep lengths))]
-        [record-bytes : i64
-          (frames.compiler-embedded-stdlib-tlci-frames-record-bytes)]
-        [directory : i64
-          (codec.compiler-embedded-stdlib-tlci-codec-directory groups)]
-        [index-end : i64 (+ (+ directory (* count record-bytes)) name-bytes)]
-        [name-cursor : i64 (+ directory (* count record-bytes))]
-        [out : buf.ByteBufBuilder (buf.byte-buf-builder-new)]
-        [stream : buf.ByteBufBuilder (buf.byte-buf-builder-new)]
-        [group-stream-offset : i64 0]
-        [group-raw-offset : i64 0]
-        [raw-offset : i64 0]
+      (set! index 0)
+      (while (< index count)
+        (let
+          [name-len : i64
+            (if (= index 0)
+              0
+              (string.string-length (array-ref names (- index 1))))]
+          [source : String
+            (compiler-embedded-stdlib-tlci-frames-source
+              (& (array-ref images index)))]
+          (tlci.tlci-push-u64! (&mut out) name-cursor)
+          (tlci.tlci-push-u64! (&mut out) name-len)
+          (tlci.tlci-push-u64! (&mut out) raw-offset)
+          (tlci.tlci-push-u64! (&mut out) (string.string-length (& source)))
+          (tlci.tlci-push-u64!
+            (&mut out)
+            (frames.compiler-embedded-stdlib-tlci-frames-group-of index))
+          (tlci.tlci-push-u64!
+            (&mut out)
+            (tlci.tlci-read-u64 (& (array-ref images index)) 48))
+          (let
+            [digest : (Array u8 32)
+              (tli_codec.tli-module-digest
+                (& (array-ref images index))
+                0
+                (array-length (& (array-ref images index))))]
+            (for [byte (iterator.range 0 32)]
+              (buf.byte-buf-builder-push (&mut out) (array-ref digest byte))))
+          (+= name-cursor name-len)
+          (+= raw-offset (string.string-length (& source))))
+        (set! index (+ index 1)))
+      (set! index 0)
+      (while (< index (array-length names))
         (buf.byte-buf-builder-append-string
           (&mut out)
-          (frames.compiler-embedded-stdlib-tlci-frames-prefix))
-        (tlci.tlci-push-u64! (&mut out) raw-total)
-        (tlci.tlci-push-u64! (&mut out) index-end)
-        (tlci.tlci-push-u64! (&mut out) count)
-        (tlci.tlci-push-u64! (&mut out) 0)
-        (tlci.tlci-push-u64! (&mut out) 0)
-        (tlci.tlci-push-u64! (&mut out) groups)
-        (buf.byte-buf-builder-append-string (&mut out) spec)
-        ;; Tokenize and emit one group at a time, recording its stream range.
-        (set! index 0)
-        (while (< index groups)
-          (let
-            [source : String
-              (compiler-embedded-stdlib-tlci-frames-group-source images index)]
-            [tokens : (__tl_dyn-array lzss.CompilerLzssToken)
-              (lzss.compiler-lzss-tokenize (& source) (& model))]
-            [writer : lzss.CompilerLzssWriter (lzss.compiler-lzss-writer)]
-            (lzss.compiler-lzss-emit
-              (& source)
-              (& tokens)
-              (& model)
-              (&mut writer))
-            (let
-              [bytes : String (lzss.compiler-lzss-finish-writer (&mut writer))]
-              [bytes-len : i64 (string.string-length (& bytes))]
-              [raw-group-len : i64 (string.string-length (& source))]
-              (tlci.tlci-push-u64! (&mut out) group-stream-offset)
-              (tlci.tlci-push-u64! (&mut out) bytes-len)
-              (tlci.tlci-push-u64! (&mut out) group-raw-offset)
-              (tlci.tlci-push-u64! (&mut out) raw-group-len)
-              (buf.byte-buf-builder-append-string (&mut stream) bytes)
-              (+= group-stream-offset bytes-len)
-              (+= group-raw-offset raw-group-len)))
-          (set! index (+ index 1)))
-        (set! index 0)
-        (while (< index count)
-          (let
-            [name-len : i64
-              (if (= index 0)
-                0
-                (string.string-length (array-ref names (- index 1))))]
-            [source : String
-              (compiler-embedded-stdlib-tlci-frames-source
-                (& (array-ref images index)))]
-            (tlci.tlci-push-u64! (&mut out) name-cursor)
-            (tlci.tlci-push-u64! (&mut out) name-len)
-            (tlci.tlci-push-u64! (&mut out) raw-offset)
-            (tlci.tlci-push-u64! (&mut out) (string.string-length (& source)))
-            (tlci.tlci-push-u64!
-              (&mut out)
-              (frames.compiler-embedded-stdlib-tlci-frames-group-of index))
-            (tlci.tlci-push-u64!
-              (&mut out)
-              (tlci.tlci-read-u64 (& (array-ref images index)) 48))
-            (let
-              [digest : (Array u8 32)
-                (tli_codec.tli-module-digest
-                  (& (array-ref images index))
-                  0
-                  (array-length (& (array-ref images index))))]
-              (for [byte (iterator.range 0 32)]
-                (buf.byte-buf-builder-push (&mut out) (array-ref digest byte))))
-            (+= name-cursor name-len)
-            (+= raw-offset (string.string-length (& source))))
-          (set! index (+ index 1)))
-        (set! index 0)
-        (while (< index (array-length names))
-          (buf.byte-buf-builder-append-string
-            (&mut out)
-            (string.copy (& (array-ref names index))))
-          (set! index (+ index 1)))
-        (let
-          [stream-bytes : i64 (buf.byte-buf-builder-len (& stream))]
-          (tlci.tlci-set-u64! (&mut out.slots) 68 stream-bytes)
-          (buf.byte-buf-builder-append-array-range
-            (&mut out)
-            (& stream.slots)
-            0
-            stream-bytes))
-        (let
-          [bytes : (__tl_dyn-array u8) (buf.byte-buf-builder-to-array (& out))]
-          (tlci.tlci-set-u64!
-            (&mut bytes)
-            60
-            (frames.compiler-embedded-stdlib-tlci-frames-index-hash
-              (& bytes)
-              index-end))
-          (Ok (__tl_make-array u8 0) bytes))))))
+          (string.copy (& (array-ref names index))))
+        (set! index (+ index 1)))
+      (let
+        [stream-bytes : i64 (buf.byte-buf-builder-len (& stream))]
+        (tlci.tlci-set-u64! (&mut out.slots) 68 stream-bytes)
+        (tlci.tlci-set-u64!
+          (&mut out.slots)
+          (codec.compiler-embedded-stdlib-tlci-codec-dictionary-stream-field)
+          dictionary-stream)
+        (buf.byte-buf-builder-append-array-range
+          (&mut out)
+          (& stream.slots)
+          0
+          stream-bytes))
+      (let
+        [bytes : (__tl_dyn-array u8) (buf.byte-buf-builder-to-array (& out))]
+        (tlci.tlci-set-u64!
+          (&mut bytes)
+          60
+          (frames.compiler-embedded-stdlib-tlci-frames-index-hash
+            (& bytes)
+            index-end))
+        (Ok (__tl_make-array u8 0) bytes)))))
 
 ;; Sort identities once; runtime lookup can binary-search the authenticated index.
 (define (compiler-embedded-stdlib-tlci-frames-build

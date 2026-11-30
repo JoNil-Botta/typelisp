@@ -1675,8 +1675,9 @@
     [paths (cli_option.compiler-invocation-paths)]
     [relative-root "target/exp/c91-6973-doctest-snapshot"]
     [root (fs.path-join (& paths.cwd) relative-root)]
-    [path (fs.path-join (& root) "lib.tl")]
-    [importer (fs.path-join (& root) "include-entry.tl")]
+    [path (fs.path-normalize (& (fs.path-join (& root) "lib.tl")))]
+    [importer
+      (fs.path-normalize (& (fs.path-join (& root) "include-entry.tl")))]
     [source
       ";# ```typelisp\n;# (define (main) : i64 42)\n;# ```\n(define (answer) : i64 42)\n"]
     [records

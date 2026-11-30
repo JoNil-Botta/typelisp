@@ -96,11 +96,9 @@
   (live-in CompilerLiveI64Set)
   (live-out CompilerLiveI64Set)
   (successors CompilerLiveLabelSet)
-  (instr-after CompilerLiveInstrSetVec)
   (ir-instrs ir.CompilerIrInstrSeq)
   (word-count i64)
   (edge-precise? bool)
-  (instr-after-filled? bool)
   (uses-start i64)
   (defs-start i64)
   (live-in-start i64)
@@ -134,10 +132,6 @@
 (defenum CompilerLiveMaybeBlock
   (No)
   (Some CompilerLiveBlock))
-
-(defenum CompilerLiveMaybeInstr
-  (No)
-  (Some ir.CompilerIrInstr))
 
 (defstruct CompilerLiveUseDef
   (uses CompilerLiveI64Set)
@@ -1062,44 +1056,14 @@
                   1)))]
           [_ 0])]
       [(Two a b)
-        (match a
-          [(Var id-a)
-            (if (>= id-a 0)
-              (if (< cap 1)
-                -1
-                (begin
-                  (set! (array-ref out 0) id-a)
-                  (match b
-                    [(Var id-b)
-                      (if (and (>= id-b 0) (!= id-b id-a))
-                        (if (< cap 2)
-                          -1
-                          (begin
-                            (set! (array-ref out 1) id-b)
-                            2))
-                        1)]
-                    [_ 1])))
-              (match b
-                [(Var id-b)
-                  (if (< id-b 0)
-                    0
-                    (if (< cap 1)
-                      -1
-                      (begin
-                        (set! (array-ref out 0) id-b)
-                        1)))]
-                [_ 0]))]
-          [_
-            (match b
-              [(Var id-b)
-                (if (< id-b 0)
-                  0
-                  (if (< cap 1)
-                    -1
-                    (begin
-                      (set! (array-ref out 0) id-b)
-                      1)))]
-              [_ 0])])]
+        (compiler-live-use-ids-push-pair!
+          out
+          (match a
+            [(Var id) id]
+            [_ -1])
+          (match b
+            [(Var id) id]
+            [_ -1]))]
       [(or (Array values) (Sret values _))
         (let
           [count : i64 (array-length values)]
@@ -1151,44 +1115,14 @@
       [(or (BinOp _ _ a b _) (Gep _ a b _) (StorePtr a b _) (StoreOwned a b _)
            (VectorLoad _ a b _ _) (BoundsCheck a b _) (TailMask _ a b _)
            (CpuId _ a b _) (CopyBytes a b _) (MaskBinOp _ _ a b _))
-        (match a
-          [(Var id-a)
-            (if (>= id-a 0)
-              (if (< cap 1)
-                -1
-                (begin
-                  (set! (array-ref out 0) id-a)
-                  (match b
-                    [(Var id-b)
-                      (if (and (>= id-b 0) (!= id-b id-a))
-                        (if (< cap 2)
-                          -1
-                          (begin
-                            (set! (array-ref out 1) id-b)
-                            2))
-                        1)]
-                    [_ 1])))
-              (match b
-                [(Var id-b)
-                  (if (< id-b 0)
-                    0
-                    (if (< cap 1)
-                      -1
-                      (begin
-                        (set! (array-ref out 0) id-b)
-                        1)))]
-                [_ 0]))]
-          [_
-            (match b
-              [(Var id-b)
-                (if (< id-b 0)
-                  0
-                  (if (< cap 1)
-                    -1
-                    (begin
-                      (set! (array-ref out 0) id-b)
-                      1)))]
-              [_ 0])])]
+        (compiler-live-use-ids-push-pair!
+          out
+          (match a
+            [(Var id) id]
+            [_ -1])
+          (match b
+            [(Var id) id]
+            [_ -1]))]
       [(Return maybe-value)
         (match maybe-value
           [(Some value)
@@ -1673,14 +1607,6 @@
     (set! (array-ref def-at var) block)
     (live_ids.push-ref! def-out var)))
 
-(define (compiler-live-instr-seq-last [instrs : ir.CompilerIrInstrSeq]) : CompilerLiveMaybeInstr
-  (if (ir.compiler-ir-instr-seq-empty? instrs)
-    No
-    (Some
-      (ir.compiler-ir-instr-seq-ref
-        instrs
-        (- (ir.compiler-ir-instr-seq-count instrs) 1)))))
-
 (define (compiler-live-block-successors [block : (& ir.CompilerIrBlock)]) : CompilerLiveLabelSet
   (match block
     [(Block _ instrs)
@@ -1736,11 +1662,9 @@
         (compiler-live-set-empty)
         (compiler-live-set-empty)
         (compiler-live-block-successors block)
-        (compiler-live-instr-set-vec-empty)
         instrs
         word-count
         edge-precise?
-        false
         uses-start
         defs-start
         0
@@ -2001,11 +1925,9 @@
       live-in
       live-out
       block.successors
-      block.instr-after
       block.ir-instrs
       block.word-count
       block.edge-precise?
-      block.instr-after-filled?
       block.uses-start
       block.defs-start
       new-live-in-start
@@ -2231,41 +2153,6 @@
                   def-var)))))
         (-= index 1)))))
 
-(define (compiler-live-fill-instr-after-block
-  [ir-block : (& ir.CompilerIrBlock)]
-  [block : CompilerLiveBlock]
-  [words : (& (__tl_dyn-array i64))]
-  [edge-precise? : bool]) : CompilerLiveBlock
-  (match (owned_view.compiler-owned-reference-shared-view ir-block)
-    [(Block _ instrs)
-      (let
-        [items : (__tl_dyn-array CompilerLiveI64Set)
-          (__tl_make-array
-            CompilerLiveI64Set
-            (ir.compiler-ir-instr-seq-count instrs))]
-        (compiler-live-instr-seq-fill-after!
-          instrs
-          (compiler-live-shared-view block.live-out)
-          (&mut items)
-          (owned_view.compiler-owned-reference-shared-view words)
-          edge-precise?)
-        (CompilerLiveBlock
-          block.label
-          block.uses
-          block.defs
-          block.live-in
-          block.live-out
-          block.successors
-          (CompilerLiveInstrSetVec items)
-          block.ir-instrs
-          block.word-count
-          block.edge-precise?
-          true
-          block.uses-start
-          block.defs-start
-          block.live-in-start
-          block.live-out-start))]))
-
 (define (compiler-live-single-block-graph-if-acyclic
   [seq : (& seq ir.CompilerIrBlockSeq)]
   [vars : i64]
@@ -2310,11 +2197,9 @@
         live-in-copy
         (compiler-live-set-empty)
         succs
-        (compiler-live-instr-set-vec-empty)
         instrs-for-block
         word-count
         edge-precise?
-        false
         transfer.uses
         transfer.defs
         live-in-start
@@ -2403,8 +2288,8 @@
 
 ;; In-place insert into a uniquely-owned `CompilerLiveI64Set` (e.g. a freshly
 ;; constructed `phi-out` slot): mutates `words` in place when within capacity
-;; and doubles capacity when growing so building a block's phi-out set is O(1)
-;; amortized instead of O(W^2) copies.
+;; and exact-sizes to `word + 1` words when growing so the stored bitset has
+;; no trailing zero words.
 (define (compiler-live-set-insert-owned
   [set : CompilerLiveI64Set]
   [value : i64]) : CompilerLiveI64Set
@@ -2464,23 +2349,6 @@
                 (set!
                   (array-ref phi-out slot)
                   (compiler-live-set-insert-owned prev v)))))]
-        [_ unit]))))
-
-(define (compiler-live-phi-out-add-seq!
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [ids : (& ids live_label_map.Map)]
-  [phi-out : (&mut (__tl_dyn-array CompilerLiveI64Set))]
-  [phi-out-starts : (&mut (__tl_dyn-array i64))]) : unit
-  (let
-    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    (for [i (iterator.range 0 count)]
-      (match (ir.compiler-ir-instr-seq-borrow instrs i)
-        [(Phi _ inputs _)
-          (compiler-live-phi-out-add-inputs!
-            (& inputs)
-            ids
-            phi-out
-            phi-out-starts)]
         [_ unit]))))
 
 (define (compiler-live-recompute-block-graph-ep
@@ -2594,11 +2462,9 @@
       live-in
       live-out
       block.successors
-      block.instr-after
       block.ir-instrs
       block.word-count
       block.edge-precise?
-      block.instr-after-filled?
       block.uses-start
       block.defs-start
       new-live-in-start
@@ -2705,16 +2571,6 @@
     [graph : CompilerLiveBlockGraph
       (compiler-live-block-graph-edge-precise (& seq) vars)]
     (Liveness graph.ids graph.blocks)))
-
-(define (compiler-live-set-first-nonzero-word
-  [set : (& set CompilerLiveI64Set)]) : i64
-  (let
-    [wc : i64 (array-length set.words)]
-    [i : i64 0]
-    (while (< i wc)
-      (when (!= (array-ref set.words i) 0) (return i))
-      (+= i 1))
-    wc))
 
 (define (compiler-live-phi-out-build-seq-marking!
   [blocks : (& blocks ir.CompilerIrBlockSeq)]
@@ -2836,14 +2692,12 @@
                                   (compiler-live-set-empty)
                                   (compiler-live-clone-label-set
                                     (& (array-ref base-blocks i).successors))
-                                  (compiler-live-instr-set-vec-empty)
                                   (match (ir.compiler-ir-block-seq-ref
                                     (& seq)
                                     i)
                                     [(Block _ instrs2) instrs2])
                                   word-count
                                   true
-                                  false
                                   block-starts.uses
                                   block-starts.defs
                                   0
@@ -2866,14 +2720,12 @@
                                   (compiler-live-set-empty)
                                   (compiler-live-clone-label-set
                                     (& (array-ref base-blocks i).successors))
-                                  (compiler-live-instr-set-vec-empty)
                                   (match (ir.compiler-ir-block-seq-ref
                                     (& seq)
                                     i)
                                     [(Block _ ir-instrs) ir-instrs])
                                   word-count
                                   true
-                                  false
                                   (array-ref base-blocks i).uses-start
                                   (array-ref base-blocks i).defs-start
                                   0
@@ -2975,23 +2827,21 @@
   block.live-out)
 
 (define (compiler-live-block-instr-after [block : CompilerLiveBlock]) : CompilerLiveInstrSetVec
-  (if block.instr-after-filled?
-    block.instr-after
-    (let
-      [count : i64 (ir.compiler-ir-instr-seq-count block.ir-instrs)]
-      (if (= count 0)
-        (compiler-live-instr-set-vec-empty)
-        (let
-          [words : (__tl_dyn-array i64) (__tl_make-array i64 block.word-count)]
-          [items : (__tl_dyn-array CompilerLiveI64Set)
-            (__tl_make-array CompilerLiveI64Set count)]
-          (compiler-live-instr-seq-fill-after!
-            block.ir-instrs
-            block.live-out
-            (&mut items)
-            words
-            block.edge-precise?)
-          (CompilerLiveInstrSetVec items))))))
+  (let
+    [count : i64 (ir.compiler-ir-instr-seq-count block.ir-instrs)]
+    (if (= count 0)
+      (compiler-live-instr-set-vec-empty)
+      (let
+        [words : (__tl_dyn-array i64) (__tl_make-array i64 block.word-count)]
+        [items : (__tl_dyn-array CompilerLiveI64Set)
+          (__tl_make-array CompilerLiveI64Set count)]
+        (compiler-live-instr-seq-fill-after!
+          block.ir-instrs
+          block.live-out
+          (&mut items)
+          words
+          block.edge-precise?)
+        (CompilerLiveInstrSetVec items)))))
 
 (define (compiler-live-instr-set-vec-nth
   [sets : (& sets CompilerLiveInstrSetVec)]
@@ -3158,26 +3008,6 @@
           edge-precise?
           (&mut starts)))]
     (CompilerLiveFunctionGraphBuild seq graph starts)))
-
-(define (compiler-live-fill-instr-after-graph-seq!
-  [ir-blocks : ir.CompilerIrBlockSeq]
-  [blocks : (__tl_dyn-array CompilerLiveBlock)]
-  [word-count : i64]
-  [edge-precise? : bool]) : unit
-  (let
-    [count : i64
-      (compiler-live-set-min
-        (ir.compiler-ir-block-seq-count ir-blocks)
-        (array-length blocks))]
-    [words : (__tl_dyn-array i64) (__tl_make-array i64 word-count)]
-    (for [i (iterator.range 0 count)]
-      (set!
-        (array-ref blocks i)
-        (compiler-live-fill-instr-after-block
-          (ir.compiler-ir-block-seq-borrow ir-blocks i)
-          (compiler-live-array-element-shared-view blocks i)
-          (& words)
-          edge-precise?)))))
 
 (define (compiler-live-fixpoint
   [graph : CompilerLiveBlockGraph]

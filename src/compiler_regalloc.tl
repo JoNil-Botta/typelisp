@@ -2873,29 +2873,6 @@
       (set! (array-ref ends var) -1)
       unit)))
 
-(define (compiler-reg-segment-note-point!
-  [segments : (&mut (__tl_dyn-array CompilerRegIntervalSeq))]
-  [starts : (&mut starts (__tl_dyn-array i64))]
-  [ends : (&mut ends (__tl_dyn-array i64))]
-  [var : i64]
-  [point : i64]) : unit
-  (if (or (< var 0) (>= var (array-length starts)))
-    unit
-    (if (< (array-ref starts var) 0)
-      (begin
-        (set! (array-ref starts var) point)
-        (set! (array-ref ends var) point))
-      (let
-        [end : i64 (array-ref ends var)]
-        (if (<= point (+ end 1))
-          (if (> point end)
-            (set! (array-ref ends var) point)
-            unit)
-          (begin
-            (compiler-reg-segment-flush-var! segments starts ends var)
-            (set! (array-ref starts var) point)
-            (set! (array-ref ends var) point)))))))
-
 (defstruct CompilerRegSegmentBuild
   (starts (__tl_dyn-array i64))
   (ends (__tl_dyn-array i64))
@@ -2905,258 +2882,6 @@
   (edge-precise? bool)
   (mask-words (__tl_dyn-array i64))
   (mask-count i64))
-
-;; Consecutive live-after bits bridge adjacent spans. Keep the run open and
-;; write its trailing endpoint when the bit drops out.
-(define (compiler-reg-segment-run-end!
-  [build : (&mut CompilerRegSegmentBuild)]
-  [var : i64]
-  [point : i64]) : unit
-  (when
-    (and (>= var 0) (< var (array-length build.segment-ends)))
-    (when
-      (> point (array-ref build.segment-ends var))
-      (set! (array-ref build.segment-ends var) point))
-    (unless
-      build.edge-precise?
-      (when
-        (> point (array-ref build.ends var))
-        (set! (array-ref build.ends var) point)))))
-
-(define (compiler-reg-segment-build-touch!
-  [build : (&mut CompilerRegSegmentBuild)]
-  [var : i64]
-  [point : i64]) : unit
-  (unless
-    build.edge-precise?
-    (compiler-reg-extend-interval
-      (&mut build.starts)
-      (&mut build.ends)
-      var
-      point))
-  (compiler-reg-segment-note-point!
-    (&mut build.segments)
-    (&mut build.segment-starts)
-    (&mut build.segment-ends)
-    var
-    point))
-
-;; Inside a block, before = uses | (after - defs). Only a def or a use can
-;; change the after bit, so the operand walk also handles those transitions.
-;; The first instruction still compares rows because adjacent layout blocks
-;; need not be connected in the CFG.
-(define (compiler-reg-extend-segment-touch!
-  [build : (&mut CompilerRegSegmentBuild)]
-  [before : (& live.CompilerLiveI64Set)]
-  [after : (& live.CompilerLiveI64Set)]
-  [var : i64]
-  [point : i64]
-  [sparse? : bool]) : unit
-  (when (< var 0) (return unit))
-  (when
-    build.edge-precise?
-    (let
-      [word : i64 (live.compiler-live-set-word-index var)]
-      (when
-        (or
-          (>= word build.mask-count)
-          (=
-            (bit-and
-              (array-ref build.mask-words word)
-              (live.compiler-live-set-bit-mask var))
-            0))
-        (return unit))))
-  (let
-    [was-live? : bool (live.compiler-live-set-contains? before var)]
-    [stays-live? : bool
-      (and sparse? (live.compiler-live-set-contains? after var))]
-    (if was-live?
-      (unless stays-live? (compiler-reg-segment-run-end! build var point))
-      (begin
-        (compiler-reg-segment-build-touch! build var point)
-        (when stays-live? (compiler-reg-segment-run-end! build var (+ point 1)))))))
-
-(defenum CompilerRegSegmentTransition
-  (After)
-  (Entry)
-  (SeedOnly))
-
-(define (compiler-reg-segment-changed-word!
-  [build : (&mut CompilerRegSegmentBuild)]
-  [old : i64]
-  [new : i64]
-  [index : i64]
-  [point : i64]
-  [transition : CompilerRegSegmentTransition]) : unit
-  (let
-    [seed? : bool
-      (match transition
-        [(After) false]
-        [_ true])]
-    [changed : i64 (bit-xor old new)]
-    (match transition
-      [(SeedOnly) (set! changed (bit-and changed new))]
-      [_ unit])
-    (when
-      build.edge-precise?
-      (set! changed (bit-and changed (array-ref build.mask-words index))))
-    (while (not (= changed 0))
-      (let
-        [var : i64
-          (+
-            (* index (live.compiler-live-set-word-bits))
-            (compiler-reg-low-bit-index32-nonzero changed))]
-        (cond
-          [(= (bit-and new (bit-and changed (- 0 changed))) 0)
-            (compiler-reg-segment-run-end! build var (- point 1))]
-          [seed?
-            (compiler-reg-segment-build-touch!
-              build
-              var
-              (compiler-reg-live-in-block-point point))]
-          [else
-            ;; A live-after bit alone starts the segment at point and
-            ;; the coarse range at point+1.
-            (unless
-              build.edge-precise?
-              (compiler-reg-extend-interval
-                (&mut build.starts)
-                (&mut build.ends)
-                var
-                (+ point 1)))
-            (compiler-reg-segment-note-point!
-              (&mut build.segments)
-              (&mut build.segment-starts)
-              (&mut build.segment-ends)
-              var
-              point)
-            (compiler-reg-segment-run-end! build var (+ point 1))])
-        (set! changed (bit-and changed (- changed 1)))))))
-
-;; The common prefix needs no per-word length checks. Test four words at a
-;; time and decode individual bits only in the groups that actually changed.
-(define (compiler-reg-extend-segment-after-words!
-  [build : (&mut CompilerRegSegmentBuild)]
-  [before : (& live.CompilerLiveI64Set)]
-  [after : (& live.CompilerLiveI64Set)]
-  [point : i64]
-  [transition : CompilerRegSegmentTransition]) : unit
-  (let
-    [before-count : i64 (live.compiler-live-set-word-count before)]
-    [after-count : i64 (live.compiler-live-set-word-count after)]
-    [before-data : (MutPtr i64) (live.compiler-live-set-word-data before)]
-    [after-data : (MutPtr i64) (live.compiler-live-set-word-data after)]
-    [end : i64
-      (match transition
-        [(SeedOnly) after-count]
-        [_ (live.compiler-live-set-max after-count before-count)])]
-    [count : i64
-      (if (and build.edge-precise? (< build.mask-count end))
-        build.mask-count
-        end)]
-    [shared : i64
-      (live.compiler-live-set-min
-        count
-        (live.compiler-live-set-min before-count after-count))]
-    [index : i64 0]
-    (while (<= (+ index 4) shared)
-      (unless
-        (and
-          (=
-            (live.compiler-live-set-word-at-data before-data index)
-            (live.compiler-live-set-word-at-data after-data index))
-          (=
-            (live.compiler-live-set-word-at-data before-data (+ index 1))
-            (live.compiler-live-set-word-at-data after-data (+ index 1)))
-          (=
-            (live.compiler-live-set-word-at-data before-data (+ index 2))
-            (live.compiler-live-set-word-at-data after-data (+ index 2)))
-          (=
-            (live.compiler-live-set-word-at-data before-data (+ index 3))
-            (live.compiler-live-set-word-at-data after-data (+ index 3))))
-        (for [word (iterator.range index (+ index 4))]
-          (let
-            [old : i64 (live.compiler-live-set-word-at-data before-data word)]
-            [new : i64 (live.compiler-live-set-word-at-data after-data word)]
-            (unless
-              (= old new)
-              (compiler-reg-segment-changed-word!
-                build
-                old
-                new
-                word
-                point
-                transition)))))
-      (+= index 4))
-    (for [word (iterator.range index count)]
-      (let
-        [old : i64
-          (if (< word before-count)
-            (live.compiler-live-set-word-at-data before-data word)
-            0)]
-        [new : i64
-          (if (< word after-count)
-            (live.compiler-live-set-word-at-data after-data word)
-            0)]
-        (unless
-          (= old new)
-          (compiler-reg-segment-changed-word!
-            build
-            old
-            new
-            word
-            point
-            transition))))))
-
-(define (compiler-reg-extend-segment-instr!
-  [build : (&mut CompilerRegSegmentBuild)]
-  [before : (& live.CompilerLiveI64Set)]
-  [after : (& live.CompilerLiveI64Set)]
-  [point : i64]
-  [instr : (& ir.CompilerIrInstr)]
-  [sparse? : bool]) : unit
-  (let
-    [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
-    [id-count : i64
-      (if build.edge-precise?
-        (live.compiler-live-instr-use-ids-nophi! instr)
-        (live.compiler-live-instr-use-ids! instr))]
-    (compiler-reg-extend-segment-touch!
-      build
-      before
-      after
-      (ir.compiler-ir-instr-dst instr)
-      point
-      sparse?)
-    (if (< id-count 0)
-      (let
-        [uses : live.CompilerLiveI64Set
-          (if build.edge-precise?
-            (live.compiler-live-instr-uses-nophi instr)
-            (live.compiler-live-instr-uses instr))]
-        [word-count : i64 (live.compiler-live-set-word-count (& uses))]
-        (for [index (iterator.range 0 word-count)]
-          (let
-            [bits : i64 (live.compiler-live-set-word-at-bounded (& uses) index)]
-            (while (not (= bits 0))
-              (compiler-reg-extend-segment-touch!
-                build
-                before
-                after
-                (+
-                  (* index (live.compiler-live-set-word-bits))
-                  (compiler-reg-low-bit-index32-nonzero bits))
-                point
-                sparse?)
-              (set! bits (bit-and bits (- bits 1)))))))
-      (for [index (iterator.range 0 id-count)]
-        (compiler-reg-extend-segment-touch!
-          build
-          before
-          after
-          (array-ref ids index)
-          point
-          sparse?)))))
 
 (define (compiler-reg-extend-set-words
   [starts : (&mut starts (__tl_dyn-array i64))]
@@ -3294,22 +3019,6 @@
   (match (live.compiler-live-function-find-block liveness label)
     [(Some live-block) (live.compiler-live-block-instr-after live-block)]
     [(No) (live.compiler-live-instr-set-vec-empty)]))
-
-;; Both halves of a block's liveness come off ONE lookup: the interval walk
-;; needs the per-instruction after-sets and the block's live-in together, and
-;; `CompilerLiveBlock` is a six-field record, so looking it up twice per block
-;; copies it twice for nothing.
-(define (compiler-reg-live-maybe-block-afters
-  [maybe : (& live.CompilerLiveMaybeBlock)]) : live.CompilerLiveInstrSetVec
-  (match (owned_view.compiler-owned-reference-shared-view maybe)
-    [(Some live-block) (live.compiler-live-block-instr-after live-block)]
-    [(No) (live.compiler-live-instr-set-vec-empty)]))
-
-(define (compiler-reg-live-maybe-block-live-in
-  [maybe : (& live.CompilerLiveMaybeBlock)]) : live.CompilerLiveI64Set
-  (match (owned_view.compiler-owned-reference-shared-view maybe)
-    [(Some live-block) (live.compiler-live-block-live-in live-block)]
-    [(No) (live.compiler-live-set-empty)]))
 
 ;; Block-entry point for the live-in bridge: instruction points step by two, so
 ;; the odd point just below a block's first instruction is a slot no instruction
@@ -3489,6 +3198,34 @@
           (+= lo 1)
           (-= hi 1))))))
 
+(define (compiler-reg-selection-flush-word!
+  [build : (&mut CompilerRegSegmentBuild)]
+  [live-words : (&mut (__tl_dyn-array i64))]
+  [run-end : (& (__tl_dyn-array i64))]
+  [w : i64]
+  [vars : i64]
+  [start-p : i64]
+  [hull-start-p : i64]) : unit
+  (let
+    [bits : i64 (array-ref live-words w)]
+    (when
+      (!= bits 0)
+      (set! (array-ref live-words w) 0)
+      (let
+        [base : i64 (shl w 5)]
+        (while (!= bits 0)
+          (let
+            [v : i64 (+ base (compiler-reg-low-bit-index32-nonzero bits))]
+            (when
+              (< v vars)
+              (compiler-reg-segment-merge-desc!
+                build
+                v
+                start-p
+                (array-ref run-end v)
+                hull-start-p)))
+          (set! bits (bit-and bits (- bits 1))))))))
+
 (define (compiler-reg-live-interval-selection-flush-open!
   [build : (&mut CompilerRegSegmentBuild)]
   [live-words : (&mut (__tl_dyn-array i64))]
@@ -3510,47 +3247,24 @@
               (array-ref live-words (+ w 3))))
           0)
         (for [k (iterator.range w (+ w 4))]
-          (let
-            [bits : i64 (array-ref live-words k)]
-            (when
-              (!= bits 0)
-              (set! (array-ref live-words k) 0)
-              (let
-                [base : i64 (shl k 5)]
-                (while (!= bits 0)
-                  (let
-                    [v : i64
-                      (+ base (compiler-reg-low-bit-index32-nonzero bits))]
-                    (when
-                      (< v vars)
-                      (compiler-reg-segment-merge-desc!
-                        build
-                        v
-                        start-p
-                        (array-ref run-end v)
-                        hull-start-p)))
-                  (set! bits (bit-and bits (- bits 1)))))))))
+          (compiler-reg-selection-flush-word!
+            build
+            live-words
+            run-end
+            k
+            vars
+            start-p
+            hull-start-p)))
       (+= w 4))
     (while (< w active-words)
-      (let
-        [bits : i64 (array-ref live-words w)]
-        (when
-          (!= bits 0)
-          (set! (array-ref live-words w) 0)
-          (let
-            [base : i64 (shl w 5)]
-            (while (!= bits 0)
-              (let
-                [v : i64 (+ base (compiler-reg-low-bit-index32-nonzero bits))]
-                (when
-                  (< v vars)
-                  (compiler-reg-segment-merge-desc!
-                    build
-                    v
-                    start-p
-                    (array-ref run-end v)
-                    hull-start-p)))
-              (set! bits (bit-and bits (- bits 1)))))))
+      (compiler-reg-selection-flush-word!
+        build
+        live-words
+        run-end
+        w
+        vars
+        start-p
+        hull-start-p)
       (+= w 1))))
 
 (define (compiler-reg-selection-transition-word!
@@ -3637,58 +3351,25 @@
               (bit-or (bit-xor o0 n0) (bit-xor o1 n1))
               (bit-or (bit-xor o2 n2) (bit-xor o3 n3)))
             0)
-          (when
-            (!= o0 n0)
-            (compiler-reg-selection-transition-word!
-              build
-              live-words
-              run-end
-              w
-              o0
-              n0
-              vars
-              drop-start
-              drop-hull-start
-              add-end))
-          (when
-            (!= o1 n1)
-            (compiler-reg-selection-transition-word!
-              build
-              live-words
-              run-end
-              (+ w 1)
-              o1
-              n1
-              vars
-              drop-start
-              drop-hull-start
-              add-end))
-          (when
-            (!= o2 n2)
-            (compiler-reg-selection-transition-word!
-              build
-              live-words
-              run-end
-              (+ w 2)
-              o2
-              n2
-              vars
-              drop-start
-              drop-hull-start
-              add-end))
-          (when
-            (!= o3 n3)
-            (compiler-reg-selection-transition-word!
-              build
-              live-words
-              run-end
-              (+ w 3)
-              o3
-              n3
-              vars
-              drop-start
-              drop-hull-start
-              add-end))))
+          (for [k (iterator.range w (+ w 4))]
+            (let
+              [ow : i64 (array-ref live-words k)]
+              [nw : i64
+                (unsafe
+                  (ptr-read (ptr-offset set-data k)))]
+              (when
+                (!= ow nw)
+                (compiler-reg-selection-transition-word!
+                  build
+                  live-words
+                  run-end
+                  k
+                  ow
+                  nw
+                  vars
+                  drop-start
+                  drop-hull-start
+                  add-end))))))
       (+= w 4))
     (while (< w shared)
       (let
@@ -3714,65 +3395,30 @@
       (begin
         (when (< w open-lo) (set! w open-lo))
         (while (<= (+ w 4) open-active)
-          (let
-            [o0 : i64 (array-ref live-words w)]
-            [o1 : i64 (array-ref live-words (+ w 1))]
-            [o2 : i64 (array-ref live-words (+ w 2))]
-            [o3 : i64 (array-ref live-words (+ w 3))]
-            (unless
-              (= (bit-or (bit-or o0 o1) (bit-or o2 o3)) 0)
-              (when
-                (!= o0 0)
-                (compiler-reg-selection-transition-word!
-                  build
-                  live-words
-                  run-end
-                  w
-                  o0
-                  0
-                  vars
-                  drop-start
-                  drop-hull-start
-                  add-end))
-              (when
-                (!= o1 0)
-                (compiler-reg-selection-transition-word!
-                  build
-                  live-words
-                  run-end
-                  (+ w 1)
-                  o1
-                  0
-                  vars
-                  drop-start
-                  drop-hull-start
-                  add-end))
-              (when
-                (!= o2 0)
-                (compiler-reg-selection-transition-word!
-                  build
-                  live-words
-                  run-end
-                  (+ w 2)
-                  o2
-                  0
-                  vars
-                  drop-start
-                  drop-hull-start
-                  add-end))
-              (when
-                (!= o3 0)
-                (compiler-reg-selection-transition-word!
-                  build
-                  live-words
-                  run-end
-                  (+ w 3)
-                  o3
-                  0
-                  vars
-                  drop-start
-                  drop-hull-start
-                  add-end))))
+          (unless
+            (=
+              (bit-or
+                (bit-or (array-ref live-words w) (array-ref live-words (+ w 1)))
+                (bit-or
+                  (array-ref live-words (+ w 2))
+                  (array-ref live-words (+ w 3))))
+              0)
+            (for [k (iterator.range w (+ w 4))]
+              (let
+                [ow : i64 (array-ref live-words k)]
+                (when
+                  (!= ow 0)
+                  (compiler-reg-selection-transition-word!
+                    build
+                    live-words
+                    run-end
+                    k
+                    ow
+                    0
+                    vars
+                    drop-start
+                    drop-hull-start
+                    add-end)))))
           (+= w 4))
         (while (< w open-active)
           (let
@@ -3810,58 +3456,24 @@
                 (ptr-read (ptr-offset set-data (+ w 3))))]
             (unless
               (= (bit-or (bit-or n0 n1) (bit-or n2 n3)) 0)
-              (when
-                (!= n0 0)
-                (compiler-reg-selection-transition-word!
-                  build
-                  live-words
-                  run-end
-                  w
-                  0
-                  n0
-                  vars
-                  drop-start
-                  drop-hull-start
-                  add-end))
-              (when
-                (!= n1 0)
-                (compiler-reg-selection-transition-word!
-                  build
-                  live-words
-                  run-end
-                  (+ w 1)
-                  0
-                  n1
-                  vars
-                  drop-start
-                  drop-hull-start
-                  add-end))
-              (when
-                (!= n2 0)
-                (compiler-reg-selection-transition-word!
-                  build
-                  live-words
-                  run-end
-                  (+ w 2)
-                  0
-                  n2
-                  vars
-                  drop-start
-                  drop-hull-start
-                  add-end))
-              (when
-                (!= n3 0)
-                (compiler-reg-selection-transition-word!
-                  build
-                  live-words
-                  run-end
-                  (+ w 3)
-                  0
-                  n3
-                  vars
-                  drop-start
-                  drop-hull-start
-                  add-end))))
+              (for [k (iterator.range w (+ w 4))]
+                (let
+                  [nw : i64
+                    (unsafe
+                      (ptr-read (ptr-offset set-data k)))]
+                  (when
+                    (!= nw 0)
+                    (compiler-reg-selection-transition-word!
+                      build
+                      live-words
+                      run-end
+                      k
+                      0
+                      nw
+                      vars
+                      drop-start
+                      drop-hull-start
+                      add-end))))))
           (+= w 4))
         (while (< w limit)
           (let
@@ -3883,6 +3495,200 @@
                 add-end)))
           (+= w 1))))
     limit))
+
+(defstruct CompilerRegWordSpan
+  (lo i64)
+  (hi i64))
+
+(define (compiler-reg-selection-merge-bits-point!
+  [build : (&mut CompilerRegSegmentBuild)]
+  [w : i64]
+  [bits : i64]
+  [vars : i64]
+  [p : i64]) : unit
+  (let
+    [base : i64 (shl w 5)]
+    [b : i64 bits]
+    (while (!= b 0)
+      (let
+        [v : i64 (+ base (compiler-reg-low-bit-index32-nonzero b))]
+        (when (< v vars) (compiler-reg-segment-merge-desc! build v p p p)))
+      (set! b (bit-and b (- b 1))))))
+
+(define (compiler-reg-selection-seed-live-in!
+  [build : (&mut CompilerRegSegmentBuild)]
+  [liveness : (& liveness live.CompilerFunctionLiveness)]
+  [slot : i64]
+  [p-block : i64]
+  [word-count : i64]
+  [vars : i64]) : unit
+  (let
+    [p-in : i64 (compiler-reg-live-in-block-point p-block)]
+    [in-set (live.compiler-live-function-block-live-in-borrow liveness slot)]
+    [in-start : i64
+      (live.compiler-live-function-block-live-in-start liveness slot)]
+    [in-wc : i64 (live.compiler-live-set-word-count in-set)]
+    [limit0 : i64
+      (if (< in-wc word-count)
+        in-wc
+        word-count)]
+    [ep? : bool build.edge-precise?]
+    [limit : i64
+      (if (and ep? (< build.mask-count limit0))
+        build.mask-count
+        limit0)]
+    [in-data : (MutPtr i64) (live.compiler-live-set-word-data in-set)]
+    [w : i64
+      (if (< in-start limit)
+        in-start
+        limit)]
+    (while (<= (+ w 4) limit)
+      (let
+        [s0 : i64
+          (unsafe
+            (ptr-read (ptr-offset in-data w)))]
+        [s1 : i64
+          (unsafe
+            (ptr-read (ptr-offset in-data (+ w 1))))]
+        [s2 : i64
+          (unsafe
+            (ptr-read (ptr-offset in-data (+ w 2))))]
+        [s3 : i64
+          (unsafe
+            (ptr-read (ptr-offset in-data (+ w 3))))]
+        (unless
+          (= (bit-or (bit-or s0 s1) (bit-or s2 s3)) 0)
+          (for [k (iterator.range w (+ w 4))]
+            (let
+              [raw : i64
+                (unsafe
+                  (ptr-read (ptr-offset in-data k)))]
+              [bits : i64
+                (if ep?
+                  (bit-and raw (array-ref build.mask-words k))
+                  raw)]
+              (when
+                (!= bits 0)
+                (compiler-reg-selection-merge-bits-point!
+                  build
+                  k
+                  bits
+                  vars
+                  p-in))))))
+      (+= w 4))
+    (while (< w limit)
+      (let
+        [raw : i64
+          (unsafe
+            (ptr-read (ptr-offset in-data w)))]
+        [bits : i64
+          (if ep?
+            (bit-and raw (array-ref build.mask-words w))
+            raw)]
+        (when
+          (!= bits 0)
+          (compiler-reg-selection-merge-bits-point! build w bits vars p-in)))
+      (+= w 1))))
+
+(define (compiler-reg-selection-load-live-out-word!
+  [live-words : (&mut (__tl_dyn-array i64))]
+  [run-end : (&mut (__tl_dyn-array i64))]
+  [span : (&mut CompilerRegWordSpan)]
+  [w : i64]
+  [bits : i64]
+  [vars : i64]
+  [out-end : i64]) : unit
+  (when
+    (!= bits 0)
+    (when (< w span.lo) (set! span.lo w))
+    (set! (array-ref live-words w) bits)
+    (set! span.hi (+ w 1))
+    (let
+      [base : i64 (shl w 5)]
+      [b : i64 bits]
+      (while (!= b 0)
+        (let
+          [v : i64 (+ base (compiler-reg-low-bit-index32-nonzero b))]
+          (when (< v vars) (set! (array-ref run-end v) out-end)))
+        (set! b (bit-and b (- b 1)))))))
+
+(define (compiler-reg-selection-load-live-out!
+  [build : (& CompilerRegSegmentBuild)]
+  [liveness : (& liveness live.CompilerFunctionLiveness)]
+  [slot : i64]
+  [word-count : i64]
+  [vars : i64]
+  [out-end : i64]
+  [live-words : (&mut (__tl_dyn-array i64))]
+  [run-end : (&mut (__tl_dyn-array i64))]
+  [span : (&mut CompilerRegWordSpan)]) : unit
+  (let
+    [out-set (live.compiler-live-function-block-live-out-borrow liveness slot)]
+    [out-start : i64
+      (live.compiler-live-function-block-live-out-start liveness slot)]
+    [out-wc : i64 (live.compiler-live-set-word-count out-set)]
+    [limit0 : i64
+      (if (< out-wc word-count)
+        out-wc
+        word-count)]
+    [ep? : bool build.edge-precise?]
+    [limit : i64
+      (if (and ep? (< build.mask-count limit0))
+        build.mask-count
+        limit0)]
+    [out-data : (MutPtr i64) (live.compiler-live-set-word-data out-set)]
+    [w : i64
+      (if (< out-start limit)
+        out-start
+        limit)]
+    (while (<= (+ w 4) limit)
+      (let
+        [s0 : i64
+          (unsafe
+            (ptr-read (ptr-offset out-data w)))]
+        [s1 : i64
+          (unsafe
+            (ptr-read (ptr-offset out-data (+ w 1))))]
+        [s2 : i64
+          (unsafe
+            (ptr-read (ptr-offset out-data (+ w 2))))]
+        [s3 : i64
+          (unsafe
+            (ptr-read (ptr-offset out-data (+ w 3))))]
+        (unless
+          (= (bit-or (bit-or s0 s1) (bit-or s2 s3)) 0)
+          (for [k (iterator.range w (+ w 4))]
+            (let
+              [raw : i64
+                (unsafe
+                  (ptr-read (ptr-offset out-data k)))]
+              (compiler-reg-selection-load-live-out-word!
+                live-words
+                run-end
+                span
+                k
+                (if ep?
+                  (bit-and raw (array-ref build.mask-words k))
+                  raw)
+                vars
+                out-end)))))
+      (+= w 4))
+    (while (< w limit)
+      (let
+        [raw : i64
+          (unsafe
+            (ptr-read (ptr-offset out-data w)))]
+        (compiler-reg-selection-load-live-out-word!
+          live-words
+          run-end
+          span
+          w
+          (if ep?
+            (bit-and raw (array-ref build.mask-words w))
+            raw)
+          vars
+          out-end))
+      (+= w 1))))
 
 (define (compiler-reg-live-interval-selection-use-touch!
   [build : (&mut CompilerRegSegmentBuild)]
@@ -3978,62 +3784,13 @@
                             (set! open-min word-count))
                           (when
                             (and seed-live-in? (>= slot 0))
-                            (let
-                              [p-in : i64
-                                (compiler-reg-live-in-block-point p-block)]
-                              [in-set
-                                (live.compiler-live-function-block-live-in-borrow
-                                  liveness
-                                  slot)]
-                              [in-start : i64
-                                (live.compiler-live-function-block-live-in-start
-                                  liveness
-                                  slot)]
-                              [in-wc : i64
-                                (live.compiler-live-set-word-count in-set)]
-                              [limit0 : i64
-                                (if (< in-wc word-count)
-                                  in-wc
-                                  word-count)]
-                              [limit : i64
-                                (if (and
-                                  build.edge-precise?
-                                  (< build.mask-count limit0))
-                                  build.mask-count
-                                  limit0)]
-                              [w-lo : i64
-                                (if (< in-start limit)
-                                  in-start
-                                  limit)]
-                              (for [w (iterator.range w-lo limit)]
-                                (let
-                                  [raw : i64
-                                    (live.compiler-live-set-word-at-bounded
-                                      in-set
-                                      w)]
-                                  [bits : i64
-                                    (if build.edge-precise?
-                                      (bit-and
-                                        raw
-                                        (array-ref build.mask-words w))
-                                      raw)]
-                                  [base : i64 (shl w 5)]
-                                  (while (!= bits 0)
-                                    (let
-                                      [v : i64
-                                        (+
-                                          base
-                                          (compiler-reg-low-bit-index32-nonzero
-                                            bits))]
-                                      (when
-                                        (< v vars)
-                                        (compiler-reg-segment-merge-desc!
-                                          build
-                                          v
-                                          p-in
-                                          p-in
-                                          p-in)))
-                                    (set! bits (bit-and bits (- bits 1)))))))))
+                            (compiler-reg-selection-seed-live-in!
+                              build
+                              liveness
+                              slot
+                              p-block
+                              word-count
+                              vars)))
                         (let
                           [last-p : i64 (+ p-block (* 2 (- m 1)))]
                           [out-end : i64 (+ last-p 1)]
@@ -4179,66 +3936,20 @@
                               (when
                                 (>= slot 0)
                                 (let
-                                  [out-set
-                                    (live.compiler-live-function-block-live-out-borrow
-                                      liveness
-                                      slot)]
-                                  [out-start : i64
-                                    (live.compiler-live-function-block-live-out-start
-                                      liveness
-                                      slot)]
-                                  [out-wc : i64
-                                    (live.compiler-live-set-word-count out-set)]
-                                  [limit0 : i64
-                                    (if (< out-wc word-count)
-                                      out-wc
-                                      word-count)]
-                                  [limit : i64
-                                    (if (and
-                                      build.edge-precise?
-                                      (< build.mask-count limit0))
-                                      build.mask-count
-                                      limit0)]
-                                  [w-lo : i64
-                                    (if (< out-start limit)
-                                      out-start
-                                      limit)]
-                                  (for [w (iterator.range w-lo limit)]
-                                    (let
-                                      [raw : i64
-                                        (live.compiler-live-set-word-at-bounded
-                                          out-set
-                                          w)]
-                                      [bits : i64
-                                        (if build.edge-precise?
-                                          (bit-and
-                                            raw
-                                            (array-ref build.mask-words w))
-                                          raw)]
-                                      (when
-                                        (!= bits 0)
-                                        (when
-                                          (< w active-min)
-                                          (set! active-min w))
-                                        (set! (array-ref live-words w) bits)
-                                        (set! active-words (+ w 1))
-                                        (let
-                                          [base : i64 (shl w 5)]
-                                          (while (!= bits 0)
-                                            (let
-                                              [v : i64
-                                                (+
-                                                  base
-                                                  (compiler-reg-low-bit-index32-nonzero
-                                                    bits))]
-                                              (when
-                                                (< v vars)
-                                                (set!
-                                                  (array-ref run-end v)
-                                                  out-end)))
-                                            (set!
-                                              bits
-                                              (bit-and bits (- bits 1))))))))))))
+                                  [span : CompilerRegWordSpan
+                                    (CompilerRegWordSpan word-count 0)]
+                                  (compiler-reg-selection-load-live-out!
+                                    build
+                                    liveness
+                                    slot
+                                    word-count
+                                    vars
+                                    out-end
+                                    (&mut live-words)
+                                    (&mut run-end)
+                                    (&mut span))
+                                  (set! active-min span.lo)
+                                  (set! active-words span.hi)))))
                           (let
                             [j : i64 (- m 1)]
                             [p : i64 last-p]
@@ -4612,6 +4323,108 @@
   (coalesce (__tl_dyn-array CompilerRegIntervalSeq))
   (alloc (__tl_dyn-array CompilerRegIntervalSeq)))
 
+(define (compiler-reg-ep-pair-use-touch!
+  [build-co : (&mut CompilerRegSegmentBuild)]
+  [build-al : (&mut CompilerRegSegmentBuild)]
+  [live-words : (&mut (__tl_dyn-array i64))]
+  [run-end : (&mut (__tl_dyn-array i64))]
+  [span : (&mut CompilerRegWordSpan)]
+  [u : i64]
+  [p : i64]
+  [add-uses-to-live? : bool]) : unit
+  (let
+    [uw : i64 (shr u 5)]
+    [um : i64 (shl 1 (bit-and u 31))]
+    [lb : i64 (array-ref live-words uw)]
+    (when
+      (= (bit-and lb um) 0)
+      (if add-uses-to-live?
+        (begin
+          (set! (array-ref live-words uw) (bit-or lb um))
+          (set! (array-ref run-end u) p)
+          (when (< uw span.lo) (set! span.lo uw))
+          (when (> (+ uw 1) span.hi) (set! span.hi (+ uw 1))))
+        (begin
+          (compiler-reg-segment-merge-desc! build-co u p p p)
+          (compiler-reg-segment-merge-desc! build-al u p p p))))))
+
+(define (compiler-reg-ep-pair-flush-word!
+  [build-co : (&mut CompilerRegSegmentBuild)]
+  [build-al : (&mut CompilerRegSegmentBuild)]
+  [live-words : (&mut (__tl_dyn-array i64))]
+  [run-end : (& (__tl_dyn-array i64))]
+  [w : i64]
+  [vars : i64]
+  [p-block : i64]) : unit
+  (let
+    [bits : i64 (array-ref live-words w)]
+    (when
+      (!= bits 0)
+      (set! (array-ref live-words w) 0)
+      (let
+        [base : i64 (shl w 5)]
+        (while (!= bits 0)
+          (let
+            [v : i64 (+ base (compiler-reg-low-bit-index32-nonzero bits))]
+            (when
+              (< v vars)
+              (let
+                [re : i64 (array-ref run-end v)]
+                (compiler-reg-segment-merge-desc!
+                  build-co
+                  v
+                  p-block
+                  re
+                  (+ p-block 1))
+                (compiler-reg-segment-merge-desc!
+                  build-al
+                  v
+                  p-block
+                  re
+                  (+ p-block 1)))))
+          (set! bits (bit-and bits (- bits 1))))))))
+
+(define (compiler-reg-ep-pair-flush-open!
+  [build-co : (&mut CompilerRegSegmentBuild)]
+  [build-al : (&mut CompilerRegSegmentBuild)]
+  [live-words : (&mut (__tl_dyn-array i64))]
+  [run-end : (& (__tl_dyn-array i64))]
+  [start-word : i64]
+  [active-words : i64]
+  [vars : i64]
+  [p-block : i64]) : unit
+  (let
+    [w : i64 start-word]
+    (while (<= (+ w 4) active-words)
+      (unless
+        (=
+          (bit-or
+            (bit-or (array-ref live-words w) (array-ref live-words (+ w 1)))
+            (bit-or
+              (array-ref live-words (+ w 2))
+              (array-ref live-words (+ w 3))))
+          0)
+        (for [k (iterator.range w (+ w 4))]
+          (compiler-reg-ep-pair-flush-word!
+            build-co
+            build-al
+            live-words
+            run-end
+            k
+            vars
+            p-block)))
+      (+= w 4))
+    (while (< w active-words)
+      (compiler-reg-ep-pair-flush-word!
+        build-co
+        build-al
+        live-words
+        run-end
+        w
+        vars
+        p-block)
+      (+= w 1))))
+
 ;; Compute BOTH `ep-coalesce-segs` (`seed-live-in? = false`) and `ep-alloc-segs`
 ;; (`seed-live-in? = true`) in ONE single backward walk over `blocks` and
 ;; `liveness`, sharing `live-words`, `run-end`, and instruction def/use decoding.
@@ -4692,65 +4505,18 @@
                                 (if (= m 0)
                                   (when
                                     (>= slot 0)
-                                    (let
-                                      [p-in : i64
-                                        (compiler-reg-live-in-block-point
-                                          p-block)]
-                                      [in-set
-                                        (live.compiler-live-function-block-live-in-borrow
-                                          liveness
-                                          slot)]
-                                      [in-start : i64
-                                        (live.compiler-live-function-block-live-in-start
-                                          liveness
-                                          slot)]
-                                      [in-wc : i64
-                                        (live.compiler-live-set-word-count
-                                          in-set)]
-                                      [limit0 : i64
-                                        (if (< in-wc word-count)
-                                          in-wc
-                                          word-count)]
-                                      [limit : i64
-                                        (if (< mask-count limit0)
-                                          mask-count
-                                          limit0)]
-                                      [w-lo : i64
-                                        (if (< in-start limit)
-                                          in-start
-                                          limit)]
-                                      (for [w (iterator.range w-lo limit)]
-                                        (let
-                                          [bits : i64
-                                            (bit-and
-                                              (live.compiler-live-set-word-at-bounded
-                                                in-set
-                                                w)
-                                              (array-ref build-al.mask-words w))]
-                                          [base : i64 (shl w 5)]
-                                          (while (!= bits 0)
-                                            (let
-                                              [v : i64
-                                                (+
-                                                  base
-                                                  (compiler-reg-low-bit-index32-nonzero
-                                                    bits))]
-                                              (when
-                                                (< v vars)
-                                                (compiler-reg-segment-merge-desc!
-                                                  (&mut build-al)
-                                                  v
-                                                  p-in
-                                                  p-in
-                                                  p-in)))
-                                            (set!
-                                              bits
-                                              (bit-and bits (- bits 1))))))))
+                                    (compiler-reg-selection-seed-live-in!
+                                      (&mut build-al)
+                                      liveness
+                                      slot
+                                      p-block
+                                      word-count
+                                      vars))
                                   (let
                                     [last-p : i64 (+ p-block (* 2 (- m 1)))]
                                     [out-end : i64 (+ last-p 1)]
-                                    [active-words : i64 0]
-                                    [active-min : i64 word-count]
+                                    [span : CompilerRegWordSpan
+                                      (CompilerRegWordSpan word-count 0)]
                                     [liveness-ep? : bool
                                       (if (>= slot 0)
                                         (live.compiler-live-function-block-edge-precise?
@@ -4759,138 +4525,16 @@
                                         false)]
                                     (when
                                       (>= slot 0)
-                                      (let
-                                        [out-set
-                                          (live.compiler-live-function-block-live-out-borrow
-                                            liveness
-                                            slot)]
-                                        [out-start : i64
-                                          (live.compiler-live-function-block-live-out-start
-                                            liveness
-                                            slot)]
-                                        [out-wc : i64
-                                          (live.compiler-live-set-word-count
-                                            out-set)]
-                                        [limit0 : i64
-                                          (if (< out-wc word-count)
-                                            out-wc
-                                            word-count)]
-                                        [limit : i64
-                                          (if (< mask-count limit0)
-                                            mask-count
-                                            limit0)]
-                                        [out-data : (MutPtr i64)
-                                          (live.compiler-live-set-word-data
-                                            out-set)]
-                                        [w : i64
-                                          (if (< out-start limit)
-                                            out-start
-                                            limit)]
-                                        (while (<= (+ w 4) limit)
-                                          (let
-                                            [s0 : i64
-                                              (unsafe
-                                                (ptr-read
-                                                  (ptr-offset out-data w)))]
-                                            [s1 : i64
-                                              (unsafe
-                                                (ptr-read
-                                                  (ptr-offset out-data (+ w 1))))]
-                                            [s2 : i64
-                                              (unsafe
-                                                (ptr-read
-                                                  (ptr-offset out-data (+ w 2))))]
-                                            [s3 : i64
-                                              (unsafe
-                                                (ptr-read
-                                                  (ptr-offset out-data (+ w 3))))]
-                                            (unless
-                                              (=
-                                                (bit-or
-                                                  (bit-or s0 s1)
-                                                  (bit-or s2 s3))
-                                                0)
-                                              (for [k
-                                                (iterator.range w (+ w 4))]
-                                                (let
-                                                  [bits : i64
-                                                    (bit-and
-                                                      (unsafe
-                                                        (ptr-read
-                                                          (ptr-offset
-                                                            out-data
-                                                            k)))
-                                                      (array-ref
-                                                        build-al.mask-words
-                                                        k))]
-                                                  (when
-                                                    (!= bits 0)
-                                                    (when
-                                                      (< k active-min)
-                                                      (set! active-min k))
-                                                    (set!
-                                                      (array-ref live-words k)
-                                                      bits)
-                                                    (set! active-words (+ k 1))
-                                                    (let
-                                                      [base : i64 (shl k 5)]
-                                                      (while (!= bits 0)
-                                                        (let
-                                                          [v : i64
-                                                            (+
-                                                              base
-                                                              (compiler-reg-low-bit-index32-nonzero
-                                                                bits))]
-                                                          (when
-                                                            (< v vars)
-                                                            (set!
-                                                              (array-ref
-                                                                run-end
-                                                                v)
-                                                              out-end)))
-                                                        (set!
-                                                          bits
-                                                          (bit-and
-                                                            bits
-                                                            (- bits 1))))))))))
-                                          (+= w 4))
-                                        (while (< w limit)
-                                          (let
-                                            [bits : i64
-                                              (bit-and
-                                                (unsafe
-                                                  (ptr-read
-                                                    (ptr-offset out-data w)))
-                                                (array-ref
-                                                  build-al.mask-words
-                                                  w))]
-                                            (when
-                                              (!= bits 0)
-                                              (when
-                                                (< w active-min)
-                                                (set! active-min w))
-                                              (set!
-                                                (array-ref live-words w)
-                                                bits)
-                                              (set! active-words (+ w 1))
-                                              (let
-                                                [base : i64 (shl w 5)]
-                                                (while (!= bits 0)
-                                                  (let
-                                                    [v : i64
-                                                      (+
-                                                        base
-                                                        (compiler-reg-low-bit-index32-nonzero
-                                                          bits))]
-                                                    (when
-                                                      (< v vars)
-                                                      (set!
-                                                        (array-ref run-end v)
-                                                        out-end)))
-                                                  (set!
-                                                    bits
-                                                    (bit-and bits (- bits 1)))))))
-                                          (+= w 1))))
+                                      (compiler-reg-selection-load-live-out!
+                                        (& build-al)
+                                        liveness
+                                        slot
+                                        word-count
+                                        vars
+                                        out-end
+                                        (&mut live-words)
+                                        (&mut run-end)
+                                        (&mut span)))
                                     (let
                                       [j : i64 (- m 1)]
                                       [p : i64 last-p]
@@ -4994,64 +4638,15 @@
                                                                 ubits))]
                                                           (when
                                                             (< u vars)
-                                                            (let
-                                                              [um : i64
-                                                                (shl
-                                                                  1
-                                                                  (bit-and u 31))]
-                                                              [lb : i64
-                                                                (array-ref
-                                                                  live-words
-                                                                  uw)]
-                                                              (when
-                                                                (=
-                                                                  (bit-and
-                                                                    lb
-                                                                    um)
-                                                                  0)
-                                                                (if add-uses-to-live?
-                                                                  (begin
-                                                                    (set!
-                                                                      (array-ref
-                                                                        live-words
-                                                                        uw)
-                                                                      (bit-or
-                                                                        lb
-                                                                        um))
-                                                                    (set!
-                                                                      (array-ref
-                                                                        run-end
-                                                                        u)
-                                                                      p)
-                                                                    (when
-                                                                      (<
-                                                                        uw
-                                                                        active-min)
-                                                                      (set!
-                                                                        active-min
-                                                                        uw))
-                                                                    (when
-                                                                      (>
-                                                                        (+ uw 1)
-                                                                        active-words)
-                                                                      (set!
-                                                                        active-words
-                                                                        (+ uw 1))))
-                                                                  (begin
-                                                                    (compiler-reg-segment-merge-desc!
-                                                                      (&mut
-                                                                        build-co)
-                                                                      u
-                                                                      p
-                                                                      p
-                                                                      p)
-                                                                    (compiler-reg-segment-merge-desc!
-                                                                      (&mut
-                                                                        build-al)
-                                                                      u
-                                                                      p
-                                                                      p
-                                                                      p)))))))
+                                                            (compiler-reg-ep-pair-use-touch!
+                                                              (&mut build-co)
+                                                              (&mut build-al)
+                                                              (&mut live-words)
+                                                              (&mut run-end)
+                                                              (&mut span)
+                                                              u
+                                                              p
+                                                              add-uses-to-live?)))
                                                         (set!
                                                           ubits
                                                           (bit-and
@@ -5066,265 +4661,36 @@
                                                         (& build-al)
                                                         vars
                                                         u)
-                                                      (let
-                                                        [uw : i64 (shr u 5)]
-                                                        [um : i64
-                                                          (shl 1 (bit-and u 31))]
-                                                        [lb : i64
-                                                          (array-ref
-                                                            live-words
-                                                            uw)]
-                                                        (when
-                                                          (= (bit-and lb um) 0)
-                                                          (if add-uses-to-live?
-                                                            (begin
-                                                              (set!
-                                                                (array-ref
-                                                                  live-words
-                                                                  uw)
-                                                                (bit-or lb um))
-                                                              (set!
-                                                                (array-ref
-                                                                  run-end
-                                                                  u)
-                                                                p)
-                                                              (when
-                                                                (<
-                                                                  uw
-                                                                  active-min)
-                                                                (set!
-                                                                  active-min
-                                                                  uw))
-                                                              (when
-                                                                (>
-                                                                  (+ uw 1)
-                                                                  active-words)
-                                                                (set!
-                                                                  active-words
-                                                                  (+ uw 1))))
-                                                            (begin
-                                                              (compiler-reg-segment-merge-desc!
-                                                                (&mut build-co)
-                                                                u
-                                                                p
-                                                                p
-                                                                p)
-                                                              (compiler-reg-segment-merge-desc!
-                                                                (&mut build-al)
-                                                                u
-                                                                p
-                                                                p
-                                                                p))))))))))))
+                                                      (compiler-reg-ep-pair-use-touch!
+                                                        (&mut build-co)
+                                                        (&mut build-al)
+                                                        (&mut live-words)
+                                                        (&mut run-end)
+                                                        (&mut span)
+                                                        u
+                                                        p
+                                                        add-uses-to-live?))))))))
                                         (-= j 1)
                                         (-= p 2)))
-                                    (let
-                                      [w : i64 active-min]
-                                      (while (<= (+ w 4) active-words)
-                                        (unless
-                                          (=
-                                            (bit-or
-                                              (bit-or
-                                                (array-ref live-words w)
-                                                (array-ref live-words (+ w 1)))
-                                              (bit-or
-                                                (array-ref live-words (+ w 2))
-                                                (array-ref live-words (+ w 3))))
-                                            0)
-                                          (for [k (iterator.range w (+ w 4))]
-                                            (let
-                                              [bits : i64
-                                                (array-ref live-words k)]
-                                              (when
-                                                (!= bits 0)
-                                                (set!
-                                                  (array-ref live-words k)
-                                                  0)
-                                                (let
-                                                  [base : i64 (shl k 5)]
-                                                  (while (!= bits 0)
-                                                    (let
-                                                      [v : i64
-                                                        (+
-                                                          base
-                                                          (compiler-reg-low-bit-index32-nonzero
-                                                            bits))]
-                                                      (when
-                                                        (< v vars)
-                                                        (let
-                                                          [re : i64
-                                                            (array-ref
-                                                              run-end
-                                                              v)]
-                                                          (compiler-reg-segment-merge-desc!
-                                                            (&mut build-co)
-                                                            v
-                                                            p-block
-                                                            re
-                                                            (+ p-block 1))
-                                                          (compiler-reg-segment-merge-desc!
-                                                            (&mut build-al)
-                                                            v
-                                                            p-block
-                                                            re
-                                                            (+ p-block 1)))))
-                                                    (set!
-                                                      bits
-                                                      (bit-and bits (- bits 1)))))))))
-                                        (+= w 4))
-                                      (while (< w active-words)
-                                        (let
-                                          [bits : i64 (array-ref live-words w)]
-                                          (when
-                                            (!= bits 0)
-                                            (set! (array-ref live-words w) 0)
-                                            (let
-                                              [base : i64 (shl w 5)]
-                                              (while (!= bits 0)
-                                                (let
-                                                  [v : i64
-                                                    (+
-                                                      base
-                                                      (compiler-reg-low-bit-index32-nonzero
-                                                        bits))]
-                                                  (when
-                                                    (< v vars)
-                                                    (let
-                                                      [re : i64
-                                                        (array-ref run-end v)]
-                                                      (compiler-reg-segment-merge-desc!
-                                                        (&mut build-co)
-                                                        v
-                                                        p-block
-                                                        re
-                                                        (+ p-block 1))
-                                                      (compiler-reg-segment-merge-desc!
-                                                        (&mut build-al)
-                                                        v
-                                                        p-block
-                                                        re
-                                                        (+ p-block 1)))))
-                                                (set!
-                                                  bits
-                                                  (bit-and bits (- bits 1)))))))
-                                        (+= w 1)))
+                                    (compiler-reg-ep-pair-flush-open!
+                                      (&mut build-co)
+                                      (&mut build-al)
+                                      (&mut live-words)
+                                      (& run-end)
+                                      span.lo
+                                      span.hi
+                                      vars
+                                      p-block)
                                     (when
                                       (>= slot 0)
-                                      (let
-                                        [p-in : i64
-                                          (compiler-reg-live-in-block-point
-                                            p-block)]
-                                        [in-set
-                                          (live.compiler-live-function-block-live-in-borrow
-                                            liveness
-                                            slot)]
-                                        [in-start : i64
-                                          (live.compiler-live-function-block-live-in-start
-                                            liveness
-                                            slot)]
-                                        [in-wc : i64
-                                          (live.compiler-live-set-word-count
-                                            in-set)]
-                                        [limit0 : i64
-                                          (if (< in-wc word-count)
-                                            in-wc
-                                            word-count)]
-                                        [limit : i64
-                                          (if (< mask-count limit0)
-                                            mask-count
-                                            limit0)]
-                                        [in-data : (MutPtr i64)
-                                          (live.compiler-live-set-word-data
-                                            in-set)]
-                                        [w : i64
-                                          (if (< in-start limit)
-                                            in-start
-                                            limit)]
-                                        (while (<= (+ w 4) limit)
-                                          (let
-                                            [s0 : i64
-                                              (unsafe
-                                                (ptr-read
-                                                  (ptr-offset in-data w)))]
-                                            [s1 : i64
-                                              (unsafe
-                                                (ptr-read
-                                                  (ptr-offset in-data (+ w 1))))]
-                                            [s2 : i64
-                                              (unsafe
-                                                (ptr-read
-                                                  (ptr-offset in-data (+ w 2))))]
-                                            [s3 : i64
-                                              (unsafe
-                                                (ptr-read
-                                                  (ptr-offset in-data (+ w 3))))]
-                                            (unless
-                                              (=
-                                                (bit-or
-                                                  (bit-or s0 s1)
-                                                  (bit-or s2 s3))
-                                                0)
-                                              (for [k
-                                                (iterator.range w (+ w 4))]
-                                                (let
-                                                  [bits : i64
-                                                    (bit-and
-                                                      (unsafe
-                                                        (ptr-read
-                                                          (ptr-offset in-data k)))
-                                                      (array-ref
-                                                        build-al.mask-words
-                                                        k))]
-                                                  [base : i64 (shl k 5)]
-                                                  (while (!= bits 0)
-                                                    (let
-                                                      [v : i64
-                                                        (+
-                                                          base
-                                                          (compiler-reg-low-bit-index32-nonzero
-                                                            bits))]
-                                                      (when
-                                                        (< v vars)
-                                                        (compiler-reg-segment-merge-desc!
-                                                          (&mut build-al)
-                                                          v
-                                                          p-in
-                                                          p-in
-                                                          p-in)))
-                                                    (set!
-                                                      bits
-                                                      (bit-and bits (- bits 1))))))))
-                                          (+= w 4))
-                                        (while (< w limit)
-                                          (let
-                                            [bits : i64
-                                              (bit-and
-                                                (unsafe
-                                                  (ptr-read
-                                                    (ptr-offset in-data w)))
-                                                (array-ref
-                                                  build-al.mask-words
-                                                  w))]
-                                            [base : i64 (shl w 5)]
-                                            (while (!= bits 0)
-                                              (let
-                                                [v : i64
-                                                  (+
-                                                    base
-                                                    (compiler-reg-low-bit-index32-nonzero
-                                                      bits))]
-                                                (when
-                                                  (< v vars)
-                                                  (compiler-reg-segment-merge-desc!
-                                                    (&mut build-al)
-                                                    v
-                                                    p-in
-                                                    p-in
-                                                    p-in)))
-                                              (set!
-                                                bits
-                                                (bit-and bits (- bits 1)))))
-                                          (+= w 1)))))))])
-                          (-= bi 1)))))))])
+                                      (compiler-reg-selection-seed-live-in!
+                                        (&mut build-al)
+                                        liveness
+                                        slot
+                                        p-block
+                                        word-count
+                                        vars)))))]))
+                        (-= bi 1))))))])
           (for [index (iterator.range 0 vars)]
             (when
               (compiler-reg-ep-selected? mask index)
@@ -7386,34 +6752,6 @@
           (& (compiler-reg-clobber-kind-points type-segment-bases func 1))
           (& (compiler-reg-clobber-kind-points type-segment-bases func 2))))]))
 
-(define (compiler-reg-ineligible-instr
-  [instr : (& ir.CompilerIrInstr)]
-  [set : live.CompilerLiveI64Set]) : live.CompilerLiveI64Set
-  (match instr
-    [(Alloc dst _) (live.compiler-live-set-insert set dst)]
-    [(AddrOf _ src _storage-words) (live.compiler-live-set-insert set src)]
-    ;; A GEP result is a computed scalar pointer (mut-ptr U8); like an AddrOf
-    ;; *destination* it is register-eligible. It only needs a memory home if its
-    ;; own address is taken, which the AddrOf arm above already covers (it marks
-    ;; the AddrOf *source* ineligible). Pinning every GEP result to a stack
-    ;; slot would leave the backend's register-home GEP fast path dead and
-    ;; force a scratch reload per dereference. A register-homed GEP is computed
-    ;; straight into its home with a single leaq and dereferenced directly, so
-    ;; it is left eligible here.
-    [_ set]))
-
-(define (compiler-reg-ineligible-instr-seq
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [set : live.CompilerLiveI64Set]) : live.CompilerLiveI64Set
-  (let
-    [slots : (__tl_dyn-array ir.CompilerIrInstr)
-      (owned_view.compiler-owned-reference-shared-view (& instrs.slots))]
-    [count : i64 instrs.len]
-    [out : live.CompilerLiveI64Set set]
-    (for [index (iterator.range 0 count)]
-      (set! out (compiler-reg-ineligible-instr (& (array-ref slots index)) out)))
-    out))
-
 (define (compiler-reg-ineligible-memory
   [blocks : (& ir.CompilerIrBlockList)]
   [set : live.CompilerLiveI64Set]) : live.CompilerLiveI64Set
@@ -8146,14 +7484,6 @@
               (set! (array-ref out.slots out.len) interval)
               (set! out.len (+ out.len 1)))))))
     out))
-
-(define (compiler-reg-candidates
-  [intervals : CompilerRegIntervalSeq]
-  [types : CompilerRegVarTypes]
-  [ineligible : (& ineligible live.CompilerLiveI64Set)]
-  [want-float : bool]) : CompilerRegIntervalSeq
-  (compiler-reg-candidate-sort
-    (compiler-reg-candidates-unsorted intervals types ineligible want-float)))
 
 (define (compiler-reg-vector-defs-instr
   [instr : (& ir.CompilerIrInstr)]
@@ -11304,28 +10634,6 @@
             (not (compiler-reg-tail-call-instr? instr)))]
         [else false])]))
 
-(define (compiler-reg-clobber-kind-points-seq
-  [type-segment-bases : i64]
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [point : i64]
-  [set : live.CompilerLiveI64Set]
-  [kind : i64]) : CompilerRegCallScan
-  (let
-    [slots : (__tl_dyn-array ir.CompilerIrInstr)
-      (owned_view.compiler-owned-reference-shared-view (& instrs.slots))]
-    [count : i64 instrs.len]
-    [p : i64 point]
-    [out : live.CompilerLiveI64Set set]
-    (for [index (iterator.range 0 count)]
-      (if (compiler-reg-clobber-instr-kind?
-        type-segment-bases
-        (& (array-ref slots index))
-        kind)
-        (set! out (live.compiler-live-set-insert out p))
-        unit)
-      (+= p 2))
-    (Scan p out)))
-
 (define (compiler-reg-clobber-kind-points-blocks
   [type-segment-bases : i64]
   [blocks : (& ir.CompilerIrBlockList)]
@@ -11417,27 +10725,6 @@
                 effective
                 (compiler-reg-call-word-range-mask low-bit high-bit))
               0)))))))
-
-(define (compiler-reg-call-set-in-range-words?
-  [set : (& set live.CompilerLiveI64Set)]
-  [start : i64]
-  [end : i64]
-  [word-index : i64]
-  [last-word : i64]) : bool
-  (if (> word-index last-word)
-    false
-    (if (compiler-reg-call-word-in-range?
-      (live.compiler-live-set-word-at-bounded set word-index)
-      (* word-index (live.compiler-live-set-word-bits))
-      start
-      end)
-      true
-      (compiler-reg-call-set-in-range-words?
-        set
-        start
-        end
-        (+ word-index 1)
-        last-word))))
 
 ;; Only the words holding positions inside `(start, end)` can answer yes, so the
 ;; scan starts and stops at those words instead of walking the whole set. Word
@@ -11667,29 +10954,6 @@
 ;; The DFS is a forest, not a single walk from entry: a block unreachable from
 ;; the entry is still emitted and still allocated, so a loop among unreachable
 ;; blocks is ranked rather than silently flattened to depth zero.
-(define (compiler-reg-loop-nest-terminator? [instr : (& ir.CompilerIrInstr)]) : bool
-  (match instr
-    [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _)
-         (TailCall _ _ _) (TailCallIndirect _ _ _) (Switch _ _ _ _)
-         (TotalEnumSwitch _ _ _ _ _))
-      true]
-    [(or (Call _ _ _ ty) (CallIndirect _ _ _ ty) (CallIndirectC _ _ _ ty))
-      (match ty
-        [(ast.AstType.Never) true]
-        [_ false])]
-    [_ false]))
-
-(define (compiler-reg-loop-nest-falls-through? [block : (& ir.CompilerIrBlock)]) : bool
-  (match block
-    [(Block _ instrs)
-      (let
-        [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-        (if (<= count 0)
-          true
-          (not
-            (compiler-reg-loop-nest-terminator?
-              (ir.compiler-ir-instr-seq-borrow instrs (- count 1))))))]))
-
 (define (compiler-reg-loop-nest-succ-bound-instr
   [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
@@ -13936,40 +13200,6 @@
             (set! lo (+ mid 1)))
           (set! hi (- mid 1)))))
     best))
-
-(define (compiler-reg-priority-band-value
-  [points : (& points (__tl_dyn-array i64))]
-  [block-count : i64]
-  [index : (& index CompilerRegIntervalIndex)]
-  [var : i64]) : i64
-  (let
-    [span : i64 (compiler-reg-priority-band-span)]
-    [local-span : i64 (compiler-reg-priority-local-span)]
-    [starts : (__tl_dyn-array i64) index.starts]
-    (if (or (< block-count 1) (< var 0) (>= var (array-length starts)))
-      (- span 1)
-      (let
-        [s : i64 (array-ref starts var)]
-        (if (< s 0)
-          (- span 1)
-          (let
-            [local? : bool
-              (if (= block-count 1)
-                true
-                (let
-                  [b : i64
-                    (compiler-reg-block-index-of-point points block-count s)]
-                  [e : i64 (array-ref index.ends var)]
-                  (or (= (+ b 1) block-count) (< e (array-ref points (+ b 1))))))]
-            (if local?
-              (let
-                [limit : i64 (- local-span 1)]
-                (-
-                  limit
-                  (if (> s limit)
-                    limit
-                    s)))
-              (- span 1))))))))
 
 ;; Rewrite `keys` in place from combined spill weights into worklist priority
 ;; keys: weight * band-span + band (see the layout note above).
@@ -16692,40 +15922,6 @@
             (+ base (compiler-reg-low-bit-index32 bits))
             weight)
           (set! bits (bit-and bits (- bits 1))))))))
-
-(define (compiler-reg-call-hole-max-ref-weights!
-  [maxw : (&mut maxw (__tl_dyn-array i64))]
-  [seq : (& seq ir.CompilerIrBlockSeq)]
-  [weights : (& weights (__tl_dyn-array i64))]) : unit
-  (let
-    [count : i64 (ir.compiler-ir-block-seq-count seq)]
-    (for [index (iterator.range 0 count)]
-      (match (ir.compiler-ir-block-seq-borrow seq index)
-        [(Block _ instrs)
-          (let
-            [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
-            [weight : i64 (array-ref weights index)]
-            [instr-count : i64 instrs.len]
-            (for [i (iterator.range 0 instr-count)]
-              (let
-                [instr : ir.CompilerIrInstr
-                  (compiler-reg-global-array-element-shared-view slots i)]
-                [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
-                [id-count : i64 (live.compiler-live-instr-use-ids! (& instr))]
-                (if (< id-count 0)
-                  (compiler-reg-call-hole-max-weight-set!
-                    maxw
-                    (& (live.compiler-live-instr-uses instr))
-                    weight)
-                  (compiler-reg-call-hole-max-weight-ids!
-                    maxw
-                    (& ids)
-                    id-count
-                    weight))
-                (compiler-reg-call-hole-max-weight-var!
-                  maxw
-                  (ir.compiler-ir-instr-dst instr)
-                  weight))))]))))
 
 ;; Kind-0 clobbers that are not their block's terminator. A tail call IS a
 ;; terminator -- nothing is live after it and control never returns -- so this
@@ -24823,22 +24019,6 @@
           (set! hi mid))))
     lo))
 
-;; Does any union entry overlap the segment [es-start, end)?
-(define (compiler-reg-live-union-segment-hits?
-  [entries : (& entries (__tl_dyn-array i64))]
-  [count : i64]
-  [es-start : i64]
-  [end : i64]) : bool
-  (if (= count 0)
-    false
-    (let
-      [above : i64 (compiler-reg-live-union-lower-bound entries count end)]
-      (if (= above 0)
-        false
-        (let
-          [prev : i64 (- above 1)]
-          (> (array-ref entries (+ (+ prev (+ prev prev)) 2)) es-start))))))
-
 ;; Does any resident of `reg-index` interfere with the segment sequence `segs`?
 (define (compiler-reg-live-union-interferes?
   [occupancy : (& CompilerRegGreedyOccupancy)]
@@ -25578,24 +24758,6 @@
               (set! bits (bit-and bits (- bits 1))))))))
     best))
 
-(define (compiler-reg-greedy-interferer-max-capped
-  [occupancy : (& occupancy CompilerRegGreedyOccupancy)]
-  [interval-index : (& interval-index CompilerRegIntervalIndex)]
-  [ref-counts : (& ref-counts (__tl_dyn-array i64))]
-  [evict-count : (& evict-count (__tl_dyn-array i64))]
-  [var : i64]
-  [reg-index : i64]
-  [acc : i64]) : i64
-  (compiler-reg-greedy-interferer-max-capped-cutoff
-    occupancy
-    interval-index
-    ref-counts
-    evict-count
-    var
-    reg-index
-    acc
-    (compiler-reg-greedy-evict-inf)))
-
 ;; ---------------------------------------------------------------------------
 ;; TRIED AND REJECTED (RG-1): a SECOND chance at the callee-saved pool.
 ;;
@@ -26076,29 +25238,10 @@
         (+= at 1)))
     at))
 
-(define (compiler-reg-greedy-weight-before?
-  [ref-counts : (& ref-counts (__tl_dyn-array i64))]
-  [a : i64]
-  [b : i64]) : bool
-  (let
-    [wa : i64
-      (if (< a (array-length ref-counts))
-        (array-ref ref-counts a)
-        0)]
-    [wb : i64
-      (if (< b (array-length ref-counts))
-        (array-ref ref-counts b)
-        0)]
-    (if (> wa wb)
-      true
-      (if (< wa wb)
-        false
-        (< a b)))))
-
 ;; Merge two adjacent sorted runs `[lo, mid)` and `[mid, hi)` of `src` into
-;; `dst`, taking from the RIGHT run only when its head is strictly
-;; `compiler-reg-greedy-weight-before?` the left head. That tie rule makes the
-;; merge stable.
+;; `dst`, taking from the RIGHT run only when its head is strictly before the
+;; left head (higher ref-count, breaking ties by lower var id). That tie rule
+;; makes the merge stable.
 (define (compiler-reg-greedy-merge-run!
   [src : (& src (__tl_dyn-array i64))]
   [dst : (&mut dst (__tl_dyn-array i64))]
@@ -29535,8 +28678,7 @@
   (xmm-call-points live.CompilerLiveI64Set)
   (group-seed live.CompilerLiveI64Set)
   (has-vector-mask? bool)
-  (has-binop? bool)
-  (has-call? bool))
+  (has-binop? bool))
 
 (define (compiler-reg-plan-scan-function
   [_type-segment-bases : i64]
@@ -29551,7 +28693,6 @@
             [total-points : i64 0]
             [has-vm? : bool false]
             [has-binop? : bool false]
-            [has-call? : bool false]
             (for [pi (iterator.range 0 params.len)]
               (match (ir.compiler-ir-param-seq-borrow params pi)
                 [(Param pname _ _)
@@ -29659,7 +28800,6 @@
                             [(or (Call _ _ _ _) (CallIndirect _ _ _ _)
                                  (CallIndirectC _ _ _ _) (CallCAbiStoreResult _)
                                  (CallIndirectCAbiStoreResult _))
-                              (set! has-call? true)
                               (compiler-reg-bit-builder-set!
                                 (&mut xmm-buf)
                                 pt-words
@@ -29672,7 +28812,6 @@
                                   p))]
                             [(SpmdCall _)
                               (set! has-vm? true)
-                              (set! has-call? true)
                               (compiler-reg-bit-builder-set!
                                 (&mut xmm-buf)
                                 pt-words
@@ -29700,8 +28839,7 @@
                 (compiler-reg-bit-builder-freeze (& xmm-buf))
                 (compiler-reg-bit-builder-freeze (& group-buf))
                 has-vm?
-                has-binop?
-                has-call?)))])]))
+                has-binop?)))])]))
 
 (define (compiler-reg-i64-array-has-one? [items : (& (__tl_dyn-array i64))]) : bool
   (let
@@ -33366,64 +32504,6 @@
 ;; merged id, and the backend recovers operand width from it), and a plan
 ;; interval must exist -- vars minted by the caller-save rewrite have none and
 ;; the walk never colors them.
-(define (compiler-reg-color-ep-hull-seq!
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [live-afters : (& live.CompilerLiveInstrSetVec)]
-  [point : i64]
-  [starts : (&mut starts (__tl_dyn-array i64))]
-  [ends : (&mut ends (__tl_dyn-array i64))]) : i64
-  (let
-    [slots : (__tl_dyn-array ir.CompilerIrInstr)
-      (owned_view.compiler-owned-reference-shared-view (& instrs.slots))]
-    [count : i64 instrs.len]
-    [after-items : (__tl_dyn-array live.CompilerLiveI64Set)
-      (owned_view.compiler-owned-reference-shared-view (& live-afters.items))]
-    [out-point : i64 point]
-    (for [index (iterator.range 0 count)]
-      (let
-        [instr : ir.CompilerIrInstr
-          (compiler-reg-global-array-element-shared-view slots index)]
-        [live-after : live.CompilerLiveI64Set
-          (if (< index (array-length after-items))
-            (compiler-reg-global-array-element-shared-view after-items index)
-            (live.compiler-live-set-empty))]
-        [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
-        [id-count : i64 (live.compiler-live-instr-use-ids-nophi! (& instr))]
-        (if (< id-count 0)
-          (begin
-            (compiler-reg-extend-set-words
-              starts
-              ends
-              (& (live.compiler-live-instr-defs (& instr)))
-              0
-              out-point)
-            (compiler-reg-extend-set-words
-              starts
-              ends
-              (& (live.compiler-live-instr-uses-nophi (& instr)))
-              0
-              out-point))
-          (begin
-            (compiler-reg-extend-interval
-              starts
-              ends
-              (ir.compiler-ir-instr-dst instr)
-              out-point)
-            (compiler-reg-extend-interval-ids!
-              starts
-              ends
-              (& ids)
-              id-count
-              out-point)))
-        (compiler-reg-extend-set-words
-          starts
-          ends
-          (& live-after)
-          0
-          (+ out-point 1))
-        (+= out-point 2)))
-    out-point))
-
 (define (compiler-reg-color-ep-hull-blocks!
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [liveness : (& liveness live.CompilerFunctionLiveness)]

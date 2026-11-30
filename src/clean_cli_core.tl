@@ -12,9 +12,13 @@
 (import stdlib.fs)
 (import build_cli_core)
 (import build_run_core as build_run)
+(import cli_event_core as events)
 (import cli_option_core as cli_option)
 (import compiler_load as load)
 (import stdlib.string)
+(import stdlib.sort)
+(import (sort.vec String) as clean_sort)
+(import compiler_diagnostic as diagnostic)
 (import source_text_core as source_text)
 (import stdlib.str_cat_runtime as str_cat)
 
@@ -48,78 +52,75 @@
     (string.eq path "\\")
     (clean-vcs-metadata-path? path)))
 
-(define (clean-file-exists? [path : (& path str)])
-  (:cold) : bool
-  (match (build_run.source-tool-try-file-exists? path)
-    [(OkIoBool exists) exists]
-    [(ErrIoBool _) false]))
-
 (define (clean-report [dry-run : bool] [path : String])
   (:cold) : unit
-  (io.print-format
-    "{}"
-    (str_cat.str-cat
-      (if dry-run
-        "Would remove: "
-        "Removed: ")
-      path
-      "\n")))
-
-(define (clean-remove-file [dry-run : bool] [path : String])
-  (:cold) : i64
-  (if (clean-file-exists? path)
-    (if dry-run
-      (begin
-        (clean-report true path)
-        0)
-      (match (build_run.source-tool-try-remove-file-if-exists path)
-        [(OkIoUnit)
-          (clean-report false path)
-          0]
-        [(ErrIoUnit error)
-          (io.print-error
-            (str_cat.str-cat
-              "clean: failed to remove file "
-              path
-              ": "
-              (io.error-message error)))
-          1]))
-    0))
-
-(define (clean-remove-dir [dry-run : bool] [path : String])
-  (:cold) : i64
-  (if (clean-file-exists? path)
-    (if dry-run
-      (begin
-        (clean-report true path)
-        0)
-      (match (build_run.source-tool-try-remove-dir-if-exists path)
-        [(OkIoUnit)
-          (clean-report false path)
-          0]
-        [(ErrIoUnit error)
-          (io.print-error
-            (str_cat.str-cat
-              "clean: failed to remove directory "
-              path
-              ": "
-              (io.error-message error)))
-          1]))
-    0))
+  (events.write-report
+    (&
+      (str_cat.str-cat
+        (if dry-run
+          "Would remove: "
+          "Removed: ")
+        path
+        "\n"))))
 
 (define (clean-report-error
-  [prefix : String]
-  [path : String]
+  [prefix : (& str)]
+  [path : (& str)]
   [error : io.IoError])
   (:cold) : i64
-  (io.print-error (str_cat.str-cat prefix path ": " (io.error-message error)))
+  (events.report-error
+    (str_cat.str-cat
+      (string.copy prefix)
+      (string.copy path)
+      ": "
+      (io.error-message error)))
   1)
+
+(define (clean-remove [path : (& str)] [directory? : bool] [announce? : bool])
+  (:cold) : i64
+  (match (if directory?
+    (fs.try-remove-dir path)
+    (fs.try-remove-file path))
+    [(OkIoUnit)
+      (when
+        (events.enabled?)
+        (with-scratch
+          (let
+            [out : events.EventRecord (events.begin-record "artifact-removed")]
+            (events.string-field (&mut out) "path" path)
+            (events.finish-record! out))))
+      (when announce? (clean-report false (string.copy path)))
+      0]
+    [(ErrIoUnit (IoNotFound _)) 0]
+    [(ErrIoUnit error)
+      (clean-report-error
+        (if directory?
+          "clean: failed to remove directory "
+          "clean: failed to remove file ")
+        path
+        error)]))
+
+(define (clean-remove-output
+  [dry-run : bool]
+  [path : String]
+  [directory? : bool])
+  (:cold) : i64
+  (match (io.try-file-exists? (& path))
+    [(ErrIoBool error)
+      (clean-report-error "clean: failed to inspect " (& path) error)]
+    [(OkIoBool exists)
+      (cond
+        [(not exists) 0]
+        [dry-run
+          (clean-report true path)
+          0]
+        [else (clean-remove path directory? true)])]))
 
 (define (clean-remove-tree-entry [path : String])
   (:cold) : i64
   (if (clean-vcs-metadata-path? path)
     (begin
-      (io.print-error
+      (events.report-error
         (str_cat.str-cat "clean: refusing VCS metadata path " path ""))
       1)
     (match (fs.try-file-kind-no-follow (& path))
@@ -128,13 +129,9 @@
       [(OkFsFileKind kind)
         (cond
           [(fs.file-kind-directory? kind) (clean-remove-tree-dir path)]
-          [(fs.file-kind-regular? kind)
-            (match (build_run.source-tool-try-remove-file-if-exists path)
-              [(OkIoUnit) 0]
-              [(ErrIoUnit error)
-                (clean-report-error "clean: failed to remove file " path error)])]
+          [(fs.file-kind-regular? kind) (clean-remove path false false)]
           [else
-            (io.print-error
+            (events.report-error
               (str_cat.str-cat
                 "clean: refusing symbolic link or special filesystem node "
                 path
@@ -160,33 +157,30 @@
       (clean-report-error "clean: failed to read directory " path error)]
     [(OkIoStringVector entries)
       (let
-        [status : i64 (clean-remove-tree-entries path entries)]
-        (if (not (= status 0))
-          status
-          (match (build_run.source-tool-try-remove-dir-if-exists path)
-            [(OkIoUnit) 0]
-            [(ErrIoUnit error)
-              (clean-report-error
-                "clean: failed to remove directory "
-                path
-                error)])))]))
+        [sorted : fs.FsStringVector entries]
+        (clean_sort.sort! (&mut sorted.items) sort.string-less?)
+        (let
+          [status : i64 (clean-remove-tree-entries path sorted)]
+          (if (= status 0)
+            (clean-remove path true false)
+            status)))]))
 
 (define (clean-remove-tree [dry-run : bool] [path : String])
   (:cold) : i64
-  (if (not (clean-file-exists? path))
-    0
-    (if dry-run
-      (begin
-        (clean-report true path)
-        0)
-      (let
-        [status : i64
-          (clean-remove-tree-entry (owned_view.compiler-owned-shared-view path))]
-        (if (= status 0)
-          (begin
-            (clean-report false path)
-            0)
-          status)))))
+  (match (io.try-file-exists? (& path))
+    [(ErrIoBool error)
+      (clean-report-error "clean: failed to inspect " (& path) error)]
+    [(OkIoBool exists)
+      (cond
+        [(not exists) 0]
+        [dry-run
+          (clean-report true path)
+          0]
+        [else
+          (let
+            [status : i64 (clean-remove-tree-entry (string.copy (& path)))]
+            (when (= status 0) (clean-report false path))
+            status)])]))
 
 (define (clean-merge-status [left : i64] [right : i64])
   (:cold) : i64
@@ -207,7 +201,7 @@
   [path : String])
   (:cold) : i64
   (if (clean-source-artifact-safe? source path)
-    (clean-remove-file dry-run path)
+    (clean-remove-output dry-run path false)
     0))
 
 (define (clean-source [source : String] [dry-run : bool])
@@ -315,9 +309,9 @@
   [path : String])
   (:cold) : i64
   (if (clean-package-artifact-safe? manifest-dir name path)
-    (clean-remove-file dry-run path)
+    (clean-remove-output dry-run path false)
     (begin
-      (io.print-error
+      (events.report-error
         (str_cat.str-cat "clean: refusing unsafe artifact path " path ""))
       1)))
 
@@ -346,9 +340,9 @@
   [path : String])
   (:cold) : i64
   (if (clean-package-artifact-safe? manifest-dir name path)
-    (clean-remove-dir dry-run path)
+    (clean-remove-output dry-run path true)
     (begin
-      (io.print-error
+      (events.report-error
         (str_cat.str-cat "clean: refusing unsafe artifact path " path ""))
       1)))
 
@@ -503,7 +497,7 @@
           (clean-package-name-safe?
             (owned_view.compiler-owned-shared-view name)))
           (begin
-            (io.print-error
+            (events.report-error
               (str_cat.str-cat "clean: refusing unsafe package name " name ""))
             1)
           (clean-merge-status
@@ -518,6 +512,17 @@
               dry-run
               (pkg_profile.PackageProfile.Release)))))]))
 
+(define (clean-missing-manifest)
+  (:cold) : i64
+  (let
+    [diag : diagnostic.CompilerDiagnostic
+      (load.compiler-load-missing-package-manifest-diagnostic
+        "clean: could not find typelisp.pkg from '.' or any parent directory")]
+    (if (events.machine?)
+      (diagnostic.compiler-diagnostic-emit! (& diag) "")
+      (io.print-error (load.compiler-load-render-package-diagnostic diag)))
+    1))
+
 (define (clean-package
   [manifest-path : String]
   [has-manifest : bool]
@@ -527,12 +532,7 @@
     [resolved-manifest : load.CompilerLoadMaybePath
       (load.compiler-load-select-manifest-path manifest-path has-manifest)]
     (match resolved-manifest
-      [(CompilerLoadNoPath)
-        (io.print-error
-          (load.compiler-load-render-package-diagnostic
-            (load.compiler-load-missing-package-manifest-diagnostic
-              "clean: could not find typelisp.pkg from '.' or any parent directory")))
-        1]
+      [(CompilerLoadNoPath) (clean-missing-manifest)]
       [(CompilerLoadSomePath path) (clean-package-from-path path dry-run)])))
 
 (define (clean-experiments-artifact-path
@@ -571,7 +571,7 @@
         (if (clean-experiments-artifact-safe? manifest-path path)
           (clean-remove-tree dry-run path)
           (begin
-            (io.print-error
+            (events.report-error
               (str_cat.str-cat
                 "clean: refusing unsafe experiment artifact path "
                 path
@@ -587,23 +587,17 @@
     [resolved-manifest : load.CompilerLoadMaybePath
       (load.compiler-load-select-manifest-path manifest-path has-manifest)]
     (match resolved-manifest
-      [(CompilerLoadNoPath)
-        (io.print-error
-          (load.compiler-load-render-package-diagnostic
-            (load.compiler-load-missing-package-manifest-diagnostic
-              "clean: could not find typelisp.pkg from '.' or any parent directory")))
-        1]
+      [(CompilerLoadNoPath) (clean-missing-manifest)]
       [(CompilerLoadSomePath path) (clean-experiments-from-path path dry-run)])))
+
+(define (clean-cli-options) : String
+  "--dry-run --experiments --manifest-path <file>")
 
 (define (clean-config-from [idx : i64] [count : i64])
   (:cold) : ResultCleanConfig
   (let
     [args : cli_option.CliArgs
-      (cli_option.cli-args
-        "clean"
-        "--dry-run --experiments --manifest-path <file>"
-        idx
-        count)]
+      (cli_option.cli-args "clean" (clean-cli-options) idx count)]
     [source : String ""]
     [has-source : bool false]
     [manifest : String ""]
@@ -657,5 +651,5 @@
         [(Experiments manifest has-manifest dry-run)
           (clean-experiments manifest has-manifest dry-run)])]
     [(Err message)
-      (io.print-error message)
+      (events.report-error message)
       1]))

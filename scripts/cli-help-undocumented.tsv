@@ -17,6 +17,7 @@ build	--resolved-dep	internal: passes an already-resolved dependency path to a w
 build	--graph-debug	internal: preserves the parent graph debug setting to the package worker
 build	--package-metadata	internal: passes the acquired manifest identity and digest to the package worker
 build	--package-link	internal: passes a manifest native link declaration to the package worker
+build	--worker-cache-remote	internal: passes the checkout URL component and its redaction policy to the package worker
 build	--worker-lock-controls	internal: passes the submitting command's package lock test controls
 build	--worker-extra-tli	internal: transfers a captured extra TLI location to a package worker
 build	--worker-entry-boundary	internal: preserves the admitted package entry directory boundary

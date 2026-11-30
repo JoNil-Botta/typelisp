@@ -1531,6 +1531,20 @@
       (try (package-edit-publish controls area old desired)))
     (Ok (Replaced (string.copy (& old.lock.path))))))
 
+(define (package-lock-event!
+  [path : (& str)]
+  [alias : (& str)]
+  [outcome : (& str)]) : unit
+  (when
+    (events.enabled?)
+    (with-scratch
+      (let
+        [out : events.EventRecord (events.begin-record "package-lock")]
+        (events.string-field (&mut out) "path" path)
+        (events.nullable-string-field (&mut out) "dependency" alias)
+        (events.string-field (&mut out) "outcome" outcome)
+        (events.finish-record! out)))))
+
 (define (package-edit-commit-validated
   [controls : (& lock_controls.PackageLockTestControls)]
   [old : (& PackageEditSnapshot)]
@@ -1551,6 +1565,19 @@
         old
         desired
         validate-lock)]
+    ;; Report the lock writer's decision while it still owns the guard.
+    ;; Cleanup or release can subsequently fail after successful publication.
+    [_
+      (match validate-lock
+        [(CanonicalLock)
+          (match (& result)
+            [(Ok outcome)
+              (match outcome
+                [(Unchanged path) (package-lock-event! path "" "unchanged")]
+                [(Reused path) (package-lock-event! path "" "reused")]
+                [(Replaced path) (package-lock-event! path "" "published")])]
+            [(Err _) unit])]
+        [(CallerLock _) unit])]
     [cleanup
       : ResultPackageLockString
       ;; A published journal belongs to recovery, including on error.

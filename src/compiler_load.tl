@@ -18185,7 +18185,7 @@
                   (& (array-ref compiler-load-active-session-state.manifests i))
                   (& dir))]
               (when (>= present 0) (return (= present 1))))))))
-    (io.file-exists? (string.copy path))))
+    (not (compiler-load-source-absent? path))))
 
 (define (compiler-load-manifest-source [path : (& str)]) : io.ResultIoString
   (let

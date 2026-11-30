@@ -57,56 +57,60 @@
   (:cold) : String
   "(cfg test (import stdlib.test))\n\n(define (answer) : i64\n  42)\n\n(test answer-is-42 (test.assert-i64-eq (answer) 42 \"answer should be 42\"))")
 
-(define (scaffold-try-mkdir [path : (& path str)])
-  (:cold) : io.ResultIoUnit
-  (fs.try-mkdir path))
-
 (define (scaffold-try-write-file [path : (& path str)] [contents : String])
   (:cold) : io.ResultIoUnit
   (io.try-write-file path (byte_buf.str-as-bytes (& contents))))
 
 ;; Create a directory, treating an already-existing one as success. A genuine
 ;; create failure is an error.
-(define (scaffold-ensure-dir [path : String])
+(define (scaffold-ensure-dir [path : (& str)])
   (:cold) : io.ResultIoUnit
-  (match (scaffold-try-mkdir path)
+  (match (fs.try-mkdir path)
     [(OkIoUnit) OkIoUnit]
-    [(ErrIoUnit _)
-      (if (io.file-exists? (owned_view.compiler-owned-shared-view path))
-        OkIoUnit
-        (scaffold-try-mkdir path))]))
+    [(ErrIoUnit create-error)
+      (match (fs.try-file-kind path)
+        [(OkFsFileKind kind)
+          (if (fs.file-kind-directory? kind)
+            OkIoUnit
+            (ErrIoUnit create-error))]
+        [(ErrFsFileKind (IoNotFound _)) (ErrIoUnit create-error)]
+        [(ErrFsFileKind probe-error) (ErrIoUnit probe-error)])]))
+
+(define (scaffold-report-io-error [prefix : String] [error : io.IoError])
+  (:cold) : i64
+  (events.report-error (str_cat.str-cat prefix (io.error-message error) "\n"))
+  1)
 
 ;; Write `contents` to `path`, refusing to overwrite an existing file.
 (define (scaffold-write-new
   [path : String]
   [contents : String]
   [name : (& str)]
-  [artifact-kind : (& str)])
+  [artifact-kind : (& str)]
+  [keep-existing? : bool])
   (:cold) : i64
-  (if (io.file-exists? (owned_view.compiler-owned-shared-view path))
-    (begin
-      (events.report-error
-        (str_cat.str-cat
-          "scaffold: refusing to overwrite existing file: "
-          path
-          "\n"))
-      1)
-    (match (scaffold-try-write-file path contents)
-      [(OkIoUnit)
-        (events.artifact! name "" "" artifact-kind path true)
-        0]
-      [(ErrIoUnit _)
-        (events.report-error
-          (str_cat.str-cat "scaffold: could not write " path "\n"))
-        1])))
-
-;; Create the package-local build-output ignore without changing an existing
-;; repository policy during `typelisp init`.
-(define (scaffold-write-gitignore [path : String] [name : (& str)])
-  (:cold) : i64
-  (if (io.file-exists? (owned_view.compiler-owned-shared-view path))
-    0
-    (scaffold-write-new path "/target/\n" name "scaffold-ignore")))
+  (match (io.try-file-exists? (& path))
+    [(ErrIoBool error)
+      (scaffold-report-io-error "scaffold: could not inspect file: " error)]
+    [(OkIoBool exists)
+      (if exists
+        (if keep-existing?
+          0
+          (begin
+            (events.report-error
+              (str_cat.str-cat
+                "scaffold: refusing to overwrite existing file: "
+                path
+                "\n"))
+            1))
+        (match (scaffold-try-write-file path contents)
+          [(OkIoUnit)
+            (events.artifact! name "" "" artifact-kind path true)
+            0]
+          [(ErrIoUnit _)
+            (events.report-error
+              (str_cat.str-cat "scaffold: could not write " path "\n"))
+            1]))]))
 
 ;; Create `root/src/`, then write the manifest, entry source, and build-output
 ;; ignore.
@@ -129,11 +133,11 @@
       (if is-lib
         (scaffold-lib-source)
         (scaffold-bin-source))]
-    (match (scaffold-ensure-dir (owned_view.compiler-owned-shared-view src-dir))
-      [(ErrIoUnit _)
-        (events.report-error
-          (str_cat.str-cat "scaffold: could not create directory " src-dir "\n"))
-        1]
+    (match (scaffold-ensure-dir (& src-dir))
+      [(ErrIoUnit error)
+        (scaffold-report-io-error
+          "scaffold: could not create directory: "
+          error)]
       [(OkIoUnit)
         (let
           [pkg-code : i64
@@ -144,15 +148,26 @@
                 (owned_view.compiler-owned-shared-view kind)
                 entry)
               (& name)
-              "package-manifest")]
+              "package-manifest"
+              false)]
           (if (= pkg-code 0)
             (let
               [src-code : i64
-                (scaffold-write-new src-path source (& name) "package-source")]
+                (scaffold-write-new
+                  src-path
+                  source
+                  (& name)
+                  "package-source"
+                  false)]
               (if (= src-code 0)
                 (let
                   [gitignore-code : i64
-                    (scaffold-write-gitignore gitignore-path (& name))]
+                    (scaffold-write-new
+                      gitignore-path
+                      "/target/\n"
+                      (& name)
+                      "scaffold-ignore"
+                      true)]
                   (if (= gitignore-code 0)
                     (begin
                       (events.write-report
@@ -175,11 +190,11 @@
       (events.report-error
         (str_cat.str-cat "scaffold: invalid package name: " name "\n"))
       2)
-    (match (scaffold-ensure-dir (owned_view.compiler-owned-shared-view name))
-      [(ErrIoUnit _)
-        (events.report-error
-          (str_cat.str-cat "scaffold: could not create directory " name "\n"))
-        1]
+    (match (scaffold-ensure-dir (& name))
+      [(ErrIoUnit error)
+        (scaffold-report-io-error
+          "scaffold: could not create directory: "
+          error)]
       [(OkIoUnit)
         (scaffold-emit (owned_view.compiler-owned-shared-view name) name is-lib)])))
 

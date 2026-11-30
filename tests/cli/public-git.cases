@@ -334,7 +334,7 @@ file -x {{project}}/typelisp.pkg
   (version "0.1.0")
   (kind bin)
   (dependencies
-    (remote (github "a/b" (rev "{{rev}}")))))
+    (remote (github "a/lib_x86" (rev "{{rev}}")))))
 end-file
 file {{project}}/src/main.tl
 (import remote.src.lib as remote)
@@ -374,7 +374,8 @@ stderr empty
 step lock-replay-events
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git-offline.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked > "{{dir}}/events"
 exit 0
-sh jq -e -s 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "git-cache" or .kind == "package-lock") | [.kind,.dependency,.outcome]] == [["git-cache","remote","hit"],["package-lock","remote","replayed"]]) and all(.[]; .kind != "git-invocation") and any(.[]; .kind == "artifact" and .package == "pin_dep" and (.path | contains("https_x3a_"))) and ([.[] | select(.kind == "command-status")] | length == 1) and .[-1].kind == "command-status" and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+sh jq -e -s 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "git-cache" or .kind == "package-lock") | [.kind,.dependency,.outcome]] == [["git-cache","remote","hit"],["package-lock","remote","replayed"]]) and all(.[]; .kind != "git-invocation") and any(.[]; .kind == "artifact" and .package == "pin_dep" and .artifact_kind == "tli" and (.path | contains("a_x2f_lib_x86_x2e_git"))) and ([.[] | select(.kind == "command-status")] == [{"schema_version":1,"kind":"command-status","command":"build","exit_code":0}]) and .[-1].kind == "command-status"' "{{dir}}/events" >/dev/null
+sh CCV_artifact=$(jq -er 'select(.kind == "artifact" and .package == "pin_dep" and .artifact_kind == "tli") | .path' "{{dir}}/events"); test -n "$CCV_artifact" && head -c 1 "$CCV_artifact" >/dev/null
 test ! -f "{{dir}}/git-offline.log"
 step unchanged-lock-events
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git-offline.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
@@ -424,7 +425,7 @@ test ! -e "{{project}}/typelisp.lock"
 step cached-publication
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git-offline.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
 exit 0
-sh jq -e -s 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "git-cache" or .kind == "package-lock") | [.kind,.outcome]] == [["git-cache","hit"],["package-lock","published"]]) and any(.[]; .kind == "artifact" and (.path | contains("<redacted-remote>"))) and ([.[] | select(.kind == "artifact") | [.package,.path,.artifact_kind]] | length == (unique | length)) and ([.[] | select(.kind == "command-status")] | length == 1) and .[-1].kind == "command-status" and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+sh jq -e -s 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "git-cache" or .kind == "package-lock") | [.kind,.outcome]] == [["git-cache","hit"],["package-lock","published"]]) and ([.[] | select(.kind == "artifact" and .package == "pin_dep")] | length > 0 and all(.[]; .path | contains("<redacted-remote>"))) and ([.[] | select(.kind == "artifact") | [.package,.path,.artifact_kind]] | length == (unique | length)) and ([.[] | select(.kind == "command-status")] == [{"schema_version":1,"kind":"command-status","command":"build","exit_code":0}]) and .[-1].kind == "command-status"' "{{dir}}/events" >/dev/null
 in file {{dir}}/events
 not-contains url-secret
 test ! -e "{{dir}}/git-offline.log"

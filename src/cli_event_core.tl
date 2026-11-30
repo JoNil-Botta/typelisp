@@ -14,6 +14,16 @@
 (define event-write-status : i64
   0)
 
+(defstruct CacheRemote
+  (component String)
+  (public? bool))
+
+(define cache-remote : CacheRemote
+  (CacheRemote "" false))
+
+(define (set-cache-remote! [remote : CacheRemote]) : unit
+  (set! cache-remote remote))
+
 (define (enabled?) : bool
   (and event-mode (= event-write-status 0)))
 
@@ -172,7 +182,10 @@
 
 ;; Remote URLs can enter diagnostics directly or through the reversible
 ;; cache path encoding. Mask them before escaping and before worker relay.
-(define (json-quote [out : (&mut EventRecord)] [value : (& str)]) : unit
+(define (json-quote-with-cache-path
+  [out : (&mut EventRecord)]
+  [value : (& str)]
+  [cache-path? : bool]) : unit
   (append out "\"")
   (let
     [prefix : String "https_x3a__x2f__x2f_github_x2e_com_x2f_"]
@@ -197,7 +210,18 @@
                 (package_cache.package-cache-safe-code?
                   (cast (string.string-ref value remote-end) : i64)))
                 (+= remote-end 1))
-              (if (public-github-cache-component? value remote-start remote-end)
+              (if (if (and
+                cache-path?
+                (or
+                  (= index 0)
+                  (remote-path-separator? (string.string-ref value (- index 1))))
+                (< remote-end limit)
+                (remote-path-separator? (string.string-ref value remote-end))
+                (string.eq
+                  (& cache-remote.component)
+                  (string.substring-view value index (- remote-end index))))
+                cache-remote.public?
+                (public-github-cache-component? value remote-start remote-end))
                 (set! index (- remote-end 1))
                 (set! end remote-end)))]
           [else unit])
@@ -214,6 +238,9 @@
       out
       (string.substring-view value start (- limit start))))
   (append out "\""))
+
+(define (json-quote [out : (&mut EventRecord)] [value : (& str)]) : unit
+  (json-quote-with-cache-path out value false))
 
 (define (begin-record [kind : (& str)]) : EventRecord
   (let
@@ -237,6 +264,13 @@
   [value : (& str)]) : unit
   (field out key)
   (json-quote out value))
+
+(define (cache-path-field
+  [out : (&mut EventRecord)]
+  [key : (& str)]
+  [path : (& str)]) : unit
+  (field out key)
+  (json-quote-with-cache-path out path true))
 
 (define (int-field [out : (&mut EventRecord)] [key : (& str)] [value : i64]) : unit
   (field out key)
@@ -293,7 +327,7 @@
         (nullable-string-field (&mut out) "target" target)
         (nullable-string-field (&mut out) "profile" profile)
         (string-field (&mut out) "artifact_kind" artifact-kind)
-        (string-field (&mut out) "path" path)
+        (cache-path-field (&mut out) "path" path)
         (string-field
           (&mut out)
           "state"

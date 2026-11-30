@@ -127,8 +127,8 @@
 
 (defenum BuildPackageSourceProvenance
   (Local)
-  ;; Declared dependency alias followed by its locked physical checkout root.
-  (Fetched String String))
+  ;; Declared alias, locked physical checkout root, and its event redaction policy.
+  (Fetched String String events.CacheRemote))
 
 (defstruct BuildPackageGraphNode
   (manifest-path String)
@@ -534,7 +534,7 @@
            --debug|-g|--backtrace --manifest-path <file> --backend-mode <mode>
             --locked --update-lock --resolved-dep <alias> <path>
             --package-metadata <name> <version> <kind> <entry> <digest>
-            --package-link <scope> <field> <value>
+            --package-link <scope> <field> <value> --worker-cache-remote <component> <public>
             --worker-tools <linker> <cc> <archiver> <cwd> <as-origin> <link-origin> <cc-origin> <ar-origin>
             --worker-tool-env <role> <name> <value> --worker-stdlib-env <root>
             --worker-invocation <cwd> <stdlib> <exe> <remap> <temp> <lazy> <unified> <image> <verify> <force-source> <temp-origin> <lazy-origin> <image-origin> <program-origin> <git>
@@ -618,6 +618,12 @@
             (&mut inputs)
             (&mut args))
           unit]
+        [(string.eq args.name "--worker-cache-remote")
+          (let
+            [component : String (cli_option.cli-args-value-at (& args) 1)]
+            [public : String (cli_option.cli-args-value-at (& args) 2)]
+            (events.set-cache-remote!
+              (events.CacheRemote component (string.eq public "1"))))]
         [(string.eq args.name "--worker-lock-controls")
           (set!
             options.paths.lock-controls
@@ -1110,6 +1116,29 @@
       (build-package-dep-root manifest-dir dep)
       "typelisp.pkg")))
 
+(define (build-package-cache-remote [path : (& str)])
+  (:cold) : events.CacheRemote
+  (unless (events.machine?) (return (events.CacheRemote "" false)))
+  (let
+    [owner-start : i64 (string.string-length "https://github.com/")]
+    [hash : i64 (string.index-of-byte path 0 (cast '#' : u8))]
+    (unless (> hash owner-start) (return (events.CacheRemote "" false)))
+    (let
+      [remote : String (string.substring path 0 hash)]
+      [slash : i64 (build-string-index-from (& remote) '/' owner-start hash)]
+      [public? : bool
+        (and
+          (> slash owner-start)
+          (load.compiler-load-github-component-valid?
+            (string.substring-view (& remote) owner-start (- slash owner-start)))
+          (load.compiler-load-github-component-valid?
+            (string.substring-view (& remote) (+ slash 1) (- hash (+ slash 1)))))]
+      ;; The cache encoding leaves underscores literal. Classify the URL
+      ;; before encoding, where URL punctuation and literal names are distinct.
+      (events.CacheRemote
+        (package_cache_core.package-cache-escape-component (& remote))
+        public?))))
+
 (define (build-package-dep-provenance
   [manifest-dir : String]
   [declared : load.CompilerPkgDep]
@@ -1117,7 +1146,13 @@
   (:cold) : BuildPackageSourceProvenance
   (if (load.compiler-load-github-dependency-path?
     (& (string.copy declared.path)))
-    (Fetched declared.alias (build-package-dep-root manifest-dir resolved))
+    (let
+      [remote : events.CacheRemote
+        (build-package-cache-remote (& declared.path))]
+      (Fetched
+        declared.alias
+        (build-package-dep-root manifest-dir resolved)
+        remote))
     (Local)))
 
 (define (build-package-checkout-result
@@ -1134,7 +1169,7 @@
   (:cold) : ResultBuildPackageString
   (match provenance
     [(Local) (Ok "")]
-    [(Fetched alias checkout-root)
+    [(Fetched alias checkout-root _)
       (let
         [_
           (try
@@ -1153,7 +1188,7 @@
   (:cold) : ResultBuildPackageString
   (match provenance
     [(Local) (Ok "")]
-    [(Fetched _ checkout-root)
+    [(Fetched _ checkout-root _)
       (let
         [_
           (try
@@ -3112,7 +3147,7 @@
   (:cold) : ResultBuildPackageString
   (match node.provenance
     [(Local) (Ok "")]
-    [(Fetched _ checkout-root)
+    [(Fetched _ checkout-root _)
       (let
         [index : i64 0]
         [result : ResultBuildPackageString (Ok "")]
@@ -7240,7 +7275,7 @@
         (let
           [out : events.EventRecord (events.begin-record "package-result")]
           (events.string-field (&mut out) "package" name)
-          (events.string-field (&mut out) "manifest_path" manifest-path)
+          (events.cache-path-field (&mut out) "manifest_path" manifest-path)
           (events.string-field (&mut out) "target" target)
           (events.string-field (&mut out) "profile" profile)
           (events.int-field (&mut out) "exit_code" status)
@@ -7921,7 +7956,8 @@
   [manifest : (& load.CompilerPkgManifest)]
   [config : (& load.ResolvedCompilerConfig)]
   [graph-options : (& cli_option.CliCompileOptions)]
-  [lock-policy : BuildPackageLockPolicy])
+  [lock-policy : BuildPackageLockPolicy]
+  [provenance : (& BuildPackageSourceProvenance)])
   (:cold) : process.ProcessCommand
   (let
     [args : process.ProcessStringList
@@ -7933,6 +7969,21 @@
         lock-policy
         manifest)]
     (set! args (build_run_core.source-tool-worker-append-tools args tools))
+    (match provenance
+      [(Fetched _ _ remote)
+        (unless
+          (string.eq (& remote.component) "")
+          (set!
+            args
+            (build_run_core.source-tool-args-append
+              (build_run_core.source-tool-worker-append-option
+                args
+                "--worker-cache-remote"
+                (string.copy (& remote.component)))
+              (if remote.public?
+                "1"
+                "0"))))]
+      [(Local) unit])
     (process.command-with-cwd
       (process.command
         (string.copy (& graph-options.paths.executable))
@@ -8219,7 +8270,8 @@
         (& manifest)
         (& resolved)
         options
-        lock-policy)]
+        lock-policy
+        (& node.provenance))]
     [_
       (try
         (build-package-validate-graph-node-checkout
@@ -8555,18 +8607,29 @@
                     (& manifest.settings)
                     (& (load.compiler-load-dirname (& manifest-path)))
                     options)]
-                (build-package-emit-one-mode
-                  tools
-                  manifest-path
-                  (owned_view.compiler-owned-shared-view manifest)
-                  resolved
-                  lock-policy
-                  options
-                  (build_run_core.source-tool-link-inputs-empty)
-                  (load.compiler-pkg-deps-list manifest.deps)
-                  (owned_view.compiler-owned-shared-view producer-identity)
-                  announce
-                  interface-only))])]
+                (match (& node.provenance)
+                  [(Fetched _ _ remote)
+                    (events.set-cache-remote!
+                      (events.CacheRemote
+                        (string.copy (& remote.component))
+                        remote.public?))]
+                  [(Local) unit])
+                (let
+                  [result : i64
+                    (build-package-emit-one-mode
+                      tools
+                      manifest-path
+                      (owned_view.compiler-owned-shared-view manifest)
+                      resolved
+                      lock-policy
+                      options
+                      (build_run_core.source-tool-link-inputs-empty)
+                      (load.compiler-pkg-deps-list manifest.deps)
+                      (owned_view.compiler-owned-shared-view producer-identity)
+                      announce
+                      interface-only)]
+                  (events.set-cache-remote! (events.CacheRemote "" false))
+                  result))])]
         (if (= node-status 0)
           (+= index 1)
           (begin

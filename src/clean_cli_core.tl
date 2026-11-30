@@ -52,12 +52,6 @@
     (string.eq path "\\")
     (clean-vcs-metadata-path? path)))
 
-(define (clean-file-exists? [path : (& path str)])
-  (:cold) : bool
-  (match (build_run.source-tool-try-file-exists? path)
-    [(OkIoBool exists) exists]
-    [(ErrIoBool _) false]))
-
 (define (clean-report [dry-run : bool] [path : String])
   (:cold) : unit
   (events.write-report
@@ -111,13 +105,16 @@
   [path : String]
   [directory? : bool])
   (:cold) : i64
-  (if (clean-file-exists? path)
-    (if dry-run
-      (begin
-        (clean-report true path)
-        0)
-      (clean-remove path directory? true))
-    0))
+  (match (io.try-file-exists? (& path))
+    [(ErrIoBool error)
+      (clean-report-error "clean: failed to inspect " (& path) error)]
+    [(OkIoBool exists)
+      (cond
+        [(not exists) 0]
+        [dry-run
+          (clean-report true path)
+          0]
+        [else (clean-remove path directory? true)])]))
 
 (define (clean-remove-tree-entry [path : String])
   (:cold) : i64
@@ -170,20 +167,20 @@
 
 (define (clean-remove-tree [dry-run : bool] [path : String])
   (:cold) : i64
-  (if (not (clean-file-exists? path))
-    0
-    (if dry-run
-      (begin
-        (clean-report true path)
-        0)
-      (let
-        [status : i64
-          (clean-remove-tree-entry (owned_view.compiler-owned-shared-view path))]
-        (if (= status 0)
-          (begin
-            (clean-report false path)
-            0)
-          status)))))
+  (match (io.try-file-exists? (& path))
+    [(ErrIoBool error)
+      (clean-report-error "clean: failed to inspect " (& path) error)]
+    [(OkIoBool exists)
+      (cond
+        [(not exists) 0]
+        [dry-run
+          (clean-report true path)
+          0]
+        [else
+          (let
+            [status : i64 (clean-remove-tree-entry (string.copy (& path)))]
+            (when (= status 0) (clean-report false path))
+            status)])]))
 
 (define (clean-merge-status [left : i64] [right : i64])
   (:cold) : i64

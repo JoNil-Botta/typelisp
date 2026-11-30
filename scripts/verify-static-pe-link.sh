@@ -127,7 +127,13 @@ clang --target=x86_64-pc-windows-msvc -c "$RUN/unused-member.s" -o "$RUN/unused-
 clang --target=x86_64-pc-windows-msvc -c "$RUN/tls-start.s" -o "$RUN/tls-start.obj"
 clang --target=x86_64-pc-windows-msvc -Wa,-defsym,archive_tls=1 \
     -c tools/pe-static-oracle/static-tls.s -o "$RUN/tls-member.obj"
-llvm-ar --format=gnu rcsD "$RUN/tls.lib" "$RUN/tls-member.obj" "$RUN/unused-member.obj"
+if llvm-ar --help | grep -q '=coff'; then
+    llvm-ar --format=coff rcsD "$RUN/tls.lib" "$RUN/tls-member.obj" "$RUN/unused-member.obj"
+else
+    # LLVM 18 supports writing COFF through its lib driver.
+    (cd "$RUN" && MSYS2_ARG_CONV_EXCL='/out:' llvm-lib /out:tls.lib tls-member.obj unused-member.obj)
+fi
+"$RUN/oracle.exe" --archive-padding "$RUN/tls.lib"
 "$RUN/oracle.exe" "$RUN/tls-start.obj" "$RUN/tls-archive.exe" "$RUN/tls.lib"
 llvm-readobj --coff-tls-directory --sections "$RUN/tls-archive.exe" > "$RUN/tls-archive.txt"
 grep -E 'AddressOfCallBacks: 0x[1-9a-fA-F]' "$RUN/tls-archive.txt" >/dev/null

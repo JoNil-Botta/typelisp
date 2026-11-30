@@ -3424,7 +3424,7 @@
     [saved : EmitterScratch (emitter-scratch-save backend-state)]
     [instrs : ir.CompilerIrInstrSeq
       (compiler-backend-test-instr-seq-prepend
-        (CallIndirectC
+        (ir.ir-instr-call-indirect-c
           2
           (owned_view.compiler-owned-shared-view func)
           (Nil)
@@ -7833,7 +7833,7 @@ high:
         closure-type)]
     [dynamic-args : ir.CompilerIrCallArgs (One (Var 0))]
     [dynamic-instr : ir.CompilerIrInstr
-      (CallIndirect
+      (ir.ir-instr-call-indirect
         3
         (Var 2)
         (owned_view.compiler-owned-shared-view dynamic-args)
@@ -9124,7 +9124,10 @@ high:
       (&mut counts)
       (&
         (ann
-          (TailCall (ci.intern "tail") (Two (Var 6) (Var 7)) (I64))
+          (TailCall
+            (ci.intern "tail")
+            (ir.compiler-ir-call-args-two (Var 6) (Var 7))
+            (I64))
           : ir.CompilerIrInstr))
       (&mut ids))
     (backend.compiler-backend-count-instr-uses
@@ -9152,7 +9155,7 @@ high:
         (& (Function (ci.intern "walked_fn")))
         (&
           (ir.compiler-ir-value-seq-prepend
-            (& (String "walked-string"))
+            (& (String (box "walked-string")))
             (&
               (ir.compiler-ir-value-seq-prepend
                 (& (F64 (compiler-backend-test-f64-bits "2.5")))
@@ -9164,7 +9167,7 @@ high:
     [worded : be_state.CompilerBackendProgramCollections
       (be_facts.compiler-backend-collect-instr-collections
         packed
-        (Word 1 (String "word-string") 0 ty))]
+        (Word 1 (String (box "word-string")) 0 ty))]
     (and
       (let
         [items
@@ -9193,17 +9196,19 @@ high:
     (set!
       (array-ref call-array 0)
       (ir.CompilerIrValue.F64 (compiler-backend-test-f64-bits "8.5")))
-    (set! (array-ref call-array 1) (ir.CompilerIrValue.Bytes "arg-bytes"))
+    (set! (array-ref call-array 1) (ir.CompilerIrValue.Bytes (box "arg-bytes")))
     (let
       [instrs : ir.CompilerIrInstrSeq
         (compiler-backend-test-instr-seq-prepend
           (Call
             0
             (ci.intern "direct")
-            (Two (Function (ci.intern "call_fn")) (String "call-string"))
+            (ir.compiler-ir-call-args-two
+              (Function (ci.intern "call_fn"))
+              (String (box "call-string")))
             (I64))
           (compiler-backend-test-instr-seq-prepend
-            (CallIndirect
+            (ir.ir-instr-call-indirect
               1
               (Function (ci.intern "indirect_fn"))
               (Array call-array)
@@ -9212,12 +9217,12 @@ high:
               (Phi
                 2
                 (ir.compiler-ir-phi-input-seq-prepend
-                  (String "phi-string")
+                  (String (box "phi-string"))
                   (ir.compiler-ir-label "entry")
                   (& (ir.compiler-ir-phi-input-seq-empty)))
                 (String))
               (compiler-backend-test-instr-seq-prepend
-                (Return (Some (Bytes "return-bytes")))
+                (Return (Some (Bytes (box "return-bytes"))))
                 (ir.compiler-ir-instr-seq-empty)))))]
       [blocks : ir.CompilerIrBlockList
         (ir.compiler-ir-blocks
@@ -9238,7 +9243,7 @@ high:
         (compiler-backend-test-global-seq-single
           "global_text"
           (String)
-          (String "global-string"))]
+          (String (box "global-string")))]
       [collections : be_state.CompilerBackendProgramCollections
         (compiler-backend-collect-program-collections
           (Program
@@ -9610,7 +9615,7 @@ high:
               (Empty)
               assignments
               2
-              (Shl (I64))
+              (ShlI64)
               (Var 0)
               (I64 2)
               (I64)
@@ -11625,7 +11630,11 @@ high:
   (compiler-backend-test-instr-seq-prepend
     (Call 0 (ci.intern "producer") (Nil) (I64))
     (compiler-backend-test-instr-seq-prepend
-      (CallIndirect 1 (Function (ci.intern "consume")) (One (Var 0)) (I64))
+      (ir.ir-instr-call-indirect
+        1
+        (Function (ci.intern "consume"))
+        (One (Var 0))
+        (I64))
       (compiler-backend-test-instr-seq-prepend
         (Return (Some (Var 1)))
         (ir.compiler-ir-instr-seq-empty)))))
@@ -11634,7 +11643,11 @@ high:
   (compiler-backend-test-instr-seq-prepend
     (Call 0 (ci.intern "producer") (Nil) (I64))
     (compiler-backend-test-instr-seq-prepend
-      (Call 1 (ci.intern "consume2") (Two (I64 7) (Var 0)) (I64))
+      (Call
+        1
+        (ci.intern "consume2")
+        (ir.compiler-ir-call-args-two (I64 7) (Var 0))
+        (I64))
       (compiler-backend-test-instr-seq-prepend
         (Return (Some (Var 1)))
         (ir.compiler-ir-instr-seq-empty)))))
@@ -15495,7 +15508,8 @@ f:
   (let
     [assignments : regalloc.CompilerRegAssignmentTable
       (reg-homes "%0=%rdx %1=%rsi")]
-    [args : ir.CompilerIrCallArgs (Two (Var 0) (Var 1))]
+    [args : ir.CompilerIrCallArgs
+      (ir.compiler-ir-call-args-two (Var 0) (Var 1))]
     (asm-ok?
       (let
         [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
@@ -15530,7 +15544,8 @@ f:
   (let
     [assignments : regalloc.CompilerRegAssignmentTable
       (reg-homes "%0=%rdi %1=%rsi")]
-    [args : ir.CompilerIrCallArgs (Two (Var 0) (Var 1))]
+    [args : ir.CompilerIrCallArgs
+      (ir.compiler-ir-call-args-two (Var 0) (Var 1))]
     (asm-ok?
       (let
         [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
@@ -15639,7 +15654,8 @@ f:
   (let
     [assignments : regalloc.CompilerRegAssignmentTable
       (reg-homes "%0=%rsi %1=%rdi")]
-    [args : ir.CompilerIrCallArgs (Two (Var 0) (Var 1))]
+    [args : ir.CompilerIrCallArgs
+      (ir.compiler-ir-call-args-two (Var 0) (Var 1))]
     (asm-ok?
       (let
         [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
@@ -21987,23 +22003,23 @@ entry:
     (be_state.backend-and8
       (=
         (be_scalar.compiler-backend-simd-scratch-request
-          (compiler-backend-simd-scratch-binop (Shl (I8)) 64 (I8))
+          (compiler-backend-simd-scratch-binop (ShlI8) 64 (I8))
           false)
         448)
       (=
         (be_scalar.compiler-backend-simd-scratch-request
-          (compiler-backend-simd-scratch-binop (Shr (U8)) 32 (U8))
+          (compiler-backend-simd-scratch-binop (ShrU8) 32 (U8))
           true)
         224)
       (=
         (be_scalar.compiler-backend-simd-scratch-request
-          (compiler-backend-simd-scratch-binop (Shl (I16)) 16 (I16))
+          (compiler-backend-simd-scratch-binop (ShlI16) 16 (I16))
           true)
         128)
       ;; AVX-512 has vpsllvw.
       (=
         (be_scalar.compiler-backend-simd-scratch-request
-          (compiler-backend-simd-scratch-binop (Shl (I16)) 32 (I16))
+          (compiler-backend-simd-scratch-binop (ShlI16) 32 (I16))
           false)
         0)
       (=
@@ -22014,7 +22030,7 @@ entry:
       ;; A shape neither ISA accepts is diagnosed, not staged.
       (=
         (be_scalar.compiler-backend-simd-scratch-request
-          (compiler-backend-simd-scratch-binop (Shl (I8)) 7 (I8))
+          (compiler-backend-simd-scratch-binop (ShlI8) 7 (I8))
           true)
         0)
       (=
@@ -22147,7 +22163,7 @@ entry:
           (ir.compiler-ir-label "entry")
           (ir.compiler-ir-instr-seq2
             (compiler-backend-simd-scratch-shuffle 16 (I32))
-            (compiler-backend-simd-scratch-binop (Shr (I8)) 64 (I8)))))]
+            (compiler-backend-simd-scratch-binop (ShrI8) 64 (I8)))))]
     [native : ir.CompilerIrBlockList
       (ir.compiler-ir-blocks
         (ir.CompilerIrBlock.Block
@@ -22184,7 +22200,7 @@ entry:
         (ast.ast-node-pool-reader-type-segment-bases)
         (compiler-backend-vector-binop-test-assignments)
         2
-        (Shl (I8))
+        (ShlI8)
         (Var 0)
         (Var 1)
         32
@@ -22420,7 +22436,7 @@ entry:
       (ast.ast-node-pool-reader-type-segment-bases)
       (compiler-backend-byte-vector-shift-spill-assignments)
       2
-      (Shl (I8))
+      (ShlI8)
       (Var 0)
       (Var 1)
       64
@@ -22432,7 +22448,7 @@ entry:
       (ast.ast-node-pool-reader-type-segment-bases)
       (compiler-backend-byte-vector-shift-spill-assignments)
       2
-      (Shl (I8))
+      (ShlI8)
       (Var 0)
       (Var 1)
       32
@@ -22500,7 +22516,7 @@ entry:
       (ast.ast-node-pool-reader-type-segment-bases)
       (compiler-backend-byte-vector-shift-spill-assignments)
       2
-      (Shl (I16))
+      (ShlI16)
       (Var 0)
       (Var 1)
       32
@@ -22513,7 +22529,7 @@ entry:
       (ast.ast-node-pool-reader-type-segment-bases)
       (compiler-backend-byte-vector-shift-spill-assignments)
       2
-      (Shl (I16))
+      (ShlI16)
       (Var 0)
       (Var 1)
       16
@@ -22623,50 +22639,50 @@ entry:
   (and
     (be_state.backend-and8
       (compiler-backend-avx2-vector-binop-emits?
-        (Shl (I32))
+        (ShlI32)
         (I32)
         8
         "    vpsllvd %ymm7, %ymm6, %ymm8\n")
       (compiler-backend-avx2-vector-binop-emits?
-        (Shr (I32))
+        (ShrI32)
         (I32)
         8
         "    vpsravd %ymm7, %ymm6, %ymm8\n")
       (compiler-backend-avx2-vector-binop-emits?
-        (Shr (U32))
+        (ShrU32)
         (U32)
         8
         "    vpsrlvd %ymm7, %ymm6, %ymm8\n")
       (compiler-backend-avx2-vector-binop-emits?
-        (Shl (I64))
+        (ShlI64)
         (I64)
         4
         "    vpsllvq %ymm7, %ymm6, %ymm8\n")
       (compiler-backend-avx2-vector-binop-emits?
-        (Shr (U64))
+        (ShrU64)
         (U64)
         4
         "    vpsrlvq %ymm7, %ymm6, %ymm8\n")
       (compiler-backend-avx2-vector-binop-emits?
-        (Shr (I64))
+        (ShrI64)
         (I64)
         4
         "    vpxor %ymm1, %ymm1, %ymm1\n    vpcmpgtq %ymm6, %ymm1, %ymm0\n    vpcmpeqd %ymm1, %ymm1, %ymm1\n    vpsllq $63, %ymm1, %ymm1\n    vpsrlq $57, %ymm1, %ymm1\n    vpsubq %ymm7, %ymm1, %ymm1\n    vpsllvq %ymm1, %ymm0, %ymm0\n    vpsrlvq %ymm7, %ymm6, %ymm8\n    vpor %ymm0, %ymm8, %ymm8\n")
       (and
         (compiler-backend-avx2-word-vector-shift-shape?
-          (Shl (I16))
+          (ShlI16)
           (I16)
           "vpmovsxwd"
           "vpsllvd")
         (compiler-backend-avx2-word-vector-shift-shape?
-          (Shr (U16))
+          (ShrU16)
           (U16)
           "vpmovzxwd"
           "vpsrlvd"))
       (and
         (compiler-backend-byte-vector-shift-shape?
           false
-          (Shl (I8))
+          (ShlI8)
           (I8)
           32
           "vpmovsxbd"
@@ -22674,7 +22690,7 @@ entry:
           224)
         (compiler-backend-byte-vector-shift-shape?
           false
-          (Shr (U8))
+          (ShrU8)
           (U8)
           32
           "vpmovzxbd"
@@ -22682,55 +22698,55 @@ entry:
           224)))
     (be_state.backend-and8
       (compiler-backend-avx512-vector-binop-emits?
-        (Shl (U32))
+        (ShlU32)
         (U32)
         16
         "    vpsllvd %zmm7, %zmm6, %zmm8\n")
       (compiler-backend-avx512-vector-binop-emits?
-        (Shr (I32))
+        (ShrI32)
         (I32)
         16
         "    vpsravd %zmm7, %zmm6, %zmm8\n")
       (compiler-backend-avx512-vector-binop-emits?
-        (Shr (U32))
+        (ShrU32)
         (U32)
         16
         "    vpsrlvd %zmm7, %zmm6, %zmm8\n")
       (compiler-backend-avx512-vector-binop-emits?
-        (Shl (U64))
+        (ShlU64)
         (U64)
         8
         "    vpsllvq %zmm7, %zmm6, %zmm8\n")
       (compiler-backend-avx512-vector-binop-emits?
-        (Shr (I64))
+        (ShrI64)
         (I64)
         8
         "    vpsravq %zmm7, %zmm6, %zmm8\n")
       (compiler-backend-avx512-vector-binop-emits?
-        (Shr (U64))
+        (ShrU64)
         (U64)
         8
         "    vpsrlvq %zmm7, %zmm6, %zmm8\n")
       (and
         (compiler-backend-avx512-vector-binop-emits?
-          (Shl (U16))
+          (ShlU16)
           (U16)
           32
           "    vpsllvw %zmm7, %zmm6, %zmm8\n")
         (compiler-backend-avx512-vector-binop-emits?
-          (Shr (I16))
+          (ShrI16)
           (I16)
           32
           "    vpsravw %zmm7, %zmm6, %zmm8\n")
         (compiler-backend-avx512-vector-binop-emits?
-          (Shr (U16))
+          (ShrU16)
           (U16)
           32
           "    vpsrlvw %zmm7, %zmm6, %zmm8\n"))
       (and
         (compiler-backend-byte-vector-shift-shape?
           true
-          (Shl (U8))
+          (ShlU8)
           (U8)
           64
           "vpmovzxbd"
@@ -22738,7 +22754,7 @@ entry:
           448)
         (compiler-backend-byte-vector-shift-shape?
           true
-          (Shr (I8))
+          (ShrI8)
           (I8)
           64
           "vpmovsxbd"
@@ -24215,7 +24231,7 @@ entry:
                   (Call
                     0
                     cbi.compiler-builtin-id-tl-alloc-aligned
-                    (Two (I64 17) (I64 64))
+                    (ir.compiler-ir-call-args-two (I64 17) (I64 64))
                     (I64))
                   (compiler-backend-test-instr-seq-prepend
                     (Return (Some (Var 0)))
@@ -30999,9 +31015,9 @@ entry:
       (ci.intern-compat-state-capture-active))))
 
 (define (compiler-backend-direct-immediate-shift-home-ok?) : bool
-  (match (compiler-backend-direct-immediate-shift-asm (Shl (I64)) (I64))
+  (match (compiler-backend-direct-immediate-shift-asm (ShlI64) (I64))
     [(Ok shl-asm)
-      (match (compiler-backend-direct-immediate-shift-asm (Shr (I64)) (I64))
+      (match (compiler-backend-direct-immediate-shift-asm (ShrI64) (I64))
         [(Ok shr-asm)
           (and
             (be_state.backend-and4
@@ -31040,9 +31056,9 @@ entry:
       (ci.intern-compat-state-capture-active))))
 
 (define (compiler-backend-direct-rcx-shift-home-ok?) : bool
-  (match (compiler-backend-direct-rcx-shift-asm (Shl (I64)))
+  (match (compiler-backend-direct-rcx-shift-asm (ShlI64))
     [(Ok shl-asm)
-      (match (compiler-backend-direct-rcx-shift-asm (Shr (I64)))
+      (match (compiler-backend-direct-rcx-shift-asm (ShrI64))
         [(Ok shr-asm)
           (and
             (be_state.backend-and8
@@ -32284,14 +32300,14 @@ entry:
         "    idivq %r8\n")
       (and
         (compiler-backend-narrow-binop-shape?
-          (Shr (U8))
+          (ShrU8)
           (I8)
           (U8)
           (I8)
           "    movq %r8, %rcx\n    sarb %cl, %r9b\n"
           "%rax")
         (compiler-backend-narrow-binop-shape?
-          (Shr (U8))
+          (ShrU8)
           (U8)
           (U8)
           (U8)
@@ -32299,7 +32315,7 @@ entry:
           "%rax"))
       (and
         (compiler-backend-narrow-binop-shape?
-          (Shl (U8))
+          (ShlU8)
           (U8)
           (U8)
           (U8)
@@ -45684,7 +45700,7 @@ user_fn:
               (Call
                 0
                 (irt.ir-text-symbol "observe")
-                (Two (GlobalAddr name) (Global name))
+                (ir.compiler-ir-call-args-two (GlobalAddr name) (Global name))
                 (I64))
               (Return (Some (Var 0))))))
         Ordinary

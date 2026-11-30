@@ -2174,10 +2174,11 @@
   [ctx : be_state.CompilerBackendEmissionContext]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
   [instr : compiler_ir_types.CompilerIrInstr]) : be_state.ResultCompilerBackend
-  (match (& instr)
-    [(or (BinOp _ (Shl _) _ _ _) (BinOp _ (Shr _) _ _ _))
-      (compiler-backend-emit-instr-with-shift-bound ctx fallthrough instr)]
-    [_ (compiler-backend-emit-instr-with-bound ctx fallthrough instr)]))
+  (if (match (& instr)
+    [(BinOp _ op _ _ _) (compiler_ir_types.compiler-ir-binop-shift? (& op))]
+    [_ false])
+    (compiler-backend-emit-instr-with-shift-bound ctx fallthrough instr)
+    (compiler-backend-emit-instr-with-bound ctx fallthrough instr)))
 
 (define (compiler-backend-emit-instr-with-shift-bound
   [ctx : be_state.CompilerBackendEmissionContext]
@@ -2833,7 +2834,7 @@
                   ctx.program-index)
                 ctx.backend-state)
               asm)))]
-      [(CallIndirect dst func args ty)
+      [(CallIndirect (box (fields dst [func callee] args ty)))
         (compiler-backend-emit-indirect-call
           ctx.type-segment-bases
           ctx.target-policy.target
@@ -2849,7 +2850,7 @@
           ctx.vars
           (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
-      [(CallIndirectC dst func args ty)
+      [(CallIndirectC (box (fields dst [func callee] args ty)))
         (compiler-backend-emit-indirect-c-call
           ctx.type-segment-bases
           ctx.target-policy.target
@@ -3920,7 +3921,7 @@
               -1)
             rax-forward-result)
           (compiler-backend-emit-instr ctx fallthrough instr))]
-      [(CallIndirect dst func args ty)
+      [(CallIndirect (box (fields dst [func callee] args ty)))
         (if (compiler-backend-call-leading-arg-uses-var?
           (be_state.compiler-backend-global-shared-view args)
           rax-var)
@@ -3967,7 +3968,9 @@
       program-index
       rax-ty)
     (match instr
-      [(or (Call _ _ args _) (CallIndirect _ _ args _))
+      [(Call _ _ args _)
+        (compiler-backend-call-leading-arg-uses-var? args rax-var)]
+      [(CallIndirect (box (fields args)))
         (compiler-backend-call-leading-arg-uses-var? args rax-var)]
       [_ false])))
 
@@ -4004,7 +4007,25 @@
       unit))
   (be_scalar.compiler-backend-emergency-append out head ctx.backend-state)
   (match instr
-    [(or (Call dst _ _ ty) (CallIndirect dst _ _ ty) (CallIndirectC dst _ _ ty))
+    [(Call dst _ _ ty)
+      (compiler-backend-emit-instrs-with-call-rax
+        ctx
+        fallthrough
+        dst
+        ty
+        instrs
+        index
+        out)]
+    [(CallIndirect (box (fields dst ty)))
+      (compiler-backend-emit-instrs-with-call-rax
+        ctx
+        fallthrough
+        dst
+        ty
+        instrs
+        index
+        out)]
+    [(CallIndirectC (box (fields dst ty)))
       (compiler-backend-emit-instrs-with-call-rax
         ctx
         fallthrough
@@ -13118,8 +13139,10 @@
   [instr : (& compiler_ir_types.CompilerIrInstr)]
   [masked : i64]) : CompilerBackendMaybeBitTest
   (match instr
-    [(BinOp shift-dst (Shr _) shift-lhs (Var shift-count) _)
-      (if (= shift-count masked)
+    [(BinOp shift-dst op shift-lhs (Var shift-count) _)
+      (if (and
+        (compiler_ir_types.compiler-ir-binop-shr? (& op))
+        (= shift-count masked))
         (Some
           (compiler-backend-bit-test-shr-mask shift-lhs)
           shift-dst
@@ -13167,7 +13190,8 @@
   [instrs : compiler_ir_types.CompilerIrInstrSeq]
   [index : i64]) : CompilerBackendMaybeBitTest
   (match op
-    [(Shr _)
+    [(or (ShrI8) (ShrI16) (ShrI32) (ShrI64) (ShrU8) (ShrU16) (ShrU32) (ShrU64)
+         (ShrOther))
       (match rhs
         [(Var count)
           (let
@@ -14716,12 +14740,14 @@
                   (be_state.compiler-backend-global-shared-view ctx)
                   instr)
                 (match instr
-                  [(or (BinOp _ (Shl _) _ _ _) (BinOp _ (Shr _) _ _ _))
-                    (compiler-backend-set-shift-count-bound!
-                      ctx.function-state
-                      (be_scalar.compiler-backend-instr-shift-count-bound
+                  [(BinOp _ op _ _ _)
+                    (when
+                      (compiler_ir_types.compiler-ir-binop-shift? (& op))
+                      (compiler-backend-set-shift-count-bound!
                         ctx.function-state
-                        instr))]
+                        (be_scalar.compiler-backend-instr-shift-count-bound
+                          ctx.function-state
+                          instr)))]
                   [_ unit])))
             (match (be_state.compiler-backend-global-shared-view current-mode)
               [(Normal)
@@ -23822,10 +23848,10 @@
       (if (= index 0)
         (compiler-backend-sret-reuse-value-var value)
         -1)]
-    [(Two first second)
+    [(Two pair)
       (cond
-        [(= index 0) (compiler-backend-sret-reuse-value-var first)]
-        [(= index 1) (compiler-backend-sret-reuse-value-var second)]
+        [(= index 0) (compiler-backend-sret-reuse-value-var (& pair.first))]
+        [(= index 1) (compiler-backend-sret-reuse-value-var (& pair.second))]
         [else -1])]
     [(or (Array values) (Sret values _))
       (if (and (>= index 0) (< index (array-length values)))
@@ -23850,11 +23876,12 @@
                 (be_operand.compiler-backend-index-function-leading-sret
                   program-index
                   callee))])])]
-    [(CallIndirect dst _ args _)
-      (if (< dst 0)
+    [(CallIndirect payload)
+      (if (< payload.dst 0)
         -1
-        (match args
-          [(Sret _ index) (compiler-backend-sret-reuse-arg-var args index)]
+        (match (& payload.args)
+          [(Sret _ index)
+            (compiler-backend-sret-reuse-arg-var (& payload.args) index)]
           [_ -1]))]
     [_ -1]))
 
@@ -23939,7 +23966,7 @@
                       (+ at 1)
                       -1)))
                 (match instr
-                  [(or (Call _ _ _ _) (CallIndirect _ _ _ _))
+                  [(or (Call _ _ _ _) (CallIndirect _))
                     (let
                       [filled : i64
                         (compiler-backend-sret-reuse-call-slot
@@ -24011,8 +24038,6 @@
             (set! before true)))))
     (and after (not before))))
 
-;; Entry: the blocks with every admitted slot pointer read after its call
-;; renamed, or the input list when none is.
 ;; True when `alloc` allocates a buffer and the very next instruction, `zero`,
 ;; zero-fills exactly that buffer for the same byte count:
 ;; `%b = call tl_alloc(n)` then `call tl_array_zero(%b, n)`, with `n` the same
@@ -24025,17 +24050,19 @@
       (and
         (= name cbi.compiler-builtin-id-tl-alloc)
         (match zero
-          [(Call _ zero-name (Two (Var buf) zero-size) (Unit))
+          [(Call _ zero-name (Two pair) (Unit))
             (and
               (= zero-name cbi.compiler-builtin-id-tl-array-zero)
-              (= buf dst)
+              (match (& pair.first)
+                [(Var buf) (= buf dst)]
+                [_ false])
               (match size
                 [(Var a)
-                  (match zero-size
+                  (match (& pair.second)
                     [(Var b) (= a b)]
                     [_ false])]
                 [(I64 a)
-                  (match zero-size
+                  (match (& pair.second)
                     [(I64 b) (= a b)]
                     [_ false])]
                 [_ false]))]
@@ -24134,6 +24161,8 @@
           blocks
           (Array (compiler_ir_types.CompilerIrBlockSeq rebuilt block-count))))]))
 
+;; Entry: the blocks with every admitted slot pointer read after its call
+;; renamed, or the input list when none is.
 (define (compiler-backend-sret-reuse-blocks
   [program-index : be_state.CompilerBackendProgramIndex]
   [params : (& params compiler_ir_types.CompilerIrParamSeq)]

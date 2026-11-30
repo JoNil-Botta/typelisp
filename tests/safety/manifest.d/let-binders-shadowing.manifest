@@ -87,5 +87,5 @@ binder_shadow_older_local_direct_reject|check-fail|tests/safety/binder_shadow_ol
 binder_shadow_caller_ref_ok|check-ok|tests/safety/binder_shadow_caller_ref_ok.tl|-|-
 binder_shadow_inferred_alias_ok|check-ok|tests/safety/binder_shadow_inferred_alias_ok.tl|-|-
 binder_shadow_rebind_after_scope_ok|check-ok|tests/safety/binder_shadow_rebind_after_scope_ok.tl|-|-
-binder_shadow_lambda_param_annotated_ok|check-ok|tests/safety/binder_shadow_lambda_param_annotated_ok.tl|-|-
+binder_shadow_lambda_param_annotated_reject|check-fail|tests/safety/binder_shadow_lambda_param_annotated_reject.tl|-|is shadowed by a binding of that name
 binder_shadow_inferred_borrow_ok|check-ok|tests/safety/binder_shadow_inferred_borrow_ok.tl|-|-

@@ -1,5 +1,6 @@
-;; A lambda parameter annotated under a binder of that name is the lambda's
-;; own lifetime (#9609).
+;; A lambda parameter annotated under a binder of that name is fixed to that
+;; name (#9098; before, the lambda's own lifetime, #9609). The binder shadows
+;; the signature's `r`, so an argument must outlive both: rename the binder.
 (defstruct RefBox
   (:lifetimes a)
   (value (& a i64)))

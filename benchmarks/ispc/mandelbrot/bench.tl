@@ -57,7 +57,7 @@
   [width : i64]
   [height : i64]
   [max-iterations : i32]
-  [output : (&mut output (Slice i32))]
+  [image : (&mut image (Slice i32))]
   [row-output : (&mut row-output (Slice i32))]
   [x-values : (&mut x-values (Slice f32))]
   [y-values : (&mut y-values (Slice f32))]
@@ -104,7 +104,7 @@
       (let
         [i : i64 0]
         (while (< i width)
-          (set! (array-ref output (+ i (* j width))) (array-ref row-output i))
+          (set! (array-ref image (+ i (* j width))) (array-ref row-output i))
           (set! i (+ i 1))))
       (set! j (+ j 1)))))
 

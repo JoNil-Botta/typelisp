@@ -4,3 +4,4 @@
 copy_aggregate_deref_call_tuple_ref_reject|check-fail|tests/safety/copy_aggregate_deref_call_tuple_ref_reject.tl|tests/safety/copy_aggregate_deref_call_tuple_ref_reject.tl:7:3|assignment type mismatch: expected (Tuple i64 (& outer i64)), found (Tuple i64 (& inner i64))
 copy_aggregate_deref_struct_ref_reject|check-fail|tests/safety/copy_aggregate_deref_struct_ref_reject.tl|tests/safety/copy_aggregate_deref_struct_ref_reject.tl:8:3|source lifetime `inner` does not outlive required lifetime `outer`
 copy_aggregate_element_struct_ref_reject|check-fail|tests/safety/copy_aggregate_element_struct_ref_reject.tl|tests/safety/copy_aggregate_element_struct_ref_reject.tl:18:3|cannot store region-tagged value into constructor result; region value would escape
+vector_aggregate_ref_rvalue_copy_ok|check-ok|tests/safety/vector_aggregate_ref_rvalue_copy_ok.tl|-|-

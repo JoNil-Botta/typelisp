@@ -146,9 +146,18 @@
     (define (native-launch [name : (& str)] [mode : (& str)]) : unit
       (unsafe
         (let
-          [path : (__tl_dyn-array u8) (io.c-string (io.arg 0))]
+          [public-command : process.ProcessCommand
+            (process.command
+              (io.arg 0)
+              (process.args-cons
+                (string.copy mode)
+                (process.args-single (string.copy name))))]
+          [command : runtime.ProcessRuntimeCommand
+            (process.runtime-command public-command)]
+          [path : (__tl_dyn-array u8)
+            (io.c-string (runtime.command-executable command))]
           [line : (__tl_dyn-array u8)
-            (io.c-string (str_cat.str-cat "fixture " mode " " name))]
+            (io.c-string (runtime.windows-cmdline command))]
           [startup : (Array u64 13) (make-array u64 13)]
           [info : (Array u64 3) (make-array u64 3)]
           (set! (array-ref startup 0) (cast 104 : u64))

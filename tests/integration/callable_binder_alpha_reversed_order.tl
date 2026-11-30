@@ -32,8 +32,8 @@
 (define (ident [p : (& a i64)]) : (& a i64)
   p)
 
-(define (store-it [s : (&mut q (Slot a))] [v : (& a i64)]) : unit
-  (set! s.v v))
+(define (store-it [_s : (&mut q (Slot a))] [v : (& a i64)]) : unit
+  (set! _s.v v))
 
 (define (main) : i64
   (let

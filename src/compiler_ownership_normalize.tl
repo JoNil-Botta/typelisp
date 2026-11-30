@@ -2801,18 +2801,9 @@
             [place : i64 (try (normalize-binder! state store lease id))]
             [kind : i64 (normalize-reference-kind (& state) place)]
             [place-typed : i64 (array-ref state.place-typed place)]
-            [view-type? : bool
-              (try (normalize-view-type! store lease place-typed))]
             [frame-view-param? : bool
               (and
-                view-type?
-                (not
-                  (try
-                    (normalize-owned-handle-parameter!
-                      (& state)
-                      store
-                      lease
-                      place)))
+                (try (normalize-view-binder! (& state) store lease place))
                 (=
                   (try (normalize-box-view! (& state) store lease place-typed))
                   0))]
@@ -3974,7 +3965,8 @@
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
   (let
     [typed : i64 (array-ref state.place-typed place)]
-    [view-type? : bool (try (normalize-view-type! store lease typed))]
+    [view-type? : bool
+      (try (normalize-view-binder! (& state) store lease place))]
     (cond
       [(and view-alias? view-type? (normalize-view-class? (& state) typed))
         (normalize-push! state.view-alias-places place)
@@ -4864,24 +4856,15 @@
           ;; Reassigning a view-typed binder may replace a view-alias with a
           ;; call-returned frame copy, so promote it to `frame-view-places` and
           ;; retire its frame storage and opaque referents at its declaring scope.
-          ;; An `(in r (&mut r T))` parameter is no view: reassigned, it is still
-          ;; dereferenced through its entry loan, as a plain `(&mut r T)` is.
+          ;; An owned `(in r (&mut r T))` handle is no view: reassigned, it is
+          ;; still dereferenced as a plain `(&mut r T)` is (a parameter through
+          ;; its entry loan).
           (when
-            assign?
-            (let
-              [dest-typed : i64 (array-ref state.place-typed dest)]
-              (when
-                (and
-                  (try (normalize-view-type! store lease dest-typed))
-                  (not
-                    (try
-                      (normalize-owned-handle-parameter!
-                        (& state)
-                        store
-                        lease
-                        dest)))
-                  (not (normalize-i64-member? (& state.frame-view-places) dest)))
-                (normalize-push! state.frame-view-places dest))))
+            (and
+              assign?
+              (try (normalize-view-binder! (& state) store lease dest))
+              (not (normalize-i64-member? (& state.frame-view-places) dest)))
+            (normalize-push! state.frame-view-places dest))
           ;; Reassigning an initialized cleanup owner would lose its cleanup.
           (when
             (and assign? (normalize-cleanup-type? (& state) type))
@@ -7027,13 +7010,15 @@
             [_ false]))]
       [(typed.TypedTypeValueResult.Err error) (normalize-bool-typed error)])))
 
-;; Whether `place` is the binder of a `Parameter` typed `(in r (&mut r T))` of
-;; an arena region `r`: the shape typing reads as the exclusive reference
-;; itself (`tc-selected-owned-handle-parameter?` in compiler_typecheck_core.tl),
-;; so it is no view, at entry or when reassigned. A class erases only an
+;; Whether `place` is a binder that owns an arena-branded handle: it owns its
+;; value (`typed.typed-binder-owns?`: a parameter, or a local typing noted) and
+;; is typed `(in r (&mut r T))` of an arena region `r`. This is the shape
+;; typing reads as the exclusive reference itself
+;; (`tc-selected-owned-handle-binder?` in compiler_typecheck_core.tl), so it is
+;; no view, where it is bound or when reassigned. A class erases only an
 ;; arena's tag, so a region-tagged record of exclusive-reference class has an
 ;; arena region.
-(define (normalize-owned-handle-parameter!
+(define (normalize-owned-handle-binder!
   [state : (& state NormalizeState)]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
@@ -7047,7 +7032,7 @@
       (!= (normalize-reference-kind state place) 2))
       (NormalizeBool.Ok false)
       (let
-        [parameter? : bool
+        [owns? : bool
           (match (typed.typed-binder-get!
             store
             lease
@@ -7055,16 +7040,14 @@
               (typed.typed-handle-copy
                 (& (array-ref state.binders (- slot 1)).handle))))
             [(typed.TypedBinderView.Ok binder)
-              (match (& binder.kind)
-                [(typed.TypedBinderKind.Parameter) true]
-                [_ false])]
+              (typed.typed-binder-owns? binder)]
             [(typed.TypedBinderView.Err error)
               (return (normalize-bool-typed error))])]
         (match (typed.typed-type-value-at! store lease type)
           [(typed.TypedTypeValueResult.Ok value)
             (NormalizeBool.Ok
               (and
-                parameter?
+                owns?
                 (match value
                   [(ast.AstType.Region region inner)
                     (match (ast.ty-node-get inner)
@@ -7072,6 +7055,19 @@
                       [_ false])]
                   [_ false])))]
           [(typed.TypedTypeValueResult.Err error) (normalize-bool-typed error)])))))
+
+;; Whether the binder at `place` has a view's type (`normalize-view-type!`)
+;; and is not an owned handle, which only shares that type.
+(define (normalize-view-binder!
+  [state : (& state NormalizeState)]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [place : i64]) : NormalizeBool
+  (NormalizeBool.Ok
+    (and
+      (try
+        (normalize-view-type! store lease (array-ref state.place-typed place)))
+      (not (try (normalize-owned-handle-binder! state store lease place))))))
 
 ;; Whether the region-tagged typed type record `type` keeps no storage of its
 ;; binder's own: a move-only value (an arena allocation), or a view, whose
@@ -7115,7 +7111,7 @@
       (set! index (+ index 1)))
     (if (< binder 0)
       (NormalizeBool.Ok false)
-      (normalize-view-type! store lease (array-ref state.place-typed binder)))))
+      (normalize-view-binder! state store lease binder))))
 
 ;; Whether a move out through `loan` leaves a mutable reference: `loan` is
 ;; exclusive, or is reached through one as a view (issued shared until

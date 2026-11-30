@@ -1223,20 +1223,18 @@
           (process_runtime.tl_process_start (runtime-command command)))))))
 
 ;: Wait for a child started by `start`, collect its captured output, and
-;: consume its issued authority. A repeated wait returns `ProcessWaitFailed`
-;: without touching a native resource.
+;: consume its issued authority when the child is reaped or is no longer
+;: waitable. On Linux a recoverable wait error leaves the child usable.
 (define (wait [child : (&mut child ProcessChild)]) : ResultProcessOutput
-  (let
-    [authority : (Box i64) (replace! child.authority (box 0))]
-    (output-from-runtime
-      (unsafe
-        (process_runtime.tl_process_wait authority)))))
+  (output-from-runtime
+    (unsafe
+      (process_runtime.process-runtime-wait (&mut child.authority)))))
 
 ;: Wait for a signed millisecond duration. Zero performs one poll. Observed
 ;: completion consumes the child and collects both streams. Timeout moves its
-;: authority into ProcessWaitTimeout. Negative durations and native observation
-;: errors leave the original child usable. Errors after finalization starts
-;: (for example capture read failure) consume it.
+;: authority into ProcessWaitTimeout. Negative durations and recoverable native
+;: wait errors leave the original child usable. Capture errors and loss of
+;: wait authority consume it.
 (define (wait-for [child : (&mut child ProcessChild)] [timeout-ms : i64]) : ProcessWaitResult
   (if (< timeout-ms 0)
     (ProcessWaitErr
@@ -1254,9 +1252,9 @@
 
 ;: Forcefully terminate the owned direct child and collect the same output as
 ;: wait. Linux reports 137 after SIGKILL and Windows reports 1 after termination.
-;: A child that already exited keeps its natural status. A failed termination
-;: request or Windows wait leaves the child usable. Finalization consumes it
-;: even on error.
+;: A child that already exited keeps its natural status. A recoverable native
+;: error leaves the child usable. Capture errors and loss of wait authority
+;: consume it.
 (define (terminate-and-wait [child : (&mut child ProcessChild)]) : ResultProcessOutput
   (output-from-runtime
     (unsafe

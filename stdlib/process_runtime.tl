@@ -153,10 +153,10 @@
 (defenum ProcessRuntimeChildObservation
   (ProcessRuntimeChildExited)
   (ProcessRuntimeChildRunning)
-  (ProcessRuntimeChildObservationFailed String))
+  (ProcessRuntimeChildObservationFailed String bool))
 
-;: Runtime bounded-wait outcome. Observation failure leaves the authority
-;: in place. Finalization consumes it even if capture or close fails.
+;: Runtime bounded-wait outcome. Recoverable failures leave the authority in
+;: place. Terminal reap or loss of wait authority retires it.
 (defenum ResultProcessRuntimeWaitFor
   (ProcessRuntimeWaitFinished ResultProcessRuntimeOutput)
   (ProcessRuntimeWaitTimedOut))
@@ -1619,6 +1619,18 @@
 (define process-linux-syscall-kill : i64
   17)
 
+;: Fail before wait4 can change ownership.
+(define process-linux-syscall-wait-before : i64
+  18)
+
+;: Synthesize a wait4 status without reaping.
+(define process-linux-syscall-wait-status : i64
+  19)
+
+;: Synthesize a waitid si_code for the requested child.
+(define process-linux-syscall-observe-code : i64
+  20)
+
 ;: Sentinel distinct from every Linux syscall result.
 (define process-linux-no-injection : i64
   -9223372036854775808)
@@ -1901,32 +1913,34 @@
           (unsafe
             (syscall 0 fd address (linux-read-request-count count))))))))
 
-;: Raw wait4. An injected non-EINTR failure still performs the real wait so the
-;: failure gate preserves the production postcondition and cannot leave a zombie.
+;: Raw wait4 with separate hooks for pre-reap errors and errors after a real wait.
 (unsafe
   ;; lint-allow: unused-variable -- Linux-only syscall parameter
-  (define (linux-raw-wait [pid : i64] [status-address : i64]) : i64
+  (define (linux-raw-wait [pid : i64] [status-address : i64] [options : i64]) : i64
     (let
       [injected : i64 (linux-injected-result process-linux-syscall-wait)]
-      (if (not (= injected process-linux-no-injection))
-        (if (= injected -4)
-          injected
-          (cfg
-            windows
-            injected
+      (cfg
+        windows
+        -38
+        (unsafe
+          (let
+            [before : i64
+              (linux-injected-result process-linux-syscall-wait-before)]
+            [status : i64
+              (linux-injected-result process-linux-syscall-wait-status)]
+            (when (= injected -4) (return injected))
+            (when (!= before process-linux-no-injection) (return before))
+            (when
+              (!= status process-linux-no-injection)
+              (ptr-write!
+                (int->ptr (cast status-address : u64) : (MutPtr i32))
+                (cast (neg status) : i32))
+              (return pid))
             (let
-              [cleanup-result : i64 -4]
-              (while (= cleanup-result -4)
-                (set!
-                  cleanup-result
-                  (unsafe
-                    (syscall 61 pid status-address 0 0))))
-              injected)))
-        (cfg
-          windows
-          -38
-          (unsafe
-            (syscall 61 pid status-address 0 0)))))))
+              [result : i64 (syscall 61 pid status-address options 0)]
+              (if (and (= result pid) (!= injected process-linux-no-injection))
+                injected
+                result))))))))
 
 ;: Raw capture seek used for both end discovery and rewind.
 (unsafe
@@ -3009,7 +3023,7 @@
 ;: impossible result for this wait4 invocation and is treated as protocol error.
 (unsafe
   ;; lint-allow: unused-variable -- Linux-only runtime parameter
-  (define (linux-wait-retry [pid : i64] [status-address : i64]) : i64
+  (define (linux-wait-retry [pid : i64] [status-address : i64] [options : i64]) : i64
     (cfg
       windows
       -38
@@ -3019,7 +3033,7 @@
           (while (= result -4)
             (set!
               result
-              (stdlib.process_runtime.linux-raw-wait pid status-address)))
+              (stdlib.process_runtime.linux-raw-wait pid status-address options)))
           (if (and (>= result 0) (not (= result pid)))
             -71
             result))))))
@@ -3290,7 +3304,8 @@
             waited
             (stdlib.process_runtime.linux-wait-retry
               pid
-              (stdlib.process_runtime.array-i32-addr (& statusbuf))))
+              (stdlib.process_runtime.array-i32-addr (& statusbuf))
+              0))
           (if (< waited 0)
             (begin
               (set!
@@ -3405,7 +3420,8 @@
               [waited : i64
                 (stdlib.process_runtime.linux-wait-retry
                   pid
-                  (stdlib.process_runtime.array-i32-addr (& statusbuf)))]
+                  (stdlib.process_runtime.array-i32-addr (& statusbuf))
+                  0)]
               (if (< waited 0)
                 (set!
                   failure
@@ -3503,7 +3519,8 @@
             waited
             (stdlib.process_runtime.linux-wait-retry
               pid
-              (stdlib.process_runtime.array-i32-addr (& statusbuf))))
+              (stdlib.process_runtime.array-i32-addr (& statusbuf))
+              0))
           (if (< waited 0)
             (begin
               (set!
@@ -3662,33 +3679,24 @@
               ([reservation child cleanup-process-runtime-child])
               (linux-start-reserved (&mut reservation) command))])))))
 
-;: Consume already-claimed Linux native resources: reap the child, read the
-;: memfd captures, release both descriptors, and decode the exit status.
-(unsafe
-  ;; lint-allow: unused-variable -- Linux-only runtime parameter
-  (define (linux-wait-native [pid : i64] [stdout-fd : i64] [stderr-fd : i64]) : ResultProcessRuntimeOutput
-    (cfg
-      windows
-      (stdlib.process_runtime.wait-error)
-      (unsafe
-        (let
-          [statusbuf : (__tl_dyn-array i32) (__tl_make-array i32 1)]
-          [waited : i64
-            (stdlib.process_runtime.linux-wait-retry
-              pid
-              (stdlib.process_runtime.array-i32-addr (& statusbuf)))]
-          (linux-finish-child
-            stdout-fd
-            stderr-fd
-            waited
-            (array-ref statusbuf 0)))))))
+;: Linux wait4 reports a stop with low bits 0x7f and continuation as 0xffff.
+;: A terminal word encodes either an exit byte or a signal and core-dump bit.
+(define (linux-terminal-status? [status : i32]) : bool
+  (let
+    [value : i64 (cast status : i64)]
+    [signal : i64 (bit-and value 0x7f)]
+    (and
+      (>= value 0)
+      (<= value 0xffff)
+      (or
+        (= (bit-and value 0xff) 0)
+        (and (<= value 0xff) (>= signal 1) (<= signal 64))))))
 
 (cfg
   (not windows)
   (unsafe
     (define (linux-finish-child
-      [stdout-fd : i64]
-      [stderr-fd : i64]
+      [claim : (& ProcessRuntimeChildClaim)]
       [waited : i64]
       [status : i32]) : ResultProcessRuntimeOutput
       (unsafe
@@ -3701,7 +3709,8 @@
               failure
               (linux-failure-add failure process-linux-operation-wait waited))
             (begin
-              (match (stdlib.process_runtime.linux-read-capture stdout-fd)
+              (match (stdlib.process_runtime.linux-read-capture
+                claim.stdout-handle)
                 [(ProcessLinuxCaptureOk bytes)
                   (set! stdout-text (byte_buf.to-string bytes))]
                 [(ProcessLinuxCaptureFailed raw-result)
@@ -3711,7 +3720,8 @@
                       failure
                       process-linux-operation-stdout
                       raw-result))])
-              (match (stdlib.process_runtime.linux-read-capture stderr-fd)
+              (match (stdlib.process_runtime.linux-read-capture
+                claim.stderr-handle)
                 [(ProcessLinuxCaptureOk bytes)
                   (set! stderr-text (byte_buf.to-string bytes))]
                 [(ProcessLinuxCaptureFailed raw-result)
@@ -3725,12 +3735,12 @@
             failure
             (linux-record-close
               failure
-              (stdlib.process_runtime.linux-close-if stdout-fd)))
+              (stdlib.process_runtime.linux-close-if claim.stdout-handle)))
           (set!
             failure
             (linux-record-close
               failure
-              (stdlib.process_runtime.linux-close-if stderr-fd)))
+              (stdlib.process_runtime.linux-close-if claim.stderr-handle)))
           (if (linux-failure-present? (& failure))
             (linux-failure-output failure)
             (stdlib.process_runtime.output-ok
@@ -3738,22 +3748,87 @@
               stdout-text
               stderr-text)))))))
 
-;: Linux asynchronous wait entry: atomically claim an issued authority before
-;: any native operation. Fabricated, stale, duplicate, and concurrently reused
-;: values fail without touching a PID or descriptor.
-(unsafe
-  (define (linux-wait [authority : (Box i64)]) : ResultProcessRuntimeOutput
-    (let
-      [claim : ProcessRuntimeChildClaim
-        (unsafe
-          (process-runtime-child-claim authority))]
-      (if claim.ok
-        (unsafe
-          (linux-wait-native claim.pid claim.stdout-handle claim.stderr-handle))
-        (output-wait-failed "process: invalid or consumed child capability")))))
+;: Linux wait result and the status word, if the kernel supplied one.
+(defstruct ProcessLinuxChildWait
+  (result i64)
+  (status i32))
+
+;: A failed wait leaves the status sentinel intact. The post-reap fault hook
+;: also reports failure but preserves the kernel's terminal status.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-reap-child [pid : i64] [options : i64]) : ProcessLinuxChildWait
+      (unsafe
+        (let
+          [status : i32 -1]
+          [result : i64
+            (linux-wait-retry
+              pid
+              (cast (ptr->int (ptr-addr-of status)) : i64)
+              options)]
+          (ProcessLinuxChildWait result status))))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-reap-leased-child
+      [claim : (& ProcessRuntimeChildClaim)]
+      [authority : (&mut (Box i64))]
+      [options : i64]) : ResultProcessRuntimeOutput
+      (unsafe
+        (let
+          [waited : ProcessLinuxChildWait (linux-reap-child claim.pid options)]
+          (when
+            (and
+              (!= waited.result -10)
+              (not (linux-terminal-status? waited.status)))
+            (process-runtime-child-release claim authority false)
+            (return (output-wait-failed "process: wait failed")))
+          (let
+            [result : ResultProcessRuntimeOutput
+              (linux-finish-child claim waited.result waited.status)]
+            (process-runtime-child-release claim authority true)
+            result))))))
+
+;: The consuming entry is used for drop and releases unused reservations.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-wait-owned [authority : (Box i64)]) : ResultProcessRuntimeOutput
+      (unsafe
+        (let
+          [claim : ProcessRuntimeChildClaim
+            (process-runtime-child-claim authority)]
+          (unless
+            claim.ok
+            (return
+              (output-wait-failed
+                "process: invalid or consumed child capability")))
+          (let
+            [waited : ProcessLinuxChildWait (linux-reap-child claim.pid 0)]
+            (while (and
+              (= waited.result claim.pid)
+              (not (linux-terminal-status? waited.status)))
+              (set! waited (linux-reap-child claim.pid 0)))
+            (linux-finish-child (& claim) waited.result waited.status)))))))
+
+;: An ECHILD observation means the PID is no longer waitable by this runtime.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-release-unwaitable-child
+      [claim : (& ProcessRuntimeChildClaim)]
+      [authority : (&mut (Box i64))]) : ResultProcessRuntimeOutput
+      (unsafe
+        (let
+          [result : ResultProcessRuntimeOutput (linux-finish-child claim -10 0)]
+          (process-runtime-child-release claim authority true)
+          result)))))
 
 ;: Linux x86-64 waitid(P_PID, ..., WEXITED | WNOHANG | WNOWAIT).
 ;: Leaving the exit event pending preserves the leader until finalization.
+;: A matching si_pid is terminal only for CLD_EXITED, CLD_KILLED or CLD_DUMPED.
 (cfg
   (not windows)
   (unsafe
@@ -3762,21 +3837,31 @@
         (let
           [info : (Array i32 32) (make-array i32 32)]
           [injected : i64 (linux-injected-result process-linux-syscall-observe)]
+          [code : i64
+            (linux-injected-result process-linux-syscall-observe-code)]
           [result : i64
-            (if (!= injected process-linux-no-injection)
-              injected
-              (syscall
-                247
-                1
-                pid
-                (cast (ptr->int (__tl_array-data info)) : i64)
-                0x1000005
-                0))]
+            (cond
+              [(!= injected process-linux-no-injection) injected]
+              [(!= code process-linux-no-injection)
+                (set! (array-ref info 2) (cast (neg code) : i32))
+                (set! (array-ref info 4) (cast pid : i32))
+                0]
+              [else
+                (syscall
+                  247
+                  1
+                  pid
+                  (cast (ptr->int (__tl_array-data info)) : i64)
+                  0x1000005
+                  0)])]
+          [si-pid : i64 (cast (array-ref info 4) : i64)]
+          [si-code : i32 (array-ref info 2)]
           (cond
             [(< result 0) result]
-            [(= (array-ref info 4) 0) 0]
-            [(= (cast (array-ref info 4) : i64) pid) 1]
-            [else -71]))))))
+            [(= si-pid 0) 0]
+            [(!= si-pid pid) -71]
+            [(and (>= si-code 1) (<= si-code 3)) 1]
+            [else 0]))))))
 
 ;: Poll first, then sleep no more than the remaining window or 10 ms.
 ;: Let the deadline loop recalculate after EINTR instead of restarting a nap.
@@ -3791,7 +3876,8 @@
             [(= observed 1) (ProcessRuntimeChildExited)]
             [(and (= observed -4) (= milliseconds 0))
               (ProcessRuntimeChildObservationFailed
-                "process: child poll interrupted")]
+                "process: child poll interrupted"
+                false)]
             [(and (< observed 0) (!= observed -4))
               (ProcessRuntimeChildObservationFailed
                 (linux-failure-message
@@ -3799,7 +3885,8 @@
                     (linux-failure-add
                       (linux-failure-none)
                       process-linux-operation-wait
-                      observed))))]
+                      observed)))
+                (= observed -10))]
             [(= milliseconds 0) (ProcessRuntimeChildRunning)]
             [else
               (let
@@ -3816,7 +3903,8 @@
                 (if (or (= slept 0) (= slept -4))
                   (ProcessRuntimeChildRunning)
                   (ProcessRuntimeChildObservationFailed
-                    "process: bounded wait backoff failed")))]))))))
+                    "process: bounded wait backoff failed"
+                    false)))]))))))
 
 ;: Request SIGKILL only while this lease owns the waitable PID.
 (cfg
@@ -5091,10 +5179,11 @@
                   false)
                 (match (windows-failure-error (& failure))
                   [(ProcessRuntimeWaitFailed message)
-                    (ProcessRuntimeChildObservationFailed message)]
+                    (ProcessRuntimeChildObservationFailed message false)]
                   [_
                     (ProcessRuntimeChildObservationFailed
-                      "process: native wait failed")]))]))))))
+                      "process: native wait failed"
+                      false)]))]))))))
 
 ;: Open stdio, spawn, and release the initial thread and parent-side reader.
 (cfg
@@ -5524,7 +5613,21 @@
       (unsafe
         (windows-wait-child authority true))
       (unsafe
-        (stdlib.process_runtime.linux-wait authority)))))
+        (linux-wait-owned authority)))))
+
+;: Wait with a live owner available to retry a Linux pre-reap failure.
+(unsafe
+  (define (process-runtime-wait [authority : (&mut (Box i64))]) : ResultProcessRuntimeOutput
+    (unsafe
+      (cfg
+        windows
+        (tl_process_wait (replace! (deref authority) (box 0)))
+        (let
+          [claim : ProcessRuntimeChildClaim
+            (process-runtime-child-lease authority)]
+          (if claim.ok
+            (linux-reap-leased-child (& claim) authority 0)
+            (output-wait-failed "process: invalid or consumed child capability")))))))
 
 ;: Wait until an exit is observed or the monotonic budget expires. Use elapsed
 ;: time so even the largest signed timeout cannot overflow a deadline.
@@ -5542,7 +5645,8 @@
         (< start 0)
         (return
           (ProcessRuntimeChildObservationFailed
-            "process: monotonic clock unavailable")))
+            "process: monotonic clock unavailable"
+            false)))
       (while true
         (match (unsafe
           (cfg
@@ -5552,8 +5656,9 @@
               (cast (time.windows-sleep-chunk-ms remaining) : i32))
             (linux-child-window claim.pid remaining)))
           [(ProcessRuntimeChildExited) (return (ProcessRuntimeChildExited))]
-          [(ProcessRuntimeChildObservationFailed message)
-            (return (ProcessRuntimeChildObservationFailed message))]
+          [(ProcessRuntimeChildObservationFailed message authority-lost?)
+            (return
+              (ProcessRuntimeChildObservationFailed message authority-lost?))]
           [(ProcessRuntimeChildRunning)
             (when (= remaining 0) (return (ProcessRuntimeChildRunning)))])
         (let
@@ -5562,7 +5667,8 @@
             (< now start)
             (return
               (ProcessRuntimeChildObservationFailed
-                "process: monotonic clock unavailable")))
+                "process: monotonic clock unavailable"
+                false)))
           (let
             [elapsed : i64 (- now start)]
             (set!
@@ -5573,7 +5679,7 @@
       (ProcessRuntimeChildRunning))))
 
 ;: Observe a leased child and finalize an observed exit. Timeout and
-;: observation failures release only the lease, retaining the original box.
+;: recoverable failures release only the lease, retaining the original box.
 ;: The caller supplies a validated nonnegative duration.
 (unsafe
   (define (process-runtime-wait-for
@@ -5591,23 +5697,30 @@
                 "process: invalid or consumed child capability"))))
         (match (process-runtime-observe-until (& claim) milliseconds)
           [(ProcessRuntimeChildExited)
-            (let
-              [result : ResultProcessRuntimeOutput
-                (cfg
-                  windows
-                  (windows-finish-child (& claim) true true)
-                  (linux-wait-native
-                    claim.pid
-                    claim.stdout-handle
-                    claim.stderr-handle))]
-              (process-runtime-child-release (& claim) authority true)
-              (ProcessRuntimeWaitFinished result))]
+            (ProcessRuntimeWaitFinished
+              (cfg
+                windows
+                (let
+                  [result : ResultProcessRuntimeOutput
+                    (windows-finish-child (& claim) true true)]
+                  (process-runtime-child-release (& claim) authority true)
+                  result)
+                (linux-reap-leased-child (& claim) authority 1)))]
           [(ProcessRuntimeChildRunning)
             (process-runtime-child-release (& claim) authority false)
             (ProcessRuntimeWaitTimedOut)]
-          [(ProcessRuntimeChildObservationFailed message)
-            (process-runtime-child-release (& claim) authority false)
-            (ProcessRuntimeWaitFinished (output-wait-failed message))])))))
+          [(ProcessRuntimeChildObservationFailed message _authority-lost?)
+            (ProcessRuntimeWaitFinished
+              (cfg
+                windows
+                (begin
+                  (process-runtime-child-release (& claim) authority false)
+                  (output-wait-failed message))
+                (if _authority-lost?
+                  (linux-release-unwaitable-child (& claim) authority)
+                  (begin
+                    (process-runtime-child-release (& claim) authority false)
+                    (output-wait-failed message)))))])))))
 
 ;: Request termination of an owned direct child. If the request fails while
 ;: the process remains owned, restore the lease so the caller can retry.
@@ -5621,10 +5734,10 @@
           claim.ok
           (return
             (output-wait-failed "process: invalid or consumed child capability")))
-        (let
-          [result : ResultProcessRuntimeOutput
-            (cfg
-              windows
+        (cfg
+          windows
+          (let
+            [result : ResultProcessRuntimeOutput
               (let
                 [code : i64 (windows-request-termination claim.pid)]
                 (when
@@ -5638,37 +5751,30 @@
                 (match (windows-observe-child claim.pid -1)
                   [(ProcessRuntimeChildExited)
                     (windows-finish-child (& claim) true true)]
-                  [(ProcessRuntimeChildObservationFailed message)
+                  [(ProcessRuntimeChildObservationFailed message _)
                     (process-runtime-child-release (& claim) authority false)
                     (return (output-wait-failed message))]
                   [(ProcessRuntimeChildRunning)
                     (process-runtime-child-release (& claim) authority false)
                     (return
                       (output-wait-failed
-                        "process: process remained live after termination wait"))]))
-              (let
-                [code : i64 (linux-terminate-child claim.pid)]
-                (when
-                  (and (< code 0) (!= code -10))
-                  (process-runtime-child-release (& claim) authority false)
-                  (return
-                    (linux-failure-output
-                      (linux-failure-add
-                        (linux-failure-none)
-                        process-linux-operation-terminate
-                        code))))
-                (if (= code -10)
-                  (linux-finish-child
-                    claim.stdout-handle
-                    claim.stderr-handle
-                    code
-                    0)
-                  (linux-wait-native
-                    claim.pid
-                    claim.stdout-handle
-                    claim.stderr-handle))))]
-          (process-runtime-child-release (& claim) authority true)
-          result)))))
+                        "process: process remained live after termination wait"))]))]
+            (process-runtime-child-release (& claim) authority true)
+            result)
+          (let
+            [code : i64 (linux-terminate-child claim.pid)]
+            (when
+              (and (< code 0) (!= code -10))
+              (process-runtime-child-release (& claim) authority false)
+              (return
+                (linux-failure-output
+                  (linux-failure-add
+                    (linux-failure-none)
+                    process-linux-operation-terminate
+                    code))))
+            (if (= code -10)
+              (linux-release-unwaitable-child (& claim) authority)
+              (linux-reap-leased-child (& claim) authority 0))))))))
 
 ;: Cleanup adapter for a still-live runtime/public child authority. The registry
 ;: claim happens before any OS operation, so fabricated or duplicate values are

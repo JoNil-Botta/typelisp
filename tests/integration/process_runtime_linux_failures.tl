@@ -755,6 +755,10 @@
       (process.wait (&mut child))
       "process: wait failed"
       "async wait failure")
+    (assert-output-error
+      (process.wait (&mut child))
+      "process: invalid or consumed child capability"
+      "post-reap failure consumes owner")
     (assert-clean-follow-up baseline-fds "async wait failure cleanup"))
   (process_linux_test_hooks.reset!)
   (process_linux_test_hooks.fail-on!
@@ -1228,6 +1232,97 @@
         "bounded wait error")]
     [_ (io.panic "expected bounded wait failure")]))
 
+(define (wait-for-retry-test [child : (&mut process.ProcessChild)] [mode : i64]) : process.ResultProcessOutput
+  (cond
+    [(= mode 0) (process.wait child)]
+    [(= mode 1)
+      (match (process.wait-for child 4000)
+        [(ProcessWaitReady output) (process.OkProcessOutput output)]
+        [(ProcessWaitErr error) (process.ErrProcessOutput error)]
+        [_ (io.panic "retry test child did not exit")])]
+    [else (process.terminate-and-wait child)]))
+
+(define (run-reap-retries [baseline-fds : i64]) : unit
+  (let
+    [mode : i64 0]
+    (while (< mode 3)
+      (process_linux_test_hooks.reset!)
+      (with
+        ([child
+            (child-or-panic
+              (process.start
+                (bounded-command
+                  (if (= mode 2)
+                    "printf 'A\\000\\377'; printf 'B\\000\\377' >&2; exec /usr/bin/sleep 15"
+                    "printf 'A\\000\\377'; printf 'B\\000\\377' >&2; exit 37")))
+              "start reap retry child")
+            process.cleanup-process-child])
+        (assert-bounded-child-ready)
+        (process_linux_test_hooks.fail-on!
+          process_runtime.process-linux-syscall-wait-before
+          1
+          5)
+        (assert-output-error
+          (wait-for-retry-test (&mut child) mode)
+          "process: wait failed"
+          "pre-reap failure")
+        (process_linux_test_hooks.fail-on!
+          process_runtime.process-linux-syscall-wait-status
+          2
+          (if (= mode 1)
+            0xffff
+            0x137f))
+        (assert-output-error
+          (wait-for-retry-test (&mut child) mode)
+          "process: wait failed"
+          "nonterminal reap status")
+        (assert-output-ok
+          (wait-for-retry-test (&mut child) mode)
+          (if (= mode 2)
+            137
+            37)
+          (binary-stream (cast 65 : u8))
+          (binary-stream (cast 66 : u8))
+          "reap retry preserves status and captures")
+        (assert-output-error
+          (wait-for-retry-test (&mut child) mode)
+          "process: invalid or consumed child capability"
+          "reap retry consumes owner"))
+      (assert-no-resource-growth baseline-fds "reap retry cleanup")
+      (+= mode 1))))
+
+(define (run-wait-authority-loss [baseline-fds : i64]) : unit
+  (let
+    [mode : i64 0]
+    (while (< mode 3)
+      (process_linux_test_hooks.reset!)
+      (with
+        ([child
+            (child-or-panic
+              (process.start (true-command))
+              "start authority loss child")
+            process.cleanup-process-child])
+        ;; A separate native waiter consumes the status, so the API sees real ECHILD.
+        (let
+          [pid : i64 (process_linux_test_hooks.last-child-pid)]
+          [result : i64 -4]
+          (while (= result -4)
+            (set!
+              result
+              (unsafe
+                (syscall 61 pid 0 0 0))))
+          (test.assert-i64-eq result pid "external reap"))
+        (assert-output-error
+          (wait-for-retry-test (&mut child) mode)
+          "process: wait failed"
+          "ECHILD reports lost authority")
+        (assert-no-resource-growth baseline-fds "ECHILD closes captures")
+        (assert-output-error
+          (wait-for-retry-test (&mut child) mode)
+          "process: invalid or consumed child capability"
+          "ECHILD consumes owner"))
+      (+= mode 1))))
+
 (define (run-bounded-wait [baseline-fds : i64]) : unit
   (process_linux_test_hooks.reset!)
   (with
@@ -1295,6 +1390,10 @@
     (assert-bounded-wait-error
       (process.wait-for (&mut child) 0)
       "process: wait failed")
+    (process_linux_test_hooks.fail-on!
+      process_runtime.process-linux-syscall-observe-code
+      2
+      4)
     (match (process.wait-for (&mut child) 0)
       [(ProcessWaitTimeout owner)
         (with
@@ -1303,7 +1402,12 @@
             (process_linux_test_hooks.call-count
               process_runtime.process-linux-syscall-observe)
             2
-            "zero polls once")
+            "zero polls once on a synthetic CLD_TRAPPED")
+          (test.assert-i64-eq
+            (process_linux_test_hooks.call-count
+              process_runtime.process-linux-syscall-wait)
+            0
+            "nonterminal observation does not reap")
           (assert-output-error
             (process.wait (&mut child))
             "process: invalid or consumed child capability"
@@ -1428,6 +1532,8 @@
     (run-registry-exhaustion baseline-fds)
     (run-concurrent-reservation-reuse baseline-fds)
     (run-bounded-wait baseline-fds)
+    (run-reap-retries baseline-fds)
+    (run-wait-authority-loss baseline-fds)
     (run-stress 20 baseline-fds)
     (run-metrics baseline-fds)
     42))

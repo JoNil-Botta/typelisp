@@ -725,19 +725,35 @@
       (unsafe
         (let
           [name : (Array u16 16) (make-array u16 16)]
+          [guid-units : u32
+            (guid-path-length handle 0 (cast 0 : u32) (cast 9 : u32))]
+          [guid-error : i32 (io.io-win-get-last-error)]
+          [volume : i32
+            (volume-info
+              handle
+              0
+              (cast 0 : u32)
+              0
+              0
+              0
+              (ptr-addr-of (array-ref name 0))
+              (cast 16 : u32))]
+          [volume-error : i32 (io.io-win-get-last-error)]
+          (cfg
+            rooted-windows-test
+            (io.eprintln
+              "rooted volume guid-units={} last-error={} volume={} last-error={} fs={},{},{},{}"
+              guid-units
+              guid-error
+              volume
+              volume-error
+              (array-ref name 0)
+              (array-ref name 1)
+              (array-ref name 2)
+              (array-ref name 3)))
           (and
-            (!= (guid-path-length handle 0 (cast 0 : u32) (cast 9 : u32)) 0)
-            (!=
-              (volume-info
-                handle
-                0
-                (cast 0 : u32)
-                0
-                0
-                0
-                (ptr-addr-of (array-ref name 0))
-                (cast 16 : u32))
-              0)
+            (!= guid-units 0)
+            (!= volume 0)
             (= (array-ref name 4) 0)
             (or
               (and
@@ -750,6 +766,16 @@
                 (= (array-ref name 1) 101)
                 (= (array-ref name 2) 70)
                 (= (array-ref name 3) 83)))))))))
+
+(cfg
+  (all windows rooted-windows-test)
+  (unsafe
+    (extern (test-set-info
+      [handle : i64]
+      [iosb : (MutPtr fs.FsWindowsIoStatusBlock)]
+      [info : (Ptr u8)]
+      [size : u32]
+      [class : i32]) : i32 (:symbol "NtSetInformationFile"))))
 
 (cfg
   windows
@@ -790,6 +816,9 @@
                 (and
                   (local-publication-volume? source)
                   (local-publication-volume? destination))
+                (cfg
+                  rooted-windows-test
+                  (io.eprintln "rooted: volume qualification failed"))
                 (return (Publication Unsupported flush)))
               (match durability
                 [(FileData)
@@ -846,7 +875,28 @@
                       (ptr-cast info : (Ptr u8))
                       (cast size : u32))
                     0)
-                    (win32-outcome (io.io-win-get-last-error) IoFailure)
+                    (let
+                      [code : i32 (io.io-win-get-last-error)]
+                      (cfg
+                        rooted-windows-test
+                        (let
+                          [iosb : fs.FsWindowsIoStatusBlock
+                            (fs.FsWindowsIoStatusBlock 0 0)]
+                          [status : i32
+                            (test-set-info
+                              source
+                              (ptr-addr-of iosb)
+                              (ptr-cast info : (Ptr u8))
+                              (cast size : u32)
+                              (cast 65 : i32))]
+                          (io.eprintln
+                            "rooted rename A/B flags={} name-bytes={} size={} Win32={} NTSTATUS={:#X?}"
+                            flags
+                            length
+                            size
+                            code
+                            status)))
+                      (win32-outcome code IoFailure))
                     Ok)
                   flush))]))))))
 

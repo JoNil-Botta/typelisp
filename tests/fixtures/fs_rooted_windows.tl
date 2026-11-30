@@ -406,11 +406,12 @@
     (rooted.inject! rooted.Normal))
   0)
 
-(define (compete [dir : (& rooted.Directory)]) : bool
+(define (compete [dir : (& rooted.Directory)]) : i64
   (let
     [name : String (string.int->string (fs.process-id))]
     (with
       ([source (rooted.create-file dir (& name) 255 never) rooted.drop-file])
+      (unless (ok? (rooted.file-status (& source)).operation) (return 44))
       (match (rooted.rename-file!
         (&mut source)
         dir
@@ -424,15 +425,23 @@
             ([marker
                 (rooted.create-file dir (& name) 255 never)
                 rooted.drop-file])
-            (ok? (rooted.file-status (& marker)).operation))]
-        [(AlreadyExists) (marked? (rooted.remove-file! (&mut source) never))]
-        [_ false]))))
+            (if (ok? (rooted.file-status (& marker)).operation)
+              0
+              45))]
+        [(AlreadyExists)
+          (if (marked? (rooted.remove-file! (&mut source) never))
+            0
+            46)]
+        [(Unsupported) 47]
+        [_ 34]))))
 
 (define (main) : i64
   (with
     ([dir (rooted.open-root "." never) rooted.drop-directory])
     (unless (ok? (rooted.directory-status (& dir)).operation) (return 1))
-    (unless (compete (& dir)) (return 34))
+    (let
+      [result : i64 (compete (& dir))]
+      (unless (= result 0) (return result)))
     (with
       ([claim (rooted.create-file (& dir) "claim" 255 never) rooted.drop-file])
       (match (rooted.file-status (& claim)).operation

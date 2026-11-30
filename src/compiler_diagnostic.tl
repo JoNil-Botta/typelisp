@@ -2508,7 +2508,7 @@
 (define (compiler-diagnostic-sources-slot
   [sources : (&mut sources CompilerDiagnosticSources)]
   [path : String]
-  [read-source : (-> (& path str) CompilerDiagnosticSource)])
+  [read-source : (-> (& callback-path str) CompilerDiagnosticSource)])
   (:cold) : i64
   (let
     [slot : i64 0]
@@ -2593,8 +2593,8 @@
   [span : (& CompilerDiagnosticSpan)]
   [fallback : (& str)]
   [sources : (&mut CompilerDiagnosticSources)]
-  [read-source : (-> (& path str) CompilerDiagnosticSource)]
-  [resolve : (-> (& path str) bool bool String)]
+  [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
+  [resolve : (-> (& callback-path str) bool bool String)]
   [load-failure? : bool]
   [primary : (& primary CompilerDiagnosticSource)]) : unit
   (let
@@ -2657,8 +2657,8 @@
   [label : (& CompilerDiagnosticLabel)]
   [path : (& str)]
   [sources : (&mut CompilerDiagnosticSources)]
-  [read-source : (-> (& path str) CompilerDiagnosticSource)]
-  [resolve : (-> (& path str) bool bool String)]
+  [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
+  [resolve : (-> (& callback-path str) bool bool String)]
   [load-failure? : bool]
   [primary : (& primary CompilerDiagnosticSource)]) : unit
   (events.append out "{\"span\":")
@@ -2680,8 +2680,8 @@
   [labels : (& CompilerDiagnosticLabelList)]
   [path : (& str)]
   [sources : (&mut CompilerDiagnosticSources)]
-  [read-source : (-> (& path str) CompilerDiagnosticSource)]
-  [resolve : (-> (& path str) bool bool String)]
+  [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
+  [resolve : (-> (& callback-path str) bool bool String)]
   [load-failure? : bool]
   [primary : (& primary CompilerDiagnosticSource)]) : unit
   (events.field out "secondary")
@@ -2704,8 +2704,8 @@
   [edit : (& CompilerDiagnosticTextEdit)]
   [path : (& str)]
   [sources : (&mut CompilerDiagnosticSources)]
-  [read-source : (-> (& path str) CompilerDiagnosticSource)]
-  [resolve : (-> (& path str) bool bool String)]
+  [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
+  [resolve : (-> (& callback-path str) bool bool String)]
   [load-failure? : bool]
   [primary : (& primary CompilerDiagnosticSource)]) : unit
   (events.append out "{\"span\":")
@@ -2726,8 +2726,8 @@
   [fix : (& CompilerDiagnosticFix)]
   [path : (& str)]
   [sources : (&mut CompilerDiagnosticSources)]
-  [read-source : (-> (& path str) CompilerDiagnosticSource)]
-  [resolve : (-> (& path str) bool bool String)]
+  [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
+  [resolve : (-> (& callback-path str) bool bool String)]
   [load-failure? : bool]
   [primary : (& primary CompilerDiagnosticSource)]) : unit
   (events.append out "{\"title\":")
@@ -2756,8 +2756,8 @@
   [fixes : (& CompilerDiagnosticFixSeq)]
   [path : (& str)]
   [sources : (&mut CompilerDiagnosticSources)]
-  [read-source : (-> (& path str) CompilerDiagnosticSource)]
-  [resolve : (-> (& path str) bool bool String)]
+  [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
+  [resolve : (-> (& callback-path str) bool bool String)]
   [load-failure? : bool]
   [primary : (& primary CompilerDiagnosticSource)]) : unit
   (events.field out "fixes")
@@ -2779,8 +2779,8 @@
   [diag : (& CompilerDiagnostic)]
   [phase : (& str)]
   [sources : (&mut CompilerDiagnosticSources)]
-  [read-source : (-> (& path str) CompilerDiagnosticSource)]
-  [resolve : (-> (& path str) bool bool String)]
+  [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
+  [resolve : (-> (& callback-path str) bool bool String)]
   [load-failure? : bool]
   [primary : (& primary CompilerDiagnosticSource)]) : unit
   (when
@@ -2843,8 +2843,8 @@
   [diag : (& CompilerDiagnostic)]
   [phase : (& str)]
   [sources : (&mut CompilerDiagnosticSources)]
-  [read-source : (-> (& path str) CompilerDiagnosticSource)]
-  [resolve : (-> (& path str) bool bool String)]) : unit
+  [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
+  [resolve : (-> (& callback-path str) bool bool String)]) : unit
   (when
     (events.enabled?)
     (diagnostic-emit-with-sources!

@@ -6878,6 +6878,13 @@
             (typed.typed-body-copy (& state.body.id))
             reservation))
         (& node.source)))
+    ;; The old value moves out with every mutable reference it holds.
+    (try
+      (normalize-write-referents!
+        state
+        value.block
+        formed.place
+        (& node.source)))
     (let
       [activation : i64 state.loan-count]
       (try (normalize-charge! state 1 1 0))

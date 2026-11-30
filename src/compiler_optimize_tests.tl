@@ -8366,6 +8366,34 @@
        %11 = add %0, %1 : i64
        return %11"))
 
+(test
+  gvn-preserves-input-slots-on-rewrite
+  (let
+    [blocks : ir.CompilerIrBlockList (opt-gvn-diamond-blocks)]
+    [context : opt.OptCfgContext
+      (opt.opt-cfg-context-build-borrowed (& blocks))]
+    (match (opt.opt-gvn-blocks-with-context-and-call-memory-result
+      (profile_state.compiler-profile-state-metrics
+        (profile_state.compiler-profile-state-new))
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& context)
+      (& (opt-gvn-test-params))
+      (& (opt_i64_i64_map.with-capacity 1))
+      (& (opt.opt-global-cell-summary-empty))
+      12
+      (& blocks))
+      [(Result rewritten _)
+        (test.assert-i64-eq
+          (opt-gvn-count-binops-blocks
+            (ir.compiler-ir-block-list-view (& blocks)))
+          2
+          "GVN leaves the input's instructions intact")
+        (test.assert-i64-eq
+          (opt-gvn-count-binops-blocks
+            (ir.compiler-ir-block-list-view (& rewritten)))
+          1
+          "GVN rewrites the dominated expression")])))
+
 ;; Two sibling arms each compute `a + b`, and the join recomputes it. Neither arm
 ;; strictly dominates the join, so no cross-block CSE fires and all 3 binops stay.
 (define (opt-gvn-siblings-blocks) : ir.CompilerIrBlockList

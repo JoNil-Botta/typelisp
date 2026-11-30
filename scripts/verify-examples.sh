@@ -25,6 +25,7 @@ expected_exit() {
         arena_lifetimes) echo 42 ;;
         calc) echo 14 ;;
         char_literals) echo 64 ;;
+        cli_events) echo 1 ;;
         deflate_decode) echo 42 ;;
         hello) echo 0 ;;
         lexer) echo 12 ;;
@@ -44,6 +45,7 @@ expected_stdout() {
         arena_lifetimes) printf '%s\n' 'arena lifetime score: 42' ;;
         calc) printf '%s\n' 'calculator result: 14' ;;
         char_literals) printf '%s\n' 'character literal code sum: 64' ;;
+        cli_events) printf '%s\n' 'target/libexample.a' ;;
         deflate_decode) printf '%s\n' 'deflate decode score: 42' ;;
         hello)
             printf '%s\n' \
@@ -56,6 +58,16 @@ expected_stdout() {
         safe_threading) printf '%s\n' 'safe threading score: 42' ;;
         zlib_decode) printf '%s\n' 'zlib decode score: 42' ;;
         *) echo "unknown example: $1" >&2; exit 1 ;;
+    esac
+}
+
+example_stdin() {
+    case "$1" in
+        cli_events)
+            printf '%s\n' \
+                '{"schema_version":1,"kind":"artifact","artifact_kind":"static-library","path":"target/libexample.a","package":"example","target":"linux-x86_64","profile":"dev","state":"rebuilt"}' \
+                '{"schema_version":1,"kind":"command-status","command":"build","exit_code":1}'
+            ;;
     esac
 }
 
@@ -116,32 +128,27 @@ for source in "$ROOT/examples/"*.tl; do
     want=$(expected_exit "$name")
     obj="$WORKDIR/$name.$NL_OBJ_EXT"
     bin="$WORKDIR/$name$NL_BIN_EXT"
+    stdin="$WORKDIR/$name.stdin"
     stdout="$WORKDIR/$name.stdout"
     stderr="$WORKDIR/$name.stderr"
     want_stdout="$WORKDIR/$name.expected.stdout"
+    example_stdin "$name" > "$stdin"
     expected_stdout "$name" > "$want_stdout"
 
     if [ "$HOST_OS" = windows ]; then
         echo "[$name] compiling (windows-x86_64)"
         "$COMPILER" compile "$WORKDIR/$name.tl" --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) -o "$asm"
-        assemble_and_link "$COMPILER" "$name" "$asm" "$obj" "$bin"
-
-        echo "[$name] running -> expect exit $want"
-        set +e
-        "$bin" > "$stdout" 2> "$stderr"
-        got=$?
-        set -e
     else
         echo "[$name] compiling $source"
         "$COMPILER" compile "$source" --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) -o "$asm"
-        assemble_and_link "$COMPILER" "$name" "$asm" "$obj" "$bin"
-
-        echo "[$name] running -> expect exit $want"
-        set +e
-        "$bin" > "$stdout" 2> "$stderr"
-        got=$?
-        set -e
     fi
+    assemble_and_link "$COMPILER" "$name" "$asm" "$obj" "$bin"
+
+    echo "[$name] running -> expect exit $want"
+    set +e
+    "$bin" < "$stdin" > "$stdout" 2> "$stderr"
+    got=$?
+    set -e
 
     cat "$stdout"
     if [ "$got" -ne "$want" ]; then

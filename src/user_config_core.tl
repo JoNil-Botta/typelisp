@@ -1,3 +1,5 @@
+(import cli_event_core as events)
+
 ;; Operational preferences captured once by the CLI before dispatch.
 (import stdlib.byte_buf)
 (import stdlib.env)
@@ -178,7 +180,7 @@
       (user-config-install! config)
       0]
     [(Err message)
-      (io.print-error message)
+      (events.report-error (& message))
       1]))
 
 (define (user-config-values) : UserConfig

@@ -49,6 +49,117 @@
 (define (main) : i64 42)")
     "replacement moves an element out of a mutable Slice reference"))
 
+;; #9097: a lambda whose only mention of a capture is a dotted field place is
+;; typed again once that place is rewritten. Shape 0 passes it as an argument
+;; (the Capture rerun) and calls a macro in its body; shape 1 binds it with
+;; `let` inside an immediately called lambda (the capture class moves from
+;; none); shape 2 also captures a move-only value by name (the class moves
+;; between two closure routes). The `let` shapes keep their macro call in
+;; `main`: expanding one inside the function rewrites its dotted places first.
+;; `plain?` adds a plain mention of the capture, so nothing is typed again.
+;; `seen` is only bound: a use would get an expression hint of the same type.
+(cfg
+  test
+  (define (compiler-check-capture-retype-source [shape : i64] [plain? : bool]) : String
+    (str_cat.str-cat
+      "(defstruct Cell (value i64))\n"
+      "(defstruct Named (label String) (weight i64))\n"
+      "(defmacro (add-one [value : Expr]) : Expr `(+ ,value 1))\n"
+      "(define (weigh [named : (& Named)]) : i64 named.weight)\n"
+      "(define (take [f : (-> i64 unit)]) : unit (f 3))\n"
+      (cond
+        [(= shape 0)
+          "(define (bump [c : Cell]) : i64\n  (begin\n    (take\n      "]
+        [(= shape 1)
+          "(define (bump [c : (&mut h Cell)]) : unit\n  ((lambda () : unit\n    (let\n      [put\n        "]
+        [else
+          "(define (bump [c : (&mut h Cell)] [owned : Named]) : unit\n  ((lambda () : unit\n    (let\n      [put\n        "])
+      "(lambda ([n : i64]) : unit\n          (let\n            [seen (cast "
+      (cond
+        [(= shape 0) "(add-one n)"]
+        [(= shape 1) "n"]
+        [else "(+ n (weigh (& owned)))"])
+      " : u16)]\n"
+      (cond
+        [(not plain?) ""]
+        [(= shape 0) "            [_whole c]\n"]
+        [else "            [_whole (deref c)]\n"])
+      "            (set! c.value n)))"
+      (if (= shape 0)
+        ")\n    c.value))\n"
+        "]\n      (put 41)))))\n")
+      "(define (main) : i64 (add-one 41))\n")))
+
+;; One check of `source` with inlay hints on: the lambda bodies it typed again
+;; for their captures (-1 when the check fails), the macro transformers it ran,
+;; and the hints it recorded for the `u16` binding in the lambda body.
+(cfg
+  test
+  (define (compiler-check-capture-retype-profile [source : String]) : (Tuple
+      i64
+      i64
+      i64)
+    (let
+      [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+      [hints : tc_core.TcInlayHintState (tc_core.tc-job-state-inlay-hints job)]
+      [retypes : i64 (tc_core.tc-lambda-capture-retype-count-for-test)]
+      [runs : i64 (tc_core.tc-macro-transformer-run-count-for-test)]
+      [_enable : unit (tc_core.tc-inlay-hints-enable-for-state! hints)]
+      [ok? : bool
+        (match (check_core.compiler-check-source-with-roots-and-cfg-and-job-state
+          "tests/capture_retype.tl"
+          source
+          (svec.new)
+          (check_core.compiler-check-language-cfgs)
+          job)
+          [(Ok _ _) true]
+          [(Err _ _) false])]
+      [found : i64 0]
+      (for [i (iterator.range 0 (tc_core.tc-inlay-hints-size-for-state hints))]
+        (when
+          (string.eq (tc_core.tc-inlay-hint-type-at-for-state hints i) "u16")
+          (+= found 1)))
+      (tc_core.tc-inlay-hints-disable-for-state! hints)
+      (tc_core.tc-inlay-hints-reset-for-state! hints)
+      (tuple
+        (if ok?
+          (- (tc_core.tc-lambda-capture-retype-count-for-test) retypes)
+          -1)
+        (- (tc_core.tc-macro-transformer-run-count-for-test) runs)
+        found))))
+
+(test
+  capture-retype-repeats-no-macro-run-or-inlay-hint
+  (for [shape (iterator.range 0 3)]
+    (let
+      [typed-again : (Tuple i64 i64 i64)
+        (compiler-check-capture-retype-profile
+          (compiler-check-capture-retype-source shape false))]
+      [typed-once : (Tuple i64 i64 i64)
+        (compiler-check-capture-retype-profile
+          (compiler-check-capture-retype-source shape true))]
+      (test.assert-i64-eq
+        (tuple-ref typed-again 0)
+        1
+        "a capture named only by a dotted place types the lambda body again")
+      (test.assert-i64-eq
+        (tuple-ref typed-once 0)
+        0
+        "a capture also named plainly types the lambda body once")
+      (test.assert-true
+        (> (tuple-ref typed-once 1) 0)
+        "the program's macro is expanded")
+      (test.assert-i64-eq
+        (tuple-ref typed-again 1)
+        (tuple-ref typed-once 1)
+        "typing a lambda body again runs no macro transformer")
+      (test.assert-true
+        (> (tuple-ref typed-again 2) 0)
+        "the binding in a lambda body typed again keeps its inlay hint")
+      (test.assert-true
+        (<= (tuple-ref typed-again 2) (tuple-ref typed-once 2))
+        "typing a lambda body again records no inlay hint of its own"))))
+
 (cfg
   test
   (define (compiler-check-array-reference-case-source

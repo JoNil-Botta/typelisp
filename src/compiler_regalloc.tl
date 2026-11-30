@@ -25725,13 +25725,15 @@
   [reg : i64]) : bool
   (match split
     [(CompilerRegCallSplit _ shadow-regs regions _)
-      (compiler-reg-group-pair-shadow-reg-conflicts-regions?
-        interval-index
-        members
-        count
-        (& shadow-regs)
-        (& regions)
-        reg)]))
+      (if (<= regions.len 0)
+        false
+        (compiler-reg-group-pair-shadow-reg-conflicts-regions?
+          interval-index
+          members
+          count
+          (& shadow-regs)
+          (& regions)
+          reg))]))
 
 (define (compiler-reg-group-pair-shadow-reg-conflicts-regions?
   [interval-index : (& interval-index CompilerRegIntervalIndex)]
@@ -25906,33 +25908,22 @@
   [conflict-count : i64]
   [weights : (& weights (__tl_dyn-array i64))]
   [component-weight : i64]
-  [caller-saved? : bool]
+  [_caller-saved? : bool]
   [split : (& CompilerRegCallSplit)]
   [reg : i64]) : i64
-  ;; A caller-saved pair candidate is checked against the shadow table because
-  ;; the rescue's base pool IS caller-saved. A callee-saved candidate normally
-  ;; is not: its register is already homed by a plan value, so no shadow can be
-  ;; sitting in it. Loop-scope EVICTION breaks exactly that premise -- it lends
-  ;; a callee-saved register whose parked occupant the pair pass is free to
-  ;; demote as "colder", after which the pair and the shadow would both own the
-  ;; register over the region. So when this function evicted anything, every
-  ;; candidate consults the shadow table. Eviction-free functions keep the
-  ;; caller-saved-only test bit for bit.
-  (if (and
-    (or
-      caller-saved?
-      (>
-        (__tl-project-field
-          (compiler-reg-call-split-evictions
-            (owned_view.compiler-owned-reference-shared-view split))
-          len)
-        0))
-    (compiler-reg-group-pair-shadow-reg-conflicts?
-      interval-index
-      members
-      count
-      split
-      reg))
+  ;; Every pair candidate -- caller-saved OR callee-saved -- must check the
+  ;; shadow table: P11b Phase 2 places loop-scoped shadows into callee-saved
+  ;; registers from `pool-with-loop-tail` whenever the register is free over
+  ;; the loop region (with zero evictions), and Phase 3 can also lend one via
+  ;; eviction. Skipping callee-saved registers when `evictions` is empty lets a
+  ;; later RegisterPair take the same callee-saved register across that loop
+  ;; and get clobbered by the loop shadow's preheader reload.
+  (if (compiler-reg-group-pair-shadow-reg-conflicts?
+    interval-index
+    members
+    count
+    split
+    reg)
     (- 0 1)
     (compiler-reg-group-pair-reg-evict-cost
       assignments

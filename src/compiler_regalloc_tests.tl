@@ -19062,3 +19062,75 @@
       (test.assert-true
         (and (= count 5) (= mask 87))
         "only vars 0, 1, 2, 4, and 6 conflict with either component member"))))
+
+(test
+  regalloc-ep-segments-pair-matches-separate
+  (let
+    [func : ir.CompilerIrFunction
+      (irt.func
+        "function @ep_pair_test(p=%0:i64) -> i64 vars 6 {
+          entry:
+            %1 = mov 0 : i64
+            jump loop
+          loop:
+            %2 = phi [%1, entry], [%4, loop] : i64
+            %3 = add %2, %0 : i64
+            %4 = add %3, 1 : i64
+            %5 = lt %4, 10 : bool
+            branch %5, loop, exit
+          exit:
+            return %4
+        }")]
+    [liveness : live.CompilerFunctionLiveness
+      (live.compiler-live-analyze-function-edge-precise (& func))]
+    [mask : (__tl_dyn-array i64) (__tl_make-array i64 6)]
+    (set! (array-ref mask 1) 1)
+    (set! (array-ref mask 2) 1)
+    (set! (array-ref mask 4) 1)
+    (let
+      [co-sep : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+        (reg.compiler-reg-live-interval-selection-ep-segments
+          (& func)
+          (& liveness)
+          (& mask)
+          false)]
+      [al-sep : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+        (reg.compiler-reg-live-interval-selection-ep-segments
+          (& func)
+          (& liveness)
+          (& mask)
+          true)]
+      [pair : reg.CompilerRegEpSegsPair
+        (reg.compiler-reg-live-interval-selection-ep-segments-pair
+          (& func)
+          (& liveness)
+          (& mask))]
+      [ok : bool true]
+      (for [v (iterator.range 0 6)]
+        (let
+          [c1 : i64 (array-ref co-sep v).len]
+          [c2 : i64 (array-ref pair.coalesce v).len]
+          [a1 : i64 (array-ref al-sep v).len]
+          [a2 : i64 (array-ref pair.alloc v).len]
+          (when (or (!= c1 c2) (!= a1 a2)) (set! ok false))
+          (when
+            (= c1 c2)
+            (for [i (iterator.range 0 c1)]
+              (let
+                [xs : i64 (array-ref (array-ref co-sep v).slots i).start]
+                [xe : i64 (array-ref (array-ref co-sep v).slots i).end]
+                [ys : i64 (array-ref (array-ref pair.coalesce v).slots i).start]
+                [ye : i64 (array-ref (array-ref pair.coalesce v).slots i).end]
+                (when (or (!= xs ys) (!= xe ye)) (set! ok false)))))
+          (when
+            (= a1 a2)
+            (for [i (iterator.range 0 a1)]
+              (let
+                [xs : i64 (array-ref (array-ref al-sep v).slots i).start]
+                [xe : i64 (array-ref (array-ref al-sep v).slots i).end]
+                [ys : i64 (array-ref (array-ref pair.alloc v).slots i).start]
+                [ye : i64 (array-ref (array-ref pair.alloc v).slots i).end]
+                (when (or (!= xs ys) (!= xe ye)) (set! ok false)))))))
+      (test.assert-true
+        ok
+        "fused ep-segments-pair must match separate no-live-in and live-in passes"))))

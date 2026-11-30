@@ -1,0 +1,5 @@
+path	required	advisory	reason
+src/compiler_embedded_stdlib_payload_dictionary.tl	stage2-selfhost-compile-manifest,embedded-stdlib-build-payload,stage0-size-ratchet	@compiler	Embeds the shared source dictionary frame; the size analyzer names it as an embedded stdlib input.
+src/compiler_embedded_stdlib_payload.tlsd	stage2-selfhost-compile-manifest,embedded-stdlib-build-payload,stage0-size-ratchet	@compiler	Shared dictionary every embedded stdlib source frame is coded after.
+tools/embedded-stdlib-payload/dictionary.tl	embedded-stdlib-build-payload	@compiler	Trains the shared source dictionary.
+scripts/train-embedded-stdlib-source-dictionary.sh	embedded-stdlib-build-payload	@compiler	Retrains the shared source dictionary.

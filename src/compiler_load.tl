@@ -5725,14 +5725,37 @@
     (Some (ast.ast-ty-dyn-array-with-pools pools (& (U8))))
     (ast.ast-node-pool-context-expr-push pools (BinaryData contents))))
 
+;; An `include-str-lzss` of a `.tl` source from module `m.tl` is coded after
+;; the bytes of a sibling `m.tlsd`, when there is one: the shared dictionary of
+;; the embedded stdlib sources, which that module embeds once on its own.
+(define (compiler-load-include-lzss-history
+  [importer-path : (& importer-path str)]
+  [include-path : (& include-path str)]) : String
+  (if (and
+    (compiler-load-tl-path? include-path)
+    (compiler-load-tl-path? importer-path))
+    (let
+      [dictionary : String
+        (str_cat.str-cat
+          (string.substring
+            importer-path
+            0
+            (- (string.string-length importer-path) 3))
+          ".tlsd")]
+      (if (io.file-exists? (string.copy dictionary))
+        (compiler-load-session-read-source-text (& dictionary))
+        ""))
+    ""))
+
 (define (compiler-load-include-str-lzss-def-with-pools
   [pools : ast.AstNodePoolContext]
   [name : i64]
-  [contents : (& str)]) : ast.AstDecl
+  [contents : (& str)]
+  [history : (& str)]) : ast.AstDecl
   (compiler-load-include-bin-def-with-pools
     pools
     name
-    (with-scratch (lzss.compiler-lzss-encode contents))))
+    (with-scratch (lzss.compiler-lzss-encode history contents))))
 
 (define (compiler-load-include-def-with-pools
   [kind : CompilerLoadIncludeKind]
@@ -5778,7 +5801,11 @@
       [(ComptimeString)
         (compiler-load-include-str-comptime-def-with-pools pools name contents)]
       [(LzssString)
-        (compiler-load-include-str-lzss-def-with-pools pools name (& contents))]
+        (compiler-load-include-str-lzss-def-with-pools
+          pools
+          name
+          (& contents)
+          (& (compiler-load-include-lzss-history importer-path include-path)))]
       [(Binary) (compiler-load-include-bin-def-with-pools pools name contents)])))
 
 (define (compiler-load-include-read-error

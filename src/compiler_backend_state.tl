@@ -4571,18 +4571,38 @@
 
 (define (compiler-backend-symbol-set-add
   [set : BackendSymbolSet]
-  [symbol : i64]) : BackendSymbolSet
+  [symbol : i64]
+  [use-kind : i64]) : BackendSymbolSet
   (let
     [seen : backend_i64_i64_map.Map
       (owned_view.compiler-owned-shared-view set.seen)]
     [id : i64 (compiler_ir_types.compiler-ir-symbol-id symbol)]
     [items : BackendSymbolSeq (owned_view.compiler-owned-shared-view set.items)]
-    (if (backend_i64_i64_map.contains? (& seen) id)
-      set
-      (begin
-        (backend_i64_i64_map.insert-ref! (&mut seen) id 1)
+    (match (backend_i64_i64_map.get (& seen) id)
+      [(LookupFound previous)
+        (let
+          [combined : i64 (bit-or previous use-kind)]
+          (if (= previous combined)
+            set
+            (begin
+              (backend_i64_i64_map.insert-ref! (&mut seen) id combined)
+              (BackendSymbolSet seen items))))]
+      [(LookupMissing)
+        (backend_i64_i64_map.insert-ref! (&mut seen) id use-kind)
         (compiler-backend-symbol-push! (&mut items) symbol)
-        (BackendSymbolSet seen items)))))
+        (BackendSymbolSet seen items)])))
+
+;; The references set keeps all uses for runtime planning and extern emission.
+;; Admission distinguishes the two reference forms it resolves before emission.
+(define compiler-backend-reference-data : i64
+  1)
+(define compiler-backend-reference-address : i64
+  2)
+
+(define (compiler-backend-program-reference-kinds
+  [collections : (& collections CompilerBackendProgramCollections)]
+  [name : i64]) : i64
+  (backend_i64_i64_map.get-value-or (& collections.references.seen) name 0))
 
 (define (compiler-backend-float-set-add
   [set : BackendFloatSet]
@@ -4622,8 +4642,8 @@
   [collections : CompilerBackendProgramCollections]
   [name : i64]) : CompilerBackendProgramCollections
   (CompilerBackendProgramCollections
-    (compiler-backend-symbol-set-add collections.functions name)
-    (compiler-backend-symbol-set-add collections.references name)
+    (compiler-backend-symbol-set-add collections.functions name 0)
+    (compiler-backend-symbol-set-add collections.references name 0)
     collections.strings
     collections.str-descs
     collections.floats
@@ -4635,10 +4655,11 @@
 
 (define (compiler-backend-program-collections-add-reference
   [collections : CompilerBackendProgramCollections]
-  [name : i64]) : CompilerBackendProgramCollections
+  [name : i64]
+  [use-kind : i64]) : CompilerBackendProgramCollections
   (CompilerBackendProgramCollections
     collections.functions
-    (compiler-backend-symbol-set-add collections.references name)
+    (compiler-backend-symbol-set-add collections.references name use-kind)
     collections.strings
     collections.str-descs
     collections.floats

@@ -156,7 +156,7 @@ be a JSON object with `"version": 1`. The other fields are optional.
 
 | Key | Values and effect |
 | --- | --- |
-| `jobs` | Positive integer. Caps concurrent package dependency workers when the build uses its parallel scheduler. By default a pass schedules every ready dependency. |
+| `jobs` | Positive integer. Use `1` for an in-process serial dependency build. Higher values cap the number of concurrent dependency workers. By default a pass schedules every ready dependency. |
 | `colour` | `never` (default) or `always`. Controls ANSI colour on human source diagnostic severity labels. |
 | `verbosity` | `normal` (default) or `quiet`. Quiet builds suppress artifact status messages and still print errors. |
 | `cache-dir` | Directory for commit-pinned package checkouts. Relative paths resolve from the user file. Each project has its own subdirectory. The default cache is `target/typelisp/cache/packages/v1` within the project. |

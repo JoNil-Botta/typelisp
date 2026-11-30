@@ -4241,11 +4241,12 @@
         (or (asm-has? asm "_tl_calc") (asm-has? asm "_tl_f"))
         ;; FPO (M-G3 stage 2) makes frame refs rsp-relative; T1-6 (a) puts
         ;; this call-free leaf's frame in the red zone. Parameter identities
-        ;; stay pinned at -8/-16; expression snapshots may change the colored
-        ;; temporary offsets and whether multiplication folds a memory operand.
+        ;; stay pinned at -8/-16. The frame is far below 2 KiB, so the
+        ;; stack-only path leaves slots uncolored: the sum keeps its own
+        ;; identity slot at -32.
         (asm-has? asm "    movq %rdi, -8(%rsp)\n")
         (asm-has? asm "    movq %rsi, -16(%rsp)\n")
-        (asm-has? asm "    movq %r8, -24(%rsp)\n")
+        (asm-has? asm "    movq %rax, -32(%rsp)\n")
         (asm-has? asm "    imulq ")
         (asm-lacks? asm "    movq %r12, -")
         true
@@ -4258,14 +4259,15 @@
     [(Ok asm)
       (be_state.backend-and8
         ;; T1-6 (a) red-zone frame slots. Without scalar-register web
-        ;; coalescing, the stack-only path keeps the two copied operands at
-        ;; -16/-24. The left operand needs no snapshot (the right operand
-        ;; cannot write it), so the sum reads -16 directly into -8.
+        ;; coalescing or slot coloring (frame under 2 KiB), the stack-only
+        ;; path keeps the two copied operands in their identity slots at
+        ;; -16/-32. The left operand needs no snapshot (the right operand
+        ;; cannot write it), so the sum reads -16 directly into -40.
         (asm-has? asm "main:\n")
         (asm-has? asm "    movsd -16(%rsp), %xmm2\n")
-        (asm-has? asm "    addsd -24(%rsp), %xmm2\n")
-        (asm-has? asm "    movsd %xmm2, -8(%rsp)\n")
-        (asm-has? asm "    movsd -8(%rsp), %xmm0\n")
+        (asm-has? asm "    addsd -32(%rsp), %xmm2\n")
+        (asm-has? asm "    movsd %xmm2, -40(%rsp)\n")
+        (asm-has? asm "    movsd -40(%rsp), %xmm0\n")
         (asm-lacks? asm "    addsd %xmm1, %xmm0\n")
         (asm-lacks? asm "    movsd -16(%rsp), %xmm0\n")
         (not
@@ -4766,26 +4768,27 @@
         [frame : String
           (if windows?
             ;; Located abort setup leaves %rsp stable, so Win64 can omit the
-            ;; frame pointer. The allocation now includes the eight bytes
+            ;; frame pointer. The allocation includes the eight bytes
             ;; formerly consumed by pushq %rbp.
+            "    subq $552, %rsp\n    .seh_stackalloc 552\n"
+            "    subq $520, %rsp\n")]
+        [colored-frame : String
+          (if windows?
             (if (= level 0)
-              "    subq $312, %rsp\n    .seh_stackalloc 312\n"
-              "    subq $296, %rsp\n    .seh_stackalloc 296\n")
+              "    subq $312, %rsp\n"
+              "    subq $296, %rsp\n")
             (if (= level 0)
               "    subq $280, %rsp\n"
               "    subq $264, %rsp\n"))]
-        [uncolored-frame : String
-          (if windows?
-            "    subq $544, %rsp\n"
-            "    subq $520, %rsp\n")]
         (and
           (asm-has? asm "#t _tl_f0 _tl_stack_only_branch_storage\n")
           ;; Each branch's `let` adopts its literal's storage as its only home
-          ;; at every level. The exact frame pins that the two branches share
-          ;; one colored slot; the opt1 uncolored size (measured with branch
-          ;; coloring disabled) must not appear.
+          ;; at every level. The frame is under 2 KiB, so opt0/opt1 leave its
+          ;; slots uncolored: the exact frame pins one private home per
+          ;; branch, and the size the two branches had when they shared one
+          ;; colored slot must not appear.
           (asm-has? body frame)
-          (or (= level 0) (asm-lacks? body uncolored-frame))
+          (asm-lacks? body colored-frame)
           (or (not windows?) (asm-lacks? body "%rbp"))
           ;; The stack-only policy is unchanged: compaction must not smuggle
           ;; scalar allocation or callee-saved homes into opt0/opt1.
@@ -4793,8 +4796,112 @@
           (asm-lacks? body "%r13")))]
     [(Err _) false]))
 
+;; Stack-only frames still color where the uncolored frame passes the
+;; size bound, and stdlib crypto functions color at any size (the scrub
+;; windows are sized against their colored frames). Sources are the branch
+;; storage shape above: one at 48 elements per branch, and one at 8 under a
+;; `stdlib-crypto-` name short enough to keep its full link symbol.
+(define compiler-backend-stack-only-frame-color-large-source : String
+  "(extern (opaque [value : i64]) : i64 (:symbol \"opaque\"))
+(define (big-branch-storage [condition : bool]) : i64
+  (if condition
+    (let
+      [items : (Array i64 48)
+        (array 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48)]
+      (opaque (array-ref items 47)))
+    (let
+      [items : (Array i64 48)
+        (array 1001 1002 1003 1004 1005 1006 1007 1008 1009 1010 1011 1012 1013 1014 1015 1016 1017 1018 1019 1020 1021 1022 1023 1024 1025 1026 1027 1028 1029 1030 1031 1032 1033 1034 1035 1036 1037 1038 1039 1040 1041 1042 1043 1044 1045 1046 1047 1048)]
+      (opaque (array-ref items 46)))))
+(define keep-big-branch-storage : (-> bool i64)
+  big-branch-storage)
+(define (main) : i64
+  (big-branch-storage (= (opaque 0) 0)))")
+(define compiler-backend-stack-only-frame-color-crypto-source : String
+  "(extern (opaque [value : i64]) : i64 (:symbol \"opaque\"))
+(define (stdlib-crypto-bs [condition : bool]) : i64
+  (if condition
+    (let
+      [items : (Array i64 8) (array 1 2 3 4 5 6 7 8)]
+      (opaque (array-ref items 7)))
+    (let
+      [items : (Array i64 8) (array 11 12 13 14 15 16 17 18)]
+      (opaque (array-ref items 6)))))
+(define keep-stdlib-crypto-bs : (-> bool i64)
+  stdlib-crypto-bs)
+(define (main) : i64
+  (stdlib-crypto-bs (= (opaque 0) 0)))")
+
+;; Opt1 stack-only emission of `source`; `symbol` is the function's label.
+;; `colored` is the exact frame with the two branches sharing one slot set;
+;; `uncolored` is the size measured with the coloring trigger disabled.
+(define (compiler-backend-stack-only-colored-frame-target-ok?
+  [source : (& source str)]
+  [symbol : String]
+  [target : be_state.CompilerBackendTarget]
+  [colored : i64]
+  [uncolored : i64]) : bool
+  (match (compiler-backend-emit-source-stack-only-for-target-and-level
+    (string.copy source)
+    target
+    1)
+    [(Ok asm)
+      (let
+        [body : String (compiler-backend-asm-function-body asm symbol)]
+        [windows? : bool (be_facts.compiler-backend-target-windows? target)]
+        [size : String (string.int->string colored)]
+        [frame : String
+          (if windows?
+            (str_cat.str-cat
+              "    subq $"
+              size
+              ", %rsp\n    .seh_stackalloc "
+              size
+              "\n")
+            (str_cat.str-cat "    subq $" size ", %rsp\n"))]
+        [uncolored-frame : String
+          (str_cat.str-cat
+            "    subq $"
+            (string.int->string uncolored)
+            ", %rsp\n")]
+        (and
+          (asm-has? body frame)
+          (asm-lacks? body uncolored-frame)
+          (or (not windows?) (asm-lacks? body "%rbp"))
+          (asm-lacks? body "%r12")
+          (asm-lacks? body "%r13")))]
+    [(Err _) false]))
+
+(define (compiler-backend-stack-only-colored-frame-ok?) : bool
+  (and
+    (compiler-backend-stack-only-colored-frame-target-ok?
+      (& compiler-backend-stack-only-frame-color-large-source)
+      "_tl_f0"
+      (be_state.CompilerBackendTarget.Linux)
+      1224
+      2440)
+    (compiler-backend-stack-only-colored-frame-target-ok?
+      (& compiler-backend-stack-only-frame-color-large-source)
+      "_tl_f0"
+      (be_state.CompilerBackendTarget.Windows)
+      1256
+      2472)
+    (compiler-backend-stack-only-colored-frame-target-ok?
+      (& compiler-backend-stack-only-frame-color-crypto-source)
+      "_tl_stdlib_crypto_bs"
+      (be_state.CompilerBackendTarget.Linux)
+      264
+      520)
+    (compiler-backend-stack-only-colored-frame-target-ok?
+      (& compiler-backend-stack-only-frame-color-crypto-source)
+      "_tl_stdlib_crypto_bs"
+      (be_state.CompilerBackendTarget.Windows)
+      296
+      552)))
+
 (define (compiler-backend-stack-only-frame-color-ok?) : bool
   (and
+    (compiler-backend-stack-only-colored-frame-ok?)
     (compiler-backend-stack-only-frame-color-target-level-ok?
       (be_state.CompilerBackendTarget.Linux)
       0)
@@ -29617,11 +29724,10 @@ entry:
               (compiler-backend-test-f32-bits "11.0"))]
           (asm-has? asm needle))
         (asm-lacks? asm "    .float ")
-        ;; FPO red-zone frame slot: lifetime coloring compacts b:f32 from its
-        ;; old positive 176(%rsp) identity slot to -64; literal temporaries
-        ;; independently reuse -8.
-        (asm-has? asm "    ucomiss -64(%rsp), %xmm2\n    jbe .L")
-        (asm-has? asm "    addss -64(%rsp), %xmm2\n")
+        ;; The uncolored stack-only frame (under 2 KiB) keeps b:f32 in its
+        ;; positive 176(%rsp) identity slot; both uses read it directly.
+        (asm-has? asm "    ucomiss 176(%rsp), %xmm2\n    jbe .L")
+        (asm-has? asm "    addss 176(%rsp), %xmm2\n")
         (asm-lacks? asm "    setb ")
         (asm-lacks? asm "    ucomiss %xmm1, %xmm0\n")
         (asm-lacks? asm "    addss %xmm1, %xmm0\n")
@@ -30207,6 +30313,8 @@ entry:
 
 (define (compiler-backend-int-return-compare-global-memory-ok?) : bool
   (let
+    [global-name : i64 (ci.intern "tls_current_arena")]
+    [function-name : i64 (ci.intern "ret_int_compare_global")]
     [backend-state : be_state.CompilerBackendState
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
@@ -30215,16 +30323,13 @@ entry:
         (&
           (regalloc.CompilerRegAssignment 0 (Register cabi.compiler-reg-id-rax)))
         (regalloc.compiler-reg-assignments-prepend
-          (&
-            (regalloc.CompilerRegAssignment
-              1
-              (Remat (Global (ci.intern "tls_current_arena")))))
+          (& (regalloc.CompilerRegAssignment 1 (Remat (Global global-name))))
           (regalloc.compiler-reg-assignment-table-empty)))]
     (asm-ok?
       (be_scalar.compiler-backend-emit-binop-return
         (ast.ast-node-pool-reader-type-segment-bases)
         backend-state
-        (ci.intern "ret_int_compare_global")
+        function-name
         (ir.compiler-ir-block-list-empty)
         (compiler-backend-scratch-test-types-from 0 2)
         (Empty)
@@ -30234,7 +30339,7 @@ entry:
         (Var 0)
         (Var 1)
         (I64))
-      (has "(%rip), %rax\n" "    sete %al\n")
+      (has "    cmpq _tl_tls_current_arena(%rip), %rax\n" "    sete %al\n")
       (lacks "%r8"))))
 
 (define (compiler-backend-int-return-compare-reuses-lhs-home-ok?) : bool
@@ -32302,15 +32407,16 @@ entry:
         [caller : String (compiler-backend-asm-function-body asm "_tl_call7")]
         (and
           (be_state.backend-and8
-            (asm-has? callee "    movsd %xmm0, 72(%rsp)\n")
-            (asm-has? callee "    movsd %xmm1, 64(%rsp)\n")
-            (asm-has? callee "    movsd %xmm2, 56(%rsp)\n")
-            (asm-has? callee "    movsd %xmm3, 48(%rsp)\n")
-            (asm-has? callee "    movsd %xmm4, 40(%rsp)\n")
-            (asm-has? callee "    movsd %xmm5, 32(%rsp)\n")
-            (asm-has? callee "    subq $88, %rsp\n")
-            ;; Entry copies preserve XMM0-5 and the nonvolatile XMM6 family.
-            (asm-has? callee "    movq 96(%rsp), %rax\n"))
+            (asm-has? callee "    movsd %xmm0, 104(%rsp)\n")
+            (asm-has? callee "    movsd %xmm1, 96(%rsp)\n")
+            (asm-has? callee "    movsd %xmm2, 88(%rsp)\n")
+            (asm-has? callee "    movsd %xmm3, 80(%rsp)\n")
+            (asm-has? callee "    movsd %xmm4, 72(%rsp)\n")
+            (asm-has? callee "    movsd %xmm5, 64(%rsp)\n")
+            (asm-has? callee "    subq $120, %rsp\n")
+            ;; Entry copies preserve XMM0-5 and the nonvolatile XMM6 family;
+            ;; the seventh argument is read just above the return address.
+            (asm-has? callee "    movq 128(%rsp), %rax\n"))
           (asm-has?
             caller
             "    movsd 48(%rsp), %xmm4\n"
@@ -32515,8 +32621,8 @@ entry:
       "    call _tl_add8\n"
       "    movq %r10, 0(%rsp)\n"
       "    movq %r10, 8(%rsp)\n"
-      "    movq 48(%rsp), %rsi\n"
-      "    movq 40(%rsp), %rdi\n"
+      "    movq 64(%rsp), %rsi\n"
+      "    movq 56(%rsp), %rdi\n"
       "    movq 96(%rsp), %r8\n")
     (lacks "    movq 96(%rsp), %rax\n")))
 
@@ -33710,8 +33816,8 @@ entry:
       (compiler-backend-direct-tail-call-i64-keeps-spills?
         (compiler-backend-direct-tail-call-nontrivial-source)
         (be_state.CompilerBackendTarget.Windows)
-        "24(%rsp)"
-        "16(%rsp)")
+        "40(%rsp)"
+        "32(%rsp)")
       (compiler-backend-direct-tail-call-f64-keeps-spills?
         (be_state.CompilerBackendTarget.Linux)
         "-8(%rsp)"
@@ -41690,7 +41796,9 @@ b_keep:
             (has expected))
           "untyped address emission uses the current program's link symbol")
         (test.assert-owned-string-eq
-          (be_facts.compiler-backend-function-or-global-addr-symbol index name)
+          (be_operand.compiler-backend-function-or-global-addr-symbol
+            index
+            name)
           (if (= mode 2)
             "_tl_shared_data"
             (string.copy (& link)))
@@ -45467,6 +45575,410 @@ user_fn:
           9
           7))
       (asm-lacks? rewritten "@tpoff" "ERR"))))
+
+(test
+  backend-shared-object-thread-init-global
+  ;; IR text mints a derived ID for this spelling. Use the builtin ID itself
+  ;; to exercise a data operand that the call resolver would emit raw.
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [name : i64 cbi.compiler-builtin-id-tl-thread-init]
+    [worker : ir.CompilerIrFunction
+      (Function
+        (ci.intern "worker")
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        1
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq2
+              (Call
+                0
+                (irt.ir-text-symbol "observe")
+                (Two (GlobalAddr name) (Global name))
+                (I64))
+              (Return (Some (Var 0))))))
+        Ordinary
+        false)]
+    [program : ir.CompilerIrProgram
+      (Program
+        (compiler-backend-test-global-seq-single
+          "tl_thread_init"
+          (I64)
+          (I64 42))
+        (ir.compiler-ir-function-seq1 (& worker))
+        (ir.compiler-ir-extern-seq1
+          (irt.ir-text-extern-line
+            "extern @observe symbol \"observe\" : (-> (MutPtr i64) i64 i64) abi c"))
+        (ir.CompilerIrReturnStorageAuthority.None))]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-shared-object-code-model! state true)
+    (match (compiler-backend-test-emit-program-with-state
+      state
+      (be_state.CompilerBackendTarget.Linux)
+      (& program)
+      (& spans)
+      false)
+      [(Ok asm)
+        (test.assert-true
+          (and
+            (string.contains (& asm) "leaq _tl_tl_thread_init(%rip)")
+            (string.contains (& asm) "movq _tl_tl_thread_init(%rip)"))
+          "the address and read must both use the user data symbol")]
+      [(Err diag)
+        (io.panic (cdiag.compiler-diagnostic-message (& (deref diag))))])
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  backend-shared-object-thread-init-static-private-function
+  (let
+    [program : ir.CompilerIrProgram
+      (irt.program
+        "global @saved : (Ptr u8) = &@tl_thread_init
+extern @tl_thread_init symbol \"tl_thread_init\" : (-> unit) abi c
+function @tl_thread_init() -> unit vars 0 {
+entry:
+  return
+}
+function @address() -> (Ptr u8) vars 0 {
+entry:
+  return &@tl_thread_init
+}
+function @pick(flag=%0 : bool, fallback=%1 : u64) -> u64 vars 3 {
+entry:
+  %2 = select %0, &@tl_thread_init, %1 lanes 0 : u64
+  return %2
+}")]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-shared-object-code-model! state true)
+    (match (compiler-backend-test-emit-program-with-state
+      state
+      (be_state.CompilerBackendTarget.Linux)
+      (& program)
+      (& spans)
+      false)
+      [(Ok asm)
+        (test.assert-true
+          (and
+            (string.contains (& asm) ".hidden _tl_tl_thread_init\n")
+            (string.contains (& asm) ".quad _tl_tl_thread_init\n")
+            (=
+              (backend.compiler-backend-string-count
+                (& asm)
+                "leaq _tl_tl_thread_init(%rip)")
+              2)
+            (string.contains (& asm) "cmovne ")
+            (not (string.contains (& asm) " tl_thread_init(%rip)"))
+            (not (string.contains (& asm) ".quad tl_thread_init\n")))
+          "the initializer and typed address resolve to the private function")]
+      [(Err diag)
+        (io.panic (cdiag.compiler-diagnostic-message (& (deref diag))))])
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  backend-shared-object-thread-init-static-extern
+  (let
+    [program : ir.CompilerIrProgram
+      (irt.program
+        "global @saved : (Ptr u8) = &@initialize
+extern @initialize symbol \"tl_thread_init\" : (-> unit) abi c")]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-shared-object-code-model! state true)
+    (match (compiler-backend-test-emit-program-with-state
+      state
+      (be_state.CompilerBackendTarget.Linux)
+      (& program)
+      (& spans)
+      false)
+      [(Ok _)
+        (io.panic "admitted shared-object initializer for the raw symbol")]
+      [(Err diag)
+        (test.assert-true
+          (string.eq
+            (cdiag.compiler-diagnostic-message (& (deref diag)))
+            "backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads")
+          "a static address of the raw symbol gets the admission diagnostic")])
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  backend-shared-object-thread-init-select-address
+  (let
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    (be_state.compiler-backend-state-set-scalar-registers-enabled! state true)
+    (be_state.compiler-backend-state-set-shared-object-code-model! state true)
+    (for [i (iterator.range 0 2)]
+      (let
+        [program : ir.CompilerIrProgram
+          (irt.program
+            (if (= i 0)
+              "extern @initialize symbol \"tl_thread_init\" : (-> unit) abi c
+function @pick(flag=%0 : bool, fallback=%1 : u64) -> u64 vars 3 {
+entry:
+  %2 = select %0, &@initialize, %1 lanes 0 : u64
+  return %2
+}"
+              ;; Keep enough values live across a call to spill the address.
+              "extern @initialize symbol \"tl_thread_init\" : (-> unit) abi c
+extern @use symbol \"use\" : (-> u64 u64 u64 u64 u64 u64 u64 u64 unit) abi c
+function @pick(flag=%0 : bool, fallback=%1 : u64) -> u64 vars 14 {
+entry:
+  %2 = add %1, 2 : u64
+  %3 = add %1, 3 : u64
+  %4 = add %1, 4 : u64
+  %5 = add %1, 5 : u64
+  %6 = add %1, 6 : u64
+  %7 = add %1, 7 : u64
+  %8 = add %1, 8 : u64
+  %9 = add %1, 9 : u64
+  %10 = mov &@initialize : u64
+  %11 = syscall(39)
+  %12 = select %0, %10, %1 lanes 0 : u64
+  %13 = call use(%2, %3, %4, %5, %6, %7, %8, %9) : unit
+  return %12
+}"))]
+        (when
+          (= i 1)
+          (match (& program)
+            [(Program _ functions _ _)
+              (let
+                [plan : regalloc.CompilerRegPlan
+                  (regalloc.compiler-reg-plan-function-scalar
+                    (ir.compiler-ir-function-seq-borrow functions 0))]
+                (test.assert-true
+                  (match (regalloc.compiler-reg-assignment-table-lookup
+                    (regalloc.compiler-reg-plan-assignments (& plan))
+                    10)
+                    [(Some (Remat (GlobalAddr _))) true]
+                    [_ false])
+                  "the select fixture rematerializes the address"))]))
+        (match (compiler-backend-test-emit-program-with-state
+          state
+          (be_state.CompilerBackendTarget.Linux)
+          (& program)
+          (& spans)
+          false)
+          [(Ok _) (io.panic "admitted a scalar select of the raw address")]
+          [(Err diag)
+            (test.assert-true
+              (string.eq
+                (cdiag.compiler-diagnostic-message (& (deref diag)))
+                "backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads")
+              "a scalar select of the raw address gets the admission diagnostic")])))
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  backend-shared-object-thread-init-load
+  (let
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    (for [mode (iterator.range 0 4)]
+      (for [kind (iterator.range 0 3)]
+        (let
+          [private-count : i64 (bit-and mode 1)]
+          [raw? : bool (< mode 2)]
+          [private-load? : bool (and (= private-count 1) (< kind 2))]
+          [program : ir.CompilerIrProgram
+            (irt.program
+              (str_cat.str-cat
+                (if raw?
+                  "extern @subject symbol \"tl_thread_init\" : (-> unit) abi c\n"
+                  "extern @subject symbol \"subject_word\" : (-> unit) abi c\n")
+                (if (= private-count 1)
+                  "function @subject() -> unit vars 0 {
+entry:
+  return
+}
+"
+                  "")
+                (cond
+                  [(= kind 0)
+                    "function @read() -> u8 vars 1 {
+entry:
+  %0 = load &@subject : u8
+  return %0
+}"]
+                  [(= kind 1)
+                    ;; All word reads are simultaneously live before the summation.
+                    "function @read() -> u64 vars 39 {
+entry:
+  %0 = load &@subject : u64
+  %1 = load &@subject : u64
+  %2 = load &@subject : u64
+  %3 = load &@subject : u64
+  %4 = load &@subject : u64
+  %5 = load &@subject : u64
+  %6 = load &@subject : u64
+  %7 = load &@subject : u64
+  %8 = load &@subject : u64
+  %9 = load &@subject : u64
+  %10 = load &@subject : u64
+  %11 = load &@subject : u64
+  %12 = load &@subject : u64
+  %13 = load &@subject : u64
+  %14 = load &@subject : u64
+  %15 = load &@subject : u64
+  %16 = load &@subject : u64
+  %17 = load &@subject : u64
+  %18 = load &@subject : u64
+  %19 = load &@subject : u64
+  %20 = add %0, %1 : u64
+  %21 = add %20, %2 : u64
+  %22 = add %21, %3 : u64
+  %23 = add %22, %4 : u64
+  %24 = add %23, %5 : u64
+  %25 = add %24, %6 : u64
+  %26 = add %25, %7 : u64
+  %27 = add %26, %8 : u64
+  %28 = add %27, %9 : u64
+  %29 = add %28, %10 : u64
+  %30 = add %29, %11 : u64
+  %31 = add %30, %12 : u64
+  %32 = add %31, %13 : u64
+  %33 = add %32, %14 : u64
+  %34 = add %33, %15 : u64
+  %35 = add %34, %16 : u64
+  %36 = add %35, %17 : u64
+  %37 = add %36, %18 : u64
+  %38 = add %37, %19 : u64
+  return %38
+}"]
+                  [else
+                    "function @read() -> u64 vars 0 {
+entry:
+  return @subject
+}"])))]
+          [state : be_state.CompilerBackendState
+            (be_state.compiler-backend-state-new
+              (ci.intern-compat-state-capture-active))]
+          (be_state.compiler-backend-state-set-scalar-registers-enabled!
+            state
+            true)
+          (be_state.compiler-backend-state-set-shared-object-code-model!
+            state
+            true)
+          (when
+            (= kind 1)
+            (match (& program)
+              [(Program _ functions _ _)
+                (let
+                  [plan : regalloc.CompilerRegPlan
+                    (regalloc.compiler-reg-plan-function-scalar
+                      (ir.compiler-ir-function-seq-borrow
+                        functions
+                        private-count))]
+                  [registers : i64 0]
+                  [reloads : i64 0]
+                  (for [v (iterator.range 0 20)]
+                    (match (regalloc.compiler-reg-assignment-table-lookup
+                      (regalloc.compiler-reg-plan-assignments (& plan))
+                      v)
+                      [(Some (RematLoad name))
+                        (when
+                          (= name (irt.ir-text-symbol "subject"))
+                          (+= reloads 1))]
+                      [(Some (Register _)) (+= registers 1)]
+                      [_ unit]))
+                  (test.assert-true
+                    (and (> registers 0) (> reloads 0))
+                    "register pressure must rematerialize a load through its original address"))]))
+          (match (compiler-backend-test-emit-program-with-state
+            state
+            (be_state.CompilerBackendTarget.Linux)
+            (& program)
+            (& spans)
+            false)
+            [(Ok asm)
+              (let
+                [operand : String
+                  (if private-load?
+                    "_tl_subject(%rip)"
+                    "subject_word@GOTPCREL(%rip)")]
+                (test.assert-true
+                  (and
+                    (or (not raw?) private-load?)
+                    (not (string.contains (& asm) " tl_thread_init(%rip)"))
+                    (not (string.contains (& asm) " tl_thread_init@GOTPCREL"))
+                    (not
+                      (string.contains
+                        (& asm)
+                        (if private-load?
+                          " subject_word@GOTPCREL(%rip)"
+                          " _tl_subject(%rip)")))
+                    (string.contains (& asm) (& operand))
+                    (cond
+                      [(= kind 0) (string.contains (& asm) "movzb")]
+                      [(and private-load? (= kind 1))
+                        (string.contains
+                          (& asm)
+                          (str_cat.str-cat "addq " operand))]
+                      [else
+                        (string.contains
+                          (& asm)
+                          (str_cat.str-cat "movq " operand))]))
+                  "byte loads, spilled words and direct data reads use their resolved symbol"))]
+            [(Err diag)
+              (test.assert-true
+                (and
+                  raw?
+                  (not private-load?)
+                  (string.eq
+                    (cdiag.compiler-diagnostic-message (& (deref diag)))
+                    "backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads"))
+                "literal loads follow address precedence and direct data reads follow data precedence")])
+          (backend.compiler-backend-state-release-final-arenas! state))))))
+
+(test
+  backend-shared-object-thread-init-tail-call
+  (let
+    [program : ir.CompilerIrProgram
+      (irt.program
+        "extern @initialize symbol \"tl_thread_init\" : (-> unit) abi c
+function @worker() -> unit vars 0 {
+entry:
+  tailcall initialize() : unit
+}")]
+    [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (for [i (iterator.range 0 3)]
+      (let
+        [shared : bool (!= i 1)]
+        (be_state.compiler-backend-state-set-shared-object-code-model!
+          state
+          shared)
+        (match (compiler-backend-test-emit-program-with-state
+          state
+          (be_state.CompilerBackendTarget.Linux)
+          (& program)
+          (& spans)
+          false)
+          [(Ok _)
+            (when
+              shared
+              (io.panic
+                "admitted shared-object tail call to thread initializer"))]
+          [(Err diag)
+            (unless
+              (and
+                shared
+                (string.eq
+                  (cdiag.compiler-diagnostic-message (& (deref diag)))
+                  "backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads"))
+              (io.panic (cdiag.compiler-diagnostic-message (& (deref diag)))))])))
+    (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
   backend-shared-object-code-model

@@ -15,6 +15,7 @@
 (cfg test (import stdlib.byte_buf))
 (import stdlib.io)
 (import stdlib.process)
+(cfg test (import stdlib.process_runtime))
 (import stdlib.string)
 (cfg test (import stdlib.str_cat_runtime as str_cat))
 (import stdlib.hashmap)
@@ -1219,6 +1220,118 @@
         (build_run_core.source-tool-args-append expected4 "../local")]
       (build_run_tests.source-tool-string-list-eq? actual expected))
     (io.panic "build package worker resolved deps args smoke failed")))
+
+(cfg
+  test
+  (define (build-package-schedule-test-child-slot-state [slot : i64]) : i64
+    ;; The registry retains an exited child until it is reaped. Inspect its
+    ;; slot in this single-threaded test so a fast child cannot mask a leak.
+    (unsafe
+      (process_runtime.process-runtime-child-registry-ref
+        process_runtime.process-runtime-child-registry-states
+        slot))))
+
+(cfg
+  test
+  (test
+    build-package-worker-start-error-drains-started-child
+    (build-package-rollback-test-expect-ok
+      (fs.try-mkdir-if-missing "target")
+      "create target directory")
+    (build-package-rollback-test-expect-ok
+      (fs.try-mkdir-if-missing "target/exp")
+      "create experiment directory")
+    (let
+      [root : String
+        (match (fs.try-create-temp-dir-in "target/exp" "package-worker-start")
+          [(OkIoString path) path]
+          [(ErrIoString error) (io.panic (io.error-message error))])]
+      [artifact : String (fs.path-join (& root) "worker.done")]
+      [command : process.ProcessCommand
+        (cfg
+          windows
+          (process.command
+            "C:\\Windows\\System32\\cmd.exe"
+            (process.args-cons
+              "/D"
+              (process.args-cons
+                "/C"
+                (process.args-single "echo finished>worker.done"))))
+          (process.command
+            "/bin/sh"
+            (process.args-cons
+              "-c"
+              (process.args-single "printf finished > worker.done"))))]
+      [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
+      [nodes : build.BuildPackageGraphNodeVec
+        (build.build-package-graph-node-vec-push
+          (build.build-package-graph-node-vec-with-capacity 1)
+          (build-package-graph-test-node "second/typelisp.pkg" "second"))]
+      ;; Reject worker two before spawning, independently of the host tools.
+      (set! options.paths.executable "")
+      (match (process.start
+        (process.command-with-cwd command (string.copy (& root))))
+        [(ErrProcessChild error) (io.panic (process.error-message error))]
+        [(OkProcessChild child)
+          (let
+            [slot : i64
+              (%
+                (deref child.authority)
+                process_runtime.process-runtime-child-registry-capacity)]
+            [worker : build.BuildPackageGraphWorker
+              (build.BuildPackageGraphWorker
+                (build-package-graph-test-node "first/typelisp.pkg" "first")
+                (build.BuildPackageArtifactPaths
+                  (string.copy (& artifact))
+                  ""
+                  "")
+                child)]
+            (unless
+              (= (build-package-schedule-test-child-slot-state slot) 1)
+              (io.panic "package scheduler test expected an issued child"))
+            (match (build.build-package-schedule-pass-with
+              (& (native_tools.empty-bindings))
+              nodes
+              (build_string_i64_map.new)
+              (& (build_string_i64_map.new))
+              (& options)
+              (Default)
+              (More worker (box (Empty)))
+              0
+              1
+              1)
+              [(Ok _)
+                (io.panic "package scheduler accepted the invalid worker")]
+              [(Err failure)
+                (let
+                  [message : String
+                    (build.build-package-render-failure failure)]
+                  (unless
+                    (string.eq
+                      message
+                      "build: failed to start package dependency `second`: process: executable path is empty")
+                    (io.panic message)))])
+            (unless
+              (= (build-package-schedule-test-child-slot-state slot) 0)
+              (io.panic "package scheduler returned with an unreaped worker"))
+            (match (io.try-read-file (& artifact))
+              [(ErrIoBytes _)
+                (io.panic
+                  "package scheduler returned before the worker wrote its artifact")]
+              [(OkIoBytes data)
+                (unless
+                  (string.eq
+                    (string.trim
+                      (&
+                        (byte_buf.bytes-to-string (byte_buf.as-bytes (& data)))))
+                    "finished")
+                  (io.panic "package worker artifact was incomplete"))])
+            (build-package-rollback-test-expect-ok
+              (fs.try-remove-file (& artifact))
+              "remove worker artifact")
+            (build-package-rollback-test-expect-ok
+              (fs.try-remove-dir (& root))
+              "remove worker directory"))]))))
 
 ;; A `(link ...)` scope with at most one value per field ("" omits it).
 (cfg

@@ -1,0 +1,4 @@
+# Native integration cases: enum lookups after macro splices (C81).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+macro_splice_enum_lookup|all|-,0,1,2|tests/integration/macro_splice_enum_lookup.tl|42|-|-|stdlib/comptime.tl|-

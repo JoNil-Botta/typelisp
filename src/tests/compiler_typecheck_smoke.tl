@@ -2394,8 +2394,9 @@
       (ast.ast-node-pool-context-expr-push
         (ast.ast-node-pool-context-shared-view (& installed-pools))
         (Literal (Bool false)))]
-    (ast.ast-node-pool-context-install!
-      (ast.ast-node-pool-context-shared-view (& installed-pools)))
+    (unsafe
+      (ast.ast-node-pool-context-install!
+        (ast.ast-node-pool-context-shared-view (& installed-pools))))
     (let
       [result-id : i64
         (tc_core.macro-generated-type-param-expr
@@ -2451,7 +2452,8 @@
           (=
             (ast.ast-node-pool-context-type-segment-bases (& active-after))
             installed-type-bases))]
-      (ast.ast-node-pool-context-install! active-before)
+      (unsafe
+        (ast.ast-node-pool-context-install! active-before))
       ok)))
 
 (define (compiler-typecheck-smoke-type-resolution-pool-isolation-ok?) : bool
@@ -2495,8 +2497,9 @@
         ""
         cbi.compiler-builtin-id-fix-empty
         (ast.ast-node-pool-context-shared-view (& installed-pools)))]
-    (ast.ast-node-pool-context-install!
-      (ast.ast-node-pool-context-shared-view (& installed-pools)))
+    (unsafe
+      (ast.ast-node-pool-context-install!
+        (ast.ast-node-pool-context-shared-view (& installed-pools))))
     ;; The same numeric parent id deliberately means "already concrete" in
     ;; the installed pool and "contains Var" in the context-owned pool.
     (let
@@ -2580,7 +2583,8 @@
           (=
             (ast.ast-node-pool-context-type-segment-bases installed-active)
             installed-bases))]
-      (ast.ast-node-pool-context-install! active-before)
+      (unsafe
+        (ast.ast-node-pool-context-install! active-before))
       ok)))
 
 (define (compiler-typecheck-smoke-generated-import-decl
@@ -2936,6 +2940,30 @@
         (io.panic "typecheck: generated import state mutated peer surface")]
       [else true])))
 
+(define (compiler-typecheck-request-under-peer
+  [request : tc_api.TypecheckRequest]) : tc_core.ResultCompilerTypecheck
+  (let
+    [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    [peer : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 4 4)]
+    [node : i64 (ast.ast-node-pool-context-type-push peer (ast.AstType.Bool))]
+    [_select : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! peer))]
+    [result : tc_core.ResultCompilerTypecheck
+      (tc_api.typecheck-compiler-request request)]
+    [restored : bool
+      (and
+        (ast.ast-node-pool-context-expr-installed? peer)
+        (ast.ast-node-pool-context-type-installed? (& peer))
+        (= (ast.ty-node-pool-len) 1)
+        (= (ast.ty-node-push (& (ast.AstType.Bool))) node))]
+    (unsafe
+      (ast.ast-pool-selection-restore! saved))
+    (ast.ast-node-pool-context-destroy-storage! peer)
+    (unless restored (io.panic "typecheck request changed the enclosing pool"))
+    result))
+
 (define (compiler-typecheck-smoke-generated-import-state-threading-ok?) : bool
   (let
     [previous-state : load.CompilerLoadSessionState
@@ -2994,7 +3022,7 @@
         cfgs
         pools)
         [(Ok decls paths modules _)
-          (tc_api.typecheck-compiler-request
+          (compiler-typecheck-request-under-peer
             (tc_api.TypecheckRequest
               (tc_core.tc-global-shared-view state-a)
               (tc_core.tc-global-shared-view prefix-cache-a)
@@ -3016,7 +3044,7 @@
         "target/tc_state_controlled_failure.tl"
         "(define broken : i64 true)")
         [(Ok bad-program)
-          (tc_api.typecheck-compiler-request
+          (compiler-typecheck-request-under-peer
             (tc_api.TypecheckRequest
               (tc_core.tc-global-shared-view state-a)
               (tc_core.tc-global-shared-view prefix-cache-a)

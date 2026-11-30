@@ -11885,6 +11885,18 @@
         (string.eq text "program")
         (string.eq text "\n__typelisp_unconstrained_lifetime")))))
 
+;; A lifetime the call of a callee whose static type is a closure's chooses
+;; for itself, as typechecking spells it in the published signature
+;; (`tc-call-owned-lifetime-name`).
+(define (normalize-call-owned-lifetime? [name : i64]) : bool
+  (and
+    (>= name 0)
+    (ci.intern-renderable-id? name)
+    (string.is-string-prefix-at
+      (& (ci.intern-str name))
+      "\n__typelisp_call_owned_lifetime_"
+      0)))
+
 (define (normalize-i64-member?
   [items : (& items (__tl_dyn-array i64))]
   [value : i64]) : bool
@@ -12568,8 +12580,12 @@
 
 ;; An indirect call's callee value (root `root`, shape `shape`): its regions,
 ;; a closure's captures, relate both ways with every region of the call's
-;; signature instance `key`. When the operand is a borrow of the closure, its
-;; own outer region (the borrow's loan) is left out.
+;; signature instance `key` that the call does not choose for itself
+;; (`normalize-call-owned-lifetime?`). A chosen one is bound by the callee's
+;; own parameter types, so its checked body can neither keep an argument of
+;; that lifetime in a capture nor hand a capture out under it. When the
+;; operand is a borrow of the closure, its own outer region (the borrow's
+;; loan) is left out.
 (define (normalize-relate-callee!
   [edges : (&mut edges NormalizeRegionEdges)]
   [nodes : (& nodes NormalizeNodes)]
@@ -12600,14 +12616,17 @@
         (let
           [j : i64 0]
           (while (< j (array-length call))
-            (normalize-region-edge!
-              edges
-              (array-ref callee i)
-              (array-ref call j))
-            (normalize-region-edge!
-              edges
-              (array-ref call j)
-              (array-ref callee i))
+            (unless
+              (normalize-call-owned-lifetime?
+                (array-ref nodes.names.items (array-ref call j)))
+              (normalize-region-edge!
+                edges
+                (array-ref callee i)
+                (array-ref call j))
+              (normalize-region-edge!
+                edges
+                (array-ref call j)
+                (array-ref callee i)))
             (set! j (+ j 1)))))
       (set! i (+ i 1)))))
 

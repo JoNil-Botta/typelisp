@@ -299,7 +299,7 @@
               "backend: vector spills are not implemented for "
               role))]
         ;; A rematerialised value is an i64-class constant/address, never a vector.
-        [(or (RegisterPair _ _) (SpillPair _ _) (Remat _))
+        [(or (RegisterPair _ _) (SpillPair _ _) (Remat _) (RematLoad _))
           (Err (compiler-backend-vector-home-unavailable role))])]
     [(No) (Err (compiler-backend-vector-home-unavailable role))]))
 
@@ -348,7 +348,7 @@
               "backend: mask spills are not implemented for "
               role))]
         ;; A rematerialised value is i64-class, never a mask register.
-        [(or (RegisterPair _ _) (SpillPair _ _) (Remat _))
+        [(or (RegisterPair _ _) (SpillPair _ _) (Remat _) (RematLoad _))
           (Err (compiler-backend-mask-home-unavailable role))])]
     [(No) (Err (compiler-backend-mask-home-unavailable role))]))
 
@@ -1060,6 +1060,10 @@
                 "\n")]
             ;; Rematerialise: recompute the value into `reg` instead of reloading
             ;; from a slot. remat-recompute-value? guarantees this load succeeds.
+            [(RematLoad name)
+              (be_state.compiler-backend-asm-append
+                out
+                (compiler-backend-remat-load-asm backend-state name reg))]
             [(Remat value)
               (be_state.compiler-backend-asm-append
                 out
@@ -1114,7 +1118,7 @@
             "\n")]
         ;; Rematerialised value: its single def store is dead (every use
         ;; recomputes), so emit nothing.
-        [(Remat _) unit])]
+        [(or (Remat _) (RematLoad _)) unit])]
     [(No)
       (be_state.compiler-backend-asm-append5
         out
@@ -1228,7 +1232,7 @@
           ;; A register-group var is never float-class; unreachable.
           ;; A rematerialisable value is a constant/address (i64-class), never a
           ;; float; unreachable here.
-          [(or (RegisterPair _ _) (SpillPair _ _) (Remat _)) ""])]
+          [(or (RegisterPair _ _) (SpillPair _ _) (Remat _) (RematLoad _)) ""])]
       [(No)
         (str_cat.str-cat
           "    "
@@ -1278,7 +1282,7 @@
               "\n")]
           ;; A register-group var is never float-class; unreachable.
           ;; A rematerialised value is never float-class; unreachable.
-          [(or (RegisterPair _ _) (SpillPair _ _) (Remat _)) ""])]
+          [(or (RegisterPair _ _) (SpillPair _ _) (Remat _) (RematLoad _)) ""])]
       [(No)
         (str_cat.str-cat
           "    "
@@ -2349,6 +2353,25 @@
       reg
       "\n")))
 
+(define compiler-backend-raw-thread-init-symbol : String
+  "tl_thread_init")
+
+(define (compiler-backend-shared-object-thread-diagnostic) : (Box
+    compiler_diagnostic.CompilerDiagnostic)
+  (box
+    (compiler_diagnostic.compiler-diagnostic-at-start
+      ""
+      "backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads")))
+
+(define (compiler-backend-check-shared-object-symbol
+  [state : be_state.CompilerBackendState]
+  [symbol : String]) : be_state.ResultCompilerBackend
+  (if (and
+    (be_state.compiler-backend-state-emission-target-policy state).shared-object
+    (string.eq (& symbol) compiler-backend-raw-thread-init-symbol))
+    (Err (compiler-backend-shared-object-thread-diagnostic))
+    (Ok symbol)))
+
 (define (compiler-backend-emit-load-value-into
   [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -2393,7 +2416,7 @@
     [(GlobalAddr name)
       (let
         [symbol : String
-          (compiler-backend-state-global-symbol-id backend-state name)]
+          (compiler-backend-state-global-addr-symbol-id backend-state name)]
         [internal? : bool
           (unsafe
             (match (deref (be_state.compiler-backend-state-view backend-state)).emission-symbols
@@ -2627,7 +2650,7 @@
             "\n")]
         ;; Rematerialised values are static scalar/address defs, never vector
         ;; reduction destinations.
-        [(Remat _) ""])]
+        [(or (Remat _) (RematLoad _)) ""])]
     [(No)
       (str_cat.str-cat
         "    "
@@ -3796,6 +3819,25 @@
       program-index.backend-state
       name)))
 
+(define (compiler-backend-function-or-global-addr-symbol
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [name : i64]) : String
+  (if (compiler-backend-index-function-defines? program-index name)
+    (compiler-backend-function-symbol-index program-index name)
+    (compiler-backend-global-symbol-index program-index name)))
+
+(define (compiler-backend-state-global-addr-symbol-id
+  [state : be_state.CompilerBackendState]
+  [name : i64]) : String
+  (unsafe
+    (match (deref (be_state.compiler-backend-state-view state)).emission-symbols
+      [(be_state.CompilerBackendEmissionSymbols.Program index)
+        (if (be_state.compiler-backend-state-emission-target-policy state).shared-object
+          (compiler-backend-function-or-global-addr-symbol index name)
+          (compiler-backend-global-symbol-index index name))]
+      [(be_state.CompilerBackendEmissionSymbols.None)
+        (be_state.compiler-backend-state-user-symbol-id state name)])))
+
 (define (compiler-backend-unsigned-rel-ty?
   [type-segment-bases : i64]
   [ty : (& compiler_ast_types.AstType)]) : bool
@@ -3954,6 +3996,40 @@
         [(No) (Unit)])]
     [_ (Unit)]))
 
+(define (compiler-backend-remat-load-operand
+  [state : be_state.CompilerBackendState]
+  [name : i64]) : String
+  (str_cat.str-cat
+    (compiler-backend-state-global-addr-symbol-id state name)
+    "(%rip)"))
+
+(define (compiler-backend-remat-load-foldable?
+  [state : be_state.CompilerBackendState]
+  [name : i64]) : bool
+  ;; A DSO reaches an imported address through the GOT. The load needs a
+  ;; register for that pointer before it can consume the word.
+  (or
+    (not
+      (be_state.compiler-backend-state-emission-target-policy state).shared-object)
+    (unsafe
+      (match (deref (be_state.compiler-backend-state-view state)).emission-symbols
+        [(be_state.CompilerBackendEmissionSymbols.Program index)
+          (or
+            (compiler-backend-index-function-defines? index name)
+            (not (compiler-backend-index-extern-references? index name)))]
+        [(be_state.CompilerBackendEmissionSymbols.None) true]))))
+
+(define (compiler-backend-remat-load-asm
+  [state : be_state.CompilerBackendState]
+  [name : i64]
+  [reg : String]) : String
+  (str_cat.str-cat
+    "    movq "
+    (compiler-backend-remat-load-operand state name)
+    ", "
+    reg
+    "\n"))
+
 (define (compiler-backend-remat-global-cell-operand
   [backend-state : be_state.CompilerBackendState]
   [value : compiler_ir_types.CompilerIrValue]) : String
@@ -3990,17 +4066,29 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [value : compiler_ir_types.CompilerIrValue]
   [backend-state : be_state.CompilerBackendState]) : String
-  (let
-    [stack : String
-      (compiler-backend-value-stack-address
-        assignments
-        (be_state.compiler-backend-global-shared-view value)
-        backend-state)]
-    (if (string.eq stack "")
-      (compiler-backend-remat-global-cell-operand
-        backend-state
-        (compiler-backend-var-remat-value assignments value backend-state))
-      stack)))
+  (match value
+    [(Var id)
+      (if (>= (compiler-backend-forwarded-addr-of-src backend-state id) 0)
+        ""
+        (match (compiler-backend-emit-assignment-lookup
+          backend-state
+          assignments
+          id)
+          [(Some location)
+            (match location
+              [(RematLoad name)
+                (if (compiler-backend-remat-load-foldable? backend-state name)
+                  (compiler-backend-remat-load-operand backend-state name)
+                  "")]
+              [(Remat inner)
+                (compiler-backend-remat-global-cell-operand backend-state inner)]
+              [(Spill offset)
+                (compiler-backend-frame-offset-with-backend-state
+                  backend-state
+                  offset)]
+              [_ ""])]
+          [(No) (compiler-backend-slot-with-backend-state backend-state id)]))]
+    [_ ""]))
 
 (define (compiler-backend-commutative-binop?
   [op : (& op compiler_ir_types.CompilerIrBinOp)]) : bool
@@ -4035,6 +4123,10 @@
               "\n")]
           ;; Rematerialise into %rax, then test it (constant branch conditions are
           ;; normally folded away, so this is rare but must stay correct).
+          [(RematLoad name)
+            (str_cat.str-cat
+              (compiler-backend-remat-load-asm backend-state name "%rax")
+              "    testq %rax, %rax\n")]
           [(Remat value)
             (str_cat.str-cat
               (compiler-backend-load-value-asm

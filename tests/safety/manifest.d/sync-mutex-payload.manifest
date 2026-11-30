@@ -1,0 +1,5 @@
+sync_mutex_handle_ctor_reject|check-fail|tests/safety/sync_mutex_handle_ctor_reject.tl|-|error[E0221]
+sync_mutex_guard_ctor_reject|check-fail|tests/safety/sync_mutex_guard_ctor_reject.tl|-|error[E0221]
+sync_mutex_handle_field_reject|check-fail|tests/safety/sync_mutex_handle_field_reject.tl|-|error[E0221]
+sync_mutex_guard_field_reject|check-fail|tests/safety/sync_mutex_guard_field_reject.tl|-|error[E0221]
+sync_mutex_non_numeric_add_reject|check-fail|tests/safety/sync_mutex_non_numeric_add_reject.tl|-|unbound name m.add!

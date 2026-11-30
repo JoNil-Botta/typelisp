@@ -377,13 +377,6 @@
       (deref (be_state.compiler-backend-state-ptr state)).emission-symbols
       symbols)))
 
-(define (compiler-backend-function-or-global-addr-symbol
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [name : i64]) : String
-  (if (be_operand.compiler-backend-index-function-defines? program-index name)
-    (be_operand.compiler-backend-function-symbol-index program-index name)
-    (be_operand.compiler-backend-global-symbol-index program-index name)))
-
 (define (compiler-backend-global-type-lookup
   [types : be_state.CompilerBackendGlobalTypeTable]
   [name : i64]) : compiler_regalloc.CompilerRegMaybeType
@@ -2357,9 +2350,6 @@
     (compiler-backend-atomic-call-name? name)
     (compiler-backend-volatile-call-name? name)))
 
-(define (compiler-backend-switch-phi-target-message) : String
-  "backend: CompilerIrInstr.Switch target requires unsupported phi edge copies")
-
 (define (compiler-backend-switch-shape-message) : String
   "backend: CompilerIrInstr.Switch requires non-empty contiguous ordered cases")
 
@@ -2374,18 +2364,6 @@
     (match (compiler_ir_types.compiler-ir-switch-case-seq-borrow cases index)
       [(Case tag _) (unless (= tag (+ expected index)) (return false))]))
   true)
-
-(define (compiler-backend-object-total-switch?
-  [base : i64]
-  [cases : (& cases compiler_ir_types.CompilerIrSwitchCaseSeq)]
-  [trap-label : i64]) : bool
-  (and
-    (= base 0)
-    (> (compiler-backend-switch-case-count cases) 0)
-    (compiler-backend-switch-cases-contiguous-from? cases 0)
-    ;; Direct-object emission consumes the explicit switch variant and trap
-    ;; provenance. Source assembly additionally validates the abort block.
-    (!= trap-label (compiler_ir_types.compiler-ir-label-none))))
 
 (define (compiler-backend-switch-cases-target-phi?
   [targets : (& targets be_state.BackendSymbolSeq)]
@@ -3105,86 +3083,6 @@
                   (+ index 1)
                   next-buf))]))])))
 
-(define (compiler-backend-switch-validate-one
-  [targets : (& be_state.BackendSymbolSeq)]
-  [base : i64]
-  [cases : compiler_ir_types.CompilerIrSwitchCaseSeq]
-  [default-label : i64]) : be_state.CompilerBackendSwitchValidation
-  (let
-    [case-count : i64 (compiler-backend-switch-case-count cases)]
-    (cond
-      [(= case-count 0) (Err (compiler-backend-switch-shape-message))]
-      [(not (compiler-backend-switch-cases-contiguous-from? cases base))
-        (Err (compiler-backend-switch-shape-message))]
-      [(compiler-backend-switch-target-phi-borrowed?
-          targets
-          cases
-          default-label)
-        (Err (compiler-backend-switch-phi-target-message))]
-      [else (Ok)])))
-
-(define (compiler-backend-switch-validate-instr
-  [targets : (& be_state.BackendSymbolSeq)]
-  [instr : compiler_ir_types.CompilerIrInstr]) : be_state.CompilerBackendSwitchValidation
-  (match instr
-    [(or (Switch _ base cases default-label)
-         (TotalEnumSwitch _ base cases default-label _))
-      (compiler-backend-switch-validate-one targets base cases default-label)]
-    [_ (Ok)]))
-
-(define (compiler-backend-switch-validate-instr-seq
-  [targets : (& be_state.BackendSymbolSeq)]
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]) : be_state.CompilerBackendSwitchValidation
-  (for [index
-    (iterator.range 0 (compiler_ir_types.compiler-ir-instr-seq-count instrs))]
-    (let
-      [_
-        (try
-          (compiler-backend-switch-validate-instr
-            targets
-            (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)))]
-      unit))
-  (Ok))
-
-(define (compiler-backend-switch-validate-blocks
-  [targets : be_state.BackendSymbolSeq]
-  [blocks : compiler_ir_types.CompilerIrBlockList]) : be_state.CompilerBackendSwitchValidation
-  (match blocks
-    [(Array seq) (compiler-backend-switch-validate-block-seq (& targets) seq)]))
-
-(define (compiler-backend-switch-validate-block-seq
-  [targets : (& be_state.BackendSymbolSeq)]
-  [blocks : compiler_ir_types.CompilerIrBlockSeq]) : be_state.CompilerBackendSwitchValidation
-  (for [index
-    (iterator.range 0 (compiler_ir_types.compiler-ir-block-seq-count blocks))]
-    (match (compiler_ir_types.compiler-ir-block-seq-ref blocks index)
-      [(Block _ instrs)
-        (let
-          [_ (try (compiler-backend-switch-validate-instr-seq targets instrs))]
-          unit)]))
-  (Ok))
-
-(define (compiler-backend-switch-validate-functions
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]) : be_state.CompilerBackendSwitchValidation
-  (compiler-backend-switch-validate-function-seq functions))
-
-(define (compiler-backend-switch-validate-function-seq
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]) : be_state.CompilerBackendSwitchValidation
-  (for [index
-    (iterator.range
-      0
-      (compiler_ir_types.compiler-ir-function-seq-count functions))]
-    (match (owned_view.compiler-owned-element-view functions.slots index)
-      [(Function _ _ _ _ blocks _ _)
-        (let
-          [targets : be_state.BackendSymbolSeq
-            (compiler-backend-phi-target-labels
-              (& blocks)
-              (be_state.compiler-backend-empty-label-seq))]
-          [_ (try (compiler-backend-switch-validate-blocks targets blocks))]
-          unit)]))
-  (Ok))
-
 (define (compiler-backend-clear-function-owned-state!
   [backend-state : be_state.CompilerBackendState]) : unit
   (let
@@ -3295,6 +3193,19 @@
           collections)]
       [else collections])))
 
+(define (compiler-backend-collect-global-addr-collections
+  [collections : be_state.CompilerBackendProgramCollections]
+  [name : i64]
+  [use-kind : i64]) : be_state.CompilerBackendProgramCollections
+  ;; A StorePtr can reach this global's cell. Record it in the operand walk
+  ;; so the allocator knows which reads cannot be rematerialised.
+  (compiler_regalloc.compiler-reg-add-nonfrozen-global!
+    (compiler_ir_types.compiler-ir-symbol-id name))
+  (be_state.compiler-backend-program-collections-add-reference
+    collections
+    name
+    use-kind))
+
 (define (compiler-backend-collect-value-collections
   [collections : be_state.CompilerBackendProgramCollections]
   [value : compiler_ir_types.CompilerIrValue]) : be_state.CompilerBackendProgramCollections
@@ -3306,16 +3217,13 @@
     [(Global name)
       (be_state.compiler-backend-program-collections-add-reference
         collections
-        name)]
+        name
+        be_state.compiler-backend-reference-data)]
     [(GlobalAddr name)
-      ;; W3(c): `(& g)` exists, so a `StorePtr` could reach cell(g). Record it
-      ;; on the walk that already visits every operand of every instruction
-      ;; rather than paying a second traversal for the same answer.
-      (compiler_regalloc.compiler-reg-add-nonfrozen-global!
-        (compiler_ir_types.compiler-ir-symbol-id name))
-      (be_state.compiler-backend-program-collections-add-reference
+      (compiler-backend-collect-global-addr-collections
         collections
-        name)]
+        name
+        be_state.compiler-backend-reference-address)]
     [(String text)
       (if (= (string.string-length (& text)) 0)
         collections

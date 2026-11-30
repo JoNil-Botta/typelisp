@@ -709,7 +709,9 @@
   [env : (& env ProcessEnvVec)]) : ProcessCommand
   (command-with-env-list command (env-vec-to-list env)))
 
-;: Return a copy of `command` with stdin set to `stdin`.
+;: Return a copy of `command` whose child reads the exact bytes of `stdin`
+;: through a pipe. An empty string supplies immediate EOF. Without a stdin
+;: setting, the child uses the caller's standard input.
 (define (command-with-stdin [command : ProcessCommand] [stdin : String]) : ProcessCommand
   (ProcessCommand
     command.executable
@@ -1195,8 +1197,8 @@
   (output command))
 
 ;: Start a command without waiting for process completion. The returned child
-;: owns captured-output descriptors until it is passed to `wait`.
-;: Linux reserves bounded child-registry capacity before preparing or spawning.
+;: owns the native process and capture resources until it is waited on or dropped.
+;: The runtime reserves bounded child-registry capacity before preparing or spawning.
 ;: If capacity is exhausted, return `ProcessSpawnFailed` without starting a
 ;: child or waiting for one; waiting/dropping existing children frees capacity.
 (define (start [command : ProcessCommand]) : ResultProcessChild

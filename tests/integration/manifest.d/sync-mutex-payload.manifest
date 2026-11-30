@@ -1,0 +1,1 @@
+sync_mutex_payload|all|0,1,2|tests/integration/sync_mutex_payload.tl|42|-|-|stdlib/sync.tl stdlib/concurrency_registry.tl stdlib/thread.tl stdlib/arena.tl stdlib/string.tl|-

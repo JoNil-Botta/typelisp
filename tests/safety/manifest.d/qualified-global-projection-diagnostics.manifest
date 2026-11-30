@@ -1,0 +1,2 @@
+qualified_global_projection_opaque_exact_reject|check-fail|tests/safety/qualified_global_projection_opaque_exact_reject.tl|-|error[E0221]: typecheck: cannot use qualified_global_projection.opacity.state.payload, which holds by value the opaque type
+qualified_global_projection_opaque_prefix_reject|check-fail|tests/safety/qualified_global_projection_opaque_prefix_reject.tl|-|error[E0221]: typecheck: cannot use qualified_global_projection.opacity.state.payload, which holds by value the opaque type

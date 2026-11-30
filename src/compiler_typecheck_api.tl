@@ -118,41 +118,53 @@
   [intern-state : ci.InternCompatState])
   (:cold) : ResultCompilerDocExpand
   (let
+    [saved-selection : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    [_select : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools))]
     [intern-state : ci.InternCompatState intern-state]
     (tc_core.tc-spmd-inline-helper-stack-reset-for-job! job-state)
     (tc_core.tc-macro-call-site-state-reset!
       (tc_core.tc-job-state-macro-call-sites job-state))
     (let
-      [owner-context : spec.SpecOwnerContext
-        (spec.spec-owner-context-new pools intern-state)]
-      [generated-result : spec.ResultGenProgramWithPaths
-        (spec.gen-normalize-program-with-paths-and-pools-and-intern-state
-          (& program)
-          (& paths)
-          ""
-          owner-context)]
-      (ast.ast-node-pool-context-install! pools)
-      (ci.intern-compat-state-install! intern-state)
-      (match generated-result
-        [(Ok generated generated-paths)
-          (match (tc_core.macro-expand-program-with-paths-and-pools-roots-cfg-with-load-state-and-job-state-and-intern-state
-            load-state
-            job-state
-            generated
-            generated-paths
-            pools
-            stdlib-roots
-            (typecheck-compiler-source-language-cfgs)
-            (owned_view.compiler-owned-shared-view intern-state))
-            [(Ok expanded expanded-paths)
-              (ast.ast-node-pool-context-capture-active! pools)
-              (ci.intern-compat-state-capture-from-globals! (&mut intern-state))
-              (Ok expanded expanded-paths)]
-            [(Err diag)
-              (ast.ast-node-pool-context-capture-active! pools)
-              (ci.intern-compat-state-capture-from-globals! (&mut intern-state))
-              (Err diag)])]
-        [(Err diag) (Err diag)]))))
+      [phase-result : ResultCompilerDocExpand
+        (let
+          [owner-context : spec.SpecOwnerContext
+            (spec.spec-owner-context-new pools intern-state)]
+          [generated-result : spec.ResultGenProgramWithPaths
+            (spec.gen-normalize-program-with-paths-and-pools-and-intern-state
+              (& program)
+              (& paths)
+              ""
+              owner-context)]
+          (unsafe
+            (ast.ast-node-pool-context-install! pools))
+          (ci.intern-compat-state-install! intern-state)
+          (match generated-result
+            [(Ok generated generated-paths)
+              (match (tc_core.macro-expand-program-with-paths-and-pools-roots-cfg-with-load-state-and-job-state-and-intern-state
+                load-state
+                job-state
+                generated
+                generated-paths
+                pools
+                stdlib-roots
+                (typecheck-compiler-source-language-cfgs)
+                (owned_view.compiler-owned-shared-view intern-state))
+                [(Ok expanded expanded-paths)
+                  (ast.ast-node-pool-context-capture-writes! pools)
+                  (ci.intern-compat-state-capture-from-globals!
+                    (&mut intern-state))
+                  (Ok expanded expanded-paths)]
+                [(Err diag)
+                  (ast.ast-node-pool-context-capture-writes! pools)
+                  (ci.intern-compat-state-capture-from-globals!
+                    (&mut intern-state))
+                  (Err diag)])]
+            [(Err diag) (Err diag)]))]
+      (unsafe
+        (ast.ast-pool-selection-restore! saved-selection))
+      phase-result)))
 
 (cfg
   test
@@ -165,6 +177,10 @@
 (define (typecheck-compiler-request-checked [request : TypecheckRequest])
   (:cold) : tc_core.ResultCompilerTypecheckChecked
   (let
+    [saved-selection : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    [_select : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! request.pools))]
     [observer-job : tc_core.TcJobState request.job-state]
     [_parser-owner : unit
       (tc_core.tc-job-state-set-parser-control!
@@ -209,7 +225,8 @@
                     (& paths)
                     ""
                     owner-context)]
-                (ast.ast-node-pool-context-install! pools)
+                (unsafe
+                  (ast.ast-node-pool-context-install! pools))
                 ;; Publish generated IDs before legacy macro/symbol consumers run.
                 (ci.intern-compat-state-install! intern-state)
                 (match generated-result
@@ -225,7 +242,7 @@
                           (owned_view.compiler-owned-shared-view stdlib-roots)
                           cfgs
                           (owned_view.compiler-owned-shared-view intern-state))]
-                      (ast.ast-node-pool-context-capture-active! pools)
+                      (ast.ast-node-pool-context-capture-writes! pools)
                       (ci.intern-compat-state-capture-from-globals!
                         (&mut intern-state))
                       (match macro-result
@@ -247,7 +264,8 @@
                                   owner-context)]
                               ;; Publish explicit normalization mutations before
                               ;; matching either result or entering legacy phases.
-                              (ast.ast-node-pool-context-install! pools)
+                              (unsafe
+                                (ast.ast-node-pool-context-install! pools))
                               (ci.intern-compat-state-install! intern-state)
                               (match normalized-result
                                 [(Ok normalized normalized-paths)
@@ -259,7 +277,7 @@
                                         (csym.build-compiler-symbols-diagnostic-with-paths
                                           (& normalized)
                                           (& normalized-paths))]
-                                      (ast.ast-node-pool-context-capture-active!
+                                      (ast.ast-node-pool-context-capture-writes!
                                         pools)
                                       (ci.intern-compat-state-capture-from-globals!
                                         (&mut intern-state))
@@ -276,8 +294,9 @@
                                                   "")
                                                 pools
                                                 (& intern-state))]
-                                            (ast.ast-node-pool-context-install!
-                                              pools)
+                                            (unsafe
+                                              (ast.ast-node-pool-context-install!
+                                                pools))
                                             (ci.intern-compat-state-install!
                                               intern-state)
                                             (match specialized-result
@@ -347,6 +366,8 @@
     ;; queries rebuild it from their retained program in the same job.
     (tc_core.tc-module-decl-index-release!
       (tc_core.tc-job-state-macro-state observer-job))
+    (unsafe
+      (ast.ast-pool-selection-restore! saved-selection))
     checked-result))
 
 (define (typecheck-compiler-program-with-paths-checked-cache

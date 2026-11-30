@@ -2,13 +2,13 @@
 (import compiler_object_windows_sections as coff_sections)
 (import compiler_object_linux_sections as elf_sections)
 (import stdlib.iterator)
+(import stdlib.byte_buf_core as buf)
 (import compiler_object as cobj)
 (import compiler_object_asm as asm)
 (import compiler_object_elf as elf)
 (import compiler_object_coff as coff)
 (import compiler_object_layout as layout)
 (import compiler_tlci_native_image as native)
-(import compiler_backend_object_target as parts)
 (import compiler_owned_view as owned_view)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
@@ -30,47 +30,51 @@
 
 (define (branch-image [coff? : bool] [cc : i64] [target : String]) : cobj.CompilerObjectImage
   (let
-    [body : parts.CompilerBackendObjectTargetParts
-      (parts.compiler-backend-object-parts-empty)]
+    [nop (buf.byte-buf-builder-new)]
+    [text (cobj.compiler-object-instr-builder-with-capacity 5)]
+    [symbols (cobj.compiler-object-symbol-builder-with-capacity 2)]
+    [relocations (cobj.compiler-object-relocation-builder-with-capacity 2)]
+    [data (cobj.compiler-object-data-record-builder-with-capacity 0)]
+    (layout.compiler-object-layout-push-hex! (&mut nop) "90")
     (for [index (iterator.range 0 2)]
       (let
         [label : String
           (if (= index 0)
             "begin"
             "end")]
+        [destination : String
+          (if (= index 0)
+            (string.copy (& target))
+            "begin")]
         (set!
-          body
-          (parts.compiler-backend-object-symbol-local-section
-            body
-            (owned_view.compiler-owned-shared-view label)
-            (Text)
-            (Function)))
+          symbols
+          (cobj.compiler-object-symbol-builder-push
+            symbols
+            (Symbol
+              (string.copy (& label))
+              (Local)
+              (Function)
+              (Some cobj.text-id))))
         (set!
-          body
-          (parts.compiler-backend-object-add-text-relocation
-            body
-            (owned_view.compiler-owned-shared-view label)
-            (Branch)
-            (if (= index 0)
-              (owned_view.compiler-owned-shared-view target)
-              "begin")))
-        (set! body (parts.compiler-backend-object-add-text body (Label label)))
+          relocations
+          (cobj.compiler-object-relocation-builder-push
+            relocations
+            (Relocation
+              cobj.text-id
+              (string.copy (& label))
+              (Branch)
+              (string.copy (& destination)))))
+        (set! text (cobj.compiler-object-instr-builder-push text (Label label)))
         (set!
-          body
-          (parts.compiler-backend-object-add-text
-            body
-            (Jcc
-              cc
-              (if (= index 0)
-                (owned_view.compiler-owned-shared-view target)
-                "begin"))))
-        (if (= index 0)
+          text
+          (cobj.compiler-object-instr-builder-push text (Jcc cc destination)))
+        (when
+          (= index 0)
           (set!
-            body
-            (parts.compiler-backend-object-add-text
-              body
-              (Bytes (parts.compiler-backend-object-bytes-from-hex "90"))))
-          unit)))
+            text
+            (cobj.compiler-object-instr-builder-push
+              text
+              (Bytes (buf.byte-buf-builder-finish-string (& nop))))))))
     (cobj.CompilerObjectImage
       (cobj.compiler-object-section-builder-finish
         (cobj.compiler-object-section-builder-push
@@ -78,14 +82,14 @@
           (if coff?
             (coff_sections.windows-base-section
               (Text)
-              (cobj.compiler-object-data-record-builder-finish body.data)
-              (cobj.compiler-object-instr-builder-finish body.text))
+              (cobj.compiler-object-data-record-builder-finish data)
+              (cobj.compiler-object-instr-builder-finish text))
             (elf_sections.linux-base-section
               (Text)
-              (cobj.compiler-object-data-record-builder-finish body.data)
-              (cobj.compiler-object-instr-builder-finish body.text)))))
-      (cobj.compiler-object-symbol-builder-finish body.symbols)
-      (cobj.compiler-object-relocation-builder-finish body.relocations))))
+              (cobj.compiler-object-data-record-builder-finish data)
+              (cobj.compiler-object-instr-builder-finish text)))))
+      (cobj.compiler-object-symbol-builder-finish symbols)
+      (cobj.compiler-object-relocation-builder-finish relocations))))
 
 (define (branch-bytes! [bytes : (& bytes str)] [offset : i64] [cc : i64]) : unit
   (branch-i64! (layout.compiler-object-layout-u8-at bytes offset) 0x0f)

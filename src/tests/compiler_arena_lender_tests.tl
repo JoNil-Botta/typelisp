@@ -7,6 +7,7 @@
 (import compiler_diagnostic as cdiag)
 (import stdlib.io)
 (import stdlib.string)
+(import stdlib.str_cat_runtime as str_cat)
 (cfg test (import compiler_typecheck_core as tc_core))
 (cfg test (import compiler_ownership_normalize as norm))
 (cfg test (import compiler_typed_occurrence as typed))
@@ -70,7 +71,7 @@
               (>= (array-ref log (+ at 1)) 0)
               (!= (bit-and (array-ref log (+ at 1)) mask) 0))
             (__tl_array-push! lines (array-ref log at)))
-          (set! at (+ at 5)))))
+          (set! at (+ at 6)))))
     bodies))
 
 ;; The number of `kind` lenders minted.
@@ -89,7 +90,7 @@
           (set! index (+ index 1)))
         (set! at (+ at 2 count))
         (while (and (< at (array-length log)) (>= (array-ref log at) 0))
-          (set! at (+ at 5)))))
+          (set! at (+ at 6)))))
     minted))
 
 ;; Whether a use on `line` demands a `kind` lender.
@@ -136,7 +137,7 @@
         (when
           (and (= (array-ref log at) line) (>= (array-ref log (+ at 1)) 0))
           (set! mask (bit-or mask (array-ref log (+ at 1)))))
-        (set! at (+ at 5))))
+        (set! at (+ at 6))))
     mask))
 
 ;; The log offset of the first body with a `kind` lender, or -1.
@@ -152,7 +153,7 @@
           (set! index (+ index 1)))
         (set! at (+ at 2 count))
         (while (and (< at (array-length log)) (>= (array-ref log at) 0))
-          (set! at (+ at 5)))))
+          (set! at (+ at 6)))))
     -1))
 
 ;; The mask of body `body`'s `kind` lenders (lender `i` is bit `i`).
@@ -191,31 +192,29 @@
           (> (array-ref log (+ at 3)) from)
           (!= (bit-and (- -2 (array-ref log (+ at 1))) mask) 0))
         (return (array-ref log (+ at 3))))
-      (set! at (+ at 5)))
+      (set! at (+ at 6)))
     -1))
 
-;; The exact lenders demanded by body `body`'s uses before instruction `index`
-;; of `block`, or -1 when no use is there.
-(define (lender-test-demand-at
+;; Lenders demanded by the consumed operands of this source operation, or
+;; -1 if the operation has no logged Consume operand.
+(define (lender-test-consume-mask
   [log : (& log (__tl_dyn-array i64))]
   [body : i64]
-  [block : i64]
-  [index : i64]) : i64
+  [line : i64]) : i64
   (let
     [at : i64 (lender-test-records log body)]
     [mask : i64 -1]
     (while (and (< at (array-length log)) (>= (array-ref log at) 0))
       (when
-        (and
-          (>= (array-ref log (+ at 1)) 0)
-          (= (array-ref log (+ at 2)) block)
-          (= (array-ref log (+ at 3)) index))
+        (and (= (array-ref log at) line) (= (array-ref log (+ at 5)) 1))
         (set!
           mask
-          (if (< mask 0)
-            (array-ref log (+ at 1))
-            (bit-or mask (array-ref log (+ at 1))))))
-      (set! at (+ at 5)))
+          (bit-or
+            (if (< mask 0)
+              0
+              mask)
+            (array-ref log (+ at 1)))))
+      (set! at (+ at 6)))
     mask))
 
 ;; The number of body `body`'s uses that demand a lender of `mask` in block 0
@@ -241,7 +240,7 @@
               (< (array-ref log (+ at 3)) to))
             other?))
         (set! count (+ count 1)))
-      (set! at (+ at 5)))
+      (set! at (+ at 6)))
     count))
 
 ;; The place root of body `body`'s Invalidate at block-0 index `index`, or -1.
@@ -258,7 +257,7 @@
           (= (array-ref log (+ at 2)) 0)
           (= (array-ref log (+ at 3)) index))
         (return (array-ref log (+ at 4))))
-      (set! at (+ at 5)))
+      (set! at (+ at 6)))
     -1))
 
 ;; The number of body `body`'s uses of place root `place` on `line` that
@@ -282,7 +281,7 @@
           (< (array-ref log (+ at 3)) end)
           (= (array-ref log (+ at 4)) place))
         (set! count (+ count 1)))
-      (set! at (+ at 5)))
+      (set! at (+ at 6)))
     count))
 
 ;; The block-0 index of body `body`'s first use on `line` that demands exactly
@@ -301,7 +300,7 @@
           (= (array-ref log (+ at 1)) mask)
           (= (array-ref log (+ at 2)) 0))
         (return (array-ref log (+ at 3))))
-      (set! at (+ at 5)))
+      (set! at (+ at 6)))
     -1))
 
 ;; Whether typing `src` fails with `want`.
@@ -897,13 +896,10 @@
     [b (in-arena owner (box seed))]
     (take owner (&mut (deref b)))))")
 
-;; kd: a match result whose type holds no lender, defined in each arm from a
-;; value that holds the scratch scope, is used at the scope's exit. The first
-;; keep-filter draft split only places whose own unsplit row held a lender,
-;; so it left this one unsplit and dropped the demand (the definition-value
-;; test keeps it; build_cli_core.tl and four other self-compile bodies).
-(define (lender-test-kd-source) : String
-  "(import stdlib.arena)
+;; Both fixtures use the same enum representation and generated clone.
+(define (lender-test-kd-source [copy? : bool]) : String
+  (str_cat.str-cat
+    "(import stdlib.arena)
 (import stdlib.clone as clone_gen)
 (import stdlib.string)
 (defenum Outcome (Fail String) (Done String))
@@ -912,11 +908,22 @@
   (if (> n 0) (Outcome.Done (string.int->string n)) (Outcome.Fail (string.int->string n))))
 (define (pick [n : i64]) : Outcome
   (let [home : arena.Arena (arena.current)]
-    (with-scratch
-      (match (mk n)
-        [(Outcome.Fail message) (in-arena home (Outcome.Fail (string.copy message)))]
-        [(Outcome.Done text) (in-arena home (Outcome.Done (string.copy text)))]))))
-(define (main) : i64 0)")
+    (let [kept
+      (with-scratch
+        (match (mk n)
+"
+    (if copy?
+      "          [(Outcome.Fail message) (in-arena home (Outcome.Fail
+            (string.copy message)))]
+          [(Outcome.Done text) (in-arena home (Outcome.Done
+            (string.copy text)))]))]
+      (in-arena home (string.int->string n))
+      kept)))
+(define (main) : i64 0)"
+      "          [(Outcome.Fail message) (Outcome.Fail message)]
+          [(Outcome.Done text) (Outcome.Done text)]))]
+      kept)))
+(define (main) : i64 0)")))
 
 ;; A reference parameter's entry loan pairs with no body Assign, so the entry
 ;; makes no use of its referent; the read before the end demands the brand,
@@ -1011,19 +1018,137 @@
         0
         "no demand after the end"))))
 
-;; The match result's use at the scratch scope's exit (block 1, its join's
-;; first instruction) demands exactly the scope.
+;; Each copy reads scratch bytes. The clone-out consumes the joined value
+;; inside the scope: copied bytes belong to home, moved bytes to scratch.
 (cfg
   test
   (test
     arena-lender-definition-value
     (let
-      [log : (__tl_dyn-array i64) (lender-test-log (lender-test-kd-source))]
-      [body : i64 (lender-test-body (& log) lender-test-scope)]
+      [copied : (__tl_dyn-array i64)
+        (lender-test-log (lender-test-kd-source true))]
+      [moved : (__tl_dyn-array i64)
+        (lender-test-log (lender-test-kd-source false))]
+      [a : i64 (lender-test-body (& copied) lender-test-scope)]
+      [b : i64 (lender-test-body (& moved) lender-test-scope)]
       (test.assert-i64-eq
-        (lender-test-demand-at (& log) body 1 0)
-        (lender-test-kind-mask (& log) body lender-test-scope)
-        "the scope's exit use"))))
+        (lender-test-consume-mask (& copied) a 14)
+        1
+        "copy reads the Fail payload from scratch")
+      (test.assert-i64-eq
+        (lender-test-consume-mask (& copied) a 16)
+        1
+        "copy reads the Done payload from scratch")
+      (test.assert-i64-eq
+        (lender-test-consume-mask (& copied) a 11)
+        0
+        "clone-out reads the joined home value")
+      (test.assert-i64-eq
+        (lender-test-consume-mask (& moved) b 11)
+        1
+        "clone-out reads the joined scratch value"))))
+
+;; A deep clone into a lexical arena reads the scratch operand before the
+;; reset. Both resulting strings then depend on the enclosing arena.
+(cfg
+  test
+  (test
+    arena-lender-nested-clone-out
+    (let
+      [log : (__tl_dyn-array i64)
+        (lender-test-log
+          "(import stdlib.arena)
+(import stdlib.string)
+(define (measure [home : arena.Arena] [n : i64]) : i64
+  (with-arena outer
+    (let [first
+      (with-scratch
+        (string.int->string n))]
+      [second
+        (with-escape home
+          (string.int->string n))]
+      (+ (string.string-length first)
+         (string.string-length second)))))
+(define (main) : i64 0)")]
+      [body : i64 (lender-test-body (& log) lender-test-scope)]
+      ;; Scope lenders are minted inside out, in evaluation order.
+      (test.assert-i64-eq
+        (lender-test-consume-mask (& log) body 6)
+        1
+        "with-scratch clone input")
+      (test.assert-i64-eq
+        (lender-test-consume-mask (& log) body 9)
+        2
+        "with-escape clone input")
+      (test.assert-i64-eq
+        (lender-test-mask-at (& log) 11)
+        4
+        "first clone lives in outer")
+      (test.assert-i64-eq
+        (lender-test-mask-at (& log) 12)
+        4
+        "second clone lives in outer"))))
+
+;; The two callees borrow the same text. One returns the borrow, the
+;; other allocates an owned string in the selected destination.
+(cfg
+  test
+  (test
+    arena-lender-call-result-allocation
+    (let
+      [source : String
+        "(import stdlib.arena)
+(import stdlib.string)
+(define (duplicate [s : (& a str)]) : String (string.copy s))
+(define (view [s : (& a str)]) : (& a str) s)
+(define (measure [n : i64]) : i64
+  (let [destination (arena.make)]
+    [copy
+      (with-arena scratch
+        (let [source (string.int->string n)]
+          [borrowed (view source)]
+          (string.string-length borrowed)
+          (in-arena destination
+            (duplicate source))))]
+    [length (string.string-length copy)]
+    (arena.destroy-safe! destination)
+    length))
+(define (main) : i64 0)"]
+      [log : (__tl_dyn-array i64) (lender-test-log (string.copy (& source)))]
+      [body : i64 (lender-test-body (& log) lender-test-scope)]
+      (test.assert-true
+        (lender-test-public-accepts? source)
+        "copy survives scratch")
+      (test.assert-i64-eq
+        (lender-test-consume-mask (& log) body 11)
+        2
+        "returned view demands scratch")
+      (test.assert-i64-eq
+        (lender-test-consume-mask (& log) body 13)
+        2
+        "copy input demands scratch")
+      (test.assert-i64-eq
+        (lender-test-consume-mask (& log) body 14)
+        1
+        "owned copy demands destination"))))
+
+;; Each trip rebinds its own box before reading through it.
+(cfg
+  test
+  (test
+    arena-lender-loop-local-referent
+    (test.assert-true
+      (lender-test-public-accepts?
+        "(define (sum [n : i64]) : i64
+  (let [i : i64 0] [total : i64 0]
+    (while (< i n)
+      (with-arena iteration
+        (let [b (box i)]
+          (set! total (+ total (deref b)))))
+      (set! i (+ i 1)))
+    total))
+(define (main) : i64 0)")
+      "the box read uses this iteration's authority")))
 
 ;; #9612 interim (D-C124): the public checker shortens no invalidated brand to
 ;; a body-local lifetime. Each unsafe R-predicate row is rejected with a
@@ -1081,3 +1206,235 @@
       (test.assert-true
         (lender-test-public-accepts? (lender-test-b2m-source))
         "b2m"))))
+
+;; A direct call inside `with-arena`: typing tags the result with the
+;; caller's arena, a position the callee's signature does not have. The
+;; scope lends to the tagged result only. The lifetime the signature names
+;; keeps the caller's region, so the borrowed payload leaves the scope by
+;; `try`, as a tail value or by `return`, while an owned payload cannot.
+(define (lender-test-tagged-try-source) : String
+  "(defenum RefResult
+  (:lifetimes a)
+  (Ok i64)
+  (Err (& a str)))
+(define (check-text [text : (& a str)] [n : i64]) : (RefResult a)
+  (if (> n 0)
+    (RefResult.Ok n)
+    (RefResult.Err text)))
+(define (reference-try [text : (& a str)] [n : i64]) : (RefResult a)
+  (let
+    [value : i64
+      (with-arena phase
+        (try
+          (check-text
+            text
+            n)))]
+    (RefResult.Ok (+ value 1))))
+(define (main) : i64 0)")
+
+(define (lender-test-tagged-payload-source [result : String] [tail : String]) : String
+  (str_cat.str-cat
+    "(import stdlib.string)
+(defstruct Wrap
+  (:lifetimes a)
+  (text String)
+  (view (& a str)))
+(define (wrap [view : (& a str)] [n : i64]) : (Wrap a)
+  (Wrap (string.int->string n) view))
+(define (measure [view : (& a str)] [n : i64]) : "
+    result
+    "
+  (with-arena phase
+    (let [w
+      (wrap view n)]
+      "
+    tail
+    ")))
+(define (main) : i64 0)"))
+
+(cfg
+  test
+  (test
+    arena-lender-tagged-call-reference
+    (let
+      [escape : String
+        "typecheck: region-tagged value cannot escape with-arena 'phase'"]
+      [tried : (__tl_dyn-array i64)
+        (lender-test-log (lender-test-tagged-try-source))]
+      [read : (__tl_dyn-array i64)
+        (lender-test-log
+          (lender-test-tagged-payload-source
+            "i64"
+            "(string.string-length
+        w.text)"))]
+      [scope : i64
+        (lender-test-kind-mask
+          (& tried)
+          (lender-test-body (& tried) lender-test-scope)
+          lender-test-scope)]
+      (test.assert-true
+        (lender-test-public-accepts? (lender-test-tagged-try-source))
+        "the borrowed payload propagates past the scope")
+      (test.assert-i64-eq
+        (lender-test-mask-at (& tried) 13)
+        scope
+        "the tagged result demands the scope")
+      (test.assert-i64-eq
+        (lender-test-mask-at (& tried) 15)
+        0
+        "the caller's reference does not")
+      (test.assert-true
+        (lender-test-public-accepts?
+          (lender-test-tagged-payload-source "(& a str)" "w.view"))
+        "the borrowed field leaves as the tail value")
+      (test.assert-true
+        (lender-test-public-accepts?
+          (lender-test-tagged-payload-source "(& a str)" "(return w.view)"))
+        "the borrowed field returns")
+      (test.assert-i64-eq
+        (lender-test-mask-at (& read) 13)
+        (lender-test-kind-mask
+          (& read)
+          (lender-test-body (& read) lender-test-scope)
+          lender-test-scope)
+        "a field read through the tagged result demands the scope")
+      (test.assert-true
+        (lender-test-error?
+          (lender-test-tagged-payload-source "String" "w.text")
+          (string.copy (& escape)))
+        "the owned field cannot leave as the tail value")
+      (test.assert-true
+        (lender-test-error?
+          (lender-test-tagged-payload-source "String" "(return w.text)")
+          (string.copy (& escape)))
+        "the owned field cannot return")
+      (test.assert-true
+        (lender-test-error?
+          (lender-test-tagged-payload-source "(Wrap a)" "(return w)")
+          escape)
+        "the tagged result cannot return"))))
+
+;; The callee's own result is region-headed: `(in storage String)`, under the
+;; caller's tag. The scope still lends to the result, and the callee's region
+;; still relates to its argument arena.
+(define (lender-test-tagged-region-source [tail : String]) : String
+  (str_cat.str-cat
+    "(import stdlib.arena)
+(import stdlib.string)
+(define (make-in [target : (& loan (arena.Arena storage))] [n : i64]) : (in storage String)
+  (in-arena target (string.int->string n)))
+(define (measure [n : i64]) : i64
+  (let [home (arena.make)]
+    [length : i64
+      (with-arena phase
+        (let [text
+          (make-in (& home) n)]
+          "
+    tail
+    "))]
+    (arena.destroy-safe! home)
+    length))
+(define (main) : i64 0)"))
+
+(cfg
+  test
+  (test
+    arena-lender-tagged-call-region-result
+    (let
+      [log : (__tl_dyn-array i64)
+        (lender-test-log
+          (lender-test-tagged-region-source
+            "(string.string-length
+            text)"))]
+      [body : i64 (lender-test-body (& log) lender-test-scope)]
+      [scope : i64 (lender-test-kind-mask (& log) body lender-test-scope)]
+      [owner : i64 (lender-test-kind-mask (& log) body lender-test-owner)]
+      (test.assert-true (and (> scope 0) (> owner 0)) "a scope and an owner")
+      (test.assert-i64-eq
+        (lender-test-mask-at (& log) 12)
+        (bit-or scope owner)
+        "the result demands the caller's scope and the argument arena")
+      (test.assert-true
+        (lender-test-error?
+          (lender-test-tagged-region-source
+            "(begin (arena.destroy-safe! home) (string.string-length text))")
+          "typecheck: use of moved value `text`")
+        "the result does not outlive the argument arena"))))
+
+;; #9256's first hole: a nested `with-arena` spelled like the outer one. A
+;; borrow of the inner arena's box is stored into a field of the outer
+;; region's holder and read after the inner arena resets. Typing sees one
+;; name; the graph sees two lenders.
+(define (lender-test-same-name-source [stored : String] [tail : String]) : String
+  (str_cat.str-cat
+    "(defstruct Holder (:lifetimes a) (value (& a i64)))
+(define (main) : i64
+  (with-arena phase
+    (let [keep : (Box i64) (box 1)]
+      [holder : (Holder phase) (Holder (& (deref keep)))]
+      (with-arena phase
+        (let [fresh : (Box i64) (box 41)]
+          (set! holder.value (& (deref "
+    stored
+    ")))
+          (deref
+            holder.value)))
+      "
+    tail
+    ")))"))
+
+;; Run `check` with typing's ban on a nested arena reusing a visible name
+;; (#9593) lifted, so that the graph alone decides the program.
+(define (lender-test-same-name-log [src : String]) : (__tl_dyn-array i64)
+  (cfg test (tc_core.tc-with-region-collision-test-bypass-set! true))
+  (let
+    [log : (__tl_dyn-array i64) (lender-test-log src)]
+    (cfg test (tc_core.tc-with-region-collision-test-bypass-set! false))
+    log))
+
+(define (lender-test-same-name-error? [src : String] [want : String]) : bool
+  (cfg test (tc_core.tc-with-region-collision-test-bypass-set! true))
+  (let
+    [found? : bool (lender-test-error? src want)]
+    (cfg test (tc_core.tc-with-region-collision-test-bypass-set! false))
+    found?))
+
+(cfg
+  test
+  (test
+    arena-lender-same-name-field-store
+    (let
+      [read : String "(deref
+        holder.value)"]
+      [kept : (__tl_dyn-array i64)
+        (lender-test-same-name-log
+          (lender-test-same-name-source "keep" (string.copy (& read))))]
+      [unread : (__tl_dyn-array i64)
+        (lender-test-same-name-log (lender-test-same-name-source "fresh" "7"))]
+      [inner : i64 (lender-test-mask-at (& kept) 7)]
+      [outer : i64 (lender-test-mask-at (& kept) 4)]
+      (test.assert-i64-eq
+        (lender-test-minted (& kept) lender-test-scope)
+        2
+        "one lender per scope")
+      (test.assert-true
+        (and (> inner 0) (> outer 0) (!= inner outer))
+        "each box demands its own scope")
+      (test.assert-true
+        (lender-test-same-name-error?
+          (lender-test-same-name-source "fresh" (string.copy (& read)))
+          "typecheck: ownership check failed: access conflicts with a live loan")
+        "the inner arena's borrow is read after its reset")
+      (test.assert-i64-eq
+        (lender-test-mask-at (& unread) 9)
+        (bit-or inner outer)
+        "the holder demands the inner scope while it holds its borrow")
+      (test.assert-i64-eq
+        (lender-test-mask-at (& kept) 11)
+        outer
+        "twin: the outer arena's borrow is read after the inner reset")
+      (test.assert-true
+        (lender-test-error?
+          (lender-test-same-name-source "fresh" read)
+          "typecheck: with-arena 'phase' reuses the name of a visible lifetime or owner; rename the arena")
+        "the public checker still rejects the reused name"))))

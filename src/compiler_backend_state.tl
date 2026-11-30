@@ -14,7 +14,6 @@
 (import compiler_profile_state as profile_state)
 (import stdlib.text_buf)
 (import stdlib.text_buf_borrowed)
-(import compiler_object as cobj)
 (import compiler_intern as ci)
 (import stdlib.arena)
 (import stdlib.env)
@@ -895,63 +894,6 @@
       (unsafe
         (string-from-bytes (ptr-cast buf.data : (Ptr u8)) n)))))
 
-(defenum ResultCompilerBackendObject
-  (Ok cobj.CompilerObjectImage)
-  (Err (Box compiler_diagnostic.CompilerDiagnostic)))
-
-;; Serialization support is weaker than semantic support while direct object
-;; lowering is incremental. Direct ELF/COFF callers consume this result before
-;; choosing an object artifact; internal object-image consumers that do not
-;; link the image retain their existing lower-level contract.
-(defenum CompilerBackendObjectAbiContext
-  (Call)
-  (FunctionEntry)
-  (FunctionReturn))
-
-;; A closed route vocabulary shared by object emitters and package callers.
-;; Context is target/kind enums or a numeric resource bound, never a path or
-;; user-controlled symbol.
-(defenum CompilerDirectObjectArtifactKind
-  (Bin)
-  (StaticLib))
-
-(defenum CompilerDirectObjectFallbackReason
-  (ArtifactKindUnavailable
-    CompilerBackendTarget
-    CompilerDirectObjectArtifactKind)
-  (DebugMetadata)
-  (BackendMode)
-  (PrivateSpmdAbi)
-  (ResourceBudget i64 i64)
-  (UnsupportedSemantics)
-  (UnsupportedAbi CompilerBackendTarget CompilerBackendObjectAbiContext)
-  (ObjectEncoding)
-  (UnsupportedCoffImage)
-  (ObjectFixup)
-  (ObjectRelocation)
-  ;; A Windows object relocation against an external symbol that the runtime
-  ;; binding table does not admit to the object route (#8318): the section,
-  ;; the relocation's containing label and that label's offset, and the symbol.
-  (UndeclaredExternal String String i64 String)
-  (MissingEntrySymbol)
-  (MissingRuntimeEntry)
-  (EmptyTextSection)
-  (ForcedAssembly)
-  ;; The ELF writer has no initial-exec TLS relocation or `.data.rel.ro`
-  ;; section yet, so a shared-object emission takes the assembly route.
-  (SharedObjectCodeModel))
-
-(defenum CompilerBackendObjectEligibility
-  (Eligible)
-  (Unsupported CompilerDirectObjectFallbackReason))
-
-(define (compiler-backend-object-unsupported-semantics-category) : CompilerDirectObjectFallbackReason
-  UnsupportedSemantics)
-
-(defenum CompilerBackendSwitchValidation
-  (Ok)
-  (Err String))
-
 (defstruct CompilerBackendPicOutput
   (asm String)
   (fixups String))
@@ -1214,7 +1156,7 @@
   (advisory-sink compiler_diagnostic.CompilerAdvisorySink)
   ;; The requested code model (#8257): true asks every later emission of this
   ;; owner for a Linux shared object. Prepared boundaries read it into the
-  ;; emission policy; the direct object route refuses it.
+  ;; emission policy.
   (shared-object-code-model bool)
   ;; The type storage `representations` was built from. Its word counts and
   ;; class masks describe that program's types only, so return-storage
@@ -4629,18 +4571,38 @@
 
 (define (compiler-backend-symbol-set-add
   [set : BackendSymbolSet]
-  [symbol : i64]) : BackendSymbolSet
+  [symbol : i64]
+  [use-kind : i64]) : BackendSymbolSet
   (let
     [seen : backend_i64_i64_map.Map
       (owned_view.compiler-owned-shared-view set.seen)]
     [id : i64 (compiler_ir_types.compiler-ir-symbol-id symbol)]
     [items : BackendSymbolSeq (owned_view.compiler-owned-shared-view set.items)]
-    (if (backend_i64_i64_map.contains? (& seen) id)
-      set
-      (begin
-        (backend_i64_i64_map.insert-ref! (&mut seen) id 1)
+    (match (backend_i64_i64_map.get (& seen) id)
+      [(LookupFound previous)
+        (let
+          [combined : i64 (bit-or previous use-kind)]
+          (if (= previous combined)
+            set
+            (begin
+              (backend_i64_i64_map.insert-ref! (&mut seen) id combined)
+              (BackendSymbolSet seen items))))]
+      [(LookupMissing)
+        (backend_i64_i64_map.insert-ref! (&mut seen) id use-kind)
         (compiler-backend-symbol-push! (&mut items) symbol)
-        (BackendSymbolSet seen items)))))
+        (BackendSymbolSet seen items)])))
+
+;; The references set keeps all uses for runtime planning and extern emission.
+;; Admission distinguishes the two reference forms it resolves before emission.
+(define compiler-backend-reference-data : i64
+  1)
+(define compiler-backend-reference-address : i64
+  2)
+
+(define (compiler-backend-program-reference-kinds
+  [collections : (& collections CompilerBackendProgramCollections)]
+  [name : i64]) : i64
+  (backend_i64_i64_map.get-value-or (& collections.references.seen) name 0))
 
 (define (compiler-backend-float-set-add
   [set : BackendFloatSet]
@@ -4680,8 +4642,8 @@
   [collections : CompilerBackendProgramCollections]
   [name : i64]) : CompilerBackendProgramCollections
   (CompilerBackendProgramCollections
-    (compiler-backend-symbol-set-add collections.functions name)
-    (compiler-backend-symbol-set-add collections.references name)
+    (compiler-backend-symbol-set-add collections.functions name 0)
+    (compiler-backend-symbol-set-add collections.references name 0)
     collections.strings
     collections.str-descs
     collections.floats
@@ -4693,10 +4655,11 @@
 
 (define (compiler-backend-program-collections-add-reference
   [collections : CompilerBackendProgramCollections]
-  [name : i64]) : CompilerBackendProgramCollections
+  [name : i64]
+  [use-kind : i64]) : CompilerBackendProgramCollections
   (CompilerBackendProgramCollections
     collections.functions
-    (compiler-backend-symbol-set-add collections.references name)
+    (compiler-backend-symbol-set-add collections.references name use-kind)
     collections.strings
     collections.str-descs
     collections.floats

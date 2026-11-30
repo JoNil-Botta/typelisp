@@ -2,19 +2,20 @@
 ;; accepted.
 (import stdlib.arena)
 (import stdlib.sync)
+(import (sync.channel String) as texts)
 (import stdlib.string)
 
 (define (main) : i64
   (let
     [owner : arena.Arena (arena.make-atomic)]
     [send? : bool false]
-    (match (sync.channel-string-create 1)
-      [(sync.ChannelStringCreateErr _) 1]
-      [(sync.ChannelStringCreateOk channel)
+    (match (texts.create 1)
+      [(texts.CreateErr _) 1]
+      [(texts.CreateOk channel)
         (if send?
           (begin
-            (sync.channel-string-send
-              channel
+            (texts.send
+              (& channel)
               (in-arena owner (string.append "owned" "-message")))
             0)
           (begin

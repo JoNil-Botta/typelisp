@@ -492,8 +492,8 @@
   (:cold) : i64
   (match (build_cli_core.build-load-manifest
     (owned_view.compiler-owned-shared-view manifest-path))
-    [(Err message)
-      (io.print-error (str_cat.str-cat "Error: " message))
+    [(Err failure)
+      (build_cli_core.build-package-print-failure failure)
       1]
     [(Ok manifest)
       (let
@@ -529,7 +529,9 @@
     (match resolved-manifest
       [(CompilerLoadNoPath)
         (io.print-error
-          "clean: could not find typelisp.pkg from '.' or any parent directory")
+          (load.compiler-load-render-package-diagnostic
+            (load.compiler-load-missing-package-manifest-diagnostic
+              "clean: could not find typelisp.pkg from '.' or any parent directory")))
         1]
       [(CompilerLoadSomePath path) (clean-package-from-path path dry-run)])))
 
@@ -560,8 +562,8 @@
   (:cold) : i64
   (match (build_cli_core.build-load-manifest
     (owned_view.compiler-owned-shared-view manifest-path))
-    [(Err message)
-      (io.print-error (str_cat.str-cat "Error: " message))
+    [(Err failure)
+      (build_cli_core.build-package-print-failure failure)
       1]
     [(Ok _)
       (let
@@ -587,7 +589,9 @@
     (match resolved-manifest
       [(CompilerLoadNoPath)
         (io.print-error
-          "clean: could not find typelisp.pkg from '.' or any parent directory")
+          (load.compiler-load-render-package-diagnostic
+            (load.compiler-load-missing-package-manifest-diagnostic
+              "clean: could not find typelisp.pkg from '.' or any parent directory")))
         1]
       [(CompilerLoadSomePath path) (clean-experiments-from-path path dry-run)])))
 

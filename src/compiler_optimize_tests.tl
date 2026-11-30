@@ -744,7 +744,7 @@
     (for [index (iterator.range 0 count)]
       (match (opt.opt-copy-instr
         (&mut (ir.compiler-ir-instr-rewrite-new))
-        (& state)
+        (replace! state (opt.opt-copy-env-empty))
         (& (array-ref instrs.slots index)))
         [(Result next-state rewritten)
           (set! (array-ref instrs.slots index) rewritten)
@@ -3515,8 +3515,9 @@
     [ambient : ast.AstNodePoolContext
       (ast.ast-node-pool-reader-context-current)]
     [_install-empty : unit
-      (ast.ast-node-pool-context-install!
-        (ast.ast-node-pool-context-new-with-capacities 4 16))]
+      (unsafe
+        (ast.ast-node-pool-context-install!
+          (ast.ast-node-pool-context-new-with-capacities 4 16)))]
     [inlined : opt.OptInlineSpanProgram
       (opt-test-inline-program-with-spans
         job
@@ -3524,7 +3525,9 @@
         functions
         2
         (ir.compiler-source-spans-empty))]
-    [_restore : unit (ast.ast-node-pool-context-install! ambient)]
+    [_restore : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! ambient))]
     [control : ir.CompilerIrFunction
       (opt-inline-job-pool-caller "job_pool_c" (Ref 1 array-id))]
     (and
@@ -4501,7 +4504,8 @@
           (= collision 1)
           (for [i (iterator.range 0 1200)]
             (ast.ast-node-pool-context-type-push ambient (Array 0 (+ i 1)))))
-        (ast.ast-node-pool-context-install! ambient)
+        (unsafe
+          (ast.ast-node-pool-context-install! ambient))
         (opt-test-input-retirement
           job
           (ir.compiler-ir-function-seq-prepend
@@ -4509,7 +4513,8 @@
             (& (ir.compiler-ir-function-seq-empty)))
           2
           true)))
-    (ast.ast-node-pool-context-install! saved)))
+    (unsafe
+      (ast.ast-node-pool-context-install! saved))))
 
 (test
   optimizer-input-retirement-explicit-pool-nested-types
@@ -9182,7 +9187,8 @@
   (let
     ;; A raw walk is off-pipeline: it installs the set for its own fixture.
     [_addr-taken : unit (opt.opt-function-addr-taken-install! 32 (& blocks))]
-    [sunk : ir.CompilerIrBlockList (opt.opt-load-sink-blocks 32 blocks)]
+    [sunk : ir.CompilerIrBlockList
+      (opt.opt-load-sink-blocks 32 (&mut (opt.opt-use-cache-new)) blocks)]
     (match (ir.compiler-ir-block-list-view sunk)
       [(slice block & _)
         (owned_view.compiler-owned-reference-shared-view block)]
@@ -9372,7 +9378,8 @@
   (let
     ;; A raw walk is off-pipeline: it installs the set for its own fixture.
     [_addr-taken : unit (opt.opt-function-addr-taken-install! 32 (& blocks))]
-    [sunk : ir.CompilerIrBlockList (opt.opt-store-addr-sink-blocks 32 blocks)]
+    [sunk : ir.CompilerIrBlockList
+      (opt.opt-store-addr-sink-blocks 32 (&mut (opt.opt-use-cache-new)) blocks)]
     (match (ir.compiler-ir-block-list-view sunk)
       [(slice block & _)
         (owned_view.compiler-owned-reference-shared-view block)]
@@ -9589,6 +9596,7 @@
         [actual
           (opt.opt-load-sink-blocks
             32
+            (&mut (opt.opt-use-cache-new))
             (ir.clone-compiler-ir-block-list (& fixture)))]
         (test.assert-true
           (opt.opt-block-list-eq
@@ -27620,8 +27628,9 @@
   (let
     [saved : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     (for [colliding? (array false true)]
-      (ast.ast-node-pool-context-install!
-        (ast.ast-node-pool-context-new-with-capacities 4 16))
+      (unsafe
+        (ast.ast-node-pool-context-install!
+          (ast.ast-node-pool-context-new-with-capacities 4 16)))
       (let
         [raw : ir.CompilerIrProgram (opt-tailrec-array-owner-program)]
         [owner : ast.AstNodePoolContext
@@ -27645,7 +27654,9 @@
                   (ast.ast-node-pool-context-type-push
                     decoy
                     (Array filler (+ i 1)))))))]
-        [_install : unit (ast.ast-node-pool-context-install! decoy)]
+        [_install : unit
+          (unsafe
+            (ast.ast-node-pool-context-install! decoy))]
         [before : ast.AstNodePoolContext
           (ast.ast-node-pool-reader-context-current)]
         [optimized : opt.CompilerOptimizedProgram
@@ -27664,7 +27675,8 @@
           (ir.compiler-ir-type-pool-count before)
           (ir.compiler-ir-type-pool-count after)
           "optimization does not add types to the peer")
-        (ast.ast-node-pool-context-install! owner)
+        (unsafe
+          (ast.ast-node-pool-context-install! owner))
         (match optimized
           [(Program result _)
             (match (opt.opt-verify-program (& result))
@@ -27711,7 +27723,8 @@
                     (test.assert-true
                       false
                       "the recursive array function remains")])])])))
-    (ast.ast-node-pool-context-install! saved)))
+    (unsafe
+      (ast.ast-node-pool-context-install! saved))))
 
 (define (compiler-optimize-tailrec-self-test) : i64
   (let
@@ -33884,9 +33897,7 @@
     [context : opt.OptCfgContext
       (opt.opt-cfg-context-build (opt.compiler-opt-global-shared-view blocks))]
     [loops : opt_natural_loop_vec.Vec
-      (opt.opt-cfg-natural-loops-with-context
-        (opt.compiler-opt-global-shared-view blocks)
-        context)]
+      (opt.opt-cfg-natural-loops-with-context (& blocks) context)]
     (match (opt.opt-natural-loop-find
       (opt_natural_loop_vec.view loops)
       (ir.compiler-ir-label "outer")
@@ -52547,7 +52558,7 @@ exit:
             (irt.blocks (string.copy (& (array-ref sources id)))))]
         [loops : opt_natural_loop_vec.Vec
           (opt.opt-cfg-natural-loops-with-context
-            (irt.blocks (string.copy (& (array-ref sources id))))
+            (& (irt.blocks (string.copy (& (array-ref sources id)))))
             context)]
         [seq (opt_natural_loop_vec.view loops)]
         [work : opt.OptNaturalLoopWork
@@ -52605,7 +52616,7 @@ exit:
       [start : i64
         (allocation_profile.compiler-allocation-profile-arena-bump-bytes home)]
       [_loops : opt_natural_loop_vec.Vec
-        (opt.opt-cfg-natural-loops-with-context blocks context)]
+        (opt.opt-cfg-natural-loops-with-context (& blocks) context)]
       (-
         (allocation_profile.compiler-allocation-profile-arena-bump-bytes home)
         start))))
@@ -54369,7 +54380,7 @@ done:
       (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
     [loops
       (opt.opt-cfg-natural-loops-with-context
-        (opt.opt-function-blocks func)
+        (& (opt.opt-function-blocks func))
         context)]
     (opt.opt-function-addr-taken-install!
       frame
@@ -58465,7 +58476,9 @@ done:
       (opt.opt-load-table-bind
         (& profile-state)
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-load-table-clone (& table2))
+        (opt.opt-load-table-clone
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& table2))
         1
         (opt.compiler-opt-global-shared-view key0)
         (Var 12)
@@ -84155,7 +84168,7 @@ done:
     [result : opt.OptFunctionRewriteResult
       (opt.opt-branch-function-rewrite
         "transaction_test"
-        (owned_view.compiler-owned-shared-view func)
+        func
         context
         false
         candidate?
@@ -87207,6 +87220,50 @@ done:
               (ir.compiler-ir-label "body__bce_fast"))
             -1
             "midpoint overflow selects the slow copy while hi + 1 still fits"))))))
+
+(test
+  natural-loop-absence-cache-keeps-reachable-self-edges
+  (let
+    [blocks : ir.CompilerIrBlockList (irt.blocks "entry:\nreturn 0")]
+    [context : opt.OptCfgContext
+      (opt.opt-cfg-context-build-borrowed (& blocks))]
+    (test.assert-true
+      (opt.opt-cfg-no-natural-loops? (& blocks) (& context))
+      "a return has no back edge")
+    (test.assert-true
+      (opt.opt-cfg-no-natural-loops? (& blocks) (& context))
+      "the same CFG generation still has no back edge")
+    (let
+      [loop : ir.CompilerIrBlockList (irt.blocks "entry:\njump entry")]
+      [loop-context : opt.OptCfgContext
+        (opt.opt-cfg-context-build-borrowed (& loop))]
+      (test.assert-true
+        (not (opt.opt-cfg-no-natural-loops? (& loop) (& loop-context)))
+        "a single block with an edge to itself is a natural loop"))
+    (let
+      [dead : ir.CompilerIrBlockList
+        (irt.blocks "entry:\nreturn 0\ndead:\njump dead")]
+      [dead-context : opt.OptCfgContext
+        (opt.opt-cfg-context-build-borrowed (& dead))]
+      (test.assert-true
+        (opt.opt-cfg-no-natural-loops? (& dead) (& dead-context))
+        "an unreachable back edge cannot stop the loop-free fast path"))))
+
+(test
+  natural-loop-queries-accept-empty-context-for-one-block
+  (let
+    [blocks : ir.CompilerIrBlockList (irt.blocks "entry:\nreturn 0")]
+    (test.assert-true
+      (opt.opt-cfg-no-natural-loops? (& blocks) (& (opt.opt-cfg-context-empty)))
+      "the absence query accepts an empty CFG context")
+    (test.assert-i64-eq
+      (opt_natural_loop_vec.len
+        (&
+          (opt.opt-cfg-natural-loops-with-context
+            (& blocks)
+            (& (opt.opt-cfg-context-empty)))))
+      0
+      "the loop query accepts an empty CFG context")))
 
 (test
   natural-loop-workspace-empty-sentinel-is-immutable

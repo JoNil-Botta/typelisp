@@ -748,7 +748,7 @@
                     resolved.alias
                     span)))]
             [_ No])]
-        [(Err _) No])]
+        [_ No])]
     [_ No]))
 
 (define (selfhost-lint-program-with-selected-items
@@ -1241,7 +1241,7 @@
           (owned_view.compiler-owned-shared-view path)
           (owned_view.compiler-owned-shared-view stdlib-roots)
           (owned_view.compiler-owned-shared-view import-edge))
-          [(Err _) unit]
+          [(or (Err _) (ManifestError _)) unit]
           [(Ok resolved)
             (match (selfhost-lint-unsafe-surface-cache-load! resolved cfgs)
               [(Miss) unit]
@@ -1570,7 +1570,8 @@
         (tc.tc-job-state-retire-owned-storage! job-state)
         (when
           lint-pool-active?
-          (ast.ast-node-pool-compat-context-use! lint-pools))
+          (unsafe
+            (ast.ast-node-pool-compat-context-use! lint-pools)))
         findings))))
 
 (define (selfhost-lint-source-unused-unsafe-findings
@@ -2640,7 +2641,9 @@
         selfhost-lint-expr-pool-initial-capacity
         selfhost-lint-type-pool-initial-capacity
         pool-arena)]
-    [_install-pools : unit (ast.ast-node-pool-compat-context-use! pools)]
+    [_install-pools : unit
+      (unsafe
+        (ast.ast-node-pool-compat-context-use! pools))]
     [source-scan : SelfhostLintDeadScan
       (with-scratch
         (let
@@ -3240,6 +3243,7 @@
                   (owned_view.compiler-owned-shared-view import-path)
                   expected-module
                   (& stdlib-roots)))
+                [(ManifestError diag) (Err diag)]
                 [(Err message)
                   (Err
                     (box
@@ -3389,7 +3393,9 @@
         selfhost-lint-expr-pool-initial-capacity
         selfhost-lint-type-pool-initial-capacity
         pool-arena)]
-    [_install-pools : unit (ast.ast-node-pool-compat-context-use! pools)]
+    [_install-pools : unit
+      (unsafe
+        (ast.ast-node-pool-compat-context-use! pools))]
     [result : ResultSelfhostLintDeadImportList
       (with-scratch
         (let
@@ -3770,7 +3776,9 @@
         selfhost-lint-expr-pool-initial-capacity
         selfhost-lint-type-pool-initial-capacity
         pool-arena)]
-    [_install-pools : unit (ast.ast-node-pool-compat-context-use! pools)]
+    [_install-pools : unit
+      (unsafe
+        (ast.ast-node-pool-compat-context-use! pools))]
     [status : i64
       (with-scratch
         (let
@@ -3833,7 +3841,9 @@
         selfhost-lint-expr-pool-initial-capacity
         selfhost-lint-type-pool-initial-capacity
         pool-arena)]
-    [_install-pools : unit (ast.ast-node-pool-compat-context-use! pools)]
+    [_install-pools : unit
+      (unsafe
+        (ast.ast-node-pool-compat-context-use! pools))]
     [status : i64
       (with-scratch
         (let
@@ -4177,15 +4187,13 @@
   [prefer-dotted-field : bool]
   [name-case : bool]
   [flat-output : bool]) : i64
-  (match (package_source_core.package-source-discover-for
+  (match (package_source_core.package-source-discover-diagnostic-for
     "lint"
     manifest-path
     has-manifest)
-    [(Err message)
+    [(Err failure)
       (io.print-error
-        (cdiag.compiler-diagnostic-tool-message
-          (ToolDiscovery)
-          (str_cat.str-cat message "\n")))
+        (package_source_core.package-source-render-tool-failure failure))
       1]
     [(Ok source-set)
       (compiler_load.compiler-command-session-finish
@@ -4234,10 +4242,9 @@
       (& cli-options)
       (& source-set.manifest))
       [(Ok) unit]
-      [(Err message)
-        (io.print-error
-          (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
-        (return 1)])
+      [(Err failure)
+        (return
+          (build_run_core.source-tool-report-dependency-worker-failure failure))])
     (compiler_load.compiler-load-session-set-package-profile!
       (compiler_load.compiler-load-serial-test-session-state)
       options.profile)

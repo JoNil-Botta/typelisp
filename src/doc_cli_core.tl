@@ -315,7 +315,8 @@
     (compiler_load.compiler-load-session-state-use-with-intern-state!
       load-state
       (owned_view.compiler-owned-shared-view intern-state))
-    (ast.ast-node-pool-context-install! pools)
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
     (ci.intern-compat-state-install! intern-state)
     (let
       [lazy-mode : bool
@@ -338,7 +339,8 @@
           ;; The stateful loader extends the explicit segmented context. Do not
           ;; overwrite it with the stale compatibility-global view on return;
           ;; publish the completed owner for the remaining legacy readers.
-          (ast.ast-node-pool-context-install! pools)
+          (unsafe
+            (ast.ast-node-pool-context-install! pools))
           (ci.intern-compat-state-capture-from-globals! (&mut intern-state)))]
       [_restore : unit
         (compiler_load.compiler-load-session-state-lazy-import-mode-set-enabled!
@@ -617,15 +619,13 @@
   [cwd : (& str)]
   [no-deps? : bool])
   (:cold) : i64
-  (match (package_source_core.package-source-discover-for
+  (match (package_source_core.package-source-discover-diagnostic-for
     "doc"
     manifest-path
     has-manifest)
-    [(Err message)
+    [(Err failure)
       (io.print-error
-        (cdiag.compiler-diagnostic-tool-message
-          (ToolDiscovery)
-          (str_cat.str-cat message "\n")))
+        (package_source_core.package-source-render-tool-failure failure))
       1]
     [(Ok source-set)
       (match output-path
@@ -922,7 +922,7 @@
   [manifest : compiler_load.CompilerPkgManifest]
   [profile : pkg_profile.PackageProfile]
   [target : be_state.CompilerBackendTarget])
-  (:cold) : build_run_core.ResultSourceToolLinkInputs
+  (:cold) : build_cli_core.ResultBuildPackageLinkInputs
   (let
     [path : String
       (build_cli_core.build-package-normalize-manifest-path
@@ -938,25 +938,28 @@
     [declared-deps : compiler_load.CompilerPkgDeps
       (compiler_load.clone-compiler-pkg-deps (& manifest.deps))]
     [resolved
-      (try
-        (build_cli_core.build-package-resolve-manifest-deps
-          (& paths.lock-controls)
-          (string.copy (& path))
-          manifest
-          (build_cli_core.BuildPackageLockPolicy.Default)))]
+      (match (build_cli_core.build-package-resolve-manifest-deps
+        (& paths.lock-controls)
+        (string.copy (& path))
+        manifest
+        (build_cli_core.BuildPackageLockPolicy.Default))
+        [(Ok value) value]
+        [(Err failure) (return (Err failure))])]
     [graph
-      (try
-        (build_cli_core.build-package-dependency-graph
-          path
-          (& declared-deps)
-          (& resolved.deps)))]
+      (match (build_cli_core.build-package-dependency-graph
+        path
+        (& declared-deps)
+        (& resolved.deps))
+        [(Ok value) value]
+        [(Err failure) (return (Err failure))])]
     [dep-inputs
-      (try
-        (build_cli_core.build-package-graph-link-inputs
-          paths.force-dependency-source
-          graph.order
-          profile
-          target))]
+      (match (build_cli_core.build-package-graph-link-inputs
+        paths.force-dependency-source
+        graph.order
+        profile
+        target)
+        [(Ok inputs) inputs]
+        [(Err failure) (return (Err failure))])]
     (Ok
       (build_run_core.source-tool-link-inputs-merge-with
         manifest-inputs
@@ -968,15 +971,13 @@
   [has-manifest : bool]
   [cli-options : cli_option.CliCompileOptions])
   (:cold) : i64
-  (match (package_source_core.package-source-discover-for
+  (match (package_source_core.package-source-discover-diagnostic-for
     "doc"
     manifest-path
     has-manifest)
-    [(Err message)
+    [(Err failure)
       (io.print-error
-        (cdiag.compiler-diagnostic-tool-message
-          (ToolDiscovery)
-          (str_cat.str-cat message "\n")))
+        (package_source_core.package-source-render-tool-failure failure))
       1]
     [(Ok source-set)
       (let
@@ -1007,10 +1008,8 @@
       (target_cfg.clone-compiler-target-cfg (& options.target))
       (& cli-options)
       (& source-set.manifest))
-      [(Err message)
-        (io.print-error
-          (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
-        1]
+      [(Err failure)
+        (build_run_core.source-tool-report-dependency-worker-failure failure)]
       [(Ok)
         (compiler_load.compiler-load-session-set-package-profile!
           (compiler_load.compiler-load-serial-test-session-state)
@@ -1028,9 +1027,14 @@
             source-set.manifest
             (pkg_profile.clone-package-profile (& options.profile))
             (be_state.clone-compiler-backend-target (& backend-target)))
-            [(Err message)
-              (io.print-error
-                (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
+            [(Err failure)
+              (match failure
+                [(OperationalFailure message)
+                  (io.print-error
+                    (cdiag.compiler-diagnostic-tool-message
+                      (ToolDiscovery)
+                      message))]
+                [_ (build_cli_core.build-package-print-failure failure)])
               1]
             [(Ok link-inputs)
               (doc-test-package-files-from

@@ -1,23 +1,17 @@
 (import native_tool_config_core as native_tools)
 
 ;; build_run_core_tests.tl - White-box tests for source-tool builds: link
-;; inputs, direct-object linkability and the Windows linker options.
+;; inputs and the Windows linker options.
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
 (import stdlib.vector)
 (import (vector.vector String) as cli_svec)
-(import compiler_backend as backend)
-(import compiler_object as cobj)
 (import compiler_parse_core as parser)
-(import compiler_windows_coff_core)
 (import stdlib.process)
 (import stdlib.string)
-(import compiler_backend_state as be_state)
-(import compiler_backend_object as be_object)
-(import compiler_object_coff)
-(import compiler_object_elf)
-(import stdlib.str_cat_runtime as str_cat)
 (import build_run_core as build_run)
+(import compiler_backend_source_tests as source_tests)
+(import compiler_backend_final_tests as final_tests)
 
 (define (source-tool-string-list-eq?
   [left : process.ProcessStringList]
@@ -91,121 +85,6 @@
       (build_run.source-tool-link-inputs-merge metadata-inputs explicit-inputs)
       expected)))
 
-(defenum SourceToolLinuxDirectObjectEligibility
-  (Eligible)
-  (Fallback be_state.CompilerDirectObjectFallbackReason))
-
-(defenum ResultSourceToolLinuxDirectObject
-  (Ok String)
-  (Fallback be_state.CompilerDirectObjectFallbackReason))
-
-;; Legacy raw object-image validation, still exercised while the interim
-;; backend and its image writers remain in use.
-(define (source-tool-linux-direct-object-eligibility
-  [kind : be_state.CompilerDirectObjectArtifactKind]
-  [image : cobj.CompilerObjectImage]) : SourceToolLinuxDirectObjectEligibility
-  (cond
-    [(not
-        (compiler_object_elf.compiler-object-elf-sections-supported?
-          image.sections))
-      (Fallback ObjectEncoding)]
-    [(not
-        (compiler_object_elf.compiler-object-elf-relocation-list-supported?
-          image.relocations))
-      (Fallback ObjectRelocation)]
-    [(not
-        (and
-          (compiler_object_elf.compiler-object-elf-relocation-sites-known?
-            image
-            image.relocations)
-          (compiler_object_elf.compiler-object-elf-text-targets-known? image)
-          (compiler_object_elf.compiler-object-elf-text-relocation-count-matches?
-            image)))
-      (Fallback ObjectFixup)]
-    [(not (compiler_object_elf.compiler-object-elf-image-supported? image))
-      (Fallback ObjectEncoding)]
-    [(match kind
-        [(Bin)
-          (not
-            (or
-              (cobj.compiler-object-symbol-list-contains?
-                image.symbols
-                "_tl_start"
-                (Export)
-                (Function))
-              (cobj.compiler-object-symbol-list-contains?
-                image.symbols
-                "main"
-                (Export)
-                (Function))))]
-        [(StaticLib) false])
-      (Fallback MissingEntrySymbol)]
-    [(match kind
-        [(Bin)
-          (<=
-            (compiler_object_elf.compiler-object-elf-section-raw-size
-              image
-              cobj.text-id)
-            0)]
-        [(StaticLib) false])
-      (Fallback EmptyTextSection)]
-    [else Eligible]))
-
-(define (source-tool-render-linux-direct-object
-  [kind : be_state.CompilerDirectObjectArtifactKind]
-  [image : cobj.CompilerObjectImage]) : ResultSourceToolLinuxDirectObject
-  (match (source-tool-linux-direct-object-eligibility
-    kind
-    (owned_view.compiler-owned-shared-view image))
-    [(Fallback reason) (Fallback reason)]
-    [(Eligible)
-      (match (match kind
-        [(Bin) (compiler_object_elf.compiler-object-elf-render image)]
-        [(StaticLib)
-          (compiler_object_elf.compiler-object-elf-render-archive image)])
-        [(Ok object) (Ok object)]
-        [(Err _) (Fallback ObjectEncoding)])]))
-
-(define (source-tool-render-linkable-linux-elf-object
-  [image : cobj.CompilerObjectImage]) : build_run.ResultSourceToolString
-  (match (source-tool-render-linux-direct-object Bin image)
-    [(Ok object) (Ok object)]
-    [(Fallback reason)
-      (Err
-        (str_cat.str-cat
-          "linux direct object unavailable: "
-          (be_object.compiler-direct-object-fallback-transcript reason)))]))
-
-(define (source-tool-windows-direct-object-linkable?
-  [image : cobj.CompilerObjectImage]) : bool
-  (compiler_windows_coff_core.compiler-windows-coff-linkable? image))
-
-(define (source-tool-windows-direct-object-unavailable-message) : String
-  "windows direct object unavailable: object image lacks encoded .text, _tl_start, or Windows runtime entry body")
-
-(define (source-tool-render-linkable-windows-coff-object
-  [image : cobj.CompilerObjectImage]) : build_run.ResultSourceToolString
-  (if (source-tool-windows-direct-object-linkable?
-    (owned_view.compiler-owned-shared-view image))
-    (Ok (try (compiler_object_coff.compiler-object-coff-render image)))
-    (Err (source-tool-windows-direct-object-unavailable-message))))
-
-(define (source-tool-linux-direct-object-linkable?
-  [image : cobj.CompilerObjectImage]) : bool
-  (match (source-tool-linux-direct-object-eligibility Bin image)
-    [(Eligible) true]
-    [(Fallback _) false]))
-
-(define (source-tool-windows-direct-object-relocations-linkable?
-  [symbols : (& symbols cobj.CompilerObjectSymbolList)]
-  [relocs : cobj.CompilerObjectRelocationList]) : bool
-  (let
-    [symbols : cobj.CompilerObjectSymbolList
-      (owned_view.compiler-owned-reference-shared-view symbols)]
-    (compiler_windows_coff_core.compiler-windows-coff-relocations-linkable?
-      symbols
-      relocs)))
-
 (define (source-tool-windows-system-libs-smoke-ok?) : bool
   (let
     [libs : process.ProcessStringList (build_run.source-tool-windows-link-libs)]
@@ -254,104 +133,58 @@
       (build_run.source-tool-string-list-contains? debug-args "/DEBUG")
       (not (build_run.source-tool-string-list-contains? release-args "/DEBUG")))))
 
-(define (source-tool-linux-direct-object-linkability-smoke-ok?) : bool
-  (match (backend.compiler-backend-emit-source-object-image-for-target
+(define (source-tool-linux-assembly-object-smoke-ok?) : bool
+  (match (source_tests.assemble-source-for-target
     "(define answer : i64 40)
 (define (inc [x : i64]) : i64 (+ x 1))
 (define (main) : i64 (inc answer))"
     (Linux))
-    [(Ok image)
-      (if (source-tool-linux-direct-object-linkable?
-        (owned_view.compiler-owned-shared-view image))
-        (match (source-tool-render-linkable-linux-elf-object image)
-          [(Ok obj) (> (string.string-length obj) 0)]
-          [(Err _) false])
-        false)]
+    [(Ok obj)
+      (and
+        (>= (final_tests.elf-section (& obj) ".text") 0)
+        (string.contains (& obj) "_tl_start"))]
     [(Err _) false]))
 
-(define (source-tool-windows-direct-object-linkability-smoke-ok?) : bool
-  (match (backend.compiler-backend-emit-source-object-image-for-target
+(define (source-tool-windows-assembly-object-smoke-ok?) : bool
+  (match (source_tests.assemble-source-for-target
     "(extern (unused-direct [value : i64]) : i64
   (:symbol \"typelisp_unused_direct\"))
 (extern unused-data (:symbol \"typelisp_unused_data\") : i64)
 (extern unused-fnptr (:symbol \"typelisp_unused_fnptr\") : (CFunc non-null (-> i64 i64)))
 (define (main) : i64 0)"
     (Windows))
-    [(Ok image)
-      (if (source-tool-windows-direct-object-linkable?
-        (owned_view.compiler-owned-shared-view image))
-        (match (source-tool-render-linkable-windows-coff-object image)
-          [(Ok obj) (> (string.string-length obj) 0)]
-          [(Err _) false])
-        false)]
+    [(Ok obj)
+      (and
+        (final_tests.coff-defined-symbol-once? (& obj) "_tl_start")
+        (not (string.contains (& obj) "typelisp_unused_direct"))
+        (not (string.contains (& obj) "typelisp_unused_data"))
+        (not (string.contains (& obj) "typelisp_unused_fnptr")))]
     [(Err _) false]))
 
-(define (source-tool-windows-direct-object-runtime-fallback-smoke-ok?) : bool
-  (match (backend.compiler-backend-emit-source-object-image-for-target
+(define (source-tool-windows-allocation-object-smoke-ok?) : bool
+  (match (source_tests.assemble-source-for-target
     "(define (main) : i64
   (let [items : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     (array-length items)))"
     (Windows))
-    [(Ok image) (not (source-tool-windows-direct-object-linkable? image))]
+    [(Ok obj) (final_tests.coff-defined-symbol-once? (& obj) "tl_alloc")]
     [(Err _) false]))
 
-(define (source-tool-windows-direct-object-relocation-gate-smoke-ok?) : bool
-  (let
-    [symbols0 : cobj.CompilerObjectSymbolBuilder
-      (cobj.compiler-object-symbol-builder-with-capacity 4)]
-    [symbols1 : cobj.CompilerObjectSymbolBuilder
-      (cobj.compiler-object-symbol-builder-push
-        symbols0
-        (Symbol "GetStdHandle" (Extern) (Function) No))]
-    [symbols2 : cobj.CompilerObjectSymbolBuilder
-      (cobj.compiler-object-symbol-builder-push
-        symbols1
-        (Symbol "NtCreateFile" (Extern) (Function) No))]
-    [symbols3 : cobj.CompilerObjectSymbolBuilder
-      (cobj.compiler-object-symbol-builder-push
-        symbols2
-        (Symbol "GetCurrentProcessId" (Extern) (Function) No))]
-    [symbols4 : cobj.CompilerObjectSymbolBuilder
-      (cobj.compiler-object-symbol-builder-push
-        symbols3
-        (Symbol "NtOpenFile" (Extern) (Function) No))]
-    [symbols : cobj.CompilerObjectSymbolList
-      (cobj.compiler-object-symbol-builder-finish symbols4)]
-    [empty-relocs : cobj.CompilerObjectRelocationList
-      (cobj.compiler-object-relocation-builder-finish
-        (cobj.compiler-object-relocation-builder-with-capacity 1))]
-    [allowed-relocs : cobj.CompilerObjectRelocationList
-      (cobj.compiler-object-relocation-builder-finish
-        (cobj.compiler-object-relocation-builder-push
-          (cobj.compiler-object-relocation-builder-push
-            (cobj.compiler-object-relocation-builder-with-capacity 2)
-            (Relocation cobj.text-id "main" (Call) "GetStdHandle"))
-          (Relocation cobj.text-id "main" (Call) "NtCreateFile")))]
-    [blocked-win32-relocs : cobj.CompilerObjectRelocationList
-      (cobj.compiler-object-relocation-builder-finish
-        (cobj.compiler-object-relocation-builder-push
-          (cobj.compiler-object-relocation-builder-with-capacity 1)
-          (Relocation cobj.text-id "main" (Call) "GetCurrentProcessId")))]
-    [blocked-ntdll-relocs : cobj.CompilerObjectRelocationList
-      (cobj.compiler-object-relocation-builder-finish
-        (cobj.compiler-object-relocation-builder-push
-          (cobj.compiler-object-relocation-builder-with-capacity 1)
-          (Relocation cobj.text-id "main" (Call) "NtOpenFile")))]
-    (and
-      (source-tool-windows-direct-object-relocations-linkable?
-        symbols
-        empty-relocs)
-      (source-tool-windows-direct-object-relocations-linkable?
-        symbols
-        allowed-relocs)
-      (not
-        (source-tool-windows-direct-object-relocations-linkable?
-          symbols
-          blocked-win32-relocs))
-      (not
-        (source-tool-windows-direct-object-relocations-linkable?
-          symbols
-          blocked-ntdll-relocs)))))
+(define (source-tool-windows-extern-relocations-smoke-ok?) : bool
+  (match (source_tests.assemble-source-for-target
+    "(extern (a) : i64 (:symbol \"GetStdHandle\"))
+(extern (b) : i64 (:symbol \"NtCreateFile\"))
+(extern (c) : i64 (:symbol \"GetCurrentProcessId\"))
+(extern (d) : i64 (:symbol \"NtOpenFile\"))
+(define (main) : i64 (+ (a) (b) (c) (d)))"
+    (Windows))
+    [(Ok obj)
+      (and
+        (final_tests.coff-text-relocation-to? (& obj) "GetStdHandle")
+        (final_tests.coff-text-relocation-to? (& obj) "NtCreateFile")
+        (final_tests.coff-text-relocation-to? (& obj) "GetCurrentProcessId")
+        (final_tests.coff-text-relocation-to? (& obj) "NtOpenFile"))]
+    [(Err _) false]))
 
 (define (source-tool-test-list [items : cli_svec.Vec]) : process.ProcessStringList
   (let

@@ -1,7 +1,7 @@
 ;; compiler_runtime_bindings.tl - The external runtime bindings each target
 ;; declares, as one checked table (#8318).
 ;;
-;; A row is one line of six tab-separated fields:
+;; A row is one line of five tab-separated fields:
 ;; - target: `windows-x86_64` or `linux-x86_64`.
 ;; - name: the external symbol.
 ;; - kind: `function` or `data`, the object symbol kind it binds.
@@ -9,14 +9,9 @@
 ;;   exactly the providers of the Windows rows (build_run_core); a Linux row
 ;;   would name none, `-`.
 ;; - feature: `always`; the runtime feature that adds it (`startup-profile`);
-;;   or `abi-fixture` for a binding only the object ABI fixtures call.
-;; - route: `object` when a direct object may relocate against it, `assembly`
-;;   when only assembled runtime text uses it. Declaring a binding does not
-;;   admit it to the object route: admission takes its own semantic, ABI and
-;;   relocation evidence.
+;;   or `abi-fixture` for a binding only the native ABI fixtures call.
 ;; A binding never names a compiler-owned runtime definition (`tl_`/`_tl_`):
-;; such a symbol is defined in the image, and an external binding cannot stand
-;; in for a body the image has not materialized (#8317).
+;; the compiler owns their definitions and link names.
 ;; The Linux runtime text declares and calls no external symbol, so Linux has
 ;; no rows.
 (import stdlib.iterator)
@@ -24,23 +19,23 @@
 (import stdlib.str_cat_runtime as str_cat)
 
 (define compiler-runtime-bindings-text : String
-  "windows-x86_64\tConvertThreadToFiber\tfunction\tkernel32.lib\talways\tobject
-windows-x86_64\tCreateFiberEx\tfunction\tkernel32.lib\talways\tobject
-windows-x86_64\tExitProcess\tfunction\tkernel32.lib\talways\tobject
-windows-x86_64\tGetCommandLineA\tfunction\tkernel32.lib\talways\tobject
-windows-x86_64\tGetStdHandle\tfunction\tkernel32.lib\talways\tobject
-windows-x86_64\tSetThreadStackGuarantee\tfunction\tkernel32.lib\talways\tobject
-windows-x86_64\tSetUnhandledExceptionFilter\tfunction\tkernel32.lib\talways\tobject
-windows-x86_64\tSwitchToFiber\tfunction\tkernel32.lib\talways\tobject
-windows-x86_64\tVirtualAlloc\tfunction\tkernel32.lib\talways\tobject
-windows-x86_64\tVirtualFree\tfunction\tkernel32.lib\talways\tobject
-windows-x86_64\tWriteFile\tfunction\tkernel32.lib\talways\tobject
-windows-x86_64\tGetLastError\tfunction\tkernel32.lib\talways\tassembly
-windows-x86_64\tQueryPerformanceCounter\tfunction\tkernel32.lib\tstartup-profile\tassembly
-windows-x86_64\tNtCreateFile\tfunction\tntdll.lib\tabi-fixture\tobject
+  "windows-x86_64\tConvertThreadToFiber\tfunction\tkernel32.lib\talways
+windows-x86_64\tCreateFiberEx\tfunction\tkernel32.lib\talways
+windows-x86_64\tExitProcess\tfunction\tkernel32.lib\talways
+windows-x86_64\tGetCommandLineA\tfunction\tkernel32.lib\talways
+windows-x86_64\tGetStdHandle\tfunction\tkernel32.lib\talways
+windows-x86_64\tSetThreadStackGuarantee\tfunction\tkernel32.lib\talways
+windows-x86_64\tSetUnhandledExceptionFilter\tfunction\tkernel32.lib\talways
+windows-x86_64\tSwitchToFiber\tfunction\tkernel32.lib\talways
+windows-x86_64\tVirtualAlloc\tfunction\tkernel32.lib\talways
+windows-x86_64\tVirtualFree\tfunction\tkernel32.lib\talways
+windows-x86_64\tWriteFile\tfunction\tkernel32.lib\talways
+windows-x86_64\tGetLastError\tfunction\tkernel32.lib\talways
+windows-x86_64\tQueryPerformanceCounter\tfunction\tkernel32.lib\tstartup-profile
+windows-x86_64\tNtCreateFile\tfunction\tntdll.lib\tabi-fixture
 ")
 (define compiler-runtime-binding-field-count : i64
-  6)
+  5)
 
 ;; The end of the line starting at `start`: its `\n`, or the end of `text`.
 (define (compiler-runtime-binding-line-end [text : (& text str)] [start : i64]) : i64
@@ -123,13 +118,12 @@ windows-x86_64\tNtCreateFile\tfunction\tntdll.lib\tabi-fixture\tobject
     [kind : String (compiler-runtime-binding-field text start end 2)]
     [provider : String (compiler-runtime-binding-field text start end 3)]
     [feature : String (compiler-runtime-binding-field text start end 4)]
-    [route : String (compiler-runtime-binding-field text start end 5)]
     (cond
       [(not
           (=
             (compiler-runtime-binding-fields-in text start end)
             compiler-runtime-binding-field-count))
-        "expected 6 tab-separated fields"]
+        "expected 5 tab-separated fields"]
       [(not (compiler-runtime-binding-target-known? (& target)))
         "unknown target"]
       [(= (string.string-length (& name)) 0) "empty name"]
@@ -145,8 +139,6 @@ windows-x86_64\tNtCreateFile\tfunction\tntdll.lib\tabi-fixture\tobject
             (string.eq feature "startup-profile")
             (string.eq feature "abi-fixture")))
         "unknown feature"]
-      [(not (or (string.eq route "object") (string.eq route "assembly")))
-        "unknown route"]
       [else ""])))
 
 ;; Whether a row before `limit` binds `name` on `target`.
@@ -207,43 +199,6 @@ windows-x86_64\tNtCreateFile\tfunction\tntdll.lib\tabi-fixture\tobject
         (set! start (+ end 1))
         (+= row 1)))
     error))
-
-;: The route of `target`'s binding of `name` as a `kind` symbol, or "" when the
-;: table declares no such binding.
-(define (compiler-runtime-binding-route
-  [text : (& text str)]
-  [target : (& target str)]
-  [name : (& name str)]
-  [kind : (& kind str)]) : String
-  (let
-    [length : i64 (string.string-length text)]
-    [start : i64 0]
-    [route : String ""]
-    (while (and (< start length) (= (string.string-length (& route)) 0))
-      (let
-        [end : i64 (compiler-runtime-binding-line-end text start)]
-        (when
-          (and
-            (string.eq (compiler-runtime-binding-field text start end 0) target)
-            (string.eq (compiler-runtime-binding-field text start end 1) name)
-            (string.eq (compiler-runtime-binding-field text start end 2) kind))
-          (set! route (compiler-runtime-binding-field text start end 5)))
-        (set! start (+ end 1))))
-    route))
-
-;: Whether a direct object for `target` may relocate against external `name`
-;: as a `kind` symbol.
-(define (compiler-runtime-binding-object-route?
-  [target : (& target str)]
-  [name : (& name str)]
-  [kind : (& kind str)]) : bool
-  (string.eq
-    (compiler-runtime-binding-route
-      (& compiler-runtime-bindings-text)
-      target
-      name
-      kind)
-    "object"))
 
 ;; An upper bound on the rows of `text`, and so on its distinct providers:
 ;; its line breaks plus one.

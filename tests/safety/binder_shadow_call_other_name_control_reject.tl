@@ -1,4 +1,4 @@
-;; Control for #9751: a binder of another name keeps the argument 1 mismatch.
+;; Control for #9751: a binder of another name still rejects argument 2.
 (defstruct RefBox
   (:lifetimes a)
   (value (& a i64)))

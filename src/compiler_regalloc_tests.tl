@@ -5235,7 +5235,7 @@
 ;; admits; a global the seeding walk saw written or address-taken refuses; and a
 ;; narrow var type refuses (the cell read is always a full word, a narrow slot
 ;; reloads extended). Both spellings of the read -- `mov %v <- Global g` and
-;; `load %v, @g` -- must reach the same Remat payload.
+;; `load %v, @g` -- must retain their respective operand interpretations.
 (cfg
   test
   (define (compiler-reg-remat-frozen-global-ok?) : bool
@@ -5261,17 +5261,19 @@
           (not
             (reg.compiler-reg-remat-recompute-value? (& cell) (& (I32)) false))]
         [mov-remat? : bool
-          (compiler-reg-location-remat?
-            (compiler-reg-remat-assignment-spill-location
-              (compiler-reg-remat-frozen-global-function false)
-              1
-              0))]
+          (match (compiler-reg-remat-assignment-spill-location
+            (compiler-reg-remat-frozen-global-function false)
+            1
+            0)
+            [(Remat (Global name)) (= name frozen)]
+            [_ false])]
         [load-remat? : bool
-          (compiler-reg-location-remat?
-            (compiler-reg-remat-assignment-spill-location
-              (compiler-reg-remat-frozen-global-function true)
-              1
-              0))]
+          (match (compiler-reg-remat-assignment-spill-location
+            (compiler-reg-remat-frozen-global-function true)
+            1
+            0)
+            [(RematLoad name) (= name frozen)]
+            [_ false])]
         (reg.compiler-reg-add-nonfrozen-global! frozen)
         (let
           [written-refused? : bool
@@ -8842,7 +8844,7 @@
 
 (define (compiler-reg-location-remat? [location : reg.CompilerRegLocation]) : bool
   (match location
-    [(Remat _) true]
+    [(or (Remat _) (RematLoad _)) true]
     [_ false]))
 
 (define (compiler-reg-maybe-location-remat?

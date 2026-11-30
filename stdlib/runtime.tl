@@ -46,7 +46,7 @@
 
 ;; Debug/backtrace builds use backend-owned accessors rather than exposing raw
 ;; section/TLS symbols to ordinary TypeLisp lowering. The whole block is
-;; removed for release/direct-object builds by compiler-driver's internal cfg.
+;; removed for release builds by compiler-driver's internal cfg.
 (cfg
   compiler-backtrace
   (extern (runtime-backtrace-map-begin) : (Ptr i64) (:symbol "tl_backtrace_map_begin")))

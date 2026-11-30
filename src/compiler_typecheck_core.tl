@@ -62987,8 +62987,8 @@
 ;; when nothing constrains it. A bound that names no lifetime visible in ENV is
 ;; a choice an argument has not made yet, such as its constructor's own formal
 ;; that nothing bounded (#9090): a lifetime of the call site is preferred to
-;; it, so until an argument bound names one or is elided, the expected result
-;; chooses first.
+;; it, so until an argument bound names one, is elided or is the call
+;; temporary, the expected result chooses first.
 (define (tc-call-lifetime-solve-formal
   [env : TcTypeEnv]
   [entries : (& entries (__tl_dyn-array TcCallLifetimeEntry))]
@@ -63018,7 +63018,8 @@
                 chosen?
                 (or
                   (tc-lifetime-visible-id? env entry.to)
-                  (tc-elaborated-lifetime-hidden? entry.to))))]
+                  (tc-elaborated-lifetime-hidden? entry.to)
+                  (= entry.to (tc-call-temporary-lifetime-id)))))]
           [(= entry.section (tc-call-lifetime-shape-marker))
             (set! result (tc-variance-merge result variance))]
           [else

@@ -1,0 +1,471 @@
+;; Re-read the serialized PE. All file extents and address translations below
+;; come from its final headers, independently of the linker's contribution map.
+(import compiler_runtime_bindings as runtime)
+(import linker_pe_input as input)
+(import linker_pe_layout as layout)
+(import linker_pe_imports as imp)
+(import linker_static_graph as graph)
+(import stdlib.byte_le as le)
+(import stdlib.byte_reader as reader)
+(import stdlib.iterator)
+(import stdlib.string)
+(import stdlib.sort)
+(import stdlib.vector)
+(import (vector.vector i64) as ints)
+(import (sort.vec i64) as sorted)
+
+(define (sort-functions!
+  [out : (&mut (__tl_dyn-array u8))]
+  [start : i64]
+  [size : i64]) : unit
+  (let
+    [keys (ints.new)]
+    [n (/ size 12)]
+    [copy (__tl_make-array i64 (* n 2))]
+    (for [i (iterator.range 0 n)]
+      (let
+        [at (+ start (* i 12))]
+        [begin (le.read-u32 out at)]
+        (ints.push-ref! (&mut keys) (bit-or (shl begin 32) i))
+        (set! (array-ref copy (* i 2)) (le.read-u64 out at))
+        (set! (array-ref copy (+ (* i 2) 1)) (le.read-u32 out (+ at 8)))))
+    (sorted.sort! (&mut keys))
+    (for [i (iterator.range 0 n)]
+      (let
+        [source (* 2 (bit-and (array-ref keys.slots i) 0xffffffff))]
+        [at (+ start (* 12 i))]
+        (le.set-u64! out at (array-ref copy source))
+        (le.set-u32! out (+ at 8) (array-ref copy (+ source 1)))))))
+
+(define (contains? [s : (& layout.Span)] [rva : i64] [width : i64]) : bool
+  (and
+    (> s.size 0)
+    (>= rva s.rva)
+    (reader.range-present? s.size (- rva s.rva) width)))
+
+(define (file-at [s : (& layout.Span)] [rva : i64]) : i64
+  (+ s.file (- rva s.rva)))
+
+(define (nonvolatile? [reg : i64]) : bool
+  (or (= reg 3) (and (>= reg 5) (<= reg 7)) (>= reg 12)))
+
+(define (unwind?
+  [out : (& (__tl_dyn-array u8))]
+  [s : (& layout.Span)]
+  [address : i64]
+  [length : i64]) : bool
+  (unless (and (= (% address 4) 0) (contains? s address 4)) (return false))
+  (let
+    [at (file-at s address)]
+    [prolog (le.byte-le-at out (+ at 1))]
+    [count (le.byte-le-at out (+ at 2))]
+    [frame (le.byte-le-at out (+ at 3))]
+    [frame-reg (bit-and frame 15)]
+    [i : i64 0]
+    [prior prolog]
+    [set-frame? false]
+    (unless
+      (and
+        (= (le.byte-le-at out at) 1)
+        (<= prolog length)
+        (or (= frame 0) (nonvolatile? frame-reg))
+        (contains? s address (+ 4 (imp.align (* count 2) 4))))
+      (return false))
+    (while (< i count)
+      (let
+        [slot (+ at 4 (* i 2))]
+        [position (le.byte-le-at out slot)]
+        [code (le.byte-le-at out (+ slot 1))]
+        [op (bit-and code 15)]
+        [reg (shr code 4)]
+        [extra : i64 0]
+        (when (> position prior) (return false))
+        (set! prior position)
+        (cond
+          [(= op 0) (unless (nonvolatile? reg) (return false))]
+          [(= op 1)
+            (when (> reg 1) (return false))
+            (set! extra (+ reg 1))]
+          [(= op 2) unit]
+          [(= op 3)
+            (unless
+              (and (= reg 0) (> frame-reg 0) (not set-frame?))
+              (return false))
+            (set! set-frame? true)]
+          [(or (= op 4) (= op 5))
+            (unless (nonvolatile? reg) (return false))
+            (set! extra (- op 3))]
+          [(or (= op 8) (= op 9))
+            (when (< reg 6) (return false))
+            (set! extra (- op 7))]
+          [else (return false)])
+        (when (>= (+ i extra) count) (return false))
+        (when
+          (= op 1)
+          (let
+            [size
+              (if (= reg 0)
+                (* 8 (le.read-u16 out (+ slot 2)))
+                (le.read-u32 out (+ slot 2)))]
+            (when (or (= size 0) (!= (% size 8) 0)) (return false))))
+        (when
+          (or (= op 5) (= op 9))
+          (let
+            [offset (le.read-u32 out (+ slot 2))]
+            [alignment : i64
+              (if (= op 5)
+                8
+                16)]
+            (unless (= (% offset alignment) 0) (return false))))
+        (+= i (+ 1 extra))))
+    (and (= i count) (= set-frame? (> frame-reg 0)))))
+
+(define (directory?
+  [out : (& (__tl_dyn-array u8))]
+  [slot : i64]
+  [rva : i64]
+  [size : i64]) : bool
+  (let
+    [at (+ layout.optional 112 (* slot 8))]
+    (and (= (le.read-u32 out at) rva) (= (le.read-u32 out (+ at 4)) size))))
+
+(define (text? [out : (& (__tl_dyn-array u8))] [at : i64] [text : (& str)]) : bool
+  (let
+    [n (string.string-length text)]
+    (unless
+      (reader.range-present? (array-length out) at (+ n 1))
+      (return false))
+    (for [i (iterator.range 0 n)]
+      (when
+        (!=
+          (le.byte-le-at out (+ at i))
+          (cast (string.string-ref text i) : i64))
+        (return false)))
+    (= (le.byte-le-at out (+ at n)) 0)))
+
+(define (imports?
+  [out : (& (__tl_dyn-array u8))]
+  [r : (& layout.Span)]
+  [s : (& s imp.State)]
+  [code : (& layout.Span)]
+  [thunk : i64]) : bool
+  (when
+    (= s.rows.len 0)
+    (return (and (= r.size 0) (directory? out 1 0 0) (directory? out 12 0 0))))
+  (let
+    [ds s.dlls.len]
+    [size (* (+ ds 1) 20)]
+    [table-size (* (+ ds s.rows.len) 8)]
+    [lookup (+ r.rva (imp.align size 8))]
+    [iat (+ lookup table-size)]
+    [indices (__tl_make-array i64 ds)]
+    [counts (__tl_make-array i64 ds)]
+    (unless
+      (and
+        (contains? r r.rva size)
+        (contains? r lookup (* table-size 2))
+        (directory? out 1 r.rva size)
+        (directory? out 12 iat table-size))
+      (return false))
+    (for [i (iterator.range 0 s.rows.len)]
+      (+= (array-ref counts (array-ref s.rows.slots i).dll) 1))
+    (let
+      [next : i64 0]
+      (for [d (iterator.range 0 ds)]
+        (let
+          [at (+ r.file (* 20 d))]
+          [dll (le.read-u32 out (+ at 12))]
+          [name : (& s str) (& (array-ref s.dlls.slots d))]
+          (set! (array-ref indices d) next)
+          (unless
+            (and
+              (= (le.read-u32 out at) (+ lookup (* 8 next)))
+              (= (le.read-u64 out (+ at 4)) 0)
+              (= (le.read-u32 out (+ at 16)) (+ iat (* 8 next)))
+              (contains? r dll (+ 1 (string.string-length name)))
+              (text? out (file-at r dll) name))
+            (return false))
+          (+= next (array-ref counts d))
+          (unless
+            (and
+              (= (le.read-u64 out (file-at r (+ lookup (* 8 next)))) 0)
+              (= (le.read-u64 out (file-at r (+ iat (* 8 next)))) 0))
+            (return false))
+          (+= next 1))))
+    (for [j (iterator.range (- size 20) size)]
+      (unless (= (le.byte-le-at out (+ r.file j)) 0) (return false)))
+    (for [i (iterator.range 0 s.rows.len)]
+      (let
+        [row : (& s imp.Row) (& (array-ref s.rows.slots i))]
+        [delta (* 8 (array-ref indices row.dll))]
+        [address (le.read-u64 out (file-at r (+ lookup delta)))]
+        (when
+          row.needs-thunk
+          (unless (contains? code thunk 6) (return false))
+          (let
+            [p (file-at code thunk)]
+            (unless
+              (and
+                (= (le.read-u16 out p) 0x25ff)
+                (=
+                  (+
+                    thunk
+                    6
+                    (cast (cast (le.read-u32 out (+ p 2)) : i32) : i64))
+                  (+ iat delta)))
+              (return false)))
+          (+= thunk 6))
+        (+= (array-ref indices row.dll) 1)
+        (unless
+          (and
+            (= address (le.read-u64 out (file-at r (+ iat delta))))
+            (if (> row.ordinal 0)
+              (= address (bit-or (shl (cast 1 : i64) 63) row.ordinal))
+              (and
+                (= (% address 2) 0)
+                (contains? r address (+ 3 (string.string-length (& row.name))))
+                (text? out (+ 2 (file-at r address)) (& row.name)))))
+          (return false))))
+    true))
+
+(define utf8-manifest : String
+  "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\r\n  <application xmlns=\"urn:schemas-microsoft-com:asm.v3\">\r\n    <windowsSettings>\r\n      <activeCodePage xmlns=\"http://schemas.microsoft.com/SMI/2019/WindowsSettings\">UTF-8</activeCodePage>\r\n    </windowsSettings>\r\n  </application>\r\n</assembly>\r\n")
+
+(define (manifest? [out : (& (__tl_dyn-array u8))] [r : (& layout.Span)]) : bool
+  (when (= r.size 0) (return true))
+  (let
+    [offset : i64 0]
+    [keys : (Array i64 3) (array 24 1 1033)]
+    (for [i (iterator.range 0 3)]
+      (unless (reader.range-present? r.size offset 24) (return false))
+      (let
+        [at (+ r.file offset)]
+        [next (le.read-u32 out (+ at 20))]
+        (unless
+          (and
+            (= (le.read-u32 out (+ at 12)) 65536)
+            (= (le.read-u32 out (+ at 16)) (array-ref keys i))
+            (=
+              (shr next 31)
+              (if (< i 2)
+                1
+                0)))
+          (return false))
+        (set! offset (bit-and next 0x7fffffff))))
+    (unless (reader.range-present? r.size offset 16) (return false))
+    (let
+      [address (le.read-u32 out (+ r.file offset))]
+      [size (le.read-u32 out (+ r.file offset 4))]
+      (unless
+        (and
+          (= size (string.string-length (& utf8-manifest)))
+          (contains? r address size))
+        (return false))
+      (let
+        [at (file-at r address)]
+        (for [i (iterator.range 0 size)]
+          (unless
+            (=
+              (le.byte-le-at out (+ at i))
+              (cast (string.string-ref (& utf8-manifest) i) : i64))
+            (return false)))
+        true))))
+
+(define (verify
+  [out : (& out (__tl_dyn-array u8))]
+  [imports : (& imp.State)]
+  [entry : i64]
+  [tls : (& layout.TlsClaim)]
+  [thunk : i64]) : graph.Status
+  (let
+    [n (array-length out)]
+    [o layout.optional]
+    [sections (make-array layout.Span 11)]
+    (unless
+      (and
+        (>= n layout.table)
+        (= (le.read-u16 out 0) 0x5a4d)
+        (= (le.read-u32 out 60) layout.pe)
+        (= (le.read-u32 out layout.pe) 0x4550)
+        (= (le.read-u16 out (+ layout.pe 4)) 0x8664)
+        (= (le.read-u16 out (+ layout.pe 20)) 240)
+        (= (le.read-u16 out (+ layout.pe 22)) 0x23)
+        (= (le.read-u32 out (+ layout.pe 8)) 0)
+        (= (le.read-u64 out (+ layout.pe 12)) 0)
+        (= (le.read-u16 out (+ o 2)) 0)
+        (= (le.read-u32 out (+ o 40)) 6)
+        (= (le.read-u32 out (+ o 44)) 0)
+        (= (le.read-u32 out (+ o 48)) 6)
+        (= (le.read-u32 out (+ o 52)) 0)
+        (= (le.read-u32 out (+ o 64)) 0)
+        (= (le.read-u64 out (+ o 80)) 4096)
+        (= (le.read-u64 out (+ o 88)) 1048576)
+        (= (le.read-u64 out (+ o 96)) 4096)
+        (= (le.read-u32 out (+ o 104)) 0)
+        (= (le.read-u16 out o) 0x20b)
+        (= (le.read-u64 out (+ o 24)) layout.base-va)
+        (= (le.read-u32 out (+ o 32)) 4096)
+        (= (le.read-u32 out (+ o 36)) 512)
+        (= (le.read-u16 out (+ o 68)) 3)
+        (= (le.read-u16 out (+ o 70)) 0x100)
+        (= (le.read-u64 out (+ o 72)) runtime.windows-stack-reserve)
+        (= (le.read-u32 out (+ o 108)) 16))
+      (return (Err "invalid fixed-base PE32+ console headers")))
+    (let
+      [count (le.read-u16 out (+ layout.pe 6))]
+      [image : i64 4096]
+      [file (imp.align (+ layout.table (* count 40)) 512)]
+      [previous : i64 0]
+      (unless
+        (and
+          (<= count layout.class-count)
+          (<= file n)
+          (= file (le.read-u32 out (+ o 60))))
+        (return (Err "invalid PE section table")))
+      (for [i (iterator.range 0 count)]
+        (let
+          [at (+ layout.table (* 40 i))]
+          [size (le.read-u32 out (+ at 8))]
+          [c (+ previous 1)]
+          (while (and
+            (<= c layout.class-count)
+            (not (text? out at (& (array-ref layout.section-names c)))))
+            (+= c 1))
+          (when
+            (> c layout.class-count)
+            (return (Err "unknown or unordered PE section")))
+          (let
+            [raw
+              (if (= c input.bss)
+                0
+                (imp.align size 512))]
+            [pos
+              (if (= c input.bss)
+                0
+                file)]
+            (unless
+              (and
+                (> size 0)
+                (= (le.read-u32 out (+ at 12)) image)
+                (= (le.read-u32 out (+ at 16)) raw)
+                (= (le.read-u32 out (+ at 20)) pos)
+                (= (le.read-u64 out (+ at 24)) 0)
+                (= (le.read-u32 out (+ at 32)) 0)
+                (= (le.read-u32 out (+ at 36)) (array-ref layout.permissions c))
+                (reader.range-present? n pos raw))
+              (return (Err "invalid PE section extent or permissions")))
+            (set!
+              (array-ref sections c)
+              (layout.Span size image pos raw (+ 1 i) 0))
+            (+= image (imp.align size 4096))
+            (+= file raw)
+            (set! previous c))))
+      (unless
+        (and
+          (= file n)
+          (= (le.read-u32 out (+ o 4)) (array-ref sections input.code).raw-size)
+          (=
+            (le.read-u32 out (+ o 8))
+            (-
+              n
+              (+
+                (le.read-u32 out (+ o 60))
+                (array-ref sections input.code).raw-size)))
+          (= (le.read-u32 out (+ o 12)) (array-ref sections input.bss).size)
+          (= (le.read-u32 out (+ o 20)) (array-ref sections input.code).rva)
+          (= image (le.read-u32 out (+ o 56)))
+          (= entry (le.read-u32 out (+ o 16)))
+          (contains? (& (array-ref sections input.code)) entry 1))
+        (return (Err "invalid image length or entry RVA"))))
+    (let
+      [pdata : (& sections layout.Span) (& (array-ref sections input.pdata))]
+      [xdata : (& sections layout.Span) (& (array-ref sections input.xdata))]
+      [code : (& sections layout.Span) (& (array-ref sections input.code))]
+      [resource : (& sections layout.Span)
+        (& (array-ref sections input.resource))]
+      [prior : i64 0]
+      (unless
+        (and (= (% pdata.size 12) 0) (directory? out 3 pdata.rva pdata.size))
+        (return (Err "invalid exception directory")))
+      (for [i (iterator.range 0 (/ pdata.size 12))]
+        (let
+          [at (+ pdata.file (* i 12))]
+          [begin (le.read-u32 out at)]
+          [end (le.read-u32 out (+ at 4))]
+          (unless
+            (and
+              (>= begin prior)
+              (> end begin)
+              (contains? code begin (- end begin))
+              (unwind? out xdata (le.read-u32 out (+ at 8)) (- end begin)))
+            (return (Err "invalid runtime function or UNWIND_INFO")))
+          (set! prior end)))
+      (unless
+        (and
+          (directory? out 2 resource.rva resource.size)
+          (manifest? out resource))
+        (return (Err "invalid UTF-8 manifest resource directory")))
+      (unless
+        (imports? out (& (array-ref sections input.idata)) imports code thunk)
+        (return (Err "invalid PE import directory")))
+      (unless
+        (tls? out (& sections) tls)
+        (return (Err "invalid PE static TLS directory")))
+      (for [i (iterator.range 0 16)]
+        (unless
+          (or (= i 1) (= i 2) (= i 3) (= i 9) (= i 12) (directory? out i 0 0))
+          (return (Err "unsupported PE directory claim")))))
+    (Ok)))
+
+(define (tls?
+  [out : (& (__tl_dyn-array u8))]
+  [ss : (& ss (Array layout.Span 11))]
+  [claim : (& layout.TlsClaim)]) : bool
+  (let
+    [address claim.address]
+    [t : (& ss layout.Span) (& (array-ref (deref ss) input.tls))]
+    [cb : (& ss layout.Span) (& (array-ref (deref ss) input.callbacks))]
+    [ro : (& ss layout.Span) (& (array-ref (deref ss) input.rodata))]
+    (when
+      (= address 0)
+      (return (and (= t.size 0) (= cb.size 0) (directory? out 9 0 0))))
+    (unless
+      (and (directory? out 9 address 40) (contains? ro address 40))
+      (return false))
+    (let
+      [at (file-at ro address)]
+      [index (- (le.read-u64 out (+ at 16)) layout.base-va)]
+      [callbacks (le.read-u64 out (+ at 24))]
+      (unless
+        (and
+          (> t.size 0)
+          (= (le.read-u64 out at) (+ layout.base-va t.rva))
+          (=
+            (le.read-u64 out (+ at 8))
+            (+ layout.base-va t.rva claim.initialized))
+          (= (le.read-u32 out (+ at 32)) (- t.size claim.initialized))
+          (= (le.read-u32 out (+ at 36)) claim.alignment)
+          (= callbacks claim.first-callback)
+          (= index claim.index)
+          (= (% index 4) 0)
+          (or
+            (contains? (& (array-ref (deref ss) input.data)) index 4)
+            (contains? (& (array-ref (deref ss) input.bss)) index 4)))
+        (return false))
+      (if (= cb.size 0)
+        (= callbacks 0)
+        (let
+          [rva (- callbacks layout.base-va)]
+          (unless (and (= (% rva 8) 0) (contains? cb rva 8)) (return false))
+          (while (contains? cb rva 8)
+            (let
+              [v (le.read-u64 out (file-at cb rva))]
+              (when (= v 0) (return (= (+ rva 8) (+ cb.rva cb.size))))
+              (unless
+                (contains?
+                  (& (array-ref (deref ss) input.code))
+                  (- v layout.base-va)
+                  1)
+                (return false))
+              (+= rva 8)))
+          false)))))

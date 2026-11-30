@@ -664,6 +664,7 @@
     (string.eq name "compiler-reborrow-bound")
     (string.eq name "embedded-stdlib-tlci")
     (string.eq name "fs-rooted-linux-test-hooks")
+    (string.eq name "rooted-windows-test")
     (string.eq name "process-linux-test-hooks")
     (string.eq name "process-windows-test-hooks")))
 

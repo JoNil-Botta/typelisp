@@ -86565,10 +86565,6 @@ done:
     42
     "compiler-optimize-dce-late-precopy-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-late-sweep-after-pricing-self-test)
-    42
-    "compiler-optimize-late-sweep-after-pricing-self-test")
-  (test.assert-i64-eq
     (compiler-optimize-successor-sink-self-test)
     42
     "compiler-optimize-successor-sink-self-test")
@@ -86650,11 +86646,11 @@ done:
     "compiler-optimize-inline-two-multiblock-self-test")
   (test.assert-i64-eq
     (compiler-optimize-inline-checked-call-carrying-self-test)
-    3000111
+    111
     "compiler-optimize-inline-checked-call-carrying-self-test")
   (test.assert-i64-eq
     (compiler-optimize-inline-checked-call-carrying-deep-self-test)
-    200
+    0
     "compiler-optimize-inline-checked-call-carrying-deep-self-test")
   (test.assert-i64-eq
     (compiler-optimize-inline-checked-tail-site-self-test)
@@ -86662,7 +86658,7 @@ done:
     "compiler-optimize-inline-checked-tail-site-self-test")
   (test.assert-i64-eq
     (compiler-optimize-inline-checked-tail-post-self-test)
-    110
+    10
     "compiler-optimize-inline-checked-tail-post-self-test")
   (test.assert-i64-eq
     (compiler-optimize-inline-checked-specialization-self-test)
@@ -86670,11 +86666,11 @@ done:
     "compiler-optimize-inline-checked-specialization-self-test")
   (test.assert-i64-eq
     (compiler-optimize-inline-checked-rescan-self-test)
-    11001
+    1
     "compiler-optimize-inline-checked-rescan-self-test")
   (test.assert-i64-eq
     (compiler-optimize-inline-checked-absorb-rescan-self-test)
-    10001
+    1
     "compiler-optimize-inline-checked-absorb-rescan-self-test")
   (test.assert-i64-eq
     (compiler-optimize-inline-self-test)

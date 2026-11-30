@@ -99871,6 +99871,20 @@
     [(Literal (Char _)) 3]
     [_ -1]))
 
+;; The literal kind `tc-global-static-array-element-kind` must report for a
+;; static scalar of type `ty`, or -2 when `ty` is not a scalar.
+(define (tc-global-static-scalar-kind [ctx : TcContext] [ty : ast.AstType]) : i64
+  (let
+    [resolved : ast.AstType (tc-resolve-type ctx ty)]
+    (match (& resolved)
+      [(Bool) 2]
+      [(Char) 3]
+      [(or (F32) (F64)) 1]
+      [_
+        (if (tc-integer-type? resolved)
+          0
+          -2)])))
+
 (define (tc-global-static-array?
   [ctx : TcContext]
   [values : (& values ast.AstExprList)]
@@ -99878,16 +99892,8 @@
   [count : i64]) : bool
   (when (!= values.len count) (return false))
   (let
-    [elem : ast.AstType (tc-resolve-type ctx (tc-context-type-get ctx elem-id))]
     [kind : i64
-      (match (& elem)
-        [(Bool) 2]
-        [(Char) 3]
-        [(or (F32) (F64)) 1]
-        [_
-          (if (tc-integer-type? elem)
-            0
-            -2)])]
+      (tc-global-static-scalar-kind ctx (tc-context-type-get ctx elem-id))]
     (for [index (iterator.range 0 count)]
       (when
         (!=

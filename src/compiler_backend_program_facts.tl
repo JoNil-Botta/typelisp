@@ -3238,6 +3238,18 @@
       (compiler-backend-collect-float-both-collections collections bits)]
     [(Bytes text)
       (be_state.compiler-backend-program-collections-add-bytes collections text)]
+    [(StaticArray payload)
+      (let
+        [out : be_state.CompilerBackendProgramCollections collections]
+        [relocs : (__tl_dyn-array compiler_ir_types.CompilerIrStaticDataReloc)
+          (compiler_ir_types.compiler-ir-static-data-relocs (& payload))]
+        (for [reloc (& relocs)]
+          (set!
+            out
+            (be_state.compiler-backend-program-collections-add-string
+              out
+              (string.copy (& reloc.text)))))
+        out)]
     [_ collections]))
 
 (define (compiler-backend-collect-maybe-value-collections

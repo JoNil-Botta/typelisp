@@ -7,7 +7,7 @@
     [b (in-arena a (box v))]
     (&mut (deref b))))
 
-(define (bump [owner : (& (arena.Arena r))] [x : (in r (&mut r i64))]) : i64
+(define (bump [_owner : (& (arena.Arena r))] [x : (in r (&mut r i64))]) : i64
   (let
     [alias : (&mut r i64) x]
     (set! (deref alias) (+ (deref alias) 1))

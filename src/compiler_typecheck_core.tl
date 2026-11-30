@@ -22706,18 +22706,10 @@
                     (match (typed.typed-type-value-at! store lease type-index)
                       [(typed.TypedTypeValueResult.Ok value) value]
                       [(typed.TypedTypeValueResult.Err _) ast.AstType.Never]))]
-                (if (and
-                  (not
-                    (tc-selected-owned-handle-parameter?
-                      ctx
-                      store
-                      lease
-                      (& id)
-                      (& place-type)))
-                  (tc-selected-view-binder-type?
-                    ctx
-                    env
-                    (tc-global-shared-view place-type)))
+                (if (tc-selected-view-binder-type?
+                  ctx
+                  env
+                  (tc-global-shared-view place-type))
                   (let
                     [referent : ast.AstType
                       (tc-resolve-type

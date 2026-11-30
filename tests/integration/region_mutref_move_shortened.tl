@@ -7,7 +7,7 @@
     [b (in-arena a (box v))]
     (&mut (deref b))))
 
-(define (shorten [owner : (& (arena.Arena r))] [x : (in r (&mut r i64))]) : i64
+(define (shorten [_owner : (& (arena.Arena r))] [x : (in r (&mut r i64))]) : i64
   (let
     [anchor : i64 1]
     [alias : (&mut anchor i64) x]

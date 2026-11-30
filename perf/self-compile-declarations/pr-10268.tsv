@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+5851.428	The inventory v1 codec and fetched-input verification add compiler work to preserve locked-source provenance. Same-host Cachegrind measured 118483418824 Ir versus 117794154802 Ir on 4212d0c47.

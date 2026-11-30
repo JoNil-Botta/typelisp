@@ -52,17 +52,6 @@
 (import stdlib.string)
 (cfg test (import stdlib.test))
 
-;: Private errno-style status slot used by stdlib IO/FS helpers. This is not
-;: libc errno; it preserves the previous backend-owned slot semantics in TL.
-(define io-private-error-code : i64
-  0)
-
-;: Store the current private errno-style status code.
-(define (set-error-code [code : i64]) : unit
-  (begin
-    (set! io-private-error-code code)
-    unit))
-
 ;: Windows kernel32 bindings backing the file-IO primitives.
 ;: These replace the former backend-emitted `_open`/`_read`/`_write`/`_close`/
 ;: `_lseeki64`/`_access` CRT-ABI shims: the TypeLisp bodies below call kernel32
@@ -386,9 +375,116 @@
             (set! n (+ n 1))))
         n))))
 
-;: Return the current private errno-style status value as an i64.
+(cfg
+  (not windows)
+  (unsafe
+    (extern (io-linux-error-word) : (MutPtr i64) (:symbol "tl_thread_local_word_addr"))))
+
+(cfg windows (extern (io-win-tls-alloc) : u32 (:symbol "TlsAlloc")))
+
+;; Win64 TLS values are pointer-sized. The slot carries an opaque i64,
+;; so these bindings preserve the value's bits without dereferencing it.
+(cfg
+  windows
+  (unsafe
+    (extern (io-win-tls-get [index : u32]) : i64 (:symbol "TlsGetValue"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (io-win-tls-set [index : u32] [value : i64]) : i32 (:symbol "TlsSetValue"))))
+
+(cfg
+  windows
+  (extern (io-win-set-last-error [code : i32]) : unit (:symbol "SetLastError")))
+
+;; Zero means unused, -1 means a writer is allocating, and a positive
+;; value is the zero-extended DWORD index plus one. A fresh thread's value is zero.
+;; The element lives in writable static storage. Atomics address the element,
+;; so the global pointer cell stays private and there is no startup initializer.
+(cfg
+  windows
+  (define io-windows-error-index : (Array i64 1)
+    (array 0)))
+
+(cfg
+  windows
+  (define (io-windows-published-error-index [index : u32]) : i64
+    (+ (cast index : i64) 1)))
+
+;; Only the first writer allocates a process-lifetime slot. This also works
+;; when io is linked from a prebuilt archive without an io startup wrapper.
+(cfg
+  windows
+  (define (io-windows-error-index-for-write) : u32
+    (let
+      [slot : (MutPtr i64)
+        (unsafe
+          (ptr-addr-of (array-ref io-windows-error-index 0)))]
+      [state : i64
+        (unsafe
+          (atomic-load slot))]
+      (when
+        (and
+          (= state 0)
+          (=
+            (unsafe
+              (atomic-cas! slot 0 -1))
+            0))
+        (let
+          [index : u32 (io-win-tls-alloc)]
+          (when
+            (= index (cast 4294967295 : u32))
+            (io-win-exit-process (cast 1 : i32)))
+          (unsafe
+            (atomic-store! slot (io-windows-published-error-index index)))
+          (return index)))
+      (while (<= state 0)
+        (set!
+          state
+          (unsafe
+            (atomic-load slot))))
+      (cast (- state 1) : u32))))
+
+;: Store the calling thread's private errno-style status.
+(define (set-error-code [code : i64]) : unit
+  (cfg
+    windows
+    (let
+      [saved : i32 (io-win-get-last-error)]
+      [index : u32 (io-windows-error-index-for-write)]
+      (when
+        (=
+          (unsafe
+            (io-win-tls-set index code))
+          (cast 0 : i32))
+        (io-win-exit-process (cast 1 : i32)))
+      (io-win-set-last-error saved))
+    (unsafe
+      (ptr-write! (io-linux-error-word) code))))
+
+;: Return the calling thread's private errno-style status, initially zero.
 (define (last-error-code) : i64
-  io-private-error-code)
+  (cfg
+    windows
+    (let
+      [state : i64
+        (unsafe
+          (atomic-load (ptr-addr-of (array-ref io-windows-error-index 0))))]
+      (when (<= state 0) (return 0))
+      (let
+        [saved : i32 (io-win-get-last-error)]
+        [value : i64
+          (unsafe
+            (io-win-tls-get (cast (- state 1) : u32)))]
+        ;; TlsGetValue clears last-error on success, including a zero value.
+        (when
+          (and (= value 0) (!= (io-win-get-last-error) (cast 0 : i32)))
+          (io-win-exit-process (cast 1 : i32)))
+        (io-win-set-last-error saved)
+        value))
+    (unsafe
+      (ptr-read (ptr-cast (io-linux-error-word) : (Ptr i64))))))
 
 ;: Translate a raw Linux syscall return into libc `-1` + `errno` semantics.
 ;: Syscalls report errors as a small negative `-errno` in `[-4095, -1]`; the
@@ -408,6 +504,8 @@
     (unsafe
       (cast (ptr->int ptr) : i64))))
 
+;; The syscall wrappers return nonnegative results directly. Keep the full
+;; errno range check and the TLS write on the negative-result path.
 ;: Linux `open` via the `openat`-style `open` syscall (number 2).
 (unsafe
   ;; lint-allow: unused-variable -- Linux-only syscall parameter
@@ -415,9 +513,13 @@
     (cfg
       windows
       -1
-      (linux-syscall-status
-        (unsafe
-          (syscall 2 (linux-ptr-arg path) flags mode))))))
+      (let
+        [result : i64
+          (unsafe
+            (syscall 2 (linux-ptr-arg path) flags mode))]
+        (if (< result 0)
+          (linux-syscall-status result)
+          result)))))
 
 ;: Linux `read` via the `read` syscall (number 0).
 (unsafe
@@ -426,15 +528,19 @@
     (cfg
       windows
       -1
-      (linux-syscall-status
-        (unsafe
-          (syscall
-            0
-            fd
-            (linux-ptr-arg
-              (unsafe
-                (ptr-cast buf : (Ptr u8))))
-            count))))))
+      (let
+        [result : i64
+          (unsafe
+            (syscall
+              0
+              fd
+              (linux-ptr-arg
+                (unsafe
+                  (ptr-cast buf : (Ptr u8))))
+              count))]
+        (if (< result 0)
+          (linux-syscall-status result)
+          result)))))
 
 ;: Linux `write` via the `write` syscall (number 1).
 (unsafe
@@ -443,9 +549,13 @@
     (cfg
       windows
       -1
-      (linux-syscall-status
-        (unsafe
-          (syscall 1 fd (linux-ptr-arg buf) count))))))
+      (let
+        [result : i64
+          (unsafe
+            (syscall 1 fd (linux-ptr-arg buf) count))]
+        (if (< result 0)
+          (linux-syscall-status result)
+          result)))))
 
 ;: Linux `close` via the `close` syscall (number 3).
 (unsafe
@@ -454,9 +564,13 @@
     (cfg
       windows
       -1
-      (linux-syscall-status
-        (unsafe
-          (syscall 3 fd))))))
+      (let
+        [result : i64
+          (unsafe
+            (syscall 3 fd))]
+        (if (< result 0)
+          (linux-syscall-status result)
+          result)))))
 
 ;: Linux `lseek` via the `lseek` syscall (number 8).
 (unsafe
@@ -465,9 +579,13 @@
     (cfg
       windows
       -1
-      (linux-syscall-status
-        (unsafe
-          (syscall 8 fd offset whence))))))
+      (let
+        [result : i64
+          (unsafe
+            (syscall 8 fd offset whence))]
+        (if (< result 0)
+          (linux-syscall-status result)
+          result)))))
 
 ;: Linux `fsync` via syscall number 74.
 (unsafe
@@ -476,9 +594,13 @@
     (cfg
       windows
       -1
-      (linux-syscall-status
-        (unsafe
-          (syscall 74 fd))))))
+      (let
+        [result : i64
+          (unsafe
+            (syscall 74 fd))]
+        (if (< result 0)
+          (linux-syscall-status result)
+          result)))))
 
 ;: Linux `access` via the `access` syscall (number 21).
 (unsafe
@@ -487,9 +609,13 @@
     (cfg
       windows
       -1
-      (linux-syscall-status
-        (unsafe
-          (syscall 21 (linux-ptr-arg path) mode))))))
+      (let
+        [result : i64
+          (unsafe
+            (syscall 21 (linux-ptr-arg path) mode))]
+        (if (< result 0)
+          (linux-syscall-status result)
+          result)))))
 
 ;: Linux process exit via the `exit_group` syscall (number 231); never returns.
 ;: The tail call is unreachable at runtime (the syscall terminates the process)

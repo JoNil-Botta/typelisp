@@ -14656,6 +14656,11 @@
 ;; whatever its result: a different list reruns the capture policy and the
 ;; body check once over it, and the list must then hold still. A closure is
 ;; never published over a list its checked body does not reproduce.
+;; The first check may have stopped partway through the body, so the rerun is
+;; the walk the semantic observer needs and stays observed: the observer sees
+;; the expressions the first check reached twice, as it does those of a `let`
+;; lambda initializer (`tc-selected-lambda-consuming?`). The LSP reports every
+;; inlay hint record, so the first check's are dropped before the rerun.
 (define (tc-selected-settle-lambda-captures
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -14672,6 +14677,7 @@
         bindings
         (& input.params)
         (tc-lambda-current-body ctx input))]
+    [hints : i64 (tc-inlay-hint-mark ctx)]
     [first-body : TcSelectedLambdaBody
       (tc-selected-check-lambda-captured-body
         ctx
@@ -14694,6 +14700,14 @@
         [(ResultTcUnit.Err message) (TcSelectedLambdaSettled.Err message)]
         [(ResultTcUnit.Ok)
           (let
+            [_superseded : unit (tc-inlay-hint-rewind! ctx hints)]
+            [_counted : unit
+              (cfg
+                test
+                (set!
+                  tc-lambda-capture-retype-count
+                  (+ tc-lambda-capture-retype-count 1))
+                unit)]
             [body : TcSelectedLambdaBody
               (tc-selected-check-lambda-captured-body
                 ctx
@@ -71069,6 +71083,34 @@
   (unsafe
     (deref (tc-inlay-hint-state-view state)).enabled))
 
+;; The number of inlay hints the body checked through `ctx` has recorded, or
+;; -1 while it records none.
+(define (tc-inlay-hint-mark [ctx : TcContext]) : i64
+  (let
+    [body-state : TcBodyState (tc-context-body-state ctx)]
+    (if (and
+      body-state.inlay-hint-enabled
+      (tc-inlay-hint-enabled? body-state.inlay-hint-state))
+      (unsafe
+        (deref (tc-inlay-hint-state-view body-state.inlay-hint-state)).count)
+      -1)))
+
+;; Drops the hints recorded since `mark`: those of a walk that another walk of
+;; the same expressions replaces, which records them again. The LSP reports
+;; every record. A ring that has wrapped since `mark` keeps its records: the
+;; slots the dropped hints took no longer hold what they replaced.
+(define (tc-inlay-hint-rewind! [ctx : TcContext] [mark : i64]) : unit
+  (when
+    (>= mark 0)
+    (let
+      [body-state : TcBodyState (tc-context-body-state ctx)]
+      [data : (MutPtr TcInlayHintStateData)
+        (tc-inlay-hint-state-ptr body-state.inlay-hint-state)]
+      (unsafe
+        (when
+          (<= (deref data).count tc-inlay-hint-capacity)
+          (set! (deref data).count mark))))))
+
 (define (tc-inlay-hint-record-for-state!
   [state : TcInlayHintState]
   [line : i64]
@@ -71137,6 +71179,29 @@
   test
   (define (tc-let-binding-init-type-call-count-for-test) : i64
     tc-let-binding-init-type-call-count))
+
+;; Test counters for a lambda body typed again for its captures: the bodies
+;; typed again (`tc-selected-settle-lambda-captures`, `tc-infer-selected-let-init`)
+;; and the macro transformers run (`macro-expand-call-unframed`).
+(cfg
+  test
+  (define tc-lambda-capture-retype-count : i64
+    0))
+
+(cfg
+  test
+  (define (tc-lambda-capture-retype-count-for-test) : i64
+    tc-lambda-capture-retype-count))
+
+(cfg
+  test
+  (define tc-macro-transformer-run-count : i64
+    0))
+
+(cfg
+  test
+  (define (tc-macro-transformer-run-count-for-test) : i64
+    tc-macro-transformer-run-count))
 
 (define (tc-let-binding-init-type-at
   [ctx : TcContext]
@@ -71259,10 +71324,12 @@
         ;; A Query has no earlier check of a lambda initializer: its captures
         ;; are classified from the body before the typing that rewrites the
         ;; body's local dotted places. When that typing moves the class, the
-        ;; first result was typed on the wrong route, so type once more.
+        ;; first result was typed on the wrong route, so type once more; the
+        ;; inlay hints of the first typing go with its result.
         [(ast.AstExpr.Lambda _)
           (let
             [class : i64 (tc-let-init-capture-class ctx env init-id false)]
+            [hints : i64 (tc-inlay-hint-mark ctx)]
             [first : (TcSelectedResult store lease intern bind)
               (tc-infer-selected-let-init-classified
                 ctx
@@ -71280,19 +71347,27 @@
             [settled : i64 (tc-let-init-capture-class ctx env init-id false)]
             (if (= class settled)
               first
-              (tc-infer-selected-let-init-classified
-                ctx
-                env
-                name
-                maybe-ty
-                init-id
-                bindings
-                index
-                body
-                source
-                settled
-                false
-                TcSelectedSink.Query)))]
+              (begin
+                (tc-inlay-hint-rewind! ctx hints)
+                (cfg
+                  test
+                  (set!
+                    tc-lambda-capture-retype-count
+                    (+ tc-lambda-capture-retype-count 1))
+                  unit)
+                (tc-infer-selected-let-init-classified
+                  ctx
+                  env
+                  name
+                  maybe-ty
+                  init-id
+                  bindings
+                  index
+                  body
+                  source
+                  settled
+                  false
+                  TcSelectedSink.Query))))]
         [_
           (tc-infer-selected-let-init-classified
             ctx
@@ -124317,6 +124392,13 @@
             (macro-definition-path-id
               ctx
               (ci.intern (tc-global-shared-view macro-name))))]
+        [_counted : unit
+          (cfg
+            test
+            (set!
+              tc-macro-transformer-run-count
+              (+ tc-macro-transformer-run-count 1))
+            unit)]
         [value
           (try
             (macro-eval-transformer

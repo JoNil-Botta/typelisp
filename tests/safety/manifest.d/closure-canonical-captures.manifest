@@ -28,3 +28,16 @@ closure_canonical_capture_macro_wrapped_write_dotted_reject|check-fail|tests/saf
 closure_canonical_capture_macro_wrapped_write_canonical_reject|check-fail|tests/safety/closure_canonical_capture_macro_wrapped_write_canonical_reject.tl|-|lambda cannot capture mutable reference
 closure_canonical_capture_moved_source_write_dotted_reject|check-fail|tests/safety/closure_canonical_capture_moved_source_write_dotted_reject.tl|-|use of moved value `b`
 closure_canonical_capture_moved_source_write_canonical_reject|check-fail|tests/safety/closure_canonical_capture_moved_source_write_canonical_reject.tl|-|use of moved value `b`
+
+# A closure body typed again for its captures reports its diagnostic once. The
+# dotted twin is typed again; the canonical twin is typed as written.
+closure_canonical_capture_retype_let_body_error_dotted_reject|check-fail|tests/safety/closure_canonical_capture_retype_let_body_error_dotted_reject.tl|-|error[E0206]: typecheck: struct field assignment type mismatch: expected i64, found bool
+closure_canonical_capture_retype_let_body_error_canonical_reject|check-fail|tests/safety/closure_canonical_capture_retype_let_body_error_canonical_reject.tl|-|error[E0206]: typecheck: struct field assignment type mismatch: expected i64, found bool
+closure_canonical_capture_retype_let_route_body_error_dotted_reject|check-fail|tests/safety/closure_canonical_capture_retype_let_route_body_error_dotted_reject.tl|-|error[E0206]: typecheck: struct field assignment type mismatch: expected i64, found bool
+closure_canonical_capture_retype_let_route_body_error_canonical_reject|check-fail|tests/safety/closure_canonical_capture_retype_let_route_body_error_canonical_reject.tl|-|error[E0206]: typecheck: struct field assignment type mismatch: expected i64, found bool
+closure_canonical_capture_retype_argument_body_error_dotted_reject|check-fail|tests/safety/closure_canonical_capture_retype_argument_body_error_dotted_reject.tl|-|error[E0206]: typecheck: struct field assignment type mismatch: expected i64, found bool
+closure_canonical_capture_retype_argument_body_error_canonical_reject|check-fail|tests/safety/closure_canonical_capture_retype_argument_body_error_canonical_reject.tl|-|error[E0206]: typecheck: struct field assignment type mismatch: expected i64, found bool
+closure_canonical_capture_retype_let_body_comptime_error_dotted_reject|check-fail|tests/safety/closure_canonical_capture_retype_let_body_comptime_error_dotted_reject.tl|-|error[E0505]: closure body evaluated at compile time
+closure_canonical_capture_retype_let_body_comptime_error_canonical_reject|check-fail|tests/safety/closure_canonical_capture_retype_let_body_comptime_error_canonical_reject.tl|-|error[E0505]: closure body evaluated at compile time
+closure_canonical_capture_retype_argument_body_comptime_error_dotted_reject|check-fail|tests/safety/closure_canonical_capture_retype_argument_body_comptime_error_dotted_reject.tl|-|error[E0505]: closure body evaluated at compile time
+closure_canonical_capture_retype_argument_body_comptime_error_canonical_reject|check-fail|tests/safety/closure_canonical_capture_retype_argument_body_comptime_error_canonical_reject.tl|-|error[E0505]: closure body evaluated at compile time

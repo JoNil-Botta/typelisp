@@ -16,3 +16,12 @@ closure_canonical_capture_repeated_mutable_dotted|all|0,1,2|tests/integration/cl
 closure_canonical_capture_repeated_mutable_canonical|all|0,1,2|tests/integration/closure_canonical_capture_repeated_mutable_canonical.tl|42|-|-|-|-
 closure_canonical_capture_shadowing_parameter_dotted|all|0,1,2|tests/integration/closure_canonical_capture_shadowing_parameter_dotted.tl|42|-|-|-|-
 closure_canonical_capture_shadowing_parameter_canonical|all|0,1,2|tests/integration/closure_canonical_capture_shadowing_parameter_canonical.tl|42|-|-|-|-
+
+# A closure body typed again for its captures folds the comptime value in it to
+# the same value.
+closure_canonical_capture_retype_let_comptime_value_dotted|all|0,1,2|tests/integration/closure_canonical_capture_retype_let_comptime_value_dotted.tl|42|-|-|-|-
+closure_canonical_capture_retype_let_comptime_value_canonical|all|0,1,2|tests/integration/closure_canonical_capture_retype_let_comptime_value_canonical.tl|42|-|-|-|-
+closure_canonical_capture_retype_let_route_comptime_value_dotted|all|0,1,2|tests/integration/closure_canonical_capture_retype_let_route_comptime_value_dotted.tl|42|-|-|-|-
+closure_canonical_capture_retype_let_route_comptime_value_canonical|all|0,1,2|tests/integration/closure_canonical_capture_retype_let_route_comptime_value_canonical.tl|42|-|-|-|-
+closure_canonical_capture_retype_argument_comptime_value_dotted|all|0,1,2|tests/integration/closure_canonical_capture_retype_argument_comptime_value_dotted.tl|42|-|-|-|-
+closure_canonical_capture_retype_argument_comptime_value_canonical|all|0,1,2|tests/integration/closure_canonical_capture_retype_argument_comptime_value_canonical.tl|42|-|-|-|-

@@ -5743,49 +5743,50 @@
               (set! (array-ref handles 0) (cast state.stdin-read : u64))
               (set! (array-ref handles 1) (cast stdout : u64))
               (set! (array-ref handles 2) (cast stderr : u64))
-              (if (=
-                (if (cfg
-                  process-windows-test-hooks
-                  (windows-test-take 14)
-                  false)
-                  0
-                  (win-update-attribute
-                    list
-                    0
-                    0x20002
-                    (cast (ptr->int (__tl_array-data handles)) : i64)
-                    24
-                    0
-                    0))
-                0)
-                (windows-fail
-                  failure
-                  "UpdateProcThreadAttribute"
-                  (windows-last-error)
-                  true)
-                (if (and
-                  (!= job 0)
-                  (=
+              (cond
+                [(=
                     (if (cfg
                       process-windows-test-hooks
-                      (windows-test-take 42)
+                      (windows-test-take 14)
                       false)
                       0
                       (win-update-attribute
                         list
                         0
-                        0x2000d
-                        (cast (ptr->int (__tl_array-data jobs)) : i64)
-                        8
+                        0x20002
+                        (cast (ptr->int (__tl_array-data handles)) : i64)
+                        24
                         0
                         0))
-                    0))
+                    0)
+                  (windows-fail
+                    failure
+                    "UpdateProcThreadAttribute"
+                    (windows-last-error)
+                    true)]
+                [(and
+                    (!= job 0)
+                    (=
+                      (if (cfg
+                        process-windows-test-hooks
+                        (windows-test-take 42)
+                        false)
+                        0
+                        (win-update-attribute
+                          list
+                          0
+                          0x2000d
+                          (cast (ptr->int (__tl_array-data jobs)) : i64)
+                          8
+                          0
+                          0))
+                      0))
                   (windows-fail
                     failure
                     "UpdateProcThreadAttribute(job list)"
                     (windows-last-error)
-                    true)
-                  (if (=
+                    true)]
+                [(=
                     (if (cfg
                       process-windows-test-hooks
                       (windows-test-take 15)
@@ -5805,25 +5806,25 @@
                         (cast (ptr->int (__tl_array-data startup)) : i64)
                         (cast (ptr->int (__tl_array-data procinfo)) : i64)))
                     0)
-                    (windows-fail
-                      failure
-                      "CreateProcessA"
-                      (windows-last-error)
-                      true)
-                    (begin
-                      ;; Publish the PID and exit before resuming or registering the child.
-                      (cfg
-                        process-windows-test-hooks
-                        (when
-                          (and (!= job 0) (windows-test-take 46))
-                          (io.write-print-piece
-                            1
-                            false
-                            (string.int->string
-                              (cast (cast (array-ref procinfo 2) : u32) : i64)))
-                          (io.platform-exit 73)))
-                      (set! state.process (cast (array-ref procinfo 0) : i64))
-                      (set! state.thread (cast (array-ref procinfo 1) : i64))))))
+                  (windows-fail
+                    failure
+                    "CreateProcessA"
+                    (windows-last-error)
+                    true)]
+                [else
+                  ;; Publish the PID and exit before resuming or registering the child.
+                  (cfg
+                    process-windows-test-hooks
+                    (when
+                      (and (!= job 0) (windows-test-take 46))
+                      (io.write-print-piece
+                        1
+                        false
+                        (string.int->string
+                          (cast (cast (array-ref procinfo 2) : u32) : i64)))
+                      (io.platform-exit 73)))
+                  (set! state.process (cast (array-ref procinfo 0) : i64))
+                  (set! state.thread (cast (array-ref procinfo 1) : i64))])
               (win-delete-attribute-list list)
               (!= state.process 0))))))))
 

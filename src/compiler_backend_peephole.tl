@@ -1771,6 +1771,20 @@
                       0)))]
               (set! last-noff -1)
               (set! ref-count 0)
+              ;; A red-zone function's located abort staging stays inline:
+              ;; tag its marker so COLD-2 never moves it into a thunk.
+              (when
+                (and
+                  rz
+                  (= (- end m) 24)
+                  (be_operand.compiler-backend-peephole-range-eq?
+                    data
+                    m
+                    end
+                    "# tl_abort_operand_stage"))
+                (compiler-backend-rsp-rebase-copy-run! (&mut out) data run end)
+                (be_state.compiler-backend-asm-append (&mut out) " rz")
+                (set! run end))
               ;; Unprovable rsp shape -> keep rbp for the whole
               ;; function (audit fail). ok=false terminates the pass loop;
               ;; the caller falls back to rbp addressing (or demotes an
@@ -9445,9 +9459,9 @@
 ;; of whatever follows it, still inside the function, under the frame rule of
 ;; the body. Each unshared abort stub (a cold edge block keeps the function
 ;; end) goes after the first such transfer that follows
-;; its continuation when the text between, counted with the outliner's
-;; encoded-size model (branches as rel32), and the stubs already placed there
-;; fit in `compiler-backend-cold-island-reach` bytes; any other stub keeps the
+;; its continuation when the text between, bounded per instruction by
+;; `compiler-backend-cold-island-insn-bound` (branches as rel32), and the stubs
+;; already placed there fit in `compiler-backend-cold-island-reach` bytes; any other stub keeps the
 ;; function end. A `jmp` into the label run right after it stays adjacent so
 ;; the fallthrough peephole can still delete it. On Win64 the code after the
 ;; stubs must not look like an epilogue, since a stub's return address names
@@ -10202,7 +10216,7 @@
           [end : i64 (compiler-backend-peephole-record-end rec)]
           (cond
             [(= (array-ref v.live j) 0) unit]
-            [(be_operand.compiler-backend-peephole-range-eq?
+            [(compiler-backend-cold-prefix?
               data
               start
               end
@@ -10512,6 +10526,42 @@
     kind
     "\n    .popsection\n"))
 
+;; Whether the staging marker of the located abort call at `call`, live or
+;; already compacted away, carries the red-zone tag of the rsp rebase.
+(define (compiler-backend-cold-abort-red-zone?
+  [v : (& v be_state.CompilerBackendPeepholeLineVec)]
+  [call : i64]) : bool
+  (let
+    [j : i64 (- call 1)]
+    (while (and
+      (>= j 0)
+      (> j (- call (* 2 compiler-backend-abort-thunk-scan-limit))))
+      (let
+        [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
+          (& (array-ref v.lines j))]
+        [data : (Ptr u8) (compiler-backend-peephole-record-data rec)]
+        [s : i64 (compiler-backend-peephole-record-start rec)]
+        [e : i64 (compiler-backend-peephole-record-end rec)]
+        (cond
+          [(compiler-backend-cold-prefix?
+              data
+              s
+              e
+              "    # tl_abort_operand_stage")
+            (return
+              (be_operand.compiler-backend-peephole-range-eq?
+                data
+                s
+                e
+                "    # tl_abort_operand_stage rz"))]
+          [(or
+              (compiler-backend-cold-prefix? data s e "    call ")
+              (compiler-backend-cold-prefix? data s e "    jmp "))
+            (return false)]
+          [else unit]))
+      (-= j 1))
+    false))
+
 ;; Move the staging run of the located abort call at `call` into a thunk.
 ;; Returns the thunk's definition when this emission has not defined it yet.
 (define (compiler-backend-cold-abort-thunk!
@@ -10540,7 +10590,8 @@
       [count : i64 0]
       [moves : i64 0]
       [j : i64 (- call 1)]
-      [done? : bool (= letter 0)]
+      [done? : bool
+        (or (= letter 0) (compiler-backend-cold-abort-red-zone? v call))]
       (while (and
         (not done?)
         (>= j 0)

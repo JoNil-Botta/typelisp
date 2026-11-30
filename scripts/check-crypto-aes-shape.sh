@@ -176,7 +176,7 @@ verify_shape() {
         if (callee ~ /^tl_abort_thunk\.d\./) return "@abort:div"
         if (callee ~ /^tl_abort_thunk\.o\./) return "@abort:oob"
         if (callee ~ /^tl_abort_thunk\.s\./) return "@abort:shift"
-        if (callee ~ /^tl_abort_thunk\.p\./) return "tl_panic_at"
+        if (callee == ".L_tl_abort_tl_panic_at" || callee ~ /^tl_abort_thunk\.p\./) return "tl_panic_at"
         return callee
     }
     function split_operands(ops, out,   i, n, len, depth, in_q, ch, cur) {

@@ -18606,6 +18606,7 @@
             0
             0
             false
+            false
             false)]
         [budget-copy-ok? : bool
           (opt.opt-inline-static-site-budget-ok? (& s-leaf) 4 1 64 0 32)]
@@ -20249,9 +20250,9 @@
             (- (opt.opt-inline-callee-summary-version-at slot) before))]
         [(None) 0])]
     [pen-low : i64
-      (opt.opt-inline-static-pressure-penalty (& s0) 8 40 false 4 1 64 0)]
+      (opt.opt-inline-static-pressure-penalty (& s0) 8 40 false 4 1 64 0 false)]
     [pen-high : i64
-      (opt.opt-inline-static-pressure-penalty (& s0) 8 40 false 20 1 64 0)]
+      (opt.opt-inline-static-pressure-penalty (& s0) 8 40 false 20 1 64 0 false)]
     [_reset : unit (opt.opt-inline-callee-summaries-reset!)]
     (and
       (= s0.version 0)

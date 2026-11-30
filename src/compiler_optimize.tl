@@ -106775,7 +106775,8 @@
   (param-arith-mask i64)
   (param-str-mask i64)
   (cold? bool)
-  (tailrec-converted? bool))
+  (tailrec-converted? bool)
+  (self-recursive? bool))
 
 (define opt-inline-callee-summaries : (__tl_dyn-array OptInlineCalleeSummary)
   (__tl_make-array OptInlineCalleeSummary 64))
@@ -106835,6 +106836,7 @@
     [_ false]))
 
 (defstruct OptInlineSummaryAccum
+  (func-name i64)
   (np i64)
   (sret-var i64)
   (has-sret? bool)
@@ -106844,6 +106846,7 @@
   (return-count i64)
   (call-count i64)
   (non-trap-calls i64)
+  (self-recursive? bool)
   (has-tail? bool)
   (has-bounds? bool)
   (mutates-param? bool)
@@ -106869,7 +106872,8 @@
     (+= acc.call-count 1)
     (when (opt-inline-instr-non-trap-call? instr) (+= acc.non-trap-calls 1)))
   (match instr
-    [(TailCall _ args _)
+    [(TailCall cname args _)
+      (when (= cname acc.func-name) (set! acc.self-recursive? true))
       (set! acc.has-tail? true)
       (let
         [m : i64 (opt-inline-param-args-mask args acc.np)]
@@ -106949,7 +106953,8 @@
               (and (= d acc.sret-var) (> n acc.sret-bytes))
               (set! acc.sret-bytes n))]
           [_ unit]))]
-    [(Call _ _ args _)
+    [(Call _ cname args _)
+      (when (= cname acc.func-name) (set! acc.self-recursive? true))
       (let
         [m : i64 (opt-inline-param-args-mask args acc.np)]
         (set!
@@ -106979,6 +106984,7 @@
         (let
           [acc : OptInlineSummaryAccum
             (OptInlineSummaryAccum
+              name
               np
               sret-var
               has-sret?
@@ -106988,6 +106994,7 @@
               0
               0
               0
+              false
               false
               false
               false
@@ -107077,7 +107084,8 @@
               acc.arith-mask
               acc.str-mask
               cold?
-              tailrec-converted?))))]))
+              tailrec-converted?
+              acc.self-recursive?))))]))
 
 ;; Freeze version-0 summaries for every function right after devirt & tailrec.
 (define (opt-inline-callee-summaries-freeze!
@@ -108051,7 +108059,8 @@
   [caller-site-live : i64]
   [site-depth : i64]
   [frequency : i64]
-  [lit-credit : i64]) : i64
+  [lit-credit : i64]
+  [tail-site? : bool]) : i64
   (let
     [combined-live : i64 (+ caller-site-live summary.live-pressure)]
     ;; combined-live counts call arguments in both caller and callee, so 16
@@ -108074,8 +108083,9 @@
         0
         (cond
           ;; Driver-level outer loop (depth=1, freq<=8): nesting a multi-level
-          ;; loop, a large high-pressure loop, or a big loop into a large driver
-          ;; frame saves 1 call/iter while fusing outer+inner live sets.
+          ;; loop, a large high-pressure loop, or an unspecialized big loop into
+          ;; a large driver frame saves 1 call/iter while fusing outer+inner
+          ;; live sets.
           [(and
               (= site-depth 1)
               (<= frequency 8)
@@ -108083,6 +108093,7 @@
                 (>= summary.max-loop-depth 2)
                 (and (> combined-live 14) (> summary.instr-count 80))
                 (and
+                  (= lit-credit 0)
                   (> caller-blocks 16)
                   (or
                     (> summary.block-count 12)
@@ -108098,6 +108109,18 @@
               (= lit-credit 0)
               (> caller-blocks 14)
               (>= summary.loop-count 2))
+            (+ 16 (/ summary.loop-instrs 8))]
+          ;; Large unspecialized multi-loop callee (>= 2 loops, >= 32 blocks,
+          ;; > 160 instrs) nested into a depth >= 2 loop under modest frequency:
+          ;; fusing multiple loops into an outer loop nest bloats CFG and
+          ;; register pressure for a single call boundary.
+          [(and
+              (>= site-depth 2)
+              (<= frequency 64)
+              (= lit-credit 0)
+              (>= summary.loop-count 2)
+              (>= summary.block-count 32)
+              (> summary.instr-count 160))
             (+ 16 (/ summary.loop-instrs 8))]
           ;; Total loop-nest depth >= 4 from a multi-loop callee (> 160 instrs)
           ;; into a non-trivial caller: severe cross-level register pressure.
@@ -108121,32 +108144,46 @@
               (>= combined-live 16))
             (+ 14 (/ (- summary.loop-instrs 95) 8))]
           ;; Dense multi-branch or high-pressure bounds-checked scan loop at
-          ;; depth 1 in a large caller: keep outlined so the scan keeps its loop
-          ;; pointer/limit in tight registers (and can still inline if the
-          ;; caller itself is absorbed into a deeper loop).
+          ;; depth 1: keep outlined so the scan keeps its loop pointer/limit in
+          ;; tight registers (and can still inline if the caller itself is
+          ;; absorbed into a deeper loop).
           [(and
               (= site-depth 1)
               (<= frequency 512)
               (= lit-credit 0)
-              (> caller-blocks 16)
               summary.has-bounds?
               (<= summary.instr-count 60)
               (or
-                (>= summary.block-count 10)
-                (and (>= combined-live 14) (>= summary.param-count 2))))
+                (and (> caller-blocks 8) (>= summary.block-count 10))
+                (and
+                  (> caller-blocks 16)
+                  (>= combined-live 14)
+                  (>= summary.param-count 2))))
             (+ 10 (/ summary.loop-instrs 8))]
           [else 0]))]
-    ;; Depth-0 large loop-bearing setup helper (> 220 pre-SSA instrs) inside a
-    ;; caller that already has loops pays the caller's frame tax for a single
-    ;; call boundary.
+    ;; Depth-0 loop-bearing callees: a large setup helper (> 220 instrs) inside
+    ;; a caller that already has loops, or an unspecialized single-param
+    ;; multi-block loop at a low-frequency non-tail site inside a multi-block
+    ;; caller, pays frame/CSR tax for a single call boundary.
     [depth0-loop-pen : i64
-      (if (and
-        (= site-depth 0)
-        (not summary.acyclic?)
-        (not caller-loop-free?)
-        (> summary.instr-count 220))
-        (+ 12 (/ summary.loop-instrs 8))
-        0)]
+      (cond
+        [(and
+            (= site-depth 0)
+            (not summary.acyclic?)
+            (not caller-loop-free?)
+            (> summary.instr-count 220))
+          (+ 12 (/ summary.loop-instrs 8))]
+        [(and
+            (= site-depth 0)
+            (not tail-site?)
+            (not summary.acyclic?)
+            (<= frequency 8)
+            (= lit-credit 0)
+            (<= summary.param-count 1)
+            (>= summary.block-count 12)
+            (>= caller-blocks 8))
+          (+ 8 (/ summary.loop-instrs 8))]
+        [else 0])]
     [alloc-pen : i64
       (if summary.has-alloc?
         2
@@ -108343,7 +108380,8 @@
               cand.tail-site?
               (= cand.site-depth 0)
               (> cand.added-instrs 96)
-              (> opt-inline-static-caller-sites 0)))]
+              (> opt-inline-static-caller-sites 0)
+              (<= opt-inline-static-caller-instrs 256)))]
         [heavy-loop? : bool
           (and
             (not cand.acyclic?)
@@ -109465,6 +109503,12 @@
                               (set! opt-inline-checked-position-refused? true))
                             (when
                               (and
+                                (or
+                                  (not summary.self-recursive?)
+                                  summary.has-bounds?
+                                  (and
+                                    (= opt-inline-checked-generation 1)
+                                    (> lit-credit 0)))
                                 (>=
                                   frequency
                                   (opt-inline-checked-min-frequency))
@@ -109523,7 +109567,8 @@
                                     caller-site-live
                                     site-depth
                                     frequency
-                                    lit-credit)]
+                                    lit-credit
+                                    tail-site?)]
                                 [raw-margin : i64
                                   (- (+ abi-boundary lit-credit) penalty)]
                                 [added-instrs : i64

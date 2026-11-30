@@ -97,18 +97,18 @@ not-match ^[[:space:]]+jge \.L
 
 # Counter sink: a loop that advances its counter before the body, as the prelude
 # `for` expansions do, is rewritten before the loop passes so that it closes
-# like its `while` twin. At level 1 the step `addq $1` is stored right before
-# the jump back to the header; at level 2 the twins compile alike (the closing
+# like its `while` twin. At level 1 the step `addq $1` updates the counter's
+# stack home right before the jump back to the header; at level 2 the twins compile alike (the closing
 # `jl`, no `leaq 1(...)` of a next index), and the copy idiom is one block copy.
 case counter-sink-latch-opt1
 opt 1
 source tests/integration/counter_sink_loops.tl
 in fn counter_sink_sum_bump
-count = 1 ^[[:space:]]+addq \$1, %r
-narrow ranges:addq \$1, %r~jmp \.L
+count = 1 ^[[:space:]]+addq \$1, [0-9]+\(%rsp\)$
+narrow ranges:addq \$1, [0-9]+\(%rsp\)~jmp \.L
 count = 3 .
 in fn counter_sink_sum_while
-narrow ranges:addq \$1, %r~jmp \.L
+narrow ranges:addq \$1, [0-9]+\(%rsp\)~jmp \.L
 count = 3 .
 
 case counter-sink-opt2
@@ -123,18 +123,19 @@ count = 1 ^[[:space:]]+call tl_mem_copy8_fwd$
 
 # A `for` over a direct `iterator.range` call counts from the call's arguments,
 # and the counter sink gives it its `while` twin's loop. At level 1 both close
-# with the step stored right before the jump back to the header; at level 2
+# with the step applied to the counter's stack home right before the jump back
+# to the header; at level 2
 # they close with `jl` and no `leaq 1(...)` of a next index, and the copy idiom
 # is one block copy.
 case for-range-lean-opt1
 opt 1
 source tests/integration/for_range_lean.tl
 in fn for_range_sum_for
-count = 1 ^[[:space:]]+addq \$1, %r
-narrow ranges:addq \$1, %r~jmp \.L
+count = 1 ^[[:space:]]+addq \$1, [0-9]+\(%rsp\)$
+narrow ranges:addq \$1, [0-9]+\(%rsp\)~jmp \.L
 count = 3 .
 in fn for_range_sum_while
-narrow ranges:addq \$1, %r~jmp \.L
+narrow ranges:addq \$1, [0-9]+\(%rsp\)~jmp \.L
 count = 3 .
 
 case for-range-lean-opt2

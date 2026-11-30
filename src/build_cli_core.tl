@@ -4878,7 +4878,6 @@
       (match kind
         [(CompilerPkgKindBin) "bin"]
         [(CompilerPkgKindLib) "lib"]))
-    (build-package-transcript-field "direct-object" "false")
     extra-v3
     (build-package-transcript-field
       "assembler"
@@ -6494,7 +6493,8 @@
       (lower.compiler-lower-state-set-spmd-package!
         lower-state
         (string.copy (& request.manifest.name)))
-      (ast.ast-node-pool-context-install! pools)
+      (unsafe
+        (ast.ast-node-pool-context-install! pools))
       (let
         [lower-names : lower.LowerNameEnv
           (match (& checked-program)

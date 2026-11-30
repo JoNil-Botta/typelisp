@@ -450,7 +450,7 @@ command. The relative release-file path is bound to the invocation directory.
 | `TYPELISP_SYSROOT` | Fallback for the prebuilt stdlib location. `none` disables it unless the invocation explicitly selects a sysroot. |
 | `TYPELISP_REMAP_PATH_PREFIX` | A `FROM=TO` mapping for emitted debug paths when debug information is enabled. |
 | `TYPELISP_LAZY_IMPORTS`, `TYPELISP_LAZY_DOTTED_IMPORTS` | Loader execution policy. `0`, `false`, or `off` disables lazy imports. |
-| `TYPELISP_LINUX_DIRECT_OBJECT`, `TYPELISP_WINDOWS_DIRECT_OBJECT`, `TYPELISP_BACKEND_CODE_MODEL` | Native artifact route or code model. |
+| `TYPELISP_BACKEND_CODE_MODEL` | Code model for emitted native artifacts. |
 | `TYPELISP_LINUX_CC`, `CC`, `TYPELISP_WINDOWS_LINK`, `TYPELISP_WINDOWS_LIB` | Host tool bindings. Native tools also inherit OS search paths and toolchain environment. |
 | `PATH`, `LIB`, `LIBPATH`, `LIBRARY_PATH`, `LD_LIBRARY_PATH`, `COMPILER_PATH`, `GCC_EXEC_PREFIX`, `SDKROOT` | Native tool search and execution inputs recorded in package artifact fingerprints. |
 | `TYPELISP_DOC_OPEN_PROGRAM`, `DISPLAY`, `WAYLAND_DISPLAY`, `SESSIONNAME`, `WT_SESSION` | Documentation viewer and graphical session detection. |

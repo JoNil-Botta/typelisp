@@ -441,14 +441,7 @@
         (json.JsonString "<redacted>")
         "derived"
         "native tool lookup"
-        false))
-    (config-emit
-      output
-      "direct-object"
-      (json.JsonBool false)
-      "builtin"
-      "target default"
-      false)))
+        false))))
 
 (define (config-emit-operational
   [output : (&mut ConfigOutput)]

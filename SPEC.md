@@ -3152,6 +3152,39 @@ cannot be used afterward. The referent remains exclusively borrowed through
 the closure's last direct use under section 3.10.3. Capturing region-tagged
 owner values such as `(in r String)` is governed by section 3.9.
 
+**Lifetimes a function type owns.** A lifetime in a lambda's signature or a
+`(-> ...)` type is either fixed or owned by that function type. It is **fixed**
+when its name is visible in the lexical scope where the type is written (a
+binding, an enclosing signature lifetime, a `with-arena` region or an arena
+owner), when it occurs only in the result, or when it is `program`. It is
+**owned** when it occurs in a parameter type and its name resolves nowhere;
+every elided input lifetime is owned, and is distinct from the elided lifetimes
+of an enclosing signature. A call through a function value chooses only the
+owned lifetimes: a fixed one keeps its meaning and the argument converts to it
+under section 3.10.3. A lambda body is checked for every choice of the lifetimes
+it owns, so it cannot store such an argument through a capture or return a
+capture under such a lifetime. Binding a function value does not make an owned
+lifetime escape. Rename a binding that an owned lifetime would otherwise meet.
+
+The lifetimes that a parameter's function type owns are chosen by the callee,
+afresh at each call it makes through the parameter; the caller does not choose
+them. In a signature, a lifetime that a parameter or result type names outside
+every function type, and a parameter's name, are visible to the function types
+written there, and so fixed in them. An argument is rejected (E0206) when its
+type cannot stand for every choice of an owned lifetime:
+
+- where the parameter type has an owned lifetime, the argument's type has a
+  fixed one. The one exception is `program` where the argument's lifetime only
+  has to outlive the owned one, as in a result.
+- one lifetime that the argument's type owns stands where the parameter type
+  has two different lifetimes, at least one of them owned. The one exception is
+  when both places only require the argument's lifetime to be outlived, as the
+  lifetime of a reference the function takes does; a lifetime inside a mutable
+  referent or in the result requires more.
+
+A function named at module level owns every lifetime of its signature except
+`program`; any other function value is read in the scope of the call.
+
 **Borrowing a by-value capture.** Section 3.10's "storage outlives its
 borrows" applies to captures. A capture that is not a reference is a snapshot,
 read into storage of each invocation, not the enclosing source binding.

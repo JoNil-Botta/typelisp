@@ -184,8 +184,9 @@ executable one as follows:
 The rewrite runs on the final assembly, after the template catalog has checked
 the runtime bytes it pins, so executable output is unchanged byte for byte.
 [`scripts/verify-linux-shared-object-code-model.sh`](../scripts/verify-linux-shared-object-code-model.sh)
-links every Linux integration program as a DSO with `cc -shared` and
-`ld -shared`. With `readelf`, it checks for:
+checks the raw-thread diagnostic for the pinned spawn cases and links the
+remaining Linux integration programs as DSOs with `cc -shared` and `ld -shared`.
+With `readelf`, it checks for:
 - no text relocation;
 - no local-exec TLS;
 - `DF_STATIC_TLS` set;
@@ -198,8 +199,8 @@ Limits:
   TypeLisp code. The test's hand-written shim does this; #8260 owns the real
   lifecycle.
 - Exports come from a hand-written shim until the export policy (#8263) lands.
-- Raw thread spawn inside a DSO is unsupported. `tl_thread_init` installs its
-  own FS base
+- Program emission rejects reachable references to `tl_thread_init`, including
+  aliases and function values. This initializer installs its own FS base
   ([#8762](https://github.com/JoNil-Botta/typelisp/issues/8762)).
 
 `compiler_module_name.tl` owns the complete dotted import-name contract used by
@@ -2470,12 +2471,26 @@ symbol relocations for the linker. TLCI applies those same resolved placements
 when mapping an image. Conditions, forward/backward branch displacements,
 invalid instructions and unresolved symbols have dedicated object tests.
 
-Both installed and explicit type pools preserve canonical IDs while their
-private hash indexes grow. At half occupancy they rehash the immutable prefix
-in the pool's base arena, including when the pending push finds an existing ID.
-The replacement descriptor and backing storage survive caller scratch resets;
-index growth never changes node IDs or publishes into a different pool owner.
-At the maximum index capacity both append paths retain the raw-append fallback.
+One cursor per type backing store owns the live length, segment growth and
+canonical index. Installed and explicit writers over that storage share the
+cursor, even when their context cells differ. At half occupancy the index
+rehashes the immutable prefix in the pool's base arena. Every writer sees the
+replacement, and the pending push can still return an existing ID. Growth
+preserves IDs and revisions. Truncation clears the shared index, starts a
+new revision and refreshes installed wrappers that share the truncated
+cursor. Retirement is terminal, including for a reset to an empty pool.
+An independently allocated pool has its own cursor and index.
+At the maximum index capacity, pushes retain the raw-append fallback.
+
+Unscoped pool installation requires an unsafe call. The installing caller
+keeps the wrapper cells and backing arenas live until it replaces the pool.
+Macro expansion, typechecking and interface extraction save their enclosing
+selection and restore it on success, partial results and failure. Generated
+nodes are committed to the request's pools before restoring the caller's
+cells. A helper publishing expression metadata can update an alias of the
+selected backing store. Selecting another store belongs to the enclosing phase.
+The resolution memo checks the live revision before reusing type IDs after a
+rollback, including when a retained environment performs the lookup.
 
 
 Expression node IDs belong to an AST pool. Literal analysis in

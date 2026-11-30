@@ -2710,6 +2710,14 @@
             [frame-view-param? : bool
               (and
                 view-type?
+                (not
+                  (try
+                    (normalize-owned-handle-parameter!
+                      store
+                      lease
+                      id
+                      place-typed
+                      kind)))
                 (=
                   (try (normalize-box-view! (& state) store lease place-typed))
                   0))]
@@ -6910,6 +6918,42 @@
             [(ast.AstType.Region _ _) true]
             [_ false]))]
       [(typed.TypedTypeValueResult.Err error) (normalize-bool-typed error)])))
+
+;; Whether binder `id`, a reference of kind `kind` whose typed type record is
+;; `type`, is a `Parameter` typed `(in r (&mut r T))` of an arena region `r`:
+;; the shape typing reads as the exclusive reference itself
+;; (`tc-selected-owned-handle-parameter?` in compiler_typecheck_core.tl), so it
+;; is no view. A class erases only an arena's tag, so a region-tagged record of
+;; exclusive-reference class has an arena region.
+(define (normalize-owned-handle-parameter!
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : typed.TypedBinderId]
+  [type : i64]
+  [kind : i64]) : NormalizeBool
+  (if (or (!= kind 2) (< type 0))
+    (NormalizeBool.Ok false)
+    (let
+      [parameter? : bool
+        (match (typed.typed-binder-get! store lease id)
+          [(typed.TypedBinderView.Ok binder)
+            (match (& binder.kind)
+              [(typed.TypedBinderKind.Parameter) true]
+              [_ false])]
+          [(typed.TypedBinderView.Err error)
+            (return (normalize-bool-typed error))])]
+      (match (typed.typed-type-value-at! store lease type)
+        [(typed.TypedTypeValueResult.Ok value)
+          (NormalizeBool.Ok
+            (and
+              parameter?
+              (match value
+                [(ast.AstType.Region region inner)
+                  (match (ast.ty-node-get inner)
+                    [(ast.AstType.MutRef lifetime _) (= lifetime region)]
+                    [_ false])]
+                [_ false])))]
+        [(typed.TypedTypeValueResult.Err error) (normalize-bool-typed error)]))))
 
 ;; Whether the region-tagged typed type record `type` keeps no storage of its
 ;; binder's own: a move-only value (an arena allocation), or a view, whose

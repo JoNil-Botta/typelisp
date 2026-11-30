@@ -7,3 +7,4 @@ region_mutref_move_shortened|all|0,1,2|tests/integration/region_mutref_move_shor
 region_mutref_move_helper|all|0,1,2|tests/integration/region_mutref_move_helper.tl|42|-|-|stdlib/arena.tl|-
 region_mutref_move_helper_reuse|all|0,1,2|tests/integration/region_mutref_move_helper_reuse.tl|42|-|-|stdlib/arena.tl|-
 region_mutref_move_helper_return|all|0,1,2|tests/integration/region_mutref_move_helper_return.tl|42|-|-|stdlib/arena.tl|-
+region_mutref_move_deref_write|all|0,1,2|tests/integration/region_mutref_move_deref_write.tl|42|-|-|stdlib/arena.tl|-

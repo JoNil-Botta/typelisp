@@ -1,4 +1,4 @@
-# Safety corpus cases: moving an arena-branded `(in r (&mut r T))` parameter's reference (#9536).
+# Safety corpus cases: moving an arena-branded `(in r (&mut r T))` parameter's reference (#9536, #10290).
 # Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
 
 region_mutref_move_after_destroy_alias_reject|check-fail|tests/safety/region_mutref_move_after_destroy_alias_reject.tl|tests/safety/region_mutref_move_after_destroy_alias_reject.tl:11:5|error[E0208]: typecheck: use of moved value `alias`
@@ -7,10 +7,13 @@ region_mutref_move_after_destroy_direct_reject|check-fail|tests/safety/region_mu
 region_mutref_move_after_destroy_enum_payload_reject|check-fail|tests/safety/region_mutref_move_after_destroy_enum_payload_reject.tl|tests/safety/region_mutref_move_after_destroy_enum_payload_reject.tl:15:5|error[E0208]: typecheck: use of moved value `slot`
 region_mutref_move_after_destroy_helper_return_reject|check-fail|tests/safety/region_mutref_move_after_destroy_helper_return_reject.tl|tests/safety/region_mutref_move_after_destroy_helper_return_reject.tl:13:5|error[E0208]: typecheck: use of moved value `back`
 region_mutref_move_borrowed_payload_reject|check-fail|tests/safety/region_mutref_move_borrowed_payload_reject.tl|tests/safety/region_mutref_move_borrowed_payload_reject.tl:18:31|error[E0208]: typecheck: cannot move a `(&mut r i64)` out of a shared reference; `(&mut r i64)` is not Copy
-# Known false reject pending #10290: an in-place write through the parameter is
-# sound, and stays E0211 until writes are checked against live borrows.
-region_mutref_move_deref_write_reject|check-fail|tests/safety/region_mutref_move_deref_write_reject.tl|tests/safety/region_mutref_move_deref_write_reject.tl:11:3|error[E0211]: typecheck: the ownership checker does not support a construct in this function body
+region_mutref_move_deep_borrow_write_reject|check-fail|tests/safety/region_mutref_move_deep_borrow_write_reject.tl|tests/safety/region_mutref_move_deep_borrow_write_reject.tl:10:18|error[E0207]: typecheck: cannot assign to borrowed place `x`
+region_mutref_move_deref_write_borrowed_reject|check-fail|tests/safety/region_mutref_move_deref_write_borrowed_reject.tl|tests/safety/region_mutref_move_deref_write_borrowed_reject.tl:9:18|error[E0207]: typecheck: cannot assign to borrowed place `x`
 region_mutref_move_foreign_lifetime_helper_return_reject|check-fail|tests/safety/region_mutref_move_foreign_lifetime_helper_return_reject.tl|tests/safety/region_mutref_move_foreign_lifetime_helper_return_reject.tl:12:19|error[E0208]: typecheck: cannot move a `(&mut q i64)` out of a mutable reference; `(&mut q i64)` is not Copy
+region_mutref_move_helper_borrowed_box_reject|check-fail|tests/safety/region_mutref_move_helper_borrowed_box_reject.tl|tests/safety/region_mutref_move_helper_borrowed_box_reject.tl:15:11|error[E0207]: typecheck: cannot mutably borrow borrowed place `x`
+region_mutref_move_helper_borrowed_reject|check-fail|tests/safety/region_mutref_move_helper_borrowed_reject.tl|tests/safety/region_mutref_move_helper_borrowed_reject.tl:12:11|error[E0207]: typecheck: cannot mutably borrow borrowed place `x`
 region_mutref_move_helper_two_live_reject|check-fail|tests/safety/region_mutref_move_helper_two_live_reject.tl|tests/safety/region_mutref_move_helper_two_live_reject.tl:12:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `x`
+region_mutref_move_reborrow_borrowed_reject|check-fail|tests/safety/region_mutref_move_reborrow_borrowed_reject.tl|tests/safety/region_mutref_move_reborrow_borrowed_reject.tl:8:12|error[E0207]: typecheck: cannot mutably borrow borrowed place `x`
+region_mutref_move_reborrow_read_reject|check-fail|tests/safety/region_mutref_move_reborrow_read_reject.tl|tests/safety/region_mutref_move_reborrow_read_reject.tl:10:17|error[E0207]: typecheck: cannot read mutably borrowed place `x`
 region_mutref_move_referent_move_reject|check-fail|tests/safety/region_mutref_move_referent_move_reject.tl|tests/safety/region_mutref_move_referent_move_reject.tl:8:21|error[E0208]: typecheck: cannot move a `String` out of a mutable reference; `String` is not Copy
 region_mutref_move_second_use_reject|check-fail|tests/safety/region_mutref_move_second_use_reject.tl|tests/safety/region_mutref_move_second_use_reject.tl:10:19|error[E0208]: typecheck: use of moved value `x`

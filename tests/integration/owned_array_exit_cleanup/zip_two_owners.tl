@@ -1,6 +1,4 @@
 ;; Two equal-length owned arrays: 1324.
-(import stdlib.iterator)
-
 (define cleaned : i64
   0)
 

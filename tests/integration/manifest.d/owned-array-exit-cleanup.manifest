@@ -16,7 +16,7 @@ owned_array_exit_shadowed_cleanup|all|0,1,2|tests/integration/owned_array_exit_c
 owned_array_exit_zip_longer_first|all|0,1,2|tests/integration/owned_array_exit_cleanup/zip_longer_first.tl|42|-|-|-|-
 owned_array_exit_zip_longer_second|all|0,1,2|tests/integration/owned_array_exit_cleanup/zip_longer_second.tl|42|-|-|-|-
 owned_array_exit_zip_break|all|0,1,2|tests/integration/owned_array_exit_cleanup/zip_break.tl|42|-|-|-|-
-owned_array_exit_zip_two_owners|all|0,1,2|tests/integration/owned_array_exit_cleanup/zip_two_owners.tl|42|-|-|stdlib/iterator.tl|-
+owned_array_exit_zip_two_owners|all|0,1,2|tests/integration/owned_array_exit_cleanup/zip_two_owners.tl|42|-|-|-|-
 owned_array_exit_zip_owner_first|all|0,1,2|tests/integration/owned_array_exit_cleanup/zip_owner_first.tl|12|-|-|stdlib/iterator.tl|-
 owned_array_exit_zip_short_range|all|0,1,2|tests/integration/owned_array_exit_cleanup/zip_short_range.tl|12|-|-|stdlib/iterator.tl|-
 owned_array_exit_zip_rows_short_range|all|0,1,2|tests/integration/owned_array_exit_cleanup/zip_rows_short_range.tl|42|-|-|stdlib/iterator.tl|-

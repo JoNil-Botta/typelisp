@@ -1266,7 +1266,7 @@
     ;; through another's), and padded to 8 bytes so the next global stays
     ;; aligned. The cell keeps the pointer every `(Array T N)` value is. A
     ;; string literal's data word is its address.
-    [(StaticArray bytes)
+    [(StaticArray (box bytes))
       (let
         [payload (str_cat.str-cat ".L_tl_array_data_" (string.copy symbol))]
         (Ok
@@ -1290,7 +1290,7 @@
           (be_operand.compiler-backend-closure-descriptor-label
             (be_state.compiler-backend-symbol-text-index program-index name))
           "\n"))]
-    [(String text)
+    [(String (box text))
       (let
         [n : i64 (string.string-length (& text))]
         (if (= n 0)
@@ -1302,7 +1302,7 @@
               "\n    .quad "
               (string.int->string n)
               "\n"))))]
-    [(Bytes text)
+    [(Bytes (box text))
       (Ok
         (str_cat.str-cat
           "    .quad "

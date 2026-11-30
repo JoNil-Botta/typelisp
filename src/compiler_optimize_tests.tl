@@ -3334,7 +3334,12 @@
       613
       (opt-test-span 57 29))
     (opt-test-span-symbol "main")
-    (& (Call 2 symbols.mb-bounds (Two (Var 0) (Var 1)) (I64)))
+    (&
+      (Call
+        2
+        symbols.mb-bounds
+        (ir.compiler-ir-call-args-two (Var 0) (Var 1))
+        (I64)))
     401
     (opt-test-span 12 5)))
 
@@ -4553,7 +4558,7 @@
                           (ir.CompilerIrInstr.Call
                             2
                             (opt-test-symbol callee-name)
-                            (Two (Var 0) (Var 1))
+                            (ir.compiler-ir-call-args-two (Var 0) (Var 1))
                             (I64))
                           (irt.instr "return %2"))))
                     Ordinary
@@ -6238,15 +6243,15 @@
   (opt-test-instrs
     (ir.CompilerIrInstr.Mov 20 (I64 (- 0 1)) (U64))
     (ir.CompilerIrInstr.Mov 21 (I64 63) (U8))
-    (ir.CompilerIrInstr.BinOp 22 (Shr (U8)) (Var 20) (Var 21) (U64))
-    (ir.CompilerIrInstr.BinOp 23 (Shl (U8)) (Var 20) (I64 256) (U64))))
+    (ir.CompilerIrInstr.BinOp 22 (ShrU8) (Var 20) (Var 21) (U64))
+    (ir.CompilerIrInstr.BinOp 23 (ShlU8) (Var 20) (I64 256) (U64))))
 
 (define (opt-typed-fold-shift-instrs) : ir.CompilerIrInstrSeq
   (opt-test-instrs-with-tail
     (opt-typed-fold-u64-shr-instrs)
     (ir.CompilerIrInstr.Mov 15 (I64 1) (I64))
     (ir.CompilerIrInstr.Mov 16 (I64 3) (U8))
-    (ir.CompilerIrInstr.BinOp 17 (Shl (U8)) (Var 15) (Var 16) (I64))
+    (ir.CompilerIrInstr.BinOp 17 (ShlU8) (Var 15) (Var 16) (I64))
     (irt.instr "%18 = mov -8 : i64")
     (irt.instr "%19 = shr %18, 1 : i64")))
 
@@ -6289,8 +6294,8 @@
   (opt-test-instrs
     (ir.CompilerIrInstr.BinOp 30 (Div) (I64 1) (I64 0) (I64))
     (ir.CompilerIrInstr.BinOp 31 (Div) (I64 (- 0 128)) (I64 (- 0 1)) (I8))
-    (ir.CompilerIrInstr.BinOp 32 (Shl (I64)) (I64 1) (I64 (- 0 1)) (I64))
-    (ir.CompilerIrInstr.BinOp 33 (Shl (I64)) (I64 1) (I64 8) (U8))))
+    (ir.CompilerIrInstr.BinOp 32 (ShlI64) (I64 1) (I64 (- 0 1)) (I64))
+    (ir.CompilerIrInstr.BinOp 33 (ShlI64) (I64 1) (I64 8) (U8))))
 
 (define (opt-float-fold-instrs) : ir.CompilerIrInstrSeq
   (opt-test-instrs
@@ -6519,7 +6524,9 @@
       [(BitOr) 4]
       [(BitXor) 5]
       [(Sub) 6]
-      [(Shl _) 7]
+      [(or (ShlI8) (ShlI16) (ShlI32) (ShlI64) (ShlU8) (ShlU16) (ShlU32) (ShlU64)
+           (ShlOther))
+        7]
       [_ 0])))
 
 (define (opt-cc-instrs) : ir.CompilerIrInstrSeq
@@ -7244,7 +7251,7 @@
           (opt.compiler-opt-global-shared-view ty))
         (ir.CompilerIrInstr.BinOp
           5
-          (Shr (I64))
+          (ShrI64)
           (Var 4)
           (I64 shift)
           (opt.compiler-opt-global-shared-view ty))
@@ -7732,12 +7739,15 @@
 ;; first. A shared Var would be malformed IR because it cannot have both types.
 (define (opt-cse-shift-count-type-instrs) : ir.CompilerIrInstrSeq
   (opt-test-instrs
-    (ir.CompilerIrInstr.BinOp 60 (Shl (I8)) (Var 0) (I64 (- 0 1)) (I64))
-    (ir.CompilerIrInstr.BinOp 61 (Shl (U8)) (Var 0) (I64 (- 0 1)) (I64))))
+    (ir.CompilerIrInstr.BinOp 60 (ShlI8) (Var 0) (I64 (- 0 1)) (I64))
+    (ir.CompilerIrInstr.BinOp 61 (ShlU8) (Var 0) (I64 (- 0 1)) (I64))))
 
 (define (opt-shift-binop-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
-    [(or (BinOp _ (Shl _) _ _ _) (BinOp _ (Shr _) _ _ _)) 1]
+    [(BinOp _ op _ _ _)
+      (if (ir.compiler-ir-binop-shift? op)
+        1
+        0)]
     [_ 0]))
 
 (define (opt-count-shift-binops-from
@@ -13934,7 +13944,7 @@
                   name
                   ty
                   (if static?
-                    (StaticArray "")
+                    (StaticArray (box ""))
                     value)))]))
         (Program
           (ir.compiler-ir-global-builder-to-seq builder)
@@ -14051,7 +14061,7 @@
   (opt-test-instrs
     (ir.CompilerIrInstr.Call 0 symbols.a Nil (I64))
     (ir.CompilerIrInstr.Call 1 symbols.external Nil (I64))
-    (ir.CompilerIrInstr.CallIndirect 2 (Function symbols.c) Nil (I64))
+    (ir.ir-instr-call-indirect 2 (Function symbols.c) Nil (I64))
     (ir.CompilerIrInstr.Mov 3 (Global symbols.address-taken) (I64))
     (ir.CompilerIrInstr.TailCall symbols.b Nil (I64))))
 
@@ -14438,7 +14448,7 @@
           (ir.CompilerIrInstr.Call
             2
             symbols.inline-add
-            (Two (Var 0) (Var 1))
+            (ir.compiler-ir-call-args-two (Var 0) (Var 1))
             (I64))
           (irt.instr "return %2"))))
     Ordinary
@@ -14464,10 +14474,10 @@
         (opt-test-instrs
           (irt.instr "%0 = mov 10 : i64")
           (irt.instr "%1 = mov 32 : i64")
-          (ir.CompilerIrInstr.CallIndirect
+          (ir.ir-instr-call-indirect
             2
             (Function symbols.inline-add)
-            (Two (Var 0) (Var 1))
+            (ir.compiler-ir-call-args-two (Var 0) (Var 1))
             (I64))
           (irt.instr "return %2"))))
     Ordinary
@@ -14517,7 +14527,7 @@
           (ir.CompilerIrInstr.Call
             3
             symbols.inline-group-word
-            (Two (Var 1) (Var 2))
+            (ir.compiler-ir-call-args-two (Var 1) (Var 2))
             (I64))
           (irt.instr "return %3"))))
     Ordinary
@@ -14631,7 +14641,7 @@
           (ir.CompilerIrInstr.Call
             2
             symbols.bounds-inline
-            (Two (I64 0) (I64 4))
+            (ir.compiler-ir-call-args-two (I64 0) (I64 4))
             (I64))
           (irt.instr "return %2"))))
     Ordinary
@@ -14650,12 +14660,12 @@
           (ir.CompilerIrInstr.Call
             2
             symbols.bounds-inline
-            (Two (I64 0) (I64 4))
+            (ir.compiler-ir-call-args-two (I64 0) (I64 4))
             (I64))
           (ir.CompilerIrInstr.Call
             3
             symbols.bounds-inline
-            (Two (I64 1) (I64 4))
+            (ir.compiler-ir-call-args-two (I64 1) (I64 4))
             (I64))
           (irt.instr "return %3"))))
     Ordinary
@@ -14740,7 +14750,7 @@
           (ir.CompilerIrInstr.Call
             2
             symbols.bounds-leaf-inline
-            (Two (Var 0) (Var 1))
+            (ir.compiler-ir-call-args-two (Var 0) (Var 1))
             (Unit))
           (irt.instr "return 42"))))
     Ordinary
@@ -14775,12 +14785,12 @@
           (ir.CompilerIrInstr.Call
             2
             symbols.bounds-leaf-inline
-            (Two (Var 0) (Var 1))
+            (ir.compiler-ir-call-args-two (Var 0) (Var 1))
             (Unit))
           (ir.CompilerIrInstr.Call
             3
             symbols.bounds-leaf-inline
-            (Two (Var 1) (Var 0))
+            (ir.compiler-ir-call-args-two (Var 1) (Var 0))
             (Unit))
           (irt.instr "return 42"))))
     Ordinary
@@ -14884,9 +14894,13 @@
           (ir.CompilerIrInstr.Call
             2
             callee
-            (Two (Var 0) (Var 1))
+            (ir.compiler-ir-call-args-two (Var 0) (Var 1))
             (ast.ast-global-shared-view ret))
-          (ir.CompilerIrInstr.Call 3 callee (Two (Var 1) (Var 0)) ret)
+          (ir.CompilerIrInstr.Call
+            3
+            callee
+            (ir.compiler-ir-call-args-two (Var 1) (Var 0))
+            ret)
           (irt.instr "return 42"))))
     Ordinary
     false))
@@ -14922,7 +14936,7 @@
           (opt-inline-bounds-leaf-typed-callee
             (opt-inline-bounds-leaf-owned-symbol)
             (String)
-            (String "leaf")))
+            (String (box "leaf"))))
         (& (ir.compiler-ir-function-seq-empty))))))
 
 ;; The sequence element accessor's shape: check the index, then return the
@@ -14992,8 +15006,8 @@
 
 (define (opt-inline-band-args [const-args? : bool] [first : i64] [second : i64]) : ir.CompilerIrCallArgs
   (if const-args?
-    (Two (I64 (+ first 3)) (I64 (+ second 5)))
-    (Two (Var first) (Var second))))
+    (ir.compiler-ir-call-args-two (I64 (+ first 3)) (I64 (+ second 5)))
+    (ir.compiler-ir-call-args-two (Var first) (Var second))))
 
 ;; Two ordinary call sites, so the callee is never absorbable and the cost
 ;; gate's 1000-point absorb bonus never fires. `const-args?` selects the only
@@ -15049,12 +15063,12 @@
           (ir.CompilerIrInstr.Call
             2
             symbols.inline-add
-            (Two (Var 0) (Var 1))
+            (ir.compiler-ir-call-args-two (Var 0) (Var 1))
             (I64))
           (ir.CompilerIrInstr.Call
             3
             symbols.inline-add
-            (Two (Var 1) (Var 2))
+            (ir.compiler-ir-call-args-two (Var 1) (Var 2))
             (I64))
           (irt.instr "return %3"))))
     Ordinary
@@ -15081,7 +15095,7 @@
           (ir.CompilerIrInstr.Call
             2
             symbols.inline-add
-            (Two (Var 0) (Var 1))
+            (ir.compiler-ir-call-args-two (Var 0) (Var 1))
             (I64))
           (irt.instr "return %2"))))
     Ordinary
@@ -15102,7 +15116,7 @@
           (ir.CompilerIrInstr.Call
             2
             symbols.inline-mid
-            (Two (Var 0) (Var 1))
+            (ir.compiler-ir-call-args-two (Var 0) (Var 1))
             (I64))
           (irt.instr "return %2"))))
     Ordinary
@@ -15292,7 +15306,7 @@
     0
     (+
       (match (ir.compiler-ir-instr-seq-borrow instrs index)
-        [(or (CallIndirect _ _ _ _) (CallIndirectC _ _ _ _)) 1]
+        [(or (CallIndirect _) (CallIndirectC _)) 1]
         [_ 0])
       (opt-count-indirect-call-instrs-from instrs (+ index 1)))))
 
@@ -16470,7 +16484,7 @@
           (ir.CompilerIrInstr.Call
             2
             symbols.mb-bounds
-            (Two (Var 0) (Var 1))
+            (ir.compiler-ir-call-args-two (Var 0) (Var 1))
             (I64))
           (irt.instr "return %2"))))
     Ordinary
@@ -25762,7 +25776,7 @@
     (not (opt.opt-inline-value-constant? (& (Var 7))))
     (=
       (let
-        [args (ir.CompilerIrCallArgs.Two (I64 1) (Var 2))]
+        [args (ir.compiler-ir-call-args-two (I64 1) (Var 2))]
         (opt.opt-inline-args-const-count args))
       1)
     (opt.opt-inline-cost-inline? 8 0 0 false 64 0)
@@ -25956,7 +25970,11 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "private_memory.caller")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Call 2 callee-name (Two (Var 0) (Var 1)) (U64))
+          (ir.CompilerIrInstr.Call
+            2
+            callee-name
+            (ir.compiler-ir-call-args-two (Var 0) (Var 1))
+            (U64))
           (ir.CompilerIrInstr.Return (No)))))
     Ordinary
     false))
@@ -26458,7 +26476,7 @@
           (ir.CompilerIrInstr.Call
             8
             callee-name
-            (Two (Bool true) (Var 4))
+            (ir.compiler-ir-call-args-two (Bool true) (Var 4))
             (U64))
           (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "latch")))))
     Ordinary
@@ -36564,7 +36582,11 @@
             (AddrOf 21 20 0)
             (Gep 23 (Var 1) (I64 0) (U8))
             (Load 24 (Var 23) (U64))
-            (Call 22 symbols.ret-arg (Two (Var 21) (Var 24)) (U64))
+            (Call
+              22
+              symbols.ret-arg
+              (ir.compiler-ir-call-args-two (Var 21) (Var 24))
+              (U64))
             (Jump (ir.compiler-ir-label "loop")))
           (opt-licm-ls-field-read-body 22 (opt-licm-ls-finish-instrs)))
         (opt_i64_i64_map.with-capacity 1)
@@ -56835,7 +56857,11 @@ done:
       (opt-scratch-scope-report-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
         (opt-scratch-test-one-block
-          (CallIndirectC 9 (Function (opt-test-symbol "ffi_touch")) (Nil) (I64))))]
+          (ir.ir-instr-call-indirect-c
+            9
+            (Function (opt-test-symbol "ffi_touch"))
+            (Nil)
+            (I64))))]
     [raw-blocked : opt.OptScratchScopeReport
       (opt-scratch-scope-report-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -58742,7 +58768,11 @@ done:
           wrapper
           (opt.compiler-opt-global-shared-view params)
           (opt-test-instrs
-            (ir.CompilerIrInstr.Call 3 leaf (Two (Var 1) (Var 0)) (Unit)))))
+            (ir.CompilerIrInstr.Call
+              3
+              leaf
+              (ir.compiler-ir-call-args-two (Var 1) (Var 0))
+              (Unit)))))
       (&
         (ir.compiler-ir-function-seq-prepend
           (&
@@ -58771,7 +58801,7 @@ done:
                           indirect-writer
                           (opt.compiler-opt-global-shared-view params)
                           (opt-test-instrs
-                            (ir.CompilerIrInstr.CallIndirect
+                            (ir.ir-instr-call-indirect
                               3
                               (Function leaf)
                               (Nil)
@@ -58786,7 +58816,7 @@ done:
                                 (ir.CompilerIrInstr.Call
                                   3
                                   recursive
-                                  (Two (Var 0) (Var 1))
+                                  (ir.compiler-ir-call-args-two (Var 0) (Var 1))
                                   (Unit)))))
                           (&
                             (ir.compiler-ir-function-seq-prepend
@@ -59229,7 +59259,7 @@ done:
       (ir.CompilerIrInstr.Call
         6
         sink
-        (Two (Global escaped) (Global escaped))
+        (ir.compiler-ir-call-args-two (Global escaped) (Global escaped))
         (Unit))
       (ir.CompilerIrInstr.Gep 7 (Global header) (I64 8) (U8))
       (irt.instr "store_ptr %7, 3 : i64")
@@ -60132,7 +60162,7 @@ done:
       [(= mode 9)
         (opt-test-instrs-with-tail
           (opt-lc-compose-test-nest 7)
-          (ir.CompilerIrInstr.BinOp 310 (Shl (I64)) (I64 0) (I64 64) (I64)))]
+          (ir.CompilerIrInstr.BinOp 310 (ShlI64) (I64 0) (I64 64) (I64)))]
       [else (opt-test-instrs (ir.CompilerIrInstr.Return (Some prev)))])
     (let
       [k : i64
@@ -60163,7 +60193,7 @@ done:
               (ir.CompilerIrInstr.BinOp s (Mul) prev (I64 256) (I64))
               (ir.CompilerIrInstr.BinOp
                 s
-                (Shl (I64))
+                (ShlI64)
                 prev
                 (I64
                   (if (= mode 2)
@@ -60217,7 +60247,7 @@ done:
         (opt-lc-compose-test-nest (- i 1))
         (ir.CompilerIrInstr.BinOp
           (+ 300 i)
-          (Shl (I64))
+          (ShlI64)
           (Var (+ 103 (* i 10)))
           (I64 (* 8 (- 7 i)))
           (I64))
@@ -60420,7 +60450,8 @@ done:
     (match (ir.compiler-ir-instr-seq-borrow instrs index)
       [(BinOp _ op _ rhs _)
         (match op
-          [(Shl _)
+          [(or (ShlI8) (ShlI16) (ShlI32) (ShlI64) (ShlU8) (ShlU16) (ShlU32)
+               (ShlU64) (ShlOther))
             (match rhs
               [(I64 k) (when (= k lit) (return true))]
               [_ unit])]
@@ -64141,14 +64172,14 @@ done:
            %36 = gep %35, 1 : i64
            %37 = load %36 : i64
            return")
-        (ir.CompilerIrInstr.Mov 0 (String "abcd") (Str))
-        (ir.CompilerIrInstr.Gep 3 (String "wxyz12345") (I64 1) (I64))
-        (ir.CompilerIrInstr.Mov 5 (String "ab") (Str))
-        (ir.CompilerIrInstr.Mov 5 (String "abc") (Str))
-        (ir.CompilerIrInstr.Mov 8 (String "abcd") (Str))
-        (ir.CompilerIrInstr.Mov 20 (String "") (Str))
-        (ir.CompilerIrInstr.Mov 23 (String "å🙂") (Str))
-        (ir.CompilerIrInstr.Mov 26 (String "abcd") (Str))))))
+        (ir.CompilerIrInstr.Mov 0 (String (box "abcd")) (Str))
+        (ir.CompilerIrInstr.Gep 3 (String (box "wxyz12345")) (I64 1) (I64))
+        (ir.CompilerIrInstr.Mov 5 (String (box "ab")) (Str))
+        (ir.CompilerIrInstr.Mov 5 (String (box "abc")) (Str))
+        (ir.CompilerIrInstr.Mov 8 (String (box "abcd")) (Str))
+        (ir.CompilerIrInstr.Mov 20 (String (box "")) (Str))
+        (ir.CompilerIrInstr.Mov 23 (String (box "å🙂")) (Str))
+        (ir.CompilerIrInstr.Mov 26 (String (box "abcd")) (Str))))))
 
 ;; The literal the rewrite put in `dst`'s definition, or -1 when it is still a
 ;; `Load` (or anything else).
@@ -64266,7 +64297,10 @@ done:
         (ir.compiler-ir-label "sl_data")
         (opt-test-instrs-with-tail
           (irt.instrs (string.copy (& case.body)))
-          (ir.CompilerIrInstr.Mov 0 (StrDesc (string.copy (& case.text))) (Str)))))
+          (ir.CompilerIrInstr.Mov
+            0
+            (StrDesc (box (string.copy (& case.text))))
+            (Str)))))
     (string.copy (& case.params))
     (string.copy (& case.expected))
     (string.copy (& case.label))))
@@ -64609,7 +64643,7 @@ done:
           (opt-test-instrs-with-tail
             (irt.instrs
               "%2 = load %1 : (Ptr u8)\n%3 = gep %2, 0 : u8\n%4 = load %3 : u32\nreturn")
-            (ir.CompilerIrInstr.Gep 1 (StrDesc "abcd") (I64 0) (U8)))))
+            (ir.CompilerIrInstr.Gep 1 (StrDesc (box "abcd")) (I64 0) (U8)))))
       ""
       "%4 = mov 1684234849 : u32"
       "direct literal descriptor")
@@ -64619,7 +64653,7 @@ done:
           (ir.compiler-ir-label "direct_word")
           (opt-test-instrs-with-tail
             (irt.instrs "%4 = load %1 : i64\nreturn")
-            (ir.CompilerIrInstr.Gep 1 (String "abcdefgh") (I64 0) (U8)))))
+            (ir.CompilerIrInstr.Gep 1 (String (box "abcdefgh")) (I64 0) (U8)))))
       ""
       "%4 = mov 7523094288207667809 : i64"
       "direct literal data word folds to bytes")
@@ -64630,7 +64664,7 @@ done:
           (opt-test-instrs-with-tail
             (irt.instrs
               "%1 = gep %0, 0 : u8\n%2 = load %1 : (Ptr u8)\njump sl_data_next")
-            (ir.CompilerIrInstr.Mov 0 (StrDesc "abcd") (Str))))
+            (ir.CompilerIrInstr.Mov 0 (StrDesc (box "abcd")) (Str))))
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "sl_data_next")
           (irt.instrs "%3 = gep %2, 1 : u8\n%4 = load %3 : u16\nreturn")))
@@ -66061,7 +66095,8 @@ done:
     [plain-args : ir.CompilerIrCallArgs (One (Var 4))]
     ;; `(& lp_g1)` handed to the same callee: its parameter writes now reach the
     ;; cell, so the proof has to fail even though the callee is unchanged.
-    [addr-args : ir.CompilerIrCallArgs (Two (Var 4) (GlobalAddr symbols.g1))]
+    [addr-args : ir.CompilerIrCallArgs
+      (ir.compiler-ir-call-args-two (Var 4) (GlobalAddr symbols.g1))]
     [global-bit : i64 (opt.opt-direct-call-clean-global-bit)]
     [memory-bit : i64 (opt.opt-direct-call-clean-memory-bit)]
     ;; (a) summary proves no global write: both cells promote across the call
@@ -66871,7 +66906,11 @@ done:
     (opt-test-instr-seq-prepend
       (AddrOf (+ first 1) first 0)
       (opt-test-instr-seq-prepend
-        (Call (+ first 2) ctor (Two length (Var (+ first 1))) (I64))
+        (Call
+          (+ first 2)
+          ctor
+          (ir.compiler-ir-call-args-two length (Var (+ first 1)))
+          (I64))
         (opt-test-instr-seq-prepend
           (Call (+ first 3) allocator (One (I64 16)) (I64))
           (opt-test-instr-seq-prepend
@@ -71244,7 +71283,8 @@ return 0" true)
         [f (opt-cm-elem-function lp.callee (opt-cm-elem-length-instrs))]
         (opt-gc-test-functions2 f (opt-lp-test-writer-function lp)))]
     [plain-args : ir.CompilerIrCallArgs (One (Var 4))]
-    [addr-args : ir.CompilerIrCallArgs (Two (Var 4) (GlobalAddr lp.g1))]
+    [addr-args : ir.CompilerIrCallArgs
+      (ir.compiler-ir-call-args-two (Var 4) (GlobalAddr lp.g1))]
     [promoted : ir.CompilerIrBlockList
       (opt-lp-promoted-with-clean-map
         lp
@@ -75148,7 +75188,7 @@ done:
       (opt-bit-test-binop-matches?
         (opt-block-instr-at mask-block 1)
         19
-        (Shr (U64))
+        (ShrU64)
         (Var 16)
         (Var 21))
       (opt-bit-test-binop-matches?
@@ -80475,7 +80515,7 @@ done:
       (cond
         [(= mode 3) (Nil)]
         [(= callee cbi.compiler-builtin-id-tl-array-zero)
-          (Two
+          (ir.compiler-ir-call-args-two
             target
             (I64
               (if (= mode 2)
@@ -84521,8 +84561,8 @@ done:
       (BinOp
         3
         (if right?
-          (Shr count-ty)
-          (Shl count-ty))
+          (ir.compiler-ir-binop-shr (& count-ty))
+          (ir.compiler-ir-binop-shl (& count-ty)))
         (Var 0)
         count
         ty)]
@@ -84850,7 +84890,8 @@ done:
             "wide_power")]
         [_ false])
       (match out
-        [(BinOp 9 (Shl _) (Var 7) (I64 shift) _) (= shift power)]
+        [(BinOp 9 op (Var 7) (I64 shift) _)
+          (and (ir.compiler-ir-binop-shl? (& op)) (= shift power))]
         [_ false])
       (opt-const-divisor-test-is-global?
         (let
@@ -84901,7 +84942,7 @@ done:
         copies
         counts
         (irt.instr "%9 = mul %7, %5 : i64")))
-      [(BinOp 9 (Shl _) (Var 7) (I64 34) _) true]
+      [(BinOp 9 op (Var 7) (I64 34) _) (ir.compiler-ir-binop-shl? (& op))]
       [_ false])))
 
 ;; A function SSA construction gave up on: `(set! x big)` on parameter %0 is
@@ -84931,7 +84972,8 @@ done:
             (for [index
               (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
               (match (ir.compiler-ir-instr-seq-borrow instrs index)
-                [(BinOp _ (Shl _) _ _ _) (+= shifts 1)]
+                [(BinOp _ op _ _ _)
+                  (when (ir.compiler-ir-binop-shl? op) (+= shifts 1))]
                 [_ unit]))])]
       [_ (set! shifts -1)])
     (= shifts 0)))
@@ -84946,7 +84988,7 @@ done:
       copies
       counts
       (irt.instr "%9 = mul @wide_power, @wide_power : i64")))
-    [(BinOp 9 (Shl _) (Global _) (I64 34) _) true]
+    [(BinOp 9 op (Global _) (I64 34) _) (ir.compiler-ir-binop-shl? (& op))]
     [_ false]))
 
 (test
@@ -85080,8 +85122,8 @@ done:
             (cond
               [(= mode 13) (Div)]
               [(= mode 14) (Mod)]
-              [(= mode 15) (Shl (I64))]
-              [else (Shr (I64))])
+              [(= mode 15) (ShlI64)]
+              [else (ShrI64)])
             (I64 60)
             (Var 2)
             (I64))))
@@ -85138,7 +85180,7 @@ done:
         (ir.CompilerIrInstr.Call
           4
           (opt-pcd-test-pure)
-          (Two
+          (ir.compiler-ir-call-args-two
             (Var 0)
             (Var
               (if (>= mode 6)
@@ -85613,8 +85655,8 @@ done:
                           [(= mode 5) (BitXor)]
                           [(= mode 6) (Div)]
                           [(= mode 7) (Mod)]
-                          [(= mode 8) (Shl (I64))]
-                          [else (Shr (I64))])
+                          [(= mode 8) (ShlI64)]
+                          [else (ShrI64)])
                         (Var 2)
                         (I64 2)
                         (I64))))
@@ -86374,35 +86416,26 @@ done:
 (test
   optimizer-loop-rewrites-share-the-binop-fault-rule
   (let
-    [i64-ty : ast.AstType (I64)]
     [dynamic : ir.CompilerIrValue (Var 7)]
     (test.assert-true
-      (opt-fault-rule-case?
-        (Shl (ast.clone-ast-type (& i64-ty)))
-        (I64 63)
-        true
-        true)
+      (opt-fault-rule-case? (ShlI64) (I64 63) true true)
       "a literal in-range shift cannot fault")
     (test.assert-true
       (opt-fault-rule-case?
-        (Shl (ast.clone-ast-type (& i64-ty)))
+        (ShlI64)
         (ir.compiler-ir-clone-value (& dynamic))
         false
         false)
       "a dynamic shl count can fault")
     (test.assert-true
       (opt-fault-rule-case?
-        (Shr (ast.clone-ast-type (& i64-ty)))
+        (ShrI64)
         (ir.compiler-ir-clone-value (& dynamic))
         false
         false)
       "a dynamic shr count can fault")
     (test.assert-true
-      (opt-fault-rule-case?
-        (Shl (ast.clone-ast-type (& i64-ty)))
-        (I64 64)
-        false
-        false)
+      (opt-fault-rule-case? (ShlI64) (I64 64) false false)
       "an out-of-range literal count faults")
     (test.assert-true
       (opt-fault-rule-case?
@@ -89596,7 +89629,10 @@ inl.entry.0.cont:
     [blocks (irt.blocks "entry:\nstore @capture_a, 9 : i64\nreturn %0")]
     [name (ir.compiler-ir-symbol "capture_a")]
     [args : (Array ir.CompilerIrCallArgs 3)
-      (array (Nil) (One (Global name)) (Two (GlobalAddr name) (I64 10)))]
+      (array
+        (Nil)
+        (One (Global name))
+        (ir.compiler-ir-call-args-two (GlobalAddr name) (I64 10)))]
     (for [index (iterator.range 0 (array-length args))]
       (let
         [plan
@@ -89677,7 +89713,7 @@ inl.entry.0.cont:
                         "entry:\n"
                         (string.copy (array-ref bodies body))))]
                   [args
-                    (ir.CompilerIrCallArgs.Two
+                    (ir.compiler-ir-call-args-two
                       (Global (ir.compiler-ir-symbol "capture_a"))
                       (Var 0))]
                   [plan
@@ -91282,7 +91318,7 @@ inl.entry.0.cont:
           (&mut b1-builder)
           (ir.CompilerIrInstr.Mov
             0
-            (ir.CompilerIrValue.String "hello")
+            (ir.CompilerIrValue.String (box "hello"))
             (ast.AstType.String)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b1-builder)
@@ -91356,7 +91392,7 @@ inl.entry.0.cont:
           table
           (ir.CompilerIrInstr.Mov
             0
-            (ir.CompilerIrValue.String "hello")
+            (ir.CompilerIrValue.String (box "hello"))
             (ast.AstType.String)))]
       [t1 : opt.OptExprTable
         (match r0
@@ -91430,7 +91466,7 @@ inl.entry.0.cont:
           (&mut b0-builder)
           (ir.CompilerIrInstr.Mov
             2
-            (ir.CompilerIrValue.String "hi")
+            (ir.CompilerIrValue.String (box "hi"))
             (ast.AstType.String)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b0-builder)

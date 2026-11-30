@@ -291,7 +291,7 @@ source tests/spmd/native_slice_multi_output_i64.tl
 mode avx2 avx512
 opt 2
 in fn _tl_native_slice_multi_output_i64_map_two_outputs
-count = 4 ^[[:space:]]+call[[:space:]]+(tl_oob_abort|\.L_tl_abort_tl_oob_abort_at)$
+count = 4 ^[[:space:]]+call[[:space:]]+(tl_oob_abort|\.L_tl_abort_tl_oob_abort_at|tl_abort_thunk\.o\.[^[:space:]]+)$
 contains vpaddq
 contains vpsubq
 if-mode avx2

@@ -9479,6 +9479,119 @@
           3)]
       [else 2])))
 
+;; Bytes of the displacement or immediate [s,e): 0 for none, 1 for a decimal
+;; in [-128, 127], else 4.
+(define (compiler-backend-cold-island-number-bytes
+  [data : (Ptr u8)]
+  [s : i64]
+  [e : i64]) : i64
+  (let
+    [i : i64
+      (if (and
+        (< s e)
+        (= (be_state.compiler-backend-peephole-byte-at data s) 45))
+        (+ s 1)
+        s)]
+    [value : i64 0]
+    (when (>= s e) (return 0))
+    (when (or (>= i e) (> (- e i) 3)) (return 4))
+    (for [k (iterator.range i e)]
+      (let
+        [c : i64 (be_state.compiler-backend-peephole-byte-at data k)]
+        (when (or (< c 48) (> c 57)) (return 4))
+        (set! value (+ (* value 10) (- c 48)))))
+    (if (<= value 127)
+      1
+      4)))
+
+;; An upper bound on the encoded size of instruction [s,e), from its mnemonic
+;; and operand shape alone: island reach needs no exact size, since the
+;; assembler relaxes a jcc that ends up out of rel8 range.
+(define (compiler-backend-cold-island-insn-bound
+  [data : (Ptr u8)]
+  [s : i64]
+  [e : i64]) : i64
+  (let
+    [me : i64 (compiler-backend-cold-token-end data s e)]
+    [c0 : i64 (be_state.compiler-backend-peephole-byte-at data s)]
+    [vec? : bool false]
+    [ind? : bool false]
+    [mem : i64 0]
+    [imm : i64 0]
+    [op : i64 (+ me 1)]
+    [i : i64 (+ me 1)]
+    (when (>= me e) (return 3))
+    (when
+      (or
+        (compiler-backend-cold-prefix? data s me "movabs")
+        (compiler-backend-cold-prefix? data s me "rep")
+        (compiler-backend-cold-prefix? data s me "lock"))
+      (return 15))
+    (while (< i e)
+      (let
+        [c : i64 (be_state.compiler-backend-peephole-byte-at data i)]
+        (cond
+          [(= c 37)
+            (when
+              (and
+                (< (+ i 3) e)
+                (=
+                  (be_state.compiler-backend-peephole-byte-at data (+ i 2))
+                  109)
+                (=
+                  (be_state.compiler-backend-peephole-byte-at data (+ i 3))
+                  109))
+              (set! vec? true))]
+          [(= c 42) (set! ind? true)]
+          [(= c 44) (set! op (+ i 1))]
+          [(= c 36)
+            (let
+              [end : i64
+                (be_operand.compiler-backend-peephole-scan-byte-range
+                  data
+                  (+ i 1)
+                  e
+                  44)]
+              (set!
+                imm
+                (compiler-backend-cold-island-number-bytes data (+ i 1) end)))]
+          [(= c 40)
+            (let
+              [a : i64 op]
+              (while (and
+                (< a i)
+                (= (be_state.compiler-backend-peephole-byte-at data a) 32))
+                (+= a 1))
+              (set!
+                mem
+                (+
+                  1
+                  (if (= a i)
+                    1
+                    (compiler-backend-cold-island-number-bytes data a i)))))]
+          [else unit]))
+      (+= i 1))
+    (cond
+      [(or (= c0 106) (compiler-backend-cold-prefix? data s me "call"))
+        (if ind?
+          (+ 3 mem)
+          6)]
+      [vec?
+        (+
+          6
+          mem
+          (if (> imm 0)
+            1
+            0))]
+      [else
+        (+
+          4
+          (if (= (be_state.compiler-backend-peephole-byte-at data (- me 1)) 119)
+            1
+            0)
+          mem
+          imm)])))
+
 (define (compiler-backend-cold-island-line-bytes
   [v : (& v be_state.CompilerBackendPeepholeLineVec)]
   [i : i64]) : i64
@@ -9493,11 +9606,10 @@
       (if (= (compiler-backend-cold-island-class data s e) 2)
         (let
           [first : i64 (compiler-backend-cold-line-first data s e)]
-          (compiler-backend-outline-insn-bytes
+          (compiler-backend-cold-island-insn-bound
             data
             first
-            (compiler-backend-cold-line-last data first e)
-            0))
+            (compiler-backend-cold-line-last data first e)))
         0))))
 
 ;; The insertion line after the unconditional transfer on line `i`, or -1.
@@ -9592,8 +9704,11 @@
   (let
     [n : i64 v.len]
     [moved : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
+    ;; Neighbouring stubs scan the same lines, so each line's size and
+    ;; insertion point is found once: bytes + 1 and line + 2, 0 if not yet.
+    [line-bytes : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
+    [line-after : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
     [place : (__tl_dyn-array i64) (__tl_make-array i64 (+ plan.stubs 1))]
-    [stub-bytes : (__tl_dyn-array i64) (__tl_make-array i64 (+ plan.stubs 1))]
     [at : (__tl_dyn-array i64)
       (__tl_make-array i64 (+ (* plan.stubs 2) plan.flushes 2))]
     [from : (__tl_dyn-array i64)
@@ -9605,12 +9720,7 @@
     [island : i64 0]
     (for [m (iterator.range 0 plan.stubs)]
       (for [i (iterator.range (array-ref plan.jcc m) (array-ref plan.target m))]
-        (set! (array-ref moved i) 1))
-      (for [i
-        (iterator.range (+ (array-ref plan.jcc m) 1) (array-ref plan.target m))]
-        (+=
-          (array-ref stub-bytes m)
-          (compiler-backend-cold-island-line-bytes v i))))
+        (set! (array-ref moved i) 1)))
     ;; Stubs past the group's last closing line follow its last record.
     (for [f (iterator.range 0 (+ plan.flushes 1))]
       (let
@@ -9657,10 +9767,21 @@
                           (& (array-ref plan.inverse island)))
                         0))
                     (+= bytes 6))
-                  (+= bytes (compiler-backend-cold-island-line-bytes v i)))
-                (set!
-                  found
-                  (compiler-backend-cold-island-after v (& moved) i coff?))
+                  (begin
+                    (when
+                      (= (array-ref line-bytes i) 0)
+                      (set!
+                        (array-ref line-bytes i)
+                        (+ (compiler-backend-cold-island-line-bytes v i) 1)))
+                    (+= bytes (- (array-ref line-bytes i) 1))))
+                (when
+                  (= (array-ref line-after i) 0)
+                  (set!
+                    (array-ref line-after i)
+                    (+
+                      (compiler-backend-cold-island-after v (& moved) i coff?)
+                      2)))
+                (set! found (- (array-ref line-after i) 2))
                 (+= i 1))
               (when
                 (and (>= found 0) (not (= found run-at)))
@@ -9672,7 +9793,11 @@
                   (< found close)
                   (<= (+ bytes pending) compiler-backend-cold-island-reach))
                 (set! (array-ref place k) found)
-                (+= pending (array-ref stub-bytes k))
+                (for [i
+                  (iterator.range
+                    (+ (array-ref plan.jcc k) 1)
+                    (array-ref plan.target k))]
+                  (+= pending (compiler-backend-cold-island-line-bytes v i)))
                 (if (and
                   (> count 0)
                   (= (array-ref at (- count 1)) found)
@@ -10145,31 +10270,30 @@
   [s : i64]
   [e : i64]
   [coff? : bool]) : bool
-  (let
-    [names : (Array String 8)
-      (array "movq" "movl" "movslq" "movsbq" "movswq" "movzbl" "movzwl" "xchgq")]
-    (for [k (iterator.range 0 8)]
-      (when
-        (be_operand.compiler-backend-peephole-range-eq?
-          data
-          s
-          e
-          (& (array-ref names k)))
-        (return true)))
+  (or
+    (be_operand.compiler-backend-peephole-range-eq? data s e "movq")
+    (be_operand.compiler-backend-peephole-range-eq? data s e "movl")
+    (be_operand.compiler-backend-peephole-range-eq? data s e "movslq")
+    (be_operand.compiler-backend-peephole-range-eq? data s e "movsbq")
+    (be_operand.compiler-backend-peephole-range-eq? data s e "movswq")
+    (be_operand.compiler-backend-peephole-range-eq? data s e "movzbl")
+    (be_operand.compiler-backend-peephole-range-eq? data s e "movzwl")
+    (be_operand.compiler-backend-peephole-range-eq? data s e "xchgq")
     (and
       (not coff?)
       (or
         (be_operand.compiler-backend-peephole-range-eq? data s e "pushq")
         (be_operand.compiler-backend-peephole-range-eq? data s e "popq")))))
 
-;; The thunk spelling of operand [s,e), or "" when it names a symbol, %rip or
-;; %rsp as a value. Every letter run must be a `%` register.
-(define (compiler-backend-abort-thunk-operand
-  [src : (& src str)]
+;; The shape of thunk operand [s,e): -2 when it names a symbol, %rip, %rsp as
+;; a value or the red zone, -1 when the thunk spells it unchanged, else the
+;; index of the `(` of its `N(%rsp...` base. Every letter run must be a `%`
+;; register.
+(define (compiler-backend-abort-thunk-operand-shape
   [data : (Ptr u8)]
   [s : i64]
-  [e : i64]) : String
-  (when (>= s e) (return ""))
+  [e : i64]) : i64
+  (when (>= s e) (return -2))
   (let
     [reg? : bool false]
     [paren : i64 -1]
@@ -10189,30 +10313,42 @@
                   "%rsp"))
               (if (and (> i s) (= i (+ paren 1)))
                 (set! rsp-base? true)
-                (return "")))
+                (return -2)))
             (set! reg? true)]
-          [(and (>= c 97) (<= c 122)) (when (not reg?) (return ""))]
+          [(and (>= c 97) (<= c 122)) (when (not reg?) (return -2))]
           [(and (>= c 48) (<= c 57)) unit]
           [(= c 40)
-            (when (>= paren 0) (return ""))
+            (when (>= paren 0) (return -2))
             (set! paren i)
             (set! reg? false)]
           [(or (= c 36) (= c 45) (= c 41) (= c 44)) (set! reg? false)]
-          [else (return "")])))
-    (if rsp-base?
-      (let
-        [disp : i64
-          (if (> paren s)
-            (compiler-backend-rsp-rebase-parse-int data s paren)
-            0)]
-        ;; The thunk's return address lands below %rsp first, so a red-zone
-        ;; operand would be read after the call overwrote it.
-        (if (< disp 0)
-          ""
-          (str_cat.str-cat
-            (string.int->string (+ disp 8))
-            (string.substring src paren (- e paren)))))
-      (string.substring src s (- e s)))))
+          [else (return -2)])))
+    (cond
+      [(not rsp-base?) -1]
+      ;; The thunk's return address lands below %rsp first, so a red-zone
+      ;; operand would be read after the call overwrote it.
+      [(and
+          (> paren s)
+          (< (compiler-backend-rsp-rebase-parse-int data s paren) 0))
+        -2]
+      [else paren])))
+
+;; The thunk spelling of a rebased `N(%rsp...)` operand [s,e) whose `(` is at
+;; `paren`.
+(define (compiler-backend-abort-thunk-rebased-operand
+  [src : (& src str)]
+  [data : (Ptr u8)]
+  [s : i64]
+  [paren : i64]
+  [e : i64]) : String
+  (str_cat.str-cat
+    (string.int->string
+      (+
+        (if (> paren s)
+          (compiler-backend-rsp-rebase-parse-int data s paren)
+          0)
+        8))
+    (string.substring src paren (- e paren))))
 
 ;; The thunk line of stub line [s,e) (`    mnemonic operands`), or "".
 (define (compiler-backend-abort-thunk-line
@@ -10230,9 +10366,13 @@
         (>= m e)
         (not (compiler-backend-abort-thunk-mnemonic? data (+ s 4) m coff?)))
       (return ""))
+    ;; Built only from the first operand the thunk spells differently; until
+    ;; then the line's own text is the thunk line.
     (let
-      [out : String (string.substring src s (- (+ m 1) s))]
+      [out : String ""]
+      [plain? : bool true]
       [a : i64 (+ m 1)]
+      [sep : i64 m]
       [depth : i64 0]
       (for [i (iterator.range (+ m 1) (+ e 1))]
         (let
@@ -10245,28 +10385,58 @@
             [(= c 41) (-= depth 1)]
             [(and (= c 44) (= depth 0))
               (let
-                [op : String
-                  (compiler-backend-abort-thunk-operand src data a i)]
-                (when (string.eq (& op) "") (return ""))
-                (set!
-                  out
-                  (str_cat.str-cat
-                    out
-                    (if (= a (+ m 1))
-                      ""
-                      ", ")
-                    op))
-                (set!
-                  a
-                  (if (and
+                [shape : i64
+                  (compiler-backend-abort-thunk-operand-shape data a i)]
+                [spaced? : bool
+                  (and
                     (< (+ i 1) e)
                     (=
                       (be_state.compiler-backend-peephole-byte-at data (+ i 1))
-                      32))
+                      32))]
+                (when (= shape -2) (return ""))
+                (let
+                  [op : String
+                    (if (>= shape 0)
+                      (compiler-backend-abort-thunk-rebased-operand
+                        src
+                        data
+                        a
+                        shape
+                        i)
+                      "")]
+                  (cond
+                    [(not plain?)
+                      (set!
+                        out
+                        (str_cat.str-cat
+                          out
+                          ", "
+                          (if (>= shape 0)
+                            op
+                            (string.substring src a (- i a)))))]
+                    [(or (>= shape 0) (and (< i e) (not spaced?)))
+                      (set! plain? false)
+                      (set!
+                        out
+                        (str_cat.str-cat
+                          (string.substring src s (- sep s))
+                          (if (= a (+ m 1))
+                            " "
+                            ", ")
+                          (if (>= shape 0)
+                            op
+                            (string.substring src a (- i a)))))]
+                    [else unit]))
+                (set! sep i)
+                (set!
+                  a
+                  (if spaced?
                     (+ i 2)
                     (+ i 1))))]
             [else unit])))
-      out)))
+      (if plain?
+        (string.substring src s (- e s))
+        out))))
 
 ;; The symbol of a thunk body: `tl_abort_thunk.<kind letter>.` and the body
 ;; with each line's indent dropped, `%` dropped, newline `_`, space `.`,

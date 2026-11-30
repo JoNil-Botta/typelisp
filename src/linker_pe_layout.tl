@@ -1,0 +1,352 @@
+(import compiler_runtime_bindings as runtime)
+(import linker_static_graph as graph)
+(import linker_pe_input as input)
+(import linker_pe_imports as imp)
+(import stdlib.byte_le as le)
+(import stdlib.iterator)
+(import stdlib.sort)
+
+;; A fixed-base AMD64 console image follows the driver's /DYNAMICBASE:NO ABI.
+;; Each class has one output section. Contributions retain their graph identity.
+(define base-va : i64
+  0x140000000)
+(define pe : i64
+  64)
+(define optional : i64
+  88)
+(define table : i64
+  328)
+(define class-count : i64
+  10)
+(define section-names : (Array String 11)
+  (array
+    ""
+    ".text"
+    ".rdata"
+    ".data"
+    ".bss"
+    ".pdata"
+    ".xdata"
+    ".rsrc"
+    ".tls"
+    ".CRT"
+    ".idata"))
+(define permissions : (Array i64 11)
+  (array
+    0
+    0x60000020
+    0x40000040
+    0xc0000040
+    0xc0000080
+    0x40000040
+    0x40000040
+    0x40000040
+    0xc0000040
+    0x40000040
+    0xc0000040))
+
+(defstruct Span
+  (size i64)
+  (rva i64)
+  (file i64)
+  (raw-size i64)
+  (number i64)
+  (alignment i64))
+
+(defstruct Plan
+  (sections (Array Span 11))
+  (count i64)
+  (headers i64)
+  (size i64)
+  (file-size i64)
+  (tls-init i64))
+
+(defstruct TlsClaim
+  (address i64)
+  (index i64)
+  (initialized i64)
+  (alignment i64)
+  (first-callback i64))
+
+(defenum ResultPlan
+  (Ok Plan)
+  (Err String))
+
+(define (order [g : (& g graph.Graph)]) : (__tl_dyn-array i64)
+  (let
+    [n g.sections.len]
+    [rows (__tl_make-array i64 n)]
+    [scratch (__tl_make-array i64 n)]
+    [width : i64 1]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref rows i) i))
+    (while (< width n)
+      (let
+        [a : i64 0]
+        (while (< a n)
+          (let
+            [mid
+              (if (< (+ a width) n)
+                (+ a width)
+                n)]
+            [end
+              (if (< (+ mid width) n)
+                (+ mid width)
+                n)]
+            [left a]
+            [right mid]
+            (for [i (iterator.range a end)]
+              (if (and
+                (< right end)
+                (or
+                  (= left mid)
+                  (sort.string-less-borrowed?
+                    (& (array-ref g.sections.slots (array-ref rows right)).name)
+                    (& (array-ref g.sections.slots (array-ref rows left)).name))))
+                (begin
+                  (set! (array-ref scratch i) (array-ref rows right))
+                  (+= right 1))
+                (begin
+                  (set! (array-ref scratch i) (array-ref rows left))
+                  (+= left 1))))
+            (set! a end)))
+        (set! scratch (replace! rows scratch))
+        (set! width (* 2 width))))
+    rows))
+
+(define (plan! [g : (&mut g graph.Graph)]) : ResultPlan
+  (let
+    [p (Plan (make-array Span 11) 0 0 4096 0 0)]
+    [rows (order g)]
+    (for [i (iterator.range 0 g.sections.len)]
+      (let
+        [s : (&mut g graph.LinkSection)
+          (&mut (array-ref g.sections.slots (array-ref rows i)))]
+        (when
+          s.live
+          (unless
+            (and (> s.class 0) (<= s.class class-count))
+            (return (Err "invalid live section class")))
+          (let
+            [r : (&mut p Span) (&mut (array-ref p.sections s.class))]
+            (when
+              (and (= s.class input.resource) (> r.size 0) (> s.size 0))
+              (return (Err "multiple manifest resource trees")))
+            (when
+              (and (= s.class input.pdata) (!= (% s.size 12) 0))
+              (return (Err "partial runtime function")))
+            (set!
+              s.offset
+              (imp.align
+                r.size
+                (if (= s.class input.pdata)
+                  4
+                  s.alignment)))
+            (set! r.size (+ s.offset s.size))
+            (when
+              (and (= s.class input.tls) (> (array-length s.bytes) 0))
+              (set! p.tls-init r.size))
+            (when (> s.alignment r.alignment) (set! r.alignment s.alignment))
+            (when
+              (> r.size input.max-bytes)
+              (return (Err "PE section exceeds size limit")))))))
+    (for [c (iterator.range 1 (+ class-count 1))]
+      (when (> (array-ref p.sections c).size 0) (+= p.count 1)))
+    (set! p.headers (imp.align (+ table (* p.count 40)) 512))
+    (set! p.file-size p.headers)
+    (let
+      [number : i64 0]
+      (for [c (iterator.range 1 (+ class-count 1))]
+        (let
+          [r : (&mut p Span) (&mut (array-ref p.sections c))]
+          (when
+            (> r.size 0)
+            (+= number 1)
+            (set! r.number number)
+            (set! r.rva p.size)
+            (set! p.size (+ p.size (imp.align r.size 4096)))
+            (unless
+              (= c input.bss)
+              (set! r.file p.file-size)
+              (set! r.raw-size (imp.align r.size 512))
+              (+= p.file-size r.raw-size))))))
+    (when
+      (> p.size input.max-bytes)
+      (return (Err "PE image exceeds size limit")))
+    (Ok p)))
+
+(define (rva [g : (& g graph.Graph)] [p : (& Plan)] [id : i64]) : i64
+  (let
+    [sym : (& g graph.LinkSymbol) (& (array-ref g.symbols.slots id))]
+    [s : (& g graph.LinkSection) (& (array-ref g.sections.slots sym.section))]
+    (+ (array-ref p.sections s.class).rva s.offset sym.value)))
+
+(define (relocate! [g : (&mut g graph.Graph)] [p : (& Plan)]) : graph.Status
+  (for [i (iterator.range 1 g.sections.len)]
+    (let
+      [s : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
+      [source
+        (+
+          (if s.live
+            (array-ref p.sections s.class).rva
+            0)
+          s.offset)]
+      [edge
+        (if s.live
+          s.first-edge
+          -1)]
+      (while (>= edge 0)
+        (let
+          [e : (& g graph.LinkEdge) (& (array-ref g.edges.slots edge))]
+          [id (graph.winner g e.symbol)]
+          [k e.kind]
+          [at e.offset]
+          [v : i64 0]
+          (when (< id 0) (return (Err "unresolved relocation")))
+          (let
+            [sym : (& g graph.LinkSymbol) (& (array-ref g.symbols.slots id))]
+            [absolute? (= sym.section graph.absolute)]
+            [c : i64 0]
+            (unless
+              absolute?
+              (when
+                (or
+                  (< sym.section 0)
+                  (not (array-ref g.sections.slots sym.section).live))
+                (return (Err "relocation to unselected section")))
+              (set! c (array-ref g.sections.slots sym.section).class)
+              (when
+                (and (= c input.pdata) (!= k 10))
+                (return (Err "address relocation into sorted .pdata"))))
+            (set!
+              v
+              (if absolute?
+                sym.value
+                (rva g p id)))
+            (let
+              [out : (&mut g (__tl_dyn-array u8))
+                (&mut (array-ref g.sections.slots i).bytes)]
+              (cond
+                [(= k 1)
+                  (let
+                    [add (le.read-u64 out at)]
+                    [va
+                      (+
+                        v
+                        (if absolute?
+                          0
+                          base-va))]
+                    (when
+                      (or (> add (- 9223372036854775807 va)) (< add (- 0 va)))
+                      (return (Err "ADDR64 overflow")))
+                    (le.set-u64! out at (+ va add)))]
+                [(= k 10)
+                  (let
+                    [num
+                      (+ (le.read-u16 out at) (array-ref p.sections c).number)]
+                    (when
+                      (or absolute? (> num 65535))
+                      (return (Err "invalid SECTION relocation")))
+                    (le.set-u16! out at num))]
+                [else
+                  (let
+                    [add (cast (cast (le.read-u32 out at) : i32) : i64)]
+                    (cond
+                      [(= k 2) (unless absolute? (+= v base-va))]
+                      [(= k 3)
+                        (when
+                          absolute?
+                          (return (Err "absolute ADDR32NB target")))]
+                      [(and (>= k 4) (<= k 9))
+                        (when absolute? (return (Err "absolute REL32 target")))
+                        (set! v (- v (+ source at k)))]
+                      [(= k 11)
+                        (when absolute? (return (Err "absolute SECREL target")))
+                        (set! v (- v (array-ref p.sections c).rva))]
+                      [else (return (Err "unsupported AMD64 relocation"))])
+                    (+= v add)
+                    (unless
+                      (if (and (>= k 4) (<= k 9))
+                        (and (>= v -2147483648) (<= v 2147483647))
+                        (and (>= v 0) (<= v 4294967295)))
+                      (return (Err "AMD64 relocation overflow")))
+                    (le.set-u32! out at v))])))
+          (set! edge e.next)))))
+  (Ok))
+
+(define (directory!
+  [out : (&mut (__tl_dyn-array u8))]
+  [index : i64]
+  [address : i64]
+  [size : i64]) : unit
+  (let
+    [at (+ optional 112 (* index 8))]
+    (le.set-u32! out at address)
+    (le.set-u32! out (+ at 4) size)))
+
+(define (headers!
+  [out : (&mut (__tl_dyn-array u8))]
+  [p : (& p Plan)]
+  [entry : i64]
+  [imports : (& imp.Directory)]
+  [tls-directory : i64]) : unit
+  (le.set-u16! out 0 0x5a4d)
+  (le.set-u32! out 60 pe)
+  (le.set-u32! out pe 0x4550)
+  (le.set-u16! out (+ pe 4) 0x8664)
+  (le.set-u16! out (+ pe 6) p.count)
+  (le.set-u16! out (+ pe 20) 240)
+  (le.set-u16! out (+ pe 22) 0x23)
+  (le.set-u16! out optional 0x20b)
+  (le.set-u32! out (+ optional 4) (array-ref p.sections input.code).raw-size)
+  (le.set-u32!
+    out
+    (+ optional 8)
+    (- p.file-size (+ p.headers (array-ref p.sections input.code).raw-size)))
+  (le.set-u32! out (+ optional 12) (array-ref p.sections input.bss).size)
+  (le.set-u32! out (+ optional 16) entry)
+  (le.set-u32! out (+ optional 20) (array-ref p.sections input.code).rva)
+  (le.set-u64! out (+ optional 24) base-va)
+  (le.set-u32! out (+ optional 32) 4096)
+  (le.set-u32! out (+ optional 36) 512)
+  (le.set-u16! out (+ optional 40) 6)
+  (le.set-u16! out (+ optional 48) 6)
+  (le.set-u32! out (+ optional 56) p.size)
+  (le.set-u32! out (+ optional 60) p.headers)
+  (le.set-u16! out (+ optional 68) 3)
+  (le.set-u16! out (+ optional 70) 0x100)
+  (le.set-u64! out (+ optional 72) runtime.windows-stack-reserve)
+  (le.set-u64! out (+ optional 80) 4096)
+  (le.set-u64! out (+ optional 88) 1048576)
+  (le.set-u64! out (+ optional 96) 4096)
+  (le.set-u32! out (+ optional 108) 16)
+  (for [c (iterator.range 1 (+ class-count 1))]
+    (let
+      [r : (& p Span) (& (array-ref p.sections c))]
+      (when
+        (> r.size 0)
+        (let
+          [at (+ table (* (- r.number 1) 40))]
+          (imp.text! out at (& (array-ref section-names c)))
+          (le.set-u32! out (+ at 8) r.size)
+          (le.set-u32! out (+ at 12) r.rva)
+          (le.set-u32! out (+ at 16) r.raw-size)
+          (le.set-u32! out (+ at 20) r.file)
+          (le.set-u32! out (+ at 36) (array-ref permissions c))))))
+  (when
+    (> imports.descriptors 0)
+    (let
+      [id (array-ref p.sections input.idata).rva]
+      (directory! out 1 id imports.descriptors)
+      (directory! out 12 (+ id imports.iat) imports.iat-size)))
+  (directory!
+    out
+    2
+    (array-ref p.sections input.resource).rva
+    (array-ref p.sections input.resource).size)
+  (directory!
+    out
+    3
+    (array-ref p.sections input.pdata).rva
+    (array-ref p.sections input.pdata).size)
+  (when (> tls-directory 0) (directory! out 9 tls-directory 40)))

@@ -44,7 +44,7 @@
             (match (ir.compiler-ir-instr-seq-borrow instrs i)
               [(BinOp _ (Div) _ _ _) (= kind 0)]
               [(BinOp _ (SafeDiv) _ _ _) (= kind 1)]
-              [(BinOp _ (Shl _) _ _ _) (= kind 2)]
+              [(BinOp _ (ShlI64) _ _ _) (= kind 2)]
               [(Call _ _ _ _) (= kind 3)]
               [(BinOp _ (Mul) _ _ _) (= kind 4)]
               [_ false])
@@ -645,8 +645,8 @@
           (cond
             [(= form 0) (Nil)]
             [(= form 1) (One (Var 0))]
-            [(= form 2) (Two (Var 0) (Var 1))]
-            [(= form 3) (Two (Var 1) (Var 0))]
+            [(= form 2) (ir.compiler-ir-call-args-two (Var 0) (Var 1))]
+            [(= form 3) (ir.compiler-ir-call-args-two (Var 1) (Var 0))]
             [else
               (let
                 [xs : (__tl_dyn-array ir.CompilerIrValue)

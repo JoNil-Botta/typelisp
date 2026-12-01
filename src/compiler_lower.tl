@@ -71877,7 +71877,9 @@
       [(Param name ty _)
         (let
           [source-ty : ast.AstType
-            (tc_core.tc-type-without-regions (tc_core.tc-resolve-type ctx ty))]
+            (tc_core.tc-type-without-regions
+              (tc_core.tc-type-strip-invalidate
+                (tc_core.tc-resolve-type ctx ty)))]
           [physical-value : ir.CompilerIrValue (Var physical-index)]
           [classification : LowerCAbiAggregate
             (lower-internal-param-class

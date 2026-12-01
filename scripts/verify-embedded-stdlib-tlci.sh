@@ -245,8 +245,8 @@ if [ -z "${TYPELISP_EMBEDDED_STDLIB_SOURCE_ROOT:-}" ] &&
     [ -s "$BOOTSTRAP_IMAGE_DIR/coverage.txt" ] &&
     [ -s "$BOOTSTRAP_IMAGE_DIR/stdlib.tlci" ] &&
     [ -s "$BOOTSTRAP_IMAGE_DIR/stdlib.tlci.tlch" ] &&
-    IFS='|' read -r _receipt_host _receipt_compiler _receipt_hash < "$BOOTSTRAP_IMAGE_DIR/receipt" &&
-    [ "$_receipt_host" = "$HOST_TARGET" ]; then
+    IFS='|' read -r _receipt_host _receipt_compiler _receipt_hash _receipt_builder < "$BOOTSTRAP_IMAGE_DIR/receipt" &&
+    [ "$_receipt_host" = "$HOST_TARGET" ] && [ -n "$_receipt_builder" ]; then
     _compiler_sha256=$(sha256sum -b < "$COMPILER")
     if [ "$_receipt_compiler" = "${_compiler_sha256%% *}" ]; then
         _receipt_source=$_receipt_hash
@@ -327,10 +327,14 @@ _rc_aux=0
 wait "$_pid_tools" || _rc_tools=$?
 ACTIVE_BG_PIDS=$_pid_aux
 if [ "$_rc_tools" -eq 0 ] && [ -n "$_receipt_source" ]; then
-    # The warmed builder can start the single fresh build while the
-    # independent auxiliary checks finish. Two workers are still active.
-    start_determinism_b
-    ACTIVE_BG_PIDS="$_pid_aux $_pid_build_b"
+    # The builder key binds both the tool cache inputs and the build script.
+    if [ "$_receipt_builder" = "$(sed -n 's/^BUILDER_KEY=//p' "$WORKDIR/tools.env")" ]; then
+        # Overlap the single fresh build with the auxiliary checks.
+        start_determinism_b
+        ACTIVE_BG_PIDS="$_pid_aux $_pid_build_b"
+    else
+        _receipt_source=
+    fi
 fi
 wait "$_pid_aux" || _rc_aux=$?
 ACTIVE_BG_PIDS=$_pid_build_b
@@ -390,7 +394,7 @@ COVERAGE_FLOOR=tools/embedded-stdlib-tlci/coverage-floor.txt
 COVERAGE_LOG=$WORKDIR/coverage.txt
 
 # Phase 2: always build B in its own workdir. A can come from bootstrap's
-# stage2 build if the exact producer and fresh B's source hash both agree.
+# stage2 build if its producer, builder key and source hash match fresh B.
 # Without an eligible receipt the independent A and B builds run concurrently.
 : > "$WORKDIR/build-a.stderr"
 _pid_build_a=
@@ -418,7 +422,8 @@ ACTIVE_BG_PIDS=
 
 _reused_a=0
 if [ "$_rc_build_b" -eq 0 ] && [ -n "$_receipt_source" ]; then
-    if [ "$_receipt_source" = "$(cat "$BUILD_B_DIR/source-hash.txt")" ]; then
+    if [ "$_receipt_source" = "$(cat "$BUILD_B_DIR/source-hash.txt")" ] &&
+        [ "$_receipt_builder" = "$(cat "$BUILD_B_DIR/builder-key.txt")" ]; then
         cp "$BOOTSTRAP_IMAGE_DIR/stdlib.tlci" "$IMAGE_A"
         cp "$BOOTSTRAP_IMAGE_DIR/stdlib.tlci.tlch" "$ENVELOPE_A"
         cp "$BOOTSTRAP_IMAGE_DIR/coverage.txt" "$COVERAGE_LOG"
@@ -453,7 +458,7 @@ fi
 if [ "$_reused_a" -eq 1 ]; then
     # Keep the canonical artifact and surface outputs from this gate's fresh
     # build available to the loader and downstream compile-profile gate.
-    cp "$BUILD_B_DIR/modules.txt" "$BUILD_B_DIR/source-hash.txt" \
+    cp "$BUILD_B_DIR/modules.txt" "$BUILD_B_DIR/source-hash.txt" "$BUILD_B_DIR/builder-key.txt" \
         "$BUILD_B_DIR/prelude-surface-$HOST_TARGET.rodata" "${EMBEDDED_IMAGE%/*}/"
     cp "$IMAGE_B" "$EMBEDDED_IMAGE"
     cp "$ENVELOPE_B" "$EMBEDDED_IMAGE.tlch"

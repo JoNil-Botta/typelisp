@@ -315,7 +315,8 @@ build_bootstrap_stage2_image() {
     cp "$BOOTSTRAP_EMBEDDED_IMAGE" "$_receipt_dir/stdlib.tlci"
     cp "$BOOTSTRAP_EMBEDDED_IMAGE.tlch" "$_receipt_dir/stdlib.tlci.tlch"
     _source_hash=$(cat "$BOOTSTRAP_EMBEDDED_WORKDIR/source-hash.txt")
-    printf '%s|%s|%s\n' "$HOST_OS" "${_producer_sha256%% *}" "$_source_hash" \
+    _builder_key=$(cat "$BOOTSTRAP_EMBEDDED_WORKDIR/builder-key.txt")
+    printf '%s|%s|%s|%s\n' "$HOST_OS" "${_producer_sha256%% *}" "$_source_hash" "$_builder_key" \
         > "$_receipt_dir/receipt.tmp"
 }
 

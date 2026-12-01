@@ -9,6 +9,7 @@
 ;;   mode 1  `(> b 0)` guard.
 ;;
 ;; Argument 2 is `b`. With b = 0 neither loop divides and the result is 42.
+;; The result is masked to a byte so the exit status is the same on every host.
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -38,4 +39,4 @@
       (if (= mode 0)
         (ne-guard-probe 100000 b 8)
         (gt-guard-probe 100000 b 8))]
-    (+ 42 s)))
+    (bit-and (+ 42 s) 255)))

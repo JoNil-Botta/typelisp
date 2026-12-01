@@ -4862,24 +4862,33 @@
         (compiler-load-join-import-path
           (& (string.copy importer-path))
           (string.copy import-path))]
+      [primary-exists? : bool
+        (match (io.try-file-exists? (& primary))
+          [(OkIoBool exists) exists]
+          ;; Let the checked reader report the failure at the include site.
+          ;; Keep the spelling used by the probe, including any ".." segments.
+          [(ErrIoBool _) (return (Ok primary))])]
       [resolved : String
-        (if (io.file-exists? (string.copy primary))
+        (if (or
+          primary-exists?
+          (not (compiler-load-stdlib-import? import-path)))
           primary
-          (if (compiler-load-stdlib-import? import-path)
-            (let
-              [suffix : String
-                (compiler-load-stdlib-suffix (string.copy import-path))]
-              (match (compiler-load-resolve-stdlib-root
-                (& (string.copy suffix))
-                stdlib-roots)
-                [(CompilerLoadSomePath root-path) root-path]
-                [(CompilerLoadNoPath)
-                  (if (io.file-exists? (string.copy import-path))
-                    import-path
-                    (match (compiler-load-embedded-stdlib-path suffix)
-                      [(CompilerLoadSomePath embedded-path) embedded-path]
-                      [(CompilerLoadNoPath) primary]))]))
-            primary))]
+          (let
+            [suffix : String
+              (compiler-load-stdlib-suffix (string.copy import-path))]
+            (match (compiler-load-resolve-stdlib-root
+              (& (string.copy suffix))
+              stdlib-roots)
+              [(CompilerLoadSomePath root-path) root-path]
+              [(CompilerLoadNoPath)
+                (match (io.try-file-exists? (& import-path))
+                  [(OkIoBool exists)
+                    (if exists
+                      import-path
+                      (match (compiler-load-embedded-stdlib-path suffix)
+                        [(CompilerLoadSomePath embedded-path) embedded-path]
+                        [(CompilerLoadNoPath) primary]))]
+                  [(ErrIoBool _) (return (Ok import-path))])])))]
       (Ok (compiler-load-normalize-path resolved)))))
 
 (define (compiler-load-session-state-dotted-path-cache-clear-ready!

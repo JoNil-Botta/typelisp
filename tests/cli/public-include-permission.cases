@@ -1,0 +1,90 @@
+do none
+opt -
+target linux-x86_64 windows-x86_64
+
+case include-path-missing
+each check compile
+file main.tl
+;; Keep the include away from the start of the source file.
+(include-str contents "data/message.txt")
+(define (main) : i64 0)
+end-file
+file data/other.txt
+searchable parent
+end-file
+run {{each}} "{{dir}}/main.tl" --target {{target}}
+exit 1
+stdout empty
+stderr contains error[E0302]: compiler-load: cannot read include-str data/message.txt
+stderr contains main.tl:2:1
+
+case include-path-searchable
+each check compile
+file main.tl
+;; Keep the include away from the start of the source file.
+(include-str contents "data/message.txt")
+(define (main) : i64 0)
+end-file
+file data/message.txt
+readable include
+end-file
+run {{each}} "{{dir}}/main.tl" --target {{target}}
+exit 0
+stderr empty
+
+case include-path-denied
+hosts linux
+each check compile
+file main.tl
+;; Keep the include away from the start of the source file.
+(include-str contents "data/message.txt")
+(define (main) : i64 0)
+end-file
+file data/message.txt
+readable include
+end-file
+file through-parent.tl
+;; A lexical path segment still has to be traversable on disk.
+(include-str contents "data/../message.txt")
+(define (main) : i64 0)
+end-file
+file message.txt
+readable without traversing data
+end-file
+file verify-denied-include.sh
+set -eu
+compiler=$1
+command=$2
+target=$3
+dir=$4
+parent="$dir/data"
+mode=$(stat -c '%a' "$parent")
+trap 'chmod "$mode" "$parent"' EXIT
+ulimit -c 0
+"$compiler" "$command" "$dir/main.tl" --target "$target" > "$dir/readable.out"
+"$compiler" "$command" "$dir/through-parent.tl" --target "$target" >> "$dir/readable.out"
+chmod a-x "$parent"
+# Privileged runners can traverse a directory despite its search bits.
+if ( : < "$parent/message.txt" ) 2>/dev/null; then
+    echo "Skipping denied include check because this process can traverse $parent"
+    exit 0
+fi
+expect_denied() {
+    source="$dir/$1"
+    status=0
+    "$compiler" "$command" "$source" --target "$target" > "$dir/denied.out" 2> "$dir/denied.err" || status=$?
+    if [ "$status" -ne 1 ] || [ -s "$dir/denied.out" ] ||
+       ! grep -Fq "error[E0302]: compiler-load: cannot read include-str $2" "$dir/denied.err" ||
+       ! grep -Fq "$source:2:1" "$dir/denied.err" ||
+       grep -Fq "tl: file-exists? failed" "$dir/denied.err"; then
+        echo "$command ($target): expected exit 1 and located E0302 for $source, got exit $status" >&2
+        cat "$dir/denied.out" "$dir/denied.err" >&2
+        exit 1
+    fi
+}
+expect_denied main.tl data/message.txt
+expect_denied through-parent.tl data/../message.txt
+end-file
+exec sh "{{dir}}/verify-denied-include.sh" "{{compiler}}" "{{each}}" "{{target}}" "{{dir}}"
+exit 0
+stderr empty

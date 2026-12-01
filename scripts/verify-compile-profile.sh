@@ -705,6 +705,68 @@ stage_readonly_tree() {
     fi
 }
 
+# Build a harness CLI with its original cfgs and roots. The Windows batch
+# plan can hand the same linker a COFF object without writing/reading assembly.
+build_profile_cli() {
+    _pc_label=$1
+    _pc_source=$2
+    _pc_asm=$3
+    _pc_obj=$4
+    _pc_bin=$5
+    _pc_out=$6
+    _pc_err=$7
+    shift 7
+    echo "[compile-profile] compile $_pc_label"
+    if [ "$NL_HOST_OS" = windows ]; then
+        _pc_batch="$_pc_asm.batch"
+        _pc_plan="$_pc_asm.plan"
+        printf '%s|%s|%s\n' "$(batch_path "$_pc_source")" \
+            "$(batch_path "$_pc_obj")" "$(batch_path "$_pc_asm")" > "$_pc_batch"
+        run_logged "$_pc_out" "$_pc_err" "$_pc_label compile failed" \
+            "$COMPILER" compile --batch "$_pc_batch" --windows-coff-plan "$_pc_plan" \
+            --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args) "$@"
+        awk -f scripts/validate-windows-coff-plan.awk "$_pc_batch" "$_pc_plan" \
+            > "$_pc_plan.validated" || fail "$_pc_label returned an invalid COFF plan"
+        IFS='|' read -r _pc_input _pc_kind _pc_selected _pc_reason _pc_object \
+            _pc_assembly _pc_forced _pc_needs_archive < "$_pc_plan.validated"
+        case "$_pc_kind" in
+            coff-object)
+                [ -s "$_pc_obj" ] && [ ! -e "$_pc_asm" ] ||
+                    fail "$_pc_label did not produce only its planned COFF object"
+                ;;
+            assembly)
+                [ -s "$_pc_asm" ] && [ ! -e "$_pc_obj" ] ||
+                    fail "$_pc_label did not produce only its planned assembly"
+                if ! assemble_compiler_output "$COMPILER" "$_pc_label" "$_pc_asm" "$_pc_obj" \
+                    >> "$_pc_out" 2>> "$_pc_err"; then
+                    show_failure_logs "$_pc_out" "$_pc_err"
+                    fail "$_pc_label assembly failed"
+                fi
+                ;;
+        esac
+        _pc_archive=
+        if [ "$_pc_needs_archive" = stdlib-archive ]; then
+            _pc_archive=${TYPELISP_NATIVE_LINK_STDLIB_ARCHIVE:-}
+            [ -f "$_pc_archive" ] || _pc_archive=$(native_link_resolve_stdlib_archive)
+            [ -s "$_pc_archive" ] || fail "$_pc_label is missing its planned stdlib archive"
+        fi
+        if link_native_object "$_pc_label" "$_pc_obj" "$_pc_bin" _tl_start "$_pc_archive" \
+            >> "$_pc_out" 2>> "$_pc_err"; then
+            return
+        fi
+    else
+        run_logged "$_pc_out" "$_pc_err" "$_pc_label compile failed" \
+            "$COMPILER" compile "$_pc_source" -o "$_pc_asm" --target "$NL_BOOTSTRAP_TARGET" \
+            $(native_target_cfg_args) "$@"
+        if assemble_and_link "$COMPILER" "$_pc_label" "$_pc_asm" "$_pc_obj" "$_pc_bin" \
+            >> "$_pc_out" 2>> "$_pc_err"; then
+            return
+        fi
+    fi
+    show_failure_logs "$_pc_out" "$_pc_err"
+    fail "$_pc_label link failed"
+}
+
 # surface_fallback LABEL REL_FILE VALUE: stage an isolated copy of src/stdlib
 # and target/{build-stage0,embedded-stdlib-tlci} where REL_FILE holds VALUE,
 # build the profile CLI from that isolated tree without mutating $ROOT/target,
@@ -722,21 +784,12 @@ surface_fallback() {
     cp "$ROOT/target/embedded-stdlib-tlci/stdlib.tlci.tlch" "$_sf_root/target/embedded-stdlib-tlci/stdlib.tlci.tlch"
     cp "$ROOT/target/embedded-stdlib-tlci/source-hash.txt" "$_sf_root/target/embedded-stdlib-tlci/source-hash.txt"
     printf '%s' "$3" > "$_sf_root/$2"
-    _sf_status=0
-    run_tracked "$COMPILER" compile "$_sf_root/src/main.tl" -o "$_sf-profile.s" --target "$NL_BOOTSTRAP_TARGET" \
-        $(native_target_cfg_args) --stdlib-root "$_sf_root/stdlib" --stdlib-root "$_sf_root/src" \
-        --cfg compiler-build-identity --cfg compile-profile --cfg embedded-stdlib-tlci \
-        > "$_sf-build.stdout" 2> "$_sf-build.stderr" || _sf_status=$?
+    build_profile_cli "surface-$1-profile-cli" "$_sf_root/src/main.tl" \
+        "$_sf-profile.s" "$_sf-profile.$NL_OBJ_EXT" "$_sf-profile$NL_BIN_EXT" \
+        "$_sf-build.stdout" "$_sf-build.stderr" \
+        --stdlib-root "$_sf_root/stdlib" --stdlib-root "$_sf_root/src" \
+        --cfg compiler-build-identity --cfg compile-profile --cfg embedded-stdlib-tlci
     rm -rf "$_sf_root"
-    [ "$_sf_status" -eq 0 ] || {
-        show_failure_logs "$_sf-build.stdout" "$_sf-build.stderr"
-        fail "$1 profile CLI compile failed"
-    }
-    if ! assemble_and_link "$COMPILER" "surface-$1-profile-cli" "$_sf-profile.s" "$_sf-profile.$NL_OBJ_EXT" \
-        "$_sf-profile$NL_BIN_EXT" >> "$_sf-build.stdout" 2>> "$_sf-build.stderr"; then
-        show_failure_logs "$_sf-build.stdout" "$_sf-build.stderr"
-        fail "$1 profile CLI link failed"
-    fi
     run_logged "$_sf.stdout" "$_sf.stderr" "$1 surface fallback fixture failed" \
         "$_sf-profile$NL_BIN_EXT" compile tests/integration/arithmetic.tl -o "$_sf.s" \
         --target "$NL_BOOTSTRAP_TARGET" $(native_target_cfg_args)
@@ -752,34 +805,17 @@ if [ "$MISMATCH_PRODUCER_IDENTITY" = "$PRODUCER_IDENTITY" ]; then
 fi
 
 run_profile_build() {
-    echo "[compile-profile] compile profile-enabled CLI"
-    run_logged "$BUILD_STDOUT" "$BUILD_STDERR" "profile-enabled CLI compile failed" \
-        "$COMPILER" compile src/main.tl -o "$PROFILE_ASM" --target "$NL_BOOTSTRAP_TARGET" \
-        $(native_target_cfg_args) --stdlib-root stdlib --stdlib-root src \
+    build_profile_cli profile-enabled-cli src/main.tl "$PROFILE_ASM" "$PROFILE_OBJ" "$PROFILE_BIN" \
+        "$BUILD_STDOUT" "$BUILD_STDERR" --stdlib-root stdlib --stdlib-root src \
         --cfg compiler-build-identity --cfg compile-profile --cfg embedded-stdlib-tlci \
         --cfg tlci-native-route-stress --cfg dependency-tlci-verification
-
-    echo "[compile-profile] link profile-enabled CLI"
-    if ! assemble_and_link "$COMPILER" compile-profile-cli "$PROFILE_ASM" "$PROFILE_OBJ" "$PROFILE_BIN" \
-        >> "$BUILD_STDOUT" 2>> "$BUILD_STDERR"; then
-        show_failure_logs "$BUILD_STDOUT" "$BUILD_STDERR"
-        fail "profile-enabled CLI link failed"
-    fi
 }
 
 run_summary_and_compiler_lane() {
     PROFILE_ROWS_FILE="$WORKDIR/profile-rows-summary.txt"
-    echo "[compile-profile] compile compact-summary CLI"
-    run_logged "$SUMMARY_BUILD_STDOUT" "$SUMMARY_BUILD_STDERR" "compact-summary CLI compile failed" \
-        "$COMPILER" compile src/main.tl -o "$SUMMARY_ASM" --target "$NL_BOOTSTRAP_TARGET" \
-        $(native_target_cfg_args) --stdlib-root stdlib --stdlib-root src \
+    build_profile_cli compact-summary-cli src/main.tl "$SUMMARY_ASM" "$SUMMARY_OBJ" "$SUMMARY_BIN" \
+        "$SUMMARY_BUILD_STDOUT" "$SUMMARY_BUILD_STDERR" --stdlib-root stdlib --stdlib-root src \
         --cfg compile-profile --cfg compile-profile-summary
-    if ! assemble_and_link "$COMPILER" compile-profile-summary-cli \
-        "$SUMMARY_ASM" "$SUMMARY_OBJ" "$SUMMARY_BIN" \
-        >> "$SUMMARY_BUILD_STDOUT" 2>> "$SUMMARY_BUILD_STDERR"; then
-        show_failure_logs "$SUMMARY_BUILD_STDOUT" "$SUMMARY_BUILD_STDERR"
-        fail "compact-summary CLI link failed"
-    fi
 
     echo "[compile-profile] verify compact summary schema and bound"
     run_logged "$SUMMARY_CHECK_STDOUT" "$SUMMARY_CHECK_STDERR" "compact-summary fixture compile failed" \
@@ -1013,9 +1049,27 @@ echo "[compile-profile] verify per-entry batch memory boundaries"
 printf '%s|%s\n%s|%s\n' \
     "$(batch_path "$ROOT/tests/integration/arithmetic.tl")" "$(batch_path "$BATCH_ARITH")" \
     "$(batch_path "$ROOT/tests/integration/functions.tl")" "$(batch_path "$BATCH_FUNCTIONS")" > "$BATCH_LIST"
-run_logged "$BATCH_STDOUT" "$BATCH_STDERR" "profile batch fixture failed" \
-    "$PROFILE_BIN" compile --batch "$BATCH_LIST" --target "$NL_BOOTSTRAP_TARGET" \
-    $(native_target_cfg_args) --stdlib-root stdlib
+if [ "$NL_HOST_OS" = windows ]; then
+    command -v pwsh >/dev/null 2>&1 || fail "pwsh is required for Windows batch memory telemetry"
+    # The target selects the same Windows aliases as native_target_cfg_args.
+    # The sampler resolves the same explicit stdlib root to an absolute path.
+    run_logged "$WORKDIR/windows-memory.stdout" "$WORKDIR/windows-memory.stderr" \
+        "Windows batch memory sampler failed" \
+        pwsh -NoProfile -File scripts/measure-compile-batch-memory.ps1 \
+        -Compiler "$PROFILE_BIN" -Batch "$BATCH_LIST" -OutputDir "$WINDOWS_MEMORY_DIR" \
+        -Target "$NL_BOOTSTRAP_TARGET" -StdlibRoot stdlib
+    windows_memory_rows=$(awk 'NR > 1 { rows++ } END { print rows + 0 }' \
+        "$WINDOWS_MEMORY_DIR/memory.tsv")
+    [ "$windows_memory_rows" -eq 12 ] ||
+        fail "Windows batch memory sampler expected 12 rows, got $windows_memory_rows"
+    cp "$WINDOWS_MEMORY_DIR/stdout.log" "$BATCH_STDOUT"
+    # StreamWriter uses Windows CRLF, while the schema asserts exact fields.
+    awk '{ sub(/\r$/, ""); print }' "$WINDOWS_MEMORY_DIR/stderr.log" > "$BATCH_STDERR"
+else
+    run_logged "$BATCH_STDOUT" "$BATCH_STDERR" "profile batch fixture failed" \
+        "$PROFILE_BIN" compile --batch "$BATCH_LIST" --target "$NL_BOOTSTRAP_TARGET" \
+        $(native_target_cfg_args) --stdlib-root stdlib
+fi
 assert_batch_memory_boundaries() {
 profile_rows "$1" "$2" <<'ROWS'
 lines 1 compile-batch-profile|entry_ordinal|marker|
@@ -1157,25 +1211,6 @@ if ! grep '^compile-batch-profile|1|emit-complete|' "$FAILED_BATCH_STDERR" >/dev
 fi
 cmp "$FAILED_BATCH_FIRST" "$BATCH_ARITH" >/dev/null ||
     fail "successful output before failed batch entry changed"
-
-    if [ "$NL_HOST_OS" = windows ]; then
-        command -v pwsh >/dev/null 2>&1 || fail "pwsh is required for Windows batch memory telemetry"
-        if ! run_tracked pwsh -NoProfile -File scripts/measure-compile-batch-memory.ps1 \
-            -Compiler "$PROFILE_BIN" \
-            -Batch "$BATCH_LIST" \
-            -OutputDir "$WINDOWS_MEMORY_DIR" \
-            -Target "$NL_BOOTSTRAP_TARGET" \
-            -StdlibRoot stdlib \
-            > "$WORKDIR/windows-memory.stdout" \
-            2> "$WORKDIR/windows-memory.stderr"; then
-            show_failure_logs "$WORKDIR/windows-memory.stdout" "$WORKDIR/windows-memory.stderr"
-            fail "Windows batch memory sampler failed"
-        fi
-        windows_memory_rows=$(awk 'NR > 1 { rows++ } END { print rows + 0 }' \
-            "$WINDOWS_MEMORY_DIR/memory.tsv")
-        [ "$windows_memory_rows" -eq 12 ] ||
-            fail "Windows batch memory sampler expected 12 rows, got $windows_memory_rows"
-    fi
 
     expected_heavy_sources='compiler_typecheck_smoke|src/tests/compiler_typecheck_smoke.tl
 compiler_lower_smoke|src/tests/compiler_lower_smoke.tl
@@ -1378,7 +1413,6 @@ run_surface_lane() {
     echo "[compile-profile] verify source-mismatched surface fallback"
     surface_fallback source-mismatch target/embedded-stdlib-tlci/source-hash.txt \
         "$(cat target/embedded-stdlib-tlci/source-hash.txt)-mismatch"
-    run_comptime_host_smoke
 }
 
 run_profile_fixtures_b() {
@@ -2416,27 +2450,33 @@ _pid_surface=$!
 _pid_fixtures_a=$!
 ( init_worker_traps; run_profile_fixtures_b ) > "$WORKDIR/lane-fixtures-b.log" 2>&1 &
 _pid_fixtures_b=$!
-ACTIVE_BG_PIDS="$_pid_summary $_pid_surface $_pid_fixtures_a $_pid_fixtures_b"
+( init_worker_traps; run_comptime_host_smoke ) > "$WORKDIR/lane-comptime-host.log" 2>&1 &
+_pid_comptime_host=$!
+ACTIVE_BG_PIDS="$_pid_summary $_pid_surface $_pid_fixtures_a $_pid_fixtures_b $_pid_comptime_host"
 
 _rc_summary=0
 _rc_surface=0
 _rc_fixtures_a=0
 _rc_fixtures_b=0
+_rc_comptime_host=0
 wait "$_pid_summary" || _rc_summary=$?
 wait "$_pid_surface" || _rc_surface=$?
 wait "$_pid_fixtures_a" || _rc_fixtures_a=$?
 wait "$_pid_fixtures_b" || _rc_fixtures_b=$?
+wait "$_pid_comptime_host" || _rc_comptime_host=$?
 ACTIVE_BG_PIDS=
 
 cat "$WORKDIR/lane-fixtures-a.log" || true
 cat "$WORKDIR/lane-surface.log" || true
 cat "$WORKDIR/lane-summary.log" || true
 cat "$WORKDIR/lane-fixtures-b.log" || true
+cat "$WORKDIR/lane-comptime-host.log" || true
 
 [ "$_rc_fixtures_a" -eq 0 ] || fail "compile-profile fixtures-a lane failed (status $_rc_fixtures_a)"
 [ "$_rc_surface" -eq 0 ] || fail "compile-profile surface-fallback lane failed (status $_rc_surface)"
 [ "$_rc_summary" -eq 0 ] || fail "compile-profile summary/compiler lane failed (status $_rc_summary)"
 [ "$_rc_fixtures_b" -eq 0 ] || fail "compile-profile fixtures-b lane failed (status $_rc_fixtures_b)"
+[ "$_rc_comptime_host" -eq 0 ] || fail "compile-profile comptime-host lane failed (status $_rc_comptime_host)"
 
 cmp "$SURFACE_SOURCE_ASM" "$WORKDIR/surface-source-mismatch.s" >/dev/null ||
     fail "source-mismatch fallback differs from explicit source output"

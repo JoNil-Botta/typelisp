@@ -6820,6 +6820,43 @@
         (tc_core.tc-lifetime-diagnostic-name "source" free)
         "an unconstrained lifetime"))))
 
+(define (tc-wide-nominal-context-ok?) : bool
+  (let
+    [lifetimes : ast.AstLifetimeList (ast.ast-lifetime-list-with-capacity 128)]
+    [fields : ast.AstTypeList (ast.ast-type-list-with-capacity 1)]
+    (for [i (iterator.range 0 128)]
+      (ast.ast-lifetime-list-push (&mut lifetimes) i))
+    (let
+      [node : i64
+        (ast.ty-node-push-raw
+          (& (ast.ast-ty-struct-args (ci.intern "Inner") lifetimes)))]
+      (ast.ast-type-list-push (&mut fields) node)
+      (let
+        [same : ast.AstTypeList
+          (tc_core.tc-constructor-context-params
+            (tc_core.tc-lifetime-subst-push Nil 127 127)
+            (& fields))]
+        [renamed : ast.AstTypeList
+          (tc_core.tc-constructor-context-params
+            (tc_core.tc-lifetime-subst-push Nil 127 128)
+            (& fields))]
+        (and
+          (= node (ast.ast-type-list-get (& same) 0 -1))
+          (match (ast.ty-node-get (ast.ast-type-list-get (& renamed) 0 -1))
+            [(StructArgs _ args)
+              (let
+                [ok : bool (= 128 (ast.ast-lifetime-list-len (& (deref args))))]
+                (for [i (iterator.range 0 128)]
+                  (unless
+                    (=
+                      (ast.ast-lifetime-list-get (& (deref args)) i -1)
+                      (if (= i 127)
+                        128
+                        i))
+                    (set! ok false)))
+                ok)]
+            [_ false]))))))
+
 ;; #8998: the hidden-collision substitution expands each distinct node of a
 ;; shared type graph once and keeps shared children shared: over
 ;; `T0 = (& r i64)`, `Td = (Tuple T(d-1) T(d-1))` (d + 2 distinct nodes) it
@@ -6852,34 +6889,39 @@
         (let
           [expansions : i64 tc_core.tc-lifetime-subst-shared-expansions]
           [created : i64 tc_core.tc-lifetime-subst-shared-new-nodes]
-          [memo : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 16)]
-          [out : i64
-            (tc_core.tc-lifetime-subst-type-id-shared rename (&mut memo) node)]
-          [expanded : i64
-            (- tc_core.tc-lifetime-subst-shared-expansions expansions)]
-          [new-nodes : i64
-            (- tc_core.tc-lifetime-subst-shared-new-nodes created)]
-          [identity-memo : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 16)]
-          [before-identity : i64 tc_core.tc-lifetime-subst-shared-new-nodes]
-          [identity : i64
-            (tc_core.tc-lifetime-subst-type-id-shared
-              same
-              (&mut identity-memo)
-              node)]
-          (unless
-            (and
-              (<= expanded (+ depth 2))
-              (<= new-nodes (+ depth 2))
-              (!= out node)
-              (= identity node)
-              (= tc_core.tc-lifetime-subst-shared-new-nodes before-identity)
-              (match (ast.ty-node-get out)
-                [(Tuple elems)
-                  (=
-                    (ast.ast-type-list-get (& (deref elems)) 0 -1)
-                    (ast.ast-type-list-get (& (deref elems)) 1 -2))]
-                [_ false]))
-            (set! ok false)))))
+          [fields : ast.AstTypeList (ast.ast-type-list-with-capacity depth)]
+          (for [_field (iterator.range 0 depth)]
+            (ast.ast-type-list-push (&mut fields) node))
+          (let
+            [absent : ast.AstTypeList
+              (tc_core.tc-constructor-context-params Nil (& fields))]
+            [hints : ast.AstTypeList
+              (tc_core.tc-constructor-context-params rename (& fields))]
+            [out : i64 (ast.ast-type-list-get (& hints) 0 -1)]
+            [expanded : i64
+              (- tc_core.tc-lifetime-subst-shared-expansions expansions)]
+            [new-nodes : i64
+              (- tc_core.tc-lifetime-subst-shared-new-nodes created)]
+            [before-identity : i64 tc_core.tc-lifetime-subst-shared-new-nodes]
+            [identity : ast.AstTypeList
+              (tc_core.tc-constructor-context-params same (& fields))]
+            (unless
+              (and
+                (<= expanded (+ depth 2))
+                (<= new-nodes (+ depth 2))
+                (!= out node)
+                (ast.ast-type-list-empty? (& absent))
+                (= hints.len depth)
+                (= out (ast.ast-type-list-get (& hints) (- depth 1) -1))
+                (= node (ast.ast-type-list-get (& identity) 0 -1))
+                (= tc_core.tc-lifetime-subst-shared-new-nodes before-identity)
+                (match (ast.ty-node-get out)
+                  [(Tuple elems)
+                    (=
+                      (ast.ast-type-list-get (& (deref elems)) 0 -1)
+                      (ast.ast-type-list-get (& (deref elems)) 1 -2))]
+                  [_ false]))
+              (set! ok false))))))
     ok))
 
 ;; #8998: the ENV that `tc-lifetime-lookup-paths-agree-smoke?` builds over BASE:
@@ -7043,6 +7085,7 @@
     (tc-type-env-scoped-stack-smoke?)
     (tc-type-env-carrier-shadow-cache-smoke?)
     (tc-unconstrained-lifetime-order-smoke?)
+    (tc-wide-nominal-context-ok?)
     (tc-lifetime-subst-shared-dag-smoke?)
     (tc-lifetime-lookup-paths-agree-smoke?)
     (tc-type-env-walker-api-smoke?)))

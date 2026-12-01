@@ -187,17 +187,20 @@ contains call _tl_alias_row_overflow_aro_marked_question
 
 # Typed-word alias analysis hoists the descriptor loads into the preheader.
 # With inline 16-byte DynArray (#7963), Vec.slots has no handle indirection, so
-# both header words (data_ptr + length) hoist in 2 loads instead of 3.
+# both header words (data_ptr + length) hoist in 2 loads instead of 3. The
+# third load here is `text`'s data word: successor_sink moves it out of the
+# entry block into this preheader, the one successor whose subtree reads it,
+# so the zero-trip path no longer loads it.
 case alias-typed-word
 source tests/integration/alias_typed_word.tl
 in fn _tl_alias_typed_word_atw_scan_ints
 narrow block-after:^\.L[A-Za-z0-9_.]*while_header\.0__rotate_land:$
-count = 2 ^[[:space:]]+movq (8)?\(%r[a-z0-9]+\), %r[a-z0-9]+$
+count = 3 ^[[:space:]]+movq (8)?\(%r[a-z0-9]+\), %r[a-z0-9]+$
 in fn _tl_alias_typed_word_atw_scan_ints
 narrow after:^\.L[A-Za-z0-9_.]*while_body\.1:$
 count = 0 ^[[:space:]]+movq (8)?\(%r[a-z0-9]+\), %r[a-z0-9]+$
 count = 1 ^[[:space:]]+movq %r[a-z0-9]+, \(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
-contains call .L_tl_abort_tl_oob_abort_at
+match call (\.L_tl_abort_tl_oob_abort_at$|tl_abort_thunk\.o\.)
 
 # The versioned global shift loop's fast self-loop is check-free with a folded
 # +24 store and no global reload.
@@ -206,7 +209,7 @@ source tests/integration/alias_global_shift.tl
 in fn main
 narrow fast-self-loop:, 24(
 not-contains _tl_alias_global_shift_al_vec(%rip)
-not-match call (\.L_tl_abort_)?tl_oob_abort
+not-match call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 count = 0 ^[[:space:]]+j(ae|b)[ ]
 count = 1 ^[[:space:]]+movq \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
 count = 1 ^[[:space:]]+movq %r[a-z0-9]+, 24\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
@@ -218,7 +221,7 @@ case vt-offset-copy
 source tests/integration/vt_offset_copy.tl
 in fn main
 narrow fast-region:,8), %r
-not-match call (\.L_tl_abort_)?tl_oob_abort
+not-match call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 count = 0 ^[[:space:]]+j(ae|b)[ ]
 count = 1 ^[[:space:]]+movq \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
 count = 1 ^[[:space:]]+movq %r[a-z0-9]+, \(%r[a-z0-9]+,%r[a-z0-9]+,8\)$
@@ -229,7 +232,7 @@ case vt-derived-stride
 source tests/integration/vt_derived_stride.tl
 in fn main
 narrow fast-region:movq 8(%r
-not-match call (\.L_tl_abort_)?tl_oob_abort
+not-match call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 count = 0 ^[[:space:]]+j(ae|b)[ ]
 count = 1 ^[[:space:]]+movq 8\(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r[a-z0-9]+$
 count = 1 ^[[:space:]]+movq %r[a-z0-9]+, 16\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$

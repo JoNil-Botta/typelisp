@@ -1,0 +1,2 @@
+# identity	declared-params	shape	result	fixture	native-status	fuel	comparison
+stdlib.text_buf_borrowed/borrowed	0	fixed	decls	tests/integration/stdlib_text_buf.tl	ok	default	assembly

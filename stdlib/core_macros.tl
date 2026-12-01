@@ -442,7 +442,8 @@
                     (comptime.syntax-name-fresh "__for_done_0")]
                   [done-var : comptime.Expr (comptime.expr-var done-name)]
                   [out : comptime.Expr (comptime.expr-begin-unit body)]
-                  ;; One letter per clause: N indexable, S slots/len struct, P protocol.
+                  ;; One letter per clause: N indexable, S slots/len struct, P protocol,
+                  ;; D an owned array whose item is acquired innermost (see below).
                   [plan : String ""]
                   [index : i64 (- binding-count 1)]
                   ;; Validate every protocol before constructing syntax. Keeping the
@@ -704,10 +705,76 @@
                           (if slots-source?
                             "S"
                             (if native-source?
-                              "N"
+                              (if (if borrowed?
+                                false
+                                (< index (- binding-count 1)))
+                                ;; An owned array of cleanup-owning elements
+                                ;; (or arrays of them) before another clause
+                                ;; defers its item: see "D" below.
+                                (let
+                                  [item-type : comptime.Expr
+                                    (array-element-type referent-type)]
+                                  (while (string-eq
+                                    (type-kind item-type)
+                                    "array")
+                                    (set!
+                                      item-type
+                                      (array-element-type item-type)))
+                                  (if (type-cleanup-owning? item-type)
+                                    "D"
+                                    "N"))
+                                "N")
                               "P"))
                           plan))
                       (set! index (- index 1))))
+                  ;; A "D" clause, an owned array of cleanup-owning elements
+                  ;; before another clause, moves its item out only after every
+                  ;; clause yielded, around the body; its place in the chain
+                  ;; only tests its index. An unvisited element stays with the
+                  ;; hidden array state, whose every exit cleans it, so a later
+                  ;; clause reporting Done never strands an acquired item.
+                  (set! index (- binding-count 1))
+                  (while (>= index 0)
+                    (if (string-eq (comptime.string-slice plan index 1) "D")
+                      (let
+                        [binding : comptime.ExprBindingClause
+                          (comptime.expr-binding-clause-list-nth bindings index)]
+                        [owned-source-var : comptime.Expr
+                          (comptime.expr-var
+                            (comptime.syntax-name-fresh
+                              (comptime.string-append
+                                "__for_owned_source_"
+                                (comptime.int->string index))))]
+                        [owned-index-var : comptime.Expr
+                          (comptime.expr-var
+                            (comptime.syntax-name-fresh
+                              (comptime.string-append
+                                "__for_owned_index_"
+                                (comptime.int->string index))))]
+                        [binding-var : comptime.Expr
+                          (comptime.expr-var
+                            (comptime.expr-binding-clause-name binding))]
+                        ;; A literal `true` done slot: the chain already tested
+                        ;; this index, so the step has no Done edge on which a
+                        ;; later clause's item would be stranded.
+                        (set!
+                          out
+                          (if (comptime.expr-binding-clause-has-type? binding)
+                            (comptime.expr-for-owned-step-typed
+                              owned-source-var
+                              owned-index-var
+                              binding-var
+                              (comptime.expr-binding-clause-type binding)
+                              (comptime.expr-bool true)
+                              out)
+                            (comptime.expr-for-owned-step
+                              owned-source-var
+                              owned-index-var
+                              binding-var
+                              (comptime.expr-bool true)
+                              out))))
+                      unit)
+                    (set! index (- index 1)))
                   ;; Build the zip-shortest match chain from right to left. Every
                   ;; earlier Item scope surrounds the later probe, so cleanup
                   ;; naturally unwinds in reverse acquisition order.
@@ -847,6 +914,8 @@
                         (set!
                           out
                           (if native-source?
+                            ;; Macro CTFE runs before `cond` is available.
+                            ;; lint-allow: nested-if-ladder
                             (if (if (string-eq source-kind "ref")
                               true
                               (string-eq source-kind "mut-ref"))
@@ -887,23 +956,42 @@
                                   `(if (< ,native-index-var ,native-length-var)
                                     ,out
                                     ,finish)))
-                              (if (comptime.expr-binding-clause-has-type?
-                                binding)
-                                ;; Preserve the annotation for specialization of
-                                ;; comptime values, such as fixed array lengths.
-                                (comptime.expr-for-owned-step-typed
-                                  owned-source-var
-                                  owned-index-var
-                                  binding-var
-                                  (comptime.expr-binding-clause-type binding)
-                                  done-var
-                                  out)
-                                (comptime.expr-for-owned-step
-                                  owned-source-var
-                                  owned-index-var
-                                  binding-var
-                                  done-var
-                                  out)))
+                              (if (string-eq shape "D")
+                                ;; Only test here; the item step already wraps
+                                ;; the body.
+                                (let
+                                  [finish : comptime.Expr
+                                    (comptime.expr-set-var
+                                      done-name
+                                      (comptime.expr-bool true))]
+                                  [native-fixed-length : i64
+                                    (array-length referent-type)]
+                                  [native-fixed-length-init : comptime.Expr
+                                    `(ann
+                                      ,(comptime.expr-int native-fixed-length)
+                                      : i64)]
+                                  `(if (<
+                                    ,owned-index-var
+                                    ,native-fixed-length-init)
+                                    ,out
+                                    ,finish))
+                                (if (comptime.expr-binding-clause-has-type?
+                                  binding)
+                                  ;; Preserve the annotation for specialization of
+                                  ;; comptime values, such as fixed array lengths.
+                                  (comptime.expr-for-owned-step-typed
+                                    owned-source-var
+                                    owned-index-var
+                                    binding-var
+                                    (comptime.expr-binding-clause-type binding)
+                                    done-var
+                                    out)
+                                  (comptime.expr-for-owned-step
+                                    owned-source-var
+                                    owned-index-var
+                                    binding-var
+                                    done-var
+                                    out))))
                             (let
                               [payload-pattern : comptime.Pattern
                                 (if (comptime.expr-binding-clause-has-type?

@@ -64,11 +64,9 @@ classification only; it is not another parser, resolver or semantic checker.
 
 The supported configuration space is the coherent Linux and Windows presets
 from the [shared target cfg builder](../src/compiler_target_cfg_core.tl), with
-every Boolean assignment of discovered non-target predicates. Arbitrary user
-overrides that enable another target's aliases are outside this first slice;
-the guard does not claim coverage for contradictory target configurations.
-[#9126](https://github.com/JoNil-Botta/typelisp/issues/9126) tracks rejecting
-those overrides in the canonical target builder and retiring this caveat.
+every Boolean assignment of discovered non-target predicates. The shared
+target validator rejects opposing target aliases before the inspector runs the
+frontend. A rejection witness exercises that boundary.
 Target-exclusive alias fixtures prevent accidentally combining the presets.
 New non-target names append stable bit positions; earlier jobs already covered
 the new bits as false, so discovery extends enumeration without restarting it.

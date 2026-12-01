@@ -2174,10 +2174,11 @@
   [ctx : be_state.CompilerBackendEmissionContext]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
   [instr : compiler_ir_types.CompilerIrInstr]) : be_state.ResultCompilerBackend
-  (match (& instr)
-    [(or (BinOp _ (Shl _) _ _ _) (BinOp _ (Shr _) _ _ _))
-      (compiler-backend-emit-instr-with-shift-bound ctx fallthrough instr)]
-    [_ (compiler-backend-emit-instr-with-bound ctx fallthrough instr)]))
+  (if (match (& instr)
+    [(BinOp _ op _ _ _) (compiler_ir_types.compiler-ir-binop-shift? (& op))]
+    [_ false])
+    (compiler-backend-emit-instr-with-shift-bound ctx fallthrough instr)
+    (compiler-backend-emit-instr-with-bound ctx fallthrough instr)))
 
 (define (compiler-backend-emit-instr-with-shift-bound
   [ctx : be_state.CompilerBackendEmissionContext]
@@ -2833,7 +2834,7 @@
                   ctx.program-index)
                 ctx.backend-state)
               asm)))]
-      [(CallIndirect dst func args ty)
+      [(CallIndirect (box (fields dst [func callee] args ty)))
         (compiler-backend-emit-indirect-call
           ctx.type-segment-bases
           ctx.target-policy.target
@@ -2849,7 +2850,7 @@
           ctx.vars
           (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
-      [(CallIndirectC dst func args ty)
+      [(CallIndirectC (box (fields dst [func callee] args ty)))
         (compiler-backend-emit-indirect-c-call
           ctx.type-segment-bases
           ctx.target-policy.target
@@ -3331,15 +3332,12 @@
     [pending : i64 (- 0 1)]
     (for [index (iterator.range 0 count)]
       (let
-        [instr : compiler_ir_types.CompilerIrInstr
-          (be_state.compiler-backend-global-array-element-shared-view
-            slots
-            index)]
+        [instr (& (array-ref slots index))]
         [before : i64
           (if (>= pending 0)
             (array-ref counts pending)
             0)]
-        (compiler-backend-count-instr-uses (&mut counts) (& instr) ids)
+        (compiler-backend-count-instr-uses (&mut counts) instr ids)
         (if (and (>= pending 0) (> (array-ref counts pending) before))
           (set! (array-ref adjacent pending) true)
           unit)
@@ -3491,14 +3489,11 @@
   [j : i64]) : i64
   (if (<= j 0)
     (- 0 1)
-    (match (compiler_ir_types.compiler-ir-instr-scalar-fact
-      (be_state.compiler-backend-global-array-element-shared-view slots j))
-      [(Branch cond _ _)
+    (match (& (array-ref slots j))
+      [(or (Branch cond _ _) (TotalEnumBranch cond _ _))
         (match cond
           [(Var v)
-            (match (be_state.compiler-backend-global-array-element-shared-view
-              slots
-              (- j 1))
+            (match (& (array-ref slots (- j 1)))
               [(BinOp dst op _ _ _)
                 (if (and (be_facts.compiler-backend-compare-op? op) (= dst v))
                   v
@@ -3509,31 +3504,19 @@
                   (- 0 1))]
               [_ (- 0 1)])]
           [_ (- 0 1)])]
-      [_ (compiler-backend-fuse-free-select-var slots j)])))
-
-;; The Select half of the adjacency test above, kept separate so the branch
-;; shape stays one flat match.
-(define (compiler-backend-fuse-free-select-var
-  [slots : (__tl_dyn-array compiler_ir_types.CompilerIrInstr)]
-  [j : i64]) : i64
-  (match (owned_view.compiler-owned-element-view slots j)
-    [(Select payload-box)
-      (let
-        [mask
-          (be_state.compiler-backend-box-field-shared-view payload-box mask)]
-        [lanes (deref payload-box).lanes]
-        (if (not (= lanes 0))
+      [(Select payload-box)
+        (if (not (= (deref payload-box).lanes 0))
           (- 0 1)
-          (match mask
+          (match (& (deref payload-box).mask)
             [(Var v)
-              (match (owned_view.compiler-owned-element-view slots (- j 1))
+              (match (& (array-ref slots (- j 1)))
                 [(BinOp dst op _ _ _)
                   (if (and (be_facts.compiler-backend-compare-op? op) (= dst v))
                     v
                     (- 0 1))]
                 [_ (- 0 1)])]
-            [_ (- 0 1)])))]
-    [_ (- 0 1)]))
+            [_ (- 0 1)]))]
+      [_ (- 0 1)])))
 
 (define (compiler-backend-count-instr-seq-use-facts
   [counts : (__tl_dyn-array i64)]
@@ -3632,8 +3615,6 @@
   [vars : i64]
   [local-pass : bool]) : bool
   (let
-    [slots : (__tl_dyn-array compiler_ir_types.CompilerIrInstr)
-      (owned_view.compiler-owned-reference-shared-view (& instrs.slots))]
     [pending : i64 -1]
     [pending-root : i64 -1]
     [unproven : bool false]
@@ -3641,14 +3622,11 @@
       (compiler_ir_types.compiler-ir-id-list-new)]
     (for [index (iterator.range 0 instrs.len)]
       (let
-        [instr
-          (be_state.compiler-backend-global-array-element-shared-view
-            slots
-            index)]
+        [instr (& (array-ref instrs.slots index))]
         [kind : i64 0]
         [dst : i64 -1]
         [src : i64 -1]
-        (match (& instr)
+        (match instr
           [(AddrOf d r _)
             (set! kind 1)
             (set! dst d)
@@ -3665,7 +3643,7 @@
             [before : i64 (array-ref probe pending)]
             (unless
               (or (= kind 1) (= kind 3))
-              (compiler-backend-count-instr-uses probe (& instr) (&mut ids)))
+              (compiler-backend-count-instr-uses probe instr (&mut ids)))
             (if (not (= (array-ref probe pending) before))
               (set! (array-ref items pending) pending-root)
               (set! unproven true))))
@@ -3920,7 +3898,7 @@
               -1)
             rax-forward-result)
           (compiler-backend-emit-instr ctx fallthrough instr))]
-      [(CallIndirect dst func args ty)
+      [(CallIndirect (box (fields dst [func callee] args ty)))
         (if (compiler-backend-call-leading-arg-uses-var?
           (be_state.compiler-backend-global-shared-view args)
           rax-var)
@@ -3967,7 +3945,9 @@
       program-index
       rax-ty)
     (match instr
-      [(or (Call _ _ args _) (CallIndirect _ _ args _))
+      [(Call _ _ args _)
+        (compiler-backend-call-leading-arg-uses-var? args rax-var)]
+      [(CallIndirect (box (fields args)))
         (compiler-backend-call-leading-arg-uses-var? args rax-var)]
       [_ false])))
 
@@ -4004,7 +3984,25 @@
       unit))
   (be_scalar.compiler-backend-emergency-append out head ctx.backend-state)
   (match instr
-    [(or (Call dst _ _ ty) (CallIndirect dst _ _ ty) (CallIndirectC dst _ _ ty))
+    [(Call dst _ _ ty)
+      (compiler-backend-emit-instrs-with-call-rax
+        ctx
+        fallthrough
+        dst
+        ty
+        instrs
+        index
+        out)]
+    [(CallIndirect (box (fields dst ty)))
+      (compiler-backend-emit-instrs-with-call-rax
+        ctx
+        fallthrough
+        dst
+        ty
+        instrs
+        index
+        out)]
+    [(CallIndirectC (box (fields dst ty)))
       (compiler-backend-emit-instrs-with-call-rax
         ctx
         fallthrough
@@ -13118,8 +13116,10 @@
   [instr : (& compiler_ir_types.CompilerIrInstr)]
   [masked : i64]) : CompilerBackendMaybeBitTest
   (match instr
-    [(BinOp shift-dst (Shr _) shift-lhs (Var shift-count) _)
-      (if (= shift-count masked)
+    [(BinOp shift-dst op shift-lhs (Var shift-count) _)
+      (if (and
+        (compiler_ir_types.compiler-ir-binop-shr? (& op))
+        (= shift-count masked))
         (Some
           (compiler-backend-bit-test-shr-mask shift-lhs)
           shift-dst
@@ -13167,7 +13167,8 @@
   [instrs : compiler_ir_types.CompilerIrInstrSeq]
   [index : i64]) : CompilerBackendMaybeBitTest
   (match op
-    [(Shr _)
+    [(or (ShrI8) (ShrI16) (ShrI32) (ShrI64) (ShrU8) (ShrU16) (ShrU32) (ShrU64)
+         (ShrOther))
       (match rhs
         [(Var count)
           (let
@@ -14716,12 +14717,14 @@
                   (be_state.compiler-backend-global-shared-view ctx)
                   instr)
                 (match instr
-                  [(or (BinOp _ (Shl _) _ _ _) (BinOp _ (Shr _) _ _ _))
-                    (compiler-backend-set-shift-count-bound!
-                      ctx.function-state
-                      (be_scalar.compiler-backend-instr-shift-count-bound
+                  [(BinOp _ op _ _ _)
+                    (when
+                      (compiler_ir_types.compiler-ir-binop-shift? (& op))
+                      (compiler-backend-set-shift-count-bound!
                         ctx.function-state
-                        instr))]
+                        (be_scalar.compiler-backend-instr-shift-count-bound
+                          ctx.function-state
+                          instr)))]
                   [_ unit])))
             (match (be_state.compiler-backend-global-shared-view current-mode)
               [(Normal)
@@ -17109,8 +17112,8 @@
 (define compiler-backend-scavenge-reg-bit-count : i64
   30)
 
-(define (compiler-backend-scavenge-location-mask
-  [location : compiler_regalloc.CompilerRegLocation]) : i64
+(define (compiler-backend-scavenge-location-mask-ref
+  [location : (& location compiler_regalloc.CompilerRegLocation)]) : i64
   (match location
     [(Register reg) (be_operand.compiler-backend-scavenge-reg-id-bit reg)]
     [(RegisterPair a b)
@@ -17119,15 +17122,97 @@
         (be_operand.compiler-backend-scavenge-reg-id-bit b))]
     [_ 0]))
 
+(define (compiler-backend-scavenge-location-mask
+  [location : compiler_regalloc.CompilerRegLocation]) : i64
+  (compiler-backend-scavenge-location-mask-ref (& location)))
+
+(define compiler-backend-scavenge-ctz-table : (Array i64 64)
+  (array
+    0
+    1
+    48
+    2
+    57
+    49
+    28
+    3
+    61
+    58
+    50
+    42
+    38
+    29
+    17
+    4
+    62
+    55
+    59
+    36
+    53
+    51
+    43
+    22
+    45
+    39
+    33
+    30
+    24
+    18
+    12
+    5
+    63
+    47
+    56
+    27
+    60
+    41
+    37
+    16
+    54
+    35
+    52
+    21
+    44
+    32
+    23
+    11
+    46
+    26
+    40
+    15
+    34
+    20
+    31
+    10
+    25
+    14
+    19
+    9
+    13
+    8
+    7
+    6))
+
+(defmacro (compiler-backend-scavenge-ctz64 [x : Expr]) : i64
+  `(let
+    [v : i64 ,x]
+    [low : u64 (cast (bit-and v (- 0 v)) : u64)]
+    [idx : i64 (cast (shr (* low (cast 285870213051386505 : u64)) 58) : i64)]
+    (unsafe
+      (ptr-read
+        (ptr-offset
+          (ptr-cast
+            (__tl_array-data compiler-backend-scavenge-ctz-table)
+            : (Ptr i64))
+          idx)))))
+
 (define (compiler-backend-scavenge-mask-bit-count [mask : i64]) : i64
   (let
+    [rem : i64 (bit-and mask 1073741823)]
     [count : i64 0]
-    (for [bit-index (iterator.range 0 compiler-backend-scavenge-reg-bit-count)]
-      (let
-        [bit : i64 (shl 1 bit-index)]
-        (if (not (= (bit-and mask bit) 0))
-          (+= count 1)
-          unit)))
+    (while (!= rem 0)
+      (+= count 1)
+      (set! rem (bit-and rem (- rem 1))))
     count))
 
 ;; ---------------------------------------------------------------------------
@@ -17182,43 +17267,69 @@
   [instr-count : i64]) : i64
   (let
     [events : i64 0]
-    (for [v (iterator.range 0 vars)]
-      (if (and
-        (< v limit)
-        (not (= (array-ref present v) 0))
-        (>= (array-ref starts v) 0)
-        (>= (array-ref ends v) 0))
-        (let
-          [loc-mask : i64
-            (compiler-backend-scavenge-location-mask
-              (be_state.compiler-backend-global-array-element-shared-view
-                items
-                v))]
-          [start-i : i64 (/ (array-ref starts v) 2)]
-          [raw-end-i : i64 (/ (array-ref ends v) 2)]
-          [end-i : i64
-            (if (>= raw-end-i instr-count)
-              (- instr-count 1)
-              raw-end-i)]
-          [ranges : i64
-            (let
-              [count : i64
-                (compiler-backend-scavenge-var-segment-count segments v)]
-              (if (< count 1)
-                1
-                count))]
-          (if (and (not (= loc-mask 0)) (<= start-i end-i))
-            ;; One open/close pair per occupied bit per RANGE. A segmented
-            ;; var contributes one range per segment; the count is an upper
-            ;; bound (an empty or out-of-window segment simply goes unused),
-            ;; which is all this sizing pass has to be.
-            (+=
-              events
-              (*
-                ranges
-                (* 2 (compiler-backend-scavenge-mask-bit-count loc-mask))))
-            unit))
-        unit))
+    [v-limit : i64
+      (if (< vars limit)
+        vars
+        limit)]
+    [present-ptr : (Ptr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data (deref present)) : (Ptr i64)))]
+    [starts-ptr : (Ptr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data (deref starts)) : (Ptr i64)))]
+    [ends-ptr : (Ptr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data (deref ends)) : (Ptr i64)))]
+    [v : i64 0]
+    (while (< v v-limit)
+      (let
+        [pres : i64
+          (unsafe
+            (ptr-read (ptr-offset present-ptr v)))]
+        (when
+          (!= pres 0)
+          (let
+            [sv : i64
+              (unsafe
+                (ptr-read (ptr-offset starts-ptr v)))]
+            [ev : i64
+              (unsafe
+                (ptr-read (ptr-offset ends-ptr v)))]
+            (when
+              (and (>= sv 0) (>= ev 0))
+              (let
+                [loc-mask : i64
+                  (compiler-backend-scavenge-location-mask-ref
+                    (& (array-ref items v)))]
+                (when
+                  (!= loc-mask 0)
+                  (let
+                    [start-i : i64 (shr sv 1)]
+                    [raw-end-i : i64 (shr ev 1)]
+                    [end-i : i64
+                      (if (>= raw-end-i instr-count)
+                        (- instr-count 1)
+                        raw-end-i)]
+                    (when
+                      (<= start-i end-i)
+                      (let
+                        [seg-count : i64
+                          (compiler-backend-scavenge-var-segment-count
+                            segments
+                            v)]
+                        [ranges : i64
+                          (if (< seg-count 1)
+                            1
+                            seg-count)]
+                        (+=
+                          events
+                          (*
+                            ranges
+                            (shl
+                              (compiler-backend-scavenge-mask-bit-count
+                                loc-mask)
+                              1))))))))))))
+      (+= v 1))
     (if (< events 1)
       1
       events)))
@@ -17228,36 +17339,22 @@
   [vars : i64]) : i64
   (let
     [max-end : i64 0]
-    (for [v (iterator.range 0 vars)]
-      (if (>= (array-ref ends v) 0)
-        (let
-          [end-i : i64 (/ (array-ref ends v) 2)]
-          (if (> end-i max-end)
-            (set! max-end end-i)
-            unit))
-        unit))
+    [ends-ptr : (Ptr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data (deref ends)) : (Ptr i64)))]
+    [v : i64 0]
+    (while (< v vars)
+      (let
+        [ev : i64
+          (unsafe
+            (ptr-read (ptr-offset ends-ptr v)))]
+        (when
+          (>= ev 0)
+          (let
+            [end-i : i64 (shr ev 1)]
+            (when (> end-i max-end) (set! max-end end-i)))))
+      (+= v 1))
     (+ max-end 1)))
-
-(define (compiler-backend-scavenge-occupancy-add-event!
-  [heads : (&mut heads (__tl_dyn-array i64))]
-  [event-bits : (&mut event-bits (__tl_dyn-array i64))]
-  [event-deltas : (&mut event-deltas (__tl_dyn-array i64))]
-  [event-next : (&mut event-next (__tl_dyn-array i64))]
-  [event : i64]
-  [bit-index : i64]
-  [delta : i64]
-  [used : i64]) : i64
-  (if (or
-    (< event 0)
-    (>= event (array-length heads))
-    (>= used (array-length event-bits)))
-    used
-    (begin
-      (set! (array-ref event-bits used) bit-index)
-      (set! (array-ref event-deltas used) delta)
-      (set! (array-ref event-next used) (array-ref heads event))
-      (set! (array-ref heads event) used)
-      (+ used 1))))
 
 (define (compiler-backend-scavenge-occupancy-add-mask-events!
   [heads : (&mut heads (__tl_dyn-array i64))]
@@ -17269,24 +17366,41 @@
   [delta : i64]
   [used : i64]) : i64
   (let
-    [out : i64 used]
-    (for [bit-index (iterator.range 0 compiler-backend-scavenge-reg-bit-count)]
+    [heads-len : i64 (array-length heads)]
+    [bits-len : i64 (array-length event-bits)]
+    (if (or (< event 0) (>= event heads-len))
+      used
       (let
-        [bit : i64 (shl 1 bit-index)]
-        (if (not (= (bit-and mask bit) 0))
-          (set!
-            out
-            (compiler-backend-scavenge-occupancy-add-event!
-              heads
-              event-bits
-              event-deltas
-              event-next
-              event
-              bit-index
-              delta
-              out))
-          unit)))
-    out))
+        [heads-ptr : (MutPtr i64)
+          (unsafe
+            (ptr-cast (__tl_array-data (deref heads)) : (MutPtr i64)))]
+        [bits-ptr : (MutPtr i64)
+          (unsafe
+            (ptr-cast (__tl_array-data (deref event-bits)) : (MutPtr i64)))]
+        [deltas-ptr : (MutPtr i64)
+          (unsafe
+            (ptr-cast (__tl_array-data (deref event-deltas)) : (MutPtr i64)))]
+        [next-ptr : (MutPtr i64)
+          (unsafe
+            (ptr-cast (__tl_array-data (deref event-next)) : (MutPtr i64)))]
+        [rem : i64 (bit-and mask 1073741823)]
+        [head : i64
+          (unsafe
+            (ptr-read (ptr-offset heads-ptr event)))]
+        [out : i64 used]
+        (while (and (!= rem 0) (< out bits-len))
+          (let
+            [bit-index : i64 (compiler-backend-scavenge-ctz64 rem)]
+            (unsafe
+              (ptr-write! (ptr-offset bits-ptr out) bit-index)
+              (ptr-write! (ptr-offset deltas-ptr out) delta)
+              (ptr-write! (ptr-offset next-ptr out) head))
+            (set! head out)
+            (+= out 1)
+            (set! rem (bit-and rem (- rem 1)))))
+        (unsafe
+          (ptr-write! (ptr-offset heads-ptr event) head))
+        out))))
 
 (define (compiler-backend-scavenge-occupancy-add-range!
   [heads : (&mut heads (__tl_dyn-array i64))]
@@ -17314,34 +17428,6 @@
       mask
       1
       used)))
-
-(define (compiler-backend-scavenge-occupancy-mask-at-event
-  [heads : (& heads (__tl_dyn-array i64))]
-  [event-bits : (& event-bits (__tl_dyn-array i64))]
-  [event-deltas : (& event-deltas (__tl_dyn-array i64))]
-  [event-next : (& event-next (__tl_dyn-array i64))]
-  [active-counts : (&mut active-counts (__tl_dyn-array i64))]
-  [event : i64]) : i64
-  (let
-    [node : i64 (array-ref heads event)]
-    [_apply-events : unit
-      (while (>= node 0)
-        (let
-          [bit-index : i64 (array-ref event-bits node)]
-          [next : i64
-            (+
-              (array-ref active-counts bit-index)
-              (array-ref event-deltas node))]
-          (set! (array-ref active-counts bit-index) next)
-          (set! node (array-ref event-next node))))]
-    [bit-index : i64 0]
-    [mask : i64 0]
-    (while (< bit-index compiler-backend-scavenge-reg-bit-count)
-      (if (> (array-ref active-counts bit-index) 0)
-        (set! mask (bit-or mask (shl 1 bit-index)))
-        unit)
-      (+= bit-index 1))
-    mask))
 
 (define (compiler-backend-scavenge-occupancy-add-var-segments!
   [heads : (&mut heads (__tl_dyn-array i64))]
@@ -17413,67 +17499,138 @@
     [active-counts : (__tl_dyn-array i64)
       (__tl_make-array i64 compiler-backend-scavenge-reg-bit-count)]
     [event-used : i64 0]
+    [v-limit : i64
+      (if (< vars limit)
+        vars
+        limit)]
+    [present-ptr : (Ptr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data present) : (Ptr i64)))]
+    [starts-ptr : (Ptr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data (deref starts)) : (Ptr i64)))]
+    [ends-ptr : (Ptr i64)
+      (unsafe
+        (ptr-cast (__tl_array-data (deref ends)) : (Ptr i64)))]
+    [v : i64 0]
     (compiler_regalloc.compiler-reg-fill-i64-array (&mut heads) (- 0 1))
-    (compiler_regalloc.compiler-reg-fill-i64-array (&mut event-next) (- 0 1))
-    (for [v (iterator.range 0 vars)]
-      (if (and
-        (< v limit)
-        (not (= (array-ref present v) 0))
-        (>= (array-ref starts v) 0)
-        (>= (array-ref ends v) 0))
+    (while (< v v-limit)
+      (let
+        [pres : i64
+          (unsafe
+            (ptr-read (ptr-offset present-ptr v)))]
+        (when
+          (!= pres 0)
+          (let
+            [sv : i64
+              (unsafe
+                (ptr-read (ptr-offset starts-ptr v)))]
+            [ev : i64
+              (unsafe
+                (ptr-read (ptr-offset ends-ptr v)))]
+            (when
+              (and (>= sv 0) (>= ev 0))
+              (let
+                [loc-mask : i64
+                  (compiler-backend-scavenge-location-mask-ref
+                    (& (array-ref items v)))]
+                (when
+                  (!= loc-mask 0)
+                  (let
+                    [start-i : i64 (shr sv 1)]
+                    [raw-end-i : i64 (shr ev 1)]
+                    [end-i : i64
+                      (if (>= raw-end-i instr-count)
+                        (- instr-count 1)
+                        raw-end-i)]
+                    (when
+                      (<= start-i end-i)
+                      (let
+                        [seg-count : i64
+                          (compiler-backend-scavenge-var-segment-count
+                            segments
+                            v)]
+                        (if (< seg-count 1)
+                          (set!
+                            event-used
+                            (compiler-backend-scavenge-occupancy-add-range!
+                              (&mut heads)
+                              (&mut event-bits)
+                              (&mut event-deltas)
+                              (&mut event-next)
+                              start-i
+                              end-i
+                              loc-mask
+                              event-used))
+                          (set!
+                            event-used
+                            (compiler-backend-scavenge-occupancy-add-var-segments!
+                              (&mut heads)
+                              (&mut event-bits)
+                              (&mut event-deltas)
+                              (&mut event-next)
+                              (be_state.compiler-backend-global-array-element-shared-view
+                                segments
+                                v)
+                              seg-count
+                              instr-count
+                              loc-mask
+                              event-used))))))))))))
+      (+= v 1))
+    (let
+      [heads-ptr : (Ptr i64)
+        (unsafe
+          (ptr-cast (__tl_array-data heads) : (Ptr i64)))]
+      [bits-ptr : (Ptr i64)
+        (unsafe
+          (ptr-cast (__tl_array-data event-bits) : (Ptr i64)))]
+      [deltas-ptr : (Ptr i64)
+        (unsafe
+          (ptr-cast (__tl_array-data event-deltas) : (Ptr i64)))]
+      [next-ptr : (Ptr i64)
+        (unsafe
+          (ptr-cast (__tl_array-data event-next) : (Ptr i64)))]
+      [counts-ptr : (MutPtr i64)
+        (unsafe
+          (ptr-cast (__tl_array-data active-counts) : (MutPtr i64)))]
+      [out-ptr : (MutPtr i64)
+        (unsafe
+          (ptr-cast (__tl_array-data out) : (MutPtr i64)))]
+      [current-mask : i64 0]
+      [i : i64 0]
+      (while (< i instr-count)
         (let
-          [loc-mask : i64
-            (compiler-backend-scavenge-location-mask
-              (be_state.compiler-backend-global-array-element-shared-view
-                items
-                v))]
-          [start-i : i64 (/ (array-ref starts v) 2)]
-          [raw-end-i : i64 (/ (array-ref ends v) 2)]
-          [end-i : i64
-            (if (>= raw-end-i instr-count)
-              (- instr-count 1)
-              raw-end-i)]
-          [seg-count : i64
-            (compiler-backend-scavenge-var-segment-count segments v)]
-          (if (and (not (= loc-mask 0)) (<= start-i end-i))
-            (if (< seg-count 1)
+          [node : i64
+            (unsafe
+              (ptr-read (ptr-offset heads-ptr i)))]
+          (while (>= node 0)
+            (let
+              [bit-index : i64
+                (unsafe
+                  (ptr-read (ptr-offset bits-ptr node)))]
+              [delta : i64
+                (unsafe
+                  (ptr-read (ptr-offset deltas-ptr node)))]
+              [prev : i64
+                (unsafe
+                  (ptr-read (ptr-offset counts-ptr bit-index)))]
+              [next-cnt : i64 (+ prev delta)]
+              (unsafe
+                (ptr-write! (ptr-offset counts-ptr bit-index) next-cnt))
+              (if (and (<= prev 0) (> next-cnt 0))
+                (set! current-mask (bit-or current-mask (shl 1 bit-index)))
+                (when
+                  (and (> prev 0) (<= next-cnt 0))
+                  (set!
+                    current-mask
+                    (bit-and current-mask (bit-not (shl 1 bit-index))))))
               (set!
-                event-used
-                (compiler-backend-scavenge-occupancy-add-range!
-                  (&mut heads)
-                  (&mut event-bits)
-                  (&mut event-deltas)
-                  (&mut event-next)
-                  start-i
-                  end-i
-                  loc-mask
-                  event-used))
-              (set!
-                event-used
-                (compiler-backend-scavenge-occupancy-add-var-segments!
-                  (&mut heads)
-                  (&mut event-bits)
-                  (&mut event-deltas)
-                  (&mut event-next)
-                  (be_state.compiler-backend-global-array-element-shared-view
-                    segments
-                    v)
-                  seg-count
-                  instr-count
-                  loc-mask
-                  event-used)))
-            unit))
-        unit))
-    (for [i (iterator.range 0 instr-count)]
-      (set!
-        (array-ref out i)
-        (compiler-backend-scavenge-occupancy-mask-at-event
-          heads
-          event-bits
-          event-deltas
-          event-next
-          (&mut active-counts)
-          i)))
+                node
+                (unsafe
+                  (ptr-read (ptr-offset next-ptr node))))))
+          (unsafe
+            (ptr-write! (ptr-offset out-ptr i) current-mask)))
+        (+= i 1)))
     out))
 
 (defstruct CompilerBackendScavengeAssignments
@@ -18432,8 +18589,8 @@
     (let
       [old : i64 (array-length arr)]
       [ncap : i64
-        (if (< old 64)
-          128
+        (if (< old 32)
+          32
           (* old 2))]
       [na : (__tl_dyn-array i64) (__tl_make-array i64 ncap)]
       (for [k (iterator.range 0 count)]
@@ -18654,21 +18811,20 @@
     [sweepable : bool true]
     [win64-tail : bool false]
     [watermark : i64 4611686018427387904]
-    [leaqs : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+    [leaqs : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [leaq-count : i64 0]
     [none : i64 be_peephole.compiler-backend-sweep-no-candidate]
-    [reads-lo : (__tl_dyn-array i64) (__tl_make-array i64 64)]
-    [reads-hi : (__tl_dyn-array i64) (__tl_make-array i64 64)]
+    [reads-lo : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [reads-hi : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [read-count : i64 0]
-    [cand-pos : (__tl_dyn-array i64) (__tl_make-array i64 32)]
-    [cand-off : (__tl_dyn-array i64) (__tl_make-array i64 32)]
+    [cand-pos : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [cand-off : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [cand-count : i64 0]
     [i : i64 rstart]
     ;; ---- pass 1 ----
     (while (and sweepable (< i rend))
       (let
-        [line : be_state.CompilerBackendPeepholeLineRecord
-          (be_state.compiler-backend-global-array-element-shared-view recs i)]
+        [line (& (array-ref recs i))]
         [kind : i64 (be_peephole.compiler-backend-peephole-record-kind line)]
         (cond
           [(= kind be_peephole.compiler-backend-sweep-line-kind-skip) unit]
@@ -19381,8 +19537,8 @@
 
 ;; The (var j, imm k) split of a candidate add's operands, or No.
 (define (compiler-backend-gep-fold-add-operands
-  [lhs : compiler_ir_types.CompilerIrValue]
-  [rhs : compiler_ir_types.CompilerIrValue]) : CompilerBackendMaybeVarImm
+  [lhs : (& lhs compiler_ir_types.CompilerIrValue)]
+  [rhs : (& rhs compiler_ir_types.CompilerIrValue)]) : CompilerBackendMaybeVarImm
   (match lhs
     [(Var v)
       (match rhs
@@ -19398,9 +19554,9 @@
 ;; the literal on either side, or a `sub` with the literal on the right (the
 ;; displacement negated; i64 MIN has no negation and declines).
 (define (compiler-backend-gep-fold-offset-operands
-  [op : compiler_ir_types.CompilerIrBinOp]
-  [lhs : compiler_ir_types.CompilerIrValue]
-  [rhs : compiler_ir_types.CompilerIrValue]) : CompilerBackendMaybeVarImm
+  [op : (& op compiler_ir_types.CompilerIrBinOp)]
+  [lhs : (& lhs compiler_ir_types.CompilerIrValue)]
+  [rhs : (& rhs compiler_ir_types.CompilerIrValue)]) : CompilerBackendMaybeVarImm
   (match op
     [(Add) (compiler-backend-gep-fold-add-operands lhs rhs)]
     [(Sub)
@@ -19442,43 +19598,36 @@
   (let
     [total : i64 0]
     (for [b (iterator.range 0 (array-length barr))]
-      (let
-        [instrs : compiler_ir_types.CompilerIrInstrSeq
-          (compiler-backend-gep-fold-block-instrs
-            (be_state.compiler-backend-global-array-element-shared-view barr b))]
-        [n : i64 instrs.len]
-        [slots : (__tl_dyn-array compiler_ir_types.CompilerIrInstr)
-          instrs.slots]
-        (for [j (iterator.range 0 n)]
-          (match (be_state.compiler-backend-global-array-element-shared-view
-            slots
-            j)
-            [(Gep _ _ _ _) (+= total 1)]
-            [_ unit]))))
+      (match (& (array-ref barr b))
+        [(Block _ instrs)
+          (let
+            [n : i64 instrs.len]
+            [j : i64 0]
+            (while (< j n)
+              (match (& (array-ref instrs.slots j))
+                [(Gep _ _ _ _) (+= total 1)]
+                [_ unit])
+              (+= j 1)))]))
     total))
 
 (define (compiler-backend-gep-fold-count-defs
   [defs : (&mut defs (__tl_dyn-array i64))]
   [barr : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)]) : unit
   (for [b (iterator.range 0 (array-length barr))]
-    (let
-      [instrs : compiler_ir_types.CompilerIrInstrSeq
-        (compiler-backend-gep-fold-block-instrs
-          (be_state.compiler-backend-global-array-element-shared-view barr b))]
-      [n : i64 instrs.len]
-      [slots : (__tl_dyn-array compiler_ir_types.CompilerIrInstr) instrs.slots]
-      (for [j (iterator.range 0 n)]
+    (match (& (array-ref barr b))
+      [(Block _ instrs)
         (let
-          [dst : i64
+          [n : i64 instrs.len]
+          [j : i64 0]
+          (while (< j n)
             (let
-              [instr
-                (be_state.compiler-backend-global-array-element-shared-view
-                  slots
-                  j)]
-              (compiler_ir_types.compiler-ir-instr-dst instr))]
-          (if (and (>= dst 0) (< dst (array-length defs)))
-            (set! (array-ref defs dst) (+ (array-ref defs dst) 1))
-            unit))))))
+              [dst : i64
+                (compiler_ir_types.compiler-ir-instr-dst
+                  (& (array-ref instrs.slots j)))]
+              (if (and (>= dst 0) (< dst (array-length defs)))
+                (set! (array-ref defs dst) (+ (array-ref defs dst) 1))
+                unit))
+            (+= j 1)))])))
 
 ;; Pass 1: record candidate adds (base, k, block ordinal, position).
 (define (compiler-backend-gep-fold-scan-adds
@@ -19489,43 +19638,43 @@
   [cand-block : (&mut cand-block (__tl_dyn-array i64))]
   [cand-pos : (&mut cand-pos (__tl_dyn-array i64))]) : unit
   (for [b (iterator.range 0 (array-length barr))]
-    (let
-      [instrs : compiler_ir_types.CompilerIrInstrSeq
-        (compiler-backend-gep-fold-block-instrs
-          (be_state.compiler-backend-global-array-element-shared-view barr b))]
-      [n : i64 instrs.len]
-      [slots : (__tl_dyn-array compiler_ir_types.CompilerIrInstr) instrs.slots]
-      (for [j (iterator.range 0 n)]
-        (match (be_state.compiler-backend-global-array-element-shared-view
-          slots
-          j)
-          [(BinOp dst op lhs rhs ty)
-            ;; GAP9-SUB: `j - k` is `j + (-k)`, the displacement negated
-            ;; -- the descending walks the unroller leaves spell their
-            ;; first copy's offset as the source's `sub` and the rest as
-            ;; adds of negative literals, and only the adds folded. A
-            ;; zero offset (the unroller's copy-0 `add j, 0`) folds too:
-            ;; it is the identity, and dropping it removes the register
-            ;; copy the add cost.
-            (if (and
-              (compiler-backend-gep-fold-64bit-int? ty)
-              (>= dst 0)
-              (< dst (array-length cand-base))
-              (= (array-ref defs dst) 1))
-              (match (compiler-backend-gep-fold-offset-operands op lhs rhs)
-                [(Some base k)
-                  (when
-                    (and
-                      (not (= base dst))
-                      (< k (be_scalar.compiler-backend-gep-fold-k-bound))
-                      (> k (- 0 (be_scalar.compiler-backend-gep-fold-k-bound))))
-                    (set! (array-ref cand-base dst) base)
-                    (set! (array-ref cand-k dst) k)
-                    (set! (array-ref cand-block dst) b)
-                    (set! (array-ref cand-pos dst) j))]
-                [(No) unit])
-              unit)]
-          [_ unit])))))
+    (match (& (array-ref barr b))
+      [(Block _ instrs)
+        (let
+          [n : i64 instrs.len]
+          [j : i64 0]
+          (while (< j n)
+            (match (& (array-ref instrs.slots j))
+              [(BinOp dst op lhs rhs ty)
+                ;; GAP9-SUB: `j - k` is `j + (-k)`, the displacement negated
+                ;; -- the descending walks the unroller leaves spell their
+                ;; first copy's offset as the source's `sub` and the rest as
+                ;; adds of negative literals, and only the adds folded. A
+                ;; zero offset (the unroller's copy-0 `add j, 0`) folds too:
+                ;; it is the identity, and dropping it removes the register
+                ;; copy the add cost.
+                (if (and
+                  (compiler-backend-gep-fold-64bit-int? ty)
+                  (>= dst 0)
+                  (< dst (array-length cand-base))
+                  (= (array-ref defs dst) 1))
+                  (match (compiler-backend-gep-fold-offset-operands op lhs rhs)
+                    [(Some base k)
+                      (when
+                        (and
+                          (not (= base dst))
+                          (< k (be_scalar.compiler-backend-gep-fold-k-bound))
+                          (>
+                            k
+                            (- 0 (be_scalar.compiler-backend-gep-fold-k-bound))))
+                        (set! (array-ref cand-base dst) base)
+                        (set! (array-ref cand-k dst) k)
+                        (set! (array-ref cand-block dst) b)
+                        (set! (array-ref cand-pos dst) j))]
+                    [(No) unit])
+                  unit)]
+              [_ unit])
+            (+= j 1)))])))
 
 ;; Pass 2: count qualifying gep-index uses per candidate and track the last
 ;; folded gep position; a disqualifying gep-index use kills the candidate.
@@ -19540,53 +19689,53 @@
   [gep-uses : (&mut gep-uses (__tl_dyn-array i64))]
   [gep-last : (&mut gep-last (__tl_dyn-array i64))]) : unit
   (for [b (iterator.range 0 (array-length barr))]
-    (let
-      [instrs : compiler_ir_types.CompilerIrInstrSeq
-        (compiler-backend-gep-fold-block-instrs
-          (be_state.compiler-backend-global-array-element-shared-view barr b))]
-      [n : i64 instrs.len]
-      [slots : (__tl_dyn-array compiler_ir_types.CompilerIrInstr) instrs.slots]
-      (for [j (iterator.range 0 n)]
-        (match (be_state.compiler-backend-global-array-element-shared-view
-          slots
-          j)
-          [(Gep gdst _ offset elem-ty)
-            (match offset
-              [(Var ov)
-                (if (and
-                  (>= ov 0)
-                  (< ov (array-length cand-base))
-                  (>= (array-ref cand-base ov) 0))
-                  (let
-                    [scale : i64
-                      (be_operand.compiler-backend-type-size
-                        type-segment-bases
-                        elem-ty)]
-                    [bdisp : i64 (* (array-ref cand-k ov) scale)]
+    (match (& (array-ref barr b))
+      [(Block _ instrs)
+        (let
+          [n : i64 instrs.len]
+          [j : i64 0]
+          (while (< j n)
+            (match (& (array-ref instrs.slots j))
+              [(Gep gdst _ offset elem-ty)
+                (match offset
+                  [(Var ov)
                     (if (and
-                      (= (array-ref cand-block ov) b)
-                      (> j (array-ref cand-pos ov))
-                      (>= gdst 0)
-                      (< gdst (array-length defs))
-                      (= (array-ref defs gdst) 1)
-                      (> scale 0)
-                      (< bdisp (be_scalar.compiler-backend-gep-fold-k-bound))
-                      (>
-                        bdisp
-                        (- 0 (be_scalar.compiler-backend-gep-fold-k-bound))))
-                      (begin
-                        (set!
-                          (array-ref gep-uses ov)
-                          (+ (array-ref gep-uses ov) 1))
-                        (if (> j (array-ref gep-last ov))
-                          (set! (array-ref gep-last ov) j)
-                          unit))
-                      ;; disqualifying gep-index use: kill the candidate.
-                      (set! (array-ref cand-base ov) (- 0 1)))
-                    unit)
-                  unit)]
-              [_ unit])]
-          [_ unit])))))
+                      (>= ov 0)
+                      (< ov (array-length cand-base))
+                      (>= (array-ref cand-base ov) 0))
+                      (let
+                        [scale : i64
+                          (be_operand.compiler-backend-type-size
+                            type-segment-bases
+                            elem-ty)]
+                        [bdisp : i64 (* (array-ref cand-k ov) scale)]
+                        (if (and
+                          (= (array-ref cand-block ov) b)
+                          (> j (array-ref cand-pos ov))
+                          (>= gdst 0)
+                          (< gdst (array-length defs))
+                          (= (array-ref defs gdst) 1)
+                          (> scale 0)
+                          (<
+                            bdisp
+                            (be_scalar.compiler-backend-gep-fold-k-bound))
+                          (>
+                            bdisp
+                            (- 0 (be_scalar.compiler-backend-gep-fold-k-bound))))
+                          (begin
+                            (set!
+                              (array-ref gep-uses ov)
+                              (+ (array-ref gep-uses ov) 1))
+                            (if (> j (array-ref gep-last ov))
+                              (set! (array-ref gep-last ov) j)
+                              unit))
+                          ;; disqualifying gep-index use: kill the candidate.
+                          (set! (array-ref cand-base ov) (- 0 1)))
+                        unit)
+                      unit)]
+                  [_ unit])]
+              [_ unit])
+            (+= j 1)))])))
 
 ;; True when any instruction in (from, to] defines `var`.
 (define (compiler-backend-gep-fold-segment-defines?
@@ -19600,10 +19749,7 @@
     [found : bool false]
     (while (<= j to)
       (if (=
-        (let
-          [instr
-            (be_state.compiler-backend-global-array-element-shared-view slots j)]
-          (compiler_ir_types.compiler-ir-instr-dst instr))
+        (compiler_ir_types.compiler-ir-instr-dst (& (array-ref slots j)))
         var)
         (begin
           (set! found true)
@@ -23822,10 +23968,10 @@
       (if (= index 0)
         (compiler-backend-sret-reuse-value-var value)
         -1)]
-    [(Two first second)
+    [(Two pair)
       (cond
-        [(= index 0) (compiler-backend-sret-reuse-value-var first)]
-        [(= index 1) (compiler-backend-sret-reuse-value-var second)]
+        [(= index 0) (compiler-backend-sret-reuse-value-var (& pair.first))]
+        [(= index 1) (compiler-backend-sret-reuse-value-var (& pair.second))]
         [else -1])]
     [(or (Array values) (Sret values _))
       (if (and (>= index 0) (< index (array-length values)))
@@ -23850,11 +23996,12 @@
                 (be_operand.compiler-backend-index-function-leading-sret
                   program-index
                   callee))])])]
-    [(CallIndirect dst _ args _)
-      (if (< dst 0)
+    [(CallIndirect payload)
+      (if (< payload.dst 0)
         -1
-        (match args
-          [(Sret _ index) (compiler-backend-sret-reuse-arg-var args index)]
+        (match (& payload.args)
+          [(Sret _ index)
+            (compiler-backend-sret-reuse-arg-var (& payload.args) index)]
           [_ -1]))]
     [_ -1]))
 
@@ -23939,7 +24086,7 @@
                       (+ at 1)
                       -1)))
                 (match instr
-                  [(or (Call _ _ _ _) (CallIndirect _ _ _ _))
+                  [(or (Call _ _ _ _) (CallIndirect _))
                     (let
                       [filled : i64
                         (compiler-backend-sret-reuse-call-slot
@@ -24011,8 +24158,6 @@
             (set! before true)))))
     (and after (not before))))
 
-;; Entry: the blocks with every admitted slot pointer read after its call
-;; renamed, or the input list when none is.
 ;; True when `alloc` allocates a buffer and the very next instruction, `zero`,
 ;; zero-fills exactly that buffer for the same byte count:
 ;; `%b = call tl_alloc(n)` then `call tl_array_zero(%b, n)`, with `n` the same
@@ -24025,17 +24170,19 @@
       (and
         (= name cbi.compiler-builtin-id-tl-alloc)
         (match zero
-          [(Call _ zero-name (Two (Var buf) zero-size) (Unit))
+          [(Call _ zero-name (Two pair) (Unit))
             (and
               (= zero-name cbi.compiler-builtin-id-tl-array-zero)
-              (= buf dst)
+              (match (& pair.first)
+                [(Var buf) (= buf dst)]
+                [_ false])
               (match size
                 [(Var a)
-                  (match zero-size
+                  (match (& pair.second)
                     [(Var b) (= a b)]
                     [_ false])]
                 [(I64 a)
-                  (match zero-size
+                  (match (& pair.second)
                     [(I64 b) (= a b)]
                     [_ false])]
                 [_ false]))]
@@ -24134,6 +24281,8 @@
           blocks
           (Array (compiler_ir_types.CompilerIrBlockSeq rebuilt block-count))))]))
 
+;; Entry: the blocks with every admitted slot pointer read after its call
+;; renamed, or the input list when none is.
 (define (compiler-backend-sret-reuse-blocks
   [program-index : be_state.CompilerBackendProgramIndex]
   [params : (& params compiler_ir_types.CompilerIrParamSeq)]
@@ -25408,11 +25557,33 @@
               (if (> (string.string-length inline-memory-name) 0)
                 inline-memory-name
                 (string.copy (& symbol)))]
-            (Ok
-              (be_calls.compiler-backend-emit-inline-memory-helper-function
+            [line-table : String
+              (be_scalar.compiler-backend-debug-cv-line-table
                 target
-                symbol
-                helper-name)))
+                program-index
+                name
+                (& symbol))]
+            (Ok
+              (str_cat.str-cat
+                ;; The helper's globals and labels, including any C alias,
+                ;; leave the location at the first instruction's address.
+                (if target-policy.windows
+                  (be_scalar.compiler-backend-debug-function-location
+                    target
+                    program-index
+                    span-index
+                    spans
+                    name)
+                  "")
+                (be_calls.compiler-backend-emit-inline-memory-helper-function
+                  target
+                  symbol
+                  helper-name)
+                (compiler-backend-debug-function-end-label
+                  target
+                  program-index
+                  name)
+                line-table)))
           (let
             [_phi-targets : unit
               (be_facts.compiler-backend-function-state-install-phi-targets!
@@ -28733,16 +28904,22 @@ tl_shared_object_init:
                           (be_peephole.compiler-backend-loop-align-text
                             (be_peephole.compiler-backend-peephole-records-render
                               records
+                              stream
                               merge?
                               merge?
-                              debug?)
+                              debug?
+                              (be_state.compiler-backend-state-emission-target-policy
+                                backend-state).windows)
                             (arena.from-raw-handle
                               (arena.raw-handle scratch-arena)))
                           (be_peephole.compiler-backend-peephole-records-render
                             records
+                            stream
                             merge?
                             merge?
-                            debug?))
+                            debug?
+                            (be_state.compiler-backend-state-emission-target-policy
+                              backend-state).windows))
                         (arena.from-raw-handle (arena.raw-handle home-arena))))]
                   [align?
                     (in-arena
@@ -28750,16 +28927,22 @@ tl_shared_object_init:
                       (be_peephole.compiler-backend-loop-align-text
                         (be_peephole.compiler-backend-peephole-records-render
                           records
+                          stream
                           merge?
                           merge?
-                          debug?)
+                          debug?
+                          (be_state.compiler-backend-state-emission-target-policy
+                            backend-state).windows)
                         (arena.from-raw-handle (arena.raw-handle home-arena))))]
                   [else
                     (be_peephole.compiler-backend-peephole-records-render
                       records
+                      stream
                       merge?
                       merge?
-                      debug?)])]
+                      debug?
+                      (be_state.compiler-backend-state-emission-target-policy
+                        backend-state).windows)])]
               (be_state.CompilerBackendPeepholeSweepChunkState
                 (text_buf.append state.out kept)
                 (text_buf.empty)
@@ -28805,6 +28988,11 @@ tl_shared_object_init:
           (backend_string_i64_map.with-capacity 16)))
       (set! (deref data).win64-xdata-count 0)
       (set! (deref data).win64-unwind-end-count 0)
+      (set!
+        (deref data).abort-thunk-ids
+        (in-arena
+          (arena.from-raw-handle (arena.raw-handle home-arena))
+          (backend_string_i64_map.with-capacity 16)))
       (set! (deref data).assembly-home-arena home-arena)
       (set! (deref data).assembly-sweep-cursor 0)
       (set! (deref data).assembly-batch batch)
@@ -29261,7 +29449,8 @@ tl_shared_object_init:
                     (not
                       (be_state.compiler-backend-state-debug-info?
                         backend-state))
-                    (be_state.compiler-backend-target-coff? target))
+                    (be_state.compiler-backend-state-emission-target-policy
+                      backend-state).windows)
                     (compiler-backend-cold-outline-reset!)
                     (Ok
                       (text_buf.append

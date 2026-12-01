@@ -1837,23 +1837,6 @@ the global extents. The `licm-deref` and `licm-payload` optimizer tests,
 `tests/integration/licm_raw_deref.tl` and
 `tests/integration/licm_payload_speculation.tl` guard these rules.
 
-An element read refused only for want of that bound can still leave a counting
-loop whose one exit is the latch's, behind the bound its own check tests. When
-a `bounds_check i, len` (or the unsigned test whose edge leads there) comes
-before the read, with `i`, `len` and the address all available at the
-preheader, the preheader branches on `lt i, len : u64` to a block that does the
-read, and a join takes the loaded word or a zero. The loop keeps its check,
-which dominates every use of the value and tests the same two values, so the
-zero never reaches a use and no unbounded address is read. Reads of checked
-pointer types, reads wider than a word or than one element, and reads reached
-only through an equality's equal edge are left in place. One LICM run below the
-level-2 fixpoint and every loop-cloning pass places these guards and moves
-nothing else. It analyses only loops where a block checks an invariant index
-and then reads an invariant address, which a syntactic scan finds first, and
-it records one plan per read during the loop walk and builds the diamonds
-afterwards, so no loop's body or dominator facts change under the walk. The `licm-guard` optimizer test and `tests/integration/licm_guarded_read.tl`
-cover it.
-
 The multi-block bounds-check versioner clones a loop behind one entry guard
 and drops the checks the guard proves. Its derivations read a counter's value
 range `[seed, bound)`. A top-tested loop's counter may be a monotone cursor:
@@ -2213,7 +2196,7 @@ constant fact naming such a var, as destination or source.
   marks over the whole function before filtering candidates (#8913). Standalone
   collectors borrow instructions and keep functions without `addr_of`
   allocation-free; integrated pass walks collect the same marks in place (#9436).
-- BCE versioning and its clone-free hoist and bound tightening, ubound,
+- BCE versioning and its clone-free hoist and bound tightening, bounds_narrow,
   unrolling, fill/copy-call recognition and LFTR refuse, at their entry, a
   loop that reads or writes a TAINTED value: an address-taken local, or a
   value whose definition reads a tainted one, transitively and through phis.

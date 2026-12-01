@@ -79,21 +79,31 @@
 ")
 
 (define (compiler-backend-emit-avx2-i64-lane-id-rodata-into
+  [target : be_state.CompilerBackendTarget]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (text_buf.append
     (text_buf.append
       (text_buf.append
-        (text_buf.append buf "    .section .rodata\n    .balign 32\n")
+        (text_buf.append
+          (text_buf.append
+            buf
+            (be_operand.compiler-backend-rodata-section target))
+          "    .balign 32\n")
         (compiler-backend-avx2-i64-lane-id-label))
       ":\n")
     (compiler-backend-avx2-i64-lane-id-data)))
 
 (define (compiler-backend-emit-avx512-i64-lane-id-rodata-into
+  [target : be_state.CompilerBackendTarget]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (text_buf.append
     (text_buf.append
       (text_buf.append
-        (text_buf.append buf "    .section .rodata\n    .balign 64\n")
+        (text_buf.append
+          (text_buf.append
+            buf
+            (be_operand.compiler-backend-rodata-section target))
+          "    .balign 64\n")
         (compiler-backend-avx512-i64-lane-id-label))
       ":\n")
     (compiler-backend-avx512-i64-lane-id-data)))
@@ -101,14 +111,15 @@
 (define (compiler-backend-emit-lane-id-rodata-into
   [uses-avx2-i64-lane-id : bool]
   [uses-avx512-i64-lane-id : bool]
+  [target : be_state.CompilerBackendTarget]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (let
     [avx2-buf : text_buf.TextBuf
       (if uses-avx2-i64-lane-id
-        (compiler-backend-emit-avx2-i64-lane-id-rodata-into buf)
+        (compiler-backend-emit-avx2-i64-lane-id-rodata-into target buf)
         buf)]
     (if uses-avx512-i64-lane-id
-      (compiler-backend-emit-avx512-i64-lane-id-rodata-into avx2-buf)
+      (compiler-backend-emit-avx512-i64-lane-id-rodata-into target avx2-buf)
       avx2-buf)))
 
 (define (compiler-backend-frame-size [vars : i64]) : i64
@@ -480,7 +491,7 @@
   (match args
     [(Nil) 0]
     [(One _) 1]
-    [(Two _ _) 2]
+    [(Two _) 2]
     [(or (Array values) (Sret values _)) (array-length values)]))
 
 (define (compiler-backend-call-arg-at
@@ -495,11 +506,11 @@
         (if (= index 0)
           value
           (Unit))]
-      [(Two a b)
+      [(Two (box pair))
         (if (= index 0)
-          a
+          pair.first
           (if (= index 1)
-            b
+            pair.second
             (Unit)))]
       [(or (Array values) (Sret values _))
         (owned_view.compiler-owned-element-view values index)])))
@@ -1456,10 +1467,10 @@
                             ii)
                             [(or (Call _ _ _ _) (TailCall _ _ _) (Return _))
                               unit]
-                            [(CallIndirect _ target _ _)
+                            [(CallIndirect payload)
                               (compiler-backend-const-pack-reject-value!
                                 (&mut ok)
-                                (& target))]
+                                (& payload.callee))]
                             [(TailCallIndirect target _ _)
                               (compiler-backend-const-pack-reject-value!
                                 (&mut ok)
@@ -2543,11 +2554,18 @@
                       j)
                       [(or (Alloc _ ty) (Mov _ _ ty) (Load _ _ ty)
                            (Cast _ _ _ ty) (Bitcast _ _ _ ty) (Call _ _ _ ty)
-                           (CallIndirect _ _ _ ty) (CallIndirectC _ _ _ ty)
                            (Phi _ _ ty) (Pack _ _ ty) (Word _ _ _ ty))
                         (compiler-backend-abi-memory-size-ref
                           type-segment-bases
                           ty)]
+                      [(CallIndirect payload)
+                        (compiler-backend-abi-memory-size-ref
+                          type-segment-bases
+                          (& payload.ty))]
+                      [(CallIndirectC payload)
+                        (compiler-backend-abi-memory-size-ref
+                          type-segment-bases
+                          (& payload.ty))]
                       [_ 0])]
                   (when (> mem-size max-size) (set! max-size mem-size)))))])))
     max-size))
@@ -2611,7 +2629,7 @@
           program-index
           callee)
         (compiler-backend-compact-switch-c-mem-args-bytes args))]
-    [(or (CallIndirect _ _ args _) (TailCallIndirect _ args _))
+    [(TailCallIndirect _ args _)
       (let
         [arg-count : i64 (compiler_ir_types.compiler-ir-call-args-count args)]
         (+
@@ -2619,11 +2637,20 @@
           (compiler-backend-compact-switch-indirect-mem-bytes
             arg-count
             max-fn-mem-size)))]
-    [(CallIndirectC _ _ args _)
+    [(CallIndirect payload)
+      (let
+        [arg-count : i64
+          (compiler_ir_types.compiler-ir-call-args-count (& payload.args))]
+        (+
+          (compiler-backend-compact-switch-call-byte-bound arg-count)
+          (compiler-backend-compact-switch-indirect-mem-bytes
+            arg-count
+            max-fn-mem-size)))]
+    [(CallIndirectC payload)
       (+
         (compiler-backend-compact-switch-call-byte-bound
-          (compiler_ir_types.compiler-ir-call-args-count args))
-        (compiler-backend-compact-switch-c-mem-args-bytes args))]
+          (compiler_ir_types.compiler-ir-call-args-count (& payload.args)))
+        (compiler-backend-compact-switch-c-mem-args-bytes (& payload.args)))]
     [(CallCAbiStoreResult payload-box)
       (+
         (compiler-backend-compact-switch-call-byte-bound
@@ -2726,7 +2753,7 @@
                     [(Phi _ _ _) (+= block-phis 1)]
                     [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
                       (set! has-switch? true)]
-                    [(or (CallIndirect _ _ _ _) (TailCallIndirect _ _ _))
+                    [(or (CallIndirect _) (TailCallIndirect _ _ _))
                       (set! has-indirect? true)]
                     [_ unit]))
                 (when
@@ -3136,6 +3163,7 @@
   [_functions : compiler_ir_types.CompilerIrFunctionSeq]
   [_externs : compiler_ir_types.CompilerIrExternSeq]
   [program-index : be_state.CompilerBackendProgramIndex]
+  [target : be_state.CompilerBackendTarget]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (if (= names.len 0)
     buf
@@ -3143,7 +3171,11 @@
       names
       0
       program-index
-      (text_buf.append buf "    .section .rodata\n    .balign 8\n"))))
+      (text_buf.append
+        (text_buf.append
+          buf
+          (be_operand.compiler-backend-rodata-section target))
+        "    .balign 8\n"))))
 
 (define (compiler-backend-collect-float-both-collections
   [collections : be_state.CompilerBackendProgramCollections]
@@ -3224,21 +3256,21 @@
         collections
         name
         be_state.compiler-backend-reference-address)]
-    [(String text)
+    [(String (box text))
       (if (= (string.string-length (& text)) 0)
         collections
         (be_state.compiler-backend-program-collections-add-string
           collections
           text))]
-    [(StrDesc text)
+    [(StrDesc (box text))
       (be_state.compiler-backend-program-collections-add-str-desc
         collections
         text)]
     [(F64 bits)
       (compiler-backend-collect-float-both-collections collections bits)]
-    [(Bytes text)
+    [(Bytes (box text))
       (be_state.compiler-backend-program-collections-add-bytes collections text)]
-    [(StaticArray payload)
+    [(StaticArray (box payload))
       (let
         [out : be_state.CompilerBackendProgramCollections collections]
         [relocs : (__tl_dyn-array compiler_ir_types.CompilerIrStaticDataReloc)
@@ -3299,10 +3331,10 @@
   (match args
     [(Nil) collections]
     [(One value) (compiler-backend-collect-value-collections collections value)]
-    [(Two a b)
+    [(Two (box pair))
       (compiler-backend-collect-value-collections
-        (compiler-backend-collect-value-collections collections a)
-        b)]
+        (compiler-backend-collect-value-collections collections pair.first)
+        pair.second)]
     [(or (Array values) (Sret values _))
       (compiler-backend-collect-call-args-array-collections
         collections
@@ -3369,8 +3401,15 @@
           [_ with-src]))]
     [(or (Call _ name args _) (TailCall name args _))
       (compiler-backend-collect-call-args-collections collections args)]
-    [(or (CallIndirect _ func args _) (CallIndirectC _ func args _)
-         (TailCallIndirect func args _))
+    [(TailCallIndirect func args _)
+      (compiler-backend-collect-call-args-collections
+        (compiler-backend-collect-value-collections collections func)
+        args)]
+    [(CallIndirect (box (fields [func callee] args)))
+      (compiler-backend-collect-call-args-collections
+        (compiler-backend-collect-value-collections collections func)
+        args)]
+    [(CallIndirectC (box (fields [func callee] args)))
       (compiler-backend-collect-call-args-collections
         (compiler-backend-collect-value-collections collections func)
         args)]
@@ -3746,7 +3785,7 @@
           (compiler_regalloc.compiler-reg-direct-call-convention name)
           program-index
           name)]
-      [(or (CallIndirect _ _ _ _) (TailCallIndirect _ _ _) (SpmdCall _)
+      [(or (CallIndirect _) (TailCallIndirect _ _ _) (SpmdCall _)
            (BoundsCheck _ _ _))
         0]
       [_ (compiler-backend-outgoing-shadow-space target (Platform))])))

@@ -274,14 +274,17 @@
   [count : i64]) : unit
   (check-range (array-length dst) dst-start count)
   (check-range (array-length src) src-start count)
-  (let
-    [index : i64 0]
-    (while (< index count)
-      (set!
-        (array-ref dst (+ dst-start index))
-        (array-ref src (+ src-start index)))
-      (set! index (+ index 1)))
-    unit))
+  (when
+    (> count 0)
+    (unsafe
+      (string.str-copy-bytes-into
+        (ptr-offset
+          (ptr-cast (__tl_array-data (deref src)) : (Ptr u8))
+          src-start)
+        (__tl_array-data (deref dst))
+        dst-start
+        count)))
+  unit)
 
 ;: Ensure the backing array can hold at least `min-capacity` bytes.
 (define (grow-to [buf : ByteBuf] [min-capacity : i64]) : ByteBuf
@@ -346,16 +349,15 @@
   (let
     [ready : ByteBuf (reserve buf count)]
     [old-len : i64 (len ready)]
-    [src-ptr : (Ptr u8)
+    (check-range (array-length ready.slots) old-len count)
+    (when
+      (> count 0)
       (unsafe
-        (string-data (& src)))]
-    [index : i64 0]
-    (while (< index count)
-      (set!
-        (array-ref ready.slots (+ old-len index))
-        (unsafe
-          (ptr-read (ptr-offset src-ptr (+ start index)))))
-      (set! index (+ index 1)))
+        (string.str-copy-bytes-into
+          (ptr-offset (string-data (& src)) start)
+          (__tl_array-data ready.slots)
+          old-len
+          count)))
     (set! ready.len (+ old-len count))
     ready))
 

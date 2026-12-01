@@ -867,50 +867,29 @@
       (set! (array-ref slots index) (array-ref items.slots index)))
     (AstLifetimeList slots items.len)))
 
-(define (clone-ast-type [ty : (& AstType)]) : AstType
+(define (clone-ast-type-boxed [ty : (& ty AstType)]) : AstType
   (match ty
-    [(AstType.I64) AstType.I64]
-    [(AstType.I32) AstType.I32]
-    [(AstType.I16) AstType.I16]
-    [(AstType.I8) AstType.I8]
-    [(AstType.U64) AstType.U64]
-    [(AstType.U32) AstType.U32]
-    [(AstType.U16) AstType.U16]
-    [(AstType.U8) AstType.U8]
-    [(AstType.F64) AstType.F64]
-    [(AstType.F32) AstType.F32]
-    [(AstType.Bool) AstType.Bool]
-    [(AstType.Char) AstType.Char]
-    [(AstType.String) AstType.String]
-    [(AstType.Str) AstType.Str]
-    [(AstType.Bytes) AstType.Bytes]
-    [(AstType.Unit) AstType.Unit]
-    [(AstType.Never) AstType.Never]
-    [(AstType.Expr) AstType.Expr]
-    [(AstType.ExprList) AstType.ExprList]
     [(AstType.Func params ret)
       (AstType.Func (box (clone-ast-type-list params)) ret)]
     [(AstType.Tuple items) (AstType.Tuple (box (clone-ast-type-list items)))]
-    [(AstType.Array elem len) (AstType.Array elem len)]
-    [(AstType.DynArray elem) (AstType.DynArray elem)]
-    [(AstType.Box inner) (AstType.Box inner)]
-    [(AstType.Region region inner) (AstType.Region region inner)]
-    [(AstType.Ref lifetime inner) (AstType.Ref lifetime inner)]
-    [(AstType.MutRef lifetime inner) (AstType.MutRef lifetime inner)]
-    [(AstType.Enum name) (AstType.Enum name)]
     [(AstType.EnumArgs name lifetimes)
       (AstType.EnumArgs name (box (clone-ast-lifetime-list lifetimes)))]
-    [(AstType.Struct name) (AstType.Struct name)]
     [(AstType.StructArgs name lifetimes)
       (AstType.StructArgs name (box (clone-ast-lifetime-list lifetimes)))]
-    [(AstType.Var name) (AstType.Var name)]
     [(AstType.VarArgs name lifetimes)
       (AstType.VarArgs name (box (clone-ast-lifetime-list lifetimes)))]
-    [(AstType.Ptr inner) (AstType.Ptr inner)]
-    [(AstType.MutPtr inner) (AstType.MutPtr inner)]
-    [(AstType.Slice inner) (AstType.Slice inner)]
-    [(AstType.CFunc sig mode) (AstType.CFunc sig mode)]
-    [(AstType.Invalidate lifetime inner) (AstType.Invalidate lifetime inner)]))
+    [_
+      (unsafe
+        (ptr-read (int->ptr (ast-place-address ty) : (Ptr AstType))))]))
+
+(define (clone-ast-type [ty : (& ty AstType)]) : AstType
+  (match ty
+    [(or (AstType.Func _ _) (AstType.Tuple _) (AstType.EnumArgs _ _)
+         (AstType.StructArgs _ _) (AstType.VarArgs _ _))
+      (clone-ast-type-boxed ty)]
+    [_
+      (unsafe
+        (ptr-read (int->ptr (ast-place-address ty) : (Ptr AstType))))]))
 
 (define (clone-ast-maybe-type [ty : (& AstMaybeType)]) : AstMaybeType
   (match ty
@@ -1919,6 +1898,31 @@
 (define (ast-type-node-bytes) : i64
   24)
 
+;; Raw expression-node read keyed by the pool's segment-bases pointer rather
+;; than a pool value, mirroring `ast-type-segment-bases-get` on the type side.
+(define (ast-expr-segment-bases-get [segment-bases : i64] [id : i64]) : AstExpr
+  (let
+    [biased-base : i64
+      (unsafe
+        (ptr-read
+          (ptr-offset
+            (int->ptr segment-bases : (Ptr i64))
+            (shr id ast-expr-node-pool-segment-shift))))]
+    (unsafe
+      (ptr-read
+        (int->ptr (+ biased-base (* id (ast-expr-node-bytes))) : (Ptr AstExpr))))))
+
+;; Raw type-node read keyed by the pool's segment-bases pointer rather than a
+;; pool value. Identical addressing to `ty-node-get`.
+(define (ast-type-segment-bases-get [segment-bases : i64] [id : i64]) : AstType
+  (let
+    [biased-base : i64
+      (unsafe
+        (ptr-read (ptr-offset (int->ptr segment-bases : (Ptr i64)) (shr id 10))))]
+    (unsafe
+      (ptr-read
+        (int->ptr (+ biased-base (* id (ast-type-node-bytes))) : (Ptr AstType))))))
+
 (define ast-expr-node-pool-segment-bytes : i64
   ;; Arena allocation per segment, plus the array's separately profiled
   ;; 16-byte header.
@@ -2848,61 +2852,6 @@
 (define (ast-expr-node-pool-state-len [pool : (& pool AstExprNodePoolState)]) : i64
   (ast-expr-pool-cursor-count pool.segment-bases))
 
-(define (ast-expr-node-pool-state-with-canonical-spans
-  [pool : AstExprNodePoolState]
-  [records : i64]
-  [count : i64]) : AstExprNodePoolState
-  (ast-expr-span-table-set-count! records count)
-  (set! pool.canonical-span-records records)
-  pool)
-
-(define (ast-expr-node-pool-state-with-span-record-order
-  [pool : AstExprNodePoolState]
-  [monotonic? : bool]) : AstExprNodePoolState
-  (ast-expr-span-table-set-monotonic! pool.canonical-span-records monotonic?)
-  pool)
-
-(define (ast-expr-node-pool-state-canonical-records-grow
-  [pool : AstExprNodePoolState]) : AstExprNodePoolState
-  (ast-expr-span-table-ensure!
-    pool.canonical-span-records
-    pool.base-arena
-    (ast-expr-span-table-count pool.canonical-span-records))
-  pool)
-
-(define (ast-expr-node-pool-state-record-direct-span
-  [pool : (& AstExprNodePoolState)]
-  [id : i64]
-  [span : AstSourceSpan]) : AstExprNodePoolState
-  (let
-    [ready : AstExprNodePoolState
-      (if (>=
-        (ast-expr-span-table-count pool.canonical-span-records)
-        (ast-expr-span-table-capacity pool.canonical-span-records))
-        (ast-expr-node-pool-state-canonical-records-grow
-          (owned_view.compiler-owned-reference-shared-view pool))
-        (deref pool))]
-    [index : i64 (ast-expr-span-table-count ready.canonical-span-records)]
-    [records : i64 ready.canonical-span-records]
-    (ast-expr-canonical-record-set!
-      records
-      index
-      (AstExprCanonicalSpanRecord (cast id : i32) (cast id : i32) span))
-    (ast-expr-span-slot-set-in-bases!
-      ready.span-slot-segment-bases
-      id
-      (+ index 1))
-    (ast-expr-node-pool-state-with-canonical-spans ready records (+ index 1))))
-
-(define (ast-expr-node-pool-state-note-span
-  [pool : AstExprNodePoolState]
-  [id : i64]
-  [node : (& AstExpr)]) : AstExprNodePoolState
-  (let
-    [next : AstExprNodePoolState pool]
-    (ast-expr-node-pool-state-note-span-in-place! (&mut next) id node)
-    next))
-
 (define (ast-expr-node-pool-state-span-reset-to
   [pool : AstExprNodePoolState]
   [mark : i64]) : AstExprNodePoolState
@@ -3064,196 +3013,137 @@
     pool.base-arena
     capacity))
 
-(define (ast-expr-node-pool-state-canonical-records-grow-in-place!
-  [pool : (&mut pool AstExprNodePoolState)]) : unit
-  (ast-expr-span-table-ensure!
-    pool.canonical-span-records
-    pool.base-arena
-    (ast-expr-span-table-count pool.canonical-span-records)))
-
-(define (ast-expr-node-pool-state-respan-records-grow-in-place!
-  [pool : (&mut pool AstExprNodePoolState)]) : unit
-  (ast-expr-span-table-ensure!
-    pool.respan-records
-    pool.base-arena
-    (ast-expr-span-table-count pool.respan-records)))
-
-(define (ast-expr-node-pool-state-note-span-in-place!
-  [pool : (&mut pool AstExprNodePoolState)]
+(define (ast-expr-node-pool-state-note-span-cell-ptr!
+  [cell : (MutPtr AstExprNodePoolState)]
   [id : i64]
   [node : (& AstExpr)]) : unit
-  (match node
-    [(Spanned inner span)
-      (let
-        [inner-slot : i64
-          (if (or (< inner 0) (>= inner (ast-expr-node-pool-state-len pool)))
-            0
-            (ast-expr-span-slot-get-from-bases
-              pool.span-slot-segment-bases
-              inner))]
-        [stored-semantic : i64
-          (ast-expr-semantic-node-from-span-slot
-            inner-slot
-            pool.canonical-span-records
-            (ast-expr-span-table-count pool.canonical-span-records)
-            pool.respan-records
-            (ast-expr-span-table-count pool.respan-records))]
-        [semantic : i64
-          (if (>= stored-semantic 0)
-            stored-semantic
-            (ast-expr-semantic-node-from-bases
-              pool.segment-bases
-              (ast-expr-node-pool-state-len pool)
-              inner))]
-        (if (< semantic 0)
-          unit
-          (let
-            [slot : i64
-              (ast-expr-span-slot-get-from-bases
-                pool.span-slot-segment-bases
-                semantic)]
-            ;; Invalid slots cannot address a record outside the shared extent.
-            (if (or
-              (<= slot 0)
-              (> slot (ast-expr-span-table-count pool.canonical-span-records)))
-              (begin
-                (if (>=
-                  (ast-expr-span-table-count pool.canonical-span-records)
-                  (ast-expr-span-table-capacity pool.canonical-span-records))
-                  (ast-expr-node-pool-state-canonical-records-grow-in-place!
-                    pool)
-                  unit)
+  (let
+    [seg-bases : i64
+      (unsafe
+        (deref cell).segment-bases)]
+    [base-arena : i64
+      (unsafe
+        (deref cell).base-arena)]
+    [span-slots : i64
+      (unsafe
+        (deref cell).span-slot-segment-bases)]
+    [canonical-records : i64
+      (unsafe
+        (deref cell).canonical-span-records)]
+    [respan-records : i64
+      (unsafe
+        (deref cell).respan-records)]
+    [pool-len : i64 (ast-expr-pool-cursor-count seg-bases)]
+    (match node
+      [(Spanned inner span)
+        (let
+          [inner-slot : i64
+            (if (or (< inner 0) (>= inner pool-len))
+              0
+              (ast-expr-span-slot-get-from-bases span-slots inner))]
+          [stored-semantic : i64
+            (ast-expr-semantic-node-from-span-slot
+              inner-slot
+              canonical-records
+              (ast-expr-span-table-count canonical-records)
+              respan-records
+              (ast-expr-span-table-count respan-records))]
+          [semantic : i64
+            (if (>= stored-semantic 0)
+              stored-semantic
+              (ast-expr-semantic-node-from-bases seg-bases pool-len inner))]
+          (if (< semantic 0)
+            unit
+            (let
+              [slot : i64
+                (ast-expr-span-slot-get-from-bases span-slots semantic)]
+              ;; Invalid slots cannot address a record outside the shared extent.
+              (if (or
+                (<= slot 0)
+                (> slot (ast-expr-span-table-count canonical-records)))
                 (let
-                  [index : i64
-                    (ast-expr-span-table-count pool.canonical-span-records)]
+                  [index : i64 (ast-expr-span-table-count canonical-records)]
+                  (when
+                    (>= index (ast-expr-span-table-capacity canonical-records))
+                    (ast-expr-span-table-ensure!
+                      canonical-records
+                      base-arena
+                      index))
                   (ast-expr-canonical-record-set!
-                    pool.canonical-span-records
+                    canonical-records
                     index
                     (AstExprCanonicalSpanRecord
                       (cast semantic : i32)
                       (cast id : i32)
                       span))
-                  (ast-expr-span-table-set-count!
-                    pool.canonical-span-records
-                    (+ index 1))
+                  (ast-expr-span-table-set-count! canonical-records (+ index 1))
                   (ast-expr-span-slot-set-in-bases!
-                    pool.span-slot-segment-bases
+                    span-slots
                     semantic
                     (+ index 1))
-                  (ast-expr-span-slot-set-in-bases!
-                    pool.span-slot-segment-bases
-                    id
-                    (+ index 1))))
-              (let
-                [canonical-index : i64 (- slot 1)]
-                [canonical : AstExprCanonicalSpanRecord
-                  (ast-expr-canonical-record-get
-                    pool.canonical-span-records
-                    canonical-index)]
-                (if (and
-                  (= canonical.span.start-line span.start-line)
-                  (= canonical.span.start-col span.start-col)
-                  (= canonical.span.end-line span.end-line)
-                  (= canonical.span.end-col span.end-col))
-                  (ast-expr-span-slot-set-in-bases!
-                    pool.span-slot-segment-bases
-                    id
-                    slot)
-                  (begin
-                    (if (>=
-                      (ast-expr-span-table-count pool.respan-records)
-                      (ast-expr-span-table-capacity pool.respan-records))
-                      (ast-expr-node-pool-state-respan-records-grow-in-place!
-                        pool)
-                      unit)
+                  (ast-expr-span-slot-set-in-bases! span-slots id (+ index 1)))
+                (let
+                  [canonical-index : i64 (- slot 1)]
+                  [canonical : AstExprCanonicalSpanRecord
+                    (ast-expr-canonical-record-get
+                      canonical-records
+                      canonical-index)]
+                  (if (and
+                    (= canonical.span.start-line span.start-line)
+                    (= canonical.span.start-col span.start-col)
+                    (= canonical.span.end-line span.end-line)
+                    (= canonical.span.end-col span.end-col))
+                    (ast-expr-span-slot-set-in-bases! span-slots id slot)
                     (let
-                      [index : i64
-                        (ast-expr-span-table-count pool.respan-records)]
+                      [index : i64 (ast-expr-span-table-count respan-records)]
+                      (when
+                        (>= index (ast-expr-span-table-capacity respan-records))
+                        (ast-expr-span-table-ensure!
+                          respan-records
+                          base-arena
+                          index))
                       (ast-expr-respan-record-set!
-                        pool.respan-records
+                        respan-records
                         index
                         (AstExprReSpan
                           (cast id : i32)
                           (cast semantic : i32)
                           span))
                       (ast-expr-span-table-set-count!
-                        pool.respan-records
+                        respan-records
                         (+ index 1))
                       (ast-expr-span-slot-set-in-bases!
-                        pool.span-slot-segment-bases
+                        span-slots
                         id
-                        (- 0 (+ index 1)))))))))))]
-    [(MacroExpansion inner _ _)
-      (let
-        [inner-slot : i64
-          (if (or (< inner 0) (>= inner (ast-expr-node-pool-state-len pool)))
-            0
-            (ast-expr-span-slot-get-from-bases
-              pool.span-slot-segment-bases
-              inner))]
-        [semantic : i64
-          (ast-expr-semantic-node-from-span-slot
-            inner-slot
-            pool.canonical-span-records
-            (ast-expr-span-table-count pool.canonical-span-records)
-            pool.respan-records
-            (ast-expr-span-table-count pool.respan-records))]
-        (ast-expr-span-slot-set-in-bases!
-          pool.span-slot-segment-bases
-          id
-          (if (< semantic 0)
-            0
-            inner-slot)))]
-    [_ unit]))
+                        (- 0 (+ index 1))))))))))]
+      [(MacroExpansion inner _ _)
+        (let
+          [inner-slot : i64
+            (if (or (< inner 0) (>= inner pool-len))
+              0
+              (ast-expr-span-slot-get-from-bases span-slots inner))]
+          [semantic : i64
+            (ast-expr-semantic-node-from-span-slot
+              inner-slot
+              canonical-records
+              (ast-expr-span-table-count canonical-records)
+              respan-records
+              (ast-expr-span-table-count respan-records))]
+          (ast-expr-span-slot-set-in-bases!
+            span-slots
+            id
+            (if (< semantic 0)
+              0
+              inner-slot)))]
+      [_ unit])))
 
 (define (ast-expr-node-pool-state-push-in-place!
   [pool : (&mut pool AstExprNodePoolState)]
   [node : AstExpr]) : i64
-  (let
-    [segment-bases : i64 pool.segment-bases]
-    [id : i64 (ast-expr-pool-cursor-claim! segment-bases)]
-    [segment : i64 (shr id ast-expr-node-pool-segment-shift)]
-    [segment-count : i64 (ast-expr-pool-cursor-segments segment-bases)]
-    (if (< segment segment-count)
-      (set! pool.segment-count segment-count)
-      (begin
-        (set!
-          pool.storage-arena
-          (ast-expr-pool-cursor-cover!
-            segment-bases
-            pool.span-slot-segment-bases
-            pool.storage-arena
-            id))
-        (set! pool.segment-count (ast-expr-pool-cursor-segments segment-bases))))
-    (let
-      [biased-base : i64
-        (unsafe
-          (ptr-read (ptr-offset (int->ptr segment-bases : (Ptr i64)) segment)))]
-      [dest : (MutPtr i64)
-        (unsafe
-          (int->ptr (+ biased-base (* id (ast-expr-node-bytes))) : (MutPtr i64)))]
-      [source : (Ptr i64)
-        (unsafe
-          (int->ptr (ast-place-address node) : (Ptr i64)))]
-      [storage-tag : i64
-        (unsafe
-          (ptr-read source))]
-      (unsafe
-        (ptr-write! dest storage-tag)
-        (ptr-write! (ptr-offset dest 1) (ptr-read (ptr-offset source 1)))
-        (ptr-write! (ptr-offset dest 2) (ptr-read (ptr-offset source 2)))
-        (ptr-write! (ptr-offset dest 3) (ptr-read (ptr-offset source 3)))
-        (when
-          (= (comptime (size-of (type String))) 16)
-          (ptr-write! (ptr-offset dest 4) (ptr-read (ptr-offset source 4)))))
-      (set! pool.count (+ id 1))
-      (ast-expr-span-slot-set-in-bases! pool.span-slot-segment-bases id 0)
-      (if (or
-        (= storage-tag ast-expr-spanned-storage-tag)
-        (= storage-tag ast-expr-macro-expansion-storage-tag))
-        (ast-expr-node-pool-state-note-span-in-place! pool id (& node))
-        unit)
-      id)))
+  (ast-expr-node-pool-state-push-cell-ptr!
+    (unsafe
+      (int->ptr (ast-place-address pool) : (MutPtr AstExprNodePoolState)))
+    (& node)))
 
 (define (ast-expr-node-pool-state-push
   [pool : AstExprNodePoolState]
@@ -3355,12 +3245,8 @@
   [pool : (& AstExprNodePoolState)]) : i64
   (ast-expr-span-table-count pool.canonical-span-records))
 
-(define (ast-expr-node-pool-state-respan-count
-  [pool : (& AstExprNodePoolState)]) : i64
-  (ast-expr-span-table-count pool.respan-records))
-
 (define (ast-expr-node-pool-state-span-oracle
-  [pool : AstExprNodePoolState]
+  [pool : (& pool AstExprNodePoolState)]
   [id : i64]) : AstExprSpanOracleResult
   (if (or (< id 0) (>= id (ast-expr-node-pool-state-len pool)))
     (NotSpanned)
@@ -3385,9 +3271,7 @@
     [id : i64 0]
     [ok : bool true]
     (while (and ok (< id (ast-expr-node-pool-state-len pool)))
-      (match (ast-expr-node-pool-state-span-oracle
-        (owned_view.compiler-owned-reference-shared-view pool)
-        id)
+      (match (ast-expr-node-pool-state-span-oracle pool id)
         [(or (MissingSidecar) (UnexpectedDifference)) (set! ok false)]
         [_ unit])
       (+= id 1))
@@ -3419,16 +3303,17 @@
 
 ;; Store the row and journal any protected predecessor. The returned slot is
 ;; the prior provenance; a semantic rewrite must update it before publishing.
-(define (ast-expr-node-pool-state-write-row!
-  [pool : (& pool AstExprNodePoolState)]
+(define (ast-expr-node-pool-state-write-row-bases!
+  [segment-bases : i64]
+  [span-slot-segment-bases : i64]
   [id : i64]
-  [node : AstExpr]) : i64
+  [node : (& node AstExpr)]) : i64
   (let
     [biased-base : i64
       (unsafe
         (ptr-read
           (ptr-offset
-            (int->ptr pool.segment-bases : (Ptr i64))
+            (int->ptr segment-bases : (Ptr i64))
             (shr id ast-expr-node-pool-segment-shift))))]
     [dest : (MutPtr i64)
       (unsafe
@@ -3437,11 +3322,11 @@
       (unsafe
         (int->ptr (ast-place-address node) : (Ptr i64)))]
     [prior-slot : i64
-      (ast-expr-span-slot-get-from-bases pool.span-slot-segment-bases id)]
+      (ast-expr-span-slot-get-from-bases span-slot-segment-bases id)]
     (ast-node-protected-note!
       id
       (+ biased-base (* id (ast-expr-node-bytes)))
-      pool.span-slot-segment-bases
+      span-slot-segment-bases
       prior-slot)
     (unsafe
       (ptr-write! dest (ptr-read source))
@@ -3453,60 +3338,87 @@
         (ptr-write! (ptr-offset dest 4) (ptr-read (ptr-offset source 4)))))
     prior-slot))
 
-(define (ast-expr-node-pool-state-set!
-  [pool : AstExprNodePoolState]
+(define (ast-expr-node-pool-state-set-cell-ptr!
+  [cell : (MutPtr AstExprNodePoolState)]
   [id : i64]
-  [node : AstExpr]) : AstExprNodePoolState
+  [node : (& node AstExpr)]) : unit
   (let
+    [seg-bases : i64
+      (unsafe
+        (deref cell).segment-bases)]
+    [span-slots : i64
+      (unsafe
+        (deref cell).span-slot-segment-bases)]
+    [canonical-records : i64
+      (unsafe
+        (deref cell).canonical-span-records)]
+    [respan-records : i64
+      (unsafe
+        (deref cell).respan-records)]
     [prior-slot : i64
-      (ast-expr-node-pool-state-write-row!
-        (& pool)
-        id
-        (ast-global-shared-view node))]
-    (match (& node)
+      (ast-expr-node-pool-state-write-row-bases! seg-bases span-slots id node)]
+    (match node
       [(Spanned _ _)
         (let
-          [canonical-before : i64
-            (ast-expr-span-table-count pool.canonical-span-records)]
-          [respan-before : i64 (ast-expr-span-table-count pool.respan-records)]
-          (ast-expr-span-slot-set-in-bases! pool.span-slot-segment-bases id 0)
-          (let
-            [next : AstExprNodePoolState
-              (ast-expr-node-pool-state-note-span pool id (& node))]
-            (if (or
-              (>
-                (ast-expr-span-table-count next.canonical-span-records)
-                canonical-before)
-              (> (ast-expr-span-table-count next.respan-records) respan-before))
-              (ast-expr-node-pool-state-with-span-record-order next false)
-              next)))]
+          [canonical-before : i64 (ast-expr-span-table-count canonical-records)]
+          [respan-before : i64 (ast-expr-span-table-count respan-records)]
+          (ast-expr-span-slot-set-in-bases! span-slots id 0)
+          (ast-expr-node-pool-state-note-span-cell-ptr! cell id node)
+          (when
+            (or
+              (> (ast-expr-span-table-count canonical-records) canonical-before)
+              (> (ast-expr-span-table-count respan-records) respan-before))
+            (ast-expr-span-table-set-monotonic! canonical-records false)))]
       [(MacroExpansion _ _ _)
-        (ast-expr-span-slot-set-in-bases! pool.span-slot-segment-bases id 0)
-        (ast-expr-node-pool-state-note-span pool id (& node))]
+        (ast-expr-span-slot-set-in-bases! span-slots id 0)
+        (ast-expr-node-pool-state-note-span-cell-ptr! cell id node)]
       [_
-        (if (< prior-slot 0)
+        (when
+          (< prior-slot 0)
           (let
             [index : i64 (- (- 0 prior-slot) 1)]
             (if (or
               (< index 0)
-              (>= index (ast-expr-span-table-count pool.respan-records)))
-              (begin
-                (ast-expr-span-slot-set-in-bases!
-                  pool.span-slot-segment-bases
-                  id
-                  0)
-                pool)
+              (>= index (ast-expr-span-table-count respan-records)))
+              (ast-expr-span-slot-set-in-bases! span-slots id 0)
               (let
                 [span : AstSourceSpan
                   (__tl-project-field
-                    (ast-expr-respan-record-get pool.respan-records index)
+                    (ast-expr-respan-record-get respan-records index)
                     span)]
-                (ast-expr-node-pool-state-record-direct-span
-                  (&
-                    (ast-expr-node-pool-state-with-span-record-order pool false))
-                  id
-                  span))))
-          pool)])))
+                [rec-index : i64 (ast-expr-span-table-count canonical-records)]
+                (ast-expr-span-table-set-monotonic! canonical-records false)
+                (when
+                  (>=
+                    rec-index
+                    (ast-expr-span-table-capacity canonical-records))
+                  (ast-expr-span-table-ensure!
+                    canonical-records
+                    (unsafe
+                      (deref cell).base-arena)
+                    rec-index))
+                (ast-expr-canonical-record-set!
+                  canonical-records
+                  rec-index
+                  (AstExprCanonicalSpanRecord
+                    (cast id : i32)
+                    (cast id : i32)
+                    span))
+                (ast-expr-span-slot-set-in-bases! span-slots id (+ rec-index 1))
+                (ast-expr-span-table-set-count!
+                  canonical-records
+                  (+ rec-index 1))))))])))
+
+(define (ast-expr-node-pool-state-set!
+  [pool : AstExprNodePoolState]
+  [id : i64]
+  [node : AstExpr]) : AstExprNodePoolState
+  (ast-expr-node-pool-state-set-cell-ptr!
+    (unsafe
+      (int->ptr (ast-place-address pool) : (MutPtr AstExprNodePoolState)))
+    id
+    (& node))
+  pool)
 
 (define (ast-node-pool-state-capture) : AstExprNodePoolState
   (AstExprNodePoolState
@@ -4045,6 +3957,214 @@
     (ty-node-get a-id)
     (owned_view.compiler-owned-reference-shared-view b)))
 
+;; Fast multiplicative hash used solely to choose a dedup bucket in
+;; `ast-type-pool-dedup-*`. Keeps `ty-node-hash-value`'s documented public hash
+;; contract intact while avoiding `stdlib.hash.combine`/`normalize` overhead on
+;; every type interning probe. Because dedup equality is exact structural
+;; equality, bucket choice never changes assigned type IDs.
+(define (ty-node-dedup-hash-boxed [node : (& node AstType)]) : i64
+  (match node
+    [(Func args ret)
+      (let
+        [items : (& node AstTypeList) (& (deref args))]
+        [len : i64 items.len]
+        [h : i64 (bit-xor (* (+ 19 len) 6364136223846793005) ret)]
+        [i : i64 0]
+        (while (< i len)
+          (set! h (bit-xor (* h 6364136223846793005) (array-ref items.slots i)))
+          (+= i 1))
+        h)]
+    [(Tuple elems)
+      (let
+        [items : (& node AstTypeList) (& (deref elems))]
+        [len : i64 items.len]
+        [h : i64 (* (+ 20 len) 6364136223846793005)]
+        [i : i64 0]
+        (while (< i len)
+          (set! h (bit-xor (* h 6364136223846793005) (array-ref items.slots i)))
+          (+= i 1))
+        h)]
+    [(EnumArgs name lifetimes)
+      (let
+        [items : (& node AstLifetimeList) (& (deref lifetimes))]
+        [len : i64 items.len]
+        [h : i64 (bit-xor (* (+ 28 len) 6364136223846793005) name)]
+        [i : i64 0]
+        (while (< i len)
+          (set! h (bit-xor (* h 6364136223846793005) (array-ref items.slots i)))
+          (+= i 1))
+        h)]
+    [(StructArgs name lifetimes)
+      (let
+        [items : (& node AstLifetimeList) (& (deref lifetimes))]
+        [len : i64 items.len]
+        [h : i64 (bit-xor (* (+ 30 len) 6364136223846793005) name)]
+        [i : i64 0]
+        (while (< i len)
+          (set! h (bit-xor (* h 6364136223846793005) (array-ref items.slots i)))
+          (+= i 1))
+        h)]
+    [(VarArgs name lifetimes)
+      (let
+        [items : (& node AstLifetimeList) (& (deref lifetimes))]
+        [len : i64 items.len]
+        [h : i64 (bit-xor (* (+ 32 len) 6364136223846793005) name)]
+        [i : i64 0]
+        (while (< i len)
+          (set! h (bit-xor (* h 6364136223846793005) (array-ref items.slots i)))
+          (+= i 1))
+        h)]
+    [_ 0]))
+
+(define (ty-node-dedup-hash [node : (& node AstType)]) : i64
+  (let
+    [words : (Ptr i64)
+      (unsafe
+        (int->ptr (ast-place-address node) : (Ptr i64)))]
+    [tag : i64
+      (unsafe
+        (ptr-read words))]
+    (match node
+      [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool)
+           (Char) (String) (Str) (Bytes) (Unit) (Never) (Expr) (ExprList))
+        (+ tag 1)]
+      [(or (DynArray _) (Box _) (Enum _) (Struct _) (Var _) (Ptr _) (MutPtr _)
+           (Slice _))
+        (bit-xor
+          (* (+ tag 1) 6364136223846793005)
+          (unsafe
+            (ptr-read (ptr-offset words 1))))]
+      [(or (Array _ _) (Region _ _) (Ref _ _) (MutRef _ _) (CFunc _ _)
+           (Invalidate _ _))
+        (bit-xor
+          (*
+            (bit-xor
+              (* (+ tag 1) 6364136223846793005)
+              (unsafe
+                (ptr-read (ptr-offset words 1))))
+            1442695040888963407)
+          (unsafe
+            (ptr-read (ptr-offset words 2))))]
+      [(or (Func _ _) (Tuple _) (EnumArgs _ _) (StructArgs _ _) (VarArgs _ _))
+        (ty-node-dedup-hash-boxed node)])))
+
+(define (ty-node-shallow-ptr-eq-boxed? [a : (Ptr AstType)] [b : (& b AstType)]) : bool
+  (match b
+    [(Func b-args b-ret)
+      (match (unsafe
+        (ptr-read a))
+        [(Func a-args a-ret)
+          (and
+            (= a-ret b-ret)
+            (let
+              [al (& (deref a-args))]
+              [bl (& (deref b-args))]
+              (if (not (= al.len bl.len))
+                false
+                (let
+                  [i : i64 0]
+                  (while (< i al.len)
+                    (unless
+                      (= (array-ref al.slots i) (array-ref bl.slots i))
+                      (return false))
+                    (+= i 1))
+                  true))))]
+        [_ false])]
+    [(Tuple b-elems)
+      (match (unsafe
+        (ptr-read a))
+        [(Tuple a-elems)
+          (let
+            [al (& (deref a-elems))]
+            [bl (& (deref b-elems))]
+            (if (not (= al.len bl.len))
+              false
+              (let
+                [i : i64 0]
+                (while (< i al.len)
+                  (unless
+                    (= (array-ref al.slots i) (array-ref bl.slots i))
+                    (return false))
+                  (+= i 1))
+                true)))]
+        [_ false])]
+    [(EnumArgs b-name b-lifetimes)
+      (match (unsafe
+        (ptr-read a))
+        [(EnumArgs a-name a-lifetimes)
+          (and
+            (= a-name b-name)
+            (let
+              [al (& (deref a-lifetimes))]
+              [bl (& (deref b-lifetimes))]
+              (and (= al.len bl.len) (ast-lifetime-list-eq-at? al bl al.len))))]
+        [_ false])]
+    [(StructArgs b-name b-lifetimes)
+      (match (unsafe
+        (ptr-read a))
+        [(StructArgs a-name a-lifetimes)
+          (and
+            (= a-name b-name)
+            (let
+              [al (& (deref a-lifetimes))]
+              [bl (& (deref b-lifetimes))]
+              (and (= al.len bl.len) (ast-lifetime-list-eq-at? al bl al.len))))]
+        [_ false])]
+    [(VarArgs b-name b-lifetimes)
+      (match (unsafe
+        (ptr-read a))
+        [(VarArgs a-name a-lifetimes)
+          (and
+            (= a-name b-name)
+            (let
+              [al (& (deref a-lifetimes))]
+              [bl (& (deref b-lifetimes))]
+              (and (= al.len bl.len) (ast-lifetime-list-eq-at? al bl al.len))))]
+        [_ false])]
+    [_ false]))
+
+(define (ty-node-shallow-ptr-eq? [a : (Ptr AstType)] [b : (& b AstType)]) : bool
+  (let
+    [aw : (Ptr i64)
+      (unsafe
+        (ptr-cast a : (Ptr i64)))]
+    [bw : (Ptr i64)
+      (unsafe
+        (int->ptr (ast-place-address b) : (Ptr i64)))]
+    (if (not
+      (=
+        (unsafe
+          (ptr-read aw))
+        (unsafe
+          (ptr-read bw))))
+      false
+      (match b
+        [(or (I64) (I32) (I16) (I8) (U64) (U32) (U16) (U8) (F64) (F32) (Bool)
+             (Char) (String) (Str) (Bytes) (Unit) (Never) (Expr) (ExprList))
+          true]
+        [(or (DynArray _) (Box _) (Enum _) (Struct _) (Var _) (Ptr _) (MutPtr _)
+             (Slice _))
+          (=
+            (unsafe
+              (ptr-read (ptr-offset aw 1)))
+            (unsafe
+              (ptr-read (ptr-offset bw 1))))]
+        [(or (Array _ _) (Region _ _) (Ref _ _) (MutRef _ _) (CFunc _ _)
+             (Invalidate _ _))
+          (and
+            (=
+              (unsafe
+                (ptr-read (ptr-offset aw 1)))
+              (unsafe
+                (ptr-read (ptr-offset bw 1))))
+            (=
+              (unsafe
+                (ptr-read (ptr-offset aw 2)))
+              (unsafe
+                (ptr-read (ptr-offset bw 2)))))]
+        [(or (Func _ _) (Tuple _) (EnumArgs _ _) (StructArgs _ _) (VarArgs _ _))
+          (ty-node-shallow-ptr-eq-boxed? a b)]))))
+
 ;; Rehash the immutable rows into a replacement index in the pool's base
 ;; arena. Publish the pointer and capacity together in the shared cursor.
 (define (ast-type-pool-dedup-grow! [cursor : (MutPtr AstTypePoolCursor)]) : unit
@@ -4065,10 +4185,19 @@
             (unless
               (= slot 0)
               (let
+                [row-id : i64 (- slot 1)]
+                [biased-base : i64
+                  (ptr-read
+                    (ptr-offset
+                      (int->ptr segment-bases : (Ptr i64))
+                      (shr row-id 10)))]
+                [row-ptr : (Ptr AstType)
+                  (int->ptr
+                    (+ biased-base (* row-id (ast-type-node-bytes)))
+                    : (Ptr AstType))]
                 [idx : i64
                   (ty-node-dedup-slot-index
-                    (ty-node-hash-value
-                      (& (ast-type-segment-bases-get segment-bases (- slot 1))))
+                    (ty-node-dedup-hash (& (ptr-read row-ptr)))
                     mask)]
                 (while (not (= (ptr-read (ptr-offset new-slots idx)) 0))
                   (set! idx (bit-and (+ idx 1) mask)))
@@ -4096,7 +4225,7 @@
       [mask : i64 (- capacity 1)]
       [slots : (MutPtr i64) (deref cursor).dedup-slots]
       [segment-bases : i64 (deref cursor).segment-bases]
-      [idx : i64 (ty-node-dedup-slot-index (ty-node-hash-value node) mask)]
+      [idx : i64 (ty-node-dedup-slot-index (ty-node-dedup-hash node) mask)]
       [result : i64 -1]
       (while (< result 0)
         (let
@@ -4108,11 +4237,20 @@
               (ty-node-dedup-note-filled! slots capacity idx)
               (set! (deref cursor).dedup-count (+ (deref cursor).dedup-count 1))
               (set! result id))
-            (if (ty-node-shallow-value-eq?
-              (ast-type-segment-bases-get segment-bases (- slot 1))
-              (owned_view.compiler-owned-reference-shared-view node))
-              (set! result (- slot 1))
-              (set! idx (bit-and (+ idx 1) mask))))))
+            (let
+              [row-id : i64 (- slot 1)]
+              [biased-base : i64
+                (ptr-read
+                  (ptr-offset
+                    (int->ptr segment-bases : (Ptr i64))
+                    (shr row-id 10)))]
+              [row-ptr : (Ptr AstType)
+                (int->ptr
+                  (+ biased-base (* row-id (ast-type-node-bytes)))
+                  : (Ptr AstType))]
+              (if (ty-node-shallow-ptr-eq? row-ptr node)
+                (set! result row-id)
+                (set! idx (bit-and (+ idx 1) mask)))))))
       result)))
 
 (define (ast-type-pool-push! [cell : u64] [node : (& AstType)]) : i64
@@ -4837,9 +4975,9 @@
 
 (defmacro (ast-node-pool-context-expr-len [pools : Expr]) : i64
   `(ast-expr-pool-cursor-count
-    (__tl-project-field
-      (ast-expr-pool-cell-read (__tl-project-field-name ,pools "expr-pool"))
-      segment-bases)))
+    (unsafe
+      (deref
+        (ast-expr-pool-cell-ptr (__tl-project-field-name ,pools "expr-pool"))).segment-bases)))
 
 (defmacro (ast-node-pool-context-expr-capacity [pools : Expr]) : i64
   `(*
@@ -4848,9 +4986,9 @@
 
 (defmacro (ast-node-pool-context-expr-segment-count [pools : Expr]) : i64
   `(ast-expr-pool-cursor-segments
-    (__tl-project-field
-      (ast-expr-pool-cell-read (__tl-project-field-name ,pools "expr-pool"))
-      segment-bases)))
+    (unsafe
+      (deref
+        (ast-expr-pool-cell-ptr (__tl-project-field-name ,pools "expr-pool"))).segment-bases)))
 
 (defmacro (ast-node-pool-context-expr-segment-bytes [pools : Expr]) : i64
   `(*
@@ -4859,9 +4997,9 @@
 
 (defmacro (ast-node-pool-context-type-len [pools : Expr]) : i64
   `(ast-type-pool-cursor-count
-    (__tl-project-field
-      (ast-type-pool-cell-read (__tl-project-field-name ,pools "type-pool"))
-      revision-cell)))
+    (unsafe
+      (deref
+        (ast-type-pool-cell-ptr (__tl-project-field-name ,pools "type-pool"))).revision-cell)))
 
 (defmacro (ast-node-pool-context-type-capacity [pools : Expr]) : i64
   `(*
@@ -4870,9 +5008,9 @@
 
 (defmacro (ast-node-pool-context-type-segment-count [pools : Expr]) : i64
   `(ast-type-pool-cursor-segment-count
-    (__tl-project-field
-      (ast-type-pool-cell-read (__tl-project-field-name ,pools "type-pool"))
-      revision-cell)))
+    (unsafe
+      (deref
+        (ast-type-pool-cell-ptr (__tl-project-field-name ,pools "type-pool"))).revision-cell)))
 
 (defmacro (ast-node-pool-context-type-segment-bytes [pools : Expr]) : i64
   `(*
@@ -4880,25 +5018,25 @@
     ast-type-node-pool-segment-bytes))
 
 (defmacro (ast-node-pool-context-expr-storage-arena [pools : Expr]) : i64
-  `(__tl-project-field
-    (ast-expr-pool-cell-read (__tl-project-field-name ,pools "expr-pool"))
-    storage-arena))
+  `(unsafe
+    (deref
+      (ast-expr-pool-cell-ptr (__tl-project-field-name ,pools "expr-pool"))).storage-arena))
 
 (defmacro (ast-node-pool-context-type-storage-arena [pools : Expr]) : i64
   `(ast-type-pool-cursor-storage-arena
-    (__tl-project-field
-      (ast-type-pool-cell-read (__tl-project-field-name ,pools "type-pool"))
-      revision-cell)))
+    (unsafe
+      (deref
+        (ast-type-pool-cell-ptr (__tl-project-field-name ,pools "type-pool"))).revision-cell)))
 
 (defmacro (ast-node-pool-context-type-exhausted? [pools : Expr]) : bool
-  `(__tl-project-field
-    (ast-type-pool-cell-read (__tl-project-field-name ,pools "type-pool"))
-    exhausted))
+  `(unsafe
+    (deref
+      (ast-type-pool-cell-ptr (__tl-project-field-name ,pools "type-pool"))).exhausted))
 
 (defmacro (ast-node-pool-context-base-arena [pools : Expr]) : i64
-  `(__tl-project-field
-    (ast-expr-pool-cell-read (__tl-project-field-name ,pools "expr-pool"))
-    base-arena))
+  `(unsafe
+    (deref
+      (ast-expr-pool-cell-ptr (__tl-project-field-name ,pools "expr-pool"))).base-arena))
 
 (defmacro (ast-node-pool-context-owner-arena [pools : Expr]) : i64
   `(__tl-project-field-name ,pools "owner-arena"))
@@ -5034,14 +5172,10 @@
   [pools : AstNodePoolContext]
   [node : AstExpr]) : i64
   (let
-    [expr-cell : (MutPtr AstExprNodePoolState)
-      (ast-expr-pool-cell-ptr pools.expr-pool)]
-    [next : AstExprNodePoolState
-      (unsafe
-        (ptr-read expr-cell))]
-    [id : i64 (ast-expr-node-pool-state-push-in-place! (&mut next) node)]
-    (unsafe
-      (ptr-write! expr-cell next))
+    [id : i64
+      (ast-expr-node-pool-state-push-cell-ptr!
+        (ast-expr-pool-cell-ptr pools.expr-pool)
+        (& node))]
     ;; Compatibility adapters historically require eager publication.
     ;; Ordinary explicit owners publish at their stable phase boundary.
     (ast-node-pool-compat-context-sync-installed!)
@@ -5056,16 +5190,73 @@
   (let
     [expr-cell : (MutPtr AstExprNodePoolState)
       (ast-expr-pool-cell-ptr pools.expr-pool)]
-    [next : AstExprNodePoolState
-      (unsafe
-        (ptr-read expr-cell))]
-    [inner : i64 (ast-expr-node-pool-state-push-in-place! (&mut next) node)]
+    [inner : i64 (ast-expr-node-pool-state-push-cell-ptr! expr-cell (& node))]
+    [spanned : AstExpr (Spanned inner span)]
     [outer : i64
-      (ast-expr-node-pool-state-push-in-place! (&mut next) (Spanned inner span))]
-    (unsafe
-      (ptr-write! expr-cell next))
+      (ast-expr-node-pool-state-push-cell-ptr! expr-cell (& spanned))]
     (ast-node-pool-compat-context-sync-installed!)
     outer))
+
+;; Mutate an `AstExprNodePoolState` cell directly in place from a borrowed
+;; `AstExpr`, avoiding the 2x 72-byte cell copy (`tl_copy_chunks_9`) and
+;; 40-byte value copy that `ptr-read` + `push-in-place!` + `ptr-write!` paid
+;; on every AST node push.
+(define (ast-expr-node-pool-state-push-cell-ptr!
+  [cell : (MutPtr AstExprNodePoolState)]
+  [node : (& node AstExpr)]) : i64
+  (let
+    [segment-bases : i64
+      (unsafe
+        (deref cell).segment-bases)]
+    [id : i64 (ast-expr-pool-cursor-claim! segment-bases)]
+    [segment : i64 (shr id ast-expr-node-pool-segment-shift)]
+    [segment-count : i64 (ast-expr-pool-cursor-segments segment-bases)]
+    (if (< segment segment-count)
+      (unsafe
+        (set! (deref cell).segment-count segment-count))
+      (unsafe
+        (set!
+          (deref cell).storage-arena
+          (ast-expr-pool-cursor-cover!
+            segment-bases
+            (deref cell).span-slot-segment-bases
+            (deref cell).storage-arena
+            id))
+        (set!
+          (deref cell).segment-count
+          (ast-expr-pool-cursor-segments segment-bases))))
+    (let
+      [biased-base : i64
+        (unsafe
+          (ptr-read (ptr-offset (int->ptr segment-bases : (Ptr i64)) segment)))]
+      [dest : (MutPtr i64)
+        (unsafe
+          (int->ptr (+ biased-base (* id (ast-expr-node-bytes))) : (MutPtr i64)))]
+      [source : (Ptr i64)
+        (unsafe
+          (int->ptr (ast-place-address node) : (Ptr i64)))]
+      [storage-tag : i64
+        (unsafe
+          (ptr-read source))]
+      (unsafe
+        (ptr-write! dest storage-tag)
+        (ptr-write! (ptr-offset dest 1) (ptr-read (ptr-offset source 1)))
+        (ptr-write! (ptr-offset dest 2) (ptr-read (ptr-offset source 2)))
+        (ptr-write! (ptr-offset dest 3) (ptr-read (ptr-offset source 3)))
+        (when
+          (= (comptime (size-of (type String))) 16)
+          (ptr-write! (ptr-offset dest 4) (ptr-read (ptr-offset source 4))))
+        (set! (deref cell).count (+ id 1))
+        (ast-expr-span-slot-set-in-bases!
+          (deref cell).span-slot-segment-bases
+          id
+          0))
+      (when
+        (or
+          (= storage-tag ast-expr-spanned-storage-tag)
+          (= storage-tag ast-expr-macro-expansion-storage-tag))
+        (ast-expr-node-pool-state-note-span-cell-ptr! cell id node))
+      id)))
 
 ;; Scalar cell-address entrypoint for an aggregate pool embedded in a borrowed
 ;; outer state object. This avoids materializing an owned AstNodePoolContext at
@@ -5078,29 +5269,28 @@
     [expr-cell : (MutPtr AstExprNodePoolState)
       (unsafe
         (int->ptr expr-cell-address : (MutPtr AstExprNodePoolState)))]
-    [type-cell : (MutPtr AstTypeNodePoolState)
+    [current-base-arena : i64
       (unsafe
-        (int->ptr type-cell-address : (MutPtr AstTypeNodePoolState)))]
-    [next : AstExprNodePoolState
+        (deref expr-cell).base-arena)]
+    [id : i64 (ast-expr-node-pool-state-push-cell-ptr! expr-cell node)]
+    [next-base-arena : i64
       (unsafe
-        (ptr-read expr-cell))]
-    [current-base-arena : i64 next.base-arena]
-    [id : i64
-      (ast-expr-node-pool-state-push-in-place!
-        (&mut next)
-        (owned_view.compiler-owned-reference-shared-view node))]
-    [next-base-arena : i64 next.base-arena]
-    (unsafe
-      (ptr-write! expr-cell next))
-    (if (not (= current-base-arena next-base-arena))
-      (unsafe
-        (ptr-write!
-          type-cell
-          (ast-type-node-pool-state-with-base-arena
-            (ptr-read type-cell)
-            next-base-arena)))
-      unit)
-    (ast-node-pool-compat-context-sync-installed!)
+        (deref expr-cell).base-arena)]
+    (when
+      (not (= current-base-arena next-base-arena))
+      (let
+        [type-cell : (MutPtr AstTypeNodePoolState)
+          (unsafe
+            (int->ptr type-cell-address : (MutPtr AstTypeNodePoolState)))]
+        (unsafe
+          (ptr-write!
+            type-cell
+            (ast-type-node-pool-state-with-base-arena
+              (ptr-read type-cell)
+              next-base-arena)))))
+    (when
+      ast-node-pool-compat-context-explicit?
+      (ast-node-pool-compat-context-sync-installed!))
     id))
 
 (define (ast-node-pool-context-expr-push-borrowed
@@ -5110,24 +5300,6 @@
     (ast-pool-cell-data pools.expr-pool)
     (ast-pool-cell-data pools.type-pool)
     node))
-
-;; Raw expression-node read keyed by the pool's segment-bases pointer rather
-;; than a pool value, mirroring `ast-type-segment-bases-get` on the type side.
-;; Addressing is `ast-node-get`'s without its process-global load, so a
-;; read-only walk that hoists the pointer once pays less per node than the
-;; installed-pool fast path, and much less than a per-node
-;; `AstNodePoolContext` read.
-(define (ast-expr-segment-bases-get [segment-bases : i64] [id : i64]) : AstExpr
-  (let
-    [biased-base : i64
-      (unsafe
-        (ptr-read
-          (ptr-offset
-            (int->ptr segment-bases : (Ptr i64))
-            (shr id ast-expr-node-pool-segment-shift))))]
-    (unsafe
-      (ptr-read
-        (int->ptr (+ biased-base (* id (ast-expr-node-bytes))) : (Ptr AstExpr))))))
 
 ;; Immediate representation-level view of one row in the current pool
 ;; generation. Segments never relocate, so appending or rewriting other rows
@@ -5214,8 +5386,40 @@
   [pools : (& pools AstNodePoolContext)]
   [id : i64]) : AstMaybeSourceSpan
   (let
-    [bound-2 (ast-expr-pool-cell-read pools.expr-pool)]
-    (ast-expr-node-pool-state-view-span bound-2 id)))
+    [cell : (MutPtr AstExprNodePoolState)
+      (ast-expr-pool-cell-ptr pools.expr-pool)]
+    [seg-bases : i64
+      (unsafe
+        (deref cell).segment-bases)]
+    [pool-len : i64 (ast-expr-pool-cursor-count seg-bases)]
+    (if (or (< id 0) (>= id pool-len))
+      (No)
+      (let
+        [span-slots : i64
+          (unsafe
+            (deref cell).span-slot-segment-bases)]
+        [canonical-records : i64
+          (unsafe
+            (deref cell).canonical-span-records)]
+        [slot : i64 (ast-expr-span-slot-get-from-bases span-slots id)]
+        (if (= slot 0)
+          (ast-expr-canonical-span-from-store
+            seg-bases
+            span-slots
+            pool-len
+            canonical-records
+            (ast-expr-span-table-count canonical-records)
+            id)
+          (let
+            [respan-records : i64
+              (unsafe
+                (deref cell).respan-records)]
+            (ast-expr-span-from-slot
+              slot
+              canonical-records
+              (ast-expr-span-table-count canonical-records)
+              respan-records
+              (ast-expr-span-table-count respan-records))))))))
 
 ;; Recover the parser view that owns an expression's recorded source span.
 ;; Exceptional ReSpan views keep their own identity; missing or stale sidecar
@@ -5224,47 +5428,69 @@
   [pools : (& pools AstNodePoolContext)]
   [id : i64]) : i64
   (let
-    [pool : AstExprNodePoolState (ast-expr-pool-cell-read pools.expr-pool)]
+    [cell : (MutPtr AstExprNodePoolState)
+      (ast-expr-pool-cell-ptr pools.expr-pool)]
+    [pool-len : i64
+      (ast-expr-pool-cursor-count
+        (unsafe
+          (deref cell).segment-bases))]
     [slot : i64
-      (if (and (>= id 0) (< id (ast-expr-node-pool-state-len pool)))
-        (ast-expr-span-slot-get-from-bases pool.span-slot-segment-bases id)
+      (if (and (>= id 0) (< id pool-len))
+        (ast-expr-span-slot-get-from-bases
+          (unsafe
+            (deref cell).span-slot-segment-bases)
+          id)
         0)]
     [owner : i64
       (cond
         [(and
             (> slot 0)
-            (<= slot (ast-expr-span-table-count pool.canonical-span-records)))
+            (<=
+              slot
+              (ast-expr-span-table-count
+                (unsafe
+                  (deref cell).canonical-span-records))))
           (cast
             (ast-expr-canonical-record-get
-              pool.canonical-span-records
+              (unsafe
+                (deref cell).canonical-span-records)
               (- slot 1)).owner-node
             : i64)]
         [(and
             (< slot 0)
-            (<= (- 0 slot) (ast-expr-span-table-count pool.respan-records)))
+            (<=
+              (- 0 slot)
+              (ast-expr-span-table-count
+                (unsafe
+                  (deref cell).respan-records))))
           (cast
-            (ast-expr-respan-record-get pool.respan-records (- (- 0 slot) 1)).view-node
+            (ast-expr-respan-record-get
+              (unsafe
+                (deref cell).respan-records)
+              (- (- 0 slot) 1)).view-node
             : i64)]
         [else -1])]
-    (if (and (>= owner 0) (< owner (ast-expr-node-pool-state-len pool)))
+    (if (and (>= owner 0) (< owner pool-len))
       owner
       -1)))
 
 (define (ast-node-pool-context-expr-canonical-span-count
   [pools : (& pools AstNodePoolContext)]) : i64
-  (ast-expr-node-pool-state-canonical-span-count
-    (& (ast-expr-pool-cell-read pools.expr-pool))))
+  (ast-expr-span-table-count
+    (unsafe
+      (deref (ast-expr-pool-cell-ptr pools.expr-pool)).canonical-span-records)))
 
 (define (ast-node-pool-context-expr-respan-count
   [pools : (& pools AstNodePoolContext)]) : i64
-  (ast-expr-node-pool-state-respan-count
-    (& (ast-expr-pool-cell-read pools.expr-pool))))
+  (ast-expr-span-table-count
+    (unsafe
+      (deref (ast-expr-pool-cell-ptr pools.expr-pool)).respan-records)))
 
 (define (ast-node-pool-context-expr-span-oracle
   [pools : (& pools AstNodePoolContext)]
   [id : i64]) : AstExprSpanOracleResult
   (ast-expr-node-pool-state-span-oracle
-    (ast-expr-pool-cell-read pools.expr-pool)
+    (& (ast-expr-pool-cell-read pools.expr-pool))
     id))
 
 (define (ast-node-pool-context-expr-span-oracle-ok?
@@ -5276,12 +5502,10 @@
   [pools : AstNodePoolContext]
   [id : i64]
   [node : (& AstExpr)]) : unit
-  (ast-expr-pool-cell-write!
-    pools.expr-pool
-    (ast-expr-node-pool-state-set!
-      (ast-expr-pool-cell-read pools.expr-pool)
-      id
-      (owned_view.compiler-owned-reference-shared-view node)))
+  (ast-expr-node-pool-state-set-cell-ptr!
+    (ast-expr-pool-cell-ptr pools.expr-pool)
+    id
+    node)
   (ast-node-pool-compat-context-sync-installed!))
 
 (define (ast-node-pool-context-expr-truncate!
@@ -5313,19 +5537,6 @@
         (!= (deref state).revision revision)
         (set! (deref state).revision revision))
       id)))
-
-;; Raw type-node read keyed by the pool's segment-bases pointer rather than a
-;; pool value. Identical addressing to `ty-node-get`, so hot readers can hoist
-;; the context lookup out of recursive walks and pay the same per-node cost as
-;; the installed-pool fast path.
-(define (ast-type-segment-bases-get [segment-bases : i64] [id : i64]) : AstType
-  (let
-    [biased-base : i64
-      (unsafe
-        (ptr-read (ptr-offset (int->ptr segment-bases : (Ptr i64)) (shr id 10))))]
-    (unsafe
-      (ptr-read
-        (int->ptr (+ biased-base (* id (ast-type-node-bytes))) : (Ptr AstType))))))
 
 ;; Leave room for lowering to round a byte extent up to a whole stack slot.
 (define ast-inline-layout-max-size : i64
@@ -11761,10 +11972,16 @@
   ;; provenance slots and scalar span records already describe the same node.
   ;; Re-registering them would append a duplicate ReSpan on every copy-out.
   ;; Ordinary semantic rewrites must still use the span-updating set! path.
-  (ast-expr-node-pool-state-write-row!
-    (& (ast-expr-pool-cell-read remap.dest-pools.expr-pool))
-    id
-    node)
+  (let
+    [cell : (MutPtr AstExprNodePoolState)
+      (ast-expr-pool-cell-ptr remap.dest-pools.expr-pool)]
+    (ast-expr-node-pool-state-write-row-bases!
+      (unsafe
+        (deref cell).segment-bases)
+      (unsafe
+        (deref cell).span-slot-segment-bases)
+      id
+      (& node)))
   (ast-node-pool-compat-context-sync-installed!))
 
 (define (ast-compaction-remap-dest-expr-push
@@ -11773,14 +11990,13 @@
   (let
     [expr-cell : (MutPtr AstExprNodePoolState)
       (ast-expr-pool-cell-ptr remap.dest-pools.expr-pool)]
-    [next : AstExprNodePoolState
+    [current-base-arena : i64
       (unsafe
-        (ptr-read expr-cell))]
-    [current-base-arena : i64 next.base-arena]
-    [id : i64 (ast-expr-node-pool-state-push-in-place! (&mut next) node)]
-    [next-base-arena : i64 next.base-arena]
-    (unsafe
-      (ptr-write! expr-cell next))
+        (deref expr-cell).base-arena)]
+    [id : i64 (ast-expr-node-pool-state-push-cell-ptr! expr-cell (& node))]
+    [next-base-arena : i64
+      (unsafe
+        (deref expr-cell).base-arena)]
     (if (not (= current-base-arena next-base-arena))
       (ast-compaction-remap-sync-dest-base-arena! remap next-base-arena)
       unit)
@@ -13063,7 +13279,14 @@
   [seg-bases : i64]
   [a : AstType]
   [b : AstType]) : bool
-  (ast-type-children-eq? a b false ast-type-seg-ids-eq? seg-bases))
+  (if (not
+    (=
+      (unsafe
+        (ptr-read (int->ptr (ast-place-address a) : (Ptr i64))))
+      (unsafe
+        (ptr-read (int->ptr (ast-place-address b) : (Ptr i64))))))
+    false
+    (ast-type-children-eq? a b false ast-type-seg-ids-eq? seg-bases)))
 
 (define (ast-type-erase-abi-lifetimes [bases : i64] [ty : AstType]) : AstType
   (match (& ty)

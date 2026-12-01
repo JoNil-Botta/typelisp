@@ -418,9 +418,7 @@
     (match elem-ty
       [(or (I8) (U8)) true]
       [_ false])
-    (match op
-      [(or (Shl _) (Shr _)) true]
-      [_ false])))
+    (compiler_ir_types.compiler-ir-binop-shift? op)))
 
 (define (compiler-backend-word-vector-shift?
   [op : (& op compiler_ir_types.CompilerIrBinOp)]
@@ -429,9 +427,7 @@
     (match elem-ty
       [(or (I16) (U16)) true]
       [_ false])
-    (match op
-      [(or (Shl _) (Shr _)) true]
-      [_ false])))
+    (compiler_ir_types.compiler-ir-binop-shift? op)))
 
 (define (compiler-backend-avx2-vector-reduce-op-mnemonic
   [op : compiler_ir_types.CompilerIrVectorReduceOp]
@@ -1970,6 +1966,12 @@
         "__tl_spmd_ret_mask___tl_spmd_pkg_"
         0))
     (not (compiler-backend-public-function-symbol? name))))
+
+(define (compiler-backend-rodata-section
+  [target : be_state.CompilerBackendTarget]) : String
+  (if (be_state.compiler-backend-target-elf? target)
+    "    .section .rodata\n"
+    "    .section .rdata,\"dr\"\n"))
 
 (define (compiler-backend-elf-symbol-section
   [section : (& str)]
@@ -5574,21 +5576,24 @@
         (and alloc (cbi.compiler-builtin-backend-tl-alloc-zeroed-id? name-id)))]))
 
 ;; First index of a byte in [start, end), or end if absent.
-(define (compiler-backend-peephole-scan-byte-range
-  [data : (Ptr u8)]
-  [start : i64]
-  [end : i64]
-  [target : i64]) : i64
-  (let
-    [offset : i64
+(defmacro (compiler-backend-peephole-scan-byte-range
+  [data : Expr]
+  [start : Expr]
+  [end : Expr]
+  [target : Expr]) : i64
+  `(let
+    [__scan_data : (Ptr u8) ,data]
+    [__scan_start : i64 ,start]
+    [__scan_end : i64 ,end]
+    [__scan_offset : i64
       (unsafe
         (string.string-runtime-index-of-byte
-          (ptr-offset data start)
-          (- end start)
-          (cast target : u8)))]
-    (if (< offset 0)
-      end
-      (+ start offset))))
+          (ptr-offset __scan_data __scan_start)
+          (- __scan_end __scan_start)
+          (cast ,target : u8)))]
+    (if (< __scan_offset 0)
+      __scan_end
+      (+ __scan_start __scan_offset))))
 
 (define (compiler-backend-peephole-register-operand?
   [operand : (& operand str)]) : bool

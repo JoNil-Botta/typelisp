@@ -13,7 +13,7 @@ gen_clone_missing_dependency_reject|check-fail|tests/safety/gen_clone_missing_de
 gen_clone_cycle_reject|check-fail|tests/safety/gen_clone_cycle_reject.tl|-|gen-clone: cyclic clone dependency reaches
 gen_clone_name_collision_reject|check-fail|tests/safety/gen_clone_name_collision_reject.tl|tests/safety/gen_clone_name_collision_reject.tl:9:1|gen-clone: generated name collision for clone-point
 gen_clone_foreign_owner_reject|check-fail|tests/safety/gen_clone_foreign_owner_reject.tl|-|gen-clone: Leaf must be generated in its canonical owner module clone_deep_missing_owner (current module <root>)
-macro_local_lifetime_coercion_reject|check-fail|tests/safety/macro_local_lifetime_coercion_reject.tl|-|source lifetime `shadowed` does not outlive required lifetime `keep`
+macro_local_lifetime_coercion_reject|check-fail|tests/safety/macro_local_lifetime_coercion_reject.tl|-|source lifetime `shadowed` (from macro `replace-from-hidden-local`) does not outlive required lifetime `keep`
 macro_local_lifetime_incoming_ok|run-exit|tests/safety/macro_local_lifetime_incoming_ok.tl|42|-
 decls_module_env_carry_unsafe_reject|check-fail|tests/safety/decls_module_env_carry_unsafe_reject.tl|-|requires unsafe context
 macro_body_splice_non_list_reject|check-fail|tests/safety/macro_body_splice_non_list_reject.tl|-|unquote-splicing expects ExprList
@@ -76,7 +76,7 @@ macro_dotted_global|check-ok|tests/integration/macro_dotted_global.tl|-|-
 macro_dotted_global_inside|check-ok|tests/integration/macro_dotted_global_inside.tl|-|-
 macro_dotted_global_matrix|check-ok|tests/integration/macro_dotted_global_matrix.tl|-|-
 macro_dotted_global_borrow_reject|check-fail|tests/safety/macro_dotted_global_borrow_reject.tl|tests/safety/macro_dotted_global_dep.tl:12:13|cannot mutably borrow global `state` owned by module `macro_dotted_global_dep`
-macro_dotted_global_write_reject|check-fail|tests/safety/macro_dotted_global_write_reject.tl|tests/safety/macro_dotted_global_dep.tl:15:10|cannot assign to part of global `state` owned by module `macro_dotted_global_dep`
+macro_dotted_global_write_reject|check-fail|tests/safety/macro_dotted_global_write_reject.tl|tests/safety/macro_dotted_global_write_reject.tl:6:5|cannot assign to part of global `state` owned by module `macro_dotted_global_dep`
 macro_nested_frame_template_reject|check-fail|tests/safety/macro_nested_frame_template_reject.tl|tests/safety/macro_nested_frame_dep.tl:5:4|tests/safety/macro_nested_frame_dep.tl:8:4
 macro_nested_frame_caller_reject|check-fail|tests/safety/macro_nested_frame_caller_reject.tl|tests/safety/macro_nested_frame_caller_reject.tl:9:21|tests/safety/macro_nested_frame_dep.tl:14:4
 macro_failed_operand_type_reject|check-fail|tests/safety/macro_failed_operand_type_reject.tl|-|typecheck: array elements must have same type: expected i32, found i64

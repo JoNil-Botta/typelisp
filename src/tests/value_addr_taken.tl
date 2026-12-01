@@ -44,7 +44,7 @@
             (match (ir.compiler-ir-instr-seq-borrow instrs i)
               [(BinOp _ (Div) _ _ _) (= kind 0)]
               [(BinOp _ (SafeDiv) _ _ _) (= kind 1)]
-              [(BinOp _ (Shl _) _ _ _) (= kind 2)]
+              [(BinOp _ (ShlI64) _ _ _) (= kind 2)]
               [(Call _ _ _ _) (= kind 3)]
               [(BinOp _ (Mul) _ _ _) (= kind 4)]
               [_ false])
@@ -81,13 +81,14 @@
         [_addr-taken : unit
           (opt.opt-function-addr-taken-install! frame (& blocks))]
         [next
-          (opt.opt-divrem-safety-blocks-with-context
-            frame
+          (opt.opt-cvp-range-blocks-with-context
             (ast.ast-node-pool-reader-type-segment-bases)
-            (& (ir.compiler-ir-representation-index-empty))
-            (opt.opt-cfg-context-build
-              (opt.opt-bool-branch-clone-blocks (& blocks)))
+            (&
+              (opt.opt-cfg-context-build
+                (opt.opt-bool-branch-clone-blocks (& blocks))))
             (& params)
+            frame
+            (& (imap.with-capacity 1))
             blocks)]
         (Function name params ret frame next abi cold?))]))
 
@@ -348,7 +349,7 @@
     (test.assert-i64-eq
       (count (& out) 1)
       1
-      "divrem reads the installed set rather than the stale taint")
+      "cvp_range reads the installed set rather than the stale taint")
     (let
       [func (mul-function false)]
       [_addr-taken (install! (& func))]
@@ -459,38 +460,6 @@
             1
             0)
           "only untainted scalar reads and results rewrite")))))
-
-;; A raw rewrite must not consume stale divisor facts, even independently of
-;; the branch-rule backstop at the function entry.
-(test
-  value-gate-divrem-stale-fact-operand
-  (let
-    [func (scalar-function false 1)]
-    [blocks (opt.opt-function-blocks func)]
-    [_install (taint! 8 (& blocks))]
-    [facts : opt.OptDivRemFacts
-      (Cons
-        (opt.OptDivRemFact.Fact
-          0
-          (ast.AstType.I64)
-          (opt.OptDivRemFactKind.NonZero))
-        (box
-          (Cons
-            (opt.OptDivRemFact.Fact
-              0
-              (ast.AstType.I64)
-              (opt.OptDivRemFactKind.NotNegOne))
-            (box (Nil)))))]
-    [out
-      (opt.opt-divrem-rewrite-instr
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (& facts)
-        (irt.instr "%3 = div 10, %0 : i64"))]
-    (test.assert-true
-      (match out
-        [(BinOp _ (Div) _ _ _) true]
-        [_ false])
-      "stale nonzero facts cannot justify an unchecked storage read")))
 
 (test
   value-gate-mul-copy-fact-and-stale-rhs
@@ -645,8 +614,8 @@
           (cond
             [(= form 0) (Nil)]
             [(= form 1) (One (Var 0))]
-            [(= form 2) (Two (Var 0) (Var 1))]
-            [(= form 3) (Two (Var 1) (Var 0))]
+            [(= form 2) (ir.compiler-ir-call-args-two (Var 0) (Var 1))]
+            [(= form 3) (ir.compiler-ir-call-args-two (Var 1) (Var 0))]
             [else
               (let
                 [xs : (__tl_dyn-array ir.CompilerIrValue)

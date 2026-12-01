@@ -2499,21 +2499,56 @@
       [(Err _) false])))
 
 (define (compiler-load-canonical-source-explicit-mismatch-ok?) : bool
-  (compiler-load-write-file-text
-    "target/cl_canonical_source_explicit.tl"
-    "(module canonical.actual)
+  (let
+    [path : String "target/cl_canonical_source_explicit.tl"]
+    [roots : svec.Vec (svec.new)]
+    [empty : sym_i64_env.SymI64Env (sym_i64_env.sym-i64-empty)]
+    [want : ast.AstMaybeModuleName
+      (Some
+        (load.compiler-load-parse-context-name-id
+          "cl_canonical_source_explicit"))]
+    [actual : ast.AstMaybeModuleName
+      (Some (load.compiler-load-parse-context-name-id "canonical.actual"))]
+    (compiler-load-write-file-text
+      (string.copy path)
+      "(module canonical.actual)
 (define value : i64 42)")
-  (compiler-load-write-file-text
-    "target/cl_canonical_source_explicit_entry.tl"
-    "(import cl_canonical_source_explicit as wrong)
-(define (main) : i64 wrong.value)")
-  (match (compiler-load-file-with-paths
-    "target/cl_canonical_source_explicit_entry.tl"
-    (sym_i64_env.sym-i64-empty))
+    (match (load.compiler-load-file-with-paths-and-roots-expect
+      (& path)
+      empty
+      (& roots)
+      actual)
+      [(Err _) false]
+      [(Ok _ _ _ seen)
+        (and
+          (compiler-load-file-explicit-mismatch-at-path?
+            (& path)
+            (& roots)
+            empty
+            want)
+          (compiler-load-file-explicit-mismatch-at-path?
+            (& path)
+            (& roots)
+            seen
+            want))])))
+
+(define (compiler-load-file-explicit-mismatch-at-path?
+  [path : (& str)]
+  [roots : (& svec.Vec)]
+  [seen : sym_i64_env.SymI64Env]
+  [want : ast.AstMaybeModuleName]) : bool
+  (match (load.compiler-load-file-with-paths-and-roots-expect
+    path
+    seen
+    roots
+    want)
     [(Err diag)
-      (string.eq
-        (cdiag.compiler-diagnostic-message (__tl-box-place diag))
-        "compiler-load: import expected module cl_canonical_source_explicit but loaded canonical.actual")]
+      (and
+        (compiler-load-error-code? (__tl-box-place diag) "E0303")
+        (string.eq (cdiag.compiler-diagnostic-path (__tl-box-place diag)) path)
+        (string.eq
+          (cdiag.compiler-diagnostic-message (__tl-box-place diag))
+          "compiler-load: import expected module cl_canonical_source_explicit but loaded canonical.actual"))]
     [(Ok _ _ _ _) false]))
 
 (define (compiler-load-package-dotted-import-resolution-ok?) : bool

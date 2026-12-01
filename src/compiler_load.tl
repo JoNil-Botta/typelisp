@@ -5808,15 +5808,28 @@
           (& (compiler-load-include-lzss-history importer-path include-path)))]
       [(Binary) (compiler-load-include-bin-def-with-pools pools name contents)])))
 
+(define (compiler-load-include-site-diagnostic
+  [site : (& ast.AstDeclList)]
+  [importer-path : String]
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
+  (match (parser.compiler-parse-decl-origin-span site 0)
+    [(Some span)
+      (cdiag.compiler-diagnostic-from-ast-span importer-path span message)]
+    ;; Virtual include requests have no parsed declaration origin.
+    [(None) (cdiag.compiler-diagnostic-at-start importer-path message)]))
+
 (define (compiler-load-include-read-error
   [kind : CompilerLoadIncludeKind]
+  [site : (& ast.AstDeclList)]
   [importer-path : String]
   [include-path : String]
   [resolved : String])
   (:cold) : cdiag.CompilerDiagnostic
   (cdiag.compiler-diagnostic-load
     IncludeRead
-    (cdiag.compiler-diagnostic-at-start
+    (compiler-load-include-site-diagnostic
+      site
       (string.copy importer-path)
       (str_cat.str-cat
         "compiler-load: cannot read "
@@ -5847,30 +5860,31 @@
 
 (define (compiler-load-include-from-resolved-with-pools
   [kind : CompilerLoadIncludeKind]
+  [site : (& ast.AstDeclList)]
   [importer-path : String]
   [include-path : String]
   [resolved : String]
   [name : i64]
   [pools : ast.AstNodePoolContext]) : ResultCompilerLoadInclude
-  (if (io.file-exists? (string.copy resolved))
-    (compiler-load-include-def-with-pools
-      kind
-      pools
-      name
-      (compiler-load-include-contents
-        kind
-        (& include-path)
-        (compiler-load-session-read-source-text (string.copy resolved)))
-      (& importer-path)
-      (& include-path)
-      (& resolved))
-    (match (compiler-load-embedded-stdlib-source-for-path
-      (& (string.copy resolved)))
-      [(CompilerEmbeddedStdlibSomeSource source)
-        (compiler-load-session-state-note-embedded-source!
-          (compiler-load-active-session-state-shared-view)
-          (& resolved)
-          (& source))
+  (let
+    [state : CompilerLoadSessionState
+      (compiler-load-active-session-state-shared-view)]
+    [contents : io.ResultIoString
+      (if (io.file-exists? (string.copy resolved))
+        (compiler-load-session-state-try-read-source-text state (& resolved))
+        (match (compiler-load-embedded-stdlib-source-for-path
+          (& (string.copy resolved)))
+          [(CompilerEmbeddedStdlibSomeSource source)
+            (compiler-load-session-state-note-embedded-source!
+              state
+              (& resolved)
+              (& source))
+            (io.ResultIoString.OkIoString source)]
+          [(CompilerEmbeddedStdlibNoSource)
+            (io.ResultIoString.ErrIoString
+              (io.IoError.IoNotFound (string.copy resolved)))]))]
+    (match contents
+      [(OkIoString source)
         (compiler-load-include-def-with-pools
           kind
           pools
@@ -5879,17 +5893,19 @@
           (& importer-path)
           (& include-path)
           (& resolved))]
-      [(CompilerEmbeddedStdlibNoSource)
+      [(ErrIoString _)
         (Err
           (box
             (compiler-load-include-read-error
               kind
+              site
               importer-path
               include-path
               resolved)))])))
 
 (define (compiler-load-include-from-resolved
   [kind : CompilerLoadIncludeKind]
+  [site : (& ast.AstDeclList)]
   [importer-path : String]
   [include-path : String]
   [resolved : String]
@@ -5899,6 +5915,7 @@
     [result : ResultCompilerLoadInclude
       (compiler-load-include-from-resolved-with-pools
         kind
+        site
         importer-path
         include-path
         resolved
@@ -5910,6 +5927,7 @@
 
 (define (compiler-load-expand-include-with-pools
   [kind : CompilerLoadIncludeKind]
+  [site : (& ast.AstDeclList)]
   [importer-path : String]
   [include-path : String]
   [name : i64]
@@ -5922,6 +5940,7 @@
     [(Ok resolved)
       (compiler-load-include-from-resolved-with-pools
         kind
+        site
         importer-path
         include-path
         resolved
@@ -5933,7 +5952,7 @@
         (box
           (cdiag.compiler-diagnostic-load
             ImportResolution
-            (cdiag.compiler-diagnostic-at-start importer-path message))))]))
+            (compiler-load-include-site-diagnostic site importer-path message))))]))
 
 (define (compiler-load-decl-list-prepend-with-origin
   [head : (& ast.AstDecl)]
@@ -7781,6 +7800,7 @@
   [path : String]
   [source-path-id : i64]
   [expected-module : ast.AstMaybeModuleName]
+  [adopt-declared-module : bool]
   [seen : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
   (match (compiler-load-session-state-surface-summary-find-source
     state
@@ -7797,7 +7817,10 @@
         (match expected-module
           [(Some expected-id)
             (when
-              (and summary.explicit-module (not (= module-id expected-id)))
+              (and
+                (not adopt-declared-module)
+                summary.explicit-module
+                (not (= module-id expected-id)))
               (return
                 (Err
                   (box
@@ -7814,7 +7837,8 @@
                             "<structural-module>"))))))))]
           [(No) unit])
         (if (match expected-module
-          [(Some expected-id) (= module-id expected-id)]
+          [(Some expected-id)
+            (or adopt-declared-module (= module-id expected-id))]
           [(No) false])
           (Ok
             (ast.ast-decl-cons
@@ -7834,10 +7858,29 @@
             (ast.ast-decl-module-list-new)
             seen)))]))
 
+(define (compiler-load-generated-import-source-path
+  [display-path : String]
+  [provenance-id : i64]) : String
+  ;; Package emission projects paths for symbol ownership, but generated
+  ;; imports still resolve relative to the file that invoked the macro.
+  (when
+    (ci.intern-renderable-id? provenance-id)
+    (let
+      [path : String (ci.intern-str provenance-id)]
+      (unless (compiler-load-source-absent? (& path)) (return path))))
+  display-path)
+
 (define (compiler-load-resolved-path-id-for-generated-import-with-state
   [state : (& CompilerLoadSessionState)]
   [resolved : String]
   [expected-module : ast.AstMaybeModuleName]) : i64
+  (let
+    [source-path-id : i64 (compiler-load-source-path-id resolved)]
+    (match (compiler-load-session-state-surface-summary-find-source
+      state
+      source-path-id)
+      [(CompilerLoadSomeSurfaceSummary _) (return source-path-id)]
+      [(CompilerLoadNoSurfaceSummary) unit]))
   (match expected-module
     [(No) (ci.intern-generated-canonical-name resolved)]
     [(Some module-id)
@@ -11314,7 +11357,11 @@
           [(ModuleBody target-module-id body-box)
             (let
               [target-module : String (ci.intern-str target-module-id)]
-              [body : ast.AstDeclList (ast.clone-ast-decl-list body-box)]
+              ;; Copy the list without cloning nested bodies or losing origins.
+              [body : ast.AstDeclList
+                (compiler-load-decl-list-append
+                  body-box
+                  (& (ast.ast-decl-list-new)))]
               (if (or
                 (compiler-load-decl-list-has-module-id?
                   (& body)
@@ -11713,6 +11760,7 @@
                 (try
                   (compiler-load-expand-include-with-pools
                     RuntimeString
+                    decls
                     (string.copy importer-path)
                     (string.copy include-path)
                     name
@@ -11745,6 +11793,7 @@
                 (try
                   (compiler-load-expand-include-with-pools
                     ComptimeString
+                    decls
                     (string.copy importer-path)
                     (string.copy include-path)
                     name
@@ -11777,6 +11826,7 @@
                 (try
                   (compiler-load-expand-include-with-pools
                     LzssString
+                    decls
                     (string.copy importer-path)
                     (string.copy include-path)
                     name
@@ -11809,6 +11859,7 @@
                 (try
                   (compiler-load-expand-include-with-pools
                     Binary
+                    decls
                     (string.copy importer-path)
                     (string.copy include-path)
                     name
@@ -12035,6 +12086,7 @@
     seen
     stdlib-roots
     expected-module
+    false
     import-root
     cfgs
     pools
@@ -12050,6 +12102,7 @@
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [expected-module : ast.AstMaybeModuleName]
+  [adopt-declared-module : bool]
   [import-root : String]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
@@ -12104,7 +12157,9 @@
               [(Ok module-id module-name-id)
                 (match (compiler-load-check-expected-module
                   (& (string.copy source-path))
-                  expected-module
+                  (if adopt-declared-module
+                    No
+                    expected-module)
                   (string.copy module-id)
                   module-name-id)
                   [(Ok _ _)
@@ -12964,6 +13019,9 @@
     true
     pools))
 
+;; The classified import identity supplies the fallback and dedup policy.
+;; Source imports adopt a declared module, while explicit expect APIs require
+;; their caller's identity.
 (define (compiler-load-file-with-paths-and-roots-expect-cfg-root-import-with-state-and-pools
   [load-state : CompilerLoadSessionState]
   [path : (& str)]
@@ -12999,6 +13057,7 @@
       seen
       stdlib-roots
       expected-module
+      true
       (& (string.copy import-root))
       cfgs
       true
@@ -13035,6 +13094,7 @@
         path
         source-path-id
         expected-module
+        false
         seen)
       (if (and path-dedup (sym_i64_env.sym-i64-contains-id seen path-key-id))
         (Ok
@@ -13131,6 +13191,7 @@
       seen
       stdlib-roots
       expected-module
+      false
       import-root
       cfgs
       cache-current
@@ -13148,6 +13209,7 @@
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [expected-module : ast.AstMaybeModuleName]
+  [adopt-declared-module : bool]
   [import-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-current : bool]
@@ -13171,6 +13233,7 @@
         path
         source-path-id
         expected-module
+        adopt-declared-module
         seen)
       (if (and path-dedup (sym_i64_env.sym-i64-contains-id seen path-key-id))
         (Ok
@@ -13223,6 +13286,7 @@
                   seen
                   stdlib-roots
                   expected-module
+                  adopt-declared-module
                   (string.copy import-root)
                   parse-cfgs
                   pools
@@ -13263,6 +13327,7 @@
                       seen
                       stdlib-roots
                       expected-module
+                      adopt-declared-module
                       (string.copy import-root)
                       parse-cfgs
                       pools
@@ -13292,6 +13357,7 @@
     seen
     stdlib-roots
     expected-module
+    false
     (& (compiler-load-dirname path))
     cfgs
     true
@@ -14167,6 +14233,7 @@
               seen
               (& effective.stdlib-roots)
               expected-module
+              true
               (& dep-dir)
               (& manifest.deps)
               effective.cfgs
@@ -14307,6 +14374,7 @@
 
 (define (compiler-load-package-expand-include
   [kind : CompilerLoadIncludeKind]
+  [site : (& ast.AstDeclList)]
   [importer-path : String]
   [include-path : String]
   [name : i64]
@@ -14325,6 +14393,7 @@
     [(Ok resolved)
       (compiler-load-include-from-resolved
         kind
+        site
         importer-path
         include-path
         resolved
@@ -14335,7 +14404,7 @@
         (box
           (cdiag.compiler-diagnostic-load
             ImportResolution
-            (cdiag.compiler-diagnostic-at-start importer-path message))))]))
+            (compiler-load-include-site-diagnostic site importer-path message))))]))
 
 (define (compiler-load-package-decls-with-module-and-roots
   [decls : (& ast.AstDeclList)]
@@ -14365,9 +14434,8 @@
           [(ModuleBody target-module-id body-box)
             (let
               [target-module : String (ci.intern-str target-module-id)]
-              [body : ast.AstDeclList (ast.clone-ast-decl-list body-box)]
               (match (compiler-load-package-decls-with-module-and-roots
-                (& body)
+                body-box
                 importer-scan-decls
                 (string.copy importer-path)
                 importer-path-id
@@ -14592,6 +14660,7 @@
                           seen
                           stdlib-roots
                           expected-module
+                          true
                           (& (string.copy manifest-dir))
                           deps
                           cfgs
@@ -14804,6 +14873,7 @@
                 (try
                   (compiler-load-package-expand-include
                     RuntimeString
+                    decls
                     (string.copy importer-path)
                     (string.copy include-path)
                     name
@@ -14838,6 +14908,7 @@
                 (try
                   (compiler-load-package-expand-include
                     ComptimeString
+                    decls
                     (string.copy importer-path)
                     (string.copy include-path)
                     name
@@ -14872,6 +14943,7 @@
                 (try
                   (compiler-load-package-expand-include
                     LzssString
+                    decls
                     (string.copy importer-path)
                     (string.copy include-path)
                     name
@@ -14906,6 +14978,7 @@
                 (try
                   (compiler-load-package-expand-include
                     Binary
+                    decls
                     (string.copy importer-path)
                     (string.copy include-path)
                     name
@@ -14971,6 +15044,7 @@
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [expected-module : ast.AstMaybeModuleName]
+  [adopt-declared-module : bool]
   [manifest-dir : (& str)]
   [deps : (& CompilerPkgDeps)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -15025,7 +15099,9 @@
               [(Ok module-id module-name-id)
                 (match (compiler-load-check-expected-module
                   (& (string.copy source-path))
-                  expected-module
+                  (if adopt-declared-module
+                    No
+                    expected-module)
                   (string.copy module-id)
                   module-name-id)
                   [(Ok _ _)
@@ -15115,6 +15191,7 @@
     seen
     stdlib-roots
     expected-module
+    false
     manifest-dir
     deps
     cfgs
@@ -15129,6 +15206,7 @@
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [expected-module : ast.AstMaybeModuleName]
+  [adopt-declared-module : bool]
   [manifest-dir : (& str)]
   [deps : (& CompilerPkgDeps)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -15173,6 +15251,7 @@
           seen
           stdlib-roots
           expected-module
+          adopt-declared-module
           (& (string.copy manifest-dir))
           deps
           parse-cfgs
@@ -15204,6 +15283,7 @@
               seen
               stdlib-roots
               expected-module
+              adopt-declared-module
               (& (string.copy manifest-dir))
               deps
               parse-cfgs
@@ -15229,6 +15309,7 @@
     seen
     stdlib-roots
     expected-module
+    false
     manifest-dir
     deps
     cfgs
@@ -15702,6 +15783,26 @@
   (values ResolvedCompilerValues)
   (stdlib-bindings svec.Vec)
   (origins ResolvedCompilerOrigins))
+
+(define (compiler-resolved-target-cfg-conflict
+  [values : (& ResolvedCompilerValues)]) : target_cfg.CompilerTargetCfgConflict
+  (target_cfg.compiler-target-cfg-conflict
+    (target_cfg.clone-compiler-target-cfg (& values.target))
+    (& values.cfgs)))
+
+(define (compiler-package-target-cfg-diagnostic
+  [path : (& str)]
+  [alias : String]
+  [target : target_cfg.CompilerTargetCfg]
+  [required-target : target_cfg.CompilerTargetCfg])
+  (:cold) : cdiag.CompilerDiagnostic
+  (cdiag.compiler-diagnostic-package-at-start
+    ManifestValidation
+    (string.copy path)
+    (target_cfg.compiler-target-cfg-conflict-message
+      alias
+      target
+      required-target)))
 
 (define (resolved-compiler-origin-reason [origin : (& ResolvedCompilerOrigin)]) : String
   (match origin

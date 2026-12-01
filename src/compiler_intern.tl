@@ -289,35 +289,60 @@
             (* ,middle 1442695040888963407))))
       (- (intern-structural-triple-cache-capacity) 1))))
 
+(defmacro (intern-structural-pair-fast-cache-base [left : Expr] [right : Expr]) : i64
+  `(shl (bit-and (bit-xor ,right (* ,left 6364136223846793005)) 16383) 2))
+
 ;; Structural compound identities are session-owned canonical records, not
 ;; entries in the string pool. Keep their compatibility raw-handle adapters at
 ;; this lowest layer while typed boundaries migrate outward.
 (define (intern-composite-pair-id [left-id : i64] [right-id : i64]) : i64
+  (let
+    [fast-base : i64 (intern-structural-pair-fast-cache-base left-id right-id)]
+    [fast-addr : u64 intern-active-structural-pair-fast-cache-address]
+    [fast-raw : i64 (intern-active-i64-ref fast-addr (+ fast-base 2))]
+    (if (> fast-raw 0)
+      (if (= (intern-active-i64-ref fast-addr fast-base) left-id)
+        (when
+          (= (intern-active-i64-ref fast-addr (+ fast-base 1)) right-id)
+          (return fast-raw))
+        unit)
+      unit)
+    (intern-composite-pair-id-slow left-id right-id fast-base)))
+
+(define (intern-composite-pair-id-slow
+  [left-id : i64]
+  [right-id : i64]
+  [fast-base : i64]) : i64
   (let
     [cache-slot : i64 (intern-structural-pair-cache-slot left-id right-id)]
     [cached-raw : i64
       (intern-active-i64-ref
         intern-active-structural-cache-raws-address
         cache-slot)]
-    (if (> cached-raw 0)
-      (let
-        [cached-index : i64
-          (- (bit-and cached-raw (intern-structural-key-index-mask)) 1)]
-        (if (=
-          (intern-active-i64-ref
-            intern-active-structural-lefts-address
-            cached-index)
-          left-id)
-          (when
+    [raw : i64
+      (if (> cached-raw 0)
+        (let
+          [cached-index : i64
+            (- (bit-and cached-raw (intern-structural-key-index-mask)) 1)]
+          (if (and
+            (=
+              (intern-active-i64-ref
+                intern-active-structural-lefts-address
+                cached-index)
+              left-id)
             (=
               (intern-active-i64-ref
                 intern-active-structural-rights-address
                 cached-index)
-              right-id)
-            (return cached-raw))
-          unit))
-      unit)
-    (intern-composite-pair-id-cache-miss left-id right-id cache-slot)))
+              right-id))
+            cached-raw
+            (intern-composite-pair-id-cache-miss left-id right-id cache-slot)))
+        (intern-composite-pair-id-cache-miss left-id right-id cache-slot))]
+    [fast-addr : u64 intern-active-structural-pair-fast-cache-address]
+    (intern-active-i64-set! fast-addr fast-base left-id)
+    (intern-active-i64-set! fast-addr (+ fast-base 1) right-id)
+    (intern-active-i64-set! fast-addr (+ fast-base 2) raw)
+    raw))
 
 (define (intern-composite-pair-id-cache-miss
   [left-id : i64]
@@ -744,6 +769,7 @@
   (generated-symbol-handles (__tl_dyn-array InternSlotId))
   (map-slots (__tl_dyn-array i64))
   (structural-cache-raws (__tl_dyn-array i64))
+  (pair-fast-cache (__tl_dyn-array i64))
   (len i64)
   ;; Arenas holding the current record columns and the current map, or 0 while
   ;; they are still the initial arrays in the owning arena. Growth builds the
@@ -848,6 +874,7 @@
     (__tl_make-array InternSlotId 256)
     (__tl_make-array i64 512)
     (__tl_make-array i64 (intern-structural-cache-capacity))
+    (__tl_make-array i64 65536)
     0
     0
     0))
@@ -900,6 +927,11 @@
     (__tl-project-field
       (array-ref intern-structural-table-cell 0)
       structural-cache-raws)))
+(define intern-active-structural-pair-fast-cache-address : u64
+  (intern-i64-array-address
+    (__tl-project-field
+      (array-ref intern-structural-table-cell 0)
+      pair-fast-cache)))
 
 ;; Explicit sessions normally name the installed compatibility owner. A
 ;; structural owner is allocated once process-wide for every table generation,
@@ -972,6 +1004,25 @@
           fallback))
       fallback)))
 
+;; The macro definition that minted macro local `raw` in the installed
+;; interner, validated like `intern-active-syntax-source-name-id-or`, or
+;; `fallback`. Its left lane is the definition module and its right lane the
+;; macro name. Diagnostics use it to say which macro a hygienic name came from.
+(define (intern-active-macro-local-definition-id-or
+  [raw : i64]
+  [fallback : i64]) : i64
+  (if (=
+    (intern-active-structural-record-kind-or raw -1)
+    (intern-structural-kind-macro-local))
+    (let
+      [definition : i64 (intern-composite-left-id-unchecked raw)]
+      (if (=
+        (intern-active-structural-record-kind-or definition -1)
+        (intern-structural-kind-macro-definition))
+        definition
+        fallback))
+    fallback))
+
 (define (intern-active-structural-sync!
   [cell : (& cell (__tl_dyn-array InternStructuralTable))]) : unit
   (let
@@ -997,7 +1048,10 @@
       (intern-i64-array-address table.rights))
     (set!
       intern-active-structural-cache-raws-address
-      (intern-i64-array-address table.structural-cache-raws))))
+      (intern-i64-array-address table.structural-cache-raws))
+    (set!
+      intern-active-structural-pair-fast-cache-address
+      (intern-i64-array-address table.pair-fast-cache))))
 
 (defmacro (intern-structural-raw-for-index [owner : Expr] [index : Expr]) : i64
   `(+
@@ -1326,6 +1380,10 @@
       (while (< index (array-length table.structural-cache-raws))
         (set! (array-ref table.structural-cache-raws index) 0)
         (+= index 1))
+      (set! index 0)
+      (while (< index 16384)
+        (set! (array-ref table.pair-fast-cache (+ (shl index 2) 2)) 0)
+        (+= index 1))
       (set! index 0))
     (while (< index table.len)
       (if by-record?
@@ -1334,20 +1392,24 @@
           (intern-structural-table-map-clear-index! table index)
           (cond
             [(= kind (intern-structural-kind-pair))
-              (set!
-                (array-ref
-                  table.structural-cache-raws
-                  (intern-structural-pair-cache-slot
-                    (array-ref table.lefts index)
-                    (array-ref table.rights index)))
-                0)
-              (set!
-                (array-ref
-                  table.structural-cache-raws
-                  (intern-structural-pair-cache-secondary-slot
-                    (array-ref table.lefts index)
-                    (array-ref table.rights index)))
-                0)]
+              (let
+                [left : i64 (array-ref table.lefts index)]
+                [right : i64 (array-ref table.rights index)]
+                (set!
+                  (array-ref
+                    table.structural-cache-raws
+                    (intern-structural-pair-cache-slot left right))
+                  0)
+                (set!
+                  (array-ref
+                    table.structural-cache-raws
+                    (intern-structural-pair-cache-secondary-slot left right))
+                  0)
+                (set!
+                  (array-ref
+                    table.pair-fast-cache
+                    (+ (intern-structural-pair-fast-cache-base left right) 2))
+                  0))]
             [(= kind (intern-structural-kind-triple))
               (set!
                 (array-ref
@@ -2144,22 +2206,25 @@
   [id : i64]
   [name : (& name str)]) : unit
   (let
-    [n : i64 (intern-private-string-length name)]
+    [n : i64 (__tl_string_length name)]
+    [ptr : (Ptr u8)
+      (unsafe
+        (string-data name))]
     [slash : i64 -1]
     [dot : i64 -1]
     [last-dot : i64 -1]
-    (for [i (iterator.range 0 n)]
+    [i : i64 0]
+    (while (< i n)
       (let
-        [c : char (intern-private-string-ref name i)]
-        (if (= c '/')
-          (set! slash i)
-          unit)
+        [b : u8
+          (unsafe
+            (ptr-read (ptr-offset ptr i)))]
+        (when (= b (cast 47 : u8)) (set! slash i))
         (when
-          (= c '.')
-          (if (< dot 0)
-            (set! dot i)
-            unit)
-          (set! last-dot i))))
+          (= b (cast 46 : u8))
+          (when (< dot 0) (set! dot i))
+          (set! last-dot i)))
+      (+= i 1))
     (owned_view.compiler-owned-cell-set!
       state.pool-last-slash-slots
       id
@@ -2172,24 +2237,23 @@
       state.pool-macro-prefix-class-slots
       id
       (intern-private-macro-prefix-class name))
-    (owned_view.compiler-owned-cell-set!
-      state.pool-leading-dot-id-slots
-      id
-      (intern-id-slot-encode
+    (let
+      [leading-dot-id : i64
         (if (< dot 0)
           -1
-          (intern-compat-state-intern-ready-ref
-            state
-            (intern-substring name 0 dot)))))
-    (owned_view.compiler-owned-cell-set!
-      state.pool-dotted-prefix-id-slots
-      id
-      (intern-id-slot-encode
-        (if (< last-dot 0)
-          -1
-          (intern-compat-state-intern-ready-ref
-            state
-            (intern-substring name 0 last-dot)))))
+          (intern-compat-state-intern-slice-ready-ref state name 0 dot))]
+      [dotted-prefix-id : i64
+        (if (= last-dot dot)
+          leading-dot-id
+          (intern-compat-state-intern-slice-ready-ref state name 0 last-dot))]
+      (owned_view.compiler-owned-cell-set!
+        state.pool-leading-dot-id-slots
+        id
+        (intern-id-slot-encode leading-dot-id))
+      (owned_view.compiler-owned-cell-set!
+        state.pool-dotted-prefix-id-slots
+        id
+        (intern-id-slot-encode dotted-prefix-id)))
     (if (< slash 0)
       (begin
         (owned_view.compiler-owned-cell-set!
@@ -2206,9 +2270,11 @@
           (intern-id-slot-encode
             (if (< dot 0)
               id
-              (intern-compat-state-intern-ready-ref
+              (intern-compat-state-intern-slice-ready-ref
                 state
-                (intern-substring name (+ dot 1) (- n (+ dot 1))))))))
+                name
+                (+ dot 1)
+                (- n (+ dot 1)))))))
       (let
         [base-start : i64 (+ slash 1)]
         (owned_view.compiler-owned-cell-set! state.pool-qualified-slots id true)
@@ -2216,16 +2282,16 @@
           state.pool-module-id-slots
           id
           (intern-id-slot-encode
-            (intern-compat-state-intern-ready-ref
-              state
-              (intern-substring name 0 slash))))
+            (intern-compat-state-intern-slice-ready-ref state name 0 slash)))
         (owned_view.compiler-owned-cell-set!
           state.pool-base-id-slots
           id
           (intern-id-slot-encode
-            (intern-compat-state-intern-ready-ref
+            (intern-compat-state-intern-slice-ready-ref
               state
-              (intern-substring name base-start (- n base-start)))))))))
+              name
+              base-start
+              (- n base-start))))))))
 
 ;; State-owned interning mirrors the compatibility table without installing it
 ;; into process globals. Compile-job setup and reset paths use this API while
@@ -3174,13 +3240,27 @@
     [buf : (__tl_dyn-array u8) (__tl_make-array u8 len)]
     [src : (Ptr u8)
       (unsafe
-        (string-data text))]
+        (ptr-offset (string-data text) start))]
     [dst : (MutPtr u8)
       (unsafe
         (__tl_array-data buf))]
-    (for [i (iterator.range 0 len)]
+    [words : i64 (shr len 3)]
+    [sw : (Ptr i64)
       (unsafe
-        (ptr-write! (ptr-offset dst i) (ptr-read (ptr-offset src (+ start i))))))
+        (ptr-cast src : (Ptr i64)))]
+    [dw : (MutPtr i64)
+      (unsafe
+        (ptr-cast dst : (MutPtr i64)))]
+    [i : i64 0]
+    (while (< i words)
+      (unsafe
+        (ptr-write! (ptr-offset dw i) (ptr-read (ptr-offset sw i))))
+      (+= i 1))
+    (set! i (shl words 3))
+    (while (< i len)
+      (unsafe
+        (ptr-write! (ptr-offset dst i) (ptr-read (ptr-offset src i))))
+      (+= i 1))
     (unsafe
       (string-from-bytes (ptr-cast dst : (Ptr u8)) len))))
 
@@ -4578,62 +4658,70 @@
   [start : i64]
   [len : i64]) : bool
   (if (= (__tl_string_length name) len)
-    (let
-      [name-ptr : (Ptr u8)
-        (unsafe
-          (string-data name))]
-      [text-ptr : (Ptr u8)
-        (unsafe
-          (string-data text))]
-      [i : i64 0]
-      [ok : bool true]
-      (while (and (< i len) ok)
-        (if (=
-          (unsafe
-            (ptr-read (ptr-offset name-ptr i)))
-          (unsafe
-            (ptr-read (ptr-offset text-ptr (+ start i)))))
-          unit
-          (set! ok false))
-        (+= i 1))
-      ok)
+    (unsafe
+      (let
+        [np : (Ptr u8) (string-data name)]
+        [tp : (Ptr u8) (ptr-offset (string-data text) start)]
+        [words : i64 (shr len 3)]
+        [nw : (Ptr i64) (ptr-cast np : (Ptr i64))]
+        [tw : (Ptr i64) (ptr-cast tp : (Ptr i64))]
+        [i : i64 0]
+        (while (< i words)
+          (unless
+            (= (ptr-read (ptr-offset nw i)) (ptr-read (ptr-offset tw i)))
+            (return false))
+          (+= i 1))
+        (let
+          [j : i64 (shl words 3)]
+          (while (< j len)
+            (unless
+              (= (ptr-read (ptr-offset np j)) (ptr-read (ptr-offset tp j)))
+              (return false))
+            (+= j 1))
+          true)))
     false))
 
 (define (intern-record-qualified-metadata [id : i64] [name : (& name str)]) : unit
   (let
     [n : i64 (__tl_string_length name)]
+    [ptr : (Ptr u8)
+      (unsafe
+        (string-data name))]
     [slash : i64 -1]
     [dot : i64 -1]
     [last-dot : i64 -1]
-    (for [i (iterator.range 0 n)]
+    [i : i64 0]
+    (while (< i n)
       (let
-        [c : char (__tl_string_ref name i)]
-        (if (= c '/')
-          (set! slash i)
-          unit)
+        [b : u8
+          (unsafe
+            (ptr-read (ptr-offset ptr i)))]
+        (when (= b (cast 47 : u8)) (set! slash i))
         (when
-          (= c '.')
-          (if (< dot 0)
-            (set! dot i)
-            unit)
-          (set! last-dot i))))
+          (= b (cast 46 : u8))
+          (when (< dot 0) (set! dot i))
+          (set! last-dot i)))
+      (+= i 1))
     (set! (array-ref intern-pool-last-slash-slots id) (cast slash : i32))
     (set! (array-ref intern-pool-first-dot-slots id) (cast dot : i32))
     (set!
       (array-ref intern-pool-macro-prefix-class-slots id)
       (intern-private-macro-prefix-class name))
-    (set!
-      (array-ref intern-pool-leading-dot-id-slots id)
-      (intern-id-slot-encode
+    (let
+      [leading-dot-id : i64
         (if (< dot 0)
           -1
-          (intern-slice name 0 dot))))
-    (set!
-      (array-ref intern-pool-dotted-prefix-id-slots id)
-      (intern-id-slot-encode
-        (if (>= last-dot 0)
-          (intern-slice name 0 last-dot)
-          -1)))
+          (intern-slice name 0 dot))]
+      [dotted-prefix-id : i64
+        (if (= last-dot dot)
+          leading-dot-id
+          (intern-slice name 0 last-dot))]
+      (set!
+        (array-ref intern-pool-leading-dot-id-slots id)
+        (intern-id-slot-encode leading-dot-id))
+      (set!
+        (array-ref intern-pool-dotted-prefix-id-slots id)
+        (intern-id-slot-encode dotted-prefix-id)))
     (if (< slash 0)
       (begin
         (set! (array-ref intern-pool-qualified-slots id) false)

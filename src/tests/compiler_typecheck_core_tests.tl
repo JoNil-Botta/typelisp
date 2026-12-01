@@ -3798,9 +3798,9 @@
       (__tl_make-array
         (str_cat.str-cat
           (cdiag.compiler-diagnostic-typecheck-tag (LifetimeMismatch))
-          "; source lifetime `shadowed` does not outlive required lifetime `keep`")
-        "; source lifetime `shadowed` cannot satisfy required lifetime `keep` because mutable reference referent type is invariant"
-        "; source lifetime `shadowed` cannot satisfy required lifetime `keep` because function parameter/result variance failed"
+          "; source lifetime `shadowed` (from macro `shadowed/shadowed`) does not outlive required lifetime `keep`")
+        "; source lifetime `shadowed` (from macro `shadowed/shadowed`) cannot satisfy required lifetime `keep` because mutable reference referent type is invariant"
+        "; source lifetime `shadowed` (from macro `shadowed/shadowed`) cannot satisfy required lifetime `keep` because function parameter/result variance failed"
         "(& keep (&mut shadowed i64))")]
     [same-slot? : bool
       (=

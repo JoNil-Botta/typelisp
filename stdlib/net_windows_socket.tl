@@ -179,6 +179,7 @@
     (generation i64)
     (live i64)
     (socket u64)
+    (refs (MutPtr i64))
     (family i64)
     (arena-handle i64)
     (owner ws.WinsockAcquireResult (:owned))))
@@ -193,7 +194,8 @@
 (cfg
   windows
   (defstruct Registry
-    (slots (MutPtr Slot) (:opaque))))
+    (slots (MutPtr Slot) (:opaque))
+    (counts (MutPtr i64) (:opaque))))
 
 ;: Process-lifetime slots with a separate lock and generation per owner.
 (cfg
@@ -204,8 +206,11 @@
         (__tl_make-array
           u64
           (* (capacity) (/ (+ (comptime (size-of (type Slot))) 7) 8)))]
+      [counts : (__tl_dyn-array i64) (__tl_make-array i64 (capacity))]
       (unsafe
-        (Registry (ptr-cast (__tl_array-data words) : (MutPtr Slot)))))))
+        (Registry
+          (ptr-cast (__tl_array-data words) : (MutPtr Slot))
+          (__tl_array-data counts))))))
 
 ;: The host could not establish the required socket capability.
 (cfg
@@ -316,11 +321,46 @@
                   (cast (cast code : u32) : i64))))]
           [else (net.Err (net.error (net.AdapterCorrupt)))])))))
 
+;: Each live kernel socket owns a count until its final release. These cells
+;: outlive the creating slot, which can be reused while a duplicate is live.
+(cfg
+  windows
+  (unsafe
+    (define (claim-count) : (MutPtr i64)
+      (for [i (iterator.range 0 (capacity))]
+        (let
+          [p : (MutPtr i64)
+            (unsafe
+              (ptr-offset registry.counts i))]
+          (when
+            (=
+              (unsafe
+                (atomic-cas! p 0 1))
+              0)
+            (return p))))
+      (ptr-null : (MutPtr i64)))))
+
+(cfg
+  windows
+  (unsafe
+    (define (release-socket
+      [refs : (MutPtr i64)]
+      [table : ws.WinsockTable]
+      [socket : u64]) : net.NetStep
+      (if (=
+        (unsafe
+          (atomic-fetch-add! refs -1))
+        1)
+        (unsafe
+          (close-socket table socket))
+        (net.Complete)))))
+
 ;: Publish one independently leased handle into a free generation-checked slot.
 (cfg
   windows
   (unsafe
     (define (publish
+      [refs : (MutPtr i64)]
       [socket : u64]
       [family : i64]
       [lease : ws.WinsockLease]
@@ -360,6 +400,7 @@
                   (unsafe
                     (set! (deref p).generation generation)
                     (set! (deref p).socket socket)
+                    (set! (deref p).refs refs)
                     (set! (deref p).family family)
                     (set! (deref p).arena-handle home)
                     (set! (deref p).owner (ws.WinsockAcquired lease))
@@ -370,7 +411,7 @@
                 (atomic-store! lock 0))))
           (+= i 1))
         (unsafe
-          (close-socket table socket))
+          (release-socket refs table socket))
         (ws.cleanup-winsock-lease lease)
         (net.Failed (net.error (net.ResourceExhausted)))))))
 
@@ -437,49 +478,6 @@
               (atomic-store! lock 0))
             (LookupError (net.error (net.Closed)))))))))
 
-;: Snapshot one-use protocol information while holding the source owner.
-;: No cancellation callback runs under a slot lock.
-(cfg
-  windows
-  (unsafe
-    (define (duplicate-info
-      [token : i64]
-      [pid : u32]
-      [info : (MutPtr ws.WinsockProtocolInfoW)]
-      [family : (&mut i64)]) : net.NetStatus
-      (let
-        [p : (MutPtr Slot)
-          (match (unsafe
-            (lock-token token false))
-            [(Locked slot) slot]
-            [(LookupError e) (return (net.Err e))])]
-        [status : net.NetStatus
-          (match (unsafe
-            (deref p).owner)
-            [(WinsockAcquireErr _) (net.Err (net.error (net.AdapterCorrupt)))]
-            [(WinsockAcquired source)
-              (set!
-                (deref family)
-                (unsafe
-                  (deref p).family))
-              (let
-                [result : ws.WinsockDuplicateResult
-                  (unsafe
-                    (ws.winsock-duplicate-protocol-with-lease
-                      (& source)
-                      (deref p).socket
-                      pid
-                      info))]
-                (unsafe
-                  (set! (deref p).owner (ws.WinsockAcquired source)))
-                (match result
-                  [(WinsockDuplicateOk) (net.Ok)]
-                  [(WinsockDuplicateErr e)
-                    (net.Err (net.step-error (create-error e)))]))])]
-        (unsafe
-          (atomic-store! (ptr-cast p : (MutPtr i64)) 0))
-        status))))
-
 ;: Dispatch holds this slot lock throughout the one bounded host operation.
 (cfg
   windows
@@ -544,6 +542,37 @@
           [_ unit])
         lookup))))
 
+;: Pin the shared socket before dropping the generation-checked source lock.
+;: The pin and fresh lease transfer to publish, including its rollback path.
+(cfg
+  windows
+  (unsafe
+    (define (duplicate
+      [token : i64]
+      [lease : ws.WinsockLease]
+      [home : i64]
+      [table : ws.WinsockTable]) : net.NetStep
+      (match (unsafe
+        (lock-token token false))
+        [(LookupError e)
+          (ws.cleanup-winsock-lease lease)
+          (net.Failed e)]
+        [(Locked p)
+          (let
+            [refs : (MutPtr i64)
+              (unsafe
+                (deref p).refs)]
+            [socket : u64
+              (unsafe
+                (deref p).socket)]
+            [family : i64
+              (unsafe
+                (deref p).family)]
+            (unsafe
+              (atomic-add! refs 1)
+              (unlock p)
+              (publish refs socket family lease home table)))]))))
+
 ;: Poison first and release the startup reference even on ambiguous close.
 (cfg
   windows
@@ -557,7 +586,7 @@
         (let
           [step : net.NetStep
             (unsafe
-              (close-socket owner.table owner.socket))]
+              (release-socket (deref p).refs owner.table owner.socket))]
           (match (unsafe
             (deref p).owner)
             [(WinsockAcquired lease) (ws.cleanup-winsock-lease lease)]

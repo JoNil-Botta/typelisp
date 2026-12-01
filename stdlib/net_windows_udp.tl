@@ -26,12 +26,10 @@
       [table : ws.WinsockTable]
       [socket : u64]
       [req : net.NetRequest]
-      [duplicate? : bool]
       [calls : (&mut i64)]) : net.NetStatus
       (try
         (unsafe
           (core.prepare-socket host table socket req calls)))
-      (when duplicate? (return (net.Ok)))
       (let
         [family : i64 (net.address-family req.address)]
         [name : core.Name (core.encode req.address)]
@@ -63,109 +61,57 @@
                 (ptr-cast (ptr-addr-of name) : (Ptr ws.WinsockSockAddr))
                 (core.name-size family)))))))))
 
-;: Unpublished pointer-width handle, or the operation error captured before cleanup.
-(cfg
-  windows
-  (defenum NewSocket
-    (Opened u64)
-    (OpenError net.NetError)))
-
 (cfg
   windows
   (unsafe
-    (define (open-native
+    (define (bind-new
       [host : net.NetAdapter]
-      [table : ws.WinsockTable]
-      [lease : (& ws.WinsockLease)]
       [req : net.NetRequest]
-      [family : (&mut i64)]
-      [calls : (&mut i64)]) : NewSocket
+      [calls : (&mut i64)]
+      [table : ws.WinsockTable]
+      [lease : ws.WinsockLease]
+      [home : i64]) : net.NetStep
       (let
-        [dup? : bool
-          (match req.operation
-            [(Duplicate) true]
-            [_ false])]
-        [info : ws.WinsockProtocolInfoW
-          (ws.WinsockProtocolInfoW (make-array u32 157))]
-        [p : (MutPtr ws.WinsockProtocolInfoW)
-          (ptr-null : (MutPtr ws.WinsockProtocolInfoW))]
-        (match (core.setup-limit host req (deref calls))
-          [(Err e) (return (OpenError e))]
-          [_ unit])
-        (when
-          dup?
-          ;; Reserve the socket call before minting the one-use record. If the
-          ;; probe stops us afterward, redeem and close it as mandatory cleanup.
-          (when
-            (< (- req.limits.work (deref calls)) 3)
-            (return (OpenError (net.error (net.WorkExhausted)))))
-          (let
-            [pid : u32 (ws.winsock-current-process-id)]
-            (set! (deref calls) (+ 1 (deref calls)))
-            (match (core.setup-limit host req (deref calls))
-              [(Err e) (return (OpenError e))]
-              [_ unit])
-            (set!
-              p
-              (unsafe
-                (ptr-addr-of info)))
-            (set! (deref calls) (+ 1 (deref calls)))
-            (match (unsafe
-              (core.duplicate-info req.token pid p family))
-              [(Err e) (return (OpenError e))]
-              [_ unit])))
-        (let
-          [stop : net.NetStatus
-            (if dup?
-              (core.setup-limit host req (deref calls))
-              (net.Ok))]
-          [af : i32
-            (if (= (deref family) 4)
+        [family : i64 (net.address-family req.address)]
+        (set! (deref calls) (+ 1 (deref calls)))
+        (match (unsafe
+          (ws.winsock-create-socket-with-lease
+            (& lease)
+            (if (= family 4)
               2
-              23)]
-          ;; Snapshot the one-use record before passing its mutable address to
-          ;; the provider. Redeem an invalid record only to dispose of it.
-          [bad-record? : bool
-            (and
-              dup?
-              (or
-                (!= (array-ref info.words 19) (cast af : u32))
-                (!= (array-ref info.words 22) 2)
-                (!= (array-ref info.words 23) 17)))]
-          (set! (deref calls) (+ 1 (deref calls)))
-          (match (unsafe
-            (ws.winsock-create-socket-with-lease
-              lease
-              (if dup?
-                -1
-                af)
-              (if dup?
-                -1
-                2)
-              (if dup?
-                -1
-                17)
-              p
-              0
-              129))
-            [(WinsockSocketErr e)
-              (OpenError
-                (match stop
-                  [(Err stopped) stopped]
-                  [_ (net.step-error (core.create-error e))]))]
-            [(WinsockSocketOk socket)
-              (match stop
+              23)
+            2
+            17
+            (ptr-null : (MutPtr ws.WinsockProtocolInfoW))
+            0
+            129))
+          [(WinsockSocketErr e)
+            (ws.cleanup-winsock-lease lease)
+            (core.create-error e)]
+          [(WinsockSocketOk socket)
+            (let
+              [result : net.NetStatus
+                (unsafe
+                  (configure host table socket req calls))]
+              (match result
                 [(Err e)
                   (unsafe
                     (core.close-socket table socket))
-                  (OpenError e)]
+                  (ws.cleanup-winsock-lease lease)
+                  (net.Failed e)]
                 [(Ok)
-                  (if bad-record?
-                    (begin
+                  (let
+                    [refs : (MutPtr i64)
                       (unsafe
-                        (core.close-socket table socket))
-                      (OpenError (net.error (net.AdapterCorrupt))))
-                    (Opened socket))])]))))))
+                        (core.claim-count))]
+                    (if (ptr-null? refs)
+                      (begin
+                        (unsafe
+                          (core.close-socket table socket))
+                        (ws.cleanup-winsock-lease lease)
+                        (net.Failed (net.error (net.ResourceExhausted))))
+                      (unsafe
+                        (core.publish refs socket family lease home table))))]))])))))
 
 (cfg
   windows
@@ -176,7 +122,6 @@
       [calls : (&mut i64)]) : net.NetStep
       (let
         [home : i64 (arena.tl_arena_make_small)]
-        [family : i64 (net.address-family req.address)]
         [dup? : bool
           (match req.operation
             [(Duplicate) true]
@@ -194,22 +139,18 @@
                     (ws.cleanup-winsock-lease lease)
                     (core.create-error e)]
                   [(WinsockTableOk table)
-                    (match (unsafe
-                      (open-native host table (& lease) req (&mut family) calls))
-                      [(OpenError e)
+                    (match (core.setup-limit host req (deref calls))
+                      [(Err e)
                         (ws.cleanup-winsock-lease lease)
                         (net.Failed e)]
-                      [(Opened socket)
-                        (match (unsafe
-                          (configure host table socket req dup? calls))
-                          [(Err e)
+                      [(Ok)
+                        (if dup?
+                          (begin
+                            (set! (deref calls) (+ 1 (deref calls)))
                             (unsafe
-                              (core.close-socket table socket))
-                            (ws.cleanup-winsock-lease lease)
-                            (net.Failed e)]
-                          [(Ok)
-                            (unsafe
-                              (core.publish socket family lease home table))])])])])]
+                              (core.duplicate req.token lease home table)))
+                          (unsafe
+                            (bind-new host req calls table lease home)))])])])]
           (match step
             [(Created _) unit]
             [_

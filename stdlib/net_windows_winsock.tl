@@ -146,10 +146,8 @@
 
 ;: Capture the loader's native failure code before another call changes it.
 (extern (winsock-get-last-error) : u32 (:symbol "GetLastError"))
-
-;: Target process for one-use WSADuplicateSocketW protocol information.
 (cfg
-  (any windows test)
+  test
   (extern (winsock-current-process-id) : u32 (:symbol "GetCurrentProcessId")))
 
 ;: Typed GetProcAddress declarations preserve all 21 C ABI signatures.

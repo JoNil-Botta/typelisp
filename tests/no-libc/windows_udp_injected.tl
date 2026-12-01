@@ -10,6 +10,7 @@
 (import stdlib.byte_buf as buf)
 (import stdlib.ffi)
 (import stdlib.test)
+(import stdlib.thread)
 (import stdlib.io)
 
 (extern (image-module [name : (Ptr u16)]) : u64 (:symbol "GetModuleHandleW"))
@@ -60,10 +61,6 @@
   12)
 (define malformed-peer : i64
   15)
-(define duplicate-failure : i64
-  16)
-(define wrong-protocol : i64
-  17)
 (define invalid-kernel-handle : i64
   18)
 (define fault : i64
@@ -112,16 +109,12 @@
   0)
 (define startup-failure : i64
   22)
-(define duplicate-open-failure : i64
-  23)
 (define recycle-socket : i64
   24)
 (define duplicate-pending : i64
   25)
 (define interrupt-transfer : i64
   26)
-(define shared-source : u64
-  0)
 (define shared-error : i32
   0)
 
@@ -159,33 +152,21 @@
   [flags : u32])
   (:export-symbol "udp_test_socket") : u64
   (test.assert-true (and (= group 0) (= flags 129)) "secure WSASocketW flags")
-  (if (ptr-null? info)
-    (test.assert-true
-      (and
-        (=
-          af
-          (if (= fault recycle-socket)
-            2
-            23))
-        (= kind 2)
-        (= protocol 17))
-      "new datagram")
-    (test.assert-true
-      (and (= af -1) (= kind -1) (= protocol -1))
-      "FROM_PROTOCOL_INFO"))
+  (test.assert-true
+    (and
+      (ptr-null? info)
+      (=
+        af
+        (if (= fault recycle-socket)
+          2
+          23))
+      (= kind 2)
+      (= protocol 17))
+    "new datagram only")
   (when
-    (or (= fault invalid-handle) (= fault duplicate-open-failure))
+    (= fault invalid-handle)
     (set! error-code 10055)
     (return (bit-not (cast 0 : u64))))
-  (when
-    (not (ptr-null? info))
-    (let
-      [record : ws.WinsockProtocolInfoW
-        (unsafe
-          (ptr-read info))]
-      (set! (array-ref record.words 19) 23)
-      (unsafe
-        (ptr-write! info record))))
   (+= creates 1)
   (when
     (= fault invalid-kernel-handle)
@@ -210,44 +191,11 @@
   last-socket)
 
 (define (duplicate-info
-  [s : u64]
-  [pid : u32]
-  [info : (MutPtr ws.WinsockProtocolInfoW)])
+  [_s : u64]
+  [_pid : u32]
+  [_info : (MutPtr ws.WinsockProtocolInfoW)])
   (:export-symbol "udp_test_duplicate") : i32
-  (test.assert-true
-    (and
-      (= s last-socket)
-      (!= pid 0)
-      (=
-        (array-ref
-          (unsafe
-            (deref info).words)
-          0)
-        0)
-      (=
-        (array-ref
-          (unsafe
-            (deref info).words)
-          156)
-        0))
-    "fresh protocol-info scratch")
-  (if (= fault duplicate-failure)
-    (begin
-      (set! error-code 10055)
-      -1)
-    (let
-      [record : ws.WinsockProtocolInfoW
-        (ws.WinsockProtocolInfoW (make-array u32 157))]
-      (set!
-        (array-ref record.words 19)
-        (if (= fault wrong-protocol)
-          2
-          23))
-      (set! (array-ref record.words 22) 2)
-      (set! (array-ref record.words 23) 17)
-      (unsafe
-        (ptr-write! info record))
-      0)))
+  (io.panic "in-process owners must share the verified socket"))
 
 (define (ioctl [s : u64] [command : i32] [value : (MutPtr u32)])
   (:export-symbol "udp_test_ioctl") : i32
@@ -323,6 +271,7 @@
 
 (define (close-socket [s : u64])
   (:export-symbol "udp_test_close") : i32
+  (test.assert-true (> startups cleanups) "close while leased")
   (+= closes 1)
   (when
     (= fault invalid-kernel-handle)
@@ -409,9 +358,7 @@
   (:export-symbol "udp_test_get") : i32
   (test.assert-true
     (and
-      (or
-        (= s last-socket)
-        (and (= fault duplicate-pending) (= s shared-source)))
+      (= s last-socket)
       (= level 65535)
       (= name 4103)
       (=
@@ -574,6 +521,142 @@
     (test.assert-i64-eq closes (+ before 2) "one close per numeric lifetime"))
   (test.assert-true (!= (close-event last-socket) 0) "release fixture event"))
 
+(define (owner-step [op : net.NetOperation] [token : i64]) : net.NetStep
+  (let
+    [req : net.NetRequest (net.request op (net.Datagram) token)]
+    (set! req.address (address))
+    (set! req.limits (net.default-limits))
+    (script-dispatch 0 req (buf.new)).step))
+
+(define (new-token [op : net.NetOperation] [token : i64]) : i64
+  (match (owner-step op token)
+    [(Created value) value]
+    [_ (io.panic "expected fresh owner")]))
+
+(define (close-token [token : i64]) : unit
+  (match (owner-step (net.Close) token)
+    [(Complete) unit]
+    [_ (io.panic "close live owner")]))
+
+(extern (signal-event [handle : u64]) : i32 (:symbol "SetEvent"))
+(extern (wait-event [handle : u64] [timeout : u32]) : u32 (:symbol "WaitForSingleObject"))
+
+(define entered : u64
+  0)
+(define resume : u64
+  0)
+(define probes : i64
+  0)
+
+;: The second setup probe runs after startup and before the generation recheck.
+(define (pause-duplicate) : bool
+  (+= probes 1)
+  (when
+    (= probes 2)
+    (test.assert-true (!= (signal-event entered) 0) "worker acquired lease")
+    (test.assert-true (= (wait-event resume 10000) 0) "resume duplicate"))
+  false)
+
+(define (copy-worker [token : i64]) : i64
+  (let
+    [req : net.NetRequest (net.request (net.Duplicate) (net.Datagram) token)]
+    (set! req.limits (net.NetLimits (net.NoDeadline) pause-duplicate 16))
+    (match (script-dispatch 0 req (buf.new)).step
+      [(Created copy) copy]
+      [(Failed e)
+        (match e.kind
+          [(Closed) -1]
+          [_ (io.panic "duplicate race error")])]
+      [_ (io.panic "duplicate race result")])))
+
+;: A paused duplicate either survives a sibling close or rejects the recycled
+;: source generation. In both schedules another thread can duplicate meanwhile.
+(define (duplicate-race [close-source? : bool]) : unit
+  (set! fault 0)
+  (set! probes 0)
+  (set! entered (event (ptr-null : (Ptr u8)) 0 0 (ptr-null : (Ptr u16))))
+  (set! resume (event (ptr-null : (Ptr u8)) 0 0 (ptr-null : (Ptr u16))))
+  (let
+    [before : i64 closes]
+    [source : i64 (new-token (net.Create) -1)]
+    [sibling : i64 (new-token (net.Duplicate) source)]
+    (match (unsafe
+      (thread.spawn copy-worker source))
+      [(ThreadSpawnErr _) (io.panic "spawn duplicate")]
+      [(ThreadSpawnOk worker)
+        (test.assert-true (= (wait-event entered 10000) 0) "wait for duplicate")
+        (let
+          [survivor : i64
+            (if close-source?
+              sibling
+              source)]
+          (close-token
+            (if close-source?
+              source
+              sibling))
+          (let
+            [replacement : i64 (new-token (net.Duplicate) survivor)]
+            (test.assert-true (!= (signal-event resume) 0) "release duplicate")
+            (match (unsafe
+              (thread.join worker))
+              [(ThreadJoinErr _) (io.panic "join duplicate")]
+              [(ThreadJoinOk result)
+                (if close-source?
+                  (test.assert-i64-eq result -1 "stale source rejected")
+                  (close-token result))])
+            (close-token replacement)
+            (test.assert-i64-eq closes before "survivor retains socket")
+            (close-token survivor)))])
+    (test.assert-i64-eq closes (+ before 1) "one native close after race")
+    (test.assert-i64-eq startups cleanups "duplicate race lease balance"))
+  (test.assert-true (!= (close-event entered) 0) "close ready event")
+  (test.assert-true (!= (close-event resume) 0) "close resume event"))
+
+(define (owner-capacity) : unit
+  (set! fault 0)
+  (let
+    [before : i64 closes]
+    [source : i64 (new-token (net.Create) -1)]
+    [copy : i64 (new-token (net.Duplicate) source)]
+    [sibling : i64 (new-token (net.Duplicate) copy)]
+    [owners : (Array i64 256) (make-array i64 256)]
+    (close-token source)
+    (test.assert-i64-eq
+      closes
+      before
+      "source-first close retains shared socket")
+    (set! (array-ref owners 0) copy)
+    (set! (array-ref owners 1) sibling)
+    (for [i (iterator.range 2 256)]
+      (set! (array-ref owners i) (new-token (net.Duplicate) sibling)))
+    (test.assert-i64-eq
+      (% (array-ref owners 2) 256)
+      (% source 256)
+      "source slot reused")
+    (match (owner-step (net.Duplicate) source)
+      [(Failed e)
+        (match e.kind
+          [(Closed) unit]
+          [_ (io.panic "stale generation")])]
+      [_ (io.panic "duplicated reused source")])
+    (match (owner-step (net.Duplicate) sibling)
+      [(Failed e)
+        (match e.kind
+          [(ResourceExhausted) unit]
+          [_ (io.panic "capacity error")])]
+      [_ (io.panic "exceeded owner capacity")])
+    (test.assert-i64-eq
+      (- startups cleanups)
+      256
+      "exhaustion balances fresh lease")
+    (for [i (iterator.range 0 255)]
+      (close-token (array-ref owners i)))
+    (test.assert-i64-eq closes before "all but last owner closed")
+    (test.assert-i64-eq (- startups cleanups) 1 "last lease live")
+    (close-token (array-ref owners 255))
+    (test.assert-i64-eq closes (+ before 1) "final reference closes once")
+    (test.assert-i64-eq startups cleanups "all owner leases discharged")))
+
 (define (run-cases) : unit
   (cfg
     windows
@@ -586,6 +669,9 @@
       [_ (io.panic "loader failure")])
     unit)
   (reused-handle)
+  (duplicate-race true)
+  (duplicate-race false)
+  (owner-capacity)
   (set! fault setup-expiry)
   (match (net.udp-bind
     (script-adapter)
@@ -736,43 +822,11 @@
               (- startups cleanups)
               1
               "failed startup needs no cleanup")
-            (set! fault duplicate-open-failure)
-            (match (net.udp-duplicate! (&mut s))
-              [(UdpError e)
-                (test.assert-i64-eq e.code 10055 "WSASocketW duplicate failure")]
-              [(UdpOk bad)
-                (net.cleanup-udp-socket bad)
-                (io.panic "unexpected duplicate descriptor")])
-            (test.assert-i64-eq
-              (- startups cleanups)
-              1
-              "failed WSASocketW balances lease")
-            (set! fault duplicate-failure)
-            (match (net.udp-duplicate! (&mut s))
-              [(UdpError e) (test.assert-i64-eq e.code 10055 "duplicate error")]
-              [(UdpOk bad)
-                (net.cleanup-udp-socket bad)
-                (io.panic "bad duplicate")])
             (test.assert-i64-eq
               closes
               closed-before
-              "source survives duplicate failure")
-            (set! fault wrong-protocol)
-            (match (net.udp-duplicate! (&mut s))
-              [(UdpError e)
-                (match e.kind
-                  [(AdapterCorrupt) unit]
-                  [_ (io.panic "invalid protocol info")])]
-              [(UdpOk bad)
-                (net.cleanup-udp-socket bad)
-                (io.panic "invalid duplicate")])
-            (test.assert-i64-eq
-              closes
-              (+ closed-before 1)
-              "redeemed malformed duplicate closed")
-            (set! last-socket source)
+              "startup failure leaves socket live")
             (set! fault duplicate-pending)
-            (set! shared-source source)
             (set! shared-error 10054)
             (match (net.udp-duplicate! (&mut s))
               [(UdpError _) (io.panic "duplicate shared pending error")]
@@ -780,8 +834,12 @@
                 (with
                   ([d dup net.cleanup-udp-socket])
                   (test.assert-true
-                    (!= source last-socket)
-                    "distinct duplicate SOCKET")
+                    (= source last-socket)
+                    "original verified SOCKET")
+                  (test.assert-i64-eq
+                    (- startups cleanups)
+                    2
+                    "independent lease")
                   (match (net.udp-take-error! (&mut d))
                     [(SocketError e)
                       (test.assert-i64-eq
@@ -792,7 +850,10 @@
                   (match (net.udp-take-error! (&mut s))
                     [(NoError) unit]
                     [_ (io.panic "source retained consumed error")]))])
-            (set! last-socket source))
+            (test.assert-i64-eq
+              closes
+              closed-before
+              "duplicate-first close retains source"))
           (set! fault interrupt-transfer)
           (let
             [before : i64 data-calls]

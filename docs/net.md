@@ -10,6 +10,16 @@ On Windows x64, import `stdlib.net_windows_udp as udp` and pass
 `(udp.adapter)` to `net.udp-bind`. Each IPv4 or IPv6 UDP owner holds a
 non-inheritable, nonblocking socket and an independent Winsock startup lease.
 The adapter supports up to 256 simultaneous owners, including duplicates.
+Each duplicate holds a reference to the original socket. The last owner closes
+that socket before releasing its lease.
+
+On Windows Server build 26100, the `WSADuplicateSocketW` / `WSASocketW`
+sequence proposed in [#7379](https://github.com/JoNil-Botta/typelisp/issues/7379)
+returned a handle with `HANDLE_FLAG_INHERIT` set despite passing
+`WSA_FLAG_NO_HANDLE_INHERIT` at both creation sites. The adapter instead
+shares the verified descriptor within the process, as documented in
+[Shared Sockets](https://learn.microsoft.com/en-us/windows/win32/winsock/shared-sockets-2).
+
 An oversized send reports `MessageTooLarge` with its Winsock code.
 
 `TcpStream`, `TcpListener` and `UdpSocket` are move-only cleanup owners. Use

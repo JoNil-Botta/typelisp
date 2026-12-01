@@ -2806,6 +2806,31 @@
         name))
     name))
 
+;; A template lifetime carries the same quote-time origin mark as a template
+;; name, so hygiene can tell it from a caller lifetime of the same spelling
+;; (#9722). The elided lifetime is not a name and stays unmarked.
+(define (ctfe-quote-lifetime-id [env : (& env CtfeEnv)] [lifetime : i64]) : i64
+  (if (= lifetime (ast.ast-lifetime-fallback))
+    lifetime
+    (ctfe-quote-name-id env lifetime)))
+
+(define (ctfe-quote-lifetime-list
+  [env : (& env CtfeEnv)]
+  [lifetimes : (& lifetimes ast.AstLifetimeList)]) : ast.AstLifetimeList
+  (let
+    [count : i64 (ast.ast-lifetime-list-len lifetimes)]
+    [out : ast.AstLifetimeList (ast.ast-lifetime-list-with-capacity count)]
+    (for [index (iterator.range 0 count)]
+      (ast.ast-lifetime-list-push
+        (&mut out)
+        (ctfe-quote-lifetime-id
+          env
+          (ast.ast-lifetime-list-get
+            lifetimes
+            index
+            (ast.ast-lifetime-fallback)))))
+    out))
+
 (define (ctfe-hygiene-global-name? [name : String]) : bool
   (ctfe-string-prefix? name (ctfe-hygiene-global-prefix)))
 
@@ -13285,7 +13310,10 @@
       (match (ctfe-quote-type (ctfe-ty-get env inner) env origin fuel)
         [(Ok quoted next-fuel)
           (Ok
-            (ast.ast-ty-ref-with-pools (ctfe-env-pools env) region (& quoted))
+            (ast.ast-ty-ref-with-pools
+              (ctfe-env-pools env)
+              (ctfe-quote-lifetime-id env region)
+              (& quoted))
             next-fuel)]
         [(Err diag) (Err diag)])]
     [(MutRef region inner)
@@ -13294,7 +13322,7 @@
           (Ok
             (ast.ast-ty-mut-ref-with-pools
               (ctfe-env-pools env)
-              region
+              (ctfe-quote-lifetime-id env region)
               (& quoted))
             next-fuel)]
         [(Err diag) (Err diag)])]
@@ -13304,7 +13332,7 @@
           (Ok
             (ast.ast-ty-region-with-pools
               (ctfe-env-pools env)
-              region
+              (ctfe-quote-lifetime-id env region)
               (& quoted))
             next-fuel)]
         [(Err diag) (Err diag)])]
@@ -13314,18 +13342,30 @@
           (Ok
             (ast.ast-ty-invalidate-with-pools
               (ctfe-env-pools env)
-              lifetime
+              (ctfe-quote-lifetime-id env lifetime)
               (& quoted))
             next-fuel)]
         [(Err diag) (Err diag)])]
     [(VarArgs name lifetimes)
       (if (= name cbi.compiler-builtin-id-fix-unquote)
         (ctfe-quote-type-unquote (& (deref lifetimes)) env origin fuel)
-        (Ok (VarArgs (ctfe-quote-name-id env name) lifetimes) fuel))]
+        (Ok
+          (VarArgs
+            (ctfe-quote-name-id env name)
+            (box (ctfe-quote-lifetime-list env (& (deref lifetimes)))))
+          fuel))]
     [(StructArgs name lifetimes)
-      (Ok (StructArgs (ctfe-quote-name-id env name) lifetimes) fuel)]
+      (Ok
+        (StructArgs
+          (ctfe-quote-name-id env name)
+          (box (ctfe-quote-lifetime-list env (& (deref lifetimes)))))
+        fuel)]
     [(EnumArgs name lifetimes)
-      (Ok (EnumArgs (ctfe-quote-name-id env name) lifetimes) fuel)]
+      (Ok
+        (EnumArgs
+          (ctfe-quote-name-id env name)
+          (box (ctfe-quote-lifetime-list env (& (deref lifetimes)))))
+        fuel)]
     [(Struct name) (Ok (Struct (ctfe-quote-name-id env name)) fuel)]
     [(Enum name) (Ok (Enum (ctfe-quote-name-id env name)) fuel)]
     [(Var name) (ctfe-quote-type-var name env fuel)]
@@ -13622,6 +13662,13 @@
 (define (ctfe-quote-binder-names [env : (& env CtfeEnv)] [expr : ast.AstExpr]) : ast.AstExpr
   (match expr
     [(Set name rhs) (Set (ctfe-quote-name-id env name) rhs)]
+    [(Borrow mutable lifetime-id place)
+      (Borrow
+        mutable
+        (if (< lifetime-id 0)
+          lifetime-id
+          (ctfe-quote-name-id env lifetime-id))
+        place)]
     [(ForeachActive lane body)
       (ForeachActive (ctfe-quote-name-id env lane) body)]
     [(Foreach payload)

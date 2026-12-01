@@ -235,6 +235,33 @@ grep -F "does not match build host '$HOST_TARGET'" \
     exit 1
 }
 
+BOOTSTRAP_IMAGE_DIR=${TYPELISP_BOOTSTRAP_WORKDIR:-"$ROOT/target/bootstrap-fixpoint"}/stage2-embedded-stdlib
+BUILD_B_DIR="$ROOT/$WORKDIR/build-b"
+_pid_build_b=
+_receipt_source=
+if [ -z "${TYPELISP_EMBEDDED_STDLIB_SOURCE_ROOT:-}" ] &&
+    [ -z "${TYPELISP_EMBEDDED_STDLIB_WORKDIR:-}" ] &&
+    [ -s "$BOOTSTRAP_IMAGE_DIR/receipt" ] &&
+    [ -s "$BOOTSTRAP_IMAGE_DIR/coverage.txt" ] &&
+    [ -s "$BOOTSTRAP_IMAGE_DIR/stdlib.tlci" ] &&
+    [ -s "$BOOTSTRAP_IMAGE_DIR/stdlib.tlci.tlch" ] &&
+    IFS='|' read -r _receipt_host _receipt_compiler _receipt_hash < "$BOOTSTRAP_IMAGE_DIR/receipt" &&
+    [ "$_receipt_host" = "$HOST_TARGET" ]; then
+    _compiler_sha256=$(sha256sum -b < "$COMPILER")
+    if [ "$_receipt_compiler" = "${_compiler_sha256%% *}" ]; then
+        _receipt_source=$_receipt_hash
+    fi
+fi
+
+start_determinism_b() {
+    rm -rf "$BUILD_B_DIR"
+    TYPELISP_EMBEDDED_STDLIB_WORKDIR="$BUILD_B_DIR" \
+        scripts/build-embedded-stdlib-tlci.sh \
+        "$COMPILER" "$IMAGE_B" "$HOST_TARGET" \
+        >"$WORKDIR/build-b.stdout" 2>"$WORKDIR/build-b.stderr" &
+    _pid_build_b=$!
+}
+
 # Phase 1: warm the cached native builder concurrently with one auxiliary
 # worker running the independent surface AST smoke and diagnostic-walk bounded
 # test, keeping peak memory well inside the gate's 6144 MiB budget.
@@ -298,8 +325,15 @@ ACTIVE_BG_PIDS="$_pid_tools $_pid_aux"
 _rc_tools=0
 _rc_aux=0
 wait "$_pid_tools" || _rc_tools=$?
+ACTIVE_BG_PIDS=$_pid_aux
+if [ "$_rc_tools" -eq 0 ] && [ -n "$_receipt_source" ]; then
+    # The warmed builder can start the single fresh build while the
+    # independent auxiliary checks finish. Two workers are still active.
+    start_determinism_b
+    ACTIVE_BG_PIDS="$_pid_aux $_pid_build_b"
+fi
 wait "$_pid_aux" || _rc_aux=$?
-ACTIVE_BG_PIDS=
+ACTIVE_BG_PIDS=$_pid_build_b
 
 [ ! -f "$WORKDIR/tools.stderr" ] || cat "$WORKDIR/tools.stderr" >&2 || true
 if [ "$_rc_tools" -ne 0 ]; then
@@ -355,25 +389,45 @@ grep -F "requested host target \`$OTHER_HOST_TARGET\` does not match build host 
 COVERAGE_FLOOR=tools/embedded-stdlib-tlci/coverage-floor.txt
 COVERAGE_LOG=$WORKDIR/coverage.txt
 
-# Phase 2: build the determinism pair concurrently into isolated workdirs and
-# output paths, reusing the cached native tools warmed above.
-rm -rf "$WORKDIR/build-b"
-scripts/build-embedded-stdlib-tlci.sh \
-    "$COMPILER" "$EMBEDDED_IMAGE" "$HOST_TARGET" \
-    >"$COVERAGE_LOG" 2>"$WORKDIR/build-a.stderr" &
-_pid_build_a=$!
-TYPELISP_EMBEDDED_STDLIB_WORKDIR="$ROOT/$WORKDIR/build-b" \
-    scripts/build-embedded-stdlib-tlci.sh \
-    "$COMPILER" "$IMAGE_B" "$HOST_TARGET" \
-    >"$WORKDIR/build-b.stdout" 2>"$WORKDIR/build-b.stderr" &
-_pid_build_b=$!
+# Phase 2: always build B in its own workdir. A can come from bootstrap's
+# stage2 build if the exact producer and fresh B's source hash both agree.
+# Without an eligible receipt the independent A and B builds run concurrently.
+: > "$WORKDIR/build-a.stderr"
+_pid_build_a=
+
+build_determinism_a() {
+    exec scripts/build-embedded-stdlib-tlci.sh "$COMPILER" "$EMBEDDED_IMAGE" "$HOST_TARGET"
+}
+if [ -z "$_receipt_source" ]; then
+    build_determinism_a >"$COVERAGE_LOG" 2>"$WORKDIR/build-a.stderr" &
+    _pid_build_a=$!
+fi
+if [ -z "$_pid_build_b" ]; then
+    start_determinism_b
+fi
 ACTIVE_BG_PIDS="$_pid_build_a $_pid_build_b"
 
 _rc_build_a=0
 _rc_build_b=0
-wait "$_pid_build_a" || _rc_build_a=$?
+if [ -n "$_pid_build_a" ]; then
+    wait "$_pid_build_a" || _rc_build_a=$?
+    ACTIVE_BG_PIDS=$_pid_build_b
+fi
 wait "$_pid_build_b" || _rc_build_b=$?
 ACTIVE_BG_PIDS=
+
+_reused_a=0
+if [ "$_rc_build_b" -eq 0 ] && [ -n "$_receipt_source" ]; then
+    if [ "$_receipt_source" = "$(cat "$BUILD_B_DIR/source-hash.txt")" ]; then
+        cp "$BOOTSTRAP_IMAGE_DIR/stdlib.tlci" "$IMAGE_A"
+        cp "$BOOTSTRAP_IMAGE_DIR/stdlib.tlci.tlch" "$ENVELOPE_A"
+        cp "$BOOTSTRAP_IMAGE_DIR/coverage.txt" "$COVERAGE_LOG"
+        _reused_a=1
+        echo "[embedded-stdlib-tlci] determinism A reused bootstrap's stage2 image"
+    else
+        (build_determinism_a) >"$COVERAGE_LOG" 2>"$WORKDIR/build-a.stderr" || _rc_build_a=$?
+    fi
+fi
 
 cat "$WORKDIR/build-a.stderr" >&2 || true
 cat "$WORKDIR/build-b.stderr" >&2 || true
@@ -382,8 +436,11 @@ if [ "$_rc_build_a" -ne 0 ] || [ "$_rc_build_b" -ne 0 ]; then
     exit 1
 fi
 cat "$COVERAGE_LOG"
-cp "$EMBEDDED_IMAGE" "$IMAGE_A"
-cp "$EMBEDDED_IMAGE.tlch" "$ENVELOPE_A"
+if [ "$_reused_a" -eq 0 ]; then
+    echo "[embedded-stdlib-tlci] determinism A built from source"
+    cp "$EMBEDDED_IMAGE" "$IMAGE_A"
+    cp "$EMBEDDED_IMAGE.tlch" "$ENVELOPE_A"
+fi
 
 if ! cmp -s "$IMAGE_A" "$IMAGE_B"; then
     echo "embedded stdlib tlci build is not deterministic" >&2
@@ -392,6 +449,14 @@ fi
 if ! cmp -s "$ENVELOPE_A" "$ENVELOPE_B"; then
     echo "embedded stdlib tlci envelope build is not deterministic" >&2
     exit 1
+fi
+if [ "$_reused_a" -eq 1 ]; then
+    # Keep the canonical artifact and surface outputs from this gate's fresh
+    # build available to the loader and downstream compile-profile gate.
+    cp "$BUILD_B_DIR/modules.txt" "$BUILD_B_DIR/source-hash.txt" \
+        "$BUILD_B_DIR/prelude-surface-$HOST_TARGET.rodata" "${EMBEDDED_IMAGE%/*}/"
+    cp "$IMAGE_B" "$EMBEDDED_IMAGE"
+    cp "$ENVELOPE_B" "$EMBEDDED_IMAGE.tlch"
 fi
 # The frontend surface names prelude sources root-relatively (`stdlib/...`), so
 # the image must not depend on, or show users, this checkout's location (#9667).

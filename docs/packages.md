@@ -351,7 +351,8 @@ are regenerated. A failed render or staged write preserves the previous
 generation. The publisher keeps backups of the previous archive, assembly,
 interface, macro sidecar and fingerprint until the final cancellation check.
 During the commit, Linux SIGINT and SIGTERM and Windows Ctrl+C and Ctrl+Break
-are deferred through cleanup. A cancellation observed at that check triggers
+are deferred through cleanup. Handled Windows console cancellation exits
+with status 130. A cancellation observed at that check triggers
 rollback and stage cleanup. If restoration fails, the diagnostic identifies
 the retained backups. An interruption before the commit can leave staged
 files while preserving the previous generation. A cancellation that arrives
@@ -360,8 +361,9 @@ Dependency workers use the same publication path. Stopping only the scheduler
 does not signal its workers.
 
 Forced termination (such as SIGKILL or Windows `TerminateProcess`) and power
-loss can leave a partial output set and a private `.tN` stage containing
-`.previous` backups. A subsequent build checks the public files for freshness.
+loss bypass graceful cancellation. They can leave a partial output set and a
+private `.tN` stage containing `.previous` backups. A subsequent build checks
+the public files for freshness.
 It does not replay or clean an abandoned stage. Package archive publication
 uses an exclusively created staging directory and has no separate publication
 lock. The dependency lockfile and sysroot publication contracts are described

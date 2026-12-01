@@ -5661,7 +5661,7 @@
 
 (cfg
   windows
-  (define build-package-console-cancel-state : i32
+  (define build-package-console-cancel-state : i64
     0))
 
 (cfg
@@ -5676,25 +5676,33 @@
   windows
   (extern build-package-console-cancel-entry (:symbol "tl_build_package_console_cancel") : u8))
 
-;; Windows calls this on a system thread. Touch only the atomic flag.
+;; Windows calls this on a system thread. Bit 1 marks an active publication
+;; and bit 0 records cancellation. The upper bits identify the publication
+;; so a callback suspended after its load cannot cancel a later transaction.
 (cfg
   windows
   (define (build-package-console-cancel [event : u32])
     (:export-symbol "tl_build_package_console_cancel") : i32
     (unsafe
-      (if (<= event 1)
-        (begin
-          (atomic-store! (ptr-addr-of build-package-console-cancel-state) 1)
-          1)
-        0))))
+      (let
+        [state (ptr-addr-of build-package-console-cancel-state)]
+        [active (atomic-load state)]
+        (if (and (<= event 1) (!= (bit-and active 2) 0))
+          (let
+            [cancelled (bit-or active 1)]
+            [previous (atomic-cas! state active cancelled)]
+            (if (or (= previous active) (= previous cancelled))
+              1
+              0))
+          0)))))
 
 (cfg
   windows
   (define (build-package-publication-cancel-enter)
     (:cold) : i64
     (unsafe
-      (atomic-store! (ptr-addr-of build-package-console-cancel-state) 0)
       (cond
+        [(= (build-package-console-code-page) 0) 0]
         [(!=
             (build-package-set-console-handler
               (ptr-cast
@@ -5702,8 +5710,11 @@
                 : (Ptr u8))
               1)
             0)
-          1]
-        [(= (build-package-console-code-page) 0) 0]
+          (let
+            [state (ptr-addr-of build-package-console-cancel-state)]
+            [active (+ (atomic-load state) 2)]
+            (atomic-store! state active)
+            active)]
         [else -1]))))
 
 (cfg
@@ -5713,25 +5724,31 @@
     (unsafe
       (and
         (!= registered 0)
-        (!= (atomic-load (ptr-addr-of build-package-console-cancel-state)) 0)))))
+        (=
+          (atomic-load (ptr-addr-of build-package-console-cancel-state))
+          (+ registered 1))))))
 
 (cfg
   windows
   (define (build-package-publication-cancel-leave [registered : i64])
     (:cold) : i64
     (unsafe
-      (cond
-        [(= registered 0) 0]
-        [(=
+      (if (= registered 0)
+        0
+        (let
+          [removed
             (build-package-set-console-handler
               (ptr-cast
                 (ptr-addr-of build-package-console-cancel-entry)
                 : (Ptr u8))
-              0)
-            0)
-          1]
-        [(build-package-publication-cancelled? registered) 130]
-        [else 0]))))
+              0)]
+          [state (ptr-addr-of build-package-console-cancel-state)]
+          [idle (+ registered 2)]
+          [previous (atomic-cas! state registered idle)]
+          ;; If cancellation won the CAS, retire that state too. A handler
+          ;; still installed after a removal failure now passes events on.
+          (when (!= previous registered) (atomic-store! state idle))
+          (cond [(= removed 0) 1] [(= previous (+ registered 1)) 130] [else 0]))))))
 
 (define (build-package-commit-plan-run-checked
   [plan : BuildPackageCommitPlan]

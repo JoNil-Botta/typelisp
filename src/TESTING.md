@@ -2596,6 +2596,12 @@ state, checks the event stream and verifies that the retry rebuilds and
 the next build is fresh. It also exercises COFF publication on a Linux host.
 To repeat it with a bootstrapped compiler, run
 `TYPELISP_BIN=target/bootstrap-fixpoint/stage3 scripts/verify-archive-cancellation.sh`.
+The Windows native link gate also suspends the publisher at the staged
+fingerprint rename, after the new archive has been installed. It sends
+Ctrl+Break to the compiler's process group in a private console and waits for
+the control thread to exit before releasing the publisher. It checks status
+130, byte-for-byte rollback, stage cleanup, and a successful retry. The
+baseline and freshness check run with the compiler detached from any console.
 
 The bootstrap's embedded-stdlib smoke runs the generated compiler from a
 scratch directory without a colocated `stdlib/`, then checks that

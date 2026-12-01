@@ -734,6 +734,58 @@ EOF
     echo "[windows-native-archive:$ARCHIVE_SMOKE_NAME] deterministic archive smoke passed"
 }
 
+run_windows_archive_cancellation() {
+    echo "[windows-native-archive] cancel at publication in a private console"
+    work_root="$ROOT/target/exp/archive-cancellation"
+    mkdir -p "$work_root"
+    work=$(mktemp -d "$work_root/windows.XXXXXX")
+    mkdir "$work/src"
+    cat > "$work/typelisp.pkg" <<'EOF'
+(package (name "archive_cancel") (version "1") (kind staticlib))
+EOF
+    cat > "$work/src/lib.tl" <<'EOF'
+(defmacro (unused-transform [value : Expr]) : Expr `(+ ,value 1))
+(define (answer) : i64 42)
+EOF
+    probe="$work/probe.exe"
+    clang --target=x86_64-pc-windows-msvc -fuse-ld=lld -std=c17 -Wall -Wextra -Werror \
+        tests/fixtures/archive_cancel_windows.c -o "$probe"
+    compiler_win=$(to_windows_path "$COMPILER")
+    manifest_win=$(to_windows_path "$work/typelisp.pkg")
+    "$probe" detached "$compiler_win" "$manifest_win" > "$work/initial.ndjson"
+    out="$work/target/dev"
+    for artifact in archive_cancel.s archive_cancel.tli archive_cancel.tlci archive_cancel.lib archive_cancel.lib.runtime-inputs; do
+        [ -s "$out/$artifact" ] || fail "detached build omitted $artifact"
+    done
+    cp -R "$work/target" "$work/before"
+    cat > "$work/src/lib.tl" <<'EOF'
+(define (answer) : i64 43)
+(define (another-export) : i64 9)
+EOF
+
+    cancel_status=0
+    "$probe" cancel "$compiler_win" "$manifest_win" > "$work/canceled.ndjson" || cancel_status=$?
+    [ "$cancel_status" -eq 130 ] || fail "expected cancellation status 130, got $cancel_status ($work)"
+    assert_contains "$work/canceled.ndjson" 'package archive publication cancelled'
+    assert_contains "$work/canceled.ndjson" '"kind":"command-status","command":"build","exit_code":130}'
+    if grep -F '"kind":"artifact"' "$work/canceled.ndjson"; then
+        fail "cancelled build reported an artifact ($work)"
+    fi
+    diff -r "$work/before" "$work/target"
+    [ -z "$(find "$work" -name '.t[0-9]*' -o -name typelisp.lock)" ] ||
+        fail "cancelled build left a stage or lockfile ($work)"
+
+    "$probe" attached "$compiler_win" "$manifest_win" > "$work/rebuilt.ndjson"
+    grep '"artifact_kind":"static-library".*"state":"rebuilt"' "$work/rebuilt.ndjson"
+    if cmp -s "$work/before/dev/archive_cancel.lib" "$out/archive_cancel.lib"; then
+        fail "retry kept the old archive ($work)"
+    fi
+    [ ! -e "$out/archive_cancel.tlci" ] || fail "retry failed to retire the TLCI ($work)"
+    [ -z "$(find "$work/target" -name '.t[0-9]*')" ] || fail "found a leftover stage ($work)"
+    "$probe" detached "$compiler_win" "$manifest_win" > "$work/fresh.ndjson"
+    grep '"artifact_kind":"static-library".*"state":"fresh"' "$work/fresh.ndjson"
+}
+
 run_windows_link_smoke msvc-auto ""
 
 LLD_LINK_COMMAND=$(resolve_lld_link_command || true)
@@ -746,5 +798,6 @@ run_windows_archive_smoke msvc-auto ""
 LLVM_AR_OVERRIDE=$(to_windows_path "$LLVM_AR_PATH")
 TYPELISP_WINDOWS_LINK="$LLD_LINK_COMMAND" run_windows_archive_smoke llvm-ar "$LLVM_AR_OVERRIDE"
 TYPELISP_WINDOWS_LINK="$LLD_LINK_COMMAND" run_windows_archive_smoke poisoned "$(to_windows_path "$COMPILER")"
+run_windows_archive_cancellation
 
 echo "windows native link smoke passed"

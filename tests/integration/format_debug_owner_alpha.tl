@@ -31,3 +31,10 @@
   [context : format.DebugContext]) : format.FormatResult
   (format.debug-child! sink context other.value)
   (format.formatter-result sink))
+
+(define (replay-item
+  [plan
+    : (Tuple
+      (-> format.Formatter (& capture (Tuple (& item Item))) format.Formatter)
+      (Tuple (& item Item)))]) : String
+  (format.format plan))

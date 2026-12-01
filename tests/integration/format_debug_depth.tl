@@ -114,6 +114,7 @@
     [level-64 (Depth 64 0)]
     [reference (& level-64)]
     [retained (format.args "{:?}" level-64)]
+    [retained-temporary (format.args "{:?}" (Depth 64 0))]
     [retained-reference (format.args "{:?}" reference)]
     [retained-named (format.args "{node:?}" (format.named node level-64))]
     (if (and
@@ -123,6 +124,7 @@
       (string.eq (format.format "{:?}" level-64) "7")
       (string.eq (format.format "{:?}" reference) "...")
       (string.eq (format.format retained) "7")
+      (string.eq (format.format retained-temporary) "7")
       (string.eq (format.format retained-reference) "...")
       (string.eq (format.format retained-named) "7")
       (string.eq (format.format "{:?}" (Depth 65 0)) "...")

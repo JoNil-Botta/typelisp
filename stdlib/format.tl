@@ -458,6 +458,15 @@
   [text : String]) : unit
   (formatter-write-raw! formatter text))
 
+;: Check and reborrow a caller's exclusive Formatter reference.
+(define (formatter-borrow [formatter : (&mut Formatter)]) : (&mut Formatter)
+  formatter)
+
+;: Commit the Formatter state returned by a retained renderer.
+(define (formatter-resume! [formatter : (&mut Formatter)] [updated : Formatter]) : i64
+  (set! (deref formatter) updated)
+  updated.status)
+
 ;: Return the current formatter result.
 (define (formatter-result [formatter : (& formatter Formatter)]) : FormatResult
   (if (= formatter.status 0)
@@ -1813,6 +1822,8 @@
               stdlib.format.debug-box-element!
               ,(comptime.type-expr (box-element-type T))
               ,value)
+            ;; A candidate tuple still has to satisfy the renderer's
+            ;; checked signature for its own anchor type at replay.
             (if (if (string.eq kind "tuple")
               (if (= (tuple-element-count T) 2)
                 (if (string.eq (type-kind (tuple-element-type T 0)) "function")
@@ -1944,17 +1955,14 @@
   [context : comptime.Expr]
   [render : comptime.Expr]
   [operands : comptime.Expr ...]) : unit
-  (let
-    [name : String (comptime.syntax-name-fresh "__tl_debug_context")]
-    [ctx : comptime.Expr (comptime.expr-var name)]
-    (comptime.expr-let-scope
-      name
-      context
-      `(if (stdlib.format.debug-formatter-ready? ,formatter)
-        (if (stdlib.format.debug-has-depth? ,ctx)
-          (,render ,@operands ,formatter (stdlib.format.debug-descend ,ctx))
-          (stdlib.format.formatter-write-string! ,formatter "..."))
-        unit))))
+  `(let
+    [ctx ,context]
+    [sink (stdlib.format.formatter-borrow ,formatter)]
+    (if (stdlib.format.debug-formatter-ready? sink)
+      (if (stdlib.format.debug-has-depth? ctx)
+        (,render ,@operands sink (stdlib.format.debug-descend ctx))
+        (stdlib.format.formatter-write-string! sink "..."))
+      unit)))
 
 ;: Dispatch a child with an already resolved type through the depth guard.
 (defmacro (debug-child-resolved!
@@ -1980,33 +1988,18 @@
     ,formatter
     ,context))
 
-;: Borrowed replay uses the address of the live Formatter for one renderer call.
-(unsafe
-  (define (formatter-reference-address [formatter : (&mut Formatter)]) : i64
-    (unsafe
-      (cast (ptr-read (ptr-cast (ptr-addr-of formatter) : (Ptr u64))) : i64))))
-
 ;: Replay a retained plan against the current exclusively borrowed formatter.
 (defmacro (debug-arguments!
   [T : type]
   [value : comptime.Expr]
   [formatter : comptime.Expr]) : unit
-  (let
-    [name : String (comptime.syntax-name-fresh "__tl_debug_arguments")]
-    [borrowed : comptime.Expr (comptime.expr-var name)]
-    (comptime.expr-shared-let-scope
-      name
-      value
-      `(let
-        [address
-          (unsafe
-            (stdlib.format.formatter-reference-address ,formatter))]
-        (stdlib.format.format-arguments-render-at-resolved!
-          ,(comptime.type-expr T)
-          1
-          ,borrowed
-          address)
-        unit))))
+  `(begin
+    (stdlib.format.format-arguments-render-at-resolved!
+      ,(comptime.type-expr T)
+      0
+      ,value
+      ,formatter)
+    unit))
 
 ;; All five roles share the punctuation state and hold the same exclusive loan.
 ;: Delimiter and separator policy shared by the Debug builder roles.
@@ -2352,10 +2345,10 @@
               [_ (comptime.comptime-error message)]))))]
     [_ (comptime.comptime-error "format: internal count option is malformed")]))
 
-;: Run the Debug root against the Formatter stored in a synchronous sink cell.
+;: Run the Debug root through one checked exclusive Formatter loan.
 (defmacro (format-debug-at!
   [T : type]
-  [address : comptime.Expr]
+  [formatter : comptime.Expr]
   [value : comptime.Expr]
   [context : comptime.Expr]
   [transported-expr : comptime.Expr]) : String
@@ -2371,20 +2364,9 @@
               sink
               root-context))]
         `(let
-          [slot : (MutPtr stdlib.format.Formatter)
-            (unsafe
-              (int->ptr
-                (cast ,address : u64)
-                : (MutPtr stdlib.format.Formatter)))]
-          [formatter : stdlib.format.Formatter
-            (unsafe
-              (ptr-read (ptr-cast slot : (Ptr stdlib.format.Formatter))))]
+          [sink (stdlib.format.formatter-borrow ,formatter)]
           [root-context : stdlib.format.DebugContext ,context]
-          (let
-            [sink (&mut formatter)]
-            (when (stdlib.format.debug-formatter-ready? sink) ,body))
-          (unsafe
-            (ptr-write! slot formatter))
+          (when (stdlib.format.debug-formatter-ready? sink) ,body)
           ""))]
     [_ (comptime.comptime-error "format: internal Debug capture is malformed")]))
 
@@ -2456,8 +2438,8 @@
       (comptime.comptime-error "format: internal terminal prefix is malformed")]))
 
 ;: Finish a classified value/count triplet by invoking one central terminal.
-;: `prefix` is empty for String materialization and carries the formatter
-;: address for streaming. All three source types are preserved by retained
+;: `prefix` is empty for String materialization and carries the exclusive
+;: Formatter reference for streaming. All three source types are preserved by retained
 ;: renderer markers instead of being re-reflected from generated syntax.
 (defmacro (format-classified-call
   [terminal : comptime.Expr]
@@ -2923,12 +2905,11 @@
     ,precision-value
     ,selector-expr))
 
-;: Invoke one validated owner-module direct hook against the formatter stored
-;: at an opaque stack-cell address, then persist its updated status. Owned
-;: values receive a generated shared scope so the hook never consumes them.
+;: Invoke one validated owner-module direct hook through the live Formatter.
+;: Owned values receive a generated shared scope so the hook never consumes them.
 (defmacro (format-direct-hook-call-at!
   [source-type : type]
-  [address : comptime.Expr]
+  [formatter : comptime.Expr]
   [runtime-value : comptime.Expr]
   [hook : comptime.Expr]) : String
   (let
@@ -2937,43 +2918,20 @@
       (if (string.eq source-kind "ref")
         true
         (string.eq source-kind "mut-ref"))]
-    [addr-name : String (comptime.syntax-name-fresh "__tl_format_direct_addr")]
-    [slot-name : String (comptime.syntax-name-fresh "__tl_format_direct_slot")]
-    [formatter-name : String
-      (comptime.syntax-name-fresh "__tl_format_direct_formatter")]
     [value-name : String
       (comptime.syntax-name-fresh "__tl_format_direct_value")]
-    [addr-var : comptime.Expr (comptime.expr-var addr-name)]
     [value-ref : comptime.Expr (comptime.expr-var value-name)]
-    [slot : comptime.Expr (comptime.expr-var slot-name)]
-    [formatter : comptime.Expr (comptime.expr-var formatter-name)]
-    [slot-init : comptime.Expr
-      `(unsafe
-        (int->ptr (cast ,addr-var : u64) : (MutPtr stdlib.format.Formatter)))]
-    [formatter-init : comptime.Expr
-      `(unsafe
-        (ptr-read (ptr-cast ,slot : (Ptr stdlib.format.Formatter))))]
     [body : comptime.Expr
       `(begin
         (,hook
           ,(if borrowed?
             runtime-value
             value-ref)
-          (&mut ,formatter))
-        (unsafe
-          (ptr-write! ,slot ,formatter))
+          ,formatter)
         "")]
-    [scoped : comptime.Expr
-      (comptime.expr-let-scope
-        addr-name
-        address
-        (comptime.expr-let-scope
-          slot-name
-          slot-init
-          (comptime.expr-let-scope formatter-name formatter-init body)))]
     (if borrowed?
-      scoped
-      (comptime.expr-shared-let-scope value-name runtime-value scoped))))
+      body
+      (comptime.expr-shared-let-scope value-name runtime-value body))))
 
 ;: Materialize a synchronous Formatter renderer into one String.
 (defmacro (format-materialize-at!
@@ -3000,21 +2958,9 @@
       (stdlib.format.formatter-writer
         __tl_format_direct_sink_token
         stdlib.format.arguments-string-write-capability)]
-    [__tl_format_direct_formatter_cell
-      (stdlib.format.formatter-cell __tl_format_direct_formatter)]
-    [__tl_format_direct_formatter_address : i64
-      (unsafe
-        (cast
-          (ptr->int
-            (ptr-cast
-              (__tl_array-data __tl_format_direct_formatter_cell)
-              : (Ptr u8)))
-          : i64))]
     [__tl_format_direct_ignored : String
-      (,render ,source-type __tl_format_direct_formatter_address ,@operands)]
-    [__tl_format_direct_status : i64
-      (unsafe
-        (stdlib.format.formatter-status-at __tl_format_direct_formatter_address))]
+      (,render ,source-type (&mut __tl_format_direct_formatter) ,@operands)]
+    [__tl_format_direct_status : i64 __tl_format_direct_formatter.status]
     [__tl_format_direct_unregistered : unit
       (unsafe
         (stdlib.format_writer_core.format-writer-unregister
@@ -3049,7 +2995,7 @@
 ;: never constructs a combined String for the complete format plan.
 (defmacro (format-stream-value-at-resolved!
   [source-type : type]
-  [address : comptime.Expr]
+  [formatter : comptime.Expr]
   [runtime-value : comptime.Expr]
   [fill-expr : comptime.Expr]
   [alignment-expr : comptime.Expr]
@@ -3083,25 +3029,17 @@
         ,(comptime.type-expr precision-source)
         ,precision-value
         ,selector-expr)]
-    [fallback-addr-name : String
-      (comptime.syntax-name-fresh "__tl_format_stream_addr")]
-    [fallback-addr-var : comptime.Expr (comptime.expr-var fallback-addr-name)]
-    [fallback-body : comptime.Expr
-      `(begin
-        (unsafe
-          (stdlib.format.formatter-write-string-at!
-            ,fallback-addr-var
-            ,fallback-var))
-        "")]
     [fallback : comptime.Expr
       (comptime.expr-let-scope
         fallback-name
         fallback-value
-        (comptime.expr-let-scope fallback-addr-name address fallback-body))]
+        `(begin
+          (stdlib.format.formatter-write-string! ,formatter ,fallback-var)
+          ""))]
     [direct : comptime.Expr
       `(stdlib.format.format-stream-value-at-default-resolved!
         ,(comptime.type-expr source-type)
-        ,address
+        ,formatter
         ,runtime-value
         ,fill-expr
         ,alignment-expr
@@ -3160,7 +3098,7 @@
 ;: Resolve and invoke a nominal owner's direct formatter hook when available.
 (defmacro (format-stream-direct-owner-at-resolved!
   [source-type : type]
-  [address : comptime.Expr]
+  [formatter : comptime.Expr]
   [runtime-value : comptime.Expr]) : String
   (let
     [source-kind : String (type-kind source-type)]
@@ -3206,21 +3144,13 @@
         ,(comptime.type-expr source-type)
         0
         "")]
-    [fallback-addr-name : String
-      (comptime.syntax-name-fresh "__tl_format_stream_addr")]
-    [fallback-addr-var : comptime.Expr (comptime.expr-var fallback-addr-name)]
-    [fallback-body : comptime.Expr
-      `(begin
-        (unsafe
-          (stdlib.format.formatter-write-string-at!
-            ,fallback-addr-var
-            ,fallback-var))
-        "")]
     [fallback : comptime.Expr
       (comptime.expr-let-scope
         fallback-name
         fallback-value
-        (comptime.expr-let-scope fallback-addr-name address fallback-body))]
+        `(begin
+          (stdlib.format.formatter-write-string! ,formatter ,fallback-var)
+          ""))]
     (match dispatch
       [3
         (comptime.comptime-error
@@ -3232,13 +3162,13 @@
       [1
         `(stdlib.format.format-direct-hook-call-at!
           ,(comptime.type-expr source-type)
-          ,address
+          ,formatter
           ,runtime-value
           ,(comptime.module-value-expr owner plain-name))]
       [2
         `(stdlib.format.format-direct-hook-call-at!
           ,(comptime.type-expr source-type)
-          ,address
+          ,formatter
           ,runtime-value
           ,(comptime.module-value-expr owner qualified-name))]
       [_ fallback])))
@@ -3246,7 +3176,7 @@
 ;: Stream one default-display value, preferring its canonical direct hook.
 (defmacro (format-stream-value-at-default-resolved!
   [source-type : type]
-  [address : comptime.Expr]
+  [formatter : comptime.Expr]
   [runtime-value : comptime.Expr]
   [fill-expr : comptime.Expr]
   [alignment-expr : comptime.Expr]
@@ -3306,21 +3236,13 @@
         ,(comptime.type-expr precision-source)
         ,precision-value
         ,selector-expr)]
-    [fallback-addr-name : String
-      (comptime.syntax-name-fresh "__tl_format_stream_addr")]
-    [fallback-addr-var : comptime.Expr (comptime.expr-var fallback-addr-name)]
-    [fallback-body : comptime.Expr
-      `(begin
-        (unsafe
-          (stdlib.format.formatter-write-string-at!
-            ,fallback-addr-var
-            ,fallback-var))
-        "")]
     [fallback : comptime.Expr
       (comptime.expr-let-scope
         fallback-name
         fallback-value
-        (comptime.expr-let-scope fallback-addr-name address fallback-body))]
+        `(begin
+          (stdlib.format.formatter-write-string! ,formatter ,fallback-var)
+          ""))]
     (match value-kind
       ["arguments"
         `(begin
@@ -3328,7 +3250,7 @@
             ,(comptime.type-expr value-type)
             0
             ,runtime-value
-            ,address)
+            ,formatter)
           "")]
       ["arguments-borrowed"
         `(begin
@@ -3336,28 +3258,28 @@
             ,(comptime.type-expr value-type)
             1
             ,runtime-value
-            ,address)
+            ,formatter)
           "")]
       ["struct"
         `(stdlib.format.format-stream-direct-owner-at-resolved!
           ,(comptime.type-expr source-type)
-          ,address
+          ,formatter
           ,runtime-value)]
       ["enum"
         `(stdlib.format.format-stream-direct-owner-at-resolved!
           ,(comptime.type-expr source-type)
-          ,address
+          ,formatter
           ,runtime-value)]
       ["region"
         `(stdlib.format.format-stream-direct-owner-at-resolved!
           ,(comptime.type-expr source-type)
-          ,address
+          ,formatter
           ,runtime-value)]
       [_ fallback])))
 
-;: Classify and stream one value into the formatter at an opaque address.
+;: Classify and stream one value through an exclusive Formatter reference.
 (defmacro (format-stream-value-at!
-  [address : comptime.Expr]
+  [formatter : comptime.Expr]
   [value : comptime.Expr]
   [fill-expr : comptime.Expr]
   [alignment-expr : comptime.Expr]
@@ -3371,7 +3293,7 @@
   [selector-expr : comptime.Expr]) : String
   `(stdlib.format.format-classify-value
     stdlib.format.format-stream-value-at-resolved!
-    (__tl_format_terminal_prefix ,address)
+    (__tl_format_terminal_prefix ,formatter)
     ,value
     ,fill-expr
     ,alignment-expr
@@ -3400,7 +3322,7 @@
 (defmacro (format-expand-call
   [plan : comptime.Expr]
   [argument-carrier : comptime.Expr]
-  [stream-address : comptime.Expr]
+  [stream-formatter : comptime.Expr]
   [argument-index : comptime.Expr]
   [named-seen : comptime.Expr]
   [positional-vars : comptime.Expr]
@@ -3425,7 +3347,7 @@
                             ;; so its type is available for retention.
                             (let
                               [sink-name : String
-                                (match stream-address
+                                (match stream-formatter
                                   [(comptime.Expr.Var sink-found) sink-found]
                                   [_ ""])]
                               [borrow-mode : i64 1]
@@ -3469,7 +3391,7 @@
                               `(stdlib.format.format-expand
                                 ,plan
                                 ,argument-carrier
-                                ,stream-address
+                                ,stream-formatter
                                 ,(comptime.expr-int (+ index 1))
                                 ,(comptime.expr-int 1)
                                 ,positional-vars
@@ -3541,7 +3463,7 @@
                                         `(stdlib.format.format-expand-call
                                           ,plan
                                           ,argument-carrier
-                                          ,stream-address
+                                          ,stream-formatter
                                           ,argument-index
                                           ,(comptime.expr-int 2)
                                           ,positional-vars
@@ -3586,7 +3508,7 @@
                                         `(stdlib.format.format-expand
                                           ,plan
                                           ,argument-carrier
-                                          ,stream-address
+                                          ,stream-formatter
                                           ,(comptime.expr-int (+ index 1))
                                           ,(comptime.expr-int 0)
                                           (__tl_format_positional_vars
@@ -3611,7 +3533,7 @@
                                       (comptime.expr-type argument)]
                                     [value-kind : String (type-kind value-type)]
                                     [sink-name : String
-                                      (match stream-address
+                                      (match stream-formatter
                                         [(comptime.Expr.Var sink-found)
                                           sink-found]
                                         [_ ""])]
@@ -3649,7 +3571,7 @@
                                     `(stdlib.format.format-expand
                                       ,plan
                                       ,argument-carrier
-                                      ,stream-address
+                                      ,stream-formatter
                                       ,(comptime.expr-int (+ index 1))
                                       ,(comptime.expr-int 0)
                                       (__tl_format_positional_vars
@@ -3685,14 +3607,14 @@
         "format: internal argument index is not an integer")]))
 
 ;: Bind supplied arguments, validate a completed plan, and emit it into the
-;: sink named by `stream-address`: `__tl_format_string_sink` builds one flat
+;: sink named by `stream-formatter`: `__tl_format_string_sink` builds one flat
 ;: `str-cat`, `__tl_format_retained_sink` finishes a retained Arguments
 ;: package, and any other expression is a formatter stack-cell address that
 ;: receives immediate writer calls.
 (defmacro (format-expand
   [plan : comptime.Expr]
   [argument-carrier : comptime.Expr]
-  [stream-address : comptime.Expr]
+  [stream-formatter : comptime.Expr]
   [argument-index : comptime.Expr]
   [named-seen : comptime.Expr]
   [positional-vars : comptime.Expr]
@@ -3701,7 +3623,7 @@
   [bindings : comptime.Expr]) : comptime.Expr
   (let
     [sink-name : String
-      (match stream-address
+      (match stream-formatter
         [(comptime.Expr.Var sink-found) sink-found]
         [_ ""])]
     [sink-mode : i64
@@ -3720,7 +3642,7 @@
                 `(stdlib.format.format-expand-call
                   ,plan
                   ,argument-carrier
-                  ,stream-address
+                  ,stream-formatter
                   ,argument-index
                   ,named-seen
                   ,positional-vars
@@ -4582,7 +4504,7 @@
                                                     output
                                                     (comptime.expr-list-cons
                                                       `(stdlib.format.format-stream-value-at!
-                                                        ,stream-address
+                                                        ,stream-formatter
                                                         ,selected
                                                         ,(comptime.expr-list-nth
                                                           fields
@@ -4629,13 +4551,7 @@
                                               1)]
                                           (if (= sink-mode 1)
                                             unit
-                                            (let
-                                              [stream-addr-name : String
-                                                (comptime.syntax-name-fresh
-                                                  "__tl_format_stream_addr")]
-                                              [stream-addr-var : comptime.Expr
-                                                (comptime.expr-var
-                                                  stream-addr-name)]
+                                            (begin
                                               (while (>= write-index 0)
                                                 (let
                                                   [write-name : String
@@ -4649,10 +4565,9 @@
                                                       output
                                                       write-index)]
                                                   [write-body : comptime.Expr
-                                                    `(unsafe
-                                                      (stdlib.format.formatter-write-string-at!
-                                                        ,stream-addr-var
-                                                        ,write-var))]
+                                                    `(stdlib.format.formatter-write-string!
+                                                      ,stream-formatter
+                                                      ,write-var)]
                                                   (set!
                                                     write-items
                                                     (comptime.expr-list-cons
@@ -4666,14 +4581,11 @@
                                                     (- write-index 1))))
                                               (set!
                                                 result
-                                                (comptime.expr-let-scope
-                                                  stream-addr-name
-                                                  stream-address
-                                                  `(begin
-                                                    ,@write-items
-                                                    (unsafe
-                                                      (stdlib.format.formatter-status-at
-                                                        ,stream-addr-var)))))))
+                                                `(begin
+                                                  ,@write-items
+                                                  ,(comptime.expr-struct-get
+                                                    stream-formatter
+                                                    "status")))))
                                           ;; Captures are reverse template
                                           ;; order; supplied bindings are
                                           ;; forward source order. The letter
@@ -4792,7 +4704,7 @@
           "format: internal argument index is not an integer")])))
 
 ;: Parse one literal template and expand it into the sink named by
-;: `stream-address` (see `format-expand`).
+;: `stream-formatter` (see `format-expand`).
 ;:
 ;: Each placeholder is one `__tl_format_placeholder` plan record containing
 ;: value selection plus all common options. Argument expansion resolves value
@@ -4802,7 +4714,7 @@
 (defmacro (format-parse
   [template : comptime.Expr]
   [argument-carrier : comptime.Expr]
-  [stream-address : comptime.Expr]) : comptime.Expr
+  [stream-formatter : comptime.Expr]) : comptime.Expr
   (if (comptime.expr-string? template)
     (let
       [text : String (comptime.expr-string-value template)]
@@ -5676,7 +5588,7 @@
         `(stdlib.format.format-expand
           ,plan
           ,argument-carrier
-          ,stream-address
+          ,stream-formatter
           0
           0
           (__tl_format_positional_vars)
@@ -5685,14 +5597,8 @@
           (__tl_format_bindings))))
     (comptime.comptime-error "format: template must be a string literal")))
 
-;: The capture-free renderer is the first package field, so its fixed function
-;: width is also the byte offset of the following anchors tuple.
-(define arguments-renderer-byte-size : i64
-  (comptime (size-of (type (-> (Ptr i64) i64)))))
-
-;: Invoke the fixed scalar renderer ABI after a macro has located the package's
-;: first word. Keeping the function-pointer type in ordinary runtime code lets
-;: the embedded macro image carry only scalar builder operations.
+;: Low-level scalar renderer call. The caller must validate the renderer,
+;: live formatter cell and matching anchor storage before calling.
 (unsafe
   (define (arguments-renderer-call-at
     [renderer-address : i64]
@@ -5713,15 +5619,12 @@
       ;; Renderers preserve the first word, so the added delta is always zero.
       (+ status (- (array-ref call-addresses 0) formatter-address)))))
 
-;: Finish a retained Arguments package after every supplied value and lexical
-;: capture has been converted to a shared anchor. The renderer receives only
-;: a pointer to caller-owned `(formatter-address, anchors-address)` machine
-;: words; the package's checked anchor tuple retains all lifetimes while this
-;: scalar control ABI avoids passing aggregates through an indirect call.
+;: Pair a renderer typed for the exact anchor tuple with that tuple.
+;: The renderer owns the Formatter state during its synchronous call and
+;: returns it to the caller. The checked anchor borrow imposes no allocation.
 (defmacro (format-arguments-package
   [plan : comptime.Expr]
   [anchors : comptime.Expr]
-  [renderer-values : comptime.Expr]
   [argument-kinds : comptime.Expr]
   [argument-names : comptime.Expr]) : comptime.Expr
   (match argument-kinds
@@ -5734,29 +5637,12 @@
             (comptime.comptime-error
               "format: internal retained argument metadata is malformed")
             (let
-              [parameter-name : String
-                (comptime.syntax-name-fresh "__tl_format_arguments_values")]
-              [parameter : comptime.Expr (comptime.expr-var parameter-name)]
-              ;; Type-position unquotes consume reflected Type values directly;
-              ;; `type-expr` would instead package them as value-level syntax.
               [anchors-type : comptime.Expr (comptime.expr-type anchors)]
-              [stream-address : comptime.Expr
-                `(unsafe
-                  (ptr-read ,parameter))]
-              [anchors-address : comptime.Expr
-                `(unsafe
-                  (ptr-read (ptr-offset ,parameter 1)))]
-              [anchors-source : comptime.Expr
-                `(unsafe
-                  (ptr-read
-                    (int->ptr
-                      (cast ,anchors-address : u64)
-                      : (Ptr ,anchors-type))))]
-              [anchors-name : String
-                (comptime.syntax-name-fresh "__tl_format_renderer_anchors")]
-              [anchors-value : comptime.Expr (comptime.expr-var anchors-name)]
-              [render-arguments : comptime.ExprList (comptime.expr-list-empty)]
-              [renderer-bindings : comptime.ExprList (comptime.expr-list-empty)]
+              [anchors-value : comptime.Expr `renderer-anchors]
+              [positional : comptime.ExprList (comptime.expr-list-empty)]
+              [named : comptime.ExprList (comptime.expr-list-empty)]
+              [names : comptime.ExprList (comptime.expr-list-empty)]
+              [bindings : comptime.ExprList (comptime.expr-list-empty)]
               [index : i64 (- (comptime.expr-list-length kind-items) 1)]
               (if (!=
                 (tuple-element-count anchors-type)
@@ -5765,117 +5651,137 @@
                   "format: internal retained anchor count is malformed")
                 unit)
               (while (>= index 0)
-                (let
-                  [projection : comptime.Expr
-                    (comptime.expr-tuple-ref anchors-value index)]
-                  [source-projection : comptime.Expr
-                    (tuple-element-type anchors-type index)]
-                  [runtime-source : comptime.Expr
-                    (if (string.eq (type-kind source-projection) "string")
-                      `(unsafe
-                        (ptr-read (ptr-addr-of ,projection)))
-                      projection)]
-                  [runtime-name : String
-                    (comptime.syntax-name-fresh
-                      (comptime.string-append
-                        "__tl_format_renderer_anchor_"
-                        (comptime.int->string index)))]
-                  [runtime-var : comptime.Expr (comptime.expr-var runtime-name)]
-                  [runtime-binding : comptime.Expr
-                    (comptime.expr-begin-unit
-                      (comptime.expr-list-cons
-                        runtime-var
+                (match (comptime.expr-list-nth kind-items index)
+                  [(comptime.Expr.Int kind)
+                    (let
+                      [projection : comptime.Expr
+                        (comptime.expr-tuple-ref anchors-value index)]
+                      [source : comptime.Expr
+                        (tuple-element-type anchors-type index)]
+                      [borrowed-anchor? : bool (>= kind 2)]
+                      ;; Preserve Debug's distinction between a checked
+                      ;; reference operand and a borrow used for transport.
+                      [transport? : bool
+                        (if borrowed-anchor?
+                          true
+                          (match (type-kind source)
+                            ["string" true]
+                            ["struct" true]
+                            ["enum" true]
+                            ["region" true]
+                            ["tuple" true]
+                            ["box" true]
+                            [_ false]))]
+                      [prefix : String
+                        (if transport?
+                          "__tl_format_shared_anchor_"
+                          "__tl_format_anchor_")]
+                      [binding-name : String
+                        (comptime.syntax-name-fresh
+                          (comptime.string-append
+                            prefix
+                            (comptime.int->string index)))]
+                      [variable : comptime.Expr
+                        (comptime.expr-var binding-name)]
+                      [init : comptime.Expr
+                        (if borrowed-anchor?
+                          projection
+                          (if transport?
+                            `(& ,projection)
+                            projection))]
+                      (set!
+                        bindings
                         (comptime.expr-list-cons
-                          runtime-source
-                          (comptime.expr-list-empty))))]
-                  (set!
-                    renderer-bindings
-                    (comptime.expr-list-cons runtime-binding renderer-bindings))
-                  (match (comptime.expr-list-nth kind-items index)
-                    [(comptime.Expr.Int kind)
-                      (let
-                        [projected : comptime.Expr
-                          `(ann ,runtime-var : ,source-projection)]
-                        (if (>= kind 2)
-                          (if (string.eq
-                            (type-kind
-                              (comptime.reference-element-type
-                                source-projection))
-                            "str")
-                            unit
-                            (set! projected `(deref ,runtime-var)))
-                          unit)
-                        (if (= kind 0)
-                          (set!
-                            render-arguments
-                            (comptime.expr-list-cons projected render-arguments))
-                          (if (= kind 2)
-                            (set!
-                              render-arguments
+                          (comptime.expr-begin-unit
+                            (comptime.expr-list-cons
+                              variable
                               (comptime.expr-list-cons
-                                projected
-                                render-arguments))
+                                init
+                                (comptime.expr-list-empty))))
+                          bindings))
+                      (if (if (= kind 0)
+                        true
+                        (= kind 2))
+                        (set!
+                          positional
+                          (comptime.expr-list-cons variable positional))
+                        (match (comptime.expr-list-nth name-items index)
+                          [(comptime.Expr.Var name)
                             (set!
-                              render-arguments
+                              names
                               (comptime.expr-list-cons
-                                `(__tl_format_named_argument
-                                  ,(comptime.expr-list-nth name-items index)
-                                  ,projected)
-                                render-arguments)))))]
-                    [_
-                      (comptime.comptime-error
-                        "format: internal retained argument kind is malformed")])
-                  (set! index (- index 1))))
+                                (comptime.expr-string name)
+                                names))
+                            (set!
+                              named
+                              (comptime.expr-list-cons variable named))]
+                          [_
+                            (comptime.comptime-error
+                              "format: internal retained argument name is malformed")])))]
+                  [_
+                    (comptime.comptime-error
+                      "format: internal retained argument kind is malformed")])
+                (set! index (- index 1)))
               (let
-                [parameter-type : comptime.Expr
-                  (comptime.expr-type renderer-values)]
                 [body : comptime.Expr
                   `(stdlib.format.format-expand
                     ,plan
-                    (__tl_format_arguments ,@render-arguments)
-                    ,stream-address
+                    (__tl_format_arguments)
+                    renderer-sink
                     0
                     0
-                    (__tl_format_positional_vars)
-                    (__tl_format_named_names)
-                    (__tl_format_named_vars)
+                    (__tl_format_positional_vars ,@positional)
+                    (__tl_format_named_names ,@names)
+                    (__tl_format_named_vars ,@named)
                     (__tl_format_bindings))]
-                [renderer-body : comptime.Expr body]
-                [binding-index : i64
-                  (- (comptime.expr-list-length renderer-bindings) 1)]
+                ;; Use type syntax values so both the source evaluator and
+                ;; native template builder can splice the dependent signature.
+                [anchor-reference : comptime.Expr
+                  (comptime.expr-call
+                    (comptime.expr-var "&")
+                    (comptime.expr-list-cons
+                      (comptime.type-expr anchors-type)
+                      (comptime.expr-list-empty)))]
+                [renderer-type : comptime.Expr
+                  (comptime.expr-call
+                    (comptime.expr-var "->")
+                    (comptime.expr-list-cons
+                      `stdlib.format.Formatter
+                      (comptime.expr-list-cons
+                        anchor-reference
+                        (comptime.expr-list-cons
+                          `stdlib.format.Formatter
+                          (comptime.expr-list-empty)))))]
+                [binding-index : i64 (- (comptime.expr-list-length bindings) 1)]
                 (while (>= binding-index 0)
-                  (match (comptime.expr-list-nth
-                    renderer-bindings
-                    binding-index)
+                  (match (comptime.expr-list-nth bindings binding-index)
                     [(comptime.Expr.Begin entry)
                       (match (comptime.expr-list-nth entry 0)
                         [(comptime.Expr.Var binding-name)
                           (set!
-                            renderer-body
+                            body
                             (comptime.expr-let-scope
                               binding-name
                               (comptime.expr-list-nth entry 1)
-                              renderer-body))]
+                              body))]
                         [_
                           (comptime.comptime-error
-                            "format: internal renderer binding is malformed")])]
+                            "format: internal retained binding name is malformed")])]
                     [_
                       (comptime.comptime-error
-                        "format: internal renderer binding is malformed")])
+                        "format: internal retained binding is malformed")])
                   (set! binding-index (- binding-index 1)))
-                (set!
-                  renderer-body
-                  (comptime.expr-let-scope
-                    anchors-name
-                    anchors-source
-                    renderer-body))
-                (let
-                  [renderer : comptime.Expr
-                    (comptime.expr-lambda1
-                      parameter-name
-                      parameter-type
-                      renderer-body)]
-                  `(tuple ,renderer ,anchors)))))]
+                ;; Give the public callable its own bound lifetime. The
+                ;; lambda names its input lifetime to borrow projections locally.
+                `(let
+                  [renderer : ,renderer-type
+                    (lambda ([renderer-formatter : stdlib.format.Formatter]
+                      [renderer-anchors : (& captures ,anchors-type)]) : stdlib.format.Formatter
+                      (let
+                        [renderer-sink (&mut renderer-formatter)]
+                        ,body
+                        renderer-formatter))]
+                  (tuple renderer ,anchors)))))]
         [_
           (comptime.comptime-error
             "format: internal retained argument names are malformed")])]
@@ -6197,8 +6103,6 @@
                             `(stdlib.format.format-arguments-package
                               ,plan
                               (tuple ,@supplied-vars ,@capture-vars)
-                              (unsafe
-                                (int->ptr (cast 0 : u64) : (Ptr i64)))
                               (__tl_format_retained_kinds
                                 ,@supplied-kinds
                                 ,@capture-kinds)
@@ -6291,46 +6195,55 @@
             "format: internal retained positional carrier is malformed")])]
     [_ (comptime.comptime-error "format: internal retained plan is malformed")]))
 
-;: Replay retained Arguments into an existing formatter stack-cell address.
+;: Invoke the renderer with a checked borrow of the package's anchor tuple.
 (defmacro (format-arguments-render-at-resolved!
   [arguments-type : type]
   [borrowed-expr : comptime.Expr]
   [arguments : comptime.Expr]
-  [stream-address : comptime.Expr]) : i64
+  [formatter : comptime.Expr]) : i64
   (match borrowed-expr
     [(comptime.Expr.Int borrowed)
       (let
-        [address-name : String
-          (comptime.syntax-name-fresh "__tl_format_anchors_address")]
-        [address-var : comptime.Expr (comptime.expr-var address-name)]
-        [stream-addr-name : String
-          (comptime.syntax-name-fresh "__tl_format_arguments_stream_addr")]
-        [stream-addr-var : comptime.Expr (comptime.expr-var stream-addr-name)]
-        [address-value : comptime.Expr
-          (if (= borrowed 1)
-            `(unsafe
-              (cast
-                (ptr-read (ptr-cast (ptr-addr-of ,arguments) : (Ptr u64)))
-                : i64))
-            `(unsafe
-              (cast
-                (ptr->int (ptr-cast (ptr-addr-of ,arguments) : (Ptr u8)))
-                : i64)))]
-        [call : comptime.Expr
-          `(unsafe
-            (stdlib.format.arguments-renderer-call-at
-              ,address-var
-              ,stream-addr-var
-              (+ ,address-var stdlib.format.arguments-renderer-byte-size)))]
-        ;; Force validation of the package shape at the resolved boundary.
-        (if (= (tuple-element-count arguments-type) 2)
-          unit
+        [name : String
+          (comptime.syntax-name-fresh "__tl_format_replay_arguments")]
+        [package : comptime.Expr (comptime.expr-var name)]
+        (if (!= (tuple-element-count arguments-type) 2)
           (comptime.comptime-error
-            "format: malformed retained Arguments package"))
-        (comptime.expr-let-scope
-          address-name
-          address-value
-          (comptime.expr-let-scope stream-addr-name stream-address call)))]
+            "format: malformed retained Arguments package")
+          unit)
+        (let
+          [anchors-type : comptime.Expr (tuple-element-type arguments-type 1)]
+          [anchor-reference : comptime.Expr
+            (comptime.expr-call
+              (comptime.expr-var "&")
+              (comptime.expr-list-cons
+                (comptime.type-expr anchors-type)
+                (comptime.expr-list-empty)))]
+          [renderer-type : comptime.Expr
+            (comptime.expr-call
+              (comptime.expr-var "->")
+              (comptime.expr-list-cons
+                `stdlib.format.Formatter
+                (comptime.expr-list-cons
+                  anchor-reference
+                  (comptime.expr-list-cons
+                    `stdlib.format.Formatter
+                    (comptime.expr-list-empty)))))]
+          [call : comptime.Expr
+            `(let
+              [renderer : ,renderer-type (tuple-ref ,package 0)]
+              [sink (stdlib.format.formatter-borrow ,formatter)]
+              [updated
+                (renderer
+                  (stdlib.format.Formatter
+                    sink.write-raw
+                    sink.context
+                    sink.status)
+                  (& (tuple-ref ,package 1)))]
+              (stdlib.format.formatter-resume! sink updated))]
+          (if (= borrowed 1)
+            (comptime.expr-let-scope name arguments call)
+            (comptime.expr-shared-let-scope name arguments call))))]
     [_
       (comptime.comptime-error
         "format: internal Arguments borrow marker is malformed")]))
@@ -6338,26 +6251,26 @@
 ;: Resolve an Arguments package shape and replay it into an existing formatter.
 (defmacro (format-arguments-render-at!
   [arguments : comptime.Expr]
-  [stream-address : comptime.Expr]) : i64
+  [stream-formatter : comptime.Expr]) : i64
   (match (type-kind (comptime.expr-type arguments))
     ["ref"
       `(stdlib.format.format-arguments-render-at-resolved!
         ,(comptime.reference-element-type (comptime.expr-type arguments))
         1
         ,arguments
-        ,stream-address)]
+        ,stream-formatter)]
     ["mut-ref"
       `(stdlib.format.format-arguments-render-at-resolved!
         ,(comptime.reference-element-type (comptime.expr-type arguments))
         1
         ,arguments
-        ,stream-address)]
+        ,stream-formatter)]
     [_
       `(stdlib.format.format-arguments-render-at-resolved!
         ,(comptime.expr-type arguments)
         0
         ,arguments
-        ,stream-address)]))
+        ,stream-formatter)]))
 
 ;: Materialize retained Arguments into one fresh active-arena String.
 (defmacro (format-arguments-materialize [arguments : comptime.Expr]) : String
@@ -6387,20 +6300,11 @@
           (stdlib.format.formatter-writer
             __tl_format_arguments_sink_token
             stdlib.format.arguments-string-write-capability)]
-        [__tl_format_arguments_formatter_cell
-          (stdlib.format.formatter-cell __tl_format_arguments_formatter)]
-        [__tl_format_arguments_formatter_address : i64
-          (unsafe
-            (cast
-              (ptr->int
-                (ptr-cast
-                  (__tl_array-data __tl_format_arguments_formatter_cell)
-                  : (Ptr u8)))
-              : i64))]
+        [__tl_format_arguments_sink_ref (&mut __tl_format_arguments_formatter)]
         [__tl_format_arguments_status : i64
           (stdlib.format.format-arguments-render-at!
             ,value
-            __tl_format_arguments_formatter_address)]
+            __tl_format_arguments_sink_ref)]
         [__tl_format_arguments_unregistered : unit
           (unsafe
             (stdlib.format_writer_core.format-writer-unregister
@@ -6480,31 +6384,17 @@
               `(let
                 [__tl_format_stream_formatter
                   (stdlib.format.formatter-writer ,context ,write-raw)]
-                [__tl_format_stream_cell
-                  (stdlib.format.formatter-cell __tl_format_stream_formatter)]
-                [__tl_format_stream_formatter_address : i64
-                  (unsafe
-                    (cast
-                      (ptr->int
-                        (ptr-cast
-                          (__tl_array-data __tl_format_stream_cell)
-                          : (Ptr u8)))
-                      : i64))]
                 [__tl_format_stream_status : i64
                   (stdlib.format.format-arguments-render-at!
                     ,arguments
-                    __tl_format_stream_formatter_address)]
-                (if (!= ,newline 0)
-                  (if (= __tl_format_stream_status 0)
-                    (unsafe
-                      (stdlib.format.formatter-write-string-at!
-                        __tl_format_stream_formatter_address
-                        "\n"))
-                    unit)
-                  unit)
-                (unsafe
-                  (stdlib.format.formatter-result-at
-                    __tl_format_stream_formatter_address)))]
+                    (&mut __tl_format_stream_formatter))]
+                (when
+                  (and (!= ,newline 0) (= __tl_format_stream_status 0))
+                  (stdlib.format.formatter-write-string!
+                    (&mut __tl_format_stream_formatter)
+                    "\n"))
+                (stdlib.format.formatter-result
+                  (& __tl_format_stream_formatter)))]
             (comptime.expr-shared-let-scope name template body))
           `(stdlib.format.format-write-literal-callback
             ,template
@@ -6565,29 +6455,16 @@
   `(let
     [__tl_format_stream_formatter
       (stdlib.format.formatter-writer ,context ,write-raw)]
-    [__tl_format_stream_cell
-      (stdlib.format.formatter-cell __tl_format_stream_formatter)]
-    [__tl_format_stream_formatter_address : i64
-      (unsafe
-        (cast
-          (ptr->int
-            (ptr-cast (__tl_array-data __tl_format_stream_cell) : (Ptr u8)))
-          : i64))]
+    [__tl_format_stream_sink (&mut __tl_format_stream_formatter)]
     [__tl_format_stream_status : i64
       (stdlib.format.format-parse
         ,template
         ,argument-carrier
-        __tl_format_stream_formatter_address)]
-    (if (!= ,newline 0)
-      (if (= __tl_format_stream_status 0)
-        (unsafe
-          (stdlib.format.formatter-write-string-at!
-            __tl_format_stream_formatter_address
-            "\n"))
-        unit)
-      unit)
-    (unsafe
-      (stdlib.format.formatter-result-at __tl_format_stream_formatter_address))))
+        __tl_format_stream_sink)]
+    (when
+      (and (!= ,newline 0) (= __tl_format_stream_status 0))
+      (stdlib.format.formatter-write-string! __tl_format_stream_sink "\n"))
+    (stdlib.format.formatter-result __tl_format_stream_sink)))
 
 ;: Resolve one concrete writer's canonical raw Formatter adapter.
 (defmacro (format-write-expand

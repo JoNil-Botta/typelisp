@@ -1,0 +1,4 @@
+# Check-only controls for the Formatter loan and dependent renderer layout.
+format_debug_at_integer_reject|check-fail|tests/safety/format_debug_at_integer_reject.tl|-|expected (&mut stdlib.format/Formatter), found i32
+format_debug_replay_callable_reject|check-fail|tests/safety/format_debug_replay_callable_reject.tl|-|let binding `renderer` type mismatch
+format_debug_replay_anchors_reject|check-fail|tests/safety/format_debug_replay_anchors_reject.tl|-|let binding `renderer` type mismatch

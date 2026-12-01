@@ -1,0 +1,4 @@
+# Native integration cases: a `&mut` behind a `Box` payload, or in a struct inside one, matched through `&mut` stays writable through an alias of the binding (#10331).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+borrowed_payload_box_write|all|0,1,2|tests/integration/borrowed_payload_box_write.tl|42|-|-|-|-

@@ -1,13 +1,12 @@
-# Bounded zlib decoding and Adler-32
+# Bounded zlib and Adler-32
 
-`(import stdlib.compress.zlib)` decodes the zlib format in [RFC 1950](https://www.rfc-editor.org/rfc/rfc1950.html):
+`(import stdlib.compress.zlib)` reads and writes members in the [RFC 1950 format](https://www.rfc-editor.org/rfc/rfc1950.html). Each member contains
 
 - a two-byte header;
 - an optional preset-dictionary identifier;
 - a raw DEFLATE body, decoded by [`stdlib.compress.deflate`](deflate.md);
 - a big-endian Adler-32 trailer.
 
-It does not encode data, parse gzip, or supply reader/writer adapters.
 
 `(import stdlib.compress.adler32)` is the canonical incremental Adler-32:
 
@@ -129,3 +128,51 @@ The default ratio of 1024 is below DEFLATE's maximum expansion of about 1032:1, 
 Public state fields are implementation state. Safe calls validate them and return `InvalidState` for inconsistencies.
 
 [Fixture provenance](../tests/fixtures/zlib/README.md) records the offline generator. Tests need no host zlib.
+
+## Encoding
+
+`zlib.encode` and `zlib.encode-with-dictionary` produce an owned zlib member.
+They use the same `deflate.EncodeOptions`, `deflate.EncodeLimits` and
+`deflate.EncodeResult` as [raw encoding](deflate.md#encoding). For zlib,
+`window-bytes` must be a power of two from 256 through 32768. The header
+advertises that window, uses compression-level hint zero and includes the
+RFC 1950 header check. The trailer contains the big-endian Adler-32 of the
+uncompressed payload. `max-output` and the error output offset include the
+whole member, including header, optional dictionary identifier and trailer.
+
+The dictionary forms set FDICT and write the Adler-32 of the entire supplied
+dictionary, even if it is empty or longer than the history window. Only the
+window suffix is used for matches. The dictionary checksum and payload
+checksum are calculated separately. Decode such a member with
+`zlib.decode-with-dictionary` and the same dictionary.
+
+For incremental encoding use `zlib.encoder-new` or
+`zlib.encoder-new-with-dictionary`, and pass the resulting
+`zlib.EncoderNewOk` state to `zlib.encoder-step!`. Use the same input,
+output and finish rules as for raw encoding. Work includes a charge for the
+dictionary checksum, one additional unit per payload byte for the running
+checksum and framing setup and emission. Cancellation with
+`zlib.encoder-cancel!` also works while the header or trailer is pending.
+`EncodeDone` follows emission of the final trailer byte.
+
+Save this example as `encode.tl` and run it with
+`typelisp run encode.tl --stdlib-root stdlib` from the repository root.
+It writes a complete binary zlib member to stdout.
+
+```typelisp
+(import stdlib.byte_buf)
+(import stdlib.compress.deflate)
+(import stdlib.compress.zlib)
+(import stdlib.io)
+
+(define (main) : i64
+  (let
+    [input (byte_buf.str-as-bytes "hello hello hello")]
+    [options : deflate.EncodeOptions (deflate.default-encode-options)]
+    [limits : deflate.EncodeLimits (deflate.default-encode-limits)]
+    (match (zlib.encode input (& options) (& limits))
+      [(deflate.EncodeErr _) 1]
+      [(deflate.EncodeOk member)
+        (io.stdout-write (byte_buf.as-bytes (& member.bytes)))
+        0])))
+```

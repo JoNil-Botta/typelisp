@@ -1309,6 +1309,10 @@
         (& (spec.spec-type-subst-type type-subs cbi.compiler-builtin-id-fix-U))
         (& (Bool))))))
 
+;; The reflected key for an unqualified Point is "struct_0_5_Point".
+(define (specialize-point-reflection-symbol) : String
+  "__tl_specialized_tag-helper_string_16_115_116_114_117_99_116_95_48_95_53_95_80_111_105_110_116_none")
+
 (define (compiler-specialize-reflection-string-param-ok?) : bool
   (match (parser.parse-ast-source
     "(defstruct Point (x i64))
@@ -1338,7 +1342,7 @@
                         (ast.ast-decl-list-box-shared-view decls-box)]
                       (spec.compiler-specialize-decl-list-defines?
                         decls
-                        "__tl_specialized_tag-helper_string_12_115_116_114_117_99_116_95_80_111_105_110_116_none"))])))]
+                        (specialize-point-reflection-symbol)))])))]
           [(Err _) false]))]
     [(Err _) false]))
 
@@ -1361,7 +1365,7 @@
               (compiler-specialize-program-decls specialized)]
             (spec.compiler-specialize-decl-list-defines?
               decls
-              "__tl_specialized_tag-helper_string_12_115_116_114_117_99_116_95_80_111_105_110_116_none"))]
+              (specialize-point-reflection-symbol)))]
         [(Err _) false])]
     [(Err _) false]))
 

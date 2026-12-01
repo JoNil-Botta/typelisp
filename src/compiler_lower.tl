@@ -34126,6 +34126,7 @@
   (let
     [empty-infos : ctfe.CtfeReflectInfoList (ctfe.ctfe-reflect-info-list-empty)]
     (ctfe.ctfe-type-key-with-reflections-and-pools
+      (tc_core.tc-context-structural-session-owned ctx)
       (tc_core.tc-context-pools ctx)
       empty-infos
       (& (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx ty))))))

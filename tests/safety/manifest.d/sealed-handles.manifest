@@ -39,5 +39,5 @@ sealed_handle_nested_array_replace_reject|check-fail|tests/safety/sealed_handle_
 opaque_reflect_macro_size_reject|check-fail|tests/safety/opaque_reflect_macro_size_reject.tl|-|size-of cannot reach the representation of the opaque type opaque_dep/Connection outside its module family
 opaque_reflect_macro_derived_reject|check-fail|tests/safety/opaque_reflect_macro_derived_reject.tl|-|struct-field-count cannot reach the representation of the opaque type opaque_dep/Connection outside its module family
 opaque_reflect_alias_reject|check-fail|tests/safety/opaque_reflect_alias_reject.tl|-|size-of cannot reach the representation of the opaque type opaque_dep/Connection outside its module family
-stdlib_vector_into_iter_forge_reject|check-fail|tests/safety/stdlib_vector_into_iter_forge_reject.tl|-|construction of sealed handle type stdlib.vector.generated.struct_Token/IntoIter outside its module family requires unsafe context
+stdlib_vector_into_iter_forge_reject|check-fail|tests/safety/stdlib_vector_into_iter_forge_reject.tl|-|construction of sealed handle type stdlib.vector.generated.struct_0_5_Token/IntoIter outside its module family requires unsafe context
 stdlib_vector_into_iter_state_null_reject|check-fail|tests/safety/stdlib_vector_into_iter_state_null_reject.tl|-|tokens/into-iter-state-null? requires unsafe context

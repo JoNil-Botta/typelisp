@@ -457,7 +457,8 @@
     (ptr-write! (ptr-cast from : (MutPtr core.Name)) (core.encode (address))))
   (cond
     [(or
-      (or (= fault always-blocked) (= fault wait-expiry))
+      (= fault always-blocked)
+      (= fault wait-expiry)
       (and (= fault readiness-race) (< data-calls 3)))
       (unsafe
         (ptr-write! size -1))

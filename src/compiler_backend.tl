@@ -24917,8 +24917,9 @@
                 (& with-late)
                 (& rewritten-blocks))
               with-late))]
-        ;; SIMD caller lanes and masks, as well as private entry stores, need
-        ;; full-width homes under debug info. Scalar debug keeps its raw IDs.
+        ;; SIMD frames and SIMD caller lanes and masks need full-width homes,
+        ;; which only the colored layout gives; they also share slots, under
+        ;; debug info too. Scalar debug keeps its raw IDs.
         ;; Stack-only (-O0/-O1) scalar functions also keep their raw IDs, one
         ;; private home per value, unless that uncolored frame would exceed
         ;; ≈2 KiB: coloring is paid only where it bounds frame growth.
@@ -24926,10 +24927,13 @@
         ;; outliner and frame anchor already leave alone) always color: the
         ;; fixed reclaim windows in stdlib/crypto_stack_scrub.tl are sized
         ;; against their colored opt1 frames.
-        [color-stack-slots? : bool
+        [full-width-homes? : bool
           (or
             (not scalar-pipeline?)
-            (compiler_regalloc.compiler-reg-spmd-wide-params? (& params))
+            (compiler_regalloc.compiler-reg-spmd-wide-params? (& params)))]
+        [share-stack-slots? : bool
+          (or
+            full-width-homes?
             (and
               (not
                 (be_state.compiler-backend-state-debug-info?
@@ -24948,7 +24952,7 @@
         ;; Computed on the exact blocks and assignments the coloring pass reads,
         ;; so the ids line up; see compiler-backend-gep-fusion-pinned-vars.
         [fusion-pinned-vars : compiler_liveness.CompilerLiveI64Set
-          (if color-stack-slots?
+          (if share-stack-slots?
             (compiler-backend-gep-fusion-pinned-vars
               scratch-vars
               (be_state.compiler-backend-global-shared-view rewritten-blocks)
@@ -24964,7 +24968,7 @@
         ;; Value ids are provenance keys: pin spanned scalars against sharing
         ;; and remap their keys alongside the emitted IR.
         [source-span-pinned-vars : compiler_liveness.CompilerLiveI64Set
-          (if color-stack-slots?
+          (if share-stack-slots?
             (be_state.compiler-backend-source-span-pinned-vars
               (be_state.compiler-backend-global-shared-view coloring-spans)
               name
@@ -24979,7 +24983,7 @@
         ;; incoming stack parameters: skip local spill slots during coloring
         ;; and elide their prologue copies.
         [direct-stack-offsets : (__tl_dyn-array i64)
-          (if (not color-stack-slots?)
+          (if (not share-stack-slots?)
             (__tl_make-array i64 0)
             (compiler-backend-direct-stack-param-offsets
               type-segment-bases
@@ -25009,7 +25013,9 @@
           ;; slot; word1 indexes the second var-region by the same remapped id.
           ;; That keeps both words inside the `slot-vars`-sized frame rather
           ;; than at high raw ids that would grow it.
-          (if (not color-stack-slots?)
+          ;; The identity frame has one 8-byte slot per var id, so full-width
+          ;; vector and mask homes need this layout even when sharing is off.
+          (if (not (or full-width-homes? share-stack-slots?))
             None
             (compiler_regalloc.compiler-reg-color-stack-slots-with-stack-only
               type-segment-bases
@@ -25022,7 +25028,8 @@
               (& coloring-pinned-vars)
               (& direct-stack-offsets)
               (> params.len source-param-count)
-              (and scalar-pipeline? (not scalar-registers-enabled))))]
+              (and scalar-pipeline? (not scalar-registers-enabled))
+              share-stack-slots?))]
         [slot-vars : i64
           (match (be_state.compiler-backend-global-shared-view coloring)
             ;; Synthetic scratch ids are register-only and are not referenced

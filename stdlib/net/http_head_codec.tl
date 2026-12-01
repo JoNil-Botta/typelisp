@@ -1549,19 +1549,6 @@
         (http_types.local-error failure-kind limits.max-total-bytes))
       (HttpLengthOk total))))
 
-;: Append one canonical `name: value\r\n` request field.
-(define (append-request-field
-  [out : byte_buf.ByteBuf]
-  [field : (& field http_types.HttpHeaderField)]) : byte_buf.ByteBuf
-  (let
-    [name : (& field bytes) (http_types.header-name-bytes (& field.name))]
-    [value : (& field bytes) (http_types.header-value-bytes (& field.value))]
-    (byte_buf.append-string
-      (byte_buf.append-bytes
-        (byte_buf.append-string (byte_buf.append-bytes out name) ": ")
-        value)
-      "\r\n")))
-
 ;: Emit a validated request head. This function is called only after all
 ;: lengths, fields, and framing decisions have succeeded.
 (define (emit-request-head
@@ -1584,7 +1571,7 @@
         [field : (& headers http_types.HttpHeaderField)
           (& (array-ref headers.slots index))]
         (if (not (request-field-replaced? (& field.name)))
-          (set! out (append-request-field out field))
+          (set! out (http_types.append-typed-field-line out field))
           unit)
         (set! index (+ index 1))))
     (when

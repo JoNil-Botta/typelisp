@@ -491,6 +491,12 @@ exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{
 exit 0
 stderr empty
 
+case format-conformance-seeded-templates
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --property-case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/property/seeded-templates.in" "{{root}}/tests/format_conformance/property/seeded-templates.expected"
+exit 0
+stderr empty
+stdout contains both routes twice
+
 case format-conformance-selector-binary
 source tests/format_conformance/runtime/selector-binary.tl
 each source embedded

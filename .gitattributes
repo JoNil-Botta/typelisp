@@ -53,6 +53,7 @@ perf/insn-exec-declarations/*.tsv text eol=lf
 tests/FORMAT_CONFORMANCE.md text eol=lf
 tests/cli/format-conformance.cases text eol=lf
 tests/format_conformance/manifest.tsv text eol=lf
+tests/format_conformance/property/* text eol=lf
 tests/format_conformance/runtime/*.expected binary
 tests/diagnostics/format/*.expected text eol=lf
 
